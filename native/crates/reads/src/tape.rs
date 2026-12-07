@@ -72,12 +72,13 @@ pub mod f16 {
     /// columns[r]` (decision 0434).
     #[inline(always)]
     fn column(v: &TapeView, r: usize, b: u32) -> u32 {
-        let base = b.wrapping_mul(v.stride).wrapping_add(v.columns[0]);
+        let base64 = u64::from(b) * u64::from(v.stride) + u64::from(v.columns[0]);
         if r == 0 {
-            return base;
+            return base64.min(u64::from(u32::MAX)) as u32;
         }
-        let rows = v.nodes.wrapping_sub(b * PART).min(PART);
-        base.wrapping_add(rows.wrapping_mul(v.columns[r]))
+        let rows = v.nodes.saturating_sub(b.saturating_mul(PART)).min(PART);
+        let at64 = base64 + u64::from(rows) * u64::from(v.columns[r]);
+        at64.min(u64::from(u32::MAX)) as u32
     }
 
     /// Value `i` of array `a` (0 slots, 1 gaps, 2 lengths): one word's load, or (all ones) its side list's.
@@ -98,14 +99,28 @@ pub mod f16 {
     fn side(t: &[u8], v: &TapeView, k: usize, i: u32) -> u64 {
         let (list, parts) = (v.side[k], v.parts[k]);
         let p = i / PART;
-        let start = u32_at(t, parts, p * 4);
-        let limit = u32_at(t, parts, p * 4 + 4);
-        let blocks = v.nodes.wrapping_add(BLOCK - 1) / BLOCK;
-        let nsub = SUB.min(blocks.wrapping_sub(p * SUB));
+        let mut start = u32_at(t, parts, p * 4);
+        let mut limit = u32_at(t, parts, p * 4 + 4);
+        if !crate::TRUST_MAPPED {
+            let tlen = t.len();
+            if (list as usize).saturating_add(8) > tlen {
+                return 0;
+            }
+            let max_lim = (tlen - list as usize - 8).min(u32::MAX as usize) as u32;
+            limit = limit.min(max_lim);
+            start = start.min(limit);
+        }
+        let blocks = (u64::from(v.nodes) + u64::from(BLOCK - 1)) / u64::from(BLOCK);
+        let nsub = u64::from(SUB).min(blocks.saturating_sub(u64::from(p) * u64::from(SUB))) as u32;
+        if nsub == 0 {
+            return 0;
+        }
+        let limit64 = u64::from(limit);
+        let start64 = u64::from(start);
         let j = (i / BLOCK) % SUB;
-        let mut lo = if j == 0 { 0 } else { u16_at(t, list, start.wrapping_add((j - 1) * 2).min(limit)) };
-        let hi = u16_at(t, list, start.wrapping_add(j * 2).min(limit));
-        let offsets = start.wrapping_add(nsub.wrapping_mul(2));
+        let mut lo = if j == 0 { 0 } else { u16_at(t, list, (start64 + u64::from(j - 1) * 2).min(limit64) as u32) };
+        let hi = u16_at(t, list, (start64 + u64::from(j) * 2).min(limit64) as u32);
+        let offsets64 = start64 + u64::from(nsub) * 2;
         let low = i % BLOCK;
         // The first offset at or past the node's low byte: in the ascending run, the count of its offsets below it, 8
         // a word, each byte compared unsigned within the word (its low 7 bits by a subtraction that borrows from no
@@ -114,7 +129,7 @@ pub mod f16 {
         let mut found = lo;
         let mut q = lo;
         while q < hi {
-            let x = word_at(t, list, offsets.wrapping_add(q).min(limit));
+            let x = word_at(t, list, (offsets64 + u64::from(q)).min(limit64) as u32);
             let d = (x | h).wrapping_sub(l8 & !h);
             let lt = h & ((!x & l8) | (!(x ^ l8) & !d));
             let left = hi - q;
@@ -124,8 +139,8 @@ pub mod f16 {
         lo = found;
         // The list's values follow the part's offsets.
         let vw = (v.widths >> (16 + 4 * k)) & 15;
-        let count = u16_at(t, list, start.wrapping_add(nsub.wrapping_sub(1).wrapping_mul(2)).min(limit));
-        let at = offsets.wrapping_add(count).wrapping_add(lo.wrapping_mul(vw)).min(limit);
+        let count = u16_at(t, list, (start64 + u64::from(nsub - 1) * 2).min(limit64) as u32);
+        let at = (offsets64 + u64::from(count) + u64::from(lo) * u64::from(vw)).min(limit64) as u32;
         word_at(t, list, at) & mask(vw)
     }
 
@@ -262,10 +277,15 @@ pub mod f16 {
     }
 
     /// The node's parent, or `NONE` at the root: its walk's steps (`parent_step`), each to a node before the last
-    /// (at most `K - 1` siblings).
+    /// (at most `K - 1` siblings; bounded to `K` hops to prevent quadratic work on a corrupted tape).
     pub fn parent(t: &[u8], v: &TapeView, i: u32) -> u32 {
         let mut r = parent_step(t, v, i);
+        let mut hops = 0u32;
         while r & LINK != 0 {
+            if hops >= K {
+                return NONE;
+            }
+            hops += 1;
             r = parent_step(t, v, r as u32);
         }
         r as u32
@@ -320,40 +340,89 @@ pub mod f16 {
     #[cold]
     #[inline(never)]
     fn select(t: &[u8], v: &TapeView, ones: bool, j: u32) -> u32 {
+        if !crate::TRUST_MAPPED && (v.lines as usize).saturating_add(HEAD as usize) > t.len() {
+            return 0;
+        }
         let (zs, os) = (field(t, v, 2), field(t, v, 3));
-        let skip = if ones { zs.wrapping_mul(8) } else { 0 };
-        let sample = part(v, skip.wrapping_add((j >> SAMPLE_SHIFT) * 8));
-        let (mut w, mut before) = (u32_at(t, sample, 0), u32_at(t, sample, 4));
-        let high = part(v, zs.wrapping_add(os).wrapping_mul(8));
         let words = field(t, v, 4);
+        if !crate::TRUST_MAPPED {
+            let avail = t.len().saturating_sub((v.lines as usize).saturating_add(HEAD as usize));
+            let need = (u64::from(zs) + u64::from(os) + u64::from(words)).saturating_mul(8);
+            if need > avail as u64 {
+                return 0;
+            }
+        }
+        let idx = j >> SAMPLE_SHIFT;
+        let limit = if ones { os } else { zs };
+        if idx >= limit {
+            return words.saturating_mul(64);
+        }
+        let skip = if ones { zs.wrapping_mul(8) } else { 0 };
+        let sample = part(v, skip.wrapping_add(idx.wrapping_mul(8)));
+        let (mut w, mut before) = (u32_at(t, sample, 0), u32_at(t, sample, 4));
+        if before > j {
+            return words.saturating_mul(64);
+        }
+        let high = part(v, zs.wrapping_add(os).wrapping_mul(8));
         loop {
             if w >= words {
-                return words.wrapping_mul(64);
+                return words.saturating_mul(64);
             }
             let word = word_at(t, high, w.wrapping_mul(8));
             let x = if ones { word } else { !word };
-            let through = before.wrapping_add(x.count_ones());
+            let through = before.saturating_add(x.count_ones());
             if through > j {
-                return w.wrapping_mul(64).wrapping_add(select_in_word(x, j.wrapping_sub(before)));
+                return w.saturating_mul(64).saturating_add(select_in_word(x, j.wrapping_sub(before)));
             }
             w = w.wrapping_add(1);
             before = through;
         }
     }
 
+    /// Maximum newline count whose `l`-bit low part + 8-byte window fits inside `t`.
+    #[inline(always)]
+    fn low_bound(t: &[u8], v: &TapeView, m: u32, l: u32) -> u32 {
+        if crate::TRUST_MAPPED {
+            return m;
+        }
+        if (v.lines as usize).saturating_add(HEAD as usize) > t.len() {
+            return 0;
+        }
+        let (zs, os, words) = (field(t, v, 2), field(t, v, 3), field(t, v, 4));
+        let before = (u64::from(zs) + u64::from(os) + u64::from(words)).saturating_mul(8);
+        let avail = t.len().saturating_sub((v.lines as usize).saturating_add(HEAD as usize)) as u64;
+        if before.saturating_add(8) > avail {
+            return 0;
+        }
+        if l == 0 {
+            return m;
+        }
+        let low_avail = avail - before - 8;
+        let max_m = ((low_avail.saturating_mul(8)) / u64::from(l)).min(u64::from(m));
+        max_m as u32
+    }
+
     /// The line byte `x` lies in (from 0): the newlines before it, by the index (the zeros before and after its
     /// bucket, then a search of the bucket's low parts).
     pub fn line(t: &[u8], v: &TapeView, x: u32) -> u32 {
-        if field(t, v, 0) == 0 {
+        if !crate::TRUST_MAPPED && (v.lines as usize).saturating_add(HEAD as usize) > t.len() {
+            return 0;
+        }
+        let m = field(t, v, 0);
+        if m == 0 {
             return 0;
         }
         let l = field(t, v, 1);
-        let h = x.wrapping_shr(l);
-        let xl = u64::from(x & 1u32.wrapping_shl(l).wrapping_sub(1));
-        let mut lo = if h == 0 { 0 } else { select(t, v, false, h - 1).wrapping_sub(h - 1) };
-        let mut hi = select(t, v, false, h).wrapping_sub(h);
+        if l >= 32 {
+            return 0;
+        }
+        let m_ok = low_bound(t, v, m, l);
+        let h = x >> l;
+        let xl = u64::from(x & ((1u32 << l) - 1));
+        let mut lo = if h == 0 { 0 } else { select(t, v, false, h - 1).saturating_sub(h - 1).min(m_ok) };
+        let mut hi = select(t, v, false, h).saturating_sub(h).min(m_ok);
         while lo < hi {
-            let middle = lo.wrapping_add(hi) >> 1;
+            let middle = lo + ((hi - lo) >> 1);
             if low(t, v, middle, l) < xl {
                 lo = middle + 1;
             } else {
@@ -369,9 +438,16 @@ pub mod f16 {
         if k == 0 {
             return 0;
         }
-        let i = k - 1;
-        let bucket = select(t, v, true, i).wrapping_sub(i);
+        if !crate::TRUST_MAPPED && (v.lines as usize).saturating_add(HEAD as usize) > t.len() {
+            return v.source_len;
+        }
+        let m = field(t, v, 0);
         let l = field(t, v, 1);
+        if k > m || l >= 32 || k > low_bound(t, v, m, l) {
+            return v.source_len;
+        }
+        let i = k - 1;
+        let bucket = select(t, v, true, i).saturating_sub(i);
         (bucket.wrapping_shl(l) | low(t, v, i, l) as u32).wrapping_add(1)
     }
 
@@ -492,6 +568,7 @@ pub mod f16z {
         /// blocks' starts.
         pub fn parent(&self, i: u32) -> u32 {
             let mut j = i;
+            let mut hops = 0u32;
             while j != 0 {
                 let s = self.slot(j - 1);
                 if s & 1 == 0 {
@@ -505,6 +582,10 @@ pub mod f16z {
                 if s & 2 != 0 {
                     return back;
                 }
+                if hops >= K {
+                    return NONE;
+                }
+                hops += 1;
                 j = back;
             }
             NONE
@@ -517,8 +598,8 @@ pub mod f16z {
     /// Whether it fits the entry, else nothing written.
     fn decode(t: &[u8], v: &TapeView, block: u32, e: *mut u8, size: u32) -> bool {
         let nodes = v.nodes;
-        let nb = nodes.wrapping_sub(block << Z_BLOCK.trailing_zeros()).min(Z_BLOCK);
-        let blocks = nodes.wrapping_add(Z_BLOCK - 1) >> Z_BLOCK.trailing_zeros();
+        let nb = nodes.saturating_sub(block.saturating_mul(Z_BLOCK)).min(Z_BLOCK);
+        let blocks = ((u64::from(nodes) + u64::from(Z_BLOCK - 1)) >> Z_BLOCK.trailing_zeros()) as u32;
         // Each side list's part of the block: from its start to the next's (list `q`'s starts at `4 * q * (blocks +
         // 1)`), held to its list's order.
         let parts = v.columns[1];
@@ -529,23 +610,47 @@ pub mod f16z {
             u32_at(t, parts, at.wrapping_add(4)).max(from).wrapping_sub(from)
         });
         // The columns' places: column `q` holds `nb * w[q]` bytes, its side part after it, then 16 bytes of room.
-        let w = [1, width(v, 0), width(v, 1), width(v, 2)];
-        let cw = width(v, 3);
-        let mut c = [0u32; 5];
-        let mut ends = [0u32; 4];
-        for q in 0..4 {
-            let end = nb.wrapping_mul(c[q]).wrapping_add(nb.wrapping_mul(w[q]));
-            ends[q] = end;
-            let end = end.wrapping_add(side[q]).wrapping_add(16);
-            c[q + 1] = end.wrapping_add(nb - 1) / nb;
-        }
-        let ckpt_at = nb.wrapping_mul(c[4]);
-        let ckpt_len = (nb.wrapping_add(K - 1) >> K.trailing_zeros()).wrapping_mul(cw);
-        let parts_at = ckpt_at.wrapping_add(ckpt_len).wrapping_add(16 + 7) & !7;
-        let end = parts_at.wrapping_add(32 + 8);
-        if u64::from(end) + z::SLOT_BYTES as u64 + z::SLACK as u64 > u64::from(size) {
+        // Widen all layout arithmetic to u64 so corrupted side lengths cannot wrap u32 and bypass the slot-size check.
+        if nb == 0 {
             return false;
         }
+        let nb64 = u64::from(nb);
+        let w = [1u64, u64::from(width(v, 0)), u64::from(width(v, 1)), u64::from(width(v, 2))];
+        let cw = u64::from(width(v, 3));
+        let mut c64 = [0u64; 5];
+        let mut ends64 = [0u64; 4];
+        for q in 0..4 {
+            let Some(end) = nb64.checked_mul(c64[q]).and_then(|x| x.checked_add(nb64 * w[q])) else {
+                return false;
+            };
+            ends64[q] = end;
+            let Some(next) = end.checked_add(u64::from(side[q])).and_then(|x| x.checked_add(16)) else {
+                return false;
+            };
+            let Some(cols) = next.checked_add(nb64 - 1).map(|x| x / nb64) else {
+                return false;
+            };
+            c64[q + 1] = cols;
+        }
+        let Some(ckpt_at64) = nb64.checked_mul(c64[4]) else {
+            return false;
+        };
+        let ckpt_len64 = u64::from(nb.wrapping_add(K - 1) >> K.trailing_zeros()) * cw;
+        let Some(parts_at64) = ckpt_at64.checked_add(ckpt_len64).and_then(|x| x.checked_add(16 + 7)).map(|x| x & !7) else {
+            return false;
+        };
+        let Some(end64) = parts_at64.checked_add(32 + 8) else {
+            return false;
+        };
+        let Some(need64) = end64.checked_add(z::SLOT_BYTES as u64 + z::SLACK as u64) else {
+            return false;
+        };
+        if need64 > u64::from(size) {
+            return false;
+        }
+        let c = c64.map(|x| x as u32);
+        let ends = ends64.map(|x| x as u32);
+        let (ckpt_at, ckpt_len, parts_at) = (ckpt_at64 as u32, ckpt_len64 as u32, parts_at64 as u32);
         // SAFETY: the entry taken, this fill's alone: `size` bytes.
         let entry = unsafe { std::slice::from_raw_parts_mut(e, size as usize) };
         let (head, dst) = entry.split_at_mut(z::SLOT_BYTES as usize);
@@ -561,6 +666,7 @@ pub mod f16z {
             (v.per, offset_of!(TapeView, per)),
             (v.source_len, offset_of!(TapeView, source_len)),
             (0, offset_of!(TapeView, stride)),
+            (size.saturating_sub(z::SLOT_BYTES as u32), offset_of!(TapeView, tape_len)),
         ] {
             put(view, at, value);
         }
@@ -575,37 +681,62 @@ pub mod f16z {
             dst[p + 4..p + 8].copy_from_slice(&side[q].to_le_bytes());
         }
         // Its checkpoints, raw where the tape stores them (`Z / K` a block, `cw` bytes each).
-        let from = v.columns[2] as usize + (block.wrapping_mul(Z_BLOCK / K).wrapping_mul(cw)) as usize;
+        // Compute in `u64`/`usize` so `block * 128 * cw` cannot wrap `u32` into a valid low offset.
+        let from64 = u64::from(v.columns[2])
+            .saturating_add(u64::from(block).saturating_mul(u64::from(Z_BLOCK / K)).saturating_mul(cw));
         let (at, len) = (ckpt_at as usize, ckpt_len as usize);
+        if !crate::TRUST_MAPPED && from64.saturating_add(len as u64) > t.len() as u64 {
+            return false;
+        }
+        let from = from64 as usize;
         dst[at..at + len].copy_from_slice(&t[from..from + len]);
         // Its pieces, one a turn: the piece index's start, length and kind (a repeat's, the piece it names).
-        let pieces = blocks.wrapping_mul(PIECES);
+        let pieces64 = u64::from(blocks).saturating_mul(u64::from(PIECES));
+        if !crate::TRUST_MAPPED && (u64::from(v.columns[0]).saturating_add(pieces64.saturating_mul(9)) > t.len() as u64) {
+            return false;
+        }
+        let pieces = pieces64 as u32;
         let starts = v.columns[0];
-        let lens = starts.wrapping_add(pieces.wrapping_mul(4));
-        let kinds = lens.wrapping_add(pieces.wrapping_mul(4));
+        let lens = (u64::from(starts) + pieces64 * 4) as u32;
+        let kinds = (u64::from(starts) + pieces64 * 8) as u32;
         let payload = v.stride;
         for q in 0..PIECES as usize {
             let j = block.wrapping_mul(PIECES).wrapping_add(q as u32);
             let kind = u8_at(t, kinds, j) as u8;
             // A repeat names a piece of the tape that is none (checked where the tape is read in): else itself.
             let k = if kind == z::REPEAT {
-                let named = u32_at(t, payload, u32_at(t, starts, j.wrapping_mul(4)));
-                if named < pieces { named } else { j }
+                let s0 = u32_at(t, starts, j.wrapping_mul(4));
+                if !crate::TRUST_MAPPED && (payload as usize).saturating_add(s0 as usize).saturating_add(4) > t.len() {
+                    j
+                } else {
+                    let named = u32_at(t, payload, s0);
+                    if named < pieces { named } else { j }
+                }
             } else {
                 j
             };
             let kind = u8_at(t, kinds, k) as u8;
             let start = u32_at(t, starts, k.wrapping_mul(4));
             let len = u32_at(t, lens, k.wrapping_mul(4));
-            let src = payload.wrapping_add(start) as usize;
+            let src = (payload as usize).saturating_add(start as usize);
             // Where it decodes: its column (`nb * C[q]`) to its side part's end.
             let (to, to_end) = (nb.wrapping_mul(c[q]) as usize, ends[q].wrapping_add(side[q]) as usize);
             let want = to_end.saturating_sub(to);
+            if !crate::TRUST_MAPPED && src.saturating_add(len as usize) > t.len() {
+                dst[to..to + want].fill(0);
+                continue;
+            }
             if kind == z::LZ4 {
-                lz4(t, src, src + len as usize, &mut dst[to..], want);
+                let wrote = lz4(t, src, src + len as usize, &mut dst[to..], want);
+                if !crate::TRUST_MAPPED && wrote < want {
+                    dst[to + wrote..to + want].fill(0);
+                }
             } else {
                 let n = (len as usize).min(want);
                 dst[to..to + n].copy_from_slice(&t[src..src + n]);
+                if !crate::TRUST_MAPPED && n < want {
+                    dst[to + n..to + want].fill(0);
+                }
             }
         }
         true
@@ -716,7 +847,8 @@ pub mod f17 {
             let (s, i) = (self.s, self.i);
             self.i += 1;
             let v = s.v;
-            let byte = u32::from(s.t[v.columns[2] as usize + i as usize]);
+            let code_at = (v.columns[2] as usize).saturating_add(i as usize);
+            let byte = if !crate::TRUST_MAPPED && code_at >= s.t.len() { 0 } else { u32::from(s.t[code_at]) };
             let code = if byte < v.cut {
                 byte
             } else {
@@ -734,7 +866,8 @@ pub mod f17 {
                 let b = g[s.at(GAPS) + r];
                 self.stated.wrapping_add(if b != ESCAPE { u32::from(b) } else { s.side_next(SIDE_GAPS, i, &mut self.cursors[2]) })
             };
-            Some((code, i + size, self.stated.min(v.source_len)))
+            let end = if crate::TRUST_MAPPED { i.wrapping_add(size) } else { i.saturating_add(size).min(v.nodes) };
+            Some((code, end, self.stated.min(v.source_len)))
         }
     }
 
@@ -781,11 +914,21 @@ pub mod f17 {
         #[inline]
         fn load(&mut self) {
             let s = self.s;
+            if !crate::TRUST_MAPPED && (s.v.stride == 0 || s.v.stride > GROUP_NO_PLACES) {
+                self.at = self.to;
+                self.lanes = 0;
+                return;
+            }
             let (g, r) = s.group(self.at);
-            let gb = self.at - r as u32;
-            let hi = (self.to - gb).min(s.v.stride);
+            let gb = self.at.saturating_sub(r as u32);
+            let hi = (self.to.saturating_sub(gb)).min(s.v.stride);
+            if !crate::TRUST_MAPPED && hi <= r as u32 {
+                self.at = self.to;
+                self.lanes = 0;
+                return;
+            }
             let sizes = B16::load(g, s.at(SIZES));
-            let codes = B16::load_within(s.t, s.v.columns[2] as usize + gb as usize);
+            let codes = B16::load_within(s.t, (s.v.columns[2] as usize).saturating_add(gb as usize));
             let leaves = !sizes.ge(2) & codes.in_set(&self.pass);
             let mut lanes = span(r as u32, hi) & !leaves;
             if self.at == self.first {
@@ -801,7 +944,7 @@ pub mod f17 {
             } else {
                 self.escaped_starts(g, gb, hi, first);
             }
-            (self.gb, self.at, self.lanes, self.codes, self.sizes) = (gb, gb + hi, lanes, codes.lanes(), sizes.lanes());
+            (self.gb, self.at, self.lanes, self.codes, self.sizes) = (gb, gb.saturating_add(hi), lanes, codes.lanes(), sizes.lanes());
             (self.lengths, self.steps) = (B16::load(g, s.at(LENGTHS)).lanes(), s.lanes(g, STEPS).0.lanes());
         }
 
@@ -858,11 +1001,15 @@ pub mod f17 {
                 (i, b)
             } else {
                 let back = usize::from(b - (STEP_SAME - 1));
-                (i - back as u32, self.steps[k - back + shift])
+                if back > k {
+                    (i, 0)
+                } else {
+                    (i - back as u32, self.steps[k - back + shift])
+                }
             };
             let step = if b != ESCAPE { u32::from(b) } else { s.side_next(SIDE_STEPS, j, &mut self.cursors[4]) };
             let parent = if step == 0 || step > j { NONE } else { j - step };
-            Some(Read { id: i, code, end: i + size, start, stop, parent })
+            Some(Read { id: i, code, end: i.saturating_add(size).min(v.nodes), start, stop, parent })
         }
     }
 
@@ -871,18 +1018,43 @@ pub mod f17 {
         u32::from_le_bytes(t[at..at + 4].try_into().unwrap())
     }
 
+    static ZERO_LINE: [u8; LINE] = [0; LINE];
+
     impl<'a> S<'a> {
         /// Node `i`'s group's bytes and its place in it.
         #[inline(always)]
         pub fn group(&self, i: u32) -> (&'a [u8; LINE], usize) {
             let g = ((u64::from(i) * u64::from(self.v.side[0])) >> 35) as u32;
-            let at = self.v.columns[0] as usize + g as usize * LINE;
+            let at = (self.v.columns[0] as usize).saturating_add((g as usize).saturating_mul(LINE));
+            if !crate::TRUST_MAPPED {
+                let stride = self.v.stride;
+                if stride == 0 || stride > GROUP_NO_PLACES {
+                    return (&ZERO_LINE, 0);
+                }
+                let Some(end) = at.checked_add(LINE) else {
+                    return (&ZERO_LINE, 0);
+                };
+                if end > self.t.len() {
+                    return (&ZERO_LINE, 0);
+                }
+                let Some(first) = g.checked_mul(stride) else {
+                    return (&ZERO_LINE, 0);
+                };
+                let Some(r) = i.checked_sub(first) else {
+                    return (&ZERO_LINE, 0);
+                };
+                if r >= stride {
+                    return (&ZERO_LINE, 0);
+                }
+                return (self.t[at..end].try_into().unwrap(), r as usize);
+            }
             (self.t[at..at + LINE].try_into().unwrap(), (i - g * self.v.stride) as usize)
         }
         /// Field `f`'s offset in this tape's groups.
         #[inline(always)]
         fn at(&self, f: usize) -> usize {
-            field_at(f, self.v.stride)
+            let stride = if crate::TRUST_MAPPED { self.v.stride } else { self.v.stride.min(GROUP_NO_PLACES) };
+            field_at(f, stride)
         }
 
         /// Nodes `from..to` read in order (`Walk`).
@@ -926,11 +1098,20 @@ pub mod f17 {
         fn side_cursor(&self, f: usize, i: u32) -> u32 {
             let t = self.t;
             let table = self.v.columns[1] as usize + 8 * f;
+            if !crate::TRUST_MAPPED && table.saturating_add(8) > t.len() {
+                return 0;
+            }
             let (starts, entries) = (u32le(t, table) as usize, u32le(t, table + 4) as usize);
             let b = (i / SIDE_BLOCK) as usize;
+            if !crate::TRUST_MAPPED && starts.saturating_add(4 * b).saturating_add(8) > t.len() {
+                return 0;
+            }
             let (mut lo, mut hi) = (u32le(t, starts + 4 * b) as usize, u32le(t, starts + 4 * b + 4) as usize);
+            if !crate::TRUST_MAPPED && (lo >= hi || entries.saturating_add(hi.saturating_mul(8)) > t.len()) {
+                return 0;
+            }
             while lo < hi {
-                let mid = (lo + hi) / 2;
+                let mid = lo + (hi - lo) / 2;
                 if u32le(t, entries + 8 * mid) < i { lo = mid + 1 } else { hi = mid }
             }
             lo as u32
@@ -942,9 +1123,24 @@ pub mod f17 {
         fn side_next(&self, f: usize, i: u32, cursor: &mut u32) -> u32 {
             let t = self.t;
             let table = self.v.columns[1] as usize + 8 * f;
+            if !crate::TRUST_MAPPED && table.saturating_add(8) > t.len() {
+                return 0;
+            }
             let (starts, entries) = (u32le(t, table) as usize, u32le(t, table + 4) as usize);
             let b = (i / SIDE_BLOCK) as usize;
+            if !crate::TRUST_MAPPED && starts.saturating_add(4 * b).saturating_add(8) > t.len() {
+                return 0;
+            }
             let (first, end) = (u32le(t, starts + 4 * b), u32le(t, starts + 4 * b + 4));
+            if !crate::TRUST_MAPPED && (first > end || entries.saturating_add((end as usize).saturating_mul(8)) > t.len()) {
+                return 0;
+            }
+            // A valid side block covers at most `SIDE_BLOCK` nodes; an adversarially mutated
+            // `starts` range wider than that falls back to O(log N) binary search (`side`) so
+            // repeated calls cannot do quadratic linear scans.
+            if !crate::TRUST_MAPPED && end - first > SIDE_BLOCK {
+                return self.side(f, i);
+            }
             let mut c = (*cursor).max(first);
             while c < end && u32le(t, entries + 8 * c as usize) < i {
                 c += 1;
@@ -978,14 +1174,23 @@ pub mod f17 {
         fn side_find(&self, f: usize, i: u32) -> (bool, u32) {
             let t = self.t;
             let table = self.v.columns[1] as usize + 8 * f;
+            if !crate::TRUST_MAPPED && table.saturating_add(8) > t.len() {
+                return (false, 0);
+            }
             let (starts, entries) = (u32le(t, table) as usize, u32le(t, table + 4) as usize);
             let b = (i / SIDE_BLOCK) as usize;
+            if !crate::TRUST_MAPPED && starts.saturating_add(4 * b).saturating_add(8) > t.len() {
+                return (false, 0);
+            }
             let (mut lo, mut hi) = (u32le(t, starts + 4 * b) as usize, u32le(t, starts + 4 * b + 4) as usize);
+            let end = hi;
+            if !crate::TRUST_MAPPED && (lo >= hi || entries.saturating_add(hi.saturating_mul(8)) > t.len()) {
+                return (false, 0);
+            }
             while lo < hi {
-                let mid = (lo + hi) / 2;
+                let mid = lo + (hi - lo) / 2;
                 if u32le(t, entries + 8 * mid) < i { lo = mid + 1 } else { hi = mid }
             }
-            let end = u32le(t, starts + 4 * b + 4) as usize;
             if lo < end && u32le(t, entries + 8 * lo) == i { (true, u32le(t, entries + 8 * lo + 4)) } else { (false, 0) }
         }
 
@@ -999,7 +1204,10 @@ pub mod f17 {
             }
             let g = i / LINE_GROUP;
             let k = (i - g * LINE_GROUP) as usize;
-            let at = base + g as usize * LINE;
+            let at = base.checked_add((g as usize).checked_mul(LINE)?)?;
+            if !crate::TRUST_MAPPED && at.checked_add(LINE).is_none_or(|e| e > self.t.len()) {
+                return None;
+            }
             let line: &[u8; LINE] = self.t[at..at + LINE].try_into().unwrap();
             let from = u32::from_le_bytes(line[..4].try_into().unwrap());
             // Steps 1..=k lie at bytes `LINE_STEPS + 1..=LINE_STEPS + k` inside the 64-byte line:
@@ -1025,9 +1233,14 @@ pub mod f17 {
             }
             let g = i / LINE_GROUP;
             let k = (i - g * LINE_GROUP) as usize;
-            let ends = u32::from(self.t[base + g as usize * LINE + LINE_ENDS + k / 4] >> (2 * (k % 4)) & 3);
-            let line = self.line(i + self.size(i) - 1)?;
-            Some(line + if ends < 3 { ends } else { self.side(SIDE_ENDS, i) })
+            let at = base.checked_add((g as usize).checked_mul(LINE)?)?.checked_add(LINE_ENDS + k / 4)?;
+            if !crate::TRUST_MAPPED && at >= self.t.len() {
+                return None;
+            }
+            let ends = u32::from(self.t[at] >> (2 * (k % 4)) & 3);
+            let last = i.saturating_add(self.size(i) - 1).min(self.v.nodes.saturating_sub(1));
+            let line = self.line(last)?;
+            Some(line.wrapping_add(if ends < 3 { ends } else { self.side(SIDE_ENDS, i) }))
         }
 
         /// Node `i`'s byte at field `at`, its escape's value from side list `f`.
@@ -1041,7 +1254,11 @@ pub mod f17 {
         /// The node's code's number (`f16::number`).
         #[inline]
         pub fn number(&self, i: u32) -> u32 {
-            let byte = u32::from(self.t[self.v.columns[2] as usize + i as usize]);
+            let at = (self.v.columns[2] as usize).saturating_add(i as usize);
+            if !crate::TRUST_MAPPED && at >= self.t.len() {
+                return 0;
+            }
+            let byte = u32::from(self.t[at]);
             let v = self.v;
             if byte < v.cut {
                 return byte;
@@ -1115,7 +1332,7 @@ pub mod f17 {
         /// (`columns[3]`), else `None`.
         #[inline]
         pub fn place(&self, i: u32) -> Option<u32> {
-            if self.v.columns[3] == 0 {
+            if self.v.columns[3] == 0 || (!crate::TRUST_MAPPED && self.v.stride > GROUP) {
                 return None;
             }
             let (g, r) = self.group(i);
@@ -1134,8 +1351,15 @@ pub mod f17 {
             if p == ESCAPE {
                 return self.side(SIDE_PLACES, i);
             }
-            let back = u32::from(g[self.at(STEPS) + r] - (STEP_SAME - 1));
-            self.cell(PLACES, SIDE_PLACES, i - back) + u32::from(p - STEP_SAME)
+            let sb = g[self.at(STEPS) + r];
+            if sb < STEP_SAME || sb == ESCAPE {
+                return 0;
+            }
+            let back = usize::from(sb - (STEP_SAME - 1));
+            if back > r || back as u32 > i {
+                return 0;
+            }
+            self.cell(PLACES, SIDE_PLACES, i - back as u32).wrapping_add(u32::from(p - STEP_SAME))
         }
 
         /// The node's parent, or `NONE` at the root: its step back, in its own group. A step that would not move back
@@ -1162,12 +1386,18 @@ pub mod f17 {
         #[inline]
         pub fn parents(&self, from: u32, to: u32, mut f: impl FnMut(u32, u32)) {
             let gs = self.v.stride;
+            if !crate::TRUST_MAPPED && (gs == 0 || gs > GROUP_NO_PLACES) {
+                return;
+            }
             let mut i = from;
             while i < to {
                 let (g, r) = self.group(i);
                 let r = r as u32;
-                let gb = i - r;
-                let hi = (to - gb).min(gs);
+                let gb = i.saturating_sub(r);
+                let hi = (to.saturating_sub(gb)).min(gs);
+                if !crate::TRUST_MAPPED && hi <= r {
+                    break;
+                }
                 let (v, sh) = self.lanes(g, STEPS);
                 if (v.ge(STEP_SAME) >> sh) & span(r, hi) == 0 {
                     let steps = &g[self.at(STEPS)..];
@@ -1180,7 +1410,11 @@ pub mod f17 {
                         f(gb + k, self.parent(gb + k));
                     }
                 }
-                i = gb + hi;
+                let next = gb.saturating_add(hi);
+                if !crate::TRUST_MAPPED && next <= i {
+                    break;
+                }
+                i = next;
             }
         }
 
@@ -1190,11 +1424,17 @@ pub mod f17 {
         fn step_far(&self, i: u32, g: &[u8; LINE], r: usize) -> (u32, u32) {
             let b = g[self.at(STEPS) + r];
             let (j, b) = if b != ESCAPE {
-                let back = b - (STEP_SAME - 1);
-                (i - u32::from(back), g[self.at(STEPS) + r - usize::from(back)])
+                let back = usize::from(b - (STEP_SAME - 1));
+                if back > r || back as u32 > i {
+                    return (i, 0);
+                }
+                (i - back as u32, g[self.at(STEPS) + r - back])
             } else {
                 (i, b)
             };
+            if b >= STEP_SAME && b != ESCAPE {
+                return (i, 0);
+            }
             (j, if b != ESCAPE { u32::from(b) } else { self.side(SIDE_STEPS, j) })
         }
     }
@@ -1210,7 +1450,10 @@ pub mod presence {
     /// rounded up to 16, counted from the presence (a view's presence counts from its batch's block, not its home), as
     /// `<ukl/reads/aux_index_tape.h>`'s `ukl_aux_in_home` finds it.
     pub fn aux_at(at: usize, end: usize) -> usize {
-        at + (end - at).next_multiple_of(16)
+        end.saturating_sub(at)
+            .checked_next_multiple_of(16)
+            .and_then(|d| at.checked_add(d))
+            .unwrap_or(usize::MAX)
     }
 }
 
@@ -1222,6 +1465,9 @@ pub fn has_kind(t: &[u8], v: &TapeView, block: u32, kind: u32) -> u32 {
     if at == 0 {
         return 1;
     }
+    if !crate::TRUST_MAPPED && (at as usize).saturating_add(16) > t.len() {
+        return 0;
+    }
     let kinds = u32_at(t, at, 0);
     let word = kind >> 6;
     if word >= kinds {
@@ -1231,8 +1477,17 @@ pub fn has_kind(t: &[u8], v: &TapeView, block: u32, kind: u32) -> u32 {
     // The block's presence follows the document's; `NONE` + 1 is the document's (0).
     let next = block.wrapping_add(1);
     let index = if next < count { next } else { 0 };
-    let k = index.wrapping_mul(kinds.wrapping_add(fields)).wrapping_add(word).wrapping_shl(3).wrapping_add(16);
-    ((word_at(t, at, k) >> (kind & 63)) & 1) as u32
+    let k64 = (u64::from(index)
+        .saturating_mul(u64::from(kinds) + u64::from(fields))
+        .saturating_add(u64::from(word)))
+        .saturating_mul(8)
+        .saturating_add(16);
+    if !crate::TRUST_MAPPED
+        && (k64 > u64::from(u32::MAX) || u64::from(at).saturating_add(k64).saturating_add(8) > t.len() as u64)
+    {
+        return 0;
+    }
+    ((word_at(t, at, k64 as u32) >> (kind & 63)) & 1) as u32
 }
 
 /// Named node `node`'s place among its parent's named children (decision 0656 step 4), past comments or not
@@ -1254,17 +1509,38 @@ pub fn place(t: &[u8], v: &TapeView, node: u32, past_comments: bool, parent: imp
     }
     // The index after the presence, its bytes rounded up to 16 (`f16::presence::aux_at`, `ukl_aux_in_home`).
     let field = |k: u32| u32_at(t, presence, k);
-    let len = (field(0).wrapping_add(field(4)).wrapping_mul(field(8)) << 3).wrapping_add(field(12) << 2);
-    let aux = presence.wrapping_add(len.wrapping_add(16 + 15) & !15);
+    let len = (u64::from(field(0)) + u64::from(field(4)))
+        .saturating_mul(u64::from(field(8)))
+        .saturating_mul(8)
+        .saturating_add(u64::from(field(12)) * 4);
+    let aux64 = u64::from(presence).saturating_add((len.saturating_add(16 + 15)) & !15);
+    if aux64.saturating_add(32) > t.len() as u64 {
+        return NONE;
+    }
+    let aux = aux64 as u32;
+    if u32_at(t, aux, 0) != crate::aux::MAGIC {
+        return NONE;
+    }
     // Section `kind`'s offset from the index (0: none of its version), its directory searched (`aux_section`).
+    let sec_count = u32_at(t, aux, 4) >> 16;
     let section = |kind: u16, version: u16| {
         let want = u32::from(kind) | u32::from(version) << 16;
-        (0..u32_at(t, aux, 4) >> 16).map(|e| 32 + 16 * e).find(|&d| u32_at(t, aux, d) == want).map_or(0, |d| u32_at(t, aux, d + 8))
+        (0..sec_count)
+            .map(|e| 32 + 16 * e)
+            .take_while(|&d| (aux as usize).saturating_add(d as usize).saturating_add(16) <= t.len())
+            .find(|&d| u32_at(t, aux, d) == want)
+            .map_or(0, |d| u32_at(t, aux, d + 8))
     };
     let (sib, named) = (section(SIBLINGS, SIBLINGS_VERSION), section(NAMED, NAMED_VERSION));
     let comments = if past_comments { section(COMMENTS, COMMENTS_VERSION) } else { 0 };
+    let avail_at = |off: u32| t.len().saturating_sub((aux as usize).saturating_add(off as usize));
     let sibs = aux.wrapping_add(sib);
-    let n = if sib != 0 { u32_at(t, sibs, 0) } else { 0 };
+    let n = if sib != 0 && avail_at(sib) >= 16 {
+        let raw = u32_at(t, sibs, 0);
+        if crate::TRUST_MAPPED { raw } else { raw.min(((avail_at(sib) - 16) / 8).min(u32::MAX as usize) as u32) }
+    } else {
+        0
+    };
     // Entry `i`'s parent (`k` 0) or node (`k` 4).
     let pair = |i: u32, k: u32| u32_at(t, sibs, 16 + 8 * i + k);
     let lower_bound = |mut lo: u32, mut hi: u32, below: &dyn Fn(u32) -> bool| {
@@ -1275,26 +1551,42 @@ pub fn place(t: &[u8], v: &TapeView, node: u32, past_comments: bool, parent: imp
         lo
     };
     let first = lower_bound(0, n, &|m| pair(m, 0) < p);
-    let past = lower_bound(first, n, &|m| pair(m, 0) < p + 1);
+    let past = lower_bound(first, n, &|m| pair(m, 0) < p.saturating_add(1));
     let lo = lower_bound(first, past, &|m| pair(m, 4) <= node);
     let found = lo != first;
     let from = if found { pair(lo - 1, 4) } else { p + 1 };
     let mut i = (lo - first).wrapping_mul(K);
-    if past_comments && found {
+    if past_comments && found && comments != 0 && avail_at(comments) >= 16 {
         let base = aux.wrapping_add(comments);
-        i = i.wrapping_sub(u32_at(t, base, ((lo - 1) << 2).wrapping_add(u32_at(t, base, 8))));
+        let counts_off = u32_at(t, base, 8) as usize;
+        let idx = (lo - 1) as usize;
+        if lo - 1 < u32_at(t, base, 4)
+            && (crate::TRUST_MAPPED || counts_off.saturating_add(idx.saturating_mul(4)).saturating_add(4) <= avail_at(comments))
+        {
+            i = i.wrapping_sub(u32_at(t, base, ((lo - 1) << 2).wrapping_add(counts_off as u32)));
+        }
     }
     // Code `code`'s bit in the code bitmap of the section at `sec` (0 where it is missing or the code past it).
     let bit = |sec: u32, code: u32| {
+        if sec == 0 || avail_at(sec) < 16 {
+            return false;
+        }
         let base = aux.wrapping_add(sec);
         let word = code >> 6;
-        sec != 0 && word < u32_at(t, base, 0) && (word_at(t, base, 16 + 8 * word) >> (code & 63)) & 1 != 0
+        let words = u32_at(t, base, 0);
+        let max_words = if crate::TRUST_MAPPED { words } else { words.min(((avail_at(sec) - 16) / 8).min(u32::MAX as usize) as u32) };
+        word < max_words && (word_at(t, base, 16 + 8 * word) >> (code & 63)) & 1 != 0
     };
     let mut c = from;
-    while c < node {
+    let target = node.min(v.nodes);
+    while c < target {
         let code = number(c);
         i += u32::from(bit(named, code) && !(past_comments && bit(comments, code)));
-        c = end_of(c);
+        let next = end_of(c);
+        if next <= c {
+            break;
+        }
+        c = next;
     }
     i
 }
@@ -1313,7 +1605,7 @@ pub fn lz4(t: &[u8], from: usize, to: usize, dst: &mut [u8], len: usize) -> usiz
             while *s < to {
                 let b = t[*s];
                 *s += 1;
-                n = n.wrapping_add(u32::from(b));
+                n = n.saturating_add(u32::from(b));
                 if b != 255 {
                     break;
                 }
@@ -1326,21 +1618,22 @@ pub fn lz4(t: &[u8], from: usize, to: usize, dst: &mut [u8], len: usize) -> usiz
         let token = t[s];
         s += 1;
         let lit = length(token >> 4, &mut s);
-        if d + lit > len || s + lit > to {
+        if lit > len - d || lit > to - s {
             return d;
         }
         dst[d..d + lit].copy_from_slice(&t[s..s + lit]);
         (s, d) = (s + lit, d + lit);
         // A match's two offset bytes, else the block's last literals ended it.
-        if s + 2 > to {
+        if to - s < 2 {
             return d;
         }
         let off = usize::from(u16::from_le_bytes([t[s], t[s + 1]]));
         s += 2;
-        let m = length(token & 15, &mut s) + 4;
-        if off == 0 || off > d || d + m > len {
+        let raw_m = length(token & 15, &mut s);
+        if off == 0 || off > d || len - d < 4 || raw_m > len - d - 4 {
             return d;
         }
+        let m = raw_m + 4;
         if off >= m {
             dst.copy_within(d - off..d - off + m, d);
         } else {

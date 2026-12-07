@@ -84,7 +84,8 @@ pub struct AuxIndex<'a> {
 }
 
 impl<'a> AuxIndex<'a> {
-    /// The auxiliary index `b` holds, its header and directory checked.
+    /// The auxiliary index `b` holds, its header and directory checked (O(1); section internals are bounds-checked
+    /// with hoisted bounds at read time so concurrent/TOCTOU mutation cannot bypass them).
     pub fn read(b: &'a [u8]) -> Result<Self, String> {
         if b.len() < HEADER || u32_at(b, 0) != MAGIC {
             return Err("no auxiliary index".into());
@@ -93,14 +94,17 @@ impl<'a> AuxIndex<'a> {
             return Err(format!("an auxiliary index of version {}, not {VERSION}", u16_at(b, 4)));
         }
         let count = u16_at(b, 6) as usize;
-        if b.len() < HEADER + ENTRY * count {
+        let dir_end = HEADER.checked_add(ENTRY.checked_mul(count).ok_or("auxiliary index directory overflow")?).ok_or("auxiliary index directory overflow")?;
+        if b.len() < dir_end {
             return Err("an auxiliary index's directory past its bytes".into());
         }
         let mut at = [0u32; 9];
         for e in 0..count {
             let d = HEADER + ENTRY * e;
             let (kind, version, off, len) = (u16_at(b, d), u16_at(b, d + 2), u32_at(b, d + 8), u32_at(b, d + 12));
-            if !(off as usize).is_multiple_of(16) || off as usize + len as usize > b.len() || len < 16 {
+            let (off_u, len_u) = (off as usize, len as usize);
+            let end = off_u.checked_add(len_u).ok_or_else(|| format!("section {kind}'s bytes overflow"))?;
+            if off_u < dir_end || !off_u.is_multiple_of(16) || end > b.len() || len_u < 16 {
                 return Err(format!("section {kind}'s bytes {off}+{len} out of the auxiliary index's {}", b.len()));
             }
             match Kind::ALL.iter().find(|k| **k as u16 == kind) {
@@ -131,7 +135,8 @@ impl<'a> AuxIndex<'a> {
         let count = u16_at(self.b, 6) as usize;
         (0..count).fold((HEADER + ENTRY * count).next_multiple_of(16), |end, e| {
             let d = HEADER + ENTRY * e;
-            end.max((u32_at(self.b, d + 8) as usize + u32_at(self.b, d + 12) as usize).next_multiple_of(16))
+            let sec_end = (u32_at(self.b, d + 8) as usize).saturating_add(u32_at(self.b, d + 12) as usize);
+            end.max(sec_end.checked_next_multiple_of(16).unwrap_or(self.b.len()))
         })
     }
     pub fn nodes(&self) -> u32 {
@@ -157,6 +162,12 @@ impl<'a> AuxIndex<'a> {
         self.at[k as usize] as usize
     }
 
+    /// Available bytes from section `k`'s start to the end of the index slice (immutable slice length).
+    #[inline(always)]
+    fn avail(&self, k: Kind) -> usize {
+        self.b.len().saturating_sub(self.sec(k))
+    }
+
     // LEAVES.
 
     /// Whether `node` is a leaf.
@@ -170,16 +181,25 @@ impl<'a> AuxIndex<'a> {
         }
         let s = self.sec(Kind::Leaves);
         let (b, bit) = ((node / BLOCK) as usize, node % BLOCK);
+        let bases_off = self.hw(Kind::Leaves, 1) as usize;
+        if !crate::TRUST_MAPPED {
+            let avail = self.avail(Kind::Leaves);
+            let words_end = 16usize.saturating_add(32usize.saturating_mul(b.saturating_add(1)));
+            let base_end = bases_off.saturating_add(4usize.saturating_mul(b.saturating_add(1)));
+            if words_end > avail || base_end > avail {
+                return NONE;
+            }
+        }
         let words = s + 16 + 32 * b;
         let w = u64_at(self.b, words + 8 * (bit / 64) as usize);
         if (w >> (bit % 64)) & 1 == 0 {
             return NONE;
         }
-        let mut r = u32_at(self.b, s + self.hw(Kind::Leaves, 1) as usize + 4 * b);
+        let mut r = u32_at(self.b, s + bases_off + 4 * b);
         for k in 0..(bit / 64) as usize {
-            r += u64_at(self.b, words + 8 * k).count_ones();
+            r = r.wrapping_add(u64_at(self.b, words + 8 * k).count_ones());
         }
-        r + (w & ((1u64 << (bit % 64)) - 1)).count_ones()
+        r.wrapping_add((w & ((1u64 << (bit % 64)) - 1)).count_ones())
     }
     /// The node of leaf `rank`, or `NONE`.
     pub fn leaf_node(&self, rank: u32) -> u32 {
@@ -187,19 +207,40 @@ impl<'a> AuxIndex<'a> {
             return NONE;
         }
         let s = self.sec(Kind::Leaves);
-        let (blocks, bases) = (self.hw(Kind::Leaves, 0), s + self.hw(Kind::Leaves, 1) as usize);
+        let (mut blocks, bases_off) = (self.hw(Kind::Leaves, 0), self.hw(Kind::Leaves, 1) as usize);
+        if !crate::TRUST_MAPPED {
+            let avail = self.avail(Kind::Leaves);
+            if bases_off >= avail || avail < 16 {
+                return NONE;
+            }
+            let max_by_words = (avail - 16) / 32;
+            let max_by_bases = (avail - bases_off) / 4;
+            blocks = blocks.min(max_by_words.min(max_by_bases).min(u32::MAX as usize) as u32);
+        }
+        if blocks == 0 {
+            return NONE;
+        }
+        let bases = s + bases_off;
         // The last block whose leaves before it are at most `rank`.
         let (mut lo, mut hi) = (0u32, blocks);
         while hi - lo > 1 {
-            let mid = (lo + hi) / 2;
+            let mid = lo + (hi - lo) / 2;
             if u32_at(self.b, bases + 4 * mid as usize) <= rank { lo = mid } else { hi = mid }
         }
-        let mut r = rank - u32_at(self.b, bases + 4 * lo as usize);
+        let base = u32_at(self.b, bases + 4 * lo as usize);
+        if rank < base {
+            return NONE;
+        }
+        let mut r = rank - base;
         for k in 0..4u32 {
             let w = u64_at(self.b, s + 16 + 32 * lo as usize + 8 * k as usize);
             let c = w.count_ones();
             if r < c {
-                return lo * BLOCK + 64 * k + select64(w, r);
+                return lo
+                    .checked_mul(BLOCK)
+                    .and_then(|x| x.checked_add(64 * k))
+                    .and_then(|x| x.checked_add(select64(w, r)))
+                    .unwrap_or(NONE);
             }
             r -= c;
         }
@@ -214,15 +255,33 @@ impl<'a> AuxIndex<'a> {
             return NONE;
         }
         let s = self.sec(Kind::Names);
+        let avail = self.avail(Kind::Names);
+        if !crate::TRUST_MAPPED && 16usize.saturating_add(leaf as usize) >= avail {
+            return NONE;
+        }
         let x = self.b[s + 16 + leaf as usize];
         if x != ESCAPE {
             return u32::from(x);
         }
-        let (bases, escapes) = (s + self.hw(Kind::Names, 1) as usize, s + self.hw(Kind::Names, 2) as usize);
+        let (bases_off, escapes_off) = (self.hw(Kind::Names, 1) as usize, self.hw(Kind::Names, 2) as usize);
         let c = (leaf / CHUNK) as usize;
+        if !crate::TRUST_MAPPED && bases_off.saturating_add(4 * c).saturating_add(8) > avail {
+            return NONE;
+        }
+        let (bases, escapes) = (s + bases_off, s + escapes_off);
         let (mut lo, mut hi) = (u32_at(self.b, bases + 4 * c), u32_at(self.b, bases + 4 * c + 4));
+        if !crate::TRUST_MAPPED {
+            if escapes_off > avail {
+                return NONE;
+            }
+            let max_esc = ((avail - escapes_off) / 8).min(u32::MAX as usize) as u32;
+            hi = hi.min(max_esc);
+            if lo >= hi {
+                return NONE;
+            }
+        }
         while lo < hi {
-            let mid = (lo + hi) / 2;
+            let mid = lo + (hi - lo) / 2;
             let l = u32_at(self.b, escapes + 8 * mid as usize);
             if l == leaf {
                 return u32_at(self.b, escapes + 8 * mid as usize + 4);
@@ -243,20 +302,39 @@ impl<'a> AuxIndex<'a> {
         if !self.has(Kind::Vocab) || term >= self.terms() {
             return None;
         }
-        let e = self.sec(Kind::Vocab) + self.hw(Kind::Vocab, 1) as usize + 16 * term as usize;
+        let entries_off = self.hw(Kind::Vocab, 1) as usize;
+        let off = entries_off.checked_add((term as usize).checked_mul(16)?)?;
+        if !crate::TRUST_MAPPED && off.checked_add(16).is_none_or(|end| end > self.avail(Kind::Vocab)) {
+            return None;
+        }
+        let e = self.sec(Kind::Vocab) + off;
         Some((u64_at(self.b, e), u32_at(self.b, e + 8), u32_at(self.b, e + 12)))
     }
     /// Term `term`'s text, in `source`.
     pub fn term_text<'s>(&self, term: u32, source: &'s [u8]) -> Option<&'s [u8]> {
-        self.term(term).and_then(|(_, s, l)| source.get(s as usize..(s + l) as usize))
+        self.term(term).and_then(|(_, s, l)| {
+            let end = s.checked_add(l)?;
+            source.get(s as usize..end as usize)
+        })
     }
     /// The first position, in hash order, whose term's hash is at least `h`.
     pub fn hash_lower_bound(&self, h: u64) -> u32 {
-        let (s, n) = (self.sec(Kind::Vocab), self.terms());
-        let by = s + self.hw(Kind::Vocab, 2) as usize;
+        if !self.has(Kind::Vocab) {
+            return 0;
+        }
+        let (s, mut n) = (self.sec(Kind::Vocab), self.terms());
+        let by_off = self.hw(Kind::Vocab, 2) as usize;
+        if !crate::TRUST_MAPPED {
+            let avail = self.avail(Kind::Vocab);
+            if by_off > avail {
+                return 0;
+            }
+            n = n.min(((avail - by_off) / 4).min(u32::MAX as usize) as u32);
+        }
+        let by = s + by_off;
         let (mut lo, mut hi) = (0u32, n);
         while lo < hi {
-            let mid = (lo + hi) / 2;
+            let mid = lo + (hi - lo) / 2;
             if self.term(u32_at(self.b, by + 4 * mid as usize)).map_or(u64::MAX, |t| t.0) < h { lo = mid + 1 } else { hi = mid }
         }
         lo
@@ -266,7 +344,12 @@ impl<'a> AuxIndex<'a> {
         if !self.has(Kind::Vocab) || k >= self.terms() {
             return NONE;
         }
-        u32_at(self.b, self.sec(Kind::Vocab) + self.hw(Kind::Vocab, 2) as usize + 4 * k as usize)
+        let by_off = self.hw(Kind::Vocab, 2) as usize;
+        let off = by_off.saturating_add(4usize.saturating_mul(k as usize));
+        if !crate::TRUST_MAPPED && off.saturating_add(4) > self.avail(Kind::Vocab) {
+            return NONE;
+        }
+        u32_at(self.b, self.sec(Kind::Vocab) + off)
     }
     /// The first term (in hash order) whose hash is `h`, or `NONE`: a lookup by a string's hash.
     pub fn term_by_hash(&self, h: u64) -> u32 {
@@ -301,7 +384,14 @@ impl<'a> AuxIndex<'a> {
     }
     /// The leaves whose term is `term`, in order.
     pub fn leaves_with_term(&self, term: u32) -> impl Iterator<Item = u32> + '_ {
-        let names: &[u8] = if self.has(Kind::Names) { &self.b[self.sec(Kind::Names) + 16..][..self.leaves() as usize] } else { &[] };
+        let names: &[u8] = if self.has(Kind::Names) {
+            let s = self.sec(Kind::Names) + 16;
+            let n = self.leaves() as usize;
+            let len = if crate::TRUST_MAPPED { n } else { n.min(self.b.len().saturating_sub(s)) };
+            self.b.get(s..s + len).unwrap_or(&[])
+        } else {
+            &[]
+        };
         let byte = term.min(u32::from(ESCAPE)) as u8;
         memchr::memchr_iter(byte, names).map(|l| l as u32).filter(move |&l| term < u32::from(ESCAPE) || self.term_of_leaf(l) == term)
     }
@@ -314,10 +404,26 @@ impl<'a> AuxIndex<'a> {
 
     /// Whether code `code` is named (false where it is past the table, or no NAMED).
     pub fn named(&self, code: u32) -> bool {
-        if !self.has(Kind::Named) || code / 64 >= self.hw(Kind::Named, 0) {
+        if !self.has(Kind::Named) {
             return false;
         }
-        (u64_at(self.b, self.sec(Kind::Named) + 16 + 8 * (code / 64) as usize) >> (code % 64)) & 1 != 0
+        let w = (code / 64) as usize;
+        let words = self.hw(Kind::Named, 0) as usize;
+        let max_words = if crate::TRUST_MAPPED { words } else { words.min(self.avail(Kind::Named).saturating_sub(16) / 8) };
+        if w >= max_words {
+            return false;
+        }
+        (u64_at(self.b, self.sec(Kind::Named) + 16 + 8 * w) >> (code % 64)) & 1 != 0
+    }
+
+    #[inline(always)]
+    fn sib_count(&self) -> u32 {
+        let n = self.hw(Kind::Siblings, 0);
+        if crate::TRUST_MAPPED {
+            n
+        } else {
+            n.min((self.avail(Kind::Siblings).saturating_sub(16) / 8).min(u32::MAX as usize) as u32)
+        }
     }
 
     /// The node of `parent`'s named child `K * k` (k ≥ 1), or `NONE`.
@@ -325,9 +431,12 @@ impl<'a> AuxIndex<'a> {
         if !self.has(Kind::Siblings) || k == 0 {
             return NONE;
         }
-        let first = self.family(parent);
-        let at = first + k - 1;
-        if at < self.hw(Kind::Siblings, 0) && self.pair(at).0 == parent { self.pair(at).1 } else { NONE }
+        let n = self.sib_count();
+        let first = self.family_in(parent, n);
+        let Some(at) = first.checked_add(k - 1) else {
+            return NONE;
+        };
+        if at < n && self.pair(at).0 == parent { self.pair(at).1 } else { NONE }
     }
     /// The last of `parent`'s every-K-th named children at or before `node`: `(k, its node)`, or `(0, NONE)` where none
     /// is (`node` is before the K-th, or no SIBLINGS).
@@ -342,20 +451,21 @@ impl<'a> AuxIndex<'a> {
         if !self.has(Kind::Siblings) {
             return None;
         }
-        let first = self.family(parent);
-        let (mut lo, mut hi) = (first, self.family(parent.saturating_add(1)));
+        let n = self.sib_count();
+        let first = self.family_in(parent, n);
+        let (mut lo, mut hi) = (first, self.family_in(parent.saturating_add(1), n));
         // The last entry of the family whose node is at most `node`.
         while lo < hi {
-            let mid = (lo + hi) / 2;
+            let mid = lo + (hi - lo) / 2;
             if self.pair(mid).1 <= node { lo = mid + 1 } else { hi = mid }
         }
         (lo != first).then(|| (lo - first, lo - 1))
     }
-    /// The first entry whose parent is at least `parent`.
-    fn family(&self, parent: u32) -> u32 {
-        let (mut lo, mut hi) = (0u32, self.hw(Kind::Siblings, 0));
+    /// The first entry whose parent is at least `parent`, bounded to `n` verified entries.
+    fn family_in(&self, parent: u32, n: u32) -> u32 {
+        let (mut lo, mut hi) = (0u32, n);
         while lo < hi {
-            let mid = (lo + hi) / 2;
+            let mid = lo + (hi - lo) / 2;
             if self.pair(mid).0 < parent { lo = mid + 1 } else { hi = mid }
         }
         lo
@@ -369,10 +479,16 @@ impl<'a> AuxIndex<'a> {
 
     /// Whether code `code` is a comment (false where it is past the table, or no COMMENTS).
     pub fn comment(&self, code: u32) -> bool {
-        if !self.has(Kind::Comments) || code / 64 >= self.hw(Kind::Comments, 0) {
+        if !self.has(Kind::Comments) {
             return false;
         }
-        (u64_at(self.b, self.sec(Kind::Comments) + 16 + 8 * (code / 64) as usize) >> (code % 64)) & 1 != 0
+        let w = (code / 64) as usize;
+        let words = self.hw(Kind::Comments, 0) as usize;
+        let max_words = if crate::TRUST_MAPPED { words } else { words.min(self.avail(Kind::Comments).saturating_sub(16) / 8) };
+        if w >= max_words {
+            return false;
+        }
+        (u64_at(self.b, self.sec(Kind::Comments) + 16 + 8 * w) >> (code % 64)) & 1 != 0
     }
     /// The comments among `parent`'s named children before its every-K-th named child at or before `node`: `(k, its
     /// node, the comments before it)`, or `None` where none is (`node` before the K-th, or no COMMENTS).
@@ -381,7 +497,13 @@ impl<'a> AuxIndex<'a> {
             return None;
         }
         let (k, e) = self.entry_at_or_before(parent, node)?;
-        let at = self.sec(Kind::Comments) + self.hw(Kind::Comments, 2) as usize + 4 * e as usize;
+        let counts_off = self.hw(Kind::Comments, 2) as usize;
+        let before_len = self.hw(Kind::Comments, 1);
+        let off = counts_off.checked_add((e as usize).checked_mul(4)?)?;
+        if e >= before_len || (!crate::TRUST_MAPPED && off.checked_add(4).is_none_or(|end| end > self.avail(Kind::Comments))) {
+            return None;
+        }
+        let at = self.sec(Kind::Comments) + off;
         Some((k, self.pair(e).1, u32_at(self.b, at)))
     }
 
@@ -392,10 +514,11 @@ impl<'a> AuxIndex<'a> {
         if !self.has(Kind::Counts) {
             return NONE;
         }
-        let (s, n) = (self.sec(Kind::Counts) + 16, self.hw(Kind::Counts, 0));
+        let n = self.distinct();
+        let s = self.sec(Kind::Counts) + 16;
         let (mut lo, mut hi) = (0u32, n);
         while lo < hi {
-            let mid = (lo + hi) / 2;
+            let mid = lo + (hi - lo) / 2;
             let c = u32_at(self.b, s + 8 * mid as usize);
             if c == code {
                 return u32_at(self.b, s + 8 * mid as usize + 4);
@@ -417,10 +540,21 @@ impl<'a> AuxIndex<'a> {
     }
     /// How many codes are present (0 without COUNTS).
     pub fn distinct(&self) -> u32 {
-        if self.has(Kind::Counts) { self.hw(Kind::Counts, 0) } else { 0 }
+        if !self.has(Kind::Counts) {
+            return 0;
+        }
+        let n = self.hw(Kind::Counts, 0);
+        if crate::TRUST_MAPPED {
+            n
+        } else {
+            n.min((self.avail(Kind::Counts).saturating_sub(16) / 8).min(u32::MAX as usize) as u32)
+        }
     }
     /// The `k`-th code present (by code) and its count; `k` below `distinct`.
     pub fn count_at(&self, k: u32) -> (u32, u32) {
+        if !crate::TRUST_MAPPED && k >= self.distinct() {
+            return (0, 0);
+        }
         let at = self.sec(Kind::Counts) + 16 + 8 * k as usize;
         (u32_at(self.b, at), u32_at(self.b, at + 4))
     }
@@ -431,13 +565,30 @@ impl<'a> AuxIndex<'a> {
             return None;
         }
         let s = self.sec(Kind::Rare);
-        let n = self.hw(Kind::Rare, 0);
+        let mut n = self.hw(Kind::Rare, 0);
+        let nodes_off = self.hw(Kind::Rare, 2) as usize;
+        let avail = self.avail(Kind::Rare);
+        if !crate::TRUST_MAPPED {
+            let max_entries = avail.saturating_sub(16) / 8;
+            if max_entries == 0 || nodes_off > avail {
+                return None;
+            }
+            n = n.min((max_entries - 1).min(u32::MAX as usize) as u32);
+        }
         let (mut lo, mut hi) = (0u32, n);
         while lo < hi {
-            let mid = (lo + hi) / 2;
+            let mid = lo + (hi - lo) / 2;
             let c = u32_at(self.b, s + 16 + 8 * mid as usize);
             if c == code {
-                return Some((u32_at(self.b, s + 20 + 8 * mid as usize), u32_at(self.b, s + 28 + 8 * mid as usize)));
+                let a = u32_at(self.b, s + 20 + 8 * mid as usize);
+                let b = u32_at(self.b, s + 28 + 8 * mid as usize);
+                if !crate::TRUST_MAPPED {
+                    let max_nodes = ((avail - nodes_off) / 4).min(u32::MAX as usize) as u32;
+                    let b = b.min(max_nodes);
+                    let a = a.min(b);
+                    return Some((a, b));
+                }
+                return Some((a, b));
             }
             if c < code { lo = mid + 1 } else { hi = mid }
         }
@@ -446,7 +597,12 @@ impl<'a> AuxIndex<'a> {
     /// RARE's node at position `k`.
     pub fn rare_node(&self, k: u32) -> u32 {
         let s = self.sec(Kind::Rare);
-        u32_at(self.b, s + self.hw(Kind::Rare, 2) as usize + 4 * k as usize)
+        let nodes_off = self.hw(Kind::Rare, 2) as usize;
+        let off = nodes_off.saturating_add(4usize.saturating_mul(k as usize));
+        if !crate::TRUST_MAPPED && off.saturating_add(4) > self.avail(Kind::Rare) {
+            return NONE;
+        }
+        u32_at(self.b, s + off)
     }
     /// Code `code`'s nodes, in preorder, where it is rare.
     pub fn rare(&self, code: u32) -> Option<impl Iterator<Item = u32> + '_> {

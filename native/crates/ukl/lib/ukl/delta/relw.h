@@ -19,7 +19,8 @@ UKL_INLINE void span_set(Blk b, uint32_t f, uint32_t to, uint32_t n, uint32_t al
 // The first chunk's rows a relation of `n` rows takes (`layer::one_chunk`): their log.
 UKL_INLINE uint32_t one_chunk(uint32_t n) {
     uint32_t lg = 0u;
-    while ((1u << lg) < (n > 1u ? n : 1u)) lg++;
+    uint64_t need = n > 1u ? (uint64_t)n : 1ul;
+    while (lg < 32u && (1ull << lg) < need) lg++;
     return lg + 2u > ROWS_MIN_LOG ? lg + 2u : ROWS_MIN_LOG;
 }
 
@@ -75,9 +76,13 @@ UKL_INLINE bool rel_claim_rows(Blk b, UKL_GLOBAL uint32_t* meter, uint32_t k, ui
     uint32_t r = at + REL_ROWS_AT, min_log = U32(b, r + ROWS_MIN_LOG_AT), ncols = U32(b, r + ROWS_NCOLS_AT);
     uint32_t dirs = span_at(b, r + ROWS_COLS_AT, 8u);
     for (uint32_t s = U32(b, r + ROWS_NCHUNKS_AT); chunks_hold(s, min_log) < n; s++) {
-        uint32_t rows = (uint32_t)chunk_rows(s, min_log);
+        if (s >= 96u) return false;
+        uint64_t rows64 = chunk_rows(s, min_log);
         for (uint32_t c = 0u; c < ncols; c++) {
-            uint32_t d = dirs + c * COLDIR_BYTES, bytes = rows * U32(b, d + COLDIR_WIDTH_AT);
+            uint32_t d = dirs + c * COLDIR_BYTES;
+            uint64_t bytes64 = rows64 * (uint64_t)U32(b, d + COLDIR_WIDTH_AT);
+            if (bytes64 > (uint64_t)RERAIL_MAX_BLOCK_BYTES) return false;
+            uint32_t bytes = (uint32_t)bytes64;
             uint32_t chunk = claim(meter, k, bytes, bytes >= BLOCK_PAGE ? BLOCK_PAGE : 64u);
             if (chunk == NONE) return false;
             I64(b, d + COLDIR_CHUNK_AT + 8u * s) = (int64_t)chunk - (int64_t)d;
@@ -155,9 +160,13 @@ UKL_INLINE bool rel_index(Blk b, UKL_GLOBAL uint32_t* meter, uint32_t k, uint32_
         U32(b, ix + INDEX_ORDERED_AT) = 1u;
         return true;
     }
-    uint32_t cap = 1u;
-    while (cap < live) cap *= 2u;
-    uint32_t offs = claim(meter, k, 4u * (cap + 1u), 8u), rows = claim(meter, k, 8u * (live > 1u ? live : 1u), 8u);
+    uint64_t cap64 = 1ul;
+    while (cap64 < (uint64_t)live) cap64 <<= 1;
+    uint64_t offs_bytes64 = 4ul * (cap64 + 1ul);
+    uint64_t rows_bytes64 = 8ul * (uint64_t)(live > 1u ? live : 1u);
+    if (offs_bytes64 > (uint64_t)RERAIL_MAX_BLOCK_BYTES || rows_bytes64 > (uint64_t)RERAIL_MAX_BLOCK_BYTES) return false;
+    uint32_t cap = (uint32_t)cap64;
+    uint32_t offs = claim(meter, k, (uint32_t)offs_bytes64, 8u), rows = claim(meter, k, (uint32_t)rows_bytes64, 8u);
     if (offs == NONE || rows == NONE) return false;
     uint32_t marks = rows + 4u * live;
     for (uint32_t q = 0u; q <= cap; q++) U32(b, offs + 4u * q) = 0u;

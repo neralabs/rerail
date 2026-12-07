@@ -449,8 +449,13 @@ impl Image {
     }
     /// The text of atom `a`, one of this image's own.
     pub fn text(&self, a: AtomId) -> &str {
-        // SAFETY: `check` found every string UTF-8.
-        unsafe { std::str::from_utf8_unchecked(self.atom_bytes((a.0 - self.atom_base()) as usize)) }
+        let b = self.atom_bytes(a.0.checked_sub(self.atom_base()).expect("atom before atom_base") as usize);
+        if cfg!(feature = "trust-mapped") {
+            // SAFETY: `trust-mapped` enabled and `check` found every string UTF-8.
+            unsafe { std::str::from_utf8_unchecked(b) }
+        } else {
+            std::str::from_utf8(b).expect("corrupt ProgramImage UTF-8")
+        }
     }
     /// Its own atoms' string table, as the encoder that wrote it held it (`Strings::of_parts`).
     pub fn strings(&self) -> strings::Strings {
@@ -460,9 +465,17 @@ impl Image {
     pub fn find(&self, text: &str) -> Option<AtomId> {
         let h = strings::hash(text.as_bytes());
         strings::find_in(self.buckets(R::StrBuckets), self.buckets(R::StrOver), self.meta(meta::HASH_LEVEL) as u32, self.meta(meta::HASH_SPLIT) as u32, h, |a| {
-            self.atom_bytes(a as usize) == text.as_bytes()
+            let ends = self.u32s(R::StrEnds);
+            let idx = a as usize;
+            if idx >= ends.len() {
+                return false;
+            }
+            let start = if idx == 0 { 0 } else { ends[idx - 1] as usize };
+            let end = ends[idx] as usize;
+            let bytes = self.u8s(R::StrBytes);
+            start <= end && end <= bytes.len() && &bytes[start..end] == text.as_bytes()
         })
-        .map(|a| AtomId(a + self.atom_base()))
+        .and_then(|a| a.checked_add(self.atom_base()).map(AtomId))
     }
     /// What this image says of atom `a`'s relation: `Some(Some(r))` or `Some(None)` when it knows (it holds the atom,
     /// or makes it a relation); `None` when the answer is its parent's.
@@ -502,14 +515,22 @@ impl Image {
     /// the image's table of its own, so two equal ones have two entries).
     pub fn same_nodes(&self, a: u32, b: u32) -> bool {
         let n = self.node(a).1;
-        n == self.node(b).1
-            && (0..n).all(|k| {
-                let (x, y) = (self.node(a + k), self.node(b + k));
-                if x.0 != y.0 || x.1 != y.1 {
-                    return false;
-                }
-                if x.0 & kind::MASK == kind::INT && x.0 & kind::BIG != 0 { self.big(x.2) == self.big(y.2) } else { x.2 == y.2 }
-            })
+        if n != self.node(b).1 {
+            return false;
+        }
+        let nodes = self.u8s(R::Kind).len();
+        let a_end = (a as usize).checked_add(n as usize);
+        let b_end = (b as usize).checked_add(n as usize);
+        if a_end.is_none_or(|e| e > nodes) || b_end.is_none_or(|e| e > nodes) {
+            return false;
+        }
+        (0..n).all(|k| {
+            let (x, y) = (self.node(a + k), self.node(b + k));
+            if x.0 != y.0 || x.1 != y.1 {
+                return false;
+            }
+            if x.0 & kind::MASK == kind::INT && x.0 & kind::BIG != 0 { self.big(x.2) == self.big(y.2) } else { x.2 == y.2 }
+        })
     }
     /// The rules (local indexes) whose head is relation `rel`.
     pub fn heads(&self, rel: RelId) -> &[u32] {

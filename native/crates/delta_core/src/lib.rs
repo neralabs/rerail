@@ -21,6 +21,87 @@
 
 #![no_std]
 
+/// Compile-time trust flag for memory-mapped structures (`--features trust-mapped`).
+/// False by default: mapped files are treated as untrusted input and cannot be opted out at runtime.
+pub const TRUST_MAPPED: bool = cfg!(feature = "trust-mapped");
+
+/// Compile-time 32-bit single-block mode (ON by default; opt out via `--features blocks-64bit`).
+/// When true, every single block/page mapping is capped at `MAX_BLOCK_BYTES_32` (`4 GiB - 2 MiB`),
+/// so all byte sizes, offsets, and alignment roundups up to `2 MiB` fit strictly in `u32`.
+pub const BLOCKS_32BIT: bool = !cfg!(feature = "blocks-64bit");
+
+/// Block page granularity (16 KiB).
+pub const BLOCK_PAGE_BYTES: usize = 16 << 10;
+/// Huge page granularity (2 MiB).
+pub const BLOCK_HUGE_PAGE_BYTES: usize = 2 << 20;
+
+/// Maximum byte size of a single block in 32-bit mode: `4 GiB - 2 MiB` (`0xFFE0_0000`) on 64-bit
+/// hosts (`2 GiB - 2 MiB` on 32-bit targets).
+///
+/// Leaving one 2 MiB huge page of headroom below `u32::MAX` gives a static compile-time proof that
+/// for ANY valid byte offset `at <= MAX_BLOCK_BYTES_32`:
+/// - `at` and `len` fit in `u32`;
+/// - `(at + (align - 1)) & !(align - 1)` cannot overflow `u32` for any power-of-two `align <= 2 MiB`;
+/// - `(nodes + 255) >> 8`, `(nodes + 1023) >> 10`, and `at + header_bytes` (`<= 2 MiB`) cannot wrap `u32`.
+#[cfg(target_pointer_width = "64")]
+pub const MAX_BLOCK_BYTES_32: usize = (1usize << 32) - BLOCK_HUGE_PAGE_BYTES;
+#[cfg(not(target_pointer_width = "64"))]
+pub const MAX_BLOCK_BYTES_32: usize = (isize::MAX as usize) & !(BLOCK_HUGE_PAGE_BYTES - 1);
+
+/// Maximum byte size of a single block under the active compile-time mode.
+pub const MAX_BLOCK_BYTES: usize = if BLOCKS_32BIT {
+    MAX_BLOCK_BYTES_32
+} else {
+    (isize::MAX as usize) & !(BLOCK_HUGE_PAGE_BYTES - 1)
+};
+
+/// Byte offset inside a single block under the active compile-time block mode.
+#[cfg(not(feature = "blocks-64bit"))]
+pub type BlockOffset = u32;
+/// Byte offset inside a single block under `--features blocks-64bit`.
+#[cfg(feature = "blocks-64bit")]
+pub type BlockOffset = u64;
+
+/// Byte length of a single block under the active compile-time block mode.
+#[cfg(not(feature = "blocks-64bit"))]
+pub type BlockSize = u32;
+/// Byte length of a single block under `--features blocks-64bit`.
+#[cfg(feature = "blocks-64bit")]
+pub type BlockSize = u64;
+
+// Static compile-time overflow proofs for 32-bit block mode.
+const _: () = {
+    assert!(MAX_BLOCK_BYTES_32 % BLOCK_PAGE_BYTES == 0, "32-bit block cap is a whole number of 16 KiB pages");
+    assert!(MAX_BLOCK_BYTES_32 % BLOCK_HUGE_PAGE_BYTES == 0, "32-bit block cap is a whole number of 2 MiB huge pages");
+    assert!(MAX_BLOCK_BYTES_32 <= u32::MAX as usize, "32-bit block cap fits in u32");
+    assert!(
+        (MAX_BLOCK_BYTES_32 as u64) + (BLOCK_HUGE_PAGE_BYTES as u64 - 1) <= u32::MAX as u64,
+        "alignment roundup up to 2 MiB cannot overflow u32 for any offset <= MAX_BLOCK_BYTES_32"
+    );
+    assert!(
+        (MAX_BLOCK_BYTES_32 as u64) + 1024 <= u32::MAX as u64,
+        "block/header small-constant additions cannot overflow u32 for any offset <= MAX_BLOCK_BYTES_32"
+    );
+};
+
+/// Checks that `len` is within the active compile-time single-block ceiling (`MAX_BLOCK_BYTES`).
+#[inline]
+pub const fn block_len_fits(len: usize) -> bool {
+    len <= MAX_BLOCK_BYTES
+}
+
+/// Computes `lo + (hi - lo) / 2` without intermediate `lo + hi` overflow.
+#[inline]
+pub const fn mid_u32(lo: u32, hi: u32) -> u32 {
+    lo + ((hi - lo) >> 1)
+}
+
+/// Computes `lo + (hi - lo) / 2` without intermediate `lo + hi` overflow.
+#[inline]
+pub const fn mid_usize(lo: usize, hi: usize) -> usize {
+    lo + ((hi - lo) >> 1)
+}
+
 pub mod block;
 pub mod bloom;
 pub mod col;

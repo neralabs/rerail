@@ -427,7 +427,11 @@ impl Tape16 {
         let buf: crate::home::Home = buf.into();
         let p = placement(&buf)?;
         let source_len = u64_at(&buf, head::SOURCE_LEN)?;
-        Ok(Tape16 { mark: buf[head::MARK], p, source_len, frame: p.frame_of(source_len), buf })
+        let frame = p.frame_of(source_len).map(|mut f| {
+            f.tape_len = buf.len().min(u32::MAX as usize) as u32;
+            f
+        });
+        Ok(Tape16 { mark: buf[head::MARK], p, source_len, frame, buf })
     }
 
     /// Part `j`'s start in side list `k` (one more at the end).
@@ -466,7 +470,8 @@ pub fn read_in_place<'a>(bytes: &'a [u8], lang: &'a Lang) -> Result<F16<'a>, Str
     if bytes[head::MARK] != lang.revision || p.widths != lang.widths {
         return Err(format!("a tape of revision {} (widths {:?}), read with revision {} ({:?})", bytes[head::MARK], p.widths, lang.revision, lang.widths));
     }
-    let frame = p.frame_of(source_len).ok_or("a format 16 tape whose source is past 4 GiB: the reads' offsets do not reach it")?;
+    let mut frame = p.frame_of(source_len).ok_or("a format 16 tape whose source is past 4 GiB: the reads' offsets do not reach it")?;
+    frame.tape_len = bytes.len().min(u32::MAX as usize) as u32;
     presence::of_lang(p.presence_in(bytes), lang)?;
     Ok(F16 { bytes, view: bind(frame, lang)?, lang })
 }
@@ -478,7 +483,9 @@ pub fn view_in_place(bytes: &[u8], lang: &Lang) -> Result<TapeView, String> {
     if bytes.starts_with(MAGIC17) {
         g17::view_of(bytes, lang)
     } else {
-        placement(bytes)?.view(lang, 0)
+        let mut v = placement(bytes)?.view(lang, 0)?;
+        v.tape_len = bytes.len().min(u32::MAX as usize) as u32;
+        Ok(v)
     }
 }
 
@@ -597,6 +604,7 @@ impl Placement {
             lines: at(self.lines)?,
             line_count: self.newlines.checked_add(1).ok_or("a source past 4 G lines")?,
             presence: if self.presence == 0 { 0 } else { at(self.presence)? },
+            tape_len: at(self.end)?,
             ..Default::default()
         })
     }
@@ -770,7 +778,7 @@ UKL_REFLECT_STRUCT(ReadArgs, n, cache)
 UKL_DEFINE_KERNEL(tests, t_reads,
                   ARGS,     ReadArgs, args,      ,
                   RWBUFFER, uint8_t,  tape,      "[bytes]",
-                  ROBUFFER, uint32_t, view,      "[32]",
+                  ROBUFFER, uint32_t, view,      "[35]",
                   ROBUFFER, uint32_t, parentEnd, "[n]",
                   RWBUFFER, uint32_t, out,       "[n * 23]",
                   GID0,     uint32_t, i,         )
@@ -807,7 +815,7 @@ UKL_REFLECT_STRUCT(RandomArgs, n, threads, rounds, cache)
 UKL_DEFINE_KERNEL(tests, t_random,
                   ARGS,     RandomArgs, args,  ,
                   RWBUFFER, uint8_t,    tape,  "[bytes]",
-                  ROBUFFER, uint32_t,   view,  "[32]",
+                  ROBUFFER, uint32_t,   view,  "[35]",
                   ROBUFFER, uint32_t,   want,  "[n * 4]",
                   RWBUFFER, uint32_t,   out,   "[threads * 2]",
                   GID0,     uint32_t,   i,     )
@@ -853,7 +861,7 @@ UKL_REFLECT_STRUCT(SeededArgs, n, threads, rounds, cache, seed)
 UKL_DEFINE_KERNEL(tests, t_random_seeded,
                   ARGS,     SeededArgs, args,  ,
                   RWBUFFER, uint8_t,    tape,  "[bytes]",
-                  ROBUFFER, uint32_t,   view,  "[32]",
+                  ROBUFFER, uint32_t,   view,  "[35]",
                   ROBUFFER, uint32_t,   want,  "[n * 4]",
                   RWBUFFER, uint32_t,   out,   "[threads * 2]",
                   GID0,     uint32_t,   i,     )
@@ -969,7 +977,14 @@ impl<'a> StoredPresence<'a> {
         let found = if has_e { presence::find_before_e(buf, end, blocks) } else { presence::find(buf, end, blocks) };
         let at = found.ok().map(|(at, _)| at).filter(|&at| at != 0)?;
         presence::of_lang(Some(&buf[at..]), lang).ok()?;
-        Some(StoredPresence { buf, view: TapeView { presence: u32::try_from(at).ok()?, ..Default::default() } })
+        Some(StoredPresence {
+            buf,
+            view: TapeView {
+                presence: u32::try_from(at).ok()?,
+                tape_len: buf.len().min(u32::MAX as usize) as u32,
+                ..Default::default()
+            },
+        })
     }
     /// `Tape::has_kind`: block `block` (`u32::MAX`: the document) may have a node of kind `kind`.
     pub fn has_kind(&self, block: u32, kind: u16) -> bool {
@@ -1577,7 +1592,14 @@ fn part_groups(codes: &[u8], lang: &Lang, set: &CodeSet, byte: &ByteSet, tail: O
     if let Some((bytes, view, part)) = tail {
         let cut = lang.cut;
         part_codes(bytes, view, part, |local, low| {
-            let number = cut + (u32::from(codes[local]) - cut) * lang.per + low;
+            if local >= codes.len() {
+                return;
+            }
+            let byte = u32::from(codes[local]);
+            if byte < cut {
+                return;
+            }
+            let number = cut.wrapping_add((byte - cut).wrapping_mul(lang.per)).wrapping_add(low);
             out[local / 64] |= u64::from(set.contains(number)) << (local % 64);
         });
     }
@@ -1595,21 +1617,37 @@ fn part_codes(bytes: &[u8], view: &TapeView, part: usize, mut f: impl FnMut(usiz
         return;
     }
     let start = side + from as usize;
+    let limit = (side + to as usize).min(bytes.len());
     let blocks = (view.nodes as usize).div_ceil(BLOCK);
     let sub = PART / BLOCK;
-    let nsub = sub.min(blocks - part * sub);
+    let nsub = sub.min(blocks.saturating_sub(part * sub));
+    if nsub == 0 || start.saturating_add(2 * nsub) > limit {
+        return;
+    }
     let u16_at = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
     let offsets = start + 2 * nsub;
-    let values = offsets + u16_at(start + 2 * (nsub - 1));
+    let total_entries = u16_at(start + 2 * (nsub - 1));
+    let values = offsets.saturating_add(total_entries);
+    if values > limit {
+        return;
+    }
     let vw = ((view.widths >> 16) & 15) as usize;
     let mask = if vw >= 4 { u32::MAX } else { (1u32 << (8 * vw)) - 1 };
     let mut lo = 0;
     for j in 0..nsub {
-        let hi = u16_at(start + 2 * j);
+        let hi = u16_at(start + 2 * j).min(total_entries);
+        if hi < lo {
+            lo = hi;
+            continue;
+        }
         for e in lo..hi {
-            let at = values + e * vw;
+            let at = values.saturating_add(e.saturating_mul(vw));
+            let take = vw.min(4);
+            if offsets + e >= limit || at.saturating_add(take) > limit {
+                return;
+            }
             let mut w = [0u8; 4];
-            w[..vw.min(4)].copy_from_slice(&bytes[at..at + vw.min(4)]);
+            w[..take].copy_from_slice(&bytes[at..at + take]);
             f(j * BLOCK + usize::from(bytes[offsets + e]), u32::from_le_bytes(w) & mask);
         }
         lo = hi;
@@ -2387,6 +2425,7 @@ impl Tape16Z {
         view.lines = at(self.zat[ZLINES])?;
         view.side = [0, 0, self.id as u32, (self.id >> 32) as u32];
         view.parts = [0; 4];
+        view.tape_len = at(self.buf.len())?;
         Ok(view)
     }
 
@@ -2697,6 +2736,7 @@ impl F16Z<'_> {
             columns: [0, at(c[1]), at(c[2]), at(c[3]), at(c[4])],
             side: ends.map(at),
             parts: std::array::from_fn(|q| at(parts_at + 8 * q)),
+            tape_len: at(size - z::SLOT_BYTES as usize),
             ..Default::default()
         };
         // SAFETY: `SLOT_VIEW + size_of::<TapeView>() <= SLOT_BYTES` (`view::z`), within the entry.
@@ -2704,11 +2744,22 @@ impl F16Z<'_> {
         let dst = &mut entry[z::SLOT_BYTES as usize..];
         let mut scratch = Vec::new();
         for q in 0..PIECES {
-            let bytes = t.piece_bytes(PIECES * b + q, &mut scratch).expect("a 16z block decodes to its length");
-            // To its side part's end, never past it (a raw piece longer than its place: a corrupt tape).
+            // To its side part's end, never past it (a raw piece longer than its place, or corrupt LZ4).
             let at = nb * c[q];
-            let n = bytes.len().min(ends[q] + side[q] - at);
-            dst[at..at + n].copy_from_slice(&bytes[..n]);
+            let end = ends[q] + side[q];
+            let want = end - at;
+            match t.piece_bytes(PIECES * b + q, &mut scratch) {
+                Ok(bytes) => {
+                    let n = bytes.len().min(want);
+                    dst[at..at + n].copy_from_slice(&bytes[..n]);
+                    if n < want {
+                        dst[at + n..end].fill(0);
+                    }
+                }
+                Err(_) => {
+                    dst[at..end].fill(0);
+                }
+            }
         }
         let from = t.zat[ZCKPT] + b * (Z / K) * t.p.cw;
         dst[ckpt_at..ckpt_at + ckpt_len].copy_from_slice(&t.buf[from..from + ckpt_len]);
@@ -2744,17 +2795,27 @@ impl Tape for F16Z<'_> {
         i + self.with(i / Z, |r, v| reads::size(r, v, (i % Z) as u32)) as usize
     }
     /// As format 16's, each step in the block it falls in (a parent's sibling steps cross blocks' starts).
+    /// Guards against zero/out-of-range steps and bounds hops to `K` (preventing infinite loops & quadratic work).
     fn parent(&self, i: usize) -> Option<usize> {
         let mut j = i;
+        let mut hops = 0usize;
         while j > 0 {
             let v = self.with((j - 1) / Z, |r, v| reads::slot(r, v, ((j - 1) % Z) as u32));
             if v & 1 == 0 {
                 return Some(j - 1);
             }
-            if v & 2 != 0 {
-                return Some(j - (v >> 2) as usize);
+            let step = (v >> 2) as usize;
+            if step == 0 || step > j {
+                return None;
             }
-            j -= (v >> 2) as usize;
+            if v & 2 != 0 {
+                return Some(j - step);
+            }
+            if hops >= K {
+                return None;
+            }
+            hops += 1;
+            j -= step;
         }
         None
     }

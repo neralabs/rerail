@@ -117,3 +117,234 @@ fn a_structures_ukl_text_written_with_no_allocator() {
          UKL_STATIC_ASSERT(UKL_OFFSETOF(Pair, key) == 16, \"Pair.key\");\n"
     );
 }
+
+#[cfg(not(feature = "trust-mapped"))]
+mod hardening_tests {
+    use super::*;
+    use crate::bloom::Bloom;
+    use crate::layer::{COMMITTED, LAYER_MAGIC, Layer, LayerHead};
+    use crate::relation::{Index, NodeGroup, NodeIndex, ORDER_ROWS, Relation, node_place};
+    use crate::runs::{RunsHead, index_probe, key_next_at};
+    use crate::table::Reach;
+    use crate::trace::State;
+
+    /// A shape with column 0 indexed by a key index so `kix_at[0] != 0`.
+    fn keyed_shape() -> ShapeW {
+        let mut s = shape();
+        s.nidx = 1;
+        s.indexes[0] = IndexW { kind: 1, ncols: 1, cols: [0; MAX_KEY] };
+        s
+    }
+
+    #[test]
+    fn runs_full_hash_table_index_probe_terminates() {
+        // Every slot is occupied by a non-matching entry (key != 0, eq == false).
+        // Previously `index_probe` spun forever; now it caps at `mask + 1` steps.
+        let mask = 7u32;
+        let steps = core::cell::Cell::new(0usize);
+        let (_s, found) = index_probe(
+            mask,
+            0xdead_beef_cafe_babe,
+            |_| {
+                steps.set(steps.get() + 1);
+                1
+            },
+            |_| false,
+        );
+        assert_eq!(found, None);
+        assert_eq!(steps.get(), (mask + 1) as usize);
+    }
+
+    #[test]
+    fn runs_of_rejects_corrupt_header_fields() {
+        let mut b = Bytes([0; 4096]);
+        let s = keyed_shape();
+        init_runs(&mut b.0, &s, 4);
+        assert!(Runs::of(&b.0).is_some(), "valid runs block accepted");
+
+        // 1. Unaligned slice rejected cleanly (no panic).
+        assert!(Runs::of(&b.0[1..]).is_none());
+
+        // 2. Arity > MAX_COLS rejected.
+        let mut bad = Bytes(b.0);
+        let mut h: RunsHead = word(&bad.0, BODY_AT);
+        h.shape.arity = (MAX_COLS + 1) as u32;
+        set_word(&mut bad.0, BODY_AT, h);
+        assert!(Runs::of(&bad.0).is_none());
+
+        // 3. Non-power-of-two mask rejected (mask = 2 => slots = 3).
+        let mut bad = Bytes(b.0);
+        let mut h: RunsHead = word(&bad.0, BODY_AT);
+        h.mask = 2;
+        set_word(&mut bad.0, BODY_AT, h);
+        assert!(Runs::of(&bad.0).is_none());
+
+        // 4. col_at past block end rejected.
+        let mut bad = Bytes(b.0);
+        let mut h: RunsHead = word(&bad.0, BODY_AT);
+        h.col_at[0] = 8192;
+        set_word(&mut bad.0, BODY_AT, h);
+        assert!(Runs::of(&bad.0).is_none());
+
+        // 5. kix_at overflowing past block end rejected.
+        let mut bad = Bytes(b.0);
+        let mut h: RunsHead = word(&bad.0, BODY_AT);
+        h.kix_at[0] = u64::MAX - 16;
+        set_word(&mut bad.0, BODY_AT, h);
+        assert!(Runs::of(&bad.0).is_none());
+
+        // 6. Misaligned col_at rejected.
+        let mut bad = Bytes(b.0);
+        let mut h: RunsHead = word(&bad.0, BODY_AT);
+        h.col_at[0] += 1;
+        set_word(&mut bad.0, BODY_AT, h);
+        assert!(Runs::of(&bad.0).is_none());
+    }
+
+    #[test]
+    fn runs_toctou_header_corruption_does_not_oob() {
+        let mut b = Bytes([0; 4096]);
+        let s = keyed_shape();
+        init_runs(&mut b.0, &s, 4);
+        let first = runs_claim_in(&mut b.0, 1).unwrap();
+        runs_set_in(&mut b.0, first, &[7, -2, 11], 1);
+
+        // Simulate post-load TOCTOU overwrite of header offsets & shape while reader holds `Runs`.
+        let ptr = b.0.as_mut_ptr();
+        let runs = Runs::of(&b.0).expect("valid before TOCTOU");
+        // SAFETY: single-threaded test simulating concurrent mmap header mutation.
+        unsafe {
+            let slice = core::slice::from_raw_parts_mut(ptr, 4096);
+            let mut h: RunsHead = word(slice, BODY_AT);
+            h.col_at[0] = u64::MAX - 3;
+            h.diff_at = 99999;
+            h.slot_at = u64::MAX;
+            h.keys_at = u64::MAX;
+            h.nets_at = 99997; // misaligned + OOB
+            h.kix_at[0] = u64::MAX - 7;
+            h.shape.arity = 99;
+            set_word(slice, BODY_AT, h);
+        }
+        assert_eq!(runs.get(0, 0), 0);
+        assert_eq!(runs.get(0, 20), 0);
+        assert_eq!(runs.diff(0), 0);
+        assert_eq!(runs.key(0), 0);
+        assert_eq!(runs.slot(0), 0);
+        assert_eq!(runs.net_at(0), 0);
+        assert_eq!(runs.key_first(0, 7), Some(0));
+        assert_eq!(runs.key_next(0, 0), 0);
+        assert_eq!(runs.bounds(20), None);
+    }
+
+    #[test]
+    fn trace_key_next_cycle_terminates() {
+        let mut b = Bytes([0; 4096]);
+        let s = keyed_shape();
+        init_runs(&mut b.0, &s, 4);
+        let first = runs_claim_in(&mut b.0, 2).unwrap();
+        runs_set_in(&mut b.0, first, &[42, 1, 10], 1);
+        runs_set_in(&mut b.0, first + 1, &[42, 2, 20], 1);
+
+        // Corrupt `key_next` on column 0 into a 2-cycle: 0 -> 1 -> 0 (stored as place + 1).
+        let h: RunsHead = word(&b.0, BODY_AT);
+        let kix = h.kix_at[0];
+        assert_ne!(kix, 0, "column 0 must have a key index");
+        let next_base = key_next_at(kix, h.mask) as usize;
+        set_word::<u32>(&mut b.0, next_base, 2);
+        set_word::<u32>(&mut b.0, next_base + 4, 1);
+
+        struct One<'a>(&'a [u8]);
+        impl Reach for One<'_> {
+            fn block(&self, id: crate::block::Id) -> Option<&[u8]> {
+                (id == 1).then_some(self.0)
+            }
+        }
+        let reach = One(&b.0);
+        let state = State::chain(&reach, Some(1), 3).expect("valid delta chain");
+        // Both `probe_price` and `matching` walk `key_next`; neither may hang on the cycle.
+        let price = state.probe_price(&[0]);
+        assert!(price <= u64::from(h.cap) + 1, "probe_price must be bounded by cap: {price}");
+        let mut count = 0usize;
+        for _id in state.matching(&[crate::ids::ColumnIndex::new(0)], &[42]) {
+            count += 1;
+            assert!(count <= h.cap as usize + 1, "matching exceeded cap bound");
+        }
+    }
+
+    #[test]
+    fn bloom_in_bounds_and_non_power_of_two() {
+        let mut buf = [0u64; 8];
+        let bytes = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), 64) };
+        // Place Bloom at offset 0 pointing to 3 words (non-power-of-two) at offset 16 (`R32<Aligned<u64>>`: 2 * 8 = 16).
+        set_word::<i32>(bytes, 0, 2);
+        set_word::<u32>(bytes, 4, 3);
+        let bloom = unsafe { &*(bytes.as_ptr().cast::<Bloom>()) };
+        assert_eq!(bloom.words_in(bytes).len(), 3);
+        // Non-power-of-two length safely returns `true` (never masks with non-pow2 `len - 1`).
+        assert!(bloom.may_hold_hashed_in(bytes, 0x1234_5678_9abc_def0));
+
+        // Now set power-of-two length = 4 words (all zero => definitely absent).
+        set_word::<i32>(bytes, 0, 2);
+        set_word::<u32>(bytes, 4, 4);
+        assert!(!bloom.may_hold_hashed_in(bytes, 0x1234_5678_9abc_def0));
+    }
+
+    #[test]
+    #[should_panic]
+    fn bloom_oob_span_panics() {
+        let mut buf = [0u64; 4];
+        let bytes = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), 32) };
+        set_word::<i32>(bytes, 0, 16);
+        set_word::<u32>(bytes, 4, 1024);
+        let bloom = unsafe { &*(bytes.as_ptr().cast::<Bloom>()) };
+        let _ = bloom.may_hold_hashed_in(bytes, 42);
+    }
+
+    #[test]
+    fn node_index_clamps_corrupt_group_start() {
+        // Two groups where group[1].start > words: `node_place` must clamp `end` to `words`
+        // so it never returns a word index `>= words`.
+        let groups = [
+            NodeGroup { key: 0, base: 0, start: 0 },
+            NodeGroup { key: 1, base: 0, start: u32::MAX },
+        ];
+        let mut hint = 0u32;
+        assert_eq!(node_place(&groups, 2, 1024, &mut hint), None);
+        // Valid hit within `words == 2`.
+        assert_eq!(node_place(&groups, 2, 65, &mut hint), Some((1, 1)));
+    }
+
+    #[test]
+    #[should_panic]
+    fn node_index_in_slice_rejects_4byte_misalignment() {
+        let buf = [0u64; 8];
+        let bytes = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), 64) };
+        // Offset 4 is 4-aligned (NodeHead) but NOT 8-aligned (NodeGroup / u64).
+        let _ = NodeIndex::in_slice(&bytes[4..], None);
+    }
+
+    #[test]
+    fn relation_order_rows_underflow_and_layer_corrupt_head() {
+        // ORDER_ROWS with lo > hi must saturate to 0 rather than underflowing.
+        let mut ix = unsafe { core::mem::zeroed::<Index>() };
+        ix.ordered = ORDER_ROWS;
+        ix.mask = (100u64 << 32) | 5u64;
+        assert_eq!(Relation::order_rows(&ix), 0);
+
+        // Layer::new must return Err (never panic) on unaligned bytes, bad arity, bad nidx, or bad enc.
+        let mut b = Bytes([0; 4096]);
+        assert!(Layer::new(&b.0[1..]).is_err());
+
+        let mut head = unsafe { core::mem::zeroed::<LayerHead>() };
+        head.magic = LAYER_MAGIC;
+        head.state = COMMITTED;
+        head.shape.arity = (MAX_COLS + 1) as u32;
+        set_word(&mut b.0, BODY_AT, head);
+        assert!(Layer::new(&b.0).is_err());
+
+        head.shape.arity = 2;
+        head.shape.nidx = (MAX_IX + 1) as u32;
+        set_word(&mut b.0, BODY_AT, head);
+        assert!(Layer::new(&b.0).is_err());
+    }
+}

@@ -43,7 +43,8 @@ UKL_INLINE bool text_char(uint32_t c) { return c < 0xD800u || (c >= 0xE000u && c
 // The end of `n` characters from `at` (fewer to `end`), where each is ASCII; TEXT_BAD where one is not: those hex
 // digits `text_hex` refuses anyway.
 UKL_INLINE uint32_t text_ascii(CBlk s, uint32_t at, uint32_t end, uint32_t n) {
-    uint32_t e = ukl_min(at + n, end);
+    if (at >= end) return at;
+    uint32_t e = at + ukl_min(n, end - at);
     for (uint32_t k = at; k < e; k++)
         if (s[k] >= 0x80u) return TEXT_BAD;
     return e;
@@ -65,7 +66,7 @@ UKL_INLINE uint32_t text_unicode(Text x, UKL_PRIVATE uint32_t* at) {
     uint32_t c = text_hex(x.s, lo, hi);
     *at = past;
     if (c == TEXT_BAD) return TEXT_BAD;
-    if (c >= 0xD800u && c < 0xDC00u && past + 1u < x.end && x.s[past] == '\\' && x.s[past + 1u] == 'u') {
+    if (c >= 0xD800u && c < 0xDC00u && past < x.end && x.end - past > 1u && x.s[past] == '\\' && x.s[past + 1u] == 'u') {
         uint32_t e = text_ascii(x.s, past + 2u, x.end, 4u);
         uint32_t low = e == TEXT_BAD ? TEXT_BAD : text_hex(x.s, past + 2u, e);
         if (low >= 0xDC00u && low < 0xE000u) {

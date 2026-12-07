@@ -39,6 +39,8 @@ system-allocator = ["rerail-facts/system-allocator", "rerail-lang/system-allocat
 code-rule-profile = ["rerail-facts/code-rule-profile", "rerail-lang/code-rule-profile", "rerail-rr/code-rule-profile", "rerail-rr-root/code-rule-profile"]
 p-anchor-corpus = ["rerail-facts/p-anchor-corpus", "rerail-lang/p-anchor-corpus", "rerail-rr/p-anchor-corpus", "rerail-rr-root/p-anchor-corpus"]
 metal-tests = ["rerail-facts/metal-tests", "rerail-lang/metal-tests", "rerail-rr/metal-tests", "rerail-rr-root/metal-tests"]
+trust-mapped = ["rerail-planner/trust-mapped", "rerail-program-image/trust-mapped", "rerail-blocks/trust-mapped", "rerail-lang/trust-mapped"]
+blocks-64bit = ["rerail-planner/blocks-64bit", "rerail-program-image/blocks-64bit", "rerail-blocks/blocks-64bit", "rerail-lang/blocks-64bit"]
 test-hooks = ["rerail-costs/test-hooks", "rerail-logic-core/test-hooks", "rerail-setfix/test-hooks", "rerail-planner/test-hooks", "rerail-typing/test-hooks", "rerail-corpus-memo/test-hooks", "rerail-corpus-prep/test-hooks", "rerail-json-rules/test-hooks", "rerail-blocks/test-hooks", "rerail-program-image/test-hooks", "rerail-facts/test-hooks", "rerail-lang/test-hooks", "rerail-rr/test-hooks", "dep:tempfile", "rerail-prof/test-hooks", "rerail-rr-syntax/test-hooks", "rerail-store/test-hooks", "rerail-rr-root/test-hooks"]
 
 [dependencies]

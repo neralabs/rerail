@@ -97,6 +97,14 @@ impl Bloom {
         unsafe { core::slice::from_raw_parts(self.words.as_ptr().cast::<AtomicU64>(), self.len()) }
     }
 
+    /// Its words, bounds- and alignment-checked against the backing block slice `base` when `!TRUST_MAPPED`.
+    #[inline(always)]
+    pub fn words_in<'a>(&'a self, base: &'a [u8]) -> &'a [AtomicU64] {
+        let raw = self.words.as_slice_in(base);
+        // SAFETY: `AtomicU64` has identical size and alignment to `u64`, and `raw` is verified within `base`.
+        unsafe { core::slice::from_raw_parts(raw.as_ptr().cast::<AtomicU64>(), raw.len()) }
+    }
+
     #[inline(always)]
     pub fn word(&self, i: usize) -> u64 {
         self.words()[i].load(Relaxed)
@@ -109,8 +117,23 @@ impl Bloom {
         if self.is_empty() {
             return true;
         }
-        let (at, m) = place(h, self.len());
-        self.word(at) & m == m
+        let words = self.words();
+        if !crate::TRUST_MAPPED && !words.len().is_power_of_two() {
+            return true;
+        }
+        let (at, m) = place(h, words.len());
+        words[at].load(Relaxed) & m == m
+    }
+
+    /// `may_hold_hashed`, bounds-checked against the backing block slice `base` when `!TRUST_MAPPED`.
+    #[inline(always)]
+    pub fn may_hold_hashed_in(&self, base: &[u8], h: u64) -> bool {
+        let words = self.words_in(base);
+        if words.is_empty() || (!crate::TRUST_MAPPED && !words.len().is_power_of_two()) {
+            return true;
+        }
+        let (at, m) = place(h, words.len());
+        words[at].load(Relaxed) & m == m
     }
 
     /// Which of `keys` (at most 64) may be in: bit `i` for key `i`. The block's hashes in one loop (no loads, so the

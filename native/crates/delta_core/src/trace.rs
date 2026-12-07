@@ -780,7 +780,10 @@ impl<'a> State<'a> {
                     // within the range (`within`), on the row the compare reads.
                     Some(mut next) => {
                         let mut n = 0;
-                        while let Some(i) = next.checked_sub(1) {
+                        let mut left = if crate::TRUST_MAPPED { u32::MAX } else { d.runs.head.cap };
+                        while left > 0 {
+                            let Some(i) = next.checked_sub(1) else { break };
+                            left -= 1;
                             self.touch(1);
                             n += usize::from(m.cmp_key(d.start + i, cs, ks) == Ordering::Equal && within.is_none_or(|(c, lo, hi)| (lo..=hi).contains(&m.get(d.start + i, c as usize))));
                             next = d.runs.key_next(cs[0] as usize, i);
@@ -1028,8 +1031,8 @@ enum Candidates<'a> {
     /// A packed layer's permutation index: positions `at` of its `perm`, each an own row from `start`.
     Perm { perm: Dec<'a>, at: core::ops::Range<usize>, start: u32 },
     /// A delta's key index on column `c`: a bucket's values' first places, each from `start` (the next plus one, 0
-    /// at the end).
-    Keyed { runs: crate::runs::Runs<'a>, c: usize, next: u32, start: u32 },
+    /// at the end), bounded by `left` steps so a corrupted cyclic `key_next` chain cannot loop forever.
+    Keyed { runs: crate::runs::Runs<'a>, c: usize, next: u32, start: u32, left: u32 },
 }
 
 impl Iterator for Candidates<'_> {
@@ -1040,7 +1043,14 @@ impl Iterator for Candidates<'_> {
             Candidates::Range(r) => r.next(),
             Candidates::Perm { perm, at, start } => at.next().map(|i| *start + perm.get(i) as u32),
             Candidates::Listed(s) => s.next().copied(),
-            Candidates::Keyed { runs, c, next, start } => {
+            Candidates::Keyed { runs, c, next, start, left } => {
+                if !crate::TRUST_MAPPED {
+                    if *left == 0 {
+                        *next = 0;
+                        return None;
+                    }
+                    *left -= 1;
+                }
                 let i = next.checked_sub(1)?;
                 *next = runs.key_next(*c, i);
                 Some(*start + i)
@@ -1091,7 +1101,7 @@ impl Iterator for ProbeIter<'_> {
                 Member::Delta(d) => {
                     let (c, v) = (self.cs[0] as usize, self.k[0]);
                     let ids = match (self.n > 0).then(|| d.runs.key_first(c, v)).flatten() {
-                        Some(next) => Candidates::Keyed { runs: d.runs, c, next, start: d.start },
+                        Some(next) => Candidates::Keyed { runs: d.runs, c, next, start: d.start, left: d.runs.head.cap },
                         None => Candidates::Range(self.chain.span(&m)),
                     };
                     self.inner = Some((m, ids));

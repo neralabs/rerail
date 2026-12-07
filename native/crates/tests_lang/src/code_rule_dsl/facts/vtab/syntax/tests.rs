@@ -3314,7 +3314,7 @@ fn the_view_reads_are_the_hosts_rows() {
 // its parameters).
 typedef struct ViewP { uint64_t d; uint32_t n; uint32_t nf; } ViewP;
 UKL_REFLECT_STRUCT(ViewP, d, n, nf)
-UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, ViewP, p, , ROBUFFER, uint32_t, tv, "[34]",
+UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, ViewP, p, , ROBUFFER, uint32_t, tv, "[35]",
                   ROBUFFER, uint8_t, tt, "[tape]", RWBUFFER, uint8_t, zc, "[cache]", ROBUFFER, uint8_t, ll, "[lines]",
                   ROBUFFER, uint8_t, cd, "[codes]", RWBUFFER, int64_t, out, "[n * 16]", GID0, uint32_t, g, )
 {
@@ -3325,7 +3325,7 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
     uint64_t d = p.d;
     uint32_t n = p.n, nf = p.nf;
     // The whole view, its 34 words (`TapeView`, `cells` its last): a shorter copy read `cells` past its end.
-    uint32_t v[34];
+    uint32_t v[35];
     for (uint32_t q = 0u; q < 34u; q++) v[q] = tv[q];
     int64_t r = 0;
     // The lines by their buffer's base and their offset in it (none: a buffer of their own).

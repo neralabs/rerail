@@ -145,6 +145,7 @@ unsafe impl VTabCursor for Cursor {
 /// Chunks are in ascending slice order. `space::NodeSet` writes and reads it without decoding
 /// member by member; `nera_segment` gives SQL its positions as rows.
 pub fn segment_positions(mut bytes: &[u8]) -> std::result::Result<Vec<u32>, &'static str> {
+    const MAX_SEGMENT_POSITIONS: usize = 64 << 20;
     let invalid = "invalid segment";
     let mut out = Vec::new();
     let mut last_slice: Option<u16> = None;
@@ -158,17 +159,49 @@ pub fn segment_positions(mut bytes: &[u8]) -> std::result::Result<Vec<u32>, &'st
         let len = u32::from_le_bytes([head[3], head[4], head[5], head[6]]) as usize;
         let high = u32::from(slice) << 16;
         let size = match head[2] {
-            0 => 2 * len,
-            1 => 8 * len,
-            2 => 4 * len,
+            0 => {
+                if len > 65_536 {
+                    return Err(invalid);
+                }
+                len.checked_mul(2).ok_or(invalid)?
+            }
+            1 => {
+                if len > 1024 {
+                    return Err(invalid);
+                }
+                len.checked_mul(8).ok_or(invalid)?
+            }
+            2 => {
+                if len > 65_536 {
+                    return Err(invalid);
+                }
+                len.checked_mul(4).ok_or(invalid)?
+            }
             _ => return Err(invalid),
         };
         let (payload, rest) = rest.split_at_checked(size).ok_or(invalid)?;
         match head[2] {
-            0 => out.extend(payload.as_chunks::<2>().0.iter().map(|c| high | u32::from(u16::from_le_bytes([c[0], c[1]])))),
+            0 => {
+                if out.len().checked_add(len).is_none_or(|n| n > MAX_SEGMENT_POSITIONS) {
+                    return Err(invalid);
+                }
+                let mut prev: Option<u16> = None;
+                for c in payload.as_chunks::<2>().0 {
+                    let v = u16::from_le_bytes([c[0], c[1]]);
+                    if prev.is_some_and(|p| p >= v) {
+                        return Err(invalid);
+                    }
+                    prev = Some(v);
+                    out.push(high | u32::from(v));
+                }
+            }
             1 => {
                 for (w, c) in payload.as_chunks::<8>().0.iter().enumerate() {
                     let mut word = u64::from_le_bytes(*c);
+                    let ones = word.count_ones() as usize;
+                    if out.len().checked_add(ones).is_none_or(|n| n > MAX_SEGMENT_POSITIONS) {
+                        return Err(invalid);
+                    }
                     while word != 0 {
                         out.push(high | (w as u32 * 64 + word.trailing_zeros()));
                         word &= word - 1;
@@ -176,9 +209,15 @@ pub fn segment_positions(mut bytes: &[u8]) -> std::result::Result<Vec<u32>, &'st
                 }
             }
             _ => {
-                for c in payload.as_chunks::<4>().0.iter() {
+                let mut prev_last: Option<u16> = None;
+                for c in payload.as_chunks::<4>().0 {
                     let (s, l) = (u16::from_le_bytes([c[0], c[1]]), u16::from_le_bytes([c[2], c[3]]));
-                    if s > l {
+                    if s > l || prev_last.is_some_and(|p| p >= s) {
+                        return Err(invalid);
+                    }
+                    prev_last = Some(l);
+                    let run_len = usize::from(l - s) + 1;
+                    if out.len().checked_add(run_len).is_none_or(|n| n > MAX_SEGMENT_POSITIONS) {
                         return Err(invalid);
                     }
                     out.extend((u32::from(s)..=u32::from(l)).map(|v| high | v));
@@ -257,5 +296,52 @@ unsafe impl VTabCursor for SegmentCursor {
     }
     fn rowid(&self) -> Result<i64> {
         Ok(self.at as i64)
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::segment_positions;
+
+    #[test]
+    fn segment_positions_rejects_run_bomb_overlapping_and_oversized_bitmap() {
+        // 1. Overlapping/repeated (0, 65535) runs in one slice (classic decompression bomb) must be rejected.
+        let mut bomb = Vec::new();
+        bomb.extend_from_slice(&0u16.to_le_bytes()); // slice 0
+        bomb.push(2); // form 2: runs
+        bomb.extend_from_slice(&2u32.to_le_bytes()); // 2 runs
+        for _ in 0..2 {
+            bomb.extend_from_slice(&0u16.to_le_bytes());
+            bomb.extend_from_slice(&u16::MAX.to_le_bytes());
+        }
+        assert!(segment_positions(&bomb).is_err(), "overlapping runs must be rejected");
+
+        // 2. Oversized form-1 bitmap (> 1024 u64 words) must be rejected.
+        let mut big_bm = Vec::new();
+        big_bm.extend_from_slice(&0u16.to_le_bytes());
+        big_bm.push(1); // form 1: bitmap
+        big_bm.extend_from_slice(&1025u32.to_le_bytes());
+        big_bm.resize(big_bm.len() + 1025 * 8, 0);
+        assert!(segment_positions(&big_bm).is_err(), "bitmap > 1024 words must be rejected");
+
+        // 3. Unsorted form-0 array must be rejected.
+        let mut unsorted = Vec::new();
+        unsorted.extend_from_slice(&0u16.to_le_bytes());
+        unsorted.push(0); // form 0: array
+        unsorted.extend_from_slice(&2u32.to_le_bytes());
+        unsorted.extend_from_slice(&10u16.to_le_bytes());
+        unsorted.extend_from_slice(&5u16.to_le_bytes());
+        assert!(segment_positions(&unsorted).is_err(), "unsorted array must be rejected");
+
+        // 4. Valid sorted disjoint runs succeed.
+        let mut ok = Vec::new();
+        ok.extend_from_slice(&1u16.to_le_bytes());
+        ok.push(2);
+        ok.extend_from_slice(&2u32.to_le_bytes());
+        ok.extend_from_slice(&1u16.to_le_bytes());
+        ok.extend_from_slice(&3u16.to_le_bytes());
+        ok.extend_from_slice(&10u16.to_le_bytes());
+        ok.extend_from_slice(&11u16.to_le_bytes());
+        assert_eq!(segment_positions(&ok).unwrap(), vec![65537, 65538, 65539, 65546, 65547]);
     }
 }

@@ -55,7 +55,7 @@ UKL_INLINE uint32_t delta_below(CBlk b) { return U32(b, REFS_AT) == REFS_MAGIC &
 // (each its pairs) and that layer's.
 UKL_INLINE uint32_t delta_start(DT t, uint32_t below) {
     uint32_t s = 0u, k = below;
-    while (k != NONE) {
+    for (uint32_t step = 0u; k != NONE && step < MAX_LAYERS; step++) {
         CBlk b = blk(t, k);
         if (!is_delta(b)) return s + layer_end(b);
         s += runs_len(b);
@@ -135,7 +135,7 @@ UKL_INLINE int32_t delta_net_of(Layer d, Layer own, uint32_t id) {
 UKL_INLINE uint32_t layer_part(Layer l, int64_t p) {
     uint32_t lo = rel_start(l.parts), hi = rel_end(l.parts), end = hi;
     while (lo < hi) {
-        uint32_t m = (lo + hi) / 2u;
+        uint32_t m = lo + ((hi - lo) >> 1);
         if (rel_get(l.parts, m, 0u) < p) lo = m + 1u; else hi = m;
     }
     return lo < end && rel_get(l.parts, lo, 0u) == p ? lo : NONE;
@@ -160,7 +160,7 @@ UKL_INLINE bool layer_kills(Layer l, int64_t p, uint32_t id) {
     uint32_t at = rel_start(l.gone) + (uint32_t)rel_get(l.parts, e, 5u), n = (uint32_t)rel_get(l.parts, e, 3u);
     uint32_t lo = at, hi = at + n;
     while (lo < hi) {
-        uint32_t m = (lo + hi) / 2u;
+        uint32_t m = lo + ((hi - lo) >> 1);
         delta_touch(l.work, 1u);
         if ((uint32_t)rel_get(l.gone, m, 1u) < id) lo = m + 1u; else hi = m;
     }
@@ -397,8 +397,10 @@ UKL_INLINE void probe_order(UKL_PRIVATE Probe* p, CBlk ix) {
         while (a < nf && I64(r, fa + 8u * a) < probe_val(p, 0u)) a++;
         b = a;
         while (b < nf && I64(r, fa + 8u * b) == probe_val(p, 0u)) b++;
-        lo = (a > 0u ? a - 1u : 0u) * ORDER_FENCE;
-        hi = b * ORDER_FENCE < n ? b * ORDER_FENCE : n;
+        uint64_t lo64 = (uint64_t)(a > 0u ? a - 1u : 0u) * (uint64_t)ORDER_FENCE;
+        uint64_t hi64 = (uint64_t)b * (uint64_t)ORDER_FENCE;
+        lo = lo64 < (uint64_t)n ? (uint32_t)lo64 : n;
+        hi = hi64 < (uint64_t)n ? (uint32_t)hi64 : n;
     }
     uint32_t printed = U32(ix, INDEX_NCOLS_AT), np = span_len(r, base + INDEX_PRINTS_AT);
     if (np != 0u && p->n >= printed) {
@@ -418,7 +420,7 @@ UKL_INLINE void probe_order(UKL_PRIVATE Probe* p, CBlk ix) {
         return;
     }
     while (lo < hi) {
-        uint32_t m = (lo + hi) / 2u;
+        uint32_t m = lo + ((hi - lo) >> 1);
         if (probe_cmp_at(p, m, p->n) < 0) lo = m + 1u; else hi = m;
     }
     uint32_t e = lo;
@@ -456,26 +458,26 @@ UKL_LARGE bool probe_open_within(UKL_PRIVATE Probe* p, Layer l) {
     if (m == n && n < l.arity && l.order[n] == p->lc) {
         uint32_t lo = l.start, hi = l.end;
         while (lo < hi) {
-            uint32_t mid = (lo + hi) / 2u;
+            uint32_t mid = lo + ((hi - lo) >> 1);
             if (probe_cmp(p, l, mid, n) < 0) lo = mid + 1u; else hi = mid;
         }
         uint32_t first = lo;
         hi = l.end;
         while (lo < hi) {
-            uint32_t mid = (lo + hi) / 2u;
+            uint32_t mid = lo + ((hi - lo) >> 1);
             if (probe_cmp(p, l, mid, n) <= 0) lo = mid + 1u; else hi = mid;
         }
         uint32_t end = lo;
         lo = first;
         hi = end;
         while (lo < hi) {
-            uint32_t mid = (lo + hi) / 2u;
+            uint32_t mid = lo + ((hi - lo) >> 1);
             if (layer_get(l, mid, p->lc) < p->lo) lo = mid + 1u; else hi = mid;
         }
         uint32_t from = lo;
         hi = end;
         while (lo < hi) {
-            uint32_t mid = (lo + hi) / 2u;
+            uint32_t mid = lo + ((hi - lo) >> 1);
             if (layer_get(l, mid, p->lc) <= p->hi) lo = mid + 1u; else hi = mid;
         }
         p->kind = PROBE_RANGE;
@@ -502,13 +504,13 @@ UKL_LARGE bool probe_open_within(UKL_PRIVATE Probe* p, Layer l) {
         }
         uint32_t lo = p->i, hi = p->end, end = p->end;
         while (lo < hi) {
-            uint32_t mid = (lo + hi) / 2u;
+            uint32_t mid = lo + ((hi - lo) >> 1);
             if (layer_get(l, probe_id(p, mid), p->lc) < p->lo) lo = mid + 1u; else hi = mid;
         }
         p->i = lo;
         hi = end;
         while (lo < hi) {
-            uint32_t mid = (lo + hi) / 2u;
+            uint32_t mid = lo + ((hi - lo) >> 1);
             if (layer_get(l, probe_id(p, mid), p->lc) <= p->hi) lo = mid + 1u; else hi = mid;
         }
         p->end = lo;
@@ -556,7 +558,7 @@ UKL_LARGE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
         uint32_t mask = U32(l.rows, RUNS_MASK_AT);
         p->kind = PROBE_KEYED;
         p->kn = delta_key_next_at(kix, mask);
-        p->i = U32(l.rows, kix + 4u * delta_key_slot(probe_val(p, 0u), mask));
+        p->i = U32(l.rows, kix + 4ul * (uint64_t)delta_key_slot(probe_val(p, 0u), mask));
         p->end = 0u;
         return;
     }
@@ -608,7 +610,7 @@ UKL_LARGE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
     // The range of the key's columns the order begins with, by its lower bound (as `Read::matching`).
     uint32_t lo = l.start, hi = l.end;
     while (lo < hi) {
-        uint32_t mid = (lo + hi) / 2u;
+        uint32_t mid = lo + ((hi - lo) >> 1);
         if (probe_cmp(p, l, mid, m) < 0) lo = mid + 1u; else hi = mid;
     }
     p->kind = PROBE_RANGE;
@@ -620,7 +622,7 @@ UKL_LARGE uint32_t probe_next(UKL_PRIVATE Probe* p) {
     for (;;) {
         while (p->kind == PROBE_KEYED && p->i != 0u) {
             uint32_t k = p->i - 1u, id = p->l.start + k;
-            p->i = U32(p->l.rows, p->kn + 4u * k);
+            p->i = U32(p->l.rows, p->kn + 4ul * (uint64_t)k);
             // Walked: each live row of the key (`Probe`'s twin: a version killed above is read, not walked). A key
             // bucket holds other keys too (its table's load, not the state's rows): its key's alone.
             if (probe_cmp(p, p->l, id, p->n) != 0 || probe_outside(p, p->l, id)) continue;
@@ -668,7 +670,7 @@ UKL_LARGE uint32_t probe_bound(UKL_PRIVATE Probe* p) {
             if (kix == 0u) { total += len; continue; }
             uint32_t mask = U32(l.rows, RUNS_MASK_AT);
             uint64_t kn = delta_key_next_at(kix, mask);
-            for (uint32_t y = U32(l.rows, kix + 4u * delta_key_slot(probe_val(p, 0u), mask)); y != 0u; y = U32(l.rows, kn + 4u * (y - 1u)))
+            for (uint32_t y = U32(l.rows, kix + 4ul * (uint64_t)delta_key_slot(probe_val(p, 0u), mask)); y != 0u; y = U32(l.rows, kn + 4ul * (uint64_t)(y - 1u)))
                 if (probe_cmp(p, l, l.start + y - 1u, p->n) == 0 && !probe_outside(p, l, l.start + y - 1u)) total++;
             continue;
         }
@@ -680,13 +682,13 @@ UKL_LARGE uint32_t probe_bound(UKL_PRIVATE Probe* p) {
         if (m == p->n) {
             uint32_t lo = l.start, hi = l.end;
             while (lo < hi) {
-                uint32_t mid = (lo + hi) / 2u;
+                uint32_t mid = lo + ((hi - lo) >> 1);
                 if (probe_cmp(p, l, mid, m) < 0) lo = mid + 1u; else hi = mid;
             }
             uint32_t first = lo;
             hi = l.end;
             while (lo < hi) {
-                uint32_t mid = (lo + hi) / 2u;
+                uint32_t mid = lo + ((hi - lo) >> 1);
                 if (probe_cmp(p, l, mid, m) <= 0) lo = mid + 1u; else hi = mid;
             }
             total += lo - first;

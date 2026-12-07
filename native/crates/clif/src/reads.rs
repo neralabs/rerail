@@ -16,7 +16,7 @@ use rerail_reads::tape::f17 as r17;
 use cranelift_codegen::ir::{
     self, AbiParam, Function, InstBuilder, MemFlags, Signature, UserFuncName, Value,
     condcodes::IntCC,
-    types::{I32, I64},
+    types::{I8, I32, I64},
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -1041,97 +1041,146 @@ fn f16_side_of(b: &mut B<'_, '_>, k: Value, i: Value) -> Value {
     // every offset into the part is held to it, whatever its bytes state (decision 0463).
     let next4 = b.f.ins().iadd_imm(p4, 4);
     let limit = b.u32(parts, next4);
+    let (start, limit) = if !rerail_reads::TRUST_MAPPED {
+        let tlen = b.view(at::TAPE_LEN);
+        let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+        let side64 = b.f.ins().uextend(I64, side);
+        let tlen64 = b.f.ins().uextend(I64, tlen);
+        let side8 = b.f.ins().iadd_imm(side64, 8);
+        let ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, side8, tlen64);
+        let room64 = b.f.ins().isub(tlen64, side8);
+        let room = b.f.ins().ireduce(I32, room64);
+        let zero = b.c32(0);
+        let max_lim = b.f.ins().select(ok, room, zero);
+        let clamped_lim = b.f.ins().umin(limit, max_lim);
+        let limit = b.f.ins().select(has_len, clamped_lim, limit);
+        let clamped_start = b.f.ins().umin(start, limit);
+        let start = b.f.ins().select(has_len, clamped_start, start);
+        (start, limit)
+    } else {
+        (start, limit)
+    };
     let nodes = b.view(at::NODES);
-    let blocks = b.f.ins().iadd_imm(nodes, i64::from(F16_BLOCK - 1));
-    let blocks = b.f.ins().ushr_imm(blocks, i64::from(F16_BLOCK.trailing_zeros()));
-    let first = b.f.ins().imul_imm(p, i64::from(F16_SUB));
-    let left = b.f.ins().isub(blocks, first);
-    let sub = b.c32(i64::from(F16_SUB));
-    let nsub = b.f.ins().umin(sub, left);
-    let j = b.f.ins().ushr_imm(i, i64::from(F16_BLOCK.trailing_zeros()));
-    let j = b.f.ins().band_imm(j, i64::from(F16_SUB - 1));
-    // The block's run of offsets: from the end of the one before (0 for the part's first) to its own end.
-    let first_block = b.f.ins().icmp_imm(IntCC::Equal, j, 0);
-    let before = b.f.ins().iadd_imm(j, -1);
-    let zero = b.c32(0);
-    let before = b.f.ins().select(first_block, zero, before);
-    let before = b.f.ins().imul_imm(before, 2);
-    let before = b.f.ins().iadd(start, before);
-    let before = b.f.ins().umin(before, limit);
-    let lo = b.u16(side, before);
-    let lo = b.f.ins().select(first_block, zero, lo);
-    let own = b.f.ins().imul_imm(j, 2);
-    let own = b.f.ins().iadd(start, own);
-    let own = b.f.ins().umin(own, limit);
-    let hi = b.u16(side, own);
-    let offsets = b.f.ins().imul_imm(nsub, 2);
-    let offsets = b.f.ins().iadd(start, offsets);
-    let low = b.f.ins().band_imm(i, i64::from(F16_BLOCK - 1));
-    // The first offset at or past the node's low byte: in the ascending run, the count of its offsets below it, 8 a
-    // word, each byte compared unsigned within the word (its low 7 bits by a subtraction that borrows from no other
-    // byte, its high bit apart), the bytes past the run's end masked off. No load waits on another, as a halving's do.
-    let (head, body, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block());
-    b.f.append_block_param(head, I32);
-    b.f.append_block_param(head, I32);
-    b.f.append_block_param(done, I32);
-    b.f.ins().jump(head, &[lo.into(), lo.into()]);
-    b.f.switch_to_block(head);
-    let (q, found) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
-    let more = b.f.ins().icmp(IntCC::UnsignedLessThan, q, hi);
-    b.f.ins().brif(more, body, &[], done, &[found.into()]);
-    b.f.switch_to_block(body);
-    let at = b.f.ins().iadd(offsets, q);
-    let at = b.f.ins().umin(at, limit);
-    let x = b.word(side, at);
-    let h = b.f.ins().iconst(I64, 0x8080_8080_8080_8080u64 as i64);
-    let low64 = b.f.ins().uextend(I64, low);
-    let l8 = b.f.ins().imul_imm(low64, 0x0101_0101_0101_0101);
-    let xh = b.f.ins().bor(x, h);
-    let l7 = b.f.ins().band_not(l8, h);
-    let d = b.f.ins().isub(xh, l7);
-    let high_below = b.f.ins().band_not(l8, x);
-    let same = b.f.ins().bxor(x, l8);
-    let same_high = b.f.ins().bnot(same);
-    let not_d = b.f.ins().bnot(d);
-    let low_below = b.f.ins().band(same_high, not_d);
-    let below = b.f.ins().bor(high_below, low_below);
-    let below = b.f.ins().band(below, h);
-    // The bytes of the run left: all 8, or the low `left` bytes.
-    let left = b.f.ins().isub(hi, q);
-    let whole = b.f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, left, 8);
-    let bits = b.f.ins().imul_imm(left, 8);
-    let bits = b.f.ins().uextend(I64, bits);
-    let one = b.f.ins().iconst(I64, 1);
-    let mask = b.f.ins().ishl(one, bits);
-    let mask = b.f.ins().iadd_imm(mask, -1);
-    let all = b.f.ins().iconst(I64, -1);
-    let mask = b.f.ins().select(whole, all, mask);
-    let below = b.f.ins().band(below, mask);
-    let n = b.f.ins().popcnt(below);
-    let n = b.f.ins().ireduce(I32, n);
-    let found = b.f.ins().iadd(found, n);
-    let next = b.f.ins().iadd_imm(q, 8);
-    b.f.ins().jump(head, &[next.into(), found.into()]);
-    b.f.switch_to_block(done);
-    let found = b.f.block_params(done)[0];
-    // The list's values follow the part's offsets.
-    let shift = b.f.ins().imul_imm(k, 4);
-    let shift = b.f.ins().iadd_imm(shift, 16);
-    let widths = b.view(at::WIDTHS);
-    let vw = b.f.ins().ushr(widths, shift);
-    let vw = b.f.ins().band_imm(vw, 15);
-    let last = b.f.ins().iadd_imm(nsub, -1);
-    let last = b.f.ins().imul_imm(last, 2);
-    let last = b.f.ins().iadd(start, last);
-    let last = b.f.ins().umin(last, limit);
-    let count = b.u16(side, last);
-    let values = b.f.ins().iadd(offsets, count);
-    let at = b.f.ins().imul(found, vw);
-    let at = b.f.ins().iadd(values, at);
-    let at = b.f.ins().umin(at, limit);
-    let word = b.word(side, at);
-    let mask = b.mask(vw);
-    b.f.ins().band(word, mask)
+    let nodes64 = b.f.ins().uextend(I64, nodes);
+    let blocks64 = b.f.ins().iadd_imm(nodes64, i64::from(F16_BLOCK - 1));
+    let blocks64 = b.f.ins().ushr_imm(blocks64, i64::from(F16_BLOCK.trailing_zeros()));
+    let p64 = b.f.ins().uextend(I64, p);
+    let first64 = b.f.ins().imul_imm(p64, i64::from(F16_SUB));
+    let has_left = b.f.ins().icmp(IntCC::UnsignedGreaterThan, blocks64, first64);
+    let raw_left = b.f.ins().isub(blocks64, first64);
+    let z64 = b.c64(0);
+    let left64 = b.f.ins().select(has_left, raw_left, z64);
+    let sub64 = b.c64(i64::from(F16_SUB));
+    let nsub64 = b.f.ins().umin(sub64, left64);
+    let nsub = b.f.ins().ireduce(I32, nsub64);
+    let has_sub = b.f.ins().icmp_imm(IntCC::NotEqual, nsub, 0);
+    b.either(
+        I64,
+        has_sub,
+        |b| {
+            let start64 = b.f.ins().uextend(I64, start);
+            let limit64 = b.f.ins().uextend(I64, limit);
+            let j = b.f.ins().ushr_imm(i, i64::from(F16_BLOCK.trailing_zeros()));
+            let j = b.f.ins().band_imm(j, i64::from(F16_SUB - 1));
+            // The block's run of offsets: from the end of the one before (0 for the part's first) to its own end.
+            // All offset additions stay in I64 before clamping to `limit64` so a high `start` cannot wrap I32.
+            let first_block = b.f.ins().icmp_imm(IntCC::Equal, j, 0);
+            let before = b.f.ins().iadd_imm(j, -1);
+            let zero = b.c32(0);
+            let before = b.f.ins().select(first_block, zero, before);
+            let before64 = b.f.ins().uextend(I64, before);
+            let before64 = b.f.ins().imul_imm(before64, 2);
+            let before64 = b.f.ins().iadd(start64, before64);
+            let before64 = b.f.ins().umin(before64, limit64);
+            let before32 = b.f.ins().ireduce(I32, before64);
+            let lo = b.u16(side, before32);
+            let lo = b.f.ins().select(first_block, zero, lo);
+            let j64 = b.f.ins().uextend(I64, j);
+            let own64 = b.f.ins().imul_imm(j64, 2);
+            let own64 = b.f.ins().iadd(start64, own64);
+            let own64 = b.f.ins().umin(own64, limit64);
+            let own32 = b.f.ins().ireduce(I32, own64);
+            let hi = b.u16(side, own32);
+            let nsub64_in = b.f.ins().uextend(I64, nsub);
+            let offsets64 = b.f.ins().imul_imm(nsub64_in, 2);
+            let offsets64 = b.f.ins().iadd(start64, offsets64);
+            let low = b.f.ins().band_imm(i, i64::from(F16_BLOCK - 1));
+            // The first offset at or past the node's low byte: in the ascending run, the count of its offsets below it, 8 a
+            // word, each byte compared unsigned within the word (its low 7 bits by a subtraction that borrows from no other
+            // byte, its high bit apart), the bytes past the run's end masked off. No load waits on another, as a halving's do.
+            let (head, body, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block());
+            b.f.append_block_param(head, I32);
+            b.f.append_block_param(head, I32);
+            b.f.append_block_param(done, I32);
+            b.f.ins().jump(head, &[lo.into(), lo.into()]);
+            b.f.switch_to_block(head);
+            let (q, found) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
+            let more = b.f.ins().icmp(IntCC::UnsignedLessThan, q, hi);
+            b.f.ins().brif(more, body, &[], done, &[found.into()]);
+            b.f.switch_to_block(body);
+            let q64 = b.f.ins().uextend(I64, q);
+            let at64 = b.f.ins().iadd(offsets64, q64);
+            let at64 = b.f.ins().umin(at64, limit64);
+            let at = b.f.ins().ireduce(I32, at64);
+            let x = b.word(side, at);
+            let h = b.f.ins().iconst(I64, 0x8080_8080_8080_8080u64 as i64);
+            let low64 = b.f.ins().uextend(I64, low);
+            let l8 = b.f.ins().imul_imm(low64, 0x0101_0101_0101_0101);
+            let xh = b.f.ins().bor(x, h);
+            let l7 = b.f.ins().band_not(l8, h);
+            let d = b.f.ins().isub(xh, l7);
+            let high_below = b.f.ins().band_not(l8, x);
+            let same = b.f.ins().bxor(x, l8);
+            let same_high = b.f.ins().bnot(same);
+            let not_d = b.f.ins().bnot(d);
+            let low_below = b.f.ins().band(same_high, not_d);
+            let below = b.f.ins().bor(high_below, low_below);
+            let below = b.f.ins().band(below, h);
+            // The bytes of the run left: all 8, or the low `left` bytes.
+            let left = b.f.ins().isub(hi, q);
+            let whole = b.f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, left, 8);
+            let bits = b.f.ins().imul_imm(left, 8);
+            let bits = b.f.ins().uextend(I64, bits);
+            let one = b.f.ins().iconst(I64, 1);
+            let mask = b.f.ins().ishl(one, bits);
+            let mask = b.f.ins().iadd_imm(mask, -1);
+            let all = b.f.ins().iconst(I64, -1);
+            let mask = b.f.ins().select(whole, all, mask);
+            let below = b.f.ins().band(below, mask);
+            let n = b.f.ins().popcnt(below);
+            let n = b.f.ins().ireduce(I32, n);
+            let found = b.f.ins().iadd(found, n);
+            let next = b.f.ins().iadd_imm(q, 8);
+            b.f.ins().jump(head, &[next.into(), found.into()]);
+            b.f.switch_to_block(done);
+            let found = b.f.block_params(done)[0];
+            // The list's values follow the part's offsets.
+            let shift = b.f.ins().imul_imm(k, 4);
+            let shift = b.f.ins().iadd_imm(shift, 16);
+            let widths = b.view(at::WIDTHS);
+            let vw = b.f.ins().ushr(widths, shift);
+            let vw = b.f.ins().band_imm(vw, 15);
+            let last = b.f.ins().iadd_imm(nsub, -1);
+            let last64 = b.f.ins().uextend(I64, last);
+            let last64 = b.f.ins().imul_imm(last64, 2);
+            let last64 = b.f.ins().iadd(start64, last64);
+            let last64 = b.f.ins().umin(last64, limit64);
+            let last32 = b.f.ins().ireduce(I32, last64);
+            let count = b.u16(side, last32);
+            let count64 = b.f.ins().uextend(I64, count);
+            let values64 = b.f.ins().iadd(offsets64, count64);
+            let found64 = b.f.ins().uextend(I64, found);
+            let vw64 = b.f.ins().uextend(I64, vw);
+            let at64 = b.f.ins().imul(found64, vw64);
+            let at64 = b.f.ins().iadd(values64, at64);
+            let at64 = b.f.ins().umin(at64, limit64);
+            let at = b.f.ins().ireduce(I32, at64);
+            let word = b.word(side, at);
+            let mask = b.mask(vw);
+            b.f.ins().band(word, mask)
+        },
+        |b| b.c64(0),
+    )
 }
 
 /// The node's subtree's size (itself and its descendants).
@@ -1320,10 +1369,12 @@ fn parent(b: &mut B<'_, '_>) -> Value {
 fn parent16(b: &mut B<'_, '_>, i: Value, z: bool) -> Value {
     let (head, body, sibling, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block());
     b.f.append_block_param(head, I32);
+    b.f.append_block_param(head, I32);
     b.f.append_block_param(done, I32);
-    b.f.ins().jump(head, &[i.into()]);
+    let zero = b.c32(0);
+    b.f.ins().jump(head, &[i.into(), zero.into()]);
     b.f.switch_to_block(head);
-    let j = b.f.block_params(head)[0];
+    let (j, hops) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
     let none = b.c32(NONE);
     b.f.ins().brif(j, body, &[], done, &[none.into()]);
     b.f.switch_to_block(body);
@@ -1345,7 +1396,13 @@ fn parent16(b: &mut B<'_, '_>, i: Value, z: bool) -> Value {
     let next = b.f.create_block();
     b.f.ins().brif(to_parent, done, &[back.into()], next, &[]);
     b.f.switch_to_block(next);
-    b.f.ins().jump(head, &[back.into()]);
+    // Bound sibling-link hops to F16_K so a malicious tape cannot induce quadratic parent walks.
+    let more_hops = b.f.ins().icmp_imm(IntCC::UnsignedLessThan, hops, i64::from(F16_K));
+    let hop_next = b.f.create_block();
+    b.f.ins().brif(more_hops, hop_next, &[], done, &[none.into()]);
+    b.f.switch_to_block(hop_next);
+    let hops1 = b.f.ins().iadd_imm(hops, 1);
+    b.f.ins().jump(head, &[back.into(), hops1.into()]);
     b.f.switch_to_block(done);
     b.f.block_params(done)[0]
 }
@@ -2209,12 +2266,19 @@ fn cache_clear(b: &mut B<'_, '_>, generation: Value, stamp: Value, slot_mask: Va
 fn z_decode(b: &mut B<'_, '_>, block: Value, slot: Value, size: Value) -> Value {
     let rw = MemFlags::new().with_notrap();
     let nodes = b.view(at::NODES);
-    let first = b.f.ins().ishl_imm(block, i64::from(F16Z_BLOCK.trailing_zeros()));
-    let left = b.f.ins().isub(nodes, first);
-    let most = b.c32(i64::from(F16Z_BLOCK));
-    let nb = b.f.ins().umin(left, most);
-    let blocks = b.f.ins().iadd_imm(nodes, i64::from(F16Z_BLOCK - 1));
-    let blocks = b.f.ins().ushr_imm(blocks, i64::from(F16Z_BLOCK.trailing_zeros()));
+    let nodes64 = b.f.ins().uextend(I64, nodes);
+    let block64 = b.f.ins().uextend(I64, block);
+    let first64 = b.f.ins().ishl_imm(block64, i64::from(F16Z_BLOCK.trailing_zeros()));
+    let has_left = b.f.ins().icmp(IntCC::UnsignedGreaterThan, nodes64, first64);
+    let raw_left = b.f.ins().isub(nodes64, first64);
+    let z64_0 = b.c64(0);
+    let left64 = b.f.ins().select(has_left, raw_left, z64_0);
+    let most64 = b.c64(i64::from(F16Z_BLOCK));
+    let nb64_pre = b.f.ins().umin(left64, most64);
+    let nb = b.f.ins().ireduce(I32, nb64_pre);
+    let blocks64 = b.f.ins().iadd_imm(nodes64, i64::from(F16Z_BLOCK - 1));
+    let blocks64 = b.f.ins().ushr_imm(blocks64, i64::from(F16Z_BLOCK.trailing_zeros()));
+    let blocks = b.f.ins().ireduce(I32, blocks64);
     // Each side list's part of the block: from its start to the next's (list `q`'s starts at `4 * q * (blocks + 1)`).
     let parts = b.column(1);
     let count = b.f.ins().iadd_imm(blocks, 1);
@@ -2232,32 +2296,75 @@ fn z_decode(b: &mut B<'_, '_>, block: Value, slot: Value, size: Value) -> Value 
         })
         .collect();
     // The columns' places: column `q` holds `nb * w[q]` bytes, its side part after it, then 16 bytes of room.
+    // Widen all layout arithmetic to I64 so corrupted side lengths cannot wrap I32 and bypass the slot-size check.
     let w = [b.c32(1), b.width(0), b.width(1), b.width(2)];
     let cw = b.width(3);
-    let nb1 = b.f.ins().iadd_imm(nb, -1);
-    let mut c = vec![b.c32(0)];
-    let mut ends = Vec::new();
+    let nb64 = b.f.ins().uextend(I64, nb);
+    let nb_nonzero = b.f.ins().icmp_imm(IntCC::NotEqual, nb, 0);
+    let nb64_safe = {
+        let one64 = b.c64(1);
+        b.f.ins().select(nb_nonzero, nb64, one64)
+    };
+    let nb1_64 = b.f.ins().iadd_imm(nb64_safe, -1);
+    let mut c64 = vec![b.c64(0)];
+    let mut ends64 = Vec::new();
+    let mut overflow = b.f.ins().icmp_imm(IntCC::Equal, nb, 0);
     for q in 0..4 {
-        let at = b.f.ins().imul(nb, c[q]);
-        let bytes = b.f.ins().imul(nb, w[q]);
+        let w64 = b.f.ins().uextend(I64, w[q]);
+        let s64 = b.f.ins().uextend(I64, side[q]);
+        let at = b.f.ins().imul(nb64_safe, c64[q]);
+        let bytes = b.f.ins().imul(nb64_safe, w64);
         let end = b.f.ins().iadd(at, bytes);
-        ends.push(end);
-        let end = b.f.ins().iadd(end, side[q]);
+        ends64.push(end);
+        let end = b.f.ins().iadd(end, s64);
         let end = b.f.ins().iadd_imm(end, 16);
-        let up = b.f.ins().iadd(end, nb1);
-        c.push(b.f.ins().udiv(up, nb));
+        let too_big = b.f.ins().icmp(IntCC::UnsignedGreaterThan, end, size);
+        overflow = b.f.ins().bor(overflow, too_big);
+        let up = b.f.ins().iadd(end, nb1_64);
+        c64.push(b.f.ins().udiv(up, nb64_safe));
     }
-    let ckpt_at = b.f.ins().imul(nb, c[4]);
+    let ckpt_at64 = b.f.ins().imul(nb64_safe, c64[4]);
     let ckpts = b.f.ins().iadd_imm(nb, i64::from(F16_K) - 1);
     let ckpts = b.f.ins().ushr_imm(ckpts, i64::from(F16_K.trailing_zeros()));
     let ckpt_len = b.f.ins().imul(ckpts, cw);
-    let parts_at = b.f.ins().iadd(ckpt_at, ckpt_len);
-    let parts_at = b.f.ins().iadd_imm(parts_at, 16 + 7);
-    let parts_at = b.f.ins().band_imm(parts_at, !7);
-    let end = b.f.ins().iadd_imm(parts_at, 32 + 8);
-    let need = b.f.ins().uextend(I64, end);
-    let need = b.f.ins().iadd_imm(need, i64::from(z::SLOT_BYTES) + z::SLACK as i64);
-    let fits = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, need, size);
+    let ckpt_len64 = b.f.ins().uextend(I64, ckpt_len);
+    let parts_at64 = b.f.ins().iadd(ckpt_at64, ckpt_len64);
+    let parts_at64 = b.f.ins().iadd_imm(parts_at64, 16 + 7);
+    let parts_at64 = b.f.ins().band_imm(parts_at64, !7);
+    let end64 = b.f.ins().iadd_imm(parts_at64, 32 + 8);
+    let need = b.f.ins().iadd_imm(end64, i64::from(z::SLOT_BYTES) + z::SLACK as i64);
+    let fits_size = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, need, size);
+    let no_ovf = b.f.ins().icmp_imm(IntCC::Equal, overflow, 0);
+    let ckpt = b.column(2);
+    let ckpt64 = b.f.ins().uextend(I64, ckpt);
+    let ckpt_from64 = b.f.ins().imul_imm(block64, i64::from(F16Z_BLOCK / F16_K));
+    let cw64 = b.f.ins().uextend(I64, cw);
+    let ckpt_from64 = b.f.ins().imul(ckpt_from64, cw64);
+    let ckpt_end64 = b.f.ins().iadd(ckpt64, ckpt_from64);
+    let ckpt_end64 = b.f.ins().iadd(ckpt_end64, ckpt_len64);
+    let starts_col = b.column(0);
+    let starts64 = b.f.ins().uextend(I64, starts_col);
+    let pieces64 = b.f.ins().imul_imm(blocks64, i64::from(F16Z_PIECES));
+    let pieces_bytes64 = b.f.ins().imul_imm(pieces64, 9);
+    let pieces_end64 = b.f.ins().iadd(starts64, pieces_bytes64);
+    let fits_tape = if !rerail_reads::TRUST_MAPPED {
+        let tlen = b.view(at::TAPE_LEN);
+        let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+        let no_len = b.f.ins().icmp_imm(IntCC::Equal, has_len, 0);
+        let tlen64 = b.f.ins().uextend(I64, tlen);
+        let ckpt_in = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, ckpt_end64, tlen64);
+        let pieces_in = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, pieces_end64, tlen64);
+        let both_in = b.f.ins().band(ckpt_in, pieces_in);
+        b.f.ins().bor(no_len, both_in)
+    } else {
+        b.f.ins().iconst(I8, 1)
+    };
+    let fits = b.f.ins().band(fits_size, no_ovf);
+    let fits = b.f.ins().band(fits, fits_tape);
+    let c: Vec<Value> = c64.iter().map(|&v| b.f.ins().ireduce(I32, v)).collect();
+    let ends: Vec<Value> = ends64.iter().map(|&v| b.f.ins().ireduce(I32, v)).collect();
+    let ckpt_at = b.f.ins().ireduce(I32, ckpt_at64);
+    let parts_at = b.f.ins().ireduce(I32, parts_at64);
     let (decode, fitted) = (b.f.create_block(), b.f.create_block());
     b.f.append_block_param(fitted, I32);
     let no = b.c32(0);
@@ -2271,7 +2378,11 @@ fn z_decode(b: &mut B<'_, '_>, block: Value, slot: Value, size: Value) -> Value 
     let widths = b.view(at::WIDTHS);
     let (cut, per) = (b.view(at::CUT), b.view(at::PER));
     let source = b.view(at::SOURCE_LEN);
-    for (value, offset) in [(nb, at::NODES), (sixteen, at::FORMAT), (widths, at::WIDTHS), (cut, at::CUT), (per, at::PER), (source, at::SOURCE_LEN), (zero, at::STRIDE)] {
+    let slot_tape_len = {
+        let rem = b.f.ins().iadd_imm(size, -i64::from(z::SLOT_BYTES));
+        b.f.ins().ireduce(I32, rem)
+    };
+    for (value, offset) in [(nb, at::NODES), (sixteen, at::FORMAT), (widths, at::WIDTHS), (cut, at::CUT), (per, at::PER), (source, at::SOURCE_LEN), (zero, at::STRIDE), (slot_tape_len, at::TAPE_LEN)] {
         b.f.ins().store(rw, value, view, offset);
     }
     for (k, &value) in c[..5].iter().enumerate() {
@@ -2287,17 +2398,17 @@ fn z_decode(b: &mut B<'_, '_>, block: Value, slot: Value, size: Value) -> Value 
         b.f.ins().store(rw, side[q], parts_end, 8 * q as i32 + 4);
     }
     // Its checkpoints, raw where the tape stores them (`Z / K` a block, `cw` bytes each).
-    let ckpt = b.column(2);
-    let from = b.f.ins().imul_imm(block, i64::from(F16Z_BLOCK / F16_K));
-    let from = b.f.ins().imul(from, cw);
-    let src = b.address(ckpt, from);
+    // `ckpt_from64` and `ckpt_end64 <= tlen64` were already proven in I64 before `decode`.
+    let src_off64 = b.f.ins().iadd(ckpt64, ckpt_from64);
+    let src = b.f.ins().iadd(b.tape, src_off64);
     let ckpt_at64 = b.f.ins().uextend(I64, ckpt_at);
     let to = b.f.ins().iadd(dst, ckpt_at64);
     let len = b.f.ins().uextend(I64, ckpt_len);
     z_copy_exact(b, src, to, len, memory());
     // Its pieces, one a turn: the piece index's start, length and kind (a repeat's, the piece it names).
-    let pieces = b.f.ins().imul_imm(blocks, i64::from(F16Z_PIECES));
-    let starts = b.column(0);
+    // `starts64 + pieces64 * 9 <= tlen64` was proven in I64 above, so `lens` and `kinds` cannot wrap I32.
+    let pieces = b.f.ins().ireduce(I32, pieces64);
+    let starts = starts_col;
     let lens = b.f.ins().imul_imm(pieces, 4);
     let lens = b.f.ins().iadd(starts, lens);
     let kinds = b.f.ins().imul_imm(pieces, 4);
@@ -2314,20 +2425,63 @@ fn z_decode(b: &mut B<'_, '_>, block: Value, slot: Value, size: Value) -> Value 
     let j = b.f.ins().imul_imm(block, i64::from(F16Z_PIECES));
     let j = b.f.ins().iadd(j, q);
     let kind = b.u8(kinds, j);
-    let j4 = b.f.ins().imul_imm(j, 4);
-    let start = b.u32(starts, j4);
-    let named = b.u32(payload, start);
-    // A repeat names a piece of the tape that is none (checked where the tape is read in): else itself, read raw.
-    let repeat = b.f.ins().icmp_imm(IntCC::Equal, kind, i64::from(z::REPEAT));
-    let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, named, pieces);
-    let repeat = b.f.ins().band(repeat, inside);
-    let k = b.f.ins().select(repeat, named, j);
+    let repeat_tag = b.f.ins().icmp_imm(IntCC::Equal, kind, i64::from(z::REPEAT));
+    let k = b.either(
+        I32,
+        repeat_tag,
+        |b| {
+            let j4 = b.f.ins().imul_imm(j, 4);
+            let s0 = b.u32(starts, j4);
+            if !rerail_reads::TRUST_MAPPED {
+                let tlen = b.view(at::TAPE_LEN);
+                let tlen64 = b.f.ins().uextend(I64, tlen);
+                let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+                let p64 = b.f.ins().uextend(I64, payload);
+                let s64 = b.f.ins().uextend(I64, s0);
+                let end4 = b.f.ins().iadd(p64, s64);
+                let end4 = b.f.ins().iadd_imm(end4, 4);
+                let in_b = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, end4, tlen64);
+                let no_len = b.f.ins().icmp_imm(IntCC::Equal, has_len, 0);
+                let ok = b.f.ins().bor(no_len, in_b);
+                b.either(
+                    I32,
+                    ok,
+                    |b| {
+                        let named = b.u32(payload, s0);
+                        let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, named, pieces);
+                        b.f.ins().select(inside, named, j)
+                    },
+                    |_| j,
+                )
+            } else {
+                let named = b.u32(payload, s0);
+                let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, named, pieces);
+                b.f.ins().select(inside, named, j)
+            }
+        },
+        |_| j,
+    );
     let kind = b.u8(kinds, k);
     let k4 = b.f.ins().imul_imm(k, 4);
     let start = b.u32(starts, k4);
     let len = b.u32(lens, k4);
     let src = b.address(payload, start);
     let len = b.f.ins().uextend(I64, len);
+    let len = if !rerail_reads::TRUST_MAPPED {
+        let tlen = b.view(at::TAPE_LEN);
+        let tlen64 = b.f.ins().uextend(I64, tlen);
+        let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+        let p64 = b.f.ins().uextend(I64, payload);
+        let s64 = b.f.ins().uextend(I64, start);
+        let off = b.f.ins().iadd(p64, s64);
+        let end = b.f.ins().iadd(off, len);
+        let ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, tlen64);
+        let z64 = b.c64(0);
+        let safe_len = b.f.ins().select(ok, len, z64);
+        b.f.ins().select(has_len, safe_len, len)
+    } else {
+        len
+    };
     let src_end = b.f.ins().iadd(src, len);
     // Where it decodes: its column (`nb * C[q]`, from the view just written) to its side part's end.
     let qw = b.f.ins().uextend(I64, q);
@@ -2411,13 +2565,15 @@ fn z_lz4(b: &mut B<'_, '_>, src: Value, src_end: Value, dst: Value, dst_end: Val
     let s = b.f.ins().iadd_imm(s, 2);
     let m = b.f.ins().band_imm(t, 15);
     let (m, s) = z_length(b, m, s, src_end);
-    let m = b.f.ins().iadd_imm(m, 4);
+    // Widen `m` to I64 BEFORE adding 4 so `m = 0xFFFF_FFFC` cannot wrap I32 to 0.
     let m = b.f.ins().uextend(I64, m);
+    let m = b.f.ins().iadd_imm(m, 4);
     let back = b.f.ins().isub(d_lit, dst);
     let some = b.f.ins().icmp_imm(IntCC::NotEqual, off, 0);
     let within = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, off, back);
+    let d_rem = b.f.ins().isub(dst_end, d_lit);
+    let fits = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, m, d_rem);
     let d_end = b.f.ins().iadd(d_lit, m);
-    let fits = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, d_end, dst_end);
     let ok = b.f.ins().band(some, within);
     let ok = b.f.ins().band(ok, fits);
     b.f.ins().brif(ok, matched, &[], done, &[d_lit.into()]);
@@ -2505,7 +2661,11 @@ fn z_length(b: &mut B<'_, '_>, nibble: Value, s: Value, src_end: Value) -> (Valu
     b.f.ins().brif(some, step, &[], done, &[n.into(), s.into()]);
     b.f.switch_to_block(step);
     let byte = b.f.ins().uload8(I32, memory(), s, 0);
-    let n = b.f.ins().iadd(n, byte);
+    // Saturate `n` below `u32::MAX` so >16M `0xFF` bytes cannot wrap `n` back to a small value.
+    let n_sum = b.f.ins().iadd(n, byte);
+    let wrapped = b.f.ins().icmp(IntCC::UnsignedLessThan, n_sum, n);
+    let max32 = b.c32(i64::from(u32::MAX));
+    let n = b.f.ins().select(wrapped, max32, n_sum);
     let s = b.f.ins().iadd_imm(s, 1);
     let again = b.f.ins().icmp_imm(IntCC::Equal, byte, 255);
     b.f.ins().brif(again, head, &[n.into(), s.into()], done, &[n.into(), s.into()]);
@@ -2602,8 +2762,11 @@ fn first_child(b: &mut B<'_, '_>) -> Value {
     let size = b.call("tape_size", &[i]);
     let inner = b.f.ins().icmp_imm(IntCC::UnsignedGreaterThan, size, 1);
     let child = b.f.ins().iadd_imm(i, 1);
+    let nodes = b.view(at::NODES);
+    let in_bounds = b.f.ins().icmp(IntCC::UnsignedLessThan, child, nodes);
+    let ok = b.f.ins().band(inner, in_bounds);
     let none = b.c32(NONE);
-    b.f.ins().select(inner, child, none)
+    b.f.ins().select(ok, child, none)
 }
 
 /// The node's children, by hops over their subtrees.
@@ -2664,11 +2827,34 @@ fn codes_item(b: &mut B<'_, '_>, k: i64) -> Value {
     let tag = b.f.ins().uextend(I64, tag);
     let place = b.f.ins().imul_imm(tag, std::mem::size_of::<crate::view_reads::CodesLang>() as i64);
     let place = b.f.ins().iadd(b.tape, place);
-    let run = b.word_at(I32, place, 4 * k as i32);
-    let run = b.f.ins().uextend(I64, run);
-    let run = b.f.ins().iadd(b.tape, run);
-    let at = b.item(run, code, 4);
-    b.word_at(I32, at, 0)
+    let kinds = b.word_at(I32, place, 0);
+    let run = if k == 0 { kinds } else { b.word_at(I32, place, 4 * k as i32) };
+    if !rerail_reads::TRUST_MAPPED {
+        let fields = if k == 1 { run } else { b.word_at(I32, place, 4) };
+        let has = b.f.ins().icmp_imm(IntCC::NotEqual, kinds, 0);
+        let ge = b.f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, fields, kinds);
+        let diff = b.f.ins().isub(fields, kinds);
+        let n = b.f.ins().ushr_imm(diff, 2);
+        let in_b = b.f.ins().icmp(IntCC::UnsignedLessThan, code, n);
+        let ok = b.f.ins().band(has, ge);
+        let ok = b.f.ins().band(ok, in_b);
+        b.either(
+            I32,
+            ok,
+            |b| {
+                let run = b.f.ins().uextend(I64, run);
+                let run = b.f.ins().iadd(b.tape, run);
+                let at = b.item(run, code, 4);
+                b.word_at(I32, at, 0)
+            },
+            |b| b.c32(0),
+        )
+    } else {
+        let run = b.f.ins().uextend(I64, run);
+        let run = b.f.ins().iadd(b.tape, run);
+        let at = b.item(run, code, 4);
+        b.word_at(I32, at, 0)
+    }
 }
 
 fn codes_kind(b: &mut B<'_, '_>) -> Value {
@@ -2774,52 +2960,83 @@ fn line_select(b: &mut B<'_, '_>) -> Value {
     let (ones, j) = (b.arg(0), b.arg(1));
     let zs = lines_field(b, 2);
     let os = lines_field(b, 3);
-    let zeros_bytes = b.f.ins().imul_imm(zs, 8);
-    let zero = b.c32(0);
-    let skip = b.f.ins().select(ones, zeros_bytes, zero);
-    let k = b.f.ins().ushr_imm(j, LINES_SAMPLE_SHIFT);
-    let k = b.f.ins().imul_imm(k, 8);
-    let sample = b.f.ins().iadd(skip, k);
-    let sample = lines_part(b, sample);
-    let w0 = b.u32(sample, zero);
-    let four = b.c32(4);
-    let before0 = b.u32(sample, four);
-    let samples = b.f.ins().iadd(zs, os);
-    let samples = b.f.ins().imul_imm(samples, 8);
-    let high = lines_part(b, samples);
     let words = lines_field(b, 4);
-    let (head, within, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block());
-    b.f.append_block_param(head, I32);
-    b.f.append_block_param(head, I32);
-    b.f.append_block_param(done, I32);
-    b.f.ins().jump(head, &[w0.into(), before0.into()]);
-    b.f.switch_to_block(head);
-    let (w, before) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
-    let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, w, words);
     let end = b.f.ins().imul_imm(words, 64);
-    b.f.ins().brif(inside, within, &[], done, &[end.into()]);
-    b.f.switch_to_block(within);
-    let at = b.f.ins().imul_imm(w, 8);
-    let word = b.word(high, at);
-    let flipped = b.f.ins().bnot(word);
-    let x = b.f.ins().select(ones, word, flipped);
-    let c = b.f.ins().popcnt(x);
-    let c = b.f.ins().ireduce(I32, c);
-    let through = b.f.ins().iadd(before, c);
-    let here = b.f.ins().icmp(IntCC::UnsignedGreaterThan, through, j);
-    let (found, next) = (b.f.create_block(), b.f.create_block());
-    b.f.ins().brif(here, found, &[], next, &[]);
-    b.f.switch_to_block(next);
-    let w1 = b.f.ins().iadd_imm(w, 1);
-    b.f.ins().jump(head, &[w1.into(), through.into()]);
-    b.f.switch_to_block(found);
-    let r = b.f.ins().isub(j, before);
-    let bit = select_in_word(b, x, r);
-    let base = b.f.ins().imul_imm(w, 64);
-    let pos = b.f.ins().iadd(base, bit);
-    b.f.ins().jump(done, &[pos.into()]);
-    b.f.switch_to_block(done);
-    b.f.block_params(done)[0]
+    let idx = b.f.ins().ushr_imm(j, LINES_SAMPLE_SHIFT);
+    let limit = b.f.ins().select(ones, os, zs);
+    let idx_ok = b.f.ins().icmp(IntCC::UnsignedLessThan, idx, limit);
+    let bounds_ok = if b.view.is_some() && !rerail_reads::TRUST_MAPPED {
+        let tlen = b.view(at::TAPE_LEN);
+        let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+        let tlen64 = b.f.ins().uextend(I64, tlen);
+        let lb = lines_base(b);
+        let lbase = b.f.ins().uextend(I64, lb);
+        let zs64 = b.f.ins().uextend(I64, zs);
+        let os64 = b.f.ins().uextend(I64, os);
+        let w64 = b.f.ins().uextend(I64, words);
+        let total = b.f.ins().iadd(zs64, os64);
+        let total = b.f.ins().iadd(total, w64);
+        let need = b.f.ins().imul_imm(total, 8);
+        let need = b.f.ins().iadd(lbase, need);
+        let need = b.f.ins().iadd_imm(need, HEAD_LINES);
+        let in_t = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, need, tlen64);
+        let no_len = b.f.ins().icmp_imm(IntCC::Equal, has_len, 0);
+        let fits = b.f.ins().bor(no_len, in_t);
+        b.f.ins().band(idx_ok, fits)
+    } else {
+        idx_ok
+    };
+    b.either(
+        I32,
+        bounds_ok,
+        |b| {
+            let zeros_bytes = b.f.ins().imul_imm(zs, 8);
+            let zero = b.c32(0);
+            let skip = b.f.ins().select(ones, zeros_bytes, zero);
+            let k = b.f.ins().imul_imm(idx, 8);
+            let sample = b.f.ins().iadd(skip, k);
+            let sample = lines_part(b, sample);
+            let w0 = b.u32(sample, zero);
+            let four = b.c32(4);
+            let before0 = b.u32(sample, four);
+            let before_ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, before0, j);
+            let samples = b.f.ins().iadd(zs, os);
+            let samples = b.f.ins().imul_imm(samples, 8);
+            let high = lines_part(b, samples);
+            let (head, within, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block());
+            b.f.append_block_param(head, I32);
+            b.f.append_block_param(head, I32);
+            b.f.append_block_param(done, I32);
+            b.f.ins().brif(before_ok, head, &[w0.into(), before0.into()], done, &[end.into()]);
+            b.f.switch_to_block(head);
+            let (w, before) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
+            let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, w, words);
+            b.f.ins().brif(inside, within, &[], done, &[end.into()]);
+            b.f.switch_to_block(within);
+            let at = b.f.ins().imul_imm(w, 8);
+            let word = b.word(high, at);
+            let flipped = b.f.ins().bnot(word);
+            let x = b.f.ins().select(ones, word, flipped);
+            let c = b.f.ins().popcnt(x);
+            let c = b.f.ins().ireduce(I32, c);
+            let through = b.f.ins().iadd(before, c);
+            let here = b.f.ins().icmp(IntCC::UnsignedGreaterThan, through, j);
+            let (found, next) = (b.f.create_block(), b.f.create_block());
+            b.f.ins().brif(here, found, &[], next, &[]);
+            b.f.switch_to_block(next);
+            let w1 = b.f.ins().iadd_imm(w, 1);
+            b.f.ins().jump(head, &[w1.into(), through.into()]);
+            b.f.switch_to_block(found);
+            let r = b.f.ins().isub(j, before);
+            let bit = select_in_word(b, x, r);
+            let base = b.f.ins().imul_imm(w, 64);
+            let pos = b.f.ins().iadd(base, bit);
+            b.f.ins().jump(done, &[pos.into()]);
+            b.f.switch_to_block(done);
+            b.f.block_params(done)[0]
+        },
+        |_| end,
+    )
 }
 
 /// The line byte `x` lies in (from 0): the line ends before it, by the index (the zeros before and after its bucket,
@@ -2830,15 +3047,57 @@ fn line(b: &mut B<'_, '_>) -> Value {
     line_in(b, x)
 }
 
+/// Hoisted upper bound on newline count whose `l`-bit low parts fit within `tape_len` (when `!TRUST_MAPPED`).
+fn line_low_bound(b: &mut B<'_, '_>, m: Value, l: Value) -> Value {
+    if b.view.is_some() && !rerail_reads::TRUST_MAPPED {
+        let tlen = b.view(at::TAPE_LEN);
+        let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+        let tlen64 = b.f.ins().uextend(I64, tlen);
+        let lb = lines_base(b);
+        let lbase = b.f.ins().uextend(I64, lb);
+        let zs = lines_field(b, 2);
+        let os = lines_field(b, 3);
+        let words = lines_field(b, 4);
+        let zs64 = b.f.ins().uextend(I64, zs);
+        let os64 = b.f.ins().uextend(I64, os);
+        let w64 = b.f.ins().uextend(I64, words);
+        let total = b.f.ins().iadd(zs64, os64);
+        let total = b.f.ins().iadd(total, w64);
+        let before = b.f.ins().imul_imm(total, 8);
+        let low_head = b.f.ins().iadd(lbase, before);
+        let low_head = b.f.ins().iadd_imm(low_head, HEAD_LINES + 8);
+        let fits = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, low_head, tlen64);
+        let avail = b.f.ins().isub(tlen64, low_head);
+        let l_zero = b.f.ins().icmp_imm(IntCC::Equal, l, 0);
+        let l64 = b.f.ins().uextend(I64, l);
+        let one64 = b.c64(1);
+        let l_div = b.f.ins().select(l_zero, one64, l64);
+        let avail_bits = b.f.ins().ishl_imm(avail, 3);
+        let max_m64 = b.f.ins().udiv(avail_bits, l_div);
+        let m64 = b.f.ins().uextend(I64, m);
+        let capped64 = b.f.ins().umin(max_m64, m64);
+        let capped = b.f.ins().ireduce(I32, capped64);
+        let capped = b.f.ins().select(l_zero, m, capped);
+        let zero = b.c32(0);
+        let bounded = b.f.ins().select(fits, capped, zero);
+        b.f.ins().select(has_len, bounded, m)
+    } else {
+        m
+    }
+}
+
 fn line_in(b: &mut B<'_, '_>, x: Value) -> Value {
     let m = lines_field(b, 0);
-    let none = b.f.ins().icmp_imm(IntCC::Equal, m, 0);
+    let l = lines_field(b, 1);
+    let m_zero = b.f.ins().icmp_imm(IntCC::Equal, m, 0);
+    let l_bad = b.f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, l, 32);
+    let none = b.f.ins().bor(m_zero, l_bad);
     b.either(
         I32,
         none,
         |b| b.c32(0),
         |b| {
-            let l = lines_field(b, 1);
+            let m_ok = line_low_bound(b, m, l);
             let h = b.f.ins().ushr(x, l);
             let one = b.c32(1);
             let lbits = b.f.ins().ishl(one, l);
@@ -2846,7 +3105,7 @@ fn line_in(b: &mut B<'_, '_>, x: Value) -> Value {
             let xl = b.f.ins().band(x, lmask);
             let xl = b.f.ins().uextend(I64, xl);
             let zero = b.c32(0);
-            // The newlines in buckets before `h`, and through it.
+            // The newlines in buckets before `h`, and through it (saturating subtract, clamped to `m_ok`).
             let first = b.f.ins().icmp_imm(IntCC::Equal, h, 0);
             let lo = b.either(
                 I32,
@@ -2855,11 +3114,18 @@ fn line_in(b: &mut B<'_, '_>, x: Value) -> Value {
                 |b| {
                     let h1 = b.f.ins().iadd_imm(h, -1);
                     let p = b.call(select_read(b), &[zero, h1]);
-                    b.f.ins().isub(p, h1)
+                    let ok = b.f.ins().icmp(IntCC::UnsignedGreaterThan, p, h1);
+                    let diff = b.f.ins().isub(p, h1);
+                    let z = b.c32(0);
+                    let s = b.f.ins().select(ok, diff, z);
+                    b.f.ins().umin(s, m_ok)
                 },
             );
             let p = b.call(select_read(b), &[zero, h]);
-            let hi = b.f.ins().isub(p, h);
+            let ok = b.f.ins().icmp(IntCC::UnsignedGreaterThan, p, h);
+            let diff = b.f.ins().isub(p, h);
+            let hi = b.f.ins().select(ok, diff, zero);
+            let hi = b.f.ins().umin(hi, m_ok);
             // The bucket's first newline whose low part is at or past `x`'s.
             let (head, body, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block());
             b.f.append_block_param(head, I32);
@@ -2871,8 +3137,9 @@ fn line_in(b: &mut B<'_, '_>, x: Value) -> Value {
             let more = b.f.ins().icmp(IntCC::UnsignedLessThan, lo, hi);
             b.f.ins().brif(more, body, &[], done, &[lo.into()]);
             b.f.switch_to_block(body);
-            let sum = b.f.ins().iadd(lo, hi);
-            let middle = b.f.ins().ushr_imm(sum, 1);
+            let span = b.f.ins().isub(hi, lo);
+            let half = b.f.ins().ushr_imm(span, 1);
+            let middle = b.f.ins().iadd(lo, half);
             let low = line_low(b, middle, l);
             let below = b.f.ins().icmp(IntCC::UnsignedLessThan, low, xl);
             let next = b.f.ins().iadd_imm(middle, 1);
@@ -2898,35 +3165,89 @@ fn has_kind(b: &mut B<'_, '_>) -> Value {
         none,
         |b| b.c32(1),
         |b| {
-            let zero = b.c32(0);
-            let kinds = b.u32(at, zero);
-            let word = b.f.ins().ushr_imm(kind, 6);
-            let outside = b.f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, word, kinds);
+            let hdr_ok = if !rerail_reads::TRUST_MAPPED {
+                let tlen = b.view(at::TAPE_LEN);
+                let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+                let no_len = b.f.ins().icmp_imm(IntCC::Equal, has_len, 0);
+                let tlen64 = b.f.ins().uextend(I64, tlen);
+                let at64 = b.f.ins().uextend(I64, at);
+                let at16 = b.f.ins().iadd_imm(at64, 16);
+                let in_b = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, at16, tlen64);
+                b.f.ins().bor(no_len, in_b)
+            } else {
+                b.f.ins().iconst(I8, 1)
+            };
             b.either(
                 I32,
-                outside,
-                |b| b.c32(0),
+                hdr_ok,
                 |b| {
-                    let four = b.c32(4);
-                    let fields = b.u32(at, four);
-                    let eight = b.c32(8);
-                    let count = b.u32(at, eight);
-                    // The block's presence follows the document's; `NONE` + 1 is the document's (0).
-                    let next = b.f.ins().iadd_imm(block, 1);
-                    let held = b.f.ins().icmp(IntCC::UnsignedLessThan, next, count);
-                    let index = b.f.ins().select(held, next, zero);
-                    let words = b.f.ins().iadd(kinds, fields);
-                    let k = b.f.ins().imul(index, words);
-                    let k = b.f.ins().iadd(k, word);
-                    let k = b.f.ins().ishl_imm(k, 3);
-                    let k = b.f.ins().iadd_imm(k, 16);
-                    let w = b.word(at, k);
-                    let shift = b.f.ins().band_imm(kind, 63);
-                    let shift = b.f.ins().uextend(I64, shift);
-                    let bit = b.f.ins().ushr(w, shift);
-                    let bit = b.f.ins().band_imm(bit, 1);
-                    b.f.ins().ireduce(I32, bit)
+                    let zero = b.c32(0);
+                    let kinds = b.u32(at, zero);
+                    let word = b.f.ins().ushr_imm(kind, 6);
+                    let outside = b.f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, word, kinds);
+                    b.either(
+                        I32,
+                        outside,
+                        |b| b.c32(0),
+                        |b| {
+                            let four = b.c32(4);
+                            let fields = b.u32(at, four);
+                            let eight = b.c32(8);
+                            let count = b.u32(at, eight);
+                            // The block's presence follows the document's; `NONE` + 1 is the document's (0).
+                            let next = b.f.ins().iadd_imm(block, 1);
+                            let held = b.f.ins().icmp(IntCC::UnsignedLessThan, next, count);
+                            let index = b.f.ins().select(held, next, zero);
+                            let idx64 = b.f.ins().uextend(I64, index);
+                            let k64 = b.f.ins().uextend(I64, kinds);
+                            let f64 = b.f.ins().uextend(I64, fields);
+                            let w64 = b.f.ins().uextend(I64, word);
+                            let words64 = b.f.ins().iadd(k64, f64);
+                            let off64 = b.f.ins().imul(idx64, words64);
+                            let off64 = b.f.ins().iadd(off64, w64);
+                            let off64 = b.f.ins().ishl_imm(off64, 3);
+                            let off64 = b.f.ins().iadd_imm(off64, 16);
+                            let in_t = if !rerail_reads::TRUST_MAPPED {
+                                let tlen = b.view(at::TAPE_LEN);
+                                let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+                                let no_len = b.f.ins().icmp_imm(IntCC::Equal, has_len, 0);
+                                let tlen64 = b.f.ins().uextend(I64, tlen);
+                                // Static non-overflow proof: `max_words = tlen64 >> 3 <= 2^29`.
+                                // Checking `words64 <= max_words && idx64 <= max_words && w64 <= max_words`
+                                // guarantees `(idx64 * words64 + w64) <= 2^58 + 2^29`, so `<< 3` cannot wrap u64.
+                                let max_words = b.f.ins().ushr_imm(tlen64, 3);
+                                let w_ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, words64, max_words);
+                                let i_ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, idx64, max_words);
+                                let b_ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, w64, max_words);
+                                let no_wrap = b.f.ins().band(w_ok, i_ok);
+                                let no_wrap = b.f.ins().band(no_wrap, b_ok);
+                                let at64 = b.f.ins().uextend(I64, at);
+                                let end64 = b.f.ins().iadd(at64, off64);
+                                let end64 = b.f.ins().iadd_imm(end64, 8);
+                                let ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, end64, tlen64);
+                                let ok = b.f.ins().band(no_wrap, ok);
+                                b.f.ins().bor(no_len, ok)
+                            } else {
+                                b.f.ins().iconst(I8, 1)
+                            };
+                            b.either(
+                                I32,
+                                in_t,
+                                |b| {
+                                    let k = b.f.ins().ireduce(I32, off64);
+                                    let w = b.word(at, k);
+                                    let shift = b.f.ins().band_imm(kind, 63);
+                                    let shift = b.f.ins().uextend(I64, shift);
+                                    let bit = b.f.ins().ushr(w, shift);
+                                    let bit = b.f.ins().band_imm(bit, 1);
+                                    b.f.ins().ireduce(I32, bit)
+                                },
+                                |b| b.c32(0),
+                            )
+                        },
+                    )
                 },
+                |b| b.c32(0),
             )
         },
     )
@@ -2935,53 +3256,146 @@ fn has_kind(b: &mut B<'_, '_>) -> Value {
 // ---- the tape's auxiliary index (`rerail_tape_format::aux_index`, decision 0656) --------------------------------
 
 /// Where the tape's auxiliary index lies in its home, from the tape's base: after its presence (at the view's
-/// `presence`), the presence's bytes rounded up to 16 (`f16::presence::aux_at`, `ukl_aux_in_home`).
+/// `presence`), the presence's bytes rounded up to 16 (`f16::presence::aux_at`, `ukl_aux_in_home`). Returns 0 when
+/// the presence/aux header does not fit within `tape_len` (when `!TRUST_MAPPED`).
 fn aux_at(b: &mut B<'_, '_>, presence: Value) -> Value {
-    let field = |b: &mut B<'_, '_>, k: i64| {
-        let off = b.c32(k);
-        b.u32(presence, off)
+    let check_ok = if !rerail_reads::TRUST_MAPPED {
+        let tlen = b.view(at::TAPE_LEN);
+        let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+        let no_len = b.f.ins().icmp_imm(IntCC::Equal, has_len, 0);
+        let tlen64 = b.f.ins().uextend(I64, tlen);
+        let p64 = b.f.ins().uextend(I64, presence);
+        let p16 = b.f.ins().iadd_imm(p64, 16);
+        let ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, p16, tlen64);
+        b.f.ins().bor(no_len, ok)
+    } else {
+        b.f.ins().iconst(I8, 1)
     };
-    let (kinds, fields, count, tail) = (field(b, 0), field(b, 4), field(b, 8), field(b, 12));
-    let words = b.f.ins().iadd(kinds, fields);
-    let words = b.f.ins().imul(words, count);
-    let len = b.f.ins().ishl_imm(words, 3);
-    let tail = b.f.ins().ishl_imm(tail, 2);
-    let len = b.f.ins().iadd(len, tail);
-    let len = b.f.ins().iadd_imm(len, 16 + 15);
-    let len = b.f.ins().band_imm(len, !15);
-    b.f.ins().iadd(presence, len)
+    b.either(
+        I32,
+        check_ok,
+        |b| {
+            let field = |b: &mut B<'_, '_>, k: i64| {
+                let off = b.c32(k);
+                let v = b.u32(presence, off);
+                b.f.ins().uextend(I64, v)
+            };
+            let (kinds, fields, count, tail) = (field(b, 0), field(b, 4), field(b, 8), field(b, 12));
+            let row_words = b.f.ins().iadd(kinds, fields);
+            let words = b.f.ins().imul(row_words, count);
+            let len = b.f.ins().ishl_imm(words, 3);
+            let tail_bytes = b.f.ins().ishl_imm(tail, 2);
+            let len = b.f.ins().iadd(len, tail_bytes);
+            let len = b.f.ins().iadd_imm(len, 16 + 15);
+            let len = b.f.ins().band_imm(len, !15);
+            let p64 = b.f.ins().uextend(I64, presence);
+            let aux64 = b.f.ins().iadd(p64, len);
+            let aux32 = b.f.ins().ireduce(I32, aux64);
+            if !rerail_reads::TRUST_MAPPED {
+                let tlen = b.view(at::TAPE_LEN);
+                let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+                let no_len = b.f.ins().icmp_imm(IntCC::Equal, has_len, 0);
+                let tlen64 = b.f.ins().uextend(I64, tlen);
+                // Non-overflow proof: when both `row_words` and `count` are nonzero, each must be
+                // `<= tlen64 >> 3 <= 2^29`, proving `(row_words * count) << 3 <= 2^61 << u64::MAX`.
+                let max_words = b.f.ins().ushr_imm(tlen64, 3);
+                let rw_zero = b.f.ins().icmp_imm(IntCC::Equal, row_words, 0);
+                let c_zero = b.f.ins().icmp_imm(IntCC::Equal, count, 0);
+                let prod_zero = b.f.ins().bor(rw_zero, c_zero);
+                let rw_ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, row_words, max_words);
+                let c_ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, count, max_words);
+                let both_ok = b.f.ins().band(rw_ok, c_ok);
+                let prod_ok = b.f.ins().bor(prod_zero, both_ok);
+                let aux32_end = b.f.ins().iadd_imm(aux64, 32);
+                let in_b = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, aux32_end, tlen64);
+                let in_b = b.f.ins().band(prod_ok, in_b);
+                let ok = b.f.ins().bor(no_len, in_b);
+                let zero = b.c32(0);
+                b.f.ins().select(ok, aux32, zero)
+            } else {
+                aux32
+            }
+        },
+        |b| b.c32(0),
+    )
 }
 
 /// Section `kind`'s offset in the auxiliary index at `aux` (from it), or 0 where it has none of `kind`'s version
-/// (`AuxIndex::read`'s directory, `ukl_aux_section`): its directory searched.
+/// (`AuxIndex::read`'s directory, `ukl_aux_section`): checks RAX1 magic & version 1, then searches directory.
 fn aux_section(b: &mut B<'_, '_>, aux: Value, kind: u16, version: u16) -> Value {
-    let four = b.c32(4);
-    let count = b.u32(aux, four);
-    let count = b.f.ins().ushr_imm(count, 16);
-    let want = b.c32(i64::from(u32::from(kind) | u32::from(version) << 16));
-    let (head, body, next, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block());
-    b.f.append_block_param(head, I32);
-    b.f.append_block_param(done, I32);
     let zero = b.c32(0);
-    b.f.ins().jump(head, &[zero.into()]);
-    b.f.switch_to_block(head);
-    let e = b.f.block_params(head)[0];
-    let more = b.f.ins().icmp(IntCC::UnsignedLessThan, e, count);
-    let none = b.c32(0);
-    b.f.ins().brif(more, body, &[], done, &[none.into()]);
-    b.f.switch_to_block(body);
-    let d = b.f.ins().ishl_imm(e, 4);
-    let d = b.f.ins().iadd_imm(d, 32);
-    let entry = b.u32(aux, d);
-    let is = b.f.ins().icmp(IntCC::Equal, entry, want);
-    let at = b.f.ins().iadd_imm(d, 8);
-    let off = b.u32(aux, at);
-    b.f.ins().brif(is, done, &[off.into()], next, &[]);
-    b.f.switch_to_block(next);
-    let e = b.f.ins().iadd_imm(e, 1);
-    b.f.ins().jump(head, &[e.into()]);
-    b.f.switch_to_block(done);
-    b.f.block_params(done)[0]
+    let magic = b.u32(aux, zero);
+    let magic_ok = b.f.ins().icmp_imm(IntCC::Equal, magic, i64::from(rerail_reads::aux::MAGIC));
+    let four = b.c32(4);
+    let ver_count = b.u32(aux, four);
+    let ver = b.f.ins().band_imm(ver_count, 0xffff);
+    let ver_ok = b.f.ins().icmp_imm(IntCC::Equal, ver, i64::from(rerail_reads::aux::VERSION));
+    let hdr_ok = b.f.ins().band(magic_ok, ver_ok);
+    b.either(
+        I32,
+        hdr_ok,
+        |b| {
+            let raw_count = b.f.ins().ushr_imm(ver_count, 16);
+            let count = if !rerail_reads::TRUST_MAPPED {
+                let tlen = b.view(at::TAPE_LEN);
+                let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+                let tlen64 = b.f.ins().uextend(I64, tlen);
+                let aux64 = b.f.ins().uextend(I64, aux);
+                let aux32 = b.f.ins().iadd_imm(aux64, 32);
+                let ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, aux32, tlen64);
+                let avail = b.f.ins().isub(tlen64, aux32);
+                let max_c64 = b.f.ins().ushr_imm(avail, 4);
+                let max_c = b.f.ins().ireduce(I32, max_c64);
+                let z = b.c32(0);
+                let max_c = b.f.ins().select(ok, max_c, z);
+                let clamped = b.f.ins().umin(raw_count, max_c);
+                b.f.ins().select(has_len, clamped, raw_count)
+            } else {
+                raw_count
+            };
+            let want = b.c32(i64::from(u32::from(kind) | u32::from(version) << 16));
+            let (head, body, next, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block());
+            b.f.append_block_param(head, I32);
+            b.f.append_block_param(done, I32);
+            let zero = b.c32(0);
+            b.f.ins().jump(head, &[zero.into()]);
+            b.f.switch_to_block(head);
+            let e = b.f.block_params(head)[0];
+            let more = b.f.ins().icmp(IntCC::UnsignedLessThan, e, count);
+            let none = b.c32(0);
+            b.f.ins().brif(more, body, &[], done, &[none.into()]);
+            b.f.switch_to_block(body);
+            let d = b.f.ins().ishl_imm(e, 4);
+            let d = b.f.ins().iadd_imm(d, 32);
+            let entry = b.u32(aux, d);
+            let is = b.f.ins().icmp(IntCC::Equal, entry, want);
+            let at = b.f.ins().iadd_imm(d, 8);
+            let off = b.u32(aux, at);
+            let off = if !rerail_reads::TRUST_MAPPED {
+                let tlen = b.view(at::TAPE_LEN);
+                let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+                let no_len = b.f.ins().icmp_imm(IntCC::Equal, has_len, 0);
+                let tlen64 = b.f.ins().uextend(I64, tlen);
+                let aux64 = b.f.ins().uextend(I64, aux);
+                let off64 = b.f.ins().uextend(I64, off);
+                let end64 = b.f.ins().iadd(aux64, off64);
+                let end64 = b.f.ins().iadd_imm(end64, 16);
+                let fits = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, end64, tlen64);
+                let ok = b.f.ins().bor(no_len, fits);
+                let z = b.c32(0);
+                b.f.ins().select(ok, off, z)
+            } else {
+                off
+            };
+            b.f.ins().brif(is, done, &[off.into()], next, &[]);
+            b.f.switch_to_block(next);
+            let e = b.f.ins().iadd_imm(e, 1);
+            b.f.ins().jump(head, &[e.into()]);
+            b.f.switch_to_block(done);
+            b.f.block_params(done)[0]
+        },
+        |b| b.c32(0),
+    )
 }
 
 /// The first of `lo..hi` at which `below` is false (`below` true before it, false from it): a binary search.
@@ -3026,24 +3440,50 @@ fn place_past_comments(b: &mut B<'_, '_>) -> Value {
 /// Code `code`'s bit in the code bitmap of the section at `sec` of the index at `aux` (its head's word 0 its words,
 /// the bitmap after the head): 0 where the section is missing or the code past it.
 fn code_bit(b: &mut B<'_, '_>, aux: Value, sec: Value, code: Value) -> Value {
-    let base = b.f.ins().iadd(aux, sec);
-    let zero = b.c32(0);
-    let words = b.u32(base, zero);
-    let word = b.f.ins().ushr_imm(code, 6);
-    let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, word, words);
     let has = b.f.ins().icmp_imm(IntCC::NotEqual, sec, 0);
-    let inside = b.f.ins().band(inside, has);
-    b.either(I32, inside, |b| {
-        let base = b.f.ins().iadd(aux, sec);
-        let at = b.f.ins().ishl_imm(word, 3);
-        let at = b.f.ins().iadd_imm(at, 16);
-        let w = b.word(base, at);
-        let shift = b.f.ins().band_imm(code, 63);
-        let shift = b.f.ins().uextend(I64, shift);
-        let bit = b.f.ins().ushr(w, shift);
-        let bit = b.f.ins().band_imm(bit, 1);
-        b.f.ins().ireduce(I32, bit)
-    }, |b| b.c32(0))
+    b.either(
+        I32,
+        has,
+        |b| {
+            let base = b.f.ins().iadd(aux, sec);
+            let zero = b.c32(0);
+            let words = b.u32(base, zero);
+            let word = b.f.ins().ushr_imm(code, 6);
+            let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, word, words);
+            let inside = if !rerail_reads::TRUST_MAPPED {
+                let tlen = b.view(at::TAPE_LEN);
+                let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+                let no_len = b.f.ins().icmp_imm(IntCC::Equal, has_len, 0);
+                let tlen64 = b.f.ins().uextend(I64, tlen);
+                let base64 = b.f.ins().uextend(I64, base);
+                let word64 = b.f.ins().uextend(I64, word);
+                let w8 = b.f.ins().ishl_imm(word64, 3);
+                let end64 = b.f.ins().iadd(base64, w8);
+                let end64 = b.f.ins().iadd_imm(end64, 24);
+                let fits = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, end64, tlen64);
+                let ok = b.f.ins().bor(no_len, fits);
+                b.f.ins().band(inside, ok)
+            } else {
+                inside
+            };
+            b.either(
+                I32,
+                inside,
+                |b| {
+                    let at = b.f.ins().ishl_imm(word, 3);
+                    let at = b.f.ins().iadd_imm(at, 16);
+                    let w = b.word(base, at);
+                    let shift = b.f.ins().band_imm(code, 63);
+                    let shift = b.f.ins().uextend(I64, shift);
+                    let bit = b.f.ins().ushr(w, shift);
+                    let bit = b.f.ins().band_imm(bit, 1);
+                    b.f.ins().ireduce(I32, bit)
+                },
+                |b| b.c32(0),
+            )
+        },
+        |b| b.c32(0),
+    )
 }
 
 /// A place, past comments or not (`place`, `place_past_comments`).
@@ -3054,6 +3494,8 @@ fn place_by(b: &mut B<'_, '_>, past_comments: bool) -> Value {
     let none = b.f.ins().icmp_imm(IntCC::Equal, presence, 0);
     b.either(I32, none, |b| b.c32(NONE), |b| {
         let aux = aux_at(b, presence);
+        let no_aux = b.f.ins().icmp_imm(IntCC::Equal, aux, 0);
+        b.either(I32, no_aux, |b| b.c32(NONE), |b| {
         let p = b.call("tape_parent", &[node]);
         let root = b.f.ins().icmp_imm(IntCC::Equal, p, NONE);
         b.either(I32, root, |b| b.c32(0), |b| {
@@ -3062,9 +3504,31 @@ fn place_by(b: &mut B<'_, '_>, past_comments: bool) -> Value {
             let comments = if past_comments { aux_section(b, aux, COMMENTS, COMMENTS_VERSION) } else { b.c32(0) };
             let sibs = b.f.ins().iadd(aux, sib);
             let zero = b.c32(0);
-            let n = b.u32(sibs, zero);
             let has = b.f.ins().icmp_imm(IntCC::NotEqual, sib, 0);
-            let n = b.f.ins().select(has, n, zero);
+            let n = b.either(I32, has, |b| {
+                if !rerail_reads::TRUST_MAPPED {
+                    let tlen = b.view(at::TAPE_LEN);
+                    let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+                    let tlen64 = b.f.ins().uextend(I64, tlen);
+                    let s64 = b.f.ins().uextend(I64, sibs);
+                    let s16 = b.f.ins().iadd_imm(s64, 16);
+                    let ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, s16, tlen64);
+                    let no_len = b.f.ins().icmp_imm(IntCC::Equal, has_len, 0);
+                    let can_read = b.f.ins().bor(no_len, ok);
+                    b.either(I32, can_read, |b| {
+                        let z = b.c32(0);
+                        let raw = b.u32(sibs, z);
+                        let avail = b.f.ins().isub(tlen64, s16);
+                        let max64 = b.f.ins().ushr_imm(avail, 3);
+                        let max32 = b.f.ins().ireduce(I32, max64);
+                        let clamped = b.f.ins().umin(raw, max32);
+                        b.f.ins().select(has_len, clamped, raw)
+                    }, |b| b.c32(0))
+                } else {
+                    let z = b.c32(0);
+                    b.u32(sibs, z)
+                }
+            }, |b| b.c32(0));
             // Entry `i`'s parent (`k` 0) or node (`k` 4).
             let pair = move |b: &mut B<'_, '_>, i: Value, k: i64| {
                 let at = b.f.ins().ishl_imm(i, 3);
@@ -3091,13 +3555,40 @@ fn place_by(b: &mut B<'_, '_>, past_comments: bool) -> Value {
             let k = b.f.ins().imul_imm(k, i64::from(K));
             // Past comments: the comments before that every-8th taken off (COMMENTS' count at its entry).
             let k = if past_comments {
-                let before = b.either(I32, found, |b| {
+                let has_comments = b.f.ins().icmp_imm(IntCC::NotEqual, comments, 0);
+                let do_sub = b.f.ins().band(found, has_comments);
+                let before = b.either(I32, do_sub, |b| {
                     let base = b.f.ins().iadd(aux, comments);
-                    let eight = b.c32(8);
-                    let counts = b.u32(base, eight);
-                    let at = b.f.ins().ishl_imm(last, 2);
-                    let at = b.f.ins().iadd(at, counts);
-                    b.u32(base, at)
+                    let four = b.c32(4);
+                    let count_c = b.u32(base, four);
+                    let in_c = b.f.ins().icmp(IntCC::UnsignedLessThan, last, count_c);
+                    b.either(I32, in_c, |b| {
+                        let eight = b.c32(8);
+                        let counts = b.u32(base, eight);
+                        if !rerail_reads::TRUST_MAPPED {
+                            let tlen = b.view(at::TAPE_LEN);
+                            let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+                            let no_len = b.f.ins().icmp_imm(IntCC::Equal, has_len, 0);
+                            let tlen64 = b.f.ins().uextend(I64, tlen);
+                            let base64 = b.f.ins().uextend(I64, base);
+                            let counts64 = b.f.ins().uextend(I64, counts);
+                            let last64 = b.f.ins().uextend(I64, last);
+                            let off64 = b.f.ins().ishl_imm(last64, 2);
+                            let at64 = b.f.ins().iadd(counts64, off64);
+                            let end64 = b.f.ins().iadd(base64, at64);
+                            let end64 = b.f.ins().iadd_imm(end64, 4);
+                            let fits = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, end64, tlen64);
+                            let ok = b.f.ins().bor(no_len, fits);
+                            b.either(I32, ok, |b| {
+                                let at = b.f.ins().ireduce(I32, at64);
+                                b.u32(base, at)
+                            }, |b| b.c32(0))
+                        } else {
+                            let at = b.f.ins().ishl_imm(last, 2);
+                            let at = b.f.ins().iadd(at, counts);
+                            b.u32(base, at)
+                        }
+                    }, |b| b.c32(0))
                 }, |b| b.c32(0));
                 b.f.ins().isub(k, before)
             } else {
@@ -3108,10 +3599,12 @@ fn place_by(b: &mut B<'_, '_>, past_comments: bool) -> Value {
             b.f.append_block_param(head, I32);
             b.f.append_block_param(head, I32);
             b.f.append_block_param(done, I32);
+            let nodes = b.view(at::NODES);
+            let target = b.f.ins().umin(node, nodes);
             b.f.ins().jump(head, &[from.into(), k.into()]);
             b.f.switch_to_block(head);
             let (c, i) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
-            let before = b.f.ins().icmp(IntCC::UnsignedLessThan, c, node);
+            let before = b.f.ins().icmp(IntCC::UnsignedLessThan, c, target);
             b.f.ins().brif(before, body, &[], done, &[i.into()]);
             b.f.switch_to_block(body);
             let code = b.call("tape_number", &[c]);
@@ -3124,10 +3617,12 @@ fn place_by(b: &mut B<'_, '_>, past_comments: bool) -> Value {
                 is
             };
             let i = b.f.ins().iadd(i, is);
-            let c = b.call("tape_end_of", &[c]);
-            b.f.ins().jump(head, &[c.into(), i.into()]);
+            let next_c = b.call("tape_end_of", &[c]);
+            let advanced = b.f.ins().icmp(IntCC::UnsignedGreaterThan, next_c, c);
+            b.f.ins().brif(advanced, head, &[next_c.into(), i.into()], done, &[i.into()]);
             b.f.switch_to_block(done);
             b.f.block_params(done)[0]
+        })
         })
     })
 }
@@ -3197,16 +3692,31 @@ fn line_start_in(b: &mut B<'_, '_>, k: Value) -> Value {
         first,
         |b| b.c32(0),
         |b| {
-            let i = b.f.ins().iadd_imm(k, -1);
-            let one = b.c32(1);
-            let p = b.call(select_read(b), &[one, i]);
-            let bucket = b.f.ins().isub(p, i);
+            let m = lines_field(b, 0);
             let l = lines_field(b, 1);
-            let high = b.f.ins().ishl(bucket, l);
-            let low = line_low(b, i, l);
-            let low = b.f.ins().ireduce(I32, low);
-            let at = b.f.ins().bor(high, low);
-            b.f.ins().iadd_imm(at, 1)
+            let m_ok = line_low_bound(b, m, l);
+            let k_ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, k, m_ok);
+            let l_ok = b.f.ins().icmp_imm(IntCC::UnsignedLessThan, l, 32);
+            let ok = b.f.ins().band(k_ok, l_ok);
+            b.either(
+                I32,
+                ok,
+                |b| {
+                    let i = b.f.ins().iadd_imm(k, -1);
+                    let one = b.c32(1);
+                    let p = b.call(select_read(b), &[one, i]);
+                    let p_ok = b.f.ins().icmp(IntCC::UnsignedGreaterThan, p, i);
+                    let diff = b.f.ins().isub(p, i);
+                    let zero = b.c32(0);
+                    let bucket = b.f.ins().select(p_ok, diff, zero);
+                    let high = b.f.ins().ishl(bucket, l);
+                    let low = line_low(b, i, l);
+                    let low = b.f.ins().ireduce(I32, low);
+                    let at = b.f.ins().bor(high, low);
+                    b.f.ins().iadd_imm(at, 1)
+                },
+                |b| if b.view.is_some() { b.view(at::SOURCE_LEN) } else { b.c32(0) },
+            )
         },
     )
 }
@@ -3234,6 +3744,9 @@ mod tests {
     /// The codes' reads are these, as UKL (`<ukl/reads/codes.h>`): written again with `RERAIL_WRITE_READS=1`.
     #[test]
     fn the_codes_reads_are_these() {
+        if rerail_reads::TRUST_MAPPED {
+            return;
+        }
         let path = format!("{}/codes.h", super::ukl_reads());
         let source = super::codes_ukl_source().unwrap();
         if std::env::var_os("RERAIL_WRITE_READS").is_some() {
@@ -3270,6 +3783,9 @@ mod tests {
     /// The views' kernels' reads are these, as UKL (`<ukl/reads/view.h>`): written again with `RERAIL_WRITE_READS=1`.
     #[test]
     fn the_view_kernels_reads_are_these() {
+        if rerail_reads::TRUST_MAPPED {
+            return;
+        }
         let (header, body) = super::view_ukl_source().unwrap();
         let doc = super::view_doc_ukl_source();
         let docs = super::doc_view_ukl_source();
@@ -3285,6 +3801,9 @@ mod tests {
     /// A document's lines' reads are these, as UKL (`<ukl/reads/lines.h>`): written again with `RERAIL_WRITE_READS=1`.
     #[test]
     fn the_lines_reads_are_these() {
+        if rerail_reads::TRUST_MAPPED {
+            return;
+        }
         let path = format!("{}/lines.h", super::ukl_reads());
         let source = super::lines_ukl_source().unwrap();
         if std::env::var_os("RERAIL_WRITE_READS").is_some() {
@@ -3334,10 +3853,13 @@ mod ukl_header {
             ("LINE_COUNT", off(at::LINE_COUNT)),
             ("PRESENCE", off(at::PRESENCE)),
             ("CELLS", off(at::CELLS)),
+            ("TAPE_LEN", off(at::TAPE_LEN)),
             ("NONE", super::NONE as u64),
             ("F16Z_FORMAT", F16Z_FORMAT.into()),
             ("F17_FORMAT", crate::view::F17_FORMAT.into()),
             ("F17_LINE", r17::LINE as u64),
+            ("F17_GROUP", r17::GROUP.into()),
+            ("F17_GROUP_NO_PLACES", r17::GROUP_NO_PLACES.into()),
             ("F17_SIZES", r17::SIZES as u64),
             ("F17_GAPS", r17::GAPS as u64),
             ("F17_LENGTHS", r17::LENGTHS as u64),
@@ -3445,25 +3967,52 @@ fn f17_body(name: &str) -> Option<fn(&mut B<'_, '_>) -> Value> {
 }
 
 impl B<'_, '_> {
-    /// Node `i`'s group's line (its offset in the tape) and the node's place in it (`f17::S::group`).
-    fn group17(&mut self, i: Value) -> (Value, Value) {
+    /// Node `i`'s group's line (its offset in the tape), the node's place in it, and whether the
+    /// 64-byte group line and `r` are proven within `tape_len` and valid `stride` (`f17::S::group`).
+    fn group17(&mut self, i: Value) -> (Value, Value, Value) {
         let m = self.view(at::SIDE);
         let wide = self.f.ins().uextend(I64, i);
         let m = self.f.ins().uextend(I64, m);
         let p = self.f.ins().imul(wide, m);
-        let g = self.f.ins().ushr_imm(p, 35);
-        let g = self.f.ins().ireduce(I32, g);
+        let g64 = self.f.ins().ushr_imm(p, 35);
+        let g = self.f.ins().ireduce(I32, g64);
         let groups = self.column(0);
-        let off = self.f.ins().imul_imm(g, r17::LINE as i64);
-        let line = self.f.ins().iadd(groups, off);
+        let groups64 = self.f.ins().uextend(I64, groups);
+        let off64 = self.f.ins().imul_imm(g64, r17::LINE as i64);
+        let line64 = self.f.ins().iadd(groups64, off64);
+        let line = self.f.ins().ireduce(I32, line64);
         let stride = self.view(at::STRIDE);
         let first = self.f.ins().imul(g, stride);
         let r = self.f.ins().isub(i, first);
-        (line, r)
+        let ok = if !rerail_reads::TRUST_MAPPED {
+            let tlen = self.view(at::TAPE_LEN);
+            let tlen64 = self.f.ins().uextend(I64, tlen);
+            let no_len = self.f.ins().icmp_imm(IntCC::Equal, tlen, 0);
+            let line_end = self.f.ins().iadd_imm(line64, r17::LINE as i64);
+            let in_b = self.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, line_end, tlen64);
+            let line_ok = self.f.ins().bor(no_len, in_b);
+            let s_pos = self.f.ins().icmp_imm(IntCC::NotEqual, stride, 0);
+            let s_le = self.f.ins().icmp_imm(IntCC::UnsignedLessThanOrEqual, stride, i64::from(r17::GROUP_NO_PLACES));
+            let r_lt = self.f.ins().icmp(IntCC::UnsignedLessThan, r, stride);
+            let r_le_i = self.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, r, i);
+            let ok0 = self.f.ins().band(s_pos, s_le);
+            let ok1 = self.f.ins().band(r_lt, r_le_i);
+            let ok2 = self.f.ins().band(ok0, ok1);
+            self.f.ins().band(line_ok, ok2)
+        } else {
+            self.f.ins().iconst(I8, 1)
+        };
+        (line, r, ok)
     }
     /// Field `f`'s offset in a group (`f17::field_at`).
     fn field17(&mut self, f: usize) -> Value {
         let stride = self.view(at::STRIDE);
+        let stride = if !rerail_reads::TRUST_MAPPED {
+            let max = self.c32(i64::from(r17::GROUP_NO_PLACES));
+            self.f.ins().umin(stride, max)
+        } else {
+            stride
+        };
         let x = self.f.ins().imul_imm(stride, f as i64);
         self.f.ins().iadd_imm(x, 4)
     }
@@ -3518,51 +4067,109 @@ fn byte_sum(b: &mut B<'_, '_>, x: Value) -> Value {
 /// none.
 fn f17_side(b: &mut B<'_, '_>) -> Value {
     let (f, i) = (b.arg(0), b.arg(1));
-    let table = b.column(1);
-    let f8 = b.f.ins().imul_imm(f, 8);
-    let table = b.f.ins().iadd(table, f8);
-    let zero = b.c32(0);
-    let starts = b.u32(table, zero);
-    let four = b.c32(4);
-    let entries = b.u32(table, four);
-    let block = b.f.ins().ushr_imm(i, i64::from(r17::SIDE_BLOCK.trailing_zeros()));
-    let at = b.f.ins().imul_imm(block, 4);
-    let lo = b.u32(starts, at);
-    let next = b.f.ins().iadd_imm(at, 4);
-    let hi = b.u32(starts, next);
-    let (head, body, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block());
-    b.f.append_block_param(head, I32);
-    b.f.append_block_param(head, I32);
-    b.f.append_block_param(done, I32);
-    b.f.ins().jump(head, &[lo.into(), hi.into()]);
-    b.f.switch_to_block(head);
-    let (l, h) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
-    let more = b.f.ins().icmp(IntCC::UnsignedLessThan, l, h);
-    b.f.ins().brif(more, body, &[], done, &[l.into()]);
-    b.f.switch_to_block(body);
-    let sum = b.f.ins().iadd(l, h);
-    let mid = b.f.ins().ushr_imm(sum, 1);
-    let at = b.f.ins().imul_imm(mid, 8);
-    let node = b.u32(entries, at);
-    let below = b.f.ins().icmp(IntCC::UnsignedLessThan, node, i);
-    let up = b.f.ins().iadd_imm(mid, 1);
-    let l = b.f.ins().select(below, up, l);
-    let h = b.f.ins().select(below, h, mid);
-    b.f.ins().jump(head, &[l.into(), h.into()]);
-    b.f.switch_to_block(done);
-    let k = b.f.block_params(done)[0];
-    let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, k, hi);
+    let table_base = b.column(1);
+    let table64 = b.f.ins().uextend(I64, table_base);
+    let f64 = b.f.ins().uextend(I64, f);
+    let f8_64 = b.f.ins().imul_imm(f64, 8);
+    let t64 = b.f.ins().iadd(table64, f8_64);
+    let table = b.f.ins().ireduce(I32, t64);
+    let tlen = b.view(at::TAPE_LEN);
+    let tlen64 = b.f.ins().uextend(I64, tlen);
+    let has_len = b.f.ins().icmp_imm(IntCC::NotEqual, tlen, 0);
+    let no_len = b.f.ins().icmp_imm(IntCC::Equal, has_len, 0);
+    let table_ok = if !rerail_reads::TRUST_MAPPED {
+        let t_end = b.f.ins().iadd_imm(t64, 8);
+        let in_b = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, t_end, tlen64);
+        b.f.ins().bor(no_len, in_b)
+    } else {
+        b.f.ins().iconst(I8, 1)
+    };
     b.either(
         I32,
-        inside,
+        table_ok,
         |b| {
-            let at = b.f.ins().imul_imm(k, 8);
-            let node = b.u32(entries, at);
-            let at = b.f.ins().iadd_imm(at, 4);
-            let value = b.u32(entries, at);
-            let hit = b.f.ins().icmp(IntCC::Equal, node, i);
             let zero = b.c32(0);
-            b.f.ins().select(hit, value, zero)
+            let starts = b.u32(table, zero);
+            let four = b.c32(4);
+            let entries = b.u32(table, four);
+            let block = b.f.ins().ushr_imm(i, i64::from(r17::SIDE_BLOCK.trailing_zeros()));
+            let at = b.f.ins().imul_imm(block, 4);
+            let starts_ok = if !rerail_reads::TRUST_MAPPED {
+                let s64 = b.f.ins().uextend(I64, starts);
+                let a64 = b.f.ins().uextend(I64, at);
+                let s_end = b.f.ins().iadd(s64, a64);
+                let s_end = b.f.ins().iadd_imm(s_end, 8);
+                let in_b = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, s_end, tlen64);
+                b.f.ins().bor(no_len, in_b)
+            } else {
+                b.f.ins().iconst(I8, 1)
+            };
+            b.either(
+                I32,
+                starts_ok,
+                |b| {
+                    let lo = b.u32(starts, at);
+                    let next = b.f.ins().iadd_imm(at, 4);
+                    let hi = b.u32(starts, next);
+                    let range_ok = if !rerail_reads::TRUST_MAPPED {
+                        let non_empty = b.f.ins().icmp(IntCC::UnsignedLessThan, lo, hi);
+                        let e64 = b.f.ins().uextend(I64, entries);
+                        let h64 = b.f.ins().uextend(I64, hi);
+                        let bytes = b.f.ins().ishl_imm(h64, 3);
+                        let e_end = b.f.ins().iadd(e64, bytes);
+                        let in_b = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, e_end, tlen64);
+                        let fits = b.f.ins().bor(no_len, in_b);
+                        b.f.ins().band(non_empty, fits)
+                    } else {
+                        b.f.ins().icmp(IntCC::UnsignedLessThan, lo, hi)
+                    };
+                    b.either(
+                        I32,
+                        range_ok,
+                        |b| {
+                            let (head, body, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block());
+                            b.f.append_block_param(head, I32);
+                            b.f.append_block_param(head, I32);
+                            b.f.append_block_param(done, I32);
+                            b.f.ins().jump(head, &[lo.into(), hi.into()]);
+                            b.f.switch_to_block(head);
+                            let (l, h) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
+                            let more = b.f.ins().icmp(IntCC::UnsignedLessThan, l, h);
+                            b.f.ins().brif(more, body, &[], done, &[l.into()]);
+                            b.f.switch_to_block(body);
+                            let span = b.f.ins().isub(h, l);
+                            let half = b.f.ins().ushr_imm(span, 1);
+                            let mid = b.f.ins().iadd(l, half);
+                            let at = b.f.ins().imul_imm(mid, 8);
+                            let node = b.u32(entries, at);
+                            let below = b.f.ins().icmp(IntCC::UnsignedLessThan, node, i);
+                            let up = b.f.ins().iadd_imm(mid, 1);
+                            let l = b.f.ins().select(below, up, l);
+                            let h = b.f.ins().select(below, h, mid);
+                            b.f.ins().jump(head, &[l.into(), h.into()]);
+                            b.f.switch_to_block(done);
+                            let k = b.f.block_params(done)[0];
+                            let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, k, hi);
+                            b.either(
+                                I32,
+                                inside,
+                                |b| {
+                                    let at = b.f.ins().imul_imm(k, 8);
+                                    let node = b.u32(entries, at);
+                                    let at = b.f.ins().iadd_imm(at, 4);
+                                    let value = b.u32(entries, at);
+                                    let hit = b.f.ins().icmp(IntCC::Equal, node, i);
+                                    let zero = b.c32(0);
+                                    b.f.ins().select(hit, value, zero)
+                                },
+                                |b| b.c32(0),
+                            )
+                        },
+                        |b| b.c32(0),
+                    )
+                },
+                |b| b.c32(0),
+            )
         },
         |b| b.c32(0),
     )
@@ -3571,39 +4178,66 @@ fn f17_side(b: &mut B<'_, '_>) -> Value {
 /// The node's subtree's size, at least 1.
 fn f17_size(b: &mut B<'_, '_>) -> Value {
     let i = b.arg(0);
-    let (line, r) = b.group17(i);
-    let v = b.cell17(line, r, r17::SIZES, r17::SIDE_SIZES, i);
-    let one = b.c32(1);
-    b.f.ins().umax(v, one)
+    let (line, r, ok) = b.group17(i);
+    b.either(
+        I32,
+        ok,
+        |b| {
+            let v = b.cell17(line, r, r17::SIZES, r17::SIDE_SIZES, i);
+            let one = b.c32(1);
+            b.f.ins().umax(v, one)
+        },
+        |b| b.c32(1),
+    )
 }
 
 /// The node's length in bytes.
 fn f17_length(b: &mut B<'_, '_>) -> Value {
     let i = b.arg(0);
-    let (line, r) = b.group17(i);
-    b.cell17(line, r, r17::LENGTHS, r17::SIDE_LENGTHS, i)
+    let (line, r, ok) = b.group17(i);
+    b.either(I32, ok, |b| b.cell17(line, r, r17::LENGTHS, r17::SIDE_LENGTHS, i), |b| b.c32(0))
 }
 
 /// The node's code's number: its byte in the code column, past `cut` a class whose rest is in the side list.
 fn f17_number(b: &mut B<'_, '_>) -> Value {
     let i = b.arg(0);
     let codes = b.column(2);
-    let byte = b.u8(codes, i);
-    let cut = b.view(at::CUT);
-    let below = b.f.ins().icmp(IntCC::UnsignedLessThan, byte, cut);
+    let ok = if !rerail_reads::TRUST_MAPPED {
+        let tlen = b.view(at::TAPE_LEN);
+        let no_len = b.f.ins().icmp_imm(IntCC::Equal, tlen, 0);
+        let tlen64 = b.f.ins().uextend(I64, tlen);
+        let c64 = b.f.ins().uextend(I64, codes);
+        let i64v = b.f.ins().uextend(I64, i);
+        let end = b.f.ins().iadd(c64, i64v);
+        let end = b.f.ins().iadd_imm(end, 1);
+        let in_b = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, tlen64);
+        b.f.ins().bor(no_len, in_b)
+    } else {
+        b.f.ins().iconst(I8, 1)
+    };
     b.either(
         I32,
-        below,
-        |_| byte,
+        ok,
         |b| {
-            let per = b.view(at::PER);
-            let over = b.f.ins().isub(byte, cut);
-            let over = b.f.ins().imul(over, per);
-            let list = b.c32(r17::SIDE_CODES as i64);
-            let low = b.call("tape_f17_side", &[list, i]);
-            let number = b.f.ins().iadd(cut, over);
-            b.f.ins().iadd(number, low)
+            let byte = b.u8(codes, i);
+            let cut = b.view(at::CUT);
+            let below = b.f.ins().icmp(IntCC::UnsignedLessThan, byte, cut);
+            b.either(
+                I32,
+                below,
+                |_| byte,
+                |b| {
+                    let per = b.view(at::PER);
+                    let over = b.f.ins().isub(byte, cut);
+                    let over = b.f.ins().imul(over, per);
+                    let list = b.c32(r17::SIDE_CODES as i64);
+                    let low = b.call("tape_f17_side", &[list, i]);
+                    let number = b.f.ins().iadd(cut, over);
+                    b.f.ins().iadd(number, low)
+                },
+            )
         },
+        |b| b.c32(0),
     )
 }
 
@@ -3611,56 +4245,63 @@ fn f17_number(b: &mut B<'_, '_>) -> Value {
 /// line summed unless one is escaped, else gap by gap.
 fn f17_start_stated(b: &mut B<'_, '_>) -> Value {
     let i = b.arg(0);
-    let (line, r) = b.group17(i);
-    let zero = b.c32(0);
-    let from = b.u32(line, zero);
-    let (gaps, folded, each, head, body, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block());
-    b.f.append_block_param(head, I32);
-    b.f.append_block_param(head, I32);
-    b.f.append_block_param(done, I32);
-    b.f.ins().brif(r, gaps, &[], done, &[from.into()]);
-    // Gaps 1..=r: bytes 1 to 7 of the word at GAPS, then bytes 0 to r - 8 of the word after it.
-    b.f.switch_to_block(gaps);
-    let at = b.field17(r17::GAPS);
-    let w0 = b.word(line, at);
-    let at8 = b.f.ins().iadd_imm(at, 8);
-    let w1 = b.word(line, at8);
-    let r1 = b.f.ins().iadd_imm(r, 1);
-    let m0 = b.mask(r1);
-    let m0 = b.f.ins().band_imm(m0, !0xff);
-    let over = b.f.ins().icmp_imm(IntCC::UnsignedGreaterThan, r1, 8);
-    let rest = b.f.ins().iadd_imm(r1, -8);
-    let rest = b.f.ins().select(over, rest, zero);
-    let m1 = b.mask(rest);
-    let x0 = b.f.ins().band(w0, m0);
-    let x1 = b.f.ins().band(w1, m1);
-    let e0 = ff_bytes(b, x0, m0);
-    let e1 = ff_bytes(b, x1, m1);
-    let escaped = b.f.ins().bor(e0, e1);
-    b.f.ins().brif(escaped, each, &[], folded, &[]);
-    b.f.switch_to_block(folded);
-    let s0 = byte_sum(b, x0);
-    let s1 = byte_sum(b, x1);
-    let s = b.f.ins().iadd(s0, s1);
-    let total = b.f.ins().iadd(from, s);
-    b.f.ins().jump(done, &[total.into()]);
-    // An escaped gap: gap by gap, at most `G - 1` of them.
-    b.f.switch_to_block(each);
-    let one = b.c32(1);
-    b.f.ins().jump(head, &[one.into(), from.into()]);
-    b.f.switch_to_block(head);
-    let (k, sum) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
-    let more = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, k, r);
-    b.f.ins().brif(more, body, &[], done, &[sum.into()]);
-    b.f.switch_to_block(body);
-    let first = b.f.ins().isub(i, r);
-    let j = b.f.ins().iadd(first, k);
-    let gap = b.cell17(line, k, r17::GAPS, r17::SIDE_GAPS, j);
-    let sum = b.f.ins().iadd(sum, gap);
-    let k = b.f.ins().iadd_imm(k, 1);
-    b.f.ins().jump(head, &[k.into(), sum.into()]);
-    b.f.switch_to_block(done);
-    b.f.block_params(done)[0]
+    let (line, r, ok) = b.group17(i);
+    b.either(
+        I32,
+        ok,
+        |b| {
+            let zero = b.c32(0);
+            let from = b.u32(line, zero);
+            let (gaps, folded, each, head, body, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block());
+            b.f.append_block_param(head, I32);
+            b.f.append_block_param(head, I32);
+            b.f.append_block_param(done, I32);
+            b.f.ins().brif(r, gaps, &[], done, &[from.into()]);
+            // Gaps 1..=r: bytes 1 to 7 of the word at GAPS, then bytes 0 to r - 8 of the word after it.
+            b.f.switch_to_block(gaps);
+            let at = b.field17(r17::GAPS);
+            let w0 = b.word(line, at);
+            let at8 = b.f.ins().iadd_imm(at, 8);
+            let w1 = b.word(line, at8);
+            let r1 = b.f.ins().iadd_imm(r, 1);
+            let m0 = b.mask(r1);
+            let m0 = b.f.ins().band_imm(m0, !0xff);
+            let over = b.f.ins().icmp_imm(IntCC::UnsignedGreaterThan, r1, 8);
+            let rest = b.f.ins().iadd_imm(r1, -8);
+            let rest = b.f.ins().select(over, rest, zero);
+            let m1 = b.mask(rest);
+            let x0 = b.f.ins().band(w0, m0);
+            let x1 = b.f.ins().band(w1, m1);
+            let e0 = ff_bytes(b, x0, m0);
+            let e1 = ff_bytes(b, x1, m1);
+            let escaped = b.f.ins().bor(e0, e1);
+            b.f.ins().brif(escaped, each, &[], folded, &[]);
+            b.f.switch_to_block(folded);
+            let s0 = byte_sum(b, x0);
+            let s1 = byte_sum(b, x1);
+            let s = b.f.ins().iadd(s0, s1);
+            let total = b.f.ins().iadd(from, s);
+            b.f.ins().jump(done, &[total.into()]);
+            // An escaped gap: gap by gap, at most `G - 1` of them.
+            b.f.switch_to_block(each);
+            let one = b.c32(1);
+            b.f.ins().jump(head, &[one.into(), from.into()]);
+            b.f.switch_to_block(head);
+            let (k, sum) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
+            let more = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, k, r);
+            b.f.ins().brif(more, body, &[], done, &[sum.into()]);
+            b.f.switch_to_block(body);
+            let first = b.f.ins().isub(i, r);
+            let j = b.f.ins().iadd(first, k);
+            let gap = b.cell17(line, k, r17::GAPS, r17::SIDE_GAPS, j);
+            let sum = b.f.ins().iadd(sum, gap);
+            let k = b.f.ins().iadd_imm(k, 1);
+            b.f.ins().jump(head, &[k.into(), sum.into()]);
+            b.f.switch_to_block(done);
+            b.f.block_params(done)[0]
+        },
+        |b| b.c32(0),
+    )
 }
 
 /// The node's end as the tape states it.
@@ -3674,18 +4315,25 @@ fn f17_end_stated(b: &mut B<'_, '_>) -> Value {
 /// The node's start given the node before's: its gap added, or its group's first start.
 fn f17_start_next(b: &mut B<'_, '_>) -> Value {
     let (i, prev) = (b.arg(0), b.arg(1));
-    let (line, r) = b.group17(i);
+    let (line, r, ok) = b.group17(i);
     b.either(
         I32,
-        r,
+        ok,
         |b| {
-            let gap = b.cell17(line, r, r17::GAPS, r17::SIDE_GAPS, i);
-            b.f.ins().iadd(prev, gap)
+            b.either(
+                I32,
+                r,
+                |b| {
+                    let gap = b.cell17(line, r, r17::GAPS, r17::SIDE_GAPS, i);
+                    b.f.ins().iadd(prev, gap)
+                },
+                |b| {
+                    let zero = b.c32(0);
+                    b.u32(line, zero)
+                },
+            )
         },
-        |b| {
-            let zero = b.c32(0);
-            b.u32(line, zero)
-        },
+        |_| prev,
     )
 }
 
@@ -3694,35 +4342,55 @@ fn f17_start_next(b: &mut B<'_, '_>) -> Value {
 /// root's (decision 0463).
 fn f17_parent(b: &mut B<'_, '_>) -> Value {
     let i = b.arg(0);
-    let (line, r) = b.group17(i);
-    let steps = b.field17(r17::STEPS);
-    let at = b.f.ins().iadd(steps, r);
-    let byte = b.u8(line, at);
-    let far = b.f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, byte, i64::from(r17::STEP_SAME));
-    let escaped = b.f.ins().icmp_imm(IntCC::Equal, byte, i64::from(r17::ESCAPE));
-    let named = b.f.ins().band_not(far, escaped);
-    let back = b.f.ins().iadd_imm(byte, -(i64::from(r17::STEP_SAME) - 1));
-    let zero = b.c32(0);
-    let back = b.f.ins().select(named, back, zero);
-    let j = b.f.ins().isub(i, back);
-    let at = b.f.ins().isub(at, back);
-    let step = b.u8(line, at);
-    let wide = b.f.ins().icmp_imm(IntCC::Equal, step, i64::from(r17::ESCAPE));
-    let step = b.either(
+    let (line, r, ok) = b.group17(i);
+    b.either(
         I32,
-        wide,
+        ok,
         |b| {
-            let list = b.c32(r17::SIDE_STEPS as i64);
-            b.call("tape_f17_side", &[list, j])
+            let steps = b.field17(r17::STEPS);
+            let at = b.f.ins().iadd(steps, r);
+            let byte = b.u8(line, at);
+            let far = b.f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, byte, i64::from(r17::STEP_SAME));
+            let escaped = b.f.ins().icmp_imm(IntCC::Equal, byte, i64::from(r17::ESCAPE));
+            let named = b.f.ins().band_not(far, escaped);
+            let back = b.f.ins().iadd_imm(byte, -(i64::from(r17::STEP_SAME) - 1));
+            let zero = b.c32(0);
+            let back = b.f.ins().select(named, back, zero);
+            let back_ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, back, r);
+            b.either(
+                I32,
+                back_ok,
+                |b| {
+                    let j = b.f.ins().isub(i, back);
+                    let at = b.f.ins().isub(at, back);
+                    let step_byte = b.u8(line, at);
+                    let wide = b.f.ins().icmp_imm(IntCC::Equal, step_byte, i64::from(r17::ESCAPE));
+                    let chained = b.f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, step_byte, i64::from(r17::STEP_SAME));
+                    let bad_chain = b.f.ins().band_not(chained, wide);
+                    let step = b.either(
+                        I32,
+                        wide,
+                        |b| {
+                            let list = b.c32(r17::SIDE_STEPS as i64);
+                            b.call("tape_f17_side", &[list, j])
+                        },
+                        |b| {
+                            let z = b.c32(0);
+                            b.f.ins().select(bad_chain, z, step_byte)
+                        },
+                    );
+                    let none = b.f.ins().icmp_imm(IntCC::Equal, step, 0);
+                    let past = b.f.ins().icmp(IntCC::UnsignedGreaterThan, step, j);
+                    let none = b.f.ins().bor(none, past);
+                    let parent = b.f.ins().isub(j, step);
+                    let no = b.c32(NONE);
+                    b.f.ins().select(none, no, parent)
+                },
+                |b| b.c32(NONE),
+            )
         },
-        |_| step,
-    );
-    let none = b.f.ins().icmp_imm(IntCC::Equal, step, 0);
-    let past = b.f.ins().icmp(IntCC::UnsignedGreaterThan, step, j);
-    let none = b.f.ins().bor(none, past);
-    let parent = b.f.ins().isub(j, step);
-    let no = b.c32(NONE);
-    b.f.ins().select(none, no, parent)
+        |b| b.c32(NONE),
+    )
 }
 
 /// A named node's place among its named siblings: where the tape holds places (`columns[3]`), its byte (240 to 254:
@@ -3730,42 +4398,69 @@ fn f17_parent(b: &mut B<'_, '_>) -> Value {
 /// (`place_by`), as format 16's.
 fn f17_place(b: &mut B<'_, '_>) -> Value {
     let held = b.column(3);
+    let use_held = if !rerail_reads::TRUST_MAPPED {
+        let nz = b.f.ins().icmp_imm(IntCC::NotEqual, held, 0);
+        let stride = b.view(at::STRIDE);
+        let s_ok = b.f.ins().icmp_imm(IntCC::UnsignedLessThanOrEqual, stride, i64::from(r17::GROUP));
+        b.f.ins().band(nz, s_ok)
+    } else {
+        held
+    };
     b.either(
         I32,
-        held,
+        use_held,
         |b| {
             let i = b.arg(0);
-            let (line, r) = b.group17(i);
-            let places = b.field17(r17::PLACES);
-            let at = b.f.ins().iadd(places, r);
-            let p = b.u8(line, at);
-            let near = b.f.ins().icmp_imm(IntCC::UnsignedLessThan, p, i64::from(r17::STEP_SAME));
+            let (line, r, ok) = b.group17(i);
             b.either(
                 I32,
-                near,
-                |_| p,
+                ok,
                 |b| {
-                    let escaped = b.f.ins().icmp_imm(IntCC::Equal, p, i64::from(r17::ESCAPE));
+                    let places = b.field17(r17::PLACES);
+                    let at = b.f.ins().iadd(places, r);
+                    let p = b.u8(line, at);
+                    let near = b.f.ins().icmp_imm(IntCC::UnsignedLessThan, p, i64::from(r17::STEP_SAME));
                     b.either(
                         I32,
-                        escaped,
+                        near,
+                        |_| p,
                         |b| {
-                            let list = b.c32(r17::SIDE_PLACES as i64);
-                            b.call("tape_f17_side", &[list, i])
-                        },
-                        |b| {
-                            let steps = b.field17(r17::STEPS);
-                            let at = b.f.ins().iadd(steps, r);
-                            let step = b.u8(line, at);
-                            let back = b.f.ins().iadd_imm(step, -(i64::from(r17::STEP_SAME) - 1));
-                            let rj = b.f.ins().isub(r, back);
-                            let j = b.f.ins().isub(i, back);
-                            let base = b.cell17(line, rj, r17::PLACES, r17::SIDE_PLACES, j);
-                            let more = b.f.ins().iadd_imm(p, -i64::from(r17::STEP_SAME));
-                            b.f.ins().iadd(base, more)
+                            let escaped = b.f.ins().icmp_imm(IntCC::Equal, p, i64::from(r17::ESCAPE));
+                            b.either(
+                                I32,
+                                escaped,
+                                |b| {
+                                    let list = b.c32(r17::SIDE_PLACES as i64);
+                                    b.call("tape_f17_side", &[list, i])
+                                },
+                                |b| {
+                                    let steps = b.field17(r17::STEPS);
+                                    let at = b.f.ins().iadd(steps, r);
+                                    let step = b.u8(line, at);
+                                    let ge_same = b.f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, step, i64::from(r17::STEP_SAME));
+                                    let not_esc = b.f.ins().icmp_imm(IntCC::NotEqual, step, i64::from(r17::ESCAPE));
+                                    let is_same = b.f.ins().band(ge_same, not_esc);
+                                    let back = b.f.ins().iadd_imm(step, -(i64::from(r17::STEP_SAME) - 1));
+                                    let back_ok = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, back, r);
+                                    let ok = b.f.ins().band(is_same, back_ok);
+                                    b.either(
+                                        I32,
+                                        ok,
+                                        |b| {
+                                            let rj = b.f.ins().isub(r, back);
+                                            let j = b.f.ins().isub(i, back);
+                                            let base = b.cell17(line, rj, r17::PLACES, r17::SIDE_PLACES, j);
+                                            let more = b.f.ins().iadd_imm(p, -i64::from(r17::STEP_SAME));
+                                            b.f.ins().iadd(base, more)
+                                        },
+                                        |b| b.c32(0),
+                                    )
+                                },
+                            )
                         },
                     )
                 },
+                |b| b.c32(0),
             )
         },
         |b| place_by(b, false),

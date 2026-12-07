@@ -335,26 +335,63 @@ impl CodeTable {
             return Err("a short code table".into());
         }
         let ends = [
-            (H_REC, w[H_N] as usize * REC),
-            (H_CLS, (w[H_CLS_N] as usize).div_ceil(2)),
-            (H_STR, (w[H_STR_N] as usize).div_ceil(4)),
-            (H_KIND_STARTS, w[H_KINDS] as usize + 1),
-            (H_CLASS_STARTS, w[H_CLASSES] as usize + 1),
-            (H_ERR, w[H_ERR_N] as usize),
-            (H_MISS, w[H_MISS_N] as usize),
-            (H_FAULT, w[H_FAULT_N] as usize),
-            (H_HASH, w[H_HASH_N] as usize),
+            (H_REC, (w[H_N] as usize).checked_mul(REC)),
+            (H_CLS, Some((w[H_CLS_N] as usize).div_ceil(2))),
+            (H_STR, Some((w[H_STR_N] as usize).div_ceil(4))),
+            (H_KIND_STARTS, (w[H_KINDS] as usize).checked_add(1)),
+            (H_CLASS_STARTS, (w[H_CLASSES] as usize).checked_add(1)),
+            (H_ERR, Some(w[H_ERR_N] as usize)),
+            (H_MISS, Some(w[H_MISS_N] as usize)),
+            (H_FAULT, Some(w[H_FAULT_N] as usize)),
+            (H_HASH, Some(w[H_HASH_N] as usize)),
         ];
-        if ends.iter().any(|&(at, n)| w[at] as usize + n > w.len()) {
+        if ends.iter().any(|&(at, n)| n.and_then(|n| (w[at] as usize).checked_add(n)).is_none_or(|e| e > w.len())) {
             return Err("a code table's section past its words".into());
         }
+        let hash_n = w[H_HASH_N] as usize;
+        if hash_n == 0 || !hash_n.is_power_of_two() {
+            return Err("a code table's hash size is not a power of two".into());
+        }
         let t = CodeTable::of_words(words);
-        std::str::from_utf8(t.str_bytes()).map_err(|_| "a code table's alias is not UTF-8")?;
+        let all_str = std::str::from_utf8(t.str_bytes()).map_err(|_| "a code table's alias is not UTF-8")?;
         if (0..t.len() as u32).any(|i| {
             let r = t.rec(i);
-            r[2] as usize + r[3] as usize > t.words()[H_CLS_N] as usize || r[4] as usize + r[5] as usize > t.str_bytes().len()
+            let cls_ok = (r[2] as usize).checked_add(r[3] as usize).is_some_and(|e| e <= t.words()[H_CLS_N] as usize);
+            let str_end = (r[4] as usize).checked_add(r[5] as usize);
+            let str_ok = str_end.is_some_and(|e| e <= all_str.len() && all_str.is_char_boundary(r[4] as usize) && all_str.is_char_boundary(e));
+            !cls_ok || !str_ok
         }) {
             return Err("a code's classes or alias past its table".into());
+        }
+        if !rerail_reads::TRUST_MAPPED {
+            // Check CSR starts are monotonic and their indexed code lists fit inside `words`.
+            for (starts_h, nums_h, count_h) in [(H_KIND_STARTS, H_KIND_NUMS, H_KINDS), (H_CLASS_STARTS, H_CLASS_NUMS, H_CLASSES)] {
+                let s = t.section(starts_h, t.words()[count_h] as usize + 1);
+                let mut prev = 0usize;
+                for &x in s {
+                    let x = x as usize;
+                    if x < prev {
+                        return Err("a code table's index starts are not monotonic".into());
+                    }
+                    prev = x;
+                }
+                if (t.words()[nums_h] as usize).checked_add(prev).is_none_or(|e| e > t.words().len()) {
+                    return Err("a code table's index entries past its words".into());
+                }
+            }
+            // Check hash table slots refer to valid codes and leave at least one empty slot (terminating `number()`).
+            let slots = t.section(H_HASH, hash_n);
+            let mut has_empty = false;
+            for &slot in slots {
+                if slot == 0 {
+                    has_empty = true;
+                } else if (slot - 1) as usize >= t.len() {
+                    return Err("a code table's hash slot past its entries".into());
+                }
+            }
+            if !has_empty {
+                return Err("a code table's hash table has no empty slot".into());
+            }
         }
         Ok(t)
     }
@@ -451,14 +488,20 @@ impl CodeTable {
     /// `entry`'s number, if the table has it.
     pub fn number(&self, entry: EntryRef<'_>) -> Option<u32> {
         let slots = self.section(H_HASH, self.words()[H_HASH_N] as usize);
-        let mut s = entry.hash() as usize & (slots.len() - 1);
-        loop {
+        if slots.is_empty() {
+            return None;
+        }
+        let mask = slots.len() - 1;
+        let mut s = entry.hash() as usize & mask;
+        for _ in 0..slots.len() {
             match slots[s] {
                 0 => return None,
+                k if (k - 1) as usize >= self.len() => return None,
                 k if self.entry(k - 1) == entry => return Some(k - 1),
-                _ => s = (s + 1) & (slots.len() - 1),
+                _ => s = (s + 1) & mask,
             }
         }
+        None
     }
     /// The codes for which `member` holds, as a set by number, its bits into `out` (`set_words` of them).
     pub fn set_into(&self, member: impl Fn(EntryRef<'_>) -> bool, out: &mut [u32]) {

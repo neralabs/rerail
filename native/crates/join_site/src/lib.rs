@@ -26,7 +26,7 @@ pub(crate) use sealed::Sealed;
 /// Address space a class's rows reserve (nothing resident until written; a relation block's, `rerail_blocks::long`'s
 /// reservation): 4 GiB, 256 MiB where there is no mapping.
 #[cfg(any(unix, windows))]
-const OUT_RESERVE: usize = 1 << 32;
+const OUT_RESERVE: usize = if rerail_blocks::BLOCKS_32BIT { rerail_blocks::MAX_BLOCK_BYTES } else { 1 << 32 };
 #[cfg(not(any(unix, windows)))]
 const OUT_RESERVE: usize = 256 << 20;
 

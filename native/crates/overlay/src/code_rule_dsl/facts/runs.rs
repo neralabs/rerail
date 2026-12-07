@@ -149,14 +149,24 @@ impl Run {
             Ok(u32::from_le_bytes(bytes))
         };
         let (relation, key, arity, rows) = (word()?, word()? as usize, word()? as usize, word()? as usize);
-        if key == 0 || key > arity {
-            return Err(invalid("bad key"));
+        if key == 0 || key > arity || arity > 1024 {
+            return Err(invalid("bad key or arity"));
         }
+        let total_bytes = rows.checked_mul(4).ok_or_else(|| invalid("rows overflow"))?;
         let mut columns = Vec::with_capacity(arity);
+        let mut chunk = [0u8; 4096];
         for _ in 0..arity {
-            let mut bytes = vec![0; rows * 4];
-            input.read_exact(&mut bytes)?;
-            columns.push(bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect());
+            let mut col = Vector::new();
+            let mut rem = total_bytes;
+            while rem > 0 {
+                let take = rem.min(chunk.len());
+                input.read_exact(&mut chunk[..take])?;
+                for c in chunk[..take].as_chunks::<4>().0 {
+                    col.push(u32::from_le_bytes(*c));
+                }
+                rem -= take;
+            }
+            columns.push(col);
         }
         Ok(Run { relation, key, rows, columns: columns.into() })
     }

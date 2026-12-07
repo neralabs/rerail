@@ -42,8 +42,9 @@ pub const MAX_SEGMENTS: usize = 8;
 const RESERVES_ADDRESS_SPACE: bool = cfg!(all(any(unix, windows), target_pointer_width = "64"));
 
 /// What a block of relations reserves where a reservation is address space (decision 0445, t49 item 2): enough that
-/// no relation's tail outgrows its block within a run's memory. A Mac gave 4,000 such reservations at once.
-const BLOCK_RESERVE: usize = 16 << 30;
+/// no relation's tail outgrows its block within a run's memory. Capped at `MAX_BLOCK_BYTES` (`4 GiB - 2 MiB`) in
+/// default 32-bit block mode (`!blocks-64bit`); 16 GiB under `--features blocks-64bit`.
+const BLOCK_RESERVE: usize = if rerail_blocks::BLOCKS_32BIT { rerail_blocks::MAX_BLOCK_BYTES } else { 16 << 30 };
 
 impl Life {
     /// What its blocks reserve (a relation larger takes one its size). Where a reservation is memory, a batch's

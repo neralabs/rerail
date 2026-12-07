@@ -19,12 +19,12 @@ pub fn length_ending_at(bytes: &[u8], last: usize) -> usize {
 /// The 0-based line of byte `x`, by an index at the start of `index` (its word's room after it): the line ends before
 /// `x`, the tape's read (`tape::f16::line`).
 pub fn line(index: &[u8], x: u32) -> u32 {
-    f16::line(index, &TapeView::default(), x)
+    f16::line(index, &TapeView { tape_len: index.len().min(u32::MAX as usize) as u32, ..TapeView::default() }, x)
 }
 
 /// Line `k`'s (0-based) first byte, by an index at the start of `index` (`tape::f16::line_start`).
 pub fn start(index: &[u8], k: u32) -> u32 {
-    f16::line_start(index, &TapeView::default(), k)
+    f16::line_start(index, &TapeView { tape_len: index.len().min(u32::MAX as usize) as u32, ..TapeView::default() }, k)
 }
 
 /// The newlines' count an index holds (a document has one line more).
@@ -37,7 +37,13 @@ pub const HEAD: usize = 20;
 
 /// The bytes of the index that starts `index` (its first fields say), without the room after it.
 pub fn len_of(index: &[u8]) -> Option<usize> {
-    let field = |k: usize| index.get(4 * k..4 * k + 4).map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize);
+    let field = |k: usize| index.get(4 * k..4 * k + 4).map(|b| u64::from(u32::from_le_bytes(b.try_into().expect("4 bytes"))));
     let (m, l, zs, os, words) = (field(0)?, field(1)?, field(2)?, field(3)?, field(4)?);
-    Some(HEAD + 8 * (zs + os + words) + (m * l).div_ceil(8))
+    if l >= 32 {
+        return None;
+    }
+    let total = zs.checked_add(os)?.checked_add(words)?.checked_mul(8)?;
+    let low = m.checked_mul(l)?.div_ceil(8);
+    let len = (HEAD as u64).checked_add(total)?.checked_add(low)?;
+    usize::try_from(len).ok()
 }

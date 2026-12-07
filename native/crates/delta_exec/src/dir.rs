@@ -721,8 +721,16 @@ impl Directory {
     /// exact bytes, not a copy: 0353), at the id its name gives, and each block's references from its own reference
     /// table. The directory keeps its blocks' files there from now on.
     pub fn open_kept(folder: &Path, kind: u32) -> Result<Directory, String> {
+        const MAX_KEPT_BLOCK_ID: u32 = 1 << 20;
         let found = rerail_blocks::kept::trace_folder::blocks(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        let n = found.iter().map(|&(id, _)| id as usize + 1).max().unwrap_or(0);
+        let max_id = found.iter().map(|&(id, _)| id).max();
+        if let Some(id) = max_id
+            && !rerail_blocks::TRUST_MAPPED
+            && id >= MAX_KEPT_BLOCK_ID
+        {
+            return Err(format!("{}: kept block id {id} exceeds ceiling {MAX_KEPT_BLOCK_ID}", folder.display()));
+        }
+        let n = max_id.map_or(0, |id| id as usize + 1);
         let mut dir = Directory::default().with_kept(folder);
         dir.entries = (0..n).map(|_| Entry { own: Own::Released, placed: RefCell::new(None), whole: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak: Weak::new(), body: 8, file: None, cap: Cell::new(0), noted: Cell::new(0) }).collect();
         for (id, p) in &found {
@@ -1767,5 +1775,25 @@ impl Launch {
         let t = Table::new(&self.table, self.at, &self.reach, &self.written);
         let d = *t.row(id.0).expect("a read block is in its table");
         self.reach.iter().find(|p| p.addr() as u64 == d.addr).expect("pinned").bytes()
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn open_kept_rejects_huge_block_id_without_oom() {
+        if rerail_blocks::TRUST_MAPPED {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rerail-open-kept-dos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        rerail_blocks::mapped::make_folder(&dir).unwrap();
+        // A maliciously named file `4294967295.blk` must be refused before sizing `Directory::entries`.
+        std::fs::write(dir.join("4294967295.blk"), b"").unwrap();
+        let res = Directory::open_kept(&dir, rerail_blocks::block::kind::FACTS);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "huge block id must be rejected instead of OOMing");
     }
 }

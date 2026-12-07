@@ -48,9 +48,10 @@ UKL_INLINE bool delta_sort_again(Blk b, uint32_t at, uint32_t n)
 {
     uint32_t width = U32(b, at);
     if (width >= n) return false;
-    U32(b, at) = DELTA_FAN * width;
+    uint64_t next = (uint64_t)DELTA_FAN * (uint64_t)width;
+    U32(b, at) = next >= (uint64_t)n ? n : (uint32_t)next;
     U32(b, at + 4u) ^= 1u;
-    return DELTA_FAN * width < n;
+    return next < (uint64_t)n;
 }
 // Which of the arrays `a0`, `a1` the runs are in, and the other.
 UKL_INLINE uint32_t delta_sort_from(Blk b, uint32_t at, uint32_t a0, uint32_t a1) { return U32(b, at + 4u) != 0u ? a1 : a0; }
@@ -69,7 +70,7 @@ UKL_INLINE uint32_t delta_sort_to(Blk b, uint32_t at, uint32_t a0, uint32_t a1) 
             if (r == own) continue;                                                                                 \
             uint32_t a = r, e = end - r < width ? end : r + width;                                                  \
             while (a < e) {                                                                                         \
-                uint32_t m = (a + e) / 2u;                                                                          \
+                uint32_t m = a + ((e - a) >> 1);                                                                    \
                 if (LESS(c, U32(b, at + 4u * m), x)) a = m + 1u; else e = m;                                        \
             }                                                                                                       \
             place += a - r;                                                                                         \

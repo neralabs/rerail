@@ -212,6 +212,16 @@ pub trait KeptRead {
 }
 
 fn str_at(strings: &[u8], at: u32, len: u32) -> &str {
+    if !crate::TRUST_MAPPED {
+        let start = at as usize;
+        let Some(end) = start.checked_add(len as usize) else {
+            return "";
+        };
+        let Some(slice) = strings.get(start..end) else {
+            return "";
+        };
+        return std::str::from_utf8(slice).unwrap_or("");
+    }
     // Written from `&str`s by the file's maker; a file is checked by its tag before it is read.
     std::str::from_utf8(&strings[at as usize..(at + len) as usize]).unwrap_or("")
 }
@@ -303,11 +313,11 @@ impl<B: Borrow<Block>> KeptFacts<B> {
     }
 
     fn entries(&self) -> &[KeptEntry] {
-        self.root().entries.as_slice()
+        self.root().entries.as_slice_in(self.block.borrow().extent_bytes())
     }
 
     fn strings(&self) -> &[u8] {
-        self.root().strings.as_slice()
+        self.root().strings.as_slice_in(self.block.borrow().extent_bytes())
     }
 
     fn key_of<'s>(&'s self, e: &'s KeptEntry) -> FactKey<'s> {
@@ -315,17 +325,40 @@ impl<B: Borrow<Block>> KeptFacts<B> {
     }
 
     fn entry<'s>(&'s self, e: &'s KeptEntry) -> Found<'s> {
-        let reads = &self.root().reads.as_slice()[e.reads_at as usize..(e.reads_at + e.nreads) as usize];
-        let types = &self.strings()[e.types_at as usize..(e.types_at + e.ntypes) as usize];
+        let ext = self.block.borrow().extent_bytes();
+        let all_reads = self.root().reads.as_slice_in(ext);
+        let strings = self.strings();
+        let reads = if !crate::TRUST_MAPPED {
+            let r_lo = e.reads_at as usize;
+            let r_hi = r_lo.checked_add(e.nreads as usize).expect("KeptEntry reads range overflow");
+            &all_reads[r_lo..r_hi]
+        } else {
+            &all_reads[e.reads_at as usize..(e.reads_at + e.nreads) as usize]
+        };
+        let types = if !crate::TRUST_MAPPED {
+            let t_lo = e.types_at as usize;
+            let t_hi = t_lo.checked_add(e.ntypes as usize).expect("KeptEntry types range overflow");
+            &strings[t_lo..t_hi]
+        } else {
+            &strings[e.types_at as usize..(e.types_at + e.ntypes) as usize]
+        };
         match e.what {
             GONE => Found::Gone,
-            SAME => Found::Same { digest: e.digest, types, reads, strings: self.strings() },
+            SAME => Found::Same { digest: e.digest, types, reads, strings },
             _ => {
-                let packed = e.rows.get().expect("a kept entry has rows");
-                let rows = if e.count == 0 { packed.rows() } else { packed.rows_in(e.first, e.count) };
+                let packed = e.rows.get_in(ext).expect("a kept entry has rows");
+                let rows = if e.count == 0 {
+                    packed.rows()
+                } else {
+                    if !crate::TRUST_MAPPED {
+                        let end = e.first.checked_add(e.count).expect("KeptEntry row slice overflow");
+                        assert!(end <= packed.n, "KeptEntry rows {}..{} past packed n {}", e.first, end, packed.n);
+                    }
+                    packed.rows_in(e.first, e.count)
+                };
                 let range = (e.rows_at as usize, e.rows_len as usize);
                 let atoms_max = (e.atoms_max != NO_ATOMS).then_some(e.atoms_max);
-                Found::Kept(Kept { key: self.key_of(e), digest: e.digest, types, rows, atoms_max, reads, strings: self.strings(), file: self.block(), range })
+                Found::Kept(Kept { key: self.key_of(e), digest: e.digest, types, rows, atoms_max, reads, strings, file: self.block(), range })
             }
         }
     }
@@ -333,7 +366,12 @@ impl<B: Borrow<Block>> KeptFacts<B> {
     /// An entry's relation name as bytes: what a search compares (`str`'s order is its bytes'), not checked as UTF-8
     /// at each probe (`str_at` is, for the key it gives).
     fn rel_bytes(&self, e: &KeptEntry) -> &[u8] {
-        &self.strings()[e.rel_at as usize..(e.rel_at + e.rel_len) as usize]
+        let strings = self.strings();
+        if !crate::TRUST_MAPPED {
+            let start = e.rel_at as usize;
+            return start.checked_add(e.rel_len as usize).and_then(|end| strings.get(start..end)).unwrap_or(&[]);
+        }
+        &strings[e.rel_at as usize..(e.rel_at + e.rel_len) as usize]
     }
 
     fn find(&self, key: &FactKey) -> Option<(FactKey<'_>, Found<'_>)> {
@@ -384,13 +422,16 @@ impl<B: Borrow<Block>> KeptFacts<B> {
                 let group = (self.rel_bytes(&es[start]), &es[start].ident);
                 let same = |e: &KeptEntry| (self.rel_bytes(e), &e.ident) == group;
                 // Galloping: the first step past the group, then a search within the last step.
-                let mut step = 1;
-                while start + step < es.len() && same(&es[start + step]) {
-                    step *= 2;
+                let mut step = 1usize;
+                while start.checked_add(step).is_some_and(|i| i < es.len() && same(&es[i])) {
+                    step = step.saturating_mul(2);
+                    if step >= es.len() {
+                        break;
+                    }
                 }
-                let lo = start + step / 2;
-                let hi = (start + step).min(es.len());
-                at = lo + es[lo..hi].partition_point(|e| same(e));
+                let lo = start.saturating_add(step / 2).min(es.len());
+                let hi = start.saturating_add(step).min(es.len());
+                at = (lo + es[lo..hi].partition_point(|e| same(e))).max(start + 1);
                 if let Ok(i) = es[start..at].binary_search_by_key(&part, |e| e.part) {
                     let e = &es[start + i];
                     return Some((self.key_of(e), self.entry(e)));
@@ -1393,5 +1434,41 @@ mod tests {
         put(&mut w, meta(FactKey { rel: "p", ident: &A, part: 0 }, 1), &[(1, 1)], None);
         assert!(w.finish(Flush::Synced).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(not(feature = "trust-mapped"))]
+    #[test]
+    fn kept_str_at_and_corrupt_entry_handle_overflow_without_oob() {
+        // `str_at` with wrapping u32 `at + len` or OOB must return "" cleanly, never panic or wrap.
+        let strings = b"hello_world";
+        assert_eq!(str_at(strings, u32::MAX, 10), "");
+        assert_eq!(str_at(strings, 8, 100), "");
+        assert_eq!(str_at(strings, 0, 5), "hello");
+
+        // Corrupt a `KeptEntry`'s `reads_at + nreads` and `rows` Rel inside a mutable copy of a valid kept block.
+        let d = dir("corrupt_entry");
+        let path = d.join("k.blk");
+        let mut w = KeptW::create(&path, 9, 4 << 20).unwrap();
+        put(&mut w, meta(FactKey { rel: "r", ident: &A, part: 0 }, 1), &[(1, 2)], None);
+        w.finish(Flush::Synced).unwrap();
+
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        let b = Block::anon(kind::KEPT, bytes.len().next_multiple_of(crate::block::PAGE));
+        // SAFETY: copy valid frozen block image into anonymous mutable block for TOCTOU corruption test.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), b.base_ptr(), bytes.len());
+        }
+        let kf = KeptFacts::over(b, 9).expect("valid kept block");
+        let e_ptr = kf.entries().as_ptr().cast_mut();
+        // Corrupt `reads_at + nreads` to overflow u32.
+        unsafe {
+            (*e_ptr).reads_at = u32::MAX;
+            (*e_ptr).nreads = 4;
+        }
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = kf.find(&FactKey { rel: "r", ident: &A, part: 0 });
+        }));
+        assert!(r.is_err(), "corrupt KeptEntry reads_at + nreads overflow must panic cleanly");
     }
 }

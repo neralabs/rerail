@@ -549,6 +549,7 @@ native/crates/tests_scope/src/lib.rs::LOAD	stays	code registered at load (an ini
 native/crates/tests_sql/src/lib.rs::GLOBAL	stays	the allocator (code registered at load): the engine's (`native/src/lib.rs`), declared by the test binary
 native/crates/tests_sql/src/lib.rs::LOAD	stays	code registered at load (an init-array entry: the test binary boots the program)
 native/crates/tests_tape/src/code_rule_dsl/tape/libfuzzer.rs::CAMPAIGN	review	
+native/crates/tests_tape/src/code_rule_dsl/tape/mapped_fuzz.rs::FIX	stays	immutable baseline tapes and JIT function pointers for the libFuzzer C entrypoint (no caller-supplied context)
 native/crates/tests_tape/src/lib.rs::GLOBAL	stays	the allocator (code registered at load): the engine's (`native/src/lib.rs`), declared by the test binary
 native/crates/tests_tape/src/lib.rs::LOAD	stays	code registered at load (an init-array entry: the test binary boots the program)
 native/crates/tests_transducer/src/lib.rs::GLOBAL	stays	the allocator (code registered at load): the engine's (`native/src/lib.rs`), declared by the test binary

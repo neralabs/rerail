@@ -21,6 +21,26 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 
+/// Compile-time trust flag for archived sections (`--features trust-mapped`).
+/// False by default so section validation cannot be disabled at runtime.
+pub const TRUST_MAPPED: bool = cfg!(feature = "trust-mapped");
+
+/// Compile-time 32-bit single-block mode (ON by default; opt out via `--features blocks-64bit`).
+pub const BLOCKS_32BIT: bool = !cfg!(feature = "blocks-64bit");
+
+/// Maximum single-block byte size in 32-bit mode (`4 GiB - 2 MiB` on 64-bit hosts).
+#[cfg(target_pointer_width = "64")]
+pub const MAX_BLOCK_BYTES_32: usize = (1usize << 32) - (2 << 20);
+#[cfg(not(target_pointer_width = "64"))]
+pub const MAX_BLOCK_BYTES_32: usize = (isize::MAX as usize) & !((2 << 20) - 1);
+
+/// Maximum single-block byte size under the active compile-time mode.
+pub const MAX_BLOCK_BYTES: usize = if BLOCKS_32BIT {
+    MAX_BLOCK_BYTES_32
+} else {
+    (isize::MAX as usize) & !((2 << 20) - 1)
+};
+
 /// The largest alignment a view may ask: a block's regions are aligned to at least this.
 pub const ALIGN: usize = 8;
 
@@ -352,9 +372,20 @@ where
 /// `bytes` are a `Section<T>`'s, aligned to `ALIGN`.
 pub unsafe fn root<T: Archive>(bytes: &[u8]) -> &T::Archived {
     let n = bytes.len();
+    assert!(n >= 8, "a section shorter than its root offset");
     let at = u64::from_le_bytes(bytes[n - 8..].try_into().expect("a section's root")) as usize;
-    debug_assert!(at + size_of::<T::Archived>() <= n - 8);
-    debug_assert_eq!(bytes.as_ptr() as usize % align_of::<T::Archived>(), 0);
+    if !TRUST_MAPPED {
+        let end = at.checked_add(size_of::<T::Archived>()).expect("section root offset overflow");
+        assert!(end <= n - 8, "section root {at}..{end} past {} payload bytes", n - 8);
+        assert!(
+            (bytes.as_ptr() as usize).wrapping_add(at).is_multiple_of(align_of::<T::Archived>()),
+            "section root misaligned for alignment {}",
+            align_of::<T::Archived>()
+        );
+    } else {
+        debug_assert!(at + size_of::<T::Archived>() <= n - 8);
+        debug_assert_eq!(bytes.as_ptr() as usize % align_of::<T::Archived>(), 0);
+    }
     unsafe { &*(bytes.as_ptr().add(at) as *const T::Archived) }
 }
 
@@ -380,6 +411,28 @@ pub struct RelList<T> {
 }
 
 impl<T> RelList<T> {
+    /// Its items checked against the immutable backing slice `base` when `!TRUST_MAPPED`.
+    pub fn as_slice_in(&self, base: &[u8]) -> &[T] {
+        if self.len == 0 {
+            return &[];
+        }
+        let n = self.len as usize;
+        let field = self as *const Self as usize;
+        let target = field.checked_add_signed(self.off as isize).expect("RelList target address overflow");
+        if !TRUST_MAPPED {
+            let lo = base.as_ptr() as usize;
+            let hi = lo.checked_add(base.len()).expect("section base overflow");
+            let bytes = n.checked_mul(size_of::<T>()).expect("RelList byte length overflow");
+            let end = target.checked_add(bytes).expect("RelList end overflow");
+            assert!(
+                target >= lo && end <= hi && target.is_multiple_of(align_of::<T>()),
+                "RelList {target:#x}..{end:#x} outside section {lo:#x}..{hi:#x} or misaligned"
+            );
+        }
+        // SAFETY: checked within `base` and aligned (or `TRUST_MAPPED`).
+        unsafe { std::slice::from_raw_parts(from(self, self.off), n) }
+    }
+
     pub fn as_slice(&self) -> &[T] {
         if self.len == 0 {
             return &[];
@@ -442,12 +495,40 @@ pub struct RelStr {
 }
 
 impl RelStr {
+    /// Its text checked against the immutable backing slice `base` (and UTF-8) when `!TRUST_MAPPED`.
+    pub fn as_str_in(&self, base: &[u8]) -> &str {
+        if self.len == 0 {
+            return "";
+        }
+        let n = self.len as usize;
+        let field = self as *const Self as usize;
+        let target = field.checked_add_signed(self.off as isize).expect("RelStr target address overflow");
+        if !TRUST_MAPPED {
+            let lo = base.as_ptr() as usize;
+            let hi = lo.checked_add(base.len()).expect("section base overflow");
+            let end = target.checked_add(n).expect("RelStr end overflow");
+            assert!(target >= lo && end <= hi, "RelStr {target:#x}..{end:#x} outside section {lo:#x}..{hi:#x}");
+        }
+        // SAFETY: checked within `base` (or `TRUST_MAPPED`).
+        let bytes = unsafe { std::slice::from_raw_parts(from(self, self.off), n) };
+        if TRUST_MAPPED {
+            unsafe { std::str::from_utf8_unchecked(bytes) }
+        } else {
+            std::str::from_utf8(bytes).expect("corrupt RelStr UTF-8")
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         if self.len == 0 {
             return "";
         }
         // SAFETY: `off` names `len` bytes of a `str` written for this field.
-        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(from(self, self.off), self.len as usize)) }
+        let bytes = unsafe { std::slice::from_raw_parts(from(self, self.off), self.len as usize) };
+        if TRUST_MAPPED {
+            unsafe { std::str::from_utf8_unchecked(bytes) }
+        } else {
+            std::str::from_utf8(bytes).expect("corrupt RelStr UTF-8")
+        }
     }
 
     /// # Safety
@@ -512,6 +593,23 @@ pub struct RelBox<T> {
 }
 
 impl<T> RelBox<T> {
+    /// Its target checked against the immutable backing slice `base` when `!TRUST_MAPPED`.
+    pub fn get_in(&self, base: &[u8]) -> &T {
+        let field = self as *const Self as usize;
+        let target = field.checked_add_signed(self.off as isize).expect("RelBox target address overflow");
+        if !TRUST_MAPPED {
+            let lo = base.as_ptr() as usize;
+            let hi = lo.checked_add(base.len()).expect("section base overflow");
+            let end = target.checked_add(size_of::<T>()).expect("RelBox end overflow");
+            assert!(
+                target >= lo && end <= hi && target.is_multiple_of(align_of::<T>()),
+                "RelBox {target:#x}..{end:#x} outside section {lo:#x}..{hi:#x} or misaligned"
+            );
+        }
+        // SAFETY: checked within `base` and aligned (or `TRUST_MAPPED`).
+        unsafe { &*from(self, self.off) }
+    }
+
     pub fn get(&self) -> &T {
         // SAFETY: `off` names a `T` written for this field.
         unsafe { &*from(self, self.off) }
@@ -1130,5 +1228,36 @@ mod tests {
         assert_eq!(s.len(), 2);
         assert_eq!(s[0].join, s[1].join, "one object, one number");
         assert_eq!(s.bound(&s[1].join).name.as_str(), "j");
+    }
+
+    #[test]
+    fn hardening_rejects_corrupt_root_utf8_and_oob_rel() {
+        if TRUST_MAPPED {
+            return;
+        }
+        // Truncated section shorter than 8 bytes -> panics cleanly.
+        assert!(std::panic::catch_unwind(|| unsafe { root::<String>(&[0u8; 4]) }).is_err());
+        // Root offset past payload -> panics cleanly.
+        let mut bad = vec![0u8; 24];
+        bad[16..24].copy_from_slice(&999u64.to_le_bytes());
+        assert!(std::panic::catch_unwind(|| unsafe { root::<String>(&bad) }).is_err());
+
+        // Valid section with String, mutated to invalid UTF-8 (TOCTOU) -> panics instead of UB!
+        let s = Section::of(&String::from("hello"));
+        let mut bytes = s.as_bytes().to_vec();
+        if let Some(pos) = bytes.windows(5).position(|w| w == b"hello") {
+            bytes[pos] = 0xff;
+            bytes[pos + 1] = 0xfe;
+        }
+        let corrupt = unsafe { Section::<String>::from_bytes(Vector::from(bytes.as_slice())) };
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| corrupt.as_str())).is_err());
+
+        // RelStr::as_str_in rejects OOB offset.
+        let mut raw = [0u32; 4];
+        raw[0] = 10000; // off
+        raw[1] = 10; // len
+        let raw_bytes: &[u8] = unsafe { std::slice::from_raw_parts(raw.as_ptr() as *const u8, 16) };
+        let rel_str: &RelStr = unsafe { &*(raw_bytes.as_ptr() as *const RelStr) };
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rel_str.as_str_in(raw_bytes))).is_err());
     }
 }

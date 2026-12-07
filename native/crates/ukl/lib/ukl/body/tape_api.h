@@ -42,11 +42,13 @@ UKL_INLINE uint32_t CLIF_F(next)(CLIF_T_ARGS, uint32_t i)
 }
 
 // The node's first child, or NONE.
-UKL_INLINE uint32_t CLIF_F(first_child)(CLIF_T_ARGS, uint32_t i) { return CLIF_F(size)(t, v, zc, i) > 1u ? i + 1u : CLIF_T_NONE; }
+UKL_INLINE uint32_t CLIF_F(first_child)(CLIF_T_ARGS, uint32_t i) { return (i != CLIF_T_NONE && CLIF_F(size)(t, v, zc, i) > 1u && i + 1u < clif_view(v, CLIF_T_NODES)) ? i + 1u : CLIF_T_NONE; }
 
 // The node's children, by hops over their subtrees.
 UKL_INLINE uint32_t CLIF_F(child_count)(CLIF_T_ARGS, uint32_t i)
 {
+    if (i == CLIF_T_NONE)
+        return 0u;
     uint32_t end = CLIF_F(end_of)(t, v, zc, i);
     uint32_t n = 0u;
     for (uint32_t c = i + 1u; c < end; c = CLIF_F(end_of)(t, v, zc, c))
@@ -57,6 +59,8 @@ UKL_INLINE uint32_t CLIF_F(child_count)(CLIF_T_ARGS, uint32_t i)
 // The node's `k`-th child (from 0), by hops over its elder siblings' subtrees, or NONE.
 UKL_INLINE uint32_t CLIF_F(child)(CLIF_T_ARGS, uint32_t i, uint32_t k)
 {
+    if (i == CLIF_T_NONE)
+        return CLIF_T_NONE;
     uint32_t end = CLIF_F(end_of)(t, v, zc, i);
     for (uint32_t c = i + 1u; c < end; c = CLIF_F(end_of)(t, v, zc, c)) {
         if (k == 0u)

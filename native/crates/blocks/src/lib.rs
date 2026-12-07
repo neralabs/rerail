@@ -94,6 +94,10 @@ mod windows;
 pub mod gpu;
 
 pub use block::{Block, Cells, Frozen, Header};
+pub use rerail_delta_core::{
+    BLOCKS_32BIT, BLOCK_HUGE_PAGE_BYTES as HUGE_PAGE, BLOCK_PAGE_BYTES, BlockOffset, BlockSize, MAX_BLOCK_BYTES,
+    MAX_BLOCK_BYTES_32, TRUST_MAPPED, block_len_fits,
+};
 pub use rerail_delta_core::flat::{Rel, RelSpan};
 
 /// A type whose bytes are its value (`rerail_vector::Pod`, below the tape format: decision 0628 §3).

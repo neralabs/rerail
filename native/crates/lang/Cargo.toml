@@ -42,6 +42,8 @@ system-allocator = []
 code-rule-profile = []
 p-anchor-corpus = []
 metal-tests = []
+trust-mapped = ["rerail-tape-format/trust-mapped", "rerail-blocks/trust-mapped", "rerail-section/trust-mapped", "rerail-clif/trust-mapped"]
+blocks-64bit = ["rerail-tape-format/blocks-64bit", "rerail-blocks/blocks-64bit", "rerail-section/blocks-64bit", "rerail-clif/blocks-64bit"]
 # The test-only dialects (`grammar_dialect!` in `language.rs`) are in `GrammarDialect::ALL` with the hooks on, so
 # their ast-grep grammars are too: without them a build with the hooks and no dev-dependencies (the CLI's
 # `--features test-hooks`) panicked loading the grammars.
