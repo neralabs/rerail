@@ -62,11 +62,28 @@ impl Fields {
 #[derive(Clone)]
 pub struct Program<'i> {
     input: &'i Version,
+    input_arc: Option<&'i Arc<Version>>,
     pub made: Option<Arc<Version>>,
+    /// True while `v()` is `input` itself or an overlay chain directly atop `input` (so untouched rules retain
+    /// their original rule ids `< input.rule_end()`).
+    overlay_of_origin: bool,
     pub(super) f: Fields,
     /// Each relation's readers in the version as it is (`upstream::reader_graph`), made at its first ask: every
     /// restriction tried asks, and most leave the version as it is.
     readers: std::sync::OnceLock<Arc<BTreeMap<String, Vec<String>>>>,
+}
+
+/// True if `v` is `base` itself or an overlay/view chain rooted at `base`.
+fn is_overlay_of(mut v: &Version, base: &Version) -> bool {
+    loop {
+        if std::ptr::eq(v, base) {
+            return true;
+        }
+        match v {
+            Version::Overlay { parent, .. } | Version::View { parent, .. } => v = parent,
+            _ => return false,
+        }
+    }
 }
 
 /// A part of a rule's body a demand reads (`Context`): a guard the rule is given (`guard`), or its literal `i`.
@@ -81,26 +98,56 @@ fn origin(first: bool, r: RuleRef<'_>) -> Option<RuleId> {
     if first { Some(r.id()) } else { r.source() }
 }
 
-/// A rule rewritten from `v`'s rule `r` into `b`, its source recorded (`origin`): its head, then what the caller
-/// writes.
-pub fn rewritten<'b, 'p>(first: bool, v: &Version, r: RuleRef<'_>, b: &'b mut Builder<'p>) -> RuleBuilder<'b, 'p> {
+/// A rule rewritten from `v`'s rule `r` into `b`, with an explicit `source` rule id in the pass's input.
+pub(super) fn rewritten_with<'b, 'p>(source: Option<RuleId>, v: &Version, r: RuleRef<'_>, b: &'b mut Builder<'p>) -> RuleBuilder<'b, 'p> {
     let rb = b.rule();
-    let rb = match origin(first, r) {
+    let rb = match source {
         Some(id) => rb.source(id),
         None => rb,
     };
     rb.head_from(v, r, r.head())
 }
 
+/// A rule rewritten from `v`'s rule `r` into `b`, its source recorded (`origin`): its head, then what the caller
+/// writes.
+pub fn rewritten<'b, 'p>(first: bool, v: &Version, r: RuleRef<'_>, b: &'b mut Builder<'p>) -> RuleBuilder<'b, 'p> {
+    rewritten_with(origin(first, r), v, r, b)
+}
+
 impl<'i> Program<'i> {
     /// The pass's input, not rewritten yet.
     pub fn of(input: &'i Version) -> Program<'i> {
-        Program { input, made: None, f: Fields::of(input), readers: std::sync::OnceLock::new() }
+        Program { input, input_arc: None, made: None, overlay_of_origin: true, f: Fields::of(input), readers: std::sync::OnceLock::new() }
+    }
+
+    /// The pass's input held as an `Arc`, allowing even the first rewrite step to build an overlay instead of
+    /// deriving a full copy of the version.
+    pub fn of_arc(input: &'i Arc<Version>) -> Program<'i> {
+        Program { input: &**input, input_arc: Some(input), made: None, overlay_of_origin: true, f: Fields::of(input), readers: std::sync::OnceLock::new() }
     }
 
     /// The version as the rewrites have made it.
     pub fn v(&self) -> &Version {
         self.made.as_deref().unwrap_or(self.input)
+    }
+
+    /// The current version as an `&Arc<Version>`, when available for overlay edits.
+    pub(super) fn v_arc(&self) -> Option<&Arc<Version>> {
+        self.made.as_ref().or(self.input_arc)
+    }
+
+    /// Rule id threshold below which rules in `v()` are untouched rules of `input` (so their origin is `r.id()`).
+    pub(super) fn origin_end(&self) -> Option<u32> {
+        self.overlay_of_origin.then_some(self.input.rule_end())
+    }
+
+    /// The pass-input rule id corresponding to rule `r` in `v()`.
+    pub(super) fn rule_origin(&self, r: RuleRef<'_>) -> Option<RuleId> {
+        if self.overlay_of_origin && r.id().0 < self.input.rule_end() {
+            Some(r.id())
+        } else {
+            r.source()
+        }
     }
 
     /// Whether the version is the input's (no step made yet).
@@ -130,11 +177,12 @@ impl<'i> Program<'i> {
         rewrite: &mut dyn FnMut(bool, &Version, RuleRef<'_>, &mut Builder<'_>) -> Result<bool, String>,
         tail: &mut dyn FnMut(&Version, &mut Builder<'_>) -> Result<(), String>,
     ) -> Result<Arc<Version>, String> {
-        let (v, first) = (self.v(), self.first());
+        let (v, origin_end) = (self.v(), self.origin_end());
         let mut b = Builder::derive(v);
         for r in v.rules() {
-            if !rewrite(first, v, r, &mut b)? {
-                if first {
+            let from_origin = origin_end.is_some_and(|e| r.id().0 < e);
+            if !rewrite(from_origin, v, r, &mut b)? {
+                if from_origin {
                     b.keep(v, r);
                 } else {
                     b.copy_as_is(v, r);
@@ -147,6 +195,7 @@ impl<'i> Program<'i> {
 
     /// The version `v` a step made, now the program's.
     fn set(&mut self, v: Arc<Version>) {
+        self.overlay_of_origin = is_overlay_of(&v, self.input);
         self.f = Fields::of(&v);
         self.made = Some(v);
         self.readers = std::sync::OnceLock::new();
@@ -238,11 +287,11 @@ impl ProgramPass for BoundProducts {
     const NAME: &'static str = "bound node products by their readers";
 
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
-        let version: &Version = cx.v();
+        let version: &Arc<Version> = cx.v();
         if matches!(self, Self::Whole) && !may_have_products(version) {
             return Ok(());
         }
-        let mut program = Program::of(version);
+        let mut program = Program::of_arc(version);
         let rewritten = rewrite(&mut program, true)?;
         if rewritten.products.is_empty() {
             return Ok(());
@@ -300,10 +349,17 @@ fn publish(version: &Version, made: &Version, w: &mut ProgramW<'_>) -> Result<()
             builder.fields().set_facts(&rel, &rows);
         }
     }
+    let overlay_of_origin = is_overlay_of(made, version);
+    let origin_end = version.rule_end();
     let mut from: BTreeMap<RuleId, Vec<RuleRef<'_>>> = BTreeMap::new();
     let mut added = Vec::new();
     for r in made.rules() {
-        match r.source().filter(|id| version.rule(*id).is_some()) {
+        let src = if overlay_of_origin && r.id().0 < origin_end {
+            Some(r.id())
+        } else {
+            r.source().filter(|id| version.rule(*id).is_some())
+        };
+        match src {
             Some(id) => from.entry(id).or_default().push(r),
             None => added.push(r),
         }

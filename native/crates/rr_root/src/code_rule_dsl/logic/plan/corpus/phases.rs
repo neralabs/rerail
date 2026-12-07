@@ -218,26 +218,37 @@ impl PhaseOne {
 
 /// Phase 1's result, for the run that ran it and every phase and job inside that run (the run's context).
 #[derive(Clone, Default)]
-struct HeldPhaseOne(Option<std::sync::Arc<PhaseOne>>);
+struct HeldPhaseOne(Option<std::sync::Arc<parking_lot::Mutex<Option<std::sync::Arc<PhaseOne>>>>>);
 
-/// Holds phase 1's result for the run until dropped.
+/// Holds phase 1's result for the run until dropped (or cleared early via [`PhaseOneHeld::clear`]).
 pub struct PhaseOneHeld {
+    slot: std::sync::Arc<parking_lot::Mutex<Option<std::sync::Arc<PhaseOne>>>>,
     _one: crate::code_rule_dsl::logic::profile::Bound,
 }
 impl PhaseOneHeld {
     pub fn enter(one: PhaseOne) -> PhaseOneHeld {
-        PhaseOneHeld { _one: crate::code_rule_dsl::logic::profile::bind(HeldPhaseOne(Some(std::sync::Arc::new(one)))) }
+        let slot = std::sync::Arc::new(parking_lot::Mutex::new(Some(std::sync::Arc::new(one))));
+        PhaseOneHeld {
+            slot: std::sync::Arc::clone(&slot),
+            _one: crate::code_rule_dsl::logic::profile::bind(HeldPhaseOne(Some(slot))),
+        }
+    }
+    /// Releases the cached `PhaseOne` payload early while keeping the context `Bound` guard in LIFO order.
+    pub fn clear(&self) {
+        *self.slot.lock() = None;
     }
 }
 
 /// Phase 1's result, while a run that ran it is under way here, if it read `root` in `label`.
 pub fn phase_one(root: &Path, label: &str) -> Option<std::sync::Arc<PhaseOne>> {
-    crate::code_rule_dsl::logic::profile::bound::<HeldPhaseOne>().0.filter(|o| o.root == root && o.label == label)
+    let slot = crate::code_rule_dsl::logic::profile::bound::<HeldPhaseOne>().0?;
+    slot.lock().as_ref().filter(|o| o.root == root && o.label == label).cloned()
 }
 
 /// Phase 1's result for `root` regardless of phase `label`, for reusing content SHA-256 digests across phases.
 pub fn phase_one_for_root(root: &Path) -> Option<std::sync::Arc<PhaseOne>> {
-    crate::code_rule_dsl::logic::profile::bound::<HeldPhaseOne>().0.filter(|o| o.root == root)
+    let slot = crate::code_rule_dsl::logic::profile::bound::<HeldPhaseOne>().0?;
+    slot.lock().as_ref().filter(|o| o.root == root).cloned()
 }
 
 /// Hands phase `name`'s upstream facts to its run until dropped.
@@ -2955,7 +2966,10 @@ fn facts_with_plan(plan: Plan, handed: Option<(Facts, super::memo::BlockFacts)>,
     let _held = crate::code_rule_dsl::logic::profile::bound::<SharedInners>().0.is_none().then(|| crate::code_rule_dsl::logic::profile::bind(SharedInners(Some(Default::default()))));
     // Phase 1's exports, handed on as it left them. A run that did not run it (given its files, or with
     // `RERAIL_SOURCES_PHASE=off`) reads none.
-    let one = crate::code_rule_dsl::logic::profile::with_bound(|p: &HeldPhaseOne| p.0.as_ref().map(|o| o.rows.clone())).unwrap_or_default();
+    let one = crate::code_rule_dsl::logic::profile::with_bound(|p: &HeldPhaseOne| {
+        p.0.as_ref().and_then(|slot| slot.lock().as_ref().map(|o| o.rows.clone()))
+    })
+    .unwrap_or_default();
     let n = plan.nodes.len();
     let index: HashMap<&str, usize> = plan.nodes.iter().enumerate().map(|(i, p)| (p.name.as_str(), i)).collect();
     // The facts a phase reads from the ones before it, from their exports' rows (or block exports).

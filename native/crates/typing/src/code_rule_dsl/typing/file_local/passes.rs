@@ -529,8 +529,14 @@ pub(super) fn write(b: &mut Builder<'_>, input: &Version, round: &Round<'_>) -> 
 
 /// `write`, into a derivation of `input` that is itself a derivation (`first` false): its rules' sources are its
 /// own rules' sources, as `product_demand::Program::derive` records them.
-pub(super) fn write_derived(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, first: bool) -> Result<(), String> {
-    write_onto(b, input, round, false, first).map(drop)
+pub(super) fn write_onto_origin(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: bool, origin_end: Option<u32>) -> Result<(), String> {
+    write_onto_with(b, input, round, onto, origin_end).map(drop)
+}
+
+/// `write`, onto an edit overlay of `input` (only rewritten/dropped rules are removed and new rules added), so
+/// downstream passes carry `FileLocal` incrementally instead of rebuilding the whole split.
+pub(super) fn write_overlay(b: &mut Builder<'_>, input: &Version, round: &Round<'_>) -> Result<(), String> {
+    write_onto(b, input, round, true, true).map(drop)
 }
 
 /// A round's program as an overlay of `input` holding only what the round changes (the rules it rewrites or drops
@@ -655,6 +661,10 @@ fn made_key(input: &Version, m: &Made<'_>) -> String {
 /// `write`, into a derivation of `input` (`onto` false: every rule written, in order), or onto an edit of it (`onto`:
 /// the rules kept are there already, and the others are removed).
 fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: bool, first: bool) -> Result<Vec<RuleId>, String> {
+    write_onto_with(b, input, round, onto, first.then_some(u32::MAX))
+}
+
+fn write_onto_with(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: bool, origin_end: Option<u32>) -> Result<Vec<RuleId>, String> {
     if onto {
         let kept: HashSet<u32> = round.rules.iter().filter(|m| m.kept).map(|m| m.src.id().0).collect();
         let gone: Vec<_> = input.rules().map(|r| r.id()).filter(|id| !kept.contains(&id.0)).collect();
@@ -671,8 +681,9 @@ fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: boo
     }
     let mut ids = Vec::with_capacity(round.rules.len());
     for m in &round.rules {
+        let from_origin = origin_end.is_some_and(|e| m.src.id().0 < e);
         if m.kept {
-            ids.push(if !onto && first {
+            ids.push(if !onto && from_origin {
                 b.keep(input, m.src)
             } else if !onto {
                 b.copy_as_is(input, m.src)
@@ -681,7 +692,7 @@ fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: boo
             });
             continue;
         }
-        ids.push(write_made(b, input, m, first)?);
+        ids.push(write_made(b, input, m, from_origin)?);
     }
     if !round.nullary.is_empty() {
         b.fields().add_nullary(&round.nullary);

@@ -185,10 +185,15 @@ named_module(p, q) :- imported(_, p, q), workspace_module(_, q).
 named_module(p, m) :- imported(_, p, q), above(q, m), workspace_module(_, m).
 named_module(p, m) :- imported(_, p, q), pkg_above(m, q).
 
+// exported_mod(k, m): the module defining what exported ask `k` resolves to, computed once on `resolved_k` instead of
+// per `(p, k)` in `spelled_at`.
+.decl exported_mod(k: symbol, m: symbol) cross_file no_inline
+exported_mod(k, m) :- resolved_k(k, r), defined(_, m, r).
+
 .decl reads_at(p: symbol, m: symbol) cross_file
 reads_at(p, m) :- named_module(p, m).
 // The module of each definition the file's own asks resolve to.
-reads_at(p, m) :- spelled_at(_, p, k), split_dot(k, m0, x), asked_exports(m0, x, r), defined(_, m, r).
+reads_at(p, m) :- spelled_at(_, p, k), exported_mod(k, m).
 
 .decl defined(d: doc, m: symbol, q: symbol) staged
 defined(d, m, q) :- qualname(f, q), module_of(f, m), docof(f, d).

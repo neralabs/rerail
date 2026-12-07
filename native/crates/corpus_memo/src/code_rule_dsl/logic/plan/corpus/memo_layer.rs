@@ -1403,6 +1403,44 @@ impl LoadedMemoLayer {
         Some(vals)
     }
 
+    /// Reconstructs only the `rows` portion of `memo::Entry` for `doc_key` (all `row-*.blk` relations plus `OWN_DOCS`,
+    /// skipping `out-*.blk` decoding and string interner lookups). Used by `counted_before` / `keptstats` and `the kept
+    /// inputs`, which read only `entry.rows`.
+    pub fn rows_entry_for_doc(&self, doc_key: i64, path_atom: i64) -> Option<Entry> {
+        let layer = self.docs.layer();
+        let range = layer.prefix_range(&[0u16], &[doc_key])?;
+        let mut matched: Option<(u64, i64)> = None;
+        for r in range {
+            if layer.get(r, 8) == path_atom {
+                matched = Some((layer.get(r, 6) as u64, layer.get(r, 7)));
+                break;
+            }
+        }
+        let (nodes, own_docs) = matched?;
+        let mut entry = Entry { key: doc_key, nodes, ..Default::default() };
+        entry.rows.insert(OWN_DOCS.to_owned(), (1, rerail_blocks::vector![own_docs]));
+        for lr in &self.rows {
+            let l = StripeLayers::new(&lr.block, &lr.extra_blocks);
+            let Some(rng) = l.prefix_range(doc_key) else { continue };
+            if rng.is_empty() {
+                continue;
+            }
+            let width = lr.meta.width;
+            if width == 0 {
+                entry.rows.insert(lr.meta.rel.clone(), (0, Vector::new()));
+            } else {
+                let mut vals = Vector::with_capacity(rng.len() * width);
+                for r in rng {
+                    for c in 0..width {
+                        vals.push(l.cell(r, c + 1));
+                    }
+                }
+                entry.rows.insert(lr.meta.rel.clone(), (width, vals));
+            }
+        }
+        Some(entry)
+    }
+
     /// Reconstructs the stored `memo::Entry` for `doc_key` (all `row-*.blk` and `out-*.blk` relations, plus `OWN_DOCS`)
     /// when `(doc_key, path_atom)` exists in `docs.blk`. Used by `counted_before` / `keptstats` when `CorpusMemoLayer`
     /// is canonical and per-file `RRIM` was not written.

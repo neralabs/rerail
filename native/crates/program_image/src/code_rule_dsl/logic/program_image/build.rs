@@ -148,24 +148,16 @@ impl<'p> Builder<'p> {
         b
     }
 
-    /// A base of all of `v`, under `v`'s atom and relation ids, omitting declarations matching `drop_decl`:
-    /// builds the folded base in a single pass without creating a throwaway overlay + second fold (`unseed`).
-    pub fn folding_without_decls(v: &'p Version, drop_decl: impl Fn(&str) -> bool) -> Builder<'p> {
-        let mut b = Builder {
-            parent: None,
-            ids: Some(v),
-            enc: Encoder::with_ids_of(v),
-            removed: rerail_blocks::vector::Vector::new(),
-            parts: Parts::default(),
-            parts_changed: false,
-            rows: 0,
-        };
+    /// A base of `v`, under `v`'s atom and relation ids, keeping only declarations matching `keep_decl`.
+    /// Copies all facts, `.about` rows, inputs, outputs, and rules directly without building an intermediate
+    /// tombstone overlay or folding twice when stripping seeded scope declarations.
+    pub fn folding_keeping_decls(v: &'p Version, mut keep_decl: impl FnMut(&str) -> bool) -> Builder<'p> {
+        let mut b = Builder::under(v);
         for d in v.decls() {
-            if drop_decl(v.text(d.name())) {
-                continue;
+            if keep_decl(v.text(d.name())) {
+                let cols: Vector<[u32; 2]> = d.cols().map(|(n, t)| [n.0, t.0]).collect();
+                b.parts.set_decl(d.name().0, &cols, d.hash());
             }
-            let cols: Vector<[u32; 2]> = d.cols().map(|(n, t)| [n.0, t.0]).collect();
-            b.parts.set_decl(d.name().0, &cols, d.hash());
         }
         for f in v.all_facts().into_iter().chain(v.about_facts()) {
             let rows = Rows::of_cells(f.rows());

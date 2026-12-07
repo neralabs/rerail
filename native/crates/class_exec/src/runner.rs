@@ -4519,7 +4519,11 @@ fn emit_sink<R: RunAt + ?Sized>(
                         slices[i] = chunk.col(s);
                     }
                     if let Some(loc) = ctx.locals.get_mut(*head) {
-                        loc.push_chunk_unique(&slices[..k], &chunk.live);
+                        if chunk.live.iter().all(|&w| w == u64::MAX) {
+                            loc.push_dense_unique(&slices[..k], CHUNK);
+                        } else {
+                            loc.push_chunk_unique(&slices[..k], &chunk.live);
+                        }
                     }
                 } else {
                     let mut const_bufs: Vec<[i64; CHUNK]> = Vec::new();
@@ -4528,20 +4532,32 @@ fn emit_sink<R: RunAt + ?Sized>(
                             const_bufs.push([v; CHUNK]);
                         }
                     }
-                    let mut slices: Vec<&[i64]> = Vec::with_capacity(k);
+                    let mut slices_stack = [&[][..]; 16];
+                    let mut slices_dyn = if k > 16 { Vec::with_capacity(k) } else { Vec::new() };
                     let mut ci = 0usize;
-                    for term in out {
-                        match *term {
-                            TermPlan::Slot(s) => slices.push(chunk.col(s)),
+                    for (si, term) in out.iter().enumerate() {
+                        let sl: &[i64] = match *term {
+                            TermPlan::Slot(s) => chunk.col(s),
                             TermPlan::Const(_) => {
-                                slices.push(&const_bufs[ci]);
+                                let b = &const_bufs[ci];
                                 ci += 1;
+                                b
                             }
                             TermPlan::Cat(..) => unreachable!(),
+                        };
+                        if k <= 16 {
+                            slices_stack[si] = sl;
+                        } else {
+                            slices_dyn.push(sl);
                         }
                     }
+                    let slices: &[&[i64]] = if k <= 16 { &slices_stack[..k] } else { &slices_dyn[..] };
                     if let Some(loc) = ctx.locals.get_mut(*head) {
-                        loc.push_chunk_unique(&slices, &chunk.live);
+                        if chunk.live.iter().all(|&w| w == u64::MAX) {
+                            loc.push_dense_unique(slices, CHUNK);
+                        } else {
+                            loc.push_chunk_unique(slices, &chunk.live);
+                        }
                     }
                 }
             } else {
@@ -4779,13 +4795,16 @@ unsafe extern "C" fn jit_probe_expand<R: RunAt + ?Sized>(
     let view_fast = if let ProbeSrc::Input(inp_idx) = src {
         let ctx = unsafe { &mut *ctx_raw.cast::<ConeRuntimeCtx<'_, R>>() };
         if let Some(view) = &ctx.inputs[inp_idx].view {
-            let OpPlan::Probe { binds, tests, .. } = &ctx.plan.pipelines[pi as usize].ops[op_idx as usize] else {
-                return -1;
-            };
             let rel = Arc::clone(&ctx.inputs[inp_idx]);
             let v = Arc::clone(view);
-            let plan = ctx.take_view_probe_plan(pi as usize, op_idx as usize, &rel, &v, key_cols, binds, tests, range);
-            let bind_slots: Vec<usize> = binds.iter().map(|&(_, s)| s).collect();
+            let (binds_clone, tests_clone): (Vec<(usize, usize)>, Vec<(usize, usize)>) = {
+                let OpPlan::Probe { binds, tests, .. } = &ctx.plan.pipelines[pi as usize].ops[op_idx as usize] else {
+                    return -1;
+                };
+                (binds.clone(), tests.clone())
+            };
+            let plan = ctx.take_view_probe_plan(pi as usize, op_idx as usize, &rel, &v, key_cols, &binds_clone, &tests_clone, range);
+            let bind_slots: Vec<usize> = binds_clone.iter().map(|&(_, s)| s).collect();
             Some((inp_idx, rel, v, plan, bind_slots))
         } else {
             None

@@ -2310,6 +2310,8 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
 ) -> anyhow::Result<GpuExecutionReport> {
     const MIN_GPU_ROWS: u64 = 16_384;
     const MIN_GPU_WORK: u64 = 100_000;
+    const SINGLE_MIN_GPU_ROWS: u64 = 8_192;
+    const SINGLE_MIN_GPU_WORK: u64 = 100_000;
     const REC_COLD_UKL_ROWS: u64 = 131_072;
     const COLD_UKL_ROWS: u64 = 262_144;
     const COLD_UKL_WORK: u64 = 1_500_000;
@@ -2491,7 +2493,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         let scan_rel = at
             .held(&plan.inputs[*scan_inp])
             .map_err(|e| anyhow::anyhow!("cone {}: bind {:?}: {e}", plan.name, plan.inputs[*scan_inp]))?;
-        if (scan_rel.n as u64) < MIN_GPU_ROWS {
+        if (scan_rel.n as u64) < SINGLE_MIN_GPU_ROWS {
             runner::run_cone(plan, at, jit)?;
             return Ok(GpuExecutionReport {
                 decision: PlacementDecision { target: PLACEMENT_CPU, split: 0, est_cpu_cost: 0, est_gpu_cost: 0 },
@@ -2520,7 +2522,7 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
         }
         wu
     };
-    if honor_work_floor && !force_general_ukl && total_work_units < MIN_GPU_WORK {
+    if honor_work_floor && !force_general_ukl && total_work_units < SINGLE_MIN_GPU_WORK {
         let tc0 = Instant::now();
         runner::run_cone(plan, at, jit)?;
         let cpu_ns = tc0.elapsed().as_nanos() as u64;

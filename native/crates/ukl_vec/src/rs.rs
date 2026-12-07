@@ -961,6 +961,29 @@ fn helpers(t: Target, p: u32, generic: bool) -> String {
                  vgetq_lane_u32(vreinterpretq_u32_u8(p2), 0)"
                 .to_string(),
         );
+    } else if t == Target::Neon && p == 4 {
+        // Fast 16-lane NEON ballot via vuzp1 narrowing + pairwise vpaddq_u8 bit-pack
+        // (eliminates 4 horizontal vaddvq_u32 stalls and 4 NEON->GPR transfers).
+        line(
+            "    let u0 = vuzp1q_u16(vreinterpretq_u16_u32(k[0]), vreinterpretq_u16_u32(k[1]));\n\
+                 let u1 = vuzp1q_u16(vreinterpretq_u16_u32(k[2]), vreinterpretq_u16_u32(k[3]));\n\
+                 let b0 = vuzp1q_u8(vreinterpretq_u8_u16(u0), vreinterpretq_u8_u16(u1));\n\
+                 let w = vld1q_u8([1u8, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128].as_ptr());\n\
+                 let m = vandq_u8(b0, w);\n\
+                 let p0 = vpaddq_u8(m, m);\n\
+                 let p1 = vpaddq_u8(p0, p0);\n\
+                 let p2 = vpaddq_u8(p1, p1);\n\
+                 vgetq_lane_u16(vreinterpretq_u16_u8(p2), 0) as u32"
+                .to_string(),
+        );
+    } else if t == Target::Neon && p == 2 {
+        // Fast 8-lane NEON ballot via single vuzp1 + vaddvq_u16 (1 NEON->GPR transfer instead of 2).
+        line(
+            "    let u0 = vuzp1q_u16(vreinterpretq_u16_u32(k[0]), vreinterpretq_u16_u32(k[1]));\n\
+                 let w = vld1q_u16([1u16, 2, 4, 8, 16, 32, 64, 128].as_ptr());\n\
+                 vaddvq_u16(vandq_u16(u0, w)) as u32"
+                .to_string(),
+        );
     } else if t == Target::Neon {
         line(format!("    let w = vld1q_u32([1u32, 2, 4, 8].as_ptr());\n    let mut b = 0u32;\n    for r in 0..{p} {{\n        b |= vaddvq_u32(vandq_u32(k[r], w)) << (4 * r);\n    }}\n    b"));
     } else {

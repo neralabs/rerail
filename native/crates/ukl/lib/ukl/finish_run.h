@@ -780,7 +780,7 @@ UKL_INLINE void ukl_fin_init(UKL_PRIVATE UklPh* r, UKL_GLOBAL uint32_t* blk, UKL
     UklB b;
     ukl_b_file(&b, blk, blk, at);
     UklBWords bm = UKL_B_M(&b);
-    r->refused = bm[UKL_LEX_REFUSED] != 0u || bm[UKL_LEX_SHORT] != 0u || bm[UKL_LEX_B_BAD] != UKL_B_NONE || ukl_p1_err(&b)[0] != UKL_P1_NONE;
+    r->refused = bm[UKL_LEX_REFUSED] != 0u || bm[UKL_LEX_SHORT] != 0u || b.long_short != 0u || bm[UKL_LEX_B_BAD] != UKL_B_NONE || ukl_p1_err(&b)[0] != UKL_P1_NONE;
     // The file's sum (Part 1's past its last chunk): its nodes, its last node's start.
     UklBWords s = ukl_p1_sum(&b, b.chunks);
     r->nodes = s[1];

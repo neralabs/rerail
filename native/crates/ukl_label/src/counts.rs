@@ -5,6 +5,20 @@
 /// cycles), Linux's performance counter of the thread's user-mode instructions (`perf_event_open`, opened once a
 /// thread); `None` where the thread's counter is not read (another system, or a kernel that refuses the counter).
 pub fn instructions() -> Option<u64> {
+    sample().map(|s| s.count)
+}
+
+/// A read of the thread's counter: its count, and (Linux) the nanoseconds it was enabled and running. A counter runs
+/// only on the processors whose unit counts its event: on a system of two kinds of cores (the GB10's) it stops while
+/// the thread runs on the other kind, and its count misses that time. macOS's always runs (both times 0).
+#[derive(Clone, Copy)]
+struct Sample {
+    count: u64,
+    enabled: u64,
+    running: u64,
+}
+
+fn sample() -> Option<Sample> {
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {
@@ -12,11 +26,11 @@ pub fn instructions() -> Option<u64> {
         }
         let mut c = [0u64; 2];
         // SAFETY: `c` holds the two counts the kind writes.
-        (unsafe { thread_selfcounts(1, c.as_mut_ptr(), size_of_val(&c)) } == 0).then_some(c[0])
+        (unsafe { thread_selfcounts(1, c.as_mut_ptr(), size_of_val(&c)) } == 0).then_some(Sample { count: c[0], enabled: 0, running: 0 })
     }
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
-        linux::instructions()
+        linux::sample().map(|[count, enabled, running]| Sample { count, enabled, running })
     }
     #[cfg(not(any(target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))))]
     {
@@ -38,7 +52,7 @@ mod linux {
     const PERF_EVENT_OPEN: i64 = 241;
 
     /// `struct perf_event_attr` as far as its fifth version (112 bytes): a hardware counter, of instructions, its
-    /// kernel's and hypervisor's left out.
+    /// kernel's and hypervisor's left out; its reads with the times it was enabled and running.
     #[repr(C)]
     struct Attr {
         kind: u32,
@@ -58,28 +72,44 @@ mod linux {
 
     fn open() -> i32 {
         // Bits of `flags`: `exclude_kernel` (5) and `exclude_hv` (6); the counter starts enabled.
-        let a = Attr { kind: 0, size: size_of::<Attr>() as u32, config: 1, period: 0, sample_type: 0, read_format: 0, flags: 1 << 5 | 1 << 6, rest: [0; 8] };
+        // `read_format`: `PERF_FORMAT_TOTAL_TIME_ENABLED` (1) and `PERF_FORMAT_TOTAL_TIME_RUNNING` (2).
+        let a = Attr { kind: 0, size: size_of::<Attr>() as u32, config: 1, period: 0, sample_type: 0, read_format: 1 | 2, flags: 1 << 5 | 1 << 6, rest: [0; 8] };
         // SAFETY: the attributes as the system call reads them; this thread (0), any processor (-1), no group, no flags.
         let fd = unsafe { syscall(PERF_EVENT_OPEN, &raw const a, 0i32, -1i32, -1i32, 0u64) };
         if fd < 0 { -1 } else { fd as i32 }
     }
 
-    pub fn instructions() -> Option<u64> {
+    /// The count, and the nanoseconds the counter was enabled and running.
+    pub fn sample() -> Option<[u64; 3]> {
         let fd = FD.with(|f| *f);
         if fd < 0 {
             return None;
         }
-        let mut v = 0u64;
-        // SAFETY: the counter's file; its value is 8 bytes.
-        (unsafe { read(fd, (&raw mut v).cast::<u8>(), 8) } == 8).then_some(v)
+        let mut v = [0u64; 3];
+        // SAFETY: the counter's file; a read of its format is 24 bytes.
+        (unsafe { read(fd, v.as_mut_ptr().cast::<u8>(), 24) } == 24).then_some(v)
     }
 }
 
-/// The fewest instructions of `runs` runs of `f`, if the thread's counter is read.
+/// The fewest instructions of `runs` runs of `f` the counter ran through whole, if the thread's counter is read: a
+/// run it stopped in (the thread on a kind of core it does not count on) counts too few, so it is run again, up to
+/// four times `runs` in all. None where none ran whole.
 pub fn fewest(runs: usize, mut f: impl FnMut()) -> Option<u64> {
-    (0..runs).map(|_| {
-        let a = instructions()?;
+    let mut best: Option<u64> = None;
+    let mut whole = 0;
+    for _ in 0..4 * runs {
+        let a = sample()?;
         f();
-        Some(instructions()? - a)
-    }).min().flatten()
+        let b = sample()?;
+        if b.running - a.running != b.enabled - a.enabled {
+            continue;
+        }
+        let n = b.count - a.count;
+        best = Some(best.map_or(n, |m| m.min(n)));
+        whole += 1;
+        if whole == runs {
+            break;
+        }
+    }
+    best
 }

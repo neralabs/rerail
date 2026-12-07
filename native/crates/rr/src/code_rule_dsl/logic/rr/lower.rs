@@ -1267,6 +1267,8 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
     }
     l.seed_deps = None;
     l.seed_natives = None;
+    l.seed_decls = None;
+    l.seed_inputs = None;
     l.own_natives.clear();
     let docof = declares_docof.then_some(l.docof_of_locs);
     // The module's header goes into its version with its rules: what the link and the modules that include it read.
@@ -2264,21 +2266,6 @@ pub fn unseed(program: &mut (impl crate::code_rule_dsl::logic::program_image::fi
     unseed_non_decls(program, seeds, core, library);
 }
 
-/// Folds `v` directly into a base `Version` with `seeds`'s library declarations and metadata stripped in one pass
-/// (avoiding building a throwaway overlay of hundreds of `decls_gone` followed by a second fold).
-pub fn unseed_into_base(
-    v: &crate::code_rule_dsl::logic::program_image::Version,
-    seeds: &Seeds,
-    core: &BTreeSet<String>,
-    library: Option<&crate::code_rule_dsl::logic::program_image::Version>,
-) -> Result<std::sync::Arc<crate::code_rule_dsl::logic::program_image::Version>, Error> {
-    let seeded = &seeds.seeded;
-    let mut b = crate::code_rule_dsl::logic::program_image::Builder::folding_without_decls(v, |r| {
-        seeded.decls.contains(r) && !core.contains(r) && library.is_none_or(|l| l.declares(r))
-    });
-    unseed_non_decls(&mut b.fields(), seeds, core, library);
-    b.base_version().map_err(Error::Syntax)
-}
 
 fn unseed_non_decls(program: &mut (impl crate::code_rule_dsl::logic::program_image::fields::FieldsMut + ?Sized), seeds: &Seeds, core: &BTreeSet<String>, library: Option<&crate::code_rule_dsl::logic::program_image::Version>) {
     use crate::code_rule_dsl::logic::program_facts::Field;
@@ -2315,6 +2302,17 @@ fn unseed_non_decls(program: &mut (impl crate::code_rule_dsl::logic::program_ima
             program.set_field(Field::Qualifiers(&kept));
         }
     }
+}
+
+/// Folds `v` directly into a base `Version` while stripping seeded scope declarations and fields in one pass,
+/// avoiding the intermediate 550-tombstone overlay and double fold.
+pub fn unseed_to_base(v: &std::sync::Arc<crate::code_rule_dsl::logic::program_image::Version>, seeds: &Seeds, core: &BTreeSet<String>, library: Option<&crate::code_rule_dsl::logic::program_image::Version>) -> Result<std::sync::Arc<crate::code_rule_dsl::logic::program_image::Version>, String> {
+    let seeded = &seeds.seeded;
+    let mut b = crate::code_rule_dsl::logic::program_image::Builder::folding_keeping_decls(v, |r| {
+        !(seeded.decls.contains(r) && !core.contains(r) && library.is_none_or(|l| l.declares(r)))
+    });
+    unseed_non_decls(&mut b.fields(), seeds, core, library);
+    b.base_version()
 }
 
 /// `link_seeded` up to the program's analyses, apart: the scope's program (its seeds' header: no rules), the
@@ -4784,7 +4782,9 @@ impl Lowerer {
         }
         let (n, a) = (self.term_tm(n)?, self.term_tm(a)?);
         let within = crate::code_rule_dsl::facts::vtab::syntax::WITHIN;
-        self.prog.declare_cols(within, [("n", "node"), ("a", "node")]);
+        if !self.declares(within) {
+            self.prog.declare_cols(within, [("n", "node"), ("a", "node")]);
+        }
         if !self.has_input(within) {
             self.prog.fields().add_input(within);
         }

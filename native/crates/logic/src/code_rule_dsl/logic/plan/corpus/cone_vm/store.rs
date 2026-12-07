@@ -610,7 +610,7 @@ pub struct RelStore {
     pub head_indexed: bool,
     pub next_row: Vec<u32>,
     /// Nodes whose `head_by_node[n]` is non-empty, enabling O(|touched|) sparse reset across documents!
-    touched_nodes: Vec<u32>,
+    pub touched_nodes: Vec<u32>,
     /// Lazy overflow dedup table for `NodeIndexed` (only allocated if a single node's chain exceeds 16 rows)
     /// and zero-alloc dedup table for `Table` with `width >= 4` (stores `row_id` indexing into `self.rows`).
     dedup_rows: hashbrown::HashTable<u32>,
@@ -718,19 +718,9 @@ impl RelStore {
         }
     }
 
-    /// Shrinks outlier capacities grown by unusually large documents when recycling a `WorkerState` at the end
-    /// of a shard, or mid-shard (`shrink_outliers`) for truly giant files.
-    pub fn shrink_if_huge(&mut self) {
-        self.shrink_to(32_768, 4_096);
-    }
-
-    /// Mid-shard release for dead internal relations after their last consumer stratum finishes: only releases
-    /// truly large outlier buffers (e.g. >512 KB) so normal 2k-30k-node files hit zero-alloc reuse across docs.
-    pub fn shrink_outliers(&mut self) {
-        self.shrink_to(65_536, 16_384);
-    }
-
-    fn shrink_to(&mut self, max_vec_cap: usize, max_map_cap: usize) {
+    /// Releases buffers exceeding `(max_vec_cap, max_map_cap)` so outlier documents do not pin memory while
+    /// normal documents keep zero-alloc reuse.
+    fn shrink_over(&mut self, max_vec_cap: usize, max_map_cap: usize) {
         if self.rows.capacity() > max_vec_cap {
             self.rows = Vec::new();
         }
@@ -774,6 +764,21 @@ impl RelStore {
         if self.agg_indexes.capacity() > 16 {
             self.agg_indexes = FxHashMap::default();
         }
+    }
+
+    /// Shrinks only truly huge mega-file buffers (`> 64k` elements / `> 8k` map entries) after a dead internal
+    /// relation finishes within a document, so normal documents reuse warm `head_by_node` / `rows` buffers with
+    /// zero reallocations across the shard instead of thrashing gigabytes of allocs.
+    pub fn shrink_if_outlier(&mut self) {
+        self.shrink_over(65_536, 16_384);
+    }
+
+    /// Shrinks outlier capacities grown by unusually large documents when recycling a `WorkerState` at the end
+    /// of a shard (never called per document, so normal-size documents keep zero-alloc reuse).
+    pub fn shrink_if_huge(&mut self) {
+        // Keep per-relation retained capacity tight so pooled workers across up to 16 parallel threads do not
+        // pin large idle buffers while typical files (up to ~32k nodes/entries) hit zero-alloc reuse.
+        self.shrink_over(32_768, 4_096);
     }
 
     #[inline]
