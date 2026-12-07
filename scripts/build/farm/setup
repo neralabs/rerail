@@ -65,12 +65,7 @@ while read -r host kind; do
   fi
   [ "$kind" = idle ] && { echo "$host: takes no jobs"; continue; }
   [ "$kind" = stopped ] && { echo "$host: a guest, stopped: provisioned when the farm starts it"; continue; }
-  [ "$kind" = linux ] && continue  # provision.py, below
-  if ssh -o BatchMode=yes -o ConnectTimeout=3 "$host" "{ ~/.cargo/bin/rustup toolchain list | grep -q '^$toolchain' || ~/.cargo/bin/rustup toolchain install $toolchain --profile minimal; } && { [ \$(uname) != Linux ] || ~/.cargo/bin/rustup target add --toolchain $toolchain aarch64-apple-darwin >/dev/null 2>&1; }" </dev/null; then
-    echo "$host: ready"
-  else
-    echo "$host: unreachable or without rustup, skipped"
-  fi
+  # A Linux host or a Mac: provision.py, below.
 done
 # The guests' watcher (guest.py; README, "Guests"): stops each guest once idle. A LaunchAgent, kept
 # running, when the configuration has a guest; restarted so it runs this version.
@@ -100,7 +95,8 @@ fi
 # it is missing or older (a Linux architecture's built once, on a host of it).
 "$here/host-sccache" || true
 # Every running Linux host provisioned the same (provision.py; README, "Provisioning a Linux host"):
-# packages, docker, rustup, the toolchain with the Mac target's std, cargo-nextest, the farm's sccache.
+# packages, docker, rustup, the toolchain with the Mac target's std, cargo-nextest, the farm's sccache;
+# and every Mac: rustup, the toolchain, cargo-nextest, git-lfs, Xcode's Metal Toolchain.
 "$share/provision.py" || true
 # Keeps the farm's files on the hosts out of their backups (and reports Spotlight's indexing of them).
 "$here/host-privacy" || true
