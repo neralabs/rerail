@@ -133,8 +133,10 @@ async function answer(io, method, url, init) {
   for (let attempt = 1; ; attempt += 1) {
     const response = await io.fetch(url, init);
     if (response.ok) return response.json();
+    // Read whether or not it is reported: a body left unread keeps its connection open.
+    const text = await response.text();
     const again = method === "GET" && TRANSIENT.has(response.status) && attempt < READ_ATTEMPTS;
-    if (!again) throw new Error(`${method} ${url} answered ${response.status} ${await response.text()}`);
+    if (!again) throw new Error(`${method} ${url} answered ${response.status} ${text}`);
     await io.wait(RETRY_AFTER_MS * attempt);
   }
 }

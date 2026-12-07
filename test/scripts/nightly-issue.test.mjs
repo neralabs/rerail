@@ -188,14 +188,19 @@ describe("nightly-issue track", () => {
     /** The stand-in `github`, answering `status` to the first `times` requests that `matches` picks. */
     const failing = (github, matches, status, times) => {
       let left = times;
-      const fetch = async (url, options) => (matches(url, options) && left-- > 0 ? { ok: false, status, text: async () => "Server Error", json: async () => ({}) } : github.fetch(url, options));
-      return { ...github, waits: [], fetch };
+      const failed = { ok: false, status, text: async () => ((stand.bodiesRead += 1), "Server Error"), json: async () => ({}) };
+      const stand = { ...github, waits: [], bodiesRead: 0, fetch: async (url, options) => (matches(url, options) && left-- > 0 ? failed : github.fetch(url, options)) };
+      return stand;
     };
     const jobs = (url) => url.includes("/jobs?");
     const newer = () => api([tracking(41)], [finishedRun(13, REPORTED), finishedRun(12, [])]);
-    const twice = failing(newer(), jobs, 502, 2);
-    assert.match((await track(twice, { folder: PASSED(), journeys: "success" })).output, /^run 13 of this workflow has reported/u);
-    assert.deepEqual(twice.waits, [2000, 4000]);
+    for (const status of [502, 503, 504]) {
+      const twice = failing(newer(), jobs, status, 2);
+      assert.match((await track(twice, { folder: PASSED(), journeys: "success" })).output, /^run 13 of this workflow has reported/u, String(status));
+      assert.deepEqual(twice.waits, [2000, 4000], String(status));
+      // Each failed answer's body was read before the next try, so none keeps its connection open.
+      assert.equal(twice.bodiesRead, 2, String(status));
+    }
     await assert.rejects(track(failing(newer(), jobs, 504, 3), { folder: PASSED(), journeys: "success" }), /GET https:\/\/api\.github\.test\/repos\/neralabs\/rerail\/actions\/runs\/1300\/jobs\?filter=all&per_page=30&page=1 answered 504 Server Error/u);
     // A write that answered 502 may have been made, so it is not sent again.
     const written = failing(api([tracking(41)]), (_url, { method }) => method === "POST", 502, 1);
