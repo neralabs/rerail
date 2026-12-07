@@ -97,7 +97,12 @@ pub type Kernel = unsafe fn(*const *const u8, &Launch);
 pub unsafe fn launch(k: Kernel, argv: &[*const u8], groups: u32, block: u32) {
     #[cfg(not(target_arch = "wasm32"))]
     if groups >= 256 {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min((groups / 128) as usize);
+        let cap = std::env::var("RERAIL_THREADS")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+        let threads = cap.min((groups / 128) as usize);
         if threads > 1 {
             let ptr = argv.as_ptr() as usize;
             let chunk = groups.div_ceil(threads as u32);

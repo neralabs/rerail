@@ -361,7 +361,27 @@ fn jit_ssa_built(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget
             *sites.entry(c.clone()).or_default() += n;
         }
     }
-    fn size(key: &Key, funcs: &HashMap<Key, ((usize, usize), Calls)>, sites: &Calls, may: &HashSet<Key>, budget: usize, done: &mut HashMap<Key, (usize, usize, bool)>) -> (usize, usize, bool) {
+    // Candidates called with at least one compile-time constant argument (e.g. `ukl_ld_window(..., 4u)` or
+    // `clif_f16_column(..., 0u, ...)`): inlining lets constant folding collapse width/column dispatch to 1-3 ops.
+    let mut const_arg_calls: HashSet<Key> = HashSet::new();
+    for i in 0..v.len() {
+        if v.kind(i) == Kind::Call
+            && let Some(&cb) = body_by_id.get(&v.w(i, 3))
+            && v.children(i).any(|c| v.kind(c) == Kind::Const)
+        {
+            const_arg_calls.insert(key(prog, v.w(cb, 1)));
+        }
+    }
+    const CONST_FOLD_VALUES: usize = 96;
+    fn size(
+        key: &Key,
+        funcs: &HashMap<Key, ((usize, usize), Calls)>,
+        sites: &Calls,
+        const_arg_calls: &HashSet<Key>,
+        may: &HashSet<Key>,
+        budget: usize,
+        done: &mut HashMap<Key, (usize, usize, bool)>,
+    ) -> (usize, usize, bool) {
         if let Some(&r) = done.get(key) {
             return r;
         }
@@ -369,24 +389,32 @@ fn jit_ssa_built(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget
         let Some(((own, made), calls)) = funcs.get(key) else { return (0, 0, false) };
         let (mut n, mut m) = (*own, *made);
         for (c, &cnt) in calls {
-            let (cn, cm, inlined) = size(c, funcs, sites, may, budget, done);
+            let (cn, cm, inlined) = size(c, funcs, sites, const_arg_calls, may, budget, done);
             if inlined {
                 n += cnt * cn;
                 m += cnt * cm;
             }
         }
-        let inlined = may.contains(key) && (n <= TINY_VALUES || n * sites.get(key).copied().unwrap_or(0) <= budget);
+        let s = sites.get(key).copied().unwrap_or(0);
+        // Single-callsite bodies (such as `UKL_DEFINE_KERNEL`'s `*_inner` wrappers) have zero duplication cost when
+        // inlined, and inlining them preserves `ssa.full` full-mask specialization and `Shape::Linear` stride info.
+        // Small helpers called with constant arguments (e.g. `ukl_ld_window`) collapse to a single op once inlined.
+        let inlined = may.contains(key)
+            && (n <= TINY_VALUES
+                || s == 1
+                || (*own <= CONST_FOLD_VALUES && const_arg_calls.contains(key))
+                || n * s <= budget);
         done.insert(key.clone(), (n, m, inlined));
         (n, m, inlined)
     }
     let mut done = HashMap::new();
-    let calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &may, budget, &mut done).2).cloned().collect();
+    let calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &const_arg_calls, &may, budget, &mut done).2).cloned().collect();
     if calls.len() == cands_all.len() {
         return Ok(first);
     }
     loop {
         done.clear();
-        let mut calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &may, budget, &mut done).2).cloned().collect();
+        let mut calls: HashSet<Key> = cands_all.iter().filter(|k| !size(k, &funcs, &sites, &const_arg_calls, &may, budget, &mut done).2).cloned().collect();
         // Development hooks, to find a call the JIT compiles wrong: the functions `RERAIL_JIT_KEEP_EXTRA` names kept
         // calls too, those `RERAIL_JIT_INLINE_EXTRA` names inlined (each a comma-separated list of names).
         if let Ok(extra) = std::env::var("RERAIL_JIT_KEEP_EXTRA") {
@@ -404,7 +432,7 @@ fn jit_ssa_built(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget
                 let mut seen = HashSet::new();
                 let mut best: Option<(usize, Key)> = None;
                 while let Some(c) = stack.pop() {
-                    let (cn, _, yes) = size(&c, &funcs, &sites, &may, budget, &mut done);
+                    let (cn, _, yes) = size(&c, &funcs, &sites, &const_arg_calls, &may, budget, &mut done);
                     if !seen.insert(c.clone()) || !(yes || !may.contains(&c) && !calls.contains(&c)) {
                         continue;
                     }
