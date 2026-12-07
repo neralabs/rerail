@@ -62,16 +62,19 @@ describe("unit-test-times", () => {
     expect(log.extraMs).toBe(60000);
   });
 
-  it("reports drift above five percent of an even split, but not at the bound", () => {
+  it.each([
+    { evenMs: 100, atBound: [50, 50, 45, 55], aboveBound: [50, 50, 44, 56] },
+    { evenMs: 1000, atBound: [500, 500, 450, 550], aboveBound: [500, 500, 449, 551] },
+  ])("reports drift above five percent of a $evenMs ms even split, but not at the bound", ({ atBound, aboveBound }) => {
     const files = ["a.test.ts", "b.test.ts", "c.test.ts", "d.test.ts"];
     const times = (weights) => ({
       files: Object.fromEntries(files.map((file, i) => [file, weights[i]])),
       firstShardExtraMs: 0,
     });
     const committed = times([9, 8, 7, 6]);
-    // Both refreshed splits are 100/100; the committed split (a+d, b+c) scores 105/95 and 106/94.
-    expect(compareShardTimes(files, 2, committed, times([50, 50, 45, 55])).overBudget).toBe(false);
-    expect(compareShardTimes(files, 2, committed, times([50, 50, 44, 56])).overBudget).toBe(true);
+    // Refreshing makes the shards even. The savings are 5 or 6 ms, then 50 or 51 ms.
+    expect(compareShardTimes(files, 2, committed, times(atBound)).overBudget).toBe(false);
+    expect(compareShardTimes(files, 2, committed, times(aboveBound)).overBudget).toBe(true);
   });
 
   it("counts a newly measured slow file even when the committed table does not list it", () => {
