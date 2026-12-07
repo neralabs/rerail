@@ -124,32 +124,44 @@ async function coldRepository(check: (fixture: ColdRepository) => Promise<void>,
   }
 }
 
-/** Holds the scan on a worker, or records that it still runs on the daemon's own thread. */
+/** Holds the cleanup before it reads the directory, regardless of how it lists the names. */
 async function watchCleanup(root: string, parent: string) {
   const preload = join(root, "cleanup.cjs");
   const report = join(root, "scan.txt");
   const release = join(root, "release");
+  const owner = join(root, "daemon-owner.json");
+  const state = join(dirname(parent), DAEMON_STATE_FILE);
   await writeFile(preload, `
     const fs = require("node:fs");
+    const { pathToFileURL } = require("node:url");
     const { isMainThread } = require("node:worker_threads");
-    const scan = fs.readdirSync;
-    fs.readdirSync = function (path, ...options) {
-      if (path === ${JSON.stringify(parent)}) {
-        fs.writeFileSync(${JSON.stringify(report)}, isMainThread ? "daemon main thread" : "worker thread");
-        if (!isMainThread) {
-          const pause = new Int32Array(new SharedArrayBuffer(4));
-          const deadline = Date.now() + 50_000;
-          while (!fs.existsSync(${JSON.stringify(release)})) {
-            if (Date.now() > deadline) throw new Error("the test did not release the cleanup scan");
-            Atomics.wait(pause, 0, 0, 20);
+    const daemonMain = isMainThread && process.argv[1] && pathToFileURL(process.argv[1]).href === ${JSON.stringify(pathToFileURL(daemon).href)};
+    if (daemonMain) fs.writeFileSync(${JSON.stringify(owner)}, JSON.stringify({ pid: process.pid, origin: performance.timeOrigin }));
+    function holdBefore(scan) {
+      return function (path, ...options) {
+        if (String(path) === ${JSON.stringify(parent)} && !fs.existsSync(${JSON.stringify(report)})) {
+          fs.writeFileSync(${JSON.stringify(report + ".pending")}, fs.existsSync(${JSON.stringify(state)}) ? "listening" : "starting");
+          fs.renameSync(${JSON.stringify(report + ".pending")}, ${JSON.stringify(report)});
+          if (!daemonMain) {
+            const pause = new Int32Array(new SharedArrayBuffer(4));
+            const deadline = Date.now() + 50_000;
+            while (!fs.existsSync(${JSON.stringify(release)})) {
+              if (Date.now() > deadline) throw new Error("the test did not release the cleanup scan");
+              Atomics.wait(pause, 0, 0, 20);
+            }
           }
         }
-      }
-      return scan.call(this, path, ...options);
-    };
+        return scan.call(this, path, ...options);
+      };
+    }
+    for (const method of ["readdir", "opendir"]) {
+      fs[method] = holdBefore(fs[method]);
+      fs[method + "Sync"] = holdBefore(fs[method + "Sync"]);
+      fs.promises[method] = holdBefore(fs.promises[method]);
+    }
     require("node:module").syncBuiltinESMExports();
   `);
-  return { report, release, nodeOptions: `--require=${JSON.stringify(preload.replaceAll("\\", "/"))}` };
+  return { owner, report, release, nodeOptions: `--require=${JSON.stringify(preload.replaceAll("\\", "/"))}` };
 }
 
 test("a cold Claude Code hook answers while abandoned child folders are still being scanned", { timeout: 90_000 }, async () => {
@@ -157,16 +169,23 @@ test("a cold Claude Code hook answers while abandoned child folders are still be
     const parent = join(home, RR_CHILDREN_FOLDER);
     const abandoned = join(parent, `run-${DEAD_PID}-${Math.round(performance.timeOrigin)}-test`);
     await mkdir(abandoned, { recursive: true });
-    const { report, release, nodeOptions } = await watchCleanup(root, parent);
+    const { owner, report, release, nodeOptions } = await watchCleanup(root, parent);
+    let live: string[];
     try {
-      expect(sessionStart(repo, { ...env, NODE_OPTIONS: nodeOptions })).toContain("Rerail is on in this repo");
+      expectSetUpSession(contextOf(sessionStart(repo, { ...env, NODE_OPTIONS: nodeOptions })));
       await until(() => existsSync(report), 15_000, "the child folder scan to start");
-      expect(await readFile(report, "utf8")).toBe("worker thread");
-      expect(existsSync(abandoned)).toBe(true);
+      expect(await readFile(report, "utf8"), "cleanup started before the daemon announced its endpoint").toBe("listening");
+      expect(existsSync(abandoned), "the hook must not wait for cleanup before answering").toBe(true);
+      const { pid, origin } = z.object({ pid: z.number().int().positive(), origin: z.number() }).parse(JSON.parse(await readFile(owner, "utf8")));
+      live = ["run", "session"].map(kind => join(parent, `${kind}-${pid}-${Math.round(origin)}-x`));
+      for (const folder of live) await mkdir(folder);
     } finally {
       await writeFile(release, "");
     }
-    await until(() => !existsSync(abandoned), 15_000, "the abandoned child folder to go away");
+    // A graceful stop waits for the scan to finish, including folders listed after the abandoned one.
+    await run(process.execPath, [cli, "daemon", "stop"], { env, timeout: 15_000 });
+    expect(existsSync(abandoned)).toBe(false);
+    for (const folder of live) expect(existsSync(folder), "cleanup removed a live daemon child folder").toBe(true);
   });
 });
 
@@ -228,6 +247,58 @@ test("a healthy cold hook needs no separate SQLite probe before answering", { ti
       await writeFile(release, "");
       await Promise.allSettled([reply, observed]);
     }
+  });
+});
+
+/** Makes the binding fail until the launcher requests a rebuild, without changing the installed binding. */
+async function brokenSqlite(root: string) {
+  const trace = join(root, "sqlite-repair.txt");
+  const repaired = join(root, "sqlite-rebuilt");
+  const preload = join(root, "broken-sqlite.cjs");
+  await writeFile(preload, `
+    const { appendFileSync, existsSync, writeFileSync } = require("node:fs");
+    const childProcess = require("node:child_process");
+    const { extname, sep } = require("node:path");
+    const { pathToFileURL } = require("node:url");
+    const { isMainThread } = require("node:worker_threads");
+    const entry = ${JSON.stringify(pathToFileURL(daemon).href)};
+    const launchers = ${JSON.stringify([cli, hookLauncher, claudeHook].map(file => pathToFileURL(file).href))};
+    const runnable = process.argv[1] && pathToFileURL(process.argv[1]).href;
+    const log = line => appendFileSync(${JSON.stringify(trace)}, line + "\\n");
+    const receipt = ${JSON.stringify(repaired)};
+    const { dlopen } = process;
+    process.dlopen = function (module, file, ...args) {
+      if (isMainThread && !launchers.includes(runnable) && extname(file) === ".node" && file.split(sep).includes("better-sqlite3")) {
+        const processName = runnable === entry ? "daemon" : "probe";
+        const ready = existsSync(receipt);
+        log(processName + (ready ? " loaded SQLite" : " could not load SQLite"));
+        if (!ready) throw Object.assign(new Error("test binding built for another Node ABI"), { code: "ERR_DLOPEN_FAILED" });
+      }
+      return dlopen.call(this, module, file, ...args);
+    };
+    const spawn = childProcess.spawn;
+    childProcess.spawn = function (file, args, options) {
+      const rebuild = Array.isArray(args) ? args.indexOf("rebuild") : -1;
+      if (rebuild >= 0 && args[rebuild + 1] === "better-sqlite3") {
+        log("requested SQLite rebuild");
+        writeFileSync(receipt, "");
+        return spawn(process.execPath, ["--version"], options);
+      }
+      return spawn(file, args, options);
+    };
+    require("node:module").syncBuiltinESMExports();
+  `);
+  return { trace, nodeOptions: `--require=${JSON.stringify(preload.replaceAll("\\", "/"))}` };
+}
+
+test("a cold hook repairs an incompatible SQLite binding after the daemon exits", { timeout: 60_000 }, async () => {
+  await coldRepository(async ({ root, home, repo, env }) => {
+    const { nodeOptions, trace } = await brokenSqlite(root);
+    expectSetUpSession(contextOf(sessionStart(repo, { ...env, NODE_OPTIONS: nodeOptions })));
+    await expectRecordedSession(home);
+    expect((await readFile(trace, "utf8")).trim().split("\n")).toEqual([
+      "daemon could not load SQLite", "probe could not load SQLite", "requested SQLite rebuild", "probe loaded SQLite", "daemon loaded SQLite",
+    ]);
   });
 });
 
