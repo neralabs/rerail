@@ -26,8 +26,9 @@ const BADGE: f32 = 0.55;
 /// How far the badge reaches past the lower right corner of what the icon draws, as a share of its radius, so it covers
 /// the end of the glyph's stroke there; the canvas's edge stops it.
 const OVERHANG: f32 = 0.25;
-/// The clear ring around the badge, in pixels, so the badge stands apart from the glyph under it.
-const KNOCK_OUT: f32 = 1.0;
+/// The clear ring around the badge, as a share of its radius, so the badge stands apart from the glyph under it at any
+/// pixel density: 1.3 px on the 32 px colour icon, 0.4 pt on the macOS template.
+const KNOCK_OUT: f32 = 0.15;
 
 /// The status line's icon: a filled circle, green when the daemon is healthy and red when not, on transparency.
 pub fn status_circle(healthy: bool, size: u32) -> Rgba {
@@ -92,7 +93,7 @@ pub fn icon(base: &Rgba, attention: bool, template: bool) -> Rgba {
     let (cx, cy, radius) = badge_circle(base);
     let colour = if template { BLACK } else { AMBER };
     icon.each_pixel(|x, y, pixel| {
-        erase(pixel, disc(cx, cy, radius + KNOCK_OUT, x, y));
+        erase(pixel, disc(cx, cy, radius * (1.0 + KNOCK_OUT), x, y));
         paint(pixel, colour, disc(cx, cy, radius, x, y));
         let mark = exclamation(cx, cy, radius, x, y);
         if template {
@@ -358,12 +359,10 @@ mod tests {
         );
         assert_ne!(attention.pixels, base.pixels);
         // The badge is a solid disc with its "!" cut out.
-        assert!(
-            badge_disc(&base, &attention, 5.0)
-                .iter()
-                .any(|p| p[3] == 255)
-        );
-        assert!(badge_disc(&base, &attention, 5.0).iter().any(|p| p[3] == 0));
+        let (_, _, radius) = badge_circle(&base);
+        let disc = badge_disc(&base, &attention, radius * 0.9);
+        assert!(disc.iter().any(|p| p[3] == 255));
+        assert!(disc.iter().any(|p| p[3] == 0));
     }
 
     #[test]
@@ -389,17 +388,17 @@ mod tests {
         let template = decode_png(include_bytes!("../assets/icon-template.png"));
         assert_eq!(
             (template.width, template.height, template.pixels.len()),
-            (30, 44, 30 * 44 * 4)
+            (240, 352, 240 * 352 * 4)
         );
-        // The Rerail mark is 24 px tall, 12 pt at 2x like the menu bar's solid icons (Wi-Fi, Docker's), centred in the
-        // 22 pt bar: what is more than faintly drawn runs from row 10 to row 33.
+        // 16 px a point, 15 x 22 pt: the Rerail R is 192 px tall, 12 pt like the menu bar's solid icons (Wi-Fi,
+        // Docker's), centred in the 22 pt bar: what is more than faintly drawn runs from row 80 to row 271.
         let drawn: Vec<u32> = (0..template.height)
             .filter(|&y| {
                 (0..template.width)
                     .any(|x| template.pixels[((y * template.width + x) * 4 + 3) as usize] > 32)
             })
             .collect();
-        assert_eq!((drawn.first(), drawn.last()), (Some(&10), Some(&33)));
+        assert_eq!((drawn.first(), drawn.last()), (Some(&80), Some(&271)));
         assert!(template.pixels.chunks(4).all(|p| p[..3] == [0, 0, 0]));
         assert!(template.pixels.chunks(4).any(|p| p[3] == 255));
         let colour = decode_png(include_bytes!("../assets/icon.png"));
