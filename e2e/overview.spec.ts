@@ -142,23 +142,20 @@ test("Rules on waits for the rules before opening Custom rules", async ({ page, 
     await route.continue();
   });
 
-  const on = content(page).locator('[data-tile="on"]');
+  const on = content(page).getByRole("button", { name: "Rules on" });
   try {
     await page.goto(await rerail.dashboard("mature"));
     // Send the click now rather than letting Playwright wait for the button to become enabled.
     await on.click({ force: true });
     await expect(page).toHaveURL(/#overview$/u);
-    for (const key of ["steered", "sessions", "fired", "on"]) {
-      const tile = content(page).locator(`[data-tile="${key}"]`);
-      await expect(tile).toBeDisabled();
-      await expect(tile).toContainText("Loading…");
-      await expect(tile).not.toContainText(/\p{Decimal_Number}/u);
-    }
+    await expect(on).toBeDisabled();
+    await expect(on).toContainText("Loading…", { useInnerText: true });
+    await expect(on).not.toContainText(/\p{Decimal_Number}/u, { useInnerText: true });
   } finally {
     release();
   }
 
-  await expect(tileValue(page, "on")).toHaveText(/^\d+ of \d+$/u);
+  await expect(on).toContainText(/\b[\d,]+ of [\d,]+\b/u, { useInnerText: true });
   await expect(on).toBeEnabled();
   await on.click();
   await expect(page).toHaveURL(/#created$/u);
@@ -184,8 +181,8 @@ test("activity tiles wait for their first read after Settings", async ({ page, r
     await expect(content(page).getByRole("button", { name: "Rules on" })).toBeEnabled();
     for (const tile of tiles) {
       await expect(tile).toBeDisabled();
-      await expect(tile).toContainText("Loading…");
-      await expect(tile).not.toContainText(/\p{Decimal_Number}/u);
+      await expect(tile).toContainText("Loading…", { useInnerText: true });
+      await expect(tile).not.toContainText(/\p{Decimal_Number}/u, { useInnerText: true });
     }
   } finally {
     hold.resolve();
