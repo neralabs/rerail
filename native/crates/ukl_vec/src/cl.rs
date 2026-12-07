@@ -516,7 +516,8 @@ fn width_mask(m: M) -> i64 {
 
 /// Compiles kernel `ssa` (named `name`) at width `w`, or for `w` 0 the width its register pressure chooses
 /// (`pressure`): the code, and its kept form (`load`), if its relocations are ones it can hold. For launches that
-/// fill a SIMD group's 32 lanes (`compile_sg` for fewer).
+/// fill a SIMD group's 32 lanes (`compile_sg` for fewer). A kernel with a cross-lane operation below 32 lanes runs
+/// its SIMD groups as chunks (`Compiled::chunked`); one that calls a function with one runs at 32 lanes only.
 pub fn compile(ssa: &Ssa, name: &str, w: u32, places: &Places) -> R<(Compiled, Option<Vec<u8>>)> {
     compile_with(ssa, name, w, 32, places, false)
 }
@@ -6470,9 +6471,6 @@ impl<'a, 'b> Cg<'a, 'b> {
                         Some(r) => self.b.ins().band(r, on),
                         None => on,
                     };
-                    // Unchunked below 32 lanes, a lane past the width is off (no bit of it in `bits`): its load kept
-                    // in the stack slot of the width's lanes.
-                    let src = if l0.is_none() && w < 32 { self.b.ins().band_imm(src, i64::from(w) - 1) } else { src };
                     let s64 = self.b.ins().uextend(I64, src);
                     let off = self.b.ins().imul_imm(s64, size);
                     let at = self.b.ins().iadd(base, off);
