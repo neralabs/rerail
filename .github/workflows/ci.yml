@@ -1976,15 +1976,16 @@ jobs:
   # docs/rule-syntax/packs/rerail/originals/: each rule's findings through both, on the pack's examples and on an export
   # of this repository at the commit scripts/ship/corpora.json pins (`rerail-translations`, checked against its pin),
   # must be what docs/rule-syntax/packs/rerail/equivalence.json declares. The originals run through the product's path
-  # on the build job's engine; the translations through the release `rerail-engine` binary built here, from its own
-  # compile cache.
+  # on the build job's engine; the translations through the release `rerail-engine` binary: one an earlier run built
+  # from the same engine inputs (main's, or this branch's last push), else built here from its own compile cache and
+  # uploaded for later runs, as the build job does with its engine.
   translations:
     name: Rule translations against their originals
     needs: [changes, build]
     if: needs.changes.outputs.translations != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    # actions: main's compile cache, an artifact of another run.
+    # actions: main's compile cache and an earlier run's binary, artifacts of other runs.
     permissions:
       contents: read
       actions: read
@@ -2000,16 +2001,27 @@ jobs:
       # build.rs refuses the Unicode names table's LFS pointer.
       - uses: ./.github/actions/lfs
 
+      - id: engine
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-unknown-linux-gnu
+          kind: binary
+          mode: find
+          ref: ${{ env.WARM_REF }}
+
       - id: rust-toolchain
+        if: steps.engine.outputs.hit != 'true'
         name: Read pinned Rust toolchain
         run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
       - name: Install pinned Rust toolchain
+        if: steps.engine.outputs.hit != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
 
       - id: compile-cache
+        if: steps.engine.outputs.hit != 'true'
         uses: ./.github/actions/rust-compile-cache
         with:
           name: translations-engine
@@ -2019,11 +2031,20 @@ jobs:
           built: "true"
 
       - name: Build the rerail-engine binary
+        if: steps.engine.outputs.hit != 'true'
         run: cargo build --release --manifest-path native/Cargo.toml --bin rerail-engine
+
+      - name: Upload the binary for later runs
+        if: steps.engine.outputs.hit != 'true'
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-unknown-linux-gnu
+          kind: binary
+          mode: upload
 
       # Straight after the build, so a later step's failure keeps it.
       - name: Save the compile cache for later runs
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.engine.outputs.hit != 'true'
         uses: ./.github/actions/rust-compile-cache/save
         with:
           artifact: ${{ steps.compile-cache.outputs.artifact }}
