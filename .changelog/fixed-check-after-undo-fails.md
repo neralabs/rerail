@@ -1,0 +1,1 @@
+A `.rerail` check after an edit was undone, with a file back to the text an earlier check read, no longer fails every rule of a pack whose rules run over several dialects (such as React's over `.ts` and `.tsx` files) with `range start index … out of range`, and no longer loses the checkout's session.

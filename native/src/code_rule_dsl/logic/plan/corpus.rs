@@ -9229,9 +9229,16 @@ fn run_observed(
     }
     let mut rows = BTreeMap::new();
     // An output with no rows is written empty: a run whose files all came from the memo replays only the lines
-    // there are.
+    // there are. One no part holds is written of the columns an evaluated run types it with (`decoded_outputs`: its
+    // domains'), so a reader that takes an output's columns from one run's image and its rows from another's (a pack
+    // member's findings, `tools::run_pack`) reads each row whole. The findings form of `finding` is not one: an
+    // evaluated run writes it as `finding_at`.
     for rel in &prog.outputs {
-        outputs.entry(rel.clone()).or_default();
+        let parts = outputs.entry(rel.clone()).or_default();
+        let findings_form = rel == "finding" && prog.decls.get(rel.as_str()).is_none_or(|cols| cols.len() == 2);
+        if parts.is_empty() && !findings_form && let Some(domains) = lowered.domains.get(rel) {
+            parts.push(Arc::new(output::Rows::new(domains.iter().map(|d| d.column()).collect())));
+        }
         node_columns.entry(rel.clone()).or_default();
     }
     let templates: std::cell::OnceCell<HashMap<(String, String), String>> = std::cell::OnceCell::new();
