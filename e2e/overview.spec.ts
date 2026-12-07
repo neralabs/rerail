@@ -197,6 +197,50 @@ test("activity tiles wait for their first read after Settings", async ({ page, r
   }
 });
 
+test("activity tiles wait for the selected range when its reply follows an older one", async ({ page, rerail }) => {
+  const activityRead = (days: number) => ({
+    since: String(sinceOf(days)),
+    requested: Promise.withResolvers<void>(),
+    reply: Promise.withResolvers<void>(),
+  });
+  const week = activityRead(7);
+  const month = activityRead(30);
+  for (const { since, requested, reply } of [week, month]) {
+    await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === since, async route => {
+      requested.resolve();
+      await reply.promise;
+      await route.continue();
+    });
+  }
+
+  const steered = content(page).getByRole("button", { name: "Violations steered" });
+  const sessions = content(page).getByRole("button", { name: "Sessions with violations logged" });
+  const fired = content(page).getByRole("button", { name: "Rules with violations logged" });
+  const thirtyDays = content(page).getByRole("button", { name: "30 days", exact: true });
+  try {
+    await page.goto(await rerail.dashboard("mature", { hash: "settings" }));
+    await expect(page.locator("#statusText")).toHaveText("Live");
+    await page.locator("#sidenav").getByRole("button", { name: "Overview" }).click();
+    await week.requested.promise;
+    await thirtyDays.click();
+    week.reply.resolve();
+    // The poller finishes the old read before it asks for the new range.
+    await month.requested.promise;
+    await expect(thirtyDays).toHaveAttribute("aria-pressed", "true");
+    for (const tile of [steered, sessions, fired]) {
+      await expect(tile).toBeDisabled();
+      await expect(tile).not.toContainText(/\p{Decimal_Number}/u, { useInnerText: true });
+    }
+  } finally {
+    week.reply.resolve();
+    month.reply.resolve();
+  }
+
+  await expect(steered).toBeEnabled();
+  await expect(steered).toContainText("41 of 97", { useInnerText: true });
+  await expect(sessions).toContainText("27 of 27", { useInnerText: true });
+});
+
 test("redrawing Overview does not undo a History link", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("mature"));
   await expect(content(page).getByRole("button", { name: "Violations steered" })).toBeEnabled();
