@@ -488,6 +488,37 @@ test("Custom rules and a rule's sheet wait for the selected range before countin
   await expect(share).toHaveAttribute("title", /in the last 30 days/u);
 });
 
+test("Has violations waits for activity before reporting the rules shown", async ({ page, rerail }) => {
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === String(sinceOf(30)), async route => {
+    requested.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+  const rules = content(page).locator(".ppage");
+  const filter = rules.getByLabel("Filter rules");
+  const row = rules.locator('.row[data-i="eslint-no-console"]');
+  try {
+    await page.goto(await rerail.dashboard("mature"));
+    await expect(tileValue(page, "steered")).toHaveText("30 of 53");
+    await rangeButton(page, 30).click();
+    await requested.promise;
+    await page.locator('#sidenav [data-i="pack/javascript"]').click();
+    await expect(row).toBeVisible();
+    await filter.selectOption({ label: "Has violations" });
+    await expect(filter).toHaveValue("fired");
+    await expect(rules.getByText("No matches.")).toBeHidden();
+    await expect(rules.getByText(/\b0 of [\d,]+ shown/u)).toBeHidden();
+    await expect(rules.getByText(/Loading violations/u)).toBeVisible();
+  } finally {
+    reply.resolve();
+  }
+  await expect(row).toBeVisible();
+  await expect(rules.getByText(/Loading violations/u)).toBeHidden();
+  await expect(filter).toHaveValue("fired");
+});
+
 test("a failed poll keeps the tiles' figures and links", async ({ page, rerail }) => {
   const steered = content(page).getByRole("button", { name: "Violations steered" });
   const on = content(page).getByRole("button", { name: "Rules on" });
@@ -622,6 +653,32 @@ test("multi-repo: without a repo the page lists every repo Rerail has seen, and 
   await expect(content(page)).toHaveAttribute("data-view", "overview");
   await history.click();
   await expect(page).toHaveURL(url => url.searchParams.get("repository") === repositoryKey && url.hash === "#history");
+});
+
+test("Back across repositories restores the selected session, not the newest", async ({ page, rerail }) => {
+  const { manifest } = await rerail.scenario("multi-repo");
+  const primary = manifest.primary.repositoryKey;
+  const billing = seeded(manifest, "acme/billing");
+  await page.goto(await rerail.dashboard("multi-repo", { hash: "sessions" }));
+  const sessions = content(page).locator(".sess aside button.srow");
+  const newest = await sessions.first().getAttribute("data-i");
+  const older = sessions.nth(1);
+  const id = await older.getAttribute("data-i");
+  expect(id).toBeTruthy();
+  expect(id).not.toBe(newest);
+  const selected = content(page).locator(".shead");
+  const sessionUrl = (url: URL) => url.searchParams.get("repository") === primary
+    && url.searchParams.get("sessionId") === id && url.hash === "#sessions";
+  await older.click();
+  await expect(page).toHaveURL(sessionUrl);
+  await expect(selected).toHaveAttribute("data-session", id!);
+
+  await page.locator("#repopick").getByRole("button").click();
+  await page.locator(`#repolayer [role="option"][data-i="${billing.repositoryKey}"]`).click();
+  await expect(page).toHaveURL(url => url.searchParams.get("repository") === billing.repositoryKey && url.hash === "#overview");
+  await page.goBack();
+  await expect(selected).toHaveAttribute("data-session", id!);
+  await expect(page).toHaveURL(sessionUrl);
 });
 
 test("Back and Forward between repositories let links update the address", async ({ page, rerail }) => {

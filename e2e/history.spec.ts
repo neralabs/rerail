@@ -71,6 +71,31 @@ test.describe("History by rule over a mature repository", () => {
     await violations;
   });
 
+  test("the unattributed filter does not show zero while the new range is unread", async ({ page, rerail }) => {
+    const requested = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === String(SEED_NOW - 30 * DAY), async route => {
+      requested.resolve();
+      await reply.promise;
+      await route.continue();
+    });
+    const showAll = content(page).getByRole("button", { name: /Show all/u });
+    try {
+      await page.goto(await rerail.dashboard("mature", { hash: "history?rule=eslint-eqeqeq&attribution=unattributed" }));
+      await expect(showAll).toContainText(/\b0 unattributed\b/u);
+      await rangeButton(page, 30).click();
+      await requested.promise;
+      await expect(showAll).toBeEnabled();
+      await expect(showAll).not.toContainText(/\p{Decimal_Number}/u);
+    } finally {
+      reply.resolve();
+    }
+    await expect(showAll).toContainText(/\b0 unattributed\b/u);
+    await showAll.click();
+    await expect(page).not.toHaveURL(/attribution=/u);
+    await expect(violationRows(page).first()).toBeVisible();
+  });
+
   test("selecting a rule shows its violations and survives a reload", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "history" }));
     const row = ruleRows(page).and(page.locator('[data-i="eslint-eqeqeq"]'));
