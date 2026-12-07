@@ -3,9 +3,7 @@ import { join } from "node:path";
 import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailEventLoop, RerailHost } from "../engine/adapter-contract.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import { readRepositoryState } from "../presentation/session-presentation.js";
-import { isRerailStarted, workspaceNeverStarted } from "../runtime/repository-start.js";
-import { repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
-import { isHomeFolder } from "../engine/catalog/checkout-control.js";
+import { isRerailStarted } from "../runtime/repository-start.js";
 import { RerailRuntime } from "../runtime/runtime.js";
 import { engineLink, engineRequestBody, type EngineLink, type EngineRuntimeConfiguration } from "../runtime/engine-service.js";
 import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
@@ -103,18 +101,6 @@ export async function hookRerailStarted(host: RerailHost, workspace: string, dat
     if (answered !== null) return rerailRunsIn(answered);
   }
   return isRerailStarted(workspace, databasePath);
-}
-
-/**
- * Whether a session starting in `workspace`, where `hookRerailStarted` said Rerail does not run, is in a Git repository
- * nobody ever started Rerail in, stopped it in, or set up (`workspaceNeverStarted`), so the person can be told it is
- * off there and how to turn it on. A repository the person stopped stays quiet, as do a folder outside Git and the home
- * folder, which set-up refuses as a repository. It reads the database itself, since the daemon answers only a start
- * state, in which never started and stopped are both `stopped`; it writes nothing and starts no daemon.
- */
-export function rerailNeverStartedHere(workspace: string, databasePath?: string): boolean {
-  const location = repositoryIdentityLocation(workspace);
-  return location.git && !isHomeFolder(location.workspaceRoot) && workspaceNeverStarted(location, databasePath);
 }
 
 export interface HookOptions {

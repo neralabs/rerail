@@ -19,7 +19,8 @@ import { startTestRepository } from "../../support/started-repository.js";
 const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 
 /** The folder under the user's home whose presence makes each coding agent found on this computer. */
-const AGENT_FOLDERS = { "claude-code": ".claude", codex: ".codex", cursor: ".cursor", pi: join(".pi", "agent") } as const;
+const AGENT_FOLDERS = { "claude-code": ".claude", codex: ".codex", cursor: ".cursor", omp: join(".omp", "agent"), pi: join(".pi", "agent") } as const;
+type Agent = keyof typeof AGENT_FOLDERS;
 
 /** `rerail status` from the source in `cwd`, with `env` over this process's environment and no daemon started. */
 function status(cwd: string, env: NodeJS.ProcessEnv): SpawnSyncReturns<string> {
@@ -190,11 +191,12 @@ describe("rerail status", () => {
   });
 
   /**
-   * A user folder whose Rerail home was set up and used (a database), with `agent` connected to `<home>/current`, which
-   * links to a version folder holding no scripts; then `change` runs on that home. Returns the lines `rerail status`
-   * prints, and `current`.
+   * A user folder whose Rerail home was set up and used (a database), with `agents` (one or several) connected to
+   * `<home>/current`, which links to a version folder holding no scripts; then `change` runs on that home. Returns the
+   * lines `rerail status` prints, and `current`.
    */
-  async function statusOfConnected(agent: keyof typeof AGENT_FOLDERS, change: (rerailHome: string) => void): Promise<{ lines: string[]; current: string }> {
+  async function statusOfConnected(agents: Agent | readonly Agent[], change: (rerailHome: string) => void): Promise<{ lines: string[]; current: string }> {
+    const harnesses = typeof agents === "string" ? [agents] : agents;
     const user = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-user-")));
     users.push(user);
     const rerailHome = join(user, ".rerail");
@@ -205,13 +207,13 @@ describe("rerail status", () => {
     const current = join(rerailHome, "current");
     // A folder link a test account can make on every system: a junction on Windows.
     symlinkSync(version, current, process.platform === "win32" ? "junction" : "dir");
-    mkdirSync(join(user, AGENT_FOLDERS[agent]), { recursive: true });
+    for (const agent of harnesses) mkdirSync(join(user, AGENT_FOLDERS[agent]), { recursive: true });
     // Registered in the Rerail home `rerail status` reads, as set-up registers: Claude Code's settings keep that home's
     // folders from the agent, so a registration for another home reads as not connected.
     const testHome = process.env.RERAIL_HOME;
     process.env.RERAIL_HOME = rerailHome;
     try {
-      await registerHarnesses({ root: current, home: user, harnesses: [agent] });
+      await registerHarnesses({ root: current, home: user, harnesses });
     } finally {
       if (testHome === undefined) delete process.env.RERAIL_HOME;
       else process.env.RERAIL_HOME = testHome;
@@ -268,37 +270,85 @@ describe("rerail status", () => {
     expect(lines.join("\n")).not.toContain(" is gone");
   }, 60_000);
 
-  /** A Git repository under a new temporary folder, set up and started in the database at `databasePath`. */
-  function startedRepository(databasePath: string): void {
+  /** A Git repository under a new temporary folder, set up in the database at `databasePath`, and started unless `start` is false. */
+  function startedRepository(databasePath: string, start = true): void {
     const repository = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-repo-")));
     users.push(repository);
     expect(spawnSync("git", ["init", "-q", repository]).status).toBe(0);
-    setUpTestRepository(repository, {}, databasePath);
+    setUpTestRepository(repository, { start }, databasePath);
   }
 
-  const NEVER_RECORDED = "Rerail has recorded no Codex session yet.";
+  /** A session of `host` in the database at `databasePath`, as one whose hooks or extension reached Rerail leaves. */
+  function recordSession(databasePath: string, host: Agent): void {
+    const database = new Database(databasePath);
+    try {
+      database.prepare("INSERT INTO sessions (session_id, host, cwd, started_at) VALUES (?, ?, ?, 1)").run(`${host}-1`, host, databasePath);
+    } finally {
+      database.close();
+    }
+  }
 
-  it("with Codex connected and Rerail on in a repo, but no Codex session ever recorded, says how Codex comes to run the hooks", async () => {
-    const { lines } = await statusOfConnected("codex", rerailHome => startedRepository(join(rerailHome, RERAIL_DATABASE_FILE)));
-    const line = lines.find(text => text.startsWith(NEVER_RECORDED));
+  /** The line naming the coding agents Rerail never recorded a session of, for `names`. */
+  const neverRecorded = (names: string, count: number): string =>
+    `Rerail has recorded no session yet from ${names}, though Rerail is on in a repo. To have ${count === 1 ? "it" : "each"} run Rerail:`;
 
-    expect(line, lines.join("\n")).toMatch(/open Codex, run \/hooks, trust Rerail's hooks, then start a new session in a repo where Rerail is on\.$/u);
+  /** Each coding agent, its name, and the step `rerail status` gives under that line for it to run Rerail. */
+  const RUN_RERAIL = [
+    ["claude-code", "Claude Code", "start a new session in a repo where Rerail is on. Claude Code loads hooks as a session starts; /hooks lists them."],
+    ["codex", "Codex", "trust Rerail's hooks (run /hooks in the Codex CLI; in the Codex app, open Settings > Hooks), then start a new session in a repo where Rerail is on."],
+    ["cursor", "Cursor", "restart Cursor, then open a repo where Rerail is on."],
+    ["omp", "OMP", "start a new session in a repo where Rerail is on. OMP loads Rerail's extension as a session starts."],
+    ["pi", "Pi", "start a new session in a repo where Rerail is on. Pi loads Rerail's extension as a session starts."],
+  ] as const;
+
+  it.each(RUN_RERAIL)("with only %s connected and Rerail on in a repo, but none of its sessions recorded, names it and what makes it run Rerail", async (agent, name, step) => {
+    const { lines } = await statusOfConnected(agent, rerailHome => startedRepository(join(rerailHome, RERAIL_DATABASE_FILE)));
+    const at = lines.indexOf(neverRecorded(name, 1));
+
+    expect(at, lines.join("\n")).toBeGreaterThanOrEqual(0);
+    expect(lines[at + 1]).toBe(`  ${name}: ${step}`);
   }, 60_000);
 
-  it("says nothing of Codex's hooks once a Codex session is recorded, or while Rerail is on in no repo", async () => {
-    const recorded = await statusOfConnected("codex", rerailHome => {
+  it.each(RUN_RERAIL)("with only %s connected, says nothing of it once one of its sessions is recorded, or while Rerail is on in no repo", async agent => {
+    const recorded = await statusOfConnected(agent, rerailHome => {
       const databasePath = join(rerailHome, RERAIL_DATABASE_FILE);
       startedRepository(databasePath);
-      const database = new Database(databasePath);
-      try {
-        database.prepare("INSERT INTO sessions (session_id, host, cwd, started_at) VALUES ('codex-1', 'codex', ?, 1)").run(rerailHome);
-      } finally {
-        database.close();
-      }
+      recordSession(databasePath, agent);
     });
-    const nowhere = await statusOfConnected("codex", () => undefined);
+    const nowhere = await statusOfConnected(agent, rerailHome => startedRepository(join(rerailHome, RERAIL_DATABASE_FILE), false));
 
-    expect(recorded.lines.join("\n")).not.toContain(NEVER_RECORDED);
-    expect(nowhere.lines.join("\n")).not.toContain(NEVER_RECORDED);
+    expect(recorded.lines.join("\n")).not.toContain("Rerail has recorded no session yet");
+    expect(nowhere.lines.join("\n")).not.toContain("Rerail has recorded no session yet");
   }, 120_000);
+
+  it("with two coding agents connected and a session of one recorded, names only the other", async () => {
+    const { lines } = await statusOfConnected(["codex", "cursor"], rerailHome => {
+      const databasePath = join(rerailHome, RERAIL_DATABASE_FILE);
+      startedRepository(databasePath);
+      recordSession(databasePath, "codex");
+    });
+    const at = lines.indexOf(neverRecorded("Cursor", 1));
+
+    expect(at, lines.join("\n")).toBeGreaterThanOrEqual(0);
+    expect(lines[at + 1]).toBe("  Cursor: restart Cursor, then open a repo where Rerail is on.");
+    expect(lines.filter(line => line.startsWith("  Codex: "))).toEqual([]);
+  }, 60_000);
+
+  it("with two coding agents connected and no session of either recorded, names both under one line", async () => {
+    const { lines } = await statusOfConnected(["codex", "cursor"], rerailHome => startedRepository(join(rerailHome, RERAIL_DATABASE_FILE)));
+    const at = lines.indexOf(neverRecorded("Codex and Cursor", 2));
+
+    expect(at, lines.join("\n")).toBeGreaterThanOrEqual(0);
+    expect(lines.slice(at + 1, at + 3).map(line => line.split(":")[0])).toEqual(["  Codex", "  Cursor"]);
+  }, 60_000);
+
+  it("says nothing of sessions never recorded while the database cannot be read", async () => {
+    const { lines } = await statusOfConnected("codex", rerailHome => {
+      const databasePath = join(rerailHome, RERAIL_DATABASE_FILE);
+      startedRepository(databasePath);
+      writeFileSync(databasePath, "not a database");
+    });
+
+    expect(lines.join("\n")).not.toContain("Rerail has recorded no session yet");
+  }, 60_000);
 });

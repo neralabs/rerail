@@ -358,7 +358,7 @@ R E R A I L ● 26 rules · steered 3×
 | `R E R A I L ● starting` | Session not recorded yet: Rerail is still starting it |
 | `R E R A I L ● session unavailable` | The session could not be read |
 
-Where Rerail is not started, or was stopped, there is no footer; `/rerail` says `not on here`. Codex, with no footer, says `Rerail ○ off in this repo · type $rerail-start to turn it on here` once at a session's start in a Git repository where Rerail was never started or set up, so a session there shows some sign of Rerail; every later hook stays silent. A repository you stopped Rerail in, a folder outside Git and your home folder show nothing.
+Where Rerail is not started, or was stopped, there is no footer; `/rerail` says `not on here`. A session that starts in a Git repository where Rerail was never started, stopped or set up says `Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note` once, in every coding agent (Codex: `$rerail-start`, `$rerail-stop`), so a session there shows some sign of Rerail; nothing later in the session repeats it. Cursor shows you nothing from a hook, so its session start asks the model to begin its first reply with the line. `/rerail-stop` hides the note: it records the repository as stopped, and a repository you stopped Rerail in shows nothing. Nor does a folder outside Git, your home folder, or a session where Rerail's database cannot be read.
 
 It only reads: it never starts a daemon, runs a check or writes anything. OMP and Pi draw it inside the agent and refresh it every five seconds. Claude Code can only run a command for its status line, on its own events ([below](#how-claude-code-draws-it)).
 

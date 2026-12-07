@@ -1468,14 +1468,16 @@ export function lastObservedEventAt(databasePath: string): number | null {
 }
 
 /**
- * Whether the Rerail database at `databasePath` holds a session of `host`, read without writing; undefined when it
- * cannot be read. `rerail status` reads only Rerail's own records to tell that a coding agent's hooks never reached it.
+ * Which of `hosts` the Rerail database at `databasePath` holds a session of, read without writing in one pass; undefined
+ * when it cannot be read. `rerail status` reads only Rerail's own records to tell that a coding agent's hooks or
+ * extension never reached it.
  */
-export function hostSessionRecorded(databasePath: string, host: RerailHost): boolean | undefined {
+export function hostsWithSessions(databasePath: string, hosts: readonly RerailHost[]): ReadonlySet<RerailHost> | undefined {
   let database: RerailDatabase | undefined;
   try {
     database = openRerailDatabase(databasePath, { readonly: true });
-    return database.select({ id: sessions.sessionId }).from(sessions).where(eq(sessions.host, host)).limit(1).all().length > 0;
+    const rows = database.selectDistinct({ host: sessions.host }).from(sessions).where(inArray(sessions.host, [...hosts])).all();
+    return new Set(rows.map(row => row.host));
   } catch {
     return undefined;
   } finally {

@@ -1,1 +1,0 @@
-`rerail status` says when Codex is connected and Rerail is on in a repo but no Codex session has reached Rerail yet, and that Codex runs Rerail's hooks only once you trust them in `/hooks`. It goes by Rerail's own records and does not read Codex's settings.

@@ -10,6 +10,7 @@ import { internalTesting } from "../engine/internal-testing.js";
 import { claudeWorkspace } from "../hosts/claude/claude-event-adapter.js";
 import { readRerailSummary, readRulesDashboard, type RerailSummaryRead } from "../presentation/session-presentation.js";
 import { renderRerailSummary, type RerailSummaryInput } from "../harness/rerail-summary.js";
+import { rerailNeverStartedHere } from "../harness/off-here.js";
 import {
   assertLocalEngineEntitlement,
   authorizedUpdateChannel,
@@ -100,7 +101,7 @@ import { checkNodeVersion } from "../setup/node-version.js";
 import { codingAgentHome, codingAgentStates, managedInstall, registrationRoot, type CodingAgentState, type ManagedInstall } from "../setup/coding-agents.js";
 import { missingClaudeHookScripts } from "../setup/registered-hooks.js";
 import { HOOK_FAILURE_WINDOW_MS, hookFailureLines, lateCheckLines, readHookFailures, untakenWaitingLines } from "../harness/hook-failures.js";
-import { hostSessionRecorded, lastObservedEventAt } from "../runtime/session-store.js";
+import { hostsWithSessions, lastObservedEventAt } from "../runtime/session-store.js";
 import { modelStatusLine } from "../engine/native/model-status.js";
 import { andList, SETUP_FLAGS } from "../harness/setup-screens.js";
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
@@ -217,7 +218,7 @@ function usage(): string {
     "  rerail install --refresh",
     "  rerail start [--repo <dir>] [--repository] [--agents <list>] [--answer <answer>] [--json] [--relay] [--database <file>] [--cursor-cloud]",
     "  rerail stop [<host> [<session-id>]] [--repo <dir>] [--repository] [--database <file>]",
-    "  rerail state [--set-up] [--repo <dir>] [--database <file>]",
+    "  rerail state [--set-up | --never-started] [--repo <dir>] [--database <file>]",
     "  rerail status",
     "  rerail version",
     "  rerail daemon start [--dev] [--port <port>] [--host <host>] [--allow-remote] [--public-host <name,...>] [--tls-cert <pem> --tls-key <pem>] [--insecure-http] [--workspace-root <dir>] [--open]",
@@ -489,9 +490,9 @@ function printCodingAgentDataAccess(agents: readonly CodingAgentState[]): void {
 
 /**
  * What `rerail status` says of the hooks: Claude Code's registration naming Rerail scripts that are gone, where every
- * hook fails before Rerail runs, Codex connected while no Codex session ever reached Rerail, the hook events Rerail
- * could not record in the last day, with why, those that wait now for the daemon `lookup` found, and those it checked
- * late.
+ * hook fails before Rerail runs, the connected coding agents no session of which ever reached Rerail, the hook events
+ * Rerail could not record in the last day, with why, those that wait now for the daemon `lookup` found, and those it
+ * checked late.
  */
 function hookHealthLines(home: string, lookup: DaemonLookup, install: ManagedInstall, agents: readonly CodingAgentState[]): string[] {
   const log = readHookFailures(home, Date.now() - HOOK_FAILURE_WINDOW_MS);
@@ -500,28 +501,45 @@ function hookHealthLines(home: string, lookup: DaemonLookup, install: ManagedIns
   const daemonPid = lookup.status === "absent" ? homeDaemonInStart(home) : lookup.state.pid;
   const waiting = daemonPid === undefined ? [] : untakenWaitingLines(home, daemonPid);
   return [
-    ...claudeScriptLines(install, agents), ...codexNeverRecordedLines(home, install, agents),
+    ...claudeScriptLines(install, agents), ...neverRecordedLines(home, install, agents),
     ...hookFailureLines(log, recorded), ...waiting, ...lateCheckLines(log),
   ];
 }
 
 /**
- * Codex runs a hook only once the person trusts it in `/hooks`, and one never trusted fails nowhere Rerail could see.
- * Rerail does not read Codex's own records of that trust: it goes by its own, and says so while Codex is connected and
- * Rerail is on in a repo, yet no Codex session was ever recorded. Its first recorded session ends the line for good.
- * Silent once the install is gone (the line `rerail status` printed first says no hook runs) or the database cannot be
- * read.
+ * A connected coding agent can still run nothing of Rerail's: Codex runs no hook the person has not trusted, and every
+ * agent loads hooks or extensions only as a session (Cursor: the app) starts, and none of that fails anywhere Rerail
+ * could see. Rerail does not read the agents' own settings or records: it goes by its own, and names each connected
+ * agent it never recorded a session of while Rerail is on in a repo, each with the step that makes it run Rerail. An
+ * agent's first recorded session takes it off the line for good. Silent once the install is gone (the line `rerail
+ * status` printed first says nothing runs) or the database cannot be read.
  */
-function codexNeverRecordedLines(home: string, install: ManagedInstall, agents: readonly CodingAgentState[]): string[] {
-  if (install === "gone" || !agents.some(agent => agent.id === "codex" && agent.connected)) return [];
+function neverRecordedLines(home: string, install: ManagedInstall, agents: readonly CodingAgentState[]): string[] {
+  const connected = agents.filter(agent => agent.connected);
+  if (install === "gone" || connected.length === 0) return [];
   const databasePath = join(home, RERAIL_DATABASE_FILE);
-  if (hostSessionRecorded(databasePath, "codex") !== false || startedRepositories(databasePath).length === 0) return [];
-  return [CODEX_NEVER_RECORDED];
+  const recorded = hostsWithSessions(databasePath, connected.map(agent => agent.id));
+  if (recorded === undefined) return [];
+  const missing = connected.filter(agent => !recorded.has(agent.id));
+  if (missing.length === 0 || startedRepositories(databasePath).length === 0) return [];
+  return [
+    `Rerail has recorded no session yet from ${andList(missing.map(agent => agent.name))}, though Rerail is on in a repo. `
+      + `To have ${missing.length === 1 ? "it" : "each"} run Rerail:`,
+    ...missing.map(agent => `  ${agent.name}: ${RUN_RERAIL_STEP[agent.id]}`),
+  ];
 }
 
-/** What `codexNeverRecordedLines` says: the likely cause, and what to do, since Rerail cannot see which it is. */
-const CODEX_NEVER_RECORDED = "Rerail has recorded no Codex session yet. Codex runs Rerail's hooks only once you trust them: "
-  + "open Codex, run /hooks, trust Rerail's hooks, then start a new session in a repo where Rerail is on.";
+/**
+ * What makes each coding agent run Rerail, as `neverRecordedLines` gives it: a step, not a diagnosis, since Rerail
+ * cannot see why an agent never ran it. Codex's app keeps hook trust under Settings > Hooks, its CLI under `/hooks`.
+ */
+const RUN_RERAIL_STEP: Readonly<Record<RerailHost, string>> = {
+  "claude-code": "start a new session in a repo where Rerail is on. Claude Code loads hooks as a session starts; /hooks lists them.",
+  codex: "trust Rerail's hooks (run /hooks in the Codex CLI; in the Codex app, open Settings > Hooks), then start a new session in a repo where Rerail is on.",
+  cursor: "restart Cursor, then open a repo where Rerail is on.",
+  omp: "start a new session in a repo where Rerail is on. OMP loads Rerail's extension as a session starts.",
+  pi: "start a new session in a repo where Rerail is on. Pi loads Rerail's extension as a session starts.",
+};
 
 /**
  * Claude Code's registration naming Rerail scripts that are missing, with the step that brings them back. `install
@@ -932,17 +950,21 @@ function startOptions(
 
 /**
  * `rerail state`: started, stopped or not-set-up for the checkout, for callers that cannot open SQLite (OMP runs on
- * Bun). `--database` names the database file when a caller configured one other than the home's default.
+ * Bun). With `--set-up`, whether its repository is set up (`set-up` or `not-set-up`); with `--never-started`, whether
+ * nobody ever started, stopped or set up Rerail in this Git checkout (`never-started`, else `not-never-started`, also
+ * where the database cannot be read), which OMP's session-start note asks. `--database` names the database file when a
+ * caller configured one other than the home's default. It reads only, and starts nothing.
  */
-/** `rerail state`: this checkout's start state; with `--set-up`, whether its repository is set up (`set-up` or `not-set-up`). */
 function runStateCommand(args: readonly string[]): number {
-  const { flags, options } = parseArguments(args, { flags: ["--set-up"], options: ["--repo", "--database"] }, argument => `Unknown state option: ${argument}\n\n${usage()}`);
+  const { flags, options } = parseArguments(args, { flags: ["--set-up", "--never-started"], options: ["--repo", "--database"] }, argument => `Unknown state option: ${argument}\n\n${usage()}`);
   const databasePath = options.get("--database");
   const database = databasePath === undefined ? undefined : resolve(databasePath);
   const workspace = resolve(options.get("--repo") ?? process.cwd());
-  const answer = flags.has("--set-up")
-    ? (workspaceSetUp(workspace, database) ? "set-up" : "not-set-up")
-    : workspaceStartState(workspace, database);
+  const answer = flags.has("--never-started")
+    ? (rerailNeverStartedHere(workspace, database) ? "never-started" : "not-never-started")
+    : flags.has("--set-up")
+      ? (workspaceSetUp(workspace, database) ? "set-up" : "not-set-up")
+      : workspaceStartState(workspace, database);
   process.stdout.write(`${answer}\n`);
   return 0;
 }

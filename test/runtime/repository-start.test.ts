@@ -4,7 +4,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   defaultRerailDatabasePath,
   openRerailDatabase,
@@ -25,6 +25,7 @@ import {
   sessionNoteRules,
   startStateReader,
   stopRerail,
+  workspaceNeverStarted,
   workspaceSetUp,
   workspaceStartState,
   type RepositorySetupIo,
@@ -73,6 +74,16 @@ function writeFiles(root: string, files: Record<string, string>): void {
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(join(root, path, ".."), { recursive: true });
     writeFileSync(join(root, path), content);
+  }
+}
+
+/** Every checkout Rerail recorded, as its row stores whether it runs and whether a person accepted it. */
+function recordedCheckouts(databasePath: string): { started: number | null; accepted: number }[] {
+  const raw = new Database(databasePath, { readonly: true });
+  try {
+    return raw.prepare("SELECT started, accepted FROM checkouts ORDER BY checkout_path").all() as { started: number | null; accepted: number }[];
+  } finally {
+    raw.close();
   }
 }
 
@@ -403,12 +414,61 @@ describe("repository start state", () => {
     expect(workspaceSetUp(checkout, databasePath)).toBe(true);
   });
 
-  it("says there is nothing to stop where Rerail never recorded the checkout, naming the command for the lane", async () => {
+  it("records a stop in a Git checkout Rerail never started in, so the off note goes quiet there, naming the command for the lane", async () => {
     const root = await temporary("rerail-stop-never-");
     const checkout = gitRepository(join(root, "landing-page"));
+    const databasePath = join(root, "rerail.sqlite");
+    expect(workspaceNeverStarted(repositoryIdentityLocation(checkout), databasePath)).toBe(true);
     const io = recorder("terminal");
-    expect(stopRerail(checkout, io, { databasePath: join(root, "rerail.sqlite") })).toBe("stopped");
-    expect(io.lines).toEqual(["○ Rerail has not been started in landing-page, so there is nothing to stop. Start it with rerail start."]);
+    expect(stopRerail(checkout, io, { databasePath })).toBe("stopped");
+    expect(io.lines).toEqual(["○ Rerail stays off in landing-page and won't mention it again. Start it with rerail start."]);
+    expect(workspaceNeverStarted(repositoryIdentityLocation(checkout), databasePath)).toBe(false);
+    expect(workspaceStartState(checkout, databasePath)).toBe("stopped");
+    expect(workspaceSetUp(checkout, databasePath)).toBe(false);
+    expect(recordedCheckouts(databasePath)).toEqual([{ started: 0, accepted: 1 }]);
+
+    // Codex's `$rerail-stop` runs it too: its reply names Codex's sigil, and a stop again is an ordinary one.
+    const other = gitRepository(join(root, "export-api"));
+    const codex = recorder("agent");
+    stopRerail(other, codex, { databasePath, session: { host: "codex", sessionId: "t1" } });
+    expect(codex.lines).toEqual(["○ Rerail stays off in export-api and won't mention it again. Start it with $rerail-start."]);
+    const again = recorder("terminal");
+    stopRerail(checkout, again, { databasePath });
+    expect(again.lines.join("\n")).toMatch(/^○ Rerail is stopped in landing-page\. No rules run here, and nothing is logged\.\n/);
+  });
+
+  it("records nothing where it says there is nothing to stop: a folder outside Git, or the home folder", async () => {
+    const root = await temporary("rerail-stop-nowhere-");
+    const databasePath = join(root, "rerail.sqlite");
+    const plain = join(root, "notes");
+    mkdirSync(plain);
+    const io = recorder("terminal");
+    expect(stopRerail(plain, io, { databasePath })).toBe("stopped");
+    expect(io.lines).toEqual(["○ Rerail has not been started in notes, so there is nothing to stop. Start it with rerail start."]);
+    expect(recordedCheckouts(databasePath)).toEqual([]);
+
+    // A home folder kept in Git (dotfiles) is still no repository Rerail starts in.
+    const home = gitRepository(join(root, "me"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    try {
+      const atHome = recorder("terminal");
+      stopRerail(home, atHome, { databasePath });
+      expect(atHome.lines).toEqual(["○ Rerail has not been started in me, so there is nothing to stop. Start it with rerail start."]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(recordedCheckouts(databasePath)).toEqual([]);
+  });
+
+  it("starts a checkout whose never-started stop was recorded, setting its repository up first", async () => {
+    const root = await temporary("rerail-stop-then-start-");
+    const checkout = gitRepository(join(root, "landing-page"));
+    const databasePath = join(root, "rerail.sqlite");
+    stopRerail(checkout, recorder("terminal"), { databasePath });
+    expect(await startRerail(checkout, recorder(), answered(databasePath, "pick-myself"))).toMatchObject({ setUpRan: true, previous: "stopped" });
+    expect(workspaceStartState(checkout, databasePath)).toBe("started");
+    expect(isRerailStarted(checkout, databasePath)).toBe(true);
   });
 
   it("names a worktree whose main checkout was deleted by its own folder, as Git no longer names its repository", async () => {

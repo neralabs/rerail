@@ -1,11 +1,11 @@
 import { hookText } from "../../engine/adapter-contract.js";
 import { handleCodexEvent, supportsCodexHook } from "./codex-hook-adapter.js";
 import { serveHook, serveHookEntry, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
+import { offHereNote } from "../../harness/off-here.js";
 import {
   answerAutostartOff,
   DaemonUnreachableError,
   hookRerailStarted,
-  rerailNeverStartedHere,
   runHostHook,
   withDaemonDeadline,
   type HookOptions,
@@ -23,16 +23,10 @@ const { required: requiredText } = hookText("Codex");
 export const CODEX_NOT_RUNNING = "Rerail ✕ not running · start it with: rerail daemon start";
 
 /**
- * Codex has no footer, and in a repository where Rerail was never started its hooks record nothing, so a session that
- * starts there would show no sign of Rerail at all, though the person installed it to run there. That start says once
- * that it is off and how to turn it on (`rerailNeverStartedHere`); a repository the person stopped stays silent.
- */
-export const CODEX_OFF_HERE = "Rerail ○ off in this repo · type $rerail-start to turn it on here";
-
-/**
  * A session that starts with no daemon says so in that line: as in Claude Code, why and that nothing is recorded until
  * one it may use runs where `RERAIL_AUTOSTART` kept one from starting or being replaced (`answerAutostartOff`), else
- * `CODEX_NOT_RUNNING`. One that starts where Rerail was never started says `CODEX_OFF_HERE`.
+ * `CODEX_NOT_RUNNING`. Codex has no footer, so one that starts where Rerail was never started says there that it is off
+ * (`offHereNote`); every later hook stays silent.
  */
 export async function runCodexHook(input: HookInput, options: HookOptions = {}): Promise<HookOutput> {
   if (!supportsCodexHook(input)) return {};
@@ -41,7 +35,8 @@ export async function runCodexHook(input: HookInput, options: HookOptions = {}):
   const event = requiredText(input, "hook_event_name");
   const startsSession = event === "SessionStart";
   if (!await hookRerailStarted("codex", workspace, options.databasePath)) {
-    return startsSession && rerailNeverStartedHere(workspace, options.databasePath) ? { systemMessage: CODEX_OFF_HERE } : {};
+    const note = startsSession ? offHereNote("codex", workspace, options.databasePath) : undefined;
+    return note === undefined ? {} : { systemMessage: note };
   }
   try {
     return await runHostHook("codex", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot) =>

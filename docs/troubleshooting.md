@@ -538,15 +538,18 @@ Problems connecting Rerail to its five supported coding agents, or with an agent
 
 Codex runs only hooks you have trusted. Run `/hooks` in Codex, trust Rerail's hooks, then start a new session.
 
-`rerail status` says so while Codex is connected and Rerail is on in a repo, yet Rerail has never recorded a Codex
-session. It goes by Rerail's own records only and does not read Codex's settings, so it cannot tell an untrusted hook
-from a Codex you have not used yet in such a repo; it prints:
+`rerail status` names each connected coding agent Rerail has never recorded a session of, while Rerail is on in a
+repo, with the step that makes it run Rerail. It goes by Rerail's own records only and does not read the agents'
+settings, so it cannot tell an untrusted hook from an agent you have not used yet in such a repo. With Codex and Cursor
+connected and neither recorded yet, it prints:
 
 ```text
-Rerail has recorded no Codex session yet. Codex runs Rerail's hooks only once you trust them: open Codex, run /hooks, trust Rerail's hooks, then start a new session in a repo where Rerail is on.
+Rerail has recorded no session yet from Codex and Cursor, though Rerail is on in a repo. To have each run Rerail:
+  Codex: trust Rerail's hooks (run /hooks in the Codex CLI; in the Codex app, open Settings > Hooks), then start a new session in a repo where Rerail is on.
+  Cursor: restart Cursor, then open a repo where Rerail is on.
 ```
 
-The line goes away with the first Codex session Rerail records.
+An agent leaves the line with its first session Rerail records.
 
 <details>
 <summary>Set-up's hint, skills, and Windows</summary>
@@ -667,13 +670,17 @@ After moving `RERAIL_HOME` or Node, run `rerail setup` again so the entries name
 ### A session open before set-up shows nothing
 
 Agents load hooks and commands when a session starts. Open a new session after set-up, `rerail install`,
-`rerail update` and `rerail install --remove`.
+`rerail update` and `rerail install --remove`. Until an agent's first session reaches Rerail, `rerail status` names it
+with the step that makes it run Rerail ([Codex: nothing happens](#codex-nothing-happens)).
 
-### Codex: `Rerail ○ off in this repo · type $rerail-start to turn it on here`
+### `Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note`
 
-A Codex session started in a Git repository where Rerail was never started or set up says this once, at its start;
-until then its hooks record nothing there. Type `$rerail-start` in the session to turn Rerail on in that repository.
-A repository you stopped Rerail in, a folder outside Git and your home folder stay silent.
+A session started in a Git repository where Rerail was never started, stopped or set up says this once, at its start;
+until then nothing is recorded there. Codex writes the commands `$rerail-start` and `$rerail-stop`. Claude Code and
+Codex show the line themselves, OMP and Pi show it as a note, and Cursor, which shows the person nothing from a hook,
+asks the model to begin its first reply with it. Type `/rerail-start` to turn Rerail on in that repository, or
+`/rerail-stop` to keep it off and stop the note. A repository you stopped Rerail in, a folder outside Git and your home
+folder stay silent.
 
 ### `Rerail recorded … for another clone than its clone id file names now`
 

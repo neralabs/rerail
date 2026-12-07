@@ -5,8 +5,8 @@ import type { CallEffect } from "../../../src/engine/index.js";
 import { type AdapterDelivery, conflictNote, type RerailEventLoop, sessionStartNote } from "../../../src/engine/index.js";
 import { codexCallEffect, codexHookEvents, codexToolName } from "../../../src/hosts/codex/codex-event-adapter.js";
 import { codexHookOutput, handleCodexEvent } from "../../../src/hosts/codex/codex-hook-adapter.js";
-import { CODEX_OFF_HERE, runCodexHook } from "../../../src/hosts/codex/codex-hook.js";
-import { bindSteerReceipt, hostShell, withSessionLock, type HookInput, type HookOptions } from "../../../src/harness/index.js";
+import { runCodexHook } from "../../../src/hosts/codex/codex-hook.js";
+import { bindSteerReceipt, hostShell, offHereLine, withSessionLock, type HookInput, type HookOptions } from "../../../src/harness/index.js";
 import { dashboardOrigin, presentedSessionNoteRules } from "../../../src/presentation/index.js";
 import { answering, countingDaemon, hookOptions, scriptedLoop, serveText, temporaryDirectories, sessionDatabaseQuery, eventRows } from "../../support/hook-events.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
@@ -87,14 +87,14 @@ describe("Codex one-shot hook", () => {
     const common = { session_id: "codex-session", cwd: nested };
     const start = { ...common, hook_event_name: "SessionStart", source: "startup" };
 
-    expect(await runCodexHook(start, hookOptions(root))).toEqual({ systemMessage: "Rerail ○ off in this repo · type $rerail-start to turn it on here" });
+    expect(await runCodexHook(start, hookOptions(root))).toEqual({ systemMessage: "Rerail ○ off in this repo · $rerail-start turns it on · $rerail-stop hides this note" });
     await expect(readFile(databasePath!)).rejects.toMatchObject({ code: "ENOENT" });
     // Only the start says it: every later hook of the session stays silent.
     expect(await runCodexHook({ ...common, hook_event_name: "UserPromptSubmit", turn_id: "t1", prompt: "Refactor auth" }, hookOptions(root))).toEqual({});
 
     // Another repository started in the same database leaves this one never started.
     startTestRepository(gitRepository(join(root, "acme-web")), databasePath);
-    expect(await runCodexHook(start, hookOptions(root))).toEqual({ systemMessage: CODEX_OFF_HERE });
+    expect(await runCodexHook(start, hookOptions(root))).toEqual({ systemMessage: offHereLine("codex") });
     expect(sessionDatabaseQuery(root, "SELECT session_id FROM sessions")).toEqual([]);
   });
 

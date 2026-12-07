@@ -1,1 +1,0 @@
-A Codex session started in a Git repository where Rerail was never started now says `Rerail ○ off in this repo · type $rerail-start to turn it on here` once, instead of showing nothing. A repository you stopped Rerail in, a folder outside Git and your home folder stay silent.
