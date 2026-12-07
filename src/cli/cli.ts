@@ -57,7 +57,6 @@ import {
   NOT_HOME_DAEMON_NOTE,
   olderDaemonMessage,
   olderDaemonReplacedMessage,
-  openDashboard,
   openDashboardFromCommand,
   startDaemon,
   startingDaemonNoticeTo,
@@ -782,7 +781,7 @@ function summaryCounts({ presentation, repositoryState }: RerailSummaryRead, cwd
 async function openSessionPage({ presentation, rulesUrl }: RerailSummaryRead, cwd: string): Promise<number> {
   const page = presentation?.url ?? rulesUrl ?? (await readRulesDashboard({ cwd })).url;
   if (page === null) return 3;
-  reportOpening({ opening: await openDashboard(page) }, page);
+  reportOpening(await openDashboardFromCommand(page, process.stdout), page);
   return 0;
 }
 
