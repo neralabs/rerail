@@ -75,7 +75,7 @@ UKL_INLINE bool state_serves(DT t, uint32_t head, uint64_t cols, uint32_t n) {
 UKL_INLINE bool layer_kept(Layer l, uint32_t c, UKL_PRIVATE uint32_t* at, UKL_PRIVATE uint32_t* end) {
     if (l.delta) return false;
     uint32_t len = span_len(l.rows, REL_SKETCHES_AT);
-    if (len == 0u || 8u * (c + 1u) > len) return false;
+    if (len == 0u || c >= len / 8u) return false;
     // The directory of `RelSpan<u8>`s, its offset in bytes (a span's unit its element's alignment).
     uint32_t e = span_at(l.rows, REL_SKETCHES_AT, 1u) + 8u * c;
     uint32_t n = span_len(l.rows, e);

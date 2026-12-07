@@ -553,9 +553,12 @@ UKL_INLINE bool reach(UKL_GLOBAL uint32_t* meter, uint32_t k, uint64_t end) {
 UKL_INLINE uint32_t claim(UKL_GLOBAL uint32_t* meter, uint32_t k, uint32_t bytes, uint32_t align) {
     UKL_GLOBAL uint32_t* front = &meter[2u * MAX_SLOTS + k];
     for (uint32_t at = *front;;) {
-        uint32_t start = (at + align - 1u) & ~(align - 1u);
-        if (!reach(meter, k, (uint64_t)start + bytes)) return NONE;
-        uint32_t was = ukl_atomic_cas(front, at, start + bytes);
+        // Compute alignment in uint64_t so `at` near `0xFFFFFFFFu` cannot wrap `start` back to 0.
+        uint64_t start64 = ((uint64_t)at + (uint64_t)(align - 1u)) & ~(uint64_t)(align - 1u);
+        uint64_t end64 = start64 + (uint64_t)bytes;
+        if (end64 > (uint64_t)RERAIL_MAX_BLOCK_BYTES || !reach(meter, k, end64)) return NONE;
+        uint32_t start = (uint32_t)start64;
+        uint32_t was = ukl_atomic_cas(front, at, (uint32_t)end64);
         if (was == at) return start;
         at = was;
     }

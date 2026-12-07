@@ -17,6 +17,25 @@
 #include <ukl/backend.h>
 #include <ukl/clif.h>
 
+// Compile-time 32-bit single-block mode (1 by default; 0 under `--features blocks-64bit`).
+// In 32-bit mode every single block is capped at `RERAIL_MAX_BLOCK_BYTES` (`4 GiB - 2 MiB`),
+// giving a static proof that any valid byte offset `<= RERAIL_MAX_BLOCK_BYTES` and any
+// power-of-two alignment roundup `<= 2 MiB` fits strictly in `uint32_t`.
+#ifndef RERAIL_BLOCKS_32BIT
+#define RERAIL_BLOCKS_32BIT 1
+#endif
+#if RERAIL_BLOCKS_32BIT
+#define RERAIL_MAX_BLOCK_BYTES 0xFFE00000u
+UKL_STATIC_ASSERT((uint64_t)RERAIL_MAX_BLOCK_BYTES + 0x1FFFFFul <= (uint64_t)0xFFFFFFFFu, "32-bit block cap alignment headroom");
+UKL_STATIC_ASSERT((RERAIL_MAX_BLOCK_BYTES & 0x3FFFu) == 0u, "32-bit block cap is 16 KiB aligned");
+#else
+#define RERAIL_MAX_BLOCK_BYTES 0x7FFFFFFFFFE00000ul
+#endif
+
+// Overflow-proof address-generation helpers shared across UKL headers.
+UKL_INLINE uint32_t ukl_mid_u32(uint32_t lo, uint32_t hi) { return lo + ((hi - lo) >> 1); }
+UKL_INLINE bool ukl_add_fits_u32(uint32_t base, uint32_t delta, uint32_t limit) { return base <= limit && delta <= limit - base; }
+
 // The most blocks a launch binds: Metal gives a kernel 31 buffer indices, and `join_run` binds nine of its own and its
 // parameters' besides these and `blkd`.
 #define UKL_BLOCK_SLOTS 20u

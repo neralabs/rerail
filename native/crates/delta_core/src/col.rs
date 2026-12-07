@@ -68,7 +68,8 @@ pub fn read(words: &[u64], i: usize, bits: u32) -> u64 {
     if bits == 0 {
         return 0;
     }
-    let bit = i * bits as usize;
+    assert!(bits <= 64, "IntCol::read bits {bits} > 64");
+    let bit = i.checked_mul(bits as usize).expect("IntCol::read bit offset overflow");
     let (w, sh) = (bit >> 6, bit & 63);
     let two = words[w] as u128 | (words[w + 1] as u128) << 64;
     let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
@@ -77,7 +78,10 @@ pub fn read(words: &[u64], i: usize, bits: u32) -> u64 {
 
 /// Words `n` values of `bits` bits take, and the spare one.
 pub fn words(n: usize, bits: u32) -> usize {
-    (n * bits as usize).div_ceil(64) + 1
+    n.checked_mul(bits as usize)
+        .map(|b| b.div_ceil(64))
+        .and_then(|w| w.checked_add(1))
+        .expect("IntCol::words bit length overflow")
 }
 
 impl IntCol {
@@ -109,6 +113,7 @@ impl IntCol {
         match self.tag {
             CONST => out.fill(self.base),
             PACK => {
+                assert!((1..=64).contains(&self.bits), "IntCol PACK bits {} out of range", self.bits);
                 let (d, bits, mask) = (self.data.as_slice(), self.bits, u64::MAX >> (64 - self.bits));
                 if let Some(lo) = contiguous(at) {
                     unpack(d, lo as usize, bits, mask, self.base, out);
@@ -135,7 +140,10 @@ impl IntCol {
         match self.tag {
             CONST => self.base,
             // PACK takes at least one bit.
-            PACK => self.base.wrapping_add(rd(self.data.as_slice(), i, self.bits, u64::MAX >> (64 - self.bits)) as i64),
+            PACK => {
+                assert!((1..=64).contains(&self.bits), "IntCol PACK bits {} out of range", self.bits);
+                self.base.wrapping_add(rd(self.data.as_slice(), i, self.bits, u64::MAX >> (64 - self.bits)) as i64)
+            }
             _ => self.get_coded(i),
         }
     }
@@ -155,7 +163,10 @@ impl IntCol {
         census::note(census::Read::Sealed(self, census::RANGE, out.len()));
         match self.tag {
             CONST => out.fill(self.base),
-            PACK => unpack(self.data.as_slice(), lo, self.bits, u64::MAX >> (64 - self.bits), self.base, out),
+            PACK => {
+                assert!((1..=64).contains(&self.bits), "IntCol PACK bits {} out of range", self.bits);
+                unpack(self.data.as_slice(), lo, self.bits, u64::MAX >> (64 - self.bits), self.base, out)
+            }
             _ => self.dec().fill(lo, out),
         }
     }
@@ -165,7 +176,10 @@ impl IntCol {
     fn get_any(&self, i: usize) -> i64 {
         match self.tag {
             CONST => self.base,
-            PACK => self.base.wrapping_add(rd(self.data.as_slice(), i, self.bits, u64::MAX >> (64 - self.bits)) as i64),
+            PACK => {
+                assert!((1..=64).contains(&self.bits), "IntCol PACK bits {} out of range", self.bits);
+                self.base.wrapping_add(rd(self.data.as_slice(), i, self.bits, u64::MAX >> (64 - self.bits)) as i64)
+            }
             // The last run starting at or before `i` (run 0 starts at 0), read from the descriptor: a search of a
             // fixed number of halvings, each step's choice a select, not a branch (as a branch, each step's side was
             // the data's: half mispredicted). A column read at random has few runs (`RUNS_FOR_READS`).
@@ -342,11 +356,19 @@ pub mod census {
 /// Value `i` of `bits` bits (`mask` its mask, `bits > 0`) from packed words: two loads and two shifts, no branch.
 #[inline(always)]
 pub fn rd(words: &[u64], i: usize, bits: u32, mask: u64) -> u64 {
-    let bit = i * bits as usize;
+    let bit = if crate::TRUST_MAPPED {
+        i * bits as usize
+    } else {
+        i.checked_mul(bits as usize).expect("IntCol::rd bit offset overflow")
+    };
     let (w, sh) = (bit >> 6, (bit & 63) as u32);
-    debug_assert!(w + 1 < words.len());
-    // SAFETY: a column's words end with a spare one (`words`), so `w + 1` is in bounds for every value it holds.
-    let (a, b) = unsafe { (*words.get_unchecked(w), *words.get_unchecked(w + 1)) };
+    let (a, b) = if crate::TRUST_MAPPED {
+        debug_assert!(w + 1 < words.len());
+        // SAFETY: `trust-mapped` enabled; column's words end with a spare one.
+        unsafe { (*words.get_unchecked(w), *words.get_unchecked(w + 1)) }
+    } else {
+        (words[w], words[w + 1])
+    };
     // `b << 1 << (63 - sh)` is `b << (64 - sh)` without a shift by 64 when `sh` is 0.
     ((a >> sh) | ((b << 1) << (63 - sh))) & mask
 }
@@ -355,16 +377,22 @@ pub fn rd(words: &[u64], i: usize, bits: u32, mask: u64) -> u64 {
 #[inline(always)]
 pub fn rd_bit(words: &[u64], bit: usize, mask: u64) -> u64 {
     let (w, sh) = (bit >> 6, (bit & 63) as u32);
-    debug_assert!(w + 1 < words.len());
-    // SAFETY: `GROUPS`' words end with two spare ones, so a read at its last bit (a group of width 0 there) is in
-    // bounds; its entries' words end with the spare one `words` gives.
-    let (a, b) = unsafe { (*words.get_unchecked(w), *words.get_unchecked(w + 1)) };
+    let (a, b) = if crate::TRUST_MAPPED {
+        debug_assert!(w + 1 < words.len());
+        // SAFETY: `trust-mapped` enabled; `GROUPS`' words end with spare words.
+        unsafe { (*words.get_unchecked(w), *words.get_unchecked(w + 1)) }
+    } else {
+        (words[w], words[w + 1])
+    };
     ((a >> sh) | ((b << 1) << (63 - sh))) & mask
 }
 
 /// The mask of `w` bits, `w` up to 64: no branch.
 #[inline(always)]
 pub fn mask_of(w: u32) -> u64 {
+    if !crate::TRUST_MAPPED {
+        assert!(w <= 64, "IntCol mask_of width {w} > 64");
+    }
     ((1u128 << w) - 1) as u64
 }
 
@@ -478,7 +506,15 @@ impl<'a> Dec<'a> {
     /// An encoding resolved for reads from its fields and its words.
     #[inline]
     pub fn of(f: Fields, data: &'a [u64], runs: &'a [u64]) -> Dec<'a> {
-        let mask = |b: u32| if b == 0 { 0 } else if b == 64 { u64::MAX } else { (1u64 << b) - 1 };
+        let mask = |b: u32| {
+            assert!(b <= 64, "IntCol::Dec bit width {b} > 64");
+            if b == 0 { 0 } else if b == 64 { u64::MAX } else { (1u64 << b) - 1 }
+        };
+        let entries = if f.tag == GROUPS {
+            words(f.nruns, f.bits).checked_mul(64).expect("IntCol::Dec entries bit offset overflow")
+        } else {
+            0
+        };
         Dec {
             tag: f.tag,
             bits: f.bits,
@@ -487,7 +523,7 @@ impl<'a> Dec<'a> {
             rmask: mask(f.rbits),
             n: f.n,
             nruns: f.nruns,
-            entries: if f.tag == GROUPS { words(f.nruns, f.bits) * 64 } else { 0 },
+            entries,
             base: f.base,
             slope: f.slope,
             rmin: f.rmin,

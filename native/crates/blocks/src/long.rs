@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 /// Address space a thread's long room reserves (nothing resident until written): 4 GiB, as a stack's
 /// (`scratch::ANON`).
 #[cfg(any(unix, windows))]
-const RESERVE: usize = 1 << 32;
+const RESERVE: usize = if crate::BLOCKS_32BIT { crate::MAX_BLOCK_BYTES } else { 1 << 32 };
 #[cfg(not(any(unix, windows)))]
 const RESERVE: usize = 256 << 20;
 /// A run's bytes: four pages, every slot of one class.

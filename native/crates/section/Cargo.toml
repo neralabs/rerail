@@ -5,6 +5,12 @@ edition = "2024"
 publish = false
 description = "Sections: a tree of plan or analysis values encoded once into words in a block, and read in place through its archived view (decision 0628 §4)."
 
+[features]
+# Compile-time trust boundary opt-in (off by default: sections are untrusted until validated).
+trust-mapped = []
+# Compile-time opt-in to > 4 GiB single blocks (off by default: 32-bit block sizes and offsets).
+blocks-64bit = []
+
 [dependencies]
 rerail-section-derive = { path = "../section_derive" }
 rerail-vector = { path = "../vector" }

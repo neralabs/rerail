@@ -549,3 +549,50 @@ class BackgroundFuzzerTest(unittest.TestCase):
             states = [row[0] for row in db.execute("SELECT state FROM attempts").fetchall()]
             db.close()
             self.assertEqual(states, ["paused"])
+
+    def test_fuzz_mapped_cli_defaults_to_mapped_targets_and_16k_max_len(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "state"
+            driver = root / "fake_mapped_fuzzer"
+            driver.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "out = Path(os.environ['RERAIL_FUZZ_FINDINGS'])\n"
+                "out.mkdir(parents=True, exist_ok=True)\n"
+                "(out / 'summary.json').write_text(json.dumps({'callbacks': 4, 'differences': 0}))\n"
+                "print('#4 DONE cov: 9 ft: 12 corp: 1/4b', flush=True)\n"
+            )
+            driver.chmod(0o755)
+            cli = Path(__file__).resolve().parents[1] / "fuzz-mapped"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(cli),
+                    "run",
+                    "--state",
+                    str(state_dir),
+                    "--binary",
+                    str(driver),
+                    "--workers",
+                    "1",
+                    "--turn-seconds",
+                    "1",
+                    "--max-seconds",
+                    "0.4",
+                    "--json-events",
+                ],
+                text=True,
+                capture_output=True,
+                timeout=10.0,
+            )
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+            db = sqlite3.connect(state_dir / "campaign.sqlite3")
+            cfg = json.loads(db.execute("SELECT config FROM settings WHERE id=1").fetchone()[0])
+            db.close()
+            self.assertEqual(
+                cfg["targets"],
+                ["mapped-tape-f17p", "mapped-tape-f17l", "mapped-tape-f17", "mapped-tape-f16", "mapped-tape-f16z", "mapped-aux-newlines", "mapped-blocks"],
+            )
+            self.assertEqual(cfg["max_len"], 16384)

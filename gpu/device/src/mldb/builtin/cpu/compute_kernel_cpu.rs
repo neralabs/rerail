@@ -336,13 +336,16 @@ impl CpuComputeFunctionLibrary {
         let lib = match crate::store::path("cpu", &k, LIB_EXTENSION) {
             Some(p) => p,
             None => {
+                #[cfg(unix)]
+                let dir = std::env::temp_dir().join(format!("rerail-ukl-cpu-{}", unsafe { libc::geteuid() }));
+                #[cfg(not(unix))]
                 let dir = std::env::temp_dir().join("rerail-ukl-cpu");
-                std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                crate::store::ensure_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 dir.join(format!("{k}.{LIB_EXTENSION}"))
             }
         };
         let dir = lib.parent().expect("a library's directory").to_path_buf();
-        let kept = lib.exists();
+        let kept = crate::store::is_safe_cached_file(&lib);
         if kept {
             match open_library(&lib) {
                 Ok(opened) => {

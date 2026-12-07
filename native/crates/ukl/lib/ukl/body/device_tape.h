@@ -34,11 +34,11 @@ UKL_INLINE TapeBatch tape_batch(UklBlocks8 b,UKL_GLOBAL const DocView* docs,uint
 typedef struct TapeDoc{UKL_GLOBAL const uint8_t* t;UKL_GLOBAL const uint8_t* zc;DocView d;} TapeDoc;
 // Document `d`'s first byte, resolved against the blocks the launch bound: the one lookup of its block. A kernel
 // whose phases part a function by barriers keeps a document as this and its view (`phase_parents`).
-UKL_INLINE UKL_GLOBAL const uint8_t* tape_doc_at(TapeBlocks chunk,DocView d){return (UKL_GLOBAL const uint8_t*)ukl_block8_in(&chunk->b,d.at_high)+d.at;}
+UKL_INLINE UKL_GLOBAL const uint8_t* tape_doc_at(TapeBlocks chunk,DocView d){UKL_GLOBAL const uint8_t* b=(UKL_GLOBAL const uint8_t*)ukl_block8_in(&chunk->b,d.at_high);return b!=(UKL_GLOBAL const uint8_t*)0?b+d.at:b;}
 // Document `d` of the batch, resolved (`tape_doc_at`).
 UKL_INLINE TapeDoc tape_doc(TapeBlocks chunk,DocView d){TapeDoc x;x.t=tape_doc_at(chunk,d);x.zc=chunk->zc;x.d=d;return x;}
 // The document of a batch's global node `node`, of `count` views in node order: its number, and its view.
-UKL_INLINE uint32_t doc_index(UKL_GLOBAL const DocView* docs,uint32_t count,uint32_t node){uint32_t first=0u,last=count;while(last-first>1u){uint32_t middle=(first+last)/2u;if(docs[middle].node_base<=node)first=middle;else last=middle;}return first;}
+UKL_INLINE uint32_t doc_index(UKL_GLOBAL const DocView* docs,uint32_t count,uint32_t node){uint32_t first=0u,last=count;while(last-first>1u){uint32_t middle=first+((last-first)>>1);if(docs[middle].node_base<=node)first=middle;else last=middle;}return first;}
 UKL_INLINE DocView doc_of(UKL_GLOBAL const DocView* docs,uint32_t count,uint32_t node){return docs[doc_index(docs,count,node)];}
 
 // ---- the reads (decision 0310): `<ukl/reads/tape.h>`, the tape's reads in CLIF written by hand (0524), which the CPU's
@@ -48,12 +48,12 @@ UKL_SHARED uint32_t tape_size(TapeDoc t,uint32_t i){return clif_tape_size(t.t,TA
 // The node's code's number in its document's (format 16: its language's) table.
 UKL_SHARED uint32_t tape_number(TapeDoc t,uint32_t i){return clif_tape_number(t.t,TAPE_VIEW(t),t.zc,i);}
 // The node's code: its language's table, its slab's: `codes` from the document, modulo 2^32 (an i32), so a table before the document is reached too (decision 0336 §7).
-UKL_SHARED UKL_GLOBAL const DeviceCode* tape_code(TapeDoc t,uint32_t i){return ((UKL_GLOBAL const DeviceCode*)(t.t+(int32_t)t.d.codes))+tape_number(t,i);}
+UKL_SHARED UKL_GLOBAL const DeviceCode* tape_code(TapeDoc t,uint32_t i){uint32_t n=tape_number(t,i);if(t.d.code_count!=0u&&n>=t.d.code_count)n=0u;return ((UKL_GLOBAL const DeviceCode*)(t.t+(int32_t)t.d.codes))+n;}
 UKL_SHARED uint32_t tape_kind(TapeDoc t,uint32_t i){return tape_code(t,i)->kind;}
 UKL_SHARED uint32_t tape_field(TapeDoc t,uint32_t i){return tape_code(t,i)->field;}
 UKL_SHARED uint32_t tape_flags(TapeDoc t,uint32_t i){return tape_code(t,i)->flags;}
 UKL_SHARED bool tape_named(TapeDoc t,uint32_t i){return (tape_flags(t,i)&1u)!=0u;}
-UKL_SHARED bool tape_has_class(TapeDoc t,uint32_t i,uint32_t kind){UKL_GLOBAL const DeviceCode* c=tape_code(t,i);for(uint32_t k=0u;k<c->classCount;k++){if(c->classes[k]==kind)return true;if(c->classes[k]>kind)return false;}return false;}
+UKL_SHARED bool tape_has_class(TapeDoc t,uint32_t i,uint32_t kind){UKL_GLOBAL const DeviceCode* c=tape_code(t,i);uint32_t cc=ukl_min((uint32_t)c->classCount,8u);for(uint32_t k=0u;k<cc;k++){if(c->classes[k]==kind)return true;if(c->classes[k]>kind)return false;}return false;}
 UKL_SHARED uint32_t tape_start(TapeDoc t,uint32_t i){return clif_tape_start(t.t,TAPE_VIEW(t),t.zc,i);}
 UKL_SHARED uint32_t tape_end(TapeDoc t,uint32_t i){return clif_tape_end(t.t,TAPE_VIEW(t),t.zc,i);}
 // The parent: a search back over the siblings' slots.
@@ -72,7 +72,7 @@ UKL_SHARED uint32_t tape_child_count(TapeDoc t,uint32_t i){return clif_tape_chil
 UKL_SHARED uint32_t tape_child(TapeDoc t,uint32_t i,uint32_t k){return clif_tape_child(t.t,TAPE_VIEW(t),t.zc,i,k);}
 // The source's first byte: its own block's base and its offset there, as the tape's. A lookup of its block: a kernel
 // takes it once, where it takes the document (`tape_doc`), not at each byte.
-UKL_INLINE UKL_GLOBAL const uint8_t* tape_source(TapeBlocks s,DocView d){return (UKL_GLOBAL const uint8_t*)ukl_block8_in(&s->b,d.source_high)+d.source;}
+UKL_INLINE UKL_GLOBAL const uint8_t* tape_source(TapeBlocks s,DocView d){UKL_GLOBAL const uint8_t* b=(UKL_GLOBAL const uint8_t*)ukl_block8_in(&s->b,d.source_high);return b!=(UKL_GLOBAL const uint8_t*)0?b+d.source:b;}
 // Lines (decision 0336 §6): the tape's newline index. A byte's line (from 0), and a line's first byte,
 // document-local.
 UKL_SHARED uint32_t tape_line(TapeDoc t,uint32_t at){return clif_tape_line(t.t,TAPE_VIEW(t),t.zc,at);}
@@ -88,15 +88,16 @@ UKL_INLINE uint32_t roots_groups(UKL_GLOBAL const uint32_t* roots){return roots[
 UKL_INLINE uint32_t roots_first_group(UKL_GLOBAL const uint32_t* roots,uint32_t file){return roots[1u+file];}
 UKL_INLINE uint32_t roots_file_groups(UKL_GLOBAL const uint32_t* roots,uint32_t file){return roots[2u+file]-roots[1u+file];}
 // The file holding the batch's group `group`.
-UKL_INLINE uint32_t roots_file(UKL_GLOBAL const uint32_t* roots,uint32_t group){uint32_t low=0u,high=roots[0];while(high-low>1u){uint32_t middle=(low+high)/2u;if(roots[1u+middle]<=group)low=middle;else high=middle;}return low;}
+UKL_INLINE uint32_t roots_file(UKL_GLOBAL const uint32_t* roots,uint32_t group){uint32_t low=0u,high=roots[0];while(high-low>1u){uint32_t middle=low+((high-low)>>1);if(roots[1u+middle]<=group)low=middle;else high=middle;}return low;}
 // Whether a code passes a rule over codes: {kind count or NONE, kinds, test count, tests (op << 16 | argument)}.
 UKL_INLINE bool code_admits(UKL_GLOBAL const uint32_t* rule,UKL_GLOBAL const DeviceCode* code){
  uint32_t kinds=rule[0],at=1u;
  if(kinds!=0xffffffffu){bool found=false;for(uint32_t k=0u;k<kinds;k++)if(rule[1u+k]==code->kind){found=true;break;}if(!found)return false;at+=kinds;}
+ uint32_t cc=ukl_min((uint32_t)code->classCount,8u);
  for(uint32_t k=0u,tests=rule[at];k<tests;k++){
   uint32_t test=rule[at+1u+k],op=test>>16u,arg=test&0xffffu;
   if(op==1u){if(code->kind!=arg)return false;}
-  else{bool found=false;for(uint32_t m=0u;m<code->classCount;m++)if(code->classes[m]==arg){found=true;break;}if(!found)return false;}
+  else{bool found=false;for(uint32_t m=0u;m<cc;m++)if(code->classes[m]==arg){found=true;break;}if(!found)return false;}
  }
  return true;
 }

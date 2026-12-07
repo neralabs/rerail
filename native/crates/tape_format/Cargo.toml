@@ -8,6 +8,9 @@ description = "The engine's tape as bytes: format 16 and its fixed blocks (16z),
 [features]
 # The tests' shared object for reads outside a run (decision 0442).
 test-hooks = ["rerail-clif/test-hooks"]
+# Compile-time trust boundary opt-in (off by default).
+trust-mapped = ["rerail-reads/trust-mapped", "rerail-clif/trust-mapped"]
+blocks-64bit = ["rerail-reads/blocks-64bit", "rerail-clif/blocks-64bit"]
 # The hand-written reference writer of format 16 (`f16::reference`), which the writer's ops are checked against: the
 # tests', and the lab's (decision 0434 §6, R16). No build of the engine turns it on.
 reference = []

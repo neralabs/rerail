@@ -104,10 +104,10 @@ pub fn ukl() -> String {
     s += "UKL_INLINE UKL_GLOBAL const ViewRow* view_rows(UKL_GLOBAL const ViewDir* d) { return (UKL_GLOBAL const ViewRow*)(view_block(d) + d->rows); }\n";
     // The first row of view `k` past row `e`'s documents' rows: the next in the directory's order's (`ViewDir::order`),
     // `end` past the last.
-    s += "UKL_INLINE uint32_t view_rows_end(UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e, uint32_t k, uint32_t end) { uint32_t m = e->at + 1u; return m < d->ndocs ? view_rows(d)[((UKL_GLOBAL const uint32_t*)(view_block(d) + d->order))[m]].rows[k] : end; }\n";
+    s += "UKL_INLINE uint32_t view_rows_end(UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e, uint32_t k, uint32_t end) { uint32_t at = e->at; return (at < d->ndocs && at + 1u < d->ndocs) ? view_rows(d)[((UKL_GLOBAL const uint32_t*)(view_block(d) + d->order))[at + 1u]].rows[k] : end; }\n";
     // A home is a reference (decision 0740): its block's descriptor and its offset from the block's base, resolved
     // against the blocks the launch binds (`T`, `<ukl/blocks.h>`, decision 0749): no table of addresses.
-    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_home(ViewBases T, UKL_GLOBAL const ViewDir* d, uint32_t h, uint64_t at) { uint64_t r = ((UKL_GLOBAL const ViewHome*)(view_block(d) + d->homes))[h].r; return (UKL_GLOBAL const uint8_t*)ukl_ref(T, r) + at; }\n";
+    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_home(ViewBases T, UKL_GLOBAL const ViewDir* d, uint32_t h, uint64_t at) { uint64_t r = ((UKL_GLOBAL const ViewHome*)(view_block(d) + d->homes))[h].r; UKL_GLOBAL const uint8_t* base = (UKL_GLOBAL const uint8_t*)ukl_ref(T, r); return base != (UKL_GLOBAL const uint8_t*)0 ? base + at : base; }\n";
     s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_tape(ViewBases T, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(T, d, e->homes[0], e->tape); }\n";
     // A row's source where it lies, in its own home (its third: `ViewRow::source`), a node's text its span of it
     // (`@rr_node_text_any`, no text made); and its length, its view's.
@@ -157,10 +157,27 @@ impl B<'_, '_> {
     /// The u32 at index `i` of the entry's run at `offset`, widened: the entry's own table (`ViewDoc::names`, the
     /// store's atoms, which the binary's directory cannot hold).
     fn entry_item(&mut self, offset: i32, i: Value) -> Value {
-        let items = self.follow(self.tape, offset);
-        let p = self.item(items, i, 4);
-        let v = self.word_at(I32, p, 0);
-        self.f.ins().uextend(I64, v)
+        if !rerail_reads::TRUST_MAPPED {
+            let len = self.word_at(I64, self.tape, offset + 8);
+            let i64v = self.f.ins().uextend(I64, i);
+            let in_b = self.f.ins().icmp(IntCC::UnsignedLessThan, i64v, len);
+            self.either(
+                I64,
+                in_b,
+                |b| {
+                    let items = b.follow(b.tape, offset);
+                    let p = b.item(items, i, 4);
+                    let v = b.word_at(I32, p, 0);
+                    b.f.ins().uextend(I64, v)
+                },
+                |b| b.c64(0),
+            )
+        } else {
+            let items = self.follow(self.tape, offset);
+            let p = self.item(items, i, 4);
+            let v = self.word_at(I32, p, 0);
+            self.f.ins().uextend(I64, v)
+        }
     }
     /// Numbered node `l`'s id: the document's key, then its low bits, its tape node (`l` itself where ids are local
     /// ids).
@@ -551,8 +568,10 @@ impl B<'_, '_> {
         let more = self.f.ins().icmp(IntCC::UnsignedLessThan, lo, hi);
         self.f.ins().brif(more, body, &[], done, &[lo.into()]);
         self.f.switch_to_block(body);
-        let sum = self.f.ins().iadd(lo, hi);
-        let mid = self.f.ins().ushr_imm(sum, 1);
+        // Overflow-free midpoint `lo + ((hi - lo) >> 1)` (never wraps I32 when `lo + hi >= 2^32`).
+        let diff = self.f.ins().isub(hi, lo);
+        let half = self.f.ins().ushr_imm(diff, 1);
+        let mid = self.f.ins().iadd(lo, half);
         let seg = self.item(segs, mid, 4 * SEGMENT_WORDS);
         let yes = pred(self, seg);
         let past = self.f.ins().iadd_imm(mid, 1);
@@ -568,6 +587,7 @@ impl B<'_, '_> {
         let seg = self.item(segs, i, 4 * SEGMENT_WORDS);
         let (start, end) = (self.word_at(I32, seg, 0), self.word_at(I32, seg, 4));
         let (from, copied) = (self.word_at(I32, seg, 8), self.word_at(I32, seg, 16));
+        let end = self.f.ins().umax(end, start);
         let x = self.f.ins().umax(at_, start);
         let x = self.f.ins().umin(x, end);
         let x = self.f.ins().isub(x, start);
@@ -1539,11 +1559,30 @@ impl B<'_, '_> {
     /// `unit_flag` of the numbered node at tape node `x`.
     fn unit_flag_of(&mut self, x: Value, flag: u8) -> Value {
         let code = self.call_tape("tape_number", &[x]);
-        let items = self.follow(self.tape, at::UNIT_FLAGS);
-        let p = self.item(items, code, 2);
-        let v = self.word_at(I16, p, 0);
-        let v = self.f.ins().band_imm(v, i64::from(flag));
-        self.f.ins().icmp_imm(IntCC::NotEqual, v, 0)
+        if !rerail_reads::TRUST_MAPPED {
+            let len = self.word_at(I64, self.tape, at::UNIT_FLAGS + 8);
+            let code64 = self.f.ins().uextend(I64, code);
+            let in_b = self.f.ins().icmp(IntCC::UnsignedLessThan, code64, len);
+            let v = self.either(
+                I32,
+                in_b,
+                |b| {
+                    let items = b.follow(b.tape, at::UNIT_FLAGS);
+                    let p = b.item(items, code, 2);
+                    let w = b.word_at(I16, p, 0);
+                    let w = b.f.ins().uextend(I32, w);
+                    b.f.ins().band_imm(w, i64::from(flag))
+                },
+                |b| b.c32(0),
+            );
+            self.f.ins().icmp_imm(IntCC::NotEqual, v, 0)
+        } else {
+            let items = self.follow(self.tape, at::UNIT_FLAGS);
+            let p = self.item(items, code, 2);
+            let v = self.word_at(I16, p, 0);
+            let v = self.f.ins().band_imm(v, i64::from(flag));
+            self.f.ins().icmp_imm(IntCC::NotEqual, v, 0)
+        }
     }
     /// The definition numbered node `w` claims (`units::claimed`: a wrapper's first numbered child that is a
     /// definition), or `NO_ROW`.

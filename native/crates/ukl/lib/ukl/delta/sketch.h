@@ -101,8 +101,9 @@ UKL_INLINE int64_t sk_few_remove(Sk w, int64_t v, int64_t n) {
 // -- a page
 
 UKL_INLINE uint32_t sk_page_at(Sk w, int64_t v) {
-    int64_t d = v - w->page_base;
-    return v >= w->page_base && d >= 0 && d < SKETCH_DENSE_WIDTH ? (uint32_t)d : NONE;
+    if (v < w->page_base) return NONE;
+    uint64_t d = (uint64_t)v - (uint64_t)w->page_base;
+    return d < (uint64_t)SKETCH_DENSE_WIDTH ? (uint32_t)d : NONE;
 }
 UKL_INLINE bool sk_page_add(Sk w, int64_t v, uint64_t k) {
     uint32_t i = sk_page_at(w, v);
@@ -316,7 +317,7 @@ UKL_INLINE uint64_t sk_varint(UKL_PRIVATE SkIn* in) {
     return 0u;
 }
 UKL_INLINE int64_t sk_unzigzag(uint64_t v) { return (int64_t)(v >> 1) ^ -(int64_t)(v & 1u); }
-UKL_INLINE uint64_t sk_zigzag(int64_t v) { return (uint64_t)((v << 1) ^ (v >> 63)); }
+UKL_INLINE uint64_t sk_zigzag(int64_t v) { return ((uint64_t)v << 1) ^ (uint64_t)(v >> 63); }
 
 // ---- its reading, from its kept bytes ------------------------------------------------------------------------------
 
@@ -451,8 +452,8 @@ UKL_INLINE bool sk_reading(CBlk b, uint32_t at, uint32_t end, UKL_PRIVATE SkRead
         uint64_t i = 0u;
         for (uint64_t e = 0u; e < count && in.ok; e++) {
             uint64_t step = sk_varint(&in);
+            if ((e > 0u && step == 0u) || step >= (uint64_t)SKETCH_DENSE_WIDTH - i) return false;
             i += step;
-            if ((e > 0u && step == 0u) || i >= SKETCH_DENSE_WIDTH) return false;
             uint64_t k = sk_varint(&in);
             sq += k * k;
         }
@@ -471,8 +472,8 @@ UKL_INLINE bool sk_reading(CBlk b, uint32_t at, uint32_t end, UKL_PRIVATE SkRead
         uint64_t i = 0u;
         for (uint64_t e = 0u; e < count && in.ok; e++) {
             uint64_t step = sk_varint(&in);
+            if ((e > 0u && step == 0u) || step >= (uint64_t)SKETCH_REGISTERS * SKETCH_RANKS - i) return false;
             i += step;
-            if ((e > 0u && step == 0u) || i >= (uint64_t)SKETCH_REGISTERS * SKETCH_RANKS) return false;
             sk_varint(&in);
         }
         ndv = sk_estimate(sum, zeros, rows);
@@ -515,8 +516,8 @@ UKL_INLINE bool sk_decode_in(Sk w, CBlk b, uint32_t at, uint32_t end, bool clear
         uint64_t i = 0u;
         for (uint64_t e = 0u; e < count; e++) {
             uint64_t step = sk_varint(&in);
+            if ((e > 0u && step == 0u) || step >= (uint64_t)SKETCH_DENSE_WIDTH - i) return false;
             i += step;
-            if ((e > 0u && step == 0u) || i >= SKETCH_DENSE_WIDTH) return false;
             uint64_t k = sk_varint(&in);
             w->page[i] = (uint32_t)k;
             w->page_ndv++;
@@ -543,8 +544,8 @@ UKL_INLINE bool sk_decode_in(Sk w, CBlk b, uint32_t at, uint32_t end, bool clear
         uint64_t i = 0u;
         for (uint64_t e = 0u; e < count; e++) {
             uint64_t step = sk_varint(&in);
+            if ((e > 0u && step == 0u) || step >= (uint64_t)SKETCH_REGISTERS * SKETCH_RANKS - i) return false;
             i += step;
-            if ((e > 0u && step == 0u) || i >= SKETCH_REGISTERS * SKETCH_RANKS) return false;
             w->ranks[i] = (uint32_t)sk_varint(&in);
         }
         w->form = SK_RANKS_FORM;
@@ -645,7 +646,7 @@ UKL_INLINE uint32_t sk_settle(Sk w, Blk b, UKL_GLOBAL uint32_t* meter, uint32_t 
 
 // The page or rank counts the kept bytes `b[at..end]` decode into, cleared (`sk_decode_cleared` reads them so).
 UKL_INLINE void sk_clear_form(Sk w, CBlk b, uint32_t at, uint32_t end, uint32_t lid, uint32_t lsz) {
-    uint32_t form = end - at >= 2u ? b[at + 1u] : NONE;
+    uint32_t form = (end >= at && end - at >= 2u) ? b[at + 1u] : NONE;
     if (form == SK_PAGE_FORM)
         for (uint32_t i = lid; i < SKETCH_DENSE_WIDTH; i += lsz) w->page[i] = 0u;
     if (form == SK_RANKS_FORM)

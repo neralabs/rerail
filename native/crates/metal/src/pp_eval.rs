@@ -109,6 +109,7 @@ pub fn placement<'a>(
             codes: crate::slabs::codes_offset(offset, table_at.at),
             source_len: count(source_len)?,
             code_count: count(codes)?,
+            tape_len: count(tape_len)?,
             ..DocView::default()
         };
         // Its tape and its source by reference (decision 0740): the slab's block, and each one's offset there.

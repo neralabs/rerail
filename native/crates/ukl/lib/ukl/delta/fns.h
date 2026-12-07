@@ -78,15 +78,20 @@ UKL_INLINE bool ft_holds(Ft x, uint32_t c) {
 }
 // Whether bytes `at..` of `x` start with `y`.
 UKL_INLINE bool ft_has_at(Ft x, uint32_t at, Ft y) {
-    if (at + y.len > x.len) return false;
+    if (at > x.len || y.len > x.len - at) return false;
     for (uint32_t k = 0u; k < y.len; k++)
         if (ft_byte(x, at + k) != ft_byte(y, k)) return false;
     return true;
 }
 // The first byte from `from` where `y` lies in `x` (NONE: nowhere).
 UKL_INLINE uint32_t ft_find(Ft x, Ft y, uint32_t from) {
-    for (uint32_t at = from; at + y.len <= x.len; at++)
+    if (y.len > x.len) return NONE;
+    uint32_t last = x.len - y.len;
+    if (from > last) return NONE;
+    for (uint32_t at = from;; at++) {
         if (ft_has_at(x, at, y)) return at;
+        if (at == last) break;
+    }
     return NONE;
 }
 // The first byte `c` (ASCII) is at in `x` (NONE: nowhere), and its last.
@@ -461,7 +466,7 @@ UKL_INLINE void fn_bytes_text(Ft s, uint32_t a, uint32_t b, UKL_PRIVATE Fo* o) {
         if (l == 0u) {
             fo_char(o, 0xFFFDu);
             k++;
-        } else if (k + l > b) {
+        } else if (l > b - k) {
             fo_char(o, 0xFFFDu);
             break;
         } else {
@@ -580,14 +585,14 @@ UKL_INLINE uint32_t fn_ror(uint32_t x, uint32_t n) { return x >> n | x << (32u -
 UKL_INLINE uint32_t fn_sha_byte(Ft m, uint32_t at, uint32_t blocks) {
     if (at < m.len) return ft_byte(m, at);
     if (at == m.len) return 0x80u;
-    if (at >= blocks * 64u - 8u) return (uint32_t)(((uint64_t)m.len * 8u) >> (8u * (blocks * 64u - 1u - at)) & 0xFFu);
+    if (at >= (uint64_t)blocks * 64ul - 8ul) return (uint32_t)(((uint64_t)m.len * 8u) >> (8u * (uint32_t)((uint64_t)blocks * 64ul - 1ul - (uint64_t)at)) & 0xFFu);
     return 0u;
 }
 // `m`'s SHA-256, in lower-case hex.
 UKL_RARE void fn_sha256(Ft m, UKL_PRIVATE Fo* o) {
     uint32_t h[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au, 0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
     uint32_t w[64];
-    uint32_t blocks = (m.len + 9u + 63u) / 64u;
+    uint32_t blocks = (uint32_t)(((uint64_t)m.len + 9ul + 63ul) / 64ul);
     for (uint32_t b = 0u; b < blocks; b++) {
         for (uint32_t i = 0u; i < 64u; i++) {
             if (i < 16u) {
@@ -1214,7 +1219,7 @@ UKL_LARGE uint32_t fn_call(uint32_t f, UKL_PRIVATE const Fa* a, UKL_PRIVATE Fo* 
         fo_text(o, t1);
         return FN_TEXT;
     case FN_STR_BETWEEN:
-        if (t0.len < t1.len + t2.len || !ft_has_at(t0, 0u, t1) || !ft_has_at(t0, t0.len - t2.len, t2)) return FN_NONE;
+        if (t1.len > t0.len || t2.len > t0.len - t1.len || !ft_has_at(t0, 0u, t1) || !ft_has_at(t0, t0.len - t2.len, t2)) return FN_NONE;
         fo_text(o, ft_cut(t0, t1.len, t0.len - t2.len));
         return FN_TEXT;
     case FN_SQL_SUBSTR:

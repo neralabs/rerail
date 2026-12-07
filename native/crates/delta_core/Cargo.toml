@@ -8,6 +8,12 @@ description = "The floor under the delta executor (decision 0736): the block for
 [features]
 # The read census's hook (`col::census`): the engine's test builds (`rerail-blocks`' `test-hooks`).
 census = []
+# Compile-time trust boundary opt-in: when enabled, mapped blocks and structures may be trusted
+# instead of defensively validated/bounded. Off by default so untrusted/hardened mode cannot be
+# turned off at runtime or via `--no-default-features`.
+trust-mapped = []
+# Compile-time opt-in to > 4 GiB single blocks (off by default: 32-bit block sizes and offsets).
+blocks-64bit = []
 
 [dependencies]
 rerail-simd = { path = "../simd" }

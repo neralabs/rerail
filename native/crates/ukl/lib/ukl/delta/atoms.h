@@ -38,7 +38,8 @@ UKL_INLINE uint32_t atoms_word(Atoms a, uint32_t f) { return U32(a.b, a.r + f); 
 // field, aligned down).
 UKL_INLINE uint32_t atoms_span(Atoms a, uint32_t f, uint32_t align) {
     uint32_t field = a.r + f;
-    return (uint32_t)((int32_t)(field & ~(align - 1u)) + I32(a.b, field) * (int32_t)align);
+    // Widen to int64_t (matching `span_at`) so offsets across the full 4 GiB block avoid signed int32_t UB.
+    return (uint32_t)((int64_t)(field & ~(align - 1u)) + (int64_t)I32(a.b, field) * (int64_t)align);
 }
 UKL_INLINE uint32_t atoms_end(Atoms a, uint32_t i) { return U32(a.b, atoms_span(a, ATOMS_ENDS_AT, 8u) + 8u * i); }
 
@@ -79,7 +80,8 @@ UKL_INLINE void atoms_set(Atoms a, uint32_t f, uint32_t v) { U64(a.b, a.r + f) =
 UKL_INLINE uint32_t atoms_append(Atoms a, Text x, uint64_t h) {
     uint32_t n = atoms_word(a, ATOMS_COUNT_AT), at = atoms_word(a, ATOMS_BYTES_LEN_AT), mask = atoms_word(a, ATOMS_MASK_AT);
     uint32_t len = text_len(x), placed = atoms_word(a, ATOMS_PLACED_AT);
-    if (n >= atoms_word(a, ATOMS_CAP_AT) || at + len > atoms_word(a, ATOMS_BYTES_CAP_AT) || placed >= (mask + 1u) / 4u * 3u) return NONE;
+    uint32_t bcap = atoms_word(a, ATOMS_BYTES_CAP_AT);
+    if (n >= atoms_word(a, ATOMS_CAP_AT) || at > bcap || len > bcap - at || placed >= (uint32_t)(((uint64_t)mask + 1ul) / 4ul * 3ul)) return NONE;
     uint32_t id = atoms_word(a, ATOMS_FIRST_AT) + n;
     uint32_t s = atoms_span(a, ATOMS_STRINGS_AT, 1u) + at;
     uint32_t xa = x.at, u, m;

@@ -16,15 +16,16 @@ UKL_INLINE void parts_put(Blk ps, uint32_t k, int64_t p) { PART(ps, k) = p; }
 // places that differ from the one before them. How many it lists.
 UKL_INLINE uint32_t parts_seal(Blk ps, uint32_t n, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS) {
     n = ukl_tg_agree(n, lid, scratch);
-    uint32_t m = 1u;
-    while (m < n) m <<= 1;
-    for (uint32_t k = 2u; k <= m; k <<= 1) {
-        for (uint32_t j = k >> 1; j > 0u; j >>= 1) {
-            for (uint32_t i = lid; i < m / 2u; i += lsz) {
-                uint32_t blk = i / j, off = i % j;
-                uint32_t a = j == k >> 1 ? blk * k + off : blk * 2u * j + off;
-                uint32_t b = j == k >> 1 ? blk * k + k - 1u - off : a + j;
-                if (b >= n) continue;
+    uint64_t m64 = 1ul;
+    while (m64 < (uint64_t)n) m64 <<= 1;
+    for (uint64_t k64 = 2ul; k64 <= m64; k64 <<= 1) {
+        for (uint64_t j64 = k64 >> 1; j64 > 0ul; j64 >>= 1) {
+            for (uint64_t i64 = (uint64_t)lid; i64 < m64 / 2ul; i64 += (uint64_t)lsz) {
+                uint64_t blk = i64 / j64, off = i64 % j64;
+                uint64_t a64 = j64 == (k64 >> 1) ? blk * k64 + off : blk * 2ul * j64 + off;
+                uint64_t b64 = j64 == (k64 >> 1) ? blk * k64 + k64 - 1ul - off : a64 + j64;
+                if (b64 >= (uint64_t)n) continue;
+                uint32_t a = (uint32_t)a64, b = (uint32_t)b64;
                 int64_t x = PART(ps, a), y = PART(ps, b);
                 if (x > y) {
                     PART(ps, a) = y;

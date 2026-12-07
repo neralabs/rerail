@@ -84,26 +84,33 @@ impl RangedCol {
         if self.parts == 1 {
             ranges[k].get(j)
         } else {
-            ranges[2 * k].get(j) << self.split | ranges[2 * k + 1].get(j)
+            if !crate::TRUST_MAPPED {
+                assert!(self.split < 64, "RangedCol::split {} >= 64", self.split);
+            }
+            ranges[2 * k].get(j).wrapping_shl(self.split) | ranges[2 * k + 1].get(j)
         }
     }
 
     /// Every value from row `from` in order, into `out` (as many as it holds, or to the end): a range's words read
     /// once in turn.
     pub fn read(&self, from: usize, out: &mut [i64]) -> usize {
-        let end = (from + out.len()).min(self.len());
+        if self.parts != 1 && !crate::TRUST_MAPPED {
+            assert!(self.split < 64, "RangedCol::split {} >= 64", self.split);
+        }
+        let end = from.saturating_add(out.len()).min(self.len());
         let ranges = self.ranges.as_slice();
         let mut at = from;
         while at < end {
             let (k, j) = (at >> RANGE_BITS, at & (RANGE - 1));
-            let stop = ((k + 1) * RANGE).min(end);
+            let stop = (k.saturating_add(1).saturating_mul(RANGE)).min(end);
             let o = &mut out[at - from..stop - from];
             if self.parts == 1 {
                 let d = ranges[k].dec();
                 o.iter_mut().enumerate().for_each(|(i, v)| *v = d.get(j + i));
             } else {
                 let (h, l) = (ranges[2 * k].dec(), ranges[2 * k + 1].dec());
-                o.iter_mut().enumerate().for_each(|(i, v)| *v = h.get(j + i) << self.split | l.get(j + i));
+                let split = self.split;
+                o.iter_mut().enumerate().for_each(|(i, v)| *v = h.get(j + i).wrapping_shl(split) | l.get(j + i));
             }
             at = stop;
         }

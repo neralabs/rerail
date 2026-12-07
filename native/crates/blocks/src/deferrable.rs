@@ -43,8 +43,7 @@ use std::time::Duration;
 
 /// A file's shared mapping: unmapped when the last of its holders (the block's backing, the hand-off) lets go.
 struct Mapping {
-    base: *mut u8,
-    len: usize,
+    vm: crate::mem::VmMapping,
     /// Wrapped for a device: a kernel may have written it, so its write-back unmaps it first (module doc).
     wrapped: bool,
     /// The no-copy wrap the GPU binds the block through, made once with the mapping; let go at the seal.
@@ -61,7 +60,7 @@ unsafe impl Sync for Mapping {}
 impl Drop for Mapping {
     fn drop(&mut self) {
         // SAFETY: the mapping's own, which nothing reads after its last holder.
-        unsafe { unmap(self.base, self.len) };
+        unsafe { crate::mem::release_guarded(self.vm) };
         #[cfg(windows)]
         if let Some((path, length)) = self.cut.get_mut().unwrap_or_else(|e| e.into_inner()).take() {
             // Best effort: a file left longer still opens frozen (`Block::open_file` reads its header's length).
@@ -75,11 +74,11 @@ struct Shared(Arc<Mapping>);
 
 impl Backing for Shared {
     fn base(&self) -> *mut u8 {
-        self.0.base
+        self.0.vm.base
     }
 
     fn len(&self) -> usize {
-        self.0.len
+        self.0.vm.len
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -121,13 +120,13 @@ impl Deferrable {
         let len = len.max(crate::block::PAGE).div_ceil(crate::block::PAGE) * crate::block::PAGE;
         let f = crate::mapped::open_write(path, true, fresh)?;
         f.set_len(len as u64)?;
-        let p: *mut libc::c_void = map_shared(&f, len, true)?.cast();
+        let vm = crate::mem::map_file_guarded(&f, len, true, crate::mem::VmOptions::for_file(len, true))?;
         // SAFETY: the mapping outlives the wrap, which it holds and lets go at the seal, before it is unmapped.
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        let gpu = match device.map(|d| unsafe { rerail_device::device::wrap_host_memory(d, p.cast(), len) }).transpose() {
+        let gpu = match device.map(|d| unsafe { rerail_device::device::wrap_host_memory(d, vm.base, len) }).transpose() {
             Ok(g) => g,
             Err(e) => {
-                unsafe { unmap(p.cast(), len) };
+                unsafe { crate::mem::release_guarded(vm) };
                 return Err(io::Error::other(e));
             }
         };
@@ -136,8 +135,7 @@ impl Deferrable {
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         let wrapped = false;
         let mapping = Arc::new(Mapping {
-            base: p.cast(),
-            len,
+            vm,
             wrapped,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             gpu: Mutex::new(gpu),
@@ -154,7 +152,7 @@ impl Deferrable {
 
     /// The mapping's length: the slab's size class, as the pool knows it.
     pub fn slab_len(&self) -> usize {
-        self.mapping.len
+        self.mapping.vm.len
     }
 
     pub fn path(&self) -> &Path {
@@ -212,7 +210,7 @@ impl Sealed {
 
     /// The mapping's length: the slab's size class, for `return_deferrable` once archived.
     pub fn slab_len(&self) -> usize {
-        self.mapping.len
+        self.mapping.vm.len
     }
 
     /// The writer's half (module doc). Returns the block mapped again read-only and frozen, its pages written back as
@@ -226,7 +224,7 @@ impl Sealed {
         if !mapping.wrapped {
             let f = crate::mapped::open_write(&path, false, false)?;
             if flush.waits() {
-                flush_pages(mapping.base, length, Some(&f))?;
+                flush_pages(mapping.vm.base, length, Some(&f))?;
             }
             #[cfg(unix)]
             f.set_len(length as u64)?;
@@ -241,7 +239,7 @@ impl Sealed {
             return Ok(frozen);
         }
         // The host's dirty pages: written now, on this thread. A kernel's are wired and skipped.
-        start_pages(mapping.base, length)?;
+        start_pages(mapping.vm.base, length)?;
         // The unmap, once the readers let go: the driver's wire on a kernel's pages ends with it.
         let gone: Weak<Mapping> = Arc::downgrade(&mapping);
         drop(mapping);

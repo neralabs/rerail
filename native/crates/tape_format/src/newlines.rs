@@ -393,17 +393,23 @@ impl Lines {
     }
 }
 
-/// The index checked against itself and its source's length: its fields' sizes add up to its length, and its
-/// buckets cover the source.
+/// The index checked against itself and its source's length: O(1) header check only.
+/// Sample-table entries and high-bit bounds are enforced at read time against `TapeView::tape_len`
+/// so mapped files remain safe even under TOCTOU post-load mutation.
 pub fn check(index: &[u8], source_len: u64) -> Result<(), String> {
     let field = |k: usize| index.get(4 * k..4 * k + 4).map(|b| u64::from(u32::from_le_bytes(b.try_into().expect("4 bytes"))));
     let bad = || "a newline index that does not fit its tape".to_owned();
     let (m, l, zs, os, words) = (field(0).ok_or_else(bad)?, field(1).ok_or_else(bad)?, field(2).ok_or_else(bad)?, field(3).ok_or_else(bad)?, field(4).ok_or_else(bad)?);
-    if l > 32 || m > source_len {
+    if l >= 32 || m > source_len {
         return Err(bad());
     }
     let buckets = (source_len >> l) + 1;
-    let len = HEAD as u64 + 8 * (zs + os + words) + (m * l).div_ceil(8);
+    let total_words = zs.checked_add(os).and_then(|x| x.checked_add(words)).ok_or_else(bad)?;
+    let low_bytes = m.checked_mul(l).ok_or_else(bad)?.div_ceil(8);
+    let len = (HEAD as u64)
+        .checked_add(total_words.checked_mul(8).ok_or_else(bad)?)
+        .and_then(|x| x.checked_add(low_bytes))
+        .ok_or_else(bad)?;
     if len != index.len() as u64 || words != (m + buckets).div_ceil(64) || zs != buckets.div_ceil(SAMPLE as u64) || os != m.div_ceil(SAMPLE as u64) {
         return Err(bad());
     }

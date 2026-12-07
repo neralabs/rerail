@@ -138,12 +138,12 @@ impl<'a> Tape<'a> {
     /// One past the node's subtree, no further than the tape's nodes (`tape_end_of`, `hop`).
     #[inline]
     pub fn end_of(&self, i: u32) -> u32 {
-        i.wrapping_add(self.size(i)).max(i.wrapping_add(1)).min(self.view().nodes)
+        i.saturating_add(self.size(i).max(1)).min(self.view().nodes)
     }
     /// The node's first child, or `NONE` (`tape_first_child`).
     #[inline]
     pub fn first_child(&self, i: u32) -> u32 {
-        if self.size(i) > 1 { i + 1 } else { NONE }
+        if self.size(i) > 1 && i.saturating_add(1) < self.view().nodes { i + 1 } else { NONE }
     }
     /// The node after `i`'s subtree while it is before `end`, else `NONE` (`tape_next_in`).
     #[inline]
@@ -374,7 +374,7 @@ impl<'a> Doc<'a> {
             _ => {
                 let x = self.x_of(l, x);
                 match col {
-                    2 => i64::from(self.kinds[self.tape.number(x) as usize]),
+                    2 => i64::from(self.kinds.get(self.tape.number(x) as usize).copied().unwrap_or(0)),
                     3 => i64::from(self.tape.start(x)),
                     _ => i64::from(self.tape.end(x)),
                 }
@@ -439,7 +439,7 @@ impl<'a> Doc<'a> {
     pub fn field_at(&self, l: u32, x: u32, col: u32) -> i64 {
         match col {
             0 => self.parent_id(l, x),
-            1 => i64::from(self.fields[self.tape.number(x) as usize]),
+            1 => i64::from(self.fields.get(self.tape.number(x) as usize).copied().unwrap_or(0)),
             _ => self.node_id(l),
         }
     }
@@ -469,7 +469,7 @@ impl<'a> Doc<'a> {
             0 => self.node_id(l),
             _ => {
                 let x = self.x_of(l, x);
-                i64::from(self.tape.held_line(x, false).map_or_else(|| lines_line(self.lines, self.tape.start(x)), |k| k + 1))
+                i64::from(self.tape.held_line(x, false).map_or_else(|| lines_line(self.lines, self.tape.start(x)), |k| k.saturating_add(1)))
             }
         }
     }
@@ -498,7 +498,7 @@ impl<'a> Doc<'a> {
     #[inline]
     pub fn size_at(&self, l: u32, x: u32) -> u32 {
         let x = self.x_of(l, x);
-        self.rank(x.wrapping_add(self.tape.size(x))).wrapping_sub(l).wrapping_sub(1)
+        self.rank(self.tape.end_of(x)).wrapping_sub(l).wrapping_sub(1)
     }
     /// Numbered node `l`'s depth, the root's 0: its numbered tape ancestors, by a climb.
     #[inline]
@@ -553,7 +553,7 @@ impl<'a> Doc<'a> {
         let x = self.op_child(i);
         match col {
             0 => self.parent_id(1, x),
-            _ => i64::from(self.items(&self.entry.names)[self.tape.number(x) as usize]),
+            _ => i64::from(self.items(&self.entry.names).get(self.tape.number(x) as usize).copied().unwrap_or(0)),
         }
     }
     /// `view_doc(col)`, the document's one row: its key, its path's atom and its module's (`ViewDoc::doc_path`,
@@ -774,7 +774,14 @@ impl<'a> Doc<'a> {
             return (s, e);
         }
         // `[start, end, from, to, copied]`: its program range, its host range, 1 where it is copied.
-        let point = |g: &[u32; 5], at: u32| if g[4] != 0 { g[2].wrapping_add(at.max(g[0]).min(g[1]).wrapping_sub(g[0])) } else { g[2] };
+        let point = |g: &[u32; 5], at: u32| {
+            if g[4] != 0 {
+                let end = g[1].max(g[0]);
+                g[2].saturating_add(at.max(g[0]).min(end) - g[0])
+            } else {
+                g[2]
+            }
+        };
         let first = segs.partition_point(|g| g[1] <= s).min(segs.len() - 1);
         let at = point(&segs[first], s);
         if s == e {
@@ -838,18 +845,18 @@ impl<'a> Doc<'a> {
         let (s, e) = self.placed_loc(l);
         // A node's line where its tape holds it, unless its span is placed elsewhere (an embedder's program's in its
         // host): the same as the newline index's line of its start or end.
-        let held = |end: bool| (self.entry.placement == 0 && l < self.entry.nodes).then(|| self.tape.held_line(self.tape_node(l), end)).flatten().map(|k| k + 1);
+        let held = |end: bool| (self.entry.placement == 0 && l < self.entry.nodes).then(|| self.tape.held_line(self.tape_node(l), end)).flatten().map(|k| k.saturating_add(1));
         if place == Place::Report {
             let at = if col <= 2 { s } else { e };
             let line = held(col > 2).unwrap_or_else(|| self.loc_line(at));
-            return i64::from(if col % 2 == 1 { line } else { at.wrapping_sub(self.loc_start(line - 1)).wrapping_add(1) });
+            return i64::from(if col % 2 == 1 { line } else { at.wrapping_sub(self.loc_start(line.saturating_sub(1))).wrapping_add(1) });
         }
         let line = held(false).unwrap_or_else(|| self.loc_line(s));
         i64::from(match place {
             Place::Line => line,
             // The line holding its end offset: a span ending with a terminator ends on the line after it.
             Place::EndLine => held(true).unwrap_or_else(|| self.loc_line(e)),
-            _ => s.wrapping_sub(self.loc_start(line - 1)),
+            _ => s.wrapping_sub(self.loc_start(line.saturating_sub(1))),
         })
     }
 
@@ -1053,8 +1060,8 @@ impl<'a> Doc<'a> {
             return None;
         }
         let (start, mut stop) = ((span >> 32) as usize, span as u32 as usize);
-        if self.line_terminated(low) {
-            stop -= crate::lines::length_ending_at(self.source, stop - 1);
+        if self.line_terminated(low) && stop > start {
+            stop = stop.saturating_sub(crate::lines::length_ending_at(self.source, stop - 1));
         }
         std::str::from_utf8(self.source.get(start..stop)?).ok()
     }

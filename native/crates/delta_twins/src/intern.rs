@@ -38,7 +38,7 @@ crate::params! {
 /// A tape's view, in words (`rerail_clif::view::TapeView`): its reads' offsets from the tape's first byte
 /// (`f16::view_in_place`: format 16's or 17's), what the device's tape reads read it by (`<ukl/reads/tape.h>`). A fact of the
 /// tape's bytes alone: a kernel makes it from the tape's header where the tape lies (`<ukl/delta/rr.h>`'s `rr_of`).
-pub const VIEW_WORDS: usize = 34;
+pub const VIEW_WORDS: usize = 35;
 
 /// K-form's step kinds, which a pass writes as symbols: an atom, a negated atom, a comparison, a function's call
 /// (`fn`: `v = @f(a, …)` or `v = a + b`, its arguments `0..`, its result argument −1; the *Incremental Primitives* page,

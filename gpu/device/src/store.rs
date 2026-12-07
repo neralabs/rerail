@@ -81,10 +81,67 @@ pub fn shipped_dir() -> Option<&'static Path> {
     .as_deref()
 }
 
+/// Verifies that a cached kernel binary (`.cubin`, `.bin`, `.so`/`.dylib`) and its parent directory are owned by the
+/// current user (no symlinks, not group- or world-writable) before loading or `dlopen`ing them.
+pub fn is_safe_cached_file(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(m) = std::fs::symlink_metadata(p) else { return false };
+        if !m.file_type().is_file() {
+            return false;
+        }
+        let euid = unsafe { libc::geteuid() };
+        if m.uid() != euid || (m.mode() & 0o022) != 0 {
+            return false;
+        }
+        let Some(parent) = p.parent() else { return false };
+        let Ok(dm) = std::fs::symlink_metadata(parent) else { return false };
+        if !dm.file_type().is_dir() || dm.uid() != euid || (dm.mode() & 0o022) != 0 {
+            return false;
+        }
+        true
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
+}
+
+/// Verifies that a shipped kernel binary beside the executable is a regular file (not a symlink) owned by the current
+/// user or root and not group- or world-writable.
+pub fn is_safe_shipped_file(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(m) = std::fs::symlink_metadata(p) else { return false };
+        if !m.file_type().is_file() {
+            return false;
+        }
+        let euid = unsafe { libc::geteuid() };
+        (m.uid() == euid || m.uid() == 0) && (m.mode() & 0o022) == 0
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
+}
+
+/// Creates directory `d` with owner-only (`0o700`) permissions on Unix.
+pub fn ensure_private_dir(d: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(d)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
 /// The shipped form of `backend`'s `key`, when there is one.
 pub fn shipped(backend: &str, key: &str, ext: &str) -> Option<PathBuf> {
     let p = shipped_dir()?.join(backend).join(format!("{key}.{ext}"));
-    if !p.is_file() {
+    if !is_safe_shipped_file(&p) {
         return None;
     }
     touch(&p);
@@ -93,8 +150,10 @@ pub fn shipped(backend: &str, key: &str, ext: &str) -> Option<PathBuf> {
 
 /// Where `backend`'s form of `key` is kept (`ext` its extension), its directory made: none without a store.
 pub fn path(backend: &str, key: &str, ext: &str) -> Option<PathBuf> {
-    let d = dir()?.join(backend);
-    std::fs::create_dir_all(&d).ok()?;
+    let root = dir()?;
+    let _ = ensure_private_dir(root);
+    let d = root.join(backend);
+    ensure_private_dir(&d).ok()?;
     let p = d.join(format!("{key}.{ext}"));
     touch(&p);
     Some(p)
@@ -125,12 +184,15 @@ pub fn recording<T>(f: impl FnOnce() -> T) -> (T, Vec<PathBuf>) {
 }
 
 /// The bytes kept for `backend`'s `key`, if any: the shipped form, else the store's (a use, so the entry is touched:
-/// `prune` keeps the recently used).
+/// `prune` keeps the recently used). Refuses cached files that fail ownership/permission/symlink checks.
 pub fn load(backend: &str, key: &str, ext: &str) -> Option<Vec<u8>> {
     if let Some(bytes) = shipped(backend, key, ext).and_then(|p| std::fs::read(p).ok()).filter(|b| !b.is_empty()) {
         return Some(bytes);
     }
     let p = path(backend, key, ext)?;
+    if !is_safe_cached_file(&p) {
+        return None;
+    }
     let bytes = std::fs::read(&p).ok().filter(|b| !b.is_empty())?;
     used(&p);
     Some(bytes)
@@ -194,7 +256,21 @@ pub fn save(backend: &str, key: &str, ext: &str, bytes: &[u8]) {
     prune_once();
     let Some(p) = path(backend, key, ext) else { return };
     let tmp = p.with_extension(format!("{ext}.{}.{}", std::process::id(), unique()));
-    if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &p).is_err() {
+    let written = (|| -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+            f.write_all(bytes)?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&tmp, bytes)?;
+        }
+        Ok(())
+    })();
+    if written.is_ok() && std::fs::rename(&tmp, &p).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
 }
@@ -232,4 +308,38 @@ pub fn count(from_store: bool) {
 /// on other threads do not move.
 pub fn here() -> (u64, u64) {
     HERE.with(Cell::get)
+}
+
+#[cfg(all(test, unix))]
+mod hardening_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn cached_file_checks_reject_world_writable_and_symlinks() {
+        let dir = std::env::temp_dir().join(format!("rerail-gpu-store-perm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ensure_private_dir(&dir).unwrap();
+
+        let file = dir.join("kernel.cubin");
+        std::fs::write(&file, b"bin").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(is_safe_cached_file(&file), "0600 file in 0700 dir must be accepted");
+
+        // World-writable file rejected.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(!is_safe_cached_file(&file), "world-writable cached file must be rejected");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Symlink rejected.
+        let link = dir.join("link.cubin");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(!is_safe_cached_file(&link), "symlink cached file must be rejected");
+
+        // Group-writable parent directory rejected.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(!is_safe_cached_file(&file), "file in group-writable dir must be rejected");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

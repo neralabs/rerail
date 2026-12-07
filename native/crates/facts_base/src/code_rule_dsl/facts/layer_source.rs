@@ -57,10 +57,13 @@ impl LayerBlock {
         let layer = Layer::new(bytes).map_err(|e| e.to_string())?;
         let head = layer.head;
         let arity = head.shape.arity();
+        if arity == 0 {
+            return Err("layer has 0 columns".into());
+        }
         let len = layer.n();
         let open = head.shape.encoding == ENC_OPEN;
         let has_indexes = head.shape.nidx > 0;
-        let rows_at = head.rows as usize;
+        let rows_at = usize::try_from(head.rows).map_err(|_| "layer rows offset overflow".to_string())?;
         let state_digest = head.state_digest;
         let nparts = head.nparts as usize;
         let partition_col = head.shape.partition();
@@ -92,6 +95,9 @@ impl LayerBlock {
     fn open_rel(&self) -> Option<&rerail_blocks::relation::Relation> {
         if !self.open {
             return None;
+        }
+        if !rerail_blocks::TRUST_MAPPED {
+            return rerail_blocks::relation::Relation::at(self.facts.block.extent_bytes(), self.rows_at);
         }
         // SAFETY: `from_frozen` validated `head.rows` as a frozen `Relation` in `self.facts.block` at `self.rows_at`.
         Some(unsafe { &*self.facts.block.ptr::<rerail_blocks::relation::Relation>(self.rows_at) })

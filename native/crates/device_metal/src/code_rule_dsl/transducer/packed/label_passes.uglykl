@@ -116,7 +116,7 @@ UKL_INLINE uint32_t tree_global(Tree t,uint32_t here){return here==TAPE_NONE?TAP
 UKL_INLINE uint32_t tree_flags(Tree t,uint32_t node){return tape_flags(t,tree_local(t,node));}
 UKL_INLINE uint32_t tree_next(Tree t,uint32_t node,bool named){uint32_t here=tree_local(t,node);return tree_global(t,named?tape_next_named(t,here):tape_next(t,here));}
 UKL_INLINE uint32_t tree_first(Tree t,uint32_t node){return tree_global(t,tape_first_child(t,tree_local(t,node)));}
-UKL_INLINE uint32_t tree_end(Tree t,uint32_t node){return node+tape_size(t,tree_local(t,node));}
+UKL_INLINE uint32_t tree_end(Tree t,uint32_t node){return t.d.node_base+tape_end_of(t,tree_local(t,node));}
 UKL_INLINE uint32_t tree_parent(Tree t,uint32_t node){return tree_global(t,tape_parent(t,tree_local(t,node)));}
 // The node after `node`'s subtree (named: the next named one) while it is before `end`, a parent's end.
 UKL_INLINE uint32_t tree_next_in(Tree t,uint32_t node,uint32_t end,bool named){uint32_t here=tree_local(t,node),last=end-t.d.node_base;return tree_global(t,named?tape_next_named_in(t,here,last):tape_next_in(t,here,last));}

@@ -19,8 +19,11 @@
 UKL_INLINE uint32_t runs_claim(Blk r, uint32_t n) {
     uint32_t cap = U32(r, RUNS_CAP_AT);
     uint32_t old = ukl_atomic_add((UKL_GLOBAL uint32_t*)(r + RUNS_CLAIMED_AT), n);
-    if (old + n > cap) {
-        ukl_atomic_add((UKL_GLOBAL uint32_t*)(r + RUNS_NEEDED_AT), old + n - (old > cap ? old : cap));
+    if (old > cap || n > cap - old) {
+        uint64_t end64 = (uint64_t)old + (uint64_t)n;
+        uint64_t base64 = old > cap ? (uint64_t)old : (uint64_t)cap;
+        uint64_t over = end64 > base64 ? end64 - base64 : 0ul;
+        ukl_atomic_add((UKL_GLOBAL uint32_t*)(r + RUNS_NEEDED_AT), over > 0xFFFFFFFFul ? 0xFFFFFFFFu : (uint32_t)over);
         return NONE;
     }
     return old;
@@ -29,8 +32,8 @@ UKL_INLINE uint32_t runs_claim(Blk r, uint32_t n) {
 // Place `k`'s cell in column `c`, at the column's width.
 UKL_INLINE void runs_set(Blk r, uint32_t k, uint32_t c, int64_t v) {
     uint64_t at = U64(r, RUNS_COL_AT + 8u * c);
-    if (r[RUNS_TYPES_AT + c] != 0u) I64(r, at + 8u * k) = v;
-    else I32(r, at + 4u * k) = (int32_t)v;
+    if (r[RUNS_TYPES_AT + c] != 0u) I64(r, at + 8ul * (uint64_t)k) = v;
+    else I32(r, at + 4ul * (uint64_t)k) = (int32_t)v;
 }
 
 // Its rows: the claims within its capacity.
@@ -42,15 +45,15 @@ UKL_INLINE uint32_t runs_len(CBlk r) {
 // Row `k`'s cell in column `c`, and its diff.
 UKL_INLINE int64_t runs_get(CBlk r, uint32_t k, uint32_t c) {
     uint64_t at = U64(r, RUNS_COL_AT + 8u * c);
-    return r[RUNS_TYPES_AT + c] != 0u ? I64(r, at + 8u * k) : (int64_t)I32(r, at + 4u * k);
+    return r[RUNS_TYPES_AT + c] != 0u ? I64(r, at + 8ul * (uint64_t)k) : (int64_t)I32(r, at + 4ul * (uint64_t)k);
 }
-UKL_INLINE int32_t runs_sign(CBlk r, uint32_t k) { return I32(r, U64(r, RUNS_DIFF_AT) + 4u * k); }
+UKL_INLINE int32_t runs_sign(CBlk r, uint32_t k) { return I32(r, U64(r, RUNS_DIFF_AT) + 4ul * (uint64_t)k); }
 UKL_INLINE uint32_t runs_arity(CBlk r) { return U32(r, RUNS_SHAPE_AT + SHAPE_ARITY_AT); }
 
 // The value index's words: slot `s`'s key (its value's first place plus one, 0 empty) and net, place `k`'s slot.
 UKL_INLINE UKL_GLOBAL uint32_t* runs_keys(CBlk r) { return (UKL_GLOBAL uint32_t*)(r + U64(r, RUNS_KEYS_AT)); }
 UKL_INLINE UKL_GLOBAL uint32_t* runs_nets(CBlk r) { return (UKL_GLOBAL uint32_t*)(r + U64(r, RUNS_NETS_AT)); }
-UKL_INLINE uint32_t runs_slot(CBlk r, uint32_t k) { return U32(r, U64(r, RUNS_SLOT_AT) + 4u * k); }
+UKL_INLINE uint32_t runs_slot(CBlk r, uint32_t k) { return U32(r, U64(r, RUNS_SLOT_AT) + 4ul * (uint64_t)k); }
 UKL_INLINE int32_t runs_net_at(CBlk r, uint32_t s) { return (int32_t)ukl_atomic_load(runs_nets(r) + s); }
 // Whether place `k` is its value's first (the place whose id stands for the value), and its value's net.
 UKL_INLINE bool runs_first(CBlk r, uint32_t k) { return ukl_atomic_load(runs_keys(r) + runs_slot(r, k)) == k + 1u; }
@@ -100,14 +103,14 @@ UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
         if (runs_same(r, cur - 1u, k)) break;
         s = (s + 1u) & mask;
     }
-    U32(r, U64(r, RUNS_SLOT_AT) + 4u * k) = s;
+    U32(r, U64(r, RUNS_SLOT_AT) + 4ul * (uint64_t)k) = s;
     // The value's first place, linked into its key's bucket on each key column (an exchange of the bucket's head).
     if (first)
         for (uint32_t c = 0u, n = runs_arity(r); c < n; c++) {
             uint64_t kix = U64(r, RUNS_KIX_AT + 8u * c);
             if (kix == 0u) continue;
             uint32_t old = ukl_atomic_exchange((UKL_GLOBAL uint32_t*)(r + kix) + delta_key_slot(runs_get(r, k, c), mask), k + 1u);
-            U32(r, delta_key_next_at(kix, mask) + 4u * k) = old;
+            U32(r, delta_key_next_at(kix, mask) + 4ul * (uint64_t)k) = old;
         }
     // Its row's bounds, a row added (`RunsHead::bounds`): each word's min or max taken only when it moves it.
     if (d > 0)
@@ -135,7 +138,7 @@ UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
 // Place `k`'s diff, the last of its pair written: on `UKL_SHARE` backends, its value indexed immediately; on
 // `UKL_SHARE == 0` backends (OpenCL C 1.2 / WebGPU), indexing runs in a launch after via `<op>_index` / `runs_index_deferred`.
 UKL_INLINE void runs_diff(Blk r, uint32_t k, int32_t d) {
-    I32(r, U64(r, RUNS_DIFF_AT) + 4u * k) = d;
+    I32(r, U64(r, RUNS_DIFF_AT) + 4ul * (uint64_t)k) = d;
 #if UKL_SHARE
     runs_index(r, k, d);
 #endif

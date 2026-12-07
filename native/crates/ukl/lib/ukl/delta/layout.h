@@ -271,7 +271,7 @@
 #define KIND_VARIABLE 42u
 #define KIND_STRING 46u
 #define FIRST_ANONYMOUS 51u
-#define VIEW_WORDS 34u
+#define VIEW_WORDS 35u
 #define LANG_FIELD 16u
 #define KIND_NUMBER 44u
 #define KIND_WILDCARD 43u

@@ -23,7 +23,9 @@ FLAGS = ["-Cpasses=sancov-module", "-Cllvm-args=-sanitizer-coverage-level=3",
 PACKAGES = sorted({"rerail-" + p.name.replace("_", "-") for p in (ROOT / "native/crates").glob("*_lean")}
                   - {"rerail-json-lean"} | {"rerail-rr-syntax", "rerail-json-aot", "rerail-kotlin-aot",
                   "rerail-python-aot", "rerail-rr-aot", "rerail-uglycl", "rerail-simdjson",
-                  "rerail-lang-json", "rerail-lean-tapes", "rerail-tape-format", "rerail-reads", "rerail-forte"})
+                  "rerail-lang-json", "rerail-lean-tapes", "rerail-tape-format", "rerail-reads",
+                  "rerail-clif", "rerail-delta-core", "rerail-blocks", "rerail-section",
+                  "rerail-program-image", "rerail-plan-base", "rerail-overlay", "rerail-forte"})
 KEEP_CACHED_BINARIES = 2
 
 

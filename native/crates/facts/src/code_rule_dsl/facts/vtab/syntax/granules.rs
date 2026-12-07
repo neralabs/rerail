@@ -535,6 +535,7 @@ pub fn granule_cut(p: &Projected, dialect: &Dialect) -> Option<(PathCut, Texts)>
     }
     let f = p.f();
     let n = f.held_g_len()?;
+    let total_nodes = f.len() as u32;
     let (starts, parents): (Vec<u32>, Vec<u32>) = {
         let mut st = Vec::with_capacity(n + 1);
         let mut up = Vec::with_capacity(n + 1);
@@ -542,13 +543,19 @@ pub fn granule_cut(p: &Projected, dialect: &Dialect) -> Option<(PathCut, Texts)>
         up.push(u32::MAX);
         for k in 0..n {
             let (x, q) = f.held_g(k);
+            // Under TOCTOU mutation of a mapped format 17p granule list, verify preorder invariants:
+            // node index within tape and parent granule strictly earlier (`q <= k`, guaranteeing
+            // acyclic tree and `keys.at[parent + 1]` populated). Invalid data falls back to `table_cut`.
+            if !rerail_blocks::TRUST_MAPPED && (x >= total_nodes || q > k as u32) {
+                return None;
+            }
             st.push(x);
             up.push(q);
         }
         (st, up)
     };
     let g = starts.len();
-    let ends: Vec<u32> = starts.iter().map(|&x| f.subtree_end(x)).collect();
+    let ends: Vec<u32> = starts.iter().map(|&x| f.subtree_end(x).min(total_nodes)).collect();
     // Each granule's nested ones, in order (`first[g]..first[g + 1]` of `kids`).
     let mut first = vec![0u32; g + 1];
     for &q in &parents[1..] {
@@ -565,12 +572,20 @@ pub fn granule_cut(p: &Projected, dialect: &Dialect) -> Option<(PathCut, Texts)>
     }
     // Would they fold: each granule's nodes (its subtree's, less its nested granules'), its continuations.
     let r = p.ranks();
-    let sub = |i: usize| r.rank(Item::Node, ends[i]) - r.rank(Item::Node, starts[i]);
-    let continued: u32 = (0..g).map(|i| {
-        let n = sub(i) - kids[first[i] as usize..first[i + 1] as usize].iter().map(|&k| sub(k as usize)).sum::<u32>();
-        n.saturating_sub(1) / INDEX
-    }).sum();
-    if g as u32 - 1 + continued > GRANULE_SLOTS {
+    let sub = |i: usize| r.rank(Item::Node, ends[i]).saturating_sub(r.rank(Item::Node, starts[i]));
+    let mut continued = 0u32;
+    for i in 0..g {
+        let nested_sum: u32 = kids[first[i] as usize..first[i + 1] as usize]
+            .iter()
+            .map(|&k| sub(k as usize))
+            .fold(0u32, u32::saturating_add);
+        let own = sub(i);
+        if !rerail_blocks::TRUST_MAPPED && nested_sum > own {
+            return None;
+        }
+        continued = continued.saturating_add(own.saturating_sub(nested_sum).saturating_sub(1) / INDEX);
+    }
+    if (g as u32 - 1).saturating_add(continued) > GRANULE_SLOTS {
         return None;
     }
     let keys = frame::op(|fr| {

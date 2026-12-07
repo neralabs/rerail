@@ -64,32 +64,38 @@ pub fn atoms_bytes(cap: u32, bytes_cap: u64) -> usize {
 /// The atoms root of a block, from its bytes where they lie (a pinned slot's: the block's own mapping).
 fn root_in(bytes: &[u8]) -> &AtomsRoot {
     let at = crate::gens::word::<u64>(bytes, std::mem::offset_of!(crate::block::Header, root)) as usize;
-    assert!(at != 0 && at + size_of::<AtomsRoot>() <= bytes.len(), "a block holding atoms (`lay_out_in`)");
-    // SAFETY: the root `lay_out_in` set, inside the block's bytes, which are its mapping: its spans' self-relative
-    // offsets reach the block's regions.
+    let end = at.checked_add(size_of::<AtomsRoot>());
+    assert!(
+        at >= size_of::<crate::block::Header>()
+            && end.is_some_and(|e| e <= bytes.len())
+            && (bytes.as_ptr() as usize + at).is_multiple_of(align_of::<AtomsRoot>()),
+        "a block holding atoms (`lay_out_in`)"
+    );
+    // SAFETY: the root `lay_out_in` set, inside the block's bytes, aligned, which are its mapping: its spans'
+    // self-relative offsets reach the block's regions.
     unsafe { &*(bytes.as_ptr().add(at) as *const AtomsRoot) }
 }
 
 /// The id of `s` (its hash `h`) in the atoms block `bytes`, if it has one.
 pub fn find_in(bytes: &[u8], s: &str, h: u64) -> Option<u32> {
     let r = root_in(bytes);
-    let raw = Raw::of_root(r);
-    raw.find(s, h, raw.first + r.count.load(Acquire) as u32)
+    let raw = Raw::of_in(bytes, r);
+    raw.find(s, h, raw.first.saturating_add(r.count.load(Acquire) as u32))
 }
 
 /// The id of the string whose hash is `h` and which `eq` accepts, in the atoms block `bytes` (`find_in` for a string
 /// read as it streams, compared where the atom lies).
 pub fn find_in_by(bytes: &[u8], h: u64, eq: impl Fn(&str) -> bool) -> Option<u32> {
     let r = root_in(bytes);
-    let raw = Raw::of_root(r);
-    raw.find_by(h, eq, raw.first + r.count.load(Acquire) as u32)
+    let raw = Raw::of_in(bytes, r);
+    raw.find_by(h, eq, raw.first.saturating_add(r.count.load(Acquire) as u32))
 }
 
 /// The string of `id` in the atoms block `bytes`.
 pub fn name_in(bytes: &[u8], id: u32) -> Option<&str> {
     let r = root_in(bytes);
-    let raw = Raw::of_root(r);
-    let s: *const str = raw.str(id, raw.first + r.count.load(Acquire) as u32)?;
+    let raw = Raw::of_in(bytes, r);
+    let s: *const str = raw.str(id, raw.first.saturating_add(r.count.load(Acquire) as u32))?;
     // SAFETY: the string lies in the block `bytes` is, which outlives this borrow of it.
     Some(unsafe { &*s })
 }
@@ -117,18 +123,27 @@ pub struct Ranged<R> {
 impl<P: AsRef<[u8]>, R: FnMut(usize, usize) -> Result<P, String>> Ranged<R> {
     /// The atoms block that `read` reads: its root read.
     pub fn of(mut read: R) -> Result<Ranged<R>, String> {
-        let at = word_of(&read(std::mem::offset_of!(crate::block::Header, root), 8)?) as usize;
-        if at == 0 {
+        let at = word_of(&read(std::mem::offset_of!(crate::block::Header, root), 8)?)? as usize;
+        if at < size_of::<crate::block::Header>() {
             return Err("a block holding no atoms (`lay_out_in`)".into());
         }
         let p = read(at, size_of::<AtomsRoot>())?;
         let bytes = p.as_ref();
+        if bytes.len() < size_of::<AtomsRoot>() || !(bytes.as_ptr() as usize).is_multiple_of(align_of::<AtomsRoot>()) {
+            return Err("corrupt atoms root slice".into());
+        }
         // SAFETY: the root's bytes, read where they lie in the block: its spans' self-relative offsets resolve to the
         // block's regions, whose offsets are taken here, and nothing is read through them.
         let r = unsafe { &*(bytes.as_ptr() as *const AtomsRoot) };
-        let base = bytes.as_ptr() as usize - at;
+        let base = (bytes.as_ptr() as usize).wrapping_sub(at);
         let off = |p: usize| p.wrapping_sub(base);
         let (first, count, mask) = (r.first as u32, r.count.load(Acquire) as u32, r.mask);
+        if !crate::TRUST_MAPPED {
+            let slots = mask.checked_add(1).ok_or_else(|| "corrupt atoms table mask".to_string())?;
+            if !slots.is_power_of_two() || slots as usize > r.table.len() {
+                return Err("corrupt atoms table mask".into());
+            }
+        }
         let (ends, table, strings) = (off(r.ends.as_ptr() as usize), off(r.table.as_ptr() as usize), off(r.strings.as_ptr() as usize));
         drop(p);
         Ok(Ranged { read, first, count, mask, ends, table, strings })
@@ -141,22 +156,39 @@ impl<P: AsRef<[u8]>, R: FnMut(usize, usize) -> Result<P, String>> Ranged<R> {
 
     /// The string of `id`, as `name_in`.
     pub fn name(&mut self, id: u32) -> Result<Option<String>, String> {
-        if id < self.first || id >= self.first + self.count {
+        let end = self.first.saturating_add(self.count);
+        if id < self.first || id >= end {
             return Ok(None);
         }
         let i = (id - self.first) as usize;
-        let (start, end) = self.span(i)?;
-        let p = (self.read)(self.strings + start, end - start)?;
+        let (start, stop) = self.span(i)?;
+        if stop < start {
+            return Err(format!("corrupt atom {id} span: {start}..{stop}"));
+        }
+        let at = self.strings.checked_add(start).ok_or_else(|| "corrupt atom string offset".to_string())?;
+        let p = (self.read)(at, stop - start)?;
         Ok(Some(String::from_utf8_lossy(p.as_ref()).into_owned()))
     }
 
     /// The id of `s`, whose hash is `h`, as `find_in`: the slots probed and the strings compared, each read alone.
     pub fn find(&mut self, s: &str, h: u64) -> Result<Option<u32>, String> {
         let tag = h & 0xFFFF_FFFF_0000_0000;
-        let end = self.first + self.count;
+        let end = self.first.saturating_add(self.count);
+        let max_steps = self.mask.saturating_add(1);
         let mut i = h & self.mask;
+        let mut steps = 0u64;
         loop {
-            let v = word_of(&(self.read)(self.table + 8 * i as usize, 8)?);
+            if !crate::TRUST_MAPPED {
+                if steps >= max_steps {
+                    return Err("corrupt atoms table: probe exceeded table size".into());
+                }
+                steps += 1;
+            }
+            let slot_at = (i as usize)
+                .checked_mul(8)
+                .and_then(|o| self.table.checked_add(o))
+                .ok_or_else(|| "corrupt atoms table offset".to_string())?;
+            let v = word_of(&(self.read)(slot_at, 8)?)?;
             if v == 0 {
                 return Ok(None);
             }
@@ -164,8 +196,17 @@ impl<P: AsRef<[u8]>, R: FnMut(usize, usize) -> Result<P, String>> Ranged<R> {
                 let id = (v as u32).wrapping_sub(1);
                 if id >= self.first && id < end {
                     let (start, stop) = self.span((id - self.first) as usize)?;
-                    if stop - start == s.len() && (s.is_empty() || (self.read)(self.strings + start, s.len())?.as_ref() == s.as_bytes()) {
-                        return Ok(Some(id));
+                    if stop < start {
+                        return Err(format!("corrupt atom {id} span: {start}..{stop}"));
+                    }
+                    if stop - start == s.len() {
+                        if s.is_empty() {
+                            return Ok(Some(id));
+                        }
+                        let at = self.strings.checked_add(start).ok_or_else(|| "corrupt atom string offset".to_string())?;
+                        if (self.read)(at, s.len())?.as_ref() == s.as_bytes() {
+                            return Ok(Some(id));
+                        }
                     }
                 }
             }
@@ -176,31 +217,42 @@ impl<P: AsRef<[u8]>, R: FnMut(usize, usize) -> Result<P, String>> Ranged<R> {
     /// The `i`th atom's string's start and end in `strings`.
     fn span(&mut self, i: usize) -> Result<(usize, usize), String> {
         if i == 0 {
-            return Ok((0, word_of(&(self.read)(self.ends, 8)?) as usize));
+            return Ok((0, word_of(&(self.read)(self.ends, 8)?)? as usize));
         }
-        let p = (self.read)(self.ends + 8 * (i - 1), 16)?;
+        let off = (i - 1)
+            .checked_mul(8)
+            .and_then(|o| self.ends.checked_add(o))
+            .ok_or_else(|| "corrupt atoms ends offset".to_string())?;
+        let p = (self.read)(off, 16)?;
         let b = p.as_ref();
-        Ok((word_of(&&b[..8]) as usize, word_of(&&b[8..]) as usize))
+        if b.len() < 16 {
+            return Err("short atoms ends read".into());
+        }
+        Ok((word_of(&&b[..8])? as usize, word_of(&&b[8..16])? as usize))
     }
 }
 
 /// The little-endian word of a read's 8 bytes.
-fn word_of(p: &impl AsRef<[u8]>) -> u64 {
-    u64::from_le_bytes(p.as_ref()[..8].try_into().expect("a word"))
+fn word_of(p: &impl AsRef<[u8]>) -> Result<u64, String> {
+    let b = p.as_ref();
+    if b.len() < 8 {
+        return Err("short atoms word read".into());
+    }
+    Ok(u64::from_le_bytes(b[..8].try_into().expect("a word")))
 }
 
 /// Appends `s` (its hash `h`) to the atoms block `bytes`, held to write by its one writer: its id, or `None` when the
 /// block is full. As `AtomsW::append`.
 pub fn append_in(bytes: &mut [u8], s: &str, h: u64) -> Option<u32> {
     let r = root_in(bytes);
-    AtomsW::append_raw(r, &Raw::of_root(r), s, h)
+    AtomsW::append_raw(r, &Raw::of_in(bytes, r), s, h)
 }
 
 /// Appends a string of `len` bytes (its hash `h`), which `fill` writes where the atom lies, as UTF-8, to the atoms
 /// block `bytes` (`append_in` for a string read as it streams): its id, or `None` when the block is full.
 pub fn append_in_by(bytes: &mut [u8], len: usize, h: u64, fill: impl FnOnce(&mut [u8])) -> Option<u32> {
     let r = root_in(bytes);
-    AtomsW::append_raw_by(r, &Raw::of_root(r), len, h, fill)
+    AtomsW::append_raw_by(r, &Raw::of_in(bytes, r), len, h, fill)
 }
 
 /// What reads a run of atoms, wherever it lies: one block, or a store's chain of them.
@@ -223,9 +275,13 @@ struct Raw {
     bytes_cap: u64,
     mask: u64,
     ends: *const u64,
+    ends_len: usize,
     hashes: *const u64,
+    hashes_len: usize,
     table: *const AtomicU64,
+    table_len: usize,
     strings: *const u8,
+    strings_len: usize,
 }
 
 // SAFETY: the addresses are of a mapping its owner keeps alive; reads are of committed atoms only, and slots are
@@ -240,10 +296,57 @@ fn slot(h: u64, id: u32) -> u64 {
 
 impl Raw {
     fn of(b: &Block) -> Raw {
-        Raw::of_root(b.root())
+        Raw::of_in(b.extent_bytes(), b.root())
     }
 
-    fn of_root(r: &AtomsRoot) -> Raw {
+    fn of_in(base: &[u8], r: &AtomsRoot) -> Raw {
+        if !crate::TRUST_MAPPED {
+            let ends = r.ends.as_slice_in(base);
+            let hashes = r.hashes.as_slice_in(base);
+            let table = r.table.as_slice_in(base);
+            let slots = (r.mask as usize).checked_add(1).expect("AtomsRoot mask overflow");
+            assert!(
+                slots.is_power_of_two() && slots <= table.len(),
+                "AtomsRoot mask {} incompatible with table len {}",
+                r.mask,
+                table.len()
+            );
+            let cap = u32::try_from(r.cap).expect("AtomsRoot cap exceeds u32");
+            assert!(
+                (cap as usize) <= ends.len() && (cap as usize) <= hashes.len(),
+                "AtomsRoot cap {cap} exceeds ends/hashes ({}/{})",
+                ends.len(),
+                hashes.len()
+            );
+            // Frozen atoms blocks truncate the unwritten tail of `strings` (`AtomsW::freeze`),
+            // so `strings` must start inside `base` and its readable length is clipped to `base`'s end.
+            let base_start = base.as_ptr() as usize;
+            let base_end = base_start + base.len();
+            let strings_ptr = r.strings.as_ptr();
+            let strings_addr = strings_ptr as usize;
+            assert!(
+                strings_addr >= base_start && strings_addr <= base_end,
+                "AtomsRoot strings pointer outside block extent"
+            );
+            let mapped_strings = base_end - strings_addr;
+            let bytes_cap_usize = usize::try_from(r.bytes_cap).unwrap_or(usize::MAX);
+            let strings_len = mapped_strings.min(r.strings.len()).min(bytes_cap_usize);
+            return Raw {
+                root: std::ptr::from_ref(r).cast(),
+                first: r.first as u32,
+                cap,
+                bytes_cap: r.bytes_cap,
+                mask: r.mask,
+                ends: ends.as_ptr(),
+                ends_len: ends.len(),
+                hashes: hashes.as_ptr(),
+                hashes_len: hashes.len(),
+                table: table.as_ptr(),
+                table_len: table.len(),
+                strings: strings_ptr,
+                strings_len,
+            };
+        }
         Raw {
             root: std::ptr::from_ref(r).cast(),
             first: r.first as u32,
@@ -251,14 +354,33 @@ impl Raw {
             bytes_cap: r.bytes_cap,
             mask: r.mask,
             ends: r.ends.as_ptr(),
+            ends_len: r.ends.len(),
             hashes: r.hashes.as_ptr(),
+            hashes_len: r.hashes.len(),
             table: r.table.as_ptr(),
+            table_len: r.table.len(),
             strings: r.strings.as_ptr(),
+            strings_len: r.strings.len(),
         }
     }
 
     /// The `i`th atom's string (`i` below the end read up to).
     fn str_at(&self, i: usize) -> &str {
+        if !crate::TRUST_MAPPED {
+            assert!(i < self.ends_len, "atom index {i} out of ends len {}", self.ends_len);
+            // SAFETY: `i < self.ends_len`, and `ends` was validated against the block extent in `of_in`.
+            let (start_u64, end_u64) = unsafe { (if i == 0 { 0 } else { *self.ends.add(i - 1) }, *self.ends.add(i)) };
+            let start = usize::try_from(start_u64).expect("atom start offset overflow");
+            let end = usize::try_from(end_u64).expect("atom end offset overflow");
+            assert!(
+                start <= end && end <= self.strings_len,
+                "corrupt atom span {start}..{end} (strings_len {})",
+                self.strings_len
+            );
+            // SAFETY: `start..end` lies strictly within `self.strings[..self.strings_len]`.
+            let bytes = unsafe { std::slice::from_raw_parts(self.strings.add(start), end - start) };
+            return std::str::from_utf8(bytes).expect("corrupt atoms UTF-8");
+        }
         // SAFETY: `i` is below the count the caller read; each string was written whole, from a `&str`, before the
         // count covered it.
         unsafe {
@@ -273,8 +395,15 @@ impl Raw {
     }
 
     fn hash(&self, id: u32, end: u32) -> Option<u64> {
-        // SAFETY: below the end read up to.
-        (id >= self.first && id < end).then(|| unsafe { *self.hashes.add((id - self.first) as usize) })
+        if id < self.first || id >= end {
+            return None;
+        }
+        let i = (id - self.first) as usize;
+        if !crate::TRUST_MAPPED {
+            assert!(i < self.hashes_len, "atom index {i} out of hashes len {}", self.hashes_len);
+        }
+        // SAFETY: below `hashes_len` (when `!TRUST_MAPPED`) and below the end read up to.
+        Some(unsafe { *self.hashes.add(i) })
     }
 
     fn find(&self, s: &str, h: u64, end: u32) -> Option<u32> {
@@ -283,9 +412,17 @@ impl Raw {
 
     fn find_by(&self, h: u64, eq: impl Fn(&str) -> bool, end: u32) -> Option<u32> {
         let tag = h & 0xFFFF_FFFF_0000_0000;
+        let max_steps = self.table_len.min((self.mask as usize).saturating_add(1));
         let mut i = h & self.mask;
+        let mut steps = 0usize;
         loop {
-            // SAFETY: `i` is masked to the table's slots.
+            if !crate::TRUST_MAPPED {
+                if steps >= max_steps || (i as usize) >= self.table_len {
+                    return None;
+                }
+                steps += 1;
+            }
+            // SAFETY: `i` is masked to the table's slots and checked against `self.table_len`.
             let v = unsafe { (*self.table.add(i as usize)).load(Acquire) };
             if v == 0 {
                 return None;
@@ -457,9 +594,15 @@ impl AtomsW {
     }
 
     fn place(raw: &Raw, h: u64, v: u64) {
+        let max_steps = raw.table_len.min((raw.mask as usize).saturating_add(1));
         let mut i = h & raw.mask;
+        let mut steps = 0usize;
         loop {
-            // SAFETY: masked to the slots.
+            if !crate::TRUST_MAPPED {
+                assert!(steps < max_steps && (i as usize) < raw.table_len, "corrupt atoms table: full during place");
+                steps += 1;
+            }
+            // SAFETY: masked to the slots and checked against `raw.table_len`.
             let s = unsafe { &*raw.table.add(i as usize) };
             if s.load(Relaxed) == 0 {
                 s.store(v, Release);
@@ -483,11 +626,16 @@ impl AtomsW {
     fn append_raw_by(r: &AtomsRoot, raw: &Raw, len: usize, h: u64, fill: impl FnOnce(&mut [u8])) -> Option<u32> {
         let n = r.count.load(Relaxed);
         let at = r.bytes_len.load(Relaxed);
-        if n >= u64::from(raw.cap) || at + len as u64 > raw.bytes_cap || r.placed.load(Relaxed) >= (raw.mask + 1) / 4 * 3 {
+        let Some(end) = at.checked_add(len as u64) else {
+            return None;
+        };
+        let cap_limit = u64::from(raw.cap).min(raw.ends_len.min(raw.hashes_len) as u64);
+        let bytes_limit = raw.bytes_cap.min(raw.strings_len as u64);
+        let placed_limit = (raw.mask.saturating_add(1) / 4).saturating_mul(3);
+        if n >= cap_limit || end > bytes_limit || r.placed.load(Relaxed) >= placed_limit {
             return None;
         }
-        let id = raw.first + n as u32;
-        let end = at + len as u64;
+        let id = raw.first.checked_add(n as u32)?;
         // SAFETY: within the regions' room, checked above; this writer is the block's only one, and no reader reads
         // past the end it is told, which this atom is not below yet.
         unsafe {
@@ -1185,5 +1333,59 @@ mod tests {
         write(strings + 5, b"beta");
         assert_eq!(AtomsV::open(&path, 3, h).unwrap().str(1), Some("beta"), "mended, it reads");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(not(feature = "trust-mapped"))]
+    #[test]
+    fn atoms_full_table_find_and_ranged_terminate() {
+        let mut w = AtomsW::anon(0, 16, 1024);
+        w.append("alpha", h("alpha")).unwrap();
+        // Fill every hash table slot with a non-zero dummy entry (simulates full/corrupt table).
+        let slots = (w.raw.mask + 1) as usize;
+        for i in 0..slots {
+            unsafe { (*w.raw.table.add(i)).store(0xdead_beef_0000_9999, Release) };
+        }
+        // `Raw::find_by` must terminate within `slots` steps and return `None` instead of looping forever.
+        assert_eq!(w.find("missing", h("missing")), None);
+
+        // `Ranged::find` over the same full table must return an error instead of looping forever.
+        let bytes = w.block.extent_bytes();
+        let mut ranged = Ranged::of(|at, len| {
+            bytes.get(at..at + len).ok_or_else(|| "oob".to_string())
+        })
+        .expect("ranged open");
+        assert!(ranged.find("missing", h("missing")).is_err(), "full table must error, not hang");
+    }
+
+    #[cfg(not(feature = "trust-mapped"))]
+    #[test]
+    fn atoms_toctou_corrupt_utf8_and_ends_panics_cleanly() {
+        let mut w = AtomsW::anon(0, 16, 1024);
+        w.append("alpha", h("alpha")).unwrap();
+        w.append("beta", h("beta")).unwrap();
+
+        // 1. Corrupt "beta"'s string bytes to invalid UTF-8 after load: must panic cleanly, never UB.
+        unsafe { *(w.raw.strings.add(5) as *mut u8) = 0xff };
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = w.str(1);
+        }));
+        assert!(r.is_err(), "corrupt UTF-8 must panic cleanly when !TRUST_MAPPED");
+
+        // 2. Restore valid UTF-8, then invert `ends[1] < ends[0]`: must panic cleanly (no underflow/OOB).
+        unsafe {
+            *(w.raw.strings.add(5) as *mut u8) = b'b';
+            *(w.raw.ends.add(1) as *mut u64) = 2;
+        }
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = w.str(1);
+        }));
+        assert!(r.is_err(), "inverted atom span must panic cleanly");
+
+        // 3. Corrupt `ends[1]` past `strings_len`: must panic cleanly instead of reading OOB/guard page.
+        unsafe { *(w.raw.ends.add(1) as *mut u64) = u64::MAX };
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = w.str(1);
+        }));
+        assert!(r.is_err(), "OOB atom end must panic cleanly");
     }
 }
