@@ -795,9 +795,13 @@ export const schemaMigrations = sqliteTable("schema_migrations", {
  * own rows exactly as its violations do. An empty list matches nothing.
  */
 export function ownedByRepository(session: SQL | SQLiteColumn, repository: SQL | SQLiteColumn, repositoryIds: string | readonly string[]): SQL {
+  return sql`(${session} IS NULL AND ${inRepositories(repository, repositoryIds)})`;
+}
+
+/** Whether `repository` is one of `repositoryIds`; an empty list matches nothing. */
+export function inRepositories(repository: SQL | SQLiteColumn, repositoryIds: string | readonly string[]): SQL {
   const ids = typeof repositoryIds === "string" ? [repositoryIds] : [...repositoryIds];
-  const matches = ids.length === 0 ? sql`0` : sql`${repository} IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`;
-  return sql`(${session} IS NULL AND ${matches})`;
+  return ids.length === 0 ? sql`0` : sql`${repository} IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`;
 }
 
 /**

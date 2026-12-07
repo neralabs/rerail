@@ -17,7 +17,7 @@ import { flushRecordWrites, openRecordWriter, type RecordWrite, type RecordWrite
 import { nameOnce, type StoredListLog } from "../engine/storage/stored-list.js";
 import { ruleConfigurationSignature } from "../engine/catalog/rule-configuration.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
-import { auditClaimants, audits, auditViolations, checkouts, events, ownedByRepository, ruleViolationRollup, sessions, sessionsOfRepository, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
+import { auditClaimants, audits, auditViolations, checkouts, events, inRepositories, ownedByRepository, ruleViolationRollup, sessions, sessionsOfRepository, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
 import { stableJsonText } from "../engine/stable-json.js";
 import { scrubSecrets } from "../engine/secret-scrub.js";
 import type { DroppedEvents, LostEvent, LostEvents } from "./session-state.js";
@@ -186,13 +186,14 @@ const LAST_STEER_SENT = sql`(
  * probe one audit for each check the session ran.
  */
 const TIED = sql`(
-  SELECT tied.rowid AS seq, tied.audit_id AS auditId, tied.rule_id AS ruleId, tied.started_at AS startedAt, tied.logged AS logged
+  SELECT tied.rowid AS seq, tied.audit_id AS auditId, tied.rule_id AS ruleId, tied.started_at AS startedAt, tied.logged AS logged,
+    tied.repository_id AS repositoryId
   FROM ${ruleViolationRollup} shared
   CROSS JOIN ${auditViolations} tied ON tied.repository_id = shared.repository_id AND tied.rule_id = shared.rule_id
     AND tied.violation_key = shared.violation_key
   WHERE shared.session_id IS NULL AND tied.session_id IS NULL AND tied.attribution IS NOT 'unattributed'
   UNION ALL
-  SELECT tied.rowid, tied.audit_id, tied.rule_id, tied.started_at, tied.logged FROM ${auditViolations} tied
+  SELECT tied.rowid, tied.audit_id, tied.rule_id, tied.started_at, tied.logged, tied.repository_id FROM ${auditViolations} tied
   WHERE tied.rule_id IS NULL AND tied.session_id IS NULL AND tied.attribution IS NOT 'unattributed'
 ) tied`;
 
@@ -203,13 +204,24 @@ const TIED = sql`(
  */
 const CLAIMED_TIES = sql`(
   SELECT DISTINCT claim.session_id AS sessionId, tied.seq AS seq, tied.auditId AS auditId, tied.ruleId AS ruleId,
-    tied.startedAt AS startedAt, tied.logged AS logged
+    tied.startedAt AS startedAt, tied.logged AS logged, tied.repositoryId AS repositoryId
   FROM ${TIED} CROSS JOIN ${auditClaimants} claim ON claim.audit_id = tied.auditId
 ) tied`;
 
-/** How many violations of the ties `session` claimed (`CLAIMED_TIES`) `where` holds. */
-const tiedViolationCount = (session: SQL, where: SQL = sql`1 = 1`) => sql`(
-  SELECT count(*) FROM ${CLAIMED_TIES} WHERE tied.sessionId = ${session} AND ${where})`;
+/**
+ * In one repository's figures (`scope`), a session's violations count by their session, which the read scopes
+ * already, and a tie's only when that repository recorded it, as `rules_activity` counts them (`ownedByRepository`):
+ * a session of the repository can claim a tie another repository recorded. `violation` names an `audit_violations` row.
+ * Placing a receipt or a note reads every tie its session claimed, as it happened; this decides only what it counts.
+ */
+type Scope = string | readonly string[] | undefined;
+const counted = (violation: string, scope: Scope) => (scope === undefined ? sql`1 = 1`
+  : sql`(${sql.raw(violation)}.session_id IS NOT NULL OR ${ownedByRepository(sql.raw(`${violation}.session_id`), sql.raw(`${violation}.repository_id`), scope)})`);
+
+/** How many violations of the ties `session` claimed (`CLAIMED_TIES`) in `scope` (`counted`) `where` holds. */
+const tiedViolationCount = (session: SQL, scope: Scope, where: SQL = sql`1 = 1`) => sql`(
+  SELECT count(*) FROM ${CLAIMED_TIES} WHERE tied.sessionId = ${session}
+    AND ${scope === undefined ? sql`1 = 1` : inRepositories(sql`tied.repositoryId`, scope)} AND ${where})`;
 
 /** `tied` (of {@link TIED}) is a violation of a tie another session than `session` claimed too. */
 const claimedByAnother = (session: SQL) => sql`EXISTS (
@@ -254,9 +266,9 @@ const declinedSteersOf = (session: SQL) => sql`SELECT ${DECLINED_AUDIT} AS audit
  * per note. Notes are
  * few and only `rerail feedback` writes them, so reading them by session needs no index of its own.
  */
-const declinedViolationCount = (session: SQL) => sql`(
+const declinedViolationCount = (session: SQL, scope: Scope) => sql`(
   SELECT count(*) FROM ${auditViolations} declined
-  WHERE declined.logged = 0 AND (declined.audit_id, declined.rule_id) IN (${declinedSteersOf(session)}))`;
+  WHERE declined.logged = 0 AND (declined.audit_id, declined.rule_id) IN (${declinedSteersOf(session)}) AND ${counted("declined", scope)})`;
 
 /**
  * The `declined_steers` table of a read: each audit and rule (`auditId`, `ruleId`) of a steer a note declined
@@ -272,18 +284,12 @@ const declinedSteers = (notes: SQL) => sql`
  * The violations in range of the steers the table `steers` holds (its `auditId`, `ruleId`), as a FROM clause naming
  * each `violation`: those the steer's audit recorded for its rule on Steer, an `audit_violations_audit_key` probe per
  * steer. `CROSS JOIN` keeps that order, and the `+` keeps SQLite off `audit_violations_rule_started`, which would read
- * every violation of the rule in range. In one repository's figures (`scope`) a tie's violations count only when the
- * tie is that repository's, as `rules_activity` counts its violations: a session of the repository can claim a tie
- * another one recorded, and its receipts and notes would otherwise count a violation the repository's figures hold not.
+ * every violation of the rule in range. In one repository's figures (`scope`) a tie's count as `counted` says.
  */
-const violationsOfSteers = (steers: string, since: number, scope: string | readonly string[] | undefined) => {
-  const owned = scope === undefined ? sql`1 = 1`
-    : sql`(violation.session_id IS NOT NULL OR ${ownedByRepository(sql`violation.session_id`, sql`violation.repository_id`, scope)})`;
-  return sql`
+const violationsOfSteers = (steers: string, since: number, scope: Scope) => sql`
   ${sql.raw(steers)} steer
   CROSS JOIN ${auditViolations} violation ON violation.audit_id = steer.auditId AND violation.rule_id = steer.ruleId
-  WHERE violation.logged = 0 AND +violation.started_at >= ${since} AND ${owned}`;
-};
+  WHERE violation.logged = 0 AND +violation.started_at >= ${since} AND ${counted("violation", scope)}`;
 
 /**
  * Each audit and rule (`auditId`, `ruleId`) whose steer reached the coding agent, by the `steering-delivered` rows
@@ -327,10 +333,10 @@ const deliveredSteersOf = (session: SQL) => deliveredAudits(
  * pair once, then an `audit_violations_audit_key` probe per steer. As an IN list, a compound one, SQLite would read
  * every violation row and test each against the list. A receipt whose text is no JSON names no rule here.
  */
-const deliveredViolationCount = (session: SQL) => sql`(
+const deliveredViolationCount = (session: SQL, scope: Scope) => sql`(
   SELECT count(*) FROM (${deliveredSteersOf(session)}) steer
   CROSS JOIN ${auditViolations} delivered ON delivered.audit_id = steer.auditId AND delivered.rule_id = steer.ruleId
-  WHERE delivered.logged = 0)`;
+  WHERE delivered.logged = 0 AND ${counted("delivered", scope)})`;
 
 /**
  * How many steered violations of `session` both counts above hold: a note declined their steer and a receipt delivered
@@ -340,10 +346,10 @@ const deliveredViolationCount = (session: SQL) => sql`(
  * that reads `session` from the page's row is correlated, and SQLite builds a correlated IN list afresh each time it
  * tests a row with it (#1394).
  */
-const declinedDeliveredViolationCount = (session: SQL) => sql`(
+const declinedDeliveredViolationCount = (session: SQL, scope: Scope) => sql`(
   SELECT count(*) FROM (${declinedSteersOf(session)} INTERSECT SELECT * FROM (${deliveredSteersOf(session)})) steer
   CROSS JOIN ${auditViolations} overlap ON overlap.audit_id = steer.auditId AND overlap.rule_id = steer.ruleId
-  WHERE overlap.logged = 0)`;
+  WHERE overlap.logged = 0 AND ${counted("overlap", scope)})`;
 
 export interface SessionPageQuery {
   /** Only sessions started at or after this instant. */
@@ -464,7 +470,7 @@ function sessionsMatching(since: number | undefined, repositoryIds: string | rea
  * Up to `limit` sessions matching `where`, newest first, each with its history counts. The page is chosen first and
  * counted after: sorting every session with its counts attached would count them all.
  */
-function sessionPageRows(database: RerailDatabase, where: SQL | undefined, limit: number): SessionPageRow[] {
+function sessionPageRows(database: RerailDatabase, where: SQL | undefined, limit: number, scope: Scope): SessionPageRow[] {
   return database.all<Omit<SessionPageRow, "dispatchedBy"> & { dispatchedBySessionId: string | null; dispatchedByAgentId: string | null }>(sql`
         SELECT
           page.session_id AS sessionId, page.host AS host, page.cwd AS cwd, page.repository_id AS repositoryId,
@@ -476,17 +482,17 @@ function sessionPageRows(database: RerailDatabase, where: SQL | undefined, limit
           -- The session's own audits' violations and those of the ties it claimed (tiedViolationCount), as
           -- violations_list lists them.
           (SELECT count(*) FROM ${auditViolations} WHERE ${auditViolations.sessionId} = page.session_id)
-            + ${tiedViolationCount(sql`page.session_id`)} AS violationCount,
+            + ${tiedViolationCount(sql`page.session_id`, scope)} AS violationCount,
           -- Steered is everything not logged: of its own, counted as total minus logged, both index-only (the logged count
           -- reads the partial index audit_violations_key_logged); "logged = 0" would read every violation row of the session.
           (SELECT count(*) FROM ${auditViolations} WHERE ${auditViolations.sessionId} = page.session_id)
             - (SELECT count(*) FROM ${auditViolations}
               WHERE ${auditViolations.sessionId} = page.session_id AND ${auditViolations.logged} = 1)
-            + ${tiedViolationCount(sql`page.session_id`, sql`tied.logged = 0`)} AS steeredViolations,
-          ${tiedViolationCount(sql`page.session_id`, claimedByAnother(sql`page.session_id`))} AS sharedViolations,
-          ${deliveredViolationCount(sql`page.session_id`)} AS deliveredViolations,
-          ${declinedViolationCount(sql`page.session_id`)} AS declinedViolations,
-          ${declinedDeliveredViolationCount(sql`page.session_id`)} AS declinedDeliveredViolations
+            + ${tiedViolationCount(sql`page.session_id`, scope, sql`tied.logged = 0`)} AS steeredViolations,
+          ${tiedViolationCount(sql`page.session_id`, scope, claimedByAnother(sql`page.session_id`))} AS sharedViolations,
+          ${deliveredViolationCount(sql`page.session_id`, scope)} AS deliveredViolations,
+          ${declinedViolationCount(sql`page.session_id`, scope)} AS declinedViolations,
+          ${declinedDeliveredViolationCount(sql`page.session_id`, scope)} AS declinedDeliveredViolations
         FROM (
           SELECT * FROM ${sessions}
           WHERE ${where ?? sql`1 = 1`}
@@ -1312,13 +1318,15 @@ export class SqliteSessionReader {
   /**
    * The steers the session's coding agent declined, each with the reason it recorded and the audit whose steer it was.
    * Only a note says a steer was declined: an agent can decline one without recording why, so a steer with no note is
-   * not known to be followed either.
+   * not known to be followed either. In one repository's history (`repositoryIds`) the count holds what that repository's
+   * figures do (`counted`); the notes are all the session's.
    */
-  declines(sessionId: string): SessionDeclines {
+  declines(sessionId: string, repositoryIds: readonly string[] | undefined = undefined): SessionDeclines {
     const database = this.#database.open();
     if (database === undefined) return { violations: 0, notes: [] };
+    const scope = repositoryIds ?? this.#repositoryIds;
     return database.transaction(() => ({
-      violations: database.all<{ total: number }>(sql`SELECT ${declinedViolationCount(sql`${sessionId}`)} AS total`)[0]?.total ?? 0,
+      violations: database.all<{ total: number }>(sql`SELECT ${declinedViolationCount(sql`${sessionId}`, scope)} AS total`)[0]?.total ?? 0,
       notes: database.all<DeclineNote>(sql`
         SELECT note.rule_id AS ruleId, note.reason AS reason, note.recorded_at AS recordedAt, ${DECLINED_AUDIT} AS auditId
         FROM ${steerFeedback} note
@@ -1450,10 +1458,11 @@ export class SqliteSessionReader {
     const continuing = sessionsAfter(query.cursor);
     const database = this.#database.open();
     if (database === undefined) return { sessions: [], total: 0, nextCursor: null };
-    const matching = sessionsMatching(query.since, repositoryIds ?? this.#repositoryIds);
+    const scope = repositoryIds ?? this.#repositoryIds;
+    const matching = sessionsMatching(query.since, scope);
     // The page and its total come from one snapshot, so a commit between them cannot make them disagree.
     const { rows, total } = database.transaction(() => ({
-      rows: sessionPageRows(database, and(matching, continuing), query.limit + 1),
+      rows: sessionPageRows(database, and(matching, continuing), query.limit + 1, scope),
       total: database.select({ total: count() }).from(sessions).where(matching).get()?.total ?? 0,
     }));
     return { sessions: rows.slice(0, query.limit), total, nextCursor: nextSessionCursor(rows, query.limit) };

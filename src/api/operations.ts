@@ -856,6 +856,7 @@ export const operations: readonly Operation[] = [
     }).strict(),
     output: z.object({ total: z.number().int().nonnegative(), violations: z.array(violationRecordSchema), nextCursor: nextCursorSchema }),
     handler: (stores, input, caller) => {
+      const scope = historyScope(stores, caller, input.repository);
       const page = stores.audits.listViolationHistory({
         since: input.since,
         ...(input.limit === undefined ? {} : { limit: input.limit }),
@@ -863,16 +864,24 @@ export const operations: readonly Operation[] = [
         ...(input.ruleId === undefined ? {} : { ruleId: input.ruleId }),
         ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
         ...(input.attribution === undefined ? {} : { attribution: input.attribution }),
-      }, historyScope(stores, caller, input.repository));
+      }, scope);
       const view = violationView(caller);
       const auditIds = [...new Set(page.violations.map(v => v.auditId))];
       const roots = stores.audits.workspaceRoots(auditIds);
-      const claimants = stores.audits.claimants(auditIds);
-      const hosts = new Map<string, string | null>();
-      const hostOf = (id: string) => {
-        if (!hosts.has(id)) hosts.set(id, stores.reader.session(id)?.host ?? null);
-        return hosts.get(id) ?? null;
+      const recorded = new Map<string, { host: string; repositoryId: string | null } | undefined>();
+      const sessionOf = (id: string) => {
+        if (!recorded.has(id)) recorded.set(id, stores.reader.session(id));
+        return recorded.get(id);
       };
+      const hostOf = (id: string) => sessionOf(id)?.host ?? null;
+      // In one repository's history a tie names that repository's sessions alone, as its figures count them: another
+      // repository's session that claimed it too is that repository's to show, and its receipts and notes mark nothing here.
+      const inScope = (id: string) => {
+        if (scope === undefined) return true;
+        const repositoryId = sessionOf(id)?.repositoryId;
+        return repositoryId !== undefined && repositoryId !== null && scope.includes(repositoryId);
+      };
+      const claimants = new Map([...stores.audits.claimants(auditIds)].map(([auditId, agents]) => [auditId, agents.filter(agent => inScope(agent.sessionId))]));
       const sessionIds = steeredSessions(page.violations, claimants, input.sessionId);
       const reasons = declineReasonsBySteer(stores.reader.placedDeclineNotes(sessionIds));
       const delivered = new Set(stores.reader.deliveredSteers(sessionIds).map(steer => steerKey(steer.auditId, steer.ruleId)));
@@ -929,6 +938,7 @@ export const operations: readonly Operation[] = [
     path: "/api/sessions/{sessionId}",
     summary: "Fetch one session with rule coverage, steering handoffs, compact audit status, and what its transcript says it missed.",
     params: sessionId,
+    query: z.object({ ...repositoryFilter }).strict(),
     output: sessionResponseSchema.extend({
       gaps: z.object({
         droppedEvents: z.number().int().nonnegative().describe("Events the coding agent never delivered, from its `events-dropped` records."),
@@ -947,7 +957,7 @@ export const operations: readonly Operation[] = [
         })).max(DISCOVERY_GAP_PLACES).optional().describe(`The first ${DISCOVERY_GAP_PLACES} places \`discoveryGaps\` counts, in the order the session met them. A person's only: a coding agent gets none, as it gets no \`source-discovery-gap\` payload.`),
       }).describe("Over the whole transcript, however much of it a reader has loaded."),
       declined: z.object({
-        violations: z.number().int().nonnegative().describe("Steered violations of a declined steer: its audit's violations of the rule, each counted once."),
+        violations: z.number().int().nonnegative().describe("Steered violations of a declined steer: its audit's violations of the rule, each counted once. With `repository`, a check of a change several sessions made (attribution tie) counts only when that repository recorded it, as `sessions_list` counts it."),
         notes: z.array(z.object({
           ruleId: z.string(),
           reason: z.string().describe("The one line the coding agent gave the person for not following the steer."),
@@ -960,7 +970,8 @@ export const operations: readonly Operation[] = [
       const response = sessionResponse(stores, caller, input.sessionId);
       if (response === null) throw sessionNotFound(input.sessionId);
       const places = caller.kind === "person" ? { discoveryGapPlaces: [...stores.reader.discoveryGaps(input.sessionId, DISCOVERY_GAP_PLACES)] } : {};
-      return { ...response, gaps: { ...stores.reader.gaps(input.sessionId), ...places }, declined: stores.reader.declines(input.sessionId) };
+      const declined = stores.reader.declines(input.sessionId, historyScope(stores, caller, input.repository));
+      return { ...response, gaps: { ...stores.reader.gaps(input.sessionId), ...places }, declined };
     },
   }),
   defineOperation({
