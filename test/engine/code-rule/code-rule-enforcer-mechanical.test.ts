@@ -1179,7 +1179,7 @@ describe("mechanical code rule regressions", () => {
 
     /**
      * `earlier` (log edits) checked alone, then `logged` (log edits) and `api/a_own.py`'s edit of `own` checked
-     * together, each file written with its text first. Returns the audits and the status once both settled.
+     * together, each file written with its text first, with no failure. Returns the audits once both settled.
      */
     async function checkedTogether(codeRules: CodeRule[], session: string, edits: { earlier?: Record<string, string>; logged: Record<string, string>; own: string }) {
       const { recorder, audits } = recordingAudits();
@@ -1200,13 +1200,14 @@ describe("mechanical code rule regressions", () => {
         await enforcer.auditGeneratedEdits(session, { revision: 2, checkpoints: ["edit"], mode: "log", edits: batch(edits.logged) });
         await enforcer.auditGeneratedEdits(session, { revision: 3, checkpoints: ["edit"], edits: [{ path: "api/a_own.py", language: "python", generatedText: edits.own }] });
         const status = await settled(enforcer);
+        expect(status.failures).toEqual([]);
         expect(timings.some(line => line.startsWith("rerail: repository storage attached"))).toBe(git);
-        return { audits, status };
+        return { audits };
       } finally { await enforcer.close(); }
     }
 
     // A log edit's own finding from the first request is recorded, though with storage the last request answers only
-    // for the paths it replaced: the results of an apply's earlier requests are folded into its one evaluation.
+    // for the paths it replaced: the engine carries the earlier requests' paths to the last, which answers for them.
     it("records the finding of a log edit sent in the first request", async () => {
       const codeRules = [needleBudgetRule(), modeCodeRule("test:gamma", "GAMMA", "log")];
       const { audits } = await checkedTogether(codeRules, `first-request-finding-${git}`, { logged: { "api/a_gamma.py": "GAMMA\n", ...many("safe()\n") }, own: "NEEDLE\n" });

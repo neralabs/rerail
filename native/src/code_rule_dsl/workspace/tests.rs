@@ -861,13 +861,18 @@ fn binary_workspace_request_matches_json_and_rejects_malformed_lengths() {
     assert_eq!(error.reason, "workspace buffer source length is invalid");
 }
 
-#[test]
-fn stored_workspace_releases_source_and_returns_changed_file_deltas() {
-    let _slot = WORKSPACE_TEST_SLOT.lock();
-    let database = std::env::temp_dir().join(format!(
-        "rerail-policy-storage-{}.sqlite",
-        std::process::id()
-    ));
+/// A content store in the temp folder, named for `name` and this process, attached to `workspace`
+/// as the host's storage attach attaches one; the store, the workspace's id in it, and its file.
+fn attach_test_store(
+    workspace: &CodeRuleDslWorkspace,
+    name: &str,
+) -> (
+    StdArc<ContentStore>,
+    crate::content_store::WorkspaceId,
+    std::path::PathBuf,
+) {
+    let database =
+        std::env::temp_dir().join(format!("rerail-{name}-{}.sqlite", std::process::id()));
     for suffix in ["", "-shm", "-wal"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", database.display()));
     }
@@ -888,13 +893,16 @@ fn stored_workspace_releases_source_and_returns_changed_file_deltas() {
             i64::from(tape::formats::stored_version()),
         )
         .unwrap();
-    let owner = "stored-workspace-test";
+    let owner = format!("{name}-test");
     let workspace_id = store
-        .open_workspace("/stored-test", "repository", owner, snapshot, 1, i64::MAX)
-        .unwrap();
-    let mut workspace = CodeRuleDslWorkspace::new();
-    workspace
-        .add_code_rule(&tape_test_code_rule(), None)
+        .open_workspace(
+            &format!("/{name}"),
+            "repository",
+            &owner,
+            snapshot,
+            1,
+            i64::MAX,
+        )
         .unwrap();
     workspace.state.lock().unwrap().storage = Some(StorageContext {
         store: StdArc::clone(&store),
@@ -902,10 +910,92 @@ fn stored_workspace_releases_source_and_returns_changed_file_deltas() {
         repository_prefix: String::new(),
         workspace_id,
         snapshot_id: snapshot,
-        owner: owner.to_owned(),
+        owner,
         secret_names: Default::default(),
         _maintenance: None,
     });
+    (store, workspace_id, database)
+}
+
+/// With a store, a deferred request answers for its paths without the global clauses it defers,
+/// and a later request reports a global clause only where its answer changed. A deferred request
+/// that carries its paths (`carryReplaced`) has the next request that does not defer replace them
+/// too, so its delta reports them whole: a global finding the apply left unchanged included.
+#[test]
+fn a_carried_deferred_request_has_the_next_request_report_its_paths_whole() {
+    let _slot = WORKSPACE_TEST_SLOT.lock();
+    let gate = compile_clauses(vec![json!({
+        "id": "gate",
+        "forbid": { "select_when": {
+            "select": { "regex": { "source": "file.content", "pattern": "NEEDLE" } },
+            "exists": { "regex": { "source": "file.content", "pattern": "ANCHOR" } },
+        } },
+        "violation": { "anchor": "witness.span", "code": "GATE", "message": "gate" },
+    })]);
+    let file =
+        |path: &str, source: &str| json!({ "path": path, "language": "python", "source": source });
+    for carry in [true, false] {
+        let mut workspace = CodeRuleDslWorkspace::new();
+        workspace.add_code_rule(&gate, None).unwrap();
+        let (store, _, database) =
+            attach_test_store(&workspace, &format!("carried-deferred-{carry}"));
+        let run = |request: Value| -> Value {
+            let mut task = WorkspaceApplyTask {
+                state: Arc::clone(&workspace.state),
+                closed: Arc::clone(&workspace.closed),
+                request_json: request.to_string(),
+                request_buffer: None,
+                request_direct: None,
+            };
+            serde_json::from_str(&task.compute().unwrap()).unwrap()
+        };
+        let paths = |result: &Value| -> Vec<String> {
+            result["evaluation"]["violations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|violation| violation["path"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let first = run(json!({ "revision": 1, "removed": [],
+            "files": [file("needle.py", "NEEDLE\n"), file("anchor.py", "ANCHOR\n")] }));
+        assert_eq!(paths(&first), ["needle.py"]);
+        // The part of a larger apply: `needle.py` again, unchanged, and a new file.
+        run(
+            json!({ "revision": 2, "removed": [], "deferGlobal": true, "quiet": true,
+            "carryReplaced": carry,
+            "files": [file("needle.py", "NEEDLE\n"), file("other.py", "other = 1\n")] }),
+        );
+        let last =
+            run(json!({ "revision": 3, "removed": [], "files": [file("own.py", "own = 1\n")] }));
+        if carry {
+            assert_eq!(
+                last["replacedPaths"],
+                json!(["needle.py", "other.py", "own.py"])
+            );
+            assert_eq!(paths(&last), ["needle.py"]);
+            assert!(workspace.state.lock().unwrap().carried_replaced.is_empty());
+        } else {
+            // Without it, the last delta leaves `needle.py` out: the host would keep the deferred
+            // request's answer there, which had no global finding.
+            assert_eq!(last["replacedPaths"], json!(["own.py"]));
+        }
+        workspace.close();
+        drop(store);
+        for suffix in ["", "-shm", "-wal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", database.display()));
+        }
+    }
+}
+
+#[test]
+fn stored_workspace_releases_source_and_returns_changed_file_deltas() {
+    let _slot = WORKSPACE_TEST_SLOT.lock();
+    let mut workspace = CodeRuleDslWorkspace::new();
+    workspace
+        .add_code_rule(&tape_test_code_rule(), None)
+        .unwrap();
+    let (store, workspace_id, database) = attach_test_store(&workspace, "policy-storage");
 
     let first = tape_test_apply(
         &workspace,
