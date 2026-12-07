@@ -165,7 +165,7 @@ test("Rules on waits for the rules before opening Custom rules", async ({ page, 
 test("Overview waits for activity after Settings before showing a welcome or counts", async ({ page, rerail }) => {
   const entered = Promise.withResolvers<void>();
   const hold = Promise.withResolvers<void>();
-  await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") !== "0", async route => {
+  await page.route(url => url.pathname === "/api/rules/activity", async route => {
     entered.resolve();
     await hold.promise;
     await route.continue();
