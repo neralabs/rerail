@@ -1,14 +1,14 @@
 /**
  * The conformance check spread over shards (conformance/languages/shards.ts): every job runs in exactly one shard, and a
  * report is made only from a result for every job, each from one shard of the same plan. A worker that does not answer
- * a request within the pool's time limit fails the pool, naming the request.
+ * a request within the pool's time limit fails the pool, naming the request; a closed pool stops a worker still on one.
  */
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { JobResult } from "../../conformance/languages/runner.js";
 import { parseShard, readResults, shardJobs, WorkerPool, writeResults, type JobOutline } from "../../conformance/languages/shards.js";
@@ -80,12 +80,37 @@ describe("WorkerPool's request limit", () => {
     await expect(pool.own(join(tmpdir(), "other-pack"))).rejects.toThrow(/did not answer own some-pack/u);
   });
 
-  it("leaves no limit running once closed, to fail a request still out or keep the process alive", async () => {
+  it("stops a worker still on a request once closed, and leaves no limit to fail that request", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "rerail-pool-"));
+    const pidFile = join(directory, "pid");
+    vi.stubEnv("SILENT_WORKER_PID", pidFile);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      removeFolderSync(directory);
+    });
     const pool = new WorkerPool({ size: 1, requestLimitMs: 300, worker: SILENT_WORKER });
     let settled = false;
     void pool.own(join(tmpdir(), "some-pack")).then(() => { settled = true; }, () => { settled = true; });
+    const pid = await vi.waitFor(() => {
+      const written = Number(readFileSync(pidFile, "utf8"));
+      if (!(written > 0)) throw new Error(`no pid in ${pidFile} yet`);
+      return written;
+    }, { timeout: 20_000 });
+    onTestFinished(() => { if (alive(pid)) process.kill(pid); });
+
     pool.close();
-    await sleep(900);
+    await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 10_000 });
+    await sleep(600);
     expect(settled).toBe(false);
-  });
+  }, 40_000);
 });
+
+/** Whether a process with `pid` runs. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}

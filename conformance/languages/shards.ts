@@ -238,12 +238,16 @@ export class WorkerPool {
     return response.verdict;
   }
 
-  /** Lets the workers exit once they are idle. A request still out gets no answer, and no time limit fails it. */
+  /**
+   * Lets the idle workers exit, and stops a worker still on a request: one that never answers may never end either, and
+   * its time limit, which would have stopped it, is cleared with the rest. A request still out gets no answer.
+   */
   close(): void {
     this.#clearLimits();
     for (const child of this.#children) {
       child.removeAllListeners("exit");
-      if (child.connected) child.disconnect();
+      if (this.#busy.has(child)) child.kill();
+      else if (child.connected) child.disconnect();
     }
   }
 
