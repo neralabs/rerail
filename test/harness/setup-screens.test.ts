@@ -120,6 +120,12 @@ describe("T2 installed", () => {
     expect(stripAnsi(renderInstalled("terminal"))).toBe(">^ᴥ^<  Rerail installed · nothing is on yet, your code is untouched\n");
     expect(renderInstalled("agent")).toBe("Rerail is installed. Nothing is on yet, and your code is untouched.\n");
   });
+
+  it("names the repo Rerail is on in already, or how many, instead of saying nothing is on", () => {
+    expect(stripAnsi(renderInstalled("terminal", ["acme-web"]))).toBe(">^ᴥ^<  Rerail installed · already on in acme-web\n");
+    expect(renderInstalled("agent", ["acme-web"])).toBe("Rerail is installed. It is already on in acme-web.\n");
+    expect(renderInstalled("json", ["acme-web", "acme-api"])).toBe("Rerail is installed. It is already on in 2 repos.\n");
+  });
 });
 
 describe("T2 on PATH", () => {
@@ -633,7 +639,7 @@ describe("T6 / C6 summary", () => {
 
   it.each(LANES)("writes the commands as Codex takes them, and says to trust its hooks, where Codex is the only agent (%s)", lane => {
     const text = stripAnsi(renderSummary({ ...SUMMARY, agents: { ...CONNECTED, connected: [CODEX], codexTrust: true } }, lane));
-    expect(text).toContain("  Codex     Open Codex and run /hooks once to trust Rerail’s hooks.\n            Codex runs none of them until you do.\n");
+    expect(text).toContain("  Codex     Trust Rerail’s hooks once, or Codex runs none of them:\n            in the Codex app, Settings > Hooks; in the Codex CLI, /hooks.\n");
     expect(text).toContain("  Try it    Open a new agent session and type $rerail-show-me\n");
     expect(text).toContain("To add another repo, type $rerail-start there.");
     expect(text).toContain("  Type $rerail in any session for help and every command.");
@@ -788,6 +794,13 @@ describe("E5 skip for now", () => {
     expect(renderSkipped(CONNECTED, "agent")).toMatch(/^Rerail set-up is done\. Show the person this summary, as written:\n\n● Rerail is installed/u);
   });
 
+  it.each(LANES)("names the repo Rerail is on in already, or how many, rather than none (%s)", lane => {
+    expect(stripAnsi(renderSkipped(CONNECTED, lane, ["acme-web"]))).toContain("● Rerail is installed · on in acme-web\n\n");
+    const text = stripAnsi(renderSkipped(CONNECTED, lane, ["acme-web", "acme-api"]));
+    expect(text).toContain("● Rerail is installed · on in 2 repos\n\n");
+    expect(text).not.toContain("not on in any repo");
+  });
+
   it("says how to connect a coding agent where none was found", () => {
     const text = renderSkipped({ connected: [], anyFound: false, worksWith: WORKS_WITH }, "agent");
     expect(text).toContain("  Agents    No coding agent found on this computer.\n");
@@ -799,7 +812,7 @@ describe("E5 skip for now", () => {
 describe("E6 no browser", () => {
   it.each(LANES)("still shows the link, and one line saying no browser opened (%s)", lane => {
     const text = stripAnsi(renderSummary({ ...SUMMARY, dashboard: NOT_OPENED }, lane));
-    expect(text).toContain("  Manage    http://127.0.0.1:7777/#rules\n            △ Couldn’t open your browser. Copy the link instead.");
+    expect(text).toContain("  Manage    http://127.0.0.1:7777/#rules\n            △ Couldn’t open your browser. Run rerail manage in a terminal to open it.");
     expect(text).not.toContain("Opening in your browser");
   });
 });

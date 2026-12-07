@@ -32,6 +32,8 @@ export const ENTRY_POINTS = {
   eventStream: "dist/harness/event-stream.js",
   hookLauncher: "dist/harness/hook-launcher.js",
   repositoryStart: "dist/runtime/repository-start.js",
+  /** OMP's session-start note's check under Node (`src/harness/off-here.ts`), loaded at run time as `repositoryStart` is. */
+  offHere: "dist/harness/off-here.js",
   startStateReader: "dist/runtime/start-state-reader.js",
   /** The uninstall's child process that reads a process's start through the engine (`src/engine/process-reader.ts`). */
   processReader: "dist/engine/process-reader.js",
