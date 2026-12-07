@@ -452,9 +452,34 @@ pub fn order_plan<P: PlanAt + ?Sized>(at: &P, heads: &[HeadAt], writers: &[Write
     orders::plan(&rels, &planned, reads, writes, laid)
 }
 
+/// Thin `PlanAt` adapter used by `order_plan_exec` so `orders::plan` computes optimal `OrderPlan::heads`
+/// (`ConePlan::first_orders`) via cached `HeldView::lying_fast` without triggering `HeldView::laid_made` row scans.
+struct FastViewLying<'a, P: PlanAt + ?Sized>(&'a P);
+
+impl<P: PlanAt + ?Sized> PlanAt for FastViewLying<'_, P> {
+    fn relation(&self, s: &Source) -> Option<Vec<super::Part<'_>>> { self.0.relation(s) }
+    fn view(&self, s: &Source) -> Option<super::ViewAt> { self.0.view(s) }
+    fn lying(&self, s: &Source) -> Option<Lying> { self.0.lying_fast(s) }
+    fn lying_fast(&self, s: &Source) -> Option<Lying> { self.0.lying_fast(s) }
+    fn dead(&self, s: &Source) -> bool { self.0.dead(s) }
+    fn sketch(&self, s: &Source, c: usize) -> Option<super::ColumnSketch> { self.0.sketch(s, c) }
+    fn atom(&mut self, _x: &str) -> i64 { unreachable!("FastViewLying is read-only") }
+    fn text(&self, c: i64) -> String { self.0.text(c) }
+    fn is_text(&self, c: i64, x: &str) -> bool { self.0.is_text(c, x) }
+    fn one_row(&self, s: &Source, cols: &[usize]) -> bool { self.0.one_row(s, cols) }
+    fn input(&self, s: &Source) -> Option<super::InputAt> { self.0.input(s) }
+    fn read_facts(&self, s: &Source, cols: &[usize]) -> Option<super::ReadFacts> { self.0.read_facts(s, cols) }
+    fn kept(&self, s: &Source) -> Vec<super::KeptOrder> { self.0.kept(s) }
+    fn recorded(&self, name: &str, k: usize, cols: &[usize]) -> Option<crate::orders::Seen> { self.0.recorded(name, k, cols) }
+    fn device_fn(&self, name: &str) -> Option<crate::rule::DeviceFn> { self.0.device_fn(name) }
+    fn device_text(&self, name: &str) -> bool { self.0.device_text(name) }
+    fn switches(&self) -> super::Switches { self.0.switches() }
+}
+
 /// Lean order plan for generic `ClassExecutor` execution (`ConePlan::from_comp_plan`): skips `OrderPlan::reads`
-/// and `OrderPlan::laid` (which `ConePlan` never reads), and when no writer reads an intra-component head
-/// (`!any_head_read`), computes `WriterPlan::layouts` directly without running `listing_at` or `orders::plan`.
+/// and `OrderPlan::laid` (which `ConePlan` never reads), computes `WriterPlan::layouts` directly when
+/// `!any_head_read`, and runs `orders::plan` through `FastViewLying` when `any_head_read` so intra-cone heads
+/// keep optimal `first_orders` without `HeldView::laid_made` row scans.
 pub fn order_plan_exec<P: PlanAt + ?Sized>(
     at: &P,
     heads: &[HeadAt],
@@ -487,7 +512,8 @@ pub fn order_plan_exec<P: PlanAt + ?Sized>(
             priced,
         );
     }
+    let fast = FastViewLying(at);
     let rels: Vec<orders::Rel> = heads.iter().map(HeadAt::rel).collect();
-    let planned: Vec<Writer<'_>> = writers.iter().map(|w| writer_at(at, heads, w)).collect();
+    let planned: Vec<Writer<'_>> = writers.iter().map(|w| writer_at(&fast, heads, w)).collect();
     orders::plan(&rels, &planned, Vec::new(), writes, Vec::new())
 }

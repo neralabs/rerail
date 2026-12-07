@@ -254,13 +254,14 @@ pub struct HeldView {
     pub ids: Option<OnceLock<Vector<u32>>>,
     pub of: Option<Arc<str>>,
     laid: OnceLock<Laid>,
+    lying_fast: OnceLock<Lying>,
 }
 
 impl HeldView {
     /// A view of `src`'s columns `cols`: every row (`ids` none), the rows `ids` names (made), or those its
     /// constants `eqs` choose (`OnceLock::new()`: found on first ask).
     pub fn new(src: Arc<dyn vtab::Source>, cols: Vector<usize>, ids: Option<OnceLock<Vector<u32>>>, eqs: Vec<(usize, i64)>, of: Option<Arc<str>>) -> HeldView {
-        HeldView { src, cols, eqs, ids, of, laid: OnceLock::new() }
+        HeldView { src, cols, eqs, ids, of, laid: OnceLock::new(), lying_fast: OnceLock::new() }
     }
 
     /// Its rows' places in the source, a view of some rows': found when first asked, for a filtered one.
@@ -385,6 +386,32 @@ impl HeldView {
         runs.sort_unstable_by_key(|r| r.0);
         Lying { runs, len: n }
     }
+
+    /// Cached O(runs) projection of `src.laid()` without running `laid_made`'s O(N) row-by-row scan on unordered
+    /// runs or forcing `ids` (e.g. `TextTest::whole`). Built at most once per `HeldView`.
+    pub fn lying_fast(&self) -> Lying {
+        self.lying_fast
+            .get_or_init(|| {
+                if self.ids.is_some() || self.src.made_on_lookup() {
+                    return Lying::default();
+                }
+                let src_laid = self.src.laid();
+                let const_cols = self.src.run_constant_cols();
+                let mut runs: Vec<(u32, u32, Vec<usize>)> = Vec::new();
+                let mut len = 0u32;
+                for (a, b, o) in src_laid.runs() {
+                    len = len.max(b);
+                    if let Some(vo) = order_through_with_consts(o, &self.cols, &self.eqs, const_cols)
+                        && vo.by_values()
+                        && a < b
+                    {
+                        runs.push((a, b, vo.value_cols().collect()));
+                    }
+                }
+                Lying { runs, len }
+            })
+            .clone()
+    }
 }
 
 /// `order`, an order of a source's columns, as one of a view's (`cols`, the source's column each view column reads):
@@ -394,7 +421,7 @@ pub fn order_through(order: &Order, cols: &[usize], eqs: &[(usize, i64)]) -> Opt
     order_through_with_consts(order, cols, eqs, &[])
 }
 
-fn order_through_with_consts(order: &Order, cols: &[usize], eqs: &[(usize, i64)], const_cols: &[usize]) -> Option<Order> {
+pub(super) fn order_through_with_consts(order: &Order, cols: &[usize], eqs: &[(usize, i64)], const_cols: &[usize]) -> Option<Order> {
     let at = |c: usize| cols.iter().position(|&x| x == c);
     let held = |c: &usize| eqs.iter().any(|e| e.0 == *c);
     let mut then: Vec<usize> = Vec::new();
@@ -552,6 +579,13 @@ impl<C: RunCtx + ?Sized> PlanAt for RunFacts<'_, C> {
     fn lying(&self, s: &Source) -> Option<Lying> {
         let r = self.record(s)?;
         Some(r.lying())
+    }
+    fn lying_fast(&self, s: &Source) -> Option<Lying> {
+        let r = self.record(s)?;
+        Some(match &r.view {
+            Some(v) => v.lying_fast(),
+            None => Lying { runs: r.lying.clone(), len: r.n as u32 },
+        })
     }
     fn dead(&self, s: &Source) -> bool {
         self.held(s).is_some_and(|r| r.ndead > 0)

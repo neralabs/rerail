@@ -1466,6 +1466,82 @@ impl Source for Within {
         }
         true
     }
+    /// Streams matching column values directly without materializing synthetic row IDs (`rows_at` / `Mutex` /
+    /// `chunks`): uses the batch's solve when already built (with `cursor.hint[0]`), and for `Mode::Tree` walks
+    /// `Projected::parent` / `Projected::size` directly with zero tape-reader opens, locks, or allocations.
+    /// Unsolved `Mode::Axis` / `Mode::Span` return `false` so repeated probes keep using `rows_at`'s per-node cache.
+    fn lookup_values_at(
+        &self,
+        column: usize,
+        value: i64,
+        columns: &[usize],
+        cursor: &mut super::super::ProbeCursor,
+        each: &mut dyn FnMut(&[i64]),
+    ) -> bool {
+        if column >= 2 || columns.len() > 2 {
+            return false;
+        }
+        let fast_solved_0 = column == 0 && self.reads_solved();
+        let fast_solved_1 = column == 1 && self.solved.get().is_some();
+        let fast_tree = self.mode == Mode::Tree;
+        if !fast_solved_0 && !fast_solved_1 && !fast_tree {
+            return false;
+        }
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        let Some((doc, local)) = self.batch.node(value, &mut cursor.hint[0]) else { return true };
+        let mut got = [0i64; 2];
+        let k = columns.len();
+        if fast_solved_0 {
+            let row = self.batch.nodes().at(doc) + local as usize;
+            let start = self.starts();
+            let rows = self.solved_rows();
+            for r in start[row]..start[row + 1] {
+                for (j, &c) in columns.iter().enumerate() {
+                    got[j] = rows.get(r, c.min(1));
+                }
+                let _caller = _kind.paused();
+                each(&got[..k]);
+            }
+            return true;
+        }
+        if fast_solved_1 {
+            let row = self.batch.nodes().at(doc) + local as usize;
+            let (starts, by_out) = self.by_outer();
+            let rows = self.solved_rows();
+            for &r in &by_out[starts[row] as usize..starts[row + 1] as usize] {
+                for (j, &c) in columns.iter().enumerate() {
+                    got[j] = if c >= 1 { value } else { rows.get(r, 0) };
+                }
+                let _caller = _kind.paused();
+                each(&got[..k]);
+            }
+            return true;
+        }
+        let p = &self.batch.docs[doc];
+        if column == 0 {
+            let mut up = p.parent(local as usize);
+            while up != NONE {
+                let other_id = p.global(up);
+                for (j, &c) in columns.iter().enumerate() {
+                    got[j] = if c == 0 { value } else { other_id };
+                }
+                let _caller = _kind.paused();
+                each(&got[..k]);
+                up = p.parent(up as usize);
+            }
+        } else {
+            let end = local + p.size(local as usize);
+            for other in local + 1..=end {
+                let other_id = p.global(other);
+                for (j, &c) in columns.iter().enumerate() {
+                    got[j] = if c == 0 { other_id } else { value };
+                }
+                let _caller = _kind.paused();
+                each(&got[..k]);
+            }
+        }
+        true
+    }
     fn lookup(&self, column: usize, values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
         let mut out = rerail_blocks::vector::Vector::new();
         self.lookup_each(column, values, &mut |r| out.push(r));

@@ -176,6 +176,11 @@ pub trait PlanAt {
     /// order. A view's, its source's read through it; a relation's, its parts' (`lying_of`, the ranges in their
     /// blocks) or a record the run keeps beside them. `None` where the run holds no rows by `s`.
     fn lying(&self, s: &Source) -> Option<crate::orders::Lying>;
+    /// Fast `lying` for generic execution planning: avoids `HeldView::laid_made` O(N) row scans and caches projected
+    /// view runs once per `HeldView`.
+    fn lying_fast(&self, s: &Source) -> Option<crate::orders::Lying> {
+        self.lying(s)
+    }
     /// Whether relation `s` holds dead rows (deleted, kept in place).
     fn dead(&self, s: &Source) -> bool;
     /// Column `c` of relation `s`, measured (its sketch): `None` where unmeasured, or `s` is a view.

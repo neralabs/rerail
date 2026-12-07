@@ -1269,10 +1269,35 @@ fn sketches_of(syms: &[bool], rows: &Rows, k: usize, n: usize, dead: &[u64]) -> 
     }
     let live_est = n.max(1);
     let mut sketches: Vec<Sketch> = (0..k).map(|_| Sketch::expecting(live_est)).collect();
+    const CHUNK: usize = 1024;
+    let mut buf = [0i64; CHUNK];
+    let has_dead = !dead.is_empty();
     for (c, sk) in sketches.iter_mut().enumerate() {
         with_stat_hash(syms.get(c) == Some(&true), |stat| {
-            for id in (0..n as u32).filter(|&id| !is_dead(dead, id)) {
-                sk.add_by(rows.value(id, k, c), stat);
+            let mut off = 0usize;
+            while off < n {
+                let take = (n - off).min(CHUNK);
+                rows.read_range(c, off as u32, &mut buf[..take]);
+                if !has_dead {
+                    // Coalesce contiguous equal values into a single `add_n_by` call (common on sorted/constant columns).
+                    let mut i = 0;
+                    while i < take {
+                        let v = buf[i];
+                        let mut j = i + 1;
+                        while j < take && buf[j] == v {
+                            j += 1;
+                        }
+                        sk.add_n_by(v, (j - i) as u64, stat);
+                        i = j;
+                    }
+                } else {
+                    for (i, &v) in buf[..take].iter().enumerate() {
+                        if !is_dead(dead, (off + i) as u32) {
+                            sk.add_by(v, stat);
+                        }
+                    }
+                }
+                off += take;
             }
         });
     }

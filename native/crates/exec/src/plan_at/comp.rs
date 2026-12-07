@@ -317,6 +317,9 @@ fn plan_component_inner<P: PlanAt + ?Sized>(
                     continue;
                 }
                 let Some(src) = w.srcs.get(*n).and_then(Option::as_ref) else { continue };
+                if at.view(src).is_some() {
+                    continue;
+                }
                 let col = keys[0].0;
                 let then = w.analysed.ordered.iter().find(|&&(s, _)| s == k).map(|&(_, c)| c);
                 if then.is_some() {
@@ -351,7 +354,7 @@ fn plan_component_inner<P: PlanAt + ?Sized>(
         }
     }
     // In lean exec mode (`!need_chains`), decode `JoinSpec` only for writers of heads that are read intra-component
-    // (needed by `orders::plan` arrival analysis for cone/recursive heads, skipped for exit-only heads).
+    // (needed by `orders::plan` to choose optimal `first_orders` for cone/recursive heads, skipped for exit-only heads).
     if !need_chains && any_head_read {
         for w in &mut raw {
             if head_is_read.get(w.head).copied().unwrap_or(false) {
