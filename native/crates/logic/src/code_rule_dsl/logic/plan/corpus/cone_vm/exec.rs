@@ -1991,38 +1991,22 @@ fn eval_expr(cone: &CompiledCone, expr: &Expr, tape: &DocTape<'_>, regs: &[i64],
         Expr::DotCat(a, b) => {
             let aid = eval_expr(cone, a, tape, regs, syms)? as u32;
             let bid = eval_expr(cone, b, tape, regs, syms)? as u32;
-            let astr = syms.get(aid);
-            if astr.is_empty() {
-                Some(i64::from(bid))
-            } else {
-                let bstr = syms.get(bid);
-                let mut joined = String::with_capacity(astr.len() + 1 + bstr.len());
-                joined.push_str(astr);
-                joined.push('.');
-                joined.push_str(bstr);
-                Some(i64::from(syms.intern(&joined)))
-            }
+            Some(i64::from(syms.intern_dot_cat(aid, bid)))
         }
         Expr::Concat(parts) => {
             let mut ids = [0u32; 8];
-            let mut buf = String::new();
             if parts.len() <= 8 {
                 for (i, p) in parts.iter().enumerate() {
                     ids[i] = eval_expr(cone, p, tape, regs, syms)? as u32;
                 }
-                for &id in &ids[..parts.len()] {
-                    buf.push_str(syms.get(id));
-                }
+                Some(i64::from(syms.intern_concat(&ids[..parts.len()])))
             } else {
                 let mut v = Vec::with_capacity(parts.len());
                 for p in parts {
                     v.push(eval_expr(cone, p, tape, regs, syms)? as u32);
                 }
-                for id in v {
-                    buf.push_str(syms.get(id));
-                }
+                Some(i64::from(syms.intern_concat(&v)))
             }
-            Some(i64::from(syms.intern(&buf)))
         }
         Expr::InSymSet(subj, set) => {
             let id = eval_expr(cone, subj, tape, regs, syms)? as u32;
@@ -3124,10 +3108,13 @@ fn eval_step(
         Op::SplitDot { q_bind, m_bind, x_bind, neg } => {
             match (*q_bind, *m_bind, *x_bind) {
                 (ColBind::Check(qrc) | ColBind::Key(qrc), _, _) => {
-                    let q_str = syms.get(read_rc(qrc, regs) as u32).to_owned();
-                    let split = q_str.rsplit_once('.');
+                    let qid = read_rc(qrc, regs) as u32;
+                    let q_str = syms.get(qid);
+                    let dot = q_str.rfind('.');
                     if *neg {
-                        let hit = split.is_some_and(|(m, x)| {
+                        let hit = dot.is_some_and(|pos| {
+                            let m = &q_str[..pos];
+                            let x = &q_str[pos + 1..];
                             (matches!(m_bind, ColBind::Wild)
                                 || matches!(*m_bind, ColBind::Check(rc) | ColBind::Key(rc) if syms.get(read_rc(rc, regs) as u32) == m))
                                 && (matches!(x_bind, ColBind::Wild)
@@ -3137,31 +3124,64 @@ fn eval_step(
                             pc += 1;
                             continue;
                         }
-                    } else if let Some((m, x)) = split
-                        && apply_sym_bind(*m_bind, m, regs, syms)
-                        && apply_sym_bind(*x_bind, x, regs, syms)
-                    {
-                        pc += 1;
-                        continue;
+                    } else if let Some(pos) = dot {
+                        let qlen = q_str.len();
+                        let m_ok = match *m_bind {
+                            ColBind::Wild => true,
+                            ColBind::Bind(r) => {
+                                regs[r as usize] = i64::from(syms.intern_slice_of(qid, 0, pos));
+                                true
+                            }
+                            ColBind::Check(rc) | ColBind::Key(rc) => syms.get(read_rc(rc, regs) as u32) == &syms.get(qid)[..pos],
+                        };
+                        if m_ok {
+                            let x_ok = match *x_bind {
+                                ColBind::Wild => true,
+                                ColBind::Bind(r) => {
+                                    regs[r as usize] = i64::from(syms.intern_slice_of(qid, pos + 1, qlen));
+                                    true
+                                }
+                                ColBind::Check(rc) | ColBind::Key(rc) => syms.get(read_rc(rc, regs) as u32) == &syms.get(qid)[pos + 1..],
+                            };
+                            if x_ok {
+                                pc += 1;
+                                continue;
+                            }
+                        }
                     }
                 }
                 (_, ColBind::Check(mrc) | ColBind::Key(mrc), ColBind::Check(xrc) | ColBind::Key(xrc)) => {
-                    let m_str = syms.get(read_rc(mrc, regs) as u32);
-                    let x_str = syms.get(read_rc(xrc, regs) as u32);
-                    let valid = !x_str.contains('.');
+                    let mid = read_rc(mrc, regs) as u32;
+                    let xid = read_rc(xrc, regs) as u32;
+                    let valid = !syms.get(xid).contains('.');
                     if *neg {
-                        let hit = valid && {
-                            let joined = format!("{m_str}.{x_str}");
-                            matches!(q_bind, ColBind::Wild)
-                                || matches!(*q_bind, ColBind::Check(rc) | ColBind::Key(rc) if syms.get(read_rc(rc, regs) as u32) == joined)
-                        };
+                        let hit = valid
+                            && (matches!(q_bind, ColBind::Wild)
+                                || matches!(*q_bind, ColBind::Check(rc) | ColBind::Key(rc) if syms.eq_dot_cat(read_rc(rc, regs) as u32, mid, xid)));
                         if !hit {
                             pc += 1;
                             continue;
                         }
                     } else if valid {
-                        let joined = format!("{m_str}.{x_str}");
-                        if apply_sym_bind(*q_bind, &joined, regs, syms) {
+                        let q_ok = match *q_bind {
+                            ColBind::Wild => true,
+                            ColBind::Bind(r) => {
+                                // Note: `m_str` may be empty (`".x"`), unlike `DotCat` which elides `.` on empty `m`.
+                                let q_id = if syms.get(mid).is_empty() {
+                                    let x_s = syms.get(xid);
+                                    let mut tmp = String::with_capacity(1 + x_s.len());
+                                    tmp.push('.');
+                                    tmp.push_str(x_s);
+                                    syms.intern(&tmp)
+                                } else {
+                                    syms.intern_dot_cat(mid, xid)
+                                };
+                                regs[r as usize] = i64::from(q_id);
+                                true
+                            }
+                            ColBind::Check(rc) | ColBind::Key(rc) => syms.eq_dot_cat(read_rc(rc, regs) as u32, mid, xid),
+                        };
+                        if q_ok {
                             pc += 1;
                             continue;
                         }

@@ -334,7 +334,7 @@ impl<'a> P<'a> {
             T::At => {
                 let n = self.open(K::PrefixExpression);
                 self.annotation_node()?;
-                if self.peek() == T::At {
+                if self.peek() == T::At || self.tok().nl {
                     return self.refuse();
                 }
                 self.expr(0)?;
@@ -601,10 +601,20 @@ impl<'a> P<'a> {
                 w::DATA if self.is_word_at(1, w::OBJECT) => self.object_literal(),
                 w::FUN => self.anonymous_function(),
                 w::SUSPEND if self.is_word_at(1, w::FUN) => self.anonymous_function(),
-                _ if self.kind_at(1) == T::ColonColon && ident_word(t.word) => self.callable_reference(),
+                _ if self.kind_at(1) == T::ColonColon && ident_word(t.word) => {
+                    if !self.is_word_at(2, w::CLASS) {
+                        return self.refuse();
+                    }
+                    self.callable_reference()
+                }
                 _ => self.simple_identifier().map(|_| ()),
             },
-            T::Name if self.kind_at(1) == T::ColonColon => self.callable_reference(),
+            T::Name if self.kind_at(1) == T::ColonColon => {
+                if !self.is_word_at(2, w::CLASS) {
+                    return self.refuse();
+                }
+                self.callable_reference()
+            }
             T::Name => self.simple_identifier().map(|_| ()),
             _ => self.refuse(),
         }

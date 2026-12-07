@@ -47,6 +47,8 @@ pub struct SymInterner {
     pub syms: Vec<String>,
     of: hashbrown::HashTable<u32>,
     pub dyn_matchers: FxHashMap<(u8, u32), Option<super::ir::CompiledMatcher>>,
+    /// Reusable scratch buffer for zero-alloc `DotCat` / `Concat` / `SplitDot` lookups.
+    scratch: String,
 }
 
 impl Default for SymInterner {
@@ -55,6 +57,7 @@ impl Default for SymInterner {
             syms: Vec::with_capacity(256),
             of: hashbrown::HashTable::with_capacity(256),
             dyn_matchers: FxHashMap::default(),
+            scratch: String::with_capacity(128),
         };
         s.intern("");
         s
@@ -70,6 +73,83 @@ impl SymInterner {
         }
         let id = self.syms.len() as u32;
         self.syms.push(t.to_owned());
+        let syms = &self.syms;
+        self.of.insert_unique(h, id, |&idx| hash_str(&syms[idx as usize]));
+        id
+    }
+
+    /// Interns `format!("{a}.{b}")` using the reusable scratch buffer (zero heap alloc on cache hit).
+    #[inline]
+    pub fn intern_dot_cat(&mut self, aid: u32, bid: u32) -> u32 {
+        let astr = self.syms.get(aid as usize).map_or("", String::as_str);
+        if astr.is_empty() {
+            return bid;
+        }
+        let bstr = self.syms.get(bid as usize).map_or("", String::as_str);
+        self.scratch.clear();
+        self.scratch.reserve(astr.len() + 1 + bstr.len());
+        self.scratch.push_str(astr);
+        self.scratch.push('.');
+        self.scratch.push_str(bstr);
+        let h = hash_str(&self.scratch);
+        let scratch = self.scratch.as_str();
+        let syms = &self.syms;
+        if let Some(&id) = self.of.find(h, |&idx| syms[idx as usize] == scratch) {
+            return id;
+        }
+        let id = self.syms.len() as u32;
+        self.syms.push(self.scratch.clone());
+        let syms = &self.syms;
+        self.of.insert_unique(h, id, |&idx| hash_str(&syms[idx as usize]));
+        id
+    }
+
+    /// Interns the concatenation of `ids` using the reusable scratch buffer (zero heap alloc on cache hit).
+    #[inline]
+    pub fn intern_concat(&mut self, ids: &[u32]) -> u32 {
+        self.scratch.clear();
+        let syms = &self.syms;
+        for &id in ids {
+            if let Some(s) = syms.get(id as usize) {
+                self.scratch.push_str(s);
+            }
+        }
+        let h = hash_str(&self.scratch);
+        let scratch = self.scratch.as_str();
+        if let Some(&id) = self.of.find(h, |&idx| syms[idx as usize] == scratch) {
+            return id;
+        }
+        let id = self.syms.len() as u32;
+        self.syms.push(self.scratch.clone());
+        let syms = &self.syms;
+        self.of.insert_unique(h, id, |&idx| hash_str(&syms[idx as usize]));
+        id
+    }
+
+    /// Checks whether `get(qid) == format!("{get(mid)}.{get(xid)}")` with zero allocations.
+    #[inline]
+    pub fn eq_dot_cat(&self, qid: u32, mid: u32, xid: u32) -> bool {
+        let q = self.get(qid);
+        let m = self.get(mid);
+        let x = self.get(xid);
+        q.len() == m.len() + 1 + x.len()
+            && q.as_bytes()[m.len()] == b'.'
+            && q.starts_with(m)
+            && q.ends_with(x)
+    }
+
+    /// Interns `self.syms[src_id][range]` without copying into an owned temporary `String`.
+    #[inline]
+    pub fn intern_slice_of(&mut self, src_id: u32, start: usize, end: usize) -> u32 {
+        let syms = &self.syms;
+        let sub = &syms[src_id as usize][start..end];
+        let h = hash_str(sub);
+        if let Some(&id) = self.of.find(h, |&idx| syms[idx as usize] == sub) {
+            return id;
+        }
+        let owned = sub.to_owned();
+        let id = self.syms.len() as u32;
+        self.syms.push(owned);
         let syms = &self.syms;
         self.of.insert_unique(h, id, |&idx| hash_str(&syms[idx as usize]));
         id
@@ -308,34 +388,55 @@ impl PackedKeyIndex {
 /// `type_bare(_, m)`, `ast_parent(_, p)`, `py_next_code(_, b)`, etc.) — zero hashing, L1-cache-resident!
 pub struct NodeColIndex {
     offsets: Vec<u32>,
+    cursor: Vec<u32>,
     row_ids: Vec<u32>,
 }
 
 impl NodeColIndex {
     pub fn build(col: u8, doc_nodes: usize, rows: &[i64], width: usize) -> Option<Self> {
+        let mut idx = NodeColIndex { offsets: Vec::new(), cursor: Vec::new(), row_ids: Vec::new() };
+        idx.rebuild_into(col, doc_nodes, rows, width).then_some(idx)
+    }
+
+    /// Rebuilds the CSR index in place, reusing `offsets`, `cursor`, and `row_ids` across documents.
+    pub fn rebuild_into(&mut self, col: u8, doc_nodes: usize, rows: &[i64], width: usize) -> bool {
         let nrows = if width == 0 { 0 } else { rows.len() / width };
         let c = col as usize;
-        let mut counts = vec![0u32; doc_nodes + 1];
+        self.offsets.clear();
+        self.offsets.resize(doc_nodes + 1, 0);
         for r in 0..nrows {
             let v = rows[r * width + c];
             if v < 0 || (v as usize) >= doc_nodes {
-                return None;
+                return false;
             }
-            counts[v as usize + 1] += 1;
+            self.offsets[v as usize + 1] += 1;
         }
         for i in 1..=doc_nodes {
-            counts[i] += counts[i - 1];
+            self.offsets[i] += self.offsets[i - 1];
         }
-        let offsets = counts;
-        let mut cursor = offsets[..doc_nodes].to_vec();
-        let mut row_ids = vec![0u32; nrows];
+        self.cursor.clear();
+        self.cursor.extend_from_slice(&self.offsets[..doc_nodes]);
+        self.row_ids.clear();
+        self.row_ids.resize(nrows, 0);
         for r in 0..nrows {
             let v = rows[r * width + c] as usize;
-            let dst = cursor[v] as usize;
-            cursor[v] += 1;
-            row_ids[dst] = r as u32;
+            let dst = self.cursor[v] as usize;
+            self.cursor[v] += 1;
+            self.row_ids[dst] = r as u32;
         }
-        Some(NodeColIndex { offsets, row_ids })
+        true
+    }
+
+    pub fn shrink_if_huge(&mut self, max_cap: usize) {
+        if self.offsets.capacity() > max_cap {
+            self.offsets = Vec::new();
+        }
+        if self.cursor.capacity() > max_cap {
+            self.cursor = Vec::new();
+        }
+        if self.row_ids.capacity() > max_cap {
+            self.row_ids = Vec::new();
+        }
     }
 
     #[inline]
@@ -389,12 +490,22 @@ impl KeyIndex {
     }
 
     pub fn extend(&mut self, rows: &[i64], width: usize) {
+        self.extend_for_doc(rows, width, 0);
+    }
+
+    pub fn extend_for_doc(&mut self, rows: &[i64], width: usize, doc_nodes: usize) {
         let nrows = if width == 0 { 0 } else { rows.len() / width };
         if self.upto >= nrows {
             return;
         }
-        if matches!(self.data, KeyIndexData::NodeCol(_)) {
-            // Recursive stratum grew after initial CSR build: promote once to incremental `Dynamic` map.
+        if let KeyIndexData::NodeCol(nc) = &mut self.data {
+            // Fresh document rebuild (`upto == 0`): rebuild the O(1) CSR index in place instead of permanently
+            // demoting it to a `FxHashMap` on Document #2! Only promote on mid-document recursive growth.
+            if self.upto == 0 && doc_nodes > 0 && self.cols.len() == 1 && nc.rebuild_into(self.cols[0], doc_nodes, rows, width) {
+                self.upto = nrows;
+                return;
+            }
+            // Recursive stratum grew after initial CSR build (or out-of-range node): promote to `Dynamic` map.
             self.data = KeyIndexData::Dynamic(FxHashMap::default());
             self.upto = 0;
         }
@@ -642,10 +753,12 @@ impl RelStore {
             self.dedup_3 = FxHashSet::default();
         }
         for ix in &mut self.indexes {
-            if let KeyIndexData::Dynamic(map) = &mut ix.data
-                && map.capacity() > max_map_cap
-            {
-                *map = FxHashMap::default();
+            match &mut ix.data {
+                KeyIndexData::Dynamic(map) if map.capacity() > max_map_cap => {
+                    *map = FxHashMap::default();
+                }
+                KeyIndexData::NodeCol(nc) => nc.shrink_if_huge(max_vec_cap),
+                _ => {}
             }
         }
         if self.agg_indexes.capacity() > 16 {
@@ -1086,7 +1199,7 @@ impl RelStore {
     /// Like `ensure_index`, using an O(1) flat CSR `NodeColIndex` when `is_single_node_col` holds on a per-doc store.
     pub fn ensure_index_typed(&mut self, cols: &[u8], is_single_node_col: bool) -> usize {
         if let Some(pos) = self.indexes.iter().position(|ix| ix.cols.as_slice() == cols) {
-            self.indexes[pos].extend(&self.rows, self.width);
+            self.indexes[pos].extend_for_doc(&self.rows, self.width, self.doc_nodes);
             return pos;
         }
         let ix = if is_single_node_col
@@ -1301,5 +1414,49 @@ mod tests {
         let mut got = st.indexes[idx].probe(&SmallKey::One(3), &st.rows, 2).to_vec();
         got.sort_unstable();
         assert_eq!(got, vec![3, 11, 19, 27, 32]);
+    }
+
+    #[test]
+    fn node_col_index_rebuilds_in_place_across_document_resets() {
+        let mut st = RelStore::new(2, StoreKind::NodeIndexed, 64);
+        for i in 0..24i64 {
+            assert!(st.insert(&[i, i % 6]));
+        }
+        let idx = st.ensure_index_typed(&[1], true);
+        assert!(matches!(st.indexes[idx].data, KeyIndexData::NodeCol(_)));
+        assert_eq!(st.indexes[idx].probe(&SmallKey::One(2), &st.rows, 2), &[2, 8, 14, 20]);
+
+        // Reset for Document #2: must rebuild CSR NodeColIndex in place rather than demoting to Dynamic!
+        st.reset(48);
+        for i in 0..18i64 {
+            assert!(st.insert(&[i, i % 3]));
+        }
+        let idx2 = st.ensure_index_typed(&[1], true);
+        assert_eq!(idx2, idx);
+        assert!(matches!(st.indexes[idx].data, KeyIndexData::NodeCol(_)));
+        assert_eq!(st.indexes[idx].probe(&SmallKey::One(1), &st.rows, 2), &[1, 4, 7, 10, 13, 16]);
+        assert!(st.indexes[idx].probe(&SmallKey::One(5), &st.rows, 2).is_empty());
+    }
+
+    #[test]
+    fn sym_interner_zero_alloc_helpers_match_standard_intern() {
+        let mut s = SymInterner::default();
+        let a = s.intern("pkg.mod");
+        let b = s.intern("Cls");
+        let ab = s.intern_dot_cat(a, b);
+        assert_eq!(s.get(ab), "pkg.mod.Cls");
+        assert_eq!(s.intern_dot_cat(a, b), ab);
+        assert_eq!(s.intern_dot_cat(0, b), b);
+        assert!(s.eq_dot_cat(ab, a, b));
+        assert!(!s.eq_dot_cat(ab, b, a));
+
+        let cat = s.intern_concat(&[a, b]);
+        assert_eq!(s.get(cat), "pkg.modCls");
+        assert_eq!(s.intern_concat(&[a, b]), cat);
+
+        let left = s.intern_slice_of(ab, 0, 7);
+        let right = s.intern_slice_of(ab, 8, 11);
+        assert_eq!(left, a);
+        assert_eq!(right, b);
     }
 }

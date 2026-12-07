@@ -1380,11 +1380,15 @@ impl<'a> P<'a> {
     /// A function declarator's parts after its parameters: qualifiers, a ref-qualifier,
     /// `noexcept`/`throw(…)`, attributes, a trailing return type, `override`/`final`, `requires`.
     pub(super) fn function_tail(&mut self, parent: K) -> R<()> {
+        let mut has_ref = false;
         loop {
             let t = self.tok();
             match t.kind {
                 T::Name => match t.word {
                     w::CONST | w::VOLATILE | w::RESTRICT | w::U_RESTRICT_U | w::MUTABLE | w::CONSTEXPR | w::CONSTEVAL => {
+                        if has_ref {
+                            return self.refuse();
+                        }
                         let n = self.open(K::TypeQualifier, f::NONE, C_NONE);
                         self.kw_any(K::TypeQualifier)?;
                         self.close(n);
@@ -1429,6 +1433,10 @@ impl<'a> P<'a> {
                     _ => return Ok(()),
                 },
                 T::Amp | T::AmpAmp => {
+                    if has_ref {
+                        return self.refuse();
+                    }
+                    has_ref = true;
                     let n = self.open(K::RefQualifier, f::NONE, C_NONE);
                     let k = punct(t.kind).expect("an operator");
                     self.tk(K::RefQualifier, k)?;

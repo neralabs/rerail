@@ -4023,7 +4023,16 @@ fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner)
             Ok(r) => encode_place(r, rules, store, &fresh, &mut rep, batch),
             _ => Ok(None),
         };
-        let committed = batch.commit_open().map_err(|e| format!("{e:?}"));
+        if pre.is_err() {
+            // Half encoded into the wave's batch (and its runs queued before it): spoil before committing so
+            // nothing launches against rooms or runs dropped on error.
+            batch.spoil();
+        }
+        let committed = if runs.is_ok() && pre.is_ok() {
+            batch.commit_open().map_err(|e| format!("{e:?}"))
+        } else {
+            Ok(())
+        };
         runs.and_then(|runs| pre.and_then(|pre| committed.map(|()| (*n, runs, pre))))
     })?;
     let (wave, runs, pre) = encoded;
@@ -4785,11 +4794,17 @@ fn encode_place_units(units: &[PlaceUnit<'_, '_>], rep: &mut Report, b: &mut mj:
             let words = mj::Words::zeroed(3).map_err(e)?;
             // Its rows' key in its first order, where its bounds pack it in 64 bits (t58 increment A): made distinct
             // in that order, so the host takes them as they lie (the stage less its held rows, and the place, keep it).
-            let key = bounds.get(&h).and_then(|bd| HeadKey::of(rel.first_order(), bd)).map(|hk| mj::SortKey {
-                parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(),
-                bits: hk.bits,
-                presorted: false,
-            });
+            // Never for a head with arena texts (`name_found` rewrites negative handles to atom IDs in place, which
+            // would break any sort order).
+            let has_arena = from.iter().any(|&x| rules[x].0.arena.iter().any(|&a| a));
+            let key = (!has_arena)
+                .then(|| bounds.get(&h).and_then(|bd| HeadKey::of(rel.first_order(), bd)))
+                .flatten()
+                .map(|hk| mj::SortKey {
+                    parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(),
+                    bits: hk.bits,
+                    presorted: false,
+                });
             // Made distinct: one rule's rows are already, and in the first order where its run sorted them (`run_key`).
             let one_sorted = from.len() == 1 && runs[from[0]].key.is_some();
             let key = key.filter(|_| from.len() > 1);

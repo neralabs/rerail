@@ -3718,6 +3718,69 @@ fn exec_semi_or_anti<R: RunAt + ?Sized>(
         return;
     }
 
+    // Fast path: hoist `HeadFull` order lookup and key permutation outside the 1,024-lane loop when no extra
+    // post-filters or dead rows need materializing matched IDs.
+    if let ProbeSrc::HeadFull(h) = src
+        && tests.is_empty()
+        && range.is_none()
+        && nk > 0
+        && nk <= 8
+        && ctx.locals.get(h).is_some_and(|loc| loc.ndead == 0)
+    {
+        let hashed = form == Form::SearchHashLed;
+        let in_rec = ctx.in_recursive;
+        let mut probes = 0u64;
+        let mut found_total = 0u64;
+        if let Some(loc) = ctx.locals.get_mut(h) {
+            let limit = if in_rec { loc.round_start } else { loc.len() };
+            let oi = loc.ensure_order_upto(key_cols, hashed, limit);
+            let ord = &loc.orders[oi];
+            let ord_cols = &ord.cols[..nk];
+            let mut perm = [0usize; 8];
+            let identity = ord_cols == key_cols;
+            if !identity {
+                for (pos, &oc) in ord_cols.iter().enumerate() {
+                    perm[pos] = key_cols.iter().position(|&c| c == oc).unwrap_or(0);
+                }
+            }
+            let id_range = if ord.upto > limit { Some((0, limit)) } else { None };
+            let mut kv_stack = [0i64; 8];
+            let mut reordered = [0i64; 8];
+            for wi in 0..LIVE_WORDS {
+                let mut m = chunk.live[wi];
+                let mut out_mask = 0u64;
+                let base = wi * 64;
+                while m != 0 {
+                    let b = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    let lane = base + b;
+                    for (ki, &(_, kp)) in keys.iter().enumerate() {
+                        kv_stack[ki] = eval_key(chunk, lane, kp);
+                    }
+                    let kv: &[i64] = if identity {
+                        &kv_stack[..nk]
+                    } else {
+                        for pos in 0..nk {
+                            reordered[pos] = kv_stack[perm[pos]];
+                        }
+                        &reordered[..nk]
+                    };
+                    probes += 1;
+                    let matched = ord.exists(&loc.rows, kv, id_range);
+                    if matched {
+                        found_total += 1;
+                    }
+                    if matched != neg {
+                        out_mask |= 1u64 << b;
+                    }
+                }
+                chunk.live[wi] = out_mask;
+            }
+        }
+        observe_probe(ctx, src, key_cols, probes, found_total, true);
+        return;
+    }
+
     let mut kv_stack = [0i64; 8];
     let mut kv_dyn = if nk > 8 { vec![0i64; nk] } else { Vec::new() };
     let mut matches = ctx.take_u32();

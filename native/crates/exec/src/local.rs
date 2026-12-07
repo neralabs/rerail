@@ -714,12 +714,31 @@ impl LocalOrder {
             let hashes = self.hashes();
             let h32 = key_hash32(&key[..self.hashed]);
             let lo = hashes.partition_point(|&h| h < h32);
-            let hi = lo + hashes[lo..].partition_point(|&h| h == h32);
+            if lo == hashes.len() || hashes[lo] != h32 {
+                return;
+            }
+            let hi = if lo + 1 == hashes.len() || hashes[lo + 1] != h32 {
+                lo + 1
+            } else {
+                lo + 1 + hashes[lo + 1..].partition_point(|&h| h == h32)
+            };
             // Narrow within the equal-hash bucket by exact key columns.
-            let sub = &ids[lo..hi];
-            let a = sub.partition_point(|&id| cmp_key(rows, id, &self.cols[..m], key) == Ordering::Less);
-            let b = a + sub[a..].partition_point(|&id| cmp_key(rows, id, &self.cols[..m], key) == Ordering::Equal);
-            (lo + a, lo + b)
+            let cols = &self.cols[..m];
+            if hi - lo == 1 {
+                if cmp_key(rows, ids[lo], cols, key) == Ordering::Equal {
+                    (lo, hi)
+                } else {
+                    return;
+                }
+            } else {
+                let sub = &ids[lo..hi];
+                let a = sub.partition_point(|&id| cmp_key(rows, id, cols, key) == Ordering::Less);
+                if a == sub.len() || cmp_key(rows, sub[a], cols, key) != Ordering::Equal {
+                    return;
+                }
+                let b = a + 1 + sub[a + 1..].partition_point(|&id| cmp_key(rows, id, cols, key) == Ordering::Equal);
+                (lo + a, lo + b)
+            }
         } else {
             rerail_blocks::order::find(ids.len(), self.fences(), self.prints(), self.printed, key, |pos, q| {
                 cmp_key(rows, ids[pos], &self.cols[..q], &key[..q])
@@ -734,6 +753,58 @@ impl LocalOrder {
                     }
                 }
             }
+        }
+    }
+
+    /// Returns whether at least one row id matches `key` on `cols[..key.len()]` (within `id_range` if set),
+    /// without materializing matched IDs into a `Vec`.
+    #[inline]
+    pub fn exists(&self, rows: &Rows, key: &[i64], id_range: Option<(u32, u32)>) -> bool {
+        let ids = self.ids();
+        if ids.is_empty() || key.len() > self.cols.len() {
+            return false;
+        }
+        let m = key.len();
+        let (lo, hi) = if self.hashed > 0 {
+            debug_assert!(m >= self.hashed, "hash-led probe requires all hashed key columns");
+            let hashes = self.hashes();
+            let h32 = key_hash32(&key[..self.hashed]);
+            let lo = hashes.partition_point(|&h| h < h32);
+            if lo == hashes.len() || hashes[lo] != h32 {
+                return false;
+            }
+            let hi = if lo + 1 == hashes.len() || hashes[lo + 1] != h32 {
+                lo + 1
+            } else {
+                lo + 1 + hashes[lo + 1..].partition_point(|&h| h == h32)
+            };
+            let cols = &self.cols[..m];
+            if hi - lo == 1 {
+                if cmp_key(rows, ids[lo], cols, key) == Ordering::Equal {
+                    (lo, hi)
+                } else {
+                    return false;
+                }
+            } else {
+                let sub = &ids[lo..hi];
+                let a = sub.partition_point(|&id| cmp_key(rows, id, cols, key) == Ordering::Less);
+                if a == sub.len() || cmp_key(rows, sub[a], cols, key) != Ordering::Equal {
+                    return false;
+                }
+                if id_range.is_none() {
+                    return true;
+                }
+                let b = a + 1 + sub[a + 1..].partition_point(|&id| cmp_key(rows, id, cols, key) == Ordering::Equal);
+                (lo + a, lo + b)
+            }
+        } else {
+            rerail_blocks::order::find(ids.len(), self.fences(), self.prints(), self.printed, key, |pos, q| {
+                cmp_key(rows, ids[pos], &self.cols[..q], &key[..q])
+            })
+        };
+        match id_range {
+            None => lo < hi,
+            Some((rlo, rhi)) => ids[lo..hi].iter().any(|&id| id >= rlo && id < rhi),
         }
     }
 
@@ -781,15 +852,24 @@ impl LocalOrder {
     }
 }
 
-#[inline]
+#[inline(always)]
 fn cmp_key(rows: &Rows, id: u32, cols: &[usize], key: &[i64]) -> Ordering {
-    for (&c, &v) in cols.iter().zip(key) {
-        let ord = rows.get(id, c).cmp(&v);
-        if ord != Ordering::Equal {
-            return ord;
+    match (cols, key) {
+        (&[c0], &[k0]) => rows.get(id, c0).cmp(&k0),
+        (&[c0, c1], &[k0, k1]) => {
+            let ord = rows.get(id, c0).cmp(&k0);
+            if ord != Ordering::Equal { ord } else { rows.get(id, c1).cmp(&k1) }
+        }
+        _ => {
+            for (&c, &v) in cols.iter().zip(key) {
+                let ord = rows.get(id, c).cmp(&v);
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            Ordering::Equal
         }
     }
-    Ordering::Equal
 }
 
 /// Compact per-round chained hash index covering ONLY `range = (lo, hi)` (the active semi-naive `delta`), keyed on

@@ -2710,7 +2710,10 @@ impl Batch {
 
     /// Commits the open submission (`Pass::commit`, checked against the launch budget).
     fn submit_open(&mut self) -> Result<(), Error> {
-        self.run_program()?;
+        if let Err(e) = self.run_program() {
+            self.spoil();
+            return Err(e);
+        }
         let Some(pass) = self.pass.take() else { return Ok(()) };
         // Its launches in the ledger: a chain's dispatches one (decision 0674).
         self.done.dispatches += pass.dispatches() as u32;
@@ -4407,6 +4410,9 @@ impl Batch {
         self.queued_ix = Queued::default();
         let top = self.program.top.take();
         self.program = Program { top, ..Program::default() };
+        if self.pass.take().is_some() {
+            rerail_accel::exec::command_committed();
+        }
     }
 
     /// `flush`'s work: the level's jobs into the program.

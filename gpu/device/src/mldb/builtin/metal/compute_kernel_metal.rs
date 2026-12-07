@@ -485,7 +485,7 @@ pub fn compile_offline(version: u32, source: &str, name: &str) -> Result<Vec<u8>
 /// `flush` commits it (and starts another) and gives an event to await; `finish` flushes and waits.
 pub struct MetalComputeQueue {
     pub queue: metal::CommandQueue,
-    pub command_buffer: metal::CommandBuffer,
+    command_buffer: std::cell::RefCell<Option<metal::CommandBuffer>>,
     /// The command buffer's open encoder, kept across launches (a launch after a launch, a copy after a copy, in
     /// the same encoder: a serial compute encoder runs its dispatches in order, each seeing the last's writes), and
     /// ended when the other kind is needed or at `flush`.
@@ -581,7 +581,19 @@ fn pooled<R>(f: impl FnOnce() -> R) -> R {
 
 impl MetalComputeQueue {
     pub fn new(queue: &metal::CommandQueueRef) -> Self {
-        MetalComputeQueue { queue: queue.to_owned(), command_buffer: pooled(|| queue.new_command_buffer().to_owned()), open: std::cell::RefCell::new(Open::None), staging: Default::default(), concurrent: std::cell::Cell::new(false), encoders: std::cell::Cell::new(0) }
+        MetalComputeQueue { queue: queue.to_owned(), command_buffer: std::cell::RefCell::new(None), open: std::cell::RefCell::new(Open::None), staging: Default::default(), concurrent: std::cell::Cell::new(false), encoders: std::cell::Cell::new(0) }
+    }
+
+    /// The current uncommitted command buffer, allocated lazily on first encode so flushed or unused passes never
+    /// hold a spare command buffer slot on the shared queue.
+    fn cb(&self) -> metal::CommandBuffer {
+        let mut slot = self.command_buffer.borrow_mut();
+        if let Some(cb) = &*slot {
+            return cb.clone();
+        }
+        let cb = pooled(|| self.queue.new_command_buffer().to_owned());
+        *slot = Some(cb.clone());
+        cb
     }
 
     /// The open compute encoder (ending an open blit encoder first).
@@ -591,10 +603,11 @@ impl MetalComputeQueue {
             return e.clone();
         }
         Self::end(&mut open);
+        let cb = self.cb();
         let e = if self.concurrent.get() {
-            pooled(|| self.command_buffer.compute_command_encoder_with_dispatch_type(metal::MTLDispatchType::Concurrent).to_owned())
+            pooled(|| cb.compute_command_encoder_with_dispatch_type(metal::MTLDispatchType::Concurrent).to_owned())
         } else {
-            pooled(|| self.command_buffer.new_compute_command_encoder().to_owned())
+            pooled(|| cb.new_compute_command_encoder().to_owned())
         };
         *open = Open::Compute(e.clone());
         self.encoders.set(self.encoders.get() + 1);
@@ -622,7 +635,8 @@ impl MetalComputeQueue {
             return e.clone();
         }
         Self::end(&mut open);
-        let e = pooled(|| self.command_buffer.new_blit_command_encoder().to_owned());
+        let cb = self.cb();
+        let e = pooled(|| cb.new_blit_command_encoder().to_owned());
         *open = Open::Blit(e.clone());
         e
     }
@@ -710,8 +724,7 @@ impl MetalComputeQueue {
         Self::end(&mut self.open.borrow_mut());
         // The next command buffer stages in memory of its own (this one's is read when it runs).
         *self.staging.borrow_mut() = None;
-        let next = pooled(|| self.queue.new_command_buffer().to_owned());
-        let cb = std::mem::replace(&mut self.command_buffer, next);
+        let cb = self.command_buffer.borrow_mut().take().unwrap_or_else(|| pooled(|| self.queue.new_command_buffer().to_owned()));
         cb.commit();
         MetalComputeEvent { command_buffer: cb }
     }
@@ -722,7 +735,7 @@ impl MetalComputeQueue {
 
     /// Holds the queue's later work until the host signals `event` with `value` or more (`encodeWaitForEvent`).
     pub fn wait_for_event(&self, event: &metal::SharedEventRef, value: u64) {
-        self.command_buffer.encode_wait_for_event(event, value);
+        self.cb().encode_wait_for_event(event, value);
     }
 }
 
