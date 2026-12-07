@@ -221,7 +221,6 @@ impl OpCache {
 
     /// A run begins: the header marked open, the cache reset to ∅ unless it holds `from`, the state the run starts
     /// from. True when it held it (a test's reading).
-    #[cfg(any(test, feature = "test-hooks"))]
     pub fn open(self, ops: &Runner, dir: &mut Directory, from: &CacheKey) -> Result<bool, String> {
         self.begin(ops, dir, from)?;
         let [held] = dir.words("cache", self.0, twin::HELD_AT)?;

@@ -117,16 +117,13 @@ pub fn run(ops: &Runner, dir: &mut Directory, program: &Program, blocks: &[(&str
 }
 
 /// A launch a run stopped before (`run_until`): its operation, slots and params.
-#[cfg(any(test, feature = "test-hooks"))]
 pub type Stopped = (&'static Signature, Vec<BlockId>, Vec<u8>);
 
 /// What `run_until` asks before each launch: whether to stop before it, given the directory and the launch.
-#[cfg(any(test, feature = "test-hooks"))]
 pub type Stop<'s> = &'s mut dyn FnMut(&Directory, &'static Signature, &[BlockId], &[u8]) -> bool;
 
 /// `run`, stopped before the first launch `stop` says to (a test's case: the state its launch starts from, every
 /// launch before it run). Its blocks are kept (the run's control words among them, which a gate's slot names).
-#[cfg(any(test, feature = "test-hooks"))]
 pub fn run_until(ops: &Runner, dir: &mut Directory, program: &Program, blocks: &[(&str, BlockId)], scalars: &[(&str, i64)], stop: Stop<'_>) -> Result<Option<Stopped>, String> {
     let params = &program.checked.program.params;
     let mut bound = vec![None; params.len()];
@@ -162,14 +159,8 @@ struct Run<'a> {
     /// Whether the run opened the directory's batch (and closes it at its end).
     opened: bool,
     /// A test's stop (`run_until`), and the launch it stopped before.
-    #[cfg(any(test, feature = "test-hooks"))]
     stop: Option<Stop<'a>>,
-    #[cfg(any(test, feature = "test-hooks"))]
     stopped: Option<Stopped>,
-    #[cfg(not(any(test, feature = "test-hooks")))]
-    stop: Option<()>,
-    #[cfg(not(any(test, feature = "test-hooks")))]
-    stopped: Option<()>,
 }
 
 impl Run<'_> {
@@ -307,7 +298,6 @@ impl Launcher for Run<'_> {
                 t => return Err(format!("its params' {} is a {t}: no scalar of a program's", f.name)),
             }
         }
-        #[cfg(any(test, feature = "test-hooks"))]
         if let Some(stop) = self.stop.as_mut()
             && stop(self.dir, sig, &slots, &params)
         {

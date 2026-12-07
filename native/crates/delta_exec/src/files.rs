@@ -185,7 +185,6 @@ impl BlobRows {
         Ok(self.rows.now(dir, &id.words())?.map(|r| Placed { block: BlockId(r[4] as u32), at: r[5] as usize, len: r[6] as usize }))
     }
 
-    #[cfg(any(test, feature = "test-hooks"))]
     /// Where blob `id`'s bytes lie, read on the host (a test's reading).
     pub fn place_now(&self, dir: &Directory, id: &BlobId) -> Result<Option<Placed>, String> {
         Ok(self.rows.now(dir, &id.words())?.map(|r| Placed { block: BlockId(r[4] as u32), at: r[5] as usize, len: r[6] as usize }).filter(|p| dir.alive(p.block)))
@@ -856,7 +855,6 @@ pub struct Load1 {
     pub before: Option<DocIds>,
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
 /// A document of a source in hand (a test's, the bootstrap's own), in a slab's room as a read places one, parsed by
 /// the `parse` operation into a room of the same slab, and the two housed as blobs.
 pub fn doc_of(ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, src: &str) -> Result<DocIds, String> {

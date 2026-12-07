@@ -1155,7 +1155,6 @@ impl Row {
     }
 
     /// Row `id` of state `s` (a test's reading).
-    #[cfg(any(test, feature = "test-hooks"))]
     pub fn of(s: &impl Read, id: RowId) -> Row {
         (0..Read::arity(s)).map(|c| Read::get(s, id, ColumnIndex::new(c as u16))).collect()
     }
