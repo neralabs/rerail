@@ -14,6 +14,8 @@ export const CREATED_RULES_FOLDER = "created-rules";
 export const DAEMON_STATE_FILE = "daemon.json";
 export const DAEMON_LOG_FILE = "daemon.log";
 export const DAEMON_ACCESS_TOKEN_FILE = "access-token";
+/** The public keys of the browsers a person connected to the daemon, which get each start's capability without a link. */
+export const DAEMON_BROWSER_KEYS_FILE = "browser-keys.json";
 /** In `~/.rerail` (never `RERAIL_HOME`): which Claude Code status lines Rerail registered. */
 export const CLAUDE_STATUS_DATABASE_FILE = "harness.sqlite";
 /**

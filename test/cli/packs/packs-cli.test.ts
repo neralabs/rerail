@@ -738,6 +738,41 @@ describe("rerail packs recommend", () => {
     ].join("\n"), "u"));
     expect(text).not.toContain("Packs look for");
   });
+
+  it("refuses the home folder, from it, named with --repo or as the Git root above, before reading anything", async () => {
+    // Python files a scan of the home folder would find, as it found a coding agent's plugin cache.
+    const personHome = realpathSync(temporaryHome());
+    mkdirSync(join(personHome, ".codex", "plugins", "app"), { recursive: true });
+    writeFileSync(join(personHome, ".codex", "plugins", "app", "main.py"), "x = 1\n");
+    vi.stubEnv("HOME", personHome);
+    vi.stubEnv("USERPROFILE", personHome);
+    const store = directoryPackStore(repositoryPath("packs"), ["python"], temporaryHome());
+    const fetch = vi.spyOn(store, "fetch");
+    const refused = "Run rerail packs recommend inside a repository, or name one with --repo <dir>. It does not read your home folder, so nothing was read.";
+    const cwd = vi.spyOn(process, "cwd");
+
+    cwd.mockReturnValue(personHome);
+    await expect(runPacksCommand(["recommend"], () => "usage", store)).rejects.toThrow(refused);
+    await expect(runPacksCommand(["recommend", "--repo", personHome], () => "usage", store)).rejects.toThrow(refused);
+    // As Windows PowerShell passes it, unexpanded.
+    await expect(runPacksCommand(["recommend", "--repo", "~"], () => "usage", store)).rejects.toThrow(refused);
+    // A home folder kept in Git: a folder in it is the home folder's checkout.
+    execFileSync("git", ["-C", personHome, "init", "-q"]);
+    cwd.mockReturnValue(join(personHome, ".codex"));
+    await expect(runPacksCommand(["recommend"], () => "usage", store)).rejects.toThrow(refused);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("still suggests packs in a project folder outside Git", { timeout: COLD_PACK_READ_MS }, async () => {
+    const root = realpathSync(temporaryHome());
+    mkdirSync(join(root, "app"), { recursive: true });
+    writeFileSync(join(root, "app", "main.py"), "x = 1\n");
+
+    vi.spyOn(process, "cwd").mockReturnValue(root);
+    const text = await packsOutput(["recommend"], directoryPackStore(repositoryPath("packs"), ["python"], temporaryHome()));
+
+    expect(text).toMatch(new RegExp(`^Rule packs suggested for ${literal(root)}:\\n {2}@neralabs/rerail-pack-python@`, "u"));
+  });
 });
 
 /** A Git repository of Python files, which the python pack fits: removed after the test. */

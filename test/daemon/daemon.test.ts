@@ -1861,4 +1861,65 @@ describe("Rerail daemon", () => {
     expect(await openDashboardThroughDaemon(page, home, fakeMachine(process.platform, { env: {} }))).toEqual(answer);
     expect(await rawRequest(daemon, "/access/open", { method: "POST", headers: { host }, body: JSON.stringify({ page }) })).toEqual({ status: 200, body: answer });
   });
+
+  // As 0.2.3's kept capability let a connected browser in after a restart, a browser connected once gets each later
+  // start's new capability by signing a challenge, with no link: only on the origin it connected on, since whoever
+  // holds that port while the daemon listens on another serves that origin's pages and can have them sign.
+  it("lets a browser it remembers in after a restart, on the origin it connected on alone", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const browserKeysFile = join(root, "browser-keys.json");
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+    const publicKey = await crypto.subtle.exportKey("jwk", pair.publicKey);
+    const sign = async (challenge: string) =>
+      Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(challenge))).toString("base64url");
+    const page = (daemon: RerailDaemon) => ({ host: new URL(daemon.url).host, origin: new URL(daemon.url).origin, [ACCESS_HEADER]: "" });
+    const resume = async (daemon: RerailDaemon, key: string, headers: Record<string, string> = page(daemon)) => {
+      const asked = await rawRequest(daemon, "/access/challenge", { method: "POST", headers });
+      if (asked.status !== 200) return asked;
+      const { challenge } = asked.body as { challenge: string };
+      return await rawRequest(daemon, "/access/resume", { method: "POST", headers, body: JSON.stringify({ key, challenge, signature: await sign(challenge) }) });
+    };
+
+    // Whoever holds the capability, or reads a link a command printed, gets a code that registers no key: it could
+    // otherwise keep access past every restart with a key of its own.
+    const opened: string[] = [];
+    const first = await start({ browserKeysFile, openPage: async (link) => { opened.push(link); return { opening: "system-browser" }; } }, true);
+    const capability = first.state().accessToken!;
+    const exchange = async (code: string) => await rawRequest(first, "/access/token", {
+      method: "POST", headers: { ...page(first), "x-rerail-access-code": code }, body: JSON.stringify({ publicKey }),
+    });
+    const printed = await rawRequest(first, "/access/code", { method: "POST", headers: { host: page(first).host, [ACCESS_HEADER]: capability } });
+    expect(await exchange((printed.body as { code: string }).code)).toEqual({ status: 200, body: { accessToken: capability } });
+    expect(existsSync(browserKeysFile)).toBe(false);
+
+    // The page the daemon's own opener was handed gives its key's public half with that link's code, which no caller saw.
+    const asked = await rawRequest(first, "/access/open", {
+      method: "POST", headers: { host: page(first).host, [ACCESS_HEADER]: capability }, body: JSON.stringify({ page: first.url }),
+    });
+    expect(asked).toEqual({ status: 200, body: { opening: "system-browser" } });
+    const exchanged = await exchange(new URL(opened[0]!).searchParams.get("rerail-access")!);
+    expect(exchanged).toMatchObject({ status: 200, body: { accessToken: capability, browserKey: expect.any(String) } });
+    const { browserKey } = exchanged.body as { browserKey: string };
+    const { port } = first;
+    await first.close();
+
+    // The next start, on the same port, has a new capability, and the remembered browser gets it.
+    const second = await start({ browserKeysFile, port }, true);
+    expect(second.state().accessToken).not.toBe(first.state().accessToken);
+    expect(await resume(second, browserKey)).toEqual({ status: 200, body: { accessToken: second.state().accessToken } });
+    // Another site's page, and a request that is no page's, get no challenge.
+    expect(await resume(second, browserKey, { ...page(second), origin: "https://evil.example" })).toEqual({ status: 403, body: { error: "access-origin-forbidden" } });
+    expect(await resume(second, browserKey, { host: page(second).host })).toEqual({ status: 403, body: { error: "access-origin-forbidden" } });
+    await second.close();
+
+    // A start on another port refuses it.
+    const elsewhere = await start({ browserKeysFile }, true);
+    expect(elsewhere.port).not.toBe(port);
+    expect(await resume(elsewhere, browserKey)).toMatchObject({ status: 401, body: { error: "browser-key-refused" } });
+    await elsewhere.close();
+
+    // A daemon reachable off loopback remembers no browser.
+    const remote = await start({ browserKeysFile, host: "0.0.0.0" }, true);
+    expect((await resume(remote, browserKey)).status).toBe(401);
+  });
 });

@@ -90,6 +90,13 @@ async function gitsStarted<T>(root: string, call: () => T | Promise<T>): Promise
 const AUDIT_DIFF = ["diff", "--name-only", "--no-renames", "--relative", "--ignore-submodules=none", "--diff-filter=ACMRTUXB", "-z", "--"];
 const SCAN_DIFF = ["diff", "--name-only", "--no-renames", "--relative", "--diff-filter=ACMRTUXB", "-z", "HEAD", "--"];
 
+/**
+ * The limit of a call whose answer is compared with Git's own, not timed: on a loaded Windows runner these diffs ran
+ * past the 10 s default (CI runs 47383420790, 47349189809), and the answer was a timeout's, not a listing. Each test
+ * that passes it has a timeout above its calls' limits together, so a slow call fails as itself, not as the test's.
+ */
+const UNTIMED = { timeout: 30_000 };
+
 /** A state made as asked, with nothing to undo. */
 const MADE: Unopenable = { held: true, giveBack: () => undefined };
 
@@ -644,7 +651,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
 
   // Git's diff looks into no submodule marked assume-unchanged or skip-worktree, so it opens no `.git` of one.
   it.for(["assume-unchanged", "skip-worktree"].flatMap(mark => MARKED_STATES.map(([what, made]) => [mark, what, made] as const)))(
-    "and answer as Git's own diff for a submodule marked %s %s", { timeout: 60_000 }, async ([mark, _what, made], context) => {
+    "and answer as Git's own diff for a submodule marked %s %s", { timeout: 90_000 }, async ([mark, _what, made], context) => {
       const root = await folder();
       const { work, gitfile, named } = await submoduleGitfile(root);
       await writeFile(gitfile, `${named}\n`);
@@ -653,7 +660,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
       try {
         if (!state.held) context.skip();
         git(work, "update-index", `--${mark}`, "sub");
-        const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+        const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
 
         expect(answers.map(answer => [answer.status, answer.stdout])).toEqual([[0, git(work, ...AUDIT_DIFF)], [0, git(work, ...SCAN_DIFF)]]);
       } finally {
@@ -1045,21 +1052,24 @@ describe("Rerail's diffs list the submodules Git's own diff lists", () => {
     const work = inEachState(root);
     await configure(work, root);
 
-    const rerail = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF), await runGitWithoutBlocking(join(work, "deep"), AUDIT_DIFF)];
+    const rerail = [
+      await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED),
+      await runGitWithoutBlocking(join(work, "deep"), AUDIT_DIFF, UNTIMED),
+    ];
     const own = [git(work, ...AUDIT_DIFF), git(work, ...SCAN_DIFF), git(join(work, "deep"), ...AUDIT_DIFF)];
 
     expect(rerail.map(answer => answer.status)).toEqual([0, 0, 0]);
     expect(rerail.map(answer => answer.stdout)).toEqual(own);
-  }, 120_000);
+  }, 150_000);
 
   it("in the defaults, which list a submodule with untracked files for the audit, and not for the scan", async () => {
     const root = await folder();
     const work = inEachState(root);
 
-    expect(listed((await runGitWithoutBlocking(work, AUDIT_DIFF)).stdout)).toEqual([
+    expect(listed((await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED)).stdout)).toEqual([
       "deep/moved", "deleted", "modified", "moved", "nested-modified", "nested-untracked", "staged", "untracked",
     ]);
-    expect(listed((await runGitWithoutBlocking(work, SCAN_DIFF)).stdout)).toEqual(["deep/moved", "deleted", "modified", "moved", "nested-modified", "staged"]);
+    expect(listed((await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)).stdout)).toEqual(["deep/moved", "deleted", "modified", "moved", "nested-modified", "staged"]);
   }, 120_000);
 });
 

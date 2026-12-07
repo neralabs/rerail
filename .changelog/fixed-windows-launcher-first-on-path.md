@@ -1,0 +1,1 @@
+On Windows, set-up now puts `~\.rerail\bin` first on your user `Path` instead of last, so in a new PowerShell `rerail` runs Rerail's `rerail.cmd` rather than the `rerail.ps1` from `npm install -g`, which PowerShell's default execution policy refuses to load. An entry already on your `Path` stays where it is.
