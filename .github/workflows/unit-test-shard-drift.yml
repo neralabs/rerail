@@ -1,0 +1,32 @@
+name: Unit test shard drift
+
+# Check separately from CI so drift cannot block a pull request or stop main from providing new green timing runs.
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  drift:
+    name: Check unit test shard drift
+    # Forks can dispatch against their own CI history, but do not run this on a schedule.
+    if: github.event_name == 'workflow_dispatch' || (github.repository == 'neralabs/rerail' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/node-deps
+
+      - name: Compare with main's latest green CI runs
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/generate/tests/unit-test-times.mjs --check

@@ -4,9 +4,9 @@
 // file's time (` ✓ test/… (12 tests) 3456ms`), and keeps each file's median over the runs. The first shard also runs a
 // step after the suite (the coverage gate, the hook integration test); its time is kept as `firstShardExtraMs`, scaled
 // to test-file time by how many files that shard's suite ran side by side. Files no longer in the checkout are left
-// out. Needs the GitHub CLI, signed in; run it in this checkout, not in CI:
-//   node scripts/generate/tests/unit-test-times.mjs [<run id>...]
-// With no run ids it reads the latest successful CI runs on main.
+// out. Needs the GitHub CLI, signed in. With no run ids it reads the latest successful CI runs on main.
+//   node scripts/generate/tests/unit-test-times.mjs [<run id>...]           # write the table locally
+//   node scripts/generate/tests/unit-test-times.mjs --check [<run id>...]   # report drift without writing
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -146,23 +146,63 @@ function latestRuns(count) {
   return runs.workflow_runs.map((run) => String(run.id));
 }
 
-/** The successful unit test jobs of the runs, each with its platform, shard and parsed log. */
-function unitJobs(runs) {
-  const jobs = runs.flatMap((run) => runJobs(run).filter((job) => job.conclusion === "success"));
+/** A full set of shard numbers, using the run's matrix size even if CI's current size has changed. */
+function fullMatrix(shards) {
+  if (shards.length === 0) return false;
+  const total = Number(shards[0][3]);
+  return shards.length === total && new Set(shards.map((match) => Number(match[2]))).size === total
+    && shards.every((match) => Number(match[3]) === total && Number(match[2]) >= 1 && Number(match[2]) <= total);
+}
+
+function requireFullRun(run, names) {
+  const matches = names.map((name) => UNIT_JOB.exec(name)).filter(Boolean);
+  if (!fullMatrix(matches.filter((match) => match[1] === undefined))
+    || !fullMatrix(matches.filter((match) => match[1] === "Windows"))) {
+    throw new Error(`run ${run} needs all successful Linux and Windows unit shards to check drift`);
+  }
+}
+
+function readUnitJob(job, unit, check) {
+  const log = parseUnitLog(gh(`repos/{owner}/{repo}/actions/jobs/${job.id}/logs`));
+  if (check && (log.files.size === 0 || log.suiteMs <= 0)) {
+    throw new Error(`no sharded suite timings in job ${job.id} (${job.name})`);
+  }
+  return { ...unit, log };
+}
+
+/** The successful unit test jobs of a run, each with its platform, shard and parsed log. */
+function unitJobs(run, check) {
+  const jobs = runJobs(run).filter((job) => job.conclusion === "success");
+  if (check) requireFullRun(run, jobs.map((job) => job.name));
   return jobs.flatMap((job) => {
     const unit = unitJob(job.name);
-    return unit === undefined ? [] : [{ ...unit, log: parseUnitLog(gh(`repos/{owner}/{repo}/actions/jobs/${job.id}/logs`)) }];
+    return unit === undefined ? [] : [readUnitJob(job, unit, check)];
   });
 }
 
-function main() {
-  const runs = process.argv.length > 2 ? process.argv.slice(2) : latestRuns(DEFAULT_RUNS);
-  const jobs = unitJobs(runs);
-  if (jobs.length === 0) throw new Error(`no successful unit test job in runs ${runs.join(", ")}`);
-  const times = unitTestTimes(jobs, (path) => existsSync(join(ROOT, path)));
+async function checkTimes(times, runs, jobCount) {
+  const { reportShardDrift } = await import("../../check/ci/unit-test-shard-drift.mjs");
+  console.log(`Checked unit test times from ${jobCount} jobs of runs ${runs.join(", ")}`);
+  if (!reportShardDrift(ROOT, times)) return;
+  console.error(`Regenerate: node scripts/generate/tests/unit-test-times.mjs ${runs.join(" ")}`);
+  process.exitCode = 1;
+}
+
+function writeTimes(times, runs, jobCount) {
   writeFileSync(join(ROOT, OUTPUT), timesModule(times, runs));
   const counts = Object.entries(times).map(([platform, { files }]) => `${platform} ${Object.keys(files).length} files`);
-  console.log(`wrote ${OUTPUT} from ${jobs.length} jobs of runs ${runs.join(", ")}: ${counts.join(", ")}`);
+  console.log(`wrote ${OUTPUT} from ${jobCount} jobs of runs ${runs.join(", ")}: ${counts.join(", ")}`);
+}
+
+async function main(args) {
+  const check = args[0] === "--check";
+  const ids = check ? args.slice(1) : args;
+  if (ids.some((id) => !/^\d+$/u.test(id))) throw new Error("expected numeric CI run IDs after optional --check");
+  const runs = ids.length === 0 ? latestRuns(DEFAULT_RUNS) : ids;
+  const jobs = runs.flatMap((run) => unitJobs(run, check));
+  if (jobs.length === 0) throw new Error("no successful unit test jobs in the selected CI runs");
+  const times = unitTestTimes(jobs, (path) => existsSync(join(ROOT, path)));
+  await (check ? checkTimes : writeTimes)(times, runs, jobs.length);
 }
 
 /** The times file's text: a module of the times, saying which runs they come from. */
@@ -178,4 +218,4 @@ function timesModule(times, runs) {
   ].join("\n");
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) await main(process.argv.slice(2));
