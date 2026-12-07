@@ -15,8 +15,8 @@ use super::shared::*;
 /// # Safety
 ///
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn intern_hash_w16(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
 	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");
@@ -29,6 +29,6 @@ pub unsafe fn intern_hash_w16(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(2, 512, 8, true), (3, 768, 24, true), (4, 1536, 8, true), (7, 2304, 8, true), (8, 2560, 8, true), (12, 3584, 8, true), (18, 5120, 8, true), (20, 5632, 8, false), (22, 6144, 8, true), (26, 7168, 8, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i4893b497237f79b7(cx);
+		i8008caa05205e3ab(cx);
 	}
 }

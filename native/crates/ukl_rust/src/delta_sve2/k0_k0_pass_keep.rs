@@ -32,6 +32,6 @@ pub unsafe fn k0_pass_keep_w8(argv: *const *const u8, l: &Launch) {
 		let fp = frames;
 		fill(fp, argv, &[(3, 768, 24, true), (5, 1792, 8, true), (6, 2048, 8, true), (10, 3072, 8, true), (20, 5632, 8, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ia478431c912ef880(cx);
+		i8126c6009d46a5a3(cx);
 	}
 }

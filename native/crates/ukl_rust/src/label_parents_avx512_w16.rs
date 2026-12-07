@@ -125,7 +125,7 @@ unsafe fn zrob(t: u64, k: &R<1>, n: usize) {
 }
 /// A thread's frames for a kernel's entry, at least `need` bytes: one buffer for every kernel (an entry runs no other).
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn scratch(need: usize) -> *mut u8 {
 	thread_local! {
 		static SCRATCH: core::cell::RefCell<Vec<u8>> = const { core::cell::RefCell::new(Vec::new()) };
@@ -139,7 +139,7 @@ unsafe fn scratch(need: usize) -> *mut u8 {
 
 /// Woven places (`weave`): lane `j`'s `n` bytes word by word, its word at byte `c` at `t + 32 c + 4 j`, from
 /// `f`'s: each word's lanes a run, the lanes of `k` its, the others' as they were.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn cpyw(t: u64, f: u64, k: &R<1>, n: usize) {
 	for c in (0..n).step_by(4) {
 		let (s, d) = ((f as usize + 32 * c) as *const u32, (t as usize + 32 * c) as *mut u32);
@@ -152,7 +152,7 @@ unsafe fn cpyw(t: u64, f: u64, k: &R<1>, n: usize) {
 	}
 }
 /// Woven places zeroed (`cpyw`).
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn zrow(t: u64, k: &R<1>, n: usize) {
 	for c in (0..n).step_by(4) {
 		let d = (t as usize + 32 * c) as *mut u32;
@@ -189,7 +189,7 @@ unsafe fn zrowg(t: [u64; 16], k: &R<1>, n: usize) {
 /// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
 /// its place and the lane times its bytes, else once, in the first lane's.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
 	for &(j, off, n, each) in at {
 		let s = argv.wrapping_add(j).read_unaligned();
@@ -215,7 +215,7 @@ pub(super) struct Cx<'a> {
 
 /// `clif_f16_get`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b1_clif_f16_get(cx: &Cx, fp: *mut u8, k: R<1>, a0: R<2>, a1: R<2>, a2: u64, a3: u32, a4: R<1>) -> R<2> {
 	let mut v10: R<1>;
 	let mut v26: u64;
@@ -629,7 +629,7 @@ unsafe fn b1_clif_f16_get(cx: &Cx, fp: *mut u8, k: R<1>, a0: R<2>, a1: R<2>, a2:
 
 /// `clif_f16_get`, called.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b2_clif_f16_get(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u64, a2: u64, a3: u32, a4: R<1>) -> R<2> {
 	let mut v10: R<1>;
 	let mut v26: u64;
@@ -1047,7 +1047,7 @@ unsafe fn b2_clif_f16_get(cx: &Cx, fp: *mut u8, k: R<1>, a0: u64, a1: u64, a2: u
 
 /// `label_parents`'s region 0 (Start) of a chunk of some lanes: the region it runs next.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_p0(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v12: R<1>;
@@ -1659,7 +1659,7 @@ unsafe fn b0_label_parents_p0(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 
 /// `label_parents`'s region 1 (Split(442, 0)) of a chunk of some lanes: the region it runs next.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_p1(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v12: R<1>;
@@ -2106,7 +2106,7 @@ unsafe fn b0_label_parents_p1(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 
 /// `label_parents`'s region 2 (Split(455, 0)) of a chunk of some lanes: the region it runs next.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_p2(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v12: R<1>;
@@ -2887,7 +2887,7 @@ unsafe fn b0_label_parents_p2(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 
 /// `label_parents`'s region 3 (Split(707, 0)) of a chunk of some lanes: the region it runs next.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_p3(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v12: R<1>;
@@ -2913,7 +2913,7 @@ unsafe fn b0_label_parents_p3(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 
 /// `label_parents`'s region 4 (Join(219)) of a chunk of some lanes: the region it runs next.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_p4(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v12: R<1>;
@@ -3025,7 +3025,7 @@ unsafe fn b0_label_parents_p4(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 
 /// `label_parents`'s region 5 (Join(221)) of a chunk of some lanes: the region it runs next.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_p5(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v12: R<1>;
@@ -3119,7 +3119,7 @@ unsafe fn b0_label_parents_p5(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 
 /// `label_parents`'s region 6 (Split(1215, 0)) of a chunk of some lanes: the region it runs next.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_p6(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v12: R<1>;
@@ -3144,7 +3144,7 @@ unsafe fn b0_label_parents_p6(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 }
 
 /// `label_parents`'s chunk of some lanes: its next region.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_p(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 	match (st as *const u32).read() {
 		0 => b0_label_parents_p0(cx, k, st),
@@ -3160,7 +3160,7 @@ unsafe fn b0_label_parents_p(cx: Cx, k: R<1>, st: *mut u8) -> u32 {
 
 /// `label_parents`'s region 0 (Start) of a chunk of every lane: the region it runs next.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_f0(cx: Cx, st: *mut u8) -> u32 {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v12: R<1>;
@@ -3767,7 +3767,7 @@ unsafe fn b0_label_parents_f0(cx: Cx, st: *mut u8) -> u32 {
 
 /// `label_parents`'s region 1 (Split(440, 0)) of a chunk of every lane: the region it runs next.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_f1(cx: Cx, st: *mut u8) -> u32 {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v56: u32;
@@ -4197,7 +4197,7 @@ unsafe fn b0_label_parents_f1(cx: Cx, st: *mut u8) -> u32 {
 
 /// `label_parents`'s region 2 (Split(685, 0)) of a chunk of every lane: the region it runs next.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_f2(cx: Cx, st: *mut u8) -> u32 {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v56: u32;
@@ -4974,7 +4974,7 @@ unsafe fn b0_label_parents_f2(cx: Cx, st: *mut u8) -> u32 {
 
 /// `label_parents`'s region 3 (Split(698, 0)) of a chunk of every lane: the region it runs next.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_f3(cx: Cx, st: *mut u8) -> u32 {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v150: R<1>;
@@ -4994,7 +4994,7 @@ unsafe fn b0_label_parents_f3(cx: Cx, st: *mut u8) -> u32 {
 
 /// `label_parents`'s region 4 (Join(214)) of a chunk of every lane: the region it runs next.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_f4(cx: Cx, st: *mut u8) -> u32 {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v150: R<1>;
@@ -5076,7 +5076,7 @@ unsafe fn b0_label_parents_f4(cx: Cx, st: *mut u8) -> u32 {
 
 /// `label_parents`'s region 5 (Split(1192, 0)) of a chunk of every lane: the region it runs next.
 #[inline(never)]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_f5(cx: Cx, st: *mut u8) -> u32 {
 	let (fp, cx) = (cx.fp, &cx);
 	let mut v150: R<1>;
@@ -5152,7 +5152,7 @@ unsafe fn b0_label_parents_f5(cx: Cx, st: *mut u8) -> u32 {
 }
 
 /// `label_parents`'s chunk of every lane: its next region.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 unsafe fn b0_label_parents_f(cx: Cx, st: *mut u8) -> u32 {
 	match (st as *const u32).read() {
 		0 => b0_label_parents_f0(cx, st),
@@ -5171,7 +5171,7 @@ unsafe fn b0_label_parents_f(cx: Cx, st: *mut u8) -> u32 {
 /// # Safety
 ///
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn label_parents_w16(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
 	assert!(l.block[1] == 1 && l.block[2] == 1, "a 1-D group");

@@ -82,10 +82,11 @@ pub struct FuncPressure {
     /// take (what the caller keeps, its result apart).
     pub across: Vec<(u32, [u32; 6])>,
     /// Its calls, each times how often its block runs, and at each width the registers live across them (each
-    /// times how often): a call is made for each of a width's sets of lanes, and the registers live across it are
-    /// stored before it and loaded after (Cranelift's calls keep no vector register whole).
+    /// times how often): for a normal call the caller saves its live registers; for a `CallConv::PreserveAll`
+    /// callee (`keeps_callers`) the callee only saves its own registers when called (`call_sites`).
     pub calls: f64,
     pub call_regs: [f64; 6],
+    pub call_sites: Vec<(u32, f64, [f64; 6])>,
     /// Each loop's: how often its header runs, and the registers of the values it carries round (its header's
     /// parameters) at each width.
     pub carried: Vec<(f64, [Pressure; 6])>,
@@ -484,9 +485,11 @@ pub fn of_func(ssa: &Ssa, f: &Func) -> FuncPressure {
             if f.inst(x).op == O::Call {
                 fp.across.push((f.inst(x).a, std::array::from_fn(|k| sum[k].0 + sum[k].2)));
                 fp.calls += freq[b];
-                for (r, s) in fp.call_regs.iter_mut().zip(&sum) {
-                    *r += freq[b] * f64::from(s.0 + s.1 + s.2);
+                let live_regs: [f64; 6] = std::array::from_fn(|k| f64::from(sum[k].0 + sum[k].1 + sum[k].2));
+                for (r, &lr) in fp.call_regs.iter_mut().zip(&live_regs) {
+                    *r += freq[b] * lr;
                 }
+                fp.call_sites.push((f.inst(x).a, freq[b], live_regs));
             }
             for u in reads(f, x) {
                 if !live.has(u) {
@@ -574,22 +577,20 @@ pub const WEIGHTS: Weights = Weights {
     // (two cycles, measured: `width_times`).
     each: 1.0 / 3.0,
     moves: 2.0,
-    // A uniform operation, load or branch: several instructions (its values' frame loads, a mask's reduction, the
-    // branch) in a serial chain. A value that takes no work: a register, or a move.
-    other: 2.15,
+    // A uniform operation, load or branch: with single-ballot `snarrow`/`vhigh_bits` and `each_lane`,
+    // uniform control and `lanes_on` are ~1.0-1.5 cycles rather than a long scalar chain.
+    other: 1.5,
     values: 0.25,
-    loads: 2.15,
-    control: 2.15,
-    lanes_on: 2.15,
-    // A register past the target's at a loop's peak: the allocator splits it, spilled outside the loop where the
-    // loop does not read it (all but free); one the loop carries round, stored and reloaded each time round, on its
-    // chain.
-    spilled: 0.1,
-    spilled_carried: 2.1,
-    // A region boundary's dozen integer operations (the exchange's word, the next region's number and its check,
-    // the chunk loop, the dispatch); a register live across it, stored and loaded.
-    region_ops: 2.0,
-    region_regs: 2.0 / 3.0,
+    loads: 1.5,
+    control: 1.5,
+    lanes_on: 1.0,
+    // A register past the target's at a loop's peak: `here` already excludes values untouched by the loop, so
+    // excess registers here spill/reload inside the hot loop body (`spilled`) and across back-edges (`spilled_carried`).
+    spilled: 2.8,
+    spilled_carried: 3.0,
+    // A region boundary's chunk-loop dispatch and save/reload overhead when `w < sg_lanes`.
+    region_ops: 6.0,
+    region_regs: 2.0,
     // A call: its arguments, the call and return, the callee's prologue and epilogue (about 20 integer
     // instructions); a register live across it, stored and loaded.
     calls: 5.0,
@@ -738,6 +739,7 @@ pub fn lane_parts(ps: &[FuncPressure], k: usize, files: Files) -> Vec<LaneCost> 
 /// `lane_parts` for a SIMD group of `sg_lanes` lanes (`1..=32`).
 pub fn lane_parts_for(ps: &[FuncPressure], k: usize, files: Files, sg_lanes: u32) -> Vec<LaneCost> {
     let w = WIDTHS[k];
+    let keeps = keeps_callers(ps, k);
     let past = |p: u32, have: u32| f64::from(p.saturating_sub(have));
     ps.iter()
         .map(|p| {
@@ -754,6 +756,29 @@ pub fn lane_parts_for(ps: &[FuncPressure], k: usize, files: Files, sg_lanes: u32
             }
             let spilled: f64 = peak.iter().map(|r| r.1 * r.2).sum();
             let spilled_carried: f64 = p.carried.iter().map(|&(fr, at)| fr * over(at[k])).sum();
+            // For `CallConv::PreserveAll` callees (`keeps[callee]`), the caller saves nothing and the callee saves
+            // only the registers it touches (capped at the register file), not the caller's entire live set.
+            let call_regs: f64 = if p.call_sites.is_empty() {
+                p.call_regs[k]
+            } else {
+                p.call_sites
+                    .iter()
+                    .map(|&(callee, fr, regs)| {
+                        let c = callee as usize;
+                        if c < keeps.len() && keeps[c] {
+                            let ca = ps[c].at[k];
+                            let used = if w == 1 {
+                                ca.int.min(files.int) + ca.float.min(files.vec)
+                            } else {
+                                (ca.vec + ca.float).min(files.vec) + ca.int.min(files.int)
+                            };
+                            fr * f64::from(used)
+                        } else {
+                            fr * regs[k]
+                        }
+                    })
+                    .sum()
+            };
             let wide = w >= 2;
             let chunked = w < sg_lanes;
             let w = f64::from(w);
@@ -773,7 +798,7 @@ pub fn lane_parts_for(ps: &[FuncPressure], k: usize, files: Files, sg_lanes: u32
                 region_ops: if chunked { p.exchanges / w } else { 0.0 },
                 region_regs: if chunked { p.kept[k] / w } else { 0.0 },
                 calls: p.calls / w,
-                call_regs: p.call_regs[k] / w,
+                call_regs: call_regs / w,
             }
         })
         .collect()
@@ -788,8 +813,9 @@ pub fn keeps_callers(ps: &[FuncPressure], k: usize) -> Vec<bool> {
     let mut most = vec![0u32; ps.len()];
     for p in ps {
         for &(callee, regs) in &p.across {
-            let m = &mut most[callee as usize];
-            *m = (*m).max(regs[k]);
+            if let Some(m) = most.get_mut(callee as usize) {
+                *m = (*m).max(regs[k]);
+            }
         }
     }
     (0..ps.len()).map(|f| f != 0 && most[f] > 0).collect()

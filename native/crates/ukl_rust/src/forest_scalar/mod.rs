@@ -12,7 +12,7 @@ mod predictForest1LaneKernel;
 mod predictValuesForest1LaneKernel;
 
 /// The digest (`crate::digest` of `ukl_cpu_text(1)`, no defines) these kernels were written from.
-pub const DIGEST: u64 = 0x144002aea032622a;
+pub const DIGEST: u64 = 0xd586b155dc6110ea;
 
 /// The forest kernels of digest `d`, each its name and Rust; none for another.
 pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {

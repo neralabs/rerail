@@ -2452,6 +2452,34 @@ impl<'m, 'a> Fp<'m, 'a> {
         })
     }
 
+    /// Masked per-lane evaluation for expensive operations (e.g. 64-bit/32-bit integer division):
+    /// only evaluates lanes active in `mask`, leaving inactive lanes zeroed (skipping dead divisions
+    /// on sparse predicated histograms).
+    fn per_lane_masked(&self, ops: &[(V, M)], rm: M, f: &str, mask: V) -> R<String> {
+        let (p, w) = (self.p, self.w);
+        let mut lets = String::new();
+        let mut args = Vec::new();
+        for (k, &(v, om)) in ops.iter().enumerate() {
+            let l = self.lanes(v, om);
+            if Self::wide(om) {
+                let _ = write!(lets, "let w{k} = l64({l}); ");
+                args.push((k, self.of_bits(om, &format!("w{k}[j]"))?));
+            } else {
+                let _ = write!(lets, "let w{k} = words{p}({l}); ");
+                args.push((k, self.of_bits(om, &format!("w{k}[j]"))?));
+            }
+        }
+        let mut body = f.to_string();
+        for (k, a) in &args {
+            body = body.replace(&format!("x{k}"), &format!("({a})"));
+        }
+        let bits = self.to_bits(rm, &format!("({body})"));
+        let km = self.mask(mask);
+        let ty = if Self::wide(rm) { "u64" } else { "u32" };
+        let wrap = if Self::wide(rm) { "r64(_o)".to_string() } else { format!("regs{p}(_o)") };
+        Ok(format!("{{ {lets}let mut _o = [0{ty}; {w}]; let mut _m = bits(&{km}); while _m != 0 {{ let j = _m.trailing_zeros() as usize; _m &= _m - 1; _o[j] = {bits}; }} {wrap} }}"))
+    }
+
     fn bin(&mut self, x: V, i: &Inst) -> R<()> {
         let op = Op::of(u32::from(i.sub));
         let om = M(i.d);
@@ -2619,12 +2647,10 @@ impl<'m, 'a> Fp<'m, 'a> {
             (Op::Div | Op::Rem, _) => {
                 // Each running lane's (`mask` the SSA's), else 0.
                 let f = if op == Op::Div { "x0.checked_div(x1).unwrap_or(0)" } else { "x0.checked_rem(x1).unwrap_or(0)" };
-                let e = self.per_lane(&[(i.a, om), (i.b, om)], om, f)?;
                 if i.c != NONE && !self.full(i.c) {
-                    let k = self.mask(i.c);
-                    if w64 { format!("bsl_w({k}, {e}, {})", self.zero(om)) } else { format!("bsl_r({k}, {e}, {})", self.zero(om)) }
+                    self.per_lane_masked(&[(i.a, om), (i.b, om)], om, f, i.c)?
                 } else {
-                    e
+                    self.per_lane(&[(i.a, om), (i.b, om)], om, f)?
                 }
             }
             _ => return err(format!("{op:?} of lanes")),

@@ -108,7 +108,7 @@ impl Target {
         match self {
             Target::Neon | Target::Scalar => None,
             Target::Avx2 => Some("avx2,bmi1,bmi2,lzcnt,popcnt"),
-            Target::Avx512 => Some("avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt"),
+            Target::Avx512 => Some("avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt"),
             Target::Wasm => Some("simd128"),
             Target::Sve2 => Some("sve,sve2"),
         }

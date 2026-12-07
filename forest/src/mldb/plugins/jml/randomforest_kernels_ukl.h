@@ -869,8 +869,9 @@ UKL_DEFINE_KERNEL(randomforest_kernels, getPartitionSplitsSubsetBatchKernel,
                   DOMAIN, uint32_t, slot,           "[curBatch]",
                   TUNE,   uint32_t, localBucketMem, 2048,
                   TUNE,   uint32_t, wLocalSize,     "localBucketMem / 16",
+                  TUNE,   uint32_t, subsetThreads,  32,
                   GRID,   uint32_t, groups,         "[min(maxPartitions,256),maxSubNaf,curBatch]",
-                  GRID,   uint32_t, threads,        "[64,1,1]")
+                  GRID,   uint32_t, threads,        "[subsetThreads,1,1]")
 {
     getPartitionSplitsSubsetBatchImpl(args.curBatch, args.nf, args.maxNaf, args.maxSubNaf, args.maxNab, args.width,
                                       treeTrainingInfo, bucketNumbers, activeFeatureList, subsetFeatureFidx,

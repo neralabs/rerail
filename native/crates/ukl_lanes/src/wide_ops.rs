@@ -25,7 +25,7 @@ pub fn wide_backend() -> WideBackend {
     match backend() {
         Backend::Sme2 => return WideBackend::Sme2,
         Backend::AppleAmx => return WideBackend::AppleAmx,
-        Backend::Scalar => {}
+        Backend::Avx512 | Backend::NeonDot | Backend::Scalar => {}
     }
     #[cfg(target_arch = "x86_64")]
     {

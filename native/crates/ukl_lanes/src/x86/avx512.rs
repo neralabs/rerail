@@ -238,18 +238,10 @@ pub unsafe fn vst1_u16(p: *mut u16, a: Half) {
 // native k-mask fast paths, and VPOPCNTDQ
 // ============================================================================
 
-/// Per-lane 32-bit popcount (uses single-instruction `vpopcntd` when `avx512vpopcntdq` is enabled,
-/// else `vpshufb` nibble LUT).
+/// Per-lane 32-bit popcount: single-instruction `vpopcntd` (`avx512vpopcntdq`, checked by `x86::avx512()`).
 #[inline(always)]
 pub unsafe fn vpopcntq_u32(a: Reg) -> Reg {
-    #[cfg(target_feature = "avx512vpopcntdq")]
-    {
-        unsafe { _mm512_popcnt_epi32(a) }
-    }
-    #[cfg(not(target_feature = "avx512vpopcntdq"))]
-    {
-        unsafe { vpaddlq_u16(vpaddlq_u8(vcntq_u8(a))) }
-    }
+    unsafe { _mm512_popcnt_epi32(a) }
 }
 
 /// Single-instruction AVX-512 `vpopcntd` (requires `avx512vpopcntdq`).

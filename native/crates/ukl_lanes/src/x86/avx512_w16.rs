@@ -351,7 +351,7 @@ pub unsafe fn ix_on(k: R<1>, a: R<1>) -> R<1> {
 	R([{ let r = 0usize; vbslq_u32(k[r], a[r], s) }])
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ld_u8(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	let a = words1(ix);
 	let mut g = [0u32; 16];
@@ -362,7 +362,7 @@ pub unsafe fn ld_u8(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	regs1(g)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ld_i8(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	let a = words1(ix);
 	let mut g = [0u32; 16];
@@ -373,7 +373,7 @@ pub unsafe fn ld_i8(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	regs1(g)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ld_u16(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	let a = words1(ix);
 	let mut g = [0u32; 16];
@@ -384,7 +384,7 @@ pub unsafe fn ld_u16(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	regs1(g)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ld_i16(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	let a = words1(ix);
 	let mut g = [0u32; 16];
@@ -395,7 +395,7 @@ pub unsafe fn ld_i16(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	regs1(g)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ld_u32(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	let a = words1(ix);
 	let mut g = [0u32; 16];
@@ -406,7 +406,7 @@ pub unsafe fn ld_u32(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	regs1(g)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ld_u64(b: *const u8, ix: R<1>, s: usize) -> R<2> {
 	let a = words1(ix);
 	let mut g = [0u32; 32];
@@ -418,7 +418,7 @@ pub unsafe fn ld_u64(b: *const u8, ix: R<1>, s: usize) -> R<2> {
 	regs2(g)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ldj_u8(mut at: impl FnMut(usize) -> *const u8) -> R<1> {
 	let mut g = [0u32; 16];
 	for j in 0..16 {
@@ -454,7 +454,7 @@ pub unsafe fn ldg_u8_o(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	ldg_u8(b, ix, s)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn stj_u8(k: R<1>, v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	let (m, x) = (words1(k), words1(v));
 	let mut z = 0u64;
@@ -464,7 +464,7 @@ pub unsafe fn stj_u8(k: R<1>, v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	}
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn stjf_u8(v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	let x = words1(v);
 	for j in 0..16 {
@@ -508,7 +508,7 @@ pub unsafe fn stgf_u8_o(b: *mut u8, ix: R<1>, s: usize, v: R<1>) {
 	stgf_u8(b, ix, s, v)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ldj_i8(mut at: impl FnMut(usize) -> *const u8) -> R<1> {
 	let mut g = [0u32; 16];
 	for j in 0..16 {
@@ -544,7 +544,7 @@ pub unsafe fn ldg_i8_o(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	ldg_i8(b, ix, s)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ldj_u16(mut at: impl FnMut(usize) -> *const u8) -> R<1> {
 	let mut g = [0u32; 16];
 	for j in 0..16 {
@@ -580,7 +580,7 @@ pub unsafe fn ldg_u16_o(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	ldg_u16(b, ix, s)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn stj_u16(k: R<1>, v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	let (m, x) = (words1(k), words1(v));
 	let mut z = 0u64;
@@ -590,7 +590,7 @@ pub unsafe fn stj_u16(k: R<1>, v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	}
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn stjf_u16(v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	let x = words1(v);
 	for j in 0..16 {
@@ -634,7 +634,7 @@ pub unsafe fn stgf_u16_o(b: *mut u8, ix: R<1>, s: usize, v: R<1>) {
 	stgf_u16(b, ix, s, v)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ldj_i16(mut at: impl FnMut(usize) -> *const u8) -> R<1> {
 	let mut g = [0u32; 16];
 	for j in 0..16 {
@@ -670,7 +670,7 @@ pub unsafe fn ldg_i16_o(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	ldg_i16(b, ix, s)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ldj_u32(mut at: impl FnMut(usize) -> *const u8) -> R<1> {
 	let mut g = [0u32; 16];
 	for j in 0..16 {
@@ -706,7 +706,7 @@ pub unsafe fn ldg_u32_o(b: *const u8, ix: R<1>, s: usize) -> R<1> {
 	ldg_u32(b, ix, s)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn stj_u32(k: R<1>, v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	let (m, x) = (words1(k), words1(v));
 	let mut z = 0u64;
@@ -716,7 +716,7 @@ pub unsafe fn stj_u32(k: R<1>, v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	}
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn stjf_u32(v: R<1>, mut at: impl FnMut(usize) -> *mut u8) {
 	let x = words1(v);
 	for j in 0..16 {
@@ -760,7 +760,7 @@ pub unsafe fn stgf_u32_o(b: *mut u8, ix: R<1>, s: usize, v: R<1>) {
 	stgf_u32(b, ix, s, v)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn ldj_u64(mut at: impl FnMut(usize) -> *const u8) -> R<2> {
 	let mut g = [0u32; 32];
 	for j in 0..16 {
@@ -797,7 +797,7 @@ pub unsafe fn ldg_u64_o(b: *const u8, ix: R<1>, s: usize) -> R<2> {
 	ldg_u64(b, ix, s)
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn stj_u64(k: R<1>, v: R<2>, mut at: impl FnMut(usize) -> *mut u8) {
 	let (m, x) = (words1(k), words2(v));
 	let mut z = 0u64;
@@ -807,7 +807,7 @@ pub unsafe fn stj_u64(k: R<1>, v: R<2>, mut at: impl FnMut(usize) -> *mut u8) {
 	}
 }
 #[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vpopcntdq,fma,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub unsafe fn stjf_u64(v: R<2>, mut at: impl FnMut(usize) -> *mut u8) {
 	let x = words2(v);
 	for j in 0..16 {
