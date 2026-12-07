@@ -715,3 +715,219 @@ fn a_function_of_512_bit_vectors_compiles_to_evex_zmm() {
         code.len()
     );
 }
+
+#[test]
+fn avx512_512bit_compare_mask_and_prefetch_emit_whole_evex() {
+    use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+    use cranelift_codegen::ir::types::*;
+    use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlags, Signature, UserFuncName};
+    use cranelift_codegen::settings::Configurable;
+    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+
+    let mut flags = cranelift_codegen::settings::builder();
+    flags.set("opt_level", "speed").unwrap();
+    flags.set("wide_vectors", "true").unwrap();
+    flags.set("wide_vectors_512", "true").unwrap();
+    let mut isa_b = cranelift_native::builder().unwrap();
+    for f in [
+        "has_avx",
+        "has_avx2",
+        "has_fma",
+        "has_avx512f",
+        "has_avx512bw",
+        "has_avx512dq",
+        "has_avx512vl",
+    ] {
+        isa_b.enable(f).unwrap();
+    }
+    let isa = isa_b.finish(cranelift_codegen::settings::Flags::new(flags)).unwrap();
+    let ptr = isa.pointer_type();
+    let mut ctx = cranelift_codegen::Context::new();
+    let mut sig = Signature::new(isa.default_call_conv());
+    for _ in 0..4 {
+        sig.params.push(AbiParam::new(ptr));
+    }
+    sig.returns.push(AbiParam::new(I32));
+    ctx.func.signature = sig;
+    ctx.func.name = UserFuncName::user(0, 12);
+    let mut fc = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
+        let e = b.create_block();
+        b.append_block_params_for_function_params(e);
+        b.switch_to_block(e);
+        let (pa, pb, po, pf) = (
+            b.block_params(e)[0],
+            b.block_params(e)[1],
+            b.block_params(e)[2],
+            b.block_params(e)[3],
+        );
+        b.ins().prefetch(pa);
+        let fl = MemFlags::trusted();
+        let a = b.ins().load(I32X16, fl, pa, 0);
+        let bv = b.ins().load(I32X16, fl, pb, 0);
+        let eq = b.ins().icmp(IntCC::Equal, a, bv);
+        let ult = b.ins().icmp(IntCC::UnsignedLessThan, a, bv);
+        let m = b.ins().bor(eq, ult);
+        let any = b.ins().vany_true(m);
+        let all = b.ins().vall_true(m);
+        let hb = b.ins().vhigh_bits(I32, m);
+        b.ins().store(fl, m, po, 0);
+        let fa = b.ins().load(F32X16, fl, pf, 0);
+        let fb = b.ins().load(F32X16, fl, pf, 64);
+        let flt = b.ins().fcmp(FloatCC::LessThan, fa, fb);
+        let fhb = b.ins().vhigh_bits(I32, flt);
+        let any32 = b.ins().uextend(I32, any);
+        let all32 = b.ins().uextend(I32, all);
+        let s1 = b.ins().iadd(hb, fhb);
+        let s2 = b.ins().iadd(any32, all32);
+        let res = b.ins().iadd(s1, s2);
+        b.ins().return_(&[res]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    ctx.set_disasm(true);
+    let compiled = ctx.compile(&*isa, &mut Default::default()).unwrap_or_else(|e| panic!("{e:?}"));
+    let dis = compiled.vcode.as_deref().unwrap_or("");
+    assert!(!dis.contains("vextracti64x4"), "512-bit compare/mask should not split to 256-bit:\n{dis}");
+    for needle in ["prefetcht0", "vpcmpd", "vpcmpud", "vcmpps", "vptestmd", "kortestw", "vpmovd2m", "kmovw"] {
+        assert!(dis.contains(needle), "missing expected 512-bit instruction `{needle}` in:\n{dis}");
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn avx512_512bit_compare_mask_runs_live() {
+    use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+    use cranelift_codegen::ir::types::*;
+    use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlags, UserFuncName};
+    use cranelift_codegen::settings::Configurable;
+    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+    use cranelift_jit::{JITBuilder, JITModule};
+    use cranelift_module::Module;
+
+    if !(std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512bw")
+        && std::arch::is_x86_feature_detected!("avx512dq"))
+    {
+        return;
+    }
+    let mut flags = cranelift_codegen::settings::builder();
+    flags.set("opt_level", "speed").unwrap();
+    flags.set("wide_vectors", "true").unwrap();
+    flags.set("wide_vectors_512", "true").unwrap();
+    let isa = cranelift_native::builder()
+        .unwrap()
+        .finish(cranelift_codegen::settings::Flags::new(flags))
+        .unwrap();
+    let ptr = isa.pointer_type();
+    let mut module = JITModule::new(JITBuilder::with_isa(isa, cranelift_module::default_libcall_names()));
+
+    // Compile one function testing icmp(u32x16, all 10 IntCC -> 10 bitmasks), fcmp(f32x16, Lt/Gt/Eq/Unord),
+    // vany_true, vall_true, vhigh_bits, and non-faulting prefetch(0).
+    let mut sig = module.make_signature();
+    for _ in 0..5 {
+        sig.params.push(AbiParam::new(ptr));
+    }
+    let id = module.declare_anonymous_function(&sig).unwrap();
+    let mut ctx = module.make_context();
+    ctx.func.signature = sig;
+    ctx.func.name = UserFuncName::user(0, id.as_u32());
+    let mut fc = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
+        let e = b.create_block();
+        b.append_block_params_for_function_params(e);
+        b.switch_to_block(e);
+        let (pa, pb, pfa, pfb, pout) = (
+            b.block_params(e)[0],
+            b.block_params(e)[1],
+            b.block_params(e)[2],
+            b.block_params(e)[3],
+            b.block_params(e)[4],
+        );
+        // Prefetch both valid pointer and NULL (must never fault).
+        b.ins().prefetch(pa);
+        let nullp = b.ins().iconst(I64, 0);
+        b.ins().prefetch(nullp);
+
+        let fl = MemFlags::trusted();
+        let a = b.ins().load(I32X16, fl, pa, 0);
+        let bv = b.ins().load(I32X16, fl, pb, 0);
+        let ccs = [
+            IntCC::Equal,
+            IntCC::NotEqual,
+            IntCC::SignedLessThan,
+            IntCC::SignedLessThanOrEqual,
+            IntCC::SignedGreaterThan,
+            IntCC::SignedGreaterThanOrEqual,
+            IntCC::UnsignedLessThan,
+            IntCC::UnsignedLessThanOrEqual,
+            IntCC::UnsignedGreaterThan,
+            IntCC::UnsignedGreaterThanOrEqual,
+        ];
+        for (idx, cc) in ccs.iter().enumerate() {
+            let cmp = b.ins().icmp(*cc, a, bv);
+            let hb = b.ins().vhigh_bits(I32, cmp);
+            b.ins().store(fl, hb, pout, (idx * 4) as i32);
+        }
+        let eq_all = b.ins().icmp(IntCC::Equal, a, a);
+        let ne_none = b.ins().icmp(IntCC::NotEqual, a, a);
+        let eq_some = b.ins().icmp(IntCC::Equal, a, bv);
+        let flags_vec = [
+            b.ins().vany_true(eq_all),
+            b.ins().vall_true(eq_all),
+            b.ins().vany_true(ne_none),
+            b.ins().vall_true(ne_none),
+            b.ins().vany_true(eq_some),
+            b.ins().vall_true(eq_some),
+        ];
+        for (idx, v) in flags_vec.iter().enumerate() {
+            let v32 = b.ins().uextend(I32, *v);
+            b.ins().store(fl, v32, pout, ((10 + idx) * 4) as i32);
+        }
+        let fa = b.ins().load(F32X16, fl, pfa, 0);
+        let fb = b.ins().load(F32X16, fl, pfb, 0);
+        let fccs = [FloatCC::Equal, FloatCC::LessThan, FloatCC::GreaterThan, FloatCC::Unordered, FloatCC::Ordered];
+        for (idx, fcc) in fccs.iter().enumerate() {
+            let fcmp = b.ins().fcmp(*fcc, fa, fb);
+            let hb = b.ins().vhigh_bits(I32, fcmp);
+            b.ins().store(fl, hb, pout, ((16 + idx) * 4) as i32);
+        }
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    module.define_function(id, &mut ctx).unwrap();
+    module.clear_context(&mut ctx);
+    module.finalize_definitions().unwrap();
+    let f: extern "C" fn(*const i32, *const i32, *const f32, *const f32, *mut u32) =
+        unsafe { std::mem::transmute(module.get_finalized_function(id)) };
+
+    let a: [i32; 16] = [-10, -1, 0, 1, 10, i32::MIN, i32::MAX, 5, 7, -7, 42, 42, 0, -1, 100, -100];
+    let b_arr: [i32; 16] = [-10, 1, 0, -1, 20, i32::MAX, i32::MIN, 5, 8, -8, 42, 41, 1, 0, 100, 100];
+    let fa: [f32; 16] = [0.0, -1.0, 2.0, f32::NAN, 3.0, 4.0, -5.0, 6.0, 7.0, 8.0, f32::NAN, 10.0, -0.0, 1.5, 2.5, -2.5];
+    let fb: [f32; 16] = [0.0, 1.0, -2.0, 1.0, 3.0, 5.0, -5.0, 2.0, 7.0, f32::NAN, f32::NAN, 9.0, 0.0, 1.5, 3.5, -3.5];
+    let mut out = [0u32; 21];
+    f(a.as_ptr(), b_arr.as_ptr(), fa.as_ptr(), fb.as_ptr(), out.as_mut_ptr());
+
+    let bit = |pred: &dyn Fn(usize) -> bool| -> u32 {
+        (0..16).fold(0u32, |m, i| m | (u32::from(pred(i)) << i))
+    };
+    assert_eq!(out[0], bit(&|i| a[i] == b_arr[i]), "eq");
+    assert_eq!(out[1], bit(&|i| a[i] != b_arr[i]), "ne");
+    assert_eq!(out[2], bit(&|i| a[i] < b_arr[i]), "slt");
+    assert_eq!(out[3], bit(&|i| a[i] <= b_arr[i]), "sle");
+    assert_eq!(out[4], bit(&|i| a[i] > b_arr[i]), "sgt");
+    assert_eq!(out[5], bit(&|i| a[i] >= b_arr[i]), "sge");
+    assert_eq!(out[6], bit(&|i| (a[i] as u32) < (b_arr[i] as u32)), "ult");
+    assert_eq!(out[7], bit(&|i| (a[i] as u32) <= (b_arr[i] as u32)), "ule");
+    assert_eq!(out[8], bit(&|i| (a[i] as u32) > (b_arr[i] as u32)), "ugt");
+    assert_eq!(out[9], bit(&|i| (a[i] as u32) >= (b_arr[i] as u32)), "uge");
+    assert_eq!(&out[10..16], &[1, 1, 0, 0, 1, 0], "vany_true/vall_true");
+    assert_eq!(out[16], bit(&|i| fa[i] == fb[i]), "feq");
+    assert_eq!(out[17], bit(&|i| fa[i] < fb[i]), "flt");
+    assert_eq!(out[18], bit(&|i| fa[i] > fb[i]), "fgt");
+    assert_eq!(out[19], bit(&|i| fa[i].is_nan() || fb[i].is_nan()), "funord");
+    assert_eq!(out[20], bit(&|i| !fa[i].is_nan() && !fb[i].is_nan()), "ford");
+}

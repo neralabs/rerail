@@ -248,6 +248,8 @@ pub(crate) fn sme2_svl_bytes() -> usize {
     }
 }
 
+const SME_FALLBACK: &str = "__sme_fallback__";
+
 /// Whether `ssa.full` can execute its full 16-lane chunks in ARM64 SME2 512-bit streaming-SVE2 mode
 /// (`smstart sm` -> `sme_ld1w`/`sme_*_z32`/`sme_st1w` -> `smstop sm`), with zero NEON instructions
 /// or vector register spills inside the streaming region.
@@ -273,22 +275,27 @@ fn sme_streaming_eligible(ssa: &Ssa, w: u32, chunked: bool, waits: bool) -> bool
             return false;
         }
         // Propagate static per-lane stride so we know every lane Load/Store is contiguous 32-bit (`step == 4`).
+        // If `Cg::bound` cannot prove a 32-bit index non-wrapping at codegen time, `Cg` returns `SME_FALLBACK`
+        // and `compile_inner` retries `full` cleanly in standard NEON mode.
         let mut step: HashMap<V, i64> = HashMap::new();
+        let mut at_vals: HashSet<V> = HashSet::new();
         let konst = |x: V| -> Option<u64> {
             let i = f.inst(x);
             (i.op == O::Const).then(|| crate::ops::norm(i.m, u64::from(i.a) | u64::from(i.b) << 32))
         };
-        let entry_v = (0..f.insts.len() as V)
-            .find(|&x| f.inst(x).op == O::Entry)
-            .or_else(|| (0..f.insts.len() as V).find(|&x| f.inst(x).op == O::AllLanes))
-            .unwrap_or(NONE);
+        let is_z32 = |m: M| matches!(m, M::U32 | M::I32 | M::F32);
+        let is_z32_or_b = |m: M| matches!(m, M::U32 | M::I32 | M::F32 | M::B);
 
         let mut saw_lane_mem = false;
-        let mut lane_vals = 0usize;
-        for blk in &f.blocks {
+        for &bk in &crate::ssa::rpo(f) {
+            let blk = &f.blocks[bk];
             for &p in &blk.params {
-                if f.inst(p).shape != Shape::Uniform {
-                    return false;
+                let pi = f.inst(p);
+                match pi.shape {
+                    Shape::Uniform if pi.m != M::F64 => {}
+                    Shape::Lanes if is_z32_or_b(pi.m) => {}
+                    Shape::Mask => {}
+                    _ => return false,
                 }
             }
             for &x in &blk.insts {
@@ -307,22 +314,34 @@ fn sme_streaming_eligible(ssa: &Ssa, w: u32, chunked: bool, waits: bool) -> bool
                     | O::Br
                     | O::Switch
                     | O::Ret
-                    | O::Halt => {}
+                    | O::Halt => {
+                        if i.m == M::F64 {
+                            return false;
+                        }
+                    }
+                    O::Undef => {
+                        if i.m == M::F64 {
+                            return false;
+                        }
+                    }
                     O::Lid | O::Gid if i.shape == Shape::Lanes => {
                         if konst(i.a) != Some(0) || i.m.bytes() != 4 {
                             return false;
                         }
                         step.insert(x, 1);
-                        lane_vals += 1;
                     }
                     O::Lid | O::Gid if i.shape == Shape::Uniform => {}
                     O::Cast if i.shape == Shape::Lanes => {
                         let from = M(i.b);
-                        let Some(&st) = step.get(&i.a) else { return false };
-                        if !(wide(i.m) && !i.m.float() && !from.float() && from.bytes() == 4) {
+                        if wide(i.m) && !i.m.float() && !from.float() && matches!(from.bytes(), 4 | 8) {
+                            let Some(&st) = step.get(&i.a) else { return false };
+                            step.insert(x, st);
+                            at_vals.insert(x);
+                        } else if matches!(from, M::U32 | M::I32 | M::B) && matches!(i.m, M::U32 | M::I32 | M::B) {
+                            // 32-bit int/bool lane cast (no 64-bit `Rp::At` materialization).
+                        } else {
                             return false;
                         }
-                        step.insert(x, st);
                     }
                     O::Cast if i.shape == Shape::Uniform => {
                         if i.m.float() || M(i.b).float() {
@@ -339,7 +358,6 @@ fn sme_streaming_eligible(ssa: &Ssa, w: u32, chunked: bool, waits: bool) -> bool
                         let stepped_out = match op {
                             Op::Add if sa.is_some() && ub => sa,
                             Op::Add if sb.is_some() && ua => sb,
-                            Op::Sub if sa.is_some() && ub => sa,
                             Op::Mul if sa.is_some() => konst(i.b).and_then(|k| sa.unwrap().checked_mul(k as i64)),
                             Op::Mul if sb.is_some() => konst(i.a).and_then(|k| sb.unwrap().checked_mul(k as i64)),
                             Op::Shl if sa.is_some() => konst(i.b).and_then(|k| (k < 63).then(|| sa.unwrap().wrapping_shl(k as u32))),
@@ -350,59 +368,171 @@ fn sme_streaming_eligible(ssa: &Ssa, w: u32, chunked: bool, waits: bool) -> bool
                         }
                         if wide(om) && !om.float() && stepped_out.is_some() {
                             // Pure Rp::At 64-bit pointer/offset step: emits zero vector instructions.
+                            at_vals.insert(x);
                             continue;
                         }
                         let ok = match om {
-                            M::U32 | M::I32 => matches!(op, Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor),
-                            M::F32 => matches!(op, Op::Add | Op::Sub | Op::Mul),
+                            M::U32 | M::I32 => matches!(
+                                op,
+                                Op::Add
+                                    | Op::Sub
+                                    | Op::Mul
+                                    | Op::And
+                                    | Op::Or
+                                    | Op::Xor
+                                    | Op::Shl
+                                    | Op::Shr
+                                    | Op::Eq
+                                    | Op::Ne
+                                    | Op::Lt
+                                    | Op::Le
+                                    | Op::Gt
+                                    | Op::Ge
+                            ),
+                            M::F32 => matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge),
+                            M::B => matches!(op, Op::And | Op::Or | Op::Xor | Op::Eq | Op::Ne),
                             _ => false,
                         };
                         if !ok {
                             return false;
                         }
-                        lane_vals += 1;
                     }
                     O::Bin if i.shape == Shape::Uniform => {
-                        if M(i.d).float() {
+                        let om = M(i.d);
+                        let op = Op::of(u32::from(i.sub));
+                        if om == M::F64 || (om == M::F32 && op == Op::Rem) {
                             return false;
                         }
                     }
+                    O::Un if i.shape == Shape::Lanes => {
+                        let op = Op::of(u32::from(i.sub));
+                        let om = M(i.d);
+                        let ok = match (om, op) {
+                            (M::U32 | M::I32, Op::Not | Op::Neg | Op::LNot) => true,
+                            (M::F32, Op::Neg) => true,
+                            (M::B, Op::LNot) => true,
+                            _ => false,
+                        };
+                        if !ok {
+                            return false;
+                        }
+                    }
+                    O::Un if i.shape == Shape::Uniform => {
+                        let op = Op::of(u32::from(i.sub));
+                        let om = M(i.d);
+                        if om == M::F64 || (om == M::F32 && op != Op::Neg) {
+                            return false;
+                        }
+                    }
+                    O::Select if i.shape == Shape::Uniform => {
+                        if i.m == M::F64 {
+                            return false;
+                        }
+                    }
+                    O::Select if i.shape == Shape::Lanes => {
+                        if !is_z32_or_b(i.m) {
+                            return false;
+                        }
+                    }
+                    O::MaskOf => {
+                        let ai = f.inst(i.a);
+                        if ai.shape != Shape::Uniform && !matches!(ai.m, M::B | M::U32 | M::I32) {
+                            return false;
+                        }
+                    }
+                    O::MAnd | O::MOr | O::MAndNot | O::Any => {}
                     O::LaneOp if i.shape == Shape::Lanes => {
                         let bi = Builtin::of(u32::from(i.sub));
-                        if bi != Builtin::Popcount || !matches!(i.m, M::U32 | M::I32) {
+                        let from = M(i.c);
+                        let ok = match bi {
+                            Builtin::Popcount => matches!(i.m, M::U32 | M::I32),
+                            Builtin::Min | Builtin::Max => is_z32(i.m) && i.b != NONE,
+                            Builtin::Fma => i.m == M::F32,
+                            Builtin::As => is_z32(i.m) && is_z32(from),
+                            _ => false,
+                        };
+                        if !ok {
                             return false;
                         }
-                        lane_vals += 1;
+                    }
+                    O::LaneOp if i.shape == Shape::Uniform => {
+                        let bi = Builtin::of(u32::from(i.sub));
+                        // Exclude scalar `Popcount`: Cranelift AArch64 lowers scalar `popcnt` via NEON `cnt`/`addv`.
+                        let ok = match bi {
+                            Builtin::Fma => i.m == M::F32,
+                            Builtin::Min | Builtin::Max => i.m != M::F64 && i.b != NONE,
+                            Builtin::Clz | Builtin::MulHi => !i.m.float(),
+                            _ => false,
+                        };
+                        if !ok {
+                            return false;
+                        }
                     }
                     O::Load if i.shape == Shape::Lanes => {
-                        if i.m.bytes() != 4 || i.m == M::B || step.get(&i.a) != Some(&4) {
-                            return false;
-                        }
-                        if i.b != NONE && i.b != entry_v {
+                        if !is_z32(i.m) || step.get(&i.a) != Some(&4) {
                             return false;
                         }
                         saw_lane_mem = true;
-                        lane_vals += 1;
                     }
                     O::Load if i.shape == Shape::Uniform => {
-                        if i.b != NONE && i.b != entry_v {
+                        if i.m == M::F64 {
                             return false;
                         }
                     }
                     O::Store if f.inst(i.a).shape == Shape::Lanes || f.inst(i.b).shape == Shape::Lanes => {
-                        if i.m.bytes() != 4 || i.m == M::B || step.get(&i.a) != Some(&4) {
-                            return false;
-                        }
-                        if i.c != NONE && i.c != entry_v {
+                        if !is_z32(i.m) || step.get(&i.a) != Some(&4) {
                             return false;
                         }
                         saw_lane_mem = true;
+                    }
+                    O::Store => {
+                        if i.m == M::F64 {
+                            return false;
+                        }
                     }
                     _ => return false,
                 }
             }
         }
-        saw_lane_mem && lane_vals <= 12
+        if !saw_lane_mem {
+            return false;
+        }
+        // Bound peak live Z/FP register pressure well below AArch64's 32 Z-registers so Cranelift
+        // regalloc never spills a 512-bit Z-register to a 16-byte NEON stack slot.
+        let uses_z = |v: V| -> bool {
+            let vi = f.inst(v);
+            match vi.shape {
+                Shape::Lanes => !at_vals.contains(&v),
+                Shape::Mask => true,
+                Shape::Uniform => vi.m == M::F32,
+                Shape::None => false,
+            }
+        };
+        let live_out = crate::ssa::live_out(f);
+        let mut peak_live_z = 0usize;
+        for (bk, blk) in f.blocks.iter().enumerate() {
+            let mut live = live_out[bk].clone();
+            let mut cur_z = live.iter().enumerate().filter(|&(v, &on)| on && uses_z(v as V)).count();
+            peak_live_z = peak_live_z.max(cur_z);
+            for &x in blk.insts.iter().rev() {
+                if live[x as usize] {
+                    live[x as usize] = false;
+                    if uses_z(x) {
+                        cur_z = cur_z.saturating_sub(1);
+                    }
+                }
+                for u in crate::ssa::reads(f, x) {
+                    if !live[u as usize] {
+                        live[u as usize] = true;
+                        if uses_z(u) {
+                            cur_z += 1;
+                            peak_live_z = peak_live_z.max(cur_z);
+                        }
+                    }
+                }
+            }
+        }
+        peak_live_z <= 18
     }
 }
 
@@ -650,19 +780,41 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
         let compiled: Vec<R<()>> = crate::par_map(&mut work, |(k, full, _, c, callees)| {
             let f = if *full { &ssa.full } else { &ssa.funcs[*k] };
             let mut local_fbc = FunctionBuilderContext::new();
-            {
-                let b = FunctionBuilder::new(&mut c.func, &mut local_fbc);
-                let mut g = Cg::new(b, ssa, f, *k == 0, r, sg_lanes, places, cc, Vec::new(), &can_fail);
-                g.full = *full;
-                g.sme = *full && sme_full;
-                if chunked && *k == 0 {
-                    g.chunked = true;
-                    g.group_dec = crate::ssa::group_decisions(ssa, f);
+            let mut use_sme = *full && sme_full;
+            let saved_callees = callees.clone();
+            loop {
+                let res = {
+                    let b = FunctionBuilder::new(&mut c.func, &mut local_fbc);
+                    let mut g = Cg::new(b, ssa, f, *k == 0, r, sg_lanes, places, cc, Vec::new(), &can_fail);
+                    g.full = *full;
+                    g.sme = use_sme;
+                    if chunked && *k == 0 {
+                        g.chunked = true;
+                        g.group_dec = crate::ssa::group_decisions(ssa, f);
+                    }
+                    g.callees = saved_callees.clone();
+                    let r = g.function();
+                    if r.is_ok() {
+                        g.b.seal_all_blocks();
+                        g.b.finalize();
+                    }
+                    r
+                };
+                match res {
+                    Ok(()) => break,
+                    Err(e) if use_sme && e.0 == SME_FALLBACK => {
+                        let sig = c.func.signature.clone();
+                        let fname = c.func.name.clone();
+                        let ext_funcs = c.func.dfg.ext_funcs.clone();
+                        c.func.clear();
+                        c.func.signature = sig;
+                        c.func.name = fname;
+                        c.func.dfg.ext_funcs = ext_funcs;
+                        local_fbc = FunctionBuilderContext::new();
+                        use_sme = false;
+                    }
+                    Err(e) => return Err(Error(format!("{name}: {}: {e}", f.name))),
                 }
-                g.callees = std::mem::take(callees);
-                g.function().map_err(|e| Error(format!("{name}: {}: {e}", f.name)))?;
-                g.b.seal_all_blocks();
-                g.b.finalize();
             }
             c.set_disasm(asm.is_some() || listed);
             if let Some(dir) = &asm {
@@ -710,22 +862,37 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, sg_lanes: u32, places: &Places, l
         for (k, full) in jobs {
             let f = if full { &ssa.full } else { &ssa.funcs[k] };
             let fid = if full { full_id } else { ids[k] };
-            ctx.func.signature = sigs[k].clone();
-            ctx.func.name = ir::UserFuncName::user(0, fid.as_u32());
-            {
-                let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
-                let refs = Vec::new();
-                let mut g = Cg::new(b, ssa, f, k == 0, r, sg_lanes, places, cc, refs, &can_fail);
-                g.full = full;
-                g.sme = full && sme_full;
-                if chunked && k == 0 {
-                    g.chunked = true;
-                    g.group_dec = crate::ssa::group_decisions(ssa, f);
+            let mut use_sme = full && sme_full;
+            loop {
+                ctx.func.signature = sigs[k].clone();
+                ctx.func.name = ir::UserFuncName::user(0, fid.as_u32());
+                let res = {
+                    let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+                    let refs = Vec::new();
+                    let mut g = Cg::new(b, ssa, f, k == 0, r, sg_lanes, places, cc, refs, &can_fail);
+                    g.full = full;
+                    g.sme = use_sme;
+                    if chunked && k == 0 {
+                        g.chunked = true;
+                        g.group_dec = crate::ssa::group_decisions(ssa, f);
+                    }
+                    g.callees = ids.iter().map(|&id| module.declare_func_in_func(id, g.b.func)).collect();
+                    let r = g.function();
+                    if r.is_ok() {
+                        g.b.seal_all_blocks();
+                        g.b.finalize();
+                    }
+                    r
+                };
+                match res {
+                    Ok(()) => break,
+                    Err(e) if use_sme && e.0 == SME_FALLBACK => {
+                        module.clear_context(&mut ctx);
+                        fbc = FunctionBuilderContext::new();
+                        use_sme = false;
+                    }
+                    Err(e) => return Err(Error(format!("{name}: {}: {e}", f.name))),
                 }
-                g.callees = ids.iter().map(|&id| module.declare_func_in_func(id, g.b.func)).collect();
-                g.function().map_err(|e| Error(format!("{name}: {}: {e}", f.name)))?;
-                g.b.seal_all_blocks();
-                g.b.finalize();
             }
             ctx.set_disasm(asm.is_some() || listed);
             if let Some(dir) = &asm {
@@ -832,7 +999,7 @@ pub fn host() -> String {
 }
 
 /// The kept form's first bytes, and its version.
-const KEPT: &[u8; 8] = b"UKLCL006";
+const KEPT: &[u8; 8] = b"UKLCL009";
 
 /// The relocations a kept form holds: a call of another of its functions, each target's.
 const RELOCS: [cranelift_codegen::binemit::Reloc; 10] = {
@@ -1483,10 +1650,12 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let i = f.inst(p);
                 let r = match i.shape {
                     Shape::Uniform => Rp::U(self.b.append_block_param(self.blocks[k], uty(i.m))),
+                    Shape::Lanes if self.sme => Rp::L(vec![self.b.append_block_param(self.blocks[k], I32X4)]),
                     Shape::Lanes => {
                         let (n, t) = self.r.parts(i.m);
                         Rp::L((0..n).map(|_| self.b.append_block_param(self.blocks[k], t)).collect())
                     }
+                    Shape::Mask if self.sme => Rp::K(vec![self.b.append_block_param(self.blocks[k], I32X4)]),
                     Shape::Mask => Rp::K((0..self.r.mask_parts()).map(|_| self.b.append_block_param(self.blocks[k], self.r.mask_ty())).collect()),
                     Shape::None => Rp::None,
                 };
@@ -1509,7 +1678,8 @@ impl<'a, 'b> Cg<'a, 'b> {
         let entry_mask: Vec<Value> = if self.sme {
             self.b.ins().sme_smstart(1); // smstart sm (512-bit streaming SVE2)
             self.b.ins().sme_ptrue_s();
-            Vec::new()
+            self.all_k = self.all_mask();
+            self.all_k.clone()
         } else {
             self.all_k = self.all_mask();
             let mask = if self.chunked {
@@ -1763,7 +1933,24 @@ impl<'a, 'b> Cg<'a, 'b> {
     fn splat(&mut self, u: Value, m: M) -> Vec<Value> {
         if self.sme {
             let s = if m == M::F32 {
-                self.b.ins().bitcast(I32, le(), u)
+                if let ir::ValueDef::Result(inst, 0) = self.b.func.dfg.value_def(u) {
+                    if let ir::InstructionData::UnaryIeee32 { imm, .. } = self.b.func.dfg.insts[inst] {
+                        self.b.ins().iconst(I32, i64::from(imm.bits() as i32))
+                    } else if self.b.func.dfg.insts[inst].opcode() == ir::Opcode::Bitcast {
+                        let arg = self.b.func.dfg.inst_args(inst)[0];
+                        if self.b.func.dfg.value_type(arg) == I32 {
+                            // Unwrap `load_u`'s `load(I32) -> bitcast(F32)` so the pure bitcast is DCE'd
+                            // and no scalar FP load/fmov (`~120 ns` SME2 stall on M4/M5!) is emitted.
+                            arg
+                        } else {
+                            self.b.ins().bitcast(I32, le(), u)
+                        }
+                    } else {
+                        self.b.ins().bitcast(I32, le(), u)
+                    }
+                } else {
+                    self.b.ins().bitcast(I32, le(), u)
+                }
             } else if self.b.func.dfg.value_type(u) == I64 {
                 self.b.ins().ireduce(I32, u)
             } else {
@@ -1899,6 +2086,9 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// Whether mask `k` has a lane, a uniform `bool`.
     fn any(&mut self, k: &[Value]) -> Value {
+        if self.sme {
+            return self.b.ins().sme_any_z32(k[0]);
+        }
         let c = if self.w == 1 {
             self.b.ins().icmp_imm(IntCC::NotEqual, k[0], 0)
         } else if self.w < 4 {
@@ -1920,6 +2110,9 @@ impl<'a, 'b> Cg<'a, 'b> {
             Rp::U(u) => {
                 let t = self.b.ins().icmp_imm(IntCC::NotEqual, u, 0);
                 let s = self.b.ins().bmask(I32, t);
+                if self.sme {
+                    return Some(vec![self.b.ins().sme_dup_z32(s)]);
+                }
                 Some(if self.w == 1 { vec![s] } else { vec![self.b.ins().splat(self.r.i32s(), s); self.r.mask_parts()] })
             }
             _ => None,
@@ -1930,6 +2123,9 @@ impl<'a, 'b> Cg<'a, 'b> {
     /// so no two sum to 0) added pairwise, the low 64 bits: `addp`, `fmov`, as written by hand.
     fn any_nonzero(&mut self, mask: V) -> Value {
         let k = self.mask(mask);
+        if self.sme {
+            return self.b.ins().sme_any_z32(k[0]);
+        }
         let a = self.fold_bits(&k, false);
         if self.r.bits >= 256 {
             // x86's: `vptest`, its flag to a register (512-bit splits via `bor(vlow, vhigh)` -> `vptest`).
@@ -1955,6 +2151,10 @@ impl<'a, 'b> Cg<'a, 'b> {
     }
 
     fn zero_mask(&mut self) -> Vec<Value> {
+        if self.sme {
+            let z = self.b.ins().iconst(I32, 0);
+            return vec![self.b.ins().sme_dup_z32(z)];
+        }
         let w = self.w;
         if w == 1 {
             return vec![self.b.ins().iconst(I32, 0)];
@@ -2272,6 +2472,10 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// The mask of every lane of the chunk, a constant.
     fn all_mask(&mut self) -> Vec<Value> {
+        if self.sme {
+            let neg1 = self.b.ins().iconst(I32, -1);
+            return vec![self.b.ins().sme_dup_z32(neg1)];
+        }
         if self.w == 1 {
             vec![self.b.ins().iconst(I32, -1)]
         } else {
@@ -3168,6 +3372,11 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// A comparison's 32-bit lanes' mask as `bool` lanes (0 or 1).
     fn bools_of(&mut self, k: &[Value]) -> Vec<Value> {
+        if self.sme {
+            let one = self.b.ins().iconst(I32, 1);
+            let v1 = self.b.ins().sme_dup_z32(one);
+            return vec![self.b.ins().sme_and_z(k[0], v1)];
+        }
         if self.w == 1 {
             return vec![self.b.ins().band_imm(k[0], 1)];
         }
@@ -3201,6 +3410,33 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// A comparison of lanes: its 32-bit lanes' mask.
     fn cmp_lanes(&mut self, op: Op, m: M, a: &[Value], x: &[Value]) -> Vec<Value> {
+        if self.sme {
+            let cc: u8 = if m.float() {
+                match op {
+                    Op::Eq => 10,
+                    Op::Ne => 11,
+                    Op::Lt => 12,
+                    Op::Le => 13,
+                    Op::Gt => 14,
+                    _ => 15,
+                }
+            } else {
+                let signed = m.signed();
+                match (op, signed) {
+                    (Op::Eq, _) => 0,
+                    (Op::Ne, _) => 1,
+                    (Op::Lt, true) => 2,
+                    (Op::Le, true) => 3,
+                    (Op::Gt, true) => 4,
+                    (Op::Ge, true) => 5,
+                    (Op::Lt, false) => 6,
+                    (Op::Le, false) => 7,
+                    (Op::Gt, false) => 8,
+                    _ => 9,
+                }
+            };
+            return vec![self.b.ins().sme_cmp_z32(a[0], x[0], cc)];
+        }
         let w1 = self.w == 1;
         let mut out = Vec::new();
         for (&p, &q) in a.iter().zip(x) {
@@ -4242,6 +4478,29 @@ impl<'a, 'b> Cg<'a, 'b> {
     fn bin_lanes(&mut self, op: Op, m: M, a: V, x: V, mask: V) -> (Vec<Value>, Option<Vec<Value>>) {
         if self.sme {
             let za = self.lanes(a, m)[0];
+            if op.compares() {
+                let zb = self.lanes(x, m)[0];
+                let k = self.cmp_lanes(op, m, &[za], &[zb]);
+                return (self.bools_of(&k), Some(k));
+            }
+            if matches!(op, Op::Shl | Op::Shr) {
+                let zb = if let Rp::U(c) = self.vals[x as usize] {
+                    let c32 = self.b.ins().ireduce(I32, c);
+                    let c32 = if self.konst(x).is_some_and(|k| k < 32) { c32 } else { self.b.ins().band_imm(c32, 31) };
+                    self.b.ins().sme_dup_z32(c32)
+                } else {
+                    let raw = self.lanes(x, m)[0];
+                    let k31 = self.b.ins().iconst(I32, 31);
+                    let m31 = self.b.ins().sme_dup_z32(k31);
+                    self.b.ins().sme_and_z(raw, m31)
+                };
+                let sub: u8 = match (op, m.signed()) {
+                    (Op::Shl, _) => 6,
+                    (_, false) => 7,
+                    (_, true) => 8,
+                };
+                return (vec![self.b.ins().sme_bin_m_z32(za, zb, sub)], None);
+            }
             let zb = self.lanes(x, m)[0];
             let r = match (m, op) {
                 (M::F32, Op::Add) => self.b.ins().sme_fadd_z32(za, zb),
@@ -4511,6 +4770,10 @@ impl<'a, 'b> Cg<'a, 'b> {
         if self.all(k) {
             return a;
         }
+        if self.sme {
+            let mk = self.mask(k);
+            return vec![self.b.ins().sme_sel_z32(mk[0], a[0], x[0])];
+        }
         let mk = self.mask_for(k, m);
         let w1 = self.w == 1;
         a.iter()
@@ -4567,6 +4830,12 @@ impl<'a, 'b> Cg<'a, 'b> {
             M::U16 => b.ins().uload16(I64, mf(), a, off),
             M::I32 => b.ins().sload32(mf(), a, off),
             M::U32 => b.ins().uload32(mf(), a, off),
+            M::F32 if self.sme => {
+                // Avoid scalar `ldr s` inside SME2 streaming mode (~120 ns stall on Apple M4/M5):
+                // load 32-bit bits into a GPR and pure-bitcast so `splat` can unwrap `bits` and DCE the bitcast.
+                let bits = b.ins().load(I32, mf(), a, off);
+                b.ins().bitcast(F32, le(), bits)
+            }
             M::F32 => b.ins().load(F32, mf(), a, off),
             M::F64 => b.ins().load(F64, mf(), a, off),
             _ => b.ins().load(I64, mf(), a, off),
@@ -4603,8 +4872,16 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     fn load_lanes(&mut self, m: M, addr: V, mask: V) -> Vec<Value> {
         if self.sme {
-            let at = self.consecutive(addr, 4).expect("sme_streaming_eligible checked consecutive 4-byte load");
-            return vec![self.b.ins().sme_ld1w(at)];
+            let Some(at) = self.consecutive(addr, 4) else {
+                self.err = Some(Error(SME_FALLBACK.into()));
+                let z = self.b.ins().iconst(I32, 0);
+                return vec![self.b.ins().sme_dup_z32(z)];
+            };
+            if mask == NONE || self.all(mask) {
+                return vec![self.b.ins().sme_ld1w(at)];
+            }
+            let km = self.mask(mask);
+            return vec![self.b.ins().sme_ld1w_m(at, km[0])];
         }
         let w = self.w;
         if let Some(&(base, stride)) = self.frame_of.get(&addr) {
@@ -5214,9 +5491,17 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     fn store_lanes(&mut self, m: M, addr: V, x: V, mask: V) {
         if self.sme {
-            let at = self.consecutive(addr, 4).expect("sme_streaming_eligible checked consecutive 4-byte store");
+            let Some(at) = self.consecutive(addr, 4) else {
+                self.err = Some(Error(SME_FALLBACK.into()));
+                return;
+            };
             let v = self.lanes(x, m)[0];
-            self.b.ins().sme_st1w(at, v);
+            if mask == NONE || self.all(mask) {
+                self.b.ins().sme_st1w(at, v);
+            } else {
+                let km = self.mask(mask);
+                self.b.ins().sme_st1w_m(at, v, km[0]);
+            }
             return;
         }
         if ((mask == self.entry_v && self.kernel) || self.all(mask)) && let Some((at, off)) = self.one_lane_at(addr) {
@@ -5550,7 +5835,7 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// `n` bytes from `from` to `to` (at most 64 inline, else the runtime's).
     fn copy_bytes(&mut self, to: Value, from: Value, n: u32) {
-        if n > 64 {
+        if n > 160 {
             let nv = self.b.ins().iconst(I64, i64::from(n));
             self.helper(H_COPY, 3, 0, &[to, from, nv]);
             return;
@@ -5569,7 +5854,7 @@ impl<'a, 'b> Cg<'a, 'b> {
     }
 
     fn zero_bytes(&mut self, to: Value, n: u32) {
-        if n > 128 {
+        if n > 160 {
             let nv = self.b.ins().iconst(I64, i64::from(n));
             self.helper(H_ZERO, 2, 0, &[to, nv]);
             return;
@@ -5893,7 +6178,11 @@ impl<'a, 'b> Cg<'a, 'b> {
                     if matches!(op, Op::And | Op::Or) && om == M::B {
                         // Of bools whose masks are known (a compare's, a uniform's): the masks combined.
                         if let (Some(ka), Some(kb)) = (self.bool_mask(i.a), self.bool_mask(i.b)) {
-                            let k: Vec<Value> = ka.iter().zip(&kb).map(|(&a, &b)| if op == Op::And { self.b.ins().band(a, b) } else { self.b.ins().bor(a, b) }).collect();
+                            let k: Vec<Value> = if self.sme {
+                                vec![if op == Op::And { self.b.ins().sme_and_z(ka[0], kb[0]) } else { self.b.ins().sme_orr_z(ka[0], kb[0]) }]
+                            } else {
+                                ka.iter().zip(&kb).map(|(&a, &b)| if op == Op::And { self.b.ins().band(a, b) } else { self.b.ins().bor(a, b) }).collect()
+                            };
                             self.raw.insert(x, k.clone());
                             return Ok(Rp::L(self.bools_of(&k)));
                         }
@@ -5911,6 +6200,22 @@ impl<'a, 'b> Cg<'a, 'b> {
                 if i.shape == Shape::Uniform {
                     let a = self.u(i.a);
                     Rp::U(self.u_un(op, om, a))
+                } else if self.sme {
+                    let z = self.lanes(i.a, om)[0];
+                    let r = match (op, om.float()) {
+                        (Op::Not, false) => vec![self.b.ins().sme_un_z32(z, 0)],
+                        (Op::Neg, false) => vec![self.b.ins().sme_un_z32(z, 1)],
+                        (Op::Neg, true) => vec![self.b.ins().sme_un_z32(z, 2)],
+                        (Op::LNot, false) => {
+                            let zero = self.b.ins().iconst(I32, 0);
+                            let vz = self.b.ins().sme_dup_z32(zero);
+                            let k = vec![self.b.ins().sme_cmp_z32(z, vz, 0)];
+                            self.raw.insert(x, k.clone());
+                            self.bools_of(&k)
+                        }
+                        _ => unreachable!("sme_streaming_eligible filtered O::Un ({om:?}, {op:?})"),
+                    };
+                    Rp::L(r)
                 } else {
                     let p = self.lanes(i.a, om);
                     let r = match (op, om.float()) {
@@ -6023,6 +6328,9 @@ impl<'a, 'b> Cg<'a, 'b> {
                     Rp::U(u) => {
                         let t = self.b.ins().icmp_imm(IntCC::NotEqual, u, 0);
                         let s = self.b.ins().bmask(I32, t);
+                        if self.sme {
+                            return Ok(Rp::K(vec![self.b.ins().sme_dup_z32(s)]));
+                        }
                         Rp::K(if w == 1 { vec![s] } else { vec![self.b.ins().splat(self.r.i32s(), s); self.r.mask_parts()] })
                     }
                     Rp::L(p) => {
@@ -6046,6 +6354,14 @@ impl<'a, 'b> Cg<'a, 'b> {
             }
             O::MAnd | O::MOr | O::MAndNot => {
                 let (a, b) = (self.mask(i.a), self.mask(i.b));
+                if self.sme {
+                    let r = match i.op {
+                        O::MAnd => self.b.ins().sme_and_z(a[0], b[0]),
+                        O::MOr => self.b.ins().sme_orr_z(a[0], b[0]),
+                        _ => self.b.ins().sme_bin_m_z32(a[0], b[0], 9),
+                    };
+                    return Ok(Rp::K(vec![r]));
+                }
                 Rp::K(
                     a.iter()
                         .zip(&b)
@@ -6124,41 +6440,46 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let n = m.0;
                 let copy = i.op == O::Copy;
                 let mask_v = if copy { i.c } else { i.b };
-                let full = self.all(mask_v);
-                // Uniform destination + (zero or uniform source): run ONCE instead of `w` times!
-                if let Rp::U(dst) = self.vals[i.a as usize].clone()
-                    && (!copy || matches!(self.vals[i.b as usize], Rp::U(_)))
-                {
-                    let src = if copy { Some(self.u(i.b)) } else { None };
-                    if full {
-                        if let Some(f) = src {
-                            self.copy_bytes(dst, f, n);
-                        } else {
-                            self.zero_bytes(dst, n);
+                let full = self.all(mask_v) || (self.w == 1 && mask_v == self.entry_v && self.kernel);
+                // Uniform destination (and uniform source when copying): execute a single copy/zero
+                // (guarded once by `any(mask)` if partial) rather than repeating it `w` times.
+                if let Rp::U(t) = self.rp(i.a) {
+                    let uniform_src = if copy {
+                        match self.rp(i.b) {
+                            Rp::U(f) => Some(Some(f)),
+                            _ => None,
                         }
                     } else {
-                        let k = self.mask(mask_v);
-                        let any = self.any(&k);
-                        let c = self.cond(any);
-                        let go = self.b.create_block();
-                        let next = self.b.create_block();
-                        self.b.ins().brif(c, go, &[], next, &[]);
-                        self.b.switch_to_block(go);
-                        self.splats.clear();
-                        self.masks64.clear();
-                        if let Some(f) = src {
-                            self.copy_bytes(dst, f, n);
+                        Some(None)
+                    };
+                    if let Some(src) = uniform_src {
+                        if full {
+                            match src {
+                                Some(f) => self.copy_bytes(t, f, n),
+                                None => self.zero_bytes(t, n),
+                            }
                         } else {
-                            self.zero_bytes(dst, n);
+                            let k = self.mask(mask_v);
+                            let any = self.any(&k);
+                            let c = self.cond(any);
+                            let (go, done) = (self.b.create_block(), self.b.create_block());
+                            self.b.ins().brif(c, go, &[], done, &[]);
+                            self.b.switch_to_block(go);
+                            self.splats.clear();
+                            self.masks64.clear();
+                            match src {
+                                Some(f) => self.copy_bytes(t, f, n),
+                                None => self.zero_bytes(t, n),
+                            }
+                            self.b.ins().jump(done, &[]);
+                            self.b.switch_to_block(done);
+                            self.splats.clear();
+                            self.masks64.clear();
                         }
-                        self.b.ins().jump(next, &[]);
-                        self.b.switch_to_block(next);
-                        self.splats.clear();
-                        self.masks64.clear();
+                        return Ok(Rp::None);
                     }
-                    return Ok(Rp::None);
                 }
-                // Contiguous full-width zero: ONE bulk zero_bytes(base, w * n)!
+                // Contiguous full-width zero: ONE bulk zero_bytes(base, w * n).
                 if !copy && full {
                     if let Some(&(base, stride)) = self.frame_of.get(&i.a)
                         && stride == n
@@ -6176,13 +6497,31 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let from_u = if copy && matches!(self.vals[i.b as usize], Rp::U(_)) { Some(self.u(i.b)) } else { None };
                 let from = if copy && from_u.is_none() { self.lane_addrs(i.b) } else { Err(Vec::new()) };
                 if full {
-                    for j in 0..w {
-                        let t = self.lane_addr(&to, j);
-                        if copy {
-                            let f = from_u.unwrap_or_else(|| self.lane_addr(&from, j));
-                            self.copy_bytes(t, f, n);
-                        } else {
-                            self.zero_bytes(t, n);
+                    if copy && n <= 160 && let Some(f) = from_u {
+                        // Uniform source into per-lane destinations under full mask: preload source chunks once.
+                        let mut parts = Vec::new();
+                        let mut at = 0u32;
+                        for (size, ty) in [(16u32, I8X16), (8, I64), (4, I32), (2, I16), (1, I8)] {
+                            while n - at >= size {
+                                parts.push((at as i32, self.b.ins().load(ty, mf(), f, at as i32)));
+                                at += size;
+                            }
+                        }
+                        for j in 0..w {
+                            let t = self.lane_addr(&to, j);
+                            for &(o, v) in &parts {
+                                self.b.ins().store(mf(), v, t, o);
+                            }
+                        }
+                    } else {
+                        for j in 0..w {
+                            let t = self.lane_addr(&to, j);
+                            if copy {
+                                let f = from_u.unwrap_or_else(|| self.lane_addr(&from, j));
+                                self.copy_bytes(t, f, n);
+                            } else {
+                                self.zero_bytes(t, n);
+                            }
                         }
                     }
                 } else {
@@ -6345,6 +6684,9 @@ impl<'a, 'b> Cg<'a, 'b> {
                 if i.shape == Shape::Uniform {
                     let (a, b, c) = (self.u(i.a), self.u(i.b), self.u(i.d));
                     Rp::U(self.b.ins().fma(a, b, c))
+                } else if self.sme {
+                    let (za, zb, zc) = (self.lanes(i.a, m)[0], self.lanes(i.b, m)[0], self.lanes(i.d, m)[0]);
+                    Rp::L(vec![self.b.ins().sme_fmla_z32(zc, za, zb)])
                 } else {
                     let (pa, pb, pc) = (self.lanes(i.a, m), self.lanes(i.b, m), self.lanes(i.d, m));
                     Rp::L((0..pa.len()).map(|p| self.b.ins().fma(pa[p], pb[p], pc[p])).collect())
@@ -6369,8 +6711,24 @@ impl<'a, 'b> Cg<'a, 'b> {
                     Rp::U(self.u_laneop(bi, m, from, a, b))
                 } else {
                     let pa = self.lanes(i.a, from);
-                    if self.sme && bi == Builtin::Popcount && matches!(m, M::U32 | M::I32) {
-                        return Ok(Rp::L(vec![self.b.ins().sme_cnt_z32(pa[0])]));
+                    if self.sme {
+                        return Ok(Rp::L(match bi {
+                            Builtin::Popcount => vec![self.b.ins().sme_cnt_z32(pa[0])],
+                            Builtin::As => pa,
+                            Builtin::Min | Builtin::Max => {
+                                let pb = self.lanes(i.b, m)[0];
+                                let sub: u8 = match (bi, m) {
+                                    (Builtin::Min, M::I32) => 0,
+                                    (Builtin::Max, M::I32) => 1,
+                                    (Builtin::Min, M::U32) => 2,
+                                    (Builtin::Max, M::U32) => 3,
+                                    (Builtin::Min, M::F32) => 4,
+                                    _ => 5,
+                                };
+                                vec![self.b.ins().sme_bin_m_z32(pa[0], pb, sub)]
+                            }
+                            _ => unreachable!("sme_streaming_eligible filtered LaneOp {bi:?}"),
+                        }));
                     }
                     let native = matches!((bi, m), (Builtin::Min | Builtin::Max, M::I32 | M::U32)) && i.b != NONE && w > 1;
                     let same = |x: M| !x.is_agg() && (x.float() || x.bytes() >= 4) && x.bytes() == from.bytes();
@@ -6861,7 +7219,56 @@ impl<'a, 'b> Cg<'a, 'b> {
                 let t = self.helper(H_CLOCK, 0, 1, &[])[0];
                 Rp::U(norm_u(&mut self.b, i.m, t))
             }
-            O::Prefetch => Rp::None,
+            O::Prefetch => {
+                // Non-faulting L1 read prefetch (`prefetcht0` on x64, `prfm pldl1keep` on AArch64):
+                // emit for uniform and strided/contiguous addresses (zero lane-extract overhead).
+                // For unstrided per-lane gather addresses, match AOT preludes (`neon/w*.rs` is a no-op
+                // to avoid saturating issue width with `W` scalar extract+mul+add+prfm ops; x86-64
+                // prefetches lane 0 as a lightweight single-op hint without 512-bit extract churn).
+                match self.rp(i.a) {
+                    Rp::U(a) => {
+                        self.b.ins().prefetch(a);
+                    }
+                    _ if self.sme => {}
+                    _ => {
+                        if let Some((at, step)) = self.strided(i.a) {
+                            let step_abs = step.unsigned_abs();
+                            let stride_lanes = if step_abs == 0 {
+                                w
+                            } else {
+                                (64 / step_abs).clamp(1, u64::from(w)) as u32
+                            };
+                            let mut j = 0u32;
+                            while j < w {
+                                let a = if j == 0 { at } else { self.b.ins().iadd_imm(at, step * i64::from(j)) };
+                                self.b.ins().prefetch(a);
+                                j += stride_lanes;
+                            }
+                        } else if let Some(a) = self.based(i.a) {
+                            if a.iota {
+                                let stride_lanes = (64 / a.scale.max(1)).clamp(1, u64::from(w)) as u32;
+                                let mut j = 0u32;
+                                while j < w {
+                                    let p = if j == 0 { a.base } else { self.b.ins().iadd_imm(a.base, (u64::from(j) * a.scale) as i64) };
+                                    self.b.ins().prefetch(p);
+                                    j += stride_lanes;
+                                }
+                            } else if cfg!(target_arch = "x86_64") {
+                                let o = self.extract(&a.idx, a.from, 0);
+                                let o = if a.from.signed() { self.b.ins().sextend(I64, o) } else { self.b.ins().uextend(I64, o) };
+                                let o = self.times(o, a.scale);
+                                let p = self.b.ins().iadd(a.base, o);
+                                self.b.ins().prefetch(p);
+                            }
+                        } else if cfg!(target_arch = "x86_64") {
+                            let pa = self.lanes(i.a, M::PTR);
+                            let p = if w == 1 { pa[0] } else { self.extract(&pa, M::PTR, 0) };
+                            self.b.ins().prefetch(p);
+                        }
+                    }
+                }
+                Rp::None
+            }
             O::LanesAllEqual => match self.rp(i.a) {
                 Rp::U(_) => Rp::U(self.b.ins().iconst(I64, 1)),
                 Rp::L(p) if w == 1 => {
@@ -7031,7 +7438,7 @@ impl<'a, 'b> Cg<'a, 'b> {
                         // On whether a lane of a mask is on, at 4 lanes or more: a test of its lanes themselves.
                         let any = *self.f.inst(i.a);
                         let group = self.chunked && self.group_dec[self.cur_block];
-                        let c = if any.op == O::Any && !self.reloaded.contains(&(self.region, i.a)) && self.w >= 4 && !group { self.any_nonzero(any.a) } else { c };
+                        let c = if any.op == O::Any && !self.reloaded.contains(&(self.region, i.a)) && self.w >= 4 && !group && !self.sme { self.any_nonzero(any.a) } else { c };
                         self.b.ins().brif(c, self.blocks[i.b as usize], &[], self.blocks[i.c as usize], &[]);
                     }
                 }

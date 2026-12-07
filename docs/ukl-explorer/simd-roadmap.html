@@ -80,7 +80,8 @@
   <div class="filters" id="filters">
     <span>Filter:</span>
     <button class="fbtn active" data-filter="all">All</button>
-    <button class="fbtn" data-filter="phase-9">Phase 9 · Wide JIT &amp; Sweep (4)</button>
+    <button class="fbtn" data-filter="phase-10">Phase 10 · JIT↔AOT Parity (4)</button>
+    <button class="fbtn" data-filter="phase-9">Phase 9 · Wide JIT &amp; Sweep (6)</button>
     <button class="fbtn" data-filter="phase-8">Phase 8 · Rerail SIMD Rules (2)</button>
     <button class="fbtn" data-filter="phase-7">Phase 7 · E2E Hotspots (4)</button>
     <button class="fbtn" data-filter="phase-6">Phase 6 · Columns &amp; Varints (2)</button>
@@ -102,8 +103,26 @@
     <button class="fbtn" data-filter="web">WASM/WGSL</button>
   </div>
 
+  <section style="margin-top:12px" id="sec-phase10">
+    <h2>Phase 10 · Cranelift JIT-vs-AOT Parity: Inlining, Whole AVX-512 Masks, Uniform Copy/LICM &amp; Broadened SME2 Streaming-SVE2 (4 / 4 Complete)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:52px">ID</th>
+          <th style="width:76px">Tier</th>
+          <th style="width:94px">Status</th>
+          <th>Cranelift JIT Optimization &amp; Parity Milestone</th>
+          <th style="width:170px">Targets</th>
+          <th style="width:260px">1-Thread Apples-to-Apples Parity &amp; Throughput (Before → After)</th>
+          <th style="width:130px">Tests &amp; Commit</th>
+        </tr>
+      </thead>
+      <tbody id="rows-p10"></tbody>
+    </table>
+  </section>
+
   <section style="margin-top:12px" id="sec-phase9">
-    <h2>Phase 9 · Comprehensive Generic-SIMD Sweep, Multi-ISA label_leaves &amp; Vendored Cranelift AVX-512 / SME2 / AMX JIT (4 / 4 Complete)</h2>
+    <h2>Phase 9 · Comprehensive Generic-SIMD Sweep, Multi-ISA label_leaves &amp; Vendored Cranelift AVX-512 / SME2 / AMX JIT (6 / 6 Complete)</h2>
     <table>
       <thead>
         <tr>
@@ -277,14 +296,14 @@
 
 <script>
 const ROADMAP = {
-  updated: "2026-12-06 (Phases 1–9 complete — 45 / 45 verified across 5 silicon targets + live Cranelift AVX-512/SME2/AMX UKL JIT)",
+  updated: "2026-12-07 (Phases 1–10 complete — 51 / 51 verified across 5 silicon targets; Cranelift JIT at 76.3% EPYC AVX-512 & 77%–105% M5 Max parity + broadened SME2 streaming-SVE2)",
   branch: "jeremybarnes/uglykl-CPU-SIMD-parallelization",
   hardware: [
-    { name: "Apple M5 Max (macOS)", features: "NEON, FP16, BF16, I8MM, SME, SME2 (512-bit ZA & streaming SVE2)", role: "Verified Phase 1–9: live 512-bit SME2 streaming-SVE2 UKL C JIT + SME2 ZA tile GEMM (148/148 rerail-ukl-vec), portable ukl_aot::hand (17/17), ukl_rust (9/9), and 0/0/0 steer rules" },
+    { name: "Apple M5 Max (macOS)", features: "NEON, FP16, BF16, I8MM, SME, SME2 (512-bit ZA & streaming SVE2)", role: "Verified Phases 1–10: 157/157 rerail-ukl-vec incl. broadened live 512-bit SME2 streaming-SVE2 JIT (bounds-guarded FMA+ReLU at 6.60 Gfma/s = 26× after removing ldr s stall, branchless select/shifts/min-max), 31/31 ukl_lanes, 1/1 ukl_label, and 1-thread JIT/AOT parity 76.9%–105.0% (label_leaves) & 97.0% multi-thread (label_parents)" },
     { name: "Apple M3 & M1 Max (macOS)", features: "NEON, FP16, Apple AMX coprocessor (64B X/Y/Z)", role: "Verified AMX EXTRV transpose (P5), GENLUT Mode 13 (P6), FMA32 vec/scan (P8), and Phase 9 live Cranelift AMX tile GEMM JIT (6/6 accel_jit_tests on Apple M3 & M1 Max)" },
-    { name: "ARM64 Linux (Cortex-X925)", features: "NEON, SVE, SVE2 (128-bit), I8MM, BF16", role: "Verified Phase 1–6 SVE2 + Phase 9 live label_leaves_sve2_w8, portable ukl_aot::hand (17/17 ukl_aot, 9/9 ukl_rust), and 6/6 accel_jit_tests (TileBackend::Simd128)" },
-    { name: "x86-64 Linux (AMD EPYC 9R45 AVX-512 & Core Ultra 7 AVX2)", features: "AVX2, FMA, AVX-512F/BW/VL/VBMI/VPOPCNTDQ", role: "Verified live 512-bit EVEX ZMM Cranelift JIT on AMD EPYC 9R45 (10/10 wide_tests, 151/151 ukl_vec, 2/2 accel_jit_tests incl. w=32 ZMM UKL JIT & TileBackend::Avx512Zmm, 2/2 delta_avx512, 1/1 forest_avx512, and label_bench A/B)" },
-    { name: "WASM SIMD128 & WebGPU", features: "Wasmtime v128 + relaxed-simd; naga WGSL validator", role: "Verified 13/13 wasm_tests, 20/20 wgsl_tests, wasm32-wasip1 check with with_scalar_predict warning cleared, 10/10 Explorer bundle" }
+    { name: "ARM64 Linux (Cortex-X925)", features: "NEON, SVE, SVE2 (128-bit), I8MM, BF16", role: "Verified Phases 1–9 SVE2 (label_leaves_sve2_w8, 383 delta_sve2 kernels, portable ukl_aot::hand, 6/6 accel_jit_tests) and Phase 10 cross-target parity" },
+    { name: "x86-64 Linux (AMD EPYC 9R45 AVX-512 & Core Ultra 7 AVX2)", features: "AVX2, FMA, AVX-512F/BW/VL/VBMI/VPOPCNTDQ", role: "Verified Phases 1–10 live 512-bit EVEX ZMM Cranelift JIT on AMD EPYC 9R45: 163/163 rerail-ukl-vec (12/12 wide_tests incl. live whole-512b compare/mask/prefetch), label_leaves 1-thread JIT/AOT parity 50.0% → 76.3% (+50%, 0 indirect calls, −40% spills) & label_parents 63.3% → 75.1%" },
+    { name: "WASM SIMD128 & WebGPU", features: "Wasmtime v128 + relaxed-simd; naga WGSL validator", role: "Verified 13/13 wasm_tests, 20/20 wgsl_tests, wasm32-wasip1 check (rerail-ukl-rust + rerail-ukl-lanes), 10/10 Explorer bundle" }
   ],
   items: [
     {
@@ -565,6 +584,11 @@ const ROADMAP = {
       date: "2026-12-06",
       item: "Phase 9 (R8) — SIMD Gather/Scatter Prelude Overhaul, Portable UKL Compiler Hints & Reshaped label_leaves (3.22× on AMD EPYC 9R45 AVX-512)",
       summary: "Resolved the scatter/gather bottleneck on wide CPU SIMD at both the compiler/prelude layer and the kernel-shape layer: (1) upgraded ukl_lanes & rs.rs preludes with register-zipped addrs() (vzip_addrs_u64 on AVX-512/AVX2 and NEON zip re-exports on SVE2), 4-op uniform-pointer fast paths (all_eq_w in lda_*/ldaf_*), non-STLF register packing (vpack16_u32/vpack8_u32 in 32-bit and 64-bit ld_*/ldj_*), and unrolled full-mask gather_u32/scatter_u32 — lifting label_leaves_avx512_w16 by +59.1% (41.6→66.2 Mnodes/s) with zero kernel edits; (2) added three portable UKL compiler hints end-to-end across ukl/backend.h, ukl_vec SSA, AOT Rust, Cranelift JIT, and WASM: UKL_UNROLL_2/UKL_UNROLL_4 (SSA uniform-loop unrolling for gather/scatter MLP), ukl_prefetch (software L1 prefetch), and ukl_lanes_all_equal/ukl_lanes_first (chunk-local uniformity specialization without cross-chunk sync); (3) reshaped label_leaves in label_passes.uglykl using those hints (uniform-document specialization, decoupled 8×4B format-16 code-number loads + prefetch, single 8B stride-24 DeviceCode header load via ld_u64, inverted uniform-op loops with UKL_UNROLL_4, contiguous vector stores into leaves) and regenerated all 6 checked-in targets. Live AMD EPYC 9R45 A/B (records 7M nodes, 50 runs, load avg 4.63): label_leaves_avx512_w16 41.6→66.2→134.0 Mnodes/s (3.22×; 1,897.7 Mnodes/s on code-table tests alone = 1.42× over AVX2's 1,335.7 Mnodes/s), label_leaves_avx2_w8 64.8→135.5 Mnodes/s (2.09×), label_parents_avx512_w16 360.4→399.3→503.8 Mnodes/s (1.40×), label_parents_avx2_w8 322.2→342.3→498.1 Mnodes/s (1.55×); Apple M5 Max label_leaves_w8 73.5 Mnodes/s all / 680.1 Mnodes/s codes-only (load avg 43.65). Verified parity across M5 Max, AMD EPYC 9R45, Cortex-X925 SVE2, wasm32-wasip1, and 0/0 steer rules."
+    },
+    {
+      date: "2026-12-07",
+      item: "Phase 10 (J1–J4) — Cranelift JIT-vs-AOT Parity Overhaul & Broadened ARM64 SME2 Streaming-SVE2",
+      summary: "Worked through the full Cranelift JIT-vs-AOT parity roadmap with assembly inspection and true 1-thread apples-to-apples benchmarking (RERAIL_THREADS=1, RERAIL_GPU=cpu, records 200k): (J1) merged woven JIT frames & in-place struct returns (4a9a45e387) and NEON bits()/skip scratch()/is_local_ptr (330971a0e9), added single-site & <=96-value const-arg inlining, zero-spill masked based gathers, callee-safe woven frame vector loads/stores, x86-64 128-bit GPR-pair gather packing, runtime all_eq indirect load fast path, fast O::LanesAllEqual, and RERAIL_THREADS support in AOT ukl_rust::launch (506ec7e169); (J2) added whole 512-bit AVX-512 EVEX Icmp/Fcmp/VanyTrue/VallTrue/VhighBits lowerings (fixed scratch k1) and real prefetch (prefetcht0/prfm) in vendored Cranelift (8530f87747), lifting EPYC 9R45 1-thread label_leaves 50.0% → 55.5% and label_parents 63.3% → 69.6%; (J3) fixed uniform O::Copy/O::Zero repeating H_COPY W times (160→0 indirect calls in label_leaves, 100→4 in label_parents), raised inline I8X16 copy/zero threshold to 160B, tuned gather O::Prefetch (2× M5 Max codes-only recovery: 45.5 → 90.1 Mnodes/s), and added natural-loop LICM (simplify::hoist) + FrameAddr store-to-load forwarding (13193dccb5), lifting EPYC 9R45 1-thread label_leaves to 76.3% parity (8.1 vs 10.7 Mnodes/s, +50% over J1, −40% spills) and label_parents to 69.8%–75.1% (−35% spills), with Apple M5 Max at 76.9%–105.0% (label_leaves) and 97.0% multi-thread (label_parents); (J4) added 8 streaming-SVE2 opcodes + streaming-safe FpuMove128/MovFromVec/VecDupImm in vendored Cranelift, broadened ukl_vec::cl::sme_streaming_eligible (RPO, peak_live_z <= 18, SME_FALLBACK) to predicated bounds-guarded loops, FMA, min/max, select, shifts, and unary ops, and discovered/eliminated a 26× Apple M5 Max hardware stall (~122 ns/iter) from scalar ldr s in streaming mode (0.25 → 6.60 Gfma/s at K=256; 7d35f48e8d). Verified 157/157 ukl_vec + 31/31 ukl_lanes + 1/1 ukl_label on Apple M5 Max, 163/163 on AMD EPYC 9R45 AVX-512, wasm32-wasip1, and check_dev_features.py."
     }
   ],
   phase9: [
@@ -627,6 +651,48 @@ const ROADMAP = {
       after: "EPYC 9R45 label_leaves_avx512_w16 134.0 Mnodes/s (1,897.7 codes-only = 1.42× AVX2); label_parents_avx512_w16 503.8 Mnodes/s",
       speedup: "3.22× label_leaves AVX-512 (+59.1% prelude-only → 3.22× reshaped) · 2.09× AVX2 · 1.40×–1.55× label_parents",
       tests: "EPYC 9R45 (31+9+7+1), M5 Max (31+9+17), Cortex-X925 SVE2 (31+9+17), wasm32-wasip1, 0/0 steer rules", commit: "phase9-r8"
+    }
+  ],
+  phase10: [
+    {
+      id: "J1", tier: 1, status: "done", archs: ["x86", "sve2", "aot"],
+      title: "Sibling merges (woven JIT frames, in-place struct returns, NEON ballot) + JIT inliner, zero-spill gathers, woven frame vecs & fast all_eq",
+      desc: "Merged jeremybarnes/CUDA-support (woven JIT frames, in-place struct returns, panic-safe CPU worker) and targeted SIMD wins from jeremybarnes/ray-tracing-decision-trees (NEON bits() ballot, skip scratch(), is_local_ptr). Upgraded ukl_vec::{rsa,cl}: inline single-site wrappers & <=96-value const-arg helpers, direct contiguous woven-frame vector loads/stores (callee-safe masking), zero-stack-spill masked based gathers, independent 128-bit x86-64 GPR-pair gather packing, runtime all_eq fast path in load_lanes, fast O::LanesAllEqual (0/1 reductions), and RERAIL_THREADS-aware AOT ukl_rust::launch + label_bench jit/both apples-to-apples harness.",
+      targets: ["ukl_vec::{cl,rsa,ssa,weave}", "ukl_rust", "ukl_aot", "label_bench"],
+      before: "Uninlined *_inner/ukl_ld_window helpers; stack-spilled masked gathers; apples-to-oranges 16-core AOT vs 1-core JIT benchmarking",
+      after: "True 1-thread baseline (RERAIL_THREADS=1, records 200k): EPYC 9R45 label_leaves 5.4 vs 10.8 Mnodes/s (50.0%), label_parents 127.2 Mnodes/s (63.3%); M5 Max label_leaves 73.3%",
+      speedup: "Apples-to-apples JIT/AOT parity harness + zero-spill gathers & woven frame vectorization",
+      tests: "M5 Max (152/152 ukl_vec) + EPYC 9R45 (159/159 ukl_vec) + 15 regenerated ukl_aot files", commit: "4a9a45e387 + 330971a0e9 + 506ec7e169"
+    },
+    {
+      id: "J2", tier: 1, status: "done", archs: ["x86", "sve2"],
+      title: "Whole 512-bit AVX-512 EVEX compare/mask lowerings (k1 scratch) & real prefetch CLIF opcode (prefetcht0 / prfm)",
+      desc: "Added whole 512-bit EVEX lowerings to vendored cranelift-codegen using fixed scratch k1 (zero regalloc/ABI changes) for Icmp (8/16/32/64-bit, all 10 IntCC, AVX-512F vpternlog fallback when !avx512dq), Fcmp (f32x16/f64x8, 12 FloatCC), branch-fusable VanyTrue/VallTrue (vptestm* + kortest*), and VhighBits (vpmov*2m + kmov*), enabling all 5 in split_wide::whole_512(). Added real prefetch CLIF opcode lowered to x64 prefetcht0 [addr] and AArch64 prfm pldl1keep, [addr], wired to O::Prefetch.",
+      targets: ["vendor/cranelift-codegen", "ukl_vec::cl", "AVX-512", "AArch64"],
+      before: "512-bit compares/masks split into 2×256-bit AVX2 halves with vextracti64x4/vinserti64x4; O::Prefetch was a no-op",
+      after: "EPYC 9R45 1-thread label_leaves 50.0% → 55.5% (5.4 → 5.7 Mnodes/s), codes-only 51.8% → 54.9%, label_parents 63.3% → 69.6% (127.2 → 135.2 Mnodes/s)",
+      speedup: "+5.5 pts label_leaves · +6.3 pts label_parents on live EPYC 9R45 AVX-512",
+      tests: "EPYC 9R45 (159/159 incl. live avx512_512bit_compare_mask_runs_live) + M5 Max (152/152 incl. live prfm)", commit: "8530f87747"
+    },
+    {
+      id: "J3", tier: 1, status: "done", archs: ["x86", "sve2"],
+      title: "Eliminate redundant uniform O::Copy calls, inline <=160B vector copies, add SSA LICM & frame forwarding, tune gather prefetch",
+      desc: "Fixed uniform O::Copy/O::Zero repeating call_indirect H_COPY W times (eliminating 160 indirect calls in label_leaves, 512 in fn13, 96 in label_parents); raised inline I8X16 copy/zero threshold 64 → 160 B (covering 72B TapeBatch & 152B TapeDoc) with uniform-source preloading; tuned gather O::Prefetch (no-op for unstrided AArch64 gathers matching NEON preludes, lane-0 hint on x86-64); added natural-loop LICM (simplify::hoist) and intra-block FrameAddr store-to-load forwarding (simplify::forward_frame) in rsa::jit_ssa.",
+      targets: ["ukl_vec::{cl,simplify,rsa}", "AVX-512", "NEON"],
+      before: "EPYC 9R45 label_leaves 5.7 Mnodes/s (55.5%), 160 H_COPY calls, 3,180 spills; M5 Max codes-only 45.5 Mnodes/s",
+      after: "EPYC 9R45 1-thread label_leaves 8.1 vs 10.7 Mnodes/s (76.3%, 0 calls, 1,906 spills −40%), label_parents 135–138 vs 184–194 (69.8%–75.1%, −35% spills); M5 Max label_leaves 76.9%–105.0% (0 blr), codes-only 90.1 Mnodes/s (2× recovery), label_parents 97.0% multi-thread",
+      speedup: "+50% EPYC label_leaves (50.0% → 76.3% JIT/AOT parity) · −40% spills · 2× M5 Max codes-only recovery",
+      tests: "M5 Max (155/155) + EPYC 9R45 (161/161) incl. LICM & frame-forwarding unit tests", commit: "13193dccb5"
+    },
+    {
+      id: "J4", tier: 1, status: "done", archs: ["sme2"],
+      title: "Broaden ARM64 SME2 512-bit streaming-SVE2 JIT (predicated loads/stores, loop accumulators, FMA, select, shifts) & eliminate ldr s stall",
+      desc: "Added 8 streaming-SVE2 opcodes to vendored Cranelift (sme_cmp_z32, sme_sel_z32, sme_any_z32, sme_ld1w_m, sme_st1w_m, sme_un_z32, sme_bin_m_z32, sme_fmla_z32) and EmitState::in_sme_streaming so FpuMove128/MovFromVec/zero VecDupImm emit streaming-legal mov z.d, z.d & scalar fmov. Broadened ukl_vec::cl::sme_streaming_eligible (RPO pass, peak_live_z <= 18, clean SME_FALLBACK retry) to handle if (gid < n) bounds guards, predicated ld1w/st1w, loop-carried Shape::Lanes/Mask block params, FMA, min/max, select, shifts (& 31 masked), and unary ops. Eliminated a live-measured 26× Apple M5 Max SME2 stall (~122 ns/iter) from scalar ldr s by loading uniform f32 via load(I32) + DCE'd bitcast.",
+      targets: ["vendor/cranelift-codegen", "ukl_vec::cl", "Apple M5 SME2"],
+      before: "SME2 JIT limited to unmasked loopless kernels without compares/select/FMA; uniform f32 load emitted ldr s (~122 ns/iter stall = 0.25 Gfma/s)",
+      after: "Full predicated bounds-guarded FMA+ReLU loops, branchless select/shifts/min-max/unary execute live on M5 Max SME2 at 6.60 Gfma/s (K=256) with 0 NEON SIGILLs & 0 spills",
+      speedup: "26.3× SME2 FMA+ReLU speedup (0.25 → 6.60 Gfma/s) via ldr s elimination + full predicated loop eligibility",
+      tests: "M5 Max (157/157 ukl_vec, 31/31 ukl_lanes, 1/1 ukl_label) + EPYC 9R45 (163/163) + wasm32-wasip1", commit: "7d35f48e8d"
     }
   ],
   phase8: [
@@ -866,11 +932,14 @@ function render(filter = "all") {
   const p7Done = ROADMAP.phase7.filter(x => x.status === "done").length;
   const p8Done = ROADMAP.phase8.filter(x => x.status === "done").length;
   const p9Done = ROADMAP.phase9.filter(x => x.status === "done").length;
+  const p10Done = ROADMAP.phase10.filter(x => x.status === "done").length;
+  const totalCount = ROADMAP.items.length + ROADMAP.phase2.length + ROADMAP.phase3.length + ROADMAP.phase4.length + ROADMAP.phase5.length + ROADMAP.phase6.length + ROADMAP.phase7.length + ROADMAP.phase8.length + ROADMAP.phase9.length + ROADMAP.phase10.length;
+  const totalDone = p1Done + p2Done + p3Done + p4Done + p5Done + p6Done + p7Done + p8Done + p9Done + p10Done;
   document.getElementById("kpis").innerHTML = `
+    <div class="kpi"><div class="lbl">Phase 10 · JIT↔AOT Parity</div><div class="val">${p10Done} / ${ROADMAP.phase10.length}</div><div class="hint">EPYC 50→76.3% · M5 77–105% · SME2 26×</div></div>
     <div class="kpi"><div class="lbl">Phase 9 · Wide JIT &amp; Sweep</div><div class="val">${p9Done} / ${ROADMAP.phase9.length}</div><div class="hint">Cranelift AVX-512/SME2/AMX · multi-ISA leaves</div></div>
     <div class="kpi"><div class="lbl">Phase 8 · Rerail SIMD Rules</div><div class="val">${p8Done} / ${ROADMAP.phase8.length}</div><div class="hint">421→0 raw arch · 40→0 128b (.mode steer)</div></div>
-    <div class="kpi"><div class="lbl">Phase 7 · E2E Hotspots</div><div class="val">${p7Done} / ${ROADMAP.phase7.length}</div><div class="hint">JS 1.35× eval (−9.1% CPU) · Py 1.13× wall</div></div>
-    <div class="kpi"><div class="lbl">Total Verified</div><div class="val">${p1Done + p2Done + p3Done + p4Done + p5Done + p6Done + p7Done + p8Done + p9Done} / 45</div><div class="hint">5 silicon targets · 0 steer rule violations</div></div>
+    <div class="kpi"><div class="lbl">Total Verified</div><div class="val">${totalDone} / ${totalCount}</div><div class="hint">5 silicon targets · 0 steer rule violations</div></div>
   `;
 
   const match = (it, phase) => {
@@ -884,6 +953,7 @@ function render(filter = "all") {
     if (filter === "phase-7") return phase === 7;
     if (filter === "phase-8") return phase === 8;
     if (filter === "phase-9") return phase === 9;
+    if (filter === "phase-10") return phase === 10;
     if (filter === "tier-1") return it.tier === 1;
     if (filter === "tier-2") return it.tier === 2;
     if (filter === "tier-3") return it.tier === 3;
@@ -911,6 +981,7 @@ function render(filter = "all") {
     </tr>
   `).join("");
 
+  const p10Html = renderRows(ROADMAP.phase10, 10);
   const p9Html = renderRows(ROADMAP.phase9, 9);
   const p8Html = renderRows(ROADMAP.phase8, 8);
   const p7Html = renderRows(ROADMAP.phase7, 7);
@@ -920,6 +991,7 @@ function render(filter = "all") {
   const p3Html = renderRows(ROADMAP.phase3, 3);
   const p2Html = renderRows(ROADMAP.phase2, 2);
   const p1Html = renderRows(ROADMAP.items, 1);
+  document.getElementById("rows-p10").innerHTML = p10Html;
   document.getElementById("rows-p9").innerHTML = p9Html;
   document.getElementById("rows-p8").innerHTML = p8Html;
   document.getElementById("rows-p7").innerHTML = p7Html;
@@ -929,6 +1001,7 @@ function render(filter = "all") {
   document.getElementById("rows-p3").innerHTML = p3Html;
   document.getElementById("rows-p2").innerHTML = p2Html;
   document.getElementById("rows").innerHTML = p1Html;
+  document.getElementById("sec-phase10").style.display = p10Html ? "" : "none";
   document.getElementById("sec-phase9").style.display = p9Html ? "" : "none";
   document.getElementById("sec-phase8").style.display = p8Html ? "" : "none";
   document.getElementById("sec-phase7").style.display = p7Html ? "" : "none";

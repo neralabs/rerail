@@ -743,6 +743,116 @@ fn define_accel(
         .operands_out(vec![Operand::new("zd", I32x4)])
         .other_side_effects(),
     );
+    ig.push(
+        Inst::new(
+            "sme_cmp_z32",
+            "Streaming 32-bit lane compare into all-0s/all-1s Z-vector mask (`cmp*/fcm*` -> `p1` -> `mov`).",
+            &formats.ternary_imm8,
+        )
+        .operands_in(vec![
+            Operand::new("zn", I32x4),
+            Operand::new("zm", I32x4),
+            Operand::new("cc", &imm.uimm8),
+        ])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_sel_z32",
+            "Streaming 32-bit lane select (`cmpne p1.s, p0/z, zc.s, #0; sel zd.s, p1, za.s, zb.s`).",
+            &formats.ternary,
+        )
+        .operands_in(vec![
+            Operand::new("zc", I32x4),
+            Operand::new("za", I32x4),
+            Operand::new("zb", I32x4),
+        ])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_any_z32",
+            "Streaming 32-bit horizontal any-nonzero test (`cmpne p1` + `ptest p0, p1.b` + `cset`).",
+            &formats.unary,
+        )
+        .operands_in(vec![Operand::new("zc", I32x4)])
+        .operands_out(vec![Operand::new("xd", i64_)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_ld1w_m",
+            "Streaming predicated load of 32-bit lanes under Z-vector mask (`cmpne p1` + `ld1w {zt.s}, p1/z, [addr]`).",
+            &formats.binary,
+        )
+        .operands_in(vec![Operand::new("addr", i64_), Operand::new("zmask", I32x4)])
+        .operands_out(vec![Operand::new("zt", I32x4)])
+        .can_load()
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_st1w_m",
+            "Streaming predicated store of 32-bit lanes under Z-vector mask (`cmpne p1` + `st1w {zt.s}, p1, [addr]`).",
+            &formats.ternary,
+        )
+        .operands_in(vec![
+            Operand::new("addr", i64_),
+            Operand::new("zt", I32x4),
+            Operand::new("zmask", I32x4),
+        ])
+        .can_store()
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_un_z32",
+            "Streaming 32-bit unary op (`0=not`, `1=neg`, `2=fneg` under `p0/m`).",
+            &formats.binary_imm8,
+        )
+        .operands_in(vec![Operand::new("zn", I32x4), Operand::new("op", &imm.uimm8)])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_bin_m_z32",
+            "Streaming 32-bit binary op (`0..5=smin/smax/umin/umax/fminnm/fmaxnm`, `6..8=lsl/lsr/asr`, `9=bic`).",
+            &formats.ternary_imm8,
+        )
+        .operands_in(vec![
+            Operand::new("za", I32x4),
+            Operand::new("zm", I32x4),
+            Operand::new("op", &imm.uimm8),
+        ])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_fmla_z32",
+            "Streaming 32-bit float FMA (`fmla zd.s, p0/m, zn.s, zm.s`).",
+            &formats.ternary,
+        )
+        .operands_in(vec![
+            Operand::new("zacc", I32x4),
+            Operand::new("zn", I32x4),
+            Operand::new("zm", I32x4),
+        ])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "prefetch",
+            "Non-faulting L1 read prefetch (`prefetcht0 [addr]` on x64, `prfm pldl1keep, [addr]` on AArch64).",
+            &formats.unary,
+        )
+        .operands_in(vec![Operand::new("addr", i64_)])
+        .other_side_effects(),
+    );
 }
 
 #[inline(never)]

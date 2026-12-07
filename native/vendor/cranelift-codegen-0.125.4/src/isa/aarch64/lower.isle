@@ -3446,3 +3446,38 @@
 (rule (lower (sme_dup_z32 rn))
       (if-let true (use_sme2))
       (a64_sme_dup_z32 rn))
+
+(rule (lower (prefetch addr))
+      (side_effect (a64_prfm addr)))
+
+(rule (lower (sme_cmp_z32 zn zm (u8_from_uimm8 cc)))
+      (if-let true (use_sme2))
+      (a64_sme_cmp_z32 zn zm cc))
+
+(rule (lower (sme_sel_z32 zc za zb))
+      (if-let true (use_sme2))
+      (a64_sme_sel_z32 zc za zb))
+
+(rule (lower (sme_any_z32 zc))
+      (if-let true (use_sme2))
+      (a64_sme_any_z32 zc))
+
+(rule (lower (sme_ld1w_m addr zmask))
+      (if-let true (use_sme2))
+      (a64_sme_ld1w_m addr zmask))
+
+(rule (lower (sme_st1w_m addr zt zmask))
+      (if-let true (use_sme2))
+      (side_effect (a64_sme_st1w_m addr zt zmask)))
+
+(rule (lower (sme_un_z32 zn (u8_from_uimm8 op)))
+      (if-let true (use_sme2))
+      (a64_sme_un_z32 zn op))
+
+(rule (lower (sme_bin_m_z32 za zm (u8_from_uimm8 op)))
+      (if-let true (use_sme2))
+      (a64_sme_bin_m_z32 za zm op))
+
+(rule (lower (sme_fmla_z32 zacc zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_fmla_z32 zacc zn zm))

@@ -211,6 +211,12 @@ pub(crate) fn check(
 
         Inst::LabelAddress { .. } => Err(PccError::UnimplementedInst),
 
+        Inst::Avx512IcmpZ { dst, .. } | Inst::Avx512FcmpZ { dst, .. } => {
+            ensure_no_fact(vcode, dst.to_writable_reg().to_reg())
+        }
+        Inst::Avx512VhighBitsZ { dst, .. } => undefined_result(ctx, vcode, dst, 64, 64),
+        Inst::Avx512VtestZ { .. } | Inst::PrefetchT0 { .. } => Ok(()),
+
         Inst::External { .. } => Ok(()), // TODO: unsure what to do about this!
     }
 }

@@ -312,6 +312,18 @@ pub fn jit_ssa(prog: &crate::lower::Program, k: &crate::vector::Kernel, budget: 
     // stores (`weave::split_wide`): a field of every lane one run of words, a vector's load or store.
     crate::weave::weave(&mut ssa, &Default::default());
     crate::weave::split_wide(&mut ssa);
+    for f in &mut ssa.funcs {
+        let h = crate::simplify::hoist(f);
+        let fwd = crate::simplify::forward_frame(f);
+        if h || fwd {
+            crate::simplify::simplify(f);
+        }
+    }
+    let h = crate::simplify::hoist(&mut ssa.full);
+    let fwd = crate::simplify::forward_frame(&mut ssa.full);
+    if h || fwd {
+        crate::simplify::simplify(&mut ssa.full);
+    }
     Ok(ssa)
 }
 
