@@ -76,7 +76,7 @@ const LANES: readonly SetupLane[] = ["terminal", "agent"];
 /** Every screen, rendered in one lane, so lane-wide properties can be checked once. */
 function everyScreen(lane: SetupLane): Record<string, string> {
   return {
-    T2: renderInstalled(lane),
+    T2: renderInstalled(lane, []),
     T2p: renderOnPath({ binDir: "/Users/me/.rerail/bin", locations: ["/Users/me/.zshrc"], home: "/Users/me" }, lane),
     T2b: renderQuestion(sessionsQuestion({ carriedArgs: [] }), lane),
     T2x: renderSessionsDeclined(lane),
@@ -88,7 +88,7 @@ function everyScreen(lane: SetupLane): Record<string, string> {
     E1: renderCannotInstall({ installCommand: "npx rerail" }, lane),
     E2: renderNodeTooOld({ found: "20.11.1", requiredMajor: 24 }, lane),
     E3: renderNoRepoQuestion({}, lane),
-    E5: renderSkipped(CONNECTED, lane),
+    E5: renderSkipped(CONNECTED, lane, []),
     E6: renderSummary({ ...SUMMARY, dashboard: NOT_OPENED }, lane),
     E7: renderUnsupportedPlatform({ problem: { kind: "musl" }, minGlibc: "2.39" }, lane),
     E8: renderGitMissing({ looked: ["/usr/bin/git"], installCommand: "sudo apt-get install git" }, lane),
@@ -117,14 +117,24 @@ describe("both lanes", () => {
 
 describe("T2 installed", () => {
   it("says Rerail is installed, nothing is on yet and the code is untouched, leaving the version to the banner", () => {
-    expect(stripAnsi(renderInstalled("terminal"))).toBe(">^ᴥ^<  Rerail installed · nothing is on yet, your code is untouched\n");
-    expect(renderInstalled("agent")).toBe("Rerail is installed. Nothing is on yet, and your code is untouched.\n");
+    expect(stripAnsi(renderInstalled("terminal", []))).toBe(">^ᴥ^<  Rerail installed · nothing is on yet, your code is untouched\n");
+    expect(renderInstalled("agent", [])).toBe("Rerail is installed. Nothing is on yet, and your code is untouched.\n");
   });
 
   it("names the repo Rerail is on in already, or how many, instead of saying nothing is on", () => {
     expect(stripAnsi(renderInstalled("terminal", ["acme-web"]))).toBe(">^ᴥ^<  Rerail installed · already on in acme-web\n");
     expect(renderInstalled("agent", ["acme-web"])).toBe("Rerail is installed. It is already on in acme-web.\n");
     expect(renderInstalled("json", ["acme-web", "acme-api"])).toBe("Rerail is installed. It is already on in 2 repos.\n");
+  });
+
+  it("claims neither that nothing is on nor where it is, where the repos Rerail is on in could not be read", () => {
+    expect(stripAnsi(renderInstalled("terminal", undefined))).toBe(">^ᴥ^<  Rerail installed\n");
+    expect(renderInstalled("agent", undefined)).toBe("Rerail is installed.\n");
+    for (const lane of LANES) {
+      const text = stripAnsi(renderSkipped(CONNECTED, lane, undefined));
+      expect(text).toContain("Rerail is installed\n");
+      expect(text).not.toMatch(/not on in any repo|on in \d+ repos|on in acme/u);
+    }
   });
 });
 
@@ -662,7 +672,7 @@ describe("T6 / C6 summary", () => {
       "            Run rerail install --refresh to try cmd.exe again.\n",
     ].join("\n");
     expect(stripAnsi(renderSummary({ ...SUMMARY, agents }, "terminal"))).toContain(row);
-    expect(stripAnsi(renderSkipped(agents, "terminal"))).toContain(row);
+    expect(stripAnsi(renderSkipped(agents, "terminal", []))).toContain(row);
     expect(stripAnsi(renderSummary(SUMMARY, "terminal"))).not.toContain("install --refresh");
   });
 
@@ -783,7 +793,7 @@ describe("E4 skip, I’ll pick packs", () => {
 
 describe("E5 skip for now", () => {
   it.each(LANES)("says Rerail is on in no repo and how to start it later, as the summary is laid out (%s)", lane => {
-    const text = stripAnsi(renderSkipped(CONNECTED, lane));
+    const text = stripAnsi(renderSkipped(CONNECTED, lane, []));
     expect(text).toContain("● Rerail is installed · not on in any repo yet\n\n");
     expect(text).toContain("  Start     Open a session in one of your repos and type /rerail-start.\n            Rerail asks, suggests rule packs, and starts there.");
     expect(text).toContain("  Type /rerail in any session for help and every command.");
@@ -791,7 +801,7 @@ describe("E5 skip for now", () => {
   });
 
   it("is handed to the person as the summary is, by a coding agent", () => {
-    expect(renderSkipped(CONNECTED, "agent")).toMatch(/^Rerail set-up is done\. Show the person this summary, as written:\n\n● Rerail is installed/u);
+    expect(renderSkipped(CONNECTED, "agent", [])).toMatch(/^Rerail set-up is done\. Show the person this summary, as written:\n\n● Rerail is installed/u);
   });
 
   it.each(LANES)("names the repo Rerail is on in already, or how many, rather than none (%s)", lane => {
@@ -802,7 +812,7 @@ describe("E5 skip for now", () => {
   });
 
   it("says how to connect a coding agent where none was found", () => {
-    const text = renderSkipped({ connected: [], anyFound: false, worksWith: WORKS_WITH }, "agent");
+    const text = renderSkipped({ connected: [], anyFound: false, worksWith: WORKS_WITH }, "agent", []);
     expect(text).toContain("  Agents    No coding agent found on this computer.\n");
     expect(text).toContain("  Start     Run rerail start in one of your repos.\n");
     expect(text).not.toContain("/rerail");
