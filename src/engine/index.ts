@@ -161,6 +161,8 @@ export {
   resetRepositoryHistoryIn,
 } from "./storage/database.js";
 export { defaultRerailHome, STATUS_LINES_FOLDER } from "./storage/rerail-home.js";
+export { launcherRecordedNode } from "./node/launcher-node.js";
+export { pinnedNodePath } from "./node/node-path.js";
 export { RERAIL_BASELINE_SCHEMA_VERSION, addColumn, type Migration } from "./storage/migrations.js";
 export { AUDIT_HISTORY_TRIGGER_STATEMENTS } from "./storage/audit-history.js";
 export {

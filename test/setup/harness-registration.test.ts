@@ -30,7 +30,7 @@ import {
 import { MANAGED_SKILL_MARKER, RERAIL_COMMANDS, readRepoQuestion, renderQuestion } from "../../src/harness/index.js";
 import { runInstallCommand, setupAnswerCommand } from "../../src/cli/index.js";
 import { ManagedUpdater } from "../../src/setup/updater.js";
-import { pinnedNodePath } from "../../src/setup/node-path.js";
+import { pinnedNodePath } from "../../src/engine/index.js";
 import { stubUserHome } from "../support/user-home.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";

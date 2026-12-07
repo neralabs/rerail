@@ -501,6 +501,18 @@ Run that with Node 24 or newer first on `PATH`; it records that Node as `rerail 
 and PowerShell both take; a path holding `%`, `!`, `$`, a backtick or a typographic double quote gets PowerShell's
 single quotes instead, and the line says to run it in PowerShell.
 
+A daemon that was running when its Node went (Homebrew's cleanup after `brew upgrade` deletes the version it ran
+from) keeps running, and starts each `.rerail` check's process on a Node left in its place: the Homebrew link it was
+started from (`/opt/homebrew/opt/node@24/bin/node`), else the Node the launcher records, else the first `node` on
+`PATH`, whichever is there and is Node 24 or newer. With none of them, each check fails with a line such as this,
+and `daemon.log` says it once:
+
+```text
+The .rerail run failed: the .rerail child process did not start: the Node this Rerail process runs on, /opt/homebrew/Cellar/node@24/24.21.0_1/bin/node, is gone, as an upgrade of Node removes the version it replaced, and no other node was found in its place. Put Node 24 or newer first on PATH, run rerail install --refresh, then rerail daemon stop: the daemon starts again on that Node with a coding agent's next event, or with rerail daemon start
+```
+
+Do what it says; the line names any Node it passed over for being older than 24.
+
 <details>
 <summary>How Node is found, and no `node` at all</summary>
 

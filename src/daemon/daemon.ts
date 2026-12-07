@@ -11,6 +11,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { PACKAGE_ROOT } from "../engine/package-root.js";
 import { spawn } from "../engine/child-process.js";
+import { nodeForChildren } from "../engine/node/node-path.js";
 import { replaceFile } from "../engine/file-replace.js";
 import { prepareDaemonGit } from "../engine/git.js";
 import { stopAskingSubmodules } from "../engine/catalog/checkouts/declared-submodules.js";
@@ -1529,10 +1530,12 @@ const CHILD_OPEN = `const fs = require('node:fs'); fs.writeSync(${CHILD_PIPE_FD}
  * acknowledged, and the daemon's own open does not wait.
  */
 async function openedInChild(files: readonly string[]): Promise<ChildOpen> {
+  const found = nodeForChildren();
+  if ("missing" in found) return unstarted(`could not start: ${found.missing}`);
   let child: ReturnType<typeof spawn>;
   try {
     // Its stdin, stdout and stderr go nowhere; the pipe at index `CHILD_PIPE_FD` is what it says.
-    child = spawn(process.execPath, ["-e", CHILD_OPEN, ...files], { stdio: ["ignore", "ignore", "ignore", "pipe"] });
+    child = spawn(found.node, ["-e", CHILD_OPEN, ...files], { stdio: ["ignore", "ignore", "ignore", "pipe"] });
   } catch (error) {
     return unstarted(`could not start: ${errorText(error)}`);
   }

@@ -1,10 +1,11 @@
 /**
- * The `.rerail` runner's child process, started and bounded: the same Node that runs this process, on `rr-child.js`,
- * in a folder of its own that holds the request, the answer and the run's outputs, removed when the child ends however
- * it ends. The child runs with a thread cap (`RERAIL_THREADS`); past its deadline, past its memory budget, or when the
- * caller aborts, it is killed. A child never outlives this process: they are killed as it exits, and a child whose
- * parent is gone ends itself (`rr-child.ts`). A checkout's resident session child (`startSessionChild`,
- * `rr-session.ts`) is started here too, and lives on from run to run.
+ * The `.rerail` runner's child process, started and bounded: the same Node that runs this process (or, once an upgrade
+ * of Node removed its binary, the one `nodeForChildren` finds in its place), on `rr-child.js`, in a folder of its own
+ * that holds the request, the answer and the run's outputs, removed when the child ends however it ends. The child
+ * runs with a thread cap (`RERAIL_THREADS`); past its deadline, past its memory budget, or when the caller aborts, it
+ * is killed. A child never outlives this process: they are killed as it exits, and a child whose parent is gone ends
+ * itself (`rr-child.ts`). A checkout's resident session child (`startSessionChild`, `rr-session.ts`) is started here
+ * too, and lives on from run to run.
  *
  * The children's folders hold copies of the source a run reads and what it found there, so they are kept where the
  * rest of Rerail's data is: below the Rerail home (`RR_CHILDREN_FOLDER`), this user's alone, removed with the home's
@@ -22,6 +23,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "../child-process.js";
 import { removeScratch } from "../file-replace.js";
+import { nodeForChildren } from "../node/node-path.js";
 import { ENTRY_POINTS, PACKAGE_ROOT } from "../package-root.js";
 import { processStartedAtThroughEngine, processState, START_CLOCK_SLACK_MS } from "../process-liveness.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
@@ -171,6 +173,11 @@ export type RrChildRequestOf = (out: string) => RrChildRequest;
 /** The most of a child's stderr kept for a failure's message. */
 const STDERR_TAIL = 4096;
 
+/** The outcome of a child that did not start, `why`. */
+function notStarted(why: string): RrChildOutcome {
+  return { status: "failed", message: `the .rerail child process did not start: ${why}` };
+}
+
 /** The children running, each with its temporary directory. */
 const live = new Map<ChildProcess, string>();
 let killsOnExit = false;
@@ -314,7 +321,7 @@ function watch(child: ChildProcess, resultFile: string, options: RrChildOptions)
   child.on("message", message => watched.report(message));
   child.stderr?.on("data", (chunk: Buffer) => watched.stderr(chunk));
   const { promise, resolve } = Promise.withResolvers<RrChildOutcome>();
-  child.once("error", error => resolve({ status: "failed", message: `the .rerail child process did not start: ${error.message}` }));
+  child.once("error", error => resolve(notStarted(error.message)));
   child.once("close", (code, signal) => resolve(watched.outcome(resultFile, code, signal)));
   return promise.finally(() => {
     clearTimeout(deadline);
@@ -326,10 +333,12 @@ function watch(child: ChildProcess, resultFile: string, options: RrChildOptions)
 /** The child started on the request `requestOf` makes, and its outcome once it ends; its temporary directory is gone by then. */
 export async function runChild(requestOf: RrChildRequestOf, options: RrChildOptions): Promise<RrChildOutcome> {
   if (options.signal?.aborted === true) return { status: "killed", reason: "aborted", wallMs: 0, peakRssBytes: 0 };
+  const found = nodeForChildren();
+  if ("missing" in found) return notStarted(found.missing);
   const { directory, args, resultFile } = prepare(requestOf);
   try {
     killLiveOnExit();
-    const child = spawn(process.execPath, args, {
+    const child = spawn(found.node, args, {
       cwd: options.cwd,
       env: childEnvironment(options.budgets),
       stdio: ["ignore", "ignore", "pipe", "ipc"],
@@ -347,10 +356,12 @@ export async function runChild(requestOf: RrChildRequestOf, options: RrChildOpti
  * answers every repository on its thread (`rr-rule-reads.ts`).
  */
 export function runChildSync(requestOf: RrChildRequestOf, options: Omit<RrChildOptions, "signal">): RrChildOutcome {
+  const found = nodeForChildren();
+  if ("missing" in found) return notStarted(found.missing);
   const { directory, args, resultFile } = prepare(requestOf);
   try {
     const started = performance.now();
-    const ran = spawnSync(process.execPath, args, {
+    const ran = spawnSync(found.node, args, {
       cwd: options.cwd,
       env: childEnvironment(options.budgets),
       stdio: ["ignore", "ignore", "pipe"],
@@ -359,7 +370,7 @@ export function runChildSync(requestOf: RrChildRequestOf, options: Omit<RrChildO
     });
     const wallMs = Math.round(performance.now() - started);
     if (ran.error !== undefined && "code" in ran.error && ran.error.code === "ETIMEDOUT") return { status: "killed", reason: "deadline", wallMs, peakRssBytes: 0 };
-    if (ran.error !== undefined) return { status: "failed", message: `the .rerail child process did not start: ${ran.error.message}` };
+    if (ran.error !== undefined) return notStarted(ran.error.message);
     const stderr = ran.stderr.toString("utf8").slice(-STDERR_TAIL).trim();
     return finished(resultFile, `exited (${ran.signal ?? `code ${ran.status}`})${stderr === "" ? "" : `: ${stderr}`}`, wallMs, 0);
   } finally {
@@ -384,13 +395,15 @@ export interface StartedSessionChild {
  * the checkout it reads, and a process whose working directory is in a checkout keeps Windows from removing that
  * folder, so a checkout could not be deleted or replaced while a session works in it. Unlike a run's child it lives
  * on, answering runs over its IPC channel until it is killed; it is killed as this process exits, and its directory
- * removed once it has ended.
+ * removed once it has ended. Throws, starting nothing, where no Node can start it (`nodeForChildren`).
  */
 export function startSessionChild(budgets: RrBudgets): StartedSessionChild {
+  const found = nodeForChildren();
+  if ("missing" in found) throw new Error(found.missing);
   const directory = childFolder("session");
   try {
     killLiveOnExit();
-    const child = spawn(process.execPath, [...childArguments(), "--session", directory], {
+    const child = spawn(found.node, [...childArguments(), "--session", directory], {
       cwd: directory,
       env: childEnvironment(budgets),
       stdio: ["ignore", "ignore", "pipe", "ipc"],
