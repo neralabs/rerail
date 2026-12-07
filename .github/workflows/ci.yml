@@ -169,21 +169,22 @@ jobs:
           npm run check:ui-tokens
           npm run check:reference
 
-  # Known vulnerabilities in the dependencies the package ships: npm's advisories for the root package's production
-  # dependencies (moderate and up; development dependencies are Dependabot alerts' to report, not a gate), and RustSec's
-  # for the engine's crates (vulnerabilities; unmaintained and unsound advisories are the warnings cargo-audit allows).
-  # Both read the lockfiles alone and install nothing from them: `npm audit` sends the lockfile's names and versions to
-  # the registry, and cargo-audit is a prebuilt binary run directly, so rustup never installs the pinned toolchain here.
-  # The fix is `npm audit fix --omit=dev` and `cargo update -p <crate>`; both tools print the advisory with the fix.
+  # Known vulnerabilities in the dependencies the package ships (scripts/check/ci/dependency-audit.mjs): npm's advisories
+  # for the root package's production dependencies, moderate and up, and RustSec's for the engine's crates. Both read
+  # the lockfiles alone and install nothing from them; cargo-audit is a prebuilt binary run directly, so rustup never
+  # installs the pinned toolchain here. A pull request fails only on a finding its base does not have: an advisory
+  # published against what main already holds is a warning on each pull request and fails main's own run, where its
+  # fix belongs, not every open branch until it lands (#1480). A push to main or a manual run fails on every finding.
   audit:
     name: Dependency audit
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      # Two commits: a pull request's checkout is its merge commit, whose first parent is the base it is tested against.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Set up Node.js v24
@@ -191,16 +192,15 @@ jobs:
         with:
           node-version: "24"
 
-      - name: npm audit (root package, production dependencies)
-        run: npm audit --omit=dev --audit-level=moderate
-
       - name: Install cargo-audit
         uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: cargo-audit
 
-      - name: cargo audit (engine crates)
-        run: cargo-audit audit --file Cargo.lock
+      - name: npm audit and cargo audit
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+        run: node scripts/check/ci/dependency-audit.mjs ${BASE:+"$BASE"}
 
   # Which inputs a pull request changes, so it skips the jobs that read none of them (the note at the top). Each output
   # is a filter's answer on a pull request, and 'true' for every other event, for a pull request of 3000 files or more
