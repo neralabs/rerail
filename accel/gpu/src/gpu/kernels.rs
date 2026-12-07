@@ -45,36 +45,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// What `ready` does about a kernel that is not compiled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// Compile it on the caller's thread, and return it.
-    Wait,
-    /// Return `None`, and compile it on a thread of this process; a later `ready` finds it.
-    Background,
-    /// Return `None`, and record it for maintenance.
-    Defer,
-}
-
-/// The mode its caller set on a machine (`set_mode`; decision 0442: the machine's, as its pipelines are).
-#[derive(Default)]
-struct ModeSet(Mutex<Option<Mode>>);
-
-/// The mode: `RERAIL_METAL_COMPILE`, else what `set_mode` set on the run's machine, else `Wait`.
-pub fn mode() -> Mode {
-    match std::env::var("RERAIL_METAL_COMPILE").as_deref() {
-        Ok("wait") => return Mode::Wait,
-        Ok("background") => return Mode::Background,
-        Ok("defer") => return Mode::Defer,
-        _ => {}
-    }
-    rerail_context::machine::<ModeSet>().0.lock().unwrap_or_else(|p| p.into_inner()).unwrap_or(Mode::Wait)
-}
-
-/// Sets the mode for the runs on `machine` (the engine's command: `Defer`); `RERAIL_METAL_COMPILE` still wins.
-pub fn set_mode(machine: &rerail_context::Machine, mode: Mode) {
-    *machine.get::<ModeSet>().0.lock().unwrap_or_else(|p| p.into_inner()) = Some(mode);
-}
+/// What `ready` does about a kernel that is not compiled: unified with `rerail_gpu::kernels::CompileMode`.
+pub use rerail_gpu::kernels::{CompileMode as Mode, mode, set_mode};
 
 /// A kernel's identity: its library (the source's digest) and its pipeline (the library, the kernel's name and
 /// its constant).
@@ -178,7 +150,7 @@ pub fn shipped_dir() -> Option<PathBuf> {
 /// replaced only when Metal refuses them.
 #[cfg(target_os = "macos")]
 pub fn device_tag(device: &Device) -> String {
-    device.name().chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect()
+    rerail_device::compute_kernel_metal::device_tag(device)
 }
 
 /// A file URL of `path`, owned (the device layer's: `URL::new_with_string` releases its URL once too often).
@@ -627,15 +599,7 @@ fn reflected() -> metal::MTLPipelineOption {
 
 #[cfg(target_os = "macos")]
 fn from_archive(device: &Device, descriptor: &metal::ComputePipelineDescriptorRef, path: &Path) -> Option<Reflected> {
-    objc::rc::autoreleasepool(|| {
-        let d = metal::BinaryArchiveDescriptor::new();
-        d.set_url(&url_of(path));
-        let archive = device.new_binary_archive_with_descriptor(&d).ok()?;
-        descriptor.set_binary_archives(&[&archive]);
-        let p = device.new_compute_pipeline_state_with_reflection(descriptor, metal::MTLPipelineOption::FailOnBinaryArchiveMiss | reflected());
-        descriptor.set_binary_archives(&[]);
-        p.ok()
-    })
+    rerail_device::compute_kernel_metal::load_pipeline_from_archive(device, descriptor, reflected(), path, "Metal archive").ok().flatten()
 }
 
 /// The back end's compile, into an archive the store keeps: adding the pipeline to a new archive compiles it, and

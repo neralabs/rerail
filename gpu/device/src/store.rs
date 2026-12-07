@@ -12,8 +12,8 @@
 //! keyed by the source, the architecture, the options and the NVRTC and driver versions; OpenCL the program's
 //! binary (`opencl/<key>.bin`), keyed by the source, the options and the device's name, version and driver; the
 //! CPU the shared object the compiler made (`cpu/<key>.so`), keyed by the source, the options and the compiler's
-//! version. Metal's pipelines are in the engine's archive store (`rerail_accel_gpu::gpu::kernels`) until the engine's
-//! kernels are on the device layer (0440 step C).
+//! version; and Metal each compute pipeline's binary archive (`metal/<device>/<key>.archive`), keyed by the device
+//! tag, preprocessed source, options, and function name.
 //!
 //! A form that does not load (damaged, or of another build the key missed) is compiled again and replaced. A store
 //! that cannot be written is no error: the kernel is compiled, and the next process compiles it too.

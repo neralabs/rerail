@@ -26,6 +26,35 @@ pub use crate::compute_kernel::*;
 
 use metal::{ArgumentRef, ArrayTypeRef, ComputePipelineDescriptor, ComputePipelineState, DeviceRef, Function, Library, MTLArgumentAccess, MTLDataType, MTLPipelineOption, StructTypeRef};
 
+/// This Metal device's directory tag in the kernel store (`apple-m3-max`, `apple-m1-max`, ...).
+pub fn device_tag(device: &DeviceRef) -> String {
+    device.name().chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect()
+}
+
+/// Loads a compute pipeline and its reflection from a persisted Metal binary archive at `path`, failing if the
+/// archive is damaged, missing the function, or built for another driver. On Apple G13, verifies the archive's
+/// machine-code exit numbering before building the pipeline (decision 0672).
+pub fn load_pipeline_from_archive(
+    device: &DeviceRef,
+    descriptor: &metal::ComputePipelineDescriptorRef,
+    options: MTLPipelineOption,
+    path: &std::path::Path,
+    what: &str,
+) -> Result<Option<(ComputePipelineState, metal::ComputePipelineReflection)>, String> {
+    pooled(|| {
+        let ad = metal::BinaryArchiveDescriptor::new();
+        ad.set_url(&file_url(path));
+        let Ok(archive) = device.new_binary_archive_with_descriptor(&ad) else {
+            return Ok(None);
+        };
+        refuse_exit_codes_in(device, path, what)?;
+        descriptor.set_binary_archives(&[&archive]);
+        let p = device.new_compute_pipeline_state_with_reflection(descriptor, options | MTLPipelineOption::FailOnBinaryArchiveMiss);
+        descriptor.set_binary_archives(&[]);
+        Ok(p.ok())
+    })
+}
+
 /// A file URL of `path`, owned. Not `metal::URL::new_with_string`: it wraps `URLWithString:`'s autoreleased URL as
 /// owned, so dropping it releases the URL once too often (a crash in the next autorelease drain).
 pub fn file_url(path: &std::path::Path) -> metal::URL {
@@ -299,6 +328,10 @@ pub struct MetalComputeFunction {
 
 impl MetalComputeFunction {
     pub fn new(device: &DeviceRef, function: Function) -> Result<Self, String> {
+        Self::new_with_archive_key(device, function, None)
+    }
+
+    fn new_with_archive_key(device: &DeviceRef, function: Function, lib_key: Option<&str>) -> Result<Self, String> {
         let desc = ComputePipelineDescriptor::new();
         desc.set_compute_function(Some(&function));
         let options = MTLPipelineOption::ArgumentInfo | MTLPipelineOption::BufferTypeInfo;
@@ -309,7 +342,7 @@ impl MetalComputeFunction {
             // Its G13 code read first, as every archive's is there (decision 0672).
             refuse_exit_codes_in(device, std::path::Path::new(&path), function.name())?;
             let ad = metal::BinaryArchiveDescriptor::new();
-            ad.set_url(&metal::URL::new_with_string(&format!("file://{}", path.to_string_lossy())));
+            ad.set_url(&file_url(std::path::Path::new(&path)));
             match device.new_binary_archive_with_descriptor(&ad) {
                 Ok(archive) => {
                     desc.set_binary_archives(&[&archive]);
@@ -325,7 +358,56 @@ impl MetalComputeFunction {
                 Err(e) => eprintln!("RERAIL_METAL_BINARY_ARCHIVE: {}: {e}", path.to_string_lossy()),
             }
         }
+        // Persistent Metal binary archive cache in `rerail_device::store` (`metal/<device_tag>/<key>.archive`): skips
+        // Metal back-end compilation across processes for all UKL programs (delta_exec, ukl_cone, gpu::kernels).
+        if let Some(lib_key) = lib_key
+            && crate::store::dir().is_some()
+        {
+            let tag = device_tag(device);
+            let backend = format!("metal/{tag}");
+            let key = crate::store::key(&[b"metal-archive-v1", tag.as_bytes(), lib_key.as_bytes(), function.name().as_bytes()]);
+            if let Some(archive_path) = crate::store::shipped(&backend, &key, "archive")
+                .or_else(|| crate::store::path(&backend, &key, "archive").filter(|p| p.is_file()))
+                && let Some((state, reflection)) = load_pipeline_from_archive(device, &desc, options, &archive_path, function.name())?
+            {
+                crate::store::used(&archive_path);
+                crate::store::count(true);
+                return Self::from_reflection(function, state, &reflection);
+            }
+            if let Some(path) = crate::store::path(&backend, &key, "archive") {
+                let compiled = pooled(|| -> Result<Option<(ComputePipelineState, metal::ComputePipelineReflection)>, String> {
+                    let archive = device.new_binary_archive_with_descriptor(&metal::BinaryArchiveDescriptor::new())?;
+                    if archive.add_compute_pipeline_functions_with_descriptor(&desc).is_err() {
+                        return Ok(None);
+                    }
+                    crate::store::prune_once();
+                    let tmp = path.with_extension(format!("archive.{}.{}", std::process::id(), crate::store::unique()));
+                    if archive.serialize_to_url(&file_url(&tmp)).is_ok() {
+                        if let Err(e) = refuse_exit_codes_in(device, &tmp, function.name()) {
+                            let _ = std::fs::remove_file(&tmp);
+                            return Err(e);
+                        }
+                        if std::fs::rename(&tmp, &path).is_err() {
+                            let _ = std::fs::remove_file(&tmp);
+                        }
+                        desc.set_binary_archives(&[&archive]);
+                        let p = device
+                            .new_compute_pipeline_state_with_reflection(&desc, options | MTLPipelineOption::FailOnBinaryArchiveMiss)
+                            .or_else(|_| device.new_compute_pipeline_state_with_reflection(&desc, options));
+                        desc.set_binary_archives(&[]);
+                        return p.map(Some);
+                    }
+                    let _ = std::fs::remove_file(&tmp);
+                    Ok(None)
+                })?;
+                if let Some((state, reflection)) = compiled {
+                    crate::store::count(false);
+                    return Self::from_reflection(function, state, &reflection);
+                }
+            }
+        }
         let (state, reflection) = checked_pipeline(device, &desc, options, function.name()).map_err(|e| format!("Error making pipeline state for function: {e}"))?;
+        crate::store::count(false);
         Self::from_reflection(function, state, &reflection)
     }
 
@@ -352,6 +434,7 @@ impl MetalComputeFunction {
 /// A library of compute functions on a device.
 pub struct MetalComputeFunctionLibrary {
     pub mtl_library: Library,
+    lib_key: String,
 }
 
 impl MetalComputeFunctionLibrary {
@@ -411,32 +494,34 @@ impl MetalComputeFunctionLibrary {
                 eprintln!("RERAIL_METAL_SOURCE_DIR: {name}: {e}");
             }
         }
+        let opt_size = std::env::var_os("RERAIL_METAL_OPT_SIZE").is_some();
         let lib = objc::rc::autoreleasepool(|| {
             let options = metal::CompileOptions::new();
             // A debugging aid (`RERAIL_METAL_OPT_SIZE`): Metal's optimization for size
             // (`MTLLibraryOptimizationLevelSize`), a different back end's shape, where a miscompile is suspected.
-            if std::env::var_os("RERAIL_METAL_OPT_SIZE").is_some() {
+            if opt_size {
                 let o: &metal::CompileOptionsRef = &options;
                 let _: () = unsafe { objc::msg_send![o, setOptimizationLevel: 1isize] };
             }
             device.new_library_with_source(preprocessed_source, &options)
         });
         let mtl_library = lib.map_err(|e| format!("Error compiling Metal library from source ({file_name_to_appear_in_error_messages}): {e}"))?;
-        // Compiled: the device layer keeps no Metal form (the engine's Metal kernels are `rerail_accel_gpu::gpu::kernels`').
-        crate::store::count(false);
-        Ok(MetalComputeFunctionLibrary { mtl_library })
+        let opt_tag: &[u8] = if opt_size { b"opt-size" } else { b"" };
+        let lib_key = crate::store::key(&[b"metal-lib-v1", opt_tag, preprocessed_source.as_bytes()]);
+        Ok(MetalComputeFunctionLibrary { mtl_library, lib_key })
     }
 
     /// A library of AIR compiled ahead of time for a tier this device runs (decision 0645: a shipped kernel).
     pub fn from_compiled(device: &DeviceRef, code: &[u8]) -> Result<Self, String> {
         let mtl_library = objc::rc::autoreleasepool(|| device.new_library_with_data(code)).map_err(|e| format!("a compiled Metal library does not load: {e}"))?;
         crate::store::count(true);
-        Ok(MetalComputeFunctionLibrary { mtl_library })
+        let lib_key = crate::store::key(&[b"metal-air-v1", code]);
+        Ok(MetalComputeFunctionLibrary { mtl_library, lib_key })
     }
 
     pub fn get_function(&self, device: &DeviceRef, function_name: &str) -> Result<MetalComputeFunction, String> {
         let function = self.mtl_library.get_function(function_name, None).map_err(|e| format!("Error getting function '{function_name}' from Metal library ({}): {e}", self.mtl_library.function_names().join(", ")))?;
-        MetalComputeFunction::new(device, function)
+        MetalComputeFunction::new_with_archive_key(device, function, Some(&self.lib_key))
     }
 }
 
