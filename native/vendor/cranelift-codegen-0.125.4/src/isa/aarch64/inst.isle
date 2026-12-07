@@ -1045,6 +1045,14 @@
        (SmeFsubZ32 (zd WritableReg) (zn Reg) (zm Reg))
        (SmeFmulZ32 (zd WritableReg) (zn Reg) (zm Reg))
        (SmeDupZ32 (zd WritableReg) (rn Reg))
+       (SmeCmpZ32 (zd WritableReg) (zn Reg) (zm Reg) (cc u8))
+       (SmeSelZ32 (zd WritableReg) (zc Reg) (za Reg) (zb Reg))
+       (SmeAnyZ32 (rd WritableReg) (zc Reg))
+       (SmeLd1wM (rt WritableReg) (rn Reg) (zmask Reg))
+       (SmeSt1wM (rn Reg) (rt Reg) (zmask Reg))
+       (SmeUnZ32 (zd WritableReg) (zn Reg) (op u8))
+       (SmeBinMZ32 (zd WritableReg) (za Reg) (zm Reg) (op u8))
+       (SmeFmlaZ32 (zd WritableReg) (zacc Reg) (zn Reg) (zm Reg))
        (Prfm (rn Reg))))
 
 (model ALUOp (enum
@@ -5440,3 +5448,48 @@
 
 (decl a64_prfm (Reg) SideEffectNoResult)
 (rule (a64_prfm rn) (SideEffectNoResult.Inst (MInst.Prfm rn)))
+
+(decl a64_sme_cmp_z32 (Reg Reg u8) Reg)
+(rule (a64_sme_cmp_z32 zn zm cc)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeCmpZ32 dst zn zm cc))))
+        dst))
+
+(decl a64_sme_sel_z32 (Reg Reg Reg) Reg)
+(rule (a64_sme_sel_z32 zc za zb)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeSelZ32 dst zc za zb))))
+        dst))
+
+(decl a64_sme_any_z32 (Reg) Reg)
+(rule (a64_sme_any_z32 zc)
+      (let ((dst WritableReg (temp_writable_reg $I64))
+            (_ Unit (emit (MInst.SmeAnyZ32 dst zc))))
+        dst))
+
+(decl a64_sme_ld1w_m (Reg Reg) Reg)
+(rule (a64_sme_ld1w_m rn zmask)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeLd1wM dst rn zmask))))
+        dst))
+
+(decl a64_sme_st1w_m (Reg Reg Reg) SideEffectNoResult)
+(rule (a64_sme_st1w_m rn rt zmask) (SideEffectNoResult.Inst (MInst.SmeSt1wM rn rt zmask)))
+
+(decl a64_sme_un_z32 (Reg u8) Reg)
+(rule (a64_sme_un_z32 zn op)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeUnZ32 dst zn op))))
+        dst))
+
+(decl a64_sme_bin_m_z32 (Reg Reg u8) Reg)
+(rule (a64_sme_bin_m_z32 za zm op)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeBinMZ32 dst za zm op))))
+        dst))
+
+(decl a64_sme_fmla_z32 (Reg Reg Reg) Reg)
+(rule (a64_sme_fmla_z32 zacc zn zm)
+      (let ((dst WritableReg (temp_writable_reg $I32X4))
+            (_ Unit (emit (MInst.SmeFmlaZ32 dst zacc zn zm))))
+        dst))

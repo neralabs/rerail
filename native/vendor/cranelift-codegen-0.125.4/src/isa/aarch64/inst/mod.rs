@@ -991,6 +991,46 @@ fn aarch64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
         Inst::Prfm { rn } => {
             collector.reg_use(rn);
         }
+        Inst::SmeCmpZ32 { zd, zn, zm, .. } => {
+            collector.reg_use(zn);
+            collector.reg_use(zm);
+            collector.reg_def(zd);
+        }
+        Inst::SmeSelZ32 { zd, zc, za, zb } => {
+            collector.reg_use(zc);
+            collector.reg_use(za);
+            collector.reg_use(zb);
+            collector.reg_def(zd);
+        }
+        Inst::SmeAnyZ32 { rd, zc } => {
+            collector.reg_use(zc);
+            collector.reg_def(rd);
+        }
+        Inst::SmeLd1wM { rt, rn, zmask } => {
+            collector.reg_use(rn);
+            collector.reg_use(zmask);
+            collector.reg_def(rt);
+        }
+        Inst::SmeSt1wM { rn, rt, zmask } => {
+            collector.reg_use(rn);
+            collector.reg_use(rt);
+            collector.reg_use(zmask);
+        }
+        Inst::SmeUnZ32 { zd, zn, .. } => {
+            collector.reg_use(zn);
+            collector.reg_def(zd);
+        }
+        Inst::SmeBinMZ32 { zd, za, zm, .. } => {
+            collector.reg_use(za);
+            collector.reg_reuse_def(zd, 0);
+            collector.reg_use(zm);
+        }
+        Inst::SmeFmlaZ32 { zd, zacc, zn, zm } => {
+            collector.reg_use(zacc);
+            collector.reg_reuse_def(zd, 0);
+            collector.reg_use(zn);
+            collector.reg_use(zm);
+        }
     }
 }
 
@@ -3159,6 +3199,58 @@ impl Inst {
             &Inst::Prfm { rn } => {
                 let rn = pretty_print_reg(rn);
                 format!("prfm pldl1keep, [{rn}]")
+            }
+            &Inst::SmeCmpZ32 { zd, zn, zm, cc } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("sme_cmp_z32.{cc} {zd}.s, {zn}.s, {zm}.s")
+            }
+            &Inst::SmeSelZ32 { zd, zc, za, zb } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zc = pretty_print_reg(zc);
+                let za = pretty_print_reg(za);
+                let zb = pretty_print_reg(zb);
+                format!("cmpne p1.s, p0/z, {zc}.s, #0; sel {zd}.s, p1, {za}.s, {zb}.s")
+            }
+            &Inst::SmeAnyZ32 { rd, zc } => {
+                let rd = pretty_print_reg(rd.to_reg());
+                let zc = pretty_print_reg(zc);
+                format!("cmpne p1.s, p0/z, {zc}.s, #0; ptest p0, p1.b; cset {rd}, ne")
+            }
+            &Inst::SmeLd1wM { rt, rn, zmask } => {
+                let rt = pretty_print_reg(rt.to_reg());
+                let rn = pretty_print_reg(rn);
+                let zmask = pretty_print_reg(zmask);
+                format!("cmpne p1.s, p0/z, {zmask}.s, #0; ld1w {{{rt}.s}}, p1/z, [{rn}]")
+            }
+            &Inst::SmeSt1wM { rn, rt, zmask } => {
+                let rn = pretty_print_reg(rn);
+                let rt = pretty_print_reg(rt);
+                let zmask = pretty_print_reg(zmask);
+                format!("cmpne p1.s, p0/z, {zmask}.s, #0; st1w {{{rt}.s}}, p1, [{rn}]")
+            }
+            &Inst::SmeUnZ32 { zd, zn, op } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zn = pretty_print_reg(zn);
+                let name = match op { 0 => "not", 1 => "neg", _ => "fneg" };
+                format!("{name} {zd}.s, p0/m, {zn}.s")
+            }
+            &Inst::SmeBinMZ32 { zd, zm, op, .. } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zm = pretty_print_reg(zm);
+                let name = match op {
+                    0 => "smin", 1 => "smax", 2 => "umin", 3 => "umax",
+                    4 => "fminnm", 5 => "fmaxnm", 6 => "lsl", 7 => "lsr",
+                    8 => "asr", _ => "bic",
+                };
+                format!("{name} {zd}.s, p0/m, {zd}.s, {zm}.s")
+            }
+            &Inst::SmeFmlaZ32 { zd, zn, zm, .. } => {
+                let zd = pretty_print_reg(zd.to_reg());
+                let zn = pretty_print_reg(zn);
+                let zm = pretty_print_reg(zm);
+                format!("fmla {zd}.s, p0/m, {zn}.s, {zm}.s")
             }
         }
     }
