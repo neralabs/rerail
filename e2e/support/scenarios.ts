@@ -520,7 +520,7 @@ interface RepositoryPlan {
 }
 
 /**
- * A check of a change two or more sessions' agents made (attribution `tie`), a minute after the last of them started,
+ * A check of a change two or more sessions' agents made (attribution `tie`), ten minutes after the last of them started,
  * of one violation of `ruleId`; its steer reaches the sessions in `steered` only.
  */
 interface SharedCheck {

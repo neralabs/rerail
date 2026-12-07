@@ -430,7 +430,7 @@ const nextCursorSchema = z.string().nullable().describe("Pass as `cursor` for th
  */
 const ruleActivitySchema = z.object({
   measured: z.boolean(),
-  violations: z.number().int().nonnegative().describe("Violations of the rule in range: one for each audit that recorded the rule broken at a place, as a session's `violationCount` and `violations_list` count them, so it is the length of the rule's list. Unattributed audits' are left out (unattributedViolations)."),
+  violations: z.number().int().nonnegative().describe("Violations of the rule in range: one for each audit that recorded the rule broken at a place, as a session's `violationCount` and `violations_list` count them, so it is the length of the rule's list less its unattributed rows. Unattributed audits' are left out (unattributedViolations)."),
   sessions: z.number().int().nonnegative(),
   lastSeenAt: z.number().int().nullable(),
   audits: z.number().int().nonnegative().describe("Distinct audits in range that compiled this rule, so a zero violation count over a positive number of audits is evidence rather than silence. Unattributed audits are left out."),

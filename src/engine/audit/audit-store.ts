@@ -322,8 +322,8 @@ export interface RepositoryAuditEntryPage {
 /**
  * What one rule's audits in a time range say about it; absent evidence is zeros, never a guess. A violation is one
  * audit's record of the rule broken at one place: each counts, as a session's row and `violations_list` count them, so
- * a rule's figure is its list's length (#1426). Unattributed audits (`AuditAttribution`) stay out of every figure but
- * `unattributedViolations`.
+ * a rule's figure is its list's length less its unattributed rows (#1426). Unattributed audits (`AuditAttribution`)
+ * stay out of every figure but `unattributedViolations`.
  */
 export interface RuleActivityTotals {
   violations: number;

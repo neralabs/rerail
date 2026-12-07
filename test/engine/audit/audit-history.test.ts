@@ -561,6 +561,41 @@ describe("derived audit history", () => {
     }
   });
 
+  // A session of one repository can claim a tie recorded in another. In one repository's figures, both the tie and
+  // the session are that repository's: delivered and declined count it where violations do, so neither exceeds them.
+  it("counts a tie another repository recorded in none of a claiming session's repository's figures", async () => {
+    const path = await temporaryDatabase();
+    const database = openRerailDatabase(path);
+    const store = new SqliteAuditStore(path);
+    const reader = new SqliteSessionReader(path);
+    const sessions = new SqliteSessionStore(path);
+    try {
+      openSessions(path);
+      audited(store, {
+        sessionId: "s3", mode: "steer", workspaceRoot: "/wb", attribution: "tie", claimants: [{ sessionId: "s1" }, { sessionId: "s3" }],
+      }, [flagged("rule-a", "a.ts")]);
+      for (const sessionId of ["s1", "s3"]) sessions.recordSteer({ host: "codex", sessionId, cwd: "/w" }, `${sessionId}-steer`, ["rule-a"]);
+      database.$client.prepare(`INSERT INTO steer_feedback (id, rule_id, session_id, repository_id, reason, rerail_version, recorded_at)
+        VALUES ('note', 'rule-a', 's1', ?, 'not this time', '0', ?)`).run(REPOSITORY_A, Date.now() + 1_000);
+
+      expect(store.ruleActivity(0, [REPOSITORY_A]).get("rule-a")).toBeUndefined();
+      expect(reader.deliveredByRule(0, [REPOSITORY_A])).toEqual(new Map());
+      expect(reader.declinedByRule(0, [REPOSITORY_A])).toEqual(new Map());
+      // Repository B's own figures count it once, delivered by B's session; A's session's note is A's.
+      expect(store.ruleActivity(0, [REPOSITORY_B]).get("rule-a")).toMatchObject({ violations: 1 });
+      expect(reader.deliveredByRule(0, [REPOSITORY_B])).toEqual(new Map([["rule-a", { delivered: 1, alsoDeclined: 0 }]]));
+      expect(reader.declinedByRule(0, [REPOSITORY_B])).toEqual(new Map());
+      // Unscoped, it is one violation, delivered and declined.
+      expect(reader.deliveredByRule(0)).toEqual(new Map([["rule-a", { delivered: 1, alsoDeclined: 1 }]]));
+      expect(reader.declinedByRule(0)).toEqual(new Map([["rule-a", 1]]));
+    } finally {
+      sessions.close();
+      reader.close();
+      store.close();
+      database.$client.close();
+    }
+  });
+
   it("records a tie under no session with a claimant row per tied agent, in each claimant's history, and a writer under its own session", async () => {
     const path = await temporaryDatabase();
     const database = openRerailDatabase(path);
