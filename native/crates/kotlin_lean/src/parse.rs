@@ -59,6 +59,7 @@ pub(crate) struct P<'a> {
     /// The parse's token cap and budget, checked as tokens are read and buffered.
     guard: Guard<'a>,
     prefix_depth: u16,
+    stmt_expr: bool,
     split_memo: std::collections::HashMap<usize, bool>,
 }
 
@@ -104,6 +105,7 @@ fn parse_into_guarded<Out>(src: &[u8], custom_guard: Option<Guard<'_>>, finish: 
                 kw_at: usize::MAX,
                 guard,
                 prefix_depth: 0,
+                stmt_expr: false,
                 split_memo: std::collections::HashMap::new(),
             };
             if let Err(r) = guard::run(|| p.source_file()).map_err(Refusal::Stopped)? {
@@ -804,7 +806,10 @@ impl<'a> P<'a> {
         if let Some(op) = self.assignment_ahead() {
             return self.assignment(op);
         }
-        self.expression()?;
+        let saved_se = std::mem::replace(&mut self.stmt_expr, true);
+        let r = self.expression();
+        self.stmt_expr = saved_se;
+        r?;
         Ok(())
     }
 
