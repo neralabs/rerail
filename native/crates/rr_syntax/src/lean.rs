@@ -1876,7 +1876,7 @@ impl<L: Layout> Parser<'_, L> {
                     self.arguments()?;
                     self.close();
                     return Ok(true);
-                } else if self.is_p_at(1, COLON) && !self.no_named {
+                } else if self.is_p_at(1, COLON) && !self.no_named && !aggregate_word {
                     self.open(Kind::NamedArgument);
                     self.bump_as(Kind::Identifier);
                     self.field(Field::Name);

@@ -128,6 +128,9 @@ pub struct Within {
     zero: OnceLock<(Vector<u32>, Vector<u32>)>,
     /// The rows' count and per column its distinct values and the sum of its postings' squares, from the tree.
     shape: OnceLock<Shape>,
+    /// Each document's rows, exact, from the same walk as `shape` (with it): a solvable axis's runs (`laid`) before its
+    /// solve is made, which the planner's asking how its rows lie must not make.
+    doc_rows: OnceLock<Vec<u32>>,
     len: AtomicUsize,
     /// An axis's set: a bit per dialect tag and kind slot (`tag * KIND_STRIDE + slot`), the bits the device's solve
     /// reads too; empty for the tree's containment.
@@ -192,6 +195,11 @@ fn nests(found: &[u32]) -> bool {
     found.iter().any(|&a| a != NONE && found[a as usize] != NONE)
 }
 
+/// A document's rows as a run's length: past 4 G rows a document, a run of a `Laid` holds no more.
+fn doc_count(rows: i64) -> u32 {
+    u32::try_from(rows).unwrap_or_else(|_| panic!("within: a document's {rows} rows"))
+}
+
 fn slot(row: usize) -> (usize, usize) {
     let x = row / BASE + 1;
     let k = (usize::BITS - 1 - x.leading_zeros()) as usize;
@@ -208,6 +216,7 @@ impl Within {
             all: OnceLock::new(),
             zero: OnceLock::new(),
             shape: OnceLock::new(),
+            doc_rows: OnceLock::new(),
             len: AtomicUsize::new(0),
             members: Vector::new(),
             kinds: Arc::from(Vec::new()),
@@ -1018,7 +1027,9 @@ impl Within {
                 return self.axis_shape(axis);
             }
             let (mut rows, mut nodes, mut ancestors, mut sq_inner) = (0i64, 0i64, 0i64, 0i64);
+            let mut per = Vec::with_capacity(self.batch.docs.len());
             for p in &self.batch.docs {
+                let before = rows;
                 for (l, _, depth) in p.places() {
                     // Span mode counts the node itself on both sides.
                     let own = i64::from(self.mode == Mode::Span);
@@ -1028,7 +1039,9 @@ impl Within {
                     ancestors += i64::from(s > 0);
                     sq_inner += d * d;
                 }
+                per.push(doc_count(rows - before));
             }
+            let _ = self.doc_rows.set(per);
             // The ancestor side is priced by its mean subtree size, as the planner prices `nearest`'s descent: the
             // size-weighted mean (the sum of squared subtree sizes over rows) is the subtree of a pair's ancestor,
             // which a document's root and its largest classes make about a thousand nodes, while the ancestors a
@@ -1045,9 +1058,17 @@ impl Within {
     /// rows per value are spread evenly where the tree does not give them.
     fn axis_shape(&self, axis: Axis) -> Shape {
         let mut c = AxisCounts::default();
+        let mut per = Vec::with_capacity(self.batch.docs.len());
         for doc in 0..self.batch.docs.len() {
-            c.add(self.axis_counts(doc));
+            let d = self.axis_counts(doc);
+            per.push(doc_count(match axis {
+                Axis::Nearest => d.covered,
+                Axis::Inside => d.below,
+                Axis::Has => d.above,
+            }));
+            c.add(d);
         }
+        let _ = self.doc_rows.set(per);
         let AxisCounts { members, covered, below, below_sq, above, above_sq, nodes } = c;
         let spread = |rows: i64, ndv: i64| rows * rows / ndv.max(1);
         match axis {
@@ -1185,6 +1206,14 @@ impl Source for Within {
     fn laid(&self) -> rerail_blocks::order::Laid {
         use rerail_blocks::order::{Laid, Order};
         let mut laid = Laid::no_rows();
+        // Unsolved, each document's rows counted from the tree (`doc_rows`): asking how they lie makes no solve.
+        if self.solvable() && self.solved.get().is_none() {
+            self.shape();
+            for &n in self.doc_rows.get().expect("shape counts each document's rows") {
+                laid.push(n, Order::on(0, &[]));
+            }
+            return laid;
+        }
         if self.solvable() {
             if self.solved.get().is_some() {
                 let (start, nodes) = (self.starts(), self.batch.nodes());
@@ -1434,6 +1463,82 @@ impl Source for Within {
                 got[j] = rows.get(r, c.min(1));
             }
             each(r as usize, &got[..columns.len()]);
+        }
+        true
+    }
+    /// Streams matching column values directly without materializing synthetic row IDs (`rows_at` / `Mutex` /
+    /// `chunks`): uses the batch's solve when already built (with `cursor.hint[0]`), and for `Mode::Tree` walks
+    /// `Projected::parent` / `Projected::size` directly with zero tape-reader opens, locks, or allocations.
+    /// Unsolved `Mode::Axis` / `Mode::Span` return `false` so repeated probes keep using `rows_at`'s per-node cache.
+    fn lookup_values_at(
+        &self,
+        column: usize,
+        value: i64,
+        columns: &[usize],
+        cursor: &mut super::super::ProbeCursor,
+        each: &mut dyn FnMut(&[i64]),
+    ) -> bool {
+        if column >= 2 || columns.len() > 2 {
+            return false;
+        }
+        let fast_solved_0 = column == 0 && self.reads_solved();
+        let fast_solved_1 = column == 1 && self.solved.get().is_some();
+        let fast_tree = self.mode == Mode::Tree;
+        if !fast_solved_0 && !fast_solved_1 && !fast_tree {
+            return false;
+        }
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        let Some((doc, local)) = self.batch.node(value, &mut cursor.hint[0]) else { return true };
+        let mut got = [0i64; 2];
+        let k = columns.len();
+        if fast_solved_0 {
+            let row = self.batch.nodes().at(doc) + local as usize;
+            let start = self.starts();
+            let rows = self.solved_rows();
+            for r in start[row]..start[row + 1] {
+                for (j, &c) in columns.iter().enumerate() {
+                    got[j] = rows.get(r, c.min(1));
+                }
+                let _caller = _kind.paused();
+                each(&got[..k]);
+            }
+            return true;
+        }
+        if fast_solved_1 {
+            let row = self.batch.nodes().at(doc) + local as usize;
+            let (starts, by_out) = self.by_outer();
+            let rows = self.solved_rows();
+            for &r in &by_out[starts[row] as usize..starts[row + 1] as usize] {
+                for (j, &c) in columns.iter().enumerate() {
+                    got[j] = if c >= 1 { value } else { rows.get(r, 0) };
+                }
+                let _caller = _kind.paused();
+                each(&got[..k]);
+            }
+            return true;
+        }
+        let p = &self.batch.docs[doc];
+        if column == 0 {
+            let mut up = p.parent(local as usize);
+            while up != NONE {
+                let other_id = p.global(up);
+                for (j, &c) in columns.iter().enumerate() {
+                    got[j] = if c == 0 { value } else { other_id };
+                }
+                let _caller = _kind.paused();
+                each(&got[..k]);
+                up = p.parent(up as usize);
+            }
+        } else {
+            let end = local + p.size(local as usize);
+            for other in local + 1..=end {
+                let other_id = p.global(other);
+                for (j, &c) in columns.iter().enumerate() {
+                    got[j] = if c == 0 { other_id } else { value };
+                }
+                let _caller = _kind.paused();
+                each(&got[..k]);
+            }
         }
         true
     }

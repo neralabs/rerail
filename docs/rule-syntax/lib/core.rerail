@@ -311,9 +311,8 @@
 // reaches is not all known.
 .decl reference_open(s: symbol) cross_file staged extensible  // as reference_edge
 // All three are rules, not inputs (decision 0483): a program that reads them includes python/references.rerail, which
-// derives the graph, or python/references_w.rerail, W's Rust graph (`RERAIL_REFERENCES`); both include
-// python/references-defs.rerail, which derives reference_def. Those files alone may add to them (`rr::DERIVED_BY`,
-// decision 0263's exception): another file is refused.
+// derives the graph and includes python/references-defs.rerail, which derives reference_def. Those files alone may add
+// to them (`rr::DERIVED_BY`, decision 0263's exception): another file is refused.
 // The program's `.references` setting (W's, decision 0483 R5), as facts its module states where it is lowered
 // (`rr::lower::findings::reference_setting_rows`, from the setting's JSON; stated empty without one), which
 // python/references.rerail says the meaning of. `extensible`, as option_item is: the program's facts reach the

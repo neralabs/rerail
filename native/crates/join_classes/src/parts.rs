@@ -383,7 +383,7 @@ mod tests {
         for e in std::fs::read_dir(crates.join("jc")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("jc_")) {
             dirs.push(e.path());
         }
-        let allowed = |dep: &str| dep.starts_with("rerail-jp-") || dep.starts_with("rerail-jc-") || ["rerail-join-site", "rerail-join-chunk", "rerail-blocks", "rerail-ukl-rust", "foldhash"].contains(&dep);
+        let allowed = |dep: &str| dep.starts_with("rerail-jp-") || dep.starts_with("rerail-jc-") || ["rerail-join-site", "rerail-join-chunk", "rerail-blocks", "rerail-reads", "rerail-ukl-rust", "foldhash"].contains(&dep);
         fn sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 let p = e.path();

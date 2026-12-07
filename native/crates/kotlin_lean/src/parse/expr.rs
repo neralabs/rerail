@@ -76,6 +76,7 @@ impl<'a> P<'a> {
 
     fn expr_in(&mut self, m: Mark, min: u8) -> R<()> {
         self.unary(m, min)?;
+        let mut wrapped = false;
         loop {
             let t = self.tok();
             if t.nl && self.ends() {
@@ -83,8 +84,14 @@ impl<'a> P<'a> {
             }
             // A generic call or navigation over what is read since `m` (an operand's, deferred to
             // here: see `postfix`).
-            if t.kind == T::Lt && min <= prec::COMPARISON && self.generic_suffix(m)? {
-                self.postfix(m, usize::MAX, true)?;
+            if t.kind == T::Lt && min <= prec::COMPARISON && self.generic_suffix(m, min == prec::COMPARISON)? {
+                self.postfix(m, usize::MAX, true, min == prec::COMPARISON)?;
+                if wrapped && {
+                    let t = self.tok();
+                    !(t.nl && self.ends()) && t.kind == T::Name && (t.tick || ident_word(t.word) || self.kw_name(t))
+                } {
+                    return self.refuse();
+                }
                 continue;
             }
             let (kind, p) = match t.kind {
@@ -108,6 +115,7 @@ impl<'a> P<'a> {
                 return Ok(());
             }
             let n = self.t.wrap(m, kind, f::NONE);
+            wrapped = true;
             match kind {
                 K::CheckExpression => {
                     if self.peek() == T::Bang {
@@ -118,6 +126,14 @@ impl<'a> P<'a> {
                         self.expr(p)?;
                     } else {
                         self.tk(K::TIs)?;
+                        if self.is_word(w::DYNAMIC) && self.kind_at(1) == T::Dot {
+                            self.tk(K::TDynamic)?;
+                            self.close(n);
+                            while self.peek() == T::Dot {
+                                self.navigation(m)?;
+                            }
+                            continue;
+                        }
                         if self.split_type(m, n)? {
                             continue;
                         }
@@ -137,12 +153,22 @@ impl<'a> P<'a> {
                     } else {
                         self.simple_identifier()?;
                     }
+                    // `a op@b`: `@` touching the infix name lexes as a `label` token (`op@`)
+                    // in tree-sitter-kotlin rather than infix operator + `@b` annotation.
+                    if self.peek() == T::At && self.tok().start == self.t.last_end {
+                        return self.refuse();
+                    }
                     self.expr(p)?;
                 }
                 _ => {
                     let k = punct(t.kind).expect("an operator");
                     self.tk(k)?;
                     self.expr(p)?;
+                    // Chained `<` comparisons (`a > b < c`, `a < b < c`) trigger tree-sitter-kotlin's
+                    // GLR `<` conflict and associate right-to-left there; refuse and fall back.
+                    if kind == K::ComparisonExpression && self.peek() == T::Lt && !(self.tok().nl && self.ends()) {
+                        return self.refuse();
+                    }
                 }
             }
             self.close(n);
@@ -186,7 +212,7 @@ impl<'a> P<'a> {
             }
             self.close(s);
             self.close(c);
-            self.postfix(m, usize::MAX, false)?;
+            self.postfix(m, usize::MAX, false, false)?;
         }
         Ok(true)
     }
@@ -292,13 +318,25 @@ impl<'a> P<'a> {
             T::PlusPlus | T::MinusMinus | T::Minus | T::Plus | T::Bang => {
                 let n = self.open(K::PrefixExpression);
                 self.tk(punct(t.kind).expect("an operator"))?;
-                self.expr(prec::PREFIX)?;
+                self.prefix_depth += 1;
+                let r = self.expr(prec::PREFIX);
+                let deep = self.prefix_depth >= 4;
+                self.prefix_depth -= 1;
+                r?;
                 self.close(n);
+                // Deep prefix chains before `<` (`+++...+++A<v`) hit tree-sitter-kotlin's GLR
+                // stack/version limit on `<` and keep `<` inside the prefix expression.
+                if deep && self.peek() == T::Lt {
+                    return self.refuse();
+                }
                 Ok(())
             }
             T::At => {
                 let n = self.open(K::PrefixExpression);
                 self.annotation_node()?;
+                if self.peek() == T::At || self.tok().nl {
+                    return self.refuse();
+                }
                 self.expr(0)?;
                 self.close(n);
                 Ok(())
@@ -319,7 +357,7 @@ impl<'a> P<'a> {
             }
             _ => {
                 self.primary()?;
-                self.postfix(m, usize::MAX, min <= prec::COMPARISON)
+                self.postfix(m, usize::MAX, min <= prec::COMPARISON, min == prec::COMPARISON)
             }
         }
     }
@@ -363,11 +401,12 @@ impl<'a> P<'a> {
 
     /// A call or navigation with type arguments (`<` next) over what is read since `m`, where the
     /// type arguments close before what such a suffix continues with: whether it was read.
-    fn generic_suffix(&mut self, m: Mark) -> R<bool> {
+    fn generic_suffix(&mut self, m: Mark, in_comparison: bool) -> R<bool> {
         let Some(e) = self.type_args_end(0) else { return Ok(false) };
         match self.kind_at(e) {
             T::LParen => self.call(m, true)?,
             T::LBrace if !self.no_lambda => self.call(m, true)?,
+            T::ColonColon if in_comparison => return Ok(false),
             T::Dot | T::QuestionDot | T::ColonColon => self.navigation(m)?,
             _ => return Ok(false),
         }
@@ -380,7 +419,7 @@ impl<'a> P<'a> {
     /// comparison, tree-sitter's GLR parse keeps the reading where `<` is a comparison's, the operand
     /// reduced first, and the type arguments end up over the whole operation
     /// (`a ?: f<T>()` is `call(elvis(a, f), <T>())`), its symbol the lower.
-    pub(super) fn postfix(&mut self, m: Mark, limit: usize, generic: bool) -> R<()> {
+    pub(super) fn postfix(&mut self, m: Mark, limit: usize, generic: bool, in_comparison: bool) -> R<()> {
         loop {
             if self.i >= limit {
                 return Ok(());
@@ -394,7 +433,7 @@ impl<'a> P<'a> {
                 T::LBrace if !self.no_lambda => self.call(m, false)?,
                 T::Name if !self.no_lambda && self.label_ahead() && self.kind_at(2) == T::LBrace => self.call(m, false)?,
                 T::Lt if generic => {
-                    if !self.generic_suffix(m)? {
+                    if !self.generic_suffix(m, in_comparison)? {
                         return Ok(());
                     }
                 }
@@ -562,10 +601,20 @@ impl<'a> P<'a> {
                 w::DATA if self.is_word_at(1, w::OBJECT) => self.object_literal(),
                 w::FUN => self.anonymous_function(),
                 w::SUSPEND if self.is_word_at(1, w::FUN) => self.anonymous_function(),
-                _ if self.kind_at(1) == T::ColonColon && ident_word(t.word) => self.callable_reference(),
+                _ if self.kind_at(1) == T::ColonColon && ident_word(t.word) => {
+                    if !self.is_word_at(2, w::CLASS) {
+                        return self.refuse();
+                    }
+                    self.callable_reference()
+                }
                 _ => self.simple_identifier().map(|_| ()),
             },
-            T::Name if self.kind_at(1) == T::ColonColon => self.callable_reference(),
+            T::Name if self.kind_at(1) == T::ColonColon => {
+                if !self.is_word_at(2, w::CLASS) {
+                    return self.refuse();
+                }
+                self.callable_reference()
+            }
             T::Name => self.simple_identifier().map(|_| ()),
             _ => self.refuse(),
         }
@@ -590,11 +639,19 @@ impl<'a> P<'a> {
             _ => K::BinLiteral,
         };
         let s = self.peek_at(1);
-        let suffix = if s.kind == T::Name && s.start == t.end && !s.tick {
-            match &self.src[s.start as usize..s.end as usize] {
-                b"L" => Some(true),
-                b"u" | b"U" | b"uL" | b"UL" => Some(false),
-                _ => return self.refuse(),
+        let suffix = if s.kind == T::Name && !s.tick {
+            if s.start == t.end {
+                match &self.src[s.start as usize..s.end as usize] {
+                    b"L" => Some(true),
+                    b"u" | b"U" | b"uL" | b"UL" => Some(false),
+                    _ => return self.refuse(),
+                }
+            } else if !s.nl && matches!(&self.src[s.start as usize..s.end as usize], b"L" | b"u" | b"U" | b"uL" | b"UL") {
+                // `long_literal` / `unsigned_literal` in tree-sitter-kotlin are plain `seq` (not
+                // `token.immediate`), so `0 u` / `0 L` with spaces parse as suffixed literals; refuse.
+                return self.refuse();
+            } else {
+                None
             }
         } else {
             None
@@ -955,6 +1012,8 @@ impl<'a> P<'a> {
                     self.tk(K::TAt)?;
                     self.leaf(K::TypeIdentifier, f::NONE)?;
                 }
+            } else if self.peek() == T::Lt {
+                return self.refuse();
             }
         }
         self.close(n);
@@ -1236,7 +1295,7 @@ impl<'a> P<'a> {
         let m = self.mark();
         self.primary()?;
         if call_end > 0 {
-            self.postfix(m, limit, true)?;
+            self.postfix(m, limit, true, false)?;
         }
         self.t.unmark(m);
         // The suffixes after it, flat.

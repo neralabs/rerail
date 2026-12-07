@@ -445,8 +445,9 @@ fn placed_parse(image: crate::code_rule_dsl::tape::TapeImage, grammar: &Arc<crat
     if !home.placed() || image.placed() {
         return Ok((Arc::new(home), image));
     }
-    let mut primary = TapeImage::from_home(home.clone(), grammar)?;
-    primary.source_digest = image.source_digest;
+    // The parse's own tape, copied: what its writer recorded goes with it, so its restore neither walks it nor hashes
+    // its source again (`TapeImage::writer_digest`), as the tape it copies is not.
+    let primary = TapeImage::from_home(home.clone(), grammar)?.written_as(&image);
     Ok((Arc::new(home), primary))
 }
 
@@ -576,12 +577,12 @@ fn build_in_wave_as(
         (Some(home), _) => {
             crate::code_rule_dsl::logic::profile::decision("input tape cache", || "hit".into());
             let _decode = crate::code_rule_dsl::logic::profile::span(|| "tape decode".into());
-            TapeImage::from_home(home, &grammar)?
+            TapeImage::from_home(home, &grammar)?.keyed_by(file.source(), digest)
         }
         (None, Some(stored)) => {
             crate::code_rule_dsl::logic::profile::decision("input tape cache", || "hit".into());
             let _decode = crate::code_rule_dsl::logic::profile::span(|| "tape decode".into());
-            queued_image(&stored, &grammar)?
+            queued_image(&stored, &grammar)?.keyed_by(file.source(), digest)
         }
         (None, None) => {
             crate::code_rule_dsl::logic::profile::decision("input tape cache", || "miss".into());
@@ -791,7 +792,7 @@ pub fn from_image(source: Arc<crate::code_rule_dsl::tape::Text>, grammar: &Arc<c
     image: crate::code_rule_dsl::tape::TapeImage, lines: Arc<LineTable>) -> Result<Facts, String> {
     let tag = tape_tag(grammar.dialect()).ok_or("the tape's dialect has no tape tag")?;
     let check = crate::code_rule_dsl::logic::profile::span(|| "tape check".into());
-    crate::code_rule_dsl::tape::validated::visit(&source, grammar, &image, &|| false, |_, _| {})?;
+    crate::code_rule_dsl::tape::validated::restorable(&source, grammar, &image, &|| false)?;
     drop(check);
     Ok(holding(Arc::new(crate::code_rule_dsl::tape::formats::DocTape::new(Arc::new(image), Arc::clone(&source))), source, grammar, tag, lines))
 }
@@ -934,6 +935,14 @@ impl<'a> FactsIn<'a> {
         }
         on_tape!(self, |t| t.table().len())
     }
+    /// Stable address of this tape's immutable `CodeTable` (shared across every file of the same language), for
+    /// caching per-code derived metadata once per language instead of per document.
+    pub fn code_table_key(&self) -> usize {
+        if self.tape.is_none() {
+            return 0;
+        }
+        on_tape!(self, |t| t.table() as *const _ as usize)
+    }
     /// Code `code`'s kind atom and field: what `kind` and `field` answer for a node of that code (the views' derived
     /// table of the tape's codes, decision 0353 step 4c).
     pub fn code_entry(&self, code: u32) -> (u32, u16) {
@@ -1038,6 +1047,47 @@ impl<'a> FactsIn<'a> {
     /// Streams `(tape_node, code, subtree_end, start, stop)` for every tape node in preorder using format 17's SIMD
     /// group reader (`Tape::preorder_kept`), dispatching the tape format once per document.
     pub fn preorder_kept_visit(&self, mut visit: impl FnMut(u32, u32, u32, u32, u32)) {
+        self.preorder_subtree_visit(0, visit);
+    }
+    /// Streams `(tape_node, code, subtree_end, start, stop)` in preorder for the subtree rooted at tape node `first`
+    /// using format 17's SIMD group reader (`Tape::preorder_kept`).
+    pub fn preorder_subtree_visit(&self, first: u32, mut visit: impl FnMut(u32, u32, u32, u32, u32)) {
+        if self.is_empty() {
+            return;
+        }
+        static EMPTY: std::sync::LazyLock<rerail_tape_format::tape::CodeBits> =
+            std::sync::LazyLock::new(|| rerail_tape_format::tape::CodeBits::new(0, |_| false));
+        let pass = &*EMPTY;
+        on_tape!(self, |t| {
+            for r in t.preorder_kept(first as usize, pass) {
+                visit(r.id, r.code, r.end, r.start, r.stop);
+            }
+        });
+    }
+    /// Whether this document has a backing tape and auxiliary `DocIndex`.
+    #[inline]
+    pub fn has_tape(&self) -> bool {
+        self.facts.tape.is_some()
+    }
+    /// Visits every tape node whose code is in the sorted slice `codes`, using `Tape::match_groups` (64 nodes per SIMD step).
+    pub fn match_codes_visit(&self, codes: &[u32], mut visit: impl FnMut(u32)) {
+        if self.is_empty() || codes.is_empty() {
+            return;
+        }
+        let set = rerail_tape_format::tape::CodeSet::Few(codes);
+        on_tape!(self, |t| {
+            t.match_groups(&set, |base, mut m| {
+                while m != 0 {
+                    let tz = m.trailing_zeros() as usize;
+                    visit((base + tz) as u32);
+                    m &= m - 1;
+                }
+            });
+        });
+    }
+    /// Visits every node in preorder using the tape's SIMD group reader, passing `(id, code, start, stop, parent)`
+    /// (`parent == NONE` at the root).
+    pub fn preorder_all_visit(&self, mut visit: impl FnMut(u32, u32, u32, u32, u32)) {
         if self.is_empty() {
             return;
         }
@@ -1046,7 +1096,7 @@ impl<'a> FactsIn<'a> {
         let pass = &*EMPTY;
         on_tape!(self, |t| {
             for r in t.preorder_kept(0, pass) {
-                visit(r.id, r.code, r.end, r.start, r.stop);
+                visit(r.id, r.code, r.start, r.stop, r.parent);
             }
         });
     }

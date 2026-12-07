@@ -14,8 +14,12 @@ experimental = ["setup-scripts"]
 # programs, or every authored rule file, end to end. A test that grows past 20 s joins here (the delta programs'
 # Rust of the CPU device made again, 25 s on this Mac, 2026-11-28).
 [profile.default]
+# The delta executor's device runs (rerail-delta-device): the abstraction design's path, no product crate's. Its
+# wave launches every operator at every position, ~1,350 launches an edit (R11: 690 s on the M1 Max); disabled
+# until the wave runs as a UglyCL drain (the "Wave as a drain" design page). The gate still runs them.
 default-filter = """not (
     binary(=git_revision_cli)
+  | package(rerail-delta-device)
   | test(/^code_rule_dsl::logic::convert::tests::(a_sample_of_the_replay_gives_the_recorded_findings|the_pack_holds_the_converters_run_over_every_authored_file|reference_tests::reference_edge_is_ws_reference_graph_on_the_fixtures)$/)
   | test(/^code_rule_dsl::logic::rr::tests::(dropping_unreached_clauses_prunes_to_the_same_program|lowering_is_idempotent|library_modules_link_to_the_lowering_of_them_together)/)
   | test(/^code_rule_dsl::logic::convert::tests::cost_shape_tests::/)

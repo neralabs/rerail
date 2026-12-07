@@ -93,12 +93,14 @@ native/crates/c_pp/src/tape.rs::LANG	stays	computed once from the engine's own c
 native/crates/class_exec/src/aot.rs::AOT_ENABLED	review	
 native/crates/class_exec/src/aot.rs::AOT_HITS	review	
 native/crates/class_exec/src/jit.rs::SHARED	review	
+native/crates/class_exec/src/ukl_cone.rs::SHARED	machine	compiled UKL cone kernel cache
 native/crates/context/src/lib.rs::MISSES	stays	the reads outside any run (decision 0442): the process's error report, as its stderr is (a read outside any run is no run's); never read by the engine
 native/crates/context/src/lib.rs::N	stays	the most threads of a machine's pool (RERAIL_THREADS, else the cores): the process's environment, read once; every machine of the process is the same machine
 native/crates/context/src/lib.rs::TESTS	stays	test builds only (`test-hooks`): the tests' shared object, for a test that models no caller
 native/crates/context/src/lib.rs::VALUE	review	
 native/crates/context/src/work.rs::ON	stays	the CPU sampler's (`rerail_prof::work`, wolfeel's 7a41fe4664): each thread's word of what it is doing, which a sampler on another thread reads with the thread's CPU clock: every thread's, so the process's, as the profile's tables are; off unless profiling
 native/crates/context/src/work.rs::SLOTS	stays	the CPU sampler's (`rerail_prof::work`, wolfeel's 7a41fe4664): each thread's word of what it is doing, which a sampler on another thread reads with the thread's CPU clock: every thread's, so the process's, as the profile's tables are; off unless profiling
+native/crates/corpus_memo/src/code_rule_dsl/logic/plan/corpus/memo_layer.rs::PENDING_WRITES	review	
 native/crates/corpus_memo/src/code_rule_dsl/logic/plan/corpus/owner.rs::CLAIMS	stays	the process's claims of its stores' lock files: a lock file is held by a process, as the OS keeps it
 native/crates/corpus_memo/src/code_rule_dsl/logic/plan/corpus/owner.rs::WAITING	stays	a lock, not a result
 native/crates/corpus_memo/src/lib.rs::LOAD	stays	code registered at load (an init-array entry: the crate's own test binary boots the program)
@@ -124,11 +126,14 @@ native/crates/delta_exec/src/cache.rs::CACHE_COMMIT	review
 native/crates/delta_exec/src/cache.rs::CACHE_OPEN	review	
 native/crates/delta_exec/src/cache.rs::ORDER	review	
 native/crates/delta_exec/src/chains.rs::CHAINS	review	
+native/crates/delta_exec/src/chains.rs::PLAN_LINES	review	
+native/crates/delta_exec/src/chains.rs::PLAN_ORDER	review	
 native/crates/delta_exec/src/drop.rs::DROP_PARTS	review	
 native/crates/delta_exec/src/files.rs::REGISTER	review	
 native/crates/delta_exec/src/heap_watch.rs::WATCH	review	
 native/crates/delta_exec/src/house.rs::HOUSE	review	
 native/crates/delta_exec/src/intern.rs::INTERN	review	
+native/crates/delta_exec/src/intern.rs::INTERN_MADE	review	
 native/crates/delta_exec/src/intern.rs::LANGUAGE	review	
 native/crates/delta_exec/src/k0.rs::DOCS_OF	review	
 native/crates/delta_exec/src/k0.rs::K0_PASS	review	
@@ -153,6 +158,7 @@ native/crates/delta_exec/src/wave.rs::FILTER	review
 native/crates/delta_exec/src/wave.rs::GATE	review	
 native/crates/delta_exec/src/wave.rs::HEAD	review	
 native/crates/delta_exec/src/wave.rs::JOIN	review	
+native/crates/delta_exec/src/wave.rs::MAP	review	
 native/crates/delta_exec/src/wave.rs::RETRACT	review	
 native/crates/delta_exec/src/wave.rs::SEED	review	
 native/crates/delta_exec/src/wave.rs::SEMI	review	
@@ -277,12 +283,6 @@ native/crates/lang_php/src/code_rule_dsl/scope/php_names.rs::BUILTINS	stays	comp
 native/crates/lang_php/src/code_rule_dsl/suppress/psalm.rs::STAR_LINE	stays	a regex of a literal
 native/crates/lang_python/src/code_rule_dsl/calls/summary/python/chains.rs::SHAPES	review	
 native/crates/lang_python/src/code_rule_dsl/facts/vtab/syntax/py_families.rs::STRINGS	stays	computed once from the engine's constants
-native/crates/lang_python/src/code_rule_dsl/facts/vtab/syntax/python_cones.rs::ALIASES_RUNS	review	
-native/crates/lang_python/src/code_rule_dsl/facts/vtab/syntax/python_cones.rs::REFS_OUT	review	
-native/crates/lang_python/src/code_rule_dsl/facts/vtab/syntax/python_cones.rs::REFS_RUNS	review	
-native/crates/lang_python/src/code_rule_dsl/facts/vtab/syntax/python_cones.rs::SCOPES_RUNS	review	
-native/crates/lang_python/src/code_rule_dsl/facts/vtab/syntax/python_links.rs::LINKS_RUNS	review	
-native/crates/lang_python/src/code_rule_dsl/facts/vtab/syntax/python_links.rs::READ_NAMES	review	
 native/crates/lang_python/src/code_rule_dsl/literal/annotation.rs::PYTHON	stays	the engine's own grammar
 native/crates/lang_python/src/code_rule_dsl/scope/python.rs::PYTHON	stays	computed once from the engine's own files
 native/crates/lang_python/src/code_rule_dsl/suppress/nosec.rs::NOSEC_COMMENT	stays	a regex of a literal
@@ -294,6 +294,8 @@ native/crates/lean_tapes/src/code_rule_dsl/tape/ecma_lean.rs::TSX	stays	code reg
 native/crates/lean_tapes/src/code_rule_dsl/tape/ecma_lean.rs::TYPESCRIPT	stays	code registered at load
 native/crates/lean_tapes/src/code_rule_dsl/tape/uglykl.rs::TABLE	stays	computed once from the engine's constants (the preprocessor tape's kinds and fields)
 native/crates/logic/src/code_rule_dsl/logic.rs::LOAD	stays	code registered at load
+native/crates/logic/src/code_rule_dsl/logic/plan/corpus/cone_vm.rs::COMPILED_CACHE	review	
+native/crates/logic/src/code_rule_dsl/logic/plan/corpus/cone_vm/exec.rs::CONE_VM_RUNS	review	
 native/crates/logic/src/code_rule_dsl/logic/plan/corpus/retain.rs::CHECK	review	
 native/crates/matcher/src/code_rule_dsl/matcher/format_args.rs::PREPARERS	stays	code registered at load
 native/crates/matcher/src/code_rule_dsl/matcher/gap.rs::GAPS_MADE	stays	a test's counter (test-hooks)
@@ -305,6 +307,7 @@ native/crates/metal/src/pp_arena.rs::SOURCE	stays	the engine's own UKL, put toge
 native/crates/metal/src/pp_arena.rs::T	stays	computed once from the process's device (a group's threads: the GPU's, or the CPU's 32)
 native/crates/metal/src/pp_expand.rs::RUNS	stays	an id counter: append-only, a command's number (`Expanded::run`: a batch's units ran in one)
 native/crates/observe/src/content_store/observe.rs::JOURNAL	stays	exists only in a test build (cfg test-hooks): a test's observation of the process, never in a product build (a test process's choice of the journal; a run's is its setting)
+native/crates/observe/src/content_store/observe.rs::OWN_FILES_COUNT	review	
 native/crates/observe/src/git_access/opener.rs::ASSUME_ANOTHER_OWNER	stays	a test hook (test-hooks), set in a test's own child process
 native/crates/observe/src/git_access/pool.rs::ROOTS	stays	this process's threads stuck opening a root, by path: a thread blocked in the OS cannot be ended, so a later open of the root fails at once rather than strand another; no caller's data, and the threads are the process's whoever asked
 native/crates/observe/src/git_access/setup.rs::INSTALLED	stays	the Git setup the host installs once (code registered at load)
@@ -393,6 +396,7 @@ native/crates/rr_parser/src/lib.rs::PARSER	stays	the compiled parser of the engi
 native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/base.rs::OFF	stays	a hook registered once
 native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/base.rs::PATH	stays	the default store's path, from the process's working directory (itself the process's), or a test process's tape cache
 native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/base.rs::RUNNER	stays	code registered at load (a slot a crate above fills: rerail-registry)
+native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/reuse.rs::LAST_CHANGED_LEAF	review	
 native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/switches.rs::CHANGED	stays	guards the process's environment variables, which the OS keeps per process (a test's switches)
 native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/switches.rs::STATE	stays	guards the process's environment variables, which the OS keeps per process (a test's switches)
 native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/world.rs::MODULE_RESOLVER	review	
@@ -550,6 +554,7 @@ native/crates/tests_scope/src/lib.rs::LOAD	stays	code registered at load (an ini
 native/crates/tests_sql/src/lib.rs::GLOBAL	stays	the allocator (code registered at load): the engine's (`native/src/lib.rs`), declared by the test binary
 native/crates/tests_sql/src/lib.rs::LOAD	stays	code registered at load (an init-array entry: the test binary boots the program)
 native/crates/tests_tape/src/code_rule_dsl/tape/libfuzzer.rs::CAMPAIGN	review	
+native/crates/tests_tape/src/code_rule_dsl/tape/mapped_fuzz.rs::FIX	stays	immutable baseline tapes and JIT function pointers for the libFuzzer C entrypoint (no caller-supplied context)
 native/crates/tests_tape/src/lib.rs::GLOBAL	stays	the allocator (code registered at load): the engine's (`native/src/lib.rs`), declared by the test binary
 native/crates/tests_tape/src/lib.rs::LOAD	stays	code registered at load (an init-array entry: the test binary boots the program)
 native/crates/tests_transducer/src/lib.rs::GLOBAL	stays	the allocator (code registered at load): the engine's (`native/src/lib.rs`), declared by the test binary
@@ -569,9 +574,48 @@ native/crates/typing/src/lib.rs::LOAD	stays	code registered at load (an init-arr
 native/crates/uglycl/src/lib.rs::LANG	stays	computed once from the grammar's constants
 native/crates/ukl_label/src/paths.rs::AT	review	
 native/crates/ukl_label/src/paths.rs::PCS	review	
+native/crates/ukl_lanes/src/matrix/amx.rs::UPPER_TRI_F32	stays	constant AMX upper-triangular mask
+native/crates/ukl_lanes/src/matrix/mod.rs::CACHED	machine	CPU matrix ISA feature probe
+native/crates/ukl_lanes/src/sve2/mod.rs::CACHED	machine	CPU SVE2 ISA feature probe
+native/crates/ukl_rust/src/delta/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_avx2/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_avx2/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_avx512/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_avx512/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_sve2/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_sve2/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_wasm/wave_wave_map_count.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/delta_wasm/wave_wave_map_write.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest/bagRowsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest/getPartitionSplitsOrdinalBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest/getPartitionSplitsSubsetBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest/testFeatureBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest/updateBucketsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx2/bagRowsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx2/getPartitionSplitsOrdinalBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx2/getPartitionSplitsSubsetBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx2/testFeatureBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx2/updateBucketsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx512/bagRowsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx512/getPartitionSplitsOrdinalBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx512/getPartitionSplitsSubsetBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx512/testFeatureBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_avx512/updateBucketsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_neon_w16/bagRowsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_neon_w16/getPartitionSplitsOrdinalBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_neon_w16/getPartitionSplitsSubsetBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_neon_w16/testFeatureBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_neon_w16/updateBucketsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_sve2/bagRowsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_sve2/getPartitionSplitsOrdinalBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_sve2/getPartitionSplitsSubsetBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_sve2/testFeatureBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
+native/crates/ukl_rust/src/forest_sve2/updateBucketsBatchKernel.rs::DATA	stays	generated constant UKL kernel data table (aligned read-only byte array)
 native/crates/ukl_rust/src/stage_prof.rs::GLOBAL	run	the stage profile's file and tables (RERAIL_STAGE_PROF): a run's measurement
 native/crates/ukl_rust/src/stage_prof.rs::ON	stays	whether items tally (RERAIL_STAGE_TALLY): the process's environment, read once
-native/crates/ukl_vec/src/cl.rs::ON	review	
+native/crates/ukl_vec/src/cl.rs::MAX_BITS	machine	CPU AVX2/AVX-512 SIMD width probe
+native/crates/ukl_vec/src/cl.rs::SVL	machine	CPU SME2 streaming vector length probe
 native/crates/ukl_vec/src/lib.rs::BASE	review	
 native/crates/ukl_vec/src/lib_rs.rs::LIBS	review	
 native/crates/ukl_vec/src/vector.rs::V	stays	computed once from the environment (a debugging trace's variable)

@@ -98,10 +98,11 @@ pub fn init(block: &Block, cap: usize) {
 /// Records an entry's place in the journal's table.
 fn record(journal: &Block, loc: EntryLoc) {
     let root: &JournalRoot = journal.root();
+    let entries = root.entries.as_slice_in(journal.extent_bytes());
     let i = root.n.fetch_add(1, AcqRel) as usize;
-    assert!(i < root.entries.len(), "journal entries past its capacity");
+    assert!(i < entries.len(), "journal entries past its capacity");
     // SAFETY: the slot was just claimed: nothing reads it before this one write.
-    unsafe { *(root.entries.as_ptr().add(i) as *mut EntryLoc) = loc };
+    unsafe { *(entries.as_ptr().add(i) as *mut EntryLoc) = loc };
 }
 
 /// Room for one entry of `len` bytes in a journal block (`init`) at `align`, its place recorded under `key` and
@@ -125,7 +126,9 @@ pub fn reserve_for(cap: usize, lens: impl Iterator<Item = usize>, align: usize) 
 
 pub fn entries(b: &Block) -> &[EntryLoc] {
     let r: &JournalRoot = b.root();
-    &r.entries.as_slice()[..r.n.load(Acquire) as usize]
+    let entries = r.entries.as_slice_in(b.extent_bytes());
+    let n = (r.n.load(Acquire) as usize).min(entries.len());
+    &entries[..n]
 }
 
 pub fn open(path: &Path) -> Result<Frozen, String> {

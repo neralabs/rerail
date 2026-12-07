@@ -29,7 +29,7 @@ def load_regressions(path=REGRESSIONS_PATH):
     entries = []
     if not path.is_file():
         return entries
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").split("\n"):
         line = line.strip()
         if not line or line.startswith("#"):
             continue

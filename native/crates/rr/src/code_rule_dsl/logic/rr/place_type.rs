@@ -134,6 +134,24 @@ fn core_decls() -> &'static BTreeMap<String, Vec<String>> {
     &DECLS
 }
 
+/// Layered column-type lookup: `core_decls()` overrides for non-`own` relations, else module's own decls, else `given`.
+struct Decls<'a> {
+    own_decls: &'a BTreeMap<String, Vec<String>>,
+    given: &'a BTreeMap<String, Vec<String>>,
+    own: &'a BTreeSet<String>,
+}
+
+impl<'a> Decls<'a> {
+    fn get(&self, rel: &str) -> Option<&[String]> {
+        if !self.own.contains(rel)
+            && let Some(core) = core_decls().get(rel)
+        {
+            return Some(core.as_slice());
+        }
+        self.own_decls.get(rel).or_else(|| self.given.get(rel)).map(Vec::as_slice)
+    }
+}
+
 /// Each variable's place types in one clause, as its columns, its regexes and its equalities give them.
 struct Seen<'f, F: Reads> {
     f: &'f F,
@@ -159,7 +177,7 @@ impl<F: Reads> Seen<'_, F> {
     }
     /// A head's columns (`head`) or a body atom's: a `place` column takes any place in a head, and gives a `place`,
     /// which is no other type, in a body.
-    fn args(&mut self, cols: Option<&Vec<String>>, args: &[At], head: bool) {
+    fn args(&mut self, cols: Option<&[String]>, args: &[At], head: bool) {
         for (i, a) in args.iter().enumerate() {
             if let (Some(v), Some(t)) = (self.var(a), cols.and_then(|c| c.get(i)))
                 && !(head && canonical_place(t) == "place")
@@ -168,7 +186,7 @@ impl<F: Reads> Seen<'_, F> {
             }
         }
     }
-    fn lits(&mut self, decls: &BTreeMap<String, Vec<String>>, lits: Vec<LitAt>, line: usize) -> Result<(), Error> {
+    fn lits(&mut self, decls: &Decls<'_>, lits: Vec<LitAt>, line: usize) -> Result<(), Error> {
         let mut stack = lits;
         while let Some(l) = stack.pop() {
             let written = self.f.written_rel(&l);
@@ -195,7 +213,7 @@ impl<F: Reads> Seen<'_, F> {
         }
         Ok(())
     }
-    fn atom(&mut self, decls: &BTreeMap<String, Vec<String>>, written: &str, rel: &str, args: &[At], line: usize) -> Result<(), Error> {
+    fn atom(&mut self, decls: &Decls<'_>, written: &str, rel: &str, args: &[At], line: usize) -> Result<(), Error> {
         if let Some((_, names)) = ENGINE_ONLY.iter().find(|(r, _)| *r == written).filter(|_| !self.own.contains(written)) {
             return Err(Error::Syntax(format!("line {line}: `{written}` is the engine's read of a node or a span alike: read {names} (decision 0724 §4)")));
         }
@@ -290,7 +308,7 @@ fn text_matches<F: Reads>(f: &F, lits: Vec<LitAt>, out: &mut Vec<(String, Vec<St
 /// `check`, with the column types `given` declares besides the statements' own (a module's includes'): an error at
 /// the first variable of two place types, and at the first engine read a rule reads by its own name.
 pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<String>>) -> Result<(), Error> {
-    let mut decls: BTreeMap<String, Vec<String>> = given.clone();
+    let mut own_decls: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut own = BTreeSet::new();
     for s in statements.iter() {
         let (t, n) = s.tape();
@@ -305,14 +323,10 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
             if ENGINE_ONLY.iter().any(|(r, _)| *r == name) || core_decls().get(&name).is_some_and(|core| core.len() != cols.len()) {
                 own.insert(name.clone());
             }
-            decls.insert(name, cols.into_iter().map(|(_, t)| t).collect());
+            own_decls.insert(name, cols.into_iter().map(|(_, t)| t).collect());
         }
     }
-    // core's own relations are read as core types them for a rule (its engine reads' `place` as a node's), whatever
-    // a program that includes or repeats their declarations wrote.
-    for (rel, cols) in core_decls().iter().filter(|(rel, _)| !own.contains(*rel)) {
-        decls.insert(rel.clone(), cols.clone());
-    }
+    let decls = Decls { own_decls: &own_decls, given, own: &own };
     for s in statements.iter().filter(|s| s.what() == Some(S::Clause)) {
         let (f, n) = (s.file().as_ref(), s.node());
         let line = s.line();
@@ -362,7 +376,7 @@ fn conjunctions<F: Reads>(f: &F, body: Vec<LitAt>) -> Vec<Vec<LitAt>> {
 }
 
 /// One conjunction of clause `n`'s body checked: an error at its first variable of two place types.
-fn check_clause<F: Reads>(f: &F, n: u32, line: usize, decls: &BTreeMap<String, Vec<String>>, own: &BTreeSet<String>, body: Vec<LitAt>) -> Result<(), Error> {
+fn check_clause<F: Reads>(f: &F, n: u32, line: usize, decls: &Decls<'_>, own: &BTreeSet<String>, body: Vec<LitAt>) -> Result<(), Error> {
     {
         let mut seen = Seen { f, own, types: BTreeMap::new(), same: Vec::new() };
         for h in f.heads_at(n) {

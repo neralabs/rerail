@@ -60,23 +60,23 @@ own_at(p, q) :- class_def(c, q), docof(c, d), doc(d, p, _).
 .decl star_public(p: symbol, x: symbol)
 star_public(p, x) :- py_module_path(_, m, p), star_from(_, m, m2), exported(_, m2, x), public_name(m2, x), !has_all(_, m),
     !prefix("_", x).
+// resolved_k(k, q): k, `m.x` as a file spells it through an import, is module m's export x, which denotes q
+// (python/names' export_at). Computed once and reused by `res`, `asks_at`, and `reads_at`.
+.decl resolved_k(k: symbol, q: symbol) cross_file no_inline
+resolved_k(k, q) :- sym_at(_, _, k), split_dot(k, m, x), exports_of(m, x, q).
 // res(k, q): what k, a symbol as a file has it, denotes: itself; through an import, the definition the exports
 // follow it to (python/names' rule 1, export_at); a definition `c.a` of the run, c what k's prefix denotes (rule 3).
 .decl res(k: symbol, q: symbol) cross_file staged
 res(k, k) :- sym_at(_, _, k).
-res(k, r) :- sym_at(_, _, k), split_dot(k, m, x), exports_of(m, x, r).
+res(k, r) :- resolved_k(k, r).
 res(k, q) :- sym_at(_, _, k), split_dot(k, k0, a), res(k0, c), c != k0, defined_in(c, a, q).
 // defined_in(c, a, q): q, a definition of the run, is `c.a`: rule 3 reaches a definition by its prefix c, which
 // `defined` holds no column of; split once, each new `c` of a wave looks its definitions up (RR107). Read through
 // `defined(_, _, q), split_dot(q, c, a)`, each new row of `res` scanned every definition: 83 M rows for 11 on PostHog.
 .decl defined_in(c: symbol, a: symbol, q: symbol) cross_file
 defined_in(c, a, q) :- defined(_, _, q), split_dot(q, c, a).
-// resolved_k(k, q): k, `m.x` as a file spells it through an import, is module m's export x, which denotes q
-// (python/names' export_at).
-.decl resolved_k(k: symbol, q: symbol) cross_file
-resolved_k(k, q) :- sym_at(_, _, k), split_dot(k, m, x), exports_of(m, x, q).
 // exported_k(k): k, `m.x` as a file spells it through an import, is exported by module m (even if unresolved).
-.decl exported_k(k: symbol) cross_file
+.decl exported_k(k: symbol) cross_file no_inline
 exported_k(k) :- sym_at(_, _, k), split_dot(k, m, x), exported_of(m, x).
 
 // handed_any(q): a symbol a fact of may be handed on: one a node denotes, or a file's own definition.
@@ -85,15 +85,19 @@ handed_any(q) :- handed_sym(q).
 handed_any(q) :- own_def(_, _, q).
 
 // ---- handed on: the asks and their answers ---------------------------------------------------------------------------
-// asks_at(p, k), handed on as asked_at: the file's asks that denote a symbol a fact is handed on of, or resolve
-// through an export.
-.decl asks_at(p: symbol, k: symbol) cross_file
-asks_at(p, k) :- sym_at(_, p, k), res(k, q), handed_sym(q).
-asks_at(p, k) :- sym_at(_, p, k), resolved_k(k, _).
-asks_at(p, k) :- sym_at(_, p, k), exported_k(k).
 // denotes_k(k, q), handed on as denotes: an ask's symbols.
-.decl denotes_k(k: symbol, q: symbol) cross_file
+.decl denotes_k(k: symbol, q: symbol) cross_file no_inline
 denotes_k(k, q) :- res(k, q), handed_sym(q).
+// asked_key(k): distinct ask keys that denote a handed symbol, resolve through an export, or are exported by their
+// module, projected once before semi-joining against `sym_at`.
+.decl asked_key(k: symbol) cross_file no_inline
+asked_key(k) :- denotes_k(k, _).
+asked_key(k) :- resolved_k(k, _).
+asked_key(k) :- exported_k(k).
+// asks_at(p, k), handed on as asked_at: the file's asks that denote a symbol a fact is handed on of, resolve
+// through an export, or are exported by their module.
+.decl asks_at(p: symbol, k: symbol) cross_file
+asks_at(p, k) :- sym_at(_, p, k), asked_key(k).
 
 // ---- handed on: the facts, by symbol -------------------------------------------------------------------------------
 .decl h_class(q: symbol, m: symbol) cross_file

@@ -26,7 +26,7 @@ pub(crate) use sealed::Sealed;
 /// Address space a class's rows reserve (nothing resident until written; a relation block's, `rerail_blocks::long`'s
 /// reservation): 4 GiB, 256 MiB where there is no mapping.
 #[cfg(any(unix, windows))]
-const OUT_RESERVE: usize = 1 << 32;
+const OUT_RESERVE: usize = if rerail_blocks::BLOCKS_32BIT { rerail_blocks::MAX_BLOCK_BYTES } else { 1 << 32 };
 #[cfg(not(any(unix, windows)))]
 const OUT_RESERVE: usize = 256 << 20;
 
@@ -278,54 +278,24 @@ impl Sink for Out {
         }
     }
 }
-/// Lanes a vector of the key hash takes (`mix_lanes`).
-const MIX_LANES: usize = 8;
-
-/// Each of `h`'s hashes with its key's next value `vals` mixed in (`rerail_blocks::mix`), `MIX_LANES` keys a vector
-/// (`rerail_ukl_rust::lanes::key_mix`: 32-bit multiplies), the rest one at a time. A key's hash is its values mixed
-/// in turn into `rerail_blocks::SEED`, a value a pass over its keys.
+/// Each of `h`'s hashes with its key's next value `vals` mixed in (`rerail_blocks::mix`), via hardware-dispatched
+/// bulk SIMD (`rerail_ukl_rust::lanes::key_mix_*`: 512-bit SME2, 4x-unrolled NEON, AVX-512BW, or AVX2).
 /// `mix_lanes` of column `col` at rows `rows` (`h[i]` mixed with `col[rows[i]]`): a chunk's column read where it lies,
 /// through its live rows, a lane's values loaded from their rows.
 #[inline(never)]
 pub fn mix_lanes_at(h: &mut [u64], col: &[i64], rows: &[u16]) {
-    use rerail_ukl_rust::lanes::{V, key_mix};
-    let (h_chunks, h_rem) = h.as_chunks_mut::<MIX_LANES>();
-    let (r_chunks, r_rem) = rows.as_chunks::<MIX_LANES>();
-    for (h, r) in h_chunks.iter_mut().zip(r_chunks.iter()) {
-        let v: [u64; MIX_LANES] = core::array::from_fn(|i| col[r[i] as usize] as u64);
-        key_mix(V::<MIX_LANES>::from_slice(h), V::<MIX_LANES>::from_slice(&v)).copy_to_slice(h);
-    }
-    for (h, &r) in h_rem.iter_mut().zip(r_rem) {
-        *h = rerail_blocks::mix(*h, col[r as usize]);
-    }
+    rerail_ukl_rust::lanes::key_mix_at_u16_slice(h, col, rows);
 }
 
 /// `mix_lanes` of one value `v` for every row (a constant head term's).
 #[inline(never)]
 pub fn mix_lanes_const(h: &mut [u64], v: i64) {
-    use rerail_ukl_rust::lanes::{V, key_mix};
-    let vs = V::<MIX_LANES>::from_slice(&[v as u64; MIX_LANES]);
-    let (h_chunks, h_rem) = h.as_chunks_mut::<MIX_LANES>();
-    for h in h_chunks {
-        key_mix(V::<MIX_LANES>::from_slice(h), vs).copy_to_slice(h);
-    }
-    for h in h_rem {
-        *h = rerail_blocks::mix(*h, v);
-    }
+    rerail_ukl_rust::lanes::key_mix_const_slice(h, v);
 }
 
 #[inline(never)]
 pub fn mix_lanes(h: &mut [u64], vals: &[i64]) {
-    use rerail_ukl_rust::lanes::{V, key_mix};
-    let (h_chunks, h_rem) = h.as_chunks_mut::<MIX_LANES>();
-    let (v_chunks, v_rem) = vals.as_chunks::<MIX_LANES>();
-    for (h, v) in h_chunks.iter_mut().zip(v_chunks.iter()) {
-        let v: [u64; MIX_LANES] = core::array::from_fn(|i| v[i] as u64);
-        key_mix(V::<MIX_LANES>::from_slice(h), V::<MIX_LANES>::from_slice(&v)).copy_to_slice(h);
-    }
-    for (h, &v) in h_rem.iter_mut().zip(v_rem) {
-        *h = rerail_blocks::mix(*h, v);
-    }
+    rerail_ukl_rust::lanes::key_mix_slice(h, vals);
 }
 
 /// A key's value: a slot's, or a constant.

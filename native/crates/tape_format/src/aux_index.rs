@@ -377,9 +377,14 @@ pub fn place<T: Tape + ?Sized>(t: &T, aux: &AuxIndex, node: u32) -> u32 {
         (k, e) => (k * K, e),
     };
     let (mut c, mut i) = (from as usize, k);
-    while c != node as usize {
+    let target = (node as usize).min(t.len());
+    while c < target {
         i += u32::from(aux.named(t.code(c)));
-        c = t.subtree_end(c);
+        let next = t.subtree_end(c);
+        if next <= c {
+            break;
+        }
+        c = next;
     }
     i
 }
@@ -394,10 +399,15 @@ pub fn place_past_comments<T: Tape + ?Sized>(t: &T, aux: &AuxIndex, node: u32) -
         Some((k, e, q)) => (k * K - q, e),
     };
     let (mut c, mut i) = (from as usize, k);
-    while c != node as usize {
+    let target = (node as usize).min(t.len());
+    while c < target {
         let code = t.code(c);
         i += u32::from(aux.named(code) && !aux.comment(code));
-        c = t.subtree_end(c);
+        let next = t.subtree_end(c);
+        if next <= c {
+            break;
+        }
+        c = next;
     }
     i
 }

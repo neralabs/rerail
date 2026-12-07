@@ -111,7 +111,9 @@ fn key(given: &super::Texts<'_>, added: &super::added::Added, root: &Path, optio
     h.update(format!("\0{typing:?}\0").as_bytes());
     // A phase's run is a function of the facts handed down to it (its files, for phase 1), which no consulted file
     // names: the same program over other files is another run.
-    h.update(super::phases::handed_down_text().as_bytes());
+    if let Some(d) = super::phases::handed_down_digest() {
+        h.update(d);
+    }
     h.update([0]);
     h.update(crate::code_rule_dsl::build_ids::engine().as_bytes());
     // The node id scheme byte, 0 since ids are never by definition: keys made before stay valid.
@@ -136,7 +138,7 @@ fn key_parts(programs: &[&str], root: &Path, options: &serde_json::Value, typing
         short(root.to_string_lossy().as_bytes()),
         root.display(),
         short(format!("{typing:?}").as_bytes()),
-        short(super::phases::handed_down_text().as_bytes()),
+        super::phases::handed_down_digest().map_or_else(|| short(&[]), |d| rerail_prof::code_rule_dsl::prof::lower_hex(&d[..3])),
         short(&switches()),
         options.to_string().chars().take(300).collect::<String>()
     )
@@ -285,6 +287,10 @@ pub fn decode_consulted(bytes: &[u8]) -> Option<Vec<(String, String, String)>> {
     Some(std::iter::from_fn(|| Some((it.next()?, it.next()?, it.next()?))).collect())
 }
 
+/// Last leaf `(root, rel_path)` observed changed by `applied()`, used purely as a check-order hint so nested phase
+/// frames (`py_names`) check the already-known changed leaf first and miss immediately.
+static LAST_CHANGED_LEAF: std::sync::Mutex<Option<(std::path::PathBuf, String)>> = std::sync::Mutex::new(None);
+
 /// The outputs a run wrote, as one file: a base of the relations `names` of the stack in `out` (decision 0239).
 fn outputs_of<'a>(out: &Path, names: impl Iterator<Item = &'a str>) -> Vec<(String, Vec<u8>)> {
     crate::code_rule_dsl::logic::plan::output::base_of(out, names).map(|bytes| vec![(crate::code_rule_dsl::logic::plan::output::FILE.to_owned(), bytes)]).unwrap_or_default()
@@ -312,6 +318,10 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
         miss(&format!("no frame under the run's key {} (programs {}; {})", &crate::content_store::observe::hex(key)[..12], programs.len(), key_parts(programs, root, options, typing)));
         return Ok(None);
     };
+    let kept_layers = kept.layers;
+    if super::phases::in_phase() && !kept_layers.is_empty() {
+        super::phases::block_capture_set_prior_layers(kept_layers.clone());
+    }
     let _s = crate::code_rule_dsl::logic::profile::span(|| "the run's frame, its leaves checked".into());
     let plans = kept.plans;
     let image_size = kept.size;
@@ -340,10 +350,28 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
         .map(|(i, _)| i)
         .collect();
     if !to_digest.is_empty() {
+        // Pure check-order hint: if an earlier frame check in this process already observed a changed leaf under
+        // `root`, check that single leaf first so a phase frame (`py_names`) misses in <1 ms instead of formatting
+        // 30k hex digests again. Exactness is unchanged: any differing leaf is an exact miss, and if the hint leaf
+        // matches we fall through to check every leaf in `to_digest`.
+        if let Some(hint) = LAST_CHANGED_LEAF.lock().ok().and_then(|g| g.clone())
+            && hint.0 == root
+            && let Some(&i) = to_digest.iter().find(|&&i| check_docs[i].1 == hint.1)
+        {
+            let now = super::world::bytes_digest(&root.join(&check_docs[i].1));
+            if now.as_str() != check_docs[i].2.as_str() {
+                let c = check_docs[i];
+                miss(&format!("{} {} changed", c.0, c.1));
+                return Ok(None);
+            }
+        }
         let paths: Vec<std::path::PathBuf> = to_digest.iter().map(|&i| root.join(&check_docs[i].1)).collect();
         let now = super::world::bytes_digests(&paths);
         if let Some((i, _)) = to_digest.iter().copied().zip(&now).find(|(i, d)| d.as_str() != check_docs[*i].2.as_str()) {
             let c = check_docs[i];
+            if let Ok(mut g) = LAST_CHANGED_LEAF.lock() {
+                *g = Some((root.to_path_buf(), c.1.clone()));
+            }
             miss(&format!("{} {} changed", c.0, c.1));
             return Ok(None);
         }
@@ -372,6 +400,40 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
         miss("the recorded run's manifests are gone, or its owner may no longer publish");
         return Ok(None);
     }
+    // Open any phase exports persisted as committed `blocks::layer::Layer` `.blk` files (Option A): check
+    // `Atoms::reads_in_place(atoms_max)` (decision 0456 / 0170) and mmap in place; fall back to miss on fork or error.
+    let mut loaded_layers: Vec<(String, super::memo::BlockExport)> = Vec::new();
+    if !kept_layers.is_empty() {
+        if !super::phases::block_capture_active() {
+            miss("frame holds Layer blocks while block handoff is off");
+            return Ok(None);
+        }
+        let Some(store_ref) = store.as_deref() else {
+            miss("frame holds Layer blocks with no store");
+            return Ok(None);
+        };
+        let atoms = store_ref.atoms_handle();
+        let dir = super::frame::layers_dir(store_ref);
+        for lr in &kept_layers {
+            if lr.atoms_max > 0 && atoms.reads_in_place(i64::from(lr.atoms_max)).ok() != Some(true) {
+                miss(&format!("layer {} atoms past fork (0170)", lr.export));
+                return Ok(None);
+            }
+            let Some(domains) = super::frame::decode_domains(&lr.domains) else {
+                miss(&format!("layer {} invalid domains", lr.export));
+                return Ok(None);
+            };
+            let Ok(lb) = crate::code_rule_dsl::facts::layer_source::LayerBlock::open(&dir.join(&lr.file)) else {
+                miss(&format!("layer {} block missing or invalid", lr.export));
+                return Ok(None);
+            };
+            if lb.state_digest() != lr.state_digest {
+                miss(&format!("layer {} state_digest mismatch", lr.export));
+                return Ok(None);
+            }
+            loaded_layers.push((lr.export.clone(), super::memo::BlockExport::from_layer(lb, domains, true, Some((0, 0)))));
+        }
+    }
     let Some(bytes) = store.as_deref().and_then(|store| { let _s = crate::code_rule_dsl::logic::profile::span(|| "the run's frame, image read".into()); super::frame::get_image(store, key, image_size) }) else {
         miss("the frame's image does not read");
         return Ok(None);
@@ -386,9 +448,15 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
     } else {
         crate::code_rule_dsl::logic::plan::output::replace(out, &[bytes]).map_err(|e| Error::Plan(format!("{name}: {e}")))?;
     }
-    let image = crate::code_rule_dsl::logic::plan::output::Image::one(bytes).map_err(|e| Error::Plan(format!("{name}: {e}")))?;
-    for rel in image.names() {
-        report.rows.insert(rel.to_owned(), image.rel(rel).expect("named").rows);
+    if !bytes.is_empty() {
+        let image = crate::code_rule_dsl::logic::plan::output::Image::one(bytes).map_err(|e| Error::Plan(format!("{name}: {e}")))?;
+        for rel in image.names() {
+            report.rows.insert(rel.to_owned(), image.rel(rel).expect("named").rows);
+        }
+    }
+    for (export, block) in loaded_layers {
+        report.rows.insert(export.clone(), block.row_count());
+        super::phases::block_capture_put_export(export, block);
     }
     let now = super::thread_usage();
     report.phases.push(("the run's frame: every read as it was, outputs kept", now.0 - checking.0, now.1 - checking.1, super::usage().2, 0));
@@ -503,9 +571,60 @@ pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path,
         eprintln!("rerail: the run's frame: kept under {} ({} leaves)", &crate::content_store::observe::hex(key)[..12], reads.len());
     }
     if super::phases::in_phase() {
-        super::frame::put_async(store, *key, super::frame::Frame { reads, plans: report.plans.clone(), summary, image: image.into_owned().into(), then: None });
+        let blocks = super::phases::block_capture_snapshot();
+        if !blocks.is_empty() {
+            if std::env::var("RERAIL_PHASE_BLOCK_FRAME").ok().as_deref() == Some("skip") {
+                return Ok(());
+            }
+            let base_image = image.into_owned();
+            let prior = super::phases::block_capture_prior_layers();
+            let layers_dir = super::frame::layers_dir(&store);
+            let key_hex = crate::content_store::observe::hex(key)[..12].to_owned();
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0u128, |d| d.as_nanos());
+            super::frame::put_async_with(
+                store,
+                *key,
+                reads,
+                report.plans.clone(),
+                summary,
+                Box::new(move || {
+                    let mut refs: Vec<super::frame::LayerRef> = Vec::with_capacity(blocks.len());
+                    for (export, block) in &blocks {
+                        let domains_str = super::frame::encode_domains(&block.domains);
+                        // Unchanged export whose prior `.blk` Layer file still exists with matching row count:
+                        // reuse in place with ZERO disk write!
+                        if block.unchanged
+                            && let Some(prev) = prior.get(export)
+                            && prev.domains == domains_str
+                            && let Ok(existing) = crate::code_rule_dsl::facts::layer_source::LayerBlock::open(&layers_dir.join(&prev.file))
+                            && existing.len() == block.row_count()
+                            && existing.state_digest() == prev.state_digest
+                        {
+                            refs.push(prev.clone());
+                            continue;
+                        }
+                        let file = format!("{key_hex}-{export}-{stamp:x}.blk");
+                        let path = layers_dir.join(&file);
+                        if let Ok((lb, max_atom)) = block.write_layer(&path) {
+                            refs.push(super::frame::LayerRef {
+                                export: export.clone(),
+                                file,
+                                domains: domains_str,
+                                atoms_max: max_atom.unwrap_or(0),
+                                state_digest: lb.state_digest(),
+                            });
+                        }
+                    }
+                    (base_image, refs)
+                }),
+            );
+        } else {
+            super::frame::put_async(store, *key, super::frame::Frame { reads, plans: report.plans.clone(), summary, image: image.into_owned().into(), layers: Vec::new(), then: None });
+        }
     } else {
-        super::frame::put(&store, key, &super::frame::Frame { reads, plans: report.plans.clone(), summary, image, then: None });
+        super::frame::put(&store, key, &super::frame::Frame { reads, plans: report.plans.clone(), summary, image, layers: Vec::new(), then: None });
     }
     Ok(())
 }

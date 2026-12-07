@@ -23,6 +23,9 @@ pub mod compute_kernel_metal;
 #[cfg(not(target_os = "macos"))]
 #[path = "mldb/builtin/cuda/compute_kernel_cuda.rs"]
 pub mod compute_kernel_cuda;
+#[cfg(not(target_os = "macos"))]
+#[path = "mldb/builtin/cuda/optix_rt.rs"]
+pub mod optix_rt;
 #[path = "mldb/builtin/cpu/compute_kernel_cpu.rs"]
 pub mod compute_kernel_cpu;
 #[path = "mldb/builtin/opencl/compute_kernel_opencl.rs"]
@@ -206,8 +209,10 @@ pub mod shared {
     fn open() -> Option<Shared> {
         objc::rc::autoreleasepool(|| {
             let device = metal::Device::system_default()?;
-            let queue = QueueRoot::Native(device.new_command_queue());
-            let waiting = QueueRoot::Native(device.new_command_queue());
+            // Metal's default command queue caps live command buffers at 64; raise the ceiling so concurrent
+            // worker threads and nested work-stealing waves never stall waiting for a queue slot.
+            let queue = QueueRoot::Native(device.new_command_queue_with_max_command_buffer_count(512));
+            let waiting = QueueRoot::Native(device.new_command_queue_with_max_command_buffer_count(512));
             Some(Shared { device: Device::Native(device), queue, waiting, statics: Default::default() })
         })
     }

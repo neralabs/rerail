@@ -769,7 +769,7 @@ impl ProgramPass for PushLocalJoins {
         };
         if let Some(p) = pushed {
             self.made = p.made;
-            write(w.derive()?, v, &p.round)?;
+            super::write_overlay(w.on()?, v, &p.round)?;
         }
         Ok(())
     }

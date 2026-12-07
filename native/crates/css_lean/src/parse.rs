@@ -1056,9 +1056,18 @@ impl<'a> P<'a> {
         let s = self.at;
         let n = self.open(K::Arguments, s);
         self.tok(kind, K::TLParen, 1)?;
-        if self.peek()? != b')' {
+        let first = self.peek()?;
+        if self.pending.iter().any(|p| p.2) {
+            // A `//` comment where a value may follow: a `plain_value` as long as it wins over it.
+            return self.refuse();
+        }
+        if first != b')' {
             loop {
                 let a = self.skip()?;
+                if self.pending.iter().any(|p| p.2) {
+                    // A `//` comment where a value may follow: a `plain_value` as long as it wins over it.
+                    return Err(Refusal::Parse(a as u32));
+                }
                 let c = self.byte(a);
                 // Both a selector's name and a value may start here: the lexer takes the longer
                 // token, a `plain_value` where it goes on past the name (`cr-button:hover`, `a.b`).
@@ -1072,14 +1081,30 @@ impl<'a> P<'a> {
                     || word.is_some_and(|e| self.byte(e) == b'(');
                 if values {
                     self.value()?;
-                    while !matches!(self.peek()?, b',' | b')') {
+                    loop {
+                        let next = self.peek()?;
+                        if self.pending.iter().any(|p| p.2) {
+                            return self.refuse();
+                        }
+                        if matches!(next, b',' | b')') {
+                            break;
+                        }
                         self.value()?;
                     }
                 } else {
                     self.selector()?;
                 }
-                if self.peek()? == b',' {
-                    self.tok(kind, K::TComma, 1)?;
+                let next = self.peek()?;
+                if self.pending.iter().any(|p| p.2) {
+                    return self.refuse();
+                }
+                if next == b',' {
+                    if values && kind == K::PseudoClassArguments {
+                        // Kept after a value in pseudo_class_arguments: the gap's state decides (just as in `call`).
+                        self.stored(K::TComma, 1)?;
+                    } else {
+                        self.tok(kind, K::TComma, 1)?;
+                    }
                     continue;
                 }
                 break;
@@ -1252,6 +1277,14 @@ impl<'a> P<'a> {
                 self.number(true)
             }
             _ => {
+                // `tree-sitter-css`'s `float_value` regex (`[+-]?\d*(\.\d+)?([eE][+-]?\d+)?`)
+                // matches bare exponents like `e1` / `E-2` with no leading digits.
+                if matches!(c, b'e' | b'E')
+                    && (self.byte(s + 1).is_ascii_digit()
+                        || (matches!(self.byte(s + 1), b'+' | b'-') && self.byte(s + 2).is_ascii_digit()))
+                {
+                    return Err(Refusal::Parse(s as u32));
+                }
                 let ie = self.identifier_end(s)?;
                 let pe = self.plain_value_end(s)?;
                 match (ie, pe) {
@@ -1275,10 +1308,18 @@ impl<'a> P<'a> {
         self.leaf(K::FunctionName, s, e);
         let a = self.open(K::Arguments, e);
         self.tok(K::Arguments, K::TLParen, 1)?;
-        if self.peek()? != b')' {
+        let first = self.peek()?;
+        if self.pending.iter().any(|p| p.2) {
+            return self.refuse();
+        }
+        if first != b')' {
             loop {
                 self.value()?;
-                match self.peek()? {
+                let next = self.peek()?;
+                if self.pending.iter().any(|p| p.2) {
+                    return self.refuse();
+                }
+                match next {
                     b',' => self.stored(K::TComma, 1)?, // kept after a value: the gap's state decides
                     b';' => self.tok(K::Arguments, K::TSemi, 1)?,
                     b')' => break,

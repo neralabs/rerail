@@ -3,18 +3,18 @@
 # which register through boot; root: the composition root and the engine; test: a test crate.
 # A new crate gets its line before every crate that depends on it. Kept by hand.
 rerail-tray	core
+rerail-simd	core
+rerail-ukl-lanes	core
 rerail-delta-core	core
-rerail-ukl-rows	core
-rerail-join-shapes	core
 rerail-join-chunk	core
 rerail-join-forms	core
 rerail-join-gen	core
-rerail-simd	core
-rerail-ukl-lanes	core
+rerail-jp-rowprog	core
+rerail-ukl-rows	core
+rerail-join-shapes	core
 rerail-reads	core
 rerail-ukl-rust	core
 rerail-jp-chain	core
-rerail-jp-rowprog	core
 rerail-tree-watch	core
 rerail-context	core
 rerail-device	core
@@ -29,8 +29,8 @@ rerail-join-site	core
 rerail-jp-scan	core
 rerail-jp-emit	core
 rerail-jp-keyed	core
-rerail-jp-text	core
 rerail-jp-agg	core
+rerail-jp-text	core
 rerail-jp-nodes	core
 rerail-jp-part	core
 rerail-jc-scan-1	core
@@ -45,17 +45,22 @@ rerail-jc-scan-keyed-7	core
 rerail-jc-scan-keyed-8	core
 rerail-jc-scan-keyed-agg-1	core
 rerail-jc-scan-keyed-nodes-1	core
-rerail-jc-scan-nodes-1	core
 rerail-jc-scan-keyed-text-1	core
 rerail-jc-scan-keyed-text-2	core
 rerail-jc-scan-keyed-text-3	core
 rerail-jc-scan-keyed-text-4	core
+rerail-jc-scan-keyed-text-5	core
+rerail-jc-scan-keyed-text-nodes-1	core
+rerail-jc-scan-nodes-1	core
 rerail-jc-scan-text-1	core
+rerail-jc-scan-text-2	core
+rerail-jc-scan-text-nodes-1	core
 rerail-jc	core
 rerail-simdjson	core
 rerail-clif	core
 rerail-json-lean	core
 rerail-tape-format	core
+rerail-tape-lab	test
 rerail-python-aot	core
 rerail-uglycl	core
 rerail-json-aot	core
@@ -94,6 +99,7 @@ rerail-forest	core
 rerail-accel	core
 rerail-accel-gpu	core
 rerail-join-classes	core
+rerail-class-lab	test
 rerail-prof	core
 rerail-slabs	core
 rerail-metal	core
@@ -162,8 +168,6 @@ rerail-prefilter	core
 rerail-boot	root
 rerail-engine	root
 rerail-join-lab	test
-rerail-class-lab	test
-rerail-tape-lab	test
 rerail-demand-catalog	test
 rerail-tests-demand	test
 rerail-tests-transducer	test

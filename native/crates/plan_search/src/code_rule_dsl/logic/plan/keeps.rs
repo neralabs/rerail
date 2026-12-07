@@ -121,9 +121,8 @@ pub fn choose(base: &Placed, model: &mut Model) -> Result<Option<(Vec<String>, P
     let Ok(strata) = super::super::program_image::analyses::strata(v, f.about) else { return Ok(None) };
     let sccs = crate::code_rule_dsl::logic::front::Components::of_names(strata.sccs.iter().map(|s| s.iter().map(|&r| v.rel_name(r))));
     let reasons = refusals(&f, base, n, &ids_of, &sccs);
-    // The rules as the planner reads them, rule `k` the program's rule `k`.
-    let bodies: Vec<Body<'_>> = (0..n).map(|k| base.body(k)).collect();
-    let bodies_of: BTreeMap<&str, Vec<&Body<'_>>> = ids_of.iter().map(|(rel, ks)| (*rel, ks.iter().map(|&k| &bodies[k]).collect())).collect();
+    // Lazily materialize `Body` only for rules actually priced or observed (avoids building ~10k `Body`s upfront).
+    let bodies: Vec<std::cell::OnceCell<Body<'_>>> = (0..n).map(|_| std::cell::OnceCell::new()).collect();
     let src = Read { base, bodies: &bodies, ids_of: &ids_of };
     // Readers: (rule index, body position) of each read of a relation.
     let mut readers: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
@@ -154,7 +153,7 @@ pub fn choose(base: &Placed, model: &mut Model) -> Result<Option<(Vec<String>, P
     // A candidate its inputs' counts bound under `SMALL` rows is small with nothing planned (`bounds`).
     let bounded = if only.is_none() { bounds(&f, base, n, model, &ids_of, &sccs) } else { BTreeMap::new() };
     let mut bounded_small: BTreeMap<&str, f64> = BTreeMap::new();
-    let reads_of = |k: usize| base.rule(k).body().filter_map(|l| l.atom()).map(rel_of).collect::<Vec<&str>>();
+    let reads_of = |k: usize| base.rule(k).body().filter_map(|l| l.atom()).map(rel_of);
     if only.is_none() {
         for (rel, ks) in &ids_of {
             if reasons.contains_key(*rel) || ks.len() > K || f.qualified(rel, "inline") || f.qualified(rel, "no_inline") {
@@ -219,8 +218,8 @@ pub fn choose(base: &Placed, model: &mut Model) -> Result<Option<(Vec<String>, P
         for (rel, p) in &by_estimates {
             let inlined = matches!(p, Priced::Weighed(v) if v.inline);
             let reads = readers.get(rel.as_str()).map_or(&[][..], |v| v.as_slice());
-            let stored_ran = !reads.is_empty() && reads.iter().all(|&(ri, _)| observed_rule(&bodies[ri], 1.0).is_some());
-            let copies_ran = reads.iter().all(|&(ri, _)| observed_copies(rel, &bodies[ri], 1.0).is_some());
+            let stored_ran = !reads.is_empty() && reads.iter().all(|&(ri, _)| observed_rule(src.body(ri), 1.0).is_some());
+            let copies_ran = reads.iter().all(|&(ri, _)| observed_copies(rel, src.body(ri), 1.0).is_some());
             if stored_ran && (inlined || copies_ran) {
                 again.insert(ids_of.get_key_value(rel.as_str()).map_or("", |(k, _)| *k));
             }
@@ -236,7 +235,7 @@ pub fn choose(base: &Placed, model: &mut Model) -> Result<Option<(Vec<String>, P
             .iter()
             .filter_map(|rel| {
                 let (rows, work, planned) = estimates.get(*rel).copied()?;
-                let build = bodies_of[rel].iter().map(|b| calibrated(f, model, b)).sum::<Option<f64>>().unwrap_or(work);
+                let build = ids_of[rel].iter().map(|&k| calibrated(f, model, src.body(k))).sum::<Option<f64>>().unwrap_or(work);
                 Some(((*rel).to_owned(), (observed_rows(rel, nodes).unwrap_or(rows), build, planned)))
             })
             .collect();
@@ -373,12 +372,19 @@ enum Priced {
     Weighed(Verdict),
 }
 
-/// The program's rules as the pricing reads them: its version, each rule's body by its index, and each relation's
-/// rules' indices.
-struct Read<'r, 'v> {
-    base: &'r Placed,
-    bodies: &'r [Body<'v>],
-    ids_of: &'r BTreeMap<&'r str, Vector<usize>>,
+/// The program's rules as the pricing reads them: its version, each rule's body lazily built on demand, and each
+/// relation's rules' indices.
+struct Read<'v> {
+    base: &'v Placed,
+    bodies: &'v [std::cell::OnceCell<Body<'v>>],
+    ids_of: &'v BTreeMap<&'v str, Vector<usize>>,
+}
+
+impl<'v> Read<'v> {
+    #[inline]
+    fn body(&self, k: usize) -> &Body<'v> {
+        self.bodies[k].get_or_init(|| self.base.body(k))
+    }
 }
 
 /// Prices every relation the choice may inline (`need`'s candidates), with the observations kept now (none while
@@ -386,7 +392,7 @@ struct Read<'r, 'v> {
 fn price_all(
     model: &Model,
     f: &Fields<'_>,
-    read: &Read<'_, '_>,
+    read: &Read<'_>,
     readers: &BTreeMap<&str, Vec<(usize, usize)>>,
     reasons: &BTreeMap<String, &'static str>,
     estimates: &BTreeMap<String, (f64, f64, f64)>,
@@ -401,6 +407,22 @@ fn price_all(
     // The columns' bounds (`rr_below_…` qualifiers), read once for every relation priced: each read parses every
     // qualifier's text.
     let below = inline::below(&read.base.v);
+    let mut scc_of: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (si, s) in sccs.iter().enumerate() {
+        for r in s {
+            scc_of.insert(r, si);
+        }
+    }
+    // Collect candidates that need unfolded copies priced, then unfold them all into one shared overlay of `base`
+    // instead of creating a fresh `Builder::on` + `Version::over_image` per candidate.
+    struct Pending<'a> {
+        rel: &'a str,
+        reads: &'a [(usize, usize)],
+        rows: f64,
+        work: f64,
+    }
+    let mut pending: Vec<Pending<'_>> = Vec::new();
+    let mut batches: Vec<(Vec<(RuleId, usize)>, Vec<RuleId>)> = Vec::new();
     for (rel, ks) in read.ids_of {
         let rel = *rel;
         if !need.contains(rel) || reasons.contains_key(rel) || ks.len() > K || f.qualified(rel, "inline") || f.qualified(rel, "no_inline") {
@@ -419,32 +441,48 @@ fn price_all(
             out.insert(rel.to_owned(), Priced::Small(rows, planned));
             continue;
         }
+        let read_ids: Vec<(RuleId, usize)> = reads.iter().map(|&(ri, i)| (read.base.id(ri), i)).collect();
+        batches.push((read_ids, defs));
+        pending.push(Pending { rel, reads: reads.as_slice(), rows, work });
+    }
+    if pending.is_empty() {
+        return out;
+    }
+    let Ok((cv, batch_results)) = inline::copies_batch(&read.base.v, &batches, &below) else {
+        for p in pending {
+            out.insert(p.rel.to_owned(), Priced::Unplanned);
+        }
+        return out;
+    };
+    for (p, res) in pending.into_iter().zip(batch_results) {
+        let rel = p.rel;
+        let reads = p.reads;
+        let (rows, work) = (p.rows, p.work);
+        let Ok(made) = res else {
+            out.insert(rel.to_owned(), Priced::Unplanned);
+            continue;
+        };
         // Each reader term priced: the reader as it is, and its copies together, each by its plan (`calibrated`)
         // and by what it did where it ran (the copies: what the rules unfolded from that reader did, `copied`).
         let mut own: Vec<(f64, Option<f64>)> = Vec::new();
         let mut inl: Vec<(f64, Option<f64>)> = Vec::new();
         let mut priced = true;
-        // Every reader's copies, an overlay of the program's version made for the pricing alone.
-        let Ok((cv, made)) = inline::copies(&read.base.v, &reads.iter().map(|&(ri, i)| (read.base.id(ri), i)).collect::<Vec<_>>(), &defs, &below) else {
-            out.insert(rel.to_owned(), Priced::Unplanned);
-            continue;
-        };
-        if let Some(x) = reads.iter().zip(&made).find_map(|(&(ri, i), made)| {
-            let copies: Vec<Body<'_>> = made.iter().map(|&id| Body::of(&cv, cv.rule(id).expect("a copy"))).collect();
-            key_lost(&read.bodies[ri], i, &copies)
-        }) {
+        let reader_copies: Vec<Vec<Body<'_>>> = made
+            .iter()
+            .map(|ids| ids.iter().map(|&id| Body::of(&cv, cv.rule(id).expect("a copy"))).collect())
+            .collect();
+        if let Some(x) = reads.iter().zip(&reader_copies).find_map(|(&(ri, i), copies)| key_lost(read.body(ri), i, copies)) {
             out.insert(rel.to_owned(), Priced::KeyLost(x));
             continue;
         }
-        for (&(ri, i), made) in reads.iter().zip(&made) {
-            let reader = &read.bodies[ri];
-            let copies: Vec<Body<'_>> = made.iter().map(|&id| Body::of(&cv, cv.rule(id).expect("a copy"))).collect();
+        for (&(ri, i), copies) in reads.iter().zip(&reader_copies) {
+            let reader = read.body(ri);
             // A reader in a recursion runs as its delta plans, one per recursive atom read first, over each wave's
             // new rows: priced so, each copy with the same atom first. Its whole plan may start from the inlined
             // relation's own inputs, which no delta plan can: `rr_cx_reach(d, f) :- rr_cx_reach(d, e),
             // rr_cx_edge(e, f)` priced whole joined `rr_cx_edge`'s imports and modules first, and inlining it looked
             // 7.8 M work cheaper; run, each new reach row scanned every document's module (277 s of calls_cx).
-            let scc = sccs.iter().find(|s| s.contains(reader.rel(reader.head())));
+            let scc = scc_of.get(reader.rel(reader.head())).map(|&si| &sccs[si]);
             let deltas: Vector<usize> = (0..reader.len())
                 .filter(|&k| k != i && reader.plain_atom(k).is_some_and(|a| !a.neg() && scc.is_some_and(|s| s.contains(reader.rel(a)))))
                 .collect();
@@ -456,10 +494,11 @@ fn price_all(
                     break;
                 };
                 own_est += o;
-                for copy in &copies {
+                let first_shown = first.map(|k| reader.show(k));
+                for copy in copies {
                     // The delta atom in the copy: the reader's literal, which unfolding leaves as it is.
-                    let at = match first {
-                        Some(k) => match (0..copy.len()).position(|j| copy.show(j) == reader.show(k)) {
+                    let at = match first_shown.as_deref() {
+                        Some(shown) => match (0..copy.len()).position(|j| copy.show(j) == shown) {
                             Some(at) => Some(at),
                             None => {
                                 priced = false;
@@ -485,7 +524,7 @@ fn price_all(
             continue;
         }
         // The build as `estimate` priced it (`calibrated`, before its rows were the planner's).
-        let build = (work, read.ids_of[rel].iter().map(|&k| observed_rule(&read.bodies[k], nodes)).sum::<Option<f64>>());
+        let build = (work, read.ids_of[rel].iter().map(|&k| observed_rule(read.body(k), nodes)).sum::<Option<f64>>());
         out.insert(rel.to_owned(), Priced::Weighed(weigh(&own, &inl, build, (rows, observed_rows(rel, nodes)))));
     }
     out
@@ -518,6 +557,7 @@ fn shown(rel: &str, v: &Verdict) -> String {
 pub fn key_lost(reader: &Body<'_>, i: usize, copies: &[Body<'_>]) -> Option<String> {
     let read: Vec<&str> = reader.args(i).iter().filter_map(|t| t.var()).map(|v| reader.var(v)).collect();
     let joined = |x: &str| (0..reader.len()).any(|j| j != i && reader.is_join(j) && reader.plain_atom(j).is_some_and(|a| !a.neg()) && reader.args(j).iter().any(|t| t.var().is_some_and(|v| reader.var(v) == x)));
+    let mut reader_shown: Option<Vec<String>> = None;
     copies.iter().find_map(|c| {
         (0..c.len()).find_map(|l| {
             let Lit::Cmp { l: a, op: CmpOp::Eq, r: b } = c.view(l) else { return None };
@@ -526,9 +566,13 @@ pub fn key_lost(reader: &Body<'_>, i: usize, copies: &[Body<'_>]) -> Option<Stri
                 _ => return None,
             };
             let x = c.var(v);
+            if !read.contains(&x) || !joined(x) {
+                return None;
+            }
             // Bound in the copy by no atom but the reader's own.
-            let by_atom = (0..c.len()).any(|j| c.plain_atom(j).is_some_and(|at| !at.neg()) && c.args(j).iter().any(|t| t.var() == Some(v)) && !(0..reader.len()).any(|k| k != i && reader.show(k) == c.show(j)));
-            (read.contains(&x) && joined(x) && !by_atom).then(|| x.to_owned())
+            let shown = reader_shown.get_or_insert_with(|| (0..reader.len()).filter(|&k| k != i).map(|k| reader.show(k)).collect());
+            let by_atom = (0..c.len()).any(|j| c.plain_atom(j).is_some_and(|at| !at.neg()) && c.args(j).iter().any(|t| t.var() == Some(v)) && !shown.iter().any(|s| *s == c.show(j)));
+            (!by_atom).then(|| x.to_owned())
         })
     })
 }
@@ -647,7 +691,6 @@ pub fn refusals(f: &Fields<'_>, base: &Placed, n: usize, rules_of: &BTreeMap<&st
     for (rel, ks) in rules_of {
         let rel = *rel;
         let rules = || ks.iter().map(|&k| base.rule(k));
-        let reads = |r: super::super::program_image::RuleRef<'_>| r.body().filter_map(|l| l.atom()).map(|a| v.rel_name(a.rel())).collect::<Vec<_>>();
         let reason = if f.is_output(rel) {
             Some("an output")
         } else if f.is_input(rel) || f.has_facts(rel) {
@@ -660,7 +703,7 @@ pub fn refusals(f: &Fields<'_>, base: &Placed, n: usize, rules_of: &BTreeMap<&st
             // relation's, by index (`preparation::forms`): their readers may be inlined. Refused, the data layer's
             // `p46_lint_name` over the form `nameref` was stored whole, every name asking `p46_not_name` (1.3 M rows of
             // work), where inlined its reader's bound names alone asked.
-            || rules().any(|r| reads(r).iter().any(|a| f.native(a).is_some_and(|n| !matches!(n.kind, NativeKind::Reach | NativeKind::ReachThrough | NativeKind::Form))))
+            || rules().any(|r| r.body().filter_map(|l| l.atom()).any(|a| f.native(v.rel_name(a.rel())).is_some_and(|n| !matches!(n.kind, NativeKind::Reach | NativeKind::ReachThrough | NativeKind::Form))))
         {
             Some("a lattice or a native's")
         } else if f.demanded_or_gate(rel) {
@@ -669,7 +712,7 @@ pub fn refusals(f: &Fields<'_>, base: &Placed, n: usize, rules_of: &BTreeMap<&st
             Some("an answer or nullary")
         } else if crate::code_rule_dsl::logic::rr::lower::DEMANDS.contains(&rel) || (core.contains(rel) && !input_projection(f, base, ks)) || rel.contains("__") {
             Some("the engine's (a request, core.rerail's, or a session's copy)")
-        } else if recursive.contains(rel) || rules().any(|r| reads(r).contains(&rel)) {
+        } else if recursive.contains(rel) || rules().any(|r| r.body().filter_map(|l| l.atom()).any(|a| v.rel_name(a.rel()) == rel)) {
             Some("recursive")
         } else if rules().any(|r| r.body().any(|l| !matches!(l.view(), Lit::Atom(_) | Lit::Cmp { .. } | Lit::Nearest { .. }))) {
             Some("its rules aggregate or match")
@@ -702,12 +745,15 @@ pub fn refusals(f: &Fields<'_>, base: &Placed, n: usize, rules_of: &BTreeMap<&st
     // witnesses from, the boundary its planning keeps first. Inlined, the aggregate reads the demand's own join in
     // their place (`need` and `reset` of every name in a document, unbounded: 25M rows priced for 805 keys, 45 s
     // of one stratum over 91 files of the data layer's 50 policies).
+    // Only rules containing an aggregate can have `Body::demand_first()`; skip `Body::of` on the other ~99.5% of rules.
     for k in 0..n {
-        let b = base.body(k);
-        if let Some(i) = b.demand_first()
-            && let Some(a) = b.atom(i)
-        {
-            why.insert(b.rel(a).to_owned(), "an aggregate's demand");
+        if base.rule(k).body().any(|l| matches!(l.view(), Lit::Agg { .. })) {
+            let b = base.body(k);
+            if let Some(i) = b.demand_first()
+                && let Some(a) = b.atom(i)
+            {
+                why.insert(b.rel(a).to_owned(), "an aggregate's demand");
+            }
         }
     }
     // Read inside an aggregate, by a gated negation, or by an atom with a computed argument.
@@ -786,28 +832,39 @@ pub fn bounds(f: &Fields<'_>, base: &Placed, n: usize, model: &Model, rules_of: 
             };
             let width = ks.first().map_or(0, |&k| base.rule(k).head().arity());
             let (mut rows, mut cols) = (0.0f64, rerail_blocks::vector![0.0f64; width]);
+            let mut var: Vec<f64> = Vec::new();
             for &k in ks {
                 let r = base.rule(k);
-                let mut var: BTreeMap<&str, f64> = BTreeMap::new();
-                let name = |s| v.text(r.var(s));
+                var.clear();
+                let set_var = |var: &mut Vec<f64>, s: super::super::program_image::Slot, d: f64, replace: bool| {
+                    let i = s.index();
+                    if i >= var.len() {
+                        var.resize(i + 1, f64::INFINITY);
+                    }
+                    if replace {
+                        var[i] = d;
+                    } else {
+                        var[i] = var[i].min(d);
+                    }
+                };
                 let mut product = if r.body().any(|l| matches!(l.view(), Lit::Ast { .. })) { f64::INFINITY } else { 1.0f64 };
                 for a in r.body().filter_map(|l| l.atom()).filter(|a| !a.neg()) {
                     product *= rows_of(a);
                     for (c, t) in a.args().enumerate() {
                         if let TermRef::Var(s) = t {
                             let d = ndv_of(a, c);
-                            var.entry(name(s)).and_modify(|x| *x = x.min(d)).or_insert(d);
+                            set_var(&mut var, s, d, false);
                         }
                     }
                 }
                 for l in r.body() {
                     if let Lit::Cmp { l: TermRef::Var(s), op: CmpOp::Eq, r: TermRef::Int(_) | TermRef::Branded(_) | TermRef::Str(_) } | Lit::Cmp { l: TermRef::Int(_) | TermRef::Branded(_) | TermRef::Str(_), op: CmpOp::Eq, r: TermRef::Var(s) } = l.view() {
-                        var.insert(name(s), 1.0);
+                        set_var(&mut var, s, 1.0, true);
                     }
                 }
                 let head: Vector<f64> = r.head().args().map(|t| match t {
                     TermRef::Int(_) | TermRef::Branded(_) | TermRef::Str(_) => 1.0,
-                    TermRef::Var(s) => var.get(name(s)).copied().unwrap_or(f64::INFINITY),
+                    TermRef::Var(s) => var.get(s.index()).copied().unwrap_or(f64::INFINITY),
                     _ => f64::INFINITY,
                 }).collect();
                 rows += head.iter().product::<f64>().min(product);

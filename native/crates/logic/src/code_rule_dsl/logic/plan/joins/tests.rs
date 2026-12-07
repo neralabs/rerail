@@ -132,6 +132,30 @@ fn a_choice_is_corrected_by_what_its_order_measured_and_rounds_choose_together()
 }
 
 #[test]
+fn a_downward_ratio_on_a_worse_order_never_starves_an_unmeasured_search_best() {
+    let _serial = SERIAL.lock();
+    let _own = own();
+    let order = |at: &[usize]| at.iter().map(|&a| Step { at: a, mode: None }).collect::<Vec<_>>();
+    let good = order(&[0, 3, 1, 2, 4]);
+    let bad = order(&[1, 0, 3, 4, 2]);
+    let candidates = vec![
+        Candidate { order: good.clone(), est: 21_000.0, steps: Vec::new(), crosses: false },
+        Candidate { order: bad.clone(), est: 333_657.0, steps: Vec::new(), crosses: false },
+    ];
+    // `bad` ran first and measured far under its overestimated price (15,974 / 333,657 = 0.048), while `good` has
+    // never been measured. `choose` must still measure `good` rather than locking onto `bad` forever.
+    critical(&["s".into()], &[rerail_blocks::vector![]], &[LineRun { stratum: "s".into(), key: 205, rule: 1, order: steps(&bad), work: 15_974.0, est: 333_657.0, ..Default::default() }]);
+    let mut round = vec![Choice { key: 205, candidates: candidates.clone(), chosen: 0, why: "" }];
+    choose(&mut round);
+    assert_eq!(round[0].chosen, 0, "unmeasured search-best must not be starved by a downward-corrected worse order: {}", round[0].why);
+    // Once `good` is measured (4,000 / 21,000 = 0.19), both orders compare fairly in measured units and `good` wins.
+    critical(&["s".into()], &[rerail_blocks::vector![]], &[LineRun { stratum: "s".into(), key: 205, rule: 1, order: steps(&good), work: 4_000.0, est: 21_000.0, ..Default::default() }]);
+    let mut round = vec![Choice { key: 205, candidates, chosen: 0, why: "" }];
+    choose(&mut round);
+    assert_eq!(round[0].chosen, 0, "measured good order beats measured bad order: {}", round[0].why);
+}
+
+#[test]
 fn a_noted_line_explores_untried_orders_within_the_margin() {
     let _serial = SERIAL.lock();
     let _own = own();

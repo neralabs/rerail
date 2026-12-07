@@ -315,6 +315,9 @@ pub fn aligned_room(len: usize) -> crate::Vector<u8> {
 /// `aligned_room`, in `room` where one is given (the room a writer's tape part is in, `ops::Writer::out_in`): the
 /// tape lies where it is written, and grows there.
 pub fn aligned_room_in(len: usize, room: Option<std::sync::Arc<dyn rerail_vector::Room>>) -> crate::Vector<u8> {
+    if len == 0 {
+        return crate::Vector::new();
+    }
     let mut lines = match &room {
         Some(r) => crate::Vector::with_capacity_in(r.clone(), len.div_ceil(LINE)),
         None => crate::Vector::with_capacity(len.div_ceil(LINE)),
@@ -364,12 +367,22 @@ impl Tape17 {
     /// Home `buf` read where it lies, checked (`Head17::of`).
     pub fn from_home(buf: impl Into<crate::home::Home>) -> Result<Self, String> {
         let buf: crate::home::Home = buf.into();
-        let Head17 { n, mark, source_len, newlines, at, presence, aux, e } = Head17::of(&buf)?;
+        let Head17 { n, mark, source_len, newlines, at, presence, aux, e, home_len: _ } = Head17::of(&buf)?;
         Ok(Tape17 { buf, n, mark, source_len, newlines, at, presence, aux, e })
     }
 
     fn head(&self) -> Head17 {
-        Head17 { n: self.n, mark: self.mark, source_len: self.source_len, newlines: self.newlines, at: self.at, presence: self.presence, aux: self.aux, e: self.e }
+        Head17 {
+            n: self.n,
+            mark: self.mark,
+            source_len: self.source_len,
+            newlines: self.newlines,
+            at: self.at,
+            presence: self.presence,
+            aux: self.aux,
+            e: self.e,
+            home_len: self.buf.len(),
+        }
     }
 
     /// Where its home's presence and index end: its E list's start, else its end.
@@ -390,6 +403,8 @@ struct Head17 {
     aux: usize,
     /// Its E list's start (`E_AT`), 0 for none.
     e: usize,
+    /// Total byte length of the home buffer (populated into `TapeView::tape_len`).
+    home_len: usize,
 }
 
 /// Where a format 17 home's presence and index end: its E list's start (`E_AT`), else its end.
@@ -423,16 +438,37 @@ impl Head17 {
         let at: [usize; 9] = std::array::from_fn(|k| u32_at(bytes, GROUPS_AT + 4 * k) as usize);
         let [groups_at, side_at, lines_at, lines_len, end, blocks, codes_at, held, line_groups_at] = at;
         let bad = || "a format 17 tape's regions do not fit it".to_owned();
+        if held > 1 {
+            return Err(bad());
+        }
         let groups = n.div_ceil(if held == 1 { GROUP } else { GROUP_NO_PLACES } as usize);
-        let codes_end = (codes_at + n).next_multiple_of(LINE);
-        let lines_fit = if line_groups_at == 0 { side_at == codes_end } else { line_groups_at == codes_end && side_at == line_groups_at + n.div_ceil(LINE_GROUP as usize) * LINE };
-        if groups_at != HEAD || codes_at != groups_at + groups * LINE || !lines_fit || held > 1 || side_at + 8 * SIDES > lines_at || lines_at + lines_len + 8 != end || end > bytes.len() || blocks != n.div_ceil(super::PART) {
+        let groups_bytes = groups.checked_mul(LINE).ok_or_else(bad)?;
+        let expected_codes_at = groups_at.checked_add(groups_bytes).ok_or_else(bad)?;
+        let codes_end = codes_at.checked_add(n).and_then(|x| x.checked_next_multiple_of(LINE)).ok_or_else(bad)?;
+        let lines_fit = if line_groups_at == 0 {
+            side_at == codes_end
+        } else {
+            let lg_bytes = n.div_ceil(LINE_GROUP as usize).checked_mul(LINE).ok_or_else(bad)?;
+            line_groups_at == codes_end && line_groups_at.checked_add(lg_bytes) == Some(side_at)
+        };
+        let side_dir_end = side_at.checked_add(8 * SIDES).ok_or_else(bad)?;
+        let lines_end = lines_at.checked_add(lines_len).ok_or_else(bad)?;
+        let expected_end = lines_end.checked_add(8).ok_or_else(bad)?;
+        if groups_at != HEAD
+            || codes_at != expected_codes_at
+            || !lines_fit
+            || side_dir_end > lines_at
+            || expected_end != end
+            || end > bytes.len()
+            || blocks != n.div_ceil(super::PART)
+        {
             return Err(bad());
         }
         let side_blocks = n.div_ceil(SIDE_BLOCK as usize);
+        let starts_bytes = (side_blocks + 1).checked_mul(4).ok_or_else(bad)?;
         for f in 0..SIDES {
             let (starts, entries) = (u32_at(bytes, side_at + 8 * f) as usize, u32_at(bytes, side_at + 8 * f + 4) as usize);
-            if starts + 4 * (side_blocks + 1) != entries || entries > lines_at {
+            if starts < side_dir_end || starts.checked_add(starts_bytes) != Some(entries) || entries > lines_at {
                 return Err(bad());
             }
             // Its blocks' starts, from 0 and never falling, the last within the tape: read in place, as a reader in a
@@ -445,52 +481,61 @@ impl Head17 {
                 }
                 last = x;
             }
-            if entries + 8 * last > lines_at {
+            if entries.checked_add(8usize.checked_mul(last).ok_or_else(bad)?).is_none_or(|e| e > lines_at) {
                 return Err(bad());
             }
         }
+        let (mark, source_len, newlines) = (bytes[head::MARK], u64_at(bytes, head::SOURCE_LEN)?, u32_at(bytes, head::NEWLINES));
+        if newlines == u32::MAX {
+            return Err(bad());
+        }
+        crate::newlines::check(&bytes[lines_at..lines_end], source_len)?;
+        if crate::newlines::count(&bytes[lines_at..lines_end]) != Some(newlines) {
+            return Err("a newline index whose count is not its header's".into());
+        }
         let e_at = u32_at(bytes, E_AT) as usize;
-        if e_at != 0 {
-            if !e_at.is_multiple_of(8) || e_at < end || e_at + 24 > bytes.len() {
+        let (presence, aux) = if e_at != 0 {
+            if e_at < end || !e_at.is_multiple_of(8) || e_at + 24 > bytes.len() {
                 return Err(bad());
             }
             let mut cursor = e_at + 24;
             for k in 0..2 {
-                let starts = u32_at(bytes, e_at + 8 * k) as usize;
-                let entries = u32_at(bytes, e_at + 8 * k + 4) as usize;
+                let (starts, entries) = (u32_at(bytes, e_at + 8 * k) as usize, u32_at(bytes, e_at + 8 * k + 4) as usize);
                 let starts_bytes = (side_blocks + 1).checked_mul(4).ok_or_else(bad)?;
-                if starts != cursor || starts.checked_add(starts_bytes) != Some(entries) || entries > bytes.len() {
+                let starts_end = starts.checked_add(starts_bytes).ok_or_else(bad)?;
+                if starts != cursor || starts_end != entries || entries > bytes.len() {
                     return Err(bad());
                 }
                 let mut last = 0usize;
-                for b in 0..=side_blocks {
-                    let x = u32_at(bytes, starts + 4 * b) as usize;
-                    if (b == 0 && x != 0) || x < last {
+                for blk in 0..=side_blocks {
+                    let x = u32_at(bytes, starts + 4 * blk) as usize;
+                    if (blk == 0 && x != 0) || x < last {
                         return Err(bad());
                     }
                     last = x;
                 }
-                cursor = last.checked_mul(8).and_then(|n| entries.checked_add(n)).ok_or_else(bad)?;
+                cursor = entries.checked_add(8usize.checked_mul(last).ok_or_else(bad)?).ok_or_else(bad)?;
                 if cursor > bytes.len() {
                     return Err(bad());
                 }
             }
-            let g_entries = u32_at(bytes, e_at + 16) as usize;
-            let g_count = u32_at(bytes, e_at + 20) as usize;
-            if g_entries == 0 {
-                if g_count != 0 || cursor != bytes.len() {
+            let (g_entries, g_count) = (u32_at(bytes, e_at + 16) as usize, u32_at(bytes, e_at + 20) as usize);
+            if g_entries != 0 {
+                if g_entries != cursor {
                     return Err(bad());
                 }
-            } else {
-                let g_end = g_count.checked_mul(8).and_then(|n| g_entries.checked_add(n)).ok_or_else(bad)?;
-                if g_entries != cursor || g_end != bytes.len() {
-                    return Err(bad());
-                }
+                cursor = g_entries.checked_add(8usize.checked_mul(g_count).ok_or_else(bad)?).ok_or_else(bad)?;
+            } else if g_count != 0 {
+                return Err(bad());
             }
-        }
-        let (presence, aux) = presence::find_within(&bytes[..home_end(bytes)], end, blocks, e_at != 0)?;
-        let (mark, source_len, newlines) = (bytes[head::MARK], u64_at(bytes, head::SOURCE_LEN)?, u32_at(bytes, head::NEWLINES));
-        Ok(Head17 { n, mark, source_len, newlines, at, presence, aux, e: e_at })
+            if cursor != bytes.len() {
+                return Err(bad());
+            }
+            presence::find_before_e(&bytes[..e_at], end, blocks)?
+        } else {
+            presence::find(bytes, end, blocks)?
+        };
+        Ok(Head17 { n, mark, source_len, newlines, at, presence, aux, e: e_at, home_len: bytes.len() })
     }
 
     fn group_nodes(&self) -> u32 {
@@ -516,6 +561,7 @@ impl Head17 {
             lines: at(self.at[2]),
             line_count: self.newlines + 1,
             presence: at(self.presence),
+            tape_len: u32::try_from(self.home_len).map_err(|_| "a tape past 4 GiB")?,
             ..Default::default()
         })
     }
@@ -569,13 +615,35 @@ impl Tape17 {
     pub fn lines_at(&self) -> usize {
         self.at[2]
     }
+    /// Its E/granule list's start offset in its home, or 0 if none.
+    pub(super) fn e_at(&self) -> usize {
+        self.e
+    }
+    /// Its presence's unpadded byte range `(start, end)` in its home, if it has one.
+    pub(super) fn presence_range(&self) -> Option<(usize, usize)> {
+        (self.presence != 0).then(|| {
+            let end = self.presence.saturating_add(presence::len_at(self.bytes(), self.presence) as usize).min(self.home_end());
+            (self.presence, end)
+        })
+    }
     /// Its auxiliary index's bytes in its home, if it has one.
     pub fn aux_bytes(&self) -> Option<&[u8]> {
-        (self.aux != 0).then(|| &self.bytes()[self.aux..self.home_end()])
+        (self.aux != 0 && self.aux <= self.home_end()).then(|| &self.bytes()[self.aux..self.home_end()])
     }
     /// Its presence's bytes in its home, if it has one.
     pub fn presence_bytes(&self) -> Option<&[u8]> {
-        (self.presence != 0).then(|| &self.bytes()[self.presence..if self.aux == 0 { self.home_end() } else { self.aux }])
+        (self.presence != 0 && self.presence <= self.home_end()).then(|| {
+            let end = if self.aux != 0 {
+                self.aux
+            } else if self.e != 0 {
+                self.presence.saturating_add(presence::len_at(self.bytes(), self.presence) as usize)
+            } else {
+                self.home_end()
+            }
+            .min(self.home_end())
+            .max(self.presence);
+            &self.bytes()[self.presence..end]
+        })
     }
     /// Its groups' first byte's address (a multiple of 64 where its home is at a cache line).
     pub fn groups_addr(&self) -> usize {
@@ -655,7 +723,8 @@ impl Tape for F17<'_> {
     }
     #[inline(always)]
     fn subtree_end(&self, i: usize) -> usize {
-        i + self.s().size(i as u32) as usize
+        let size = self.s().size(i as u32) as usize;
+        if rerail_reads::TRUST_MAPPED { i + size } else { i.saturating_add(size).min(self.t.n) }
     }
     #[inline(always)]
     fn held_place(&self, i: usize) -> Option<u32> {
@@ -671,11 +740,40 @@ impl Tape for F17<'_> {
     }
     #[inline(always)]
     fn held_g_len(&self) -> Option<usize> {
-        (self.t.e != 0 && u32_at(self.b, self.t.e + 16) != 0).then(|| u32_at(self.b, self.t.e + 20) as usize)
+        if self.t.e == 0 {
+            return None;
+        }
+        if !rerail_reads::TRUST_MAPPED && self.t.e.checked_add(24).is_none_or(|e| e > self.b.len()) {
+            return None;
+        }
+        let entries = u32_at(self.b, self.t.e + 16) as usize;
+        if entries == 0 {
+            return None;
+        }
+        let count = u32_at(self.b, self.t.e + 20) as usize;
+        if !rerail_reads::TRUST_MAPPED {
+            if count > self.t.n {
+                return None;
+            }
+            let end = entries.checked_add(count.checked_mul(8)?)?;
+            if end > self.b.len() {
+                return None;
+            }
+        }
+        Some(count)
     }
     #[inline(always)]
     fn held_g(&self, k: usize) -> (u32, u32) {
-        let at = u32_at(self.b, self.t.e + 16) as usize + 8 * k;
+        if !rerail_reads::TRUST_MAPPED && self.t.e.checked_add(20).is_none_or(|e| e > self.b.len()) {
+            return (0, 0);
+        }
+        let entries = u32_at(self.b, self.t.e + 16) as usize;
+        let Some(at) = k.checked_mul(8).and_then(|off| entries.checked_add(off)) else {
+            return (0, 0);
+        };
+        if !rerail_reads::TRUST_MAPPED && at.checked_add(8).is_none_or(|e| e > self.b.len()) {
+            return (0, 0);
+        }
         (u32_at(self.b, at), u32_at(self.b, at + 4))
     }
     #[inline(always)]
@@ -702,7 +800,9 @@ impl Tape for F17<'_> {
     #[inline(always)]
     fn code_and_end(&self, i: usize) -> (u32, usize) {
         let s = self.s();
-        (s.number(i as u32), i + s.size(i as u32) as usize)
+        let size = s.size(i as u32) as usize;
+        let end = if rerail_reads::TRUST_MAPPED { i + size } else { i.saturating_add(size).min(self.t.n) };
+        (s.number(i as u32), end)
     }
     #[inline(always)]
     fn span(&self, i: usize) -> (u64, u64) {
@@ -720,12 +820,16 @@ impl Tape for F17<'_> {
     /// A group at a time, in vectors (`f17::Kept`).
     fn preorder_kept<'s>(&'s self, first: usize, pass: &'s crate::tape::CodeBits) -> impl Iterator<Item = r::Read> + 's {
         let s = self.s();
-        s.kept(first as u32, first as u32 + s.size(first as u32), pass.bytes(s.v.cut, s.v.per))
+        let from = (first as u32).min(s.v.nodes);
+        let to = if from < s.v.nodes { from.saturating_add(s.size(from)).min(s.v.nodes) } else { s.v.nodes };
+        s.kept(from, to, pass.bytes(s.v.cut, s.v.per))
     }
     /// One sequential reader (`f17::Walk`): starts from the one before's, escapes by cursor.
     fn preorder_reads(&self, first: usize) -> impl Iterator<Item = (u32, usize, u64)> + '_ {
         let s = self.s();
-        s.walk(first as u32, first as u32 + s.size(first as u32)).map(|(code, end, start)| (code, end as usize, u64::from(start)))
+        let from = (first as u32).min(s.v.nodes);
+        let to = if from < s.v.nodes { from.saturating_add(s.size(from)).min(s.v.nodes) } else { s.v.nodes };
+        s.walk(from, to).map(|(code, end, start)| (code, end as usize, u64::from(start)))
     }
     /// A group's parents, its steps checked in one vector compare (`f17::S::parents`, AD-009).
     #[inline]
@@ -745,24 +849,62 @@ impl Tape for F17<'_> {
         let codes = &b[self.t.at[6]..self.t.at[6] + n];
         let (cut, per, _) = self.lang.device();
         let (starts, entries) = (u32_at(b, self.t.at[1]) as usize, u32_at(b, self.t.at[1] + 4) as usize);
-        let mut m = [0u64; super::PART / 64];
-        for blk in 0..n.div_ceil(super::PART) {
+        const BATCH_PARTS: usize = 64; // 64 KB contiguous run per SME2 streaming entry
+        const WORDS_PER_PART: usize = super::PART / 64;
+        let mut batch_m = [0u64; BATCH_PARTS * WORDS_PER_PART];
+        let total_blks = n.div_ceil(super::PART);
+        let mut blk = 0usize;
+        while blk < total_blks {
             if !block(blk as u32) {
+                blk += 1;
                 continue;
             }
-            let (from, to) = (blk * super::PART, ((blk + 1) * super::PART).min(n));
-            super::code_groups(&codes[from..to], &byte, &mut m);
+            // Coalesce contiguous accepted `PART` blocks (up to 64 KB) into one bulk SME2/AVX-512 scan.
+            let run_start = blk;
+            let mut run_end = blk + 1;
+            while run_end < total_blks && run_end - run_start < BATCH_PARTS && block(run_end as u32) {
+                run_end += 1;
+            }
+            let from = run_start * super::PART;
+            let to = (run_end * super::PART).min(n);
+            let run_words = (to - from).div_ceil(64);
+            super::code_groups_bulk(&codes[from..to], &byte, &mut batch_m[..run_words]);
             if tail {
-                for e in u32_at(b, starts + 4 * blk)..u32_at(b, starts + 4 * blk + 4) {
-                    let at = entries + 8 * e as usize;
-                    let (x, low) = (u32_at(b, at) as usize, u32_at(b, at + 4));
-                    let number = cut + (u32::from(codes[x]) - cut) * per + low;
-                    m[(x - from) / 64] |= u64::from(set.contains(number)) << ((x - from) % 64);
+                for b_idx in run_start..run_end {
+                    let b_from = b_idx * super::PART;
+                    let b_to = (b_from + super::PART).min(n);
+                    let w_base = (b_idx - run_start) * WORDS_PER_PART;
+                    let s_at = starts.saturating_add(4 * b_idx);
+                    if !rerail_reads::TRUST_MAPPED && s_at.saturating_add(8) > b.len() {
+                        continue;
+                    }
+                    let (e_lo, e_hi) = (u32_at(b, s_at) as usize, u32_at(b, s_at + 4) as usize);
+                    if !rerail_reads::TRUST_MAPPED
+                        && (e_lo > e_hi
+                            || e_hi - e_lo > super::PART
+                            || entries.checked_add(e_hi.saturating_mul(8)).is_none_or(|e| e > b.len()))
+                    {
+                        continue;
+                    }
+                    for e in e_lo..e_hi {
+                        let at = entries + 8 * e;
+                        let (x, low) = (u32_at(b, at) as usize, u32_at(b, at + 4));
+                        if x < b_from || x >= b_to {
+                            continue;
+                        }
+                        let byte = u32::from(codes[x]);
+                        if byte < cut {
+                            continue;
+                        }
+                        let number = cut.wrapping_add((byte - cut).wrapping_mul(per)).wrapping_add(low);
+                        batch_m[w_base + (x - b_from) / 64] |= u64::from(set.contains(number)) << ((x - b_from) % 64);
+                    }
                 }
             }
-            for (k, &word) in m[..(to - from).div_ceil(64)].iter().enumerate() {
+            for (k, &word) in batch_m[..run_words].iter().enumerate() {
                 f(from + 64 * k, word);
             }
+            blk = run_end;
         }
     }
 }
@@ -853,14 +995,26 @@ fn e_plan(tag: u8) -> Option<&'static EPlan> {
 /// List `k` (0 the ordinals, 1 the escaped parents) of the E list at `e`: node `i`'s value, if it has one.
 #[inline(always)]
 fn e_find(b: &[u8], e: usize, k: usize, i: u32) -> Option<u32> {
-    let (starts, entries) = (u32_at(b, e + 8 * k) as usize, u32_at(b, e + 8 * k + 4) as usize);
+    let head = e.checked_add(8 * k)?;
+    if !rerail_reads::TRUST_MAPPED && head.checked_add(8).is_none_or(|x| x > b.len()) {
+        return None;
+    }
+    let (starts, entries) = (u32_at(b, head) as usize, u32_at(b, head + 4) as usize);
     let blk = (i / SIDE_BLOCK) as usize;
-    let (mut lo, mut hi) = (u32_at(b, starts + 4 * blk) as usize, u32_at(b, starts + 4 * blk + 4) as usize);
+    let s_at = starts.checked_add(4 * blk)?;
+    if !rerail_reads::TRUST_MAPPED && s_at.checked_add(8).is_none_or(|x| x > b.len()) {
+        return None;
+    }
+    let (mut lo, mut hi) = (u32_at(b, s_at) as usize, u32_at(b, s_at + 4) as usize);
+    let end = hi;
+    if !rerail_reads::TRUST_MAPPED && (lo >= end || entries.checked_add(end.checked_mul(8)?).is_none_or(|x| x > b.len())) {
+        return None;
+    }
     while lo < hi {
-        let mid = (lo + hi) / 2;
+        let mid = lo + (hi - lo) / 2;
         if u32_at(b, entries + 8 * mid) < i { lo = mid + 1 } else { hi = mid }
     }
-    (lo < u32_at(b, starts + 4 * blk + 4) as usize && u32_at(b, entries + 8 * lo) == i).then(|| u32_at(b, entries + 8 * lo + 4))
+    (lo < end && u32_at(b, entries + 8 * lo) == i).then(|| u32_at(b, entries + 8 * lo + 4))
 }
 
 /// The lists format 17's writer lays after a home's presence and index (laid at `at`, a multiple of 8 past its end),

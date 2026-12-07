@@ -15,7 +15,9 @@ extern crate cranelift_jit_wasm as cranelift_jit;
 use rerail_c_lean::{Dialect, Tape};
 
 pub mod cl;
+pub mod cl_tile;
 pub mod code;
+pub mod copies;
 pub mod jit;
 pub mod ctape;
 pub mod exec;
@@ -29,12 +31,14 @@ pub mod rs;
 pub mod rsa;
 pub mod sig;
 pub mod simplify;
+pub mod sme2_c;
 pub mod run;
 pub mod ssa;
 pub mod ty;
 pub mod vector;
 pub mod wasm;
 mod wasm_wat;
+pub mod weave;
 pub mod wgsl;
 
 /// A failure on the way: the preprocessor's errors, or the parser's refusal, with where.
@@ -101,6 +105,13 @@ impl Source {
 pub fn clock_ns() -> u64 {
     static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     BASE.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
+
+/// Whether this CPU host has a hardware matrix unit (`Apple SME2` on M4/M5 or `Apple AMX` on M1–M3)
+/// enabled for `ukl/matrix.h` (`UKL_CPU_MATRIX_UNIT`).
+pub fn has_cpu_matrix_unit() -> bool {
+    !std::env::var("RERAIL_CPU_MATRIX_UNIT").is_ok_and(|v| v == "0")
+        && rerail_ukl_lanes::matrix::backend() != rerail_ukl_lanes::matrix::Backend::Scalar
 }
 
 pub fn preprocess() -> rerail_ukl::Preprocess {
@@ -200,7 +211,25 @@ pub fn group_rust_joined(programs: &[(String, String)], w: u32, t: rs::Target, w
     // delta programs' on the CPU: `delta_group`), so a chunk is every lane.
     wide.clear();
     let mut each: Vec<(usize, usize)> = kernels.iter().enumerate().flat_map(|(i, ks)| (0..ks.len()).map(move |j| (i, j))).collect();
-    let mut written = par_map(&mut each, |&mut (i, j)| rsa::kernel_in(&progs[i], &kernels[i][j].1, w, t, &lib, true)).into_iter();
+    // Each kernel's SSA, then its frames woven (`weave`) where no kernel refutes a place of a function they share: to
+    // a fixed point, as a place refuted in one may refute others in another.
+    let mut ssas = par_map(&mut each, |&mut (i, j)| rsa::kernel_ssa(&progs[i], &kernels[i][j].1, w, t, &lib, true));
+    let mut pre = weave::Refuted::new();
+    loop {
+        let got = par_map(&mut ssas, |s| s.as_ref().map(|s| weave::refuted(s, &pre)).unwrap_or_default());
+        let n = pre.len();
+        pre.extend(got.into_iter().flatten());
+        if pre.len() == n {
+            break;
+        }
+    }
+    let mut jobs: Vec<(usize, usize, Result<ssa::Ssa, Error>)> = each.iter().zip(ssas).map(|(&(i, j), s)| (i, j, s)).collect();
+    let mut written = par_map(&mut jobs, |(i, j, s)| {
+        let s = s.as_mut().map_err(|e| Error(e.0.clone()))?;
+        weave::weave(s, &pre);
+        rsa::kernel_text(&progs[*i], &kernels[*i][*j].1, w, t, s, true)
+    })
+    .into_iter();
     let mut out = Vec::new();
     for ks in &kernels {
         let mut o = Vec::new();
@@ -314,6 +343,83 @@ pub fn delta_files(programs: &[(String, String)], t: rs::Target) -> Result<(File
     Ok((files, wide.into_iter().collect()))
 }
 
+/// The files of `rerail-ukl-rust`'s `forest` / `forest_avx2` / `forest_avx512` (the CPU device's AOT Rust for
+/// `randomforest_kernels_ukl.h` specialized for SIMD width `w`): each selected kernel's module, what they share
+/// (`rs::share_parts`), and `mod.rs` keyed by `delta_digest(text)`.
+pub fn forest_files(path: &str, text: &str, w: u32, t: rs::Target, names: &[&str]) -> Result<Files, Error> {
+    let prog = program(&preprocess().file(path, text), path)?;
+    let mut jobs: Vec<usize> = Vec::with_capacity(names.len());
+    for &name in names {
+        let k = prog.kernel(name).ok_or_else(|| Error(format!("forest_files: no kernel {name}")))?;
+        jobs.push(k as usize);
+    }
+    let made = par_map(&mut jobs, |&mut k| {
+        let f = &prog.funcs[k];
+        let vk = vector::vectorize(&prog, k as u32).map_err(|e| Error(format!("{}: {}", f.name, e.0)))?;
+        Ok::<_, Error>((f.name.clone(), vk))
+    });
+    let mut kernels: Vec<(String, vector::Kernel)> = Vec::with_capacity(made.len());
+    for m in made {
+        kernels.push(m?);
+    }
+    let all: Vec<(&lower::Program, &vector::Kernel)> = kernels.iter().map(|(_, vk)| (&prog, vk)).collect();
+    let lib = rsa::library(&all, rsa::INLINED_VALUES, false)?;
+    let mut idxs: Vec<usize> = (0..kernels.len()).collect();
+    let mut ssas = par_map(&mut idxs, |&mut j| rsa::kernel_ssa(&prog, &kernels[j].1, w, t, &lib, false));
+    let mut pre = weave::Refuted::new();
+    loop {
+        let got = par_map(&mut ssas, |s| s.as_ref().map(|s| weave::refuted(s, &pre)).unwrap_or_default());
+        let n = pre.len();
+        pre.extend(got.into_iter().flatten());
+        if pre.len() == n {
+            break;
+        }
+    }
+    let mut jobs: Vec<(usize, Result<ssa::Ssa, Error>)> = idxs.into_iter().zip(ssas).collect();
+    let written = par_map(&mut jobs, |(j, s)| {
+        let s = s.as_mut().map_err(|e| Error(e.0.clone()))?;
+        weave::weave(s, &pre);
+        rsa::kernel_text(&prog, &kernels[*j].1, w, t, s, false)
+    });
+    let mut files: Vec<(String, String)> = Vec::with_capacity(kernels.len());
+    let (mut mods, mut arms) = (String::new(), String::new());
+    for ((name, _), rust) in kernels.iter().zip(written) {
+        let rust = rust.map_err(|e| Error(format!("{name}: {}", e.0)))?;
+        let rust = rust.replacen(
+            "`UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes",
+            "`UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes",
+            1,
+        );
+        mods.push_str(&format!("mod {name};\n"));
+        arms.push_str(&format!("            (\"{name}\", {name}::{name}_w{w} as Kernel),\n"));
+        files.push((name.clone(), rust));
+    }
+    let doc = "//! What the random-forest kernels (`mod.rs`) share, each once: their prelude and shared instances\n\
+               //! (`rs::share_parts`). Written by `rerail-forest`'s tests: do not edit;\n\
+               //! `UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes it again.\n";
+    let (shared, kernels_out) = rs::share_parts(&files, "shared", doc, SHARED_PART_BYTES).map_err(|e| Error(e.0))?;
+    let mut out_files: Vec<(String, String)> = kernels_out.into_iter().map(|(m, rust)| (format!("{m}.rs"), rust)).collect();
+    let mods = format!("{}{mods}", shared.iter().map(|(m, _)| format!("mod {m};\n")).collect::<String>());
+    out_files.extend(shared.into_iter().map(|(m, rust)| (format!("{m}.rs"), rust)));
+    let d = delta_digest(text);
+    let index = format!(
+        "//! Random-forest UKL kernels as AOT SIMD Rust ({w} lanes, {t:?}), written by `rerail-forest`'s tests: do not edit;\n\
+         //! `UKL_RS_WRITE=1 cargo test -p rerail-forest the_forest_kernels_rust` writes them again.\n\
+         \n\
+         use crate::Kernel;\n\
+         \n\
+         {mods}\n\
+         /// The digest (`crate::digest` of `ukl_cpu_text({w})`, no defines) these kernels were written from.\n\
+         pub const DIGEST: u64 = {d:#018x};\n\
+         \n\
+         /// The forest kernels of digest `d`, each its name and Rust; none for another.\n\
+         pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {{\n    if d == DIGEST {{\n        vec![\n{arms}        ]\n    }} else {{\n        Vec::new()\n    }}\n}}\n"
+    );
+    out_files.push(("mod.rs".into(), index));
+    let out_files = out_files.into_iter().map(|(f, text)| (f, rs::for_target(&text, t))).collect();
+    Ok(out_files)
+}
+
 /// The C tape of `source` (tree-sitter-c's, from its tokens), or where the parser refused it.
 pub fn c_tape(source: &Source) -> Result<Tape, Error> {
     let x = &source.expanded;
@@ -339,3 +445,5 @@ mod tape_reads_tests;
 mod wasm_tests;
 #[cfg(all(test, target_arch = "x86_64"))]
 mod wide_tests;
+#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
+mod accel_jit_tests;

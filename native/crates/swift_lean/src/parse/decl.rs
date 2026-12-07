@@ -264,6 +264,11 @@ impl<'a> P<'a> {
 
     /// The declaration next, at `level`.
     pub(super) fn declaration(&mut self, d: Decl, level: Level) -> R<()> {
+        if !matches!(level, Level::Member | Level::Protocol)
+            && matches!(d, Decl::Init | Decl::Deinit | Decl::Subscript | Decl::Associatedtype)
+        {
+            return self.refuse();
+        }
         let kind = match d {
             Decl::Import => K::ImportDeclaration,
             Decl::Property => K::PropertyDeclaration,
@@ -459,10 +464,12 @@ impl<'a> P<'a> {
             w::FUNC => Some(K::TFunc),
             _ => None,
         };
-        if let Some(k) = k
-            && self.kind_at(1) == T::Name {
-                self.tk(k)?;
+        if let Some(k) = k {
+            if self.kind_at(1) != T::Name {
+                return self.refuse();
             }
+            self.tk(k)?;
+        }
         self.identifier(f::NONE)?;
         Ok(())
     }
@@ -488,6 +495,15 @@ impl<'a> P<'a> {
         }
         self.binding_kind()?;
         loop {
+            if self.peek() == T::Name
+                && !self.tok().tick
+                && matches!(
+                    self.word(),
+                    w::LET | w::VAR | w::FUNC | w::CLASS | w::STRUCT | w::ENUM | w::PROTOCOL | w::EXTENSION | w::IMPORT | w::RETURN | w::BREAK | w::CONTINUE | w::IF | w::SWITCH | w::FOR | w::WHILE | w::DO | w::GUARD | w::CASE | w::DEFAULT
+                )
+            {
+                return self.refuse();
+            }
             let p = self.open_field(K::Pattern, f::NAME);
             self.no_expr_pattern(true)?;
             self.close(p);
@@ -760,13 +776,38 @@ impl<'a> P<'a> {
             T::Custom => {
                 self.leaf(K::CustomOperator, f::NAME)?;
             }
-            t if super::punct(t).is_some() && (!matches!(t, T::LParen | T::Lt) || t == T::Lt && self.kind_at(1) == T::LParen) => {
+            t @ (T::Plus
+            | T::Minus
+            | T::Star
+            | T::Slash
+            | T::Percent
+            | T::Eq
+            | T::EqEq
+            | T::EqEqEq
+            | T::PlusEq
+            | T::MinusEq
+            | T::StarEq
+            | T::SlashEq
+            | T::PercentEq
+            | T::PlusPlus
+            | T::MinusMinus
+            | T::Bang
+            | T::Tilde
+            | T::Pipe
+            | T::Caret
+            | T::LtLt
+            | T::GtGt
+            | T::Amp
+            | T::Gt) => {
                 let k = super::punct(t).expect("an operator");
                 if t == T::Bang {
                     self.leaf(K::Bang, f::NAME)?;
                 } else {
                     self.tkf(k, f::NAME)?;
                 }
+            }
+            T::Lt if self.kind_at(1) == T::LParen => {
+                self.tkf(K::TLt, f::NAME)?;
             }
             _ => return self.refuse(),
         }
@@ -1010,7 +1051,7 @@ impl<'a> P<'a> {
 
     fn class_body(&mut self) -> R<()> {
         let n = self.open_field(K::ClassBody, f::BODY);
-        self.tk(K::TLBrace)?;
+        self.expect(T::LBrace)?;
         self.members(Level::Member)?;
         self.expect(T::RBrace)?;
         self.close(n);
@@ -1023,12 +1064,8 @@ impl<'a> P<'a> {
             loop {
                 match p.peek() {
                     T::RBrace => return Ok(()),
-                    // A `;` in a protocol's body: tree-sitter fails there (seen).
-                    T::Semi if level == Level::Protocol => return p.refuse(),
-                    T::Semi => {
-                        p.bump()?;
-                        continue;
-                    }
+                    // A bare `;` in a type or protocol body: tree-sitter treats it as an error.
+                    T::Semi => return p.refuse(),
                     T::Hash if p.directive_next() => {
                         p.directive()?;
                         if p.cc_call {
@@ -1051,7 +1088,7 @@ impl<'a> P<'a> {
                 if level == Level::Protocol && p.peek() == T::Semi {
                     return p.refuse();
                 }
-                if !p.semi()? && p.peek() != T::RBrace && !p.directive_next() {
+                if !p.semi()? && p.peek() != T::RBrace && !(p.tok().nl && p.directive_next()) {
                     return p.refuse();
                 }
             }
@@ -1077,7 +1114,7 @@ impl<'a> P<'a> {
 
     fn enum_class_body(&mut self) -> R<()> {
         let n = self.open_field(K::EnumClassBody, f::BODY);
-        self.tk(K::TLBrace)?;
+        self.expect(T::LBrace)?;
         self.level(false, |p| {
             loop {
                 match p.peek() {
@@ -1212,7 +1249,7 @@ impl<'a> P<'a> {
             self.type_constraints()?;
         }
         let n = self.open_field(K::ProtocolBody, f::BODY);
-        self.tk(K::TLBrace)?;
+        self.expect(T::LBrace)?;
         self.members(Level::Protocol)?;
         self.expect(T::RBrace)?;
         self.close(n);

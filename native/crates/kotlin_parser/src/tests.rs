@@ -1167,6 +1167,9 @@ fn what_the_grammar_does_not_read_is_refused() {
         // ending the name there; the masks of names read every byte past ASCII as a letter's.
         "val s = \"$€\"\n",
         "val s = \"$a€\"\n",
+        // `+=` and `-=` do not continue across a line break in tree-sitter-kotlin.
+        "k\r-=2",
+        "k\n+=2",
         // A `;` after a line break and a comment: the lean parser refuses it too.
         "val a = 1\n// c\n;val b = 2\n",
         "val a = 1\n/* c */\n;val b = 2\n",

@@ -3336,3 +3336,148 @@
 (rule (lower (get_exception_handler_address (u64_from_imm64 idx) block))
       (let ((succ_label MachLabel (block_exn_successor_label block idx)))
         (a64_label_address succ_label)))
+
+;;;; Rules for Apple AMX & ARM64 SME2 accelerator opcodes (rerail's patch) ;;;;;
+
+(rule (lower (amx_set))
+      (if-let true (use_amx))
+      (side_effect (a64_amx_set)))
+
+(rule (lower (amx_clr))
+      (if-let true (use_amx))
+      (side_effect (a64_amx_clr)))
+
+(rule (lower (amx_op rn (u8_from_uimm8 op)))
+      (if-let true (use_amx))
+      (side_effect (a64_amx_op rn op)))
+
+(rule (lower (sme_smstart (u64_from_imm64 mode)))
+      (if-let true (use_sme2))
+      (side_effect (a64_sme_smstart (u64_as_u8 mode))))
+
+(rule (lower (sme_smstop (u64_from_imm64 mode)))
+      (if-let true (use_sme2))
+      (side_effect (a64_sme_smstop (u64_as_u8 mode))))
+
+(rule (lower (sme_zero_za (u64_from_imm64 mask)))
+      (if-let true (use_sme2))
+      (side_effect (a64_sme_zero_za (u64_as_u8 mask))))
+
+(rule (lower (sme_rdsvl))
+      (if-let true (use_sme2))
+      (a64_sme_rdsvl))
+
+(rule (lower (sme_ptrue_s))
+      (if-let true (use_sme2))
+      (side_effect (a64_sme_ptrue_s)))
+
+(rule (lower (sme_whilelt_s rn rm))
+      (if-let true (use_sme2))
+      (side_effect (a64_sme_whilelt_s rn rm)))
+
+(rule (lower (sme_ld1w addr))
+      (if-let true (use_sme2))
+      (a64_sme_ld1w addr))
+
+(rule (lower (sme_st1w addr zt))
+      (if-let true (use_sme2))
+      (side_effect (a64_sme_st1w addr zt)))
+
+(rule (lower (sme_fmopa_za32 zn zm (u8_from_uimm8 tile)))
+      (if-let true (use_sme2))
+      (side_effect (a64_sme_fmopa_za32 zn zm tile)))
+
+(rule (lower (sme_smopa_za32 zn zm (u8_from_uimm8 tile)))
+      (if-let true (use_sme2))
+      (side_effect (a64_sme_smopa_za32 zn zm tile)))
+
+(rule (lower (sme_bmopa_za32 zn zm (u8_from_uimm8 tile)))
+      (if-let true (use_sme2))
+      (side_effect (a64_sme_bmopa_za32 zn zm tile)))
+
+(rule (lower (sme_read_za32_h row (u8_from_uimm8 tile)))
+      (if-let true (use_sme2))
+      (a64_sme_read_za32_h row tile))
+
+(rule (lower (sme_write_za32_h row zn (u8_from_uimm8 tile)))
+      (if-let true (use_sme2))
+      (side_effect (a64_sme_write_za32_h row zn tile)))
+
+(rule (lower (sme_add_z32 zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_add_z32 zn zm))
+
+(rule (lower (sme_sub_z32 zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_sub_z32 zn zm))
+
+(rule (lower (sme_and_z zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_and_z zn zm))
+
+(rule (lower (sme_orr_z zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_orr_z zn zm))
+
+(rule (lower (sme_eor_z zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_eor_z zn zm))
+
+(rule (lower (sme_cnt_z32 zn))
+      (if-let true (use_sme2))
+      (a64_sme_cnt_z32 zn))
+
+(rule (lower (sme_mul_z32 zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_mul_z32 zn zm))
+
+(rule (lower (sme_fadd_z32 zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_fadd_z32 zn zm))
+
+(rule (lower (sme_fsub_z32 zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_fsub_z32 zn zm))
+
+(rule (lower (sme_fmul_z32 zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_fmul_z32 zn zm))
+
+(rule (lower (sme_dup_z32 rn))
+      (if-let true (use_sme2))
+      (a64_sme_dup_z32 rn))
+
+(rule (lower (prefetch addr))
+      (side_effect (a64_prfm addr)))
+
+(rule (lower (sme_cmp_z32 zn zm (u8_from_uimm8 cc)))
+      (if-let true (use_sme2))
+      (a64_sme_cmp_z32 zn zm cc))
+
+(rule (lower (sme_sel_z32 zc za zb))
+      (if-let true (use_sme2))
+      (a64_sme_sel_z32 zc za zb))
+
+(rule (lower (sme_any_z32 zc))
+      (if-let true (use_sme2))
+      (a64_sme_any_z32 zc))
+
+(rule (lower (sme_ld1w_m addr zmask))
+      (if-let true (use_sme2))
+      (a64_sme_ld1w_m addr zmask))
+
+(rule (lower (sme_st1w_m addr zt zmask))
+      (if-let true (use_sme2))
+      (side_effect (a64_sme_st1w_m addr zt zmask)))
+
+(rule (lower (sme_un_z32 zn (u8_from_uimm8 op)))
+      (if-let true (use_sme2))
+      (a64_sme_un_z32 zn op))
+
+(rule (lower (sme_bin_m_z32 za zm (u8_from_uimm8 op)))
+      (if-let true (use_sme2))
+      (a64_sme_bin_m_z32 za zm op))
+
+(rule (lower (sme_fmla_z32 zacc zn zm))
+      (if-let true (use_sme2))
+      (a64_sme_fmla_z32 zacc zn zm))

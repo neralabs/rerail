@@ -70,11 +70,13 @@ enum Doc {
     Through(Slot),
 }
 
-/// A rule of the located program, in order: kept, made from a target's rule, or a target read from its located form.
+/// A rule of the located program, in order: kept, made from a target's rule, a target read from its located form, or
+/// a target that already was a pure doc-dropping projection of an existing located file-local relation (`ReadExisting`).
 enum Item<'v> {
     Keep(RuleRef<'v>),
     Made { rule: RuleRef<'v>, at: usize, doc: Doc },
     ReadAt { rel: String, at: usize, width: usize },
+    ReadExisting { rel: String, src: String, doc_col: usize, width: usize },
 }
 
 impl ProgramPass for Locate {
@@ -227,6 +229,43 @@ impl ProgramPass for Locate {
                 self.blocked.push(rel.clone());
                 continue;
             };
+            if !read_locally && made.len() == 1
+                && let (rule, Doc::Unnamed(0, doc_col)) = made[0]
+                && rule.body().count() == 1
+                && let Some(L::Atom(a)) = rule.body().next().map(|l| l.view())
+                && !a.neg() && !a.gated()
+                && a.args().count() == cols.len() + 1
+                && {
+                    let src = v.rel_name(a.rel());
+                    src != rel.as_str()
+                        && local.contains(src)
+                        && locations.get(src).is_some_and(|cs| !cs.is_empty())
+                }
+                && {
+                    let head_args: Vec<TermRef<'_>> = rule.head().args().collect();
+                    let body_args: Vec<TermRef<'_>> = a.args().collect();
+                    let mut seen: HashSet<Slot> = HashSet::with_capacity(cols.len());
+                    head_args.len() == cols.len()
+                        && matches!(body_args.get(doc_col), Some(TermRef::Wild))
+                        && (0..cols.len()).all(|j| {
+                            let bi = if j < doc_col { j } else { j + 1 };
+                            matches!((head_args[j], body_args[bi]), (TermRef::Var(h), TermRef::Var(b)) if h == b && seen.insert(h))
+                        })
+                }
+            {
+                let src = v.rel_name(a.rel()).to_owned();
+                for r in &of_rel {
+                    for read in reads(r) {
+                        if let Some(n) = readers.get_mut(read) {
+                            *n -= 1;
+                        }
+                    }
+                }
+                items.retain(|i| !matches!(i, Item::Keep(r) if head(r) == rel));
+                items.push(Item::ReadExisting { rel: rel.clone(), src, doc_col, width: cols.len() });
+                self.located.push(rel.clone());
+                continue;
+            }
             let k = alloc(rel, &mut names, &mut ats, &cols);
             at_of.insert(rel.clone(), k);
             if read_locally {
@@ -269,7 +308,13 @@ impl ProgramPass for Locate {
         let forms: Vec<(&str, &str)> = ats.iter().map(|(at, _)| (at.as_str(), super::LOCATED_FORM)).collect();
         b.fields().add_qualifiers(&forms);
         // What the cross part reads back from a located form stays there (decision 0665).
-        let read_back: Vec<(&str, &str)> = items.iter().filter_map(|i| if let Item::ReadAt { rel, .. } = i { Some((rel.as_str(), super::READ_LOCATED)) } else { None }).collect();
+        let read_back: Vec<(&str, &str)> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::ReadAt { rel, .. } | Item::ReadExisting { rel, .. } => Some((rel.as_str(), super::READ_LOCATED)),
+                _ => None,
+            })
+            .collect();
         b.fields().add_qualifiers(&read_back);
         const D: &str = "__located_d";
         // A relayed target's rows, as one relation of the cross part's own (`<target>_of_at`), projected from its
@@ -367,6 +412,20 @@ impl ProgramPass for Locate {
                     let mut args = vec![T::Wild];
                     args.extend(vars.iter().cloned());
                     b.rule().head(rel.as_str(), &vars).atom(ats[at].0.as_str(), &args).finish()?;
+                }
+                Item::ReadExisting { rel, src, doc_col, width } => {
+                    let cols: Vec<String> = (0..width).map(|i| format!("__c{i}")).collect();
+                    let vars: Vec<T<'_>> = cols.iter().map(|c| T::Var(c.as_str())).collect();
+                    let mut args = Vec::with_capacity(width + 1);
+                    for i in 0..=width {
+                        if i == doc_col {
+                            args.push(T::Wild);
+                        } else {
+                            let vi = if i < doc_col { i } else { i - 1 };
+                            args.push(vars[vi].clone());
+                        }
+                    }
+                    b.rule().head(rel.as_str(), &vars).atom(src.as_str(), &args).finish()?;
                 }
             }
         }
@@ -470,8 +529,14 @@ pub(super) fn write(b: &mut Builder<'_>, input: &Version, round: &Round<'_>) -> 
 
 /// `write`, into a derivation of `input` that is itself a derivation (`first` false): its rules' sources are its
 /// own rules' sources, as `product_demand::Program::derive` records them.
-pub(super) fn write_derived(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, first: bool) -> Result<(), String> {
-    write_onto(b, input, round, false, first).map(drop)
+pub(super) fn write_onto_origin(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: bool, origin_end: Option<u32>) -> Result<(), String> {
+    write_onto_with(b, input, round, onto, origin_end).map(drop)
+}
+
+/// `write`, onto an edit overlay of `input` (only rewritten/dropped rules are removed and new rules added), so
+/// downstream passes carry `FileLocal` incrementally instead of rebuilding the whole split.
+pub(super) fn write_overlay(b: &mut Builder<'_>, input: &Version, round: &Round<'_>) -> Result<(), String> {
+    write_onto(b, input, round, true, true).map(drop)
 }
 
 /// A round's program as an overlay of `input` holding only what the round changes (the rules it rewrites or drops
@@ -596,6 +661,10 @@ fn made_key(input: &Version, m: &Made<'_>) -> String {
 /// `write`, into a derivation of `input` (`onto` false: every rule written, in order), or onto an edit of it (`onto`:
 /// the rules kept are there already, and the others are removed).
 fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: bool, first: bool) -> Result<Vec<RuleId>, String> {
+    write_onto_with(b, input, round, onto, first.then_some(u32::MAX))
+}
+
+fn write_onto_with(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: bool, origin_end: Option<u32>) -> Result<Vec<RuleId>, String> {
     if onto {
         let kept: HashSet<u32> = round.rules.iter().filter(|m| m.kept).map(|m| m.src.id().0).collect();
         let gone: Vec<_> = input.rules().map(|r| r.id()).filter(|id| !kept.contains(&id.0)).collect();
@@ -612,8 +681,9 @@ fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: boo
     }
     let mut ids = Vec::with_capacity(round.rules.len());
     for m in &round.rules {
+        let from_origin = origin_end.is_some_and(|e| m.src.id().0 < e);
         if m.kept {
-            ids.push(if !onto && first {
+            ids.push(if !onto && from_origin {
                 b.keep(input, m.src)
             } else if !onto {
                 b.copy_as_is(input, m.src)
@@ -622,7 +692,7 @@ fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: boo
             });
             continue;
         }
-        ids.push(write_made(b, input, m, first)?);
+        ids.push(write_made(b, input, m, from_origin)?);
     }
     if !round.nullary.is_empty() {
         b.fields().add_nullary(&round.nullary);

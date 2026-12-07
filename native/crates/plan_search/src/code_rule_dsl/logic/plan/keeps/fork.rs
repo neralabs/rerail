@@ -202,8 +202,9 @@ pub fn fork(base: &Placed) -> Result<Option<(Vec<String>, Placed)>, String> {
     // r's rules unfolded into F, its one reader now; the driver's reads a key makes one merged.
     let chosen: BTreeSet<String> = names.iter().cloned().collect();
     let got = inline::inline(&v2, &seq, &chosen)?;
-    let layouts = super::super::super::program_image::manager::analysis::<super::super::super::program_image::layouts::Layouts>(&got.v).ok();
+    let layouts = std::cell::OnceCell::new();
     let keys = |rel: &str| -> Vec<Vec<usize>> {
+        let layouts = layouts.get_or_init(|| super::super::super::program_image::manager::analysis::<super::super::super::program_image::layouts::Layouts>(&got.v).ok());
         let (Some(l), Some(id)) = (layouts.as_deref(), got.v.rel(rel)) else { return Vec::new() };
         l.of(id).filter_map(|x| match x {
             crate::code_rule_dsl::logic::front::LayoutFact::Key(cols) => Some(cols.iter().copied().collect()),

@@ -639,7 +639,7 @@ impl<'a> P<'a> {
             match self.kind_at(k) {
                 T::Name | T::Backslash => k += 1,
                 T::LBrace => {
-                    group = self.kind_at(k - 1) == T::Backslash;
+                    group = k > at && self.kind_at(k - 1) == T::Backslash;
                     break;
                 }
                 _ => break,

@@ -67,6 +67,7 @@ impl Held {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         };
         // A stored table holds symbols as atoms (integers), so any column types read in place there.
         if key.base
@@ -82,7 +83,7 @@ impl Held {
                 if let Some(same) = same {
                     return Ok(self.file_input(key, same));
                 }
-                let r = HeldRel { name: Some(table.clone()), lying: held.lying.clone(), from: Some(Arc::clone(&view.src)), ..rec(None, held.rows.clone(), held.n, Vec::new()) };
+                let r = HeldRel { name: Some(table.clone()), lying: held.lying.clone(), from: Some(Arc::clone(&view.src)), shared_orders: Arc::clone(&held.shared_orders), ..rec(None, held.rows.clone(), held.n, Vec::new()) };
                 let r = HeldRel { ndead: held.ndead, dead: held.dead.clone(), ..r };
                 return Ok(self.file_input(key, Arc::new(r)));
             }
@@ -148,6 +149,7 @@ impl Held {
                 keyed: None,
                 from: None,
                 start: None,
+                shared_orders: Arc::default(),
             })
         });
         self.given.write().unwrap_or_else(|e| e.into_inner()).insert(table.to_owned(), recs.clone());
@@ -210,6 +212,7 @@ fn version_of(held: &HeldRel, ver: Ver) -> Option<HeldRel> {
         keyed: None,
         from: None,
         start: None,
+        shared_orders: Arc::clone(&held.shared_orders),
     };
     match ver {
         Ver::New => None,

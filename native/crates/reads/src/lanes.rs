@@ -27,14 +27,22 @@ pub unsafe fn clif_t_hop<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P
     let v2 = a2;
     let v3 = a3;
     let v4 = a4;
-    let t1 = ukl_max::<u32, _, _, _, N>(k, (v3 + v4), (v3 + c::<u32, N>(1)));
-    let t2 = c::<u32, N>(16).ne(c::<u32, N>(0));
-    let t3 = (t2 & c::<u32, N>(4).eq(c::<u32, N>(12)));
-    let t4 = ukl_min::<u32, _, _, _, N>(k, t1, select(t3, c::<u32, N>(16), load::<u32, _, _, N>((k & !t3), (v1 + ((c::<u32, N>(4) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))));
-    let t5 = ukl_max::<u32, _, _, _, N>(k, t4, (v3 + c::<u32, N>(1)));
-    res = t5.at();
-    let t6 = mf;
-    mf = (mf & !t6).at();
+    let mut v5: V<u32, Pl<P3>, N> = V(<Pl<P3> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u32, J<P3, P4>, N> = V(<J<P3, P4> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = v3.eq(c::<u32, N>(4294967295));
+    let t2 = select(t1, c::<u32, N>(4294967295), (v3 + c::<u32, N>(1)));
+    v5 = t2.at();
+    let t3 = (v3.cast::<u64>() + v4.cast::<u64>()).gt(c::<u64, N>(4294967295));
+    let t4 = select(t3, c::<u32, N>(4294967295), (v3 + v4));
+    v6 = t4.at();
+    let t5 = ukl_max::<u32, _, _, _, N>(k, v6, v5);
+    let t6 = c::<u32, N>(16).ne(c::<u32, N>(0));
+    let t7 = (t6 & c::<u32, N>(4).eq(c::<u32, N>(12)));
+    let t8 = ukl_min::<u32, _, _, _, N>(k, t5, select(t7, c::<u32, N>(16), load::<u32, _, _, N>((k & !t7), (v1 + ((c::<u32, N>(4) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))));
+    let t9 = ukl_max::<u32, _, _, _, N>(k, t8, v5);
+    res = t9.at();
+    let t10 = mf;
+    mf = (mf & !t10).at();
     res
 }
 
@@ -85,26 +93,29 @@ pub unsafe fn clif_t_select_in_word<K: Shape, P0: Shape, P1: Shape, const N: usi
 /// `clif_tape_has_kind` (ukl/reads/tape_common.h).
 #[inline]
 pub unsafe fn clif_tape_has_kind<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>) -> V<u32, J<P0, J<P1, J<P3, P4>>>, N> {
-    let mut mf: C<J<P0, J<P1, P4>>, N> = every::<N>().at();
+    let mut mf: C<J<P0, J<P1, J<P3, P4>>>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
     let v4 = a4;
-    let mut v5: V<u32, J<P0, J<P1, P4>>, N> = V(<J<P0, J<P1, P4>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u32, J<P0, J<P1, P4>>, N> = V(<J<P0, J<P1, P4>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v7: V<u32, J<P0, J<P1, P4>>, N> = V(<J<P0, J<P1, P4>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v8: V<u32, J<P0, J<P1, P4>>, N> = V(<J<P0, J<P1, P4>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v9: V<u32, J<P0, J<P1, P4>>, N> = V(<J<P0, J<P1, P4>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v7: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v8: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v10: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v11: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v12: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v13: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v14: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
     let t1 = c::<u32, N>(16).ne(c::<u32, N>(0));
     let t2 = (t1 & c::<u32, N>(120).eq(c::<u32, N>(12)));
     let t3 = select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + ((c::<u32, N>(120) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4)))));
     v5 = t3.at();
     let t4 = v5.eq(c::<u32, N>(0));
-    { let mut mt5: C<J<P0, J<P1, P4>>, N> = (mf & t4).at();
+    { let mut mt5: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t4).at();
         if mt5.any() {
             res = res.set(mt5, c::<u32, N>(1));
             let t6 = mt5;
@@ -113,36 +124,87 @@ pub unsafe fn clif_tape_has_kind<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: 
         }
     }
     if mf.any() {
-        let t7 = clif_t_ld((k & mf), v0, v5, c::<u32, N>(0), c::<u32, N>(4));
-        let t8 = t7.cast::<u32>();
-        v6 = v6.set(mf, t8);
-        let t9 = (v4 >> c::<i32, N>(6).cast::<u32>());
-        v7 = v7.set(mf, t9);
-        let t10 = v7.ge(v6);
-        { let mut mt11: C<J<P0, J<P1, P4>>, N> = (mf & t10).at();
-            if mt11.any() {
-                res = res.set(mt11, c::<u32, N>(0));
-                let t12 = mt11;
-                mf = (mf & !t12).at();
-                mt11 = (mt11 & !t12).at();
+        let t7 = c::<u32, N>(16).ne(c::<u32, N>(0));
+        let t8 = (t7 & c::<u32, N>(136).eq(c::<u32, N>(12)));
+        let t9 = select(t8, c::<u32, N>(16), load::<u32, _, _, N>(((k & mf) & !t8), (v1 + ((c::<u32, N>(136) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>();
+        v6 = v6.set(mf, t9);
+        let t10 = v6.ne(c::<u64, N>(0));
+        let t11 = (t10 & (v5.cast::<u64>() + c::<u64, N>(16)).gt(v6));
+        { let mut mt12: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t11).at();
+            if mt12.any() {
+                res = res.set(mt12, c::<u32, N>(0));
+                let t13 = mt12;
+                mf = (mf & !t13).at();
+                mt12 = (mt12 & !t13).at();
             }
         }
         if mf.any() {
-            let t13 = clif_t_ld((k & mf), v0, v5, c::<u32, N>(4), c::<u32, N>(4));
-            let t14 = t13.cast::<u32>();
-            v8 = v8.set(mf, t14);
-            let t15 = clif_t_ld((k & mf), v0, v5, c::<u32, N>(8), c::<u32, N>(4));
-            let t16 = t15.cast::<u32>();
-            v9 = v9.set(mf, t16);
-            let t17 = (v3 + c::<u32, N>(1)).lt(v9);
-            let t18 = select(t17, (v3 + c::<u32, N>(1)), c::<u32, N>(0));
-            v10 = v10.set(mf, t18);
-            let t19 = ((((v10 * (v6 + v8)) + v7) << c::<i32, N>(3).cast::<u32>()) + c::<u32, N>(16));
-            v11 = v11.set(mf, t19);
-            let t20 = clif_t_ld((k & mf), v0, v5, v11, c::<u32, N>(8));
-            res = res.set(mf, ((t20 >> (v4 & c::<u32, N>(63)).cast::<u64>()) & c::<u32, N>(1).cast::<u64>()).cast::<u32>());
-            let t21 = mf;
-            mf = (mf & !t21).at();
+            let t14 = clif_t_ld((k & mf), v0, v5, c::<u32, N>(0), c::<u32, N>(4));
+            let t15 = t14.cast::<u32>();
+            v7 = v7.set(mf, t15);
+            let t16 = (v4 >> c::<i32, N>(6).cast::<u32>());
+            v8 = v8.set(mf, t16);
+            let t17 = v8.ge(v7);
+            { let mut mt18: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t17).at();
+                if mt18.any() {
+                    res = res.set(mt18, c::<u32, N>(0));
+                    let t19 = mt18;
+                    mf = (mf & !t19).at();
+                    mt18 = (mt18 & !t19).at();
+                }
+            }
+            if mf.any() {
+                let t20 = clif_t_ld((k & mf), v0, v5, c::<u32, N>(4), c::<u32, N>(4));
+                let t21 = t20.cast::<u32>();
+                v9 = v9.set(mf, t21);
+                let t22 = clif_t_ld((k & mf), v0, v5, c::<u32, N>(8), c::<u32, N>(4));
+                let t23 = t22.cast::<u32>();
+                v10 = v10.set(mf, t23);
+                let t24 = (v3 + c::<u32, N>(1)).lt(v10);
+                let t25 = select(t24, (v3 + c::<u32, N>(1)), c::<u32, N>(0));
+                v11 = v11.set(mf, t25);
+                let t26 = (v7.cast::<u64>() + v9.cast::<u64>());
+                v12 = v12.set(mf, t26);
+                let t27 = v6.ne(c::<u64, N>(0));
+                { let mut mt28: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t27).at();
+                    if mt28.any() {
+                        let t29 = (v6 >> c::<i32, N>(3).cast::<u64>());
+                        v13 = v13.set(mt28, t29);
+                        let t30 = v12.gt(v13);
+                        let t31 = (t30 | v11.cast::<u64>().gt(v13));
+                        let t32 = (t31 | v8.cast::<u64>().gt(v13));
+                        { let mut mt33: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt28 & t32).at();
+                            if mt33.any() {
+                                res = res.set(mt33, c::<u32, N>(0));
+                                let t34 = mt33;
+                                mf = (mf & !t34).at();
+                                mt28 = (mt28 & !t34).at();
+                                mt33 = (mt33 & !t34).at();
+                            }
+                        }
+                    }
+                }
+                if mf.any() {
+                    let t35 = ((((v11.cast::<u64>() * v12) + v8.cast::<u64>()) << c::<i32, N>(3).cast::<u64>()) + c::<u64, N>(16));
+                    v14 = v14.set(mf, t35);
+                    let t36 = v6.ne(c::<u64, N>(0));
+                    let t37 = (t36 & ((v5.cast::<u64>() + v14) + c::<u64, N>(8)).gt(v6));
+                    { let mut mt38: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t37).at();
+                        if mt38.any() {
+                            res = res.set(mt38, c::<u32, N>(0));
+                            let t39 = mt38;
+                            mf = (mf & !t39).at();
+                            mt38 = (mt38 & !t39).at();
+                        }
+                    }
+                    if mf.any() {
+                        let t40 = clif_t_ld((k & mf), v0, v5, v14.cast::<u32>(), c::<u32, N>(8));
+                        res = res.set(mf, ((t40 >> (v4 & c::<u32, N>(63)).cast::<u64>()) & c::<u32, N>(1).cast::<u64>()).cast::<u32>());
+                        let t41 = mf;
+                        mf = (mf & !t41).at();
+                    }
+                }
+            }
         }
     }
     res
@@ -281,36 +343,41 @@ pub unsafe fn clif_f16_checkpoint<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3:
 /// `clif_f16_side` (ukl/body/tape_f16.h).
 #[inline(always)]
 pub unsafe fn clif_f16_side<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>) -> V<u64, J<P0, J<P1, J<P3, P4>>>, N> {
-    let mut mf: C<U, N> = every::<N>().at();
+    let mut mf: C<J<P1, J<P3, P4>>, N> = every::<N>().at();
     let mut res: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
     let v4 = a4;
-    let mut v5: V<u32, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u32, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v7: V<u32, Pl<P4>, N> = V(<Pl<P4> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u32, J<P1, J<P3, P4>>, N> = V(<J<P1, J<P3, P4>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u32, J<P1, J<P3, P4>>, N> = V(<J<P1, J<P3, P4>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P1, J<P3, P4>>, N> = V(<J<P1, J<P3, P4>> as Shape>::one::<u32, N>(Default::default()));
     let mut v8: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v9: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v10: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v11: V<u32, J<P1, P4>, N> = V(<J<P1, P4> as Shape>::one::<u32, N>(Default::default()));
-    let mut v12: V<u32, Pl<P4>, N> = V(<Pl<P4> as Shape>::one::<u32, N>(Default::default()));
-    let mut v13: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v14: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v15: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v16: V<u32, Pl<P4>, N> = V(<Pl<P4> as Shape>::one::<u32, N>(Default::default()));
-    let mut v17: V<u64, U, N> = V(<U as Shape>::one::<u64, N>(Default::default()));
-    let mut v18: V<u64, Pl<P4>, N> = V(<Pl<P4> as Shape>::one::<u64, N>(Default::default()));
+    let mut v10: V<u32, J<P1, J<P3, P4>>, N> = V(<J<P1, J<P3, P4>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v11: V<u32, J<P1, J<P3, P4>>, N> = V(<J<P1, J<P3, P4>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v12: V<u64, J<P1, J<P3, P4>>, N> = V(<J<P1, J<P3, P4>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v13: V<u64, J<P1, J<P3, P4>>, N> = V(<J<P1, J<P3, P4>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v14: V<u32, J<P1, J<P3, P4>>, N> = V(<J<P1, J<P3, P4>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v15: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v16: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v17: V<u32, J<P1, J<P3, P4>>, N> = V(<J<P1, J<P3, P4>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v18: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v19: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v20: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v21: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v22: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v23: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v20: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v21: V<u32, J<P1, J<P3, P4>>, N> = V(<J<P1, J<P3, P4>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v22: V<u64, J<P1, J<P3, P4>>, N> = V(<J<P1, J<P3, P4>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v23: V<u64, J<P1, J<P3, P4>>, N> = V(<J<P1, J<P3, P4>> as Shape>::one::<u64, N>(Default::default()));
     let mut v24: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v25: V<u32, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v26: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v27: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v25: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v26: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v27: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v28: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v29: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v30: V<u32, J<P1, J<P3, P4>>, N> = V(<J<P1, J<P3, P4>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v31: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v32: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = clif_f16_view(k, v0, v1, v2, (c::<u32, N>(44) + (c::<u32, N>(4) * v3)));
     let t2 = t1;
     v5 = t2.at();
@@ -325,76 +392,124 @@ pub unsafe fn clif_f16_side<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
     let t8 = clif_f16_ld(k, v0, v1, v2, v6, ((v7 * c::<u32, N>(4)) + c::<u32, N>(4)), c::<u32, N>(4));
     let t9 = t8.cast::<u32>();
     v9 = t9.at();
-    let t10 = clif_f16_view(k, v0, v1, v2, c::<u32, N>(4));
-    let t11 = ((t10 + (c::<u32, N>(256) - c::<u32, N>(1))) >> c::<i32, N>(8).cast::<u32>());
+    let t10 = clif_f16_view(k, v0, v1, v2, c::<u32, N>(136));
+    let t11 = t10;
     v10 = t11.at();
-    let t12 = ukl_min::<u32, _, _, _, N>(k, c::<u32, N>(4), (v10 - (v7 * c::<u32, N>(4))));
-    let t13 = t12;
-    v11 = t13.at();
-    let t14 = ((v4 >> c::<i32, N>(8).cast::<u32>()) & (c::<u32, N>(4) - c::<u32, N>(1)));
-    v12 = t14.at();
-    let t15 = v12.eq(c::<u32, N>(0));
-    let t16 = ukl_min::<u32, _, _, _, N>((k & !t15), (v8 + (c::<u32, N>(2) * (v12 - c::<u32, N>(1)))), v9);
-    let t17 = clif_f16_ld((k & !t15), v0, v1, v2, v5, t16, c::<u32, N>(2));
-    let t18 = select(t15, c::<u32, N>(0), t17.cast::<u32>());
-    v13 = t18.at();
-    let t19 = ukl_min::<u32, _, _, _, N>(k, (v8 + (c::<u32, N>(2) * v12)), v9);
-    let t20 = clif_f16_ld(k, v0, v1, v2, v5, t19, c::<u32, N>(2));
-    let t21 = t20.cast::<u32>();
-    v14 = t21.at();
-    let t22 = (v8 + (c::<u32, N>(2) * v11));
-    v15 = t22.at();
-    let t23 = (v4 & (c::<u32, N>(256) - c::<u32, N>(1)));
-    v16 = t23.at();
-    let t24 = c::<u64, N>(9259542123273814144);
-    v17 = t24.at();
-    let t25 = (v16.cast::<u64>() * c::<u64, N>(72340172838076673));
-    v18 = t25.at();
-    let t26 = v13;
-    v19 = t26.at();
-    let t27 = v13;
-    v20 = t27.at();
-    { let mut mt28: C<J<P0, J<P1, J<P3, P4>>>, N> = mf.at();
-        loop {
-            mt28 = (mt28 & v20.lt(v14)).at();
-            if !(k & mt28).any() { break; }
-            { let mut mt30: C<J<P0, J<P1, J<P3, P4>>>, N> = mt28.at();
-                let t31 = ukl_min::<u32, _, _, _, N>((k & mt30), (v15 + v20), v9);
-                let t32 = clif_f16_ld((k & mt30), v0, v1, v2, v5, t31, c::<u32, N>(8));
-                let t33 = t32;
-                v21 = v21.set(mt30, t33);
-                let t34 = ((v21 | v17) - (v18 & (!v17)));
-                v22 = v22.set(mt30, t34);
-                let t35 = (v17 & (((!v21) & v18) | ((!(v21 ^ v18)) & (!v22))));
-                v23 = v23.set(mt30, t35);
-                let t36 = (v14 - v20);
-                v24 = v24.set(mt30, t36);
-                let t37 = v24.ge(c::<u32, N>(8));
-                let t38 = ukl_popcount64((k & mt30), select(t37, v23, (v23 & ((c::<i32, N>(1).cast::<u64>() << (c::<u32, N>(8) * v24).cast::<u64>()) - c::<u32, N>(1).cast::<u64>()))));
-                let t39 = v19;
-                v19 = v19.set(mt30, (v19 + t38));
+    let t12 = v10.ne(c::<u32, N>(0));
+    { let mut mt13: C<J<P1, J<P3, P4>>, N> = (mf & t12).at();
+        if mt13.any() {
+            let t14 = (v5.cast::<u64>() + c::<u64, N>(8)).gt(v10.cast::<u64>());
+            { let mut mt15: C<J<P1, J<P3, P4>>, N> = (mt13 & t14).at();
+                if mt15.any() {
+                    res = res.set(mt15, c::<u64, N>(0));
+                    let t16 = mt15;
+                    mf = (mf & !t16).at();
+                    mt13 = (mt13 & !t16).at();
+                    mt15 = (mt15 & !t16).at();
+                }
             }
-            let t40 = v20;
-            v20 = v20.set(mt28, (v20 + c::<u32, N>(8)));
+            if mt13.any() {
+                let t17 = ((v10 - v5) - c::<u32, N>(8));
+                v11 = v11.set(mt13, t17);
+                let t18 = ukl_min::<u32, _, _, _, N>((k & mt13), v9, v11);
+                let t19 = t18;
+                v9 = v9.set(mt13, t19);
+                let t20 = ukl_min::<u32, _, _, _, N>((k & mt13), v8, v9);
+                let t21 = t20;
+                v8 = v8.set(mt13, t21);
+            }
         }
     }
-    let t41 = v19;
-    v13 = t41.at();
-    let t42 = clif_f16_view(k, v0, v1, v2, c::<u32, N>(16));
-    let t43 = ((t42 >> (((c::<u32, N>(4) * v3) + c::<u32, N>(16)) & c::<u32, N>(31))) & c::<u32, N>(15));
-    v25 = t43.at();
-    let t44 = ukl_min::<u32, _, _, _, N>(k, (v8 + (c::<u32, N>(2) * (v11 - c::<u32, N>(1)))), v9);
-    let t45 = clif_f16_ld(k, v0, v1, v2, v5, t44, c::<u32, N>(2));
-    let t46 = t45.cast::<u32>();
-    v26 = t46.at();
-    let t47 = ukl_min::<u32, _, _, _, N>(k, ((v15 + v26) + (v13 * v25)), v9);
-    let t48 = t47;
-    v27 = t48.at();
-    let t49 = clif_f16_ld(k, v0, v1, v2, v5, v27, c::<u32, N>(8));
-    let t50 = clif_t_mask(k, v25);
-    res = (t49 & t50).at();
-    let t51 = mf;
-    mf = (mf & !t51).at();
+    if mf.any() {
+        let t22 = clif_f16_view((k & mf), v0, v1, v2, c::<u32, N>(4));
+        let t23 = ((t22.cast::<u64>() + (c::<u32, N>(256) - c::<u32, N>(1)).cast::<u64>()) >> c::<i32, N>(8).cast::<u64>());
+        v12 = v12.set(mf, t23);
+        let t24 = (v7.cast::<u64>() * c::<u32, N>(4).cast::<u64>());
+        v13 = v13.set(mf, t24);
+        let t25 = v12.gt(v13);
+        let t26 = ukl_min::<u64, _, _, _, N>(((k & mf) & t25), c::<u32, N>(4).cast::<u64>(), (v12 - v13));
+        let t27 = select(t25, t26.cast::<u32>(), c::<u32, N>(0));
+        v14 = v14.set(mf, t27);
+        let t28 = v14.eq(c::<u32, N>(0));
+        { let mut mt29: C<J<P1, J<P3, P4>>, N> = (mf & t28).at();
+            if mt29.any() {
+                res = res.set(mt29, c::<u64, N>(0));
+                let t30 = mt29;
+                mf = (mf & !t30).at();
+                mt29 = (mt29 & !t30).at();
+            }
+        }
+        if mf.any() {
+            let t31 = v8.cast::<u64>();
+            v15 = v15.set(mf, t31);
+            let t32 = v9.cast::<u64>();
+            v16 = v16.set(mf, t32);
+            let t33 = ((v4 >> c::<i32, N>(8).cast::<u32>()) & (c::<u32, N>(4) - c::<u32, N>(1)));
+            v17 = v17.set(mf, t33);
+            let t34 = v17.eq(c::<u32, N>(0));
+            let t35 = ukl_min::<u64, _, _, _, N>(((k & mf) & !t34), (v15 + (c::<u64, N>(2) * (v17 - c::<u32, N>(1)).cast::<u64>())), v16);
+            let t36 = clif_f16_ld(((k & mf) & !t34), v0, v1, v2, v5, t35.cast::<u32>(), c::<u32, N>(2));
+            let t37 = select(t34, c::<u32, N>(0), t36.cast::<u32>());
+            v18 = v18.set(mf, t37);
+            let t38 = ukl_min::<u64, _, _, _, N>((k & mf), (v15 + (c::<u64, N>(2) * v17.cast::<u64>())), v16);
+            let t39 = clif_f16_ld((k & mf), v0, v1, v2, v5, t38.cast::<u32>(), c::<u32, N>(2));
+            let t40 = t39.cast::<u32>();
+            v19 = v19.set(mf, t40);
+            let t41 = (v15 + (c::<u64, N>(2) * v14.cast::<u64>()));
+            v20 = v20.set(mf, t41);
+            let t42 = (v4 & (c::<u32, N>(256) - c::<u32, N>(1)));
+            v21 = v21.set(mf, t42);
+            let t43 = c::<u64, N>(9259542123273814144);
+            v22 = v22.set(mf, t43);
+            let t44 = (v21.cast::<u64>() * c::<u64, N>(72340172838076673));
+            v23 = v23.set(mf, t44);
+            let t45 = v18;
+            v24 = v24.set(mf, t45);
+            let t46 = v18;
+            v25 = v25.set(mf, t46);
+            { let mut mt47: C<J<P0, J<P1, J<P3, P4>>>, N> = mf.at();
+                loop {
+                    mt47 = (mt47 & v25.lt(v19)).at();
+                    if !(k & mt47).any() { break; }
+                    { let mut mt49: C<J<P0, J<P1, J<P3, P4>>>, N> = mt47.at();
+                        let t50 = ukl_min::<u64, _, _, _, N>((k & mt49), (v20 + v25.cast::<u64>()), v16);
+                        let t51 = clif_f16_ld((k & mt49), v0, v1, v2, v5, t50.cast::<u32>(), c::<u32, N>(8));
+                        let t52 = t51;
+                        v26 = v26.set(mt49, t52);
+                        let t53 = ((v26 | v22) - (v23 & (!v22)));
+                        v27 = v27.set(mt49, t53);
+                        let t54 = (v22 & (((!v26) & v23) | ((!(v26 ^ v23)) & (!v27))));
+                        v28 = v28.set(mt49, t54);
+                        let t55 = (v19 - v25);
+                        v29 = v29.set(mt49, t55);
+                        let t56 = v29.ge(c::<u32, N>(8));
+                        let t57 = ukl_popcount64((k & mt49), select(t56, v28, (v28 & ((c::<i32, N>(1).cast::<u64>() << (c::<u32, N>(8) * v29).cast::<u64>()) - c::<u32, N>(1).cast::<u64>()))));
+                        let t58 = v24;
+                        v24 = v24.set(mt49, (v24 + t57));
+                    }
+                    let t59 = v25;
+                    v25 = v25.set(mt47, (v25 + c::<u32, N>(8)));
+                }
+            }
+            let t60 = v24;
+            v18 = v18.set(mf, t60);
+            let t61 = clif_f16_view((k & mf), v0, v1, v2, c::<u32, N>(16));
+            let t62 = ((t61 >> (((c::<u32, N>(4) * v3) + c::<u32, N>(16)) & c::<u32, N>(31))) & c::<u32, N>(15));
+            v30 = v30.set(mf, t62);
+            let t63 = ukl_min::<u64, _, _, _, N>((k & mf), (v15 + (c::<u64, N>(2) * (v14 - c::<u32, N>(1)).cast::<u64>())), v16);
+            let t64 = clif_f16_ld((k & mf), v0, v1, v2, v5, t63.cast::<u32>(), c::<u32, N>(2));
+            let t65 = t64.cast::<u32>();
+            v31 = v31.set(mf, t65);
+            let t66 = ukl_min::<u64, _, _, _, N>((k & mf), ((v20 + v31.cast::<u64>()) + (v18.cast::<u64>() * v30.cast::<u64>())), v16);
+            let t67 = t66.cast::<u32>();
+            v32 = v32.set(mf, t67);
+            let t68 = clif_f16_ld((k & mf), v0, v1, v2, v5, v32, c::<u32, N>(8));
+            let t69 = clif_t_mask((k & mf), v30);
+            res = res.set(mf, (t68 & t69));
+            let t70 = mf;
+            mf = (mf & !t70).at();
+        }
+    }
     res
 }
 
@@ -811,30 +926,50 @@ pub unsafe fn clif_f16_parent_step<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3
 /// `clif_f16_parent` (ukl/reads/tape_f16.h).
 #[inline(always)]
 pub unsafe fn clif_f16_parent<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) -> V<u32, J<P0, J<P1, P3>>, N> {
-    let mut mf: C<U, N> = every::<N>().at();
+    let mut mf: C<J<P0, J<P1, P3>>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
     let mut v4: V<u64, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v5: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = clif_f16_parent_step(k, v0, v1, v2, v3);
     let t2 = t1;
     v4 = t2.at();
-    { let mut mt3: C<J<P0, J<P1, P3>>, N> = mf.at();
+    let t3 = c::<u32, N>(0);
+    v5 = t3.at();
+    { let mut mt4: C<J<P0, J<P1, P3>>, N> = mf.at();
         loop {
-            mt3 = (mt3 & (v4 & (c::<i32, N>(1).cast::<u64>() << c::<i32, N>(32).cast::<u64>())).ne(c::<u32, N>(0).cast::<u64>())).at();
-            if !(k & mt3).any() { break; }
-            { let mut mt5: C<J<P0, J<P1, P3>>, N> = mt3.at();
-                let t6 = clif_f16_parent_step((k & mt5), v0, v1, v2, v4.cast::<u32>());
-                let t7 = t6;
-                v4 = v4.set(mt5, t7);
+            mt4 = (mt4 & (v4 & (c::<i32, N>(1).cast::<u64>() << c::<i32, N>(32).cast::<u64>())).ne(c::<u32, N>(0).cast::<u64>())).at();
+            if !(k & mt4).any() { break; }
+            { let mut mt6: C<J<P0, J<P1, P3>>, N> = mt4.at();
+                let t7 = v5.ge(c::<u32, N>(8));
+                { let mut mt8: C<J<P0, J<P1, P3>>, N> = (mt6 & t7).at();
+                    if mt8.any() {
+                        res = res.set(mt8, c::<u32, N>(4294967295));
+                        let t9 = mt8;
+                        mf = (mf & !t9).at();
+                        mt4 = (mt4 & !t9).at();
+                        mt6 = (mt6 & !t9).at();
+                        mt8 = (mt8 & !t9).at();
+                    }
+                }
+                if mt6.any() {
+                    let t10 = v5;
+                    v5 = v5.set(mt6, (v5 + c::<u32, N>(1)));
+                    let t11 = clif_f16_parent_step((k & mt6), v0, v1, v2, v4.cast::<u32>());
+                    let t12 = t11;
+                    v4 = v4.set(mt6, t12);
+                }
             }
         }
     }
-    res = v4.cast::<u32>().at();
-    let t8 = mf;
-    mf = (mf & !t8).at();
+    if mf.any() {
+        res = res.set(mf, v4.cast::<u32>());
+        let t13 = mf;
+        mf = (mf & !t13).at();
+    }
     res
 }
 
@@ -913,85 +1048,245 @@ pub unsafe fn clif_f16_line_select<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3
     let v2 = a2;
     let v3 = a3;
     let v4 = a4;
-    let mut v5: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v6: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v7: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v8: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v9: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v10: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v11: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v12: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v13: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v10: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v11: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v12: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v13: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v14: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = clif_f16_lines_field(k, v0, v1, v2, c::<u32, N>(2));
-    let t2 = t1;
-    v5 = t2.at();
-    let t3 = clif_f16_lines_field(k, v0, v1, v2, c::<u32, N>(3));
-    let t4 = t3;
-    v6 = t4.at();
-    let t5 = v3.ne(c::<u32, N>(0));
-    let t6 = clif_f16_lines_part(k, v0, v1, v2, (select(t5, (v5 * c::<u32, N>(8)), c::<u32, N>(0)) + ((v4 >> c::<u32, N>(8)) * c::<u32, N>(8))));
-    let t7 = t6;
-    v7 = t7.at();
-    let t8 = clif_t_ld(k, v0, v7, c::<u32, N>(0), c::<u32, N>(4));
-    let t9 = t8.cast::<u32>();
-    v8 = t9.at();
-    let t10 = clif_t_ld(k, v0, v7, c::<u32, N>(4), c::<u32, N>(4));
-    let t11 = t10.cast::<u32>();
-    v9 = t11.at();
-    let t12 = clif_f16_lines_part(k, v0, v1, v2, ((v5 + v6) * c::<u32, N>(8)));
-    let t13 = t12;
-    v10 = t13.at();
-    let t14 = clif_f16_lines_field(k, v0, v1, v2, c::<u32, N>(4));
-    let t15 = t14;
-    v11 = t15.at();
-    { let mut mt16: C<J<P0, J<P1, J<P3, P4>>>, N> = mf.at();
-        loop {
-            mt16 = (mt16 & C::<U, N>(true)).at();
-            if !(k & mt16).any() { break; }
-            { let mut mt18: C<J<P0, J<P1, J<P3, P4>>>, N> = mt16.at();
-                let t19 = v8.ge(v11);
-                { let mut mt20: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt18 & t19).at();
-                    if mt20.any() {
-                        res = res.set(mt20, (v11 * c::<u32, N>(64)));
-                        let t21 = mt20;
-                        mf = (mf & !t21).at();
-                        mt16 = (mt16 & !t21).at();
-                        mt18 = (mt18 & !t21).at();
-                        mt20 = (mt20 & !t21).at();
-                    }
-                }
-                if mt18.any() {
-                    let t22 = clif_t_ld((k & mt18), v0, v10, (v8 * c::<u32, N>(8)), c::<u32, N>(8));
-                    let t23 = t22;
-                    v12 = v12.set(mt18, t23);
-                    let t24 = v3.ne(c::<u32, N>(0));
-                    let t25 = select(t24, v12, (!v12));
-                    v13 = v13.set(mt18, t25);
-                    let t26 = ukl_popcount64((k & mt18), v13);
-                    let t27 = (v9 + t26);
-                    v14 = v14.set(mt18, t27);
-                    let t28 = v14.gt(v4);
-                    { let mut mt29: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt18 & t28).at();
-                        if mt29.any() {
-                            let t30 = clif_t_select_in_word((k & mt29), v13, (v4 - v9));
-                            res = res.set(mt29, ((v8 * c::<u32, N>(64)) + t30));
-                            let t31 = mt29;
-                            mf = (mf & !t31).at();
-                            mt16 = (mt16 & !t31).at();
-                            mt18 = (mt18 & !t31).at();
-                            mt29 = (mt29 & !t31).at();
-                        }
-                    }
-                    if mt18.any() {
-                        let t32 = v8;
-                        v8 = v8.set(mt18, (v8 + c::<u32, N>(1)));
-                        let t33 = v14;
-                        v9 = v9.set(mt18, t33);
+    let mut v15: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v16: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v17: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v18: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v19: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v20: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = c::<u32, N>(16).ne(c::<u32, N>(0));
+    let t2 = (t1 & c::<u32, N>(136).eq(c::<u32, N>(12)));
+    let t3 = select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + ((c::<u32, N>(136) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>();
+    v5 = t3.at();
+    let t4 = c::<u32, N>(16).ne(c::<u32, N>(0));
+    let t5 = (t4 & c::<u32, N>(96).eq(c::<u32, N>(12)));
+    let t6 = select(t5, c::<u32, N>(16), load::<u32, _, _, N>((k & !t5), (v1 + ((c::<u32, N>(96) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>();
+    v6 = t6.at();
+    let t7 = v5.ne(c::<u64, N>(0));
+    let t8 = (t7 & (v6 + c::<u32, N>(20).cast::<u64>()).gt(v5));
+    { let mut mt9: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t8).at();
+        if mt9.any() {
+            res = res.set(mt9, c::<u32, N>(0));
+            let t10 = mt9;
+            mf = (mf & !t10).at();
+            mt9 = (mt9 & !t10).at();
+        }
+    }
+    if mf.any() {
+        let t11 = clif_f16_lines_field((k & mf), v0, v1, v2, c::<u32, N>(2));
+        let t12 = t11;
+        v7 = v7.set(mf, t12);
+        let t13 = clif_f16_lines_field((k & mf), v0, v1, v2, c::<u32, N>(3));
+        let t14 = t13;
+        v8 = v8.set(mf, t14);
+        let t15 = clif_f16_lines_field((k & mf), v0, v1, v2, c::<u32, N>(4));
+        let t16 = t15;
+        v9 = v9.set(mf, t16);
+        let t17 = v5.ne(c::<u64, N>(0));
+        { let mut mt18: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t17).at();
+            if mt18.any() {
+                let t19 = (v5 - (v6 + c::<u32, N>(20).cast::<u64>()));
+                v10 = v10.set(mt18, t19);
+                let t20 = (((v7.cast::<u64>() + v8.cast::<u64>()) + v9.cast::<u64>()) * c::<u64, N>(8));
+                v11 = v11.set(mt18, t20);
+                let t21 = v11.gt(v10);
+                { let mut mt22: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt18 & t21).at();
+                    if mt22.any() {
+                        res = res.set(mt22, c::<u32, N>(0));
+                        let t23 = mt22;
+                        mf = (mf & !t23).at();
+                        mt18 = (mt18 & !t23).at();
+                        mt22 = (mt22 & !t23).at();
                     }
                 }
             }
         }
+        if mf.any() {
+            let t24 = (v4 >> c::<u32, N>(8));
+            v12 = v12.set(mf, t24);
+            let t25 = v3.ne(c::<u32, N>(0));
+            let t26 = select(t25, v8, v7);
+            v13 = v13.set(mf, t26);
+            let t27 = v12.ge(v13);
+            { let mut mt28: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t27).at();
+                if mt28.any() {
+                    res = res.set(mt28, (v9 * c::<u32, N>(64)));
+                    let t29 = mt28;
+                    mf = (mf & !t29).at();
+                    mt28 = (mt28 & !t29).at();
+                }
+            }
+            if mf.any() {
+                let t30 = v3.ne(c::<u32, N>(0));
+                let t31 = clif_f16_lines_part((k & mf), v0, v1, v2, (select(t30, (v7 * c::<u32, N>(8)), c::<u32, N>(0)) + (v12 * c::<u32, N>(8))));
+                let t32 = t31;
+                v14 = v14.set(mf, t32);
+                let t33 = clif_t_ld((k & mf), v0, v14, c::<u32, N>(0), c::<u32, N>(4));
+                let t34 = t33.cast::<u32>();
+                v15 = v15.set(mf, t34);
+                let t35 = clif_t_ld((k & mf), v0, v14, c::<u32, N>(4), c::<u32, N>(4));
+                let t36 = t35.cast::<u32>();
+                v16 = v16.set(mf, t36);
+                let t37 = v16.gt(v4);
+                { let mut mt38: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t37).at();
+                    if mt38.any() {
+                        res = res.set(mt38, (v9 * c::<u32, N>(64)));
+                        let t39 = mt38;
+                        mf = (mf & !t39).at();
+                        mt38 = (mt38 & !t39).at();
+                    }
+                }
+                if mf.any() {
+                    let t40 = clif_f16_lines_part((k & mf), v0, v1, v2, ((v7 + v8) * c::<u32, N>(8)));
+                    let t41 = t40;
+                    v17 = v17.set(mf, t41);
+                    { let mut mt42: C<J<P0, J<P1, J<P3, P4>>>, N> = mf.at();
+                        loop {
+                            mt42 = (mt42 & C::<U, N>(true)).at();
+                            if !(k & mt42).any() { break; }
+                            { let mut mt44: C<J<P0, J<P1, J<P3, P4>>>, N> = mt42.at();
+                                let t45 = v15.ge(v9);
+                                { let mut mt46: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt44 & t45).at();
+                                    if mt46.any() {
+                                        res = res.set(mt46, (v9 * c::<u32, N>(64)));
+                                        let t47 = mt46;
+                                        mf = (mf & !t47).at();
+                                        mt42 = (mt42 & !t47).at();
+                                        mt44 = (mt44 & !t47).at();
+                                        mt46 = (mt46 & !t47).at();
+                                    }
+                                }
+                                if mt44.any() {
+                                    let t48 = clif_t_ld((k & mt44), v0, v17, (v15 * c::<u32, N>(8)), c::<u32, N>(8));
+                                    let t49 = t48;
+                                    v18 = v18.set(mt44, t49);
+                                    let t50 = v3.ne(c::<u32, N>(0));
+                                    let t51 = select(t50, v18, (!v18));
+                                    v19 = v19.set(mt44, t51);
+                                    let t52 = ukl_popcount64((k & mt44), v19);
+                                    let t53 = (v16 + t52);
+                                    v20 = v20.set(mt44, t53);
+                                    let t54 = v20.gt(v4);
+                                    { let mut mt55: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt44 & t54).at();
+                                        if mt55.any() {
+                                            let t56 = clif_t_select_in_word((k & mt55), v19, (v4 - v16));
+                                            res = res.set(mt55, ((v15 * c::<u32, N>(64)) + t56));
+                                            let t57 = mt55;
+                                            mf = (mf & !t57).at();
+                                            mt42 = (mt42 & !t57).at();
+                                            mt44 = (mt44 & !t57).at();
+                                            mt55 = (mt55 & !t57).at();
+                                        }
+                                    }
+                                    if mt44.any() {
+                                        let t58 = v15;
+                                        v15 = v15.set(mt44, (v15 + c::<u32, N>(1)));
+                                        let t59 = v20;
+                                        v16 = v16.set(mt44, t59);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    res
+}
+
+/// `clif_f16_line_low_bound` (ukl/reads/tape_f16.h).
+#[inline]
+pub unsafe fn clif_f16_line_low_bound<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>) -> V<u32, J<P0, J<P1, J<P3, P4>>>, N> {
+    let mut mf: C<J<P0, J<P1, P4>>, N> = every::<N>().at();
+    let mut res: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let v0 = a0;
+    let v1 = a1;
+    let v2 = a2;
+    let v3 = a3;
+    let v4 = a4;
+    let mut v5: V<u64, J<P0, J<P1, P4>>, N> = V(<J<P0, J<P1, P4>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v6: V<u64, J<P0, J<P1, P4>>, N> = V(<J<P0, J<P1, P4>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v7: V<u64, J<P0, J<P1, P4>>, N> = V(<J<P0, J<P1, P4>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v8: V<u64, J<P0, J<P1, P4>>, N> = V(<J<P0, J<P1, P4>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v9: V<u64, J<P0, J<P1, P4>>, N> = V(<J<P0, J<P1, P4>> as Shape>::one::<u64, N>(Default::default()));
+    let t1 = c::<u32, N>(16).ne(c::<u32, N>(0));
+    let t2 = (t1 & c::<u32, N>(136).eq(c::<u32, N>(12)));
+    let t3 = select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + ((c::<u32, N>(136) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>();
+    v5 = t3.at();
+    let t4 = v5.ne(c::<u64, N>(0));
+    { let mut mt5: C<J<P0, J<P1, P4>>, N> = (mf & t4).at();
+        if mt5.any() {
+            let t6 = c::<u32, N>(16).ne(c::<u32, N>(0));
+            let t7 = (t6 & c::<u32, N>(96).eq(c::<u32, N>(12)));
+            let t8 = select(t7, c::<u32, N>(16), load::<u32, _, _, N>(((k & mt5) & !t7), (v1 + ((c::<u32, N>(96) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>();
+            v6 = v6.set(mt5, t8);
+            let t9 = (v6 + c::<u32, N>(20).cast::<u64>()).gt(v5);
+            { let mut mt10: C<J<P0, J<P1, P4>>, N> = (mt5 & t9).at();
+                if mt10.any() {
+                    res = res.set(mt10, c::<u32, N>(0));
+                    let t11 = mt10;
+                    mf = (mf & !t11).at();
+                    mt5 = (mt5 & !t11).at();
+                    mt10 = (mt10 & !t11).at();
+                }
+            }
+            if mt5.any() {
+                let t12 = (v5 - (v6 + c::<u32, N>(20).cast::<u64>()));
+                v7 = v7.set(mt5, t12);
+                let t13 = clif_f16_lines_field((k & mt5), v0, v1, v2, c::<u32, N>(2));
+                let t14 = clif_f16_lines_field((k & mt5), v0, v1, v2, c::<u32, N>(3));
+                let t15 = clif_f16_lines_field((k & mt5), v0, v1, v2, c::<u32, N>(4));
+                let t16 = (((t13.cast::<u64>() + t14.cast::<u64>()) + t15.cast::<u64>()) * c::<u64, N>(8));
+                v8 = v8.set(mt5, t16);
+                let t17 = (v8 + c::<u64, N>(8)).gt(v7);
+                { let mut mt18: C<J<P0, J<P1, P4>>, N> = (mt5 & t17).at();
+                    if mt18.any() {
+                        res = res.set(mt18, c::<u32, N>(0));
+                        let t19 = mt18;
+                        mf = (mf & !t19).at();
+                        mt5 = (mt5 & !t19).at();
+                        mt18 = (mt18 & !t19).at();
+                    }
+                }
+                if mt5.any() {
+                    let t20 = v4.eq(c::<u32, N>(0));
+                    { let mut mt21: C<J<P0, J<P1, P4>>, N> = (mt5 & t20).at();
+                        if mt21.any() {
+                            res = res.set(mt21, v3);
+                            let t22 = mt21;
+                            mf = (mf & !t22).at();
+                            mt5 = (mt5 & !t22).at();
+                            mt21 = (mt21 & !t22).at();
+                        }
+                    }
+                    if mt5.any() {
+                        let t23 = ((((v7 - v8) - c::<u64, N>(8)) * c::<u64, N>(8)) / v4.cast::<u64>());
+                        v9 = v9.set(mt5, t23);
+                        let t24 = v9.lt(v3.cast::<u64>());
+                        res = res.set(mt5, select(t24, v9.cast::<u32>(), v3));
+                        let t25 = mt5;
+                        mf = (mf & !t25).at();
+                        mt5 = (mt5 & !t25).at();
+                    }
+                }
+            }
+        }
+    }
+    if mf.any() {
+        res = res.set(mf, v3);
+        let t26 = mf;
+        mf = (mf & !t26).at();
     }
     res
 }
@@ -1005,64 +1300,154 @@ pub unsafe fn clif_f16_line<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
-    let mut v4: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u64, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v7: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v4: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
+    let mut v5: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v8: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v9: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = clif_f16_lines_field(k, v0, v1, v2, c::<u32, N>(0));
-    let t2 = t1.eq(c::<u32, N>(0));
-    { let mut mt3: C<J<P0, P1>, N> = (mf & t2).at();
-        if mt3.any() {
-            res = res.set(mt3, c::<u32, N>(0));
-            let t4 = mt3;
-            mf = (mf & !t4).at();
-            mt3 = (mt3 & !t4).at();
+    let mut v9: V<u64, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v10: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v11: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v12: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v13: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v14: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = c::<u32, N>(16).ne(c::<u32, N>(0));
+    let t2 = (t1 & c::<u32, N>(136).eq(c::<u32, N>(12)));
+    let t3 = select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + ((c::<u32, N>(136) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>();
+    v4 = t3.at();
+    let t4 = v4.ne(c::<u64, N>(0));
+    let t5 = c::<u32, N>(16).ne(c::<u32, N>(0));
+    let t6 = (t5 & c::<u32, N>(96).eq(c::<u32, N>(12)));
+    let t7 = (t4 & (select(t6, c::<u32, N>(16), load::<u32, _, _, N>(((k & t4) & !t6), (v1 + ((c::<u32, N>(96) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>() + c::<u32, N>(20).cast::<u64>()).gt(v4));
+    { let mut mt8: C<J<P0, P1>, N> = (mf & t7).at();
+        if mt8.any() {
+            res = res.set(mt8, c::<u32, N>(0));
+            let t9 = mt8;
+            mf = (mf & !t9).at();
+            mt8 = (mt8 & !t9).at();
         }
     }
     if mf.any() {
-        let t5 = clif_f16_lines_field((k & mf), v0, v1, v2, c::<u32, N>(1));
-        let t6 = t5;
-        v4 = v4.set(mf, t6);
-        let t7 = (v3 >> (v4 & c::<u32, N>(31)));
-        v5 = v5.set(mf, t7);
-        let t8 = (v3 & ((c::<u32, N>(1) << (v4 & c::<u32, N>(31))) - c::<u32, N>(1))).cast::<u64>();
-        v6 = v6.set(mf, t8);
-        let t9 = v5.eq(c::<u32, N>(0));
-        let t10 = clif_f16_line_select(((k & mf) & !t9), v0, v1, v2, c::<u32, N>(0), (v5 - c::<u32, N>(1)));
-        let t11 = select(t9, c::<u32, N>(0), (t10 - (v5 - c::<u32, N>(1))));
-        v7 = v7.set(mf, t11);
-        let t12 = clif_f16_line_select((k & mf), v0, v1, v2, c::<u32, N>(0), v5);
-        let t13 = (t12 - v5);
-        v8 = v8.set(mf, t13);
-        { let mut mt14: C<J<P0, J<P1, P3>>, N> = mf.at();
-            loop {
-                mt14 = (mt14 & v7.lt(v8)).at();
-                if !(k & mt14).any() { break; }
-                { let mut mt16: C<J<P0, J<P1, P3>>, N> = mt14.at();
-                    let t17 = ((v7 + v8) >> c::<i32, N>(1).cast::<u32>());
-                    v9 = v9.set(mt16, t17);
-                    let t18 = clif_f16_line_low((k & mt16), v0, v1, v2, v9, v4);
-                    let t19 = t18.lt(v6);
-                    { let mut mt20: C<J<P0, J<P1, P3>>, N> = (mt16 & t19).at();
-                        if mt20.any() {
-                            let t21 = (v9 + c::<u32, N>(1));
-                            v7 = v7.set(mt20, t21);
-                        }
+        let t10 = clif_f16_lines_field((k & mf), v0, v1, v2, c::<u32, N>(0));
+        let t11 = t10;
+        v5 = v5.set(mf, t11);
+        let t12 = v5.eq(c::<u32, N>(0));
+        { let mut mt13: C<J<P0, P1>, N> = (mf & t12).at();
+            if mt13.any() {
+                res = res.set(mt13, c::<u32, N>(0));
+                let t14 = mt13;
+                mf = (mf & !t14).at();
+                mt13 = (mt13 & !t14).at();
+            }
+        }
+        if mf.any() {
+            let t15 = clif_f16_lines_field((k & mf), v0, v1, v2, c::<u32, N>(1));
+            let t16 = t15;
+            v6 = v6.set(mf, t16);
+            let t17 = v6.ge(c::<u32, N>(32));
+            { let mut mt18: C<J<P0, P1>, N> = (mf & t17).at();
+                if mt18.any() {
+                    res = res.set(mt18, c::<u32, N>(0));
+                    let t19 = mt18;
+                    mf = (mf & !t19).at();
+                    mt18 = (mt18 & !t19).at();
+                }
+            }
+            if mf.any() {
+                let t20 = clif_f16_line_low_bound((k & mf), v0, v1, v2, v5, v6);
+                let t21 = t20;
+                v7 = v7.set(mf, t21);
+                let t22 = (v3 >> v6);
+                v8 = v8.set(mf, t22);
+                let t23 = (v3 & ((c::<u32, N>(1) << v6) - c::<u32, N>(1))).cast::<u64>();
+                v9 = v9.set(mf, t23);
+                let t24 = v8.eq(c::<u32, N>(0));
+                let t27: V<u32, J<P0, J<P1, P3>>, N>;
+                if !(((k & mf) & !t24)).any() {
+                    t27 = V::<u32, U, N>(Default::default()).at();
+                } else if let Some(t25) = few(((k & mf) & !t24), 2) {
+                    let (mut rr, mut first) = ([<u32 as Default>::default(); N], true);
+                    let mut t26 = t25;
+                    while t26 != 0 {
+                        let j = t26.trailing_zeros() as usize;
+                        t26 &= t26 - 1;
+                        put(&mut rr, &mut first, j, (clif_f16_line_select(every::<N>(), (v0).lane(j), (v1).lane(j), (v2).lane(j), (c::<u32, N>(0)).lane(j), ((v8 - c::<u32, N>(1))).lane(j))).lanes()[0]);
                     }
-                    { let mut mt22: C<J<P0, J<P1, P3>>, N> = (mt16 & !t19).at();
-                        if mt22.any() {
-                            let t23 = v9;
-                            v8 = v8.set(mt22, t23);
+                    t27 = V::<u32, L, N>(rr).at();
+                } else {
+                    t27 = (clif_f16_line_select(((k & mf) & !t24), v0, v1, v2, c::<u32, N>(0), (v8 - c::<u32, N>(1)))).at();
+                }
+                let t28 = select(t24, c::<u32, N>(0), t27);
+                v10 = v10.set(mf, t28);
+                let t29 = v8.eq(c::<u32, N>(0));
+                let t30 = v10.gt((v8 - c::<u32, N>(1)));
+                let t33: V<u32, J<P0, J<P1, P3>>, N>;
+                if !((((k & mf) & !t29) & t30)).any() {
+                    t33 = V::<u32, U, N>(Default::default()).at();
+                } else if let Some(t31) = few((((k & mf) & !t29) & t30), 2) {
+                    let (mut rr, mut first) = ([<u32 as Default>::default(); N], true);
+                    let mut t32 = t31;
+                    while t32 != 0 {
+                        let j = t32.trailing_zeros() as usize;
+                        t32 &= t32 - 1;
+                        put(&mut rr, &mut first, j, (ukl_min::<u32, _, _, _, N>(every::<N>(), ((v10 - (v8 - c::<u32, N>(1)))).lane(j), (v7).lane(j))).lanes()[0]);
+                    }
+                    t33 = V::<u32, L, N>(rr).at();
+                } else {
+                    t33 = (ukl_min::<u32, _, _, _, N>((((k & mf) & !t29) & t30), (v10 - (v8 - c::<u32, N>(1))), v7)).at();
+                }
+                let t34 = select(t29, c::<u32, N>(0), select(t30, t33, c::<u32, N>(0)));
+                v11 = v11.set(mf, t34);
+                let t35 = clif_f16_line_select((k & mf), v0, v1, v2, c::<u32, N>(0), v8);
+                let t36 = t35;
+                v12 = v12.set(mf, t36);
+                let t37 = v12.gt(v8);
+                let t40: V<u32, J<P0, J<P1, P3>>, N>;
+                if !(((k & mf) & t37)).any() {
+                    t40 = V::<u32, U, N>(Default::default()).at();
+                } else if let Some(t38) = few(((k & mf) & t37), 2) {
+                    let (mut rr, mut first) = ([<u32 as Default>::default(); N], true);
+                    let mut t39 = t38;
+                    while t39 != 0 {
+                        let j = t39.trailing_zeros() as usize;
+                        t39 &= t39 - 1;
+                        put(&mut rr, &mut first, j, (ukl_min::<u32, _, _, _, N>(every::<N>(), ((v12 - v8)).lane(j), (v7).lane(j))).lanes()[0]);
+                    }
+                    t40 = V::<u32, L, N>(rr).at();
+                } else {
+                    t40 = (ukl_min::<u32, _, _, _, N>(((k & mf) & t37), (v12 - v8), v7)).at();
+                }
+                let t41 = select(t37, t40, c::<u32, N>(0));
+                v13 = v13.set(mf, t41);
+                { let mut mt42: C<J<P0, J<P1, P3>>, N> = mf.at();
+                    loop {
+                        mt42 = (mt42 & v11.lt(v13)).at();
+                        if !(k & mt42).any() { break; }
+                        { let mut mt44: C<J<P0, J<P1, P3>>, N> = mt42.at();
+                            let t45 = (v11 + ((v13 - v11) >> c::<i32, N>(1).cast::<u32>()));
+                            v14 = v14.set(mt44, t45);
+                            let t46 = clif_f16_line_low((k & mt44), v0, v1, v2, v14, v6);
+                            let t47 = t46.lt(v9);
+                            { let mut mt48: C<J<P0, J<P1, P3>>, N> = (mt44 & t47).at();
+                                if mt48.any() {
+                                    let t49 = (v14 + c::<u32, N>(1));
+                                    v11 = v11.set(mt48, t49);
+                                }
+                            }
+                            { let mut mt50: C<J<P0, J<P1, P3>>, N> = (mt44 & !t47).at();
+                                if mt50.any() {
+                                    let t51 = v14;
+                                    v13 = v13.set(mt50, t51);
+                                }
+                            }
                         }
                     }
                 }
+                res = res.set(mf, v11);
+                let t52 = mf;
+                mf = (mf & !t52).at();
             }
         }
-        res = res.set(mf, v7);
-        let t24 = mf;
-        mf = (mf & !t24).at();
     }
     res
 }
@@ -1070,17 +1455,20 @@ pub unsafe fn clif_f16_line<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
 /// `clif_f16_line_start` (ukl/reads/tape_f16.h).
 #[inline]
 pub unsafe fn clif_f16_line_start<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) -> V<u32, J<P0, J<P1, P3>>, N> {
-    let mut mf: C<Pl<P3>, N> = every::<N>().at();
+    let mut mf: C<J<P0, J<P1, P3>>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
-    let mut v4: V<u32, Pl<P3>, N> = V(<Pl<P3> as Shape>::one::<u32, N>(Default::default()));
+    let mut v4: V<u64, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u64, N>(Default::default()));
     let mut v5: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let mut v6: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v8: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = v3.eq(c::<u32, N>(0));
-    { let mut mt2: C<Pl<P3>, N> = (mf & t1).at();
+    { let mut mt2: C<J<P0, J<P1, P3>>, N> = (mf & t1).at();
         if mt2.any() {
             res = res.set(mt2, c::<u32, N>(0));
             let t3 = mt2;
@@ -1089,18 +1477,60 @@ pub unsafe fn clif_f16_line_start<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3:
         }
     }
     if mf.any() {
-        let t4 = (v3 - c::<u32, N>(1));
-        v4 = v4.set(mf, t4);
-        let t5 = clif_f16_line_select((k & mf), v0, v1, v2, c::<u32, N>(1), v4);
-        let t6 = (t5 - v4);
-        v5 = v5.set(mf, t6);
-        let t7 = clif_f16_lines_field((k & mf), v0, v1, v2, c::<u32, N>(1));
-        let t8 = t7;
-        v6 = v6.set(mf, t8);
-        let t9 = clif_f16_line_low((k & mf), v0, v1, v2, v4, v6);
-        res = res.set(mf, (((v5 << (v6 & c::<u32, N>(31))) | t9.cast::<u32>()) + c::<u32, N>(1)));
-        let t10 = mf;
-        mf = (mf & !t10).at();
+        let t4 = c::<u32, N>(16).ne(c::<u32, N>(0));
+        let t5 = (t4 & c::<u32, N>(136).eq(c::<u32, N>(12)));
+        let t6 = select(t5, c::<u32, N>(16), load::<u32, _, _, N>(((k & mf) & !t5), (v1 + ((c::<u32, N>(136) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>();
+        v4 = v4.set(mf, t6);
+        let t7 = v4.ne(c::<u64, N>(0));
+        let t8 = c::<u32, N>(16).ne(c::<u32, N>(0));
+        let t9 = (t8 & c::<u32, N>(96).eq(c::<u32, N>(12)));
+        let t10 = (t7 & (select(t9, c::<u32, N>(16), load::<u32, _, _, N>((((k & mf) & t7) & !t9), (v1 + ((c::<u32, N>(96) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>() + c::<u32, N>(20).cast::<u64>()).gt(v4));
+        { let mut mt11: C<J<P0, J<P1, P3>>, N> = (mf & t10).at();
+            if mt11.any() {
+                let t12 = c::<u32, N>(16).ne(c::<u32, N>(0));
+                let t13 = (t12 & c::<u32, N>(92).eq(c::<u32, N>(12)));
+                res = res.set(mt11, select(t13, c::<u32, N>(16), load::<u32, _, _, N>(((k & mt11) & !t13), (v1 + ((c::<u32, N>(92) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))));
+                let t14 = mt11;
+                mf = (mf & !t14).at();
+                mt11 = (mt11 & !t14).at();
+            }
+        }
+        if mf.any() {
+            let t15 = clif_f16_lines_field((k & mf), v0, v1, v2, c::<u32, N>(0));
+            let t16 = t15;
+            v5 = v5.set(mf, t16);
+            let t17 = clif_f16_lines_field((k & mf), v0, v1, v2, c::<u32, N>(1));
+            let t18 = t17;
+            v6 = v6.set(mf, t18);
+            let t19 = v3.gt(v5);
+            let t20 = (t19 | v6.ge(c::<u32, N>(32)));
+            let t21 = clif_f16_line_low_bound(((k & mf) & !t20), v0, v1, v2, v5, v6);
+            let t22 = (t20 | v3.gt(t21));
+            { let mut mt23: C<J<P0, J<P1, P3>>, N> = (mf & t22).at();
+                if mt23.any() {
+                    let t24 = c::<u32, N>(16).ne(c::<u32, N>(0));
+                    let t25 = (t24 & c::<u32, N>(92).eq(c::<u32, N>(12)));
+                    res = res.set(mt23, select(t25, c::<u32, N>(16), load::<u32, _, _, N>(((k & mt23) & !t25), (v1 + ((c::<u32, N>(92) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))));
+                    let t26 = mt23;
+                    mf = (mf & !t26).at();
+                    mt23 = (mt23 & !t26).at();
+                }
+            }
+            if mf.any() {
+                let t27 = (v3 - c::<u32, N>(1));
+                v7 = v7.set(mf, t27);
+                let t28 = clif_f16_line_select((k & mf), v0, v1, v2, c::<u32, N>(1), v7);
+                let t29 = t28;
+                v8 = v8.set(mf, t29);
+                let t30 = v8.gt(v7);
+                let t31 = select(t30, (v8 - v7), c::<u32, N>(0));
+                v9 = v9.set(mf, t31);
+                let t32 = clif_f16_line_low((k & mf), v0, v1, v2, v7, v6);
+                res = res.set(mf, (((v9 << v6) | t32.cast::<u32>()) + c::<u32, N>(1)));
+                let t33 = mf;
+                mf = (mf & !t33).at();
+            }
+        }
     }
     res
 }
@@ -1108,27 +1538,54 @@ pub unsafe fn clif_f16_line_start<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3:
 /// `clif_f17_group` (ukl/reads/tape_f16.h).
 #[inline]
 pub unsafe fn clif_f17_group<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) -> V<u64, J<P1, P3>, N> {
-    let mut mf: C<U, N> = every::<N>().at();
+    let mut mf: C<J<P1, P3>, N> = every::<N>().at();
     let mut res: V<u64, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u64, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
-    let mut v4: V<u32, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u32, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u32, N>(Default::default()));
+    let mut v4: V<u64, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u64, N>(Default::default()));
+    let mut v5: V<u64, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u64, N>(Default::default()));
+    let mut v6: V<u32, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u32, N>(Default::default()));
+    let mut v8: V<u64, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u64, N>(Default::default()));
     let t1 = c::<u32, N>(16).ne(c::<u32, N>(0));
     let t2 = (t1 & c::<u32, N>(44).eq(c::<u32, N>(12)));
-    let t3 = ((v3.cast::<u64>() * select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + ((c::<u32, N>(44) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>()) >> c::<i32, N>(35).cast::<u64>()).cast::<u32>();
+    let t3 = ((v3.cast::<u64>() * select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + ((c::<u32, N>(44) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>()) >> c::<i32, N>(35).cast::<u64>());
     v4 = t3.at();
     let t4 = c::<u32, N>(16).ne(c::<u32, N>(0));
     let t5 = (t4 & c::<u32, N>(20).eq(c::<u32, N>(12)));
-    let t6 = (select(t5, c::<u32, N>(16), load::<u32, _, _, N>((k & !t5), (v1 + ((c::<u32, N>(20) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))) + (v4 * c::<u32, N>(64)));
+    let t6 = (select(t5, c::<u32, N>(16), load::<u32, _, _, N>((k & !t5), (v1 + ((c::<u32, N>(20) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>() + (v4 * c::<u32, N>(64).cast::<u64>()));
     v5 = t6.at();
     let t7 = c::<u32, N>(16).ne(c::<u32, N>(0));
     let t8 = (t7 & c::<u32, N>(40).eq(c::<u32, N>(12)));
-    res = ((v5.cast::<u64>() << c::<i32, N>(32).cast::<u64>()) | (v3 - (v4 * select(t8, c::<u32, N>(16), load::<u32, _, _, N>((k & !t8), (v1 + ((c::<u32, N>(40) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))))).cast::<u64>()).at();
-    let t9 = mf;
-    mf = (mf & !t9).at();
+    let t9 = select(t8, c::<u32, N>(16), load::<u32, _, _, N>((k & !t8), (v1 + ((c::<u32, N>(40) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4)))));
+    v6 = t9.at();
+    let t10 = (v3 - (v4.cast::<u32>() * v6));
+    v7 = t10.at();
+    let t11 = c::<u32, N>(16).ne(c::<u32, N>(0));
+    let t12 = (t11 & c::<u32, N>(136).eq(c::<u32, N>(12)));
+    let t13 = select(t12, c::<u32, N>(16), load::<u32, _, _, N>((k & !t12), (v1 + ((c::<u32, N>(136) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>();
+    v8 = t13.at();
+    let t14 = v8.ne(c::<u64, N>(0));
+    let t15 = (t14 & (v5 + c::<u32, N>(64).cast::<u64>()).gt(v8));
+    let t16 = (t15 | v6.eq(c::<u32, N>(0)));
+    let t17 = (t16 | v6.gt(c::<u32, N>(15)));
+    let t18 = (t17 | v7.ge(v6));
+    let t19 = (t18 | v7.gt(v3));
+    { let mut mt20: C<J<P1, P3>, N> = (mf & t19).at();
+        if mt20.any() {
+            res = res.set(mt20, (!c::<i32, N>(0).cast::<u64>()));
+            let t21 = mt20;
+            mf = (mf & !t21).at();
+            mt20 = (mt20 & !t21).at();
+        }
+    }
+    if mf.any() {
+        res = res.set(mf, ((v5 << c::<i32, N>(32).cast::<u64>()) | v7.cast::<u64>()));
+        let t22 = mf;
+        mf = (mf & !t22).at();
+    }
     res
 }
 
@@ -1141,11 +1598,21 @@ pub unsafe fn clif_f17_field<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shap
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
+    let mut v4: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<u32, N>(16).ne(c::<u32, N>(0));
     let t2 = (t1 & c::<u32, N>(40).eq(c::<u32, N>(12)));
-    res = (c::<u32, N>(4) + (v3 * select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + ((c::<u32, N>(40) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))))).at();
-    let t3 = mf;
-    mf = (mf & !t3).at();
+    let t3 = select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + ((c::<u32, N>(40) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4)))));
+    v4 = t3.at();
+    let t4 = v4.gt(c::<u32, N>(15));
+    { let mut mt5: C<Pl<P1>, N> = (mf & t4).at();
+        if mt5.any() {
+            let t6 = c::<u32, N>(15);
+            v4 = v4.set(mt5, t6);
+        }
+    }
+    res = (c::<u32, N>(4) + (v3 * v4)).at();
+    let t7 = mf;
+    mf = (mf & !t7).at();
     res
 }
 
@@ -1176,74 +1643,119 @@ pub unsafe fn clif_f17_side<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
     let v2 = a2;
     let v3 = a3;
     let v4 = a4;
-    let mut v5: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v6: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v7: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v8: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v9: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v10: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v11: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v12: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v13: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v14: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<u32, N>(16).ne(c::<u32, N>(0));
     let t2 = (t1 & (c::<u32, N>(20) + c::<u32, N>(4)).eq(c::<u32, N>(12)));
-    let t3 = (select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + (((c::<u32, N>(20) + c::<u32, N>(4)) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))) + (c::<u32, N>(8) * v3));
+    let t3 = (select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + (((c::<u32, N>(20) + c::<u32, N>(4)) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>() + (c::<u64, N>(8) * v3.cast::<u64>()));
     v5 = t3.at();
-    let t4 = clif_t_ld(k, v0, v5, c::<u32, N>(0), c::<u32, N>(4));
-    let t5 = t4.cast::<u32>();
-    v6 = t5.at();
-    let t6 = clif_t_ld(k, v0, v5, c::<u32, N>(4), c::<u32, N>(4));
-    let t7 = t6.cast::<u32>();
-    v7 = t7.at();
-    let t8 = (v4 / c::<u32, N>(1024));
-    v8 = t8.at();
-    let t9 = clif_t_ld(k, v0, v6, (c::<u32, N>(4) * v8), c::<u32, N>(4));
-    let t10 = t9.cast::<u32>();
-    v9 = t10.at();
-    let t11 = clif_t_ld(k, v0, v6, ((c::<u32, N>(4) * v8) + c::<u32, N>(4)), c::<u32, N>(4));
-    let t12 = t11.cast::<u32>();
-    v10 = t12.at();
-    let t13 = v10;
-    v11 = t13.at();
-    { let mut mt14: C<J<P0, J<P1, J<P3, P4>>>, N> = mf.at();
-        loop {
-            mt14 = (mt14 & v9.lt(v10)).at();
-            if !(k & mt14).any() { break; }
-            { let mut mt16: C<J<P0, J<P1, J<P3, P4>>>, N> = mt14.at();
-                let t17 = ((v9 + v10) >> c::<i32, N>(1).cast::<u32>());
-                v12 = v12.set(mt16, t17);
-                let t18 = clif_t_ld((k & mt16), v0, v7, (c::<u32, N>(8) * v12), c::<u32, N>(4));
-                let t19 = t18.cast::<u32>().lt(v4);
-                { let mut mt20: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt16 & t19).at();
-                    if mt20.any() {
-                        let t21 = (v12 + c::<u32, N>(1));
-                        v9 = v9.set(mt20, t21);
-                    }
-                }
-                { let mut mt22: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt16 & !t19).at();
-                    if mt22.any() {
-                        let t23 = v12;
-                        v10 = v10.set(mt22, t23);
-                    }
-                }
-            }
-        }
-    }
-    let t24 = v9.lt(v11);
-    let t25 = clif_t_ld((k & t24), v0, v7, (c::<u32, N>(8) * v9), c::<u32, N>(4));
-    let t26 = (t24 & t25.cast::<u32>().eq(v4));
-    { let mut mt27: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t26).at();
-        if mt27.any() {
-            let t28 = clif_t_ld((k & mt27), v0, v7, ((c::<u32, N>(8) * v9) + c::<u32, N>(4)), c::<u32, N>(4));
-            res = res.set(mt27, t28.cast::<u32>());
-            let t29 = mt27;
-            mf = (mf & !t29).at();
-            mt27 = (mt27 & !t29).at();
+    let t4 = c::<u32, N>(16).ne(c::<u32, N>(0));
+    let t5 = (t4 & c::<u32, N>(136).eq(c::<u32, N>(12)));
+    let t6 = select(t5, c::<u32, N>(16), load::<u32, _, _, N>((k & !t5), (v1 + ((c::<u32, N>(136) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>();
+    v6 = t6.at();
+    let t7 = v6.ne(c::<u64, N>(0));
+    let t8 = (t7 & (v5 + c::<u64, N>(8)).gt(v6));
+    { let mut mt9: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t8).at();
+        if mt9.any() {
+            res = res.set(mt9, c::<u32, N>(0));
+            let t10 = mt9;
+            mf = (mf & !t10).at();
+            mt9 = (mt9 & !t10).at();
         }
     }
     if mf.any() {
-        res = res.set(mf, c::<u32, N>(0));
-        let t30 = mf;
-        mf = (mf & !t30).at();
+        let t11 = v5.cast::<u32>();
+        v7 = v7.set(mf, t11);
+        let t12 = clif_t_ld((k & mf), v0, v7, c::<u32, N>(0), c::<u32, N>(4));
+        let t13 = t12.cast::<u32>();
+        v8 = v8.set(mf, t13);
+        let t14 = clif_t_ld((k & mf), v0, v7, c::<u32, N>(4), c::<u32, N>(4));
+        let t15 = t14.cast::<u32>();
+        v9 = v9.set(mf, t15);
+        let t16 = (v4 / c::<u32, N>(1024));
+        v10 = v10.set(mf, t16);
+        let t17 = v6.ne(c::<u64, N>(0));
+        let t18 = (t17 & ((v8.cast::<u64>() + (c::<u64, N>(4) * v10.cast::<u64>())) + c::<u64, N>(8)).gt(v6));
+        { let mut mt19: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t18).at();
+            if mt19.any() {
+                res = res.set(mt19, c::<u32, N>(0));
+                let t20 = mt19;
+                mf = (mf & !t20).at();
+                mt19 = (mt19 & !t20).at();
+            }
+        }
+        if mf.any() {
+            let t21 = clif_t_ld((k & mf), v0, v8, (c::<u32, N>(4) * v10), c::<u32, N>(4));
+            let t22 = t21.cast::<u32>();
+            v11 = v11.set(mf, t22);
+            let t23 = clif_t_ld((k & mf), v0, v8, ((c::<u32, N>(4) * v10) + c::<u32, N>(4)), c::<u32, N>(4));
+            let t24 = t23.cast::<u32>();
+            v12 = v12.set(mf, t24);
+            let t25 = v11.ge(v12);
+            let t26 = v6.ne(c::<u64, N>(0));
+            let t27 = (t25 | (t26 & (v9.cast::<u64>() + (c::<u64, N>(8) * v12.cast::<u64>())).gt(v6)));
+            { let mut mt28: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t27).at();
+                if mt28.any() {
+                    res = res.set(mt28, c::<u32, N>(0));
+                    let t29 = mt28;
+                    mf = (mf & !t29).at();
+                    mt28 = (mt28 & !t29).at();
+                }
+            }
+            if mf.any() {
+                let t30 = v12;
+                v13 = v13.set(mf, t30);
+                { let mut mt31: C<J<P0, J<P1, J<P3, P4>>>, N> = mf.at();
+                    loop {
+                        mt31 = (mt31 & v11.lt(v12)).at();
+                        if !(k & mt31).any() { break; }
+                        { let mut mt33: C<J<P0, J<P1, J<P3, P4>>>, N> = mt31.at();
+                            let t34 = (v11 + ((v12 - v11) >> c::<i32, N>(1).cast::<u32>()));
+                            v14 = v14.set(mt33, t34);
+                            let t35 = clif_t_ld((k & mt33), v0, v9, (c::<u32, N>(8) * v14), c::<u32, N>(4));
+                            let t36 = t35.cast::<u32>().lt(v4);
+                            { let mut mt37: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt33 & t36).at();
+                                if mt37.any() {
+                                    let t38 = (v14 + c::<u32, N>(1));
+                                    v11 = v11.set(mt37, t38);
+                                }
+                            }
+                            { let mut mt39: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt33 & !t36).at();
+                                if mt39.any() {
+                                    let t40 = v14;
+                                    v12 = v12.set(mt39, t40);
+                                }
+                            }
+                        }
+                    }
+                }
+                let t41 = v11.lt(v13);
+                let t42 = clif_t_ld(((k & mf) & t41), v0, v9, (c::<u32, N>(8) * v11), c::<u32, N>(4));
+                let t43 = (t41 & t42.cast::<u32>().eq(v4));
+                { let mut mt44: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t43).at();
+                    if mt44.any() {
+                        let t45 = clif_t_ld((k & mt44), v0, v9, ((c::<u32, N>(8) * v11) + c::<u32, N>(4)), c::<u32, N>(4));
+                        res = res.set(mt44, t45.cast::<u32>());
+                        let t46 = mt44;
+                        mf = (mf & !t46).at();
+                        mt44 = (mt44 & !t46).at();
+                    }
+                }
+                if mf.any() {
+                    res = res.set(mf, c::<u32, N>(0));
+                    let t47 = mf;
+                    mf = (mf & !t47).at();
+                }
+            }
+        }
     }
     res
 }
@@ -1291,7 +1803,7 @@ pub unsafe fn clif_f17_cell<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
 /// `clif_f17_size` (ukl/reads/tape_f17.h).
 #[inline]
 pub unsafe fn clif_f17_size<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) -> V<u32, J<P0, J<P1, P3>>, N> {
-    let mut mf: C<U, N> = every::<N>().at();
+    let mut mf: C<J<P1, P3>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
@@ -1301,18 +1813,29 @@ pub unsafe fn clif_f17_size<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
     let t1 = clif_f17_group(k, v0, v1, v2, v3);
     let t2 = t1;
     v4 = t2.at();
-    let t3 = clif_f17_cell(k, v0, v1, v2, (v4 >> c::<i32, N>(32).cast::<u64>()).cast::<u32>(), v4.cast::<u32>(), c::<u32, N>(0), c::<u32, N>(1), v3);
-    let t4 = ukl_max::<u32, _, _, _, N>(k, t3, c::<u32, N>(1));
-    res = t4.at();
-    let t5 = mf;
-    mf = (mf & !t5).at();
+    let t3 = v4.cast::<u32>().eq(c::<u32, N>(4294967295));
+    { let mut mt4: C<J<P1, P3>, N> = (mf & t3).at();
+        if mt4.any() {
+            res = res.set(mt4, c::<u32, N>(1));
+            let t5 = mt4;
+            mf = (mf & !t5).at();
+            mt4 = (mt4 & !t5).at();
+        }
+    }
+    if mf.any() {
+        let t6 = clif_f17_cell((k & mf), v0, v1, v2, (v4 >> c::<i32, N>(32).cast::<u64>()).cast::<u32>(), v4.cast::<u32>(), c::<u32, N>(0), c::<u32, N>(1), v3);
+        let t7 = ukl_max::<u32, _, _, _, N>((k & mf), t6, c::<u32, N>(1));
+        res = res.set(mf, t7);
+        let t8 = mf;
+        mf = (mf & !t8).at();
+    }
     res
 }
 
 /// `clif_f17_length` (ukl/reads/tape_f17.h).
 #[inline]
 pub unsafe fn clif_f17_length<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) -> V<u32, J<P0, J<P1, P3>>, N> {
-    let mut mf: C<U, N> = every::<N>().at();
+    let mut mf: C<J<P1, P3>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
@@ -1322,10 +1845,21 @@ pub unsafe fn clif_f17_length<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
     let t1 = clif_f17_group(k, v0, v1, v2, v3);
     let t2 = t1;
     v4 = t2.at();
-    let t3 = clif_f17_cell(k, v0, v1, v2, (v4 >> c::<i32, N>(32).cast::<u64>()).cast::<u32>(), v4.cast::<u32>(), c::<u32, N>(2), c::<u32, N>(3), v3);
-    res = t3.at();
-    let t4 = mf;
-    mf = (mf & !t4).at();
+    let t3 = v4.cast::<u32>().eq(c::<u32, N>(4294967295));
+    { let mut mt4: C<J<P1, P3>, N> = (mf & t3).at();
+        if mt4.any() {
+            res = res.set(mt4, c::<u32, N>(0));
+            let t5 = mt4;
+            mf = (mf & !t5).at();
+            mt4 = (mt4 & !t5).at();
+        }
+    }
+    if mf.any() {
+        let t6 = clif_f17_cell((k & mf), v0, v1, v2, (v4 >> c::<i32, N>(32).cast::<u64>()).cast::<u32>(), v4.cast::<u32>(), c::<u32, N>(2), c::<u32, N>(3), v3);
+        res = res.set(mf, t6);
+        let t7 = mf;
+        mf = (mf & !t7).at();
+    }
     res
 }
 
@@ -1339,32 +1873,52 @@ pub unsafe fn clif_f17_number<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
     let v2 = a2;
     let v3 = a3;
     let mut v4: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u64, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v6: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<u32, N>(16).ne(c::<u32, N>(0));
     let t2 = (t1 & (c::<u32, N>(20) + c::<u32, N>(8)).eq(c::<u32, N>(12)));
-    let t3 = clif_t_ld(k, v0, select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + (((c::<u32, N>(20) + c::<u32, N>(8)) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))), v3, c::<u32, N>(1));
-    let t4 = t3.cast::<u32>();
-    v4 = t4.at();
-    let t5 = c::<u32, N>(16).ne(c::<u32, N>(0));
-    let t6 = (t5 & c::<u32, N>(76).eq(c::<u32, N>(12)));
-    let t7 = select(t6, c::<u32, N>(16), load::<u32, _, _, N>((k & !t6), (v1 + ((c::<u32, N>(76) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4)))));
-    v5 = t7.at();
-    let t8 = v4.lt(v5);
+    let t3 = select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + (((c::<u32, N>(20) + c::<u32, N>(8)) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4)))));
+    v4 = t3.at();
+    let t4 = c::<u32, N>(16).ne(c::<u32, N>(0));
+    let t5 = (t4 & c::<u32, N>(136).eq(c::<u32, N>(12)));
+    let t6 = select(t5, c::<u32, N>(16), load::<u32, _, _, N>((k & !t5), (v1 + ((c::<u32, N>(136) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>();
+    v5 = t6.at();
+    let t7 = v5.ne(c::<u64, N>(0));
+    let t8 = (t7 & ((v4.cast::<u64>() + v3.cast::<u64>()) + c::<u64, N>(1)).gt(v5));
     { let mut mt9: C<J<P0, J<P1, P3>>, N> = (mf & t8).at();
         if mt9.any() {
-            res = res.set(mt9, v4);
+            res = res.set(mt9, c::<u32, N>(0));
             let t10 = mt9;
             mf = (mf & !t10).at();
             mt9 = (mt9 & !t10).at();
         }
     }
     if mf.any() {
-        let t11 = c::<u32, N>(16).ne(c::<u32, N>(0));
-        let t12 = (t11 & c::<u32, N>(80).eq(c::<u32, N>(12)));
-        let t13 = clif_f17_side((k & mf), v0, v1, v2, c::<u32, N>(0), v3);
-        res = res.set(mf, ((v5 + ((v4 - v5) * select(t12, c::<u32, N>(16), load::<u32, _, _, N>(((k & mf) & !t12), (v1 + ((c::<u32, N>(80) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))))) + t13));
-        let t14 = mf;
-        mf = (mf & !t14).at();
+        let t11 = clif_t_ld((k & mf), v0, v4, v3, c::<u32, N>(1));
+        let t12 = t11.cast::<u32>();
+        v6 = v6.set(mf, t12);
+        let t13 = c::<u32, N>(16).ne(c::<u32, N>(0));
+        let t14 = (t13 & c::<u32, N>(76).eq(c::<u32, N>(12)));
+        let t15 = select(t14, c::<u32, N>(16), load::<u32, _, _, N>(((k & mf) & !t14), (v1 + ((c::<u32, N>(76) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4)))));
+        v7 = v7.set(mf, t15);
+        let t16 = v6.lt(v7);
+        { let mut mt17: C<J<P0, J<P1, P3>>, N> = (mf & t16).at();
+            if mt17.any() {
+                res = res.set(mt17, v6);
+                let t18 = mt17;
+                mf = (mf & !t18).at();
+                mt17 = (mt17 & !t18).at();
+            }
+        }
+        if mf.any() {
+            let t19 = c::<u32, N>(16).ne(c::<u32, N>(0));
+            let t20 = (t19 & c::<u32, N>(80).eq(c::<u32, N>(12)));
+            let t21 = clif_f17_side((k & mf), v0, v1, v2, c::<u32, N>(0), v3);
+            res = res.set(mf, ((v7 + ((v6 - v7) * select(t20, c::<u32, N>(16), load::<u32, _, _, N>(((k & mf) & !t20), (v1 + ((c::<u32, N>(80) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))))) + t21));
+            let t22 = mf;
+            mf = (mf & !t22).at();
+        }
     }
     res
 }
@@ -1372,7 +1926,7 @@ pub unsafe fn clif_f17_number<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
 /// `clif_f17_start_stated` (ukl/reads/tape_f17.h).
 #[inline]
 pub unsafe fn clif_f17_start_stated<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) -> V<u32, J<P0, J<P1, P3>>, N> {
-    let mut mf: C<U, N> = every::<N>().at();
+    let mut mf: C<J<P1, P3>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
@@ -1390,27 +1944,38 @@ pub unsafe fn clif_f17_start_stated<K: Shape, P0: Shape, P1: Shape, P2: Shape, P
     v5 = t3.at();
     let t4 = v4.cast::<u32>();
     v6 = t4.at();
-    let t5 = clif_t_ld(k, v0, v5, c::<u32, N>(0), c::<u32, N>(4));
-    let t6 = t5.cast::<u32>();
-    v7 = t6.at();
-    let t7 = c::<u32, N>(1);
-    v8 = t7.at();
-    { let mut mt8: C<J<P1, P3>, N> = mf.at();
-        loop {
-            mt8 = (mt8 & v8.le(v6)).at();
-            if !(k & mt8).any() { break; }
-            { let mut mt10: C<J<P1, P3>, N> = mt8.at();
-                let t11 = clif_f17_cell((k & mt10), v0, v1, v2, v5, v8, c::<u32, N>(1), c::<u32, N>(2), ((v3 - v6) + v8));
-                let t12 = v7;
-                v7 = v7.set(mt10, (v7 + t11));
-            }
-            let t13 = v8;
-            v8 = v8.set(mt8, (v8 + c::<u32, N>(1)));
+    let t5 = v6.eq(c::<u32, N>(4294967295));
+    { let mut mt6: C<J<P1, P3>, N> = (mf & t5).at();
+        if mt6.any() {
+            res = res.set(mt6, c::<u32, N>(0));
+            let t7 = mt6;
+            mf = (mf & !t7).at();
+            mt6 = (mt6 & !t7).at();
         }
     }
-    res = v7.at();
-    let t14 = mf;
-    mf = (mf & !t14).at();
+    if mf.any() {
+        let t8 = clif_t_ld((k & mf), v0, v5, c::<u32, N>(0), c::<u32, N>(4));
+        let t9 = t8.cast::<u32>();
+        v7 = v7.set(mf, t9);
+        let t10 = c::<u32, N>(1);
+        v8 = v8.set(mf, t10);
+        { let mut mt11: C<J<P1, P3>, N> = mf.at();
+            loop {
+                mt11 = (mt11 & v8.le(v6)).at();
+                if !(k & mt11).any() { break; }
+                { let mut mt13: C<J<P1, P3>, N> = mt11.at();
+                    let t14 = clif_f17_cell((k & mt13), v0, v1, v2, v5, v8, c::<u32, N>(1), c::<u32, N>(2), ((v3 - v6) + v8));
+                    let t15 = v7;
+                    v7 = v7.set(mt13, (v7 + t14));
+                }
+                let t16 = v8;
+                v8 = v8.set(mt11, (v8 + c::<u32, N>(1)));
+            }
+        }
+        res = res.set(mf, v7);
+        let t17 = mf;
+        mf = (mf & !t17).at();
+    }
     res
 }
 
@@ -1451,21 +2016,32 @@ pub unsafe fn clif_f17_start_next<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3:
     v6 = t3.at();
     let t4 = v5.cast::<u32>();
     v7 = t4.at();
-    let t5 = v7.eq(c::<u32, N>(0));
+    let t5 = v7.eq(c::<u32, N>(4294967295));
     { let mut mt6: C<J<P1, P3>, N> = (mf & t5).at();
         if mt6.any() {
-            let t7 = clif_t_ld((k & mt6), v0, v6, c::<u32, N>(0), c::<u32, N>(4));
-            res = res.set(mt6, t7.cast::<u32>());
-            let t8 = mt6;
-            mf = (mf & !t8).at();
-            mt6 = (mt6 & !t8).at();
+            res = res.set(mt6, v4);
+            let t7 = mt6;
+            mf = (mf & !t7).at();
+            mt6 = (mt6 & !t7).at();
         }
     }
     if mf.any() {
-        let t9 = clif_f17_cell((k & mf), v0, v1, v2, v6, v7, c::<u32, N>(1), c::<u32, N>(2), v3);
-        res = res.set(mf, (v4 + t9));
-        let t10 = mf;
-        mf = (mf & !t10).at();
+        let t8 = v7.eq(c::<u32, N>(0));
+        { let mut mt9: C<J<P1, P3>, N> = (mf & t8).at();
+            if mt9.any() {
+                let t10 = clif_t_ld((k & mt9), v0, v6, c::<u32, N>(0), c::<u32, N>(4));
+                res = res.set(mt9, t10.cast::<u32>());
+                let t11 = mt9;
+                mf = (mf & !t11).at();
+                mt9 = (mt9 & !t11).at();
+            }
+        }
+        if mf.any() {
+            let t12 = clif_f17_cell((k & mf), v0, v1, v2, v6, v7, c::<u32, N>(1), c::<u32, N>(2), v3);
+            res = res.set(mf, (v4 + t12));
+            let t13 = mf;
+            mf = (mf & !t13).at();
+        }
     }
     res
 }
@@ -1473,16 +2049,16 @@ pub unsafe fn clif_f17_start_next<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3:
 /// `clif_f17_parent` (ukl/reads/tape_f17.h).
 #[inline]
 pub unsafe fn clif_f17_parent<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) -> V<u32, J<P0, J<P1, P3>>, N> {
-    let mut mf: C<U, N> = every::<N>().at();
+    let mut mf: C<J<P0, J<P1, P3>>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
-    let mut v4: V<u64, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u64, N>(Default::default()));
-    let mut v5: V<u32, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u32, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v7: V<u32, J<P1, P3>, N> = V(<J<P1, P3> as Shape>::one::<u32, N>(Default::default()));
+    let mut v4: V<u64, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v5: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let mut v8: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let mut v9: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let mut v10: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
@@ -1494,48 +2070,86 @@ pub unsafe fn clif_f17_parent<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
     v5 = t3.at();
     let t4 = v4.cast::<u32>();
     v6 = t4.at();
-    let t5 = clif_f17_field(k, v0, v1, v2, c::<u32, N>(3));
-    let t6 = (t5 + v6);
-    v7 = t6.at();
-    let t7 = clif_f17_byte(k, v0, v1, v2, v5, v7);
-    let t8 = t7;
-    v8 = t8.at();
-    let t9 = v8.ge(c::<u32, N>(240));
-    let t10 = (t9 & v8.ne(c::<u32, N>(255)));
-    let t11 = select(t10, (v8 - (c::<u32, N>(240) - c::<u32, N>(1))), c::<u32, N>(0));
-    v9 = t11.at();
-    let t12 = (v3 - v9);
-    v10 = t12.at();
-    let t13 = clif_f17_byte(k, v0, v1, v2, v5, (v7 - v9));
-    let t14 = t13;
-    v11 = t14.at();
-    let t15 = v11.eq(c::<u32, N>(255));
-    { let mut mt16: C<J<P0, J<P1, P3>>, N> = (mf & t15).at();
-        if mt16.any() {
-            let t19: V<u32, J<P0, J<P1, P3>>, N>;
-            if !((k & mt16)).any() {
-                t19 = V::<u32, U, N>(Default::default()).at();
-            } else if let Some(t17) = few((k & mt16), 2) {
-                let (mut rr, mut first) = ([<u32 as Default>::default(); N], true);
-                let mut t18 = t17;
-                while t18 != 0 {
-                    let j = t18.trailing_zeros() as usize;
-                    t18 &= t18 - 1;
-                    put(&mut rr, &mut first, j, (clif_f17_side(every::<N>(), (v0).lane(j), (v1).lane(j), (v2).lane(j), (c::<u32, N>(4)).lane(j), (v10).lane(j))).lanes()[0]);
-                }
-                t19 = V::<u32, L, N>(rr).at();
-            } else {
-                t19 = (clif_f17_side((k & mt16), v0, v1, v2, c::<u32, N>(4), v10)).at();
-            }
-            let t20 = t19;
-            v11 = v11.set(mt16, t20);
+    let t5 = v6.eq(c::<u32, N>(4294967295));
+    { let mut mt6: C<J<P0, J<P1, P3>>, N> = (mf & t5).at();
+        if mt6.any() {
+            res = res.set(mt6, c::<u32, N>(4294967295));
+            let t7 = mt6;
+            mf = (mf & !t7).at();
+            mt6 = (mt6 & !t7).at();
         }
     }
-    let t21 = v11.eq(c::<u32, N>(0));
-    let t22 = (t21 | v11.gt(v10));
-    res = select(t22, c::<u32, N>(4294967295), (v10 - v11)).at();
-    let t23 = mf;
-    mf = (mf & !t23).at();
+    if mf.any() {
+        let t8 = clif_f17_field((k & mf), v0, v1, v2, c::<u32, N>(3));
+        let t9 = (t8 + v6);
+        v7 = v7.set(mf, t9);
+        let t10 = clif_f17_byte((k & mf), v0, v1, v2, v5, v7);
+        let t11 = t10;
+        v8 = v8.set(mf, t11);
+        let t12 = v8.ge(c::<u32, N>(240));
+        let t13 = (t12 & v8.ne(c::<u32, N>(255)));
+        let t14 = select(t13, (v8 - (c::<u32, N>(240) - c::<u32, N>(1))), c::<u32, N>(0));
+        v9 = v9.set(mf, t14);
+        let t15 = v9.gt(v6);
+        { let mut mt16: C<J<P0, J<P1, P3>>, N> = (mf & t15).at();
+            if mt16.any() {
+                res = res.set(mt16, c::<u32, N>(4294967295));
+                let t17 = mt16;
+                mf = (mf & !t17).at();
+                mt16 = (mt16 & !t17).at();
+            }
+        }
+        if mf.any() {
+            let t18 = (v3 - v9);
+            v10 = v10.set(mf, t18);
+            let t19 = clif_f17_byte((k & mf), v0, v1, v2, v5, (v7 - v9));
+            let t20 = t19;
+            v11 = v11.set(mf, t20);
+            let t21 = v11.eq(c::<u32, N>(255));
+            { let mut mt22: C<J<P0, J<P1, P3>>, N> = (mf & t21).at();
+                if mt22.any() {
+                    let t25: V<u32, J<P0, J<P1, P3>>, N>;
+                    if !((k & mt22)).any() {
+                        t25 = V::<u32, U, N>(Default::default()).at();
+                    } else if let Some(t23) = few((k & mt22), 2) {
+                        let (mut rr, mut first) = ([<u32 as Default>::default(); N], true);
+                        let mut t24 = t23;
+                        while t24 != 0 {
+                            let j = t24.trailing_zeros() as usize;
+                            t24 &= t24 - 1;
+                            put(&mut rr, &mut first, j, (clif_f17_side(every::<N>(), (v0).lane(j), (v1).lane(j), (v2).lane(j), (c::<u32, N>(4)).lane(j), (v10).lane(j))).lanes()[0]);
+                        }
+                        t25 = V::<u32, L, N>(rr).at();
+                    } else {
+                        t25 = (clif_f17_side((k & mt22), v0, v1, v2, c::<u32, N>(4), v10)).at();
+                    }
+                    let t26 = t25;
+                    v11 = v11.set(mt22, t26);
+                }
+            }
+            { let mut mt27: C<J<P0, J<P1, P3>>, N> = (mf & !t21).at();
+                if mt27.any() {
+                    let t28 = v11.ge(c::<u32, N>(240));
+                    { let mut mt29: C<J<P0, J<P1, P3>>, N> = (mt27 & t28).at();
+                        if mt29.any() {
+                            res = res.set(mt29, c::<u32, N>(4294967295));
+                            let t30 = mt29;
+                            mf = (mf & !t30).at();
+                            mt27 = (mt27 & !t30).at();
+                            mt29 = (mt29 & !t30).at();
+                        }
+                    }
+                }
+            }
+            if mf.any() {
+                let t31 = v11.eq(c::<u32, N>(0));
+                let t32 = (t31 | v11.gt(v10));
+                res = res.set(mf, select(t32, c::<u32, N>(4294967295), (v10 - v11)));
+                let t33 = mf;
+                mf = (mf & !t33).at();
+            }
+        }
+    }
     res
 }
 
@@ -1553,6 +2167,7 @@ pub unsafe fn clif_f17_held_place<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3:
     let mut v6: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let mut v7: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let mut v8: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<u32, N>(16).ne(c::<u32, N>(0));
     let t2 = (t1 & (c::<u32, N>(20) + c::<u32, N>(12)).eq(c::<u32, N>(12)));
     let t3 = select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + (((c::<u32, N>(20) + c::<u32, N>(12)) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).eq(c::<u32, N>(0));
@@ -1565,60 +2180,109 @@ pub unsafe fn clif_f17_held_place<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3:
         }
     }
     if mf.any() {
-        let t6 = clif_f17_group((k & mf), v0, v1, v2, v3);
-        let t7 = t6;
-        v4 = v4.set(mf, t7);
-        let t8 = (v4 >> c::<i32, N>(32).cast::<u64>()).cast::<u32>();
-        v5 = v5.set(mf, t8);
-        let t9 = v4.cast::<u32>();
-        v6 = v6.set(mf, t9);
-        let t10 = clif_f17_field((k & mf), v0, v1, v2, c::<u32, N>(4));
-        let t11 = clif_f17_byte((k & mf), v0, v1, v2, v5, (t10 + v6));
-        let t12 = t11;
-        v7 = v7.set(mf, t12);
-        let t13 = v7.lt(c::<u32, N>(240));
-        { let mut mt14: C<J<P0, J<P1, P3>>, N> = (mf & t13).at();
-            if mt14.any() {
-                res = res.set(mt14, v7);
-                let t15 = mt14;
-                mf = (mf & !t15).at();
-                mt14 = (mt14 & !t15).at();
+        let t6 = c::<u32, N>(16).ne(c::<u32, N>(0));
+        let t7 = (t6 & c::<u32, N>(40).eq(c::<u32, N>(12)));
+        let t8 = select(t7, c::<u32, N>(16), load::<u32, _, _, N>(((k & mf) & !t7), (v1 + ((c::<u32, N>(40) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).gt(c::<u32, N>(12));
+        { let mut mt9: C<J<P0, J<P1, P3>>, N> = (mf & t8).at();
+            if mt9.any() {
+                res = res.set(mt9, c::<u32, N>(4294967295));
+                let t10 = mt9;
+                mf = (mf & !t10).at();
+                mt9 = (mt9 & !t10).at();
             }
         }
         if mf.any() {
-            let t16 = v7.eq(c::<u32, N>(255));
-            { let mut mt17: C<J<P0, J<P1, P3>>, N> = (mf & t16).at();
-                if mt17.any() {
-                    let t20: V<u32, J<P0, J<P1, P3>>, N>;
-                    if !((k & mt17)).any() {
-                        t20 = V::<u32, U, N>(Default::default()).at();
-                    } else if let Some(t18) = few((k & mt17), 2) {
-                        let (mut rr, mut first) = ([<u32 as Default>::default(); N], true);
-                        let mut t19 = t18;
-                        while t19 != 0 {
-                            let j = t19.trailing_zeros() as usize;
-                            t19 &= t19 - 1;
-                            put(&mut rr, &mut first, j, (clif_f17_side(every::<N>(), (v0).lane(j), (v1).lane(j), (v2).lane(j), (c::<u32, N>(5)).lane(j), (v3).lane(j))).lanes()[0]);
-                        }
-                        t20 = V::<u32, L, N>(rr).at();
-                    } else {
-                        t20 = (clif_f17_side((k & mt17), v0, v1, v2, c::<u32, N>(5), v3)).at();
-                    }
-                    res = res.set(mt17, t20);
-                    let t21 = mt17;
-                    mf = (mf & !t21).at();
-                    mt17 = (mt17 & !t21).at();
+            let t11 = clif_f17_group((k & mf), v0, v1, v2, v3);
+            let t12 = t11;
+            v4 = v4.set(mf, t12);
+            let t13 = (v4 >> c::<i32, N>(32).cast::<u64>()).cast::<u32>();
+            v5 = v5.set(mf, t13);
+            let t14 = v4.cast::<u32>();
+            v6 = v6.set(mf, t14);
+            let t15 = v6.eq(c::<u32, N>(4294967295));
+            { let mut mt16: C<J<P0, J<P1, P3>>, N> = (mf & t15).at();
+                if mt16.any() {
+                    res = res.set(mt16, c::<u32, N>(0));
+                    let t17 = mt16;
+                    mf = (mf & !t17).at();
+                    mt16 = (mt16 & !t17).at();
                 }
             }
             if mf.any() {
-                let t22 = clif_f17_field((k & mf), v0, v1, v2, c::<u32, N>(3));
-                let t23 = clif_f17_byte((k & mf), v0, v1, v2, v5, (t22 + v6));
-                let t24 = (t23 - (c::<u32, N>(240) - c::<u32, N>(1)));
-                v8 = v8.set(mf, t24);
-                let t25 = clif_f17_cell((k & mf), v0, v1, v2, v5, (v6 - v8), c::<u32, N>(4), c::<u32, N>(5), (v3 - v8));
-                res = res.set(mf, (t25 + (v7 - c::<u32, N>(240))));
-                let t26 = mf;
-                mf = (mf & !t26).at();
+                let t18 = clif_f17_field((k & mf), v0, v1, v2, c::<u32, N>(4));
+                let t19 = clif_f17_byte((k & mf), v0, v1, v2, v5, (t18 + v6));
+                let t20 = t19;
+                v7 = v7.set(mf, t20);
+                let t21 = v7.lt(c::<u32, N>(240));
+                { let mut mt22: C<J<P0, J<P1, P3>>, N> = (mf & t21).at();
+                    if mt22.any() {
+                        res = res.set(mt22, v7);
+                        let t23 = mt22;
+                        mf = (mf & !t23).at();
+                        mt22 = (mt22 & !t23).at();
+                    }
+                }
+                if mf.any() {
+                    let t24 = v7.eq(c::<u32, N>(255));
+                    { let mut mt25: C<J<P0, J<P1, P3>>, N> = (mf & t24).at();
+                        if mt25.any() {
+                            let t28: V<u32, J<P0, J<P1, P3>>, N>;
+                            if !((k & mt25)).any() {
+                                t28 = V::<u32, U, N>(Default::default()).at();
+                            } else if let Some(t26) = few((k & mt25), 2) {
+                                let (mut rr, mut first) = ([<u32 as Default>::default(); N], true);
+                                let mut t27 = t26;
+                                while t27 != 0 {
+                                    let j = t27.trailing_zeros() as usize;
+                                    t27 &= t27 - 1;
+                                    put(&mut rr, &mut first, j, (clif_f17_side(every::<N>(), (v0).lane(j), (v1).lane(j), (v2).lane(j), (c::<u32, N>(5)).lane(j), (v3).lane(j))).lanes()[0]);
+                                }
+                                t28 = V::<u32, L, N>(rr).at();
+                            } else {
+                                t28 = (clif_f17_side((k & mt25), v0, v1, v2, c::<u32, N>(5), v3)).at();
+                            }
+                            res = res.set(mt25, t28);
+                            let t29 = mt25;
+                            mf = (mf & !t29).at();
+                            mt25 = (mt25 & !t29).at();
+                        }
+                    }
+                    if mf.any() {
+                        let t30 = clif_f17_field((k & mf), v0, v1, v2, c::<u32, N>(3));
+                        let t31 = clif_f17_byte((k & mf), v0, v1, v2, v5, (t30 + v6));
+                        let t32 = t31;
+                        v8 = v8.set(mf, t32);
+                        let t33 = v8.lt(c::<u32, N>(240));
+                        let t34 = (t33 | v8.eq(c::<u32, N>(255)));
+                        { let mut mt35: C<J<P0, J<P1, P3>>, N> = (mf & t34).at();
+                            if mt35.any() {
+                                res = res.set(mt35, c::<u32, N>(0));
+                                let t36 = mt35;
+                                mf = (mf & !t36).at();
+                                mt35 = (mt35 & !t36).at();
+                            }
+                        }
+                        if mf.any() {
+                            let t37 = (v8 - (c::<u32, N>(240) - c::<u32, N>(1)));
+                            v9 = v9.set(mf, t37);
+                            let t38 = v9.gt(v6);
+                            { let mut mt39: C<J<P0, J<P1, P3>>, N> = (mf & t38).at();
+                                if mt39.any() {
+                                    res = res.set(mt39, c::<u32, N>(0));
+                                    let t40 = mt39;
+                                    mf = (mf & !t40).at();
+                                    mt39 = (mt39 & !t40).at();
+                                }
+                            }
+                            if mf.any() {
+                                let t41 = clif_f17_cell((k & mf), v0, v1, v2, v5, (v6 - v9), c::<u32, N>(4), c::<u32, N>(5), (v3 - v9));
+                                res = res.set(mf, (t41 + (v7 - c::<u32, N>(240))));
+                                let t42 = mf;
+                                mf = (mf & !t42).at();
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1799,18 +2463,22 @@ pub unsafe fn clif_f16_first_child<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
-    let t1 = clif_f16_size(k, v0, v1, v2, v3);
-    let t2 = t1.gt(c::<u32, N>(1));
-    res = select(t2, (v3 + c::<u32, N>(1)), c::<u32, N>(4294967295)).at();
-    let t3 = mf;
-    mf = (mf & !t3).at();
+    let t1 = v3.ne(c::<u32, N>(4294967295));
+    let t2 = clif_f16_size((k & t1), v0, v1, v2, v3);
+    let t3 = (t1 & t2.gt(c::<u32, N>(1)));
+    let t4 = c::<u32, N>(16).ne(c::<u32, N>(0));
+    let t5 = (t4 & c::<u32, N>(4).eq(c::<u32, N>(12)));
+    let t6 = (t3 & (v3 + c::<u32, N>(1)).lt(select(t5, c::<u32, N>(16), load::<u32, _, _, N>(((k & t3) & !t5), (v1 + ((c::<u32, N>(4) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4)))))));
+    res = select(t6, (v3 + c::<u32, N>(1)), c::<u32, N>(4294967295)).at();
+    let t7 = mf;
+    mf = (mf & !t7).at();
     res
 }
 
 /// `clif_f16_child_count` (ukl/body/tape_api.h).
 #[inline]
 pub unsafe fn clif_f16_child_count<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) -> V<u32, J<P0, J<P1, P3>>, N> {
-    let mut mf: C<U, N> = every::<N>().at();
+    let mut mf: C<Pl<P3>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
@@ -1819,29 +2487,40 @@ pub unsafe fn clif_f16_child_count<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3
     let mut v4: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let mut v5: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let mut v6: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = clif_f16_end_of(k, v0, v1, v2, v3);
-    let t2 = t1;
-    v4 = t2.at();
-    let t3 = c::<u32, N>(0);
-    v5 = t3.at();
-    let t4 = (v3 + c::<u32, N>(1));
-    v6 = t4.at();
-    { let mut mt5: C<J<P0, J<P1, P3>>, N> = mf.at();
-        loop {
-            mt5 = (mt5 & v6.lt(v4)).at();
-            if !(k & mt5).any() { break; }
-            { let mut mt7: C<J<P0, J<P1, P3>>, N> = mt5.at();
-                let t8 = v5;
-                v5 = v5.set(mt7, (v5 + c::<u32, N>(1)));
-            }
-            let t9 = clif_f16_end_of((k & mt5), v0, v1, v2, v6);
-            let t10 = t9;
-            v6 = v6.set(mt5, t10);
+    let t1 = v3.eq(c::<u32, N>(4294967295));
+    { let mut mt2: C<Pl<P3>, N> = (mf & t1).at();
+        if mt2.any() {
+            res = res.set(mt2, c::<u32, N>(0));
+            let t3 = mt2;
+            mf = (mf & !t3).at();
+            mt2 = (mt2 & !t3).at();
         }
     }
-    res = v5.at();
-    let t11 = mf;
-    mf = (mf & !t11).at();
+    if mf.any() {
+        let t4 = clif_f16_end_of((k & mf), v0, v1, v2, v3);
+        let t5 = t4;
+        v4 = v4.set(mf, t5);
+        let t6 = c::<u32, N>(0);
+        v5 = v5.set(mf, t6);
+        let t7 = (v3 + c::<u32, N>(1));
+        v6 = v6.set(mf, t7);
+        { let mut mt8: C<J<P0, J<P1, P3>>, N> = mf.at();
+            loop {
+                mt8 = (mt8 & v6.lt(v4)).at();
+                if !(k & mt8).any() { break; }
+                { let mut mt10: C<J<P0, J<P1, P3>>, N> = mt8.at();
+                    let t11 = v5;
+                    v5 = v5.set(mt10, (v5 + c::<u32, N>(1)));
+                }
+                let t12 = clif_f16_end_of((k & mt8), v0, v1, v2, v6);
+                let t13 = t12;
+                v6 = v6.set(mt8, t13);
+            }
+        }
+        res = res.set(mf, v5);
+        let t14 = mf;
+        mf = (mf & !t14).at();
+    }
     res
 }
 
@@ -1857,41 +2536,52 @@ pub unsafe fn clif_f16_child<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shap
     let mut v4: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = a4.at();
     let mut v5: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v6: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = clif_f16_end_of(k, v0, v1, v2, v3);
-    let t2 = t1;
-    v5 = t2.at();
-    let t3 = (v3 + c::<u32, N>(1));
-    v6 = t3.at();
-    { let mut mt4: C<J<P0, J<P1, J<P3, P4>>>, N> = mf.at();
-        loop {
-            mt4 = (mt4 & v6.lt(v5)).at();
-            if !(k & mt4).any() { break; }
-            { let mut mt6: C<J<P0, J<P1, J<P3, P4>>>, N> = mt4.at();
-                let t7 = v4.eq(c::<u32, N>(0));
-                { let mut mt8: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt6 & t7).at();
-                    if mt8.any() {
-                        res = res.set(mt8, v6);
-                        let t9 = mt8;
-                        mf = (mf & !t9).at();
-                        mt4 = (mt4 & !t9).at();
-                        mt6 = (mt6 & !t9).at();
-                        mt8 = (mt8 & !t9).at();
-                    }
-                }
-                if mt6.any() {
-                    let t10 = v4;
-                    v4 = v4.set(mt6, (v4 - c::<u32, N>(1)));
-                }
-            }
-            let t11 = clif_f16_end_of((k & mt4), v0, v1, v2, v6);
-            let t12 = t11;
-            v6 = v6.set(mt4, t12);
+    let t1 = v3.eq(c::<u32, N>(4294967295));
+    { let mut mt2: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t1).at();
+        if mt2.any() {
+            res = res.set(mt2, c::<u32, N>(4294967295));
+            let t3 = mt2;
+            mf = (mf & !t3).at();
+            mt2 = (mt2 & !t3).at();
         }
     }
     if mf.any() {
-        res = res.set(mf, c::<u32, N>(4294967295));
-        let t13 = mf;
-        mf = (mf & !t13).at();
+        let t4 = clif_f16_end_of((k & mf), v0, v1, v2, v3);
+        let t5 = t4;
+        v5 = v5.set(mf, t5);
+        let t6 = (v3 + c::<u32, N>(1));
+        v6 = v6.set(mf, t6);
+        { let mut mt7: C<J<P0, J<P1, J<P3, P4>>>, N> = mf.at();
+            loop {
+                mt7 = (mt7 & v6.lt(v5)).at();
+                if !(k & mt7).any() { break; }
+                { let mut mt9: C<J<P0, J<P1, J<P3, P4>>>, N> = mt7.at();
+                    let t10 = v4.eq(c::<u32, N>(0));
+                    { let mut mt11: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt9 & t10).at();
+                        if mt11.any() {
+                            res = res.set(mt11, v6);
+                            let t12 = mt11;
+                            mf = (mf & !t12).at();
+                            mt7 = (mt7 & !t12).at();
+                            mt9 = (mt9 & !t12).at();
+                            mt11 = (mt11 & !t12).at();
+                        }
+                    }
+                    if mt9.any() {
+                        let t13 = v4;
+                        v4 = v4.set(mt9, (v4 - c::<u32, N>(1)));
+                    }
+                }
+                let t14 = clif_f16_end_of((k & mt7), v0, v1, v2, v6);
+                let t15 = t14;
+                v6 = v6.set(mt7, t15);
+            }
+        }
+        if mf.any() {
+            res = res.set(mf, c::<u32, N>(4294967295));
+            let t16 = mf;
+            mf = (mf & !t16).at();
+        }
     }
     res
 }
@@ -2038,18 +2728,22 @@ pub unsafe fn clif_f17_first_child<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
-    let t1 = clif_f17_size(k, v0, v1, v2, v3);
-    let t2 = t1.gt(c::<u32, N>(1));
-    res = select(t2, (v3 + c::<u32, N>(1)), c::<u32, N>(4294967295)).at();
-    let t3 = mf;
-    mf = (mf & !t3).at();
+    let t1 = v3.ne(c::<u32, N>(4294967295));
+    let t2 = clif_f17_size((k & t1), v0, v1, v2, v3);
+    let t3 = (t1 & t2.gt(c::<u32, N>(1)));
+    let t4 = c::<u32, N>(16).ne(c::<u32, N>(0));
+    let t5 = (t4 & c::<u32, N>(4).eq(c::<u32, N>(12)));
+    let t6 = (t3 & (v3 + c::<u32, N>(1)).lt(select(t5, c::<u32, N>(16), load::<u32, _, _, N>(((k & t3) & !t5), (v1 + ((c::<u32, N>(4) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4)))))));
+    res = select(t6, (v3 + c::<u32, N>(1)), c::<u32, N>(4294967295)).at();
+    let t7 = mf;
+    mf = (mf & !t7).at();
     res
 }
 
 /// `clif_f17_child_count` (ukl/body/tape_api.h).
 #[inline]
 pub unsafe fn clif_f17_child_count<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) -> V<u32, J<P0, J<P1, P3>>, N> {
-    let mut mf: C<U, N> = every::<N>().at();
+    let mut mf: C<Pl<P3>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
@@ -2058,29 +2752,40 @@ pub unsafe fn clif_f17_child_count<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3
     let mut v4: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let mut v5: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let mut v6: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = clif_f17_end_of(k, v0, v1, v2, v3);
-    let t2 = t1;
-    v4 = t2.at();
-    let t3 = c::<u32, N>(0);
-    v5 = t3.at();
-    let t4 = (v3 + c::<u32, N>(1));
-    v6 = t4.at();
-    { let mut mt5: C<J<P0, J<P1, P3>>, N> = mf.at();
-        loop {
-            mt5 = (mt5 & v6.lt(v4)).at();
-            if !(k & mt5).any() { break; }
-            { let mut mt7: C<J<P0, J<P1, P3>>, N> = mt5.at();
-                let t8 = v5;
-                v5 = v5.set(mt7, (v5 + c::<u32, N>(1)));
-            }
-            let t9 = clif_f17_end_of((k & mt5), v0, v1, v2, v6);
-            let t10 = t9;
-            v6 = v6.set(mt5, t10);
+    let t1 = v3.eq(c::<u32, N>(4294967295));
+    { let mut mt2: C<Pl<P3>, N> = (mf & t1).at();
+        if mt2.any() {
+            res = res.set(mt2, c::<u32, N>(0));
+            let t3 = mt2;
+            mf = (mf & !t3).at();
+            mt2 = (mt2 & !t3).at();
         }
     }
-    res = v5.at();
-    let t11 = mf;
-    mf = (mf & !t11).at();
+    if mf.any() {
+        let t4 = clif_f17_end_of((k & mf), v0, v1, v2, v3);
+        let t5 = t4;
+        v4 = v4.set(mf, t5);
+        let t6 = c::<u32, N>(0);
+        v5 = v5.set(mf, t6);
+        let t7 = (v3 + c::<u32, N>(1));
+        v6 = v6.set(mf, t7);
+        { let mut mt8: C<J<P0, J<P1, P3>>, N> = mf.at();
+            loop {
+                mt8 = (mt8 & v6.lt(v4)).at();
+                if !(k & mt8).any() { break; }
+                { let mut mt10: C<J<P0, J<P1, P3>>, N> = mt8.at();
+                    let t11 = v5;
+                    v5 = v5.set(mt10, (v5 + c::<u32, N>(1)));
+                }
+                let t12 = clif_f17_end_of((k & mt8), v0, v1, v2, v6);
+                let t13 = t12;
+                v6 = v6.set(mt8, t13);
+            }
+        }
+        res = res.set(mf, v5);
+        let t14 = mf;
+        mf = (mf & !t14).at();
+    }
     res
 }
 
@@ -2096,41 +2801,52 @@ pub unsafe fn clif_f17_child<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shap
     let mut v4: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = a4.at();
     let mut v5: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v6: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = clif_f17_end_of(k, v0, v1, v2, v3);
-    let t2 = t1;
-    v5 = t2.at();
-    let t3 = (v3 + c::<u32, N>(1));
-    v6 = t3.at();
-    { let mut mt4: C<J<P0, J<P1, J<P3, P4>>>, N> = mf.at();
-        loop {
-            mt4 = (mt4 & v6.lt(v5)).at();
-            if !(k & mt4).any() { break; }
-            { let mut mt6: C<J<P0, J<P1, J<P3, P4>>>, N> = mt4.at();
-                let t7 = v4.eq(c::<u32, N>(0));
-                { let mut mt8: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt6 & t7).at();
-                    if mt8.any() {
-                        res = res.set(mt8, v6);
-                        let t9 = mt8;
-                        mf = (mf & !t9).at();
-                        mt4 = (mt4 & !t9).at();
-                        mt6 = (mt6 & !t9).at();
-                        mt8 = (mt8 & !t9).at();
-                    }
-                }
-                if mt6.any() {
-                    let t10 = v4;
-                    v4 = v4.set(mt6, (v4 - c::<u32, N>(1)));
-                }
-            }
-            let t11 = clif_f17_end_of((k & mt4), v0, v1, v2, v6);
-            let t12 = t11;
-            v6 = v6.set(mt4, t12);
+    let t1 = v3.eq(c::<u32, N>(4294967295));
+    { let mut mt2: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t1).at();
+        if mt2.any() {
+            res = res.set(mt2, c::<u32, N>(4294967295));
+            let t3 = mt2;
+            mf = (mf & !t3).at();
+            mt2 = (mt2 & !t3).at();
         }
     }
     if mf.any() {
-        res = res.set(mf, c::<u32, N>(4294967295));
-        let t13 = mf;
-        mf = (mf & !t13).at();
+        let t4 = clif_f17_end_of((k & mf), v0, v1, v2, v3);
+        let t5 = t4;
+        v5 = v5.set(mf, t5);
+        let t6 = (v3 + c::<u32, N>(1));
+        v6 = v6.set(mf, t6);
+        { let mut mt7: C<J<P0, J<P1, J<P3, P4>>>, N> = mf.at();
+            loop {
+                mt7 = (mt7 & v6.lt(v5)).at();
+                if !(k & mt7).any() { break; }
+                { let mut mt9: C<J<P0, J<P1, J<P3, P4>>>, N> = mt7.at();
+                    let t10 = v4.eq(c::<u32, N>(0));
+                    { let mut mt11: C<J<P0, J<P1, J<P3, P4>>>, N> = (mt9 & t10).at();
+                        if mt11.any() {
+                            res = res.set(mt11, v6);
+                            let t12 = mt11;
+                            mf = (mf & !t12).at();
+                            mt7 = (mt7 & !t12).at();
+                            mt9 = (mt9 & !t12).at();
+                            mt11 = (mt11 & !t12).at();
+                        }
+                    }
+                    if mt9.any() {
+                        let t13 = v4;
+                        v4 = v4.set(mt9, (v4 - c::<u32, N>(1)));
+                    }
+                }
+                let t14 = clif_f17_end_of((k & mt7), v0, v1, v2, v6);
+                let t15 = t14;
+                v6 = v6.set(mt7, t15);
+            }
+        }
+        if mf.any() {
+            res = res.set(mf, c::<u32, N>(4294967295));
+            let t16 = mf;
+            mf = (mf & !t16).at();
+        }
     }
     res
 }
@@ -2432,7 +3148,7 @@ pub unsafe fn tape_cache_at<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, Pl<P0>, N> = V(<Pl<P0> as Shape>::one::<u64, N>(Default::default()));
     let v0 = a0;
-    res = (((v0.cast::<u64>() * c::<u64, N>(136)) + c::<u64, N>(63)) & (!c::<u64, N>(63))).at();
+    res = (((v0.cast::<u64>() * c::<u64, N>(140)) + c::<u64, N>(63)) & (!c::<u64, N>(63))).at();
     let t1 = mf;
     mf = (mf & !t1).at();
     res
@@ -2464,10 +3180,14 @@ pub unsafe fn tape_doc_at<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
     let mut res: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
     let x1 = a1;
     let v0 = a0;
+    let mut v2: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
     let t1 = ukl_block8_in(k, v0, load::<u32, _, _, N>(k, (x1 + c::<usize, N>(124))));
-    res = (t1 + load::<u32, _, _, N>(k, x1).cast::<usize>()).at();
-    let t2 = mf;
-    mf = (mf & !t2).at();
+    let t2 = t1;
+    v2 = t2.at();
+    let t3 = v2.ne(c::<i32, N>(0).cast::<usize>());
+    res = select(t3, (v2 + load::<u32, _, _, N>((k & t3), x1).cast::<usize>()), v2).at();
+    let t4 = mf;
+    mf = (mf & !t4).at();
     res
 }
 
@@ -2475,21 +3195,21 @@ pub unsafe fn tape_doc_at<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
 #[inline]
 pub unsafe fn tape_doc<K: Shape, P0: Shape, P1: Shape, R: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, r: V<usize, R, N>) {
     let mut mf: C<U, N> = every::<N>().at();
-    let mut fr2 = [[0u64; 19]; N];
-    let x2: V<usize, J<P0, P1>, N> = faddr::<J<P0, P1>, N>(fr2.as_mut_ptr() as usize, 152);
-    let mut frc12142_1 = [[0u64; 17]; N];
-    let xc12142_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc12142_1.as_mut_ptr() as usize, 136);
+    let mut fr2 = [[0u64; 20]; N];
+    let x2: V<usize, J<P0, P1>, N> = faddr::<J<P0, P1>, N>(fr2.as_mut_ptr() as usize, 160);
+    let mut frc13663_1 = [[0u64; 18]; N];
+    let xc13663_1: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc13663_1.as_mut_ptr() as usize, 144);
     let x1 = a1;
     let v0 = a0;
-    copy::<136, _, _, _, N>(k, xc12142_1, x1);
-    let t1 = tape_doc_at(k, v0, xc12142_1);
+    copy::<140, _, _, _, N>(k, xc13663_1, x1);
+    let t1 = tape_doc_at(k, v0, xc13663_1);
     let t2 = t1;
     store(k, x2, t2);
     let t3 = load::<usize, _, _, N>(k, (v0 + c::<usize, N>(72)));
     store(k, (x2 + c::<usize, N>(8)), t3);
     let t4 = (x2 + c::<usize, N>(16));
-    copy::<136, _, _, _, N>(k, t4, x1);
-    copy::<152, _, _, _, N>(k, r, x2);
+    copy::<140, _, _, _, N>(k, t4, x1);
+    copy::<160, _, _, _, N>(k, r, x2);
     let t5 = mf;
     mf = (mf & !t5).at();
 }
@@ -2514,9 +3234,9 @@ pub unsafe fn doc_index<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usiz
             mt3 = (mt3 & (v4 - v3).gt(c::<u32, N>(1))).at();
             if !(k & mt3).any() { break; }
             { let mut mt5: C<J<P0, J<P1, P2>>, N> = mt3.at();
-                let t6 = ((v3 + v4) / c::<u32, N>(2));
+                let t6 = (v3 + ((v4 - v3) >> c::<i32, N>(1).cast::<u32>()));
                 v5 = v5.set(mt5, t6);
-                let t7 = load::<u32, _, _, N>((k & mt5), ((v0 + (v5.cast::<usize>() * c::<usize, N>(136))) + c::<usize, N>(8))).le(v2);
+                let t7 = load::<u32, _, _, N>((k & mt5), ((v0 + (v5.cast::<usize>() * c::<usize, N>(140))) + c::<usize, N>(8))).le(v2);
                 { let mut mt8: C<J<P0, J<P1, P2>>, N> = (mt5 & t7).at();
                     if mt8.any() {
                         let t9 = v5;
@@ -2546,7 +3266,7 @@ pub unsafe fn doc_of<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Shape, const 
     let v1 = a1;
     let v2 = a2;
     let t1 = doc_index(k, v0, v1, v2);
-    copy::<136, _, _, _, N>(k, r, (v0 + (t1.cast::<usize>() * c::<usize, N>(136))));
+    copy::<140, _, _, _, N>(k, r, (v0 + (t1.cast::<usize>() * c::<usize, N>(140))));
     let t2 = mf;
     mf = (mf & !t2).at();
 }
@@ -2556,9 +3276,9 @@ pub unsafe fn doc_of<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Shape, const 
 pub unsafe fn tape_size<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let t1 = clif_tape_size(k, load::<usize, _, _, N>(k, x0), (x0 + c::<usize, N>(16)), load::<usize, _, _, N>(k, (x0 + c::<usize, N>(8))), v1);
     res = t1.at();
@@ -2572,9 +3292,9 @@ pub unsafe fn tape_size<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, 
 pub unsafe fn tape_number<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let t1 = clif_tape_number(k, load::<usize, _, _, N>(k, x0), (x0 + c::<usize, N>(16)), load::<usize, _, _, N>(k, (x0 + c::<usize, N>(8))), v1);
     res = t1.at();
@@ -2588,15 +3308,26 @@ pub unsafe fn tape_number<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
 pub unsafe fn tape_code<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<usize, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, L, N> = V(<L as Shape>::one::<usize, N>(Default::default()));
-    let mut frc12289_0 = [[0u64; 19]; N];
-    let xc12289_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc12289_0.as_mut_ptr() as usize, 152);
+    let mut frc13803_0 = [[0u64; 20]; N];
+    let xc13803_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc13803_0.as_mut_ptr() as usize, 160);
     let x0 = a0;
     let v1 = a1;
-    copy::<152, _, _, _, N>(k, xc12289_0, x0);
-    let t1 = tape_number(k, xc12289_0, v1);
-    res = ((load::<usize, _, _, N>(k, x0) + load::<u32, _, _, N>(k, ((x0 + c::<usize, N>(16)) + c::<usize, N>(84))).cast::<i32>().cast::<usize>()) + (t1.cast::<usize>() * c::<usize, N>(24))).at();
-    let t2 = mf;
-    mf = (mf & !t2).at();
+    let mut v2: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
+    copy::<160, _, _, _, N>(k, xc13803_0, x0);
+    let t1 = tape_number(k, xc13803_0, v1);
+    let t2 = t1;
+    v2 = t2.at();
+    let t3 = load::<u32, _, _, N>(k, ((x0 + c::<usize, N>(16)) + c::<usize, N>(104))).ne(c::<u32, N>(0));
+    let t4 = (t3 & v2.ge(load::<u32, _, _, N>((k & t3), ((x0 + c::<usize, N>(16)) + c::<usize, N>(104)))));
+    { let mut mt5: C<L, N> = (mf & t4).at();
+        if mt5.any() {
+            let t6 = c::<u32, N>(0);
+            v2 = v2.set(mt5, t6);
+        }
+    }
+    res = ((load::<usize, _, _, N>(k, x0) + load::<u32, _, _, N>(k, ((x0 + c::<usize, N>(16)) + c::<usize, N>(84))).cast::<i32>().cast::<usize>()) + (v2.cast::<usize>() * c::<usize, N>(24))).at();
+    let t7 = mf;
+    mf = (mf & !t7).at();
     res
 }
 
@@ -2605,12 +3336,12 @@ pub unsafe fn tape_code<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, 
 pub unsafe fn tape_kind<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut frc12299_0 = [[0u64; 19]; N];
-    let xc12299_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc12299_0.as_mut_ptr() as usize, 152);
+    let mut frc13856_0 = [[0u64; 20]; N];
+    let xc13856_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc13856_0.as_mut_ptr() as usize, 160);
     let x0 = a0;
     let v1 = a1;
-    copy::<152, _, _, _, N>(k, xc12299_0, x0);
-    let t1 = tape_code(k, xc12299_0, v1);
+    copy::<160, _, _, _, N>(k, xc13856_0, x0);
+    let t1 = tape_code(k, xc13856_0, v1);
     res = load::<u16, _, _, N>(k, t1).cast::<u32>().at();
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -2622,12 +3353,12 @@ pub unsafe fn tape_kind<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, 
 pub unsafe fn tape_field<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut frc12309_0 = [[0u64; 19]; N];
-    let xc12309_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc12309_0.as_mut_ptr() as usize, 152);
+    let mut frc13866_0 = [[0u64; 20]; N];
+    let xc13866_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc13866_0.as_mut_ptr() as usize, 160);
     let x0 = a0;
     let v1 = a1;
-    copy::<152, _, _, _, N>(k, xc12309_0, x0);
-    let t1 = tape_code(k, xc12309_0, v1);
+    copy::<160, _, _, _, N>(k, xc13866_0, x0);
+    let t1 = tape_code(k, xc13866_0, v1);
     res = load::<u16, _, _, N>(k, (t1 + c::<usize, N>(2))).cast::<u32>().at();
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -2639,12 +3370,12 @@ pub unsafe fn tape_field<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K,
 pub unsafe fn tape_flags<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut frc12320_0 = [[0u64; 19]; N];
-    let xc12320_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc12320_0.as_mut_ptr() as usize, 152);
+    let mut frc13877_0 = [[0u64; 20]; N];
+    let xc13877_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc13877_0.as_mut_ptr() as usize, 160);
     let x0 = a0;
     let v1 = a1;
-    copy::<152, _, _, _, N>(k, xc12320_0, x0);
-    let t1 = tape_code(k, xc12320_0, v1);
+    copy::<160, _, _, _, N>(k, xc13877_0, x0);
+    let t1 = tape_code(k, xc13877_0, v1);
     res = load::<u8, _, _, N>(k, (t1 + c::<usize, N>(4))).cast::<u32>().at();
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -2656,12 +3387,12 @@ pub unsafe fn tape_flags<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K,
 pub unsafe fn tape_named<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> C<L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
-    let mut frc12331_0 = [[0u64; 19]; N];
-    let xc12331_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc12331_0.as_mut_ptr() as usize, 152);
+    let mut frc13888_0 = [[0u64; 20]; N];
+    let xc13888_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc13888_0.as_mut_ptr() as usize, 160);
     let x0 = a0;
     let v1 = a1;
-    copy::<152, _, _, _, N>(k, xc12331_0, x0);
-    let t1 = tape_flags(k, xc12331_0, v1);
+    copy::<160, _, _, _, N>(k, xc13888_0, x0);
+    let t1 = tape_flags(k, xc13888_0, v1);
     res = (t1 & c::<u32, N>(1)).ne(c::<u32, N>(0)).at();
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -2673,57 +3404,61 @@ pub unsafe fn tape_named<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K,
 pub unsafe fn tape_has_class<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> C<L, N> {
     let mut mf: C<L, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
-    let mut frc12343_0 = [[0u64; 19]; N];
-    let xc12343_0: V<usize, L, N> = faddr::<L, N>(frc12343_0.as_mut_ptr() as usize, 152);
+    let mut frc13900_0 = [[0u64; 20]; N];
+    let xc13900_0: V<usize, L, N> = faddr::<L, N>(frc13900_0.as_mut_ptr() as usize, 160);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
     let mut v3: V<usize, L, N> = V(<L as Shape>::one::<usize, N>(Default::default()));
     let mut v4: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    copy::<152, _, _, _, N>(k, xc12343_0, x0);
-    let t1 = tape_code(k, xc12343_0, v1);
+    let mut v5: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
+    copy::<160, _, _, _, N>(k, xc13900_0, x0);
+    let t1 = tape_code(k, xc13900_0, v1);
     let t2 = t1;
     v3 = t2.at();
-    let t3 = c::<u32, N>(0);
-    v4 = t3.at();
-    { let mut mt4: C<L, N> = mf.at();
+    let t3 = ukl_min::<u32, _, _, _, N>(k, load::<u8, _, _, N>(k, (v3 + c::<usize, N>(5))).cast::<u32>(), c::<u32, N>(8));
+    let t4 = t3;
+    v4 = t4.at();
+    let t5 = c::<u32, N>(0);
+    v5 = t5.at();
+    { let mut mt6: C<L, N> = mf.at();
         loop {
-            mt4 = (mt4 & v4.lt(load::<u8, _, _, N>((k & mt4), (v3 + c::<usize, N>(5))).cast::<u32>())).at();
-            if !(k & mt4).any() { break; }
-            { let mut mt6: C<L, N> = mt4.at();
-                let t7 = load::<u16, _, _, N>((k & mt6), ((v3 + c::<usize, N>(8)) + (v4.cast::<usize>() * c::<usize, N>(2)))).cast::<u32>().eq(v2);
-                { let mut mt8: C<L, N> = (mt6 & t7).at();
-                    if mt8.any() {
-                        res = res.set(mt8, c::<i32, N>(1).nz());
-                        let t9 = mt8;
-                        mf = (mf & !t9).at();
-                        mt4 = (mt4 & !t9).at();
-                        mt6 = (mt6 & !t9).at();
-                        mt8 = (mt8 & !t9).at();
+            mt6 = (mt6 & v5.lt(v4)).at();
+            if !(k & mt6).any() { break; }
+            { let mut mt8: C<L, N> = mt6.at();
+                let t9 = load::<u16, _, _, N>((k & mt8), ((v3 + c::<usize, N>(8)) + (v5.cast::<usize>() * c::<usize, N>(2)))).cast::<u32>().eq(v2);
+                { let mut mt10: C<L, N> = (mt8 & t9).at();
+                    if mt10.any() {
+                        res = res.set(mt10, c::<i32, N>(1).nz());
+                        let t11 = mt10;
+                        mf = (mf & !t11).at();
+                        mt6 = (mt6 & !t11).at();
+                        mt8 = (mt8 & !t11).at();
+                        mt10 = (mt10 & !t11).at();
                     }
                 }
-                if mt6.any() {
-                    let t10 = load::<u16, _, _, N>((k & mt6), ((v3 + c::<usize, N>(8)) + (v4.cast::<usize>() * c::<usize, N>(2)))).cast::<u32>().gt(v2);
-                    { let mut mt11: C<L, N> = (mt6 & t10).at();
-                        if mt11.any() {
-                            res = res.set(mt11, c::<i32, N>(0).nz());
-                            let t12 = mt11;
-                            mf = (mf & !t12).at();
-                            mt4 = (mt4 & !t12).at();
-                            mt6 = (mt6 & !t12).at();
-                            mt11 = (mt11 & !t12).at();
+                if mt8.any() {
+                    let t12 = load::<u16, _, _, N>((k & mt8), ((v3 + c::<usize, N>(8)) + (v5.cast::<usize>() * c::<usize, N>(2)))).cast::<u32>().gt(v2);
+                    { let mut mt13: C<L, N> = (mt8 & t12).at();
+                        if mt13.any() {
+                            res = res.set(mt13, c::<i32, N>(0).nz());
+                            let t14 = mt13;
+                            mf = (mf & !t14).at();
+                            mt6 = (mt6 & !t14).at();
+                            mt8 = (mt8 & !t14).at();
+                            mt13 = (mt13 & !t14).at();
                         }
                     }
                 }
             }
-            let t13 = v4;
-            v4 = v4.set(mt4, (v4 + c::<u32, N>(1)));
+            let t15 = v5;
+            v5 = v5.set(mt6, (v5 + c::<u32, N>(1)));
         }
     }
     if mf.any() {
         res = res.set(mf, c::<i32, N>(0).nz());
-        let t14 = mf;
-        mf = (mf & !t14).at();
+        let t16 = mf;
+        mf = (mf & !t16).at();
     }
     res
 }
@@ -2733,9 +3468,9 @@ pub unsafe fn tape_has_class<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N:
 pub unsafe fn tape_start<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let t1 = clif_tape_start(k, load::<usize, _, _, N>(k, x0), (x0 + c::<usize, N>(16)), load::<usize, _, _, N>(k, (x0 + c::<usize, N>(8))), v1);
     res = t1.at();
@@ -2749,9 +3484,9 @@ pub unsafe fn tape_start<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K,
 pub unsafe fn tape_end<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let t1 = clif_tape_end(k, load::<usize, _, _, N>(k, x0), (x0 + c::<usize, N>(16)), load::<usize, _, _, N>(k, (x0 + c::<usize, N>(8))), v1);
     res = t1.at();
@@ -2765,9 +3500,9 @@ pub unsafe fn tape_end<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N
 pub unsafe fn tape_parent<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let t1 = clif_tape_parent(k, load::<usize, _, _, N>(k, x0), (x0 + c::<usize, N>(16)), load::<usize, _, _, N>(k, (x0 + c::<usize, N>(8))), v1);
     res = t1.at();
@@ -2781,9 +3516,9 @@ pub unsafe fn tape_parent<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
 pub unsafe fn tape_next_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let v2 = a2;
     let t1 = clif_tape_next_in(k, load::<usize, _, _, N>(k, x0), (x0 + c::<usize, N>(16)), load::<usize, _, _, N>(k, (x0 + c::<usize, N>(8))), v1, v2);
@@ -2798,9 +3533,9 @@ pub unsafe fn tape_next_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: u
 pub unsafe fn tape_end_of<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let t1 = clif_tape_end_of(k, load::<usize, _, _, N>(k, x0), (x0 + c::<usize, N>(16)), load::<usize, _, _, N>(k, (x0 + c::<usize, N>(8))), v1);
     res = t1.at();
@@ -2814,9 +3549,9 @@ pub unsafe fn tape_end_of<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
 pub unsafe fn tape_next<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let t1 = clif_tape_next(k, load::<usize, _, _, N>(k, x0), (x0 + c::<usize, N>(16)), load::<usize, _, _, N>(k, (x0 + c::<usize, N>(8))), v1);
     res = t1.at();
@@ -2830,20 +3565,20 @@ pub unsafe fn tape_next<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, 
 pub unsafe fn tape_siblings_end<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut frc12510_0 = [[0u64; 19]; N];
-    let xc12510_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc12510_0.as_mut_ptr() as usize, 152);
-    let mut frc12522_0 = [[0u64; 19]; N];
-    let xc12522_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc12522_0.as_mut_ptr() as usize, 152);
+    let mut frc14075_0 = [[0u64; 20]; N];
+    let xc14075_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc14075_0.as_mut_ptr() as usize, 160);
+    let mut frc14087_0 = [[0u64; 20]; N];
+    let xc14087_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc14087_0.as_mut_ptr() as usize, 160);
     let x0 = a0;
     let v1 = a1;
     let mut v2: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    copy::<152, _, _, _, N>(k, xc12510_0, x0);
-    let t1 = tape_parent(k, xc12510_0, v1);
+    copy::<160, _, _, _, N>(k, xc14075_0, x0);
+    let t1 = tape_parent(k, xc14075_0, v1);
     let t2 = t1;
     v2 = t2.at();
     let t3 = v2.eq(c::<u32, N>(4294967295));
-    copy::<152, _, _, _, N>((k & !t3), xc12522_0, x0);
-    let t4 = tape_end_of((k & !t3), xc12522_0, v2);
+    copy::<160, _, _, _, N>((k & !t3), xc14087_0, x0);
+    let t4 = tape_end_of((k & !t3), xc14087_0, v2);
     res = select(t3, c::<u32, N>(0), t4).at();
     let t5 = mf;
     mf = (mf & !t5).at();
@@ -2855,30 +3590,30 @@ pub unsafe fn tape_siblings_end<K: Shape, P0: Shape, P1: Shape, const N: usize>(
 pub unsafe fn tape_next_named_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut frc12532_0 = [[0u64; 19]; N];
-    let xc12532_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc12532_0.as_mut_ptr() as usize, 152);
-    let mut frc12548_0 = [[0u64; 19]; N];
-    let xc12548_0: V<usize, L, N> = faddr::<L, N>(frc12548_0.as_mut_ptr() as usize, 152);
-    let mut frc12555_0 = [[0u64; 19]; N];
-    let xc12555_0: V<usize, L, N> = faddr::<L, N>(frc12555_0.as_mut_ptr() as usize, 152);
+    let mut frc14097_0 = [[0u64; 20]; N];
+    let xc14097_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc14097_0.as_mut_ptr() as usize, 160);
+    let mut frc14113_0 = [[0u64; 20]; N];
+    let xc14113_0: V<usize, L, N> = faddr::<L, N>(frc14113_0.as_mut_ptr() as usize, 160);
+    let mut frc14120_0 = [[0u64; 20]; N];
+    let xc14120_0: V<usize, L, N> = faddr::<L, N>(frc14120_0.as_mut_ptr() as usize, 160);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
     let mut v3: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    copy::<152, _, _, _, N>(k, xc12532_0, x0);
-    let t1 = tape_next_in(k, xc12532_0, v1, v2);
+    copy::<160, _, _, _, N>(k, xc14097_0, x0);
+    let t1 = tape_next_in(k, xc14097_0, v1, v2);
     let t2 = t1;
     v3 = t2.at();
     { let mut mt3: C<L, N> = mf.at();
         loop {
             let t5 = v3.ne(c::<u32, N>(4294967295));
-            copy::<152, _, _, _, N>(((k & mt3) & t5), xc12548_0, x0);
-            let t6 = tape_named(((k & mt3) & t5), xc12548_0, v3);
+            copy::<160, _, _, _, N>(((k & mt3) & t5), xc14113_0, x0);
+            let t6 = tape_named(((k & mt3) & t5), xc14113_0, v3);
             mt3 = (mt3 & (t5 & (!t6))).at();
             if !(k & mt3).any() { break; }
             { let mut mt7: C<L, N> = mt3.at();
-                copy::<152, _, _, _, N>((k & mt7), xc12555_0, x0);
-                let t8 = tape_next_in((k & mt7), xc12555_0, v3, v2);
+                copy::<160, _, _, _, N>((k & mt7), xc14120_0, x0);
+                let t8 = tape_next_in((k & mt7), xc14120_0, v3, v2);
                 let t9 = t8;
                 v3 = v3.set(mt7, t9);
             }
@@ -2895,17 +3630,17 @@ pub unsafe fn tape_next_named_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, cons
 pub unsafe fn tape_next_named<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<L, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut frc12570_0 = [[0u64; 19]; N];
-    let xc12570_0: V<usize, L, N> = faddr::<L, N>(frc12570_0.as_mut_ptr() as usize, 152);
-    let mut frc12583_0 = [[0u64; 19]; N];
-    let xc12583_0: V<usize, L, N> = faddr::<L, N>(frc12583_0.as_mut_ptr() as usize, 152);
-    let mut frc12587_0 = [[0u64; 19]; N];
-    let xc12587_0: V<usize, L, N> = faddr::<L, N>(frc12587_0.as_mut_ptr() as usize, 152);
+    let mut frc14135_0 = [[0u64; 20]; N];
+    let xc14135_0: V<usize, L, N> = faddr::<L, N>(frc14135_0.as_mut_ptr() as usize, 160);
+    let mut frc14148_0 = [[0u64; 20]; N];
+    let xc14148_0: V<usize, L, N> = faddr::<L, N>(frc14148_0.as_mut_ptr() as usize, 160);
+    let mut frc14152_0 = [[0u64; 20]; N];
+    let xc14152_0: V<usize, L, N> = faddr::<L, N>(frc14152_0.as_mut_ptr() as usize, 160);
     let x0 = a0;
     let v1 = a1;
     let mut v2: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    copy::<152, _, _, _, N>(k, xc12570_0, x0);
-    let t1 = tape_parent(k, xc12570_0, v1);
+    copy::<160, _, _, _, N>(k, xc14135_0, x0);
+    let t1 = tape_parent(k, xc14135_0, v1);
     let t2 = t1;
     v2 = t2.at();
     let t3 = v2.eq(c::<u32, N>(4294967295));
@@ -2918,10 +3653,10 @@ pub unsafe fn tape_next_named<K: Shape, P0: Shape, P1: Shape, const N: usize>(k:
         }
     }
     if mf.any() {
-        copy::<152, _, _, _, N>((k & mf), xc12583_0, x0);
-        copy::<152, _, _, _, N>((k & mf), xc12587_0, x0);
-        let t6 = tape_end_of((k & mf), xc12587_0, v2);
-        let t7 = tape_next_named_in((k & mf), xc12583_0, v1, t6);
+        copy::<160, _, _, _, N>((k & mf), xc14148_0, x0);
+        copy::<160, _, _, _, N>((k & mf), xc14152_0, x0);
+        let t6 = tape_end_of((k & mf), xc14152_0, v2);
+        let t7 = tape_next_named_in((k & mf), xc14148_0, v1, t6);
         res = res.set(mf, t7);
         let t8 = mf;
         mf = (mf & !t8).at();
@@ -2934,9 +3669,9 @@ pub unsafe fn tape_next_named<K: Shape, P0: Shape, P1: Shape, const N: usize>(k:
 pub unsafe fn tape_first_child<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let t1 = clif_tape_first_child(k, load::<usize, _, _, N>(k, x0), (x0 + c::<usize, N>(16)), load::<usize, _, _, N>(k, (x0 + c::<usize, N>(8))), v1);
     res = t1.at();
@@ -2950,9 +3685,9 @@ pub unsafe fn tape_first_child<K: Shape, P0: Shape, P1: Shape, const N: usize>(k
 pub unsafe fn tape_child_count<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let t1 = clif_tape_child_count(k, load::<usize, _, _, N>(k, x0), (x0 + c::<usize, N>(16)), load::<usize, _, _, N>(k, (x0 + c::<usize, N>(8))), v1);
     res = t1.at();
@@ -2966,9 +3701,9 @@ pub unsafe fn tape_child_count<K: Shape, P0: Shape, P1: Shape, const N: usize>(k
 pub unsafe fn tape_child<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let v2 = a2;
     let t1 = clif_tape_child(k, load::<usize, _, _, N>(k, x0), (x0 + c::<usize, N>(16)), load::<usize, _, _, N>(k, (x0 + c::<usize, N>(8))), v1, v2);
@@ -2985,10 +3720,14 @@ pub unsafe fn tape_source<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
     let mut res: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
     let x1 = a1;
     let v0 = a0;
+    let mut v2: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
     let t1 = ukl_block8_in(k, v0, load::<u32, _, _, N>(k, (x1 + c::<usize, N>(128))));
-    res = (t1 + load::<u32, _, _, N>(k, (x1 + c::<usize, N>(88))).cast::<usize>()).at();
-    let t2 = mf;
-    mf = (mf & !t2).at();
+    let t2 = t1;
+    v2 = t2.at();
+    let t3 = v2.ne(c::<i32, N>(0).cast::<usize>());
+    res = select(t3, (v2 + load::<u32, _, _, N>((k & t3), (x1 + c::<usize, N>(88))).cast::<usize>()), v2).at();
+    let t4 = mf;
+    mf = (mf & !t4).at();
     res
 }
 
@@ -2997,9 +3736,9 @@ pub unsafe fn tape_source<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
 pub unsafe fn tape_line<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let t1 = clif_tape_line(k, load::<usize, _, _, N>(k, x0), (x0 + c::<usize, N>(16)), load::<usize, _, _, N>(k, (x0 + c::<usize, N>(8))), v1);
     res = t1.at();
@@ -3013,9 +3752,9 @@ pub unsafe fn tape_line<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, 
 pub unsafe fn tape_line_start<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let t1 = clif_tape_line_start(k, load::<usize, _, _, N>(k, x0), (x0 + c::<usize, N>(16)), load::<usize, _, _, N>(k, (x0 + c::<usize, N>(8))), v1);
     res = t1.at();
@@ -3081,7 +3820,7 @@ pub unsafe fn roots_file<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K,
             mt3 = (mt3 & (v3 - v2).gt(c::<u32, N>(1))).at();
             if !(k & mt3).any() { break; }
             { let mut mt5: C<J<P0, P1>, N> = mt3.at();
-                let t6 = ((v2 + v3) / c::<u32, N>(2));
+                let t6 = (v2 + ((v3 - v2) >> c::<i32, N>(1).cast::<u32>()));
                 v4 = v4.set(mt5, t6);
                 let t7 = load::<u32, _, _, N>((k & mt5), (v0 + ((c::<u32, N>(1) + v4).cast::<usize>() * c::<usize, N>(4)))).le(v1);
                 { let mut mt8: C<J<P0, P1>, N> = (mt5 & t7).at();
@@ -3121,8 +3860,9 @@ pub unsafe fn code_admits<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
     let mut v8: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v9: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v10: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v11: C<J<P0, P1>, N> = C(<J<P0, P1> as Shape>::cone::<N>(false));
-    let mut v12: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v11: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v12: C<J<P0, P1>, N> = C(<J<P0, P1> as Shape>::cone::<N>(false));
+    let mut v13: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let t1 = load::<u32, _, _, N>(k, (v0 + (c::<i32, N>(0).cast::<usize>() * c::<usize, N>(4))));
     v2 = t1.at();
     let t2 = c::<u32, N>(1);
@@ -3174,90 +3914,93 @@ pub unsafe fn code_admits<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
         }
     }
     if mf.any() {
-        let t19 = c::<u32, N>(0);
-        v6 = v6.set(mf, t19);
-        let t20 = load::<u32, _, _, N>((k & mf), (v0 + (v3.cast::<usize>() * c::<usize, N>(4))));
-        v7 = v7.set(mf, t20);
-        { let mut mt21: C<J<P0, P1>, N> = mf.at();
+        let t19 = ukl_min::<u32, _, _, _, N>((k & mf), load::<u8, _, _, N>((k & mf), (v1 + c::<usize, N>(5))).cast::<u32>(), c::<u32, N>(8));
+        let t20 = t19;
+        v6 = v6.set(mf, t20);
+        let t21 = c::<u32, N>(0);
+        v7 = v7.set(mf, t21);
+        let t22 = load::<u32, _, _, N>((k & mf), (v0 + (v3.cast::<usize>() * c::<usize, N>(4))));
+        v8 = v8.set(mf, t22);
+        { let mut mt23: C<J<P0, P1>, N> = mf.at();
             loop {
-                mt21 = (mt21 & v6.lt(v7)).at();
-                if !(k & mt21).any() { break; }
-                { let mut mt23: C<J<P0, P1>, N> = mt21.at();
-                    let t24 = load::<u32, _, _, N>((k & mt23), (v0 + (((v3 + c::<u32, N>(1)) + v6).cast::<usize>() * c::<usize, N>(4))));
-                    v8 = v8.set(mt23, t24);
-                    let t25 = (v8 >> c::<u32, N>(16));
-                    v9 = v9.set(mt23, t25);
-                    let t26 = (v8 & c::<u32, N>(65535));
-                    v10 = v10.set(mt23, t26);
-                    let t27 = v9.eq(c::<u32, N>(1));
-                    { let mut mt28: C<J<P0, P1>, N> = (mt23 & t27).at();
-                        if mt28.any() {
-                            let t29 = load::<u16, _, _, N>((k & mt28), v1).cast::<u32>().ne(v10);
-                            { let mut mt30: C<J<P0, P1>, N> = (mt28 & t29).at();
-                                if mt30.any() {
-                                    res = res.set(mt30, c::<i32, N>(0).nz());
-                                    let t31 = mt30;
-                                    mf = (mf & !t31).at();
-                                    mt21 = (mt21 & !t31).at();
-                                    mt23 = (mt23 & !t31).at();
-                                    mt28 = (mt28 & !t31).at();
-                                    mt30 = (mt30 & !t31).at();
+                mt23 = (mt23 & v7.lt(v8)).at();
+                if !(k & mt23).any() { break; }
+                { let mut mt25: C<J<P0, P1>, N> = mt23.at();
+                    let t26 = load::<u32, _, _, N>((k & mt25), (v0 + (((v3 + c::<u32, N>(1)) + v7).cast::<usize>() * c::<usize, N>(4))));
+                    v9 = v9.set(mt25, t26);
+                    let t27 = (v9 >> c::<u32, N>(16));
+                    v10 = v10.set(mt25, t27);
+                    let t28 = (v9 & c::<u32, N>(65535));
+                    v11 = v11.set(mt25, t28);
+                    let t29 = v10.eq(c::<u32, N>(1));
+                    { let mut mt30: C<J<P0, P1>, N> = (mt25 & t29).at();
+                        if mt30.any() {
+                            let t31 = load::<u16, _, _, N>((k & mt30), v1).cast::<u32>().ne(v11);
+                            { let mut mt32: C<J<P0, P1>, N> = (mt30 & t31).at();
+                                if mt32.any() {
+                                    res = res.set(mt32, c::<i32, N>(0).nz());
+                                    let t33 = mt32;
+                                    mf = (mf & !t33).at();
+                                    mt23 = (mt23 & !t33).at();
+                                    mt25 = (mt25 & !t33).at();
+                                    mt30 = (mt30 & !t33).at();
+                                    mt32 = (mt32 & !t33).at();
                                 }
                             }
                         }
                     }
-                    { let mut mt32: C<J<P0, P1>, N> = (mt23 & !t27).at();
-                        if mt32.any() {
-                            let t33 = c::<i32, N>(0).nz();
-                            v11 = v11.set(mt32, t33);
-                            let t34 = c::<u32, N>(0);
-                            v12 = v12.set(mt32, t34);
-                            { let mut mt35: C<J<P0, P1>, N> = mt32.at();
+                    { let mut mt34: C<J<P0, P1>, N> = (mt25 & !t29).at();
+                        if mt34.any() {
+                            let t35 = c::<i32, N>(0).nz();
+                            v12 = v12.set(mt34, t35);
+                            let t36 = c::<u32, N>(0);
+                            v13 = v13.set(mt34, t36);
+                            { let mut mt37: C<J<P0, P1>, N> = mt34.at();
                                 loop {
-                                    mt35 = (mt35 & v12.lt(load::<u8, _, _, N>((k & mt35), (v1 + c::<usize, N>(5))).cast::<u32>())).at();
-                                    if !(k & mt35).any() { break; }
-                                    { let mut mt37: C<J<P0, P1>, N> = mt35.at();
-                                        let t38 = load::<u16, _, _, N>((k & mt37), ((v1 + c::<usize, N>(8)) + (v12.cast::<usize>() * c::<usize, N>(2)))).cast::<u32>().eq(v10);
-                                        { let mut mt39: C<J<P0, P1>, N> = (mt37 & t38).at();
-                                            if mt39.any() {
-                                                let t40 = c::<i32, N>(1).nz();
-                                                v11 = v11.set(mt39, t40);
-                                                let t41 = mt39;
-                                                mt35 = (mt35 & !t41).at();
-                                                mt37 = (mt37 & !t41).at();
-                                                mt39 = (mt39 & !t41).at();
+                                    mt37 = (mt37 & v13.lt(v6)).at();
+                                    if !(k & mt37).any() { break; }
+                                    { let mut mt39: C<J<P0, P1>, N> = mt37.at();
+                                        let t40 = load::<u16, _, _, N>((k & mt39), ((v1 + c::<usize, N>(8)) + (v13.cast::<usize>() * c::<usize, N>(2)))).cast::<u32>().eq(v11);
+                                        { let mut mt41: C<J<P0, P1>, N> = (mt39 & t40).at();
+                                            if mt41.any() {
+                                                let t42 = c::<i32, N>(1).nz();
+                                                v12 = v12.set(mt41, t42);
+                                                let t43 = mt41;
+                                                mt37 = (mt37 & !t43).at();
+                                                mt39 = (mt39 & !t43).at();
+                                                mt41 = (mt41 & !t43).at();
                                             }
                                         }
                                     }
-                                    let t42 = v12;
-                                    v12 = v12.set(mt35, (v12 + c::<u32, N>(1)));
+                                    let t44 = v13;
+                                    v13 = v13.set(mt37, (v13 + c::<u32, N>(1)));
                                 }
                             }
-                            if mt32.any() {
-                                let t43 = (!v11);
-                                { let mut mt44: C<J<P0, P1>, N> = (mt32 & t43).at();
-                                    if mt44.any() {
-                                        res = res.set(mt44, c::<i32, N>(0).nz());
-                                        let t45 = mt44;
-                                        mf = (mf & !t45).at();
-                                        mt21 = (mt21 & !t45).at();
-                                        mt23 = (mt23 & !t45).at();
-                                        mt32 = (mt32 & !t45).at();
-                                        mt44 = (mt44 & !t45).at();
+                            if mt34.any() {
+                                let t45 = (!v12);
+                                { let mut mt46: C<J<P0, P1>, N> = (mt34 & t45).at();
+                                    if mt46.any() {
+                                        res = res.set(mt46, c::<i32, N>(0).nz());
+                                        let t47 = mt46;
+                                        mf = (mf & !t47).at();
+                                        mt23 = (mt23 & !t47).at();
+                                        mt25 = (mt25 & !t47).at();
+                                        mt34 = (mt34 & !t47).at();
+                                        mt46 = (mt46 & !t47).at();
                                     }
                                 }
                             }
                         }
                     }
                 }
-                let t46 = v6;
-                v6 = v6.set(mt21, (v6 + c::<u32, N>(1)));
+                let t48 = v7;
+                v7 = v7.set(mt23, (v7 + c::<u32, N>(1)));
             }
         }
         if mf.any() {
             res = res.set(mf, c::<i32, N>(1).nz());
-            let t47 = mf;
-            mf = (mf & !t47).at();
+            let t49 = mf;
+            mf = (mf & !t49).at();
         }
     }
     res
@@ -3281,9 +4024,9 @@ pub unsafe fn presence_kind<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
 pub unsafe fn rule_may_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>) -> C<L, N> {
     let mut mf: C<L, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
-    let mut fr0 = [[0u64; 19]; N];
-    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 152);
-    copy::<152, _, _, _, N>(k, x0, a0);
+    let mut fr0 = [[0u64; 20]; N];
+    let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 160);
+    copy::<160, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let v2 = a2;
     let mut v3: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -3403,12 +4146,12 @@ pub unsafe fn root_row<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N
 pub unsafe fn root_mask_among<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, P5: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>, a5: V<u64, P5, N>) -> V<u64, L, N> {
     let mut mf: C<L, N> = every::<N>().at();
     let mut res: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
-    let mut fr6 = [[0u64; 17]; N];
-    let x6: V<usize, L, N> = faddr::<L, N>(fr6.as_mut_ptr() as usize, 136);
-    let mut frc13570_0 = [[0u64; 19]; N];
-    let xc13570_0: V<usize, L, N> = faddr::<L, N>(frc13570_0.as_mut_ptr() as usize, 152);
-    let mut frc13608_0 = [[0u64; 19]; N];
-    let xc13608_0: V<usize, L, N> = faddr::<L, N>(frc13608_0.as_mut_ptr() as usize, 152);
+    let mut fr6 = [[0u64; 18]; N];
+    let x6: V<usize, L, N> = faddr::<L, N>(fr6.as_mut_ptr() as usize, 144);
+    let mut frc15162_0 = [[0u64; 20]; N];
+    let xc15162_0: V<usize, L, N> = faddr::<L, N>(frc15162_0.as_mut_ptr() as usize, 160);
+    let mut frc15200_0 = [[0u64; 20]; N];
+    let xc15200_0: V<usize, L, N> = faddr::<L, N>(frc15200_0.as_mut_ptr() as usize, 160);
     let x0 = a0;
     let v1 = a1;
     let mut v2: V<u32, L, N> = a2.at();
@@ -3425,7 +4168,7 @@ pub unsafe fn root_mask_among<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
     let mut v14: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
     let mut v15: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let t1 = x6;
-    copy::<136, _, _, _, N>(k, t1, (x0 + c::<usize, N>(16)));
+    copy::<140, _, _, _, N>(k, t1, (x0 + c::<usize, N>(16)));
     let t2 = (v4 * c::<u32, N>(64));
     v7 = t2.at();
     let t3 = v7.ge(load::<u32, _, _, N>(k, (x6 + c::<usize, N>(4))));
@@ -3506,8 +4249,8 @@ pub unsafe fn root_mask_among<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
                         if mt27.any() {
                             let t32 = (((v1 + (v2.cast::<usize>() * c::<usize, N>(4))) + (c::<u32, N>(1).cast::<usize>() * c::<usize, N>(4))) + (((v12 + c::<u32, N>(31)) / c::<u32, N>(32)).cast::<usize>() * c::<usize, N>(4)));
                             v13 = v13.set(mt27, t32);
-                            copy::<152, _, _, _, N>((k & mt27), xc13570_0, x0);
-                            let t33 = rule_may_in((k & mt27), xc13570_0, v13, (v7 / c::<u32, N>(1024)));
+                            copy::<160, _, _, _, N>((k & mt27), xc15162_0, x0);
+                            let t33 = rule_may_in((k & mt27), xc15162_0, v13, (v7 / c::<u32, N>(1024)));
                             let t34 = (!t33);
                             { let mut mt35: C<L, N> = (mt27 & t34).at();
                                 if mt35.any() {
@@ -3529,8 +4272,8 @@ pub unsafe fn root_mask_among<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
                                             let t41 = ukl_ctz64((k & mt40), v14);
                                             let t42 = t41;
                                             v15 = v15.set(mt40, t42);
-                                            copy::<152, _, _, _, N>((k & mt40), xc13608_0, x0);
-                                            let t43 = tape_code((k & mt40), xc13608_0, (v7 + v15));
+                                            copy::<160, _, _, _, N>((k & mt40), xc15200_0, x0);
+                                            let t43 = tape_code((k & mt40), xc15200_0, (v7 + v15));
                                             let t44 = code_admits((k & mt40), v13, t43);
                                             let t45 = t44;
                                             { let mut mt46: C<L, N> = (mt40 & t45).at();
@@ -3566,8 +4309,8 @@ pub unsafe fn root_mask_among<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
 pub unsafe fn root_mask_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, P5: Shape, P6: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>, a5: V<u32, P5, N>, a6: V<u32, P6, N>) -> V<u64, L, N> {
     let mut mf: C<J<P5, P6>, N> = every::<N>().at();
     let mut res: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
-    let mut frc13660_0 = [[0u64; 19]; N];
-    let xc13660_0: V<usize, J<P0, J<P5, P6>>, N> = faddr::<J<P0, J<P5, P6>>, N>(frc13660_0.as_mut_ptr() as usize, 152);
+    let mut frc15252_0 = [[0u64; 20]; N];
+    let xc15252_0: V<usize, J<P0, J<P5, P6>>, N> = faddr::<J<P0, J<P5, P6>>, N>(frc15252_0.as_mut_ptr() as usize, 160);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
@@ -3588,9 +4331,9 @@ pub unsafe fn root_mask_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
         }
     }
     if mf.any() {
-        copy::<152, _, _, _, N>((k & mf), xc13660_0, x0);
+        copy::<160, _, _, _, N>((k & mf), xc15252_0, x0);
         let t6 = (v6 - v5).eq(c::<u32, N>(64));
-        let t7 = root_mask_among((k & mf), xc13660_0, v1, v2, v3, v4, select(t6, (!c::<u64, N>(0)), (((c::<u64, N>(1) << (v6 - v5).cast::<u64>()) - c::<u64, N>(1)) << v5.cast::<u64>())));
+        let t7 = root_mask_among((k & mf), xc15252_0, v1, v2, v3, v4, select(t6, (!c::<u64, N>(0)), (((c::<u64, N>(1) << (v6 - v5).cast::<u64>()) - c::<u64, N>(1)) << v5.cast::<u64>())));
         res = res.set(mf, t7);
         let t8 = mf;
         mf = (mf & !t8).at();
@@ -3603,10 +4346,10 @@ pub unsafe fn root_mask_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
 pub unsafe fn root_admits<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>) -> C<L, N> {
     let mut mf: C<J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
-    let mut fr5 = [[0u64; 17]; N];
-    let x5: V<usize, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = faddr::<J<P0, J<P1, J<P2, J<P3, P4>>>>, N>(fr5.as_mut_ptr() as usize, 136);
-    let mut frc13916_0 = [[0u64; 19]; N];
-    let xc13916_0: V<usize, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = faddr::<J<P0, J<P1, J<P2, J<P3, P4>>>>, N>(frc13916_0.as_mut_ptr() as usize, 152);
+    let mut fr5 = [[0u64; 18]; N];
+    let x5: V<usize, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = faddr::<J<P0, J<P1, J<P2, J<P3, P4>>>>, N>(fr5.as_mut_ptr() as usize, 144);
+    let mut frc15508_0 = [[0u64; 20]; N];
+    let xc15508_0: V<usize, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = faddr::<J<P0, J<P1, J<P2, J<P3, P4>>>>, N>(frc15508_0.as_mut_ptr() as usize, 160);
     let x0 = a0;
     let v1 = a1;
     let mut v2: V<u32, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = a2.at();
@@ -3618,7 +4361,7 @@ pub unsafe fn root_admits<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
     let mut v9: V<u32, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = V(<J<P0, J<P1, J<P2, J<P3, P4>>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v10: V<u32, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = V(<J<P0, J<P1, J<P2, J<P3, P4>>>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = x5;
-    copy::<136, _, _, _, N>(k, t1, (x0 + c::<usize, N>(16)));
+    copy::<140, _, _, _, N>(k, t1, (x0 + c::<usize, N>(16)));
     let t2 = load::<u32, _, _, N>(k, (v1 + (v2.cast::<usize>() * c::<usize, N>(4)))).eq(c::<u32, N>(2));
     { let mut mt3: C<J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = (mf & t2).at();
         if mt3.any() {
@@ -3669,8 +4412,8 @@ pub unsafe fn root_admits<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
                 }
             }
             if mf.any() {
-                copy::<152, _, _, _, N>((k & mf), xc13916_0, x0);
-                let t19 = tape_code((k & mf), xc13916_0, v4);
+                copy::<160, _, _, _, N>((k & mf), xc15508_0, x0);
+                let t19 = tape_code((k & mf), xc15508_0, v4);
                 let t20 = code_admits((k & mf), (((v1 + (v2.cast::<usize>() * c::<usize, N>(4))) + (c::<u32, N>(1).cast::<usize>() * c::<usize, N>(4))) + (((v10 + c::<u32, N>(31)) / c::<u32, N>(32)).cast::<usize>() * c::<usize, N>(4))), t19);
                 res = res.set(mf, t20);
                 let t21 = mf;
@@ -3686,15 +4429,15 @@ pub unsafe fn root_admits<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
 pub unsafe fn root_mask<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>) -> V<u64, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
-    let mut frc13923_0 = [[0u64; 19]; N];
-    let xc13923_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc13923_0.as_mut_ptr() as usize, 152);
+    let mut frc15515_0 = [[0u64; 20]; N];
+    let xc15515_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc15515_0.as_mut_ptr() as usize, 160);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
     let v4 = a4;
-    copy::<152, _, _, _, N>(k, xc13923_0, x0);
-    let t1 = root_mask_in(k, xc13923_0, v1, v2, v3, v4, c::<u32, N>(0), c::<u32, N>(64));
+    copy::<160, _, _, _, N>(k, xc15515_0, x0);
+    let t1 = root_mask_in(k, xc15515_0, v1, v2, v3, v4, c::<u32, N>(0), c::<u32, N>(64));
     res = t1.at();
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -4187,10 +4930,10 @@ pub unsafe fn ukl_b64_lookup_16<K: Shape, P0: Shape, P1: Shape, R: Shape, const 
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 64);
     let mut fr2 = [[0u64; 2]; N];
     let x2: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(fr2.as_mut_ptr() as usize, 16);
-    let mut frc14642 = [[0u64; 2]; N];
-    let xc14642: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc14642.as_mut_ptr() as usize, 16);
-    let mut frc14710_0 = [[0u64; 2]; N];
-    let xc14710_0: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc14710_0.as_mut_ptr() as usize, 16);
+    let mut frc16234 = [[0u64; 2]; N];
+    let xc16234: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc16234.as_mut_ptr() as usize, 16);
+    let mut frc16302_0 = [[0u64; 2]; N];
+    let xc16302_0: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc16302_0.as_mut_ptr() as usize, 16);
     copy::<64, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let mut v3: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -4198,9 +4941,9 @@ pub unsafe fn ukl_b64_lookup_16<K: Shape, P0: Shape, P1: Shape, R: Shape, const 
     let mut v5: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
     let mut v6: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v7: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    ukl_nib16(k, v1, xc14642);
+    ukl_nib16(k, v1, xc16234);
     let t1 = x2;
-    copy::<16, _, _, _, N>(k, t1, xc14642);
+    copy::<16, _, _, _, N>(k, t1, xc16234);
     let t2 = c::<u32, N>(0);
     v3 = t2.at();
     { let mut mt3: C<U, N> = mf.at();
@@ -4223,8 +4966,8 @@ pub unsafe fn ukl_b64_lookup_16<K: Shape, P0: Shape, P1: Shape, R: Shape, const 
                             let t13 = t12;
                             v7 = t13.at();
                             let t14 = v7.lt(c::<u32, N>(16));
-                            copy::<16, _, _, _, N>((k & t14), xc14710_0, x2);
-                            let t15 = ukl_nib16_at((k & t14), xc14710_0, v7);
+                            copy::<16, _, _, _, N>((k & t14), xc16302_0, x2);
+                            let t15 = ukl_nib16_at((k & t14), xc16302_0, v7);
                             let t16 = v5;
                             v5 = (v5 | (select(t14, t15, c::<u32, N>(0)).cast::<u64>() << (c::<u32, N>(8) * v6).cast::<u64>())).at();
                         }
@@ -4254,14 +4997,14 @@ pub unsafe fn ukl_b64_classify<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Sha
     let x3: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(fr3.as_mut_ptr() as usize, 16);
     let mut fr4 = [[0u64; 2]; N];
     let x4: V<usize, Pl<P2>, N> = faddr::<Pl<P2>, N>(fr4.as_mut_ptr() as usize, 16);
-    let mut frc14749 = [[0u64; 2]; N];
-    let xc14749: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc14749.as_mut_ptr() as usize, 16);
-    let mut frc14755 = [[0u64; 2]; N];
-    let xc14755: V<usize, Pl<P2>, N> = faddr::<Pl<P2>, N>(frc14755.as_mut_ptr() as usize, 16);
-    let mut frc14818_0 = [[0u64; 2]; N];
-    let xc14818_0: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc14818_0.as_mut_ptr() as usize, 16);
-    let mut frc14824_0 = [[0u64; 2]; N];
-    let xc14824_0: V<usize, Pl<P2>, N> = faddr::<Pl<P2>, N>(frc14824_0.as_mut_ptr() as usize, 16);
+    let mut frc16341 = [[0u64; 2]; N];
+    let xc16341: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc16341.as_mut_ptr() as usize, 16);
+    let mut frc16347 = [[0u64; 2]; N];
+    let xc16347: V<usize, Pl<P2>, N> = faddr::<Pl<P2>, N>(frc16347.as_mut_ptr() as usize, 16);
+    let mut frc16410_0 = [[0u64; 2]; N];
+    let xc16410_0: V<usize, Pl<P1>, N> = faddr::<Pl<P1>, N>(frc16410_0.as_mut_ptr() as usize, 16);
+    let mut frc16416_0 = [[0u64; 2]; N];
+    let xc16416_0: V<usize, Pl<P2>, N> = faddr::<Pl<P2>, N>(frc16416_0.as_mut_ptr() as usize, 16);
     copy::<64, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let v2 = a2;
@@ -4270,12 +5013,12 @@ pub unsafe fn ukl_b64_classify<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Sha
     let mut v7: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
     let mut v8: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v9: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    ukl_nib16(k, v1, xc14749);
+    ukl_nib16(k, v1, xc16341);
     let t1 = x3;
-    copy::<16, _, _, _, N>(k, t1, xc14749);
-    ukl_nib16(k, v2, xc14755);
+    copy::<16, _, _, _, N>(k, t1, xc16341);
+    ukl_nib16(k, v2, xc16347);
     let t2 = x4;
-    copy::<16, _, _, _, N>(k, t2, xc14755);
+    copy::<16, _, _, _, N>(k, t2, xc16347);
     let t3 = c::<u32, N>(0);
     v5 = t3.at();
     { let mut mt4: C<U, N> = mf.at();
@@ -4297,10 +5040,10 @@ pub unsafe fn ukl_b64_classify<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Sha
                             let t13 = ukl_b64_at(k, v6, v8);
                             let t14 = t13;
                             v9 = t14.at();
-                            copy::<16, _, _, _, N>(k, xc14818_0, x3);
-                            let t15 = ukl_nib16_at(k, xc14818_0, (v9 & c::<u32, N>(15)));
-                            copy::<16, _, _, _, N>(k, xc14824_0, x4);
-                            let t16 = ukl_nib16_at(k, xc14824_0, (v9 >> c::<i32, N>(4).cast::<u32>()));
+                            copy::<16, _, _, _, N>(k, xc16410_0, x3);
+                            let t15 = ukl_nib16_at(k, xc16410_0, (v9 & c::<u32, N>(15)));
+                            copy::<16, _, _, _, N>(k, xc16416_0, x4);
+                            let t16 = ukl_nib16_at(k, xc16416_0, (v9 >> c::<i32, N>(4).cast::<u32>()));
                             let t17 = v7;
                             v7 = (v7 | ((t15 & t16).cast::<u64>() << (c::<u32, N>(8) * v8).cast::<u64>())).at();
                         }
@@ -4605,8 +5348,8 @@ pub unsafe fn ukl_b64_eq_mask<K: Shape, P0: Shape, P1: Shape, const N: usize>(k:
     let mut res: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
     let mut fr0 = [[0u64; 8]; N];
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 64);
-    let mut frc15432_0 = [[0u64; 8]; N];
-    let xc15432_0: V<usize, L, N> = faddr::<L, N>(frc15432_0.as_mut_ptr() as usize, 64);
+    let mut frc17024_0 = [[0u64; 8]; N];
+    let xc17024_0: V<usize, L, N> = faddr::<L, N>(frc17024_0.as_mut_ptr() as usize, 64);
     copy::<64, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let mut v2: V<u64, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u64, N>(Default::default()));
@@ -4628,8 +5371,8 @@ pub unsafe fn ukl_b64_eq_mask<K: Shape, P0: Shape, P1: Shape, const N: usize>(k:
             v3 = v3.set(mt3, (v3 + c::<u32, N>(1)));
         }
     }
-    copy::<64, _, _, _, N>(k, xc15432_0, x0);
-    let t9 = ukl_b64_gather_high(k, xc15432_0);
+    copy::<64, _, _, _, N>(k, xc17024_0, x0);
+    let t9 = ukl_b64_gather_high(k, xc17024_0);
     res = t9.at();
     let t10 = mf;
     mf = (mf & !t10).at();
@@ -4643,8 +5386,8 @@ pub unsafe fn ukl_b64_to_bitmask<K: Shape, P0: Shape, const N: usize>(k: C<K, N>
     let mut res: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
     let mut fr0 = [[0u64; 8]; N];
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 64);
-    let mut frc15465_0 = [[0u64; 8]; N];
-    let xc15465_0: V<usize, L, N> = faddr::<L, N>(frc15465_0.as_mut_ptr() as usize, 64);
+    let mut frc17057_0 = [[0u64; 8]; N];
+    let xc17057_0: V<usize, L, N> = faddr::<L, N>(frc17057_0.as_mut_ptr() as usize, 64);
     copy::<64, _, _, _, N>(k, x0, a0);
     let mut v1: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<u32, N>(0);
@@ -4663,8 +5406,8 @@ pub unsafe fn ukl_b64_to_bitmask<K: Shape, P0: Shape, const N: usize>(k: C<K, N>
             v1 = v1.set(mt2, (v1 + c::<u32, N>(1)));
         }
     }
-    copy::<64, _, _, _, N>(k, xc15465_0, x0);
-    let t9 = ukl_b64_gather_high(k, xc15465_0);
+    copy::<64, _, _, _, N>(k, xc17057_0, x0);
+    let t9 = ukl_b64_gather_high(k, xc17057_0);
     res = t9.at();
     let t10 = mf;
     mf = (mf & !t10).at();
@@ -4678,8 +5421,8 @@ pub unsafe fn ukl_b64_nonzero<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a
     let mut res: V<u64, L, N> = V(<L as Shape>::one::<u64, N>(Default::default()));
     let mut fr0 = [[0u64; 8]; N];
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 64);
-    let mut frc15508_0 = [[0u64; 8]; N];
-    let xc15508_0: V<usize, L, N> = faddr::<L, N>(frc15508_0.as_mut_ptr() as usize, 64);
+    let mut frc17100_0 = [[0u64; 8]; N];
+    let xc17100_0: V<usize, L, N> = faddr::<L, N>(frc17100_0.as_mut_ptr() as usize, 64);
     copy::<64, _, _, _, N>(k, x0, a0);
     let mut v1: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<u32, N>(0);
@@ -4697,8 +5440,8 @@ pub unsafe fn ukl_b64_nonzero<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a
             v1 = v1.set(mt2, (v1 + c::<u32, N>(1)));
         }
     }
-    copy::<64, _, _, _, N>(k, xc15508_0, x0);
-    let t8 = ukl_b64_gather_high(k, xc15508_0);
+    copy::<64, _, _, _, N>(k, xc17100_0, x0);
+    let t8 = ukl_b64_gather_high(k, xc17100_0);
     res = t8.at();
     let t9 = mf;
     mf = (mf & !t9).at();
@@ -8217,11 +8960,11 @@ pub unsafe fn clif_dir_doc_of_row<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3:
         if mt39.any() {
             let t40 = v8;
             v35 = v35.set(mt39, t40);
-            let t41 = (v35 * c::<u64, N>(304).cast::<u32>());
+            let t41 = (v35 * c::<u64, N>(308).cast::<u32>());
             v36 = v36.set(mt39, t41);
             let t42 = (v9 + v36);
             v37 = v37.set(mt39, t42);
-            let t43 = load::<u32, _, _, N>((k & mt39), (v0 + (v37 + c::<u32, N>(300)).cast::<usize>()));
+            let t43 = load::<u32, _, _, N>((k & mt39), (v0 + (v37 + c::<u32, N>(304)).cast::<usize>()));
             v13 = v13.set(mt39, t43);
             let t44 = v13.lt(v10).int::<u8>();
             v38 = v38.set(mt39, t44);
@@ -8230,7 +8973,7 @@ pub unsafe fn clif_dir_doc_of_row<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3:
                 if mt46.any() {
                     let t47 = v8;
                     v39 = v39.set(mt46, t47);
-                    let t48 = (v39 * c::<u64, N>(304).cast::<u32>());
+                    let t48 = (v39 * c::<u64, N>(308).cast::<u32>());
                     v40 = v40.set(mt46, t48);
                     let t49 = (v9 + v40);
                     v41 = v41.set(mt46, t49);
@@ -8271,7 +9014,7 @@ pub unsafe fn clif_dir_doc_of_row<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3:
                             v52 = v52.set(mt62, t66);
                             let t67 = v52;
                             v53 = v53.set(mt62, t67);
-                            let t68 = (v53 * c::<u64, N>(304).cast::<u32>());
+                            let t68 = (v53 * c::<u64, N>(308).cast::<u32>());
                             v54 = v54.set(mt62, t68);
                             let t69 = (v9 + v54);
                             v55 = v55.set(mt62, t69);
@@ -8391,7 +9134,7 @@ pub unsafe fn clif_dir_doc_of_row<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3:
                                         v85 = v85.set(mt115, t121);
                                         let t122 = v85;
                                         v86 = v86.set(mt115, t122);
-                                        let t123 = (v86 * c::<u64, N>(304).cast::<u32>());
+                                        let t123 = (v86 * c::<u64, N>(308).cast::<u32>());
                                         v87 = v87.set(mt115, t123);
                                         let t124 = (v9 + v87);
                                         v88 = v88.set(mt115, t124);
@@ -8705,7 +9448,7 @@ pub unsafe fn clif_dir_doc_of_key<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3:
         if mt52.any() {
             let t53 = v6;
             v45 = v45.set(mt52, t53);
-            let t54 = (v45 * c::<u64, N>(304).cast::<u32>());
+            let t54 = (v45 * c::<u64, N>(308).cast::<u32>());
             v46 = v46.set(mt52, t54);
             let t55 = (v7 + v46);
             v47 = v47.set(mt52, t55);
@@ -10062,7 +10805,7 @@ pub unsafe fn clif_dir_doc_of_cell<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3
                 if mt119.any() {
                     let t120 = v6;
                     v96 = v96.set(mt119, t120);
-                    let t121 = (v96 * c::<u64, N>(304).cast::<u32>());
+                    let t121 = (v96 * c::<u64, N>(308).cast::<u32>());
                     v97 = v97.set(mt119, t121);
                     let t122 = (v11 + v97);
                     v98 = v98.set(mt119, t122);
@@ -11259,10 +12002,10 @@ pub unsafe fn ukl_l_lookup_16<K: Shape, P0: Shape, P1: Shape, R: Shape, const N:
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 16);
     let mut fr2 = [[0u64; 2]; N];
     let x2: V<usize, L, N> = faddr::<L, N>(fr2.as_mut_ptr() as usize, 16);
-    let mut frc52604 = [[0u64; 2]; N];
-    let xc52604: V<usize, L, N> = faddr::<L, N>(frc52604.as_mut_ptr() as usize, 16);
-    let mut frc52671_0 = [[0u64; 2]; N];
-    let xc52671_0: V<usize, L, N> = faddr::<L, N>(frc52671_0.as_mut_ptr() as usize, 16);
+    let mut frc54196 = [[0u64; 2]; N];
+    let xc54196: V<usize, L, N> = faddr::<L, N>(frc54196.as_mut_ptr() as usize, 16);
+    let mut frc54263_0 = [[0u64; 2]; N];
+    let xc54263_0: V<usize, L, N> = faddr::<L, N>(frc54263_0.as_mut_ptr() as usize, 16);
     copy::<16, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let mut v3: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -11270,9 +12013,9 @@ pub unsafe fn ukl_l_lookup_16<K: Shape, P0: Shape, P1: Shape, R: Shape, const N:
     let mut v5: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut v6: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v7: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    ukl_l_nib(k, v1, xc52604);
+    ukl_l_nib(k, v1, xc54196);
     let t1 = x2;
-    copy::<16, _, _, _, N>(k, t1, xc52604);
+    copy::<16, _, _, _, N>(k, t1, xc54196);
     let t2 = c::<u32, N>(0);
     v3 = t2.at();
     { let mut mt3: C<U, N> = mf.at();
@@ -11295,8 +12038,8 @@ pub unsafe fn ukl_l_lookup_16<K: Shape, P0: Shape, P1: Shape, R: Shape, const N:
                             let t13 = t12;
                             v7 = t13.at();
                             let t14 = v7.lt(c::<u32, N>(16));
-                            copy::<16, _, _, _, N>((k & t14), xc52671_0, x2);
-                            let t15 = ukl_l_nib_at((k & t14), xc52671_0, v7);
+                            copy::<16, _, _, _, N>((k & t14), xc54263_0, x2);
+                            let t15 = ukl_l_nib_at((k & t14), xc54263_0, v7);
                             let t16 = v5;
                             v5 = (v5 | (select(t14, t15, c::<u32, N>(0)) << (c::<u32, N>(8) * v6))).at();
                         }
@@ -11326,14 +12069,14 @@ pub unsafe fn ukl_l_classify<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Shape
     let x3: V<usize, L, N> = faddr::<L, N>(fr3.as_mut_ptr() as usize, 16);
     let mut fr4 = [[0u64; 2]; N];
     let x4: V<usize, L, N> = faddr::<L, N>(fr4.as_mut_ptr() as usize, 16);
-    let mut frc52707 = [[0u64; 2]; N];
-    let xc52707: V<usize, L, N> = faddr::<L, N>(frc52707.as_mut_ptr() as usize, 16);
-    let mut frc52713 = [[0u64; 2]; N];
-    let xc52713: V<usize, L, N> = faddr::<L, N>(frc52713.as_mut_ptr() as usize, 16);
-    let mut frc52775_0 = [[0u64; 2]; N];
-    let xc52775_0: V<usize, L, N> = faddr::<L, N>(frc52775_0.as_mut_ptr() as usize, 16);
-    let mut frc52781_0 = [[0u64; 2]; N];
-    let xc52781_0: V<usize, L, N> = faddr::<L, N>(frc52781_0.as_mut_ptr() as usize, 16);
+    let mut frc54299 = [[0u64; 2]; N];
+    let xc54299: V<usize, L, N> = faddr::<L, N>(frc54299.as_mut_ptr() as usize, 16);
+    let mut frc54305 = [[0u64; 2]; N];
+    let xc54305: V<usize, L, N> = faddr::<L, N>(frc54305.as_mut_ptr() as usize, 16);
+    let mut frc54367_0 = [[0u64; 2]; N];
+    let xc54367_0: V<usize, L, N> = faddr::<L, N>(frc54367_0.as_mut_ptr() as usize, 16);
+    let mut frc54373_0 = [[0u64; 2]; N];
+    let xc54373_0: V<usize, L, N> = faddr::<L, N>(frc54373_0.as_mut_ptr() as usize, 16);
     copy::<16, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let v2 = a2;
@@ -11342,12 +12085,12 @@ pub unsafe fn ukl_l_classify<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Shape
     let mut v7: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut v8: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v9: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    ukl_l_nib(k, v1, xc52707);
+    ukl_l_nib(k, v1, xc54299);
     let t1 = x3;
-    copy::<16, _, _, _, N>(k, t1, xc52707);
-    ukl_l_nib(k, v2, xc52713);
+    copy::<16, _, _, _, N>(k, t1, xc54299);
+    ukl_l_nib(k, v2, xc54305);
     let t2 = x4;
-    copy::<16, _, _, _, N>(k, t2, xc52713);
+    copy::<16, _, _, _, N>(k, t2, xc54305);
     let t3 = c::<u32, N>(0);
     v5 = t3.at();
     { let mut mt4: C<U, N> = mf.at();
@@ -11369,10 +12112,10 @@ pub unsafe fn ukl_l_classify<K: Shape, P0: Shape, P1: Shape, P2: Shape, R: Shape
                             let t13 = ukl_l_byte(k, v6, v8);
                             let t14 = t13;
                             v9 = t14.at();
-                            copy::<16, _, _, _, N>(k, xc52775_0, x3);
-                            let t15 = ukl_l_nib_at(k, xc52775_0, (v9 & c::<u32, N>(15)));
-                            copy::<16, _, _, _, N>(k, xc52781_0, x4);
-                            let t16 = ukl_l_nib_at(k, xc52781_0, (v9 >> c::<i32, N>(4).cast::<u32>()));
+                            copy::<16, _, _, _, N>(k, xc54367_0, x3);
+                            let t15 = ukl_l_nib_at(k, xc54367_0, (v9 & c::<u32, N>(15)));
+                            copy::<16, _, _, _, N>(k, xc54373_0, x4);
+                            let t16 = ukl_l_nib_at(k, xc54373_0, (v9 >> c::<i32, N>(4).cast::<u32>()));
                             let t17 = v7;
                             v7 = (v7 | ((t15 & t16) << (c::<u32, N>(8) * v8))).at();
                         }
@@ -11657,8 +12400,8 @@ pub unsafe fn ukl_l_eq_mask<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
     let mut res: V<u16, L, N> = V(<L as Shape>::one::<u16, N>(Default::default()));
     let mut fr0 = [[0u64; 2]; N];
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 16);
-    let mut frc53352_0 = [[0u64; 2]; N];
-    let xc53352_0: V<usize, L, N> = faddr::<L, N>(frc53352_0.as_mut_ptr() as usize, 16);
+    let mut frc54944_0 = [[0u64; 2]; N];
+    let xc54944_0: V<usize, L, N> = faddr::<L, N>(frc54944_0.as_mut_ptr() as usize, 16);
     copy::<16, _, _, _, N>(k, x0, a0);
     let v1 = a1;
     let mut v2: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -11677,8 +12420,8 @@ pub unsafe fn ukl_l_eq_mask<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
             v2 = v2.set(mt2, (v2 + c::<u32, N>(1)));
         }
     }
-    copy::<16, _, _, _, N>(k, xc53352_0, x0);
-    let t8 = ukl_l_gather_high(k, xc53352_0);
+    copy::<16, _, _, _, N>(k, xc54944_0, x0);
+    let t8 = ukl_l_gather_high(k, xc54944_0);
     res = t8.at();
     let t9 = mf;
     mf = (mf & !t9).at();
@@ -11692,8 +12435,8 @@ pub unsafe fn ukl_l_to_bitmask<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, 
     let mut res: V<u16, L, N> = V(<L as Shape>::one::<u16, N>(Default::default()));
     let mut fr0 = [[0u64; 2]; N];
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 16);
-    let mut frc53386_0 = [[0u64; 2]; N];
-    let xc53386_0: V<usize, L, N> = faddr::<L, N>(frc53386_0.as_mut_ptr() as usize, 16);
+    let mut frc54978_0 = [[0u64; 2]; N];
+    let xc54978_0: V<usize, L, N> = faddr::<L, N>(frc54978_0.as_mut_ptr() as usize, 16);
     copy::<16, _, _, _, N>(k, x0, a0);
     let mut v1: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<u32, N>(0);
@@ -11712,8 +12455,8 @@ pub unsafe fn ukl_l_to_bitmask<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, 
             v1 = v1.set(mt2, (v1 + c::<u32, N>(1)));
         }
     }
-    copy::<16, _, _, _, N>(k, xc53386_0, x0);
-    let t9 = ukl_l_gather_high(k, xc53386_0);
+    copy::<16, _, _, _, N>(k, xc54978_0, x0);
+    let t9 = ukl_l_gather_high(k, xc54978_0);
     res = t9.at();
     let t10 = mf;
     mf = (mf & !t10).at();
@@ -11727,8 +12470,8 @@ pub unsafe fn ukl_l_nonzero<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
     let mut res: V<u16, L, N> = V(<L as Shape>::one::<u16, N>(Default::default()));
     let mut fr0 = [[0u64; 2]; N];
     let x0: V<usize, L, N> = faddr::<L, N>(fr0.as_mut_ptr() as usize, 16);
-    let mut frc53428_0 = [[0u64; 2]; N];
-    let xc53428_0: V<usize, L, N> = faddr::<L, N>(frc53428_0.as_mut_ptr() as usize, 16);
+    let mut frc55020_0 = [[0u64; 2]; N];
+    let xc55020_0: V<usize, L, N> = faddr::<L, N>(frc55020_0.as_mut_ptr() as usize, 16);
     copy::<16, _, _, _, N>(k, x0, a0);
     let mut v1: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<u32, N>(0);
@@ -11746,8 +12489,8 @@ pub unsafe fn ukl_l_nonzero<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
             v1 = v1.set(mt2, (v1 + c::<u32, N>(1)));
         }
     }
-    copy::<16, _, _, _, N>(k, xc53428_0, x0);
-    let t8 = ukl_l_gather_high(k, xc53428_0);
+    copy::<16, _, _, _, N>(k, xc55020_0, x0);
+    let t8 = ukl_l_gather_high(k, xc55020_0);
     res = t8.at();
     let t9 = mf;
     mf = (mf & !t9).at();
@@ -12403,14 +13146,14 @@ pub unsafe fn ukl_g_round_take<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sh
 pub unsafe fn ukl_g_eq_mask<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>) -> V<u16, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u16, L, N> = V(<L as Shape>::one::<u16, N>(Default::default()));
-    let mut frc71946_0 = [[0u64; 2]; N];
-    let xc71946_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc71946_0.as_mut_ptr() as usize, 16);
+    let mut frc74077_0 = [[0u64; 2]; N];
+    let xc74077_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc74077_0.as_mut_ptr() as usize, 16);
     let x0 = a0;
     let x1 = a1;
     let v2 = a2;
     let v3 = a3;
-    copy::<16, _, _, _, N>(k, xc71946_0, x0);
-    let t1 = ukl_l_eq_mask(k, xc71946_0, v3);
+    copy::<16, _, _, _, N>(k, xc74077_0, x0);
+    let t1 = ukl_l_eq_mask(k, xc74077_0, v3);
     res = t1.at();
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -13586,10 +14329,10 @@ pub unsafe fn clif_w_put_code<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut fr10 = [[0u64; 4]; N];
     let x10: V<usize, J<P0, J<P1, J<P2, P3>>>, N> = faddr::<J<P0, J<P1, J<P2, P3>>>, N>(fr10.as_mut_ptr() as usize, 32);
-    let mut frc75114 = [[0u64; 4]; N];
-    let xc75114: V<usize, J<P0, J<P1, J<P2, P3>>>, N> = faddr::<J<P0, J<P1, J<P2, P3>>>, N>(frc75114.as_mut_ptr() as usize, 32);
-    let mut frc75126_1 = [[0u64; 4]; N];
-    let xc75126_1: V<usize, J<P0, J<P1, J<P2, P3>>>, N> = faddr::<J<P0, J<P1, J<P2, P3>>>, N>(frc75126_1.as_mut_ptr() as usize, 32);
+    let mut frc77245 = [[0u64; 4]; N];
+    let xc77245: V<usize, J<P0, J<P1, J<P2, P3>>>, N> = faddr::<J<P0, J<P1, J<P2, P3>>>, N>(frc77245.as_mut_ptr() as usize, 32);
+    let mut frc77257_1 = [[0u64; 4]; N];
+    let xc77257_1: V<usize, J<P0, J<P1, J<P2, P3>>>, N> = faddr::<J<P0, J<P1, J<P2, P3>>>, N>(frc77257_1.as_mut_ptr() as usize, 32);
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
@@ -13625,10 +14368,10 @@ pub unsafe fn clif_w_put_code<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
             v9 = v9.set(mt9, t12);
             ukl_w_st8((k & mt9), v0, v7, (v6 + (v9 / v8)).cast::<u64>());
             let t13 = ukl_w_area_of((k & mt9), v0, v1, v4);
-            ukl_w_list((k & mt9), v0, t13, c::<u32, N>(0), xc75114);
+            ukl_w_list((k & mt9), v0, t13, c::<u32, N>(0), xc77245);
             let t14 = x10;
-            copy::<32, _, _, _, N>((k & mt9), t14, xc75114);
-            copy::<32, _, _, _, N>((k & mt9), xc75126_1, x10);
+            copy::<32, _, _, _, N>((k & mt9), t14, xc77245);
+            copy::<32, _, _, _, N>((k & mt9), xc77257_1, x10);
             let t17: V<u32, J<P0, J<P1, J<P2, P3>>>, N>;
             if !((k & mt9)).any() {
                 t17 = V::<u32, U, N>(Default::default()).at();
@@ -13644,7 +14387,7 @@ pub unsafe fn clif_w_put_code<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
             } else {
                 t17 = (clif_w_find((k & mt9), v0, v1, load::<u64, _, _, N>((k & mt9), (x10 + c::<usize, N>(8))), load::<u32, _, _, N>((k & mt9), (x10 + c::<usize, N>(24))), v5)).at();
             }
-            ukl_w_insert((k & mt9), v0, xc75126_1, t17, v5, (v9 % v8).cast::<u64>());
+            ukl_w_insert((k & mt9), v0, xc77257_1, t17, v5, (v9 % v8).cast::<u64>());
         }
     }
     res = c::<u32, N>(0).at();
@@ -13993,8 +14736,8 @@ pub unsafe fn clif_w_lay<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P
     let mut res: V<u32, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = V(<J<P0, J<P1, J<P2, J<P3, P4>>>> as Shape>::one::<u32, N>(Default::default()));
     let mut fr5 = [[0u64; 4]; N];
     let x5: V<usize, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = faddr::<J<P0, J<P1, J<P2, J<P3, P4>>>>, N>(fr5.as_mut_ptr() as usize, 32);
-    let mut frc75801 = [[0u64; 4]; N];
-    let xc75801: V<usize, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = faddr::<J<P0, J<P1, J<P2, J<P3, P4>>>>, N>(frc75801.as_mut_ptr() as usize, 32);
+    let mut frc77932 = [[0u64; 4]; N];
+    let xc77932: V<usize, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = faddr::<J<P0, J<P1, J<P2, J<P3, P4>>>>, N>(frc77932.as_mut_ptr() as usize, 32);
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
@@ -14018,9 +14761,9 @@ pub unsafe fn clif_w_lay<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P
     let mut v21: V<u32, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = V(<J<P0, J<P1, J<P2, J<P3, P4>>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v22: V<u64, J<P0, J<P1, J<P2, J<P3, P4>>>>, N> = V(<J<P0, J<P1, J<P2, J<P3, P4>>>> as Shape>::one::<u64, N>(Default::default()));
     let t1 = ukl_w_area_of(k, v0, v1, v2);
-    ukl_w_list(k, v0, t1, v3, xc75801);
+    ukl_w_list(k, v0, t1, v3, xc77932);
     let t2 = x5;
-    copy::<32, _, _, _, N>(k, t2, xc75801);
+    copy::<32, _, _, _, N>(k, t2, xc77932);
     let t3 = ukl_w_part(k, v0, v1, c::<u32, N>(6));
     let t4 = t3;
     v6 = t4.at();
@@ -14649,10 +15392,10 @@ pub unsafe fn clif_w_retag<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
     let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut fr6 = [[0u64; 4]; N];
     let x6: V<usize, J<P0, J<P1, P2>>, N> = faddr::<J<P0, J<P1, P2>>, N>(fr6.as_mut_ptr() as usize, 32);
-    let mut frc81211 = [[0u64; 4]; N];
-    let xc81211: V<usize, J<P0, J<P1, P2>>, N> = faddr::<J<P0, J<P1, P2>>, N>(frc81211.as_mut_ptr() as usize, 32);
-    let mut frc81261_1 = [[0u64; 4]; N];
-    let xc81261_1: V<usize, J<P0, J<P1, P2>>, N> = faddr::<J<P0, J<P1, P2>>, N>(frc81261_1.as_mut_ptr() as usize, 32);
+    let mut frc83342 = [[0u64; 4]; N];
+    let xc83342: V<usize, J<P0, J<P1, P2>>, N> = faddr::<J<P0, J<P1, P2>>, N>(frc83342.as_mut_ptr() as usize, 32);
+    let mut frc83392_1 = [[0u64; 4]; N];
+    let xc83392_1: V<usize, J<P0, J<P1, P2>>, N> = faddr::<J<P0, J<P1, P2>>, N>(frc83392_1.as_mut_ptr() as usize, 32);
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
@@ -14690,9 +15433,9 @@ pub unsafe fn clif_w_retag<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
         let t9 = (v2 & (c::<u32, N>(1024) - c::<u32, N>(1)));
         v5 = v5.set(mf, t9);
         let t10 = ukl_w_area_of((k & mf), v0, v1, (v2 >> c::<i32, N>(10).cast::<u32>()));
-        ukl_w_list((k & mf), v0, t10, c::<u32, N>(0), xc81211);
+        ukl_w_list((k & mf), v0, t10, c::<u32, N>(0), xc83342);
         let t11 = x6;
-        copy::<32, _, _, _, N>((k & mf), t11, xc81211);
+        copy::<32, _, _, _, N>((k & mf), t11, xc83342);
         let t12 = clif_w_find((k & mf), v0, v1, load::<u64, _, _, N>((k & mf), (x6 + c::<usize, N>(8))), load::<u32, _, _, N>((k & mf), (x6 + c::<usize, N>(24))), v5);
         let t13 = t12;
         v7 = v7.set(mf, t13);
@@ -14700,8 +15443,8 @@ pub unsafe fn clif_w_retag<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
         let t15 = t14;
         { let mut mt16: C<J<P0, J<P1, P2>>, N> = (mf & t15).at();
             if mt16.any() {
-                copy::<32, _, _, _, N>((k & mt16), xc81261_1, x6);
-                ukl_w_remove((k & mt16), v0, xc81261_1, v7);
+                copy::<32, _, _, _, N>((k & mt16), xc83392_1, x6);
+                ukl_w_remove((k & mt16), v0, xc83392_1, v7);
             }
         }
         let t17 = clif_w_put_code((k & mf), v0, v1, v2, v3);
@@ -15040,8 +15783,8 @@ pub unsafe fn ukl_z16_piece<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
 #[inline]
 pub unsafe fn ukl_z16_copy<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) {
     let mut mf: C<U, N> = every::<N>().at();
-    let mut frc84202_0 = [[0u64; 3]; N];
-    let xc84202_0: V<usize, J<P0, J<P1, P3>>, N> = faddr::<J<P0, J<P1, P3>>, N>(frc84202_0.as_mut_ptr() as usize, 24);
+    let mut frc86333_0 = [[0u64; 3]; N];
+    let xc86333_0: V<usize, J<P0, J<P1, P3>>, N> = faddr::<J<P0, J<P1, P3>>, N>(frc86333_0.as_mut_ptr() as usize, 24);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
@@ -15054,8 +15797,8 @@ pub unsafe fn ukl_z16_copy<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
             mt2 = (mt2 & v4.lt(v1)).at();
             if !(k & mt2).any() { break; }
             { let mut mt4: C<J<P1, P3>, N> = mt2.at();
-                copy::<24, _, _, _, N>((k & mt4), xc84202_0, x0);
-                let t5 = ukl_lz4e_byte((k & mt4), xc84202_0, v4);
+                copy::<24, _, _, _, N>((k & mt4), xc86333_0, x0);
+                let t5 = ukl_lz4e_byte((k & mt4), xc86333_0, v4);
                 let t6 = t5;
                 store((k & mt4), (v2 + v4.cast::<usize>()), t6);
             }
@@ -15230,82 +15973,134 @@ pub unsafe fn ukl_aux_version<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a
     res
 }
 
-/// `ukl_aux_section` (ukl/reads/aux_index.h).
+/// `ukl_aux_section_in` (ukl/reads/aux_index.h).
 #[inline]
-pub unsafe fn ukl_aux_section<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
-    let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+pub unsafe fn ukl_aux_section_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
+    let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
+    let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
-    let mut v2: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v3: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v4: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = ukl_aux_u32(k, v0, c::<u32, N>(0));
-    let t2 = t1.ne(c::<u32, N>(827867474));
-    let t3 = ukl_aux_u32((k & !t2), v0, c::<u32, N>(4));
-    let t4 = (t2 | (t3 & c::<u32, N>(65535)).ne(c::<u32, N>(1)));
-    { let mut mt5: C<J<P0, P1>, N> = (mf & t4).at();
-        if mt5.any() {
-            res = res.set(mt5, c::<u32, N>(0));
-            let t6 = mt5;
-            mf = (mf & !t6).at();
-            mt5 = (mt5 & !t6).at();
+    let v2 = a2;
+    let mut v3: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v4: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = v1.lt(c::<u32, N>(32));
+    { let mut mt2: C<J<P0, J<P1, P2>>, N> = (mf & t1).at();
+        if mt2.any() {
+            res = res.set(mt2, c::<u32, N>(0));
+            let t3 = mt2;
+            mf = (mf & !t3).at();
+            mt2 = (mt2 & !t3).at();
         }
     }
     if mf.any() {
-        let t7 = ukl_aux_u32((k & mf), v0, c::<u32, N>(4));
-        let t8 = (t7 >> c::<i32, N>(16).cast::<u32>());
-        v2 = v2.set(mf, t8);
-        let t9 = c::<u32, N>(0);
-        v3 = v3.set(mf, t9);
-        { let mut mt10: C<J<P0, P1>, N> = mf.at();
-            loop {
-                mt10 = (mt10 & v3.lt(v2)).at();
-                if !(k & mt10).any() { break; }
-                { let mut mt12: C<J<P0, P1>, N> = mt10.at();
-                    let t13 = (c::<u32, N>(32) + (c::<u32, N>(16) * v3));
-                    v4 = v4.set(mt12, t13);
-                    let t14 = ukl_aux_u32((k & mt12), v0, v4);
-                    let t15 = (t14 & c::<u32, N>(65535)).eq(v1);
-                    { let mut mt16: C<J<P0, P1>, N> = (mt12 & t15).at();
-                        if mt16.any() {
-                            let t17 = ukl_aux_u32((k & mt16), v0, v4);
-                            let t18 = ukl_aux_version((k & mt16), v1);
-                            let t19 = (t17 >> c::<i32, N>(16).cast::<u32>()).eq(t18);
-                            let t22: V<u32, J<P0, P1>, N>;
-                            if !(((k & mt16) & t19)).any() {
-                                t22 = V::<u32, U, N>(Default::default()).at();
-                            } else if let Some(t20) = few(((k & mt16) & t19), 2) {
-                                let (mut rr, mut first) = ([<u32 as Default>::default(); N], true);
-                                let mut t21 = t20;
-                                while t21 != 0 {
-                                    let j = t21.trailing_zeros() as usize;
-                                    t21 &= t21 - 1;
-                                    put(&mut rr, &mut first, j, (ukl_aux_u32(every::<N>(), (v0).lane(j), ((v4 + c::<u32, N>(8))).lane(j))).lanes()[0]);
-                                }
-                                t22 = V::<u32, L, N>(rr).at();
-                            } else {
-                                t22 = (ukl_aux_u32(((k & mt16) & t19), v0, (v4 + c::<u32, N>(8)))).at();
-                            }
-                            res = res.set(mt16, select(t19, t22, c::<u32, N>(0)));
-                            let t23 = mt16;
-                            mf = (mf & !t23).at();
-                            mt10 = (mt10 & !t23).at();
-                            mt12 = (mt12 & !t23).at();
-                            mt16 = (mt16 & !t23).at();
-                        }
-                    }
-                }
-                let t24 = v3;
-                v3 = v3.set(mt10, (v3 + c::<u32, N>(1)));
+        let t4 = ukl_aux_u32((k & mf), v0, c::<u32, N>(0));
+        let t5 = t4.ne(c::<u32, N>(827867474));
+        let t6 = ukl_aux_u32(((k & mf) & !t5), v0, c::<u32, N>(4));
+        let t7 = (t5 | (t6 & c::<u32, N>(65535)).ne(c::<u32, N>(1)));
+        { let mut mt8: C<J<P0, J<P1, P2>>, N> = (mf & t7).at();
+            if mt8.any() {
+                res = res.set(mt8, c::<u32, N>(0));
+                let t9 = mt8;
+                mf = (mf & !t9).at();
+                mt8 = (mt8 & !t9).at();
             }
         }
         if mf.any() {
-            res = res.set(mf, c::<u32, N>(0));
-            let t25 = mf;
-            mf = (mf & !t25).at();
+            let t10 = ukl_aux_u32((k & mf), v0, c::<u32, N>(4));
+            let t11 = (t10 >> c::<i32, N>(16).cast::<u32>());
+            v3 = v3.set(mf, t11);
+            let t12 = ((v1 - c::<u32, N>(32)) >> c::<i32, N>(4).cast::<u32>());
+            v4 = v4.set(mf, t12);
+            let t13 = v3.gt(v4);
+            { let mut mt14: C<J<P0, J<P1, P2>>, N> = (mf & t13).at();
+                if mt14.any() {
+                    let t15 = v4;
+                    v3 = v3.set(mt14, t15);
+                }
+            }
+            let t16 = c::<u32, N>(0);
+            v5 = v5.set(mf, t16);
+            { let mut mt17: C<J<P0, J<P1, P2>>, N> = mf.at();
+                loop {
+                    mt17 = (mt17 & v5.lt(v3)).at();
+                    if !(k & mt17).any() { break; }
+                    { let mut mt19: C<J<P0, J<P1, P2>>, N> = mt17.at();
+                        let t20 = (c::<u32, N>(32) + (c::<u32, N>(16) * v5));
+                        v6 = v6.set(mt19, t20);
+                        let t21 = ukl_aux_u32((k & mt19), v0, v6);
+                        let t22 = (t21 & c::<u32, N>(65535)).eq(v2);
+                        { let mut mt23: C<J<P0, J<P1, P2>>, N> = (mt19 & t22).at();
+                            if mt23.any() {
+                                let t24 = ukl_aux_u32((k & mt23), v0, v6);
+                                let t25 = ukl_aux_version((k & mt23), v2);
+                                let t26 = (t24 >> c::<i32, N>(16).cast::<u32>()).ne(t25);
+                                { let mut mt27: C<J<P0, J<P1, P2>>, N> = (mt23 & t26).at();
+                                    if mt27.any() {
+                                        res = res.set(mt27, c::<u32, N>(0));
+                                        let t28 = mt27;
+                                        mf = (mf & !t28).at();
+                                        mt17 = (mt17 & !t28).at();
+                                        mt19 = (mt19 & !t28).at();
+                                        mt23 = (mt23 & !t28).at();
+                                        mt27 = (mt27 & !t28).at();
+                                    }
+                                }
+                                if mt23.any() {
+                                    let t29 = ukl_aux_u32((k & mt23), v0, (v6 + c::<u32, N>(8)));
+                                    let t30 = t29;
+                                    v7 = v7.set(mt23, t30);
+                                    let t31 = (v7.cast::<u64>() + c::<u64, N>(16)).gt(v1.cast::<u64>());
+                                    { let mut mt32: C<J<P0, J<P1, P2>>, N> = (mt23 & t31).at();
+                                        if mt32.any() {
+                                            res = res.set(mt32, c::<u32, N>(0));
+                                            let t33 = mt32;
+                                            mf = (mf & !t33).at();
+                                            mt17 = (mt17 & !t33).at();
+                                            mt19 = (mt19 & !t33).at();
+                                            mt23 = (mt23 & !t33).at();
+                                            mt32 = (mt32 & !t33).at();
+                                        }
+                                    }
+                                    if mt23.any() {
+                                        res = res.set(mt23, v7);
+                                        let t34 = mt23;
+                                        mf = (mf & !t34).at();
+                                        mt17 = (mt17 & !t34).at();
+                                        mt19 = (mt19 & !t34).at();
+                                        mt23 = (mt23 & !t34).at();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let t35 = v5;
+                    v5 = v5.set(mt17, (v5 + c::<u32, N>(1)));
+                }
+            }
+            if mf.any() {
+                res = res.set(mf, c::<u32, N>(0));
+                let t36 = mf;
+                mf = (mf & !t36).at();
+            }
         }
     }
+    res
+}
+
+/// `ukl_aux_section` (ukl/reads/aux_index.h).
+#[inline]
+pub unsafe fn ukl_aux_section<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, J<P0, P1>, N> {
+    let mut mf: C<U, N> = every::<N>().at();
+    let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let v0 = a0;
+    let v1 = a1;
+    let t1 = ukl_aux_section_in(k, v0, c::<u32, N>(4294967295), v1);
+    res = t1.at();
+    let t2 = mf;
+    mf = (mf & !t2).at();
     res
 }
 
@@ -15401,8 +16196,9 @@ pub unsafe fn ukl_aux_leaf_node<K: Shape, P0: Shape, P1: Shape, const N: usize>(
     let mut v7: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v8: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v9: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v10: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
-    let mut v11: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v10: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v11: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
+    let mut v12: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let t1 = ukl_aux_section(k, v0, c::<u32, N>(1));
     let t2 = t1;
     v2 = t2.at();
@@ -15424,75 +16220,99 @@ pub unsafe fn ukl_aux_leaf_node<K: Shape, P0: Shape, P1: Shape, const N: usize>(
         let t10 = ukl_aux_u32((k & mf), v0, (v2 + c::<u32, N>(4)));
         let t11 = (v2 + t10);
         v4 = v4.set(mf, t11);
-        let t12 = c::<u32, N>(0);
-        v5 = v5.set(mf, t12);
-        let t13 = v3;
-        v6 = v6.set(mf, t13);
-        { let mut mt14: C<J<P0, P1>, N> = mf.at();
-            loop {
-                mt14 = (mt14 & (v6 - v5).gt(c::<u32, N>(1))).at();
-                if !(k & mt14).any() { break; }
-                { let mut mt16: C<J<P0, P1>, N> = mt14.at();
-                    let t17 = ((v5 + v6) / c::<u32, N>(2));
-                    v7 = v7.set(mt16, t17);
-                    let t18 = ukl_aux_u32((k & mt16), v0, (v4 + (c::<u32, N>(4) * v7)));
-                    let t19 = t18.le(v1);
-                    { let mut mt20: C<J<P0, P1>, N> = (mt16 & t19).at();
-                        if mt20.any() {
-                            let t21 = v7;
-                            v5 = v5.set(mt20, t21);
-                        }
-                    }
-                    { let mut mt22: C<J<P0, P1>, N> = (mt16 & !t19).at();
-                        if mt22.any() {
-                            let t23 = v7;
-                            v6 = v6.set(mt22, t23);
-                        }
-                    }
-                }
-            }
-        }
-        let t24 = ukl_aux_u32((k & mf), v0, (v4 + (c::<u32, N>(4) * v5)));
-        let t25 = (v1 - t24);
-        v8 = v8.set(mf, t25);
-        let t26 = c::<u32, N>(0);
-        v9 = v9.set(mf, t26);
-        { let mut mt27: C<J<P0, P1>, N> = mf.at();
-            loop {
-                mt27 = (mt27 & v9.lt(c::<u32, N>(4))).at();
-                if !(k & mt27).any() { break; }
-                { let mut mt29: C<J<P0, P1>, N> = mt27.at();
-                    let t30 = ukl_aux_u64((k & mt29), v0, (((v2 + c::<u32, N>(16)) + (c::<u32, N>(32) * v5)) + (c::<u32, N>(8) * v9)));
-                    let t31 = t30;
-                    v10 = v10.set(mt29, t31);
-                    let t32 = ukl_popcount64((k & mt29), v10);
-                    let t33 = t32;
-                    v11 = v11.set(mt29, t33);
-                    let t34 = v8.lt(v11);
-                    { let mut mt35: C<J<P0, P1>, N> = (mt29 & t34).at();
-                        if mt35.any() {
-                            let t36 = ukl_select64((k & mt35), v10, v8);
-                            res = res.set(mt35, (((v5 * c::<u32, N>(256)) + (c::<u32, N>(64) * v9)) + t36));
-                            let t37 = mt35;
-                            mf = (mf & !t37).at();
-                            mt27 = (mt27 & !t37).at();
-                            mt29 = (mt29 & !t37).at();
-                            mt35 = (mt35 & !t37).at();
-                        }
-                    }
-                    if mt29.any() {
-                        let t38 = v8;
-                        v8 = v8.set(mt29, (v8 - v11));
-                    }
-                }
-                let t39 = v9;
-                v9 = v9.set(mt27, (v9 + c::<u32, N>(1)));
+        let t12 = v3.eq(c::<u32, N>(0));
+        { let mut mt13: C<J<P0, P1>, N> = (mf & t12).at();
+            if mt13.any() {
+                res = res.set(mt13, c::<u32, N>(4294967295));
+                let t14 = mt13;
+                mf = (mf & !t14).at();
+                mt13 = (mt13 & !t14).at();
             }
         }
         if mf.any() {
-            res = res.set(mf, c::<u32, N>(4294967295));
-            let t40 = mf;
-            mf = (mf & !t40).at();
+            let t15 = c::<u32, N>(0);
+            v5 = v5.set(mf, t15);
+            let t16 = v3;
+            v6 = v6.set(mf, t16);
+            { let mut mt17: C<J<P0, P1>, N> = mf.at();
+                loop {
+                    mt17 = (mt17 & (v6 - v5).gt(c::<u32, N>(1))).at();
+                    if !(k & mt17).any() { break; }
+                    { let mut mt19: C<J<P0, P1>, N> = mt17.at();
+                        let t20 = (v5 + ((v6 - v5) >> c::<i32, N>(1).cast::<u32>()));
+                        v7 = v7.set(mt19, t20);
+                        let t21 = ukl_aux_u32((k & mt19), v0, (v4 + (c::<u32, N>(4) * v7)));
+                        let t22 = t21.le(v1);
+                        { let mut mt23: C<J<P0, P1>, N> = (mt19 & t22).at();
+                            if mt23.any() {
+                                let t24 = v7;
+                                v5 = v5.set(mt23, t24);
+                            }
+                        }
+                        { let mut mt25: C<J<P0, P1>, N> = (mt19 & !t22).at();
+                            if mt25.any() {
+                                let t26 = v7;
+                                v6 = v6.set(mt25, t26);
+                            }
+                        }
+                    }
+                }
+            }
+            let t27 = ukl_aux_u32((k & mf), v0, (v4 + (c::<u32, N>(4) * v5)));
+            let t28 = t27;
+            v8 = v8.set(mf, t28);
+            let t29 = v1.lt(v8);
+            { let mut mt30: C<J<P0, P1>, N> = (mf & t29).at();
+                if mt30.any() {
+                    res = res.set(mt30, c::<u32, N>(4294967295));
+                    let t31 = mt30;
+                    mf = (mf & !t31).at();
+                    mt30 = (mt30 & !t31).at();
+                }
+            }
+            if mf.any() {
+                let t32 = (v1 - v8);
+                v9 = v9.set(mf, t32);
+                let t33 = c::<u32, N>(0);
+                v10 = v10.set(mf, t33);
+                { let mut mt34: C<J<P0, P1>, N> = mf.at();
+                    loop {
+                        mt34 = (mt34 & v10.lt(c::<u32, N>(4))).at();
+                        if !(k & mt34).any() { break; }
+                        { let mut mt36: C<J<P0, P1>, N> = mt34.at();
+                            let t37 = ukl_aux_u64((k & mt36), v0, (((v2 + c::<u32, N>(16)) + (c::<u32, N>(32) * v5)) + (c::<u32, N>(8) * v10)));
+                            let t38 = t37;
+                            v11 = v11.set(mt36, t38);
+                            let t39 = ukl_popcount64((k & mt36), v11);
+                            let t40 = t39;
+                            v12 = v12.set(mt36, t40);
+                            let t41 = v9.lt(v12);
+                            { let mut mt42: C<J<P0, P1>, N> = (mt36 & t41).at();
+                                if mt42.any() {
+                                    let t43 = ukl_select64((k & mt42), v11, v9);
+                                    res = res.set(mt42, (((v5 * c::<u32, N>(256)) + (c::<u32, N>(64) * v10)) + t43));
+                                    let t44 = mt42;
+                                    mf = (mf & !t44).at();
+                                    mt34 = (mt34 & !t44).at();
+                                    mt36 = (mt36 & !t44).at();
+                                    mt42 = (mt42 & !t44).at();
+                                }
+                            }
+                            if mt36.any() {
+                                let t45 = v9;
+                                v9 = v9.set(mt36, (v9 - v12));
+                            }
+                        }
+                        let t46 = v10;
+                        v10 = v10.set(mt34, (v10 + c::<u32, N>(1)));
+                    }
+                }
+                if mf.any() {
+                    res = res.set(mf, c::<u32, N>(4294967295));
+                    let t47 = mf;
+                    mf = (mf & !t47).at();
+                }
+            }
         }
     }
     res
@@ -15561,7 +16381,7 @@ pub unsafe fn ukl_aux_term_of_leaf<K: Shape, P0: Shape, P1: Shape, const N: usiz
                     mt22 = (mt22 & v7.lt(v8)).at();
                     if !(k & mt22).any() { break; }
                     { let mut mt24: C<J<P0, P1>, N> = mt22.at();
-                        let t25 = ((v7 + v8) / c::<u32, N>(2));
+                        let t25 = (v7 + ((v8 - v7) >> c::<i32, N>(1).cast::<u32>()));
                         v9 = v9.set(mt24, t25);
                         let t26 = ukl_aux_u32((k & mt24), v0, (v5 + (c::<u32, N>(8) * v9)));
                         let t27 = t26;
@@ -15843,7 +16663,7 @@ pub unsafe fn ukl_aux_hash_lower_bound<K: Shape, P0: Shape, P1: Shape, const N: 
                 mt13 = (mt13 & v5.lt(v6)).at();
                 if !(k & mt13).any() { break; }
                 { let mut mt15: C<J<P0, P1>, N> = mt13.at();
-                    let t16 = ((v5 + v6) / c::<u32, N>(2));
+                    let t16 = (v5 + ((v6 - v5) >> c::<i32, N>(1).cast::<u32>()));
                     v7 = v7.set(mt15, t16);
                     let t17 = ukl_aux_u32((k & mt15), v0, (v3 + (c::<u32, N>(4) * v7)));
                     let t18 = ukl_aux_u64((k & mt15), v0, (v4 + (c::<u32, N>(16) * t17)));
@@ -15902,7 +16722,8 @@ pub unsafe fn ukl_aux_text_hash<K: Shape, P0: Shape, P1: Shape, P2: Shape, const
     let mut v3: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
     let mut v4: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
     let mut v5: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v6: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
     let t1 = (c::<u64, N>(11400714819323198485) ^ (v2.cast::<u64>() * c::<u64, N>(18397679294719823053)));
     v3 = t1.at();
     let t2 = c::<u32, N>(0);
@@ -15912,66 +16733,110 @@ pub unsafe fn ukl_aux_text_hash<K: Shape, P0: Shape, P1: Shape, P2: Shape, const
             mt3 = (mt3 & v4.lt(v2)).at();
             if !(k & mt3).any() { break; }
             { let mut mt5: C<Pl<P2>, N> = mt3.at();
-                let t6 = ukl_min::<u32, _, _, _, N>((k & mt5), (v2 - v4), c::<u32, N>(8));
-                let t7 = t6;
-                v5 = v5.set(mt5, t7);
-                let t8 = ukl_ld_window::<u32, _, _, _, _, N>((k & mt5), v0, (v1 + v4), v5);
-                let t9 = t8;
-                v6 = v6.set(mt5, t9);
-                let t10 = v5.lt(c::<u32, N>(8));
-                { let mut mt11: C<Pl<P2>, N> = (mt5 & t10).at();
-                    if mt11.any() {
-                        let t12 = v6;
-                        v6 = v6.set(mt11, (v6 & ((c::<i32, N>(1).cast::<u64>() << (c::<u32, N>(8) * v5).cast::<u64>()) - c::<u32, N>(1).cast::<u64>())));
+                let t6 = (v2 - v4);
+                v5 = v5.set(mt5, t6);
+                let t7 = ukl_min::<u32, _, _, _, N>((k & mt5), v5, c::<u32, N>(8));
+                let t8 = t7;
+                v6 = v6.set(mt5, t8);
+                let t9 = ukl_ld_window::<u32, _, _, _, _, N>((k & mt5), v0, (v1 + v4), v6);
+                let t10 = t9;
+                v7 = v7.set(mt5, t10);
+                let t11 = v6.lt(c::<u32, N>(8));
+                { let mut mt12: C<Pl<P2>, N> = (mt5 & t11).at();
+                    if mt12.any() {
+                        let t13 = v7;
+                        v7 = v7.set(mt12, (v7 & ((c::<i32, N>(1).cast::<u64>() << (c::<u32, N>(8) * v6).cast::<u64>()) - c::<u32, N>(1).cast::<u64>())));
                     }
                 }
-                let t13 = ((v3 ^ v6) * c::<u64, N>(13787848793156543929));
-                v3 = v3.set(mt5, t13);
-                let t14 = v3;
+                let t14 = ((v3 ^ v7) * c::<u64, N>(13787848793156543929));
+                v3 = v3.set(mt5, t14);
+                let t15 = v3;
                 v3 = v3.set(mt5, (v3 ^ (v3 >> c::<i32, N>(29).cast::<u64>())));
+                let t16 = v5.le(c::<u32, N>(8));
+                { let mut mt17: C<Pl<P2>, N> = (mt5 & t16).at();
+                    if mt17.any() {
+                        let t18 = mt17;
+                        mt3 = (mt3 & !t18).at();
+                        mt5 = (mt5 & !t18).at();
+                        mt17 = (mt17 & !t18).at();
+                    }
+                }
+                if mt5.any() {
+                    let t19 = v4;
+                    v4 = v4.set(mt5, (v4 + c::<u32, N>(8)));
+                }
             }
-            let t15 = v4;
-            v4 = v4.set(mt3, (v4 + c::<u32, N>(8)));
         }
     }
-    let t16 = v3;
-    v3 = (v3 ^ (v3 >> c::<i32, N>(33).cast::<u64>())).at();
-    let t17 = v3;
-    v3 = (v3 * c::<u64, N>(14181476777654086739)).at();
-    res = (v3 ^ (v3 >> c::<i32, N>(33).cast::<u64>())).at();
-    let t18 = mf;
-    mf = (mf & !t18).at();
+    if mf.any() {
+        let t20 = v3;
+        v3 = (v3 ^ (v3 >> c::<i32, N>(33).cast::<u64>())).at();
+        let t21 = v3;
+        v3 = (v3 * c::<u64, N>(14181476777654086739)).at();
+        res = (v3 ^ (v3 >> c::<i32, N>(33).cast::<u64>())).at();
+        let t22 = mf;
+        mf = (mf & !t22).at();
+    }
+    res
+}
+
+/// `ukl_aux_named_in` (ukl/reads/aux_index.h).
+#[inline]
+pub unsafe fn ukl_aux_named_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
+    let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
+    let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let v0 = a0;
+    let v1 = a1;
+    let v2 = a2;
+    let mut v3: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v4: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = ukl_aux_section_in(k, v0, v1, c::<u32, N>(7));
+    let t2 = t1;
+    v3 = t2.at();
+    let t3 = (v2 / c::<u32, N>(64));
+    v4 = t3.at();
+    let t4 = v3.eq(c::<u32, N>(0));
+    let t5 = ukl_aux_u32((k & !t4), v0, v3);
+    let t6 = (t4 | v4.ge(t5));
+    { let mut mt7: C<J<P0, J<P1, P2>>, N> = (mf & t6).at();
+        if mt7.any() {
+            res = res.set(mt7, c::<u32, N>(0));
+            let t8 = mt7;
+            mf = (mf & !t8).at();
+            mt7 = (mt7 & !t8).at();
+        }
+    }
+    if mf.any() {
+        let t9 = (((v3.cast::<u64>() + c::<u64, N>(16)) + (c::<u64, N>(8) * v4.cast::<u64>())) + c::<u64, N>(8)).gt(v1.cast::<u64>());
+        { let mut mt10: C<J<P0, J<P1, P2>>, N> = (mf & t9).at();
+            if mt10.any() {
+                res = res.set(mt10, c::<u32, N>(0));
+                let t11 = mt10;
+                mf = (mf & !t11).at();
+                mt10 = (mt10 & !t11).at();
+            }
+        }
+        if mf.any() {
+            let t12 = ukl_aux_u64((k & mf), v0, ((v3 + c::<u32, N>(16)) + (c::<u32, N>(8) * v4)));
+            res = res.set(mf, ((t12 >> (v2 % c::<u32, N>(64)).cast::<u64>()) & c::<u32, N>(1).cast::<u64>()).cast::<u32>());
+            let t13 = mf;
+            mf = (mf & !t13).at();
+        }
+    }
     res
 }
 
 /// `ukl_aux_named` (ukl/reads/aux_index.h).
 #[inline]
 pub unsafe fn ukl_aux_named<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
-    let mut v2: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = ukl_aux_section(k, v0, c::<u32, N>(7));
-    let t2 = t1;
-    v2 = t2.at();
-    let t3 = v2.eq(c::<u32, N>(0));
-    let t4 = ukl_aux_u32((k & !t3), v0, v2);
-    let t5 = (t3 | (v1 / c::<u32, N>(64)).ge(t4));
-    { let mut mt6: C<J<P0, P1>, N> = (mf & t5).at();
-        if mt6.any() {
-            res = res.set(mt6, c::<u32, N>(0));
-            let t7 = mt6;
-            mf = (mf & !t7).at();
-            mt6 = (mt6 & !t7).at();
-        }
-    }
-    if mf.any() {
-        let t8 = ukl_aux_u64((k & mf), v0, ((v2 + c::<u32, N>(16)) + (c::<u32, N>(8) * (v1 / c::<u32, N>(64)))));
-        res = res.set(mf, ((t8 >> (v1 % c::<u32, N>(64)).cast::<u64>()) & c::<u32, N>(1).cast::<u64>()).cast::<u32>());
-        let t9 = mf;
-        mf = (mf & !t9).at();
-    }
+    let t1 = ukl_aux_named_in(k, v0, c::<u32, N>(4294967295), v1);
+    res = t1.at();
+    let t2 = mf;
+    mf = (mf & !t2).at();
     res
 }
 
@@ -16005,6 +16870,52 @@ pub unsafe fn ukl_aux_pair_node<K: Shape, P0: Shape, P1: Shape, P2: Shape, const
     res
 }
 
+/// `ukl_aux_family_n` (ukl/reads/aux_index.h).
+#[inline]
+pub unsafe fn ukl_aux_family_n<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>) -> V<u32, J<P0, J<P1, J<P2, P3>>>, N> {
+    let mut mf: C<U, N> = every::<N>().at();
+    let mut res: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let v0 = a0;
+    let v1 = a1;
+    let v2 = a2;
+    let v3 = a3;
+    let mut v4: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = c::<u32, N>(0);
+    v4 = t1.at();
+    let t2 = v2;
+    v5 = t2.at();
+    { let mut mt3: C<J<P0, J<P1, J<P2, P3>>>, N> = mf.at();
+        loop {
+            mt3 = (mt3 & v4.lt(v5)).at();
+            if !(k & mt3).any() { break; }
+            { let mut mt5: C<J<P0, J<P1, J<P2, P3>>>, N> = mt3.at();
+                let t6 = (v4 + ((v5 - v4) >> c::<i32, N>(1).cast::<u32>()));
+                v6 = v6.set(mt5, t6);
+                let t7 = ukl_aux_pair_parent((k & mt5), v0, v1, v6);
+                let t8 = t7.lt(v3);
+                { let mut mt9: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt5 & t8).at();
+                    if mt9.any() {
+                        let t10 = (v6 + c::<u32, N>(1));
+                        v4 = v4.set(mt9, t10);
+                    }
+                }
+                { let mut mt11: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt5 & !t8).at();
+                    if mt11.any() {
+                        let t12 = v6;
+                        v5 = v5.set(mt11, t12);
+                    }
+                }
+            }
+        }
+    }
+    res = v4.at();
+    let t13 = mf;
+    mf = (mf & !t13).at();
+    res
+}
+
 /// `ukl_aux_family` (ukl/reads/aux_index.h).
 #[inline]
 pub unsafe fn ukl_aux_family<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
@@ -16013,41 +16924,40 @@ pub unsafe fn ukl_aux_family<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N:
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
+    let t1 = ukl_aux_u32(k, v0, v1);
+    let t2 = ukl_aux_family_n(k, v0, v1, t1, v2);
+    res = t2.at();
+    let t3 = mf;
+    mf = (mf & !t3).at();
+    res
+}
+
+/// `ukl_aux_siblings_len` (ukl/reads/aux_index.h).
+#[inline]
+pub unsafe fn ukl_aux_siblings_len<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
+    let mut mf: C<U, N> = every::<N>().at();
+    let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let v0 = a0;
+    let v1 = a1;
+    let v2 = a2;
     let mut v3: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v4: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = c::<u32, N>(0);
-    v3 = t1.at();
-    let t2 = ukl_aux_u32(k, v0, v1);
-    let t3 = t2;
-    v4 = t3.at();
-    { let mut mt4: C<J<P0, J<P1, P2>>, N> = mf.at();
-        loop {
-            mt4 = (mt4 & v3.lt(v4)).at();
-            if !(k & mt4).any() { break; }
-            { let mut mt6: C<J<P0, J<P1, P2>>, N> = mt4.at();
-                let t7 = ((v3 + v4) / c::<u32, N>(2));
-                v5 = v5.set(mt6, t7);
-                let t8 = ukl_aux_pair_parent((k & mt6), v0, v1, v5);
-                let t9 = t8.lt(v2);
-                { let mut mt10: C<J<P0, J<P1, P2>>, N> = (mt6 & t9).at();
-                    if mt10.any() {
-                        let t11 = (v5 + c::<u32, N>(1));
-                        v3 = v3.set(mt10, t11);
-                    }
-                }
-                { let mut mt12: C<J<P0, J<P1, P2>>, N> = (mt6 & !t9).at();
-                    if mt12.any() {
-                        let t13 = v5;
-                        v4 = v4.set(mt12, t13);
-                    }
-                }
-            }
+    let mut v4: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = ukl_aux_u32(k, v0, v1);
+    let t2 = t1;
+    v3 = t2.at();
+    let t3 = v2.gt((v1 + c::<u32, N>(16)));
+    let t4 = select(t3, (((v2 - v1) - c::<u32, N>(16)) >> c::<i32, N>(3).cast::<u32>()), c::<u32, N>(0));
+    v4 = t4.at();
+    let t5 = v3.gt(v4);
+    { let mut mt6: C<J<P0, J<P1, P2>>, N> = (mf & t5).at();
+        if mt6.any() {
+            let t7 = v4;
+            v3 = v3.set(mt6, t7);
         }
     }
     res = v3.at();
-    let t14 = mf;
-    mf = (mf & !t14).at();
+    let t8 = mf;
+    mf = (mf & !t8).at();
     res
 }
 
@@ -16104,24 +17014,26 @@ pub unsafe fn ukl_aux_eighth<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N:
     res
 }
 
-/// `ukl_aux_eighth_at_or_before` (ukl/reads/aux_index.h).
+/// `ukl_aux_eighth_at_or_before_in` (ukl/reads/aux_index.h).
 #[inline]
-pub unsafe fn ukl_aux_eighth_at_or_before<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
-    let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
-    let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+pub unsafe fn ukl_aux_eighth_at_or_before_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>) -> V<u64, J<P0, J<P1, J<P2, P3>>>, N> {
+    let mut mf: C<J<P0, J<P1, J<P2, P3>>>, N> = every::<N>().at();
+    let mut res: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
-    let mut v3: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v4: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v7: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = ukl_aux_section(k, v0, c::<u32, N>(4));
+    let v3 = a3;
+    let mut v4: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v8: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = ukl_aux_section_in(k, v0, v1, c::<u32, N>(4));
     let t2 = t1;
-    v3 = t2.at();
-    let t3 = v3.eq(c::<u32, N>(0));
-    { let mut mt4: C<J<P0, J<P1, P2>>, N> = (mf & t3).at();
+    v4 = t2.at();
+    let t3 = v4.eq(c::<u32, N>(0));
+    { let mut mt4: C<J<P0, J<P1, J<P2, P3>>>, N> = (mf & t3).at();
         if mt4.any() {
             res = res.set(mt4, c::<u32, N>(4294967295).cast::<u64>());
             let t5 = mt4;
@@ -16130,53 +17042,117 @@ pub unsafe fn ukl_aux_eighth_at_or_before<K: Shape, P0: Shape, P1: Shape, P2: Sh
         }
     }
     if mf.any() {
-        let t6 = ukl_aux_family((k & mf), v0, v3, v1);
+        let t6 = ukl_aux_siblings_len((k & mf), v0, v4, v1);
         let t7 = t6;
-        v4 = v4.set(mf, t7);
-        let t8 = v4;
-        v5 = v5.set(mf, t8);
-        let t9 = v1.eq(c::<u32, N>(4294967295));
-        let t10 = ukl_aux_family((k & mf), v0, v3, select(t9, v1, (v1 + c::<u32, N>(1))));
-        let t11 = t10;
-        v6 = v6.set(mf, t11);
-        { let mut mt12: C<J<P0, J<P1, P2>>, N> = mf.at();
+        v5 = v5.set(mf, t7);
+        let t8 = ukl_aux_family_n((k & mf), v0, v4, v5, v2);
+        let t9 = t8;
+        v6 = v6.set(mf, t9);
+        let t10 = v6;
+        v7 = v7.set(mf, t10);
+        let t11 = v2.eq(c::<u32, N>(4294967295));
+        let t12 = ukl_aux_family_n((k & mf), v0, v4, v5, select(t11, v2, (v2 + c::<u32, N>(1))));
+        let t13 = t12;
+        v8 = v8.set(mf, t13);
+        { let mut mt14: C<J<P0, J<P1, J<P2, P3>>>, N> = mf.at();
             loop {
-                mt12 = (mt12 & v5.lt(v6)).at();
-                if !(k & mt12).any() { break; }
-                { let mut mt14: C<J<P0, J<P1, P2>>, N> = mt12.at();
-                    let t15 = ((v5 + v6) / c::<u32, N>(2));
-                    v7 = v7.set(mt14, t15);
-                    let t16 = ukl_aux_pair_node((k & mt14), v0, v3, v7);
-                    let t17 = t16.le(v2);
-                    { let mut mt18: C<J<P0, J<P1, P2>>, N> = (mt14 & t17).at();
-                        if mt18.any() {
-                            let t19 = (v7 + c::<u32, N>(1));
-                            v5 = v5.set(mt18, t19);
+                mt14 = (mt14 & v7.lt(v8)).at();
+                if !(k & mt14).any() { break; }
+                { let mut mt16: C<J<P0, J<P1, J<P2, P3>>>, N> = mt14.at();
+                    let t17 = (v7 + ((v8 - v7) >> c::<i32, N>(1).cast::<u32>()));
+                    v9 = v9.set(mt16, t17);
+                    let t18 = ukl_aux_pair_node((k & mt16), v0, v4, v9);
+                    let t19 = t18.le(v3);
+                    { let mut mt20: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt16 & t19).at();
+                        if mt20.any() {
+                            let t21 = (v9 + c::<u32, N>(1));
+                            v7 = v7.set(mt20, t21);
                         }
                     }
-                    { let mut mt20: C<J<P0, J<P1, P2>>, N> = (mt14 & !t17).at();
-                        if mt20.any() {
-                            let t21 = v7;
-                            v6 = v6.set(mt20, t21);
+                    { let mut mt22: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt16 & !t19).at();
+                        if mt22.any() {
+                            let t23 = v9;
+                            v8 = v8.set(mt22, t23);
                         }
                     }
                 }
             }
         }
-        let t22 = v5.eq(v4);
-        { let mut mt23: C<J<P0, J<P1, P2>>, N> = (mf & t22).at();
-            if mt23.any() {
-                res = res.set(mt23, c::<u32, N>(4294967295).cast::<u64>());
-                let t24 = mt23;
-                mf = (mf & !t24).at();
-                mt23 = (mt23 & !t24).at();
+        let t24 = v7.eq(v6);
+        { let mut mt25: C<J<P0, J<P1, J<P2, P3>>>, N> = (mf & t24).at();
+            if mt25.any() {
+                res = res.set(mt25, c::<u32, N>(4294967295).cast::<u64>());
+                let t26 = mt25;
+                mf = (mf & !t26).at();
+                mt25 = (mt25 & !t26).at();
             }
         }
         if mf.any() {
-            let t25 = ukl_aux_pair_node((k & mf), v0, v3, (v5 - c::<u32, N>(1)));
-            res = res.set(mf, (((v5 - v4).cast::<u64>() << c::<i32, N>(32).cast::<u64>()) | t25.cast::<u64>()));
-            let t26 = mf;
-            mf = (mf & !t26).at();
+            let t27 = ukl_aux_pair_node((k & mf), v0, v4, (v7 - c::<u32, N>(1)));
+            res = res.set(mf, (((v7 - v6).cast::<u64>() << c::<i32, N>(32).cast::<u64>()) | t27.cast::<u64>()));
+            let t28 = mf;
+            mf = (mf & !t28).at();
+        }
+    }
+    res
+}
+
+/// `ukl_aux_eighth_at_or_before` (ukl/reads/aux_index.h).
+#[inline]
+pub unsafe fn ukl_aux_eighth_at_or_before<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
+    let mut mf: C<U, N> = every::<N>().at();
+    let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let v0 = a0;
+    let v1 = a1;
+    let v2 = a2;
+    let t1 = ukl_aux_eighth_at_or_before_in(k, v0, c::<u32, N>(4294967295), v1, v2);
+    res = t1.at();
+    let t2 = mf;
+    mf = (mf & !t2).at();
+    res
+}
+
+/// `ukl_aux_comment_in` (ukl/reads/aux_index.h).
+#[inline]
+pub unsafe fn ukl_aux_comment_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
+    let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
+    let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let v0 = a0;
+    let v1 = a1;
+    let v2 = a2;
+    let mut v3: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v4: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = ukl_aux_section_in(k, v0, v1, c::<u32, N>(8));
+    let t2 = t1;
+    v3 = t2.at();
+    let t3 = (v2 / c::<u32, N>(64));
+    v4 = t3.at();
+    let t4 = v3.eq(c::<u32, N>(0));
+    let t5 = ukl_aux_u32((k & !t4), v0, v3);
+    let t6 = (t4 | v4.ge(t5));
+    { let mut mt7: C<J<P0, J<P1, P2>>, N> = (mf & t6).at();
+        if mt7.any() {
+            res = res.set(mt7, c::<u32, N>(0));
+            let t8 = mt7;
+            mf = (mf & !t8).at();
+            mt7 = (mt7 & !t8).at();
+        }
+    }
+    if mf.any() {
+        let t9 = (((v3.cast::<u64>() + c::<u64, N>(16)) + (c::<u64, N>(8) * v4.cast::<u64>())) + c::<u64, N>(8)).gt(v1.cast::<u64>());
+        { let mut mt10: C<J<P0, J<P1, P2>>, N> = (mf & t9).at();
+            if mt10.any() {
+                res = res.set(mt10, c::<u32, N>(0));
+                let t11 = mt10;
+                mf = (mf & !t11).at();
+                mt10 = (mt10 & !t11).at();
+            }
+        }
+        if mf.any() {
+            let t12 = ukl_aux_u64((k & mf), v0, ((v3 + c::<u32, N>(16)) + (c::<u32, N>(8) * v4)));
+            res = res.set(mf, ((t12 >> (v2 % c::<u32, N>(64)).cast::<u64>()) & c::<u32, N>(1).cast::<u64>()).cast::<u32>());
+            let t13 = mf;
+            mf = (mf & !t13).at();
         }
     }
     res
@@ -16185,52 +17161,37 @@ pub unsafe fn ukl_aux_eighth_at_or_before<K: Shape, P0: Shape, P1: Shape, P2: Sh
 /// `ukl_aux_comment` (ukl/reads/aux_index.h).
 #[inline]
 pub unsafe fn ukl_aux_comment<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
-    let mut v2: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = ukl_aux_section(k, v0, c::<u32, N>(8));
-    let t2 = t1;
-    v2 = t2.at();
-    let t3 = v2.eq(c::<u32, N>(0));
-    let t4 = ukl_aux_u32((k & !t3), v0, v2);
-    let t5 = (t3 | (v1 / c::<u32, N>(64)).ge(t4));
-    { let mut mt6: C<J<P0, P1>, N> = (mf & t5).at();
-        if mt6.any() {
-            res = res.set(mt6, c::<u32, N>(0));
-            let t7 = mt6;
-            mf = (mf & !t7).at();
-            mt6 = (mt6 & !t7).at();
-        }
-    }
-    if mf.any() {
-        let t8 = ukl_aux_u64((k & mf), v0, ((v2 + c::<u32, N>(16)) + (c::<u32, N>(8) * (v1 / c::<u32, N>(64)))));
-        res = res.set(mf, ((t8 >> (v1 % c::<u32, N>(64)).cast::<u64>()) & c::<u32, N>(1).cast::<u64>()).cast::<u32>());
-        let t9 = mf;
-        mf = (mf & !t9).at();
-    }
+    let t1 = ukl_aux_comment_in(k, v0, c::<u32, N>(4294967295), v1);
+    res = t1.at();
+    let t2 = mf;
+    mf = (mf & !t2).at();
     res
 }
 
-/// `ukl_aux_entry_at_or_before` (ukl/reads/aux_index.h).
+/// `ukl_aux_entry_at_or_before_in` (ukl/reads/aux_index.h).
 #[inline]
-pub unsafe fn ukl_aux_entry_at_or_before<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
-    let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
-    let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+pub unsafe fn ukl_aux_entry_at_or_before_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>) -> V<u64, J<P0, J<P1, J<P2, P3>>>, N> {
+    let mut mf: C<J<P0, J<P1, J<P2, P3>>>, N> = every::<N>().at();
+    let mut res: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
-    let mut v3: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v4: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v7: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = ukl_aux_section(k, v0, c::<u32, N>(4));
+    let v3 = a3;
+    let mut v4: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v8: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = ukl_aux_section_in(k, v0, v1, c::<u32, N>(4));
     let t2 = t1;
-    v3 = t2.at();
-    let t3 = v3.eq(c::<u32, N>(0));
-    { let mut mt4: C<J<P0, J<P1, P2>>, N> = (mf & t3).at();
+    v4 = t2.at();
+    let t3 = v4.eq(c::<u32, N>(0));
+    { let mut mt4: C<J<P0, J<P1, J<P2, P3>>>, N> = (mf & t3).at();
         if mt4.any() {
             res = res.set(mt4, c::<u32, N>(4294967295).cast::<u64>());
             let t5 = mt4;
@@ -16239,52 +17200,117 @@ pub unsafe fn ukl_aux_entry_at_or_before<K: Shape, P0: Shape, P1: Shape, P2: Sha
         }
     }
     if mf.any() {
-        let t6 = ukl_aux_family((k & mf), v0, v3, v1);
+        let t6 = ukl_aux_siblings_len((k & mf), v0, v4, v1);
         let t7 = t6;
-        v4 = v4.set(mf, t7);
-        let t8 = v4;
-        v5 = v5.set(mf, t8);
-        let t9 = v1.eq(c::<u32, N>(4294967295));
-        let t10 = ukl_aux_family((k & mf), v0, v3, select(t9, v1, (v1 + c::<u32, N>(1))));
-        let t11 = t10;
-        v6 = v6.set(mf, t11);
-        { let mut mt12: C<J<P0, J<P1, P2>>, N> = mf.at();
+        v5 = v5.set(mf, t7);
+        let t8 = ukl_aux_family_n((k & mf), v0, v4, v5, v2);
+        let t9 = t8;
+        v6 = v6.set(mf, t9);
+        let t10 = v6;
+        v7 = v7.set(mf, t10);
+        let t11 = v2.eq(c::<u32, N>(4294967295));
+        let t12 = ukl_aux_family_n((k & mf), v0, v4, v5, select(t11, v2, (v2 + c::<u32, N>(1))));
+        let t13 = t12;
+        v8 = v8.set(mf, t13);
+        { let mut mt14: C<J<P0, J<P1, J<P2, P3>>>, N> = mf.at();
             loop {
-                mt12 = (mt12 & v5.lt(v6)).at();
-                if !(k & mt12).any() { break; }
-                { let mut mt14: C<J<P0, J<P1, P2>>, N> = mt12.at();
-                    let t15 = ((v5 + v6) / c::<u32, N>(2));
-                    v7 = v7.set(mt14, t15);
-                    let t16 = ukl_aux_pair_node((k & mt14), v0, v3, v7);
-                    let t17 = t16.le(v2);
-                    { let mut mt18: C<J<P0, J<P1, P2>>, N> = (mt14 & t17).at();
-                        if mt18.any() {
-                            let t19 = (v7 + c::<u32, N>(1));
-                            v5 = v5.set(mt18, t19);
+                mt14 = (mt14 & v7.lt(v8)).at();
+                if !(k & mt14).any() { break; }
+                { let mut mt16: C<J<P0, J<P1, J<P2, P3>>>, N> = mt14.at();
+                    let t17 = (v7 + ((v8 - v7) >> c::<i32, N>(1).cast::<u32>()));
+                    v9 = v9.set(mt16, t17);
+                    let t18 = ukl_aux_pair_node((k & mt16), v0, v4, v9);
+                    let t19 = t18.le(v3);
+                    { let mut mt20: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt16 & t19).at();
+                        if mt20.any() {
+                            let t21 = (v9 + c::<u32, N>(1));
+                            v7 = v7.set(mt20, t21);
                         }
                     }
-                    { let mut mt20: C<J<P0, J<P1, P2>>, N> = (mt14 & !t17).at();
-                        if mt20.any() {
-                            let t21 = v7;
-                            v6 = v6.set(mt20, t21);
+                    { let mut mt22: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt16 & !t19).at();
+                        if mt22.any() {
+                            let t23 = v9;
+                            v8 = v8.set(mt22, t23);
                         }
                     }
                 }
             }
         }
-        let t22 = v5.eq(v4);
-        { let mut mt23: C<J<P0, J<P1, P2>>, N> = (mf & t22).at();
-            if mt23.any() {
-                res = res.set(mt23, c::<u32, N>(4294967295).cast::<u64>());
-                let t24 = mt23;
-                mf = (mf & !t24).at();
-                mt23 = (mt23 & !t24).at();
+        let t24 = v7.eq(v6);
+        { let mut mt25: C<J<P0, J<P1, J<P2, P3>>>, N> = (mf & t24).at();
+            if mt25.any() {
+                res = res.set(mt25, c::<u32, N>(4294967295).cast::<u64>());
+                let t26 = mt25;
+                mf = (mf & !t26).at();
+                mt25 = (mt25 & !t26).at();
             }
         }
         if mf.any() {
-            res = res.set(mf, (((v5 - v4).cast::<u64>() << c::<i32, N>(32).cast::<u64>()) | (v5 - c::<u32, N>(1)).cast::<u64>()));
-            let t25 = mf;
-            mf = (mf & !t25).at();
+            res = res.set(mf, (((v7 - v6).cast::<u64>() << c::<i32, N>(32).cast::<u64>()) | (v7 - c::<u32, N>(1)).cast::<u64>()));
+            let t27 = mf;
+            mf = (mf & !t27).at();
+        }
+    }
+    res
+}
+
+/// `ukl_aux_entry_at_or_before` (ukl/reads/aux_index.h).
+#[inline]
+pub unsafe fn ukl_aux_entry_at_or_before<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
+    let mut mf: C<U, N> = every::<N>().at();
+    let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let v0 = a0;
+    let v1 = a1;
+    let v2 = a2;
+    let t1 = ukl_aux_entry_at_or_before_in(k, v0, c::<u32, N>(4294967295), v1, v2);
+    res = t1.at();
+    let t2 = mf;
+    mf = (mf & !t2).at();
+    res
+}
+
+/// `ukl_aux_comments_before_in` (ukl/reads/aux_index.h).
+#[inline]
+pub unsafe fn ukl_aux_comments_before_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
+    let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
+    let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let v0 = a0;
+    let v1 = a1;
+    let v2 = a2;
+    let mut v3: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v4: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = ukl_aux_section_in(k, v0, v1, c::<u32, N>(8));
+    let t2 = t1;
+    v3 = t2.at();
+    let t3 = v3.eq(c::<u32, N>(0));
+    let t4 = ukl_aux_u32((k & !t3), v0, (v3 + c::<u32, N>(4)));
+    let t5 = (t3 | v2.ge(t4));
+    { let mut mt6: C<J<P0, J<P1, P2>>, N> = (mf & t5).at();
+        if mt6.any() {
+            res = res.set(mt6, c::<u32, N>(0));
+            let t7 = mt6;
+            mf = (mf & !t7).at();
+            mt6 = (mt6 & !t7).at();
+        }
+    }
+    if mf.any() {
+        let t8 = ukl_aux_u32((k & mf), v0, (v3 + c::<u32, N>(8)));
+        let t9 = t8;
+        v4 = v4.set(mf, t9);
+        let t10 = (((v3.cast::<u64>() + v4.cast::<u64>()) + (c::<u64, N>(4) * v2.cast::<u64>())) + c::<u64, N>(4)).gt(v1.cast::<u64>());
+        { let mut mt11: C<J<P0, J<P1, P2>>, N> = (mf & t10).at();
+            if mt11.any() {
+                res = res.set(mt11, c::<u32, N>(0));
+                let t12 = mt11;
+                mf = (mf & !t12).at();
+                mt11 = (mt11 & !t12).at();
+            }
+        }
+        if mf.any() {
+            let t13 = ukl_aux_u32((k & mf), v0, ((v3 + v4) + (c::<u32, N>(4) * v2)));
+            res = res.set(mf, t13);
+            let t14 = mf;
+            mf = (mf & !t14).at();
         }
     }
     res
@@ -16297,15 +17323,10 @@ pub unsafe fn ukl_aux_comments_before<K: Shape, P0: Shape, P1: Shape, const N: u
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
-    let mut v2: V<u32, Pl<P0>, N> = V(<Pl<P0> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = ukl_aux_section(k, v0, c::<u32, N>(8));
-    let t2 = t1;
-    v2 = t2.at();
-    let t3 = ukl_aux_u32(k, v0, (v2 + c::<u32, N>(8)));
-    let t4 = ukl_aux_u32(k, v0, ((v2 + t3) + (c::<u32, N>(4) * v1)));
-    res = t4.at();
-    let t5 = mf;
-    mf = (mf & !t5).at();
+    let t1 = ukl_aux_comments_before_in(k, v0, c::<u32, N>(4294967295), v1);
+    res = t1.at();
+    let t2 = mf;
+    mf = (mf & !t2).at();
     res
 }
 
@@ -16376,7 +17397,7 @@ pub unsafe fn ukl_aux_count<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
                 mt9 = (mt9 & v3.lt(v4)).at();
                 if !(k & mt9).any() { break; }
                 { let mut mt11: C<J<P0, P1>, N> = mt9.at();
-                    let t12 = ((v3 + v4) / c::<u32, N>(2));
+                    let t12 = (v3 + ((v4 - v3) >> c::<i32, N>(1).cast::<u32>()));
                     v5 = v5.set(mt11, t12);
                     let t13 = ukl_aux_u32((k & mt11), v0, ((v2 + c::<u32, N>(16)) + (c::<u32, N>(8) * v5)));
                     let t14 = t13;
@@ -16459,7 +17480,7 @@ pub unsafe fn ukl_aux_rare_range<K: Shape, P0: Shape, P1: Shape, const N: usize>
                 mt10 = (mt10 & v4.lt(v5)).at();
                 if !(k & mt10).any() { break; }
                 { let mut mt12: C<J<P0, P1>, N> = mt10.at();
-                    let t13 = ((v4 + v5) / c::<u32, N>(2));
+                    let t13 = (v4 + ((v5 - v4) >> c::<i32, N>(1).cast::<u32>()));
                     v6 = v6.set(mt12, t13);
                     let t14 = ukl_aux_u32((k & mt12), v0, ((v3 + c::<u32, N>(16)) + (c::<u32, N>(8) * v6)));
                     let t15 = t14;
@@ -16546,20 +17567,25 @@ pub unsafe fn ukl_aux_rare_node<K: Shape, P0: Shape, P1: Shape, const N: usize>(
 /// `ukl_aux_in_home` (ukl/reads/aux_index.h).
 #[inline]
 pub unsafe fn ukl_aux_in_home<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>) -> V<u32, J<P0, P1>, N> {
-    let mut mf: C<Pl<P1>, N> = every::<N>().at();
+    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
-    let mut v3: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v4: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v3: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v4: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
+    let mut v5: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
+    let mut v6: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
+    let mut v7: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
+    let mut v8: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
+    let mut v9: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
+    let mut v10: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
     let t1 = c::<u32, N>(16).ne(c::<u32, N>(0));
     let t2 = (t1 & c::<u32, N>(120).eq(c::<u32, N>(12)));
     let t3 = select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + ((c::<u32, N>(120) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4)))));
     v3 = t3.at();
     let t4 = v3.eq(c::<u32, N>(0));
-    { let mut mt5: C<Pl<P1>, N> = (mf & t4).at();
+    { let mut mt5: C<J<P0, P1>, N> = (mf & t4).at();
         if mt5.any() {
             res = res.set(mt5, c::<u32, N>(0));
             let t6 = mt5;
@@ -16568,17 +17594,161 @@ pub unsafe fn ukl_aux_in_home<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
         }
     }
     if mf.any() {
-        let t7 = clif_t_ld((k & mf), v0, v3, c::<u32, N>(0), c::<u32, N>(4));
-        let t8 = clif_t_ld((k & mf), v0, v3, c::<u32, N>(4), c::<u32, N>(4));
-        let t9 = (t7.cast::<u32>() + t8.cast::<u32>());
+        let t7 = c::<u32, N>(16).ne(c::<u32, N>(0));
+        let t8 = (t7 & c::<u32, N>(136).eq(c::<u32, N>(12)));
+        let t9 = select(t8, c::<u32, N>(16), load::<u32, _, _, N>(((k & mf) & !t8), (v1 + ((c::<u32, N>(136) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).cast::<u64>();
         v4 = v4.set(mf, t9);
-        let t10 = clif_t_ld((k & mf), v0, v3, c::<u32, N>(8), c::<u32, N>(4));
-        let t11 = clif_t_ld((k & mf), v0, v3, c::<u32, N>(12), c::<u32, N>(4));
-        let t12 = ((c::<u32, N>(16) + ((c::<u32, N>(8) * v4) * t10.cast::<u32>())) + (c::<u32, N>(4) * t11.cast::<u32>()));
-        v5 = v5.set(mf, t12);
-        res = res.set(mf, (v3 + ((v5 + c::<u32, N>(15)) & (!c::<u32, N>(15)))));
-        let t13 = mf;
-        mf = (mf & !t13).at();
+        let t10 = v4.ne(c::<u64, N>(0));
+        let t11 = (t10 & (v3.cast::<u64>() + c::<u64, N>(16)).gt(v4));
+        { let mut mt12: C<J<P0, P1>, N> = (mf & t11).at();
+            if mt12.any() {
+                res = res.set(mt12, c::<u32, N>(0));
+                let t13 = mt12;
+                mf = (mf & !t13).at();
+                mt12 = (mt12 & !t13).at();
+            }
+        }
+        if mf.any() {
+            let t14 = clif_t_ld((k & mf), v0, v3, c::<u32, N>(0), c::<u32, N>(4));
+            let t15 = clif_t_ld((k & mf), v0, v3, c::<u32, N>(4), c::<u32, N>(4));
+            let t16 = (t14.cast::<u32>().cast::<u64>() + t15.cast::<u32>().cast::<u64>());
+            v5 = v5.set(mf, t16);
+            let t17 = clif_t_ld((k & mf), v0, v3, c::<u32, N>(8), c::<u32, N>(4));
+            let t18 = t17.cast::<u32>().cast::<u64>();
+            v6 = v6.set(mf, t18);
+            let t19 = clif_t_ld((k & mf), v0, v3, c::<u32, N>(12), c::<u32, N>(4));
+            let t20 = t19.cast::<u32>().cast::<u64>();
+            v7 = v7.set(mf, t20);
+            let t21 = v4.ne(c::<u64, N>(0));
+            let t22 = (t21 & v5.ne(c::<u64, N>(0)));
+            let t23 = (t22 & v6.ne(c::<u64, N>(0)));
+            { let mut mt24: C<J<P0, P1>, N> = (mf & t23).at();
+                if mt24.any() {
+                    let t25 = (v4 >> c::<i32, N>(3).cast::<u64>());
+                    v8 = v8.set(mt24, t25);
+                    let t26 = v5.gt(v8);
+                    let t27 = (t26 | v6.gt(v8));
+                    { let mut mt28: C<J<P0, P1>, N> = (mt24 & t27).at();
+                        if mt28.any() {
+                            res = res.set(mt28, c::<u32, N>(0));
+                            let t29 = mt28;
+                            mf = (mf & !t29).at();
+                            mt24 = (mt24 & !t29).at();
+                            mt28 = (mt28 & !t29).at();
+                        }
+                    }
+                }
+            }
+            if mf.any() {
+                let t30 = ((c::<u64, N>(16) + ((c::<u64, N>(8) * v5) * v6)) + (c::<u64, N>(4) * v7));
+                v9 = v9.set(mf, t30);
+                let t31 = (v3.cast::<u64>() + ((v9 + c::<u64, N>(15)) & (!c::<u64, N>(15))));
+                v10 = v10.set(mf, t31);
+                let t32 = v4.ne(c::<u64, N>(0));
+                let t33 = (t32 & (v10 + c::<u64, N>(32)).gt(v4));
+                { let mut mt34: C<J<P0, P1>, N> = (mf & t33).at();
+                    if mt34.any() {
+                        res = res.set(mt34, c::<u32, N>(0));
+                        let t35 = mt34;
+                        mf = (mf & !t35).at();
+                        mt34 = (mt34 & !t35).at();
+                    }
+                }
+                if mf.any() {
+                    res = res.set(mf, v10.cast::<u32>());
+                    let t36 = mf;
+                    mf = (mf & !t36).at();
+                }
+            }
+        }
+    }
+    res
+}
+
+/// `ukl_aux_place_in` (ukl/reads/aux_index_tape.h).
+#[inline]
+pub unsafe fn ukl_aux_place_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, P5: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<usize, P3, N>, a4: V<u32, P4, N>, a5: V<u32, P5, N>) -> V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> {
+    let mut mf: C<J<P0, J<P1, P5>>, N> = every::<N>().at();
+    let mut res: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
+    let v0 = a0;
+    let v1 = a1;
+    let v2 = a2;
+    let v3 = a3;
+    let v4 = a4;
+    let v5 = a5;
+    let mut v6: V<u32, J<P0, J<P1, P5>>, N> = V(<J<P0, J<P1, P5>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u64, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v8: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v10: V<u32, J<P0, J<P1, P5>>, N> = V(<J<P0, J<P1, P5>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v11: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = clif_tape_parent(k, v0, v1, v2, v5);
+    let t2 = t1;
+    v6 = t2.at();
+    let t3 = v6.eq(c::<u32, N>(4294967295));
+    { let mut mt4: C<J<P0, J<P1, P5>>, N> = (mf & t3).at();
+        if mt4.any() {
+            res = res.set(mt4, c::<u32, N>(0));
+            let t5 = mt4;
+            mf = (mf & !t5).at();
+            mt4 = (mt4 & !t5).at();
+        }
+    }
+    if mf.any() {
+        let t6 = ukl_aux_eighth_at_or_before_in((k & mf), v3, v4, v6, v5);
+        let t7 = t6;
+        v7 = v7.set(mf, t7);
+        let t8 = (v6 + c::<u32, N>(1));
+        v8 = v8.set(mf, t8);
+        let t9 = c::<u32, N>(0);
+        v9 = v9.set(mf, t9);
+        let t10 = v7.cast::<u32>().ne(c::<u32, N>(4294967295));
+        { let mut mt11: C<J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = (mf & t10).at();
+            if mt11.any() {
+                let t12 = v7.cast::<u32>();
+                v8 = v8.set(mt11, t12);
+                let t13 = ((v7 >> c::<i32, N>(32).cast::<u64>()).cast::<u32>() * c::<u32, N>(8));
+                v9 = v9.set(mt11, t13);
+            }
+        }
+        let t14 = c::<u32, N>(16).ne(c::<u32, N>(0));
+        let t15 = (t14 & c::<u32, N>(4).eq(c::<u32, N>(12)));
+        let t16 = ukl_min::<u32, _, _, _, N>((k & mf), v5, select(t15, c::<u32, N>(16), load::<u32, _, _, N>(((k & mf) & !t15), (v1 + ((c::<u32, N>(4) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))));
+        let t17 = t16;
+        v10 = v10.set(mf, t17);
+        { let mut mt18: C<J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = mf.at();
+            loop {
+                mt18 = (mt18 & v8.lt(v10)).at();
+                if !(k & mt18).any() { break; }
+                { let mut mt20: C<J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = mt18.at();
+                    let t21 = clif_tape_number((k & mt20), v0, v1, v2, v8);
+                    let t22 = ukl_aux_named_in((k & mt20), v3, v4, t21);
+                    let t23 = v9;
+                    v9 = v9.set(mt20, (v9 + t22));
+                    let t24 = clif_tape_end_of((k & mt20), v0, v1, v2, v8);
+                    let t25 = t24;
+                    v11 = v11.set(mt20, t25);
+                    let t26 = v11.le(v8);
+                    { let mut mt27: C<J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = (mt20 & t26).at();
+                        if mt27.any() {
+                            let t28 = mt27;
+                            mt18 = (mt18 & !t28).at();
+                            mt20 = (mt20 & !t28).at();
+                            mt27 = (mt27 & !t28).at();
+                        }
+                    }
+                    if mt20.any() {
+                        let t29 = v11;
+                        v8 = v8.set(mt20, t29);
+                    }
+                }
+            }
+        }
+        if mf.any() {
+            res = res.set(mf, v9);
+            let t30 = mf;
+            mf = (mf & !t30).at();
+        }
     }
     res
 }
@@ -16586,22 +17756,44 @@ pub unsafe fn ukl_aux_in_home<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
 /// `ukl_aux_place` (ukl/reads/aux_index_tape.h).
 #[inline]
 pub unsafe fn ukl_aux_place<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<usize, P3, N>, a4: V<u32, P4, N>) -> V<u32, J<P0, J<P1, J<P3, P4>>>, N> {
-    let mut mf: C<J<P0, J<P1, P4>>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
     let v4 = a4;
-    let mut v5: V<u32, J<P0, J<P1, P4>>, N> = V(<J<P0, J<P1, P4>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v7: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v8: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = clif_tape_parent(k, v0, v1, v2, v4);
+    let t1 = ukl_aux_place_in(k, v0, v1, v2, v3, c::<u32, N>(4294967295), v4);
+    res = t1.at();
+    let t2 = mf;
+    mf = (mf & !t2).at();
+    res
+}
+
+/// `ukl_aux_place_past_comments_in` (ukl/reads/aux_index_tape.h).
+#[inline]
+pub unsafe fn ukl_aux_place_past_comments_in<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, P5: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<usize, P3, N>, a4: V<u32, P4, N>, a5: V<u32, P5, N>) -> V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> {
+    let mut mf: C<J<P0, J<P1, P5>>, N> = every::<N>().at();
+    let mut res: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
+    let v0 = a0;
+    let v1 = a1;
+    let v2 = a2;
+    let v3 = a3;
+    let v4 = a4;
+    let v5 = a5;
+    let mut v6: V<u32, J<P0, J<P1, P5>>, N> = V(<J<P0, J<P1, P5>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v8: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: V<u64, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v10: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v11: V<u32, J<P0, J<P1, P5>>, N> = V(<J<P0, J<P1, P5>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v12: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v13: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = clif_tape_parent(k, v0, v1, v2, v5);
     let t2 = t1;
-    v5 = t2.at();
-    let t3 = v5.eq(c::<u32, N>(4294967295));
-    { let mut mt4: C<J<P0, J<P1, P4>>, N> = (mf & t3).at();
+    v6 = t2.at();
+    let t3 = v6.eq(c::<u32, N>(4294967295));
+    { let mut mt4: C<J<P0, J<P1, P5>>, N> = (mf & t3).at();
         if mt4.any() {
             res = res.set(mt4, c::<u32, N>(0));
             let t5 = mt4;
@@ -16610,40 +17802,75 @@ pub unsafe fn ukl_aux_place<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
         }
     }
     if mf.any() {
-        let t6 = ukl_aux_eighth_at_or_before((k & mf), v3, v5, v4);
-        let t7 = t6;
-        v6 = v6.set(mf, t7);
-        let t8 = (v5 + c::<u32, N>(1));
-        v7 = v7.set(mf, t8);
-        let t9 = c::<u32, N>(0);
-        v8 = v8.set(mf, t9);
-        let t10 = v6.cast::<u32>().ne(c::<u32, N>(4294967295));
-        { let mut mt11: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t10).at();
-            if mt11.any() {
-                let t12 = v6.cast::<u32>();
-                v7 = v7.set(mt11, t12);
-                let t13 = ((v6 >> c::<i32, N>(32).cast::<u64>()).cast::<u32>() * c::<u32, N>(8));
-                v8 = v8.set(mt11, t13);
-            }
-        }
-        { let mut mt14: C<J<P0, J<P1, J<P3, P4>>>, N> = mf.at();
-            loop {
-                mt14 = (mt14 & v7.ne(v4)).at();
-                if !(k & mt14).any() { break; }
-                { let mut mt16: C<J<P0, J<P1, J<P3, P4>>>, N> = mt14.at();
-                    let t17 = clif_tape_number((k & mt16), v0, v1, v2, v7);
-                    let t18 = ukl_aux_named((k & mt16), v3, t17);
-                    let t19 = v8;
-                    v8 = v8.set(mt16, (v8 + t18));
-                    let t20 = clif_tape_end_of((k & mt16), v0, v1, v2, v7);
-                    let t21 = t20;
-                    v7 = v7.set(mt16, t21);
+        let t6 = (v6 + c::<u32, N>(1));
+        v7 = v7.set(mf, t6);
+        let t7 = c::<u32, N>(0);
+        v8 = v8.set(mf, t7);
+        let t8 = ukl_aux_entry_at_or_before_in((k & mf), v3, v4, v6, v5);
+        let t9 = t8;
+        v9 = v9.set(mf, t9);
+        let t10 = v9.cast::<u32>().ne(c::<u32, N>(4294967295));
+        let t11 = ukl_aux_section_in(((k & mf) & t10), v3, v4, c::<u32, N>(8));
+        let t12 = (t10 & t11.ne(c::<u32, N>(0)));
+        { let mut mt13: C<J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = (mf & t12).at();
+            if mt13.any() {
+                let t14 = ukl_aux_section_in((k & mt13), v3, v4, c::<u32, N>(4));
+                let t15 = t14;
+                v10 = v10.set(mt13, t15);
+                let t16 = v10.ne(c::<u32, N>(0));
+                { let mut mt17: C<J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = (mt13 & t16).at();
+                    if mt17.any() {
+                        let t18 = ukl_aux_pair_node((k & mt17), v3, v10, v9.cast::<u32>());
+                        let t19 = t18;
+                        v7 = v7.set(mt17, t19);
+                        let t20 = ukl_aux_comments_before_in((k & mt17), v3, v4, v9.cast::<u32>());
+                        let t21 = (((v9 >> c::<i32, N>(32).cast::<u64>()).cast::<u32>() * c::<u32, N>(8)) - t20);
+                        v8 = v8.set(mt17, t21);
+                    }
                 }
             }
         }
-        res = res.set(mf, v8);
-        let t22 = mf;
-        mf = (mf & !t22).at();
+        let t22 = c::<u32, N>(16).ne(c::<u32, N>(0));
+        let t23 = (t22 & c::<u32, N>(4).eq(c::<u32, N>(12)));
+        let t24 = ukl_min::<u32, _, _, _, N>((k & mf), v5, select(t23, c::<u32, N>(16), load::<u32, _, _, N>(((k & mf) & !t23), (v1 + ((c::<u32, N>(4) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))));
+        let t25 = t24;
+        v11 = v11.set(mf, t25);
+        { let mut mt26: C<J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = mf.at();
+            loop {
+                mt26 = (mt26 & v7.lt(v11)).at();
+                if !(k & mt26).any() { break; }
+                { let mut mt28: C<J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = mt26.at();
+                    let t29 = clif_tape_number((k & mt28), v0, v1, v2, v7);
+                    let t30 = t29;
+                    v12 = v12.set(mt28, t30);
+                    let t31 = ukl_aux_named_in((k & mt28), v3, v4, v12);
+                    let t32 = ukl_aux_comment_in((k & mt28), v3, v4, v12);
+                    let t33 = v8;
+                    v8 = v8.set(mt28, (v8 + (t31 & (t32 ^ c::<u32, N>(1)))));
+                    let t34 = clif_tape_end_of((k & mt28), v0, v1, v2, v7);
+                    let t35 = t34;
+                    v13 = v13.set(mt28, t35);
+                    let t36 = v13.le(v7);
+                    { let mut mt37: C<J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = (mt28 & t36).at();
+                        if mt37.any() {
+                            let t38 = mt37;
+                            mt26 = (mt26 & !t38).at();
+                            mt28 = (mt28 & !t38).at();
+                            mt37 = (mt37 & !t38).at();
+                        }
+                    }
+                    if mt28.any() {
+                        let t39 = v13;
+                        v7 = v7.set(mt28, t39);
+                    }
+                }
+            }
+        }
+        if mf.any() {
+            res = res.set(mf, v8);
+            let t40 = mf;
+            mf = (mf & !t40).at();
+        }
     }
     res
 }
@@ -16651,74 +17878,17 @@ pub unsafe fn ukl_aux_place<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
 /// `ukl_aux_place_past_comments` (ukl/reads/aux_index_tape.h).
 #[inline]
 pub unsafe fn ukl_aux_place_past_comments<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<usize, P3, N>, a4: V<u32, P4, N>) -> V<u32, J<P0, J<P1, J<P3, P4>>>, N> {
-    let mut mf: C<J<P0, J<P1, P4>>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
     let v4 = a4;
-    let mut v5: V<u32, J<P0, J<P1, P4>>, N> = V(<J<P0, J<P1, P4>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v7: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v8: V<u64, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v9: V<u32, J<P0, J<P1, J<P3, P4>>>, N> = V(<J<P0, J<P1, J<P3, P4>>> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = clif_tape_parent(k, v0, v1, v2, v4);
-    let t2 = t1;
-    v5 = t2.at();
-    let t3 = v5.eq(c::<u32, N>(4294967295));
-    { let mut mt4: C<J<P0, J<P1, P4>>, N> = (mf & t3).at();
-        if mt4.any() {
-            res = res.set(mt4, c::<u32, N>(0));
-            let t5 = mt4;
-            mf = (mf & !t5).at();
-            mt4 = (mt4 & !t5).at();
-        }
-    }
-    if mf.any() {
-        let t6 = (v5 + c::<u32, N>(1));
-        v6 = v6.set(mf, t6);
-        let t7 = c::<u32, N>(0);
-        v7 = v7.set(mf, t7);
-        let t8 = ukl_aux_entry_at_or_before((k & mf), v3, v5, v4);
-        let t9 = t8;
-        v8 = v8.set(mf, t9);
-        let t10 = v8.cast::<u32>().ne(c::<u32, N>(4294967295));
-        let t11 = ukl_aux_section(((k & mf) & t10), v3, c::<u32, N>(8));
-        let t12 = (t10 & t11.ne(c::<u32, N>(0)));
-        { let mut mt13: C<J<P0, J<P1, J<P3, P4>>>, N> = (mf & t12).at();
-            if mt13.any() {
-                let t14 = ukl_aux_section((k & mt13), v3, c::<u32, N>(4));
-                let t15 = ukl_aux_pair_node((k & mt13), v3, t14, v8.cast::<u32>());
-                let t16 = t15;
-                v6 = v6.set(mt13, t16);
-                let t17 = ukl_aux_comments_before((k & mt13), v3, v8.cast::<u32>());
-                let t18 = (((v8 >> c::<i32, N>(32).cast::<u64>()).cast::<u32>() * c::<u32, N>(8)) - t17);
-                v7 = v7.set(mt13, t18);
-            }
-        }
-        { let mut mt19: C<J<P0, J<P1, J<P3, P4>>>, N> = mf.at();
-            loop {
-                mt19 = (mt19 & v6.ne(v4)).at();
-                if !(k & mt19).any() { break; }
-                { let mut mt21: C<J<P0, J<P1, J<P3, P4>>>, N> = mt19.at();
-                    let t22 = clif_tape_number((k & mt21), v0, v1, v2, v6);
-                    let t23 = t22;
-                    v9 = v9.set(mt21, t23);
-                    let t24 = ukl_aux_named((k & mt21), v3, v9);
-                    let t25 = ukl_aux_comment((k & mt21), v3, v9);
-                    let t26 = v7;
-                    v7 = v7.set(mt21, (v7 + (t24 & (t25 ^ c::<u32, N>(1)))));
-                    let t27 = clif_tape_end_of((k & mt21), v0, v1, v2, v6);
-                    let t28 = t27;
-                    v6 = v6.set(mt21, t28);
-                }
-            }
-        }
-        res = res.set(mf, v7);
-        let t29 = mf;
-        mf = (mf & !t29).at();
-    }
+    let t1 = ukl_aux_place_past_comments_in(k, v0, v1, v2, v3, c::<u32, N>(4294967295), v4);
+    res = t1.at();
+    let t2 = mf;
+    mf = (mf & !t2).at();
     res
 }
 
@@ -16736,6 +17906,7 @@ pub unsafe fn ukl_aux_child<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
     let mut v6: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v7: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v8: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: V<u32, J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = V(<J<P0, J<P1, J<P3, J<P4, P5>>>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = clif_tape_end_of(k, v0, v1, v2, v4);
     let t2 = t1;
     v6 = t2.at();
@@ -16800,15 +17971,28 @@ pub unsafe fn ukl_aux_child<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
                     if mt14.any() {
                         let t23 = clif_tape_end_of((k & mt14), v0, v1, v2, v7);
                         let t24 = t23;
-                        v7 = v7.set(mt14, t24);
+                        v9 = v9.set(mt14, t24);
+                        let t25 = v9.le(v7);
+                        { let mut mt26: C<J<P0, J<P1, J<P3, J<P4, P5>>>>, N> = (mt14 & t25).at();
+                            if mt26.any() {
+                                let t27 = mt26;
+                                mt12 = (mt12 & !t27).at();
+                                mt14 = (mt14 & !t27).at();
+                                mt26 = (mt26 & !t27).at();
+                            }
+                        }
+                        if mt14.any() {
+                            let t28 = v9;
+                            v7 = v7.set(mt14, t28);
+                        }
                     }
                 }
             }
         }
         if mf.any() {
             res = res.set(mf, c::<u32, N>(4294967295));
-            let t25 = mf;
-            mf = (mf & !t25).at();
+            let t29 = mf;
+            mf = (mf & !t29).at();
         }
     }
     res
@@ -16817,16 +18001,20 @@ pub unsafe fn ukl_aux_child<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
 /// `clif_tape_place` (ukl/reads/aux_index_tape.h).
 #[inline]
 pub unsafe fn clif_tape_place<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) -> V<u32, J<P0, J<P1, P3>>, N> {
-    let mut mf: C<Pl<P1>, N> = every::<N>().at();
+    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
-    let t1 = c::<u32, N>(16).ne(c::<u32, N>(0));
-    let t2 = (t1 & c::<u32, N>(120).eq(c::<u32, N>(12)));
-    let t3 = select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + ((c::<u32, N>(120) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).eq(c::<u32, N>(0));
-    { let mut mt4: C<Pl<P1>, N> = (mf & t3).at();
+    let mut v4: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = ukl_aux_in_home(k, v0, v1, v2);
+    let t2 = t1;
+    v4 = t2.at();
+    let t3 = v4.eq(c::<u32, N>(0));
+    { let mut mt4: C<J<P0, P1>, N> = (mf & t3).at();
         if mt4.any() {
             res = res.set(mt4, c::<u32, N>(4294967295));
             let t5 = mt4;
@@ -16835,11 +18023,18 @@ pub unsafe fn clif_tape_place<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
         }
     }
     if mf.any() {
-        let t6 = ukl_aux_in_home((k & mf), v0, v1, v2);
-        let t7 = ukl_aux_place((k & mf), v0, v1, v2, (v0 + t6.cast::<usize>()), v3);
-        res = res.set(mf, t7);
-        let t8 = mf;
-        mf = (mf & !t8).at();
+        let t6 = c::<u32, N>(16).ne(c::<u32, N>(0));
+        let t7 = (t6 & c::<u32, N>(136).eq(c::<u32, N>(12)));
+        let t8 = select(t7, c::<u32, N>(16), load::<u32, _, _, N>(((k & mf) & !t7), (v1 + ((c::<u32, N>(136) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4)))));
+        v5 = v5.set(mf, t8);
+        let t9 = v5.eq(c::<u32, N>(0));
+        let t10 = v4.lt(v5);
+        let t11 = select(t9, c::<u32, N>(4294967295), select(t10, (v5 - v4), c::<u32, N>(0)));
+        v6 = v6.set(mf, t11);
+        let t12 = ukl_aux_place_in((k & mf), v0, v1, v2, (v0 + v4.cast::<usize>()), v6, v3);
+        res = res.set(mf, t12);
+        let t13 = mf;
+        mf = (mf & !t13).at();
     }
     res
 }
@@ -16914,16 +18109,20 @@ pub unsafe fn clif_f17_place<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shap
 /// `clif_tape_place_past_comments` (ukl/reads/aux_index_tape.h).
 #[inline]
 pub unsafe fn clif_tape_place_past_comments<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) -> V<u32, J<P0, J<P1, P3>>, N> {
-    let mut mf: C<Pl<P1>, N> = every::<N>().at();
+    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P3>>, N> = V(<J<P0, J<P1, P3>> as Shape>::one::<u32, N>(Default::default()));
     let v0 = a0;
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
-    let t1 = c::<u32, N>(16).ne(c::<u32, N>(0));
-    let t2 = (t1 & c::<u32, N>(120).eq(c::<u32, N>(12)));
-    let t3 = select(t2, c::<u32, N>(16), load::<u32, _, _, N>((k & !t2), (v1 + ((c::<u32, N>(120) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))))).eq(c::<u32, N>(0));
-    { let mut mt4: C<Pl<P1>, N> = (mf & t3).at();
+    let mut v4: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let t1 = ukl_aux_in_home(k, v0, v1, v2);
+    let t2 = t1;
+    v4 = t2.at();
+    let t3 = v4.eq(c::<u32, N>(0));
+    { let mut mt4: C<J<P0, P1>, N> = (mf & t3).at();
         if mt4.any() {
             res = res.set(mt4, c::<u32, N>(4294967295));
             let t5 = mt4;
@@ -16932,11 +18131,18 @@ pub unsafe fn clif_tape_place_past_comments<K: Shape, P0: Shape, P1: Shape, P2: 
         }
     }
     if mf.any() {
-        let t6 = ukl_aux_in_home((k & mf), v0, v1, v2);
-        let t7 = ukl_aux_place_past_comments((k & mf), v0, v1, v2, (v0 + t6.cast::<usize>()), v3);
-        res = res.set(mf, t7);
-        let t8 = mf;
-        mf = (mf & !t8).at();
+        let t6 = c::<u32, N>(16).ne(c::<u32, N>(0));
+        let t7 = (t6 & c::<u32, N>(136).eq(c::<u32, N>(12)));
+        let t8 = select(t7, c::<u32, N>(16), load::<u32, _, _, N>(((k & mf) & !t7), (v1 + ((c::<u32, N>(136) / c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4)))));
+        v5 = v5.set(mf, t8);
+        let t9 = v5.eq(c::<u32, N>(0));
+        let t10 = v4.lt(v5);
+        let t11 = select(t9, c::<u32, N>(4294967295), select(t10, (v5 - v4), c::<u32, N>(0)));
+        v6 = v6.set(mf, t11);
+        let t12 = ukl_aux_place_past_comments_in((k & mf), v0, v1, v2, (v0 + v4.cast::<usize>()), v6, v3);
+        res = res.set(mf, t12);
+        let t13 = mf;
+        mf = (mf & !t13).at();
     }
     res
 }
@@ -17001,51 +18207,102 @@ pub unsafe fn clif_codes_kind<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
     let mut v4: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v5: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
     let mut v6: V<u32, Pl<P3>, N> = V(<Pl<P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v7: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v8: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v9: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v10: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v11: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v8: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v10: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v11: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
     let mut v12: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v13: V<u32, Pl<P3>, N> = V(<Pl<P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v14: V<u32, Pl<P3>, N> = V(<Pl<P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v15: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v16: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v13: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v14: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v15: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v16: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v17: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v18: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v19: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v20: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v21: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v22: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v23: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v24: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v25: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v26: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v27: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v28: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<i32, N>(0).cast::<u32>();
     v4 = t1.at();
     let t2 = c::<i32, N>(0).cast::<u32>();
     v5 = t2.at();
     let t3 = c::<i32, N>(0).cast::<u32>();
     v6 = t3.at();
-    let t4 = v1;
-    v4 = t4.at();
-    let t5 = v2;
-    v5 = t5.at();
-    let t6 = v3;
-    v6 = t6.at();
-    let t7 = v5;
-    v7 = t7.at();
-    let t8 = (v7 * c::<u64, N>(8).cast::<u32>());
-    v8 = t8.at();
-    let t9 = (v4 + v8);
+    let t4 = c::<i32, N>(0).cast::<u32>();
+    v7 = t4.at();
+    let t5 = c::<i32, N>(0).cast::<u32>();
+    v8 = t5.at();
+    let t6 = v1;
+    v4 = t6.at();
+    let t7 = v2;
+    v5 = t7.at();
+    let t8 = v3;
+    v6 = t8.at();
+    let t9 = v5;
     v9 = t9.at();
-    let t10 = load::<u32, _, _, N>(k, (v0 + v9.cast::<usize>()));
+    let t10 = (v9 * c::<u64, N>(8).cast::<u32>());
     v10 = t10.at();
-    let t11 = v10;
+    let t11 = (v4 + v10);
     v11 = t11.at();
-    let t12 = (v4 + v11);
-    v12 = t12.at();
-    let t13 = v6;
-    v13 = t13.at();
-    let t14 = (v13 * c::<u64, N>(4).cast::<u32>());
-    v14 = t14.at();
-    let t15 = (v12 + v14);
-    v15 = t15.at();
-    let t16 = load::<u32, _, _, N>(k, (v0 + v15.cast::<usize>()));
-    v16 = t16.at();
-    res = v16.at();
-    let t17 = mf;
-    mf = (mf & !t17).at();
+    let t12 = load::<u32, _, _, N>(k, (v0 + v11.cast::<usize>()));
+    v7 = t12.at();
+    let t13 = load::<u32, _, _, N>(k, (v0 + (v11 + c::<u32, N>(4)).cast::<usize>()));
+    v12 = t13.at();
+    let t14 = v7.ne(c::<u64, N>(0).cast::<u32>()).int::<u8>();
+    v13 = t14.at();
+    let t15 = v12.ge(v7).int::<u8>();
+    v14 = t15.at();
+    let t16 = (v12 - v7);
+    v15 = t16.at();
+    let t17 = (v15 >> (c::<i32, N>(2).cast::<u32>() & c::<u32, N>(31)));
+    v16 = t17.at();
+    let t18 = v6.lt(v16).int::<u8>();
+    v17 = t18.at();
+    let t19 = (v13.cast::<i32>() & v14.cast::<i32>()).cast::<u8>();
+    v18 = t19.at();
+    let t20 = (v18.cast::<i32>() & v17.cast::<i32>()).cast::<u8>();
+    v19 = t20.at();
+    let t21 = v19.cast::<i32>().ne(c::<i32, N>(0));
+    { let mut mt22: C<J<P0, J<P1, J<P2, P3>>>, N> = (mf & t21).at();
+        if mt22.any() {
+            let t23 = v7;
+            v20 = v20.set(mt22, t23);
+            let t24 = (v4 + v20);
+            v21 = v21.set(mt22, t24);
+            let t25 = v6;
+            v22 = v22.set(mt22, t25);
+            let t26 = (v22 * c::<u64, N>(4).cast::<u32>());
+            v23 = v23.set(mt22, t26);
+            let t27 = (v21 + v23);
+            v24 = v24.set(mt22, t27);
+            let t28 = load::<u32, _, _, N>((k & mt22), (v0 + v24.cast::<usize>()));
+            v25 = v25.set(mt22, t28);
+            let t29 = v25;
+            v26 = v26.set(mt22, t29);
+            let t30 = v26;
+            v8 = v8.set(mt22, t30);
+        }
+    }
+    { let mut mt31: C<J<P0, J<P1, J<P2, P3>>>, N> = (mf & !t21).at();
+        if mt31.any() {
+            let t32 = c::<u64, N>(0).cast::<u32>();
+            v27 = v27.set(mt31, t32);
+            let t33 = v27;
+            v28 = v28.set(mt31, t33);
+            let t34 = v28;
+            v8 = v8.set(mt31, t34);
+        }
+    }
+    res = v8.at();
+    let t35 = mf;
+    mf = (mf & !t35).at();
     res
 }
 
@@ -17061,51 +18318,102 @@ pub unsafe fn clif_codes_field<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sh
     let mut v4: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v5: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
     let mut v6: V<u32, Pl<P3>, N> = V(<Pl<P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v7: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v8: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v9: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v10: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v11: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v8: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v10: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v11: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
     let mut v12: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v13: V<u32, Pl<P3>, N> = V(<Pl<P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v14: V<u32, Pl<P3>, N> = V(<Pl<P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v15: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v16: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v13: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v14: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v15: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v16: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v17: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v18: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v19: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v20: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v21: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v22: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v23: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v24: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v25: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v26: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v27: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v28: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<i32, N>(0).cast::<u32>();
     v4 = t1.at();
     let t2 = c::<i32, N>(0).cast::<u32>();
     v5 = t2.at();
     let t3 = c::<i32, N>(0).cast::<u32>();
     v6 = t3.at();
-    let t4 = v1;
-    v4 = t4.at();
-    let t5 = v2;
-    v5 = t5.at();
-    let t6 = v3;
-    v6 = t6.at();
-    let t7 = v5;
-    v7 = t7.at();
-    let t8 = (v7 * c::<u64, N>(8).cast::<u32>());
-    v8 = t8.at();
-    let t9 = (v4 + v8);
+    let t4 = c::<i32, N>(0).cast::<u32>();
+    v7 = t4.at();
+    let t5 = c::<i32, N>(0).cast::<u32>();
+    v8 = t5.at();
+    let t6 = v1;
+    v4 = t6.at();
+    let t7 = v2;
+    v5 = t7.at();
+    let t8 = v3;
+    v6 = t8.at();
+    let t9 = v5;
     v9 = t9.at();
-    let t10 = load::<u32, _, _, N>(k, (v0 + (v9 + c::<u32, N>(4)).cast::<usize>()));
+    let t10 = (v9 * c::<u64, N>(8).cast::<u32>());
     v10 = t10.at();
-    let t11 = v10;
+    let t11 = (v4 + v10);
     v11 = t11.at();
-    let t12 = (v4 + v11);
+    let t12 = load::<u32, _, _, N>(k, (v0 + v11.cast::<usize>()));
     v12 = t12.at();
-    let t13 = v6;
-    v13 = t13.at();
-    let t14 = (v13 * c::<u64, N>(4).cast::<u32>());
-    v14 = t14.at();
-    let t15 = (v12 + v14);
-    v15 = t15.at();
-    let t16 = load::<u32, _, _, N>(k, (v0 + v15.cast::<usize>()));
-    v16 = t16.at();
-    res = v16.at();
-    let t17 = mf;
-    mf = (mf & !t17).at();
+    let t13 = load::<u32, _, _, N>(k, (v0 + (v11 + c::<u32, N>(4)).cast::<usize>()));
+    v7 = t13.at();
+    let t14 = v12.ne(c::<u64, N>(0).cast::<u32>()).int::<u8>();
+    v13 = t14.at();
+    let t15 = v7.ge(v12).int::<u8>();
+    v14 = t15.at();
+    let t16 = (v7 - v12);
+    v15 = t16.at();
+    let t17 = (v15 >> (c::<i32, N>(2).cast::<u32>() & c::<u32, N>(31)));
+    v16 = t17.at();
+    let t18 = v6.lt(v16).int::<u8>();
+    v17 = t18.at();
+    let t19 = (v13.cast::<i32>() & v14.cast::<i32>()).cast::<u8>();
+    v18 = t19.at();
+    let t20 = (v18.cast::<i32>() & v17.cast::<i32>()).cast::<u8>();
+    v19 = t20.at();
+    let t21 = v19.cast::<i32>().ne(c::<i32, N>(0));
+    { let mut mt22: C<J<P0, J<P1, J<P2, P3>>>, N> = (mf & t21).at();
+        if mt22.any() {
+            let t23 = v7;
+            v20 = v20.set(mt22, t23);
+            let t24 = (v4 + v20);
+            v21 = v21.set(mt22, t24);
+            let t25 = v6;
+            v22 = v22.set(mt22, t25);
+            let t26 = (v22 * c::<u64, N>(4).cast::<u32>());
+            v23 = v23.set(mt22, t26);
+            let t27 = (v21 + v23);
+            v24 = v24.set(mt22, t27);
+            let t28 = load::<u32, _, _, N>((k & mt22), (v0 + v24.cast::<usize>()));
+            v25 = v25.set(mt22, t28);
+            let t29 = v25;
+            v26 = v26.set(mt22, t29);
+            let t30 = v26;
+            v8 = v8.set(mt22, t30);
+        }
+    }
+    { let mut mt31: C<J<P0, J<P1, J<P2, P3>>>, N> = (mf & !t21).at();
+        if mt31.any() {
+            let t32 = c::<u64, N>(0).cast::<u32>();
+            v27 = v27.set(mt31, t32);
+            let t33 = v27;
+            v28 = v28.set(mt31, t33);
+            let t34 = v28;
+            v8 = v8.set(mt31, t34);
+        }
+    }
+    res = v8.at();
+    let t35 = mf;
+    mf = (mf & !t35).at();
     res
 }
 
@@ -17925,139 +19233,146 @@ pub unsafe fn clif_lines_select<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: S
     let mut v6: V<u32, Pl<P3>, N> = V(<Pl<P3> as Shape>::one::<u32, N>(Default::default()));
     let mut v7: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v8: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v9: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v10: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v11: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v12: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v9: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v10: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v11: V<u32, Pl<P3>, N> = V(<Pl<P3> as Shape>::one::<u32, N>(Default::default()));
+    let mut v12: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v13: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v14: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v15: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v16: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v17: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v18: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v19: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v20: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v14: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v15: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v16: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v17: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v18: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v19: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v20: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v21: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v22: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v23: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v24: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v25: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v26: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v27: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v28: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v29: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v30: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v31: V<u32, Pl<P3>, N> = V(<Pl<P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v32: V<u32, Pl<P3>, N> = V(<Pl<P3> as Shape>::one::<u32, N>(Default::default()));
-    let mut v33: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v23: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v24: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v25: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v26: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v27: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v28: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v29: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v30: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v31: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v32: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v33: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v34: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v35: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v36: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v37: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v38: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v35: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v36: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v37: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v38: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
     let mut v39: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v40: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v41: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v42: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v42: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v43: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v44: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v44: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v45: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v46: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v47: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v48: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v49: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v50: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v51: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v52: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v53: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v54: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v55: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v56: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v57: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v58: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v48: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v49: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v50: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v51: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v52: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v53: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v54: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v55: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v56: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v57: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v58: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
     let mut v59: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v60: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v61: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v61: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v62: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v63: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v64: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v65: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v66: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v66: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
     let mut v67: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v68: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v69: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v68: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v69: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v70: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v71: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v72: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
-    let mut v73: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v72: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v73: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v74: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v75: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v76: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v76: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
     let mut v77: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v78: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v79: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v79: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v80: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v81: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v82: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
-    let mut v83: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v82: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v83: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v84: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v85: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v86: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v85: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v86: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
     let mut v87: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v88: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v89: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v90: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v90: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v91: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v92: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
-    let mut v93: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v92: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v93: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v94: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v95: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v96: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v95: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v96: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
     let mut v97: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v98: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v99: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v100: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v100: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v101: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v102: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
-    let mut v103: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v102: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v103: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v104: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v105: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v106: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v105: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v106: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
     let mut v107: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v108: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v109: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v110: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v110: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v111: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v112: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
-    let mut v113: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v112: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v113: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v114: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v115: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v116: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v115: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v116: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
     let mut v117: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v118: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v119: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v120: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v120: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v121: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v122: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
-    let mut v123: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v122: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v123: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v124: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v125: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v126: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v125: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v126: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
     let mut v127: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v128: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v129: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v130: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v130: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v131: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v132: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
-    let mut v133: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v132: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v133: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v134: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v135: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v136: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v136: V<u8, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u8, N>(Default::default()));
     let mut v137: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v138: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v139: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v140: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v141: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v142: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v143: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v144: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v145: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v146: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v147: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v148: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<i32, N>(0).cast::<u32>();
     v4 = t1.at();
     let t2 = c::<i32, N>(0).cast::<u32>();
@@ -18074,377 +19389,428 @@ pub unsafe fn clif_lines_select<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: S
     v10 = t7.at();
     let t8 = c::<i32, N>(0).cast::<u32>();
     v11 = t8.at();
-    let t9 = c::<i32, N>(0).cast::<u64>();
+    let t9 = c::<i32, N>(0).cast::<u32>();
     v12 = t9.at();
     let t10 = c::<i32, N>(0).cast::<u32>();
     v13 = t10.at();
-    let t11 = v1;
-    v4 = t11.at();
-    let t12 = v2;
-    v5 = t12.at();
-    let t13 = v3;
-    v6 = t13.at();
-    let t14 = c::<u64, N>(0).cast::<u32>();
-    v14 = t14.at();
-    let t15 = c::<u64, N>(8).cast::<u32>();
-    v15 = t15.at();
-    let t16 = v14;
-    v16 = t16.at();
-    let t17 = v15;
-    v17 = t17.at();
-    let t18 = (v4 + v16);
-    v18 = t18.at();
-    let t19 = (v18 + v17);
+    let t11 = c::<i32, N>(0).cast::<u32>();
+    v14 = t11.at();
+    let t12 = c::<i32, N>(0).cast::<u32>();
+    v15 = t12.at();
+    let t13 = c::<i32, N>(0).cast::<u32>();
+    v16 = t13.at();
+    let t14 = c::<i32, N>(0).cast::<u64>();
+    v17 = t14.at();
+    let t15 = c::<i32, N>(0).cast::<u32>();
+    v18 = t15.at();
+    let t16 = v1;
+    v4 = t16.at();
+    let t17 = v2;
+    v5 = t17.at();
+    let t18 = v3;
+    v6 = t18.at();
+    let t19 = c::<u64, N>(0).cast::<u32>();
     v19 = t19.at();
-    let t20 = ukl_ld_u32::<u32, _, _, _, N>(k, v0, v19);
-    let t21 = t20;
-    v20 = t21.at();
-    let t22 = c::<u64, N>(0).cast::<u32>();
-    v21 = t22.at();
-    let t23 = c::<u64, N>(12).cast::<u32>();
-    v22 = t23.at();
-    let t24 = v21;
-    v23 = t24.at();
-    let t25 = v22;
-    v24 = t25.at();
-    let t26 = (v4 + v23);
-    v25 = t26.at();
-    let t27 = (v25 + v24);
-    v26 = t27.at();
-    let t28 = ukl_ld_u32::<u32, _, _, _, N>(k, v0, v26);
-    let t29 = t28;
+    let t20 = c::<u64, N>(8).cast::<u32>();
+    v20 = t20.at();
+    let t21 = v19;
+    v21 = t21.at();
+    let t22 = v20;
+    v22 = t22.at();
+    let t23 = (v4 + v21);
+    v23 = t23.at();
+    let t24 = (v23 + v22);
+    v24 = t24.at();
+    let t25 = ukl_ld_u32::<u32, _, _, _, N>(k, v0, v24);
+    let t26 = t25;
+    v7 = t26.at();
+    let t27 = c::<u64, N>(0).cast::<u32>();
+    v25 = t27.at();
+    let t28 = c::<u64, N>(12).cast::<u32>();
+    v26 = t28.at();
+    let t29 = v25;
     v27 = t29.at();
-    let t30 = (v20 * c::<u64, N>(8).cast::<u32>());
+    let t30 = v26;
     v28 = t30.at();
-    let t31 = c::<u64, N>(0).cast::<u32>();
+    let t31 = (v4 + v27);
     v29 = t31.at();
-    let t32 = v5.ne(c::<i32, N>(0).cast::<u32>());
-    let t33 = select(t32, v28, v29);
-    v30 = t33.at();
-    let t34 = (v6 >> (c::<i32, N>(8).cast::<u32>() & c::<u32, N>(31)));
-    v31 = t34.at();
-    let t35 = (v31 * c::<u64, N>(8).cast::<u32>());
-    v32 = t35.at();
-    let t36 = (v30 + v32);
-    v33 = t36.at();
-    let t37 = c::<u64, N>(0).cast::<u32>();
-    v34 = t37.at();
-    let t38 = (v34 + v33);
-    v35 = t38.at();
-    let t39 = (v35 + c::<u64, N>(20).cast::<u32>());
-    v36 = t39.at();
-    let t40 = v36;
-    v37 = t40.at();
-    let t41 = v29;
-    v38 = t41.at();
-    let t42 = (v4 + v37);
-    v39 = t42.at();
-    let t43 = (v39 + v38);
-    v40 = t43.at();
-    let t44 = ukl_ld_u32::<u32, _, _, _, N>(k, v0, v40);
-    let t45 = t44;
-    v41 = t45.at();
-    let t46 = c::<u64, N>(4).cast::<u32>();
-    v42 = t46.at();
-    let t47 = v36;
-    v43 = t47.at();
-    let t48 = v42;
-    v44 = t48.at();
-    let t49 = (v4 + v43);
-    v45 = t49.at();
-    let t50 = (v45 + v44);
-    v46 = t50.at();
-    let t51 = ukl_ld_u32::<u32, _, _, _, N>(k, v0, v46);
-    let t52 = t51;
-    v47 = t52.at();
-    let t53 = (v20 + v27);
-    v48 = t53.at();
-    let t54 = (v48 * c::<u64, N>(8).cast::<u32>());
-    v49 = t54.at();
-    let t55 = c::<u64, N>(0).cast::<u32>();
-    v50 = t55.at();
-    let t56 = (v50 + v49);
-    v51 = t56.at();
-    let t57 = (v51 + c::<u64, N>(20).cast::<u32>());
-    v7 = t57.at();
-    let t58 = c::<u64, N>(0).cast::<u32>();
-    v52 = t58.at();
-    let t59 = c::<u64, N>(16).cast::<u32>();
-    v53 = t59.at();
-    let t60 = v52;
-    v54 = t60.at();
-    let t61 = v53;
-    v55 = t61.at();
-    let t62 = (v4 + v54);
-    v56 = t62.at();
-    let t63 = (v56 + v55);
-    v57 = t63.at();
-    let t64 = ukl_ld_u32::<u32, _, _, _, N>(k, v0, v57);
-    let t65 = t64;
-    v8 = t65.at();
-    let t66 = v41;
-    v58 = t66.at();
-    let t67 = v47;
-    v59 = t67.at();
-    let t68 = v58;
-    v9 = t68.at();
-    let t69 = v59;
-    v10 = t69.at();
-    let t70 = c::<u32, N>(0);
-    v60 = t70.at();
-    { let mut mt71: C<J<P0, J<P1, J<P2, P3>>>, N> = mf.at();
-        loop {
-            mt71 = (mt71 & c::<i32, N>(1).nz()).at();
-            if !(k & mt71).any() { break; }
-            { let mut mt73: C<J<P0, J<P1, J<P2, P3>>>, N> = mt71.at();
-                let t74 = v9.lt(v8).int::<u8>();
-                v61 = v61.set(mt73, t74);
-                let t75 = (v8 * c::<u64, N>(64).cast::<u32>());
-                v62 = v62.set(mt73, t75);
-                let t76 = v61.cast::<i32>().ne(c::<i32, N>(0));
-                { let mut mt77: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt73 & t76).at();
-                    if mt77.any() {
-                        let t78 = (v9 * c::<u64, N>(8).cast::<u32>());
-                        v63 = v63.set(mt77, t78);
-                        let t79 = v7;
-                        v64 = v64.set(mt77, t79);
-                        let t80 = v63;
-                        v65 = v65.set(mt77, t80);
-                        let t81 = (v4 + v64);
-                        v66 = v66.set(mt77, t81);
-                        let t82 = (v66 + v65);
-                        v67 = v67.set(mt77, t82);
-                        let t83 = ukl_ld_u64::<u32, _, _, _, N>((k & mt77), v0, v67);
-                        let t84 = t83;
-                        v68 = v68.set(mt77, t84);
-                        let t85 = (!v68);
-                        v69 = v69.set(mt77, t85);
-                        let t86 = v5.ne(c::<i32, N>(0).cast::<u32>());
-                        let t87 = select(t86, v68, v69);
-                        v12 = v12.set(mt77, t87);
-                        let t88 = ukl_popcount64((k & mt77), v12);
-                        let t89 = t88;
-                        v70 = v70.set(mt77, t89);
-                        let t90 = v70;
-                        v71 = v71.set(mt77, t90);
-                        let t91 = (v10 + v71);
-                        v13 = v13.set(mt77, t91);
-                        let t92 = v13.gt(v6).int::<u8>();
-                        v72 = v72.set(mt77, t92);
-                        let t93 = v72.cast::<i32>().ne(c::<i32, N>(0));
-                        { let mut mt94: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt77 & t93).at();
-                            if mt94.any() {
-                                let t95 = c::<u32, N>(1);
-                                v60 = v60.set(mt94, t95);
-                                let t96 = mt94;
-                                mt71 = (mt71 & !t96).at();
-                                mt73 = (mt73 & !t96).at();
-                                mt77 = (mt77 & !t96).at();
-                                mt94 = (mt94 & !t96).at();
+    let t32 = (v29 + v28);
+    v30 = t32.at();
+    let t33 = ukl_ld_u32::<u32, _, _, _, N>(k, v0, v30);
+    let t34 = t33;
+    v8 = t34.at();
+    let t35 = c::<u64, N>(0).cast::<u32>();
+    v31 = t35.at();
+    let t36 = c::<u64, N>(16).cast::<u32>();
+    v32 = t36.at();
+    let t37 = v31;
+    v33 = t37.at();
+    let t38 = v32;
+    v34 = t38.at();
+    let t39 = (v4 + v33);
+    v35 = t39.at();
+    let t40 = (v35 + v34);
+    v36 = t40.at();
+    let t41 = ukl_ld_u32::<u32, _, _, _, N>(k, v0, v36);
+    let t42 = t41;
+    v9 = t42.at();
+    let t43 = (v9 * c::<u64, N>(64).cast::<u32>());
+    v10 = t43.at();
+    let t44 = (v6 >> (c::<i32, N>(8).cast::<u32>() & c::<u32, N>(31)));
+    v11 = t44.at();
+    let t45 = v5.ne(c::<i32, N>(0).cast::<u32>());
+    let t46 = select(t45, v8, v7);
+    v37 = t46.at();
+    let t47 = v11.lt(v37).int::<u8>();
+    v38 = t47.at();
+    let t48 = v38.cast::<i32>().ne(c::<i32, N>(0));
+    { let mut mt49: C<J<P0, J<P1, J<P2, P3>>>, N> = (mf & t48).at();
+        if mt49.any() {
+            let t50 = (v7 * c::<u64, N>(8).cast::<u32>());
+            v39 = v39.set(mt49, t50);
+            let t51 = c::<u64, N>(0).cast::<u32>();
+            v40 = v40.set(mt49, t51);
+            let t52 = v5.ne(c::<i32, N>(0).cast::<u32>());
+            let t53 = select(t52, v39, v40);
+            v41 = v41.set(mt49, t53);
+            let t54 = (v11 * c::<u64, N>(8).cast::<u32>());
+            v42 = v42.set(mt49, t54);
+            let t55 = (v41 + v42);
+            v43 = v43.set(mt49, t55);
+            let t56 = c::<u64, N>(0).cast::<u32>();
+            v44 = v44.set(mt49, t56);
+            let t57 = (v44 + v43);
+            v45 = v45.set(mt49, t57);
+            let t58 = (v45 + c::<u64, N>(20).cast::<u32>());
+            v46 = v46.set(mt49, t58);
+            let t59 = v46;
+            v47 = v47.set(mt49, t59);
+            let t60 = v40;
+            v48 = v48.set(mt49, t60);
+            let t61 = (v4 + v47);
+            v49 = v49.set(mt49, t61);
+            let t62 = (v49 + v48);
+            v50 = v50.set(mt49, t62);
+            let t63 = ukl_ld_u32::<u32, _, _, _, N>((k & mt49), v0, v50);
+            let t64 = t63;
+            v51 = v51.set(mt49, t64);
+            let t65 = c::<u64, N>(4).cast::<u32>();
+            v52 = v52.set(mt49, t65);
+            let t66 = v46;
+            v53 = v53.set(mt49, t66);
+            let t67 = v52;
+            v54 = v54.set(mt49, t67);
+            let t68 = (v4 + v53);
+            v55 = v55.set(mt49, t68);
+            let t69 = (v55 + v54);
+            v56 = v56.set(mt49, t69);
+            let t70 = ukl_ld_u32::<u32, _, _, _, N>((k & mt49), v0, v56);
+            let t71 = t70;
+            v57 = v57.set(mt49, t71);
+            let t72 = v57.le(v6).int::<u8>();
+            v58 = v58.set(mt49, t72);
+            let t73 = (v7 + v8);
+            v59 = v59.set(mt49, t73);
+            let t74 = (v59 * c::<u64, N>(8).cast::<u32>());
+            v60 = v60.set(mt49, t74);
+            let t75 = c::<u64, N>(0).cast::<u32>();
+            v61 = v61.set(mt49, t75);
+            let t76 = (v61 + v60);
+            v62 = v62.set(mt49, t76);
+            let t77 = (v62 + c::<u64, N>(20).cast::<u32>());
+            v13 = v13.set(mt49, t77);
+            let t78 = v58.cast::<i32>().ne(c::<i32, N>(0));
+            { let mut mt79: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt49 & t78).at();
+                if mt79.any() {
+                    let t80 = v51;
+                    v63 = v63.set(mt79, t80);
+                    let t81 = v57;
+                    v64 = v64.set(mt79, t81);
+                    let t82 = v63;
+                    v14 = v14.set(mt79, t82);
+                    let t83 = v64;
+                    v15 = v15.set(mt79, t83);
+                    let t84 = c::<u32, N>(0);
+                    v65 = v65.set(mt79, t84);
+                    { let mut mt85: C<J<P0, J<P1, J<P2, P3>>>, N> = mt79.at();
+                        loop {
+                            mt85 = (mt85 & c::<i32, N>(1).nz()).at();
+                            if !(k & mt85).any() { break; }
+                            { let mut mt87: C<J<P0, J<P1, J<P2, P3>>>, N> = mt85.at();
+                                let t88 = v14.lt(v9).int::<u8>();
+                                v66 = v66.set(mt87, t88);
+                                let t89 = v66.cast::<i32>().ne(c::<i32, N>(0));
+                                { let mut mt90: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt87 & t89).at();
+                                    if mt90.any() {
+                                        let t91 = (v14 * c::<u64, N>(8).cast::<u32>());
+                                        v67 = v67.set(mt90, t91);
+                                        let t92 = v13;
+                                        v68 = v68.set(mt90, t92);
+                                        let t93 = v67;
+                                        v69 = v69.set(mt90, t93);
+                                        let t94 = (v4 + v68);
+                                        v70 = v70.set(mt90, t94);
+                                        let t95 = (v70 + v69);
+                                        v71 = v71.set(mt90, t95);
+                                        let t96 = ukl_ld_u64::<u32, _, _, _, N>((k & mt90), v0, v71);
+                                        let t97 = t96;
+                                        v72 = v72.set(mt90, t97);
+                                        let t98 = (!v72);
+                                        v73 = v73.set(mt90, t98);
+                                        let t99 = v5.ne(c::<i32, N>(0).cast::<u32>());
+                                        let t100 = select(t99, v72, v73);
+                                        v17 = v17.set(mt90, t100);
+                                        let t101 = ukl_popcount64((k & mt90), v17);
+                                        let t102 = t101;
+                                        v74 = v74.set(mt90, t102);
+                                        let t103 = v74;
+                                        v75 = v75.set(mt90, t103);
+                                        let t104 = (v15 + v75);
+                                        v18 = v18.set(mt90, t104);
+                                        let t105 = v18.gt(v6).int::<u8>();
+                                        v76 = v76.set(mt90, t105);
+                                        let t106 = v76.cast::<i32>().ne(c::<i32, N>(0));
+                                        { let mut mt107: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt90 & t106).at();
+                                            if mt107.any() {
+                                                let t108 = c::<u32, N>(1);
+                                                v65 = v65.set(mt107, t108);
+                                                let t109 = mt107;
+                                                mt85 = (mt85 & !t109).at();
+                                                mt87 = (mt87 & !t109).at();
+                                                mt90 = (mt90 & !t109).at();
+                                                mt107 = (mt107 & !t109).at();
+                                            }
+                                        }
+                                        { let mut mt110: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt90 & !t106).at();
+                                            if mt110.any() {
+                                                let t111 = (v14 + c::<u64, N>(1).cast::<u32>());
+                                                v77 = v77.set(mt110, t111);
+                                                let t112 = v77;
+                                                v78 = v78.set(mt110, t112);
+                                                let t113 = v18;
+                                                v79 = v79.set(mt110, t113);
+                                                let t114 = v78;
+                                                v14 = v14.set(mt110, t114);
+                                                let t115 = v79;
+                                                v15 = v15.set(mt110, t115);
+                                                let t116 = mt110;
+                                                mt87 = (mt87 & !t116).at();
+                                                mt90 = (mt90 & !t116).at();
+                                                mt110 = (mt110 & !t116).at();
+                                            }
+                                        }
+                                    }
+                                }
+                                { let mut mt117: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt87 & !t89).at();
+                                    if mt117.any() {
+                                        let t118 = v10;
+                                        v80 = v80.set(mt117, t118);
+                                        let t119 = v80;
+                                        v16 = v16.set(mt117, t119);
+                                        let t120 = c::<u32, N>(0);
+                                        v65 = v65.set(mt117, t120);
+                                        let t121 = mt117;
+                                        mt85 = (mt85 & !t121).at();
+                                        mt87 = (mt87 & !t121).at();
+                                        mt117 = (mt117 & !t121).at();
+                                    }
+                                }
                             }
                         }
-                        { let mut mt97: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt77 & !t93).at();
-                            if mt97.any() {
-                                let t98 = (v9 + c::<u64, N>(1).cast::<u32>());
-                                v73 = v73.set(mt97, t98);
-                                let t99 = v73;
-                                v74 = v74.set(mt97, t99);
-                                let t100 = v13;
-                                v75 = v75.set(mt97, t100);
-                                let t101 = v74;
-                                v9 = v9.set(mt97, t101);
-                                let t102 = v75;
-                                v10 = v10.set(mt97, t102);
-                                let t103 = mt97;
-                                mt73 = (mt73 & !t103).at();
-                                mt77 = (mt77 & !t103).at();
-                                mt97 = (mt97 & !t103).at();
+                    }
+                    if mt79.any() {
+                        let t122 = v65.eq(c::<u32, N>(1));
+                        { let mut mt123: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt79 & t122).at();
+                            if mt123.any() {
+                                let t124 = (v6 - v15);
+                                v81 = v81.set(mt123, t124);
+                                let t125 = c::<u64, N>(0).cast::<u32>();
+                                v82 = v82.set(mt123, t125);
+                                let t126 = (v17 & c::<u64, N>(4294967295));
+                                v83 = v83.set(mt123, t126);
+                                let t127 = ukl_popcount64((k & mt123), v83);
+                                let t128 = t127;
+                                v84 = v84.set(mt123, t128);
+                                let t129 = v84;
+                                v85 = v85.set(mt123, t129);
+                                let t130 = v81.ge(v85).int::<u8>();
+                                v86 = v86.set(mt123, t130);
+                                let t131 = (v81 - v85);
+                                v87 = v87.set(mt123, t131);
+                                let t132 = v86.cast::<i32>().ne(c::<i32, N>(0));
+                                let t133 = select(t132, v87, v81);
+                                v88 = v88.set(mt123, t133);
+                                let t134 = (v17 >> (c::<i32, N>(32).cast::<u32>() & c::<u32, N>(63)).cast::<u64>());
+                                v89 = v89.set(mt123, t134);
+                                let t135 = v86.cast::<i32>().ne(c::<i32, N>(0));
+                                let t136 = select(t135, v89, v17);
+                                v90 = v90.set(mt123, t136);
+                                let t137 = (v82 + c::<u64, N>(32).cast::<u32>());
+                                v91 = v91.set(mt123, t137);
+                                let t138 = v86.cast::<i32>().ne(c::<i32, N>(0));
+                                let t139 = select(t138, v91, v82);
+                                v92 = v92.set(mt123, t139);
+                                let t140 = (v90 & c::<u64, N>(65535));
+                                v93 = v93.set(mt123, t140);
+                                let t141 = ukl_popcount64((k & mt123), v93);
+                                let t142 = t141;
+                                v94 = v94.set(mt123, t142);
+                                let t143 = v94;
+                                v95 = v95.set(mt123, t143);
+                                let t144 = v88.ge(v95).int::<u8>();
+                                v96 = v96.set(mt123, t144);
+                                let t145 = (v88 - v95);
+                                v97 = v97.set(mt123, t145);
+                                let t146 = v96.cast::<i32>().ne(c::<i32, N>(0));
+                                let t147 = select(t146, v97, v88);
+                                v98 = v98.set(mt123, t147);
+                                let t148 = (v90 >> (c::<i32, N>(16).cast::<u32>() & c::<u32, N>(63)).cast::<u64>());
+                                v99 = v99.set(mt123, t148);
+                                let t149 = v96.cast::<i32>().ne(c::<i32, N>(0));
+                                let t150 = select(t149, v99, v90);
+                                v100 = v100.set(mt123, t150);
+                                let t151 = (v92 + c::<u64, N>(16).cast::<u32>());
+                                v101 = v101.set(mt123, t151);
+                                let t152 = v96.cast::<i32>().ne(c::<i32, N>(0));
+                                let t153 = select(t152, v101, v92);
+                                v102 = v102.set(mt123, t153);
+                                let t154 = (v100 & c::<u64, N>(255));
+                                v103 = v103.set(mt123, t154);
+                                let t155 = ukl_popcount64((k & mt123), v103);
+                                let t156 = t155;
+                                v104 = v104.set(mt123, t156);
+                                let t157 = v104;
+                                v105 = v105.set(mt123, t157);
+                                let t158 = v98.ge(v105).int::<u8>();
+                                v106 = v106.set(mt123, t158);
+                                let t159 = (v98 - v105);
+                                v107 = v107.set(mt123, t159);
+                                let t160 = v106.cast::<i32>().ne(c::<i32, N>(0));
+                                let t161 = select(t160, v107, v98);
+                                v108 = v108.set(mt123, t161);
+                                let t162 = (v100 >> (c::<i32, N>(8).cast::<u32>() & c::<u32, N>(63)).cast::<u64>());
+                                v109 = v109.set(mt123, t162);
+                                let t163 = v106.cast::<i32>().ne(c::<i32, N>(0));
+                                let t164 = select(t163, v109, v100);
+                                v110 = v110.set(mt123, t164);
+                                let t165 = (v102 + c::<u64, N>(8).cast::<u32>());
+                                v111 = v111.set(mt123, t165);
+                                let t166 = v106.cast::<i32>().ne(c::<i32, N>(0));
+                                let t167 = select(t166, v111, v102);
+                                v112 = v112.set(mt123, t167);
+                                let t168 = (v110 & c::<u64, N>(15));
+                                v113 = v113.set(mt123, t168);
+                                let t169 = ukl_popcount64((k & mt123), v113);
+                                let t170 = t169;
+                                v114 = v114.set(mt123, t170);
+                                let t171 = v114;
+                                v115 = v115.set(mt123, t171);
+                                let t172 = v108.ge(v115).int::<u8>();
+                                v116 = v116.set(mt123, t172);
+                                let t173 = (v108 - v115);
+                                v117 = v117.set(mt123, t173);
+                                let t174 = v116.cast::<i32>().ne(c::<i32, N>(0));
+                                let t175 = select(t174, v117, v108);
+                                v118 = v118.set(mt123, t175);
+                                let t176 = (v110 >> (c::<i32, N>(4).cast::<u32>() & c::<u32, N>(63)).cast::<u64>());
+                                v119 = v119.set(mt123, t176);
+                                let t177 = v116.cast::<i32>().ne(c::<i32, N>(0));
+                                let t178 = select(t177, v119, v110);
+                                v120 = v120.set(mt123, t178);
+                                let t179 = (v112 + c::<u64, N>(4).cast::<u32>());
+                                v121 = v121.set(mt123, t179);
+                                let t180 = v116.cast::<i32>().ne(c::<i32, N>(0));
+                                let t181 = select(t180, v121, v112);
+                                v122 = v122.set(mt123, t181);
+                                let t182 = (v120 & c::<u64, N>(3));
+                                v123 = v123.set(mt123, t182);
+                                let t183 = ukl_popcount64((k & mt123), v123);
+                                let t184 = t183;
+                                v124 = v124.set(mt123, t184);
+                                let t185 = v124;
+                                v125 = v125.set(mt123, t185);
+                                let t186 = v118.ge(v125).int::<u8>();
+                                v126 = v126.set(mt123, t186);
+                                let t187 = (v118 - v125);
+                                v127 = v127.set(mt123, t187);
+                                let t188 = v126.cast::<i32>().ne(c::<i32, N>(0));
+                                let t189 = select(t188, v127, v118);
+                                v128 = v128.set(mt123, t189);
+                                let t190 = (v120 >> (c::<i32, N>(2).cast::<u32>() & c::<u32, N>(63)).cast::<u64>());
+                                v129 = v129.set(mt123, t190);
+                                let t191 = v126.cast::<i32>().ne(c::<i32, N>(0));
+                                let t192 = select(t191, v129, v120);
+                                v130 = v130.set(mt123, t192);
+                                let t193 = (v122 + c::<u64, N>(2).cast::<u32>());
+                                v131 = v131.set(mt123, t193);
+                                let t194 = v126.cast::<i32>().ne(c::<i32, N>(0));
+                                let t195 = select(t194, v131, v122);
+                                v132 = v132.set(mt123, t195);
+                                let t196 = (v130 & c::<u64, N>(1));
+                                v133 = v133.set(mt123, t196);
+                                let t197 = ukl_popcount64((k & mt123), v133);
+                                let t198 = t197;
+                                v134 = v134.set(mt123, t198);
+                                let t199 = v134;
+                                v135 = v135.set(mt123, t199);
+                                let t200 = v128.ge(v135).int::<u8>();
+                                v136 = v136.set(mt123, t200);
+                                let t201 = (v128 - v135);
+                                v137 = v137.set(mt123, t201);
+                                let t202 = v136.cast::<i32>().ne(c::<i32, N>(0));
+                                let t203 = select(t202, v137, v128);
+                                v138 = v138.set(mt123, t203);
+                                let t204 = (v130 >> c::<u32, N>(1).cast::<u64>()).cast::<u32>();
+                                v139 = v139.set(mt123, t204);
+                                let t205 = v136.cast::<i32>().ne(c::<i32, N>(0));
+                                let t206 = select(t205, v139, v130.cast::<u32>());
+                                v140 = v140.set(mt123, t206);
+                                let t207 = (v132 + c::<u64, N>(1).cast::<u32>());
+                                v141 = v141.set(mt123, t207);
+                                let t208 = v136.cast::<i32>().ne(c::<i32, N>(0));
+                                let t209 = select(t208, v141, v132);
+                                v142 = v142.set(mt123, t209);
+                                let t210 = (v14 * c::<u64, N>(64).cast::<u32>());
+                                v143 = v143.set(mt123, t210);
+                                let t211 = (v143 + v142);
+                                v144 = v144.set(mt123, t211);
+                                let t212 = v144;
+                                v145 = v145.set(mt123, t212);
+                                let t213 = v145;
+                                v16 = v16.set(mt123, t213);
                             }
                         }
                     }
                 }
-                { let mut mt104: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt73 & !t76).at();
-                    if mt104.any() {
-                        let t105 = v62;
-                        v76 = v76.set(mt104, t105);
-                        let t106 = v76;
-                        v11 = v11.set(mt104, t106);
-                        let t107 = c::<u32, N>(0);
-                        v60 = v60.set(mt104, t107);
-                        let t108 = mt104;
-                        mt71 = (mt71 & !t108).at();
-                        mt73 = (mt73 & !t108).at();
-                        mt104 = (mt104 & !t108).at();
-                    }
+            }
+            { let mut mt214: C<J<P0, J<P1, J<P2, P3>>>, N> = (mt49 & !t78).at();
+                if mt214.any() {
+                    let t215 = v10;
+                    v146 = v146.set(mt214, t215);
+                    let t216 = v146;
+                    v16 = v16.set(mt214, t216);
                 }
+            }
+            if mt49.any() {
+                let t217 = v16;
+                v147 = v147.set(mt49, t217);
+                let t218 = v147;
+                v12 = v12.set(mt49, t218);
             }
         }
     }
-    if mf.any() {
-        let t109 = v60.eq(c::<u32, N>(1));
-        { let mut mt110: C<J<P0, J<P1, J<P2, P3>>>, N> = (mf & t109).at();
-            if mt110.any() {
-                let t111 = (v6 - v10);
-                v77 = v77.set(mt110, t111);
-                let t112 = c::<u64, N>(0).cast::<u32>();
-                v78 = v78.set(mt110, t112);
-                let t113 = (v12 & c::<u64, N>(4294967295));
-                v79 = v79.set(mt110, t113);
-                let t114 = ukl_popcount64((k & mt110), v79);
-                let t115 = t114;
-                v80 = v80.set(mt110, t115);
-                let t116 = v80;
-                v81 = v81.set(mt110, t116);
-                let t117 = v77.ge(v81).int::<u8>();
-                v82 = v82.set(mt110, t117);
-                let t118 = (v77 - v81);
-                v83 = v83.set(mt110, t118);
-                let t119 = v82.cast::<i32>().ne(c::<i32, N>(0));
-                let t120 = select(t119, v83, v77);
-                v84 = v84.set(mt110, t120);
-                let t121 = (v12 >> (c::<i32, N>(32).cast::<u32>() & c::<u32, N>(63)).cast::<u64>());
-                v85 = v85.set(mt110, t121);
-                let t122 = v82.cast::<i32>().ne(c::<i32, N>(0));
-                let t123 = select(t122, v85, v12);
-                v86 = v86.set(mt110, t123);
-                let t124 = (v78 + c::<u64, N>(32).cast::<u32>());
-                v87 = v87.set(mt110, t124);
-                let t125 = v82.cast::<i32>().ne(c::<i32, N>(0));
-                let t126 = select(t125, v87, v78);
-                v88 = v88.set(mt110, t126);
-                let t127 = (v86 & c::<u64, N>(65535));
-                v89 = v89.set(mt110, t127);
-                let t128 = ukl_popcount64((k & mt110), v89);
-                let t129 = t128;
-                v90 = v90.set(mt110, t129);
-                let t130 = v90;
-                v91 = v91.set(mt110, t130);
-                let t131 = v84.ge(v91).int::<u8>();
-                v92 = v92.set(mt110, t131);
-                let t132 = (v84 - v91);
-                v93 = v93.set(mt110, t132);
-                let t133 = v92.cast::<i32>().ne(c::<i32, N>(0));
-                let t134 = select(t133, v93, v84);
-                v94 = v94.set(mt110, t134);
-                let t135 = (v86 >> (c::<i32, N>(16).cast::<u32>() & c::<u32, N>(63)).cast::<u64>());
-                v95 = v95.set(mt110, t135);
-                let t136 = v92.cast::<i32>().ne(c::<i32, N>(0));
-                let t137 = select(t136, v95, v86);
-                v96 = v96.set(mt110, t137);
-                let t138 = (v88 + c::<u64, N>(16).cast::<u32>());
-                v97 = v97.set(mt110, t138);
-                let t139 = v92.cast::<i32>().ne(c::<i32, N>(0));
-                let t140 = select(t139, v97, v88);
-                v98 = v98.set(mt110, t140);
-                let t141 = (v96 & c::<u64, N>(255));
-                v99 = v99.set(mt110, t141);
-                let t142 = ukl_popcount64((k & mt110), v99);
-                let t143 = t142;
-                v100 = v100.set(mt110, t143);
-                let t144 = v100;
-                v101 = v101.set(mt110, t144);
-                let t145 = v94.ge(v101).int::<u8>();
-                v102 = v102.set(mt110, t145);
-                let t146 = (v94 - v101);
-                v103 = v103.set(mt110, t146);
-                let t147 = v102.cast::<i32>().ne(c::<i32, N>(0));
-                let t148 = select(t147, v103, v94);
-                v104 = v104.set(mt110, t148);
-                let t149 = (v96 >> (c::<i32, N>(8).cast::<u32>() & c::<u32, N>(63)).cast::<u64>());
-                v105 = v105.set(mt110, t149);
-                let t150 = v102.cast::<i32>().ne(c::<i32, N>(0));
-                let t151 = select(t150, v105, v96);
-                v106 = v106.set(mt110, t151);
-                let t152 = (v98 + c::<u64, N>(8).cast::<u32>());
-                v107 = v107.set(mt110, t152);
-                let t153 = v102.cast::<i32>().ne(c::<i32, N>(0));
-                let t154 = select(t153, v107, v98);
-                v108 = v108.set(mt110, t154);
-                let t155 = (v106 & c::<u64, N>(15));
-                v109 = v109.set(mt110, t155);
-                let t156 = ukl_popcount64((k & mt110), v109);
-                let t157 = t156;
-                v110 = v110.set(mt110, t157);
-                let t158 = v110;
-                v111 = v111.set(mt110, t158);
-                let t159 = v104.ge(v111).int::<u8>();
-                v112 = v112.set(mt110, t159);
-                let t160 = (v104 - v111);
-                v113 = v113.set(mt110, t160);
-                let t161 = v112.cast::<i32>().ne(c::<i32, N>(0));
-                let t162 = select(t161, v113, v104);
-                v114 = v114.set(mt110, t162);
-                let t163 = (v106 >> (c::<i32, N>(4).cast::<u32>() & c::<u32, N>(63)).cast::<u64>());
-                v115 = v115.set(mt110, t163);
-                let t164 = v112.cast::<i32>().ne(c::<i32, N>(0));
-                let t165 = select(t164, v115, v106);
-                v116 = v116.set(mt110, t165);
-                let t166 = (v108 + c::<u64, N>(4).cast::<u32>());
-                v117 = v117.set(mt110, t166);
-                let t167 = v112.cast::<i32>().ne(c::<i32, N>(0));
-                let t168 = select(t167, v117, v108);
-                v118 = v118.set(mt110, t168);
-                let t169 = (v116 & c::<u64, N>(3));
-                v119 = v119.set(mt110, t169);
-                let t170 = ukl_popcount64((k & mt110), v119);
-                let t171 = t170;
-                v120 = v120.set(mt110, t171);
-                let t172 = v120;
-                v121 = v121.set(mt110, t172);
-                let t173 = v114.ge(v121).int::<u8>();
-                v122 = v122.set(mt110, t173);
-                let t174 = (v114 - v121);
-                v123 = v123.set(mt110, t174);
-                let t175 = v122.cast::<i32>().ne(c::<i32, N>(0));
-                let t176 = select(t175, v123, v114);
-                v124 = v124.set(mt110, t176);
-                let t177 = (v116 >> (c::<i32, N>(2).cast::<u32>() & c::<u32, N>(63)).cast::<u64>());
-                v125 = v125.set(mt110, t177);
-                let t178 = v122.cast::<i32>().ne(c::<i32, N>(0));
-                let t179 = select(t178, v125, v116);
-                v126 = v126.set(mt110, t179);
-                let t180 = (v118 + c::<u64, N>(2).cast::<u32>());
-                v127 = v127.set(mt110, t180);
-                let t181 = v122.cast::<i32>().ne(c::<i32, N>(0));
-                let t182 = select(t181, v127, v118);
-                v128 = v128.set(mt110, t182);
-                let t183 = (v126 & c::<u64, N>(1));
-                v129 = v129.set(mt110, t183);
-                let t184 = ukl_popcount64((k & mt110), v129);
-                let t185 = t184;
-                v130 = v130.set(mt110, t185);
-                let t186 = v130;
-                v131 = v131.set(mt110, t186);
-                let t187 = v124.ge(v131).int::<u8>();
-                v132 = v132.set(mt110, t187);
-                let t188 = (v124 - v131);
-                v133 = v133.set(mt110, t188);
-                let t189 = v132.cast::<i32>().ne(c::<i32, N>(0));
-                let t190 = select(t189, v133, v124);
-                v134 = v134.set(mt110, t190);
-                let t191 = (v126 >> c::<u32, N>(1).cast::<u64>()).cast::<u32>();
-                v135 = v135.set(mt110, t191);
-                let t192 = v132.cast::<i32>().ne(c::<i32, N>(0));
-                let t193 = select(t192, v135, v126.cast::<u32>());
-                v136 = v136.set(mt110, t193);
-                let t194 = (v128 + c::<u64, N>(1).cast::<u32>());
-                v137 = v137.set(mt110, t194);
-                let t195 = v132.cast::<i32>().ne(c::<i32, N>(0));
-                let t196 = select(t195, v137, v128);
-                v138 = v138.set(mt110, t196);
-                let t197 = (v9 * c::<u64, N>(64).cast::<u32>());
-                v139 = v139.set(mt110, t197);
-                let t198 = (v139 + v138);
-                v140 = v140.set(mt110, t198);
-                let t199 = v140;
-                v141 = v141.set(mt110, t199);
-                let t200 = v141;
-                v11 = v11.set(mt110, t200);
-            }
+    { let mut mt219: C<J<P0, J<P1, J<P2, P3>>>, N> = (mf & !t48).at();
+        if mt219.any() {
+            let t220 = v10;
+            v148 = v148.set(mt219, t220);
+            let t221 = v148;
+            v12 = v12.set(mt219, t221);
         }
-        res = v11.at();
-        let t201 = mf;
-        mf = (mf & !t201).at();
+    }
+    if mf.any() {
+        res = v12.at();
+        let t222 = mf;
+        mf = (mf & !t222).at();
     }
     res
 }
@@ -18459,56 +19825,56 @@ pub unsafe fn clif_lines_line<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
     let v2 = a2;
     let mut v3: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v4: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v6: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v7: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v8: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v9: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v10: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v8: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v10: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v11: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v12: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v13: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v14: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v14: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v15: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v16: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v17: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
-    let mut v18: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v18: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let mut v19: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v20: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v21: V<u8, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u8, N>(Default::default()));
-    let mut v22: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v23: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v24: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v25: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v26: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v27: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v28: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v29: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v20: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v21: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v22: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v23: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v24: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
+    let mut v25: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v26: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v27: V<u8, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u8, N>(Default::default()));
+    let mut v28: V<u8, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u8, N>(Default::default()));
+    let mut v29: V<u8, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u8, N>(Default::default()));
     let mut v30: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v31: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v32: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v33: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v34: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v33: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v34: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v35: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v36: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v36: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
     let mut v37: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v38: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v39: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v40: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v41: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v41: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
     let mut v42: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v43: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v44: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v45: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v45: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v46: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v47: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v48: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v48: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
     let mut v49: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v50: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v51: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v52: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v53: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v54: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v54: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
     let mut v55: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v56: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v57: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
@@ -18529,31 +19895,41 @@ pub unsafe fn clif_lines_line<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
     let mut v72: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v73: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v74: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v75: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v76: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v77: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v75: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v76: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v77: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v78: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v79: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v80: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v81: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v82: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v83: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v84: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v85: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v84: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v85: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
     let mut v86: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
     let mut v87: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v88: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v89: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v90: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v91: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v88: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v89: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v90: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v91: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v92: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v93: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v94: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v94: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
     let mut v95: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v96: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v97: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v98: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v99: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v96: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v97: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v98: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v99: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v100: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v101: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v102: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v103: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v104: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v105: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v106: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v107: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v108: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v109: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<i32, N>(0).cast::<u32>();
     v3 = t1.at();
     let t2 = c::<i32, N>(0).cast::<u32>();
@@ -18564,9 +19940,9 @@ pub unsafe fn clif_lines_line<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
     v6 = t4.at();
     let t5 = c::<i32, N>(0).cast::<u32>();
     v7 = t5.at();
-    let t6 = c::<i32, N>(0).cast::<u64>();
+    let t6 = c::<i32, N>(0).cast::<u32>();
     v8 = t6.at();
-    let t7 = c::<i32, N>(0).cast::<u32>();
+    let t7 = c::<i32, N>(0).cast::<u64>();
     v9 = t7.at();
     let t8 = c::<i32, N>(0).cast::<u32>();
     v10 = t8.at();
@@ -18576,294 +19952,320 @@ pub unsafe fn clif_lines_line<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
     v12 = t10.at();
     let t11 = c::<i32, N>(0).cast::<u32>();
     v13 = t11.at();
-    let t12 = v1;
-    v3 = t12.at();
-    let t13 = v2;
-    v4 = t13.at();
-    let t14 = c::<u64, N>(0).cast::<u32>();
-    v14 = t14.at();
+    let t12 = c::<i32, N>(0).cast::<u32>();
+    v14 = t12.at();
+    let t13 = v1;
+    v3 = t13.at();
+    let t14 = v2;
+    v4 = t14.at();
     let t15 = c::<u64, N>(0).cast::<u32>();
     v15 = t15.at();
-    let t16 = v14;
+    let t16 = c::<u64, N>(0).cast::<u32>();
     v16 = t16.at();
     let t17 = v15;
     v17 = t17.at();
-    let t18 = (v3 + v16);
+    let t18 = v16;
     v18 = t18.at();
-    let t19 = (v18 + v17);
+    let t19 = (v3 + v17);
     v19 = t19.at();
-    let t20 = ukl_ld_u32::<u32, _, _, _, N>(k, v0, v19);
-    let t21 = t20;
-    v20 = t21.at();
-    let t22 = v20.eq(c::<u64, N>(0).cast::<u32>()).int::<u8>();
-    v21 = t22.at();
-    let t23 = v21.cast::<i32>().ne(c::<i32, N>(0));
-    { let mut mt24: C<J<P0, P1>, N> = (mf & t23).at();
-        if mt24.any() {
-            let t25 = c::<u64, N>(0).cast::<u32>();
-            v22 = v22.set(mt24, t25);
-            let t26 = v22;
-            v23 = v23.set(mt24, t26);
-            let t27 = v23;
-            v5 = v5.set(mt24, t27);
+    let t20 = (v19 + v18);
+    v20 = t20.at();
+    let t21 = ukl_ld_u32::<u32, _, _, _, N>(k, v0, v20);
+    let t22 = t21;
+    v5 = t22.at();
+    let t23 = c::<u64, N>(0).cast::<u32>();
+    v21 = t23.at();
+    let t24 = c::<u64, N>(4).cast::<u32>();
+    v22 = t24.at();
+    let t25 = v21;
+    v23 = t25.at();
+    let t26 = v22;
+    v24 = t26.at();
+    let t27 = (v3 + v23);
+    v25 = t27.at();
+    let t28 = (v25 + v24);
+    v26 = t28.at();
+    let t29 = ukl_ld_u32::<u32, _, _, _, N>(k, v0, v26);
+    let t30 = t29;
+    v6 = t30.at();
+    let t31 = v5.eq(c::<u64, N>(0).cast::<u32>()).int::<u8>();
+    v27 = t31.at();
+    let t32 = v6.ge(c::<u64, N>(32).cast::<u32>()).int::<u8>();
+    v28 = t32.at();
+    let t33 = (v27.cast::<i32>() | v28.cast::<i32>()).cast::<u8>();
+    v29 = t33.at();
+    let t34 = v29.cast::<i32>().ne(c::<i32, N>(0));
+    { let mut mt35: C<J<P0, P1>, N> = (mf & t34).at();
+        if mt35.any() {
+            let t36 = c::<u64, N>(0).cast::<u32>();
+            v30 = v30.set(mt35, t36);
+            let t37 = v30;
+            v31 = v31.set(mt35, t37);
+            let t38 = v31;
+            v7 = v7.set(mt35, t38);
         }
     }
-    { let mut mt28: C<J<P0, P1>, N> = (mf & !t23).at();
-        if mt28.any() {
-            let t29 = c::<u64, N>(0).cast::<u32>();
-            v24 = v24.set(mt28, t29);
-            let t30 = c::<u64, N>(4).cast::<u32>();
-            v25 = v25.set(mt28, t30);
-            let t31 = v24;
-            v26 = v26.set(mt28, t31);
-            let t32 = v25;
-            v27 = v27.set(mt28, t32);
-            let t33 = (v3 + v26);
-            v28 = v28.set(mt28, t33);
-            let t34 = (v28 + v27);
-            v29 = v29.set(mt28, t34);
-            let t35 = ukl_ld_u32::<u32, _, _, _, N>((k & mt28), v0, v29);
-            let t36 = t35;
-            v6 = v6.set(mt28, t36);
-            let t37 = (v4 >> (v6 & c::<u32, N>(31)));
-            v7 = v7.set(mt28, t37);
-            let t38 = c::<u64, N>(1).cast::<u32>();
-            v30 = v30.set(mt28, t38);
-            let t39 = (v30 << (v6 & c::<u32, N>(31)));
-            v31 = v31.set(mt28, t39);
-            let t40 = (v31 + c::<u64, N>(18446744073709551615).cast::<u32>());
-            v32 = v32.set(mt28, t40);
-            let t41 = (v4 & v32);
-            v33 = v33.set(mt28, t41);
-            let t42 = v33.cast::<u64>();
-            v8 = v8.set(mt28, t42);
-            let t43 = c::<u64, N>(0).cast::<u32>();
-            v9 = v9.set(mt28, t43);
-            let t44 = v7.eq(c::<u64, N>(0).cast::<u32>()).int::<u8>();
-            v34 = v34.set(mt28, t44);
-            let t45 = v34.cast::<i32>().ne(c::<i32, N>(0));
-            { let mut mt46: C<J<P0, J<P1, P2>>, N> = (mt28 & t45).at();
-                if mt46.any() {
-                    let t47 = c::<u64, N>(0).cast::<u32>();
-                    v35 = v35.set(mt46, t47);
-                    let t48 = v35;
-                    v36 = v36.set(mt46, t48);
-                    let t49 = v36;
-                    v10 = v10.set(mt46, t49);
+    { let mut mt39: C<J<P0, P1>, N> = (mf & !t34).at();
+        if mt39.any() {
+            let t40 = (v4 >> (v6 & c::<u32, N>(31)));
+            v8 = v8.set(mt39, t40);
+            let t41 = c::<u64, N>(1).cast::<u32>();
+            v32 = v32.set(mt39, t41);
+            let t42 = (v32 << (v6 & c::<u32, N>(31)));
+            v33 = v33.set(mt39, t42);
+            let t43 = (v33 + c::<u64, N>(18446744073709551615).cast::<u32>());
+            v34 = v34.set(mt39, t43);
+            let t44 = (v4 & v34);
+            v35 = v35.set(mt39, t44);
+            let t45 = v35.cast::<u64>();
+            v9 = v9.set(mt39, t45);
+            let t46 = c::<u64, N>(0).cast::<u32>();
+            v10 = v10.set(mt39, t46);
+            let t47 = v8.eq(c::<u64, N>(0).cast::<u32>()).int::<u8>();
+            v36 = v36.set(mt39, t47);
+            let t48 = v36.cast::<i32>().ne(c::<i32, N>(0));
+            { let mut mt49: C<J<P0, J<P1, P2>>, N> = (mt39 & t48).at();
+                if mt49.any() {
+                    let t50 = c::<u64, N>(0).cast::<u32>();
+                    v37 = v37.set(mt49, t50);
+                    let t51 = v37;
+                    v38 = v38.set(mt49, t51);
+                    let t52 = v38;
+                    v11 = v11.set(mt49, t52);
                 }
             }
-            { let mut mt50: C<J<P0, J<P1, P2>>, N> = (mt28 & !t45).at();
-                if mt50.any() {
-                    let t51 = (v7 + c::<u64, N>(18446744073709551615).cast::<u32>());
-                    v37 = v37.set(mt50, t51);
-                    let t54: V<u32, J<P0, J<P1, P2>>, N>;
-                    if !((k & mt50)).any() {
-                        t54 = V::<u32, U, N>(Default::default()).at();
-                    } else if let Some(t52) = few((k & mt50), 2) {
+            { let mut mt53: C<J<P0, J<P1, P2>>, N> = (mt39 & !t48).at();
+                if mt53.any() {
+                    let t54 = (v8 + c::<u64, N>(18446744073709551615).cast::<u32>());
+                    v39 = v39.set(mt53, t54);
+                    let t57: V<u32, J<P0, J<P1, P2>>, N>;
+                    if !((k & mt53)).any() {
+                        t57 = V::<u32, U, N>(Default::default()).at();
+                    } else if let Some(t55) = few((k & mt53), 2) {
                         let (mut rr, mut first) = ([<u32 as Default>::default(); N], true);
-                        let mut t53 = t52;
-                        while t53 != 0 {
-                            let j = t53.trailing_zeros() as usize;
-                            t53 &= t53 - 1;
-                            put(&mut rr, &mut first, j, (clif_lines_select(every::<N>(), (v0).lane(j), (v1).lane(j), (v9).lane(j), (v37).lane(j))).lanes()[0]);
+                        let mut t56 = t55;
+                        while t56 != 0 {
+                            let j = t56.trailing_zeros() as usize;
+                            t56 &= t56 - 1;
+                            put(&mut rr, &mut first, j, (clif_lines_select(every::<N>(), (v0).lane(j), (v1).lane(j), (v10).lane(j), (v39).lane(j))).lanes()[0]);
                         }
-                        t54 = V::<u32, L, N>(rr).at();
+                        t57 = V::<u32, L, N>(rr).at();
                     } else {
-                        t54 = (clif_lines_select((k & mt50), v0, v1, v9, v37)).at();
+                        t57 = (clif_lines_select((k & mt53), v0, v1, v10, v39)).at();
                     }
-                    let t55 = t54;
-                    v38 = v38.set(mt50, t55);
-                    let t56 = (v38 - v37);
-                    v39 = v39.set(mt50, t56);
-                    let t57 = v39;
-                    v40 = v40.set(mt50, t57);
-                    let t58 = v40;
-                    v10 = v10.set(mt50, t58);
+                    let t58 = t57;
+                    v40 = v40.set(mt53, t58);
+                    let t59 = v40.gt(v39).int::<u8>();
+                    v41 = v41.set(mt53, t59);
+                    let t60 = (v40 - v39);
+                    v42 = v42.set(mt53, t60);
+                    let t61 = c::<u64, N>(0).cast::<u32>();
+                    v43 = v43.set(mt53, t61);
+                    let t62 = v41.cast::<i32>().ne(c::<i32, N>(0));
+                    let t63 = select(t62, v42, v43);
+                    v44 = v44.set(mt53, t63);
+                    let t64 = ukl_min::<u32, _, _, _, N>((k & mt53), v44, v5);
+                    let t65 = t64;
+                    v45 = v45.set(mt53, t65);
+                    let t66 = v45;
+                    v46 = v46.set(mt53, t66);
+                    let t67 = v46;
+                    v11 = v11.set(mt53, t67);
                 }
             }
-            let t61: V<u32, J<P0, J<P1, P2>>, N>;
-            if !((k & mt28)).any() {
-                t61 = V::<u32, U, N>(Default::default()).at();
-            } else if let Some(t59) = few((k & mt28), 2) {
+            let t70: V<u32, J<P0, J<P1, P2>>, N>;
+            if !((k & mt39)).any() {
+                t70 = V::<u32, U, N>(Default::default()).at();
+            } else if let Some(t68) = few((k & mt39), 2) {
                 let (mut rr, mut first) = ([<u32 as Default>::default(); N], true);
-                let mut t60 = t59;
-                while t60 != 0 {
-                    let j = t60.trailing_zeros() as usize;
-                    t60 &= t60 - 1;
-                    put(&mut rr, &mut first, j, (clif_lines_select(every::<N>(), (v0).lane(j), (v1).lane(j), (v9).lane(j), (v7).lane(j))).lanes()[0]);
+                let mut t69 = t68;
+                while t69 != 0 {
+                    let j = t69.trailing_zeros() as usize;
+                    t69 &= t69 - 1;
+                    put(&mut rr, &mut first, j, (clif_lines_select(every::<N>(), (v0).lane(j), (v1).lane(j), (v10).lane(j), (v8).lane(j))).lanes()[0]);
                 }
-                t61 = V::<u32, L, N>(rr).at();
+                t70 = V::<u32, L, N>(rr).at();
             } else {
-                t61 = (clif_lines_select((k & mt28), v0, v1, v9, v7)).at();
+                t70 = (clif_lines_select((k & mt39), v0, v1, v10, v8)).at();
             }
-            let t62 = t61;
-            v41 = v41.set(mt28, t62);
-            let t63 = (v41 - v7);
-            v42 = v42.set(mt28, t63);
-            let t64 = v10;
-            v43 = v43.set(mt28, t64);
-            let t65 = v42;
-            v44 = v44.set(mt28, t65);
-            let t66 = v43;
-            v11 = v11.set(mt28, t66);
-            let t67 = v44;
-            v12 = v12.set(mt28, t67);
-            { let mut mt68: C<J<P0, J<P1, P2>>, N> = mt28.at();
+            let t71 = t70;
+            v47 = v47.set(mt39, t71);
+            let t72 = v47.gt(v8).int::<u8>();
+            v48 = v48.set(mt39, t72);
+            let t73 = (v47 - v8);
+            v49 = v49.set(mt39, t73);
+            let t74 = v48.cast::<i32>().ne(c::<i32, N>(0));
+            let t75 = select(t74, v49, v10);
+            v50 = v50.set(mt39, t75);
+            let t76 = ukl_min::<u32, _, _, _, N>((k & mt39), v50, v5);
+            let t77 = t76;
+            v51 = v51.set(mt39, t77);
+            let t78 = v11;
+            v52 = v52.set(mt39, t78);
+            let t79 = v51;
+            v53 = v53.set(mt39, t79);
+            let t80 = v52;
+            v12 = v12.set(mt39, t80);
+            let t81 = v53;
+            v13 = v13.set(mt39, t81);
+            { let mut mt82: C<J<P0, J<P1, P2>>, N> = mt39.at();
                 loop {
-                    mt68 = (mt68 & c::<i32, N>(1).nz()).at();
-                    if !(k & mt68).any() { break; }
-                    { let mut mt70: C<J<P0, J<P1, P2>>, N> = mt68.at();
-                        let t71 = v11.lt(v12).int::<u8>();
-                        v45 = v45.set(mt70, t71);
-                        let t72 = v45.cast::<i32>().ne(c::<i32, N>(0));
-                        { let mut mt73: C<J<P0, J<P1, P2>>, N> = (mt70 & t72).at();
-                            if mt73.any() {
-                                let t74 = (v11 + v12);
-                                v46 = v46.set(mt73, t74);
-                                let t75 = (v46 >> (c::<i32, N>(1).cast::<u32>() & c::<u32, N>(31)));
-                                v47 = v47.set(mt73, t75);
-                                let t76 = c::<u64, N>(0).cast::<u32>();
-                                v48 = v48.set(mt73, t76);
-                                let t77 = c::<u64, N>(8).cast::<u32>();
-                                v49 = v49.set(mt73, t77);
-                                let t78 = v48;
-                                v50 = v50.set(mt73, t78);
-                                let t79 = v49;
-                                v51 = v51.set(mt73, t79);
-                                let t80 = (v3 + v50);
-                                v52 = v52.set(mt73, t80);
-                                let t81 = (v52 + v51);
-                                v53 = v53.set(mt73, t81);
-                                let t82 = ukl_ld_u32::<u32, _, _, _, N>((k & mt73), v0, v53);
-                                let t83 = t82;
-                                v54 = v54.set(mt73, t83);
-                                let t84 = c::<u64, N>(0).cast::<u32>();
-                                v55 = v55.set(mt73, t84);
-                                let t85 = c::<u64, N>(12).cast::<u32>();
-                                v56 = v56.set(mt73, t85);
-                                let t86 = v55;
-                                v57 = v57.set(mt73, t86);
-                                let t87 = v56;
-                                v58 = v58.set(mt73, t87);
-                                let t88 = (v3 + v57);
-                                v59 = v59.set(mt73, t88);
-                                let t89 = (v59 + v58);
-                                v60 = v60.set(mt73, t89);
-                                let t90 = ukl_ld_u32::<u32, _, _, _, N>((k & mt73), v0, v60);
-                                let t91 = t90;
-                                v61 = v61.set(mt73, t91);
-                                let t92 = c::<u64, N>(0).cast::<u32>();
-                                v62 = v62.set(mt73, t92);
-                                let t93 = c::<u64, N>(16).cast::<u32>();
-                                v63 = v63.set(mt73, t93);
-                                let t94 = v62;
-                                v64 = v64.set(mt73, t94);
-                                let t95 = v63;
-                                v65 = v65.set(mt73, t95);
-                                let t96 = (v3 + v64);
-                                v66 = v66.set(mt73, t96);
-                                let t97 = (v66 + v65);
-                                v67 = v67.set(mt73, t97);
-                                let t98 = ukl_ld_u32::<u32, _, _, _, N>((k & mt73), v0, v67);
-                                let t99 = t98;
-                                v68 = v68.set(mt73, t99);
-                                let t100 = (v54 + v61);
-                                v69 = v69.set(mt73, t100);
-                                let t101 = (v69 + v68);
-                                v70 = v70.set(mt73, t101);
-                                let t102 = (v70 * c::<u64, N>(8).cast::<u32>());
-                                v71 = v71.set(mt73, t102);
-                                let t103 = c::<u64, N>(0).cast::<u32>();
-                                v72 = v72.set(mt73, t103);
-                                let t104 = (v72 + v71);
-                                v73 = v73.set(mt73, t104);
-                                let t105 = (v73 + c::<u64, N>(20).cast::<u32>());
-                                v74 = v74.set(mt73, t105);
-                                let t106 = v47.cast::<u64>();
-                                v75 = v75.set(mt73, t106);
-                                let t107 = v6.cast::<u64>();
-                                v76 = v76.set(mt73, t107);
-                                let t108 = (v75 * v76);
-                                v77 = v77.set(mt73, t108);
-                                let t109 = (v77 >> c::<u32, N>(3).cast::<u64>()).cast::<u32>();
-                                v78 = v78.set(mt73, t109);
-                                let t110 = v78;
-                                v79 = v79.set(mt73, t110);
-                                let t111 = v74;
-                                v80 = v80.set(mt73, t111);
-                                let t112 = v79;
-                                v81 = v81.set(mt73, t112);
-                                let t113 = (v3 + v80);
-                                v82 = v82.set(mt73, t113);
-                                let t114 = (v82 + v81);
-                                v83 = v83.set(mt73, t114);
-                                let t115 = ukl_ld_u64::<u32, _, _, _, N>((k & mt73), v0, v83);
-                                let t116 = t115;
-                                v84 = v84.set(mt73, t116);
-                                let t117 = (v77.cast::<u32>() & c::<u64, N>(7).cast::<u32>());
-                                v85 = v85.set(mt73, t117);
-                                let t118 = (v84 >> (v85 & c::<u32, N>(63)).cast::<u64>());
-                                v86 = v86.set(mt73, t118);
-                                let t119 = c::<u64, N>(1);
-                                v87 = v87.set(mt73, t119);
-                                let t120 = (v87 << (v76.cast::<u32>() & c::<u32, N>(63)).cast::<u64>());
-                                v88 = v88.set(mt73, t120);
-                                let t121 = (v88 + c::<u64, N>(18446744073709551615));
-                                v89 = v89.set(mt73, t121);
-                                let t122 = (v86 & v89);
-                                v90 = v90.set(mt73, t122);
-                                let t123 = v90.lt(v8).int::<u8>();
-                                v91 = v91.set(mt73, t123);
-                                let t124 = (v47 + c::<u64, N>(1).cast::<u32>());
-                                v92 = v92.set(mt73, t124);
-                                let t125 = v91.cast::<i32>().ne(c::<i32, N>(0));
-                                let t126 = select(t125, v92, v11);
-                                v93 = v93.set(mt73, t126);
-                                let t127 = v91.cast::<i32>().ne(c::<i32, N>(0));
-                                let t128 = select(t127, v12, v47);
-                                v94 = v94.set(mt73, t128);
-                                let t129 = v93;
-                                v95 = v95.set(mt73, t129);
-                                let t130 = v94;
-                                v96 = v96.set(mt73, t130);
-                                let t131 = v95;
-                                v11 = v11.set(mt73, t131);
-                                let t132 = v96;
-                                v12 = v12.set(mt73, t132);
-                                let t133 = mt73;
-                                mt70 = (mt70 & !t133).at();
-                                mt73 = (mt73 & !t133).at();
+                    mt82 = (mt82 & c::<i32, N>(1).nz()).at();
+                    if !(k & mt82).any() { break; }
+                    { let mut mt84: C<J<P0, J<P1, P2>>, N> = mt82.at();
+                        let t85 = v12.lt(v13).int::<u8>();
+                        v54 = v54.set(mt84, t85);
+                        let t86 = v54.cast::<i32>().ne(c::<i32, N>(0));
+                        { let mut mt87: C<J<P0, J<P1, P2>>, N> = (mt84 & t86).at();
+                            if mt87.any() {
+                                let t88 = (v13 - v12);
+                                v55 = v55.set(mt87, t88);
+                                let t89 = (v55 >> (c::<i32, N>(1).cast::<u32>() & c::<u32, N>(31)));
+                                v56 = v56.set(mt87, t89);
+                                let t90 = (v12 + v56);
+                                v57 = v57.set(mt87, t90);
+                                let t91 = c::<u64, N>(0).cast::<u32>();
+                                v58 = v58.set(mt87, t91);
+                                let t92 = c::<u64, N>(8).cast::<u32>();
+                                v59 = v59.set(mt87, t92);
+                                let t93 = v58;
+                                v60 = v60.set(mt87, t93);
+                                let t94 = v59;
+                                v61 = v61.set(mt87, t94);
+                                let t95 = (v3 + v60);
+                                v62 = v62.set(mt87, t95);
+                                let t96 = (v62 + v61);
+                                v63 = v63.set(mt87, t96);
+                                let t97 = ukl_ld_u32::<u32, _, _, _, N>((k & mt87), v0, v63);
+                                let t98 = t97;
+                                v64 = v64.set(mt87, t98);
+                                let t99 = c::<u64, N>(0).cast::<u32>();
+                                v65 = v65.set(mt87, t99);
+                                let t100 = c::<u64, N>(12).cast::<u32>();
+                                v66 = v66.set(mt87, t100);
+                                let t101 = v65;
+                                v67 = v67.set(mt87, t101);
+                                let t102 = v66;
+                                v68 = v68.set(mt87, t102);
+                                let t103 = (v3 + v67);
+                                v69 = v69.set(mt87, t103);
+                                let t104 = (v69 + v68);
+                                v70 = v70.set(mt87, t104);
+                                let t105 = ukl_ld_u32::<u32, _, _, _, N>((k & mt87), v0, v70);
+                                let t106 = t105;
+                                v71 = v71.set(mt87, t106);
+                                let t107 = c::<u64, N>(0).cast::<u32>();
+                                v72 = v72.set(mt87, t107);
+                                let t108 = c::<u64, N>(16).cast::<u32>();
+                                v73 = v73.set(mt87, t108);
+                                let t109 = v72;
+                                v74 = v74.set(mt87, t109);
+                                let t110 = v73;
+                                v75 = v75.set(mt87, t110);
+                                let t111 = (v3 + v74);
+                                v76 = v76.set(mt87, t111);
+                                let t112 = (v76 + v75);
+                                v77 = v77.set(mt87, t112);
+                                let t113 = ukl_ld_u32::<u32, _, _, _, N>((k & mt87), v0, v77);
+                                let t114 = t113;
+                                v78 = v78.set(mt87, t114);
+                                let t115 = (v64 + v71);
+                                v79 = v79.set(mt87, t115);
+                                let t116 = (v79 + v78);
+                                v80 = v80.set(mt87, t116);
+                                let t117 = (v80 * c::<u64, N>(8).cast::<u32>());
+                                v81 = v81.set(mt87, t117);
+                                let t118 = c::<u64, N>(0).cast::<u32>();
+                                v82 = v82.set(mt87, t118);
+                                let t119 = (v82 + v81);
+                                v83 = v83.set(mt87, t119);
+                                let t120 = (v83 + c::<u64, N>(20).cast::<u32>());
+                                v84 = v84.set(mt87, t120);
+                                let t121 = v57.cast::<u64>();
+                                v85 = v85.set(mt87, t121);
+                                let t122 = v6.cast::<u64>();
+                                v86 = v86.set(mt87, t122);
+                                let t123 = (v85 * v86);
+                                v87 = v87.set(mt87, t123);
+                                let t124 = (v87 >> c::<u32, N>(3).cast::<u64>()).cast::<u32>();
+                                v88 = v88.set(mt87, t124);
+                                let t125 = v88;
+                                v89 = v89.set(mt87, t125);
+                                let t126 = v84;
+                                v90 = v90.set(mt87, t126);
+                                let t127 = v89;
+                                v91 = v91.set(mt87, t127);
+                                let t128 = (v3 + v90);
+                                v92 = v92.set(mt87, t128);
+                                let t129 = (v92 + v91);
+                                v93 = v93.set(mt87, t129);
+                                let t130 = ukl_ld_u64::<u32, _, _, _, N>((k & mt87), v0, v93);
+                                let t131 = t130;
+                                v94 = v94.set(mt87, t131);
+                                let t132 = (v87.cast::<u32>() & c::<u64, N>(7).cast::<u32>());
+                                v95 = v95.set(mt87, t132);
+                                let t133 = (v94 >> (v95 & c::<u32, N>(63)).cast::<u64>());
+                                v96 = v96.set(mt87, t133);
+                                let t134 = c::<u64, N>(1);
+                                v97 = v97.set(mt87, t134);
+                                let t135 = (v97 << (v86.cast::<u32>() & c::<u32, N>(63)).cast::<u64>());
+                                v98 = v98.set(mt87, t135);
+                                let t136 = (v98 + c::<u64, N>(18446744073709551615));
+                                v99 = v99.set(mt87, t136);
+                                let t137 = (v96 & v99);
+                                v100 = v100.set(mt87, t137);
+                                let t138 = v100.lt(v9).int::<u8>();
+                                v101 = v101.set(mt87, t138);
+                                let t139 = (v57 + c::<u64, N>(1).cast::<u32>());
+                                v102 = v102.set(mt87, t139);
+                                let t140 = v101.cast::<i32>().ne(c::<i32, N>(0));
+                                let t141 = select(t140, v102, v12);
+                                v103 = v103.set(mt87, t141);
+                                let t142 = v101.cast::<i32>().ne(c::<i32, N>(0));
+                                let t143 = select(t142, v13, v57);
+                                v104 = v104.set(mt87, t143);
+                                let t144 = v103;
+                                v105 = v105.set(mt87, t144);
+                                let t145 = v104;
+                                v106 = v106.set(mt87, t145);
+                                let t146 = v105;
+                                v12 = v12.set(mt87, t146);
+                                let t147 = v106;
+                                v13 = v13.set(mt87, t147);
+                                let t148 = mt87;
+                                mt84 = (mt84 & !t148).at();
+                                mt87 = (mt87 & !t148).at();
                             }
                         }
-                        { let mut mt134: C<J<P0, J<P1, P2>>, N> = (mt70 & !t72).at();
-                            if mt134.any() {
-                                let t135 = v11;
-                                v97 = v97.set(mt134, t135);
-                                let t136 = v97;
-                                v13 = v13.set(mt134, t136);
-                                let t137 = mt134;
-                                mt68 = (mt68 & !t137).at();
-                                mt70 = (mt70 & !t137).at();
-                                mt134 = (mt134 & !t137).at();
+                        { let mut mt149: C<J<P0, J<P1, P2>>, N> = (mt84 & !t86).at();
+                            if mt149.any() {
+                                let t150 = v12;
+                                v107 = v107.set(mt149, t150);
+                                let t151 = v107;
+                                v14 = v14.set(mt149, t151);
+                                let t152 = mt149;
+                                mt82 = (mt82 & !t152).at();
+                                mt84 = (mt84 & !t152).at();
+                                mt149 = (mt149 & !t152).at();
                             }
                         }
                     }
                 }
             }
-            if mt28.any() {
-                let t138 = v13;
-                v98 = v98.set(mt28, t138);
-                let t139 = v98;
-                v5 = v5.set(mt28, t139);
+            if mt39.any() {
+                let t153 = v14;
+                v108 = v108.set(mt39, t153);
+                let t154 = v108;
+                v7 = v7.set(mt39, t154);
             }
         }
     }
     if mf.any() {
-        let t140 = (v5 + c::<u64, N>(1).cast::<u32>());
-        v99 = t140.at();
-        res = v99.at();
-        let t141 = mf;
-        mf = (mf & !t141).at();
+        let t155 = (v7 + c::<u64, N>(1).cast::<u32>());
+        v109 = t155.at();
+        res = v109.at();
+        let t156 = mf;
+        mf = (mf & !t156).at();
     }
     res
 }
@@ -18879,239 +20281,307 @@ pub unsafe fn clif_lines_start<K: Shape, P0: Shape, P1: Shape, P2: Shape, const 
     let mut v3: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v4: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
     let mut v5: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u8, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u8, N>(Default::default()));
-    let mut v7: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v8: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v8: V<u8, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u8, N>(Default::default()));
     let mut v9: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
     let mut v10: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v11: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v12: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v11: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v12: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
     let mut v13: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
     let mut v14: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v15: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v16: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v17: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v18: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v19: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v20: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v15: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v16: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v17: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v18: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v19: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v20: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
     let mut v21: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v22: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v23: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v24: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v25: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v26: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v22: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v23: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v24: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v25: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v26: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
     let mut v27: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v28: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v29: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v30: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v31: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v32: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v33: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v28: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v29: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v30: V<u8, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u8, N>(Default::default()));
+    let mut v31: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v32: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v33: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v34: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v35: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v36: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v37: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v38: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v39: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
-    let mut v40: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v35: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v36: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v37: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v38: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v39: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v40: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v41: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v42: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v43: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v44: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v45: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v45: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v46: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v47: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v48: V<u64, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u64, N>(Default::default()));
-    let mut v49: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
-    let mut v50: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v48: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v49: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v50: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v51: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v52: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v53: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v54: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v55: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v56: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v57: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v57: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v58: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v59: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v60: V<u32, Pl<P2>, N> = V(<Pl<P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v60: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v61: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v62: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v63: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v64: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v62: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v63: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v64: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
     let mut v65: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v66: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v67: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v68: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v69: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v70: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v71: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
+    let mut v72: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v73: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v74: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v75: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v76: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v77: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v78: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v79: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v80: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v81: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v82: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v83: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v84: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<i32, N>(0).cast::<u32>();
     v3 = t1.at();
     let t2 = c::<i32, N>(0).cast::<u32>();
     v4 = t2.at();
     let t3 = c::<i32, N>(0).cast::<u32>();
     v5 = t3.at();
-    let t4 = v1;
-    v3 = t4.at();
-    let t5 = v2;
-    v4 = t5.at();
-    let t6 = v4.eq(c::<u64, N>(0).cast::<u32>()).int::<u8>();
-    v6 = t6.at();
-    let t7 = v6.cast::<i32>().ne(c::<i32, N>(0));
-    { let mut mt8: C<Pl<P2>, N> = (mf & t7).at();
-        if mt8.any() {
-            let t9 = c::<u64, N>(0).cast::<u32>();
-            v7 = v7.set(mt8, t9);
-            let t10 = v7;
-            v8 = v8.set(mt8, t10);
-            let t11 = v8;
-            v5 = v5.set(mt8, t11);
+    let t4 = c::<i32, N>(0).cast::<u32>();
+    v6 = t4.at();
+    let t5 = c::<i32, N>(0).cast::<u32>();
+    v7 = t5.at();
+    let t6 = v1;
+    v3 = t6.at();
+    let t7 = v2;
+    v4 = t7.at();
+    let t8 = v4.eq(c::<u64, N>(0).cast::<u32>()).int::<u8>();
+    v8 = t8.at();
+    let t9 = v8.cast::<i32>().ne(c::<i32, N>(0));
+    { let mut mt10: C<Pl<P2>, N> = (mf & t9).at();
+        if mt10.any() {
+            let t11 = c::<u64, N>(0).cast::<u32>();
+            v9 = v9.set(mt10, t11);
+            let t12 = v9;
+            v10 = v10.set(mt10, t12);
+            let t13 = v10;
+            v5 = v5.set(mt10, t13);
         }
     }
-    { let mut mt12: C<Pl<P2>, N> = (mf & !t7).at();
-        if mt12.any() {
-            let t13 = (v4 + c::<u64, N>(18446744073709551615).cast::<u32>());
-            v9 = v9.set(mt12, t13);
-            let t14 = c::<u64, N>(1).cast::<u32>();
-            v10 = v10.set(mt12, t14);
-            let t17: V<u32, J<P0, J<P1, P2>>, N>;
-            if !((k & mt12)).any() {
-                t17 = V::<u32, U, N>(Default::default()).at();
-            } else if let Some(t15) = few((k & mt12), 2) {
-                let (mut rr, mut first) = ([<u32 as Default>::default(); N], true);
-                let mut t16 = t15;
-                while t16 != 0 {
-                    let j = t16.trailing_zeros() as usize;
-                    t16 &= t16 - 1;
-                    put(&mut rr, &mut first, j, (clif_lines_select(every::<N>(), (v0).lane(j), (v1).lane(j), (v10).lane(j), (v9).lane(j))).lanes()[0]);
+    { let mut mt14: C<Pl<P2>, N> = (mf & !t9).at();
+        if mt14.any() {
+            let t15 = c::<u64, N>(0).cast::<u32>();
+            v11 = v11.set(mt14, t15);
+            let t16 = c::<u64, N>(0).cast::<u32>();
+            v12 = v12.set(mt14, t16);
+            let t17 = v11;
+            v13 = v13.set(mt14, t17);
+            let t18 = v12;
+            v14 = v14.set(mt14, t18);
+            let t19 = (v3 + v13);
+            v15 = v15.set(mt14, t19);
+            let t20 = (v15 + v14);
+            v16 = v16.set(mt14, t20);
+            let t21 = ukl_ld_u32::<u32, _, _, _, N>((k & mt14), v0, v16);
+            let t22 = t21;
+            v17 = v17.set(mt14, t22);
+            let t23 = c::<u64, N>(0).cast::<u32>();
+            v18 = v18.set(mt14, t23);
+            let t24 = c::<u64, N>(4).cast::<u32>();
+            v19 = v19.set(mt14, t24);
+            let t25 = v18;
+            v20 = v20.set(mt14, t25);
+            let t26 = v19;
+            v21 = v21.set(mt14, t26);
+            let t27 = (v3 + v20);
+            v22 = v22.set(mt14, t27);
+            let t28 = (v22 + v21);
+            v23 = v23.set(mt14, t28);
+            let t29 = ukl_ld_u32::<u32, _, _, _, N>((k & mt14), v0, v23);
+            let t30 = t29;
+            v6 = v6.set(mt14, t30);
+            let t31 = v4.le(v17).int::<u8>();
+            v24 = v24.set(mt14, t31);
+            let t32 = v6.lt(c::<u64, N>(32).cast::<u32>()).int::<u8>();
+            v25 = v25.set(mt14, t32);
+            let t33 = (v24.cast::<i32>() & v25.cast::<i32>()).cast::<u8>();
+            v26 = v26.set(mt14, t33);
+            let t34 = v26.cast::<i32>().ne(c::<i32, N>(0));
+            { let mut mt35: C<J<P0, J<P1, P2>>, N> = (mt14 & t34).at();
+                if mt35.any() {
+                    let t36 = (v4 + c::<u64, N>(18446744073709551615).cast::<u32>());
+                    v27 = v27.set(mt35, t36);
+                    let t37 = c::<u64, N>(1).cast::<u32>();
+                    v28 = v28.set(mt35, t37);
+                    let t40: V<u32, J<P0, J<P1, P2>>, N>;
+                    if !((k & mt35)).any() {
+                        t40 = V::<u32, U, N>(Default::default()).at();
+                    } else if let Some(t38) = few((k & mt35), 2) {
+                        let (mut rr, mut first) = ([<u32 as Default>::default(); N], true);
+                        let mut t39 = t38;
+                        while t39 != 0 {
+                            let j = t39.trailing_zeros() as usize;
+                            t39 &= t39 - 1;
+                            put(&mut rr, &mut first, j, (clif_lines_select(every::<N>(), (v0).lane(j), (v1).lane(j), (v28).lane(j), (v27).lane(j))).lanes()[0]);
+                        }
+                        t40 = V::<u32, L, N>(rr).at();
+                    } else {
+                        t40 = (clif_lines_select((k & mt35), v0, v1, v28, v27)).at();
+                    }
+                    let t41 = t40;
+                    v29 = v29.set(mt35, t41);
+                    let t42 = v29.gt(v27).int::<u8>();
+                    v30 = v30.set(mt35, t42);
+                    let t43 = (v29 - v27);
+                    v31 = v31.set(mt35, t43);
+                    let t44 = c::<u64, N>(0).cast::<u32>();
+                    v32 = v32.set(mt35, t44);
+                    let t45 = v30.cast::<i32>().ne(c::<i32, N>(0));
+                    let t46 = select(t45, v31, v32);
+                    v33 = v33.set(mt35, t46);
+                    let t47 = (v33 << (v6 & c::<u32, N>(31)));
+                    v34 = v34.set(mt35, t47);
+                    let t48 = c::<u64, N>(0).cast::<u32>();
+                    v35 = v35.set(mt35, t48);
+                    let t49 = c::<u64, N>(8).cast::<u32>();
+                    v36 = v36.set(mt35, t49);
+                    let t50 = v35;
+                    v37 = v37.set(mt35, t50);
+                    let t51 = v36;
+                    v38 = v38.set(mt35, t51);
+                    let t52 = (v3 + v37);
+                    v39 = v39.set(mt35, t52);
+                    let t53 = (v39 + v38);
+                    v40 = v40.set(mt35, t53);
+                    let t54 = ukl_ld_u32::<u32, _, _, _, N>((k & mt35), v0, v40);
+                    let t55 = t54;
+                    v41 = v41.set(mt35, t55);
+                    let t56 = c::<u64, N>(0).cast::<u32>();
+                    v42 = v42.set(mt35, t56);
+                    let t57 = c::<u64, N>(12).cast::<u32>();
+                    v43 = v43.set(mt35, t57);
+                    let t58 = v42;
+                    v44 = v44.set(mt35, t58);
+                    let t59 = v43;
+                    v45 = v45.set(mt35, t59);
+                    let t60 = (v3 + v44);
+                    v46 = v46.set(mt35, t60);
+                    let t61 = (v46 + v45);
+                    v47 = v47.set(mt35, t61);
+                    let t62 = ukl_ld_u32::<u32, _, _, _, N>((k & mt35), v0, v47);
+                    let t63 = t62;
+                    v48 = v48.set(mt35, t63);
+                    let t64 = c::<u64, N>(0).cast::<u32>();
+                    v49 = v49.set(mt35, t64);
+                    let t65 = c::<u64, N>(16).cast::<u32>();
+                    v50 = v50.set(mt35, t65);
+                    let t66 = v49;
+                    v51 = v51.set(mt35, t66);
+                    let t67 = v50;
+                    v52 = v52.set(mt35, t67);
+                    let t68 = (v3 + v51);
+                    v53 = v53.set(mt35, t68);
+                    let t69 = (v53 + v52);
+                    v54 = v54.set(mt35, t69);
+                    let t70 = ukl_ld_u32::<u32, _, _, _, N>((k & mt35), v0, v54);
+                    let t71 = t70;
+                    v55 = v55.set(mt35, t71);
+                    let t72 = (v41 + v48);
+                    v56 = v56.set(mt35, t72);
+                    let t73 = (v56 + v55);
+                    v57 = v57.set(mt35, t73);
+                    let t74 = (v57 * c::<u64, N>(8).cast::<u32>());
+                    v58 = v58.set(mt35, t74);
+                    let t75 = c::<u64, N>(0).cast::<u32>();
+                    v59 = v59.set(mt35, t75);
+                    let t76 = (v59 + v58);
+                    v60 = v60.set(mt35, t76);
+                    let t77 = (v60 + c::<u64, N>(20).cast::<u32>());
+                    v61 = v61.set(mt35, t77);
+                    let t78 = v27.cast::<u64>();
+                    v62 = v62.set(mt35, t78);
+                    let t79 = v6.cast::<u64>();
+                    v63 = v63.set(mt35, t79);
+                    let t80 = (v62 * v63);
+                    v64 = v64.set(mt35, t80);
+                    let t81 = (v64 >> c::<u32, N>(3).cast::<u64>()).cast::<u32>();
+                    v65 = v65.set(mt35, t81);
+                    let t82 = v65;
+                    v66 = v66.set(mt35, t82);
+                    let t83 = v61;
+                    v67 = v67.set(mt35, t83);
+                    let t84 = v66;
+                    v68 = v68.set(mt35, t84);
+                    let t85 = (v3 + v67);
+                    v69 = v69.set(mt35, t85);
+                    let t86 = (v69 + v68);
+                    v70 = v70.set(mt35, t86);
+                    let t87 = ukl_ld_u64::<u32, _, _, _, N>((k & mt35), v0, v70);
+                    let t88 = t87;
+                    v71 = v71.set(mt35, t88);
+                    let t89 = (v64.cast::<u32>() & c::<u64, N>(7).cast::<u32>());
+                    v72 = v72.set(mt35, t89);
+                    let t90 = (v71 >> (v72 & c::<u32, N>(63)).cast::<u64>()).cast::<u32>();
+                    v73 = v73.set(mt35, t90);
+                    let t91 = c::<u64, N>(1).cast::<u32>();
+                    v74 = v74.set(mt35, t91);
+                    let t92 = (v63.cast::<u32>() & c::<u32, N>(63)).lt(c::<u32, N>(32));
+                    let t93 = select(t92, (v74 << (v63.cast::<u32>() & c::<u32, N>(31))), c::<u32, N>(0));
+                    v75 = v75.set(mt35, t93);
+                    let t94 = (v75 + c::<u64, N>(18446744073709551615).cast::<u32>());
+                    v76 = v76.set(mt35, t94);
+                    let t95 = (v73 & v76);
+                    v77 = v77.set(mt35, t95);
+                    let t96 = v77;
+                    v78 = v78.set(mt35, t96);
+                    let t97 = (v34 | v78);
+                    v79 = v79.set(mt35, t97);
+                    let t98 = (v79 + c::<u64, N>(1).cast::<u32>());
+                    v80 = v80.set(mt35, t98);
+                    let t99 = v80;
+                    v81 = v81.set(mt35, t99);
+                    let t100 = v81;
+                    v7 = v7.set(mt35, t100);
                 }
-                t17 = V::<u32, L, N>(rr).at();
-            } else {
-                t17 = (clif_lines_select((k & mt12), v0, v1, v10, v9)).at();
             }
-            let t18 = t17;
-            v11 = v11.set(mt12, t18);
-            let t19 = (v11 - v9);
-            v12 = v12.set(mt12, t19);
-            let t20 = c::<u64, N>(0).cast::<u32>();
-            v13 = v13.set(mt12, t20);
-            let t21 = c::<u64, N>(4).cast::<u32>();
-            v14 = v14.set(mt12, t21);
-            let t22 = v13;
-            v15 = v15.set(mt12, t22);
-            let t23 = v14;
-            v16 = v16.set(mt12, t23);
-            let t24 = (v3 + v15);
-            v17 = v17.set(mt12, t24);
-            let t25 = (v17 + v16);
-            v18 = v18.set(mt12, t25);
-            let t26 = ukl_ld_u32::<u32, _, _, _, N>((k & mt12), v0, v18);
-            let t27 = t26;
-            v19 = v19.set(mt12, t27);
-            let t28 = (v12 << (v19 & c::<u32, N>(31)));
-            v20 = v20.set(mt12, t28);
-            let t29 = c::<u64, N>(0).cast::<u32>();
-            v21 = v21.set(mt12, t29);
-            let t30 = c::<u64, N>(8).cast::<u32>();
-            v22 = v22.set(mt12, t30);
-            let t31 = v21;
-            v23 = v23.set(mt12, t31);
-            let t32 = v22;
-            v24 = v24.set(mt12, t32);
-            let t33 = (v3 + v23);
-            v25 = v25.set(mt12, t33);
-            let t34 = (v25 + v24);
-            v26 = v26.set(mt12, t34);
-            let t35 = ukl_ld_u32::<u32, _, _, _, N>((k & mt12), v0, v26);
-            let t36 = t35;
-            v27 = v27.set(mt12, t36);
-            let t37 = c::<u64, N>(0).cast::<u32>();
-            v28 = v28.set(mt12, t37);
-            let t38 = c::<u64, N>(12).cast::<u32>();
-            v29 = v29.set(mt12, t38);
-            let t39 = v28;
-            v30 = v30.set(mt12, t39);
-            let t40 = v29;
-            v31 = v31.set(mt12, t40);
-            let t41 = (v3 + v30);
-            v32 = v32.set(mt12, t41);
-            let t42 = (v32 + v31);
-            v33 = v33.set(mt12, t42);
-            let t43 = ukl_ld_u32::<u32, _, _, _, N>((k & mt12), v0, v33);
-            let t44 = t43;
-            v34 = v34.set(mt12, t44);
-            let t45 = c::<u64, N>(0).cast::<u32>();
-            v35 = v35.set(mt12, t45);
-            let t46 = c::<u64, N>(16).cast::<u32>();
-            v36 = v36.set(mt12, t46);
-            let t47 = v35;
-            v37 = v37.set(mt12, t47);
-            let t48 = v36;
-            v38 = v38.set(mt12, t48);
-            let t49 = (v3 + v37);
-            v39 = v39.set(mt12, t49);
-            let t50 = (v39 + v38);
-            v40 = v40.set(mt12, t50);
-            let t51 = ukl_ld_u32::<u32, _, _, _, N>((k & mt12), v0, v40);
-            let t52 = t51;
-            v41 = v41.set(mt12, t52);
-            let t53 = (v27 + v34);
-            v42 = v42.set(mt12, t53);
-            let t54 = (v42 + v41);
-            v43 = v43.set(mt12, t54);
-            let t55 = (v43 * c::<u64, N>(8).cast::<u32>());
-            v44 = v44.set(mt12, t55);
-            let t56 = c::<u64, N>(0).cast::<u32>();
-            v45 = v45.set(mt12, t56);
-            let t57 = (v45 + v44);
-            v46 = v46.set(mt12, t57);
-            let t58 = (v46 + c::<u64, N>(20).cast::<u32>());
-            v47 = v47.set(mt12, t58);
-            let t59 = v9.cast::<u64>();
-            v48 = v48.set(mt12, t59);
-            let t60 = v19.cast::<u64>();
-            v49 = v49.set(mt12, t60);
-            let t61 = (v48 * v49);
-            v50 = v50.set(mt12, t61);
-            let t62 = (v50 >> c::<u32, N>(3).cast::<u64>()).cast::<u32>();
-            v51 = v51.set(mt12, t62);
-            let t63 = v51;
-            v52 = v52.set(mt12, t63);
-            let t64 = v47;
-            v53 = v53.set(mt12, t64);
-            let t65 = v52;
-            v54 = v54.set(mt12, t65);
-            let t66 = (v3 + v53);
-            v55 = v55.set(mt12, t66);
-            let t67 = (v55 + v54);
-            v56 = v56.set(mt12, t67);
-            let t68 = ukl_ld_u64::<u32, _, _, _, N>((k & mt12), v0, v56);
-            let t69 = t68;
-            v57 = v57.set(mt12, t69);
-            let t70 = (v50.cast::<u32>() & c::<u64, N>(7).cast::<u32>());
-            v58 = v58.set(mt12, t70);
-            let t71 = (v57 >> (v58 & c::<u32, N>(63)).cast::<u64>()).cast::<u32>();
-            v59 = v59.set(mt12, t71);
-            let t72 = c::<u64, N>(1).cast::<u32>();
-            v60 = v60.set(mt12, t72);
-            let t73 = (v49.cast::<u32>() & c::<u32, N>(63)).lt(c::<u32, N>(32));
-            let t74 = select(t73, (v60 << (v49.cast::<u32>() & c::<u32, N>(31))), c::<u32, N>(0));
-            v61 = v61.set(mt12, t74);
-            let t75 = (v61 + c::<u64, N>(18446744073709551615).cast::<u32>());
-            v62 = v62.set(mt12, t75);
-            let t76 = (v59 & v62);
-            v63 = v63.set(mt12, t76);
-            let t77 = v63;
-            v64 = v64.set(mt12, t77);
-            let t78 = (v20 | v64);
-            v65 = v65.set(mt12, t78);
-            let t79 = (v65 + c::<u64, N>(1).cast::<u32>());
-            v66 = v66.set(mt12, t79);
-            let t80 = v66;
-            v67 = v67.set(mt12, t80);
-            let t81 = v67;
-            v5 = v5.set(mt12, t81);
+            { let mut mt101: C<J<P0, J<P1, P2>>, N> = (mt14 & !t34).at();
+                if mt101.any() {
+                    let t102 = c::<u64, N>(0).cast::<u32>();
+                    v82 = v82.set(mt101, t102);
+                    let t103 = v82;
+                    v83 = v83.set(mt101, t103);
+                    let t104 = v83;
+                    v7 = v7.set(mt101, t104);
+                }
+            }
+            let t105 = v7;
+            v84 = v84.set(mt14, t105);
+            let t106 = v84;
+            v5 = v5.set(mt14, t106);
         }
     }
     res = v5.at();
-    let t82 = mf;
-    mf = (mf & !t82).at();
+    let t107 = mf;
+    mf = (mf & !t107).at();
     res
 }
 
@@ -19401,14 +20871,15 @@ pub unsafe fn view_rows_end<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
     let v2 = a2;
     let v3 = a3;
     let mut v4: V<u32, Pl<P1>, N> = V(<Pl<P1> as Shape>::one::<u32, N>(Default::default()));
-    let t1 = (load::<u32, _, _, N>(k, (v1 + c::<usize, N>(300))) + c::<u32, N>(1));
+    let t1 = load::<u32, _, _, N>(k, (v1 + c::<usize, N>(304)));
     v4 = t1.at();
     let t2 = v4.lt(load::<u32, _, _, N>(k, (v0 + c::<usize, N>(4))));
-    let t3 = view_rows((k & t2), v0);
-    let t4 = view_block((k & t2), v0);
-    res = select(t2, load::<u32, _, _, N>((k & t2), (((t3 + (load::<u32, _, _, N>((k & t2), ((t4 + load::<u32, _, _, N>((k & t2), (v0 + c::<usize, N>(172))).cast::<usize>()) + (v4.cast::<usize>() * c::<usize, N>(4)))).cast::<usize>() * c::<usize, N>(304))) + c::<usize, N>(32)) + (v2.cast::<usize>() * c::<usize, N>(4)))), v3).at();
-    let t5 = mf;
-    mf = (mf & !t5).at();
+    let t3 = (t2 & (v4 + c::<u32, N>(1)).lt(load::<u32, _, _, N>((k & t2), (v0 + c::<usize, N>(4)))));
+    let t4 = view_rows((k & t3), v0);
+    let t5 = view_block((k & t3), v0);
+    res = select(t3, load::<u32, _, _, N>((k & t3), (((t4 + (load::<u32, _, _, N>((k & t3), ((t5 + load::<u32, _, _, N>((k & t3), (v0 + c::<usize, N>(172))).cast::<usize>()) + ((v4 + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>() * c::<usize, N>(308))) + c::<usize, N>(32)) + (v2.cast::<usize>() * c::<usize, N>(4)))), v3).at();
+    let t6 = mf;
+    mf = (mf & !t6).at();
     res
 }
 
@@ -19417,21 +20888,25 @@ pub unsafe fn view_rows_end<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape
 pub unsafe fn view_home<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>, a3: V<u64, P3, N>) -> V<usize, J<P0, J<P1, J<P2, P3>>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<usize, N>(Default::default()));
-    let mut frc92682_0 = [[0u64; 21]; N];
-    let xc92682_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc92682_0.as_mut_ptr() as usize, 168);
+    let mut frc96244_0 = [[0u64; 21]; N];
+    let xc96244_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc96244_0.as_mut_ptr() as usize, 168);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
     let v3 = a3;
     let mut v4: V<u64, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u64, N>(Default::default()));
+    let mut v5: V<usize, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<usize, N>(Default::default()));
     let t1 = view_block(k, v1);
     let t2 = load::<u64, _, _, N>(k, ((t1 + load::<u32, _, _, N>(k, (v1 + c::<usize, N>(16))).cast::<usize>()) + (v2.cast::<usize>() * c::<usize, N>(8))));
     v4 = t2.at();
-    copy::<168, _, _, _, N>(k, xc92682_0, x0);
-    let t3 = ukl_ref(k, xc92682_0, v4);
-    res = (t3 + v3.cast::<usize>()).at();
-    let t4 = mf;
-    mf = (mf & !t4).at();
+    copy::<168, _, _, _, N>(k, xc96244_0, x0);
+    let t3 = ukl_ref(k, xc96244_0, v4);
+    let t4 = t3;
+    v5 = t4.at();
+    let t5 = v5.ne(c::<i32, N>(0).cast::<usize>());
+    res = select(t5, (v5 + v3.cast::<usize>()), v5).at();
+    let t6 = mf;
+    mf = (mf & !t6).at();
     res
 }
 
@@ -19440,13 +20915,13 @@ pub unsafe fn view_home<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, co
 pub unsafe fn view_tape<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>) -> V<usize, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<usize, N>(Default::default()));
-    let mut frc92692_0 = [[0u64; 21]; N];
-    let xc92692_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc92692_0.as_mut_ptr() as usize, 168);
+    let mut frc96267_0 = [[0u64; 21]; N];
+    let xc96267_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc96267_0.as_mut_ptr() as usize, 168);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
-    copy::<168, _, _, _, N>(k, xc92692_0, x0);
-    let t1 = view_home(k, xc92692_0, v1, load::<u32, _, _, N>(k, ((v2 + c::<usize, N>(16)) + (c::<i32, N>(0).cast::<usize>() * c::<usize, N>(4)))), load::<u32, _, _, N>(k, (v2 + c::<usize, N>(4))).cast::<u64>());
+    copy::<168, _, _, _, N>(k, xc96267_0, x0);
+    let t1 = view_home(k, xc96267_0, v1, load::<u32, _, _, N>(k, ((v2 + c::<usize, N>(16)) + (c::<i32, N>(0).cast::<usize>() * c::<usize, N>(4)))), load::<u32, _, _, N>(k, (v2 + c::<usize, N>(4))).cast::<u64>());
     res = t1.at();
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -19458,13 +20933,13 @@ pub unsafe fn view_tape<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usiz
 pub unsafe fn view_source<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>) -> V<usize, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<usize, N>(Default::default()));
-    let mut frc92715_0 = [[0u64; 21]; N];
-    let xc92715_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc92715_0.as_mut_ptr() as usize, 168);
+    let mut frc96290_0 = [[0u64; 21]; N];
+    let xc96290_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc96290_0.as_mut_ptr() as usize, 168);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
-    copy::<168, _, _, _, N>(k, xc92715_0, x0);
-    let t1 = view_home(k, xc92715_0, v1, load::<u32, _, _, N>(k, ((v2 + c::<usize, N>(16)) + (c::<i32, N>(2).cast::<usize>() * c::<usize, N>(4)))), load::<u32, _, _, N>(k, (v2 + c::<usize, N>(12))).cast::<u64>());
+    copy::<168, _, _, _, N>(k, xc96290_0, x0);
+    let t1 = view_home(k, xc96290_0, v1, load::<u32, _, _, N>(k, ((v2 + c::<usize, N>(16)) + (c::<i32, N>(2).cast::<usize>() * c::<usize, N>(4)))), load::<u32, _, _, N>(k, (v2 + c::<usize, N>(12))).cast::<u64>());
     res = t1.at();
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -19488,13 +20963,13 @@ pub unsafe fn view_source_len<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a
 pub unsafe fn view_lines_base<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>) -> V<usize, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<usize, N>(Default::default()));
-    let mut frc92751_0 = [[0u64; 21]; N];
-    let xc92751_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc92751_0.as_mut_ptr() as usize, 168);
+    let mut frc96326_0 = [[0u64; 21]; N];
+    let xc96326_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc96326_0.as_mut_ptr() as usize, 168);
     let x0 = a0;
     let v1 = a1;
     let v2 = a2;
-    copy::<168, _, _, _, N>(k, xc92751_0, x0);
-    let t1 = view_home(k, xc92751_0, v1, load::<u32, _, _, N>(k, ((v2 + c::<usize, N>(16)) + (c::<i32, N>(1).cast::<usize>() * c::<usize, N>(4)))), c::<i32, N>(0).cast::<u64>());
+    copy::<168, _, _, _, N>(k, xc96326_0, x0);
+    let t1 = view_home(k, xc96326_0, v1, load::<u32, _, _, N>(k, ((v2 + c::<usize, N>(16)) + (c::<i32, N>(1).cast::<usize>() * c::<usize, N>(4)))), c::<i32, N>(0).cast::<u64>());
     res = t1.at();
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -19506,12 +20981,12 @@ pub unsafe fn view_lines_base<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
 pub unsafe fn view_codes<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>) -> V<usize, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
-    let mut frc92770_0 = [[0u64; 21]; N];
-    let xc92770_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc92770_0.as_mut_ptr() as usize, 168);
+    let mut frc96345_0 = [[0u64; 21]; N];
+    let xc96345_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc96345_0.as_mut_ptr() as usize, 168);
     let x0 = a0;
     let v1 = a1;
-    copy::<168, _, _, _, N>(k, xc92770_0, x0);
-    let t1 = view_home(k, xc92770_0, v1, load::<u32, _, _, N>(k, (v1 + c::<usize, N>(164))), c::<i32, N>(0).cast::<u64>());
+    copy::<168, _, _, _, N>(k, xc96345_0, x0);
+    let t1 = view_home(k, xc96345_0, v1, load::<u32, _, _, N>(k, (v1 + c::<usize, N>(164))), c::<i32, N>(0).cast::<u64>());
     res = t1.at();
     let t2 = mf;
     mf = (mf & !t2).at();
@@ -19523,13 +20998,13 @@ pub unsafe fn view_codes<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K,
 pub unsafe fn view_zcache<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>) -> V<usize, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
-    let mut frc92793_0 = [[0u64; 21]; N];
-    let xc92793_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc92793_0.as_mut_ptr() as usize, 168);
+    let mut frc96368_0 = [[0u64; 21]; N];
+    let xc96368_0: V<usize, Pl<P0>, N> = faddr::<Pl<P0>, N>(frc96368_0.as_mut_ptr() as usize, 168);
     let x0 = a0;
     let v1 = a1;
     let t1 = load::<u32, _, _, N>(k, (v1 + c::<usize, N>(20))).ne(c::<u32, N>(0));
-    copy::<168, _, _, _, N>((k & t1), xc92793_0, x0);
-    let t2 = view_home((k & t1), xc92793_0, v1, (load::<u32, _, _, N>((k & t1), (v1 + c::<usize, N>(20))) - c::<u32, N>(1)), c::<i32, N>(0).cast::<u64>());
+    copy::<168, _, _, _, N>((k & t1), xc96368_0, x0);
+    let t2 = view_home((k & t1), xc96368_0, v1, (load::<u32, _, _, N>((k & t1), (v1 + c::<usize, N>(20))) - c::<u32, N>(1)), c::<i32, N>(0).cast::<u64>());
     let t5: V<usize, Pl<P1>, N>;
     if !((k & !t1)).any() {
         t5 = V::<usize, U, N>(Default::default()).at();

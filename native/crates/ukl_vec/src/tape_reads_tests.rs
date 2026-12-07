@@ -20,7 +20,7 @@ UKL_REFLECT_STRUCT(TrArgs, n, pad)
 UKL_DEFINE_KERNEL(tests, t_tape_reads,
                   ARGS,     TrArgs,   args, ,
                   ROBUFFER, uint8_t,  tape, "[bytes]",
-                  ROBUFFER, uint32_t, view, "[34]",
+                  ROBUFFER, uint32_t, view, "[35]",
                   RWBUFFER, uint32_t, out,  "[n * 8]",
                   GID0,     uint32_t, i,    )
 {

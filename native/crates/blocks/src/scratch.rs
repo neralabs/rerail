@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize};
 /// thread's 64 GiB reservation cost the kernel's map, with every thread making its own at once, about a fortieth of
 /// an edit's CPU.
 #[cfg(any(unix, windows))]
-const ANON: usize = 1 << 32;
+const ANON: usize = if crate::BLOCKS_32BIT { crate::MAX_BLOCK_BYTES } else { 1 << 32 };
 #[cfg(not(any(unix, windows)))]
 const ANON: usize = 256 << 20;
 /// The least bytes of a large region: it goes to the thread's free-listed blocks (`maps::FreeRoom::large`), not the stack.
@@ -54,9 +54,9 @@ const HEAD: usize = 16;
 const PREV_BITS: u32 = 32;
 const _: () = assert!((ANON as u64) <= 1u64 << PREV_BITS, "a header's offsets fit its bits");
 /// The bytes freed under a live region, and not popped, past which the owner's settle coalesces them (`coalesce`).
-const STRAND: usize = 8 << 20;
+const STRAND: usize = 2 << 20;
 /// The least gap whose pages go back (`coalesce`): smaller gaps are linked past, and keep theirs.
-const HOLE_MIN: usize = 256 << 10;
+const HOLE_MIN: usize = 64 << 10;
 /// A region's state: live, freed, or (even, from 2) a live slice of the use with that tag.
 const LIVE: u64 = 0;
 const FREE: u64 = 1;

@@ -1,6 +1,5 @@
 // python/references-defs: each Python definition of the reference graph's files, its qualified name and its symbol
-// (core.rerail's reference_def), as W's summaries name them. Both graphs read it: the rules' (python/references.rerail)
-// and W's Rust (python/references_w.rerail), so a definition's symbol is made one way whichever makes the graph.
+// (core.rerail's reference_def). python/references.rerail includes it.
 //
 // The program's `.references` setting (W's, decision 0483 R5) reaches the rules as facts the engine gives
 // (`rr::lower::findings`, from the setting's JSON; none without one), declared in core.rerail (`references_given` and

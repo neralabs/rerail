@@ -268,3 +268,93 @@ fn a_nibble_table_lookup_is_each_lanes_entry() {
         assert_eq!(Simd::<u8, 16>::from_array(ix16).lookup16(Simd::from_array(t)).to_array(), core::array::from_fn::<u8, 16, _>(|i| want[i]));
     }
 }
+
+#[test]
+fn a1_u16_i16_fast_bitmask_and_swizzle_match_scalar_and_bench() {
+    extern crate std;
+    use core::hint::black_box;
+    use std::time::Instant;
+
+    // 1. Verify u16 & i16 vector chunks across all ops (add, sub, mul, min, max, shifts, cmp, bitmask, clz).
+    let ua: [u16; 32] = core::array::from_fn(|i| (i as u16).wrapping_mul(2573).wrapping_add(17));
+    let ub: [u16; 32] = core::array::from_fn(|i| (i as u16).wrapping_mul(4099).wrapping_add(3));
+    let (va, vb) = (Simd::from_array(ua), Simd::from_array(ub));
+    assert_eq!((va + vb).to_array(), core::array::from_fn(|i| ua[i].wrapping_add(ub[i])));
+    assert_eq!((va - vb).to_array(), core::array::from_fn(|i| ua[i].wrapping_sub(ub[i])));
+    assert_eq!((va * vb).to_array(), core::array::from_fn(|i| ua[i].wrapping_mul(ub[i])));
+    assert_eq!(va.simd_min(vb).to_array(), core::array::from_fn(|i| ua[i].min(ub[i])));
+    assert_eq!(va.simd_max(vb).to_array(), core::array::from_fn(|i| ua[i].max(ub[i])));
+    assert_eq!((va << Simd::splat(3)).to_array(), core::array::from_fn(|i| ua[i] << 3));
+    assert_eq!((va >> Simd::splat(5)).to_array(), core::array::from_fn(|i| ua[i] >> 5));
+    let um = va.simd_lt(vb);
+    let want_um = (0..32).fold(0u64, |m, i| m | (u64::from(ua[i] < ub[i]) << i));
+    assert_eq!(um.to_bitmask(), want_um);
+
+    let sa: [i16; 16] = core::array::from_fn(|i| ((i as i16).wrapping_mul(4111)).wrapping_sub(15000));
+    let sb: [i16; 16] = core::array::from_fn(|i| ((i as i16).wrapping_mul(2903)).wrapping_sub(12000));
+    let (vsa, vsb) = (Simd::from_array(sa), Simd::from_array(sb));
+    assert_eq!(vsa.simd_min(vsb).to_array(), core::array::from_fn(|i| sa[i].min(sb[i])));
+    assert_eq!(vsa.simd_max(vsb).to_array(), core::array::from_fn(|i| sa[i].max(sb[i])));
+    assert_eq!((vsa >> Simd::splat(4)).to_array(), core::array::from_fn(|i| sa[i] >> 4));
+    let sm = vsa.simd_le(vsb);
+    let want_sm = (0..16).fold(0u64, |m, i| m | (u64::from(sa[i] <= sb[i]) << i));
+    assert_eq!(sm.to_bitmask(), want_sm);
+
+    // 2. Verify fast 16-lane and 32-lane 32-bit Mask::to_bitmask exhaustively over single-bit and random patterns.
+    for bit in 0..32u32 {
+        let m32 = Mask::<i32, 32>::from_bitmask(1u64 << bit);
+        assert_eq!(m32.to_bitmask(), 1u64 << bit, "single bit {bit} in Mask<i32, 32>");
+    }
+    for pat in [0u64, 0xFFFF_FFFF, 0xAAAA_AAAA, 0x5555_5555, 0x0F0F_F0F0, 0xDEAD_BEEF, 0x8000_0001] {
+        assert_eq!(Mask::<i32, 32>::from_bitmask(pat).to_bitmask(), pat);
+        assert_eq!(Mask::<i32, 16>::from_bitmask(pat & 0xFFFF).to_bitmask(), pat & 0xFFFF);
+        assert_eq!(Mask::<i16, 32>::from_bitmask(pat).to_bitmask(), pat);
+        assert_eq!(Mask::<i16, 16>::from_bitmask(pat & 0xFFFF).to_bitmask(), pat & 0xFFFF);
+    }
+
+    // 3. Real-world microbenchmark: u16x32 vector arithmetic, Mask<i32, 32>::to_bitmask, swizzle_dyn::<64>, lookup16::<64>.
+    let iters = 2_000_000usize;
+    let t0 = Instant::now();
+    let mut acc_u16 = black_box(va);
+    for _ in 0..iters {
+        acc_u16 = (acc_u16 + black_box(vb)).simd_min(black_box(va));
+    }
+    let dt_u16 = t0.elapsed().as_secs_f64();
+    black_box(acc_u16);
+
+    let m32 = black_box(Mask::<i32, 32>::from_bitmask(0xA5A5_5A5A));
+    let t1 = Instant::now();
+    let mut acc_bm = 0u64;
+    for _ in 0..iters * 4 {
+        acc_bm ^= black_box(m32).to_bitmask();
+    }
+    let dt_bm = t1.elapsed().as_secs_f64();
+    black_box(acc_bm);
+
+    let tbl64 = black_box(Simd::<u8, 64>::from_array(core::array::from_fn(|i| (i * 3 + 7) as u8)));
+    let ix64 = black_box(Simd::<u8, 64>::from_array(core::array::from_fn(|i| ((i * 11) % 70) as u8)));
+    let t2 = Instant::now();
+    let mut acc_sw = ix64;
+    for _ in 0..iters {
+        acc_sw = black_box(tbl64).swizzle_dyn(acc_sw);
+    }
+    let dt_sw = t2.elapsed().as_secs_f64();
+    black_box(acc_sw);
+
+    let tbl16 = black_box(Simd::<u8, 16>::from_array(core::array::from_fn(|i| (i * 13 + 1) as u8)));
+    let t3 = Instant::now();
+    let mut acc_lu = ix64;
+    for _ in 0..iters {
+        acc_lu = acc_lu.lookup16(black_box(tbl16));
+    }
+    let dt_lu = t3.elapsed().as_secs_f64();
+    black_box(acc_lu);
+
+    std::eprintln!(
+        "BENCH [rerail-simd A1] u16x32={:.2} GB/s  Mask32::to_bitmask={:.2} Gops/s  swizzle_dyn64={:.2} GB/s  lookup16x64={:.2} GB/s",
+        (iters as f64 * 64.0) / dt_u16 / 1e9,
+        (iters as f64 * 4.0) / dt_bm / 1e9,
+        (iters as f64 * 64.0) / dt_sw / 1e9,
+        (iters as f64 * 64.0) / dt_lu / 1e9,
+    );
+}

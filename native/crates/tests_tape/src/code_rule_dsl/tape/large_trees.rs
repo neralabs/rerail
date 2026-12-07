@@ -292,6 +292,17 @@ fn tree_recipe_reaches_the_campaign_limits() {
     }
 }
 
+#[test]
+fn csharp_deep_parenthesized_recipe_does_not_overflow_stack() {
+    // Regression from `tree-csharp` farm fuzzing (`crash-2f667704e5009c1b774f7f05c406e755f903cbc0`):
+    // `csharp_lean`'s `scan_type_owed` recursed on `(` without a depth guard and overflowed the
+    // stack on deeply nested parenthesized expressions (`((((...1...))))`).
+    let recipe = b"\x03\x03\xff\x01\xff";
+    let grammar = Grammar::embedded(GrammarDialect::CSharp).unwrap();
+    let (depth, _) = check_recipe(&grammar, recipe, 4).expect("recipe should parse without stack overflow");
+    assert!(depth >= 1000);
+}
+
 /// A small LLVM mutation can change an entire valid tree. The generated source
 /// goes through the forward tape walk used for the large expression benchmarks.
 pub(super) fn check_recipe(

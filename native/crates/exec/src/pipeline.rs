@@ -78,49 +78,145 @@ pub struct PlacementDecision {
     pub est_gpu_cost: u64,
 }
 
-/// Pure flat-array cost & placement planner over `PlanOpDesc` slices (identical logic on CPU or GPU planning kernel).
-pub fn choose_placement(
+/// Measured/learned cost-model parameters for `choose_placement_with` (B3 / C2): replaces hardcoded linear constants
+/// (`16_384`, `2_048`, `step_work / 8`) with live wall-time, host-CPU, device-latency, wave-amortization, and
+/// machine-load pricing aligned with `rerail_accel::price::Prices::choose_host` and `rerail_forest::cost_model::CostModel`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacementModel {
+    /// Fixed GPU command-buffer submission wall latency in microseconds (e.g. ~200 µs on Metal; amortized across
+    /// `wave_batch_size` cones when batched via `GpuConeWave`).
+    pub gpu_dispatch_us: f64,
+    /// Host CPU time consumed by submitting a GPU command buffer, in microseconds (e.g. ~85 µs on Metal).
+    pub host_cpu_dispatch_us: f64,
+    /// Predicted CPU wall nanoseconds per operator work unit (scaled by `machine_load`).
+    pub cpu_ns_per_unit: f64,
+    /// Predicted GPU device nanoseconds per operator work unit.
+    pub gpu_ns_per_unit: f64,
+    /// Live host CPU slowdown factor (`load / cores`, >= 1.0): shifts hybrid split toward GPU under load.
+    pub machine_load: f64,
+    /// Weight on host CPU time relative to wall time (`Qos::Utility` / `choose_host` pressure).
+    pub host_cpu_weight: f64,
+    /// Number of independent cones batched into the same GPU wave (`Pass`) to amortize `gpu_dispatch_us`.
+    pub wave_batch_size: u32,
+    /// Minimum root scan rows before splitting a cone across simultaneous CPU+GPU workers.
+    pub hybrid_min_rows: u32,
+}
+
+impl Default for PlacementModel {
+    fn default() -> Self {
+        Self {
+            // Calibrated to Metal release measurements (`accel/src/price.rs:36`): 200 µs wall, 85 µs host CPU.
+            gpu_dispatch_us: 200.0,
+            host_cpu_dispatch_us: 85.0,
+            cpu_ns_per_unit: 12.0,
+            gpu_ns_per_unit: 1.5,
+            machine_load: 1.0,
+            host_cpu_weight: 0.25,
+            wave_batch_size: 1,
+            hybrid_min_rows: 2_048,
+        }
+    }
+}
+
+impl PlacementModel {
+    /// Constructs a `PlacementModel` directly from `CostModel` / `Prices` predicted CPU and GPU wall/host-CPU times
+    /// (in seconds) for a reference workload of `ref_units` work units under live `machine_load`.
+    pub fn from_predictions(
+        cpu_wall_s: f64,
+        gpu_wall_s: f64,
+        gpu_host_cpu_s: f64,
+        ref_units: f64,
+        machine_load: f64,
+        wave_batch_size: u32,
+    ) -> Self {
+        let units = ref_units.max(1.0);
+        let load = machine_load.max(1.0);
+        let dispatch_us = (gpu_wall_s * 1e6).min(200.0).max(8.0);
+        let gpu_work_us = (gpu_wall_s * 1e6 - dispatch_us).max(1.0);
+        Self {
+            gpu_dispatch_us: dispatch_us,
+            host_cpu_dispatch_us: (gpu_host_cpu_s * 1e6).clamp(1.0, 500.0),
+            cpu_ns_per_unit: ((cpu_wall_s * 1e9) / (units * load)).max(0.05),
+            gpu_ns_per_unit: ((gpu_work_us * 1e3) / units).max(0.01),
+            machine_load: load,
+            host_cpu_weight: 0.25,
+            wave_batch_size: wave_batch_size.max(1),
+            hybrid_min_rows: 2_048,
+        }
+    }
+
+    /// Computes the equilibrium GPU share `alpha in (0, 1)` where simultaneous CPU+GPU execution finishes both halves
+    /// at the same wall time: `dispatch_eff + alpha * gpu_work == (1 - alpha) * cpu_work`.
+    pub fn equilibrium_gpu_fraction(&self, total_work_units: f64) -> f32 {
+        let batch = f64::from(self.wave_batch_size.max(1));
+        let dispatch_us = self.gpu_dispatch_us / batch;
+        let cpu_us = total_work_units * self.cpu_ns_per_unit * self.machine_load.max(1.0) * 1e-3;
+        let gpu_us = total_work_units * self.gpu_ns_per_unit * 1e-3;
+        if cpu_us <= dispatch_us || (cpu_us + gpu_us) <= 0.0 {
+            return 0.0;
+        }
+        ((cpu_us - dispatch_us) / (cpu_us + gpu_us)).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// Pure flat-array cost & placement planner over `PlanOpDesc` slices parameterized by a live `PlacementModel` (B3/C2).
+/// When `gpu_fraction_override` is `None`, dynamically picks CPU, GPU, or the exact equilibrium Hybrid CPU+GPU split!
+pub fn choose_placement_with(
     descs: &[PlanOpDesc],
     total_rows: u32,
     gpu_available: bool,
-    gpu_fraction: f32,
+    gpu_fraction_override: Option<f32>,
+    model: &PlacementModel,
 ) -> PlacementDecision {
-    const GPU_DISPATCH_OVERHEAD: u64 = 16_384;
-    const HYBRID_MIN_ROWS: u32 = 2_048;
-
     let mut cur_rows = u64::from(total_rows);
-    let mut cpu_cost = 0u64;
-    let mut gpu_cost = GPU_DISPATCH_OVERHEAD;
+    let mut work_units = 0u64;
     let mut all_gpu = !descs.is_empty();
     for d in descs {
         if d.gpu_capable == 0 {
             all_gpu = false;
         }
         let step_work = cur_rows.saturating_mul(d.cost_weight.max(1));
-        cpu_cost = cpu_cost.saturating_add(step_work);
-        // GPU amortizes parallel work across SIMD groups/warps (~8x throughput above launch overhead).
-        gpu_cost = gpu_cost.saturating_add((step_work / 8).max(1));
+        work_units = work_units.saturating_add(step_work);
         cur_rows = cur_rows.saturating_mul(u64::from(d.sel_ppm)) / 1_000_000;
         if cur_rows == 0 && total_rows > 0 {
             cur_rows = 1;
         }
     }
+    let batch = f64::from(model.wave_batch_size.max(1));
+    let load = model.machine_load.max(1.0);
+    // Express predicted costs in nanoseconds (wall + weighted host CPU) as integer C-ABI `u64`s.
+    let cpu_wall_ns = (work_units as f64) * model.cpu_ns_per_unit * load;
+    let gpu_dispatch_ns = (model.gpu_dispatch_us * 1e3) / batch;
+    let gpu_host_ns = (model.host_cpu_dispatch_us * 1e3) / batch;
+    let gpu_wall_ns = gpu_dispatch_ns + (work_units as f64) * model.gpu_ns_per_unit;
+    let cpu_obj = cpu_wall_ns * (1.0 + model.host_cpu_weight);
+    let gpu_obj = gpu_wall_ns + gpu_host_ns * model.host_cpu_weight;
+    let cpu_cost = cpu_obj.round().max(0.0) as u64;
+    let gpu_cost = gpu_obj.round().max(1.0) as u64;
+
     if !gpu_available || !all_gpu || total_rows == 0 {
         return PlacementDecision { target: PLACEMENT_CPU, split: 0, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
     }
-    let frac = gpu_fraction.clamp(0.0, 1.0);
+    let frac = match gpu_fraction_override {
+        Some(f) => f.clamp(0.0, 1.0),
+        None => {
+            if gpu_cost >= cpu_cost {
+                0.0
+            } else if total_rows < model.hybrid_min_rows {
+                1.0
+            } else {
+                model.equilibrium_gpu_fraction(work_units as f64)
+            }
+        }
+    };
     if frac <= 0.0 {
         return PlacementDecision { target: PLACEMENT_CPU, split: 0, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
     }
     if frac >= 0.999 {
-        return PlacementDecision {
-            target: PLACEMENT_GPU,
-            split: total_rows,
-            est_cpu_cost: cpu_cost,
-            est_gpu_cost: gpu_cost,
-        };
+        return PlacementDecision { target: PLACEMENT_GPU, split: total_rows, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
     }
-    if total_rows < HYBRID_MIN_ROWS {
+    if total_rows < model.hybrid_min_rows {
         let target = if gpu_cost < cpu_cost { PLACEMENT_GPU } else { PLACEMENT_CPU };
         let split = if target == PLACEMENT_GPU { total_rows } else { 0 };
         return PlacementDecision { target, split, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost };
@@ -128,6 +224,16 @@ pub fn choose_placement(
     let split = ((total_rows as f64) * f64::from(frac)).round() as u32;
     let split = split.clamp(1, total_rows.saturating_sub(1));
     PlacementDecision { target: PLACEMENT_HYBRID, split, est_cpu_cost: cpu_cost, est_gpu_cost: gpu_cost }
+}
+
+/// Pure flat-array cost & placement planner over `PlanOpDesc` slices (identical logic on CPU or GPU planning kernel).
+pub fn choose_placement(
+    descs: &[PlanOpDesc],
+    total_rows: u32,
+    gpu_available: bool,
+    gpu_fraction: f32,
+) -> PlacementDecision {
+    choose_placement_with(descs, total_rows, gpu_available, Some(gpu_fraction), &PlacementModel::default())
 }
 
 /// Chunk width (rows per batch), matching `rerail_join_chunk::CHUNK`.
@@ -251,6 +357,12 @@ impl FlatChunk {
     }
 }
 
+thread_local! {
+    /// Per-thread pool of reusable `ChunkBuf` backing buffers, avoiding repeated 16–32 KB heap alloc + zero-fill
+    /// across pipelines and nested probe steps.
+    static CHUNK_POOL: std::cell::RefCell<Vec<Vec<i64>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Safe RAII owner of a `FlatChunk`'s columnar backing storage.
 pub struct ChunkBuf {
     data: Vec<i64>,
@@ -260,7 +372,11 @@ pub struct ChunkBuf {
 impl ChunkBuf {
     pub fn new(nslots: usize) -> Self {
         let slots = nslots.max(1);
-        let mut data = vec![0i64; slots * CHUNK];
+        let need = slots * CHUNK;
+        let mut data = CHUNK_POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
+        if data.len() < need {
+            data.resize(need, 0);
+        }
         let chunk = FlatChunk {
             cols: data.as_mut_ptr(),
             live: [0; LIVE_WORDS],
@@ -279,6 +395,24 @@ impl ChunkBuf {
     pub fn as_chunk_mut(&mut self) -> &mut FlatChunk {
         self.chunk.cols = self.data.as_mut_ptr();
         &mut self.chunk
+    }
+}
+
+impl Drop for ChunkBuf {
+    fn drop(&mut self) {
+        const MAX_POOL: usize = 16;
+        const MAX_KEEP: usize = 64 * CHUNK;
+        let cap = self.data.capacity();
+        if cap == 0 || cap > MAX_KEEP {
+            return;
+        }
+        let buf = std::mem::take(&mut self.data);
+        let _ = CHUNK_POOL.try_with(|p| {
+            let mut pool = p.borrow_mut();
+            if pool.len() < MAX_POOL {
+                pool.push(buf);
+            }
+        });
     }
 }
 
@@ -549,9 +683,22 @@ pub trait JitRegistry: Send + Sync {
     fn compile_step_run(&self, _ops: &[OpPlan]) -> Option<(StepJitFn, *mut u8)> {
         None
     }
+    /// Cache-only lookup for a fused native `StepJitFn` (never triggers compilation).
+    fn cached_step_run(&self, _ops: &[OpPlan]) -> Option<(StepJitFn, *mut u8)> {
+        None
+    }
     /// Compiles (or retrieves from cache) a whole-cone `ConeJitFn` taking `*mut JitConeVtable` as its `cone_ctx`.
     fn compile_cone(&self, _plan: &ConePlan) -> Option<(ConeJitFn, *mut u8)> {
         None
+    }
+    /// Cache-only lookup for a whole-cone `ConeJitFn` (never triggers compilation).
+    fn cached_cone(&self, _plan: &ConePlan) -> Option<(ConeJitFn, *mut u8)> {
+        None
+    }
+    /// Minimum estimated root-scan row count required before triggering a fresh JIT compile on a cache miss
+    /// (`0` = always compile on miss; cached kernels are always reused regardless of row count).
+    fn min_rows(&self) -> usize {
+        0
     }
 }
 
@@ -1246,70 +1393,161 @@ impl ConePlan {
             ordered
         };
 
-        // Partition pipelines into `Acyclic` vs `Recursive` stages. Components with gates or requests also run in the
-        // multi-wave recursive driver so gates fire when `quiet` converges and requests can suspend/resume.
-        let mut rec_heads: Vec<usize> = (0..heads.len()).filter(|&h| cp.recursive.get(h).copied().unwrap_or(false)).collect();
-        let has_control = !cp.gates.is_empty() || !cp.requests.is_empty();
-        if has_control && rec_heads.is_empty() {
-            rec_heads = (0..heads.len()).collect();
+        // Partition pipelines into a topological sequence of `ConeStage`s (`Acyclic` and `Recursive`), one `Recursive`
+        // stage per strongly connected component (SCC) of heads. A fused cone may span multiple dependent recursive
+        // strata (e.g. `walk`/`miss` -> `builtin_ref` -> `lsym`/`sym_of`): placing each SCC in its own topological
+        // stage guarantees upstream recursive SCCs (and delta-driven consumers like `miss` reading `delta(walk)`)
+        // reach fixpoint before any downstream SCC's seeds read them.
+        let n_heads = heads.len();
+        let active_roots: Vec<usize> = (0..pipelines.len()).filter(|&i| !streamed_consumers[i]).collect();
+        let mut h_adj: Vec<Vec<usize>> = vec![Vec::new(); n_heads];
+        let mut add_edge = |u: usize, v: usize| {
+            if u < n_heads && v < n_heads && u != v && !h_adj[u].contains(&v) {
+                h_adj[u].push(v);
+            }
+        };
+        let mut pipes_by_head: Vec<Vec<usize>> = vec![Vec::new(); n_heads];
+        for &pi in &active_roots {
+            let (deps, terminal_head) = chain_deps_and_head(pi);
+            if terminal_head < n_heads {
+                pipes_by_head[terminal_head].push(pi);
+            }
+            for dep in deps {
+                add_edge(dep, terminal_head);
+            }
+            // A non-recursive head driven by `delta(d)` (e.g. `miss` reading `HeadDelta(walk)`) must execute inside
+            // `d`'s `ConeStage::Recursive` loop while `d`'s round deltas are live.
+            if let Some(d) = pipelines[pi].delta {
+                add_edge(d, terminal_head);
+                add_edge(terminal_head, d);
+            }
         }
+        // Keep gated heads in one recursive stage with their `quiet`/`src`/`done` dependencies.
+        for g in cp.gates {
+            let mut group: Vec<usize> = g.quiet.to_vec();
+            group.push(g.done);
+            if let Some(s) = g.src {
+                group.push(s);
+            }
+            group.extend_from_slice(&g.after);
+            for &a in &group {
+                for &b in &group {
+                    add_edge(a, b);
+                }
+            }
+        }
+
+        // Tarjan's SCC over `0..n_heads` -> returns SCCs in reverse topological order (sinks first).
+        let mut index_counter = 0usize;
+        let mut indices: Vec<Option<usize>> = vec![None; n_heads];
+        let mut lowlink: Vec<usize> = vec![0; n_heads];
+        let mut on_stack: Vec<bool> = vec![false; n_heads];
+        let mut stack: Vec<usize> = Vec::new();
+        let mut sccs: Vec<Vec<usize>> = Vec::new();
+        struct Tarjan<'a> {
+            adj: &'a [Vec<usize>],
+            index_counter: &'a mut usize,
+            indices: &'a mut [Option<usize>],
+            lowlink: &'a mut [usize],
+            on_stack: &'a mut [bool],
+            stack: &'a mut Vec<usize>,
+            sccs: &'a mut Vec<Vec<usize>>,
+        }
+        fn strongconnect(v: usize, t: &mut Tarjan<'_>) {
+            t.indices[v] = Some(*t.index_counter);
+            t.lowlink[v] = *t.index_counter;
+            *t.index_counter += 1;
+            t.stack.push(v);
+            t.on_stack[v] = true;
+            for &w in &t.adj[v] {
+                if t.indices[w].is_none() {
+                    strongconnect(w, t);
+                    t.lowlink[v] = t.lowlink[v].min(t.lowlink[w]);
+                } else if t.on_stack[w] {
+                    t.lowlink[v] = t.lowlink[v].min(t.indices[w].unwrap());
+                }
+            }
+            if t.lowlink[v] == t.indices[v].unwrap() {
+                let mut comp = Vec::new();
+                while let Some(w) = t.stack.pop() {
+                    t.on_stack[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                comp.sort_unstable();
+                t.sccs.push(comp);
+            }
+        }
+        {
+            let mut t = Tarjan {
+                adj: &h_adj,
+                index_counter: &mut index_counter,
+                indices: &mut indices,
+                lowlink: &mut lowlink,
+                on_stack: &mut on_stack,
+                stack: &mut stack,
+                sccs: &mut sccs,
+            };
+            for v in 0..n_heads {
+                if t.indices[v].is_none() {
+                    strongconnect(v, &mut t);
+                }
+            }
+        }
+        // Reverse Tarjan order -> topological order (producers before consumers).
+        sccs.reverse();
+
         let mut stages: Vec<ConeStage> = Vec::new();
-        if rec_heads.is_empty() {
-            let roots: Vec<usize> = (0..pipelines.len()).filter(|&i| !streamed_consumers[i]).collect();
-            let roots = topo_order_roots(roots);
-            if !roots.is_empty() {
-                stages.push(ConeStage::Acyclic { roots });
+        let mut pending_acyclic: Vec<usize> = Vec::new();
+        for comp in sccs {
+            let mut comp_pipes: Vec<usize> = Vec::new();
+            for &h in &comp {
+                comp_pipes.extend_from_slice(&pipes_by_head[h]);
             }
-        } else {
-            // Split non-recursive pipelines into:
-            // - `pre_roots`: run BEFORE the recursive SCC (do not depend on `rec_heads` or downstream post heads)
-            // - `Recursive { heads, seeds, steps }`
-            // - `post_roots`: run AFTER the recursive SCC (depend directly or transitively on `rec_heads`)
-            let mut seeds = Vec::new();
-            let mut steps = Vec::new();
-            let mut non_rec = Vec::new();
-            for (i, p) in pipelines.iter().enumerate() {
-                if streamed_consumers[i] {
-                    continue;
+            if comp_pipes.is_empty() {
+                continue;
+            }
+            comp_pipes.sort_unstable();
+            let comp_has_gate = cp.gates.iter().any(|g| {
+                comp.contains(&g.done)
+                    || g.src.is_some_and(|s| comp.contains(&s))
+                    || g.quiet.iter().any(|q| comp.contains(q))
+                    || g.after.iter().any(|a| comp.contains(a))
+            });
+            let comp_has_req = cp.requests.iter().any(|r| comp.contains(&r.rel));
+            let is_rec = comp.len() > 1
+                || comp.iter().any(|&h| cp.recursive.get(h).copied().unwrap_or(false))
+                || comp_pipes.iter().any(|&pi| pipelines[pi].delta.is_some())
+                || comp_has_gate
+                || comp_has_req;
+            if !is_rec {
+                pending_acyclic.extend(comp_pipes);
+            } else {
+                if !pending_acyclic.is_empty() {
+                    let roots = topo_order_roots(std::mem::take(&mut pending_acyclic));
+                    stages.push(ConeStage::Acyclic { roots });
                 }
-                let (_, terminal_head) = chain_deps_and_head(i);
-                let gated_after = cp.gates.iter().any(|g| g.after.contains(&p.head) || g.after.contains(&terminal_head));
-                if gated_after {
-                    steps.push(i);
-                } else if rec_heads.contains(&terminal_head) {
-                    if p.delta.is_some() {
-                        steps.push(i);
+                let mut seeds = Vec::new();
+                let mut steps = Vec::new();
+                for pi in comp_pipes {
+                    let p = &pipelines[pi];
+                    let (_, terminal_head) = chain_deps_and_head(pi);
+                    let gated_after =
+                        cp.gates.iter().any(|g| g.after.contains(&p.head) || g.after.contains(&terminal_head));
+                    if gated_after || p.delta.is_some() {
+                        steps.push(pi);
                     } else {
-                        seeds.push(i);
+                        seeds.push(pi);
                     }
-                } else if p.delta.is_none() {
-                    non_rec.push(i);
-                } else {
-                    steps.push(i);
                 }
+                stages.push(ConeStage::Recursive { heads: comp, seeds, steps });
             }
-            let non_rec = topo_order_roots(non_rec);
-            let mut post_heads: Vec<usize> = rec_heads.clone();
-            let mut pre_roots = Vec::new();
-            let mut post_roots = Vec::new();
-            for r in non_rec {
-                let (deps, terminal_head) = chain_deps_and_head(r);
-                if deps.iter().any(|h| post_heads.contains(h)) {
-                    post_roots.push(r);
-                    if !post_heads.contains(&terminal_head) {
-                        post_heads.push(terminal_head);
-                    }
-                } else {
-                    pre_roots.push(r);
-                }
-            }
-            if !pre_roots.is_empty() {
-                stages.push(ConeStage::Acyclic { roots: pre_roots });
-            }
-            stages.push(ConeStage::Recursive { heads: rec_heads, seeds, steps });
-            if !post_roots.is_empty() {
-                stages.push(ConeStage::Acyclic { roots: post_roots });
-            }
+        }
+        if !pending_acyclic.is_empty() {
+            let roots = topo_order_roots(pending_acyclic);
+            stages.push(ConeStage::Acyclic { roots });
         }
 
         let mut h = DefaultHasher::new();
@@ -1333,15 +1571,31 @@ impl ConePlan {
         })
     }
 
-    /// Lowers pipeline `pi` into a flat C-ABI `PlanOpDesc` array in a `rerail_blocks::vector::Vector` for
-    /// GPU-capable cost estimation and CPU/GPU/Hybrid placement decisions (`choose_placement`).
+    /// Flattens a single-producer `SinkPlan::Stream` chain starting at pipeline `pi` into one fused `PipelinePlan`
+    /// ending at `SinkPlan::Head` (returning a clone of `pipelines[pi]` if it already ends at `SinkPlan::Head`).
+    pub fn flatten_streamed_pipeline(&self, pi: usize) -> Option<PipelinePlan> {
+        let mut cur = self.pipelines.get(pi)?.clone();
+        let mut hops = 0usize;
+        while let SinkPlan::Stream { consumer, out, target_binds, target_consts, target_tests } = &cur.sink {
+            hops += 1;
+            if hops > self.pipelines.len() {
+                return None;
+            }
+            let cons = self.pipelines.get(*consumer)?;
+            cur = inline_stream_consumer(&cur, cons, out, target_binds, target_consts, target_tests)?;
+        }
+        Some(cur)
+    }
+
+    /// Lowers pipeline `pi` (flattening any `SinkPlan::Stream` tail) into a flat C-ABI `PlanOpDesc` array in a
+    /// `rerail_blocks::vector::Vector` for GPU-capable cost estimation and CPU/GPU/Hybrid placement (`choose_placement`).
     pub fn plan_descriptors(
         &self,
         pi: usize,
         input_rows: &[u32],
     ) -> rerail_blocks::vector::Vector<PlanOpDesc> {
         let mut out = rerail_blocks::vector::Vector::new();
-        let Some(p) = self.pipelines.get(pi) else {
+        let Some(p) = self.flatten_streamed_pipeline(pi).or_else(|| self.pipelines.get(pi).cloned()) else {
             return out;
         };
         let rows_of_scan = |src: ScanSrc| match src {
@@ -1363,16 +1617,16 @@ impl ConePlan {
                         500_000
                     },
                     arity: binds.len() as u32,
-                    gpu_capable: u32::from(matches!(src, ScanSrc::Input(_)) && range.is_none()),
+                    gpu_capable: u32::from(matches!(src, ScanSrc::Input(_) | ScanSrc::HeadFull(_))),
                     _pad: 0,
                     cost_weight: 2,
                 },
-                OpPlan::Probe { src, keys, range, neg, semi, .. } => PlanOpDesc {
+                OpPlan::Probe { src, keys, neg, semi, .. } => PlanOpDesc {
                     op_tag: if *neg { 3 } else if *semi { 2 } else { 1 },
                     src_rows: rows_of_probe(*src),
                     sel_ppm: if *neg { 750_000 } else if *semi { 500_000 } else { 1_000_000 },
                     arity: keys.len() as u32,
-                    gpu_capable: u32::from(matches!(src, ProbeSrc::Input(_)) && !keys.is_empty() && range.is_none()),
+                    gpu_capable: u32::from(matches!(src, ProbeSrc::Input(_) | ProbeSrc::HeadFull(_)) && !keys.is_empty()),
                     _pad: 0,
                     cost_weight: 12,
                 },
@@ -1385,7 +1639,16 @@ impl ConePlan {
                     _pad: 0,
                     cost_weight: 2,
                 },
-                OpPlan::Let { .. } | OpPlan::DocOf { bind: true, .. } => PlanOpDesc {
+                OpPlan::InSet { set, .. } => PlanOpDesc {
+                    op_tag: 4,
+                    src_rows: 0,
+                    sel_ppm: 300_000,
+                    arity: set.len() as u32,
+                    gpu_capable: u32::from(set.len() <= 64),
+                    _pad: 0,
+                    cost_weight: 3,
+                },
+                OpPlan::Let { .. } | OpPlan::DocOf { .. } => PlanOpDesc {
                     op_tag: 5,
                     src_rows: 0,
                     sel_ppm: 1_000_000,
@@ -1394,15 +1657,36 @@ impl ConePlan {
                     _pad: 0,
                     cost_weight: 2,
                 },
+                OpPlan::Func { name, args, texts, .. } => {
+                    let int_arith = !*texts
+                        && matches!(
+                            name.as_str(),
+                            "add" | "+" | "sub" | "-" | "mul" | "*" | "div" | "/" | "rem" | "mod" | "%"
+                                | "min" | "max" | "abs" | "neg" | "bitand" | "&" | "bitor" | "|"
+                                | "bitxor" | "^" | "shl" | "<<" | "shr" | ">>"
+                        );
+                    PlanOpDesc {
+                        op_tag: 5,
+                        src_rows: 0,
+                        sel_ppm: 1_000_000,
+                        arity: args.len() as u32,
+                        gpu_capable: u32::from(int_arith),
+                        _pad: 0,
+                        cost_weight: 3,
+                    }
+                }
                 OpPlan::Agg { src, keys, kind, .. } => PlanOpDesc {
                     op_tag: 6,
                     src_rows: rows_of_probe(*src),
                     sel_ppm: 1_000_000,
                     arity: keys.len() as u32,
                     gpu_capable: u32::from(
-                        matches!(src, ProbeSrc::Input(_))
+                        matches!(src, ProbeSrc::Input(_) | ProbeSrc::HeadFull(_))
                             && !keys.is_empty()
-                            && matches!(kind, AggKind::Count | AggKind::Sum | AggKind::Min | AggKind::Max),
+                            && matches!(
+                                kind,
+                                AggKind::Count | AggKind::Sum | AggKind::Min | AggKind::Max | AggKind::Exists
+                            ),
                     ),
                     _pad: 0,
                     cost_weight: 16,
@@ -1412,7 +1696,7 @@ impl ConePlan {
                     src_rows: 0,
                     sel_ppm: 500_000,
                     arity: 1,
-                    gpu_capable: 0,
+                    gpu_capable: 1,
                     _pad: 0,
                     cost_weight: 10,
                 },
@@ -1421,7 +1705,7 @@ impl ConePlan {
                     src_rows: 0,
                     sel_ppm: 250_000,
                     arity: captures.len() as u32,
-                    gpu_capable: 0,
+                    gpu_capable: 1,
                     _pad: 0,
                     cost_weight: 24,
                 },

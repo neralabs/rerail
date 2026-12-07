@@ -203,10 +203,6 @@ pub fn install_languages(tests: bool) {
     facts::vtab::install_node_tables(vec![facts::vtab::python::register]);
     // The languages' Rust forms of node functions, with the tape's (Python's points-to terms).
     facts::vtab::syntax::forms::install_forms(facts::vtab::syntax::python_forms::FORMS.to_vec());
-    // The languages' cone executors (decision 0766): Rust in place of a cone's rules, where a program's cone has its key.
-    for e in facts::vtab::syntax::python_cones::EXECUTORS {
-        facts::vtab::syntax::cones::register(*e);
-    }
     // The semantic facts a program's native steps demand (Python's).
     facts::vtab::syntax::install_semantic_producer(&facts::vtab::syntax::python_demand::Semantic);
     // What each family reads of its own core.rerail facts.

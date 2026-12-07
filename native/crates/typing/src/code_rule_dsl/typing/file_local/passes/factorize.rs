@@ -744,7 +744,7 @@ fn cache<'v>(
 /// The intermediates `names` of the version `v` (a derivation when not `first`) handed on as parts, each read in its
 /// readers' own part (decision 0488, the deferred joins' factors), with pair caches where `cache_reused`: the version
 /// made, a line per relation, and the caches; none where no relation splits so.
-pub fn factorize_intermediates(v: &std::sync::Arc<Version>, first: bool, names: &BTreeSet<String>, cache_reused: bool) -> Result<Option<(std::sync::Arc<Version>, Vec<String>, FactorCaches)>, String> {
+pub fn factorize_intermediates(v: &std::sync::Arc<Version>, origin_end: Option<u32>, names: &BTreeSet<String>, cache_reused: bool) -> Result<Option<(std::sync::Arc<Version>, Vec<String>, FactorCaches)>, String> {
     if names.is_empty() {
         return Ok(None);
     }
@@ -761,9 +761,16 @@ pub fn factorize_intermediates(v: &std::sync::Arc<Version>, first: bool, names: 
     if made.lines.is_empty() {
         return Ok(None);
     }
-    let mut b = Builder::derive(v);
-    super::write_derived(&mut b, v, &made.round, first)?;
-    Ok(Some((b.finish()?.0, made.lines, made.caches)))
+    let out = if v.depth() < 16 {
+        let mut b = Builder::on(v);
+        super::write_onto_origin(&mut b, v, &made.round, true, origin_end)?;
+        b.finish_overlay()?
+    } else {
+        let mut b = Builder::derive(v);
+        super::write_onto_origin(&mut b, v, &made.round, false, origin_end)?;
+        b.finish()?.0
+    };
+    Ok(Some((out, made.lines, made.caches)))
 }
 
 impl ProgramPass for FactorizeExports {
@@ -799,7 +806,7 @@ impl ProgramPass for FactorizeExports {
             let failed: Vec<String> = made.iter().filter(|(_, parts)| parts.iter().any(|p| !now.local.contains(p))).map(|(r, _)| r.clone()).collect();
             if failed.is_empty() {
                 self.lines = lines;
-                write(w.derive()?, v, &round)?;
+                super::write_overlay(w.on()?, v, &round)?;
                 return Ok(());
             }
             for r in failed {

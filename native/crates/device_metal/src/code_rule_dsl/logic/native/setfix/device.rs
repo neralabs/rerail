@@ -3172,6 +3172,12 @@ struct ClassIndexes {
     rooms: Vec<(crate::code_rule_dsl::facts::rows::InBlock, rerail_blocks::relation::IndexRoom)>,
     hits: u32,
     done: bool,
+    /// The indexes its classes read that another launch or batch built: found built, or taken from a build another
+    /// batch committed (`Report::class_indexes_found`).
+    found: u32,
+    /// Its builds told to their blocks (`tell`): another batch's probe takes one (`InFlight`) rather than build it
+    /// again.
+    told: bool,
 }
 
 impl ClassIndexes {
@@ -3187,6 +3193,7 @@ impl ClassIndexes {
             let mut held = b.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(i) = r.find_index_from(key, 0, b.rows) {
                 self.hits += 1;
+                self.found += 1;
                 return Ok(i);
             }
             match held.iter_mut().find(|f| f.at == b.at && f.room.key[..f.room.ncols] == *key && f.room.from == 0 && f.room.rows_n == b.rows) {
@@ -3221,7 +3228,34 @@ impl ClassIndexes {
         if !rerail_accel_gpu::gpu::join::Submitted::watching(&done).wait_ok().1 || !whole() {
             return Err("an index another batch's build left unbuilt".into());
         }
+        self.found += 1;
         Ok(room.index)
+    }
+
+    /// Its builds, their launch's work committed (`done`, the wave's batch's submission), told to their blocks
+    /// (`Facts::ix`), as the join program's are (`Batch::submit_open`): a probe of a batch committed after takes one
+    /// (`index`), waiting on `done`, rather than build it again. A launch that runs again on its own (a room ran past)
+    /// builds none again: its first's builds are its.
+    fn tell(&mut self, done: &Arc<rerail_accel::gpu::shared::Flushed>) {
+        for (b, room) in &self.rooms {
+            let mut held = b.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+            held.push(crate::code_rule_dsl::facts::rows::InFlight { at: b.at, room: *room, done: Arc::clone(done), lent: 0, whole: Arc::new(|| true) });
+        }
+        self.told = !self.rooms.is_empty();
+    }
+
+    /// `b`'s build of `room` taken from its block's builds told (`tell`), under its index lock (`held`): whether another
+    /// batch took it (its work reads it, so its room is never given back).
+    fn forget(&self, b: &crate::code_rule_dsl::facts::rows::InBlock, room: &rerail_blocks::relation::IndexRoom, held: &mut Vec<crate::code_rule_dsl::facts::rows::InFlight>) -> bool {
+        let mut lent = false;
+        if self.told {
+            held.retain(|f| {
+                let this = f.at == b.at && f.room.index == room.index;
+                lent |= this && f.lent > 0;
+                !this
+            });
+        }
+        lent
     }
 
     /// Each class's wanted indexes (`DeviceClass::wants`) found or reserved, its parts' index set: each class's builds.
@@ -3246,10 +3280,15 @@ impl ClassIndexes {
     fn built(&mut self) -> u32 {
         use rerail_blocks::relation::RelationW;
         let n = self.rooms.len() as u32;
-        for (b, room) in self.rooms.drain(..) {
+        for (b, room) in std::mem::take(&mut self.rooms) {
             let r = b.relation();
-            let _held = b.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+            let mut held = b.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+            let lent = self.forget(&b, &room, &mut held);
             let other = r.find_index_from(&room.key[..room.ncols], room.from, room.rows_n).is_some_and(|i| i != room.index);
+            // Built, and another batch read it, but another's is the relation's: its room kept, never found.
+            if other && lent {
+                continue;
+            }
             // SAFETY: the launch's work, which built it, has completed; `b` keeps the relation.
             unsafe {
                 if other {
@@ -3271,8 +3310,12 @@ impl Drop for ClassIndexes {
         if self.done {
             return;
         }
-        for (b, room) in self.rooms.drain(..) {
-            let _held = b.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+        for (b, room) in std::mem::take(&mut self.rooms) {
+            let mut held = b.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+            // Taken by another batch, whose work reads it after this one's: its room kept, never found (not built).
+            if self.forget(&b, &room, &mut held) {
+                continue;
+            }
             // SAFETY: no work reads or writes it now; no reader was given it outside the launch.
             unsafe { b.relation().give_back_index(&b.facts.block, &room) };
         }
@@ -3288,7 +3331,7 @@ fn run_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::Devic
     // The wave's work first, as a batch of its own commits it (`direct_batch`, Q48): the indexes the classes find
     // may be its.
     commit_wave()?;
-    let st = ClassStratum::new(rules, cs, store, names)?;
+    let st = ClassStratum::new(rules, cs, store, names, Some(fresh))?;
     let ran = {
         let (runs, hruns) = st.runs();
         rerail_join_classes::device::run_stratum(&runs, &hruns)?
@@ -3388,7 +3431,7 @@ fn class_atoms(texts: bool, names: &Interner) -> Result<Option<rerail_join_class
 }
 
 impl ClassStratum {
-    fn new(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store, names: &Interner) -> Result<ClassStratum, String> {
+    fn new(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store, names: &Interner, fresh: Option<&[Fresh]>) -> Result<ClassStratum, String> {
         // The stratum's heads, each its relation of its own, the rows it holds and their index.
         let mut heads: Vec<(usize, Part, crate::code_rule_dsl::facts::rows::InBlock, Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>)> = Vec::new();
         // Each rule's rows out, guessed: a chain that does not fan out makes at most its scan's rows; one that does,
@@ -3418,7 +3461,9 @@ impl ClassStratum {
                 Some(at) => at,
                 None => {
                     let rows = room.iter().find(|r| r.0 == h).map_or(1, |r| r.1).max(1);
-                    let part = Part::for_writes(store.rels[h].k, rows);
+                    // Beside the head's rows (the wave's lot placed last, else its relation's), so a reader binds
+                    // them and these as one relation (`Rows::links`).
+                    let part = store.rels[h].part_beside(fresh.and_then(|f| f[h].last_placed()), rows);
                     let hb = part.in_block(0);
                     // Its every-column index found or built in the launch (below).
                     let held = held.as_ref().map(|b| (b.clone(), 0));
@@ -3524,6 +3569,7 @@ impl ClassStratum {
         // The launch's work is done: the indexes it built are its relations' now.
         rep.class_indexes = self.indexes.built();
         rep.sort_hits += self.indexes.hits;
+        rep.class_indexes_found = self.indexes.found;
         let count = |what: &'static str, n: u64| crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", what, n);
         if ran.over {
             return Err("a sum past 64 bits in a join class".into());
@@ -3983,7 +4029,16 @@ fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner)
             Ok(r) => encode_place(r, rules, store, &fresh, &mut rep, batch),
             _ => Ok(None),
         };
-        let committed = batch.commit_open().map_err(|e| format!("{e:?}"));
+        if pre.is_err() {
+            // Half encoded into the wave's batch (and its runs queued before it): spoil before committing so
+            // nothing launches against rooms or runs dropped on error.
+            batch.spoil();
+        }
+        let committed = if runs.is_ok() && pre.is_ok() {
+            batch.commit_open().map_err(|e| format!("{e:?}"))
+        } else {
+            Ok(())
+        };
         runs.and_then(|runs| pre.and_then(|pre| committed.map(|()| (*n, runs, pre))))
     })?;
     let (wave, runs, pre) = encoded;
@@ -4068,13 +4123,13 @@ fn submit_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::De
         APART.set(APART.get() + 1);
         return Ok(None);
     }
-    let st = ClassStratum::new(rules, cs, store, names)?;
+    let mut st = ClassStratum::new(rules, cs, store, names, None)?;
     let launch = {
         let (runs, hruns) = st.runs();
         let mut launch = rerail_join_classes::device::Launch::new(&runs, &hruns)?;
         crate::code_rule_dsl::logic::lanes::wave::install_job_scope();
         open_wave()?;
-        let wave = with_open::<Wave, _>(|w| -> Result<u64, String> {
+        let wave = with_open::<Wave, _>(|w| -> Result<(u64, Option<Arc<rerail_accel::gpu::shared::Flushed>>), String> {
             let (n, batch) = w.as_mut().expect("the open wave");
             let encoded = batch.class_pass().map_err(|e| format!("{e:?}")).and_then(|pass| launch.encode(&runs, &hruns, pass));
             if encoded.is_err() {
@@ -4085,11 +4140,15 @@ fn submit_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::De
             encoded?;
             batch.commit_open().map_err(|e| format!("{e:?}"))?;
             WAVE_CLASSES.with_borrow_mut(|c| *c.entry(*n).or_default() += 1);
-            Ok(*n)
+            Ok((*n, batch.last_committed()))
         })?;
         (wave, launch)
     };
-    let (wave, launch) = launch;
+    let ((wave, done), launch) = launch;
+    // Its index builds, committed, told to their blocks: a stratum run apart meanwhile takes them (Q48).
+    if let Some(done) = done {
+        st.indexes.tell(&done);
+    }
     let t = TICKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     CLASS_SUSPENDED.with_borrow_mut(|s| s.insert(t, (wave, st, launch)));
     crate::code_rule_dsl::logic::lanes::wave::joined();
@@ -4741,11 +4800,17 @@ fn encode_place_units(units: &[PlaceUnit<'_, '_>], rep: &mut Report, b: &mut mj:
             let words = mj::Words::zeroed(3).map_err(e)?;
             // Its rows' key in its first order, where its bounds pack it in 64 bits (t58 increment A): made distinct
             // in that order, so the host takes them as they lie (the stage less its held rows, and the place, keep it).
-            let key = bounds.get(&h).and_then(|bd| HeadKey::of(rel.first_order(), bd)).map(|hk| mj::SortKey {
-                parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(),
-                bits: hk.bits,
-                presorted: false,
-            });
+            // Never for a head with arena texts (`name_found` rewrites negative handles to atom IDs in place, which
+            // would break any sort order).
+            let has_arena = from.iter().any(|&x| rules[x].0.arena.iter().any(|&a| a));
+            let key = (!has_arena)
+                .then(|| bounds.get(&h).and_then(|bd| HeadKey::of(rel.first_order(), bd)))
+                .flatten()
+                .map(|hk| mj::SortKey {
+                    parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(),
+                    bits: hk.bits,
+                    presorted: false,
+                });
             // Made distinct: one rule's rows are already, and in the first order where its run sorted them (`run_key`).
             let one_sorted = from.len() == 1 && runs[from[0]].key.is_some();
             let key = key.filter(|_| from.len() > 1);
@@ -5678,7 +5743,7 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         return Err("a 16z block found no room in its batch's cache".into());
     }
     drop((sr, dr, hruns));
-    let class_indexes = indexes.built();
+    let (class_indexes, class_indexes_found) = (indexes.built(), indexes.found);
     let sort_hits = indexes.hits;
     if ran.over {
         return Err("a sum past 64 bits in a join class".into());
@@ -5691,7 +5756,7 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         let (plan, j) = if *k < seeds.len() { (seeds[*k].0, seeds[*k].1) } else { (deltas[*k - seeds.len()].0, deltas[*k - seeds.len()].1) };
         class_counted(plan.key, j, c, counts, passed);
     }
-    let mut rep = Report { rules: (seeds.len() + deltas.len()) as u32, class_indexes, sort_hits, ..Report::default() };
+    let mut rep = Report { rules: (seeds.len() + deltas.len()) as u32, class_indexes, class_indexes_found, sort_hits, ..Report::default() };
     {
         // Its heads' dedup statistics, its rules in the rounds' order (seeds, then deltas).
         let ordered: Vec<&(usize, bool, super::DeviceClass, usize)> = cs.iter().filter(|c| c.1).chain(cs.iter().filter(|c| !c.1)).collect();

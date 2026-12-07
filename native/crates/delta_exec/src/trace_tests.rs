@@ -328,9 +328,11 @@ fn fold(reg: &crate::op::Runner, dir: &mut Directory, t: &Trace, head: BlockId, 
     }
     let scratch = scratch_slot(dir, items);
     let mut params = [0u8; MergeP::SIZE];
-    MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32 }.write(&mut params);
-    reg.run(dir, &MERGE, &[head, out, scratch], &params, tiling).unwrap_or_else(|e| panic!("a fold of {count}: {e}"));
+    MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32, sym: 0 }.write(&mut params);
+    let pat = dir.make(kind::CONTROL, 8);
+    reg.run(dir, &MERGE, &[head, out, scratch, pat], &params, tiling).unwrap_or_else(|e| panic!("a fold of {count}: {e}"));
     dir.release(scratch);
+    dir.release(pat);
     dir.freeze(out).unwrap();
     out
 }
@@ -641,6 +643,60 @@ fn every_index_kind_answers_its_probes() {
     let (pairs, _) = random_run(&mut rng(8), &Rows::new());
     let tiled = Version { status: Status::Default, ..Version::twin(reg.op(&CONSOLIDATE).unwrap(), "consolidate, tiled", rerail_delta_twins::trace::CONSOLIDATE, &PIPELINE) };
     reg.registry().check(&tiled, &consolidate_case(&s, &pairs), &[Tiling::WHOLE, Tiling { tile: 1, seed: 2 }, Tiling { tile: 5, seed: 6 }]).unwrap();
+}
+
+/// What a plan prices a probe and a column by (the *Priced Chain Orders* page, §4; P2), read from a trace in place: a
+/// probe by columns an index answers costs 1 a layer, one by columns none answers every row of each; a column's
+/// reading is the newest layer's sketch's, which is the state's whole (`stats_of`, every live row read).
+#[test]
+fn a_probe_is_priced_by_its_members_indexes_and_a_column_read_by_its_sketch() {
+    use rerail_blocks::layer::IndexSpec;
+    let mut s = shape();
+    s.indexes = vec![IndexSpec::Order { key: vec![1], fences: true, prints: true }, IndexSpec::Hash(vec![2, 1]), IndexSpec::Bloom(vec![1, 2])];
+    let reg = crate::op::Runner::new().unwrap();
+    let mut dir = Directory::default();
+    let mut t = Trace::new(&s).unwrap().with_roll_up(RollUp::Never);
+    let mut r = rng(33);
+    let mut set = Rows::new();
+    for _ in 0..4 {
+        let (pairs, next) = random_run(&mut r, &set);
+        let id = runs(&mut dir, &t, &pairs);
+        t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
+        set = next;
+    }
+    let l = t.read(&dir, &[t.head()]).unwrap();
+    let table = l.table();
+    let st = t.state(&table, t.head()).unwrap();
+    let floor = st.floor().expect("a trace's state");
+    let members: Vec<u64> = floor.members().map(|(_, m)| m.n() as u64).collect();
+    let (layers, rows) = (members.len() as u64, members.iter().sum::<u64>());
+    assert!(layers == 4 && rows > 0, "four layers: {members:?}");
+    // The canonical order (partition first), the order on 1, the hash on (2, 1): each a layer's one search.
+    for cols in [&[0u16][..], &[0, 1], &[1], &[2, 1]] {
+        assert_eq!(floor.probe_price(cols), layers, "{cols:?}: a search a layer");
+    }
+    // No index on 2 alone (the hash's key is (2, 1)), nor (1, 2) (the order's key is 1 alone, the Bloom filter answers
+    // no probe): every row of every layer walked; of no key, every row.
+    for cols in [&[2u16][..], &[1, 2], &[]] {
+        assert_eq!(floor.probe_price(cols), rows, "{cols:?}: every row");
+    }
+    for c in 0..3 {
+        let whole = rerail_blocks::bistate::stats_of(&st, ColumnIndex::new(c as u16));
+        let got = floor.reading(c);
+        assert_eq!((got.rows, got.ndv, got.sq), (whole.rows, whole.ndv, whole.sq), "column {c}: the newest layer's sketch reads as the state's every row");
+    }
+    // A value's exact rows (P3's postings), where the sketch keeps them: each the set's count, an absent value none.
+    let mut exact = 0;
+    for c in 0..3 {
+        let values: BTreeSet<i64> = set.iter().map(|x| x[c]).chain([i64::MIN + 7]).collect();
+        for v in values {
+            if let Some(n) = floor.count(c, v) {
+                assert_eq!(n, set.iter().filter(|x| x[c] == v).count() as u64, "column {c}, value {v}: its exact rows");
+                exact += 1;
+            }
+        }
+    }
+    assert!(exact > 0, "some column's sketch keeps exact counts");
 }
 
 /// A chain of any depth is read whole: 14 layers with no roll-up scan, probe and change as their set does, and a
@@ -1395,4 +1451,61 @@ fn a_deltas_bounds_are_its_writers() {
     let table = l.table();
     let got = t2.state(&table, Some(h)).unwrap().state().stats(ColumnIndex::new(0)).unwrap();
     assert_eq!((got.min, got.max), (3, 4_000_000_000));
+}
+
+/// R14 S2, range probes (`State::matching_within`): every probe of a key with a column's inclusive range finds the
+/// brute-force set's rows, before and after a roll-up, by each way a layer answers it: the canonical order led by the
+/// key then the column, a sorted order so led, the whole of either of no key, and no order (each row tested). Where an
+/// order leads, the narrowed runs (`matching_bound_within`) hold no row outside the range: a seek's work is its range's.
+#[test]
+fn a_range_probe_finds_its_range_and_reads_no_more() {
+    use rerail_blocks::layer::{IndexSpec, Layer};
+    let mut s = shape();
+    s.indexes = vec![IndexSpec::Order { key: vec![2, 1], fences: true, prints: true }, IndexSpec::Order { key: vec![1], fences: false, prints: true }, IndexSpec::Hash(vec![1])];
+    let reg = crate::op::Runner::new().unwrap();
+    let mut dir = Directory::default();
+    let mut t = Trace::new(&s).unwrap().with_roll_up(RollUp::Never);
+    let mut r = rng(33);
+    let mut set = Rows::new();
+    for step in 0..5 {
+        let (pairs, next) = random_run(&mut r, &set);
+        let id = runs(&mut dir, &t, &pairs);
+        t.consolidate(&reg, &mut dir, id, Tiling { tile: 1 + step, seed: step as u64 }).map(|h| h.expect("a head")).unwrap();
+        set = next;
+    }
+    // (key columns, range column, whether an order leads with them)
+    let probes: [(&[u16], u16, bool); 6] = [(&[0], 1, true), (&[0, 1], 2, true), (&[], 0, true), (&[2], 1, true), (&[], 1, true), (&[1], 0, false)];
+    let check = |dir: &Directory, t: &Trace, set: &Rows, r: &mut dyn FnMut() -> u64| {
+        let l = t.read(dir, &[t.head()]).unwrap();
+        let table = l.table();
+        let st = t.state(&table, t.head()).unwrap();
+        let mut keys: Vec<Vec<i64>> = set.iter().take(30).cloned().collect();
+        keys.push(vec![5, 123_456, 999]);
+        for &(cols, lc, led) in &probes {
+            let cs: Vec<ColumnIndex> = cols.iter().map(|&c| ColumnIndex::new(c)).collect();
+            for x in &keys {
+                let key: Vec<i64> = cols.iter().map(|&c| x[c as usize]).collect();
+                let v = x[lc as usize];
+                let w = (r() % 3000) as i64 * if lc == 1 { 40 } else { 1 };
+                for (lo, hi) in [(v, v), (v - w, v + w), (i64::MIN, v), (v, i64::MAX), (i64::MAX, i64::MIN), (v + 1, v - 1)] {
+                    let within = Some((ColumnIndex::new(lc), lo, hi));
+                    let in_range = |y: &Vec<i64>| cols.iter().zip(&key).all(|(&c, &k)| y[c as usize] == k) && (lo..=hi).contains(&y[lc as usize]);
+                    let got: Vec<Vec<i64>> = st.state().matching_within(&cs, &key, within).map(|id| row(&st, id)).collect();
+                    let want: Rows = set.iter().filter(|y| in_range(y)).cloned().collect();
+                    assert_eq!(got.iter().cloned().collect::<Rows>(), want, "probe {cols:?} = {key:?}, column {lc} in {lo}..={hi}");
+                    assert_eq!(got.len(), want.len(), "no row twice: probe {cols:?} = {key:?}, column {lc} in {lo}..={hi}");
+                    let bound = st.state().matching_bound_within(&cs, &key, within) as usize;
+                    assert!(bound >= got.len(), "the bound covers what the probe finds: {bound} < {}", got.len());
+                    if led {
+                        // Every copy in range, live or dead, across the layers: what a seek may read.
+                        let held: usize = st.layers().map(|(_, layer): (_, Layer<'_>)| layer.rows.ids().filter(|&i| in_range(&(0..3).map(|c| layer.get(i, c)).collect())).count()).sum();
+                        assert!(bound <= held, "a seek reads its range alone: probe {cols:?} = {key:?}, column {lc} in {lo}..={hi}: {bound} > {held}");
+                    }
+                }
+            }
+        }
+    };
+    check(&dir, &t, &set, &mut r);
+    t.roll_up(&reg, &mut dir, 3, Tiling { tile: 2, seed: 9 }).unwrap();
+    check(&dir, &t, &set, &mut r);
 }

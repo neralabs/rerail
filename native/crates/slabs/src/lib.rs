@@ -76,7 +76,7 @@ pub fn aligned(length: usize) -> usize {
 /// document's first node in a batch's numbering, set by the batch's document table (`DocTable`). The tape is read
 /// where it lies, format 16's arrays (decision 0293): nothing per node is derived beside it.
 pub use rerail_clif::view::TapeView as DocView;
-const _: () = assert!(std::mem::size_of::<DocView>() == 136);
+const _: () = assert!(std::mem::size_of::<DocView>() == 140);
 
 /// The UKL struct of `DocView`, for the kernels that read documents in place (`device_tape.h`).
 pub fn ukl() -> String {

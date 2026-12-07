@@ -176,6 +176,7 @@ impl LineTable {
         rerail_clif::view::TapeView {
             lines: self.at,
             source_len: self.len,
+            tape_len: self.home.len().min(u32::MAX as usize) as u32,
             ..Default::default()
         }
     }

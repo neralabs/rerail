@@ -2,7 +2,7 @@
 // K-form, and the rule that orders the bootstrap's modules. The K0 pass (L1, in Rust) reads this file into the
 // same rows these rules give when run over it: P2 reads P2.
 // A view's first column is its document; a K-form row's first column is its module, the document it was read from.
-// A step is at key (k, -1) as read; the head at (-1, -1).
+// A step is at key (k, -1) as read; the head at (-1, -1); an aggregate's body's j-th literal at (k, j).
 
 // A clause is a rule: its head's relation.
 k_rule(d, c, h) :- kind(d, c, "clause"), field(d, c, "head", hd), field(d, hd, "relation", n), text(d, n, h).
@@ -14,10 +14,41 @@ k_arg(d, c, k, -1, i, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(
 // A negated atom is an anti-join.
 k_step(d, c, k, -1, "not", r) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "negation"), field(d, l, "operand", o), field(d, o, "relation", n), text(d, n, r).
 k_arg(d, c, k, -1, i, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "negation"), field(d, l, "operand", o), field(d, o, "arguments", al), child(d, al, a, i).
-// A comparison filters: its operator, its left and right terms.
-k_step(d, c, k, -1, "cmp", op) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, op).
-k_arg(d, c, k, -1, 0, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "left", a).
-k_arg(d, c, k, -1, 1, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "right", a).
+// A comparison filters: its operator, its left and right terms. One whose right side is a call is a function's, and
+// one with an aggregate on either side an aggregate's.
+k_step(d, c, k, -1, "cmp", op) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, op), field(d, l, "right", r), !kind(d, r, "functor_call"), !kind(d, r, "binary_expression"), !kind(d, r, "aggregate"), field(d, l, "left", lf), !kind(d, lf, "aggregate").
+k_arg(d, c, k, -1, 0, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "left", a), field(d, l, "right", r), !kind(d, r, "functor_call"), !kind(d, r, "binary_expression"), !kind(d, r, "aggregate"), !kind(d, a, "aggregate").
+k_arg(d, c, k, -1, 1, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "right", a), !kind(d, a, "functor_call"), !kind(d, a, "binary_expression"), !kind(d, a, "aggregate"), field(d, l, "left", lf), !kind(d, lf, "aggregate").
+// A function's call, v = @f(a, ...): the function's step, its arguments from 0, its result v argument -1.
+k_step(d, c, k, -1, "fn", f) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "functor_call"), field(d, r, "function", n), text(d, n, f).
+k_arg(d, c, k, -1, i, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "functor_call"), field(d, r, "arguments", al), child(d, al, a, i).
+// An operation, v = a + b: the operator's step, a and b its arguments 0 and 1, v argument -1.
+k_step(d, c, k, -1, "fn", op) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "binary_expression"), field(d, r, "operator", bo), text(d, bo, op).
+k_arg(d, c, k, -1, 0, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "binary_expression"), field(d, r, "left", a).
+k_arg(d, c, k, -1, 1, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "binary_expression"), field(d, r, "right", a).
+k_arg(d, c, k, -1, -1, v) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "functor_call"), field(d, l, "left", v).
+k_arg(d, c, k, -1, -1, v) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), field(d, l, "operator", o), text(d, o, "="), field(d, l, "right", r), kind(d, r, "binary_expression"), field(d, l, "left", v).
+// An aggregate compared by =, on either side (v = count : { ... }, min x : { ... } = v): its step, named by its
+// operator (count where it is implied), its value argument 0, v argument -1.
+k_step(d, c, k, -1, "agg", op) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "operator", o), text(d, o, op).
+k_step(d, c, k, -1, "agg", "count") :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), !field(d, ag, "operator", _).
+k_arg(d, c, k, -1, 0, x) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "value", x).
+k_arg(d, c, k, -1, -1, v) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), child(d, l, v, _), !kind(d, v, "aggregate"), !field(d, l, "operator", v).
+// Its body's literals, steps keyed under it: its j-th literal at (k, j), read as a clause's are.
+k_step(d, c, k, j, "atom", r) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "atom"), field(d, m, "relation", n), text(d, n, r).
+k_arg(d, c, k, j, i, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "atom"), field(d, m, "arguments", al), child(d, al, a, i).
+k_step(d, c, k, j, "not", r) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "negation"), field(d, m, "operand", o), field(d, o, "relation", n), text(d, n, r).
+k_arg(d, c, k, j, i, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "negation"), field(d, m, "operand", o), field(d, o, "arguments", al), child(d, al, a, i).
+k_step(d, c, k, j, "cmp", op) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "comparison"), field(d, m, "operator", o), text(d, o, op), field(d, m, "right", r), !kind(d, r, "functor_call"), !kind(d, r, "binary_expression").
+k_arg(d, c, k, j, 0, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "comparison"), field(d, m, "left", a), field(d, m, "right", r), !kind(d, r, "functor_call"), !kind(d, r, "binary_expression").
+k_arg(d, c, k, j, 1, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "comparison"), field(d, m, "right", a), !kind(d, a, "functor_call"), !kind(d, a, "binary_expression").
+k_step(d, c, k, j, "fn", f) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "comparison"), field(d, m, "operator", o), text(d, o, "="), field(d, m, "right", r), kind(d, r, "functor_call"), field(d, r, "function", n), text(d, n, f).
+k_arg(d, c, k, j, i, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "comparison"), field(d, m, "operator", o), text(d, o, "="), field(d, m, "right", r), kind(d, r, "functor_call"), field(d, r, "arguments", al), child(d, al, a, i).
+k_arg(d, c, k, j, -1, v) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "comparison"), field(d, m, "operator", o), text(d, o, "="), field(d, m, "right", r), kind(d, r, "functor_call"), field(d, m, "left", v).
+k_step(d, c, k, j, "fn", op) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "comparison"), field(d, m, "operator", o), text(d, o, "="), field(d, m, "right", r), kind(d, r, "binary_expression"), field(d, r, "operator", bo), text(d, bo, op).
+k_arg(d, c, k, j, 0, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "comparison"), field(d, m, "operator", o), text(d, o, "="), field(d, m, "right", r), kind(d, r, "binary_expression"), field(d, r, "left", a).
+k_arg(d, c, k, j, 1, a) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "comparison"), field(d, m, "operator", o), text(d, o, "="), field(d, m, "right", r), kind(d, r, "binary_expression"), field(d, r, "right", a).
+k_arg(d, c, k, j, -1, v) :- kind(d, c, "clause"), field(d, c, "body", b), child(d, b, l, k), kind(d, l, "comparison"), child(d, l, ag, _), kind(d, ag, "aggregate"), field(d, ag, "body", ab), child(d, ab, m, j), kind(d, m, "comparison"), field(d, m, "operator", o), text(d, o, "="), field(d, m, "right", r), kind(d, r, "binary_expression"), field(d, m, "left", v).
 // What a term is.
 k_var(d, t, v) :- kind(d, t, "variable"), text(d, t, v).
 k_str(d, t, s) :- kind(d, t, "string"), value(d, t, s).

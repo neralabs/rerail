@@ -37,10 +37,18 @@ pub fn avx2() -> bool {
 /// Whether the processor has what `avx512`'s kernels are compiled with (`Target::Avx512`'s features).
 pub fn avx512() -> bool {
     avx2()
+        && std::is_x86_feature_detected!("fma")
         && std::is_x86_feature_detected!("avx512f")
         && std::is_x86_feature_detected!("avx512bw")
         && std::is_x86_feature_detected!("avx512dq")
         && std::is_x86_feature_detected!("avx512vl")
+        && std::is_x86_feature_detected!("avx512vpopcntdq")
+}
+
+/// Whether the processor has carry-less multiply (`pclmulqdq`).
+#[inline]
+pub fn pclmulqdq() -> bool {
+    std::is_x86_feature_detected!("pclmulqdq")
 }
 
 /// The operations of a register's lanes one at a time, or that move lanes (`crate::each`).

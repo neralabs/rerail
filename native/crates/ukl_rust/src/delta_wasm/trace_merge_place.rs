@@ -4,7 +4,7 @@
 //!
 //! Groups of one chunk: Shuffle in `ukl_tg_exclusive_sum`.
 
-#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
+#![allow(unused, unused_mut, unused_parens, unused_unsafe, unused_assignments, unused_variables, unreachable_code, unused_labels, non_snake_case, improper_ctypes_definitions, clippy::all, unsafe_op_in_unsafe_fn)]
 
 use crate::Launch;
 use rerail_ukl_lanes::wasm::simd128::*;
@@ -26,12 +26,12 @@ pub unsafe fn merge_place_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "merge_place: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 578]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 155136);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 156672);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		{ let p = (argv.wrapping_add(2).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(512 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(5).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(1792 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(6).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(2048 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(10).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(3072 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(19).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(5376 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(22).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6144 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(23).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6400 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(26).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(7168 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(27).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(7424 + lane * 8) as *mut u64).write_unaligned(p); } } for lane in 0..8 { core::ptr::copy(argv.wrapping_add(28).read_unaligned(), fp.add(7680 + lane * 4), 4); } 
+		{ let p = (argv.wrapping_add(0).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(0 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(5).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(1792 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(6).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(2048 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(10).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(3072 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(23).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6400 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(27).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(7424 + lane * 8) as *mut u64).write_unaligned(p); } } fill(fp, argv, &[(28, 7680, 4, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		iea961d915dd01cc2(cx);
+		ic90aaacf43a57c87(cx);
 	}
 }

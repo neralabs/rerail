@@ -257,6 +257,9 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
 
 fn parse_into_guarded<Out>(src: &[u8], custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     let lx = Lexer::new(src);
+    if let Some(at) = lx.blocks.first_nul() {
+        return Err(Refusal::Lex(at as u32));
+    }
     let mut widths = Widths::guess(src.len());
     loop {
         let w = {
@@ -702,7 +705,13 @@ impl<'a> P<'a> {
     fn semi(&mut self, parent: K) -> R<()> {
         match self.peek() {
             T::Semi => self.tk(parent, K::TSemi),
-            T::CloseTag => Ok(()),
+            T::CloseTag => {
+                let s = self.tok().start;
+                if self.extras.get(self.e).is_some_and(|x| x.start < s) {
+                    return self.refuse();
+                }
+                Ok(())
+            }
             _ => self.refuse(),
         }
     }
@@ -853,7 +862,7 @@ impl<'a> P<'a> {
         }
         if self.peek() == T::CloseTag {
             self.leaf(K::PhpEndTag, f::NONE, C_NONE)?;
-            if self.peek() != T::Eof {
+            if self.peek() != T::Eof || self.last_end as usize != self.src.len() {
                 return self.refuse();
             }
         }

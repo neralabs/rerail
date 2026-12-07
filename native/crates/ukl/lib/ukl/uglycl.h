@@ -42,6 +42,29 @@ UKL_DEFINE_KERNEL(uglycl, uglycl_gate,
     (void)why;
 }
 
+typedef struct UglyclGateTailArgs {
+    uint32_t n;
+    uint32_t words;
+    uint32_t tail_counts;
+} UglyclGateTailArgs;
+UKL_REFLECT_STRUCT(UglyclGateTailArgs, n, words, tail_counts)
+
+// One thread runs the gate's `n` words of `code` and immediately tail-launches the gated kernel at
+// `&control[args.tail_counts]` via `ukl_tail_launch` (eliminating the CUDA indirect trampoline hop).
+UKL_DEFINE_KERNEL(uglycl, uglycl_gate_tail,
+                  ARGS,     UglyclGateTailArgs, args,    ,
+                  ROBUFFER, uint32_t,           code,    "[n]",
+                  RWBUFFER, uint32_t,           control, "[words]",
+                  GID0,     uint32_t,           t,       )
+{
+    if (t != 0u)
+        return;
+    uint32_t why;
+    UGLYCL_GATE_RUN(UGLYCL_K_CODE, args.n, UGLYCL_K_CTL, args.words, why);
+    (void)why;
+    ukl_tail_launch(&control[args.tail_counts]);
+}
+
 typedef struct UglyclSeedArgs {
     uint32_t n;
     uint32_t capacity;

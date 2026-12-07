@@ -29,7 +29,7 @@ use rerail_blocks::bloom::{self, Bloom};
 use rerail_blocks::gens::{BODY_AT, Id, Table, set_word, word, words, words_mut};
 use rerail_blocks::layer::OwnRowsIn;
 use rerail_blocks::layer::{
-    ENC_OPEN, IX_BLOOM, IX_FENCES, IX_ORDER, IX_PERM, IX_PRINTS, LAYER_BODY, Layer, LayerHead, MAX_COLS, MAX_IX, MAX_LAYERS, NONE, OwnRows, Runs, ShapeW, State,
+    ENC_OPEN, IX_BLOOM, IX_FENCES, IX_ORDER, IX_PERM, IX_PRINTS, IndexW, LAYER_BODY, Layer, LayerHead, MAX_COLS, MAX_IX, MAX_LAYERS, NONE, OwnRows, Runs, ShapeW, State,
     Member, bloom_key, bloom_words,
 };
 use rerail_blocks::order::{FENCE, print_vals};
@@ -44,6 +44,8 @@ crate::params! {
         pub below: u32,
         /// Where in `below` the new layer refers to: its body (`BODY_AT`). The reference its header phase writes.
         pub below_at: u32,
+        /// The trace's relation, whose sorted orders the patterns' table lists (`spec`; 0: the shape's own).
+        pub sym: u32,
     }
 }
 
@@ -56,6 +58,8 @@ crate::params! {
         pub below: u32,
         /// Where in `below` the merged layer refers to: its body (`BODY_AT`).
         pub below_at: u32,
+        /// The trace's relation, whose sorted orders the patterns' table lists (`spec`; 0: the shape's own).
+        pub sym: u32,
     }
 }
 
@@ -83,6 +87,8 @@ pub const REFUSED_GONE: u64 = 2;
 pub const REFUSED_ADDED: u64 = 3;
 /// A recursive relation's key live at two levels after the change (0364: a rewrite kills the old level's row).
 pub const REFUSED_LEVELS: u64 = 4;
+/// The patterns' table asks more sorted orders of the relation than a layer holds (`spec`, `MAX_IX`).
+pub const REFUSED_INDEXES: u64 = 6;
 
 /// `consolidate`'s runs claimed past their room (a writer counted the pairs it needed): the run's change is not all
 /// there, and the run is redone at the room it needed (AD-003 B1).
@@ -166,9 +172,12 @@ impl<'a> Src<'a> {
 trait Op {
     fn src<'a>(src: &'a [u8], table: &'a Table<'a>, params: &[u8]) -> Src<'a>;
     fn below(params: &[u8]) -> u32;
+    /// The trace's relation (its params' `sym`).
+    fn sym(params: &[u8]) -> u32;
     const CONTROL: bool;
-    /// Its scratch slot.
+    /// Its scratch slot, and the patterns' table's (the chain block's: `spec`), its last.
     const SCRATCH: usize;
+    const PATTERNS: usize;
 }
 
 /// `consolidate`.
@@ -183,8 +192,12 @@ impl Op for Cons {
     fn below(params: &[u8]) -> u32 {
         <ConsolidateP as crate::Params>::read(params).below
     }
+    fn sym(params: &[u8]) -> u32 {
+        <ConsolidateP as crate::Params>::read(params).sym
+    }
     const CONTROL: bool = true;
     const SCRATCH: usize = 3;
+    const PATTERNS: usize = 4;
 }
 
 impl Op for Merge {
@@ -210,8 +223,84 @@ impl Op for Merge {
     fn below(params: &[u8]) -> u32 {
         <MergeP as crate::Params>::read(params).below
     }
+    fn sym(params: &[u8]) -> u32 {
+        <MergeP as crate::Params>::read(params).sym
+    }
     const CONTROL: bool = false;
     const SCRATCH: usize = 2;
+    const PATTERNS: usize = 3;
+}
+
+/// The new layer's shape (the *Priced Chain Orders* page, §5): the source's `src`, its sorted orders those the
+/// patterns' table of the chain block `ch` lists for relation `sym` (0: the source's own, as the host wrote them). A
+/// pattern's key is its bound columns in column order, then a range probe's column (R14), then a recursive relation's
+/// level column; the longest first, each length in increasing order of its bound columns then its range's, and a key an
+/// order already leads (the canonical one, or one taken before) is not taken again. Its other indexes (hashed, filters, permutations) kept, in their order. Whether they fit:
+/// `MAX_IX` indexes, `MAX_KEY` columns a key (a fold that cannot build them refuses: `REFUSED_INDEXES`).
+pub fn spec(src: &ShapeW, ch: &[u8], sym: u32) -> (ShapeW, bool) {
+    if sym == 0 {
+        return (*src, true);
+    }
+    let mut s = *src;
+    let kept: [IndexW; MAX_IX] = src.indexes;
+    let mut n = 0usize;
+    for ix in kept.iter().take(src.nidx as usize).filter(|ix| ix.kind & IX_ORDER == 0) {
+        s.indexes[n] = *ix;
+        n += 1;
+    }
+    let (ptable, pcap) = (word::<u32>(ch, crate::chains::CH_PTABLE_AT) as usize, word::<u32>(ch, crate::chains::CH_PCAP_AT) as usize);
+    // A pattern's bound columns two bytes up, its range's column plus one a byte down (`chains::patterns`): as one word,
+    // the mask's bits then the range's, which orders a length's keys.
+    let mr_at = |e: usize| (word::<u32>(ch, ptable + 8 * e) == sym).then(|| word::<u32>(ch, ptable + 8 * e + 4) >> 8);
+    let len = |mr: u32| (mr >> 8).count_ones() + u32::from(mr & 0xFF != 0);
+    let (levels, a) = (s.levels != 0, s.arity());
+    let mut fits = true;
+    for pop in (1..=MAX_COLS as u32).rev() {
+        let mut last: Option<u32> = None;
+        loop {
+            let next = (0..pcap).filter_map(mr_at).filter(|&m| len(m) == pop && last.is_none_or(|l| m > l)).min();
+            let Some(mr) = next else { break };
+            last = Some(mr);
+            let (mask, range) = (mr >> 8, mr & 0xFF);
+            let mut key = [0u8; MAX_COLS + 2];
+            let mut k = 0usize;
+            for c in (0..a - usize::from(levels)).filter(|&c| mask >> c & 1 != 0) {
+                key[k] = c as u8;
+                k += 1;
+            }
+            if range != 0 {
+                key[k] = (range - 1) as u8;
+                k += 1;
+            }
+            if levels {
+                key[k] = (a - 1) as u8;
+                k += 1;
+            }
+            let key = &key[..k];
+            let led = s.order().get(..k).is_some_and(|o| o == key) || s.indexes[..n].iter().any(|ix| ix.kind & IX_ORDER != 0 && ix.ncols as usize >= k && ix.cols[..k] == *key);
+            if led {
+                continue;
+            }
+            if n == MAX_IX || k > rerail_blocks::layer::MAX_KEY {
+                fits = false;
+                continue;
+            }
+            let mut cols = [0u8; rerail_blocks::layer::MAX_KEY];
+            cols[..k].copy_from_slice(key);
+            s.indexes[n] = IndexW { kind: IX_ORDER, ncols: k as u32, cols };
+            n += 1;
+        }
+    }
+    for ix in s.indexes.iter_mut().skip(n) {
+        *ix = IndexW { kind: 0, ncols: 0, cols: [0; rerail_blocks::layer::MAX_KEY] };
+    }
+    s.nidx = n as u32;
+    (s, fits)
+}
+
+/// The new layer's shape and whether it fits (`spec`, over the launch's patterns' table).
+fn layer_shape<O: Op>(c: &Ctx<'_, '_, '_>) -> (ShapeW, bool) {
+    spec(&O::src(c.read(SRC), c.table, c.params).shape(), c.read(O::PATTERNS), O::sym(c.params))
 }
 
 // ---- the work, past the header in the new block's body --------------------------------------------------------------
@@ -493,9 +582,15 @@ fn open<O: Op>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         return;
     }
     let table = c.table;
-    let (n_out, n_add, shape, below) = {
+    let (shape, fits) = layer_shape::<O>(c);
+    if !fits {
         let v = view::<O>(c);
-        (v.n_out(), v.word(W_NADD) as usize, v.src.shape(), v.below)
+        set_word::<u64>(v.work, W_REFUSED, REFUSED_INDEXES);
+        return;
+    }
+    let (n_out, n_add, below) = {
+        let v = view::<O>(c);
+        (v.n_out(), v.word(W_NADD) as usize, v.below)
     };
     let n_gone = n_out - n_add;
     let below_layer = (below != NONE).then(|| (below, Layer::new(table.block(below).expect("the layer below, reached by reference")).expect("committed")));
@@ -896,7 +991,7 @@ fn stats<O: Op>(c: &mut Ctx<'_, '_, '_>, t: Tile) {
 }
 
 fn index_items<O: Op>(c: &Ctx<'_, '_, '_>) -> u32 {
-    layer_write::index_count(&O::src(c.read(SRC), c.table, c.params).shape()) as u32
+    layer_write::index_count(&layer_shape::<O>(c).0) as u32
 }
 
 /// The layer's hashed indexes, an index an item (`layer_write::index`: its row index, and each `Hash` of its shape).
@@ -977,7 +1072,7 @@ fn orders<O: Op>(c: &mut Ctx<'_, '_, '_>, t: Tile) {
 }
 
 fn nidx<O: Op>(c: &Ctx<'_, '_, '_>) -> u32 {
-    O::src(c.read(SRC), c.table, c.params).shape().nidx
+    layer_shape::<O>(c).0.nidx
 }
 
 /// The layer's statistics, a column an item: its sketch of the state the layer ends, the state below's with its rows
@@ -1057,7 +1152,7 @@ fn seal<O: Op>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         set_word::<u64>(ctl, BODY_AT + 40, due);
         set_word::<u64>(ctl, PAIRS_AT, pairs);
     } else {
-        assert_eq!(refused, 0, "a merge of committed layers refuses nothing");
+        assert_eq!(refused, 0, "a merge of committed layers refuses nothing (6: the patterns' table asks more sorted orders than a layer holds)");
     }
     if refused != 0 {
         c.meter.fault.get_or_insert(crate::Fault::Refused(refused as u32));

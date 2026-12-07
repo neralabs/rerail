@@ -720,24 +720,23 @@ fn walked(c: &str) -> bool {
 /// reads, a relation is made about once a component, where rounds of the whole program, each made from the last
 /// round's columns, made a relation again each round a read of it changed: 41,000 relations' rules on the 50-file
 /// data layer's 2,700-relation program, 15 a relation, a third of its split.
-fn settle(rank: &[u32], start: impl IntoIterator<Item = u32>, mut step: impl FnMut(u32) -> bool, readers: impl Fn(u32) -> Vector<u32>) {
+fn settle(rank: &[u32], start: impl IntoIterator<Item = u32>, mut step: impl FnMut(u32) -> bool, for_readers: impl Fn(u32, &mut dyn FnMut(u32))) {
     use std::cmp::Reverse;
     let mut queued = vec![false; rank.len()];
     let mut todo: std::collections::BinaryHeap<Reverse<(u32, u32)>> = std::collections::BinaryHeap::new();
-    let push = |r: u32, queued: &mut [bool], todo: &mut std::collections::BinaryHeap<Reverse<(u32, u32)>>| {
+    for r in start {
         if !std::mem::replace(&mut queued[r as usize], true) {
             todo.push(Reverse((rank[r as usize], r)));
         }
-    };
-    for r in start {
-        push(r, &mut queued, &mut todo);
     }
     while let Some(Reverse((_, r))) = todo.pop() {
         queued[r as usize] = false;
         if step(r) {
-            for h in readers(r) {
-                push(h, &mut queued, &mut todo);
-            }
+            for_readers(r, &mut |h| {
+                if !std::mem::replace(&mut queued[h as usize], true) {
+                    todo.push(Reverse((rank[h as usize], h)));
+                }
+            });
         }
     }
 }
@@ -1519,7 +1518,7 @@ impl<'v> Program<'v> {
                     kept.unwrap_or_else(|| (0..self.f.width(self.name(r as u32))).collect())
                 })
                 .collect();
-            settle(rank, (0..n as u32).filter(|&r| in_scope[r as usize]).collect::<Vec<u32>>(), |r| {
+            settle(rank, (0..n as u32).filter(|&r| in_scope[r as usize]), |r| {
                 let rules = &rels.rules[r as usize];
                 let placed: Vec<Bits> = rules.iter().map(|&k| forms.get(k).placed_classes_set(rels, &locs, &hint)).collect();
                 let kept: Vector<usize> = locs[r as usize].iter().copied().filter(|&c| rules.iter().zip(&placed).all(|(&k, p)| forms.get(k).head_placed_built(self.v, self.rules[k], c, p))).collect();
@@ -1528,7 +1527,11 @@ impl<'v> Program<'v> {
                     locs[r as usize] = kept;
                 }
                 changed
-            }, |r| rels.heads_reading(std::iter::once(r), |_| true));
+            }, |r, emit| {
+                for &k in &rels.reading[r as usize] {
+                    emit(rels.head[k]);
+                }
+            });
             // The location columns among them: those every rule fills from a location alone (a node, a document), which a
             // row's document is read off. A column filled from a path somewhere is a path key (`FileLocal::path_keys`).
             let mut real: Vec<Vector<usize>> = (0..n)
@@ -1553,7 +1556,14 @@ impl<'v> Program<'v> {
                     real[r as usize] = kept;
                 }
                 changed
-            }, |r| rels.heads_reading(std::iter::once(r), |h| in_scope[h as usize]));
+            }, |r, emit| {
+                for &k in &rels.reading[r as usize] {
+                    let h = rels.head[k];
+                    if in_scope[h as usize] {
+                        emit(h);
+                    }
+                }
+            });
             // Nullable location columns (decision 0649): those every rule fills from a location (a location column, or a
             // nullable one read) or with `unset`, past the location columns.
             let mut nulls: Vec<Vector<usize>> = (0..n)
@@ -1576,7 +1586,11 @@ impl<'v> Program<'v> {
                     nulls[r as usize] = kept;
                 }
                 changed
-            }, |r| rels.heads_reading(std::iter::once(r), |_| true));
+            }, |r, emit| {
+                for &k in &rels.reading[r as usize] {
+                    emit(rels.head[k]);
+                }
+            });
             if nulls == hint || !tests_set {
                 return (locs, real, nulls);
             }
@@ -1692,9 +1706,17 @@ impl<'v> Program<'v> {
         // native reads, and one whose native reads nothing reads its document's tape (a pass's `kind`, `node`). The greatest such set: what it cannot show reads no
         // document is taken to read one.
         let mut native_reads: Vec<Option<Vec<u32>>> = vec![None; n];
+        let mut native_readers: Vec<Vec<u32>> = vec![Vec::new(); n];
         for x in self.f.natives().iter() {
-            if let Some(at) = native_reads.get_mut(x.rel.0 as usize) {
-                at.get_or_insert_with(Vec::new).extend(x.reads.iter().map(|y| y.0));
+            let r = x.rel.0 as usize;
+            if let Some(at) = native_reads.get_mut(r) {
+                let dst = at.get_or_insert_with(Vec::new);
+                for y in x.reads.iter() {
+                    dst.push(y.0);
+                    if let Some(nr) = native_readers.get_mut(y.0 as usize) {
+                        nr.push(x.rel.0);
+                    }
+                }
             }
         }
         // A split carried from one by id finds these fixpoints over its scope alone, each relation outside it as the
@@ -1708,25 +1730,42 @@ impl<'v> Program<'v> {
                 None => rels.is_derived(r as u32) && match &native_reads[r] { Some(x) => !x.is_empty(), None => !rels.rules[r].is_empty() },
             })
             .collect();
-        loop {
-            let leaving: Vec<usize> = (0..n)
-                .filter(|&r| run_only[r] && moves(r))
+        let mut round: Vector<u32> = (0..n as u32).filter(|&r| run_only[r as usize] && moves(r as usize)).collect();
+        while !round.is_empty() {
+            let leaving: Vector<u32> = round
+                .iter()
+                .copied()
                 .filter(|&r| {
+                    let r = r as usize;
+                    if !run_only[r] || !moves(r) {
+                        return false;
+                    }
                     let off = |x: u32| !placeless[x as usize] && if rels.is_derived(x) { !run_only[x as usize] } else { !rels.base_locs[x as usize].is_empty() };
-                    native_reads[r].as_ref().is_some_and(|x| x.iter().any(|&y| off(y))) ||
-                    rels.rules[r].iter().any(|&k| {
-                        forms.get(k).lits.iter().any(|l| match l {
-                            Lit::Read { rel: x, .. } => off(*x),
-                            Lit::Ast(_) | Lit::Nearest(..) => true,
-                            _ => false,
+                    native_reads[r].as_ref().is_some_and(|x| x.iter().any(|&y| off(y)))
+                        || rels.rules[r].iter().any(|&k| {
+                            forms.get(k).lits.iter().any(|l| match l {
+                                Lit::Read { rel: x, .. } => off(*x),
+                                Lit::Ast(_) | Lit::Nearest(..) => true,
+                                _ => false,
+                            })
                         })
-                    })
                 })
                 .collect();
             if leaving.is_empty() {
                 break;
             }
-            leaving.into_iter().for_each(|r| run_only[r] = false);
+            for &r in &leaving {
+                run_only[r as usize] = false;
+            }
+            let mut next = rels.heads_reading(leaving.iter().copied(), |h| run_only[h as usize] && moves(h as usize));
+            for &r in &leaving {
+                for &nr in &native_readers[r as usize] {
+                    if run_only[nr as usize] && moves(nr as usize) {
+                        next.push(nr);
+                    }
+                }
+            }
+            round = next;
         }
         // A rule of the run's values alone is a run constant, folded before any part runs; one that joins them with a
         // document's rows (a read of no run value, an AST pattern) breaks rule 3 (RR323).
@@ -1745,6 +1784,9 @@ impl<'v> Program<'v> {
         let callables = self.made.callables.get_or_init(|| {
             crate::code_rule_dsl::logic::program_image::fields::ProgramFields::setting_values(self.v, "callable").iter().filter_map(|t| t.split_whitespace().next().map(|r| format!("{r}__call"))).collect()
         });
+        // Precompute `cross_native` and `lowered` once per derived relation (avoiding 3x recomputation & reader vec allocs).
+        let is_cross_native: Vec<bool> = (0..n as u32).map(|r| rels.is_derived(r) && cross_native(self.name(r))).collect();
+        let is_lowered: Vec<bool> = (0..n as u32).map(|r| rels.is_derived(r) && lowered(self.name(r))).collect();
         // What rule 3 asks no declaration of: a relation whose placement is declared, lowered or native, a staged one,
         // a callable's request and a stage's probe (decision 0709 §3: the values a file's reader of a stage fixes, its
         // route).
@@ -1754,9 +1796,9 @@ impl<'v> Program<'v> {
                 && in_scope[r as usize]
                 && !filtering[r as usize]
                 && !constant[r as usize]
-                && !cross_native(rel)
+                && !is_cross_native[r as usize]
                 && !declared(rel)
-                && !lowered(rel)
+                && !is_lowered[r as usize]
                 && !self.f.qualified(rel, super::STAGED)
                 && !callables.contains(rel)
                 && !rel.starts_with(crate::code_rule_dsl::logic::plan::phased::PROBE)
@@ -1776,10 +1818,16 @@ impl<'v> Program<'v> {
         // configuration's rows) are no document's. An output of constants alone is so too: the cross part derives and
         // writes it (`run_values`).
         let mut of_run: Vec<bool> = (0..n).map(|r| kept(r).map_or(run_only[r], |e| e.of_run[r])).collect();
-        loop {
-            let leaving: Vec<usize> = (0..n)
-                .filter(|&r| of_run[r] && moves(r))
+        let mut round: Vector<u32> = (0..n as u32).filter(|&r| of_run[r as usize] && moves(r as usize)).collect();
+        while !round.is_empty() {
+            let leaving: Vector<u32> = round
+                .iter()
+                .copied()
                 .filter(|&r| {
+                    let r = r as usize;
+                    if !of_run[r] || !moves(r) {
+                        return false;
+                    }
                     let off = |x: u32| if rels.is_derived(x) { !of_run[x as usize] } else { rels.text[x as usize].is_some() };
                     native_reads[r].as_ref().is_some_and(|x| x.iter().any(|&y| off(y)))
                         || rels.rules[r].iter().any(|&k| forms.get(k).lits.iter().any(|l| matches!(l, Lit::Read { rel: x, .. } if off(*x))))
@@ -1788,7 +1836,18 @@ impl<'v> Program<'v> {
             if leaving.is_empty() {
                 break;
             }
-            leaving.into_iter().for_each(|r| of_run[r] = false);
+            for &r in &leaving {
+                of_run[r as usize] = false;
+            }
+            let mut next = rels.heads_reading(leaving.iter().copied(), |h| of_run[h as usize] && moves(h as usize));
+            for &r in &leaving {
+                for &nr in &native_readers[r as usize] {
+                    if of_run[nr as usize] && moves(nr as usize) {
+                        next.push(nr);
+                    }
+                }
+            }
+            round = next;
         }
         let run_output = |r: usize| rels.is_derived(r as u32) && rels.output[r] && of_run[r] && !rels.rules[r].is_empty();
         let mut local_now: Vec<bool> = (0..n)
@@ -1797,7 +1856,7 @@ impl<'v> Program<'v> {
                 rels.is_derived(r as u32)
                     && match was(r) {
                         Some(p) => p.local[r],
-                        None => !cross_native(rel) && !declared(rel) && !lowered(rel) && !stated(r) && !run_output(r),
+                        None => !is_cross_native[r] && !declared(rel) && !is_lowered[r] && !stated(r) && !run_output(r),
                     }
             })
             .collect();
@@ -1809,11 +1868,11 @@ impl<'v> Program<'v> {
                 let rel = self.name(r);
                 match was(r as usize) {
                     Some(p) => p.causes[r as usize].clone(),
-                    None if cross_native(rel) => Some("made natively".to_owned()),
+                    None if is_cross_native[r as usize] => Some("made natively".to_owned()),
                     None if self.f.qualified(rel, super::READ_LOCATED) => Some("read back from its located form (`locate`)".to_owned()),
                     None if self.f.qualified(rel, super::CROSS_FILE) => Some("declared `cross_file`".to_owned()),
                     None if request(rel) => Some("a request, asked in the cross part's fixpoint (decision 0065 §2a)".to_owned()),
-                    None if lowered(rel) => Some("made by the lowering of a relation declared `cross_file`".to_owned()),
+                    None if is_lowered[r as usize] => Some("made by the lowering of a relation declared `cross_file`".to_owned()),
                     None if stated(r as usize) => Some("its stated facts name no document".to_owned()),
                     None if run_output(r as usize) => Some("an output that reads no document: the run's, made once".to_owned()),
                     None => None,
@@ -2331,13 +2390,13 @@ impl<'v> Rels<'v> {
 /// Each rule's form (`Form`), made the first time a split asks it.
 struct Forms<'p, 'v> {
     p: &'p Program<'v>,
-    made: Vec<std::sync::OnceLock<Form>>,
+    made: Vec<std::cell::OnceCell<Form>>,
 }
 
 impl<'p, 'v> Forms<'p, 'v> {
     fn new(p: &'p Program<'v>) -> Forms<'p, 'v> {
         let own = if p.shared.is_some() { 0 } else { p.rules.len() };
-        Forms { p, made: (0..own).map(|_| std::sync::OnceLock::new()).collect() }
+        Forms { p, made: (0..own).map(|_| std::cell::OnceCell::new()).collect() }
     }
     fn get(&self, k: usize) -> &Form {
         let rule = self.p.rules[k];
@@ -2363,6 +2422,13 @@ struct ValueTapes {
 
 impl ValueTapes {
     fn of(v: &Version, rule: RuleRef<'_>) -> ValueTapes {
+        // Fast skip: ~99.9% of rules read none of `parse_of`/`splice_of`/`sub_tape`; avoid union-find & Vec allocs.
+        let has_vt = rule.body().any(|l| {
+            matches!(l.view(), L::Atom(a) if !a.neg() && matches!(v.rel_name(a.rel()), "parse_of" | "splice_of" | "sub_tape"))
+        });
+        if !has_vt {
+            return ValueTapes { by_binder: BTreeMap::new(), splices: Vec::new(), class: Vector::new() };
+        }
         let n = rule.var_count();
         let mut root: Vector<u32> = (0..n as u32).collect();
         for l in rule.body() {
@@ -2410,6 +2476,9 @@ impl ValueTapes {
 
     /// `s`'s value tape (its class), when it is one.
     fn canonical(&self, s: Slot) -> Option<u32> {
+        if self.by_binder.is_empty() && self.splices.is_empty() {
+            return None;
+        }
         let c = self.class[s.0 as usize];
         (self.by_binder.contains_key(&c) || self.splices.iter().any(|(_, t)| *t == c)).then_some(c)
     }
@@ -2535,31 +2604,41 @@ impl Form {
                         L::Agg { atom, .. } => (atom, false),
                         _ => unreachable!(),
                     };
-                    let args: Vec<TermRef<'_>> = a.args().collect();
-                    let mut stand: Vector<u32> = placed.by_binder.iter().filter(|(_, b)| **b == index).map(|(t, _)| tape(*t)).collect();
-                    if v.rel_name(a.rel()) == "tape_of"
-                        && let Some(t) = args.get(1).and_then(|t| t.var())
-                        && let Some(t) = placed.canonical(t)
-                    {
-                        stand.push(tape(t));
+                    let mut stand: Vector<u32> = if placed.by_binder.is_empty() {
+                        Vector::new()
+                    } else {
+                        placed.by_binder.iter().filter(|(_, b)| **b == index).map(|(t, _)| tape(*t)).collect()
+                    };
+                    let check_tape_of = (!placed.by_binder.is_empty() || !placed.splices.is_empty()) && v.rel_name(a.rel()) == "tape_of";
+                    let arity = a.arity();
+                    let mut read_args = Vec::with_capacity(arity);
+                    let mut read_consts = Vec::with_capacity(arity);
+                    let mut read_unset = Vec::with_capacity(arity);
+                    for (pos, t) in a.args().enumerate() {
+                        if check_tape_of && pos == 1
+                            && let Some(tv) = t.var()
+                            && let Some(tc) = placed.canonical(tv)
+                        {
+                            stand.push(tape(tc));
+                        }
+                        read_args.push(t.var().map(|s| s.0));
+                        read_consts.push(match t {
+                            TermRef::Str(x) => {
+                                let k = strings.len() as u32;
+                                Some(*strings.entry(x.0).or_insert(k))
+                            }
+                            _ => None,
+                        });
+                        read_unset.push(matches!(t, TermRef::Int(crate::code_rule_dsl::logic::rr::lower::UNSET)));
                     }
                     Lit::Read {
                         neg: a.neg(),
                         plain,
                         rel: a.rel().0,
-                        args: args.iter().map(|t| t.var().map(|s| s.0)).collect(),
-                        consts: args
-                            .iter()
-                            .map(|t| match t {
-                                TermRef::Str(x) => {
-                                    let k = strings.len() as u32;
-                                    Some(*strings.entry(x.0).or_insert(k))
-                                }
-                                _ => None,
-                            })
-                            .collect(),
-                        unset: args.iter().map(|t| matches!(t, TermRef::Int(crate::code_rule_dsl::logic::rr::lower::UNSET))).collect(),
-                        binder: placed.by_binder.values().any(|b| *b == index),
+                        args: read_args,
+                        consts: read_consts,
+                        unset: read_unset,
+                        binder: !placed.by_binder.is_empty() && placed.by_binder.values().any(|b| *b == index),
                         tapes: stand,
                     }
                 }

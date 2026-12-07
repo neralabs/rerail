@@ -171,6 +171,7 @@ static inline uint32_t ukl_prefix_exclusive_sum_bitmask(uint32_t bits, uint16_t 
 
 #define GEN_INNER_PARAMETER_ARGS(Type) constant const Type &
 #define GEN_INNER_PARAMETER_CONSTBUFFER(Type) constant const Type *
+#define GEN_INNER_PARAMETER_RTACCEL(Type) Type
 #define GEN_INNER_PARAMETER_TGID0(Type) const Type
 #define GEN_INNER_PARAMETER_TGID1(Type) const Type
 #define GEN_INNER_PARAMETER_TGID2(Type) const Type
@@ -201,6 +202,7 @@ static inline uint32_t ukl_prefix_exclusive_sum_bitmask(uint32_t bits, uint16_t 
 
 #define PASS_INNER_ARG_ARGS(Type, Name) Name
 #define PASS_INNER_ARG_CONSTBUFFER(Type, Name) Name
+#define PASS_INNER_ARG_RTACCEL(Type, Name) Name
 #define PASS_INNER_ARG_TGID0(Type, Name) __groupid.x
 #define PASS_INNER_ARG_TGID1(Type, Name) __groupid.y
 #define PASS_INNER_ARG_TGID2(Type, Name) __groupid.z
@@ -231,6 +233,7 @@ static inline uint32_t ukl_prefix_exclusive_sum_bitmask(uint32_t bits, uint16_t 
 
 #define GEN_OUTER_PARAMETER_ARGS(Type, Name) constant const Type & Name
 #define GEN_OUTER_PARAMETER_CONSTBUFFER(Type, Name) constant const Type * Name
+#define GEN_OUTER_PARAMETER_RTACCEL(Type, Name) Type Name
 #define GEN_OUTER_PARAMETER_TGID0(Type, Name)
 #define GEN_OUTER_PARAMETER_TGID1(Type, Name)
 #define GEN_OUTER_PARAMETER_TGID2(Type, Name)
@@ -247,6 +250,7 @@ static inline uint32_t ukl_prefix_exclusive_sum_bitmask(uint32_t bits, uint16_t 
 #define GEN_ARG_INFO_STRUCT(Access, Type, Name, Bounds) { #Name, #Access, #Type, #Bounds } 
 #define GEN_ARG_INFO_RWBUFFER(Access, Type, Name, Bounds) GEN_ARG_INFO_STRUCT(Access, Type, Name, Bounds)
 #define GEN_ARG_INFO_ROBUFFER(Access, Type, Name, Bounds) GEN_ARG_INFO_STRUCT(Access, Type, Name, Bounds)
+#define GEN_ARG_INFO_RTACCEL(Access, Type, Name, Bounds) GEN_ARG_INFO_STRUCT(Access, Type, Name, Bounds)
 #define GEN_ARG_INFO_LITERAL(Access, Type, Name, Bounds) GEN_ARG_INFO_STRUCT(Access, Type, Name, Bounds)
 #define GEN_ARG_INFO_RWLOCAL(Access, Type, Name, Bounds) GEN_ARG_INFO_STRUCT(Access, Type, Name, Bounds)
 #define GEN_ARG_INFO_TUNEABLE(Access, Type, Name, Bounds) GEN_ARG_INFO_STRUCT(Access, Type, Name, Bounds)

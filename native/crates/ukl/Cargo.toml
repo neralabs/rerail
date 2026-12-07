@@ -8,6 +8,10 @@ description = "UKL, the kernel language every GPU backend shares (decision 0440)
 [features]
 # The test-only items of the crates below, for the tests above them (native/Cargo.toml, `test-hooks`).
 test-hooks = ["rerail-c-pp/test-hooks", "rerail-c-lean/test-hooks", "rerail-ukl-rows/test-hooks"]
+# Compile-time trust boundary opt-in (sets RERAIL_TRUST_MAPPED=1 in UKL headers; 0 by default).
+trust-mapped = []
+# Compile-time opt-in to > 4 GiB single blocks (sets RERAIL_BLOCKS_32BIT=0 in UKL headers; 1 by default).
+blocks-64bit = []
 
 [dependencies]
 # The static declarations' types (`Declared`, `DeclaredRow`, `DeclaredStruct`).

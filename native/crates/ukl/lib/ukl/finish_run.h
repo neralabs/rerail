@@ -23,6 +23,8 @@
 
 #pragma once
 #include <ukl/writer_mid.h>
+// Its trees' nodes are messages (`<ukl/msg.h>`).
+#include <ukl/msg.h>
 #include <ukl/z16_pieces.h>
 #define UKL_PH_GROUP
 #define UKL_PH_FIELDS UKL_GLOBAL uint32_t* arrays; UKL_GLOBAL const uint8_t* t; UKL_GLOBAL uint8_t* z; UKL_LOCAL uint32_t* table; \
@@ -108,8 +110,8 @@ UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_PRIVATE uint32_t* out) {}
 // The first failure kept.
 UKL_INLINE void ukl_fin_fail(UKL_PRIVATE UklPh* r, uint32_t code) { ukl_ph_fail(r, code); }
 
-// A counter's arrival: whether it brought it to `target`. Only read in a later phase (`UKL_FIN_DONE` in ZKEY), so
-// the dispatch boundary orders every write before it.
+// A counter's arrival: whether it brought it to `target`. Nothing in the launch reads what the arrivals wrote before
+// it: the last sets `UKL_FIN_DONE`, which a later phase reads (`ukl_finz_items`), a launch after: no fence.
 UKL_INLINE bool ukl_fin_arrive(UKL_PRIVATE UklPh* r, uint32_t at, uint32_t target)
 {
     return ukl_atomic_add(&r->m[at], 1u) + 1u == target;
@@ -778,7 +780,7 @@ UKL_INLINE void ukl_fin_init(UKL_PRIVATE UklPh* r, UKL_GLOBAL uint32_t* blk, UKL
     UklB b;
     ukl_b_file(&b, blk, blk, at);
     UklBWords bm = UKL_B_M(&b);
-    r->refused = bm[UKL_LEX_REFUSED] != 0u || bm[UKL_LEX_SHORT] != 0u || bm[UKL_LEX_B_BAD] != UKL_B_NONE || ukl_p1_err(&b)[0] != UKL_P1_NONE;
+    r->refused = bm[UKL_LEX_REFUSED] != 0u || bm[UKL_LEX_SHORT] != 0u || b.long_short != 0u || bm[UKL_LEX_B_BAD] != UKL_B_NONE || ukl_p1_err(&b)[0] != UKL_P1_NONE;
     // The file's sum (Part 1's past its last chunk): its nodes, its last node's start.
     UklBWords s = ukl_p1_sum(&b, b.chunks);
     r->nodes = s[1];

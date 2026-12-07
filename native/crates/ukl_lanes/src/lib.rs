@@ -1375,6 +1375,9 @@ pub mod vector;
 /// (`FMOPA`/`BFMOPA`/`SMOPA`/`BMOPA` on M4/M5), Apple AMX (`FMA32`/`MAC16` on M1–M3), and
 /// portable fallback.
 pub mod matrix;
+/// Wide non-GEMM SIMD & matrix-unit operations: 512-bit Streaming SVE2 vector ops, ZA/AMX
+/// hardware transpose & AoS↔SoA, 64-byte hardware LUT classification, and parallel 16×16 scans.
+pub mod wide_ops;
 
 /// The UglyKL library's functions, generic over their elements, their arguments' shapes and the lanes (generated).
 pub mod lib_ukl;
@@ -1393,6 +1396,8 @@ pub mod x86;
 /// and the kernels' preludes at each width there (`w{w}`), as `neon`'s.
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
+/// Portable 1-lane scalar prelude (`Target::Scalar`, `w = 1`) for pointer-chasing AOT kernels.
+pub mod scalar;
 /// The operations of a register's lanes one at a time, which `x86`, `wasm`, and `sve2` tests use.
 #[cfg(any(target_arch = "x86_64", target_arch = "wasm32", all(target_arch = "aarch64", test)))]
 mod each;

@@ -333,13 +333,11 @@ fn reference_edge_matches_the_eager_graph_after_git_cache_reuse() {
 /// A definition as the graph names it: its symbol (`python/references-defs.rerail`'s rf_sym, decision 0677).
 type At = String;
 
-/// The graph a program of `head` (its settings) makes over the files under `dir` with `include`'s rules
-/// (`python/references.rerail`, or `python/references_w.rerail`: W's Rust), `reference_edge` and `reference_open`
-/// output as they are, by symbol: no join locates their definitions, so the run is the graph's alone.
-fn bare_graph(head: &str, include: &str, dir: &std::path::Path, out: &std::path::Path) -> (BTreeSet<(At, At, String)>, BTreeSet<At>) {
-    let program = format!("{head}\n#include \"{include}\"\n.output reference_edge, reference_open\n");
-    // `python/references.rerail` named is the rules' graph (W's Rust is the run's default for it).
-    let _rules = (include == "python/references.rerail").then(crate::code_rule_dsl::logic::rr::set_references_rules);
+/// The graph a program of `head` (its settings) makes over the files under `dir` with `python/references.rerail`,
+/// `reference_edge` and `reference_open` output as they are, by symbol: no join locates their definitions, so the
+/// run is the graph's alone.
+fn bare_graph(head: &str, dir: &std::path::Path, out: &std::path::Path) -> (BTreeSet<(At, At, String)>, BTreeSet<At>) {
+    let program = format!("{head}\n#include \"python/references.rerail\"\n.output reference_edge, reference_open\n");
     crate::code_rule_dsl::logic::plan::corpus::run(&program, dir, None, out, "program", Binding::Cpu, 1 << 18).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let outputs = crate::code_rule_dsl::logic::plan::output::Outputs::open(out).unwrap();
     let at = |r: &crate::code_rule_dsl::logic::plan::output::Row<'_>, c: usize| r.get(c).to_string();
@@ -349,12 +347,11 @@ fn bare_graph(head: &str, include: &str, dir: &std::path::Path, out: &std::path:
     )
 }
 
-/// The two ways of making the reference graph on a small package: the rules (`python/references.rerail`) and W's Rust
-/// (`python/references_w.rerail`) give the same edges and open definitions, by the same symbols. Its definitions
-/// include two of one name in a file (`#0`, `#1`), a method, a subclass's `super()`, and a nested function. Neither
-/// run carries a node into the cross-file part: the split refuses a program that does (decision 0677).
+/// The rules' reference graph (`python/references.rerail`) on a small package: definitions include two of one name in
+/// a file (`#0`, `#1`), a method, a subclass's `super()`, and a nested function, and every edge names `path:qn#k`
+/// symbols without carrying a node into the cross-file part (decision 0677).
 #[test]
-fn the_rules_and_ws_rust_make_one_graph_by_symbol() {
+fn the_rules_make_the_reference_graph_by_symbol() {
     let dir = tempfile::tempdir().unwrap();
     let files = [
         ("pkg/__init__.py", ""),
@@ -374,11 +371,12 @@ fn the_rules_and_ws_rust_make_one_graph_by_symbol() {
     }
     let head = ".language python\n.scope include \"**/*.py\"";
     let outs = tempfile::tempdir().unwrap();
-    let (rules_edges, rules_open) = bare_graph(head, "python/references.rerail", dir.path(), &outs.path().join("rules"));
-    let (rust_edges, rust_open) = bare_graph(head, "python/references_w.rerail", dir.path(), &outs.path().join("rust"));
-    assert!(rules_edges.len() >= 4, "too few edges to compare: {rules_edges:?}");
-    assert_eq!(rules_edges, rust_edges);
-    assert_eq!(rules_open, rust_open);
+    let (rules_edges, _rules_open) = bare_graph(head, dir.path(), &outs.path().join("rules"));
+    assert!(rules_edges.len() >= 6, "too few edges: {rules_edges:?}");
+    assert!(rules_edges.iter().any(|(s, d, via)| s == "pkg/b.py:pkg.b.Child.step#0" && d == "pkg/a.py:pkg.a.Base.step#0" && via == "super"), "missing super().step() edge: {rules_edges:?}");
+    assert!(rules_edges.iter().any(|(s, d, _)| s == "pkg/b.py:pkg.b.outer#0" && d == "pkg/b.py:pkg.b.outer.<locals>.inner#0"), "missing nested function edge: {rules_edges:?}");
+    assert!(rules_edges.iter().any(|(s, d, via)| s == "pkg/a.py:pkg.a.Base.run#0" && d == "pkg/a.py:pkg.a.Base.step#0" && via == "self"), "missing self.step() edge: {rules_edges:?}");
+    assert!(rules_edges.iter().any(|(_, d, _)| d == "pkg/a.py:pkg.a.helper#1"), "missing disambiguated #1 helper edge: {rules_edges:?}");
     let paths: BTreeSet<&str> = files.iter().map(|(p, _)| *p).collect();
     for s in rules_edges.iter().flat_map(|(a, b, _)| [a, b]) {
         let (path, rest) = s.split_once(':').unwrap_or_else(|| panic!("a symbol is path:qn#k: {s}"));
@@ -386,14 +384,11 @@ fn the_rules_and_ws_rust_make_one_graph_by_symbol() {
     }
 }
 
-/// The program's `.references` setting reaches the rules' graph as it reaches W's Rust: a sibling link (a method
-/// decorated `legacy_sync` refers to its class's `_lazy` method) and constructor fields (`self._conn` is `__init__`'s
-/// `conn`, so `self._conn.commit()` is `Conn.commit`). The setting's relations are declared by a module of the library
-/// (`python/references-defs.rerail`), lowered with no setting: the run states them on its whole program
-/// (`constants::state_references`). Before, the rules made neither kind of edge (2,401 edges of W's alone on the data
-/// layer's `all`, and 69 dead-code findings of the rules' alone).
+/// The program's `.references` setting reaches the rules' graph: a sibling link (a method decorated `legacy_sync`
+/// refers to its class's `_lazy` method) and constructor fields (`self._conn` is `__init__`'s `conn`, so
+/// `self._conn.commit()` is `Conn.commit`).
 #[test]
-fn the_references_setting_reaches_the_rules_graph_as_ws() {
+fn the_references_setting_reaches_the_rules_graph() {
     let dir = tempfile::tempdir().unwrap();
     let files = [
         ("pkg/__init__.py", ""),
@@ -413,48 +408,21 @@ fn the_references_setting_reaches_the_rules_graph_as_ws() {
         "\"constructorFields\": {\"fieldToParameter\": {\"replace\": \"^_\", \"by\": \"\"}}}",
     );
     let outs = tempfile::tempdir().unwrap();
-    let (rules_edges, rules_open) = bare_graph(head, "python/references.rerail", dir.path(), &outs.path().join("rules"));
-    let (rust_edges, rust_open) = bare_graph(head, "python/references_w.rerail", dir.path(), &outs.path().join("rust"));
-    assert!(rust_edges.iter().any(|(_, _, via)| via == "sibling"), "W's graph has no sibling edge to compare: {rust_edges:?}");
-    assert_eq!(rules_edges, rust_edges);
-    assert_eq!(rules_open, rust_open);
+    let (rules_edges, _rules_open) = bare_graph(head, dir.path(), &outs.path().join("rules"));
+    assert!(
+        rules_edges.iter().any(|(s, d, via)| s == "pkg/a.py:pkg.a.Store.fetch#0" && d == "pkg/a.py:pkg.a.Store.fetch_lazy#0" && via == "sibling"),
+        "missing sibling edge: {rules_edges:?}"
+    );
+    assert!(
+        rules_edges.iter().any(|(s, d, via)| s == "pkg/a.py:pkg.a.Store.save#0" && d == "pkg/a.py:pkg.a.Conn.commit#0" && via == "field"),
+        "missing constructor field edge: {rules_edges:?}"
+    );
 }
 
-
-/// The two graphs under a `.references` setting (W's `siblingLinks` and `constructorFields`): a decorated method's
-/// sibling, and a call through a field its constructor sets from a typed parameter. On `all` (2026-12-03) the rules'
-/// graph made no `sibling` edge and 977 `field` edges against W's 1,041 and 2,336: 69 functions more were dead.
+/// The rules' reference graph (`python/references.rerail`) made twice in one process, on one directory: the second
+/// run's edges and open definitions are identical to the first's.
 #[test]
-fn the_rules_and_ws_rust_make_one_graph_under_a_references_setting() {
-    let dir = tempfile::tempdir().unwrap();
-    let files = [
-        ("pkg/__init__.py", ""),
-        (
-            "pkg/a.py",
-            "def legacy_sync(f):\n    return f\n\n\nclass Dep:\n    def go(self):\n        return 1\n\n\nclass Svc:\n    def __init__(self, dep: Dep):\n        self._dep = dep\n\n    @legacy_sync\n    def load(self):\n        return 1\n\n    def load_lazy(self):\n        return self._dep.go()\n",
-        ),
-    ];
-    for (path, text) in files {
-        let at = dir.path().join(path);
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        std::fs::write(at, text).unwrap();
-    }
-    let head = ".language python\n.scope include \"**/*.py\"\n.references {\"siblingLinks\": [{\"decorator\": \"legacy_sync$\", \"name\": {\"replace\": \"$\", \"by\": \"_lazy\"}}], \"constructorFields\": {\"fieldToParameter\": {\"replace\": \"^_+\", \"by\": \"\"}}}";
-    let outs = tempfile::tempdir().unwrap();
-    let (rust_edges, rust_open) = bare_graph(head, "python/references_w.rerail", dir.path(), &outs.path().join("rust"));
-    let (rules_edges, rules_open) = bare_graph(head, "python/references.rerail", dir.path(), &outs.path().join("rules"));
-    for via in ["sibling", "field"] {
-        assert!(rust_edges.iter().any(|(_, _, v)| v == via), "W's graph has no {via} edge: {rust_edges:?}");
-    }
-    assert_eq!(rules_edges, rust_edges);
-    assert_eq!(rules_open, rust_open);
-}
-
-/// W's Rust graph (`python/references_w.rerail`) made twice in one process, on one directory: the second run's is the
-/// first's. On 2026-12-03 the corpus measurement's third run (W's again, after a warm run and the rules') made no
-/// edges and no open definitions.
-#[test]
-fn ws_rust_graph_made_again_in_one_process_is_the_same() {
+fn reference_graph_made_again_in_one_process_is_the_same() {
     let dir = tempfile::tempdir().unwrap();
     let files = [
         ("pkg/__init__.py", ""),
@@ -468,48 +436,10 @@ fn ws_rust_graph_made_again_in_one_process_is_the_same() {
     }
     let head = ".language python\n.scope include \"**/*.py\"";
     let outs = tempfile::tempdir().unwrap();
-    let first = bare_graph(head, "python/references_w.rerail", dir.path(), &outs.path().join("first"));
-    let second = bare_graph(head, "python/references_w.rerail", dir.path(), &outs.path().join("second"));
+    let first = bare_graph(head, dir.path(), &outs.path().join("first"));
+    let second = bare_graph(head, dir.path(), &outs.path().join("second"));
     assert!(first.0.len() >= 3, "too few edges: {:?}", first.0);
     assert_eq!(first, second);
-}
-
-/// The reference graph made by the rules (`python/references.rerail`) against the same graph from W's Rust
-/// (`python/references_w.rerail`: `calls::summarize` per file, `Graph::link_references` once), on the corpus at
-/// `RERAIL_REFERENCE_CORPUS` under `internal_dead_code`'s policy scope: the two graphs are equal by symbol, and each run's CPU is
-/// printed. The program outputs the graph and nothing else (`bare_graph`), so the two runs differ only in how the graph
-/// is made: on the data-layer repository (`all`) this is the head's whole difference from W on `internal_dead_code`
-/// (the rules' joins against W's Rust): 58 s CPU against the whole program's 57 s, both in profiling builds of the CLI;
-/// 70 s in this test's build, whose workspace crates are not optimized. A run of W's Rust first parses the corpus, so
-/// the two measured runs read the same tapes, warm.
-#[test]
-#[ignore = "a measurement on an external corpus (RERAIL_REFERENCE_CORPUS)"]
-fn reference_graph_by_rules_against_ws_rust_on_a_corpus() {
-    let corpus = std::path::PathBuf::from(std::env::var("RERAIL_REFERENCE_CORPUS").expect("RERAIL_REFERENCE_CORPUS: a corpus to run on"));
-    // The policy line of the program measured, its scope the files the graph is over.
-    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/code_rule_dsl/logic/programs/data_layer/internal_dead_code.rerail");
-    let text = std::fs::read_to_string(&program).unwrap_or_else(|e| panic!("{}: {e}", program.display()));
-    let policy = text.lines().find(|l| l.starts_with(".policy")).expect("internal_dead_code's .policy line");
-    let outs = tempfile::tempdir().unwrap();
-    let cpu = || {
-        let (user, system) = crate::code_rule_dsl::prof::process_usage();
-        user + system
-    };
-    let measured = |include: &str, name: &str| {
-        let (cpu0, wall0) = (cpu(), std::time::Instant::now());
-        let graph = bare_graph(policy, include, &corpus, &outs.path().join(name));
-        let (cpu, wall) = (cpu() - cpu0, wall0.elapsed().as_secs_f64());
-        eprintln!("{include:<28} {name:<6} cpu {cpu:6.1} s  wall {wall:5.1} s  edges {}  open {}", graph.0.len(), graph.1.len());
-        (graph, cpu)
-    };
-    let _ = measured("python/references_w.rerail", "warm");
-    let ((rules_edges, rules_open), rules_cpu) = measured("python/references.rerail", "rules");
-    let ((rust_edges, rust_open), rust_cpu) = measured("python/references_w.rerail", "rust");
-    eprintln!("the rules' graph costs {:.1} s CPU more than W's Rust", rules_cpu - rust_cpu);
-    assert!(!rust_edges.is_empty(), "no edges: is {} a Python corpus?", corpus.display());
-    let only = |a: &BTreeSet<(At, At, String)>, b: &BTreeSet<(At, At, String)>| a.difference(b).take(5).cloned().collect::<Vec<_>>();
-    assert!(rules_edges == rust_edges, "edges: rules only {:?}, Rust only {:?}", only(&rules_edges, &rust_edges), only(&rust_edges, &rules_edges));
-    assert!(rules_open == rust_open, "open: rules only {:?}, Rust only {:?}", rules_open.difference(&rust_open).take(5).collect::<Vec<_>>(), rust_open.difference(&rules_open).take(5).collect::<Vec<_>>());
 }
 
 /// The reference graph's cones (decision 0766), as a run reports them (`RERAIL_CONES_REPORT`) on a small package: scopes.rerail is a module cone whose exits are what the rest reads of it (`look`,
@@ -531,7 +461,6 @@ fn the_dead_code_programs_cones_hold_scopes_as_one_module() {
     let text = format!("{policy}\n#include \"python/references.rerail\"\n.output reference_edge, reference_open\n");
     let report = dir.path().join("cones.tsv");
     let _report = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES_REPORT", report.to_str().unwrap())]);
-    let _rules = crate::code_rule_dsl::logic::rr::set_references_rules();
     crate::code_rule_dsl::logic::plan::corpus::run(&text, &dir.path().join("src"), None, &dir.path().join("out"), "program", Binding::Cpu, 1 << 18).unwrap();
     let table = std::fs::read_to_string(&report).unwrap();
     if let Ok(to) = std::env::var("RERAIL_CONES_KEEP") {
@@ -571,7 +500,6 @@ fn a_cone_capture_holds_the_runs_exits_and_texts() {
     let text = format!("{policy}\n#include \"python/references.rerail\"\n.output reference_edge, reference_open\n");
     let capture = dir.path().join("capture");
     let _switches = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONE_CAPTURE", capture.to_str().unwrap()), ("RERAIL_CONES", "rules")]);
-    let _rules = crate::code_rule_dsl::logic::rr::set_references_rules();
     crate::code_rule_dsl::logic::plan::corpus::run(&text, &dir.path().join("src"), None, &dir.path().join("out"), "program", Binding::Cpu, 1 << 18).unwrap();
     // The run that made `look`: a phase's, with a folder of its own.
     let runs: Vec<std::path::PathBuf> = std::fs::read_dir(&capture).unwrap().map(|e| e.unwrap().path()).collect();
@@ -833,6 +761,19 @@ def top():
         // python/imports', made by python.scopes.
         ("impmod", &["node", "symbol"]),
         ("import_alias", &["node", "node", "symbol", "symbol", "symbol"]),
+        // Additional python/scopes & python/imports exits read by packs (django, python-317).
+        ("aug_target", &["node"]),
+        ("bound_in", &["node", "symbol"]),
+        ("decl", &["node", "symbol", "node"]),
+        ("first_for", &["node", "node"]),
+        ("ibind", &["node", "symbol", "symbol"]),
+        ("modnode", &["doc", "node"]),
+        ("module_text", &["node", "symbol"]),
+        ("otgt", &["node", "symbol"]),
+        ("rasg", &["node", "symbol", "node", "node"]),
+        ("tgt", &["node"]),
+        ("tscope", &["node", "node"]),
+        ("walk", &["node", "symbol", "node"]),
         ("reference_def", &["node", "symbol"]),
         // python.refs' (P3).
         ("rf_ref_sym", &["doc", "symbol", "symbol", "symbol", "symbol", "symbol"]),
@@ -876,37 +817,23 @@ def top():
     for &(n, types) in exits {
         let vars: Vec<String> = (0..types.len()).map(|i| format!("v{i}")).collect();
         let cols: Vec<String> = types.iter().enumerate().map(|(i, t)| format!("v{i}: {t}")).collect();
-        program.push_str(&format!(".decl o_{n}({})\no_{n}({}) :- {n}({}).\n.output o_{n}\n", cols.join(", "), vars.join(", "), vars.join(", ")));
+        let qual = if matches!(n, "rf_alias_target" | "rf_aliased" | "rf_binder" | "rf_module_alias" | "reference_edge" | "reference_open") {
+            " cross_file"
+        } else {
+            ""
+        };
+        program.push_str(&format!(".decl o_{n}({}){qual}\no_{n}({}) :- {n}({}).\n.output o_{n}\n", cols.join(", "), vars.join(", "), vars.join(", ")));
     }
     let run = |out: &std::path::Path| -> BTreeMap<&str, BTreeSet<Vec<String>>> {
-        let _rules = crate::code_rule_dsl::logic::rr::set_references_rules();
         // Chunks of a file or so each: an exit across files made in each chunk, over its files alone, differs.
         crate::code_rule_dsl::logic::plan::corpus::run(&program, &dir.path().join("src"), None, out, "program", Binding::Cpu, 64).unwrap();
         let outputs = crate::code_rule_dsl::logic::plan::output::Outputs::open(out).unwrap();
         exits.iter().map(|&(n, t)| (n, outputs.rows(&format!("o_{n}")).iter().map(|r| (0..t.len()).map(|c| r.get(c).to_string()).collect()).collect())).collect()
     };
-    let report = dir.path().join("cones.tsv");
-    let runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::SCOPES_RUNS.load(std::sync::atomic::Ordering::Relaxed);
+    let runs = || crate::code_rule_dsl::logic::plan::corpus::cone_vm::exec::CONE_VM_RUNS.load(std::sync::atomic::Ordering::Relaxed);
     let before = runs();
-    let refs_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::REFS_RUNS.load(std::sync::atomic::Ordering::Relaxed);
-    let refs_before = refs_runs();
-    let aliases_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_cones::ALIASES_RUNS.load(std::sync::atomic::Ordering::Relaxed);
-    let aliases_before = aliases_runs();
-    let links_runs = || crate::code_rule_dsl::facts::vtab::syntax::python_links::LINKS_RUNS.load(std::sync::atomic::Ordering::Relaxed);
-    let links_before = links_runs();
-    let by_executor = {
-        let _report = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES_REPORT", report.to_str().unwrap())]);
-        run(&dir.path().join("out-exec"))
-    };
-    let reported = std::fs::read_to_string(&report).unwrap_or_default();
-    if let Ok(to) = std::env::var("RERAIL_CONES_KEEP") {
-        std::fs::write(&to, &reported).unwrap();
-    }
-    assert!(!reported.contains("# executor "), "an executor's cone has another key:\n{}", reported.split("# executor ").skip(1).map(|e| e.split("\n# program:").next().unwrap_or_default()).collect::<Vec<_>>().join("\n# executor "));
-    assert!(runs() > before, "python.scopes did not run: the swap did not take its cone");
-    assert!(refs_runs() > refs_before, "python.refs did not run: the swap did not take its cone");
-    assert!(aliases_runs() > aliases_before, "python.aliases did not run: the swap did not take its cone");
-    assert!(links_runs() > links_before, "python.links did not run: the swap did not take the cross part's cone");
+    let by_executor = run(&dir.path().join("out-exec"));
+    assert!(runs() > before, "cone_vm did not run: the swap did not compile and take the per-file cone");
     let by_rules = {
         let _rules = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES", "rules")]);
         run(&dir.path().join("out-rules"))

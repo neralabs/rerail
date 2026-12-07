@@ -84,6 +84,13 @@ pub trait Executor: Send + Sync {
     fn tape(&self) -> &'static [&'static str] {
         &[]
     }
+    /// Derived relations that bound the cone (digested by name and excluded from the cone like `reads`), without
+    /// being read at runtime by the executor or listed on its `.form ... reads` (e.g. `ann_host` for `python.scopes`,
+    /// which holds no host-batch lookup starts and must not taint non-annotation exits like `binding` as depending
+    /// on grown tape-value answers).
+    fn boundary(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// The executors whose values it reads (`ExecCall::value`): each one's exits it reads are its inputs.
     fn calls(&self) -> &'static [&'static str] {
         &[]
@@ -126,13 +133,32 @@ pub fn register(e: &'static dyn Executor) {
     all.push((e, Box::leak(forms.into_boxed_slice())));
 }
 
-/// The executors registered.
+/// Registers an owned dynamically compiled cone executor, returning its `'static` handle. If an executor with the
+/// same content-addressed name is already registered, drops `e` and returns the existing handle without leaking.
+pub fn register_owned(e: Box<dyn Executor>) -> &'static dyn Executor {
+    let mut all = EXECUTORS.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((existing, _)) = all.iter().find(|(x, _)| x.name() == e.name()) {
+        return *existing;
+    }
+    let e: &'static dyn Executor = Box::leak(e);
+    let forms: Vec<&'static dyn Form> = (0..e.exits().len())
+        .map(|exit| {
+            let name: &'static str = Box::leak(format!("cone.{}.{}", e.name(), e.exits()[exit].0).into_boxed_str());
+            let f: &'static dyn Form = Box::leak(Box::new(Exit { e, exit, name }));
+            f
+        })
+        .collect();
+    all.push((e, Box::leak(forms.into_boxed_slice())));
+    e
+}
+
+/// The hand-written executors registered (excluding content-addressed `auto.*` compiled cones).
 pub fn executors() -> Vec<&'static dyn Executor> {
-    EXECUTORS.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(e, _)| *e).collect()
+    EXECUTORS.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(e, _)| *e).filter(|e| !e.name().starts_with("auto.")).collect()
 }
 
 pub fn executor(name: &str) -> Option<&'static dyn Executor> {
-    executors().into_iter().find(|e| e.name() == name)
+    EXECUTORS.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(e, _)| *e).find(|e| e.name() == name)
 }
 
 /// The form of an executor's exit, named `cone.NAME.EXIT`.
@@ -182,6 +208,15 @@ fn value_in(e: &'static dyn Executor, call: &FormCall<'_>, names: &[&str], calle
         }
     }
     let key = format!("{} {}", e.name(), mine.join(" "));
+    // Content-addressed `auto.*` cones are unique to one program/phase and deduplicated per batch via
+    // `Batch::cone_value`; keeping them in the process-wide `HELD` table pins multi-GB `ConeValue`s across
+    // phases with ~0% cross-phase reuse and hashes millions of global phase-export rows per chunk.
+    if e.name().starts_with("auto.") {
+        return call.batch.cone_value(&key, || {
+            let sub = FormCall { batch: call.batch, keys: None, reads: &reads, args: &[], texts: call.texts };
+            e.run(&ExecCall { call: &sub, names: &mine, owner: e.name(), caller })
+        });
+    }
     call.batch.cone_value(&key, || held(e, call.batch, &mine, &reads, || {
         let sub = FormCall { batch: call.batch, keys: None, reads: &reads, args: &[], texts: call.texts };
         e.run(&ExecCall { call: &sub, names: &mine, owner: e.name(), caller })
@@ -201,7 +236,7 @@ struct Held {
 
 /// The values kept, at most `HELD_MAX`, the least lately used dropped first.
 static HELD: std::sync::Mutex<(Vec<Held>, u64)> = std::sync::Mutex::new((Vec::new(), 0));
-const HELD_MAX: usize = 4096;
+const HELD_MAX: usize = 256;
 
 /// `e`'s value over `batch`'s documents with reads `names` (`reads`' rows), kept for the run: each program the stage cut
 /// makes runs over its own batches, and a stage holding part of an executor's cone made the value again (python.refs

@@ -437,9 +437,45 @@ fn eval_path(name: &str, text: &[&str], numbers: &[i64]) -> Option<String> {
     })
 }
 
+fn replace_all_fast(s: &str, pat: &str, by: &str) -> Option<String> {
+    match (pat, by) {
+        ("\\s+", " ") => Some(collapse_ws(s)),
+        ("^-", "") => Some(s.strip_prefix('-').unwrap_or(s).to_owned()),
+        ("_", "") => Some(if s.contains('_') { s.replace('_', "") } else { s.to_owned() }),
+        ("\\.", "/") => Some(if s.contains('.') { s.replace('.', "/") } else { s.to_owned() }),
+        ("/", ".") => Some(if s.contains('/') { s.replace('/', ".") } else { s.to_owned() }),
+        ("\\\\", "/") => Some(if s.contains('\\') { s.replace('\\', "/") } else { s.to_owned() }),
+        ("\\.$", "") => Some(s.strip_suffix('.').unwrap_or(s).to_owned()),
+        ("^\\.", "0.") => Some(if let Some(rest) = s.strip_prefix('.') {
+            let mut out = String::with_capacity(2 + rest.len());
+            out.push_str("0.");
+            out.push_str(rest);
+            out
+        } else {
+            s.to_owned()
+        }),
+        ("0+$", "") => Some(s.trim_end_matches('0').to_owned()),
+        ("^builtins\\.", "") => Some(s.strip_prefix("builtins.").unwrap_or(s).to_owned()),
+        ("^.*\\.", "") if !s.contains('\n') => Some(s.rsplit_once('.').map_or(s, |(_, r)| r).to_owned()),
+        ("#[0-9]+$", "") => {
+            let bytes = s.as_bytes();
+            let mut end = bytes.len();
+            while end > 0 && bytes[end - 1].is_ascii_digit() {
+                end -= 1;
+            }
+            if end < bytes.len() && end > 0 && bytes[end - 1] == b'#' {
+                Some(s[..end - 1].to_owned())
+            } else {
+                Some(s.to_owned())
+            }
+        }
+        _ => with_regex(pat, |re| re.replace_all(s, by).into_owned()),
+    }
+}
+
 fn eval_pattern(name: &str, text: &[&str], numbers: &[i64]) -> Option<String> {
     match name {
-        "replace_all" => with_regex(text[1], |re| re.replace_all(text[0], text[2]).into_owned()),
+        "replace_all" => replace_all_fast(text[0], text[1], text[2]),
         "convert" => Some(convert(text[0], text[1], text[2])),
         "slice" => Some(slice(text[0], numbers[0], numbers[1])),
         "rx_group" => super::group(text[0], text[1], text[2]),
@@ -797,6 +833,26 @@ pub(in crate::code_rule_dsl) fn float_of(key: i64) -> f64 {
 }
 
 /// `f(re)` with `re` compiled once per thread; `None` if it does not compile.
+fn collapse_ws(s: &str) -> String {
+    if !s.chars().any(char::is_whitespace) {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut in_ws = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !in_ws {
+                out.push(' ');
+                in_ws = true;
+            }
+        } else {
+            in_ws = false;
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn with_regex<T>(re: &str, f: impl FnOnce(&regex::Regex) -> T) -> Option<T> {
     thread_local! {
         static CACHE: RefCell<HashMap<String, Option<regex::Regex>>> = RefCell::new(HashMap::new());

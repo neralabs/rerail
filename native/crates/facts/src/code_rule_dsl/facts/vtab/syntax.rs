@@ -2256,87 +2256,190 @@ impl Projected {
             }
 
             let mut n = 0usize;
+            // Cache per-code flags/kind/field once per (CodeTable, tag, dialect, shape) per run (decision 0442:
+            // run-local via `profile::shared`) instead of rebuilding ~2,000 entries on every document projection.
+            // bit 0 = named, bit 1 = skip (comment in Shape::T), bit 2 = spread.
+            #[derive(Default)]
+            struct SharedCodeInfo(std::sync::RwLock<rustc_hash::FxHashMap<(usize, u8, usize, u8), Arc<[(u8, u16, u16)]>>>);
+            let code_info: Arc<[(u8, u16, u16)]> = {
+                let key = (
+                    f.code_table_key(),
+                    f.tag,
+                    dialect.map_or(0usize, |d| d as *const Dialect as usize),
+                    u8::from(shape == Shape::T),
+                );
+                let shared = crate::code_rule_dsl::logic::profile::shared::<SharedCodeInfo>();
+                let hit = shared.0.read().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+                if let Some(table) = hit {
+                    table
+                } else {
+                    let nc = f.code_count();
+                    let mut table: Vec<(u8, u16, u16)> = Vec::with_capacity(nc);
+                    for tc in 0..nc as u32 {
+                        let named = f.code_flags(tc) & 1 != 0;
+                        if !named {
+                            table.push((0, 0, 0));
+                        } else {
+                            let (atom, field) = f.code_entry(tc);
+                            let kind = kind_code(atom);
+                            let mut flags = 1u8;
+                            if dialect.is_none_or(|d| shape == Shape::T && d.code_class(kind) == Class::Comment) {
+                                flags |= 2;
+                            }
+                            if dialect.is_some_and(|d| d.granule_kind(kind) & granules::SPREAD != 0) {
+                                flags |= 4;
+                            }
+                            table.push((flags, kind, field));
+                        }
+                    }
+                    let arc: Arc<[(u8, u16, u16)]> = Arc::from(table);
+                    shared.0.write().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert_with(|| Arc::clone(&arc));
+                    arc
+                }
+            };
             // The numbered nodes on the walk's path, each with whether a numbered direct child of it was marked yet (a
             // later one is after a sibling: `next_sibling`'s rows), its kind's code and its field (`text`'s gate reads
             // a node's parent's). A node's tape parent comes with the walk, so the path is popped down to it, with no
             // subtree's end read: a node above it on the path is closed.
-            let mut open: Vec<(u32, bool, u16, u16)> = Vec::new();
-            for (id, above) in ranges.iter().flat_map(|&(a, b)| f.with_parents(a, b)) {
-                // The node's tape code, decoded once: its flags, kind and field are its code's (`code_flags`,
-                // `code_entry`), not each read off the tape again.
-                let tape_code = f.code(id);
-                if f.code_flags(tape_code) & 1 == 0 {
-                    // A token (`Facts::tokens`) of an included node: its span is made on first read (`Projected::span`).
-                    // Any anonymous child of one, zero-width too, is one of `op`'s rows.
-                    if core_tokens && above.is_some_and(|q| marks.has(Item::Node, q)) {
-                        marks.mark(Item::Op, id);
-                        if f.end(id) > f.start(id) {
-                            marks.mark(Item::Token, id);
+            let mut open: Vec<(u32, bool, u16, u16)> = Vec::with_capacity(64);
+            let full_doc = ranges.len() == 1 && ranges[0] == (0, f.len() as u32);
+            if full_doc {
+                f.preorder_all_visit(|id, tape_code, tstart, tstop, tpar| {
+                    let above = (tpar != crate::code_rule_dsl::facts::core::NONE).then_some(tpar);
+                    let (flags, kind, field) = code_info[tape_code as usize];
+                    if flags & 1 == 0 {
+                        if core_tokens && above.is_some_and(|q| marks.has(Item::Node, q)) {
+                            marks.mark(Item::Op, id);
+                            if tstop > tstart {
+                                marks.mark(Item::Token, id);
+                            }
+                        }
+                        return;
+                    }
+                    if flags & 2 != 0 {
+                        return;
+                    }
+                    let rooted = match above {
+                        _ if id == first => false,
+                        None => false,
+                        Some(q) if marks.has(Item::Node, q) => true,
+                        Some(_) => return,
+                    };
+                    if !rooted && n != 0 {
+                        return;
+                    }
+                    marks.mark(Item::Node, id);
+                    if n != 0 && field != 0 {
+                        marks.mark(Item::Field, id);
+                    }
+                    if id == 0 {
+                        marks.mark(Item::Child, id);
+                    }
+                    let mut parent = None;
+                    if let Some(q) = above.filter(|&q| marks.has(Item::Node, q)) {
+                        marks.mark(Item::Child, id);
+                        while open.last().is_some_and(|&(x, ..)| x != q) {
+                            open.pop();
+                        }
+                        if let Some(top) = open.last_mut() {
+                            if top.1 {
+                                marks.mark(Item::Sibling, id);
+                            }
+                            top.1 = true;
+                            parent = Some((top.2, top.3));
                         }
                     }
-                    continue;
-                }
-                let (atom, field) = f.code_entry(tape_code);
-                let kind = kind_code(atom);
-                if dialect.is_none_or(|dialect| shape == Shape::T && dialect.code_class(kind) == Class::Comment) {
-                    continue;
-                }
-                // T walks named children from the root: a node under one left out is not reached.
-                let rooted = match above {
-                    _ if id == first => false,
-                    None => false,
-                    Some(q) if marks.has(Item::Node, q) => true,
-                    // An outermost anchor's parent is left out: it hangs from the root.
-                    Some(_) if ranges.len() > 1 && ranges.iter().any(|&(a, _)| a == id) => true,
-                    Some(_) => continue,
-                };
-                if !rooted && n != 0 {
-                    continue;
-                }
-                marks.mark(Item::Node, id);
-                // An outermost anchor: the root's child in the projection (its tape parent the root, or left out).
-                if ranges.len() > 1 && id != first && ranges.binary_search_by_key(&id, |r| r.0).is_ok() {
-                    marks.mark(Item::Anchor, id);
-                }
-                if n != 0 && field != 0 {
-                    marks.mark(Item::Field, id);
-                }
-                // A direct child of a numbered node: its parent is on the path. An anchor that hangs from the root is no
-                // child of it, and leaves the path as it is (what it closes, the next child of an open node pops).
-                if id == 0 {
-                    marks.mark(Item::Child, id);
-                }
-                let mut parent = None;
-                if let Some(q) = above.filter(|&q| marks.has(Item::Node, q)) {
-                    marks.mark(Item::Child, id);
-                    while open.last().is_some_and(|&(x, ..)| x != q) {
-                        open.pop();
-                    }
-                    if let Some(top) = open.last_mut() {
-                        if top.1 {
-                            marks.mark(Item::Sibling, id);
+                    let mut code = 0;
+                    if let Some(d) = dialect {
+                        code = kind;
+                        if flags & 4 != 0 {
+                            marks.mark(Item::Spread, id);
                         }
-                        top.1 = true;
-                        parent = Some((top.2, top.3));
+                        if let Some((Some(rows), _)) = text {
+                            let parent = || parent.or_else(|| above.map(|q| (d.code(f, q), f.field(q))));
+                            if rows.has(f, d, id, code, field, parent) {
+                                marks.mark(Item::Text, id);
+                            }
+                        }
                     }
+                    open.push((id, false, code, field));
+                    n += 1;
+                });
+            } else {
+                for (id, above) in ranges.iter().flat_map(|&(a, b)| f.with_parents(a, b)) {
+                    let tape_code = f.code(id);
+                    let (flags, kind, field) = code_info[tape_code as usize];
+                    if flags & 1 == 0 {
+                        // A token (`Facts::tokens`) of an included node: its span is made on first read (`Projected::span`).
+                        // Any anonymous child of one, zero-width too, is one of `op`'s rows.
+                        if core_tokens && above.is_some_and(|q| marks.has(Item::Node, q)) {
+                            marks.mark(Item::Op, id);
+                            if f.end(id) > f.start(id) {
+                                marks.mark(Item::Token, id);
+                            }
+                        }
+                        continue;
+                    }
+                    if flags & 2 != 0 {
+                        continue;
+                    }
+                    // T walks named children from the root: a node under one left out is not reached.
+                    let rooted = match above {
+                        _ if id == first => false,
+                        None => false,
+                        Some(q) if marks.has(Item::Node, q) => true,
+                        // An outermost anchor's parent is left out: it hangs from the root.
+                        Some(_) if ranges.len() > 1 && ranges.iter().any(|&(a, _)| a == id) => true,
+                        Some(_) => continue,
+                    };
+                    if !rooted && n != 0 {
+                        continue;
+                    }
+                    marks.mark(Item::Node, id);
+                    // An outermost anchor: the root's child in the projection (its tape parent the root, or left out).
+                    if ranges.len() > 1 && id != first && ranges.binary_search_by_key(&id, |r| r.0).is_ok() {
+                        marks.mark(Item::Anchor, id);
+                    }
+                    if n != 0 && field != 0 {
+                        marks.mark(Item::Field, id);
+                    }
+                    // A direct child of a numbered node: its parent is on the path. An anchor that hangs from the root is no
+                    // child of it, and leaves the path as it is (what it closes, the next child of an open node pops).
+                    if id == 0 {
+                        marks.mark(Item::Child, id);
+                    }
+                    let mut parent = None;
+                    if let Some(q) = above.filter(|&q| marks.has(Item::Node, q)) {
+                        marks.mark(Item::Child, id);
+                        while open.last().is_some_and(|&(x, ..)| x != q) {
+                            open.pop();
+                        }
+                        if let Some(top) = open.last_mut() {
+                            if top.1 {
+                                marks.mark(Item::Sibling, id);
+                            }
+                            top.1 = true;
+                            parent = Some((top.2, top.3));
+                        }
+                    }
+                    // Its kind's code, read once for the marks below.
+                    let mut code = 0;
+                    if let Some(d) = dialect {
+                        code = kind;
+                        if flags & 4 != 0 {
+                            marks.mark(Item::Spread, id);
+                        }
+                        if let Some((Some(rows), _)) = text {
+                            // Its parent's code and field off the path; a parent the projection leaves out (an anchor's), read.
+                            let parent = || parent.or_else(|| above.map(|q| (d.code(f, q), f.field(q))));
+                            if rows.has(f, d, id, code, field, parent) {
+                                marks.mark(Item::Text, id);
+                            }
+                        }
+                    }
+                    open.push((id, false, code, field));
+                    n += 1;
                 }
-                // Its kind's code, read once for the marks below.
-                let mut code = 0;
-                if let Some(d) = dialect {
-                    code = kind;
-                    if d.granule_kind(code) & granules::SPREAD != 0 {
-                        marks.mark(Item::Spread, id);
-                    }
-                    // Its parent's code and field off the path; a parent the projection leaves out (an anchor's), read.
-                    let parent = || parent.or_else(|| above.map(|q| (d.code(f, q), f.field(q))));
-                    if let Some((Some(rows), _)) = text
-                        && rows.has(f, d, id, code, field, parent)
-                    {
-                        marks.mark(Item::Text, id);
-                    }
-                }
-                open.push((id, false, code, field));
-                n += 1;
             }
             // The token order: the lexemes are the tokens and the named leaves with text that are no comment.
             if let Some(dialect) = dialect.filter(|_| token_order && core_tokens) {
@@ -2476,6 +2579,11 @@ impl Projected {
     pub fn place_kind(&self) -> PlaceAmong {
         self.place
     }
+    /// Whether this projection narrowed its nodes to anchored subtrees (`node_anchors: Some(...)`).
+    #[inline]
+    pub fn is_anchored(&self) -> bool {
+        self.anchored
+    }
     /// Every node in preorder with its place among its parent's children and its depth (`idx`, `depth`), carried in
     /// one walk of the open subtrees: `(local id, place, depth)`.
     pub fn places(&self) -> impl Iterator<Item = (u32, u32, u32)> + '_ {
@@ -2595,7 +2703,19 @@ impl Projected {
     /// occurs in the source and is `t`'s length long; tape nodes start in preorder at nondecreasing offsets, so those
     /// starting at an occurrence are one run, found by a binary search on their starts (`reads::start`). The
     /// document's other text rows are not read. Its positions (tokens, its source, its lines) are compared one by one.
-    pub fn text_rows_of(&self, t: &[u8], mut each: impl FnMut(u32, u32)) {
+    pub fn text_rows_of(&self, t: &[u8], each: impl FnMut(u32, u32)) {
+        let mut needle = rerail_tape_format::doc_index::TextNeedle::new(t);
+        self.text_rows_of_with(&mut needle, None, each);
+    }
+    /// Like `text_rows_of`, reusing a caller-owned `TextNeedle` and optional `first_hit` offset from
+    /// `DocIndex::find_text_with` so neither the finder setup nor `source[..first_hit]` is repeated.
+    pub fn text_rows_of_with(
+        &self,
+        needle: &mut rerail_tape_format::doc_index::TextNeedle<'_>,
+        first_hit: Option<usize>,
+        mut each: impl FnMut(u32, u32),
+    ) {
+        let t = needle.as_bytes();
         let nodes = self.ranks.count(Item::Text);
         let f = self.f();
         let n = self.facts.len() as u32;
@@ -2609,12 +2729,15 @@ impl Projected {
             }
         } else {
             let source = self.facts.source.as_bytes();
-            let finder = memchr::memmem::Finder::new(t);
-            let mut from = 0;
+            let mut from = 0usize;
+            let mut next_hit = first_hit;
             // Occurrences may overlap (`aa` in `aaa`): each search starts one byte past the last occurrence.
-            while let Some(k) = finder.find(&source[from..]) {
-                let a = (from + k) as u32;
-                from += k + 1;
+            while let Some(a_usize) = match next_hit.take() {
+                Some(hit) => Some(hit),
+                None => needle.find_in(&source[from..]).map(|k| from + k),
+            } {
+                let a = a_usize as u32;
+                from = a_usize + 1;
                 let (mut lo, mut hi) = (0u32, n);
                 while lo < hi {
                     let mid = lo + (hi - lo) / 2;
@@ -3229,54 +3352,139 @@ struct FieldRows {
 
 impl FieldRows {
     fn new(b: &Batch) -> Self {
-        // The scratch the index is sorted in: the index itself is the block's.
-        let mut all: Vec<(i64, [u32; 4])> = Vec::new();
+        // Count-scatter by field atom in O(N) using a direct per-tag table (zero HashMap lookups per row),
+        // then build `by_up` and `repeated` per `(field, doc)` run without allocating an N-element `keyed` vector.
+        let est: usize = (0..b.docs.len()).map(|doc| b.docs[doc].ranks().count(Item::Field) as usize).sum();
+        let mut raw_bucket: Vec<u16> = Vec::with_capacity(est);
+        let mut raw_at: Vec<[u32; 4]> = Vec::with_capacity(est);
+        let mut atoms: Vec<(i64, u32)> = Vec::new();
+        // Fast direct cache for the active dialect tag's field codes (< 256 in all grammars; fallback HashMap otherwise).
+        let mut cur_tag: Option<u8> = None;
+        let mut tag_map: Vec<(u8, [u16; 256])> = Vec::new();
+        let mut active_tbl_idx: usize = 0;
+        let mut fallback_map: rustc_hash::FxHashMap<i64, u16> = rustc_hash::FxHashMap::default();
         for doc in 0..b.docs.len() {
             let p = &b.docs[doc];
+            let f = p.f();
+            let tag = p.tag();
+            if cur_tag != Some(tag) {
+                cur_tag = Some(tag);
+                active_tbl_idx = match tag_map.iter().position(|&(t, _)| t == tag) {
+                    Some(idx) => idx,
+                    None => {
+                        tag_map.push((tag, [u16::MAX; 256]));
+                        tag_map.len() - 1
+                    }
+                };
+            }
+            let tbl = &mut tag_map[active_tbl_idx].1;
+            let doc_u32 = doc as u32;
             for (r, x) in p.ranks().iter(Item::Field) {
                 let l = p.local_of_node(x);
                 if l == NONE {
                     continue;
                 }
                 let up = if l == 0 { NONE } else { p.parent_of_node(x) };
-                all.push((i64::from(field_atom(p.tag(), p.f().field(x))), [doc as u32, r, l, up]));
+                let fc = f.field(x);
+                let bi = if (fc as usize) < 256 {
+                    let slot = &mut tbl[fc as usize];
+                    if *slot != u16::MAX {
+                        let bi = *slot;
+                        atoms[bi as usize].1 += 1;
+                        bi
+                    } else {
+                        let bi = atoms.len() as u16;
+                        *slot = bi;
+                        atoms.push((i64::from(field_atom(tag, fc)), 1));
+                        bi
+                    }
+                } else {
+                    let atom = i64::from(field_atom(tag, fc));
+                    match fallback_map.get(&atom) {
+                        Some(&bi) => {
+                            atoms[bi as usize].1 += 1;
+                            bi
+                        }
+                        None => {
+                            let bi = atoms.len() as u16;
+                            fallback_map.insert(atom, bi);
+                            atoms.push((atom, 1));
+                            bi
+                        }
+                    }
+                };
+                raw_bucket.push(bi);
+                raw_at.push([doc_u32, r, l, up]);
             }
         }
-        // Stable: within a field, the rows stay in order.
-        all.sort_by_key(|e| e.0);
-        let (mut keys, mut starts) = (Vec::new(), Vec::new());
-        for (i, e) in all.iter().enumerate() {
-            if keys.last() != Some(&e.0) {
-                keys.push(e.0);
-                starts.push(i as u32);
-            }
+        let n = raw_at.len();
+        // Order the ~40-60 distinct field atoms ascending, then scatter into `at` preserving exact document/row order.
+        let mut order: Vec<usize> = (0..atoms.len()).collect();
+        order.sort_unstable_by_key(|&i| atoms[i].0);
+        let mut keys: Vec<i64> = Vec::with_capacity(order.len());
+        let mut starts: Vec<u32> = Vec::with_capacity(order.len() + 1);
+        let mut remap: Vec<u32> = vec![0; atoms.len()];
+        let mut pos = 0u32;
+        for &oi in &order {
+            keys.push(atoms[oi].0);
+            starts.push(pos);
+            remap[oi] = pos;
+            pos += atoms[oi].1;
         }
-        starts.push(all.len() as u32);
-        // A field some parent holds twice: its rows' parents, by document, sorted, a pair alike.
+        starts.push(pos);
+        let mut at: Vec<[u32; 4]> = vec![[0; 4]; n];
+        for (bi, entry) in raw_bucket.into_iter().zip(raw_at) {
+            let dst = &mut remap[bi as usize];
+            at[*dst as usize] = entry;
+            *dst += 1;
+        }
+        // Within each field slice `at[lo..hi]`, `e[0]` (doc) is ALREADY non-decreasing!
+        // Process each `(field, doc)` run independently with a tiny reused scratch buffer, skipping sort when already ordered.
+        let mut by_up: Vec<u32> = (0..n as u32).collect();
         let mut repeated = Vec::new();
-        let mut ups: Vec<(u32, u32)> = Vec::new();
+        let mut scratch: Vec<(u32, u32)> = Vec::new();
         for (k, w) in starts.windows(2).enumerate() {
-            ups.clear();
-            ups.extend(all[w[0] as usize..w[1] as usize].iter().filter(|e| e.1[3] != NONE).map(|e| (e.1[0], e.1[3])));
-            ups.sort_unstable();
-            if ups.windows(2).any(|p| p[0] == p[1]) {
+            let lo = w[0] as usize;
+            let hi = w[1] as usize;
+            let mut is_rep = false;
+            let mut i = lo;
+            while i < hi {
+                let d = at[i][0];
+                let mut j = i + 1;
+                let mut prev_up = at[i][3];
+                let mut sorted = true;
+                while j < hi && at[j][0] == d {
+                    let u = at[j][3];
+                    if u < prev_up {
+                        sorted = false;
+                    } else if u == prev_up && u != NONE {
+                        is_rep = true;
+                    }
+                    prev_up = u;
+                    j += 1;
+                }
+                if !sorted {
+                    scratch.clear();
+                    scratch.extend((i..j).map(|idx| (at[idx][3], idx as u32)));
+                    scratch.sort_unstable();
+                    for (dst, &(_, idx)) in by_up[i..j].iter_mut().zip(&scratch) {
+                        *dst = idx;
+                    }
+                    if !is_rep && scratch.windows(2).any(|p| p[0].0 == p[1].0 && p[0].0 != NONE) {
+                        is_rep = true;
+                    }
+                }
+                i = j;
+            }
+            if is_rep {
                 repeated.push(keys[k]);
             }
         }
-        // Ordered by `(document, parent)`, then the index itself (a parent's rows stay in row order): one 64-bit key
-        // and the index, sorted in place (a stable sort's buffer and its key calls were about as much as the probes
-        // saved). The entries come in document order, and nearly in their parents'.
-        // bits: a sort key, the document's index above the parent's position, no id.
-        let mut keyed: Vec<(u64, u32)> = all.iter().enumerate().map(|(i, e)| ((u64::from(e.1[0]) << 32) | u64::from(e.1[3]), i as u32)).collect();
-        for w in starts.windows(2) {
-            keyed[w[0] as usize..w[1] as usize].sort_unstable();
-        }
-        let by_up: Vec<u32> = keyed.into_iter().map(|(_, i)| i).collect();
         FieldRows {
             keys: in_block(&b.block, &keys),
             repeated: in_block(&b.block, &repeated),
             starts: in_block(&b.block, &starts),
-            at: in_block(&b.block, &all.iter().map(|e| e.1).collect::<Vec<_>>()),
+            at: in_block(&b.block, &at),
             by_up: in_block(&b.block, &by_up),
         }
     }
@@ -3327,6 +3535,37 @@ impl Batch {
             }
         };
         cell.get_or_init(make).clone()
+    }
+
+    /// Direct per-node semantic read (`rr_node_name`, `rr_node_str`, `rr_node_value`, `rr_node_op_at`)
+    /// given `(doc_idx, local_id, tape_id)` — identical semantics to `LongTexts::node_read` without cell lookup.
+    pub fn node_read_local(&self, doc_idx: usize, local: u32, x: u32, name: &str, arg: Option<i64>) -> Option<String> {
+        let p = self.docs.get(doc_idx)?;
+        let dialect = self.dialects.get(p.tag())?;
+        let f = p.f();
+        match name {
+            "rr_node_name" => match self.shape {
+                Shape::Core => core_rr::node_name(f, dialect, x),
+                Shape::T => t_value(TRel::Name, dialect.class(f, x), f, dialect, x),
+            },
+            "rr_node_str" => match self.shape {
+                Shape::Core => core_rr::node_str(f, dialect, x),
+                Shape::T => t_value(TRel::Str, dialect.class(f, x), f, dialect, x),
+            },
+            "rr_node_value" => {
+                if dialect.values {
+                    let atom = *tape_rows::values_for_doc(self, doc_idx)?.get(local as usize)?;
+                    if atom == NONE { None } else { self.atoms.value(atom).ok().flatten() }
+                } else {
+                    core_rr::node_literal_value(f, dialect, x)
+                }
+            }
+            "rr_node_op_at" => {
+                let i = usize::try_from(arg?).ok();
+                Some(i.and_then(|i| tree::node_operators(f, dialect, x).nth(i)).unwrap_or_default().to_owned())
+            }
+            _ => None,
+        }
     }
 }
 
@@ -5906,14 +6145,19 @@ impl Batch {
     fn text_matches(&self, atom: i64, mut each: impl FnMut(usize, u32, u32)) {
         let Some(text) = u32::try_from(atom).ok().and_then(|a| self.atoms.value(a).ok().flatten()) else { return };
         let t = text.as_bytes();
+        let mut needle = rerail_tape_format::doc_index::TextNeedle::new(t);
         for doc in 0..self.docs.len() {
             let facts = &self.docs.input(doc).facts;
             let source = facts.source.as_bytes();
-            let may = if facts.tape.is_none() { memchr::memmem::find(source, t).is_some() } else { facts.alone(|f| f.index().may_have_text(t, source)) };
-            if !may {
+            let found = if facts.tape.is_none() {
+                needle.find_in(source).map(Some)
+            } else {
+                facts.alone(|f| f.index().find_text_with(&mut needle, source))
+            };
+            let Some(first_hit) = found else {
                 continue;
-            }
-            self.docs[doc].text_rows_of(t, |local, x| each(doc, local, x));
+            };
+            self.docs[doc].text_rows_of_with(&mut needle, first_hit, |local, x| each(doc, local, x));
         }
     }
     /// `row`, the node's tape node `x` known (read only by the `field` view: its rows are the fielded nodes).
@@ -7548,8 +7792,9 @@ impl Viewed {
             }
             // The anonymous children in preorder, each with its node.
             View::Op => {
+                let need_l = needs & (NEED_ID | NEED_UP) != 0;
                 for (i, (_, x)) in p.ranks().iter(Item::Op).enumerate().take(n) {
-                    let l = p.f().parent(x).map_or(0, |q| p.local_of_node(q));
+                    let l = if need_l { p.f().parent(x).map_or(0, |q| p.local_of_node(q)) } else { 0 };
                     let id = if needs & NEED_ID != 0 { p.global(l) } else { 0 };
                     let up = if needs & NEED_UP != 0 { Self::parent_id(p, l) } else { 0 };
                     fill(i, l, x, id, up, Known::default());
@@ -8157,6 +8402,9 @@ impl crate::code_rule_dsl::facts::vtab::Cells for Batch {
         let first = self.docs.node_cell(i, 0)?;
         Some([first, first + self.docs[i].f().len() as i64])
     }
+    fn max_doc(&self) -> i64 {
+        self.docs.keys().map(i64::from).max().unwrap_or(0)
+    }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn node_view(&self, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::ViewInPlace> {
         let v = device_chunk::views_in_place(self)?;
@@ -8534,26 +8782,62 @@ pub fn measured(source: &dyn Source) -> Vec<(String, i64, i64, i64, i64)> {
     let rows = source.len();
     let names = source.columns();
     let width = names.len();
+    if rows == 0 {
+        return names.into_iter().map(|name| (name, 0, 0, 0, 0)).collect();
+    }
     let all: Vector<usize> = (0..width).collect();
-    // The first walk: each column's strictly increasing, and the documents' order.
-    let (mut increasing, mut ordered) = (vec![true; width], true);
+    // The first walk: each column's strictly increasing, documents' order, and column 0's run stats when non-decreasing
+    // (100% of sorted `retain_cells` outputs, avoiding per-value HashMaps on col 0 completely).
+    let (mut increasing, mut ordered, mut nondec0) = (vec![true; width], true, true);
     let mut last: Option<Vector<i64>> = None;
+    let (mut ndv0, mut sq0, mut sqd0) = (0i64, 0i64, 0i64);
+    let (mut run0, mut run_doc0, mut prev_doc0) = (0i64, 0i64, 0i64);
     source.for_rows(&all, &mut |_, row| {
+        let d = rerail_blocks::located::Located::key_wide(row[0]);
         if let Some(was) = &mut last {
-            ordered &= rerail_blocks::located::Located::key_wide(was[0]) <= rerail_blocks::located::Located::key_wide(row[0]);
+            ordered &= prev_doc0 <= d;
+            nondec0 &= was[0] <= row[0];
+            if nondec0 {
+                if row[0] == was[0] {
+                    run0 += 1;
+                    if d == prev_doc0 {
+                        run_doc0 += 1;
+                    } else {
+                        sqd0 += run_doc0 * run_doc0;
+                        run_doc0 = 1;
+                    }
+                } else {
+                    ndv0 += 1;
+                    sq0 += run0 * run0;
+                    sqd0 += run_doc0 * run_doc0;
+                    run0 = 1;
+                    run_doc0 = 1;
+                }
+            }
             for c in 0..width {
                 increasing[c] &= was[c] < row[c];
             }
             was.copy_from_slice(row);
+            prev_doc0 = d;
         } else {
             last = Some(row.iter().copied().collect::<rerail_blocks::vector::Vector<_>>());
+            prev_doc0 = d;
+            ndv0 = 1;
+            run0 = 1;
+            run_doc0 = 1;
         }
     });
+    if nondec0 {
+        sq0 += run0 * run0;
+        sqd0 += run_doc0 * run_doc0;
+    }
     if !ordered {
         return measured_sorted(source);
     }
+    let shadow = crate::code_rule_dsl::logic::plan::sketch::shadowing();
     let key = (rows as i64, rows as i64, rows as i64, rows as i64);
-    let counted: Vector<usize> = (0..width).filter(|&c| !increasing[c]).collect();
+    let col0_done = nondec0 && !increasing[0] && !shadow;
+    let counted: Vector<usize> = (0..width).filter(|&c| !increasing[c] && !(c == 0 && col0_done)).collect();
     // The second walk, of the other columns: every value's count, and its count in the document under way.
     struct Count {
         all: rustc_hash::FxHashMap<i64, i64>,
@@ -8584,7 +8868,6 @@ pub fn measured(source: &dyn Source) -> Vec<(String, i64, i64, i64, i64)> {
         });
         counts.iter_mut().for_each(Count::close);
     }
-    let shadow = crate::code_rule_dsl::logic::plan::sketch::shadowing();
     let mut counts = counts.into_iter();
     names
         .into_iter()
@@ -8592,6 +8875,9 @@ pub fn measured(source: &dyn Source) -> Vec<(String, i64, i64, i64, i64)> {
         .map(|(c, name)| {
             if increasing[c] {
                 return (name, key.0, key.1, key.2, key.3);
+            }
+            if c == 0 && col0_done {
+                return (name, rows as i64, ndv0, sq0, sqd0);
             }
             let count = counts.next().expect("a count per counted column");
             let sq = count.all.values().map(|n| n * n).sum::<i64>();

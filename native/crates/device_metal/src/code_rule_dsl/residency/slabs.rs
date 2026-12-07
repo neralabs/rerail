@@ -262,6 +262,7 @@ fn describe(
         nodes: count(plan.nodes)?,
         node_base: 0,
         tape: at(tape_at)?,
+        tape_len: count((tape_at - offset) + plan.tape)?,
         ..DocView::default()
     };
     let mut new_table = None;

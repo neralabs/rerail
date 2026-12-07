@@ -1,27 +1,37 @@
-//! Sixteen byte lanes: the vector reads of a format 17 group's fields (AD-009: its steps' escapes), on `rerail_simd`
-//! (`std::simd`'s interface: NEON on aarch64, SSE2 on x86-64, a lane at a time elsewhere).
+//! Generic byte-lane vector helpers (`Bytes<N>`) over `rerail_simd`: the vector reads of a format 17 group's
+//! fields (AD-009: `B16 = Bytes<16>` for 16-node groups, `B64 = Bytes<64>` for 64-byte cache lines), compiled to
+//! NEON, AVX2, AVX-512, SSE2, or WASM SIMD from one lane-count-generic definition.
 
 use rerail_simd::prelude::*;
+use rerail_simd::{LaneCount, SupportedLaneCount};
 
-/// Sixteen bytes.
+/// `N` byte lanes (`Simd<u8, N>`), generic over lane width.
 #[derive(Clone, Copy)]
-pub struct B16(u8x16);
+pub struct Bytes<const N: usize>(Simd<u8, N>)
+where
+    LaneCount<N>: SupportedLaneCount;
 
-/// 0, 1, …, 15.
-const IOTA: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+/// Sixteen bytes (one format-17 node group).
+pub type B16 = Bytes<16>;
+/// Sixty-four bytes (one format-17 cache line).
+pub type B64 = Bytes<64>;
 
-impl B16 {
-    /// The sixteen bytes from `at`.
+impl<const N: usize> Bytes<N>
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    /// `N` bytes from `at`.
     #[inline(always)]
-    pub fn load(b: &[u8], at: usize) -> B16 {
-        B16(u8x16::from_slice(&b[at..at + 16]))
+    pub fn load(b: &[u8], at: usize) -> Self {
+        Self(Simd::from_slice(&b[at..at + N]))
     }
     /// The lanes whose index plus `base` lies in `lo..=hi`, the rest zero.
     #[inline(always)]
-    pub fn keep(self, base: u8, lo: u8, hi: u8) -> B16 {
-        let idx = u8x16::from_array(IOTA) + u8x16::splat(base);
-        let inside = idx.simd_ge(u8x16::splat(lo)) & idx.simd_le(u8x16::splat(hi));
-        B16(inside.select(self.0, u8x16::splat(0)))
+    pub fn keep(self, base: u8, lo: u8, hi: u8) -> Self {
+        let iota: [u8; N] = core::array::from_fn(|j| j as u8);
+        let idx = Simd::from_array(iota) + Simd::splat(base);
+        let inside = idx.simd_ge(Simd::splat(lo)) & idx.simd_le(Simd::splat(hi));
+        Self(inside.select(self.0, Simd::splat(0)))
     }
     /// The lanes' sum.
     #[inline(always)]
@@ -31,51 +41,60 @@ impl B16 {
     /// Whether a lane is `x`.
     #[inline(always)]
     pub fn has(self, x: u8) -> bool {
-        self.0.simd_eq(u8x16::splat(x)).any()
+        self.0.simd_eq(Simd::splat(x)).any()
     }
     /// Bit `j`: lane `j` is at least `x`.
     #[inline(always)]
     pub fn ge(self, x: u8) -> u32 {
-        self.0.simd_ge(u8x16::splat(x)).to_bitmask() as u32
+        self.0.simd_ge(Simd::splat(x)).to_bitmask() as u32
     }
-    /// The sixteen bytes from `at`, zero past `b`'s end (a column's last nodes).
+    /// `N` bytes from `at`, zero past `b`'s end (a column's last nodes).
     #[inline(always)]
-    pub fn load_within(b: &[u8], at: usize) -> B16 {
-        let (from, to) = (at.min(b.len()), (at + 16).min(b.len()));
-        if to - from == 16 { B16::load(b, at) } else { B16(u8x16::load_or_default(&b[from..to])) }
+    pub fn load_within(b: &[u8], at: usize) -> Self {
+        let (from, to) = (at.min(b.len()), at.saturating_add(N).min(b.len()));
+        if to - from == N { Self::load(b, at) } else { Self(Simd::load_or_default(&b[from..to])) }
     }
     /// The lanes.
     #[inline(always)]
-    pub fn lanes(self) -> [u8; 16] {
+    pub fn lanes(self) -> [u8; N] {
         self.0.to_array()
     }
-    /// Bit `j`: lane `j`'s byte is in `set` (bit `b & 7` of byte `b >> 3`). The byte of the set a lookup of each half
-    /// (`tbl`; `pshufb`), its bit a lookup of the lane's low three bits.
+    /// Bit `j`: lane `j`'s byte is in `set` (bit `b & 7` of byte `b >> 3`). Each half of the 32-byte bitset is
+    /// looked up via `lookup16` (returns 0 for indices >= 16), combined, and masked against the lane's low-3-bit mask.
     #[inline(always)]
     pub fn in_set(self, set: &[u8; 32]) -> u32 {
         let at = self.0 >> 3u8;
-        let low = u8x16::from_slice(&set[..16]).swizzle_dyn(at);
-        let high = u8x16::from_slice(&set[16..]).swizzle_dyn(at - u8x16::splat(16));
-        let bit = (self.0 & u8x16::splat(7)).lookup16(u8x16::from_array(BITS));
-        ((low | high) & bit).simd_ne(u8x16::splat(0)).to_bitmask() as u32
+        let lo_tbl: &[u8; 16] = set[..16].try_into().unwrap();
+        let hi_tbl: &[u8; 16] = set[16..].try_into().unwrap();
+        let low = at.lookup_table16(lo_tbl);
+        let high = (at - Simd::splat(16)).lookup_table16(hi_tbl);
+        let bit = (self.0 & Simd::splat(7)).lookup_table16(&BITS);
+        ((low | high) & bit).simd_ne(Simd::splat(0)).to_bitmask() as u32
     }
-    /// The lanes' running sums: lane `j` the sum of lanes `0..=j`, in sixteen bits (at most 16 × 255). Four shifted
-    /// adds (Hillis–Steele), each a byte shift of the 32 bytes the sixteen-bit lanes are (`ext`; `palignr`).
+    /// The lanes' running sums: lane `j` is the sum of lanes `0..=j`, in sixteen bits (Hillis–Steele prefix scan,
+    /// generic over any supported lane count `N` up to 64).
     #[inline(always)]
-    pub fn prefix_sums(self) -> [u16; 16] {
-        type W = Simd<u16, 16>;
-        #[inline(always)]
-        fn up<const K: usize>(w: W) -> W {
-            // SAFETY: sixteen u16s and thirty-two u8s are the same 32 bytes, any value of either valid; the lanes are
-            // little-endian (AArch64, x86-64), so a shift of `2 n` bytes moves each sixteen-bit lane up `n`.
-            let bytes = u8x32::from_array(unsafe { core::mem::transmute::<[u16; 16], [u8; 32]>(w.to_array()) });
-            W::from_array(unsafe { core::mem::transmute::<[u8; 32], [u16; 16]>(bytes.shift_elements_right::<K>(0).to_array()) })
+    pub fn prefix_sums(self) -> [u16; N] {
+        let mut w: Simd<u16, N> = self.0.cast::<u16>();
+        if N > 1 {
+            w = w + w.shift_elements_right::<1>(0);
         }
-        let w: W = self.0.cast::<u16>();
-        let w = w + up::<2>(w);
-        let w = w + up::<4>(w);
-        let w = w + up::<8>(w);
-        (w + up::<16>(w)).to_array()
+        if N > 2 {
+            w = w + w.shift_elements_right::<2>(0);
+        }
+        if N > 4 {
+            w = w + w.shift_elements_right::<4>(0);
+        }
+        if N > 8 {
+            w = w + w.shift_elements_right::<8>(0);
+        }
+        if N > 16 {
+            w = w + w.shift_elements_right::<16>(0);
+        }
+        if N > 32 {
+            w = w + w.shift_elements_right::<32>(0);
+        }
+        w.to_array()
     }
 }
 

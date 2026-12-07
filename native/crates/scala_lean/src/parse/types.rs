@@ -207,6 +207,9 @@ impl P<'_> {
             if t.nl && !(t.kind == T::Op && (t.code == op::PIPE || self.text(t) == b"&")) {
                 break;
             }
+            if t.kind == T::Op && t.code == op::CARET {
+                return self.refuse();
+            }
             let alpha = match t.kind {
                 T::Op if self.in_bound && matches!(t.code, op::SUBTYPE | op::SUPERTYPE | op::VIEW) => break,
                 T::Op if t.code == op::PIPE && tx.no_arrow => break,
@@ -289,7 +292,7 @@ impl P<'_> {
                 self.close(n)
             }
             T::Id | T::BackId if !w::is_reserved(t.code) || matches!(t.code, w::THIS | w::SUPER) => self.type_path()?,
-            T::Op if t.code == op::QUESTION || t.code == op::NONE && !t.nl => self.leaf(K::TypeIdentifier, f::NONE)?,
+            T::Op if t.code == op::QUESTION || t.code == op::NONE && !t.nl => self.type_path()?,
             // A kind projector's `*` (`Map[K, *]`): a type identifier.
             T::Op if t.code == op::STAR && matches!(self.kind_at(1), T::Comma | T::RBracket | T::RParen) => self.leaf(K::TypeIdentifier, f::NONE)?,
             T::LParen => self.tuple_type()?,
@@ -335,9 +338,12 @@ impl P<'_> {
     /// A type's path: `C` (`type_identifier`), `a.C` (`stable_type_identifier`), `a.b.C` (its
     /// prefix a `stable_identifier`), `a.type` (`singleton_type`).
     pub(super) fn type_path(&mut self) -> R<u32> {
-        // The path's names: up to a name not followed by `.` and a name.
+        // The path's names: up to a name not followed by `.` and a name (including operator identifiers).
         let mut k = 0;
-        while self.kind_at(k + 1) == T::Dot && matches!(self.kind_at(k + 2), T::Id | T::BackId) && !self.peek_at(k + 1).nl {
+        while self.kind_at(k + 1) == T::Dot && !self.peek_at(k + 1).nl && {
+            let nx = self.peek_at(k + 2);
+            matches!(nx.kind, T::Id | T::BackId) || (nx.kind == T::Op && !op::is_reserved(nx.code) && nx.code != op::ARROW)
+        } {
             k += 2;
         }
         let names = k / 2 + 1;
@@ -348,11 +354,11 @@ impl P<'_> {
         let m = self.mark();
         // The prefix: `a` an identifier, `a.b` a stable identifier, nested to the left.
         let prefix = names - 1;
-        self.ident_as(K::Identifier, f::NONE)?;
+        self.identifier(f::NONE)?;
         for _ in 1..prefix {
             let s = self.t.wrap(m, K::StableIdentifier, f::NONE);
             self.tk(K::TDot)?;
-            self.ident_as(K::Identifier, f::NONE)?;
+            self.identifier(f::NONE)?;
             self.close(s);
         }
         if last_type {

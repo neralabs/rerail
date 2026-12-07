@@ -68,7 +68,8 @@ pub fn read(words: &[u64], i: usize, bits: u32) -> u64 {
     if bits == 0 {
         return 0;
     }
-    let bit = i * bits as usize;
+    assert!(bits <= 64, "IntCol::read bits {bits} > 64");
+    let bit = i.checked_mul(bits as usize).expect("IntCol::read bit offset overflow");
     let (w, sh) = (bit >> 6, bit & 63);
     let two = words[w] as u128 | (words[w + 1] as u128) << 64;
     let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
@@ -77,7 +78,10 @@ pub fn read(words: &[u64], i: usize, bits: u32) -> u64 {
 
 /// Words `n` values of `bits` bits take, and the spare one.
 pub fn words(n: usize, bits: u32) -> usize {
-    (n * bits as usize).div_ceil(64) + 1
+    n.checked_mul(bits as usize)
+        .map(|b| b.div_ceil(64))
+        .and_then(|w| w.checked_add(1))
+        .expect("IntCol::words bit length overflow")
 }
 
 impl IntCol {
@@ -109,6 +113,7 @@ impl IntCol {
         match self.tag {
             CONST => out.fill(self.base),
             PACK => {
+                assert!((1..=64).contains(&self.bits), "IntCol PACK bits {} out of range", self.bits);
                 let (d, bits, mask) = (self.data.as_slice(), self.bits, u64::MAX >> (64 - self.bits));
                 if let Some(lo) = contiguous(at) {
                     unpack(d, lo as usize, bits, mask, self.base, out);
@@ -135,7 +140,10 @@ impl IntCol {
         match self.tag {
             CONST => self.base,
             // PACK takes at least one bit.
-            PACK => self.base.wrapping_add(rd(self.data.as_slice(), i, self.bits, u64::MAX >> (64 - self.bits)) as i64),
+            PACK => {
+                assert!((1..=64).contains(&self.bits), "IntCol PACK bits {} out of range", self.bits);
+                self.base.wrapping_add(rd(self.data.as_slice(), i, self.bits, u64::MAX >> (64 - self.bits)) as i64)
+            }
             _ => self.get_coded(i),
         }
     }
@@ -155,7 +163,10 @@ impl IntCol {
         census::note(census::Read::Sealed(self, census::RANGE, out.len()));
         match self.tag {
             CONST => out.fill(self.base),
-            PACK => unpack(self.data.as_slice(), lo, self.bits, u64::MAX >> (64 - self.bits), self.base, out),
+            PACK => {
+                assert!((1..=64).contains(&self.bits), "IntCol PACK bits {} out of range", self.bits);
+                unpack(self.data.as_slice(), lo, self.bits, u64::MAX >> (64 - self.bits), self.base, out)
+            }
             _ => self.dec().fill(lo, out),
         }
     }
@@ -165,7 +176,10 @@ impl IntCol {
     fn get_any(&self, i: usize) -> i64 {
         match self.tag {
             CONST => self.base,
-            PACK => self.base.wrapping_add(rd(self.data.as_slice(), i, self.bits, u64::MAX >> (64 - self.bits)) as i64),
+            PACK => {
+                assert!((1..=64).contains(&self.bits), "IntCol PACK bits {} out of range", self.bits);
+                self.base.wrapping_add(rd(self.data.as_slice(), i, self.bits, u64::MAX >> (64 - self.bits)) as i64)
+            }
             // The last run starting at or before `i` (run 0 starts at 0), read from the descriptor: a search of a
             // fixed number of halvings, each step's choice a select, not a branch (as a branch, each step's side was
             // the data's: half mispredicted). A column read at random has few runs (`RUNS_FOR_READS`).
@@ -276,18 +290,11 @@ fn unpack(words: &[u64], lo: usize, bits: u32, mask: u64, base: i64, out: &mut [
     unpack_bits(words, lo * bits as usize, bits, mask, base, out);
 }
 
-/// `unpack` from bit `bit` on.
-#[inline]
+/// Phase 6 (E14): delegates bit-packed decoding to `rerail_ukl_lanes::wide_ops::unpack_bits_i64`
+/// (NEON, runtime AVX-512F, runtime AVX2, unaligned 1..=57-bit fast paths, and scalar fallback).
+#[inline(always)]
 fn unpack_bits(words: &[u64], bit: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
-    let mut bit = bit;
-    for o in out.iter_mut() {
-        let (w, sh) = (bit >> 6, (bit & 63) as u32);
-        debug_assert!(w + 1 < words.len());
-        // SAFETY: as `rd`'s: a column's words end with a spare one.
-        let (a, b) = unsafe { (*words.get_unchecked(w), *words.get_unchecked(w + 1)) };
-        *o = base.wrapping_add((((a >> sh) | ((b << 1) << (63 - sh))) & mask) as i64);
-        bit += bits as usize;
-    }
+    rerail_ukl_lanes::wide_ops::unpack_bits_i64(words, bit, bits, mask, base, out);
 }
 
 /// Measurement aid: the columns' reads (a sealed chunk's, `IntCol`'s, and a chunk not sealed, `rows::ColDir`'s),
@@ -349,11 +356,19 @@ pub mod census {
 /// Value `i` of `bits` bits (`mask` its mask, `bits > 0`) from packed words: two loads and two shifts, no branch.
 #[inline(always)]
 pub fn rd(words: &[u64], i: usize, bits: u32, mask: u64) -> u64 {
-    let bit = i * bits as usize;
+    let bit = if crate::TRUST_MAPPED {
+        i * bits as usize
+    } else {
+        i.checked_mul(bits as usize).expect("IntCol::rd bit offset overflow")
+    };
     let (w, sh) = (bit >> 6, (bit & 63) as u32);
-    debug_assert!(w + 1 < words.len());
-    // SAFETY: a column's words end with a spare one (`words`), so `w + 1` is in bounds for every value it holds.
-    let (a, b) = unsafe { (*words.get_unchecked(w), *words.get_unchecked(w + 1)) };
+    let (a, b) = if crate::TRUST_MAPPED {
+        debug_assert!(w + 1 < words.len());
+        // SAFETY: `trust-mapped` enabled; column's words end with a spare one.
+        unsafe { (*words.get_unchecked(w), *words.get_unchecked(w + 1)) }
+    } else {
+        (words[w], words[w + 1])
+    };
     // `b << 1 << (63 - sh)` is `b << (64 - sh)` without a shift by 64 when `sh` is 0.
     ((a >> sh) | ((b << 1) << (63 - sh))) & mask
 }
@@ -362,16 +377,22 @@ pub fn rd(words: &[u64], i: usize, bits: u32, mask: u64) -> u64 {
 #[inline(always)]
 pub fn rd_bit(words: &[u64], bit: usize, mask: u64) -> u64 {
     let (w, sh) = (bit >> 6, (bit & 63) as u32);
-    debug_assert!(w + 1 < words.len());
-    // SAFETY: `GROUPS`' words end with two spare ones, so a read at its last bit (a group of width 0 there) is in
-    // bounds; its entries' words end with the spare one `words` gives.
-    let (a, b) = unsafe { (*words.get_unchecked(w), *words.get_unchecked(w + 1)) };
+    let (a, b) = if crate::TRUST_MAPPED {
+        debug_assert!(w + 1 < words.len());
+        // SAFETY: `trust-mapped` enabled; `GROUPS`' words end with spare words.
+        unsafe { (*words.get_unchecked(w), *words.get_unchecked(w + 1)) }
+    } else {
+        (words[w], words[w + 1])
+    };
     ((a >> sh) | ((b << 1) << (63 - sh))) & mask
 }
 
 /// The mask of `w` bits, `w` up to 64: no branch.
 #[inline(always)]
 pub fn mask_of(w: u32) -> u64 {
+    if !crate::TRUST_MAPPED {
+        assert!(w <= 64, "IntCol mask_of width {w} > 64");
+    }
     ((1u128 << w) - 1) as u64
 }
 
@@ -485,7 +506,15 @@ impl<'a> Dec<'a> {
     /// An encoding resolved for reads from its fields and its words.
     #[inline]
     pub fn of(f: Fields, data: &'a [u64], runs: &'a [u64]) -> Dec<'a> {
-        let mask = |b: u32| if b == 0 { 0 } else if b == 64 { u64::MAX } else { (1u64 << b) - 1 };
+        let mask = |b: u32| {
+            assert!(b <= 64, "IntCol::Dec bit width {b} > 64");
+            if b == 0 { 0 } else if b == 64 { u64::MAX } else { (1u64 << b) - 1 }
+        };
+        let entries = if f.tag == GROUPS {
+            words(f.nruns, f.bits).checked_mul(64).expect("IntCol::Dec entries bit offset overflow")
+        } else {
+            0
+        };
         Dec {
             tag: f.tag,
             bits: f.bits,
@@ -494,7 +523,7 @@ impl<'a> Dec<'a> {
             rmask: mask(f.rbits),
             n: f.n,
             nruns: f.nruns,
-            entries: if f.tag == GROUPS { words(f.nruns, f.bits) * 64 } else { 0 },
+            entries,
             base: f.base,
             slope: f.slope,
             rmin: f.rmin,
@@ -737,6 +766,65 @@ impl Dec<'_> {
                 let a = search(lo, hi, key, |i| self.on_line(i));
                 if a == hi || self.on_line(a) != key { (a, a) } else { (a, upper_from(a, hi, key, |i| self.on_line(i))) }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod unpack_tests {
+    extern crate std;
+    use super::*;
+    use std::vec;
+
+    fn unpack_scalar_ref(words: &[u64], mut bit: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
+        for o in out.iter_mut() {
+            let (w, sh) = (bit >> 6, (bit & 63) as u32);
+            let (a, b) = (words[w], words[w + 1]);
+            *o = base.wrapping_add((((a >> sh) | ((b << 1) << (63 - sh))) & mask) as i64);
+            bit += bits as usize;
+        }
+    }
+
+    #[test]
+    fn simd_unpack_bits_matches_scalar_all_widths_and_bench() {
+        // Deterministic pseudo-random packed bit stream with trailing spare word.
+        let n_words = 2048usize;
+        let words: std::vec::Vec<u64> = (0..n_words)
+            .map(|i| (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5_5A5A_1234_5678)
+            .collect();
+        for bits in 0u32..=64 {
+            let mask = if bits == 0 { 0 } else if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            for &bit_off in &[0usize, 1, 3, 7, 8, 13, 31, 63] {
+                for &len in &[0usize, 1, 3, 4, 7, 8, 15, 16, 33, 129] {
+                    let base = if (bits + len as u32) & 1 == 0 { -1_000_000_007i64 } else { 42i64 };
+                    let mut got = vec![0i64; len];
+                    let mut want = vec![0i64; len];
+                    unpack_bits(&words, bit_off, bits, mask, base, &mut got);
+                    unpack_scalar_ref(&words, bit_off, bits, mask, base, &mut want);
+                    assert_eq!(got, want, "unpack_bits mismatch bits={bits} off={bit_off} len={len}");
+                }
+            }
+        }
+        // Benchmark 1024-row unpack across representative widths (8, 12, 16, 20, 32).
+        for &bits in &[8u32, 12, 16, 20, 32] {
+            let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let mut out = vec![0i64; 1024];
+            let iters = 20_000usize;
+            let t0 = std::time::Instant::now();
+            for _ in 0..iters {
+                unpack_scalar_ref(core::hint::black_box(&words), 0, bits, mask, 1000, &mut out);
+                core::hint::black_box(&out);
+            }
+            let dt_sc = t0.elapsed().as_secs_f64();
+            let t1 = std::time::Instant::now();
+            for _ in 0..iters {
+                unpack_bits(core::hint::black_box(&words), 0, bits, mask, 1000, &mut out);
+                core::hint::black_box(&out);
+            }
+            let dt_hw = t1.elapsed().as_secs_f64();
+            let gv_sc = (1024.0 * iters as f64) / dt_sc / 1e9;
+            let gv_hw = (1024.0 * iters as f64) / dt_hw / 1e9;
+            std::eprintln!("BENCH [E14 IntCol unpack_bits {bits:2}b] hw={gv_hw:.2} Gvals/s vs scalar={gv_sc:.2} Gvals/s ({:.2}x)", dt_sc / dt_hw);
         }
     }
 }

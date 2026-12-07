@@ -11,9 +11,12 @@
 
 pub mod aot;
 pub mod gpu;
+pub mod gpu_plan;
 pub mod jit;
+pub mod ops;
 pub mod runner;
 pub mod tape;
+pub mod ukl_cone;
 #[cfg(test)]
 mod runner_tests;
 
@@ -78,6 +81,14 @@ pub struct ClassExecutor {
     /// Fraction of eligible root scan rows dispatched to GPU UKL (`0.0` = CPU only, `1.0` = 100% GPU UKL,
     /// `0.0 < f < 1.0` = simultaneous Hybrid CPU+GPU over shared `Facts` blocks).
     pub gpu_fraction: f32,
+    /// When `true` (`RERAIL_CONE_HYBRID=auto`), dynamically solves the equilibrium CPU+GPU split ratio using the
+    /// live EWMA [`ukl_cone::PlacementTracker`] model inside `ukl_cache`.
+    pub auto_hybrid: bool,
+    /// When `true` (default for real runs), enforces work-size and cold-shader-compile floors so tiny strata stay on
+    /// fast multi-core CPU instead of stalling `MTLCompilerService`; set `false` for `RERAIL_CONE_GPU=force`.
+    pub honor_work_floor: bool,
+    /// Persistent cache of lowered general UKL cone programs and shared-block `LocalOrderBlock`s.
+    pub ukl_cache: Arc<ukl_cone::UklConeCache>,
 }
 
 impl ClassExecutor {
@@ -89,13 +100,25 @@ impl ClassExecutor {
             allow_requests: false,
             jit: Arc::new(NoJit),
             gpu_fraction: 0.0,
+            auto_hybrid: false,
+            honor_work_floor: true,
+            ukl_cache: ukl_cone::UklConeCache::shared(),
         }
     }
 
     /// S5+ / Cone execution mode: executes strata and non-specialized cones via the JIT-compatible chunk runner
     /// (with optional step-level and whole-cone JIT kernels from `jit`).
     pub fn executing(jit: Arc<dyn JitRegistry>) -> Self {
-        ClassExecutor { execute: true, allow_generic: true, allow_requests: true, jit, gpu_fraction: 0.0 }
+        ClassExecutor {
+            execute: true,
+            allow_generic: true,
+            allow_requests: true,
+            jit,
+            gpu_fraction: 0.0,
+            auto_hybrid: false,
+            honor_work_floor: true,
+            ukl_cache: ukl_cone::UklConeCache::shared(),
+        }
     }
 }
 
@@ -108,10 +131,13 @@ impl<R: RunAt + ?Sized> Prepared<R> for PreparedDecline {
 }
 
 struct PreparedCone {
-    plan: ConePlan,
+    plan: Arc<ConePlan>,
     state: runner::ConeState,
     jit: Arc<dyn JitRegistry>,
     gpu_fraction: f32,
+    auto_hybrid: bool,
+    honor_work_floor: bool,
+    ukl_cache: Arc<ukl_cone::UklConeCache>,
 }
 
 // SAFETY: `PreparedCone` is created on one thread and resumed on one thread at a time (matching `OnSetfix`).
@@ -119,8 +145,42 @@ unsafe impl Send for PreparedCone {}
 
 impl<R: RunAt + ?Sized> Prepared<R> for PreparedCone {
     fn run(&mut self, at: &mut R) -> anyhow::Result<Ran> {
-        if self.gpu_fraction > 0.0 && self.state.stage_idx == 0 && !self.state.seeded {
-            gpu::run_cone_hybrid(&self.plan, at, &*self.jit, self.gpu_fraction)?;
+        // Dense cell node IDs (`< 1 << 32`, decision 0724 §9) require `cells_of(db)` to map node -> doc;
+        // GPU/hybrid kernels lower `Doc`/`DocOf` to `v >> 32`, so bypass GPU/hybrid for plans that use
+        // `Doc`/`DocOf` under dense cells and execute them soundly via cell-aware CPU `runner::run_cone_state`.
+        let cell_blocks_gpu = at
+            .cell_max_doc()
+            .is_some_and(|max_doc| runner::plan_needs_cell_doc(&self.plan, max_doc));
+        if !cell_blocks_gpu
+            && (self.auto_hybrid || self.gpu_fraction > 0.0)
+            && self.state.stage_idx == 0
+            && !self.state.seeded
+            && self.plan.requests.is_empty()
+            && self.plan.gates.is_empty()
+        {
+            if self.auto_hybrid {
+                let model = self.ukl_cache.placement_model(1);
+                gpu::run_cone_hybrid_with_model_cached(
+                    &self.plan,
+                    at,
+                    &*self.jit,
+                    None,
+                    &model,
+                    self.honor_work_floor,
+                    &self.ukl_cache,
+                )?;
+            } else {
+                let model = self.ukl_cache.placement_model(1);
+                gpu::run_cone_hybrid_with_model_cached(
+                    &self.plan,
+                    at,
+                    &*self.jit,
+                    Some(self.gpu_fraction),
+                    &model,
+                    self.honor_work_floor,
+                    &self.ukl_cache,
+                )?;
+            }
             return Ok(Ran::Done);
         }
         runner::run_cone_state(&self.plan, &mut self.state, at, &*self.jit)
@@ -170,7 +230,7 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
             return Err(Unfit::Unbuilt { rule: 0, names: why.to_owned() });
         }
         let name = c.heads.first().map_or("cone", |h| h.name.as_str());
-        let plan = ConePlan::from_comp_plan(name, c)?;
+        let plan = Arc::new(ConePlan::from_comp_plan(name, c)?);
         for pipe in &plan.pipelines {
             for op in &pipe.ops {
                 if let rerail_exec::pipeline::OpPlan::Func { name, .. } = op
@@ -181,9 +241,16 @@ impl<R: RunAt + ?Sized> Executor<R> for ClassExecutor {
                 }
             }
         }
-        let mut state = runner::ConeState::new(&plan);
-        state.prepare_jit(&plan, &*self.jit);
-        Ok(Box::new(PreparedCone { plan, state, jit: Arc::clone(&self.jit), gpu_fraction: self.gpu_fraction }))
+        let state = runner::ConeState::new(&plan);
+        Ok(Box::new(PreparedCone {
+            plan,
+            state,
+            jit: Arc::clone(&self.jit),
+            gpu_fraction: self.gpu_fraction,
+            auto_hybrid: self.auto_hybrid,
+            honor_work_floor: self.honor_work_floor,
+            ukl_cache: Arc::clone(&self.ukl_cache),
+        }))
     }
 }
 

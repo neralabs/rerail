@@ -21,8 +21,13 @@ thread_local! {
     static SEEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Records the allocation's size and place when the watch is on (off while it records, as recording allocates).
+/// Records the allocation's size and place when the watch is on (off while it records, as recording allocates). A
+/// panicking thread's are its panic's (its message, its hook's), not the phase's: no backtrace is taken then, as the
+/// panic holds the backtrace's lock (taking it would deadlock, and the panic's message would never be printed).
 fn note(size: usize) {
+    if std::thread::panicking() {
+        return;
+    }
     if ON.try_with(|on| on.replace(false)).unwrap_or(false) {
         let bt = std::backtrace::Backtrace::force_capture().to_string();
         let mut frames = vec![format!("{size} bytes")];

@@ -336,7 +336,7 @@ impl P<'_, '_> {
             T::Punct => matches!(self.byte(t.s), b';' | b')'),
             T::Word => {
                 let ws = self.words()?;
-                ws.iter().any(|&(_, k)| matches!(k, K::KeywordFrom | K::KeywordWhere | K::KeywordUnion | K::KeywordExcept | K::KeywordIntersect | K::KeywordOrder | K::KeywordLimit | K::KeywordGroup | K::KeywordInto))
+                ws.iter().any(|&(_, k)| matches!(k, K::KeywordFrom | K::KeywordWhere | K::KeywordUnion | K::KeywordExcept | K::KeywordIntersect | K::KeywordOrder | K::KeywordLimit | K::KeywordGroup | K::KeywordInto | K::KeywordFor | K::KeywordCreate | K::KeywordOn))
             }
             _ => false,
         })
@@ -2360,7 +2360,7 @@ impl P<'_, '_> {
         self.take(Tok { e: t.s + 1, ..t });
         self.leaf(if c == b'-' { K::TMinus } else { K::TPlus }, 0, t.s, t.s + 1);
         let n = self.peek()?;
-        if n.t != T::Num {
+        if n.t != T::Num || self.has_extra_in(t.s + 1, n.s) {
             return self.refuse();
         }
         self.take(n);
@@ -2508,6 +2508,11 @@ impl P<'_, '_> {
                         self.kw(K::KeywordTransaction)?;
                     }
                     if self.is(K::KeywordAnd)? {
+                        return self.refuse();
+                    }
+                    // `program` only allows `transaction` before `;` or a send meta-command (`\g`, ...).
+                    let next = self.peek()?;
+                    if !(next.t == T::Punct && matches!(self.byte(next.s), b';' | b'\\')) {
                         return self.refuse();
                     }
                     break;

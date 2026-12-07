@@ -126,16 +126,20 @@ pub fn category(text: &str, words: usize) -> String {
 }
 
 
-/// Decision 0354, the model's choice: with `RERAIL_JOIN_MODEL=1`, a join model trained on this machine's stored
-/// steps prices every searched line's candidates (`joins::set_pricer`). Until it is trained, and without it, the
-/// planner's estimates choose.
+/// Decision 0354, the model's choice (C1): enabled by default once a machine's stored steps train a model that passes
+/// held-out validation (`JoinComparison::model_wins()`). Set `RERAIL_JOIN_MODEL=0` or `off` to disable (static
+/// estimates only), or `RERAIL_JOIN_MODEL=force` to bypass the `model_wins()` gate.
 pub fn model_wanted() -> bool {
-    std::env::var("RERAIL_JOIN_MODEL").is_ok_and(|v| v == "1")
+    match std::env::var("RERAIL_JOIN_MODEL") {
+        Ok(v) => !matches!(v.as_str(), "0" | "off" | "false" | "OFF" | "FALSE"),
+        Err(_) => true,
+    }
 }
 
 /// A candidate order's price by the model: the planner's price, scaled by the rows the model predicts over the
 /// rows the statistics estimate, each step's rows the step before's times its fanout, corrected by its predicted
-/// target (`targets`, one a step). An order whose steps could not be read keeps its price.
+/// target (`targets`, one a step, clamped to `[-6, 6]` for OOD safety). An order whose steps could not be read keeps
+/// its price.
 pub fn model_price(est: f64, steps: &[StepSample], targets: &[f64]) -> Option<f64> {
     let first = steps.first()?;
     let (mut planned, mut predicted) = (first.est_in.max(0.0), first.est_in.max(0.0));
@@ -143,7 +147,7 @@ pub fn model_price(est: f64, steps: &[StepSample], targets: &[f64]) -> Option<f6
     for (s, &t) in steps.iter().zip(targets) {
         let fan = s.est_fan.max(0.0);
         planned *= fan;
-        predicted *= fan * t.exp();
+        predicted *= fan * t.clamp(-6.0, 6.0).exp();
         sum_planned += planned;
         sum_predicted += predicted;
     }
@@ -175,9 +179,29 @@ pub fn install_model(db: &Connection, machine: &str) {
     if steps.len() < 10_000 {
         return eprintln!("rerail: join model: {} steps stored, under 10,000: the planner's estimates choose", steps.len());
     }
-    match rerail_accel::join_model::train(&steps) {
-        Ok(m) => {
-            eprintln!("rerail: join model in place: trained on {} steps in {:.2} s: {:.2} s of this thread's CPU, {:.2} s of the GPU (the forest's device: {}); a dispatch {:.1} µs of CPU, a host walk {:.2} µs a step: the device from {} steps", steps.len(), t.elapsed().as_secs_f64(), rerail_accel::exec::thread_cpu() - cpu, rerail_forest_gpu_seconds() - gpu, m.on_device(), m.costs().0 * 1e6, m.costs().1 * 1e6, m.device_rows());
+    let force = std::env::var("RERAIL_JOIN_MODEL").is_ok_and(|v| v == "force");
+    match rerail_accel::join_model::compare(&steps) {
+        Ok((cmp, m)) => {
+            if !force && !cmp.model_wins() {
+                eprintln!(
+                    "rerail: join model stayed in shadow (planner ×{:.2} vs model ×{:.2} on {} held-out steps)",
+                    cmp.planner_weighted, cmp.model_weighted, cmp.held_out
+                );
+                return;
+            }
+            eprintln!(
+                "rerail: join model promoted: trained on {} steps (held-out ×{:.2} vs planner ×{:.2}) in {:.2} s: {:.2} s of this thread's CPU, {:.2} s of the GPU (the forest's device: {}); a dispatch {:.1} µs of CPU, a host walk {:.2} µs a step: the device from {} steps",
+                steps.len(),
+                cmp.model_weighted,
+                cmp.planner_weighted,
+                t.elapsed().as_secs_f64(),
+                rerail_accel::exec::thread_cpu() - cpu,
+                rerail_forest_gpu_seconds() - gpu,
+                m.on_device(),
+                m.costs().0 * 1e6,
+                m.costs().1 * 1e6,
+                m.device_rows()
+            );
             match INSTALL.get() {
                 Some(install) => install(m),
                 None => eprintln!("rerail: join model: trained, but nothing takes it (no planner registered)"),

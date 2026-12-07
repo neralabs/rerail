@@ -90,6 +90,7 @@ impl TestRun {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         });
         self.rels.insert(name.to_owned(), Arc::clone(&held));
         held
@@ -453,6 +454,7 @@ fn s7_aggregates_text_ops_and_held_view() {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         }),
     );
     run.add_rel("keys", 2, &[&[foo, bar]], vec![(0, 1, vec![0, 1])], true);
@@ -627,8 +629,12 @@ fn s8_request_suspends_with_asking_and_resumes() {
 
 /// AOT BUILT fast-path: verifies monomorphic `rerail_join_classes::class::run_site` fires for BUILT shapes
 /// (`Scan<OneRun>,Probe<Search<KeyLed>>,Anti<Search<KeyLed>>` and streamed cone producer) and produces exact rows.
+static AOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn aot_built_fast_path_dispatches_join_anti_and_streamed_cone() {
+    let _aot_guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::aot::set_enabled(true);
     let mut run = TestRun::new();
     let mut a_rows = Vec::new();
     let mut b_rows = Vec::new();
@@ -939,6 +945,7 @@ fn aot_to_head_agg_and_map_parity() {
     let planned = plan_component(&enc, &mut run_aot, CLASS_LIMITS).expect("plan");
     let exec = ClassExecutor::executing(Arc::new(NoJit));
 
+    let _aot_guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     crate::aot::set_enabled(true);
     crate::aot::reset_aot_hits();
     exec.prepare(&planned.as_comp_plan()).unwrap().run(&mut run_aot).unwrap();
@@ -1694,6 +1701,236 @@ fn bench_aot_vs_generic_and_fused_cones() {
             m6_aot / m6_hyb
         );
     }
+
+    // --- Workload 7: General ConePlan → UKL (`Streamed` + `InSet` + arith + `Probe` + `Anti` + `Agg::Max` over shared-block `LocalOrderBlock`) ---
+    #[cfg(feature = "device")]
+    {
+        use rerail_exec::HeadInfo;
+        use rerail_exec::pipeline::{
+            AggKind, ConeStage, KeyPlan, OfPlan, OpPlan, PipelinePlan, ProbeSrc, ScanSrc, SinkPlan, TermPlan,
+        };
+        use rerail_join_forms::{Emit, Form};
+
+        const N7: i64 = 50_000;
+        let src_rows: Vec<[i64; 2]> = (0..N7).map(|i| [i, (i * 7 + 3) % 97]).collect();
+        let lkp_rows: Vec<[i64; 2]> = (0..N7).filter(|i| i % 2 == 0).map(|i| [i, i * 5 + 11]).collect();
+        let ban_rows: Vec<[i64; 1]> = (0..N7).filter(|i| i % 10 == 0).map(|i| [i]).collect();
+        let scr_rows: Vec<[i64; 2]> = (0..N7 * 2).map(|j| [j / 2, (j * 13) % 500]).collect();
+
+        let src_refs: Vec<&[i64]> = src_rows.iter().map(|r| r.as_slice()).collect();
+        let lkp_refs: Vec<&[i64]> = lkp_rows.iter().map(|r| r.as_slice()).collect();
+        let ban_refs: Vec<&[i64]> = ban_rows.iter().map(|r| r.as_slice()).collect();
+        let scr_refs: Vec<&[i64]> = scr_rows.iter().map(|r| r.as_slice()).collect();
+
+        let mut r7_tpl = TestRun::new();
+        let sh = r7_tpl.add_rel("src", 2, &src_refs, vec![(0, src_refs.len() as u32, vec![0, 1])], true);
+        let lh = r7_tpl.add_rel("lkp", 2, &lkp_refs, vec![(0, lkp_refs.len() as u32, vec![0, 1])], true);
+        let bh = r7_tpl.add_rel("ban", 1, &ban_refs, vec![(0, ban_refs.len() as u32, vec![0])], true);
+        let ch = r7_tpl.add_rel("scr", 2, &scr_refs, vec![(0, scr_refs.len() as u32, vec![0, 1])], true);
+
+        let p0 = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 5,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Func {
+                    name: "mod".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    out: 2,
+                    args: vec![KeyPlan::Slot(1), KeyPlan::Const(11)],
+                    bind: true,
+                    texts: false,
+                },
+                OpPlan::InSet { a: KeyPlan::Slot(2), want: true, set: vec![0, 2, 5, 7, 9] },
+                OpPlan::Func {
+                    name: "add".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    out: 3,
+                    args: vec![KeyPlan::Slot(0), KeyPlan::Slot(1)],
+                    bind: true,
+                    texts: false,
+                },
+                OpPlan::Func {
+                    name: "mul".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    out: 4,
+                    args: vec![KeyPlan::Slot(3), KeyPlan::Const(3)],
+                    bind: true,
+                    texts: false,
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Stream {
+                consumer: 1,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(1), TermPlan::Slot(4)],
+                target_binds: vec![(0, 0), (1, 1), (2, 2)],
+                target_consts: vec![],
+                target_tests: vec![],
+            },
+            digest: 0,
+        }
+        .finalize();
+        let p1 = PipelinePlan {
+            id: 1,
+            head: 1,
+            delta: None,
+            rule: 1,
+            nslots: 5,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Streamed,
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1), (2, 2)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Probe {
+                    src: ProbeSrc::Input(1),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(0))],
+                    binds: vec![(1, 3)],
+                    tests: vec![],
+                    range: None,
+                    neg: false,
+                    semi: false,
+                },
+                OpPlan::Probe {
+                    src: ProbeSrc::Input(2),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(0))],
+                    binds: vec![],
+                    tests: vec![],
+                    range: None,
+                    neg: true,
+                    semi: false,
+                },
+                OpPlan::Agg {
+                    src: ProbeSrc::Input(3),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(0))],
+                    tests: vec![],
+                    col: Some(1),
+                    out: 4,
+                    bind: true,
+                    kind: AggKind::Max,
+                    bound: Some((KeyPlan::Const(400), true)),
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 1,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(2), TermPlan::Slot(3), TermPlan::Slot(4)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let cone7 = ConePlan {
+            name: "w7_general_ukl_streamed".into(),
+            inputs: vec![
+                Source::Native("src".into()),
+                Source::Native("lkp".into()),
+                Source::Native("ban".into()),
+                Source::Native("scr".into()),
+            ],
+            heads: vec![
+                HeadInfo {
+                    name: "mid".into(),
+                    k: 3,
+                    types: vec![b'i'; 3],
+                    role: HeadRole::Streamed,
+                    ordered: false,
+                    kept: false,
+                    lattice: None,
+                },
+                HeadInfo {
+                    name: "out".into(),
+                    k: 4,
+                    types: vec![b'i'; 4],
+                    role: HeadRole::Exit,
+                    ordered: false,
+                    kept: false,
+                    lattice: None,
+                },
+            ],
+            first_orders: vec![vec![], vec![0, 1, 2, 3]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![p0, p1],
+            stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+            digest: 0x0707_7777,
+        };
+        let clone_r7 = || {
+            let mut r = TestRun::new();
+            r.rels.insert("src".into(), Arc::clone(&sh));
+            r.rels.insert("lkp".into(), Arc::clone(&lh));
+            r.rels.insert("ban".into(), Arc::clone(&bh));
+            r.rels.insert("scr".into(), Arc::clone(&ch));
+            r
+        };
+        let mut t7_gen = Vec::new();
+        let mut t7_jit = Vec::new();
+        let mut t7_gpu = Vec::new();
+        let mut t7_hyb = Vec::new();
+        let mut w7_rows = 0usize;
+        let w7_cache = crate::ukl_cone::UklConeCache::new();
+        for iter in 0..6 {
+            let mut r0 = clone_r7();
+            let t0 = Instant::now();
+            runner::run_cone(&cone7, &mut r0, &NoJit).expect("w7 gen");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 { w7_rows = r0.exits["out"].n; } else { t7_gen.push(ms); }
+
+            let mut rj = clone_r7();
+            let t0 = Instant::now();
+            runner::run_cone(&cone7, &mut rj, &*jit).expect("w7 jit");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 {
+                assert_eq!(r0.exit_rows("out"), rj.exit_rows("out"), "W7 JIT parity");
+            } else { t7_jit.push(ms); }
+
+            let mut rg = clone_r7();
+            let t0 = Instant::now();
+            let _ = crate::gpu::run_cone_ukl_hybrid_cached(&cone7, &mut rg, &*jit, 1.0, &w7_cache).expect("w7 gpu");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 {
+                assert_eq!(r0.exit_rows("out"), rg.exit_rows("out"), "W7 GPU UKL parity");
+            } else { t7_gpu.push(ms); }
+
+            let mut rh = clone_r7();
+            let t0 = Instant::now();
+            let _ = crate::gpu::run_cone_ukl_hybrid_cached(&cone7, &mut rh, &*jit, 0.5, &w7_cache).expect("w7 hyb");
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if iter == 0 {
+                assert_eq!(r0.exit_rows("out"), rh.exit_rows("out"), "W7 Hybrid UKL parity");
+            } else { t7_hyb.push(ms); }
+        }
+        let cstats = w7_cache.stats();
+        assert_eq!(cstats.order_builds, 3, "W7 must build each of the 3 LocalOrderBlocks exactly once");
+        assert!(cstats.order_hits >= 30 && cstats.program_hits >= 10, "W7 must hit UklConeCache: {cstats:?}");
+        let m7_gen = median_ms(t7_gen);
+        let m7_jit = median_ms(t7_jit);
+        let m7_gpu = median_ms(t7_gpu);
+        let m7_hyb = median_ms(t7_hyb);
+        println!(
+            "[W7 50k general Streamed+InSet+Arith+Probe+Anti+AggMax UKL (cached LocalOrderBlock)] rows={w7_rows} | gen={m7_gen:.2} ms | clif_JIT={m7_jit:.2} ms ({:.2}x) | gpu_UKL={m7_gpu:.2} ms ({:.2}x) | hyb_UKL={m7_hyb:.2} ms ({:.2}x)",
+            m7_gen / m7_jit,
+            m7_gen / m7_gpu,
+            m7_gen / m7_hyb
+        );
+    }
 }
 
 #[test]
@@ -1853,15 +2090,19 @@ fn shared_block_order_morsels_and_width_cap() {
     }
     let oi = loc.ensure_order(&[0], false);
     let ord = &loc.orders[oi];
+    let ob = ord.order_block().expect("shared rerail_blocks::Block for LocalOrder");
     let view = ord.view();
     assert_eq!(view.len, 200);
-    assert_eq!(view.ids_ptr, ord.ids.as_ptr());
-    assert_eq!(view.fences_ptr, ord.fences.as_ptr());
-    assert_eq!(view.prints_ptr, ord.prints.as_ptr());
+    assert_eq!(view.ids_ptr, ord.ids().as_ptr());
+    assert_eq!(view.fences_ptr, ord.fences().as_ptr());
+    assert_eq!(view.prints_ptr, ord.prints().as_ptr());
+    assert!(ob.block().holds(view.ids_ptr));
+    assert!(ob.block().holds(view.fences_ptr));
+    assert!(ob.block().holds(view.prints_ptr));
     assert_eq!(view.fences_len as usize, 200usize.div_ceil(rerail_blocks::order::FENCE));
     // Sorted order must begin with row holding value 0 (pushed last = id 199).
-    assert_eq!(loc.get(ord.ids[0], 0), 0);
-    assert_eq!(loc.get(ord.ids[199], 0), 199);
+    assert_eq!(loc.get(ord.ids()[0], 0), 0);
+    assert_eq!(loc.get(ord.ids()[199], 0), 199);
 
     // 2) `run_cone_morsels` over 4 disjoint `ScanWindow`s (2,000 rows -> 4 × 500) on a 2-stratum streamed cone:
     //    single-window vs 4-morsel generic vs 4-morsel Cranelift Tier 2 JIT!
@@ -2563,6 +2804,7 @@ fn s7_held_view_constant_eqs_uses_selective_indexed_lookup() {
             keyed: None,
             from: None,
             start: None,
+            shared_orders: Arc::default(),
         }),
     );
     run.add_rel("probe_ids", 1, &[&[10], &[20], &[30]], vec![(0, 3, vec![0])], true);
@@ -2591,6 +2833,151 @@ fn s7_held_view_constant_eqs_uses_selective_indexed_lookup() {
     assert_eq!(got, want);
     assert!(node_lookups.load(Ordering::Relaxed) >= 3, "expected indexed lookups on selective node col");
     assert_eq!(kind_lookups.load(Ordering::Relaxed), 0, "must not materialize view via unselective eqs col");
+}
+
+/// Unindexed `HeldView` probing must build a lazy `ViewKeyMap` in a single pass rather than
+/// linearly scanning the entire view on every probe, and indexed `scan_held_view` constants
+/// must probe the index instead of scanning every source row.
+#[test]
+fn s7_held_view_unindexed_probe_uses_lazy_map_and_const_scan_uses_index() {
+    struct CountingSource {
+        rows: Vec<[i64; 2]>,
+        value_reads: Arc<AtomicUsize>,
+        indexed_col: Option<usize>,
+        lookups: Arc<AtomicUsize>,
+    }
+    impl vtab::Source for CountingSource {
+        fn columns(&self) -> Vec<String> { vec!["k".into(), "v".into()] }
+        fn len(&self) -> usize { self.rows.len() }
+        fn value(&self, row: usize, column: usize) -> i64 {
+            self.value_reads.fetch_add(1, Ordering::Relaxed);
+            self.rows[row][column]
+        }
+        fn indexed(&self, column: usize) -> bool { self.indexed_col == Some(column) }
+        fn lookup(&self, column: usize, values: &[i64]) -> Option<Vector<usize>> {
+            if self.indexed_col != Some(column) {
+                return None;
+            }
+            self.lookups.fetch_add(1, Ordering::Relaxed);
+            let mut out = Vector::new();
+            for (r, row) in self.rows.iter().enumerate() {
+                if values.contains(&row[column]) {
+                    out.push(r);
+                }
+            }
+            Some(out)
+        }
+        fn estimated_matches(&self, column: usize, _batch: bool) -> usize {
+            if self.indexed_col == Some(column) { 1 } else { self.rows.len() }
+        }
+        fn laid(&self) -> rerail_blocks::order::Laid { rerail_blocks::order::Laid::no_rows() }
+    }
+
+    // Part 1: 100-row unindexed view probed 50 times must read each key once (~100 reads + matches), not 50*100 = 5000.
+    let reads = Arc::new(AtomicUsize::new(0));
+    let src: Arc<dyn vtab::Source> = Arc::new(CountingSource {
+        rows: (0..100i64).map(|i| [i, i * 10]).collect(),
+        value_reads: Arc::clone(&reads),
+        indexed_col: None,
+        lookups: Arc::new(AtomicUsize::new(0)),
+    });
+    let view = Arc::new(HeldView::new(src, rerail_blocks::vector![0, 1], None, Vec::new(), Some(Arc::from("unidx"))));
+    let mut run = TestRun::new();
+    run.rels.insert(
+        "unidx".into(),
+        Arc::new(HeldRel {
+            name: Some("unidx".into()),
+            k: 2,
+            base: true,
+            types: vec![b'i', b'i'],
+            rows: Rows::living(2, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(view),
+            keyed: None,
+            from: None,
+            start: None,
+            shared_orders: Arc::default(),
+        }),
+    );
+    let probes: Vec<Vec<i64>> = (0..50i64).map(|i| vec![i * 2]).collect();
+    let probe_refs: Vec<&[i64]> = probes.iter().map(Vec::as_slice).collect();
+    run.add_rel("keys", 1, &probe_refs, vec![(0, 50, vec![0])], true);
+    let join = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("keys".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Atom { neg: false, src: Source::Native("unidx".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+    ]);
+    let cs = ComponentSpec {
+        name: "s7_unidx_view".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed { head: 0, join: join.encode(), est: Est(rerail_blocks::vector![50.0]) },
+        ],
+    };
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+    let got = run.exit_rows("out");
+    assert_eq!(got.len(), 50);
+    assert!(got.contains(&vec![20, 200]));
+    // 100 reads to build ViewKeyMap + 50 matched value reads = 150 (vs 5000+ without ViewKeyMap).
+    assert!(reads.load(Ordering::Relaxed) <= 300, "expected single-pass ViewKeyMap, got {} reads", reads.load(Ordering::Relaxed));
+
+    // Part 2: scan_held_view with a constant on an indexed column uses `lookup`, not a 200-row scan.
+    let scan_reads = Arc::new(AtomicUsize::new(0));
+    let scan_lookups = Arc::new(AtomicUsize::new(0));
+    let src2: Arc<dyn vtab::Source> = Arc::new(CountingSource {
+        rows: (0..200i64).map(|i| [i, i + 1000]).collect(),
+        value_reads: Arc::clone(&scan_reads),
+        indexed_col: Some(0),
+        lookups: Arc::clone(&scan_lookups),
+    });
+    let view2 = Arc::new(HeldView::new(src2, rerail_blocks::vector![0, 1], None, Vec::new(), Some(Arc::from("idxscan"))));
+    let mut run2 = TestRun::new();
+    run2.rels.insert(
+        "idxscan".into(),
+        Arc::new(HeldRel {
+            name: Some("idxscan".into()),
+            k: 2,
+            base: true,
+            types: vec![b'i', b'i'],
+            rows: Rows::living(2, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(view2),
+            keyed: None,
+            from: None,
+            start: None,
+            shared_orders: Arc::default(),
+        }),
+    );
+    let join2 = jspec(vec![
+        JoinItem::Atom { neg: false, src: Source::Native("idxscan".into()), args: vec![Arg::Tok(Tok::Int(42)), Arg::Tok(Tok::Slot(0))] },
+        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+    ]);
+    let cs2 = ComponentSpec {
+        name: "s7_idx_scan".into(),
+        lines: vec![
+            SLine::Rel { name: "out2".into(), types: "i".into(), start: SStart::Empty },
+            SLine::Seed { head: 0, join: join2.encode(), est: Est(rerail_blocks::vector![1.0]) },
+        ],
+    };
+    let planned2 = plan_component(&cs2.encode(), &mut run2, CLASS_LIMITS).expect("plan2");
+    let mut prep2 = exec.prepare(&planned2.as_comp_plan()).expect("prepare2");
+    assert!(matches!(prep2.run(&mut run2).expect("run2"), Ran::Done));
+    assert_eq!(run2.exit_rows("out2"), [vec![1042]].into_iter().collect());
+    assert!(scan_lookups.load(Ordering::Relaxed) >= 1, "expected indexed lookup in scan_held_view");
+    assert!(scan_reads.load(Ordering::Relaxed) <= 10, "expected O(1) reads via index, got {}", scan_reads.load(Ordering::Relaxed));
 }
 
 #[test]
@@ -2636,4 +3023,2128 @@ fn bounded_min_max_strict_and_non_strict() {
     assert_eq!(run_case(Extreme::Min, false), BTreeSet::from([vec![1, 20]]), "minge(20) must be 20");
     assert_eq!(run_case(Extreme::Max, true), BTreeSet::from([vec![1, 10]]), "maxlt(20) must be 10");
     assert_eq!(run_case(Extreme::Max, false), BTreeSet::from([vec![1, 20]]), "maxle(20) must be 20");
+}
+
+/// Regression test: a fused cone spanning two dependent recursive SCCs (`walk`/`miss` -> `sym`, where `miss` is
+/// driven by `HeadDelta(walk)` and `sym`'s seed reads `HeadFull(miss)`) must stage them into two separate
+/// `ConeStage::Recursive` stages in topological order so `miss` reaches fixpoint before `sym`'s seed runs.
+#[test]
+fn multi_scc_cone_stages_separate_recursive_strata_in_topological_order() {
+    use rerail_exec::pipeline::{ConePlan, ConeStage};
+
+    // Stratum 1 (SCC 1): `walk` transitive closure + `miss` driven by `delta(walk)` on sink nodes.
+    let s1 = ComponentSpec {
+        name: "walk_scc".into(),
+        lines: vec![
+            SLine::Rel { name: "walk".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Rel { name: "miss".into(), types: "i".into(), start: SStart::Empty },
+            // Seed: walk(n, s) :- start(n, s).
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("start".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![2.0]),
+            },
+            // Step: walk(n, p) :- delta(walk)(n, s), up(s, p).
+            SLine::Join {
+                head: 0,
+                delta: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Delta(0), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("up".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+                ])
+                .encode(),
+                whole: None,
+                est: Est(rerail_blocks::vector![2.0, 2.0]),
+            },
+            // Delta-driven non-recursive member of SCC 1: miss(n) :- delta(walk)(n, m), top(m).
+            SLine::Join {
+                head: 1,
+                delta: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Delta(0), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("top".into()), args: vec![Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                ])
+                .encode(),
+                whole: None,
+                est: Est(rerail_blocks::vector![2.0, 1.0]),
+            },
+        ],
+    };
+
+    // Stratum 2 (SCC 2): recursive `sym(n)` seeded from `miss(n)` and stepping along `alias(n, m)`.
+    let s2 = ComponentSpec {
+        name: "sym_scc".into(),
+        lines: vec![
+            SLine::Rel { name: "sym".into(), types: "i".into(), start: SStart::Empty },
+            // Seed: sym(n) :- miss(n).
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("miss".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![2.0]),
+            },
+            // Step: sym(m) :- delta(sym)(n), alias(n, m).
+            SLine::Join {
+                head: 0,
+                delta: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Delta(0), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("alias".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(1))]),
+                ])
+                .encode(),
+                whole: None,
+                est: Est(rerail_blocks::vector![2.0, 2.0]),
+            },
+        ],
+    };
+
+    let exits: BTreeSet<String> = ["sym".to_owned()].into_iter().collect();
+    let fused = rerail_exec::cones::fuse_specs("multi_scc", &[&s1, &s2], &exits).expect("fuse");
+    let enc = fused.spec.encode();
+
+    let mut r = TestRun::new();
+    // Node 10 starts at scope 1 -> up(1, 2) -> up(2, 3), top(3) => miss(10) => sym(10) -> alias(10, 20) => sym(20).
+    // Node 11 starts at scope 100 (no path to top) => not in miss/sym.
+    r.add_rel("start", 2, &[&[10, 1], &[11, 100]], vec![(0, 2, vec![0, 1])], true);
+    r.add_rel("up", 2, &[&[1, 2], &[2, 3]], vec![(0, 2, vec![0, 1])], true);
+    r.add_rel("top", 1, &[&[3]], vec![(0, 1, vec![0])], true);
+    r.add_rel("alias", 2, &[&[10, 20]], vec![(0, 2, vec![0, 1])], true);
+
+    let planned = plan_component_with_roles(&enc, &mut r, CLASS_LIMITS, Some(&fused.roles)).expect("plan");
+    let cone = ConePlan::from_comp_plan("multi_scc", &planned.as_comp_plan()).expect("cone_plan");
+    let rec_stages = cone.stages.iter().filter(|s| matches!(s, ConeStage::Recursive { .. })).count();
+    assert_eq!(rec_stages, 2, "dependent recursive SCCs must be staged separately: {:?}", cone.stages);
+
+    runner::run_cone(&cone, &mut r, &NoJit).expect("run_cone");
+    assert_eq!(r.exit_rows("sym"), BTreeSet::from([vec![10], vec![20]]));
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn cranelift_jit_min_rows_skips_tiny_compiles_and_reuses_warm_cache() {
+    let jit = Arc::new(crate::jit::CraneliftJit::with_min_rows(1000).expect("jit"));
+
+    let make_run = |n: i64| -> (TestRun, ComponentSpec) {
+        let mut r = TestRun::new();
+        let rows_owned: Vec<[i64; 2]> = (0..n).map(|i| [i, i * 2]).collect();
+        let rows_ref: Vec<&[i64]> = rows_owned.iter().map(|row| row.as_slice()).collect();
+        r.add_rel("a", 2, &rows_ref, vec![(0, n as u32, vec![0, 1])], true);
+        let join = jspec(vec![
+            JoinItem::Atom { neg: false, src: Source::Native("a".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+            JoinItem::Lt { a: Tok::Slot(0), b: Tok::Int(10), or_eq: false },
+            JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+        ]);
+        let cs = ComponentSpec {
+            name: "jit_gate_test".into(),
+            lines: vec![
+                SLine::Rel { name: "out".into(), types: "ii".into(), start: SStart::Empty },
+                SLine::Seed { head: 0, join: join.encode(), est: Est(rerail_blocks::vector![n as f64]) },
+            ],
+        };
+        (r, cs)
+    };
+
+    let want: BTreeSet<Vec<i64>> = (0..10).map(|i| vec![i, i * 2]).collect();
+
+    // 1) Small input (16 rows < 1000): skips fresh Cranelift compile, produces exact output.
+    let (mut r_small, cs_small) = make_run(16);
+    let planned_small = plan_component(&cs_small.encode(), &mut r_small, CLASS_LIMITS).expect("plan small");
+    let exec = ClassExecutor::executing(Arc::clone(&jit) as Arc<dyn JitRegistry>);
+    let mut prep = exec.prepare(&planned_small.as_comp_plan()).expect("prepare small");
+    assert!(matches!(prep.run(&mut r_small).expect("run small"), Ran::Done));
+    assert_eq!(r_small.exit_rows("out"), want);
+    assert_eq!(jit.compiled_cones(), 0, "tiny input must not trigger fresh Tier 2 compile");
+    assert_eq!(jit.compiled_steps(), 0, "tiny input must not trigger fresh Tier 1 compile");
+
+    // 2) Large input (1024 rows >= 1000): compiles Tier 2 cone once and skips Tier 1 step compile.
+    let (mut r_big, cs_big) = make_run(1024);
+    let planned_big = plan_component(&cs_big.encode(), &mut r_big, CLASS_LIMITS).expect("plan big");
+    let mut prep_big = exec.prepare(&planned_big.as_comp_plan()).expect("prepare big");
+    assert!(matches!(prep_big.run(&mut r_big).expect("run big"), Ran::Done));
+    assert_eq!(r_big.exit_rows("out"), want);
+    assert_eq!(jit.compiled_cones(), 1, "large input must compile Tier 2 cone once");
+    assert_eq!(jit.compiled_steps(), 0, "Tier 2 cone must not eagerly compile Tier 1 step runs");
+
+    // 3) Subsequent small input (16 rows < 1000): reuses already-compiled Tier 2 kernel from cache.
+    let (mut r_small2, cs_small2) = make_run(16);
+    let planned_small2 = plan_component(&cs_small2.encode(), &mut r_small2, CLASS_LIMITS).expect("plan small2");
+    let mut prep_small2 = exec.prepare(&planned_small2.as_comp_plan()).expect("prepare small2");
+    assert!(matches!(prep_small2.run(&mut r_small2).expect("run small2"), Ran::Done));
+    assert_eq!(r_small2.exit_rows("out"), want);
+    assert_eq!(jit.compiled_cones(), 1, "cache hit must not recompile");
+    assert_eq!(jit.cone_cache_hits(), 1, "small input must reuse cached Tier 2 kernel");
+}
+
+#[test]
+fn held_view_fast_paths_avoid_ids_materialization_and_row_at_reads() {
+    struct FastViewSource {
+        rows: Vec<[i64; 3]>,
+        row_at_calls: AtomicUsize,
+        lookup_read_at_calls: AtomicUsize,
+        test_at_calls: AtomicUsize,
+        for_rows_in_calls: AtomicUsize,
+    }
+    impl vtab::Source for FastViewSource {
+        fn columns(&self) -> Vec<String> {
+            vec!["p".into(), "f".into(), "c".into()]
+        }
+        fn len(&self) -> usize {
+            self.rows.len()
+        }
+        fn value(&self, row: usize, column: usize) -> i64 {
+            self.rows[row][column]
+        }
+        fn row_at(&self, row: usize, columns: &[usize], out: &mut [i64]) {
+            self.row_at_calls.fetch_add(1, Ordering::Relaxed);
+            for (o, &c) in out.iter_mut().zip(columns) {
+                *o = self.rows[row][c];
+            }
+        }
+        fn indexed(&self, column: usize) -> bool {
+            column == 0
+        }
+        fn lookup(&self, column: usize, values: &[i64]) -> Option<Vector<usize>> {
+            if column != 0 {
+                return None;
+            }
+            let mut out = Vector::new();
+            for (i, r) in self.rows.iter().enumerate() {
+                if values.contains(&r[0]) {
+                    out.push(i);
+                }
+            }
+            Some(out)
+        }
+        fn lookup_read_at(
+            &self,
+            column: usize,
+            value: i64,
+            columns: &[usize],
+            _cursor: &mut vtab::ProbeCursor,
+            each: &mut dyn FnMut(usize, &[i64]),
+        ) -> bool {
+            if column != 0 {
+                return false;
+            }
+            self.lookup_read_at_calls.fetch_add(1, Ordering::Relaxed);
+            let mut buf = [0i64; 8];
+            for (i, r) in self.rows.iter().enumerate() {
+                if r[0] == value {
+                    for (j, &c) in columns.iter().enumerate() {
+                        buf[j] = r[c];
+                    }
+                    each(i, &buf[..columns.len()]);
+                }
+            }
+            true
+        }
+        fn test_at(
+            &self,
+            column: usize,
+            value: i64,
+            columns: &[usize],
+            want: &[i64],
+            _cursor: &mut vtab::ProbeCursor,
+        ) -> Option<bool> {
+            if column != 0 {
+                return None;
+            }
+            self.test_at_calls.fetch_add(1, Ordering::Relaxed);
+            Some(
+                self.rows
+                    .iter()
+                    .any(|r| r[0] == value && columns.iter().zip(want).all(|(&c, &w)| r[c] == w)),
+            )
+        }
+        fn for_rows_in(&self, range: std::ops::Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+            self.for_rows_in_calls.fetch_add(1, Ordering::Relaxed);
+            let mut buf = [0i64; 8];
+            for i in range {
+                for (j, &c) in columns.iter().enumerate() {
+                    buf[j] = self.rows[i][c];
+                }
+                if !each(i, &buf[..columns.len()]) {
+                    break;
+                }
+            }
+        }
+        fn estimated_matches(&self, column: usize, _batch: bool) -> usize {
+            if column == 0 { 1 } else { self.rows.len() }
+        }
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::no_rows()
+        }
+    }
+
+    let src = Arc::new(FastViewSource {
+        rows: vec![[1, 100, 10], [1, 200, 99], [2, 100, 20], [3, 200, 30]],
+        row_at_calls: AtomicUsize::new(0),
+        lookup_read_at_calls: AtomicUsize::new(0),
+        test_at_calls: AtomicUsize::new(0),
+        for_rows_in_calls: AtomicUsize::new(0),
+    });
+    // Constant-filtered view: field(p, c) where src col 1 == 100, projecting cols [0, 2], with lazy OnceLock `ids`.
+    let filtered_view = Arc::new(HeldView::new(
+        Arc::clone(&src) as Arc<dyn vtab::Source>,
+        rerail_blocks::vector![0, 2],
+        Some(std::sync::OnceLock::new()),
+        vec![(1, 100)],
+        Some(Arc::from("field_100")),
+    ));
+    let whole_view = Arc::new(HeldView::new(
+        Arc::clone(&src) as Arc<dyn vtab::Source>,
+        rerail_blocks::vector![0, 1, 2],
+        None,
+        Vec::new(),
+        Some(Arc::from("field_all")),
+    ));
+
+    let mut run = TestRun::new();
+    run.add_rel("seeds", 1, &[&[1], &[2], &[3]], vec![(0, 3, vec![0])], true);
+    run.rels.insert(
+        "field_100".into(),
+        Arc::new(HeldRel {
+            name: Some("field_100".into()),
+            k: 2,
+            base: false,
+            types: vec![b'i', b'i'],
+            rows: Rows::living(2, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(Arc::clone(&filtered_view)),
+            keyed: None,
+            from: None,
+            start: None,
+            shared_orders: Arc::default(),
+        }),
+    );
+    run.rels.insert(
+        "field_all".into(),
+        Arc::new(HeldRel {
+            name: Some("field_all".into()),
+            k: 3,
+            base: true,
+            types: vec![b'i', b'i', b'i'],
+            rows: Rows::living(3, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(whole_view),
+            keyed: None,
+            from: None,
+            start: None,
+            shared_orders: Arc::default(),
+        }),
+    );
+
+    // 1) Probe join + semi-join against lazy constant-filtered `field_100`:
+    //    out_join(p, c) :- seeds(p), field_100(p, c).
+    //    out_semi(p)    :- seeds(p), field_100(p, _).
+    //    out_scan(p, c) :- field_all(p, 100, c).
+    let cs = ComponentSpec {
+        name: "held_view_fast".into(),
+        lines: vec![
+            SLine::Rel { name: "out_join".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Rel { name: "out_semi".into(), types: "i".into(), start: SStart::Empty },
+            SLine::Rel { name: "out_scan".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("seeds".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("field_100".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![3.0, 3.0]),
+            },
+            SLine::Seed {
+                head: 1,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("seeds".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("field_100".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Wild)] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![3.0, 3.0]),
+            },
+            SLine::Seed {
+                head: 2,
+                join: jspec(vec![
+                    JoinItem::Atom {
+                        neg: false,
+                        src: Source::Native("field_all".into()),
+                        args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Int(100)), Arg::Tok(Tok::Slot(1))],
+                    },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![4.0]),
+            },
+        ],
+    };
+
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+
+    assert_eq!(run.exit_rows("out_join"), BTreeSet::from([vec![1, 10], vec![2, 20]]));
+    assert_eq!(run.exit_rows("out_semi"), BTreeSet::from([vec![1], vec![2]]));
+    assert_eq!(run.exit_rows("out_scan"), BTreeSet::from([vec![1, 10], vec![2, 20]]));
+    assert!(
+        filtered_view.ids.as_ref().unwrap().get().is_none(),
+        "lazy constant-filtered HeldView::ids must NOT be materialized during probe or observe_probe"
+    );
+    assert_eq!(src.row_at_calls.load(Ordering::Relaxed), 0, "fast paths must not fall back to point row_at");
+    assert!(src.lookup_read_at_calls.load(Ordering::Relaxed) >= 3, "probe join must use lookup_read_at");
+    assert!(src.test_at_calls.load(Ordering::Relaxed) >= 3, "semi probe must use test_at");
+    assert!(src.for_rows_in_calls.load(Ordering::Relaxed) >= 1, "whole view scan must use for_rows_in");
+}
+
+#[cfg(feature = "device")]
+#[test]
+fn general_cone_ukl_ssa_gpu_and_hybrid_parity() {
+    use rerail_exec::HeadInfo;
+    use rerail_exec::pipeline::{
+        AggKind, AstInst, ConeStage, KeyPlan, OfPlan, OpPlan, PLACEMENT_GPU, PLACEMENT_HYBRID, PipelinePlan, ProbeSrc,
+        ScanSrc, SinkPlan, TapeAxisKind, TapeCode, TapeHandle, TermPlan,
+    };
+    use rerail_join_forms::{Emit, Form};
+    use rerail_tape_format::f16;
+    use rerail_tape_format::newlines::Terminators;
+    use rerail_tape_format::tape::{CodeTable, Entry};
+
+    let _guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let jit = Arc::new(crate::jit::CraneliftJit::new().expect("cranelift jit"));
+
+    // --- Case A: Multi-stage Streamed cone (Scan -> InSet + int Func -> Stream -> Probe + Anti + bounded Agg::Max) ---
+    // Exercises shared-block `LocalOrderBlock` zero-copy probes on GPU + simultaneous Hybrid CPU+GPU!
+    {
+        const N: i64 = 4_096;
+        let src_rows: Vec<[i64; 2]> = (0..N).map(|i| [i, (i * 5 + 1) % 31]).collect();
+        let lkp_rows: Vec<[i64; 2]> = (0..N).filter(|i| i % 2 == 0).map(|i| [i, i * 3 + 7]).collect();
+        let ban_rows: Vec<[i64; 1]> = (0..N).filter(|i| i % 8 == 0).map(|i| [i]).collect();
+        let scr_rows: Vec<[i64; 2]> = (0..N * 2).map(|j| [j / 2, (j * 17) % 120]).collect();
+
+        let src_refs: Vec<&[i64]> = src_rows.iter().map(|r| r.as_slice()).collect();
+        let lkp_refs: Vec<&[i64]> = lkp_rows.iter().map(|r| r.as_slice()).collect();
+        let ban_refs: Vec<&[i64]> = ban_rows.iter().map(|r| r.as_slice()).collect();
+        let scr_refs: Vec<&[i64]> = scr_rows.iter().map(|r| r.as_slice()).collect();
+
+        let mut tpl = TestRun::new();
+        let sh = tpl.add_rel("src", 2, &src_refs, vec![(0, src_refs.len() as u32, vec![0, 1])], true);
+        let lh = tpl.add_rel("lkp", 2, &lkp_refs, vec![(0, lkp_refs.len() as u32, vec![0, 1])], true);
+        let bh = tpl.add_rel("ban", 1, &ban_refs, vec![(0, ban_refs.len() as u32, vec![0])], true);
+        let ch = tpl.add_rel("scr", 2, &scr_refs, vec![(0, scr_refs.len() as u32, vec![0, 1])], true);
+
+        let p0 = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 5,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Func {
+                    name: "mod".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    out: 2,
+                    args: vec![KeyPlan::Slot(1), KeyPlan::Const(11)],
+                    bind: true,
+                    texts: false,
+                },
+                OpPlan::InSet { a: KeyPlan::Slot(2), want: true, set: vec![0, 3, 7] },
+                OpPlan::Func {
+                    name: "add".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    out: 3,
+                    args: vec![KeyPlan::Slot(0), KeyPlan::Slot(1)],
+                    bind: true,
+                    texts: false,
+                },
+                OpPlan::Func {
+                    name: "mul".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    out: 4,
+                    args: vec![KeyPlan::Slot(3), KeyPlan::Const(3)],
+                    bind: true,
+                    texts: false,
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Stream {
+                consumer: 1,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(1), TermPlan::Slot(4)],
+                target_binds: vec![(0, 0), (1, 1), (2, 2)],
+                target_consts: vec![],
+                target_tests: vec![],
+            },
+            digest: 0,
+        }
+        .finalize();
+        let p1 = PipelinePlan {
+            id: 1,
+            head: 1,
+            delta: None,
+            rule: 1,
+            nslots: 5,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Streamed,
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1), (2, 2)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Probe {
+                    src: ProbeSrc::Input(1),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(0))],
+                    binds: vec![(1, 3)],
+                    tests: vec![],
+                    range: None,
+                    neg: false,
+                    semi: false,
+                },
+                OpPlan::Probe {
+                    src: ProbeSrc::Input(2),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(0))],
+                    binds: vec![],
+                    tests: vec![],
+                    range: None,
+                    neg: true,
+                    semi: false,
+                },
+                OpPlan::Agg {
+                    src: ProbeSrc::Input(3),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(0))],
+                    tests: vec![],
+                    col: Some(1),
+                    out: 4,
+                    bind: true,
+                    kind: AggKind::Max,
+                    bound: Some((KeyPlan::Const(90), true)),
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 1,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(2), TermPlan::Slot(3), TermPlan::Slot(4)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let cone = ConePlan {
+            name: "test_general_ukl_streamed".into(),
+            inputs: vec![
+                Source::Native("src".into()),
+                Source::Native("lkp".into()),
+                Source::Native("ban".into()),
+                Source::Native("scr".into()),
+            ],
+            heads: vec![
+                HeadInfo {
+                    name: "mid".into(),
+                    k: 3,
+                    types: vec![b'i'; 3],
+                    role: HeadRole::Streamed,
+                    ordered: false,
+                    kept: false,
+                    lattice: None,
+                },
+                HeadInfo {
+                    name: "out".into(),
+                    k: 4,
+                    types: vec![b'i'; 4],
+                    role: HeadRole::Exit,
+                    ordered: false,
+                    kept: false,
+                    lattice: None,
+                },
+            ],
+            first_orders: vec![vec![], vec![0, 1, 2, 3]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![p0, p1],
+            stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+            digest: 0xABCD_1001,
+        };
+
+        // 1) Verify `ukl_vec` SSA lowering + SSA verifier + WGSL codegen!
+        let prog = crate::ukl_cone::lower_cone_to_ukl(&cone, 0).expect("lower_cone_to_ukl Case A");
+        let ssa = crate::ukl_cone::compile_ukl_cone_ssa(&prog).expect("compile_ukl_cone_ssa Case A");
+        assert!(ssa.funcs >= 1 && ssa.ssa_blocks > 0 && ssa.ssa_insts > 0, "Case A SSA must be non-empty: {ssa:?}");
+
+        let mk_run = || {
+            let mut r = TestRun::new();
+            r.rels.insert("src".into(), Arc::clone(&sh));
+            r.rels.insert("lkp".into(), Arc::clone(&lh));
+            r.rels.insert("ban".into(), Arc::clone(&bh));
+            r.rels.insert("scr".into(), Arc::clone(&ch));
+            r
+        };
+
+        let mut r_gen = mk_run();
+        runner::run_cone(&cone, &mut r_gen, &NoJit).expect("Case A generic");
+        let want = r_gen.exit_rows("out");
+        assert!(!want.is_empty(), "Case A must produce rows");
+
+        let mut r_jit = mk_run();
+        runner::run_cone(&cone, &mut r_jit, &*jit).expect("Case A jit");
+        assert_eq!(r_jit.exit_rows("out"), want, "Case A Cranelift JIT parity");
+
+        let mut r_gpu = mk_run();
+        let case_a_cache = crate::ukl_cone::UklConeCache::new();
+        let rep_gpu = crate::gpu::run_cone_ukl_hybrid_cached(&cone, &mut r_gpu, &*jit, 1.0, &case_a_cache)
+            .expect("Case A gpu");
+        assert_eq!(rep_gpu.decision.target, PLACEMENT_GPU, "Case A must run on GPU: {rep_gpu:?}");
+        assert!(rep_gpu.gpu_rows > 0, "Case A GPU must emit rows");
+        assert_eq!(r_gpu.exit_rows("out"), want, "Case A 100% GPU UKL parity");
+        assert_eq!(case_a_cache.stats().order_builds, 3, "first run builds 3 LocalOrderBlocks");
+
+        let mut r_hyb = mk_run();
+        let rep_hyb = crate::gpu::run_cone_ukl_hybrid_cached(&cone, &mut r_hyb, &*jit, 0.5, &case_a_cache)
+            .expect("Case A hybrid");
+        assert_eq!(rep_hyb.decision.target, PLACEMENT_HYBRID, "Case A must run Hybrid: {rep_hyb:?}");
+        assert!(rep_hyb.gpu_rows > 0 && rep_hyb.cpu_rows > 0, "Case A Hybrid must split across GPU and CPU: {rep_hyb:?}");
+        assert_eq!(r_hyb.exit_rows("out"), want, "Case A Hybrid CPU+GPU UKL parity");
+        let st_after = case_a_cache.stats();
+        assert_eq!(st_after.order_builds, 3, "second run must NOT rebuild cached LocalOrderBlocks");
+        assert_eq!(st_after.order_hits, 3, "second run must hit all 3 cached LocalOrderBlocks");
+        assert_eq!(st_after.program_hits, 1, "second run must hit cached UklConeProgram");
+    }
+
+    // --- Case B: `TapeAxis` (named_only scalar + expanding) & branching `AstMatch` on format-16 tape ---
+    {
+        const N_GROUPS: usize = 1_500; // 1 root + 1500 * 5 = 7501 nodes (> GPU placement threshold)
+        // Code 0: root (kind=1, named)
+        // Code 1: group/call (kind=10, named)
+        // Code 2: unnamed punct token (kind=99, flags=0 -> UNNAMED!)
+        // Code 3: fn name (kind=20, field=1, named)
+        // Code 4: arg list (kind=30, field=2, named)
+        // Code 5: arg leaf (kind=40, named)
+        let codes = vec![
+            TapeCode { kind: 1, field: 0, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 10, field: 0, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 99, field: 0, flags: 0, _pad: [0; 3] },
+            TapeCode { kind: 20, field: 1, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 30, field: 2, flags: 1, _pad: [0; 3] },
+            TapeCode { kind: 40, field: 0, flags: 1, _pad: [0; 3] },
+        ];
+        let entries: Vec<Entry> = codes
+            .iter()
+            .map(|c| Entry { kind: c.kind, field: c.field, flags: c.flags, alias: None, classes: Vec::new() })
+            .collect();
+        let lang = f16::Lang::new(CodeTable::new(entries), [4, 2, 2], 1).expect("lang");
+        let total_nodes = 1 + N_GROUPS * 5;
+        let src_bytes = vec![b'x'; total_nodes * 2];
+        let mut nodes_spec = Vec::with_capacity(total_nodes);
+        nodes_spec.push(f16::Node { number: 0, start: 0, end: (total_nodes * 2) as u64, subtree_end: total_nodes });
+        for i in 0..N_GROUPS {
+            let base = 1 + i * 5;
+            let p = (base * 2) as u64;
+            // group node (base + 0): children are unnamed punct (base+1), fn (base+2), args (base+3 -> leaf base+4)
+            nodes_spec.push(f16::Node { number: 1, start: p, end: p + 10, subtree_end: base + 5 });
+            nodes_spec.push(f16::Node { number: 2, start: p, end: p + 2, subtree_end: base + 2 });
+            nodes_spec.push(f16::Node { number: 3, start: p + 2, end: p + 4, subtree_end: base + 3 });
+            nodes_spec.push(f16::Node { number: 4, start: p + 4, end: p + 10, subtree_end: base + 5 });
+            nodes_spec.push(f16::Node { number: 5, start: p + 6, end: p + 8, subtree_end: base + 5 });
+        }
+        let written = f16::write(&lang, nodes_spec.len(), &src_bytes, Terminators::Lf, 0, false, |i| nodes_spec[i])
+            .expect("write f16");
+        let f16::Written::F16(tape16) = written else { panic!("f16") };
+        let tape_bytes = tape16.as_bytes();
+        let view = f16::view_in_place(tape_bytes, &lang).expect("view f16");
+        let handle = TapeHandle {
+            bytes_ptr: tape_bytes.as_ptr(),
+            bytes_len: tape_bytes.len(),
+            view: &view as *const _,
+            cache: std::ptr::null(),
+            codes_ptr: codes.as_ptr(),
+            codes_len: codes.len() as u32,
+            node_base: 100, // non-zero node_base to verify global/local offset math!
+            doc_id: 7,
+        };
+        let all_nodes: Vec<[i64; 1]> = (0..total_nodes as i64).map(|i| [i + 100]).collect();
+        let all_refs: Vec<&[i64]> = all_nodes.iter().map(|r| r.as_slice()).collect();
+        let mut tpl = TestRun::new();
+        let nh = tpl.add_rel("nodes", 1, &all_refs, vec![(0, total_nodes as u32, vec![0])], true);
+
+        let mk_tape_run = || {
+            let mut r = TestRun::new();
+            r.tapes.push(handle);
+            r.rels.insert("nodes".into(), Arc::clone(&nh));
+            r
+        };
+
+        // B1: `TapeAxis` (named_only FirstChild skipping unnamed punct + NextSibling + Start + expanding Children)
+        let p_axis = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 5,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::TapeAxis {
+                    tape: 0,
+                    axis: TapeAxisKind::Kind,
+                    node: KeyPlan::Slot(0),
+                    out: 1,
+                    bind: true,
+                    kind_filter: None,
+                    field_filter: None,
+                    named_only: false,
+                },
+                OpPlan::Eq { a: KeyPlan::Slot(1), b: KeyPlan::Const(10) },
+                OpPlan::TapeAxis {
+                    tape: 0,
+                    axis: TapeAxisKind::FirstChild,
+                    node: KeyPlan::Slot(0),
+                    out: 2,
+                    bind: true,
+                    kind_filter: None,
+                    field_filter: None,
+                    named_only: true, // MUST skip unnamed code 2 and land on code 3 (kind 20)!
+                },
+                OpPlan::TapeAxis {
+                    tape: 0,
+                    axis: TapeAxisKind::NextSibling,
+                    node: KeyPlan::Slot(2),
+                    out: 3,
+                    bind: true,
+                    kind_filter: None,
+                    field_filter: None,
+                    named_only: true, // lands on code 4 (kind 30)
+                },
+                OpPlan::TapeAxis {
+                    tape: 0,
+                    axis: TapeAxisKind::Children,
+                    node: KeyPlan::Slot(3),
+                    out: 4,
+                    bind: true,
+                    kind_filter: None,
+                    field_filter: None,
+                    named_only: true, // expands to leaf code 5 (kind 40)
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(2), TermPlan::Slot(4)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let cone_axis = ConePlan {
+            name: "test_tape_axis_ukl".into(),
+            inputs: vec![Source::Native("nodes".into())],
+            heads: vec![HeadInfo {
+                name: "axis_out".into(),
+                k: 3,
+                types: vec![b'i'; 3],
+                role: HeadRole::Exit,
+                ordered: false,
+                kept: false,
+                lattice: None,
+            }],
+            first_orders: vec![vec![0, 1, 2]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![p_axis],
+            stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+            digest: 0xABCD_2002,
+        };
+        let prog_axis = crate::ukl_cone::lower_cone_to_ukl(&cone_axis, 0).expect("lower TapeAxis");
+        let ssa_axis = crate::ukl_cone::compile_ukl_cone_ssa(&prog_axis).expect("ssa TapeAxis");
+        assert!(ssa_axis.ssa_insts > 0, "TapeAxis SSA must be non-empty");
+
+        let mut r_ag = mk_tape_run();
+        runner::run_cone(&cone_axis, &mut r_ag, &NoJit).expect("TapeAxis cpu");
+        let want_axis = r_ag.exit_rows("axis_out");
+        assert_eq!(want_axis.len(), N_GROUPS, "TapeAxis must match all {N_GROUPS} groups");
+
+        let mut r_agpu = mk_tape_run();
+        let rep_agpu = crate::gpu::run_cone_ukl_hybrid(&cone_axis, &mut r_agpu, &*jit, 1.0).expect("TapeAxis gpu");
+        assert_eq!(rep_agpu.decision.target, PLACEMENT_GPU);
+        assert_eq!(r_agpu.exit_rows("axis_out"), want_axis, "TapeAxis GPU UKL parity");
+
+        let mut r_ahyb = mk_tape_run();
+        let rep_ahyb = crate::gpu::run_cone_ukl_hybrid(&cone_axis, &mut r_ahyb, &*jit, 0.5).expect("TapeAxis hybrid");
+        assert_eq!(rep_ahyb.decision.target, PLACEMENT_HYBRID);
+        assert!(rep_ahyb.gpu_rows > 0 && rep_ahyb.cpu_rows > 0);
+        assert_eq!(r_ahyb.exit_rows("axis_out"), want_axis, "TapeAxis Hybrid UKL parity");
+
+        // B2: Branching `AstMatch` (`EachChild { named: true }` + `Fork` + `Capture` + `Emit`)
+        let ast_prog = vec![
+            AstInst::Kind(10),                   // 0
+            AstInst::Capture(0),                 // 1
+            AstInst::EachChild { named: true },  // 2
+            AstInst::Fork { target: 8, greedy: true }, // 3 -> branch 2 at pc=8
+            AstInst::Kind(20),                   // 4
+            AstInst::Field(1),                   // 5
+            AstInst::Capture(1),                 // 6
+            AstInst::Emit,                       // 7 (branch 1 emits [group, fn])
+            AstInst::Kind(30),                   // 8 (branch 2 matches args -> leaf)
+            AstInst::FirstChild { named: true }, // 9
+            AstInst::Kind(40),                   // 10
+            AstInst::Capture(1),                 // 11
+            AstInst::Emit,                       // 12 (branch 2 emits [group, leaf])
+        ];
+        let p_ast = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 3,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::AstMatch {
+                    tape: 0,
+                    root: KeyPlan::Slot(0),
+                    program: ast_prog,
+                    captures: vec![(0, 1), (1, 2)],
+                    max_matches: 0,
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(1), TermPlan::Slot(2)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let cone_ast = ConePlan {
+            name: "test_branching_ast_match_ukl".into(),
+            inputs: vec![Source::Native("nodes".into())],
+            heads: vec![HeadInfo {
+                name: "ast_out".into(),
+                k: 2,
+                types: vec![b'i'; 2],
+                role: HeadRole::Exit,
+                ordered: false,
+                kept: false,
+                lattice: None,
+            }],
+            first_orders: vec![vec![0, 1]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![p_ast],
+            stages: vec![ConeStage::Acyclic { roots: vec![0] }],
+            digest: 0xABCD_3003,
+        };
+        let prog_ast = crate::ukl_cone::lower_cone_to_ukl(&cone_ast, 0).expect("lower AstMatch");
+        let ssa_ast = crate::ukl_cone::compile_ukl_cone_ssa(&prog_ast).expect("ssa AstMatch");
+        assert!(ssa_ast.ssa_insts > 0, "Branching AstMatch SSA must be non-empty");
+
+        let mut r_mg = mk_tape_run();
+        runner::run_cone(&cone_ast, &mut r_mg, &NoJit).expect("AstMatch cpu");
+        let want_ast = r_mg.exit_rows("ast_out");
+        assert_eq!(want_ast.len(), N_GROUPS * 2, "Branching AstMatch must emit 2 matches per group");
+
+        let mut r_mj = mk_tape_run();
+        runner::run_cone(&cone_ast, &mut r_mj, &*jit).expect("AstMatch jit");
+        assert_eq!(r_mj.exit_rows("ast_out"), want_ast, "AstMatch JIT parity");
+
+        let mut r_mgpu = mk_tape_run();
+        let rep_mgpu = crate::gpu::run_cone_ukl_hybrid(&cone_ast, &mut r_mgpu, &*jit, 1.0).expect("AstMatch gpu");
+        assert_eq!(rep_mgpu.decision.target, PLACEMENT_GPU);
+        assert_eq!(r_mgpu.exit_rows("ast_out"), want_ast, "Branching AstMatch 100% GPU UKL parity");
+
+        let mut r_mhyb = mk_tape_run();
+        let rep_mhyb = crate::gpu::run_cone_ukl_hybrid(&cone_ast, &mut r_mhyb, &*jit, 0.5).expect("AstMatch hybrid");
+        assert_eq!(rep_mhyb.decision.target, PLACEMENT_HYBRID);
+        assert!(rep_mhyb.gpu_rows > 0 && rep_mhyb.cpu_rows > 0);
+        assert_eq!(r_mhyb.exit_rows("ast_out"), want_ast, "Branching AstMatch Hybrid UKL parity");
+    }
+}
+
+#[cfg(feature = "device")]
+#[test]
+fn gpu_planning_on_shared_block_matches_cpu_and_avoids_cross_products() {
+    use rerail_exec::gpu_plan::{
+        ATOM_FLAG_NEG, ATOM_FLAG_RECHECK, COL_NO_VAR, JoinAtomDesc, PLANNER_MODE_DP, PLANNER_MODE_GREEDY, PlanBlock,
+        RelPlanStats, plan_block_cpu,
+    };
+    use rerail_exec::local::LocalOrder;
+    use rerail_exec::pipeline::{PLACEMENT_HYBRID, PlanOpDesc};
+
+    let _guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let mk_atom = |rel_idx: u32, vars: &[Option<u8>], flags: u32| -> JoinAtomDesc {
+        let mut a = JoinAtomDesc {
+            rel_idx,
+            arity: vars.len() as u32,
+            flags,
+            ..Default::default()
+        };
+        for (c, &v) in vars.iter().enumerate() {
+            if let Some(id) = v {
+                a.col_var[c] = id;
+                a.var_mask |= 1u64 << id;
+            } else {
+                a.col_var[c] = COL_NO_VAR;
+            }
+        }
+        a
+    };
+
+    // 1) Verify `cone_plan_ukl` itself compiles through `ukl_vec` SSA + passes SSA verifier!
+    let ssa = crate::gpu_plan::compile_gpu_plan_ssa().expect("compile_gpu_plan_ssa");
+    assert!(ssa.funcs >= 1 && ssa.ssa_blocks > 0 && ssa.ssa_insts > 0, "GPU planner SSA: {ssa:?}");
+
+    // 2) Build real `RelPlanStats` directly from `HeldRel` + shared-block `LocalOrder`!
+    let mut r = TestRun::new();
+    let seed_data: Vec<[i64; 2]> = (0..500i64).map(|i| [i, i / 10]).collect(); // (node, doc): FD node -> doc
+    let edge_data: Vec<[i64; 2]> = (0..20_000i64).map(|i| [i % 5_000, i % 4_000]).collect();
+    let huge_data: Vec<[i64; 2]> = (0..100_000i64).map(|i| [i % 4_000, i % 3_000]).collect();
+    let ban_data: Vec<[i64; 1]> = (0..200i64).map(|i| [i * 2]).collect();
+
+    let seed_refs: Vec<&[i64]> = seed_data.iter().map(|x| x.as_slice()).collect();
+    let edge_refs: Vec<&[i64]> = edge_data.iter().map(|x| x.as_slice()).collect();
+    let huge_refs: Vec<&[i64]> = huge_data.iter().map(|x| x.as_slice()).collect();
+    let ban_refs: Vec<&[i64]> = ban_data.iter().map(|x| x.as_slice()).collect();
+
+    let h_seed = r.add_rel("seed", 2, &seed_refs, vec![(0, seed_refs.len() as u32, vec![0, 1])], true);
+    let h_edge = r.add_rel("edge", 2, &edge_refs, vec![(0, edge_refs.len() as u32, vec![0, 1])], true);
+    let h_huge = r.add_rel("huge", 2, &huge_refs, vec![(0, huge_refs.len() as u32, vec![0, 1])], true);
+    let h_ban = r.add_rel("ban", 1, &ban_refs, vec![(0, ban_refs.len() as u32, vec![0])], true);
+
+    let mut ord_edge = LocalOrder::key_led_with_keys(vec![0, 1], 1);
+    ord_edge.sync(&h_edge.rows, 2, h_edge.n as u32);
+    let mut ord_ban = LocalOrder::key_led_with_keys(vec![0], 1);
+    ord_ban.sync(&h_ban.rows, 1, h_ban.n as u32);
+
+    let mut s_seed = RelPlanStats::from_held_rel(&h_seed, &[], 1 << 1); // col 1 ($doc) FD from col 0 ($node)
+    s_seed.ndv[0] = 500;
+    s_seed.ndv[1] = 50;
+    let mut s_edge = RelPlanStats::from_held_rel(&h_edge, &[ord_edge], 0);
+    s_edge.ndv[0] = 5_000;
+    s_edge.ndv[1] = 4_000;
+    let mut s_huge = RelPlanStats::from_held_rel(&h_huge, &[], 0);
+    s_huge.ndv[0] = 4_000;
+    s_huge.ndv[1] = 3_000;
+    let mut s_ban = RelPlanStats::from_held_rel(&h_ban, &[ord_ban], 0);
+    s_ban.ndv[0] = 200;
+
+    // Atoms (exact DP mode: 3 positive + 1 deferred Anti):
+    //   0: huge(v2, v3) [ATOM_FLAG_RECHECK] -- disconnected if picked first or before edge!
+    //   1: edge(v0, v2)                     -- connects seed(v0) -> v2
+    //   2: seed(v0, v1)                     -- smallest starting atom (500 rows)
+    //   3: !ban(v0) [ATOM_FLAG_NEG]         -- deferred anti-join; MUST schedule right after atom 2 binds v0!
+    let atoms = vec![
+        mk_atom(2, &[Some(2), Some(3)], ATOM_FLAG_RECHECK),
+        mk_atom(1, &[Some(0), Some(2)], 0),
+        mk_atom(0, &[Some(0), Some(1)], 0),
+        mk_atom(3, &[Some(0)], ATOM_FLAG_NEG),
+    ];
+    let ops = vec![
+        PlanOpDesc { op_tag: 0, src_rows: 100_000, sel_ppm: 1_000_000, arity: 2, gpu_capable: 1, cost_weight: 2, _pad: 0 },
+        PlanOpDesc { op_tag: 1, src_rows: 100_000, sel_ppm: 500_000, arity: 1, gpu_capable: 1, cost_weight: 8, _pad: 0 },
+        PlanOpDesc { op_tag: 3, src_rows: 100_000, sel_ppm: 800_000, arity: 1, gpu_capable: 1, cost_weight: 6, _pad: 0 },
+    ];
+
+    let pb = PlanBlock::build(&[s_seed, s_edge, s_huge, s_ban], &atoms, &ops, 0, 100_000, true, 0.5);
+    let cpu_res = plan_block_cpu(&pb);
+    // Reset result region so GPU must write it fresh in-place!
+    pb.write_result(Default::default());
+    let gpu_res = crate::gpu_plan::plan_block_gpu(&pb).expect("plan_block_gpu DP");
+
+    assert_eq!(gpu_res, cpu_res, "GPU PlanBlock DP result must be bit-exact equal to CPU reference");
+    assert_eq!(gpu_res.planner_mode, PLANNER_MODE_DP);
+    assert_eq!(gpu_res.n_order, 4);
+    assert_eq!(
+        &gpu_res.order[..4],
+        &[2, 3, 1, 0],
+        "planner must start with seed(2), eagerly fire !ban(3) once v0 binds, then edge(1), then huge(0) last!"
+    );
+    assert_eq!(gpu_res.placement.target, PLACEMENT_HYBRID);
+    assert_eq!(gpu_res.placement.split, 50_000);
+
+    // 3) Greedy mode (> 8 positive atoms): 10 positive atoms + 1 deferred Anti
+    let mut greedy_rels = Vec::new();
+    let mut greedy_atoms = Vec::new();
+    for i in 0..10u32 {
+        let mut st = RelPlanStats::default();
+        st.rows = if i == 5 { 100 } else { 10_000 + u64::from(i) * 500 };
+        st.ndv[0] = st.rows.max(1);
+        st.ndv[1] = (st.rows / 2).max(1);
+        st.indexed_col_mask = 1;
+        greedy_rels.push(st);
+        greedy_atoms.push(mk_atom(i, &[Some(i as u8), Some((i + 1) as u8)], 0));
+    }
+    greedy_atoms.push(mk_atom(0, &[Some(5)], ATOM_FLAG_NEG));
+
+    let pb_g = PlanBlock::build(&greedy_rels, &greedy_atoms, &ops, 0, 100_000, true, 1.0);
+    let cpu_g = plan_block_cpu(&pb_g);
+    pb_g.write_result(Default::default());
+    let gpu_g = crate::gpu_plan::plan_block_gpu(&pb_g).expect("plan_block_gpu Greedy");
+    assert_eq!(gpu_g, cpu_g, "GPU PlanBlock Greedy result must be bit-exact equal to CPU reference");
+    assert_eq!(gpu_g.planner_mode, PLANNER_MODE_GREEDY);
+    assert_eq!(gpu_g.n_order, 11);
+    assert_eq!(gpu_g.order[0], 5, "greedy must pick smallest relation (atom 5) first");
+    assert_eq!(gpu_g.order[1], 10, "greedy must eagerly schedule !neg(v5) right after atom 5 binds v5");
+}
+
+#[cfg(feature = "device")]
+#[test]
+fn batched_stratum_gpu_plan_with_flat_forest_matches_cpu() {
+    use rerail_exec::gpu_plan::{
+        FlatPredictNode, LIT_NEG, LIT_POS, NO_VAR, PlanBatchBlock, PlanColStat, PlanLitDesc, PlanRelStat, StepKey,
+        StepSharedBuckets, eval_flat_forest, plan_batch_dp,
+    };
+
+    let _guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    // 1) Verify `plan_batch_ukl` compiles through `ukl_vec` SSA + passes `ssa::verify`!
+    let ssa = crate::gpu_plan::compile_gpu_batch_plan_ssa().expect("compile_gpu_batch_plan_ssa");
+    assert!(ssa.funcs >= 1 && ssa.ssa_blocks > 0 && ssa.ssa_insts > 0, "batched GPU planner SSA: {ssa:?}");
+
+    // 2) Build a multi-rule stratum batch + trained `FlatPredictNode` forest:
+    //    Tree: if rel_id <= 0 (r_trap), predict +4.0 log residual (~55x fanout blowup); else 0.0.
+    let nodes = [
+        FlatPredictNode { feature_or_leaf: 0, split_bucket: 0, right_child: 2, leaf_value: 0.0 },
+        FlatPredictNode { feature_or_leaf: -1, split_bucket: 0, right_child: 0, leaf_value: 4.0 },
+        FlatPredictNode { feature_or_leaf: -1, split_bucket: 0, right_child: 0, leaf_value: 0.0 },
+    ];
+    let roots = [0u32];
+
+    let mut batch = PlanBatchBlock::new();
+    let r_trap = batch.push_rel(PlanRelStat { rel_id: 0, arity: 2, card: 2_000, index_mask: 0b11, solving: 0, is_view: 0 });
+    batch.push_col(PlanColStat { rel_id: r_trap, col: 0, ndv: 2_000, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+    let r_safe = batch.push_rel(PlanRelStat { rel_id: 1, arity: 2, card: 4_000, index_mask: 0b11, solving: 0, is_view: 0 });
+    batch.push_col(PlanColStat { rel_id: r_safe, col: 0, ndv: 4_000, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+    let r_small = batch.push_rel(PlanRelStat { rel_id: 2, arity: 2, card: 500, index_mask: 0b11, solving: 0, is_view: 0 });
+    batch.push_col(PlanColStat { rel_id: r_small, col: 0, ndv: 500, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+    let r_neg = batch.push_rel(PlanRelStat { rel_id: 3, arity: 1, card: 1_000, index_mask: 0b1, solving: 0, is_view: 0 });
+    batch.push_col(PlanColStat { rel_id: r_neg, col: 0, ndv: 1_000, sq_x1000: 1000, const_sel_ppm: 1_000_000, flags: 0 });
+
+    // Rule 0: anchor + r_trap + r_safe (forest residual MUST flip r_safe before r_trap!)
+    let rule0 = [
+        PlanLitDesc { rel_id: r_small, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b1, const_mask: 0, arg_vars: [0, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+        PlanLitDesc { rel_id: r_trap, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b11, const_mask: 0, arg_vars: [0, 1, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+        PlanLitDesc { rel_id: r_safe, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b101, const_mask: 0, arg_vars: [0, 2, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+    ];
+    batch.push_rule(10, true, Some(0), 50, &rule0);
+
+    // Rule 1: wide + !neg + small (MUST start with small, then !neg, then wide!)
+    let rule1 = [
+        PlanLitDesc { rel_id: r_safe, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b11, const_mask: 0, arg_vars: [0, 1, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+        PlanLitDesc { rel_id: r_neg, kind: LIT_NEG, arity: 1, const_sel_ppm: 1_000_000, var_mask: 0b01, const_mask: 0, arg_vars: [0, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+        PlanLitDesc { rel_id: r_small, kind: LIT_POS, arity: 2, const_sel_ppm: 1_000_000, var_mask: 0b101, const_mask: 0, arg_vars: [0, 2, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR, NO_VAR] },
+    ];
+    batch.push_rule(20, true, None, 51, &rule1);
+
+    let cpu_outs = plan_batch_dp(&batch, None, |f| {
+        let k = StepKey::from_features(f, StepSharedBuckets { seed: f.seed, steps: f.steps });
+        eval_flat_forest(&nodes, &roots, &k.0)
+    });
+    let gpu_outs = crate::gpu_plan::plan_batch_gpu(&batch, &nodes, &roots).expect("plan_batch_gpu");
+    assert_eq!(gpu_outs.len(), 2);
+    assert_eq!(gpu_outs[0].order[..3], cpu_outs[0].order[..3], "Rule 0 GPU batch order must match CPU");
+    assert_eq!(gpu_outs[0].order[..3], [0, 2, 1], "FlatPredictNode forest on GPU must flip r_safe before r_trap");
+    assert_eq!(gpu_outs[1].order[..3], cpu_outs[1].order[..3], "Rule 1 GPU batch order must match CPU");
+    assert_eq!(gpu_outs[1].order[..3], [2, 1, 0], "Rule 1 must schedule small -> !neg -> wide");
+}
+
+#[cfg(feature = "device")]
+#[test]
+fn ukl_cone_wave_multi_root_and_recursive_scc_gpu_parity() {
+    use rerail_exec::HeadInfo;
+    use rerail_exec::pipeline::{
+        ConeStage, KeyPlan, OfPlan, OpPlan, PipelinePlan, ProbeSrc, ScanSrc, SinkPlan, TermPlan,
+    };
+    use rerail_join_forms::{Emit, Form};
+
+    let _guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let jit = Arc::new(crate::jit::CraneliftJit::new().expect("cranelift jit"));
+    let cache = crate::ukl_cone::UklConeCache::new();
+
+    // --- 1) Multi-root acyclic wave cone (`UklConeWave`: 2 roots in ONE GPU command buffer) ---
+    {
+        let a_rows: Vec<[i64; 2]> = (0..1_024i64).map(|i| [i, i * 2]).collect();
+        let b_rows: Vec<[i64; 2]> = (0..1_024i64).map(|i| [i + 500, i * 3 + 1]).collect();
+        let a_refs: Vec<&[i64]> = a_rows.iter().map(|r| r.as_slice()).collect();
+        let b_refs: Vec<&[i64]> = b_rows.iter().map(|r| r.as_slice()).collect();
+        let mut tpl = TestRun::new();
+        let ah = tpl.add_rel("a", 2, &a_refs, vec![(0, a_refs.len() as u32, vec![0, 1])], true);
+        let bh = tpl.add_rel("b", 2, &b_refs, vec![(0, b_refs.len() as u32, vec![0, 1])], true);
+
+        let p0 = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 3,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Func {
+                    name: "mod".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    args: vec![KeyPlan::Slot(0), KeyPlan::Const(7)],
+                    out: 2,
+                    bind: true,
+                    texts: false,
+                },
+                OpPlan::InSet { a: KeyPlan::Slot(2), want: true, set: vec![0, 2] },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(1)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let p1 = PipelinePlan {
+            id: 1,
+            head: 0,
+            delta: None,
+            rule: 1,
+            nslots: 3,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(1),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Func {
+                    name: "add".into(),
+                    kinds: vec![OfPlan::Number, OfPlan::Number],
+                    args: vec![KeyPlan::Slot(1), KeyPlan::Const(10)],
+                    out: 2,
+                    bind: true,
+                    texts: false,
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(2)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let wave_cone = ConePlan {
+            name: "test_multi_root_ukl_wave".into(),
+            inputs: vec![Source::Native("a".into()), Source::Native("b".into())],
+            heads: vec![HeadInfo {
+                name: "union_out".into(),
+                k: 2,
+                types: vec![b'i'; 2],
+                role: HeadRole::Exit,
+                ordered: false,
+                kept: false,
+                lattice: None,
+            }],
+            first_orders: vec![vec![0, 1]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![p0, p1],
+            stages: vec![ConeStage::Acyclic { roots: vec![0, 1] }],
+            digest: 0xBEEF_1111,
+        };
+        let mk_run = || {
+            let mut r = TestRun::new();
+            r.rels.insert("a".into(), Arc::clone(&ah));
+            r.rels.insert("b".into(), Arc::clone(&bh));
+            r
+        };
+        let mut r_cpu = mk_run();
+        runner::run_cone(&wave_cone, &mut r_cpu, &NoJit).expect("wave cpu");
+        let mut r_gpu = mk_run();
+        let rep = crate::gpu::run_cone_ukl_hybrid_cached(&wave_cone, &mut r_gpu, &*jit, 1.0, &cache)
+            .expect("wave gpu");
+        assert!(rep.gpu_rows > 0, "multi-root wave must run on GPU");
+        assert_eq!(r_gpu.exit_rows("union_out"), r_cpu.exit_rows("union_out"), "multi-root wave parity");
+    }
+
+    // --- 2) Recursive SCC transitive closure with cycle + InSet filter via `run_cone_recursive_ukl` ---
+    {
+        // Directed graph with cycle (0->1->2->3->1) plus chain (3->4->5) and filtered-out edge (weight 99).
+        let edges: Vec<[i64; 3]> = vec![
+            [0, 1, 1],
+            [1, 2, 1],
+            [2, 3, 2],
+            [3, 1, 1], // cycle!
+            [3, 4, 2],
+            [4, 5, 1],
+            [5, 6, 99], // filtered out by InSet {1, 2}
+        ];
+        let edge_refs: Vec<&[i64]> = edges.iter().map(|r| r.as_slice()).collect();
+        let mut tpl = TestRun::new();
+        let eh = tpl.add_rel("edge", 3, &edge_refs, vec![(0, edge_refs.len() as u32, vec![0, 1, 2])], true);
+
+        let seed_p = PipelinePlan {
+            id: 0,
+            head: 0,
+            delta: None,
+            rule: 0,
+            nslots: 3,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1), (2, 2)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::InSet { a: KeyPlan::Slot(2), want: true, set: vec![1, 2] },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(1)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let step_p = PipelinePlan {
+            id: 1,
+            head: 0,
+            delta: Some(0),
+            rule: 1,
+            nslots: 4,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::HeadDelta(0),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Probe {
+                    src: ProbeSrc::Input(0),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(1))],
+                    binds: vec![(1, 2), (2, 3)],
+                    tests: vec![],
+                    range: None,
+                    neg: false,
+                    semi: false,
+                },
+                OpPlan::InSet { a: KeyPlan::Slot(3), want: true, set: vec![1, 2] },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(2)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize();
+        let rec_cone = ConePlan {
+            name: "test_recursive_ukl_scc".into(),
+            inputs: vec![Source::Native("edge".into())],
+            heads: vec![HeadInfo {
+                name: "reach".into(),
+                k: 2,
+                types: vec![b'i'; 2],
+                role: HeadRole::Exit,
+                ordered: false,
+                kept: false,
+                lattice: None,
+            }],
+            first_orders: vec![vec![0, 1]],
+            producer_writes: vec![],
+            gates: vec![],
+            requests: vec![],
+            pipelines: vec![seed_p, step_p],
+            stages: vec![ConeStage::Recursive { heads: vec![0], seeds: vec![0], steps: vec![1] }],
+            digest: 0xBEEF_2222,
+        };
+        let mk_run = || {
+            let mut r = TestRun::new();
+            r.rels.insert("edge".into(), Arc::clone(&eh));
+            r
+        };
+        let mut r_cpu = mk_run();
+        runner::run_cone(&rec_cone, &mut r_cpu, &NoJit).expect("rec cpu");
+        let want = r_cpu.exit_rows("reach");
+        assert!(want.contains(&vec![0, 5]) && !want.contains(&vec![0, 6]), "expected reachability closure");
+
+        let mut r_gpu = mk_run();
+        let rep = crate::gpu::run_cone_ukl_hybrid_cached(&rec_cone, &mut r_gpu, &*jit, 1.0, &cache)
+            .expect("rec gpu");
+        assert!(rep.gpu_launches >= 2, "recursive SCC must run seed + delta rounds on GPU: {rep:?}");
+        assert_eq!(r_gpu.exit_rows("reach"), want, "recursive SCC GPU UKL parity mismatch");
+    }
+
+    // --- 3) Live `PlacementTracker` EWMA calibration + auto equilibrium split ---
+    {
+        let tr = cache.placement_tracker();
+        tr.record_cpu(100_000, 1_500_000); // 15 ns/unit
+        tr.record_gpu(100_000, 400_000);   // ~2 ns/unit after 200us dispatch
+        let model = cache.placement_model(1);
+        assert_eq!(tr.samples(), (1, 1));
+        assert!(model.cpu_ns_per_unit > model.gpu_ns_per_unit, "live tracker must reflect faster GPU: {model:?}");
+        let frac = model.equilibrium_gpu_fraction(100_000.0);
+        assert!(frac > 0.5 && frac < 0.99, "equilibrium split must shift toward faster GPU: {frac}");
+    }
+}
+
+#[test]
+fn held_view_batched_read_own_and_holds_batch_dispatch_with_fallback() {
+    struct BatchedSource {
+        own_rows: Vec<[i64; 2]>, // (id, tag) — unique on col 0
+        own_batch_calls: AtomicUsize,
+        holds_batch_calls: AtomicUsize,
+    }
+    impl vtab::Source for BatchedSource {
+        fn columns(&self) -> Vec<String> {
+            vec!["id".into(), "tag".into()]
+        }
+        fn len(&self) -> usize {
+            self.own_rows.len()
+        }
+        fn value(&self, row: usize, column: usize) -> i64 {
+            self.own_rows[row][column]
+        }
+        fn indexed(&self, column: usize) -> bool {
+            column == 0
+        }
+        fn lookup(&self, column: usize, values: &[i64]) -> Option<Vector<usize>> {
+            if column != 0 {
+                return None;
+            }
+            let mut out = Vector::new();
+            for (i, r) in self.own_rows.iter().enumerate() {
+                if values.contains(&r[0]) {
+                    out.push(i);
+                }
+            }
+            Some(out)
+        }
+        fn read_own_batch(
+            &self,
+            column: usize,
+            values: &[i64],
+            reads: &[usize],
+            out: &mut [i64],
+            found: &mut [u8],
+            _cursor: &mut vtab::ProbeCursor,
+        ) -> bool {
+            if column != 0 {
+                return false;
+            }
+            if values.is_empty() {
+                return true;
+            }
+            self.own_batch_calls.fetch_add(1, Ordering::Relaxed);
+            let m = reads.len();
+            for (i, &v) in values.iter().enumerate() {
+                // Force id == 3 through the `found == 2` single-lane fallback to test mixed batch + fallback!
+                if v == 3 {
+                    found[i] = 2;
+                    continue;
+                }
+                if let Some(row) = self.own_rows.iter().find(|r| r[0] == v) {
+                    found[i] = 1;
+                    for (j, &c) in reads.iter().enumerate() {
+                        out[i * m + j] = row[c];
+                    }
+                } else {
+                    found[i] = 0;
+                }
+            }
+            true
+        }
+        fn holds_batch(&self, cols: [usize; 2], pairs: &[i64], out: &mut [u8]) -> bool {
+            if cols != [0, 1] {
+                return false;
+            }
+            if pairs.is_empty() {
+                return true;
+            }
+            self.holds_batch_calls.fetch_add(1, Ordering::Relaxed);
+            for i in 0..out.len() {
+                let (a, b) = (pairs[i * 2], pairs[i * 2 + 1]);
+                if a == 3 {
+                    out[i] = 2; // exercise single-lane fallback
+                } else {
+                    out[i] = u8::from(self.own_rows.iter().any(|r| r[0] == a && r[1] == b));
+                }
+            }
+            true
+        }
+        fn estimated_matches(&self, column: usize, _batch: bool) -> usize {
+            if column == 0 { 1 } else { self.own_rows.len() }
+        }
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::no_rows()
+        }
+    }
+
+    let src = Arc::new(BatchedSource {
+        own_rows: vec![[1, 10], [2, 20], [3, 30]],
+        own_batch_calls: AtomicUsize::new(0),
+        holds_batch_calls: AtomicUsize::new(0),
+    });
+    let view = Arc::new(HeldView::new(
+        Arc::clone(&src) as Arc<dyn vtab::Source>,
+        rerail_blocks::vector![0, 1],
+        None,
+        Vec::new(),
+        Some(Arc::from("node_tag")),
+    ));
+    let mut run = TestRun::new();
+    run.add_rel("probe_ids", 2, &[&[1, 10], &[2, 99], &[3, 30], &[4, 40]], vec![(0, 4, vec![0, 1])], true);
+    run.rels.insert(
+        "node_tag".into(),
+        Arc::new(HeldRel {
+            name: Some("node_tag".into()),
+            k: 2,
+            base: true,
+            types: vec![b'i', b'i'],
+            rows: Rows::living(2, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(view),
+            keyed: None,
+            from: None,
+            start: None,
+            shared_orders: Arc::default(),
+        }),
+    );
+
+    let cs = ComponentSpec {
+        name: "batched_view_test".into(),
+        lines: vec![
+            SLine::Rel { name: "joined".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Rel { name: "held_ok".into(), types: "ii".into(), start: SStart::Empty },
+            // 1) read_own_batch probe join: joined(id, tag) :- probe_ids(id, _), node_tag(id, tag).
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("probe_ids".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Wild)] },
+                    JoinItem::Atom { neg: false, src: Source::Native("node_tag".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![4.0, 4.0]),
+            },
+            // 2) holds_batch semi-join: held_ok(id, tag) :- probe_ids(id, tag), node_tag(id, tag).
+            SLine::Seed {
+                head: 1,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("probe_ids".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("node_tag".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![4.0, 4.0]),
+            },
+        ],
+    };
+
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+
+    assert_eq!(run.exit_rows("joined"), BTreeSet::from([vec![1, 10], vec![2, 20], vec![3, 30]]));
+    assert_eq!(run.exit_rows("held_ok"), BTreeSet::from([vec![1, 10], vec![3, 30]]));
+    assert_eq!(src.own_batch_calls.load(Ordering::Relaxed), 1, "probe join must execute in 1 read_own_batch call");
+    assert_eq!(src.holds_batch_calls.load(Ordering::Relaxed), 1, "2-key semi join must execute in 1 holds_batch call");
+}
+
+#[test]
+fn held_view_high_fanout_multi_key_uses_view_hash_via_for_rows_in() {
+    struct HighFanoutKeptSource {
+        rows: Vec<[i64; 3]>, // (doc, mod, sym)
+        lookup_calls: AtomicUsize,
+        for_rows_in_calls: AtomicUsize,
+        sorted_rows_calls: AtomicUsize,
+        by_col1: HashMap<i64, Vec<u32>>,
+    }
+
+    impl vtab::Source for HighFanoutKeptSource {
+        fn columns(&self) -> Vec<String> {
+            vec!["d".into(), "m".into(), "x".into()]
+        }
+        fn len(&self) -> usize {
+            self.rows.len()
+        }
+        fn value(&self, row: usize, col: usize) -> i64 {
+            self.rows[row][col]
+        }
+        fn for_rows_in(&self, range: std::ops::Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+            self.for_rows_in_calls.fetch_add(1, Ordering::Relaxed);
+            let mut buf = vec![0i64; columns.len()];
+            for r in range {
+                for (i, &c) in columns.iter().enumerate() {
+                    buf[i] = self.rows[r][c];
+                }
+                if !each(r, &buf) {
+                    break;
+                }
+            }
+        }
+        fn indexed(&self, _col: usize) -> bool {
+            true
+        }
+        fn estimated_matches(&self, _col: usize, _batch: bool) -> usize {
+            // Exceeds LEAD_MATCHES (8): multi-column probes must build ViewHashIndex instead of scanning candidates.
+            64
+        }
+        fn sorts_rows(&self, col: usize) -> bool {
+            col == 1
+        }
+        fn sorted_rows(&self, col: usize, val: i64) -> Option<&[u32]> {
+            if col == 1 {
+                self.sorted_rows_calls.fetch_add(1, Ordering::Relaxed);
+                Some(self.by_col1.get(&val).map_or(&[][..], Vec::as_slice))
+            } else {
+                None
+            }
+        }
+        fn lookup(&self, _col: usize, _vals: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            self.lookup_calls.fetch_add(1, Ordering::Relaxed);
+            panic!("should not fall back to allocating lookup() on high-fanout 2-key probe or sorted_rows 1-key probe");
+        }
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::no_rows()
+        }
+    }
+
+    let mut rows = Vec::new();
+    let mut by_col1: HashMap<i64, Vec<u32>> = HashMap::new();
+    for x in 0..32i64 {
+        let r = rows.len() as u32;
+        rows.push([1, 10, x]);
+        by_col1.entry(10).or_default().push(r);
+    }
+    let src = Arc::new(HighFanoutKeptSource {
+        rows,
+        lookup_calls: AtomicUsize::new(0),
+        for_rows_in_calls: AtomicUsize::new(0),
+        sorted_rows_calls: AtomicUsize::new(0),
+        by_col1,
+    });
+    let view = Arc::new(HeldView::new(
+        Arc::clone(&src) as Arc<dyn vtab::Source>,
+        rerail_blocks::vector![0, 1, 2],
+        None,
+        Vec::new(),
+        Some(Arc::from("ans_pub")),
+    ));
+    let mut run = TestRun::new();
+    run.add_rel("probes", 2, &[&[10, 5], &[10, 99], &[20, 5]], vec![(0, 3, vec![0, 1])], true);
+    run.add_rel("mods", 1, &[&[10], &[20]], vec![(0, 2, vec![0])], true);
+    run.rels.insert(
+        "ans_pub".into(),
+        Arc::new(HeldRel {
+            name: Some("ans_pub".into()),
+            k: 3,
+            base: true,
+            types: vec![b'i', b'i', b'i'],
+            rows: Rows::living(3, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(view),
+            keyed: None,
+            from: None,
+            start: None,
+            shared_orders: Arc::default(),
+        }),
+    );
+
+    let cs = ComponentSpec {
+        name: "high_fanout_view_test".into(),
+        lines: vec![
+            SLine::Rel { name: "multi_ok".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Rel { name: "single_ok".into(), types: "i".into(), start: SStart::Empty },
+            // 1) 2-key semi-join on high-fanout KeptSource-like view: must build ViewHashIndex via `for_rows_in`.
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("probes".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("ans_pub".into()), args: vec![Arg::Tok(Tok::Wild), Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![3.0, 3.0]),
+            },
+            // 2) 1-key semi-join on sorted column: must use zero-alloc `sorted_rows` without calling `lookup`.
+            SLine::Seed {
+                head: 1,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("mods".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("ans_pub".into()), args: vec![Arg::Tok(Tok::Wild), Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Wild)] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![2.0, 2.0]),
+            },
+        ],
+    };
+
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+
+    assert_eq!(run.exit_rows("multi_ok"), BTreeSet::from([vec![10, 5]]));
+    assert_eq!(run.exit_rows("single_ok"), BTreeSet::from([vec![10]]));
+    assert_eq!(src.for_rows_in_calls.load(Ordering::Relaxed), 1, "2-key high-fanout probe must build ViewHashIndex via for_rows_in");
+    assert_eq!(src.sorted_rows_calls.load(Ordering::Relaxed), 2, "1-key sorted probe must use zero-alloc sorted_rows");
+    assert_eq!(src.lookup_calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn held_view_skewed_multi_key_promotes_to_view_hash_on_hub_key() {
+    struct SkewedDerivedSource {
+        rows: Vec<[i64; 4]>, // (m, l, m2, x) like `fwd`
+        lookup_calls: AtomicUsize,
+        for_rows_in_calls: AtomicUsize,
+        row_at_calls: AtomicUsize,
+    }
+
+    impl vtab::Source for SkewedDerivedSource {
+        fn columns(&self) -> Vec<String> {
+            vec!["m".into(), "l".into(), "m2".into(), "x".into()]
+        }
+        fn len(&self) -> usize {
+            self.rows.len()
+        }
+        fn value(&self, row: usize, col: usize) -> i64 {
+            self.rows[row][col]
+        }
+        fn row_at(&self, row: usize, columns: &[usize], out: &mut [i64]) {
+            self.row_at_calls.fetch_add(1, Ordering::Relaxed);
+            for (o, &c) in out.iter_mut().zip(columns) {
+                *o = self.rows[row][c];
+            }
+        }
+        fn for_rows_in(&self, range: std::ops::Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+            self.for_rows_in_calls.fetch_add(1, Ordering::Relaxed);
+            let mut buf = vec![0i64; columns.len()];
+            for r in range {
+                for (i, &c) in columns.iter().enumerate() {
+                    buf[i] = self.rows[r][c];
+                }
+                if !each(r, &buf) {
+                    break;
+                }
+            }
+        }
+        fn indexed(&self, _col: usize) -> bool {
+            true
+        }
+        fn estimated_matches(&self, _col: usize, _batch: bool) -> usize {
+            // Small average (<= LEAD_MATCHES) hiding a skewed hub key (Zipf distribution).
+            2
+        }
+        fn lookup(&self, col: usize, vals: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            self.lookup_calls.fetch_add(1, Ordering::Relaxed);
+            let mut out = rerail_blocks::vector::Vector::new();
+            for (r, row) in self.rows.iter().enumerate() {
+                if vals.contains(&row[col]) {
+                    out.push(r);
+                }
+            }
+            Some(out)
+        }
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::no_rows()
+        }
+    }
+
+    // 50 rows on hub module m2=10, plus 1 row on m2=20.
+    let mut rows = Vec::new();
+    for x in 0..50i64 {
+        rows.push([100 + x, 200 + x, 10, x]);
+    }
+    rows.push([900, 901, 20, 7]);
+    let src = Arc::new(SkewedDerivedSource {
+        rows,
+        lookup_calls: AtomicUsize::new(0),
+        for_rows_in_calls: AtomicUsize::new(0),
+        row_at_calls: AtomicUsize::new(0),
+    });
+    let view = Arc::new(HeldView::new(
+        Arc::clone(&src) as Arc<dyn vtab::Source>,
+        rerail_blocks::vector![0, 1, 2, 3],
+        None,
+        Vec::new(),
+        Some(Arc::from("fwd")),
+    ));
+    let mut run = TestRun::new();
+    // 10 probes on hub module m2=10 (x=0..10), plus 1 on non-hub m2=20.
+    let mut ask_rows = Vec::new();
+    for x in 0..10i64 {
+        ask_rows.push([10, x, 1000 + x]);
+    }
+    ask_rows.push([20, 7, 2000]);
+    let ask_refs: Vec<&[i64]> = ask_rows.iter().map(|r| &r[..]).collect();
+    run.add_rel("asked", 3, &ask_refs, vec![(0, ask_rows.len() as u32, vec![0, 1, 2])], true);
+    run.rels.insert(
+        "fwd".into(),
+        Arc::new(HeldRel {
+            name: Some("fwd".into()),
+            k: 4,
+            base: true,
+            types: vec![b'i', b'i', b'i', b'i'],
+            rows: Rows::living(4, Life::Run),
+            n: 0,
+            ndead: 0,
+            dead: Vector::new(),
+            lying: Vec::new(),
+            kept: Vec::new(),
+            sketches: Vec::new(),
+            view: Some(view),
+            keyed: None,
+            from: None,
+            start: None,
+            shared_orders: Arc::default(),
+        }),
+    );
+
+    let cs = ComponentSpec {
+        name: "skewed_hub_promotion_test".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "iii".into(), start: SStart::Empty },
+            // out(m, l, q) :- asked(m2, x, q), fwd(m, l, m2, x).
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("asked".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("fwd".into()), args: vec![Arg::Tok(Tok::Slot(3)), Arg::Tok(Tok::Slot(4)), Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(3)), HeadTok::Tok(Tok::Slot(4)), HeadTok::Tok(Tok::Slot(2))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![11.0, 11.0]),
+            },
+        ],
+    };
+
+    let planned = plan_component(&cs.encode(), &mut run, CLASS_LIMITS).expect("plan");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep = exec.prepare(&planned.as_comp_plan()).expect("prepare");
+    assert!(matches!(prep.run(&mut run).expect("run"), Ran::Done));
+
+    let mut expected = BTreeSet::new();
+    for x in 0..10i64 {
+        expected.insert(vec![100 + x, 200 + x, 1000 + x]);
+    }
+    expected.insert(vec![900, 901, 2000]);
+    assert_eq!(run.exit_rows("out"), expected);
+    assert_eq!(src.for_rows_in_calls.load(Ordering::Relaxed), 1, "must promote to ViewHashIndex once on hub key");
+    assert_eq!(src.lookup_calls.load(Ordering::Relaxed), 1, "must only call lookup once before promoting");
+    assert_eq!(src.row_at_calls.load(Ordering::Relaxed), 11, "must read only the 11 matched rows, never the 50-row hub bucket");
+}
+
+#[test]
+fn held_view_shared_in_block_index_reused_across_runs() {
+    use rerail_logic_core::code_rule_dsl::facts::vtab::Relation;
+
+    let mut rel_raw = Relation::new(&["p", "k", "v"], rerail_blocks::order::Order::on(0, &[]));
+    // High-fanout on col 0 (20 rows for p=1) and col 1 (20 rows for k=10), unique on (p, k).
+    let mut flat = Vec::new();
+    for p in 1..=20i64 {
+        for k in 1..=20i64 {
+            flat.push([p, k, p * 1000 + k]);
+        }
+    }
+    for r in &flat {
+        rel_raw.push(r);
+    }
+    let rel_src = Arc::new(rel_raw);
+    let ib = vtab::Source::in_block(&*rel_src).expect("Relation::in_block");
+    assert!(ib.relation().find_index_from(&[0, 1], 0, ib.rows).is_none(), "no block index before first run");
+
+    let view = Arc::new(HeldView::new(
+        Arc::clone(&rel_src) as Arc<dyn vtab::Source>,
+        rerail_blocks::vector![0, 1, 2],
+        None,
+        Vec::new(),
+        Some(Arc::from("py_names__asked_at")),
+    ));
+
+    let make_run = |probes: &[&[i64]]| {
+        let mut run = TestRun::new();
+        run.add_rel("probes", 2, probes, vec![(0, probes.len() as u32, vec![0, 1])], true);
+        run.rels.insert(
+            "py_names__asked_at".into(),
+            Arc::new(HeldRel {
+                name: Some("py_names__asked_at".into()),
+                k: 3,
+                base: true,
+                types: vec![b'i', b'i', b'i'],
+                rows: Rows::living(3, Life::Run),
+                n: 0,
+                ndead: 0,
+                dead: Vector::new(),
+                lying: Vec::new(),
+                kept: Vec::new(),
+                sketches: Vec::new(),
+                view: Some(Arc::clone(&view)),
+                keyed: None,
+                from: None,
+                start: None,
+                shared_orders: Arc::default(),
+            }),
+        );
+        run
+    };
+
+    let cs = ComponentSpec {
+        name: "shared_block_view_test".into(),
+        lines: vec![
+            SLine::Rel { name: "joined".into(), types: "iii".into(), start: SStart::Empty },
+            SLine::Rel { name: "semi".into(), types: "ii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("probes".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("py_names__asked_at".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1)), HeadTok::Tok(Tok::Slot(2))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![2.0, 2.0]),
+            },
+            SLine::Seed {
+                head: 1,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("probes".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("py_names__asked_at".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Wild)] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![2.0, 2.0]),
+            },
+        ],
+    };
+
+    // Run 1: builds shared in-block index on [0, 1].
+    let mut run1 = make_run(&[&[3, 7], &[99, 1]]);
+    let planned1 = plan_component(&cs.encode(), &mut run1, CLASS_LIMITS).expect("plan1");
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+    let mut prep1 = exec.prepare(&planned1.as_comp_plan()).expect("prep1");
+    assert!(matches!(prep1.run(&mut run1).expect("run1"), Ran::Done));
+    assert_eq!(run1.exit_rows("joined"), BTreeSet::from([vec![3, 7, 3007]]));
+    assert_eq!(run1.exit_rows("semi"), BTreeSet::from([vec![3, 7]]));
+    let idx_after_run1 = ib
+        .relation()
+        .find_index_from(&[0, 1], 0, ib.rows)
+        .expect("run 1 must build shared in-block hash index on [0, 1]");
+
+    // Run 2 (separate chunk / ConeRuntimeCtx): reuses the exact same in-block index lock-free!
+    let mut run2 = make_run(&[&[15, 19], &[1, 99]]);
+    let planned2 = plan_component(&cs.encode(), &mut run2, CLASS_LIMITS).expect("plan2");
+    let mut prep2 = exec.prepare(&planned2.as_comp_plan()).expect("prep2");
+    assert!(matches!(prep2.run(&mut run2).expect("run2"), Ran::Done));
+    assert_eq!(run2.exit_rows("joined"), BTreeSet::from([vec![15, 19, 15019]]));
+    assert_eq!(run2.exit_rows("semi"), BTreeSet::from([vec![15, 19]]));
+    assert_eq!(ib.relation().find_index_from(&[0, 1], 0, ib.rows), Some(idx_after_run1));
+}
+
+#[test]
+fn held_rel_shared_orders_reused_across_chunks_and_aot() {
+    // Build a multi-part / non-single-lying `HeldRel` (like a cross-chunk `py_names` export unwrapped from `Derived`)
+    // and verify that two independent chunk runs (via AOT & generic paths) share the exact same `Arc<LocalOrder>`.
+    let mut rows = Rows::living(3, rerail_logic_core::code_rule_dsl::facts::rows::Life::Run);
+    for a in 0..40i64 {
+        rows.extend_from_slice(&[a, (a * 7) % 13, a * 100]);
+    }
+    let frozen_rows = rows.freeze(40);
+    let shared_export = Arc::new(HeldRel {
+        name: Some("py_names__denotes".into()),
+        k: 3,
+        base: false,
+        types: vec![b'i', b'i', b'i'],
+        rows: frozen_rows,
+        n: 40,
+        ndead: 0,
+        dead: Vector::new(),
+        lying: Vec::new(), // multi-run / unsorted on col 1 -> forces `LocalOrder`
+        kept: Vec::new(),
+        sketches: Vec::new(),
+        view: None,
+        keyed: None,
+        from: None,
+        start: None,
+        shared_orders: Arc::default(),
+    });
+
+    let make_run = |probe_rows: &[&[i64]]| {
+        let mut run = TestRun::new();
+        run.add_rel("probes", 1, probe_rows, vec![(0, probe_rows.len() as u32, vec![0])], true);
+        // Clone the `HeldRel` as `bind_input` does across separate chunks (sharing `shared_orders`).
+        run.rels.insert("py_names__denotes".into(), Arc::new((*shared_export).clone()));
+        run
+    };
+
+    let cs = ComponentSpec {
+        name: "shared_order_test".into(),
+        lines: vec![
+            SLine::Rel { name: "out".into(), types: "iii".into(), start: SStart::Empty },
+            SLine::Seed {
+                head: 0,
+                join: jspec(vec![
+                    JoinItem::Atom { neg: false, src: Source::Native("probes".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                    JoinItem::Atom { neg: false, src: Source::Native("py_names__denotes".into()), args: vec![Arg::Tok(Tok::Slot(1)), Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(2))] },
+                    JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(1)), HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(2))]),
+                ])
+                .encode(),
+                est: Est(rerail_blocks::vector![2.0, 4.0]),
+            },
+        ],
+    };
+
+    let exec = ClassExecutor::executing(Arc::new(NoJit));
+
+    // Chunk 1 builds and caches the `LocalOrder` on col 1 inside `shared_orders`.
+    let mut run1 = make_run(&[&[3]]);
+    let planned1 = plan_component(&cs.encode(), &mut run1, CLASS_LIMITS).expect("plan1");
+    let mut prep1 = exec.prepare(&planned1.as_comp_plan()).expect("prep1");
+    assert!(matches!(prep1.run(&mut run1).expect("run1"), Ran::Done));
+    let expected_3: BTreeSet<Vec<i64>> = (0..40i64).filter(|&a| (a * 7) % 13 == 3).map(|a| vec![a, 3, a * 100]).collect();
+    assert_eq!(run1.exit_rows("out"), expected_3);
+
+    let ord_after_1 = shared_export
+        .get_or_build_order(&[1], None, false)
+        .expect("order on col 1 must be cached");
+    let ptr_after_1 = Arc::as_ptr(&ord_after_1);
+
+    // Chunk 2 (fresh `ConeRuntimeCtx` and cloned `HeldRel`) must reuse the exact same `Arc<LocalOrder>`.
+    let mut run2 = make_run(&[&[5]]);
+    let planned2 = plan_component(&cs.encode(), &mut run2, CLASS_LIMITS).expect("plan2");
+    let mut prep2 = exec.prepare(&planned2.as_comp_plan()).expect("prep2");
+    assert!(matches!(prep2.run(&mut run2).expect("run2"), Ran::Done));
+    let expected_5: BTreeSet<Vec<i64>> = (0..40i64).filter(|&a| (a * 7) % 13 == 5).map(|a| vec![a, 5, a * 100]).collect();
+    assert_eq!(run2.exit_rows("out"), expected_5);
+
+    let ord_after_2 = shared_export
+        .get_or_build_order(&[1], None, false)
+        .expect("order on col 1 still cached");
+    assert_eq!(Arc::as_ptr(&ord_after_2), ptr_after_1, "chunk 2 must reuse chunk 1's shared LocalOrder");
+}
+
+#[test]
+fn placement_tracker_samples_live_load_and_batches_wave_amortization() {
+    let tracker = crate::ukl_cone::PlacementTracker::default();
+    tracker.record_cpu(10_000, 200_000); // 20 ns/unit
+    tracker.record_gpu(10_000, 230_000); // ~3 ns/unit after 200 us dispatch floor
+    let m1 = tracker.snapshot(1);
+    let m4 = tracker.snapshot(4);
+    assert!(m1.machine_load >= 1.0 && m1.machine_load <= 16.0, "live machine_load in bounds: {}", m1.machine_load);
+    assert_eq!(m1.wave_batch_size, 1);
+    assert_eq!(m4.wave_batch_size, 4);
+    // Wave batching (4 cones sharing one GPU Pass) amortizes dispatch latency and raises equilibrium GPU share.
+    let f1 = m1.equilibrium_gpu_fraction(15_000.0);
+    let f4 = m4.equilibrium_gpu_fraction(15_000.0);
+    assert!(f4 >= f1, "wave batching must not lower GPU share: f1={f1}, f4={f4}");
+}
+
+#[test]
+fn multi_root_acyclic_cone_wave_matches_cpu_with_dedup_parity() {
+    use rerail_exec::HeadInfo;
+    use rerail_exec::pipeline::{
+        ConeStage, KeyPlan, OpPlan, PipelinePlan, ProbeSrc, ScanSrc, SinkPlan, TermPlan,
+    };
+    use rerail_join_forms::{Emit, Form};
+
+    let _guard = AOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let jit = Arc::new(NoJit);
+    let cache = crate::ukl_cone::UklConeCache::new();
+
+    // Two overlapping Scan+Probe roots writing to the SAME Exit head (testing union + dedup via `GpuConeWave`).
+    let a_rows: Vec<[i64; 2]> = (0..512i64).map(|i| [i, i % 64]).collect();
+    let b_rows: Vec<[i64; 2]> = (256..768i64).map(|i| [i, i % 64]).collect();
+    let c_rows: Vec<[i64; 2]> = (0..64i64).map(|k| [k, k * 10 + 1]).collect();
+    let a_refs: Vec<&[i64]> = a_rows.iter().map(|r| r.as_slice()).collect();
+    let b_refs: Vec<&[i64]> = b_rows.iter().map(|r| r.as_slice()).collect();
+    let c_refs: Vec<&[i64]> = c_rows.iter().map(|r| r.as_slice()).collect();
+
+    let make_run = || {
+        let mut r = TestRun::new();
+        r.add_rel("a", 2, &a_refs, vec![(0, a_refs.len() as u32, vec![0, 1])], true);
+        r.add_rel("b", 2, &b_refs, vec![(0, b_refs.len() as u32, vec![0, 1])], true);
+        r.add_rel("c", 2, &c_refs, vec![(0, c_refs.len() as u32, vec![0, 1])], true);
+        r
+    };
+
+    let make_pipe = |id: usize, scan_inp: usize| {
+        PipelinePlan {
+            id,
+            head: 0,
+            delta: None,
+            rule: id,
+            nslots: 3,
+            ops: vec![
+                OpPlan::Scan {
+                    src: ScanSrc::Input(scan_inp),
+                    form: Form::OneRun,
+                    binds: vec![(0, 0), (1, 1)],
+                    consts: vec![],
+                    tests: vec![],
+                    range: None,
+                },
+                OpPlan::Probe {
+                    src: ProbeSrc::Input(2),
+                    form: Form::OneRun,
+                    keys: vec![(0, KeyPlan::Slot(1))],
+                    binds: vec![(1, 2)],
+                    tests: vec![],
+                    range: None,
+                    neg: false,
+                    semi: false,
+                },
+            ],
+            step_digests: vec![],
+            sink: SinkPlan::Head {
+                head: 0,
+                out: vec![TermPlan::Slot(0), TermPlan::Slot(2)],
+                emit: Emit::Planned,
+            },
+            digest: 0,
+        }
+        .finalize()
+    };
+
+    let cone = ConePlan {
+        name: "test_multi_root_gpu_wave_dedup".into(),
+        inputs: vec![Source::Native("a".into()), Source::Native("b".into()), Source::Native("c".into())],
+        heads: vec![HeadInfo {
+            name: "u".into(),
+            k: 2,
+            types: vec![b'i'; 2],
+            role: HeadRole::Exit,
+            ordered: false,
+            kept: false,
+            lattice: None,
+        }],
+        first_orders: vec![vec![0, 1]],
+        producer_writes: vec![],
+        pipelines: vec![make_pipe(0, 0), make_pipe(1, 1)],
+        stages: vec![ConeStage::Acyclic { roots: vec![0, 1] }],
+        gates: vec![],
+        requests: vec![],
+        digest: 0xBEEF_2222,
+    };
+
+    let mut cpu_run = make_run();
+    crate::runner::run_cone(&cone, &mut cpu_run, &*jit).expect("cpu run");
+    let expected = cpu_run.exit_rows("u");
+    assert_eq!(expected.len(), 768, "0..768 deduplicated union");
+
+    let mut wave_run = make_run();
+    let model = cache.placement_model(2);
+    let rep = crate::gpu::run_cone_hybrid_with_model_cached(
+        &cone,
+        &mut wave_run,
+        &*jit,
+        Some(1.0),
+        &model,
+        false,
+        &cache,
+    )
+    .expect("wave run");
+    assert_eq!(wave_run.exit_rows("u"), expected, "GpuConeWave union must match CPU bit-for-bit (rep={rep:?})");
+}
+
+#[test]
+fn placement_tracker_seeds_from_cost_model_predictions_without_clobbering_ewma() {
+    let cache = crate::ukl_cone::UklConeCache::new();
+    let tr = cache.placement_tracker();
+    assert_eq!(tr.seeded_version(), 0);
+
+    // Seed from `PlacementModel::from_predictions` (simulating `rerail_accel::cost_model::predict_batch`):
+    // 65,536 units taking 1.31 ms CPU (20 ns/unit at load=1), 0.15 ms GPU wall (150 us dispatch), 42 us GPU host CPU.
+    let seeded = rerail_exec::pipeline::PlacementModel::from_predictions(0.00131072, 0.00025, 0.000042, 65_536.0, 1.0, 1);
+    assert!(cache.seed_placement_model(seeded, 1), "first non-zero version seeds tracker");
+    assert!(!cache.seed_placement_model(seeded, 1), "same version is a fast no-op");
+    assert_eq!(tr.seeded_version(), 1);
+
+    let snap = cache.placement_model(1);
+    assert!((snap.gpu_dispatch_us - seeded.gpu_dispatch_us).abs() < 0.01);
+    assert!((snap.host_cpu_dispatch_us - seeded.host_cpu_dispatch_us).abs() < 0.01);
+    assert!((snap.cpu_ns_per_unit - seeded.cpu_ns_per_unit).abs() < 0.01);
+    assert!((snap.gpu_ns_per_unit - seeded.gpu_ns_per_unit).abs() < 0.01);
+
+    // Once live EWMA samples arrive, a newer CostModel version updates dispatch latencies without erasing live rates.
+    tr.record_cpu(4_096, 4_096 * 30);
+    let after_ewma = cache.placement_model(1);
+    assert!((after_ewma.cpu_ns_per_unit - 30.0).abs() < 0.1);
+
+    let seeded_v2 = rerail_exec::pipeline::PlacementModel::from_predictions(0.00065536, 0.00012, 0.000025, 65_536.0, 1.0, 1);
+    assert!(cache.seed_placement_model(seeded_v2, 2), "newer version updates dispatch latencies");
+    let snap2 = cache.placement_model(1);
+    assert!((snap2.gpu_dispatch_us - seeded_v2.gpu_dispatch_us).abs() < 0.01);
+    assert!((snap2.host_cpu_dispatch_us - seeded_v2.host_cpu_dispatch_us).abs() < 0.01);
+    assert!((snap2.cpu_ns_per_unit - 30.0).abs() < 0.1, "live CPU EWMA sample must be preserved");
 }

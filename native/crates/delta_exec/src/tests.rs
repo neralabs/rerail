@@ -71,14 +71,14 @@ impl Fx {
     }
 
     /// L1's rows of `doc` as module `d`, by relation: its plain function over a tape port of the one document.
-    pub fn rows(&mut self, doc: &D, d: i64) -> Result<[Rows; 8], String> {
+    pub fn rows(&mut self, doc: &D, d: i64) -> Result<[Rows; crate::kform::RELATIONS.len()], String> {
         let mut t = Trace::new(&tape_shape())?.with_roll_up(RollUp::Never);
         let ht = push_layer(&self.ops, &mut self.dir, &mut t, &[(tape_row(d, d, 0, &doc.ids, &doc.syms), 1)])?;
         let atoms = Global { block: self.atoms.0, count: u64::from(self.atoms.count(&self.dir)) };
         let l1 = self.l1();
         let mut cx = Cx { ops: &self.ops, dir: &mut self.dir, blobs: &self.blobs };
         let rows = apply(&l1, &mut cx, &[(&t, Some(ht))], &[atoms])?;
-        Ok(rows.try_into().expect("eight relations"))
+        Ok(rows.try_into().expect("the K-form's relations"))
     }
 }
 
@@ -186,6 +186,45 @@ fn k0_pass_rows_by_hand() {
         assert_eq!(&got(i), w, "{}\n{dump}", RELATIONS[i].0);
     }
     assert!(got(7).is_empty(), "k_order is boot's, not the pass's");
+    assert!(got(8).is_empty(), "no join shape hint");
+}
+
+/// Join shape hints (decision 0137; *Priced Chain Orders*, P8) read into `k_shape`: a row a name each waits on, of the
+/// relation of the rule above (past the hints between). A hint above every rule, or of another form, is refused.
+#[test]
+fn k0_pass_reads_join_shape_hints() {
+    let mut fx = Fx::new();
+    let src = "p(x, z) :- e(x, y), f(y, z), g(x).\n\
+               .shape g bound y, z\n\
+               .shape f after g\n\
+               q(x) :- e(x, _).\n\
+               .shape e bound x\n";
+    let doc = fx.doc(src, "hints.rerail");
+    let rows = fx.rows(&doc, 7).expect("K0");
+    let s = |x: &str| fx.s(x);
+    let got: BTreeSet<Vec<i64>> = rows[8].iter().map(|r| r[..5].to_vec()).collect();
+    let want: BTreeSet<Vec<i64>> = [
+        [7, s("p"), s("g"), s("bound"), s("y")],
+        [7, s("p"), s("g"), s("bound"), s("z")],
+        [7, s("p"), s("f"), s("after"), s("g")],
+        [7, s("q"), s("e"), s("bound"), s("x")],
+    ]
+    .into_iter()
+    .map(|r| r.to_vec())
+    .collect();
+    assert_eq!(got, want);
+    assert_eq!(rows[8].iter().map(|r| r[5]).collect::<BTreeSet<_>>().len(), 3, "each hint its node");
+    for (src, why) in [
+        (".shape e bound x\np(x) :- e(x, _).\n", "follows no rule"),
+        ("p(x) :- e(x, _).\n.shape e near x\n", "is not `B after A`"),
+        ("p(x) :- e(x, y).\n.shape e after a, b\n", "is not `B after A`"),
+        ("p(x) :- e(x, _).\n.shape e bound\n", "is not `B after A`"),
+        ("p(x) :- e(x, _).\n.mode fast\n", "no clause (not K0)"),
+    ] {
+        let doc = fx.doc(src, "bad.rerail");
+        let e = fx.rows(&doc, 1).expect_err(src);
+        assert!(e.contains(why), "{src}: {e}");
+    }
 }
 
 /// K-form's rows stored as traces of their shapes (`kform::shape`): 32-bit columns but a number's value, each row read
@@ -293,17 +332,79 @@ fn HAND(s: &dyn Fn(&str) -> i64) -> [Rows; 7] {
     ]
 }
 
-/// The K0 pass refuses what is not K0: an aggregate, a disjunction.
+/// The K0 pass refuses what is not K0: an aggregate inside an aggregate's body, an aggregate compared by other than `=`,
+/// a `join`'s `by` and `sep`, a disjunction; each naming why.
 #[test]
-fn k0_pass_refuses_an_aggregate() {
+fn k0_pass_refuses_what_is_not_k0() {
     let mut fx = Fx::new();
-    let doc = fx.doc("n(c) :- c = count : { e(_, _) }.\n", "agg.rerail");
-    let e = fx.rows(&doc, 1).expect_err("an aggregate is not K0");
-    assert!(e.contains("not K0"), "{e}");
+    for (text, why) in [
+        ("n(c) :- c = count : { e(x, _), 0 = count : { f(x, _) } }.\n", "an aggregate inside an aggregate's body"),
+        ("n(x) :- e(x, _), count : { f(x, _) } > 1.\n", "an aggregate compared by other than `=`"),
+        ("n(x, s) :- e(x, _), s = join y by y sep \",\" : { f(x, y) }.\n", "an aggregate's `by` or `sep`"),
+    ] {
+        let doc = fx.doc(text, "agg.rerail");
+        let e = fx.rows(&doc, 1).expect_err(why);
+        assert!(e.contains(why) && e.contains("not K0"), "{text}: {e}");
+    }
     let doc = fx.doc("n(x) :- e(x, _) ; e(_, x).\n", "or.rerail");
     assert!(fx.rows(&doc, 1).is_err());
 }
 
+/// An aggregate compared by `=` is read as a step of `agg` (the *Incremental Primitives* page §11): named by its
+/// operator (`count` where it is implied), its value argument 0 and its result argument −1, on either side of `=`; its
+/// body's literals steps of the same rule keyed under it, `(k, 0)`, `(k, 1)`, … in the order written; no comparison.
+#[test]
+fn k0_pass_reads_an_aggregate() {
+    let mut fx = Fx::new();
+    let text = "n(x, c) :- e(x, _), c = count : { f(x, y), y > 2 }.\nm(x, v) :- e(x, _), min y : { f(x, y), !g(y) } = v.\n";
+    let doc = fx.doc(text, "agg.rerail");
+    let rows = fx.rows(&doc, 1).expect("an aggregate compared by `=` is K0");
+    let s = |x: &str| fx.s(x);
+    let var = |t: i64| rows[3].iter().find(|v| v[1] == t).map(|v| v[2]);
+    let aggs: Vec<&Vec<i64>> = rows[1].iter().filter(|r| r[4] == s("agg")).collect();
+    let mut ops: Vec<i64> = aggs.iter().map(|r| r[5]).collect();
+    ops.sort_unstable();
+    let mut want = vec![s("count"), s("min")];
+    want.sort_unstable();
+    assert_eq!(ops, want, "{aggs:?}");
+    for a in &aggs {
+        assert_eq!((a[2], a[3]), (1, -1), "the aggregate is the rule's step 1: {a:?}");
+        let args: std::collections::BTreeMap<i64, i64> = rows[2].iter().filter(|x| x[1] == a[1] && x[2] == 1 && x[3] == -1).map(|x| (x[4], x[5])).collect();
+        let (result, value) = if a[5] == s("count") { ("c", None) } else { ("v", Some(s("y"))) };
+        assert_eq!(var(args[&-1]), Some(s(result)), "{a:?}");
+        assert_eq!(args.get(&0).and_then(|&t| var(t)), value, "{a:?}");
+        // Its body: two literals at (1, 0) and (1, 1).
+        let body: Vec<(i64, i64)> = rows[1].iter().filter(|r| r[1] == a[1] && r[2] == 1 && r[3] >= 0).map(|r| (r[3], r[4])).collect();
+        let second = if a[5] == s("count") { s("cmp") } else { s("not") };
+        assert_eq!(body, vec![(0, s("atom")), (1, second)], "{a:?}");
+    }
+    assert!(rows[1].iter().all(|r| r[4] != s("cmp") || r[3] >= 0), "no comparison but the body's: {:?}", rows[1]);
+}
+
+
+/// A function's call is read as a step of its function (the *Incremental Primitives* page §9): `v = @add(x, y)` a step
+/// of `fn` named `add`, `v = x * y` one named `*`, each with its arguments 0 and 1 and its result `v` argument −1,
+/// and no comparison.
+#[test]
+fn k0_pass_reads_a_functions_call() {
+    let mut fx = Fx::new();
+    let doc = fx.doc("h(v) :- e(x, y), v = @add(x, y).\nh(v) :- e(x, y), v = x * y.\n", "fn.rerail");
+    let rows = fx.rows(&doc, 1).expect("a call is K0");
+    let s = |x: &str| fx.s(x);
+    let fun = s("fn");
+    let mut named: Vec<i64> = rows[1].iter().filter(|r| r[4] == fun).map(|r| r[5]).collect();
+    named.sort_unstable();
+    let mut want = vec![s("add"), s("*")];
+    want.sort_unstable();
+    assert_eq!(named, want);
+    assert!(rows[1].iter().all(|r| r[4] != s("cmp")), "no comparison: {:?}", rows[1]);
+    let var = |t: i64| rows[3].iter().find(|v| v[1] == t).map(|v| v[2]);
+    for st in rows[1].iter().filter(|r| r[4] == fun) {
+        let args: std::collections::BTreeMap<i64, i64> = rows[2].iter().filter(|a| a[1] == st[1] && a[2] == st[2] && a[3] == st[3]).map(|a| (a[4], a[5])).collect();
+        assert_eq!(args.keys().copied().collect::<Vec<_>>(), vec![-1, 0, 1], "{st:?}");
+        assert_eq!((var(args[&-1]), var(args[&0]), var(args[&1])), (Some(s("v")), Some(s("x")), Some(s("y"))), "{st:?}");
+    }
+}
 
 /// `bootstrap-l0.rerail` is K0: the pass reads every rule of it, and each writes a K-form relation.
 #[test]
@@ -314,7 +415,7 @@ fn l0_is_k0() {
     let heads: BTreeSet<String> = rows[0].iter().map(|r| fx.atoms.name(&fx.dir, r[2])).collect();
     let kform: BTreeSet<String> = RELATIONS.iter().map(|(n, _)| n.to_string()).collect();
     assert!(heads.is_subset(&kform), "{heads:?}");
-    assert_eq!(rows[0].len(), 14, "13 reader rules and k_order's");
+    assert_eq!(rows[0].len(), crate::L0_RULES, "38 reader rules (7 for a function's call, 18 for an aggregate) and k_order's");
 }
 
 /// A document gone is retracted from the rows L1 kept, read in its output traces where they lie: its old tape is not

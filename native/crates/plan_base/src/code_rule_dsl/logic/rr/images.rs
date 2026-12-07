@@ -25,6 +25,8 @@ const MAGIC: &[u8; 8] = b"RRIMAGES";
 const VERSION: u32 = 1;
 const HEADER: usize = 16;
 const ENTRY: usize = 48;
+/// Ceiling on shipped rule-image bundle size (512 MiB) to bound memory before leaking into `'static`.
+const MAX_BUNDLE_BYTES: u64 = 512 << 20;
 
 /// A bundle of images, mapped from its file (`open`).
 pub struct Bundle {
@@ -34,24 +36,44 @@ pub struct Bundle {
 
 impl Bundle {
     /// The bundle in `path`, checked: its header, and every entry inside the file. `None` when there is none, or it
-    /// is not a bundle of this version.
+    /// is not a bundle of this version. Validates completely before leaking into `'static`.
     pub fn open(path: &Path) -> Option<Bundle> {
-        let bytes = map(path)?;
-        if bytes.len() < HEADER || &bytes[..8] != MAGIC || u32::from_le_bytes(bytes[8..12].try_into().ok()?) != VERSION {
+        use std::io::Read;
+        let mut file = std::fs::File::open(path).ok()?;
+        let file_len_u64 = file.metadata().ok()?.len();
+        if file_len_u64 < HEADER as u64 || file_len_u64 > MAX_BUNDLE_BYTES {
             return None;
         }
-        let count = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
-        let bundle = Bundle { bytes, count };
-        if HEADER + count * ENTRY > bytes.len() {
+        let len = usize::try_from(file_len_u64).ok()?;
+        let mut hdr = [0u8; HEADER];
+        file.read_exact(&mut hdr).ok()?;
+        if &hdr[..8] != MAGIC || u32::from_le_bytes(hdr[8..12].try_into().ok()?) != VERSION {
             return None;
         }
-        for k in 0..count {
-            let (_, off, len) = bundle.entry(k);
-            if off.checked_add(len).is_none_or(|end| end > bytes.len()) || off % 16 != 0 {
-                return None;
+        let count = u32::from_le_bytes(hdr[12..16].try_into().ok()?) as usize;
+        let table_end = count.checked_mul(ENTRY).and_then(|n| HEADER.checked_add(n))?;
+        if table_end > len {
+            return None;
+        }
+        let mut owned = vec![0u128; len.div_ceil(16)].into_boxed_slice();
+        {
+            // SAFETY: `owned` holds at least `len` bytes, 16-byte aligned.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(owned.as_mut_ptr().cast::<u8>(), len) };
+            bytes[..HEADER].copy_from_slice(&hdr);
+            file.read_exact(&mut bytes[HEADER..]).ok()?;
+            for k in 0..count {
+                let e = &bytes[HEADER + k * ENTRY..HEADER + (k + 1) * ENTRY];
+                let off = usize::try_from(u64::from_le_bytes(e[32..40].try_into().ok()?)).ok()?;
+                let ilen = usize::try_from(u64::from_le_bytes(e[40..48].try_into().ok()?)).ok()?;
+                if off < table_end || off.checked_add(ilen).is_none_or(|end| end > len) || !off.is_multiple_of(16) {
+                    return None;
+                }
             }
         }
-        Some(bundle)
+        let leaked: &'static mut [u128] = Box::leak(owned);
+        // SAFETY: `leaked` holds at least `len` initialized bytes, never freed.
+        let bytes: &'static [u8] = unsafe { std::slice::from_raw_parts(leaked.as_ptr().cast::<u8>(), len) };
+        Some(Bundle { bytes, count })
     }
 
     fn entry(&self, k: usize) -> (&[u8], usize, usize) {
@@ -65,7 +87,7 @@ impl Bundle {
         let want = key.sha256_bytes()?;
         let (mut lo, mut hi) = (0, self.count);
         while lo < hi {
-            let mid = (lo + hi) / 2;
+            let mid = lo + (hi - lo) / 2;
             let (k, off, len) = self.entry(mid);
             match k.cmp(want.as_slice()) {
                 std::cmp::Ordering::Less => lo = mid + 1,
@@ -84,21 +106,6 @@ impl Bundle {
     pub fn is_empty(&self) -> bool {
         self.count == 0
     }
-}
-
-/// `path`'s bytes, read once for the process into a buffer at 16 bytes (its images are read in place at 16, decision
-/// 0464), never freed: the bundle is the engine's, as its code is. It is read, not mapped: it lies beside the engine's
-/// executable, in a folder that is the installer's (0755, often root's), which a mapped file's may not be
-/// (`rerail_blocks::mapped`). A load from the disk to its bytes, not a copy (decision 0353).
-fn map(path: &Path) -> Option<&'static [u8]> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len() as usize;
-    let buf: &'static mut [u128] = Box::leak(vec![0u128; len.div_ceil(16)].into_boxed_slice());
-    // SAFETY: `buf` holds at least `len` bytes, never freed, and borrowed here alone until it is returned.
-    let bytes = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), len) };
-    file.read_exact(bytes).ok()?;
-    Some(bytes)
 }
 
 /// An image in the shipped bundle's bytes, held as an image's bytes are (`program_image::SharedBytes`).
@@ -224,4 +231,35 @@ pub fn pack(dir: &Path, out: &Path) -> std::io::Result<usize> {
     std::fs::write(&tmp, [head, body].concat())?;
     std::fs::rename(&tmp, out)?;
     Ok(images.len())
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn bundle_open_rejects_bad_magic_and_oob_entry_without_leaking() {
+        let dir = std::env::temp_dir().join(format!("rerail-rrimages-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Bad magic rejected before allocation/leak.
+        let bad_magic = dir.join("bad.images");
+        std::fs::write(&bad_magic, b"NOTMAGIC\x01\x00\x00\x00\x00\x00\x00\x00").unwrap();
+        assert!(Bundle::open(&bad_magic).is_none());
+
+        // Entry pointing past EOF rejected cleanly.
+        let oob = dir.join("oob.images");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(MAGIC);
+        raw.extend_from_slice(&VERSION.to_le_bytes());
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&[0u8; 32]); // key
+        raw.extend_from_slice(&64u64.to_le_bytes()); // off
+        raw.extend_from_slice(&1024u64.to_le_bytes()); // len past EOF
+        std::fs::write(&oob, &raw).unwrap();
+        assert!(Bundle::open(&oob).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

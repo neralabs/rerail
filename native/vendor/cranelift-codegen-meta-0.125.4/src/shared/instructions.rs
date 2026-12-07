@@ -547,6 +547,315 @@ fn define_simd_lane_access(
 }
 
 #[inline(never)]
+fn define_accel(
+    ig: &mut InstructionGroupBuilder,
+    formats: &Formats,
+    imm: &Immediates,
+    _: &EntityRefs,
+) {
+    let i32_: &TypeVar = &ValueType::from(LaneType::from(types::Int::I32)).into();
+    let i64_: &TypeVar = &ValueType::from(LaneType::from(types::Int::I64)).into();
+    let I32x4 = &TypeVar::new(
+        "I32x4",
+        "A 128-bit vector register (holds a full streaming SVE Z-register inside SME2 streaming mode)",
+        TypeSetBuilder::new()
+            .ints(32..32)
+            .simd_lanes(4..4)
+            .includes_scalars(false)
+            .build(),
+    );
+
+    // ---- Apple AMX coprocessor instructions (rerail's patch) ----
+    ig.push(
+        Inst::new("amx_set", "Enable the Apple AMX coprocessor (`AMX_SET`).", &formats.nullary)
+            .other_side_effects(),
+    );
+    ig.push(
+        Inst::new("amx_clr", "Disable the Apple AMX coprocessor (`AMX_CLR`).", &formats.nullary)
+            .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "amx_op",
+            "Execute an Apple AMX operation `op` (0..=22) with 64-bit operand descriptor `x`.",
+            &formats.binary_imm8,
+        )
+        .operands_in(vec![
+            Operand::new("x", i64_),
+            Operand::new("op", &imm.uimm8),
+        ])
+        .can_load()
+        .can_store()
+        .other_side_effects(),
+    );
+
+    // ---- ARM64 SME2 streaming SVE & ZA matrix instructions (rerail's patch) ----
+    ig.push(
+        Inst::new(
+            "sme_smstart",
+            "Enter SME2 streaming mode (`mode`: 0 = sm+za, 1 = sm, 2 = za). Clobbers v0..v31.",
+            &formats.unary_imm,
+        )
+        .operands_in(vec![Operand::new("mode", &imm.imm64)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_smstop",
+            "Exit SME2 streaming mode (`mode`: 0 = sm+za, 1 = sm, 2 = za). Clobbers v0..v31.",
+            &formats.unary_imm,
+        )
+        .operands_in(vec![Operand::new("mode", &imm.imm64)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_zero_za",
+            "Zero ZA tile slices selected by 8-bit `mask` (`0xff` zeroes all ZA).",
+            &formats.unary_imm,
+        )
+        .operands_in(vec![Operand::new("mask", &imm.imm64)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_rdsvl",
+            "Read streaming vector length in bytes (`rdsvl xd, #1`).",
+            &formats.nullary,
+        )
+        .operands_out(vec![Operand::new("svl", i64_)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_ptrue_s",
+            "Set predicate `p0.s` to all-true (`ptrue p0.s, all`).",
+            &formats.nullary,
+        )
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_whilelt_s",
+            "Set predicate `p0.s` from `whilelt p0.s, rn, rm`.",
+            &formats.binary,
+        )
+        .operands_in(vec![Operand::new("rn", i64_), Operand::new("rm", i64_)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_ld1w",
+            "Streaming predicated load of 32-bit lanes (`ld1w {zt.s}, p0/z, [addr]`).",
+            &formats.unary,
+        )
+        .operands_in(vec![Operand::new("addr", i64_)])
+        .operands_out(vec![Operand::new("zt", I32x4)])
+        .can_load()
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_st1w",
+            "Streaming predicated store of 32-bit lanes (`st1w {zt.s}, p0, [addr]`).",
+            &formats.binary,
+        )
+        .operands_in(vec![Operand::new("addr", i64_), Operand::new("zt", I32x4)])
+        .can_store()
+        .other_side_effects(),
+    );
+    for (name, doc) in [
+        ("sme_fmopa_za32", "FP32 outer product accumulate into `za{tile}.s` (`fmopa za{t}.s, p0/m, p0/m, zn.s, zm.s`)."),
+        ("sme_smopa_za32", "Signed int8->int32 widening 4-way outer product accumulate into `za{tile}.s` (`smopa`)."),
+        ("sme_bmopa_za32", "Binary XNOR-popcnt outer product accumulate into `za{tile}.s` (`bmopa`)."),
+    ] {
+        ig.push(
+            Inst::new(name, doc, &formats.ternary_imm8)
+                .operands_in(vec![
+                    Operand::new("zn", I32x4),
+                    Operand::new("zm", I32x4),
+                    Operand::new("tile", &imm.uimm8),
+                ])
+                .other_side_effects(),
+        );
+    }
+    ig.push(
+        Inst::new(
+            "sme_read_za32_h",
+            "Read horizontal slice `row` of `za{tile}.s` into a streaming Z register (`mova zd.s, p0/m, za{t}h.s[w12, #0]`).",
+            &formats.binary_imm8,
+        )
+        .operands_in(vec![
+            Operand::new("row", i32_),
+            Operand::new("tile", &imm.uimm8),
+        ])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_write_za32_h",
+            "Write a streaming Z register into horizontal slice `row` of `za{tile}.s` (`mova za{t}h.s[w12, #0], p0/m, zn.s`).",
+            &formats.ternary_imm8,
+        )
+        .operands_in(vec![
+            Operand::new("row", i32_),
+            Operand::new("zn", I32x4),
+            Operand::new("tile", &imm.uimm8),
+        ])
+        .other_side_effects(),
+    );
+    for (name, doc) in [
+        ("sme_add_z32", "Streaming 32-bit integer vector add (`add zd.s, zn.s, zm.s`)."),
+        ("sme_sub_z32", "Streaming 32-bit integer vector sub (`sub zd.s, zn.s, zm.s`)."),
+        ("sme_mul_z32", "Streaming 32-bit integer vector multiply (`mul zd.s, zn.s, zm.s`)."),
+        ("sme_and_z", "Streaming bitwise AND (`and zd.d, zn.d, zm.d`)."),
+        ("sme_orr_z", "Streaming bitwise OR (`orr zd.d, zn.d, zm.d`)."),
+        ("sme_eor_z", "Streaming bitwise XOR (`eor zd.d, zn.d, zm.d`)."),
+        ("sme_fadd_z32", "Streaming 32-bit float vector add (`fadd zd.s, zn.s, zm.s`)."),
+        ("sme_fsub_z32", "Streaming 32-bit float vector sub (`fsub zd.s, zn.s, zm.s`)."),
+        ("sme_fmul_z32", "Streaming 32-bit float vector multiply (`fmul zd.s, zn.s, zm.s`)."),
+    ] {
+        ig.push(
+            Inst::new(name, doc, &formats.binary)
+                .operands_in(vec![Operand::new("zn", I32x4), Operand::new("zm", I32x4)])
+                .operands_out(vec![Operand::new("zd", I32x4)])
+                .other_side_effects(),
+        );
+    }
+    ig.push(
+        Inst::new(
+            "sme_cnt_z32",
+            "Streaming 32-bit lane population count (`cnt zd.s, p0/m, zn.s`).",
+            &formats.unary,
+        )
+        .operands_in(vec![Operand::new("zn", I32x4)])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_dup_z32",
+            "Streaming 32-bit broadcast from GPR (`dup zd.s, wn`).",
+            &formats.unary,
+        )
+        .operands_in(vec![Operand::new("rn", i32_)])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_cmp_z32",
+            "Streaming 32-bit lane compare into all-0s/all-1s Z-vector mask (`cmp*/fcm*` -> `p1` -> `mov`).",
+            &formats.ternary_imm8,
+        )
+        .operands_in(vec![
+            Operand::new("zn", I32x4),
+            Operand::new("zm", I32x4),
+            Operand::new("cc", &imm.uimm8),
+        ])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_sel_z32",
+            "Streaming 32-bit lane select (`cmpne p1.s, p0/z, zc.s, #0; sel zd.s, p1, za.s, zb.s`).",
+            &formats.ternary,
+        )
+        .operands_in(vec![
+            Operand::new("zc", I32x4),
+            Operand::new("za", I32x4),
+            Operand::new("zb", I32x4),
+        ])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_any_z32",
+            "Streaming 32-bit horizontal any-nonzero test (`cmpne p1` + `ptest p0, p1.b` + `cset`).",
+            &formats.unary,
+        )
+        .operands_in(vec![Operand::new("zc", I32x4)])
+        .operands_out(vec![Operand::new("xd", i64_)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_ld1w_m",
+            "Streaming predicated load of 32-bit lanes under Z-vector mask (`cmpne p1` + `ld1w {zt.s}, p1/z, [addr]`).",
+            &formats.binary,
+        )
+        .operands_in(vec![Operand::new("addr", i64_), Operand::new("zmask", I32x4)])
+        .operands_out(vec![Operand::new("zt", I32x4)])
+        .can_load()
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_st1w_m",
+            "Streaming predicated store of 32-bit lanes under Z-vector mask (`cmpne p1` + `st1w {zt.s}, p1, [addr]`).",
+            &formats.ternary,
+        )
+        .operands_in(vec![
+            Operand::new("addr", i64_),
+            Operand::new("zt", I32x4),
+            Operand::new("zmask", I32x4),
+        ])
+        .can_store()
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_un_z32",
+            "Streaming 32-bit unary op (`0=not`, `1=neg`, `2=fneg` under `p0/m`).",
+            &formats.binary_imm8,
+        )
+        .operands_in(vec![Operand::new("zn", I32x4), Operand::new("op", &imm.uimm8)])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_bin_m_z32",
+            "Streaming 32-bit binary op (`0..5=smin/smax/umin/umax/fminnm/fmaxnm`, `6..8=lsl/lsr/asr`, `9=bic`).",
+            &formats.ternary_imm8,
+        )
+        .operands_in(vec![
+            Operand::new("za", I32x4),
+            Operand::new("zm", I32x4),
+            Operand::new("op", &imm.uimm8),
+        ])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "sme_fmla_z32",
+            "Streaming 32-bit float FMA (`fmla zd.s, p0/m, zn.s, zm.s`).",
+            &formats.ternary,
+        )
+        .operands_in(vec![
+            Operand::new("zacc", I32x4),
+            Operand::new("zn", I32x4),
+            Operand::new("zm", I32x4),
+        ])
+        .operands_out(vec![Operand::new("zd", I32x4)])
+        .other_side_effects(),
+    );
+    ig.push(
+        Inst::new(
+            "prefetch",
+            "Non-faulting L1 read prefetch (`prefetcht0 [addr]` on x64, `prfm pldl1keep, [addr]` on AArch64).",
+            &formats.unary,
+        )
+        .operands_in(vec![Operand::new("addr", i64_)])
+        .other_side_effects(),
+    );
+}
+
+#[inline(never)]
 fn define_simd_arithmetic(
     ig: &mut InstructionGroupBuilder,
     formats: &Formats,
@@ -712,6 +1021,7 @@ pub(crate) fn define(
     define_control_flow(&mut ig, formats, imm, entities);
     define_simd_lane_access(&mut ig, formats, imm, entities);
     define_simd_arithmetic(&mut ig, formats, imm, entities);
+    define_accel(&mut ig, formats, imm, entities);
 
     // Operand kind shorthands.
     let i8: &TypeVar = &ValueType::from(LaneType::from(types::Int::I8)).into();

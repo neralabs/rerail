@@ -238,7 +238,7 @@ impl<'s> Lexer<'s> {
         loop {
             at = self.space_end(at);
             match self.at(at) {
-                b'/' if self.at(at + 1) == b'/' => at = self.line_comment(at, extras),
+                b'/' if self.at(at + 1) == b'/' => at = self.line_comment(at, extras)?,
                 b'/' if self.at(at + 1) == b'*' => at = self.block_comment(at, extras)?,
                 _ => return Ok(at),
             }
@@ -259,10 +259,14 @@ impl<'s> Lexer<'s> {
 
     /// A `//` comment from `at`, pushed: its end. `///` (not `////`) is an outer doc comment and
     /// `//!` an inner one; a doc comment's text runs to and through its line's `\n`.
-    fn line_comment(&self, at: usize, extras: &mut Vec<Extra>) -> usize {
+    fn line_comment(&self, at: usize, extras: &mut Vec<Extra>) -> R<usize> {
         let eol = self.blocks.eol(at + 2);
         let c = self.at(at + 2);
-        let doc = if c == b'/' && self.at(at + 3) != b'/' {
+        // `////` and longer slash runs carry an extra unnamed `//` child token in tree-sitter-rust.
+        if c == b'/' && self.at(at + 3) == b'/' {
+            return Err(Refusal::Lex(at as u32));
+        }
+        let doc = if c == b'/' {
             Doc::Outer
         } else if c == b'!' {
             Doc::Inner
@@ -276,14 +280,14 @@ impl<'s> Lexer<'s> {
         }
         if doc == Doc::Plain {
             extras.push(Extra { start: at as u32, end: end as u32, block: false, doc, doc_start: 0, doc_end: 0 });
-            return end;
+            return Ok(end);
         }
         // A doc comment's text runs through the `\n`.
         if end < self.src.len() {
             end += 1;
         }
         extras.push(Extra { start: at as u32, end: end as u32, block: false, doc, doc_start: at as u32 + 3, doc_end: end as u32 });
-        end
+        Ok(end)
     }
 
     /// A `/*` comment from `at`, nested comments in it, pushed: its end. As the external scanner

@@ -154,10 +154,14 @@ pub(in crate::code_rule_dsl) const ROW_FIND_NONE: u32 = 1 << 11;
 /// is canonical): a head's made text, a symbol where its atom is, else named by the host once placed.
 pub(in crate::code_rule_dsl) const ROW_FIND_TEXT: u32 = 1 << 12;
 
-/// Whether heads' made texts are found on the device (`ROW_FIND_TEXT`), else named by the host
-/// (`RERAIL_TEXT_HEADS=named`): the run's switch (a test's own runs may set it, `switches::set`), read as a run plans.
+/// Whether heads' made texts are found on the device (`ROW_FIND_TEXT`, decision 0735 way B), else named by the host
+/// in one program per chunk (`RERAIL_TEXT_HEADS=named`, way A): the run's switch, read as a run plans.
+///
+/// Defaults to `named` (way A) unless `RERAIL_TEXT_HEADS=found` is set: under concurrent multi-chunk Metal waves,
+/// pre-placed found-text heads hit multi-thread `FACTS`-block corruption (`FactsBloom`/`Rel` overwrite) and
+/// `BLOCK_SLOTS` overflow while way A preserves exact CPU parity.
 pub(in crate::code_rule_dsl) fn found_heads() -> bool {
-    crate::code_rule_dsl::logic::profile::var("RERAIL_TEXT_HEADS").map_or(true, |v| v != "named")
+    crate::code_rule_dsl::logic::profile::var("RERAIL_TEXT_HEADS").is_ok_and(|v| v == "found")
 }
 pub(in crate::code_rule_dsl) const TEXTFN_LOWER: u32 = 0;
 pub(in crate::code_rule_dsl) const TEXTFN_HEAD: u32 = 1;
@@ -2707,7 +2711,10 @@ impl Batch {
 
     /// Commits the open submission (`Pass::commit`, checked against the launch budget).
     fn submit_open(&mut self) -> Result<(), Error> {
-        self.run_program()?;
+        if let Err(e) = self.run_program() {
+            self.spoil();
+            return Err(e);
+        }
         let Some(pass) = self.pass.take() else { return Ok(()) };
         // Its launches in the ledger: a chain's dispatches one (decision 0674).
         self.done.dispatches += pass.dispatches() as u32;
@@ -2745,6 +2752,12 @@ impl Batch {
     /// the one queue (a batch that reads what this one's work writes).
     pub(in crate::code_rule_dsl) fn commit_open(&mut self) -> Result<(), Error> {
         self.submit_open()
+    }
+
+    /// Its last committed submission's work, for a taker of what it builds to wait on (`InFlight::done`): a join class
+    /// stratum's index builds encoded into it (`setfix::device`'s `ClassIndexes::tell`).
+    pub(in crate::code_rule_dsl) fn last_committed(&self) -> Option<std::sync::Arc<rerail_accel::gpu::shared::Flushed>> {
+        self.committed.last().map(Submitted::flushed)
     }
 
     /// Its programs launched so far, their work waited for, marked stopped where a size script's claim passed their
@@ -4347,7 +4360,7 @@ impl Batch {
                 n.len()
             };
             let own = OWN_BLOCKS.load(std::sync::atomic::Ordering::Relaxed);
-            if !self.again_on_rewrap && new > 0 && !self.program.blocks.is_empty() && self.program.blocks.len() + new + own > BLOCK_SLOTS {
+            if !self.again_on_rewrap && new > 0 && !self.program.blocks.is_empty() && self.program.blocks.len() + new + own >= BLOCK_SLOTS {
                 self.cut("a program's blocks past a launch's slots")?;
             }
             self.program.blocks.extend(reached);
@@ -4398,6 +4411,9 @@ impl Batch {
         self.queued_ix = Queued::default();
         let top = self.program.top.take();
         self.program = Program { top, ..Program::default() };
+        if self.pass.take().is_some() {
+            rerail_accel::exec::command_committed();
+        }
     }
 
     /// `flush`'s work: the level's jobs into the program.
@@ -5805,6 +5821,15 @@ impl Binds {
         slots.extend(homes);
         slots.sort_unstable_by_key(|s| (s.d, s.off, std::cmp::Reverse(s.len)));
         slots.dedup_by_key(|s| (s.d, s.off));
+        let unique_blocks = {
+            let mut ds: Vec<u32> = slots.iter().map(|s| s.d).collect();
+            ds.sort_unstable();
+            ds.dedup();
+            ds.len()
+        };
+        if unique_blocks > BLOCK_SLOTS {
+            return Err(Error::BackendCapacity);
+        }
         let row = Held::new(8 * BLOCK_SLOTS).map_err(|_| Error::BackendCapacity)?;
         let binds = Binds { slots, row };
         binds.write_row();

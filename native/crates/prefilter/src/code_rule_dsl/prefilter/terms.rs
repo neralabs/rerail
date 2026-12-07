@@ -107,26 +107,18 @@ pub fn rows(
     Ok(out)
 }
 
-/// A posting segment's preorders (varint deltas from 0), appended to `nodes`.
+/// A posting segment's preorders (varint deltas from 0), appended to `nodes` via SIMD fast-path (`E15`).
 fn decode(bytes: &[u8], nodes: &mut Vec<u32>) -> rusqlite::Result<()> {
-    let invalid = || rusqlite::Error::UserFunctionError("invalid posting".into());
-    let (mut at, mut pre) = (0, 0_u32);
-    while at < bytes.len() {
-        let (mut delta, mut shift) = (0_u32, 0);
-        loop {
-            let byte = *bytes.get(at).ok_or_else(invalid)?;
-            at += 1;
-            if shift == 28 && byte > 15 {
-                return Err(invalid());
-            }
-            delta |= u32::from(byte & 127) << shift;
-            if byte & 128 == 0 {
-                break;
-            }
-            shift += 7;
+    let start = nodes.len();
+    nodes.resize(start + bytes.len(), 0);
+    match rerail_ukl_lanes::wide_ops::decode_varint_deltas_u32(bytes, &mut nodes[start..], None) {
+        Ok(n) => {
+            nodes.truncate(start + n);
+            Ok(())
         }
-        pre = pre.checked_add(delta).ok_or_else(invalid)?;
-        nodes.push(pre);
+        Err(()) => {
+            nodes.truncate(start);
+            Err(rusqlite::Error::UserFunctionError("invalid posting".into()))
+        }
     }
-    Ok(())
 }

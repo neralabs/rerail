@@ -40,7 +40,7 @@ UKL_INLINE uint32_t UKL_LZ4_NAME(ukl_lz4_decode_sg)(UKL_GLOBAL const uint8_t* s,
         uint32_t lit = tok >> 4;
         if (lit == 15u && !ukl_lz4_length(s, &ip, len, &lit))
             return UKL_NONE;
-        if (ip + lit > len || op + lit > cap)
+        if (lit > len - ip || lit > cap - op)
             return UKL_NONE;
         UKL_LZ4_NAME(ukl_sg_copy_out)(out, op, s + ip, lit, lane);
         ip += lit;
@@ -48,16 +48,16 @@ UKL_INLINE uint32_t UKL_LZ4_NAME(ukl_lz4_decode_sg)(UKL_GLOBAL const uint8_t* s,
         // The last sequence is literals alone, and ends the block.
         if (ip == len)
             return op;
-        if (ip + 2u > len)
+        if (len - ip < 2u)
             return UKL_NONE;
         uint32_t dist = (uint32_t)s[ip] | ((uint32_t)s[ip + 1u] << 8);
         ip += 2u;
         uint32_t ml = tok & 15u;
         if (ml == 15u && !ukl_lz4_length(s, &ip, len, &ml))
             return UKL_NONE;
-        ml += 4u;
-        if (dist == 0u || dist > op || op + ml > cap)
+        if (dist == 0u || dist > op || cap - op < 4u || ml > cap - op - 4u)
             return UKL_NONE;
+        ml += 4u;
         ukl_sg_barrier();
         UKL_LZ4_NAME(ukl_sg_copy_back)(out, op, dist, ml, lane);
         op += ml;

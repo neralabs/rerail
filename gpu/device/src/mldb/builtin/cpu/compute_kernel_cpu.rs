@@ -26,7 +26,7 @@
 use crate::compute_kernel::*;
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 
 /// The defines a CPU compile takes from the environment: `RERAIL_CPU_SIMD_WIDTH` (SIMD groups of another width, a
@@ -281,6 +281,11 @@ pub trait CpuInterpreter: Send + Sync {
     /// A launch of `kernel` over `grid` groups of `block` threads: each argument's words (a buffer's address, an
     /// `ARGS` row's bytes, a threadgroup row's offset in the `shared` bytes past the kernel's own).
     fn launch(&self, kernel: &str, params: &[Vec<u64>], grid: [u32; 3], block: [u32; 3], shared: u64) -> Result<(), String>;
+    /// Zero-allocation variant of `launch`, borrowing each argument's words.
+    fn launch_refs(&self, kernel: &str, params: &[&[u64]], grid: [u32; 3], block: [u32; 3], shared: u64) -> Result<(), String> {
+        let owned: Vec<Vec<u64>> = params.iter().map(|p| p.to_vec()).collect();
+        self.launch(kernel, &owned, grid, block, shared)
+    }
 }
 
 unsafe impl Send for CpuComputeFunctionLibrary {}
@@ -331,13 +336,16 @@ impl CpuComputeFunctionLibrary {
         let lib = match crate::store::path("cpu", &k, LIB_EXTENSION) {
             Some(p) => p,
             None => {
+                #[cfg(unix)]
+                let dir = std::env::temp_dir().join(format!("rerail-ukl-cpu-{}", unsafe { libc::geteuid() }));
+                #[cfg(not(unix))]
                 let dir = std::env::temp_dir().join("rerail-ukl-cpu");
-                std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                crate::store::ensure_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 dir.join(format!("{k}.{LIB_EXTENSION}"))
             }
         };
         let dir = lib.parent().expect("a library's directory").to_path_buf();
-        let kept = lib.exists();
+        let kept = crate::store::is_safe_cached_file(&lib);
         if kept {
             match open_library(&lib) {
                 Ok(opened) => {
@@ -570,8 +578,8 @@ impl CpuComputeFunction {
     }
 }
 
-/// An operation of a queue, run on its root's thread.
-type Op = Box<dyn FnOnce(&mut Worker) -> Result<(), String> + Send>;
+/// An operation of a queue, run inline when no async wait is pending or on its root's thread.
+type Op = Box<dyn FnOnce(&Mutex<Worker>) -> Result<(), String> + Send>;
 
 /// Work a flush handed over, and where its completion goes.
 struct Batch {
@@ -609,49 +617,63 @@ impl Worker {
     }
 }
 
-/// What a queue's work goes to (`metal::CommandQueue`): a thread that runs the work its queues flush, in order.
+/// What a queue's work goes to (`metal::CommandQueue`): a thread that runs the work its queues flush, in order,
+/// plus a shared worker lock so synchronous flushes with no prior async work in flight run inline without thread-hop latency.
 #[derive(Clone)]
 pub struct CpuQueueRoot(Root);
 
 #[derive(Clone)]
 enum Root {
-    Thread(Arc<Mutex<mpsc::Sender<Batch>>>),
+    Thread {
+        tx: Arc<Mutex<mpsc::Sender<Batch>>>,
+        worker: Arc<Mutex<Worker>>,
+        in_flight: Arc<AtomicUsize>,
+    },
 }
 
 impl Worker {
     fn new() -> Worker {
         Worker { stacks: None, page: crate::os::page_bytes(), sched: vec![0; SCHED_BYTES / 8] }
     }
+}
 
-    /// The ops of a batch in order, the first error stopping them, and the seconds they took.
-    fn run(&mut self, ops: Vec<Op>) -> (Result<(), String>, f64) {
-        let t = std::time::Instant::now();
-        let mut r = Ok(());
-        for op in ops {
-            if r.is_ok() {
-                r = op(self);
-            }
+/// The ops of a batch in order, the first error stopping them, and the seconds they took. An op that panics is
+/// the batch's error: the thread goes on, and whoever waits for the batch is told (not left waiting).
+fn run_ops(worker: &Mutex<Worker>, ops: Vec<Op>) -> (Result<(), String>, f64) {
+    let t = std::time::Instant::now();
+    let mut r = Ok(());
+    for op in ops {
+        if r.is_ok() {
+            r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(worker))).unwrap_or_else(|p| {
+                let what = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()));
+                Err(format!("the CPU queue's work panicked: {}", what.unwrap_or_default()))
+            });
         }
-        (r, t.elapsed().as_secs_f64())
     }
+    (r, t.elapsed().as_secs_f64())
 }
 
 impl CpuQueueRoot {
     pub fn new(_device: CpuDevice) -> CpuQueueRoot {
         let (tx, rx) = mpsc::channel::<Batch>();
+        let worker = Arc::new(Mutex::new(Worker::new()));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let w_bg = worker.clone();
+        let inf_bg = in_flight.clone();
         std::thread::Builder::new()
             .name("rerail-cpu-queue".into())
             .stack_size(8 << 20)
             .spawn(move || {
-                let mut w = Worker::new();
                 for b in rx {
                     let _run = b.run.map(|r| rerail_context::enter(Some(r)));
-                    *b.done.result.lock().unwrap() = Some(w.run(b.ops));
+                    let res = run_ops(&w_bg, b.ops);
+                    *b.done.result.lock().unwrap() = Some(res);
+                    inf_bg.fetch_sub(1, Ordering::Release);
                     b.done.cv.notify_all();
                 }
             })
             .expect("the CPU queue's thread");
-        CpuQueueRoot(Root::Thread(Arc::new(Mutex::new(tx))))
+        CpuQueueRoot(Root::Thread { tx: Arc::new(Mutex::new(tx)), worker, in_flight })
     }
 }
 
@@ -664,11 +686,36 @@ pub struct CpuComputeQueue {
     /// run, as Metal's `useResource` holds for its encoder's life. A span of residency is a submission (`flushes`).
     resident: RefCell<Vec<CpuBuffer>>,
     flushes: std::cell::Cell<u64>,
+    /// True if any queued op waits on a `CpuSharedEvent` (must run on the background queue thread so the caller can signal it).
+    has_wait: std::cell::Cell<bool>,
+    /// Wall seconds accumulated by zero-alloc direct synchronous `Run::Host` launches before `flush()`.
+    inline_secs: std::cell::Cell<f64>,
+    /// First error returned by a direct synchronous `Run::Host` launch before `flush()`.
+    inline_err: RefCell<Option<String>>,
 }
 
 impl CpuComputeQueue {
     pub fn new(root: &CpuQueueRoot) -> Self {
-        CpuComputeQueue { root: root.clone(), ops: Default::default(), resident: Default::default(), flushes: Default::default() }
+        CpuComputeQueue {
+            root: root.clone(),
+            ops: Default::default(),
+            resident: Default::default(),
+            flushes: Default::default(),
+            has_wait: std::cell::Cell::new(false),
+            inline_secs: std::cell::Cell::new(0.0),
+            inline_err: Default::default(),
+        }
+    }
+
+    /// Whether a `Run::Host` launch may execute directly and synchronously inside `launch_of` with zero heap
+    /// allocation: no prior ops queued, no event waits pending, and no async batch in flight on the root queue.
+    fn can_run_direct(&self) -> bool {
+        if self.has_wait.get() || !self.ops.borrow().is_empty() {
+            return false;
+        }
+        match &self.root.0 {
+            Root::Thread { in_flight, .. } => in_flight.load(Ordering::Acquire) == 0,
+        }
     }
 
     /// Its submissions so far: a buffer made resident stays resident for every launch of the work until the next
@@ -678,10 +725,19 @@ impl CpuComputeQueue {
     }
 
     pub fn new_bind_context<'a>(&'a self, function: &'a CpuComputeFunction) -> CpuBindContext<'a> {
-        CpuBindContext { queue: self, function, params: vec![Vec::new(); function.param_sizes.len()], shared: 0, keep: Vec::new() }
+        let direct = matches!(function.entry, Run::Host(_) | Run::Interpreted(_)) && self.can_run_direct();
+        CpuBindContext {
+            queue: self,
+            function,
+            params: ParamSlots::new(function.param_sizes.len()),
+            local_args: Vec::new(),
+            shared: 0,
+            keep: Vec::new(),
+            direct,
+        }
     }
 
-    fn push(&self, op: impl FnOnce(&mut Worker) -> Result<(), String> + Send + 'static) {
+    fn push(&self, op: impl FnOnce(&Mutex<Worker>) -> Result<(), String> + Send + 'static) {
         self.ops.borrow_mut().push(Box::new(op));
     }
 
@@ -716,6 +772,7 @@ impl CpuComputeQueue {
 
     /// Holds the root's later work until the host signals `event` with `value` or more (Metal's `encodeWaitForEvent`).
     pub fn wait_for_event(&self, event: &CpuSharedEvent, value: u64) {
+        self.has_wait.set(true);
         let event = event.clone();
         self.push(move |_| {
             event.wait_for(value);
@@ -727,12 +784,24 @@ impl CpuComputeQueue {
     /// order, each done before the next.
     pub fn memory_barrier(&self) {}
 
-    /// The work so far, handed to the root's thread; its event.
+    /// The work so far, run inline when no async work is in flight and no event wait is queued, else handed to the
+    /// root's thread in FIFO order; its event.
     pub fn flush(&mut self) -> CpuComputeEvent {
-        let done = Arc::new(Done::default());
         let mut ops = std::mem::take(&mut *self.ops.borrow_mut());
+        let has_wait = self.has_wait.replace(false);
+        let inline_secs = self.inline_secs.replace(0.0);
+        let inline_err = self.inline_err.borrow_mut().take();
         // The submission's resident buffers, kept until its last work has run.
         let resident = std::mem::take(&mut *self.resident.borrow_mut());
+        if ops.is_empty() && !has_wait {
+            drop(resident);
+            self.flushes.set(self.flushes.get() + 1);
+            let res = match inline_err {
+                Some(e) => Err(e),
+                None => Ok(()),
+            };
+            return CpuComputeEvent { done: EventState::Inline(res, inline_secs) };
+        }
         if !resident.is_empty() {
             ops.push(Box::new(move |_| {
                 drop(resident);
@@ -741,13 +810,22 @@ impl CpuComputeQueue {
         }
         self.flushes.set(self.flushes.get() + 1);
         match &self.root.0 {
-            Root::Thread(tx) => {
+            Root::Thread { tx, worker, in_flight } => {
+                if !has_wait && in_flight.load(Ordering::Acquire) == 0 {
+                    if let Some(e) = inline_err {
+                        return CpuComputeEvent { done: EventState::Inline(Err(e), inline_secs) };
+                    }
+                    let (res, secs) = run_ops(worker, ops);
+                    return CpuComputeEvent { done: EventState::Inline(res, inline_secs + secs) };
+                }
+                let done = Arc::new(Done::default());
                 // The flusher's run, where it holds one (a run's thread, or a test's): never a read outside any run.
                 let run = rerail_context::starter_object().and_then(|_| rerail_context::job_run());
-                tx.lock().unwrap().send(Batch { ops, done: done.clone(), run }).expect("the CPU queue's thread is gone")
+                in_flight.fetch_add(1, Ordering::AcqRel);
+                tx.lock().unwrap().send(Batch { ops, done: done.clone(), run }).expect("the CPU queue's thread is gone");
+                CpuComputeEvent { done: EventState::Async(done) }
             }
         }
-        CpuComputeEvent { done }
     }
 
     pub fn finish(mut self) -> Result<(), String> {
@@ -755,30 +833,49 @@ impl CpuComputeQueue {
     }
 }
 
+enum EventState {
+    Inline(Result<(), String>, f64),
+    Async(Arc<Done>),
+}
+
 /// The work a queue flushed (`MetalComputeEvent`).
 pub struct CpuComputeEvent {
-    done: Arc<Done>,
+    done: EventState,
 }
 
 impl CpuComputeEvent {
     /// Waits for the work to complete; its first error, if it had one.
     pub fn await_(&self) -> Result<(), String> {
-        let mut g = self.done.result.lock().unwrap();
-        while g.is_none() {
-            g = self.done.cv.wait(g).unwrap();
+        match &self.done {
+            EventState::Inline(r, s) => {
+                CPU_NANOS.fetch_add((*s * 1e9) as u64, Ordering::Relaxed);
+                r.clone()
+            }
+            EventState::Async(done) => {
+                let mut g = done.result.lock().unwrap();
+                while g.is_none() {
+                    g = done.cv.wait(g).unwrap();
+                }
+                let (r, s) = g.as_ref().unwrap();
+                CPU_NANOS.fetch_add((s * 1e9) as u64, Ordering::Relaxed);
+                r.clone()
+            }
         }
-        let (r, s) = g.as_ref().unwrap();
-        CPU_NANOS.fetch_add((s * 1e9) as u64, Ordering::Relaxed);
-        r.clone()
     }
 
     pub fn is_complete(&self) -> bool {
-        self.done.result.lock().unwrap().is_some()
+        match &self.done {
+            EventState::Inline(..) => true,
+            EventState::Async(done) => done.result.lock().unwrap().is_some(),
+        }
     }
 
     /// The seconds the work took on the root's thread (the work must have completed).
     pub fn gpu_seconds(&self) -> f64 {
-        self.done.result.lock().unwrap().as_ref().map_or(0.0, |(_, s)| *s)
+        match &self.done {
+            EventState::Inline(_, s) => *s,
+            EventState::Async(done) => done.result.lock().unwrap().as_ref().map_or(0.0, |(_, s)| *s),
+        }
     }
 }
 
@@ -793,62 +890,292 @@ enum Grid {
 /// binds (kept until it has run).
 /// The groups a Rust launch has at least for the pool's threads to run them (`Run::Host`), and the groups a task of
 /// theirs takes at least.
-const POOL_GROUPS: u64 = 32;
+const POOL_GROUPS: u64 = 64;
 const POOL_TASK_GROUPS: u64 = 4;
 
-/// Runs `f` over ranges of `0..n` (in chunks of at least `grain`) across the shared CPU pool (`rerail_context::cores_map`)
-/// when inside a run; outside any run (standalone tests), runs inline to keep decision 0442's invariant.
+/// Runs `f` over ranges of `0..n` (in chunks of at least `grain`) across the shared CPU pool (`rerail_context::cores_map`):
+/// already on the pool it splits immediately (~5 us); outside a pool it enters `on_cores` only when `n >= POOL_GROUPS`
+/// (or inside a run) so small standalone batches avoid pool wakeup overhead.
 pub fn cores_map(n: usize, grain: usize, f: &(dyn Fn(std::ops::Range<usize>) + Sync)) {
-    if rerail_context::shared_object().is_some() || rerail_context::on_engine_pool() {
+    if rerail_context::on_engine_pool() {
         rerail_context::cores_map(n, grain, 0, f);
+    } else if rerail_context::shared_object().is_some() || n >= POOL_GROUPS as usize {
+        rerail_context::on_cores(|| rerail_context::cores_map(n, grain, 0, f));
     } else {
         f(0..n);
     }
 }
 
-/// A Rust launch's arguments (`Run::Host`), read by its groups on the pool's threads: the addresses of the launch's
-/// bound rows and of the shim's two words, which the launch keeps until its last group has run.
-struct Argv(Vec<*const u8>);
+/// A bound parameter's bytes: inline up to 64 bytes (covers every buffer pointer and `ARGS` struct with zero
+/// heap allocation), falling back to a `Vec<u64>` only for larger aggregates.
+#[derive(Clone)]
+enum ParamVal {
+    Empty,
+    Inline([u64; 8], usize),
+    Heap(Vec<u64>),
+}
 
-// SAFETY: read only, by the launch's groups, while the launch holds what each address names.
-unsafe impl Sync for Argv {}
+const INLINE_PARAMS: usize = 20;
+
+/// Parameter slot storage for `CpuBindContext`: stack-inline up to 20 parameters (zero heap allocation for every
+/// prediction and most training kernels), spilling to a `Vec` only for larger signatures.
+enum ParamSlots {
+    Inline { buf: [ParamVal; INLINE_PARAMS], len: usize },
+    Heap(Vec<ParamVal>),
+}
+
+impl ParamSlots {
+    fn new(len: usize) -> Self {
+        if len <= INLINE_PARAMS {
+            ParamSlots::Inline { buf: std::array::from_fn(|_| ParamVal::Empty), len }
+        } else {
+            ParamSlots::Heap(vec![ParamVal::Empty; len])
+        }
+    }
+
+    fn as_slice(&self) -> &[ParamVal] {
+        match self {
+            ParamSlots::Inline { buf, len } => &buf[..*len],
+            ParamSlots::Heap(v) => v,
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [ParamVal] {
+        match self {
+            ParamSlots::Inline { buf, len } => &mut buf[..*len],
+            ParamSlots::Heap(v) => v,
+        }
+    }
+
+    fn clear_to_empty(&mut self) {
+        for p in self.as_mut_slice() {
+            *p = ParamVal::Empty;
+        }
+    }
+
+    fn take_vec(&mut self) -> Vec<ParamVal> {
+        match self {
+            ParamSlots::Inline { buf, len } => {
+                let mut v = Vec::with_capacity(*len);
+                for p in &mut buf[..*len] {
+                    v.push(std::mem::replace(p, ParamVal::Empty));
+                }
+                v
+            }
+            ParamSlots::Heap(v) => {
+                let n = v.len();
+                std::mem::replace(v, vec![ParamVal::Empty; n])
+            }
+        }
+    }
+}
+
+/// Raw `argv` pointer table, Sync across `cores_map` worker threads during one host-kernel launch.
+struct ArgvSlice<'a>(&'a [*const u8]);
+unsafe impl Sync for ArgvSlice<'_> {}
+impl ArgvSlice<'_> {
+    #[inline(always)]
+    fn as_ptr(&self) -> *const *const u8 {
+        self.0.as_ptr()
+    }
+    #[inline(always)]
+    fn to_vec(&self) -> Vec<*const u8> {
+        self.0.to_vec()
+    }
+}
+
+/// Executes an ahead-of-time Rust host kernel (`Run::Host`) across `grid` workgroups of `block` threads,
+/// using a stack `argv` array for up to 22 parameters (zero heap allocation on the `shared == 0` path).
+#[allow(clippy::too_many_arguments)]
+fn run_host_kernel(
+    k: rerail_ukl_rust::Kernel,
+    name: &str,
+    params: &[ParamVal],
+    local_args: &[(usize, u64)],
+    grid: Grid,
+    block: [u32; 3],
+    shared: u64,
+    tag: u32,
+) -> Result<(), String> {
+    let grid = match grid {
+        Grid::Fixed(g) => g,
+        // SAFETY: three u32s of a buffer this launch keeps, written (if at all) by the work before it.
+        Grid::Indirect(at) => unsafe { std::ptr::read_volatile(at as *const [u32; 3]) },
+    };
+    if grid.contains(&0) {
+        return Ok(());
+    }
+    let threads = block.iter().map(|&b| b as usize).product::<usize>();
+    // The shim's two arguments past the kernel's: no groups' counts (the device read them), and the
+    // first group's position 0.
+    let (counts, first): (*const u32, u32) = (std::ptr::null(), 0);
+    let mut stack_argv = [std::ptr::null::<u8>(); INLINE_PARAMS + 2];
+    let mut heap_argv: Vec<*const u8> = Vec::new();
+    let base_slice: &[*const u8] = if params.len() <= INLINE_PARAMS {
+        for (i, p) in params.iter().enumerate() {
+            stack_argv[i] = p.as_slice().as_ptr().cast::<u8>();
+        }
+        stack_argv[params.len()] = (&raw const counts).cast::<u8>();
+        stack_argv[params.len() + 1] = (&raw const first).cast::<u8>();
+        &stack_argv[..params.len() + 2]
+    } else {
+        heap_argv.reserve(params.len() + 2);
+        heap_argv.extend(params.iter().map(|p| p.as_slice().as_ptr().cast::<u8>()));
+        heap_argv.push((&raw const counts).cast::<u8>());
+        heap_argv.push((&raw const first).cast::<u8>());
+        &heap_argv
+    };
+    let base_argv = &ArgvSlice(base_slice);
+    let groups = grid.iter().map(|&g| u64::from(g)).product::<u64>();
+    let range_k = rerail_ukl_rust::range_for(k);
+    let run_range = |range: std::ops::Range<usize>| {
+        if shared == 0 {
+            let was = rerail_ukl_rust::stage_prof::set_tag(tag);
+            let argv_ptr = base_argv.as_ptr();
+            if let Some(rk) = range_k {
+                unsafe { rk(argv_ptr, grid, block, range.start, range.end) };
+            } else if grid[1] == 1 && grid[2] == 1 {
+                for idx in range {
+                    let l = rerail_ukl_rust::Launch { group: [idx as u32, 0, 0], block, groups: grid };
+                    unsafe { k(argv_ptr, &l) };
+                }
+            } else {
+                for idx in range {
+                    let i = idx as u64;
+                    let (x, rest) = ((i % u64::from(grid[0])) as u32, i / u64::from(grid[0]));
+                    let (y, z) = ((rest % u64::from(grid[1])) as u32, (rest / u64::from(grid[1])) as u32);
+                    let l = rerail_ukl_rust::Launch { group: [x, y, z], block, groups: grid };
+                    unsafe { k(argv_ptr, &l) };
+                }
+            }
+            rerail_ukl_rust::stage_prof::set_tag(was);
+        } else {
+            thread_local! {
+                static LOCAL_TG: RefCell<Vec<u128>> = const { RefCell::new(Vec::new()) };
+            }
+            LOCAL_TG.with(|cell| {
+                let mut tg = cell.borrow_mut();
+                let need_u128 = (shared as usize).div_ceil(16).max(1);
+                if tg.len() < need_u128 {
+                    tg.resize(need_u128, 0u128);
+                }
+                let tg_base = tg.as_mut_ptr() as u64;
+                let mut local_ptrs: Vec<u64> = local_args.iter().map(|&(_, off)| tg_base + off).collect();
+                let mut argv = base_argv.to_vec();
+                for (idx_in_local, &(arg_idx, _)) in local_args.iter().enumerate() {
+                    argv[arg_idx] = (&raw const local_ptrs[idx_in_local]).cast::<u8>();
+                }
+                let was = rerail_ukl_rust::stage_prof::set_tag(tag);
+                if let Some(rk) = range_k {
+                    unsafe { rk(argv.as_ptr(), grid, block, range.start, range.end) };
+                } else {
+                    for idx in range {
+                        let i = idx as u64;
+                        let (x, rest) = ((i % u64::from(grid[0])) as u32, i / u64::from(grid[0]));
+                        let (y, z) = ((rest % u64::from(grid[1])) as u32, (rest / u64::from(grid[1])) as u32);
+                        let l = rerail_ukl_rust::Launch { group: [x, y, z], block, groups: grid };
+                        unsafe { k(argv.as_ptr(), &l) };
+                    }
+                }
+                rerail_ukl_rust::stage_prof::set_tag(was);
+                let _ = &mut local_ptrs;
+            });
+        }
+    };
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let on_pool = rerail_context::on_engine_pool();
+        let should_par = if on_pool {
+            groups >= 2 && (groups >= 16 || groups * (threads as u64) >= 128)
+        } else {
+            groups >= POOL_GROUPS && groups * (threads as u64) >= 256
+        };
+        if !should_par {
+            run_range(0..groups as usize);
+        } else {
+            let grain = if groups < 64 { 1 } else { POOL_TASK_GROUPS as usize };
+            rerail_context::on_cores(|| {
+                rerail_context::cores_map(groups as usize, grain, 0, run_range);
+            });
+        }
+    }));
+    ran.map_err(|p| {
+        let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+        format!("{name} on the CPU: its Rust panicked: {why}")
+    })
+}
+
+impl ParamVal {
+    fn is_empty(&self) -> bool {
+        matches!(self, ParamVal::Empty)
+    }
+
+    fn as_slice(&self) -> &[u64] {
+        match self {
+            ParamVal::Empty => &[],
+            ParamVal::Inline(buf, n) => &buf[..*n],
+            ParamVal::Heap(v) => v,
+        }
+    }
+
+    fn from_u64(v: u64) -> Self {
+        let mut buf = [0u64; 8];
+        buf[0] = v;
+        ParamVal::Inline(buf, 1)
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Self {
+        let nw = bytes.len().div_ceil(8).max(1);
+        if nw <= 8 {
+            let mut buf = [0u64; 8];
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.as_mut_ptr().cast::<u8>(), bytes.len()) };
+            ParamVal::Inline(buf, nw)
+        } else {
+            let mut w = vec![0u64; nw];
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), w.as_mut_ptr().cast::<u8>(), bytes.len()) };
+            ParamVal::Heap(w)
+        }
+    }
+}
 
 pub struct CpuBindContext<'a> {
     queue: &'a CpuComputeQueue,
     function: &'a CpuComputeFunction,
-    params: Vec<Vec<u64>>,
+    params: ParamSlots,
+    /// `(arg_index, byte_offset)` for each `RWLOCAL` argument bound via `set_thread_group_memory`.
+    local_args: Vec<(usize, u64)>,
     shared: u64,
     keep: Vec<CpuBuffer>,
-}
-
-fn words(bytes: &[u8]) -> Vec<u64> {
-    let mut w = vec![0u64; bytes.len().div_ceil(8).max(1)];
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), w.as_mut_ptr().cast::<u8>(), bytes.len()) };
-    w
+    /// True when `function` is `Run::Host` and the queue is idle/empty: skips `keep` clones and executes inline in `launch_of`.
+    direct: bool,
 }
 
 impl CpuBindContext<'_> {
     pub fn set_primitive(&mut self, arg_num: u64, bytes: &[u8]) {
         let want = self.function.param_sizes[arg_num as usize];
         assert_eq!(bytes.len(), want, "{}: argument {arg_num} is {want} bytes, given {}", self.function.name, bytes.len());
-        self.params[arg_num as usize] = words(bytes);
+        self.params.as_mut_slice()[arg_num as usize] = ParamVal::from_bytes(bytes);
     }
 
     pub fn set_buffer(&mut self, arg_num: u64, buffer: &CpuBuffer) {
-        self.keep.push(buffer.clone());
-        self.params[arg_num as usize] = vec![buffer.device_address()];
+        if !self.direct {
+            self.keep.push(buffer.clone());
+        }
+        self.params.as_mut_slice()[arg_num as usize] = ParamVal::from_u64(buffer.device_address());
     }
 
     pub fn set_buffer_at(&mut self, arg_num: u64, buffer: &CpuBuffer, offset: u64) -> Result<(), String> {
-        self.keep.push(buffer.clone());
-        self.params[arg_num as usize] = vec![buffer.device_address() + offset];
+        if !self.direct {
+            self.keep.push(buffer.clone());
+        }
+        self.params.as_mut_slice()[arg_num as usize] = ParamVal::from_u64(buffer.device_address() + offset);
         Ok(())
     }
 
     pub fn set_thread_group_memory(&mut self, arg_num: u64, n_bytes: u64) {
         let at = self.shared.next_multiple_of(16);
         self.shared = at + n_bytes;
-        self.params[arg_num as usize] = vec![at];
+        self.params.as_mut_slice()[arg_num as usize] = ParamVal::from_u64(at);
+        self.local_args.push((arg_num as usize, at));
     }
 
     pub fn launch(&mut self, grid: &[u64], block: &[u64]) -> Result<(), String> {
@@ -863,13 +1190,15 @@ impl CpuBindContext<'_> {
 
     /// The counts are read when the launch runs, after the work before it (the root runs a queue's work in order).
     pub fn launch_indirect(&mut self, groups: &CpuBuffer, offset: u64, _max_groups: &[u64], block: &[u64]) -> Result<(), String> {
-        self.keep.push(groups.clone());
+        if !self.direct {
+            self.keep.push(groups.clone());
+        }
         self.launch_of(Grid::Indirect(groups.contents() as usize + offset as usize), block)
     }
 
     fn launch_of(&mut self, grid: Grid, block: &[u64]) -> Result<(), String> {
         let f = self.function;
-        if let Some(i) = self.params.iter().position(|p| p.is_empty()) {
+        if let Some(i) = self.params.as_slice().iter().position(|p| p.is_empty()) {
             let name = f.arguments.iter().find(|a| a.compute_function_arg_index == i as u64).map_or("?", |a| a.name.as_str());
             return Err(format!("{}: argument {name} was not bound", f.name));
         }
@@ -878,15 +1207,96 @@ impl CpuBindContext<'_> {
         if matches!(grid, Grid::Fixed(g) if g.contains(&0)) || block.contains(&0) {
             return Ok(());
         }
-        let threads = block.iter().map(|&b| b as usize).product::<usize>();
-        let (entry, name, shared) = (f.entry.clone(), f.name.clone(), self.shared);
-        let params = std::mem::take(&mut self.params);
-        self.params = vec![Vec::new(); params.len()];
-        let keep = std::mem::take(&mut self.keep);
         // The launching thread's stratum (`stage_prof`, a measurement aid): the tag the threads running its groups take.
         let tag = rerail_ukl_rust::stage_prof::tag();
+        if self.direct {
+            match &f.entry {
+                Run::Host(k) => {
+                    if self.queue.inline_err.borrow().is_none() {
+                        let t0 = std::time::Instant::now();
+                        let res = run_host_kernel(*k, &f.name, self.params.as_slice(), &self.local_args, grid, block, self.shared, tag);
+                        self.queue.inline_secs.set(self.queue.inline_secs.get() + t0.elapsed().as_secs_f64());
+                        if let Err(e) = res {
+                            *self.queue.inline_err.borrow_mut() = Some(e);
+                        }
+                    }
+                    self.params.clear_to_empty();
+                    self.local_args.clear();
+                    self.shared = 0;
+                    return Ok(());
+                }
+                Run::Interpreted(i) => {
+                    if self.queue.inline_err.borrow().is_none() {
+                        let g = match grid {
+                            Grid::Fixed(g) => g,
+                            // SAFETY: indirect counts written by prior completed work (queue is idle).
+                            Grid::Indirect(at) => unsafe { std::ptr::read_volatile(at as *const [u32; 3]) },
+                        };
+                        if !g.contains(&0) {
+                            let t0 = std::time::Instant::now();
+                            let ps = self.params.as_slice();
+                            let mut stack_refs: [&[u64]; INLINE_PARAMS] = [&[]; INLINE_PARAMS];
+                            let mut heap_refs: Vec<&[u64]> = Vec::new();
+                            let refs: &[&[u64]] = if ps.len() <= INLINE_PARAMS {
+                                for (idx, p) in ps.iter().enumerate() {
+                                    stack_refs[idx] = p.as_slice();
+                                }
+                                &stack_refs[..ps.len()]
+                            } else {
+                                heap_refs.extend(ps.iter().map(ParamVal::as_slice));
+                                &heap_refs
+                            };
+                            let res = i.launch_refs(&f.name, refs, g, block, self.shared).map_err(|e| format!("{} on the CPU: {e}", f.name));
+                            self.queue.inline_secs.set(self.queue.inline_secs.get() + t0.elapsed().as_secs_f64());
+                            if let Err(e) = res {
+                                *self.queue.inline_err.borrow_mut() = Some(e);
+                            }
+                        }
+                    }
+                    self.params.clear_to_empty();
+                    self.local_args.clear();
+                    self.shared = 0;
+                    return Ok(());
+                }
+                Run::Compiled(_) => {}
+            }
+        }
+        let threads = block.iter().map(|&b| b as usize).product::<usize>();
+        let (entry, name, shared) = (f.entry.clone(), f.name.clone(), self.shared);
+        let params = self.params.take_vec();
+        let local_args = std::mem::take(&mut self.local_args);
+        self.shared = 0;
+        let keep = std::mem::take(&mut self.keep);
         self.queue.push(move |w| {
             let _keep = keep;
+            let entry = match entry {
+                Run::Compiled(e) => e,
+                Run::Interpreted(i) => {
+                    let grid = match grid {
+                        Grid::Fixed(g) => g,
+                        // SAFETY: three u32s of a buffer this launch keeps, written (if at all) by the work before it.
+                        Grid::Indirect(at) => unsafe { std::ptr::read_volatile(at as *const [u32; 3]) },
+                    };
+                    if grid.contains(&0) {
+                        return Ok(());
+                    }
+                    let mut stack_refs: [&[u64]; INLINE_PARAMS] = [&[]; INLINE_PARAMS];
+                    let mut heap_refs: Vec<&[u64]> = Vec::new();
+                    let refs: &[&[u64]] = if params.len() <= INLINE_PARAMS {
+                        for (idx, p) in params.iter().enumerate() {
+                            stack_refs[idx] = p.as_slice();
+                        }
+                        &stack_refs[..params.len()]
+                    } else {
+                        heap_refs.extend(params.iter().map(ParamVal::as_slice));
+                        &heap_refs
+                    };
+                    return i.launch_refs(&name, refs, grid, block, shared).map_err(|e| format!("{name} on the CPU: {e}"));
+                }
+                Run::Host(k) => {
+                    return run_host_kernel(k, &name, &params, &local_args, grid, block, shared, tag);
+                }
+            };
             let grid = match grid {
                 Grid::Fixed(g) => g,
                 // SAFETY: three u32s of a buffer this launch keeps, written (if at all) by the work before it.
@@ -895,60 +1305,15 @@ impl CpuBindContext<'_> {
             if grid.contains(&0) {
                 return Ok(());
             }
-            let entry = match entry {
-                Run::Compiled(e) => e,
-                Run::Interpreted(i) => return i.launch(&name, &params, grid, block, shared).map_err(|e| format!("{name} on the CPU: {e}")),
-                Run::Host(k) => {
-                    // Its threadgroup memory is its own (`tg`, its `SHARED` rows'): a row of the launch's has no place.
-                    if shared != 0 {
-                        return Err(format!("{name} on the CPU: its Rust takes no threadgroup row of the launch's"));
-                    }
-                    // The shim's two arguments past the kernel's: no groups' counts (the device read them), and the
-                    // first group's position 0.
-                    let (counts, first): (*const u32, u32) = (std::ptr::null(), 0);
-                    let mut argv: Vec<*const u8> = params.iter().map(|p| p.as_ptr().cast::<u8>()).collect();
-                    argv.extend([(&raw const counts).cast::<u8>(), (&raw const first).cast::<u8>()]);
-                    // A kernel's panic is its launch's error: the queue's thread goes on, and its waiters hear of it.
-                    // Its groups run across the cores, in no order, as a GPU runs them: what one group writes that
-                    // another reads is written atomically, as in the kernel's UKL (the join program's claims, counters,
-                    // arena and `ctl`, decision 0648), and no group waits on another.
-                    let argv = &Argv(argv);
-                    let groups = grid.iter().map(|&g| u64::from(g)).product::<u64>();
-                    let one = |i: u64| {
-                        let (x, rest) = ((i % u64::from(grid[0])) as u32, i / u64::from(grid[0]));
-                        let (y, z) = ((rest % u64::from(grid[1])) as u32, (rest / u64::from(grid[1])) as u32);
-                        let l = rerail_ukl_rust::Launch { group: [x, y, z], block, groups: grid };
-                        // SAFETY: `argv` holds the kernel's arguments as its rows bound them (each buffer's address,
-                        // each value's bytes), and the shim's two; it outlives the launch's groups.
-                        let was = rerail_ukl_rust::stage_prof::set_tag(tag);
-                        unsafe { k(argv.0.as_ptr(), &l) };
-                        rerail_ukl_rust::stage_prof::set_tag(was);
-                    };
-                    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        // A launch of few groups on this thread: waking the pool's threads for it costs more than its
-                        // groups (a recursive stratum's rounds are thousands of launches of a few groups each).
-                        if groups < POOL_GROUPS {
-                            (0..groups).for_each(one);
-                        } else {
-                            // Offered to the cores (`cores_map`): the threads free take its groups' tasks as they
-                            // finish theirs, this one too; its flusher's run's machine's.
-                            rerail_context::cores_map(groups as usize, POOL_TASK_GROUPS as usize, 0, |r| r.for_each(|i| one(i as u64)));
-                        }
-                    }));
-                    return ran.map_err(|p| {
-                        let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
-                        format!("{name} on the CPU: its Rust panicked: {why}")
-                    });
-                }
-            };
             let groups = grid.iter().map(|&g| g as usize).product::<usize>();
             let resident = resident_groups(threads).min(groups);
             let slot = (shared as usize).div_ceil(16) * 16;
             let mut local = vec![0u128; (slot * resident).div_ceil(16).max(1)];
+            let mut w = w.lock().unwrap();
             // A stack for each thread of each resident group, and, past one group, one for each group's own coroutine.
             let (stacks, stride) = w.stacks(threads * resident + if resident > 1 { resident } else { 0 });
             let mut error = vec![0 as c_char; 1024];
-            let ptrs: Vec<*const c_void> = params.iter().map(|p| p.as_ptr().cast::<c_void>()).collect();
+            let ptrs: Vec<*const c_void> = params.iter().map(|p| p.as_slice().as_ptr().cast::<c_void>()).collect();
             let launch = Launch {
                 grid,
                 block,
@@ -1080,6 +1445,20 @@ UKL_DEFINE_KERNEL(t, t_divergent,
         // A kernel of the library without Rust: its compiled build.
         let g = lib.get_function(&device, "t_group").unwrap();
         assert!(matches!(g.entry, Run::Compiled(_)));
+    }
+
+    /// Work that panics on the queue's thread is its batch's error: the waiter is told (not left waiting for ever),
+    /// and the thread runs the next batch.
+    #[test]
+    fn a_panic_on_the_queues_thread_is_its_batchs_error() {
+        let root = CpuQueueRoot::new(CpuDevice::host());
+        let q = CpuComputeQueue::new(&root);
+        q.push(|_| panic!("a kernel's fault"));
+        let e = q.finish().unwrap_err();
+        assert!(e.contains("panicked") && e.contains("a kernel's fault"), "{e}");
+        let q = CpuComputeQueue::new(&root);
+        q.push(|_| Ok(()));
+        assert_eq!(q.finish(), Ok(()));
     }
 
     /// A join kernel (`rerail_ukl_rust::JOIN_KERNELS`) without Rust is refused, never its UKL's build; any other

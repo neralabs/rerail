@@ -8,3 +8,5 @@ description = "simdjson's simd8x64 operations in Rust (load, compare, nibble loo
 [dependencies]
 # The portable operations (`portable`): std::simd's interface on stable.
 rerail-simd = { path = "../simd" }
+# Runtime-dispatched bulk wide ops (Apple SME2 512-bit, Apple AMX GENLUT, AVX-512, SVE2 MATCH).
+rerail-ukl-lanes = { path = "../ukl_lanes" }

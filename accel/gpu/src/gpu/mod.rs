@@ -437,6 +437,9 @@ impl GpuBackend {
             }
             if let Some(q) = &j.queue {
                 let c = read::<u32>(&q.control, 4);
+                if read_from::<u32>(&q.control, q.lost, 1)[0] != 0 {
+                    return Err(format!("launch {i} ({}): a row's message never arrived", ks[i].form().name()));
+                }
                 if c[2] != 0 || c[3] != 0 {
                     return Err(format!("launch {i} ({}): its work queue ended with {} items not done{}", ks[i].form().name(), c[2], if c[3] != 0 { ", past its room" } else { "" }));
                 }
@@ -685,14 +688,16 @@ struct Job {
     queue: Option<Queued>,
 }
 
-/// A persistent dispatch's queue: its control words, its dispatch, and its takes' reach (`limit`, a word of
-/// `control`'s buffer). Where a backend does not share plain data within a launch (WebGPU, `<ukl/msg.h>`'s
-/// `UKL_SHARE`), a take reaches only what earlier launches pushed: the dispatch is launched again, the reach the tail,
-/// while items are left. Elsewhere one launch does them all.
+/// A persistent dispatch's queue: its control words, its dispatch, the host's word of its takes' reach (`limit`, a
+/// word of `control`'s buffer) and its word saying a message never arrived (`lost`). The walk hands its data over in
+/// messages where a backend does not share plain data within a launch (WebGPU, `<ukl/msg.h>`'s `UKL_SHARE`), so its
+/// takes reach every push and one launch does them all, on every backend; the dispatch is launched again, the reach
+/// the tail, only while items are left.
 struct Queued {
     control: Buffer,
     walk: Dispatch,
     limit: usize,
+    lost: usize,
 }
 
 impl Job {
@@ -979,7 +984,10 @@ impl Planner<'_> {
             let groups = comps as u64;
             let capacity = u32::try_from((comps - seeds.len()) as u64 + groups).map_err(|_| big())?;
             let (r, out) = (self.alloc(rwords * 4), self.alloc(owords * 4));
-            let queue = self.alloc((6 + capacity as u64) * 4);
+            let queue = self.alloc((7 + capacity as u64) * 4);
+            // The rows' messages, where groups do not share plain data within a launch (`cl_walk`'s `M`).
+            let shares = rerail_device::device::shares_within_dispatch();
+            let m = self.alloc(if shares { 4 } else { rerail_device::device::msg_words(rwords as usize) as u64 * 4 });
             let args = WalkArgs { comps: comps as u32, seeds: seeds.len() as u32, capacity };
             let buf = |b: &Buffer| Bind::Buf(b.clone());
             // The condensed DAG's arrays, made above from the graphs' edges; no block's
@@ -999,12 +1007,13 @@ impl Planner<'_> {
                 ("seeds", buf(&seeds)),
                 ("pending", buf(&pending)),
                 ("queue", buf(&queue)),
+                ("M", buf(&m)),
                 ("args", Bind::Bytes(bytes_of(&args))),
             ];
             let walk = Dispatch { pipe: Pipe::ClWalk, binds, groups: [groups, 1, 1], threads: [WALK_TG, 1, 1] };
             let mut stages = vec![Stage::one(Step::Kernel(walk.clone()))];
             // A queue that ran out, or an item pushed and never done, is a failure, never rows short of their bits.
-            let mut queue = Some(Queued { control: queue, walk, limit: 5 + capacity as usize });
+            let mut queue = Some(Queued { control: queue, walk, limit: 5 + capacity as usize, lost: 6 + capacity as usize });
             for (j, rows, words, at) in reads {
                 let read = Read::Bits { rows, words, buf: out.clone(), at };
                 jobs[j] = Some(Job { stages: std::mem::take(&mut stages), read, bad: None, queue: queue.take() });

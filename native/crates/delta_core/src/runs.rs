@@ -5,7 +5,7 @@
 //! through a write pin, is `rerail_blocks::layer::RunsW`, over this layout.
 
 use crate::block::BODY_AT;
-use crate::pod::{set_word, word};
+use crate::pod::{set_word, word, words};
 
 /// The most columns a trace's relation has.
 pub const MAX_COLS: usize = 16;
@@ -147,9 +147,16 @@ pub struct RunsHead {
     /// as each pair of positive diff is written (`note_bounds`). A 32-bit column's are exact; a 64-bit column's high
     /// words are, and its low words' are of all its values (bounds still, exact where they share a high word).
     pub bounds: [[u32; 4]; MAX_COLS],
+    /// Its places indexed, from the first: where groups of a dispatch do not share plain data (WebGPU, OpenCL C 1.2's
+    /// devices: `<ukl/msg.h>`'s `UKL_SHARE` 0), a pair's writer cannot read another's cells in its launch, so its
+    /// value is indexed in a launch after (the UKL's `<op>_index` phase: places `indexed..` of the claims). A host's
+    /// writer indexes each place it writes, and moves this past it. `index_from`: where the index phase's places
+    /// start, which its count kernel sets for its lanes.
+    pub indexed: u32,
+    pub index_from: u32,
 }
 
-crate::pod_struct!(RunsHead { len, magic, cap, claimed, needed, shape, col_at, diff_at, slot_at, keys_at, nets_at, mask, digest_lo, digest_hi, changed, kix_at, bounds });
+crate::pod_struct!(RunsHead { len, magic, cap, claimed, needed, shape, col_at, diff_at, slot_at, keys_at, nets_at, mask, digest_lo, digest_hi, changed, kix_at, bounds, indexed, index_from });
 
 /// Where the header's claim count and its count past the capacity lie: the words many writers add to at once.
 pub const CLAIMED_AT: usize = BODY_AT + 16;
@@ -165,6 +172,8 @@ pub const DIGEST_LO_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, digest
 pub const DIGEST_HI_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, digest_hi);
 /// Where its count of values changed lies: the word many writers add to at once.
 pub const CHANGED_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, changed);
+/// Where `RunsHead::indexed` lies: a host's writers move it past each place they index.
+pub const INDEXED_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, indexed);
 const _: () = assert!(core::mem::offset_of!(RunsHead, kix_at) == core::mem::offset_of!(RunsHead, changed) + 4);
 
 /// Where its bounds lie: the words many writers take the min or max into at once.
@@ -342,6 +351,8 @@ pub fn init_runs(bytes: &mut [u8], shape: &ShapeW, cap: usize) {
         changed: 0,
         kix_at: l.kix_at,
         bounds: [NO_BOUNDS; MAX_COLS],
+        indexed: 0,
+        index_from: 0,
     };
     set_word(bytes, BODY_AT, h);
 }
@@ -356,13 +367,15 @@ pub fn pair_digest(row_digest: u64, diff: i32) -> u64 {
 pub fn index_probe(mask: u32, d: u64, key: impl Fn(usize) -> u32, same: impl Fn(u32) -> bool) -> (usize, Option<u32>) {
     let mask = mask as usize;
     let mut s = (d as usize) & mask;
-    loop {
+    let limit = if crate::TRUST_MAPPED { usize::MAX } else { mask.saturating_add(1) };
+    for _ in 0..limit {
         match key(s) {
             0 => return (s, None),
             k if same(k - 1) => return (s, Some(k - 1)),
             _ => s = (s + 1) & mask,
         }
     }
+    (s, None)
 }
 
 /// Claims `n` places at once in the runs block `bytes` (an emit's scan, its one writer): the first, or `None` when
@@ -414,6 +427,7 @@ pub fn runs_set_in(bytes: &mut [u8], i: u32, row: &[i64], diff: i32) {
         }
     }
     set_word::<u32>(bytes, h.slot_at as usize + 4 * i as usize, s as u32);
+    set_word::<u32>(bytes, INDEXED_AT, word::<u32>(bytes, INDEXED_AT).max(i + 1));
     // Its row's bounds, a row added.
     if diff > 0 {
         for (c, &v) in row.iter().enumerate() {
@@ -437,21 +451,97 @@ pub fn runs_set_in(bytes: &mut [u8], i: u32, row: &[i64], diff: i32) {
 #[derive(Clone, Copy)]
 pub struct Runs<'a> {
     bytes: &'a [u8],
-    pub head: RunsHead,
+    /// Its header, read where it lies in the block.
+    pub head: &'a RunsHead,
 }
 
 impl<'a> Runs<'a> {
+    /// Checks that a `RunsHead`'s geometry (arity, power-of-two mask, array offsets and capacities)
+    /// fits within `bytes.len()` without overflow.
+    fn head_fits(bytes: &[u8], h: &RunsHead) -> bool {
+        let len = bytes.len();
+        let a = h.shape.arity();
+        if a > MAX_COLS {
+            return false;
+        }
+        let Some(slots) = (h.mask as usize).checked_add(1) else {
+            return false;
+        };
+        if !slots.is_power_of_two() {
+            return false;
+        }
+        let cap = h.cap as usize;
+        let fits_span = |at: u64, count: usize, elem: usize| -> bool {
+            let Ok(at) = usize::try_from(at) else { return false };
+            if !at.is_multiple_of(elem) {
+                return false;
+            }
+            count.checked_mul(elem).and_then(|n| at.checked_add(n)).is_some_and(|e| e <= len)
+        };
+        if !usize::try_from(h.len).ok().and_then(|l| BODY_AT.checked_add(l)).is_some_and(|e| e <= len) {
+            return false;
+        }
+        for c in 0..a {
+            let w = h.shape.width(c);
+            if w != 4 && w != 8 {
+                return false;
+            }
+            if !fits_span(h.col_at[c], cap, w) {
+                return false;
+            }
+        }
+        if !fits_span(h.diff_at, cap, 4)
+            || !fits_span(h.slot_at, cap, 4)
+            || !fits_span(h.keys_at, slots, 4)
+            || !fits_span(h.nets_at, slots, 4)
+        {
+            return false;
+        }
+        for c in 0..a {
+            let kix = h.kix_at[c];
+            if kix != 0 {
+                if !fits_span(kix, slots, 4) {
+                    return false;
+                }
+                let Some(next_at) = usize::try_from(kix)
+                    .ok()
+                    .and_then(|k| slots.checked_mul(4).and_then(|n| k.checked_add(n)))
+                    .and_then(|e| e.checked_next_multiple_of(64))
+                else {
+                    return false;
+                };
+                if !fits_span(next_at as u64, cap, 4) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// The runs block `bytes`, begun by its first writer (AD-003 A4): a block nothing has begun is not one, and is
     /// never read (its maker knows: `Directory::begun`).
     pub fn new(bytes: &'a [u8]) -> Runs<'a> {
-        let head: RunsHead = word(bytes, BODY_AT);
+        let head: &'a RunsHead = &words(bytes, BODY_AT, 1)[0];
         assert_eq!(head.magic, RUNS_MAGIC, "a runs block, begun by its first writer");
+        if !crate::TRUST_MAPPED {
+            assert!(Self::head_fits(bytes, head), "a runs block's header regions do not fit its bytes");
+        }
         Runs { bytes, head }
     }
 
     /// The runs block `bytes`, when it is one (its mark where a layer's is: AD-004, a chain's member is either).
     pub fn of(bytes: &'a [u8]) -> Option<Runs<'a>> {
-        (bytes.len() >= BODY_AT + size_of::<RunsHead>() && word::<u32>(bytes, RUNS_MAGIC_AT) == RUNS_MAGIC).then(|| Runs::new(bytes))
+        if bytes.len() < BODY_AT + size_of::<RunsHead>()
+            || !(bytes.as_ptr() as usize).is_multiple_of(align_of::<RunsHead>())
+            || word::<u32>(bytes, RUNS_MAGIC_AT) != RUNS_MAGIC
+        {
+            return None;
+        }
+        let head: &'a RunsHead = &words(bytes, BODY_AT, 1)[0];
+        if !crate::TRUST_MAPPED && !Self::head_fits(bytes, head) {
+            return None;
+        }
+        Some(Runs { bytes, head })
     }
 
     /// Its block's bytes.
@@ -473,26 +563,61 @@ impl<'a> Runs<'a> {
         self.head.needed as usize
     }
 
+    #[inline]
+    fn word_checked<T: crate::pod::Pod + Copy>(&self, base: u64, index: usize) -> Option<T> {
+        let base = usize::try_from(base).ok()?;
+        let off = index.checked_mul(size_of::<T>())?;
+        let at = base.checked_add(off)?;
+        let end = at.checked_add(size_of::<T>())?;
+        if end > self.bytes.len() || !(self.bytes.as_ptr() as usize + at).is_multiple_of(align_of::<T>()) {
+            return None;
+        }
+        Some(word::<T>(self.bytes, at))
+    }
+
     pub fn get(&self, i: usize, c: usize) -> i64 {
+        if !crate::TRUST_MAPPED {
+            if c >= self.head.shape.arity().min(MAX_COLS) {
+                return 0;
+            }
+            let w = self.head.shape.width(c);
+            return if w == 8 {
+                self.word_checked::<i64>(self.head.col_at[c], i).unwrap_or(0)
+            } else {
+                i64::from(self.word_checked::<i32>(self.head.col_at[c], i).unwrap_or(0))
+            };
+        }
         cell(self.bytes, self.head.col_at[c] as usize, self.head.shape.width(c), i)
     }
 
     pub fn diff(&self, i: usize) -> i32 {
+        if !crate::TRUST_MAPPED {
+            return self.word_checked::<i32>(self.head.diff_at, i).unwrap_or(0);
+        }
         word::<i32>(self.bytes, self.head.diff_at as usize + 4 * i)
     }
 
     /// Slot `s`'s key: its value's first place plus one, 0 when empty.
     pub fn key(&self, s: usize) -> u32 {
+        if !crate::TRUST_MAPPED {
+            return self.word_checked::<u32>(self.head.keys_at, s).unwrap_or(0);
+        }
         word::<u32>(self.bytes, self.head.keys_at as usize + 4 * s)
     }
 
     /// Place `i`'s slot in the value index.
     pub fn slot(&self, i: usize) -> usize {
+        if !crate::TRUST_MAPPED {
+            return self.word_checked::<u32>(self.head.slot_at, i).unwrap_or(0) as usize;
+        }
         word::<u32>(self.bytes, self.head.slot_at as usize + 4 * i) as usize
     }
 
     /// Slot `s`'s net: the diffs of its value's places summed.
     pub fn net_at(&self, s: usize) -> i32 {
+        if !crate::TRUST_MAPPED {
+            return self.word_checked::<i32>(self.head.nets_at, s).unwrap_or(0);
+        }
         word::<i32>(self.bytes, self.head.nets_at as usize + 4 * s)
     }
 
@@ -509,7 +634,7 @@ impl<'a> Runs<'a> {
 
     /// The net of the value `get(c)` gives (its digest `d`): 0 when no place holds it.
     pub fn net_of(&self, d: u64, get: impl Fn(usize) -> i64) -> i32 {
-        let a = self.head.shape.arity();
+        let a = self.head.shape.arity().min(MAX_COLS);
         match index_probe(self.head.mask, d, |s| self.key(s), |p| (0..a).all(|c| self.get(p as usize, c) == get(c))) {
             (s, Some(_)) => self.net_at(s),
             (_, None) => 0,
@@ -519,19 +644,54 @@ impl<'a> Runs<'a> {
     /// The first place of the last value linked in key `v`'s bucket on column `c` plus one (0: none), when it indexes
     /// `c` by key (`kix_at`): the head of a walk by `key_next`, each a value's first place, of `v` or another key of
     /// its bucket.
+    /// Whether it keeps a key index on column `c` (`key_first` finds a key's places by it).
+    pub fn keyed(&self, c: usize) -> bool {
+        self.head.kix_at.get(c).is_some_and(|&k| k != 0)
+    }
+
     pub fn key_first(&self, c: usize, v: i64) -> Option<u32> {
         let kix = *self.head.kix_at.get(c)?;
-        (kix != 0).then(|| word::<u32>(self.bytes, kix as usize + 4 * key_slot(v, self.head.mask)))
+        if kix == 0 {
+            return None;
+        }
+        let s = key_slot(v, self.head.mask);
+        if !crate::TRUST_MAPPED {
+            return Some(self.word_checked::<u32>(kix, s).unwrap_or(0));
+        }
+        Some(word::<u32>(self.bytes, kix as usize + 4 * s))
     }
 
     /// The place after place `i` in its bucket on column `c` plus one (0: none).
     pub fn key_next(&self, c: usize, i: u32) -> u32 {
+        if !crate::TRUST_MAPPED {
+            let Some(&kix) = self.head.kix_at.get(c) else {
+                return 0;
+            };
+            if kix == 0 {
+                return 0;
+            }
+            let Some(next_base) = (self.head.mask as u64)
+                .checked_add(1)
+                .and_then(|s| s.checked_mul(4))
+                .and_then(|n| kix.checked_add(n))
+                .and_then(|e| e.checked_next_multiple_of(64))
+            else {
+                return 0;
+            };
+            return self.word_checked::<u32>(next_base, i as usize).unwrap_or(0);
+        }
         word::<u32>(self.bytes, key_next_at(self.head.kix_at[c], self.head.mask) as usize + 4 * i as usize)
     }
 
     /// Its added rows' bounds on column `c` (`RunsHead::bounds`): `None` when it added none.
     pub fn bounds(&self, c: usize) -> Option<(i64, i64)> {
+        if !crate::TRUST_MAPPED && c >= MAX_COLS {
+            return None;
+        }
         let at = BOUNDS_AT + 16 * c;
+        if !crate::TRUST_MAPPED && at + 16 > self.bytes.len() {
+            return None;
+        }
         bounds_of(core::array::from_fn(|j| word::<u32>(self.bytes, at + 4 * j)), self.head.shape.width(c))
     }
 

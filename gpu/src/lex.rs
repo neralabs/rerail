@@ -749,15 +749,15 @@ pub struct Kept {
     pub longs: usize,
     /// Part 2a's frames' room a record (`<ukl/part1_run.h>`): raised past what a file needed.
     pub frames: f64,
-    /// A new buffer's bytes all 0xa5 (`RERAIL_T2_POISON` where set): the tests' check that the device writes before it
-    /// reads.
-    pub poison: bool,
+    /// A new buffer's bytes all one byte (`RERAIL_T2_POISON` where set: its value in hex, else 0xa5): the tests' check
+    /// that the device writes before it reads. `ff` makes an unwritten token word a long token far past the area.
+    pub poison: Option<u8>,
 }
 
 impl Default for Kept {
     fn default() -> Kept {
         // Before any file, JSON's average: 0.3 records a byte.
-        Kept { bufs: Default::default(), made: 0, bytes: 0, epoch: 0, seen: [1e6, 3e5], bails: Vec::new(), longs: 0, frames: 0.25, poison: std::env::var_os("RERAIL_T2_POISON").is_some() }
+        Kept { bufs: Default::default(), made: 0, bytes: 0, epoch: 0, seen: [1e6, 3e5], bails: Vec::new(), longs: 0, frames: 0.25, poison: std::env::var("RERAIL_T2_POISON").ok().map(|v| u8::from_str_radix(&v, 16).unwrap_or(0xa5)) }
     }
 }
 
@@ -778,9 +778,9 @@ impl Kept {
         }
         let size = bytes + bytes / 4;
         let b = alloc::<u8>(size).unwrap();
-        if self.poison {
+        if let Some(byte) = self.poison {
             // SAFETY: the buffer holds `size` bytes.
-            unsafe { std::ptr::write_bytes(b.contents().cast::<u8>(), 0xa5, size) };
+            unsafe { std::ptr::write_bytes(b.contents().cast::<u8>(), byte, size) };
         }
         self.made += 1;
         self.bytes += size;
@@ -1177,8 +1177,8 @@ fn b_at(chunks: usize, sw: usize, k: usize) -> usize {
     32 + msg(tn) + (k + 2) * sw * chunks + msg(k * tn) + 64
 }
 
-/// B's area's words (`<ukl/brackets.h>`): its chunks' tree (`B_W` words a node, each a message), each span's `B_SW` words, the kinds
-/// pushed (a byte a record); its chunks tier 2's (`r_chunks`).
+/// B's area's words (`<ukl/brackets.h>`): its chunks' tree (a node a message of `B_W` values), each span's `B_SW`
+/// words, the kinds pushed (a byte a record); its chunks tier 2's (`r_chunks`).
 fn b_words(chunks: usize, sw: usize, records: usize) -> usize {
     msg(B_W * (2 * chunks + 64)) + B_SW * chunks * sw + records.div_ceil(4)
 }
@@ -1217,7 +1217,8 @@ fn r_chunks(records: usize, run: usize, sw: usize) -> usize {
     records.div_ceil(run).div_ceil(sw).max(1)
 }
 
-/// A node's words and a span's in B's area (`<ukl/brackets.h>`'s `UKL_B_W`, `UKL_B_SW`).
+/// A node's values (a message's: `msg` words) and a span's words in B's area (`<ukl/brackets.h>`'s `UKL_B_W`,
+/// `UKL_B_SW`).
 const B_W: usize = 2;
 const B_SW: usize = 6;
 

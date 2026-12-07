@@ -1273,9 +1273,43 @@ thread_local! {
     static SPECULATIVE_PLANS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Speculative plans collected during `with_speculative_plans_capturing`; call `commit()` only when the
+/// speculative execution succeeded so kept plans persist across chunks and edits, or drop to discard.
+pub struct SpeculativePlans {
+    plans: rustc_hash::FxHashMap<PlanKey, Kept>,
+    planned: rustc_hash::FxHashSet<PlanKey>,
+}
+
+impl SpeculativePlans {
+    pub fn commit(self) {
+        if self.plans.is_empty() && self.planned.is_empty() {
+            return;
+        }
+        with_plans(|p| {
+            let Some(shared) = p.as_ref() else { return };
+            for (k, v) in self.plans {
+                plans_put(shared, k, v);
+            }
+            if !self.planned.is_empty() {
+                let merged = OWN_PLANNED.with(|o| match o.borrow_mut().as_mut() {
+                    Some(m) => {
+                        m.extend(self.planned.iter().copied());
+                        true
+                    }
+                    None => false,
+                });
+                if !merged {
+                    shared.planned_now.lock().extend(self.planned);
+                }
+            }
+        });
+    }
+}
+
 /// Runs `f` with speculative plan isolation: reads see the current run/view plans as usual, while any plan created,
-/// re-priced, or cleared stays thread-local and is discarded when `f` returns.
-pub fn with_speculative_plans<R>(f: impl FnOnce() -> R) -> R {
+/// re-priced, or cleared stays thread-local and is returned in `SpeculativePlans` (call `commit()` on success, or
+/// drop to discard).
+pub fn with_speculative_plans_capturing<R>(f: impl FnOnce() -> R) -> (R, SpeculativePlans) {
     struct Guard {
         prev_flag: bool,
         prev_own: Option<rustc_hash::FxHashMap<PlanKey, Kept>>,
@@ -1291,8 +1325,18 @@ pub fn with_speculative_plans<R>(f: impl FnOnce() -> R) -> R {
     let prev_flag = SPECULATIVE_PLANS.with(|s| s.replace(true));
     let prev_own = OWN_PLANS.with(|o| o.borrow_mut().replace(rustc_hash::FxHashMap::default()));
     let prev_planned = OWN_PLANNED.with(|o| o.borrow_mut().replace(rustc_hash::FxHashSet::default()));
-    let _guard = Guard { prev_flag, prev_own, prev_planned };
-    f()
+    let guard = Guard { prev_flag, prev_own, prev_planned };
+    let res = f();
+    let plans = OWN_PLANS.with(|o| o.borrow_mut().take()).unwrap_or_default();
+    let planned = OWN_PLANNED.with(|o| o.borrow_mut().take()).unwrap_or_default();
+    drop(guard);
+    (res, SpeculativePlans { plans, planned })
+}
+
+/// Runs `f` with speculative plan isolation: reads see the current run/view plans as usual, while any plan created,
+/// re-priced, or cleared stays thread-local and is discarded when `f` returns.
+pub fn with_speculative_plans<R>(f: impl FnOnce() -> R) -> R {
+    with_speculative_plans_capturing(f).0
 }
 
 /// The plan kept for `key` (`RunPlans::find`), this thread's job's first: `None` outside a corpus run.

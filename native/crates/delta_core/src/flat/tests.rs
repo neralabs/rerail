@@ -346,6 +346,7 @@ fn groups_of_every_width_read_back() {
             let g = i / GROUP;
             let w = (g % 65) as u32;
             let mask = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
+            // Wrapping: a far base plus 63 bits passes i64's range.
             if w == 64 { next() as i64 } else { ((g as i64 * 7919) << 40).wrapping_add((next() & mask) as i64) }
         })
         .collect();

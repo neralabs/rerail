@@ -50,6 +50,7 @@ unsafe impl rerail_gpu::Pod for PhaseP {}
 /// The phases a launch runs at most, and the control words (`<ukl/delta/op.h>`: `DELTA_PHASES`, `DELTA_CTL_WORDS`:
 /// each phase's count, whether it runs, its grid, its turns run).
 const PHASES: usize = 32;
+const _: () = assert!(rerail_delta_exec::op::INDEX_PHASE as usize == PHASES - 1, "the index phase is the last slot");
 const CTL_WORDS: usize = 6 * PHASES;
 const TURNS_AT: usize = 5 * PHASES;
 /// The meter's words: each slot's capacity, need and front, the refusal and whether it overflowed; then the control
@@ -338,20 +339,47 @@ struct GpuBound {
     wide: (usize, usize, usize),
     /// The slots' ids and the params' bytes, written into `slots` and `params` by the program's command.
     args: (Vec<u32>, Vec<u8>),
-    programs: HashMap<usize, &'static Program>,
+    programs: HashMap<u64, &'static Program>,
     /// The device's batch, which `encode` queues the launch into.
     batch: Rc<RefCell<Option<Batch>>>,
 }
 
 impl GpuBound {
     /// The program of `source`, compiled once for the process.
-    fn program_of(&mut self, source: &'static str, entry: &str) -> Result<&'static Program, String> {
-        if let Some(p) = self.programs.get(&(source.as_ptr() as usize)) {
+    fn program_of(&mut self, source: &str, entry: &str) -> Result<&'static Program, String> {
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            entry.hash(&mut h);
+            source.hash(&mut h);
+            h.finish()
+        };
+        if let Some(p) = self.programs.get(&key) {
             return Ok(*p);
         }
-        let text = program_text(source, group_on(&self.shared.device));
-        let p = rerail_gpu::kernels::program(&format!("delta_{entry}.uglykl"), &text)?;
-        self.programs.insert(source.as_ptr() as usize, p);
+        let group = group_on(&self.shared.device);
+        let p = match rerail_delta_exec::ukl::module_of(source) {
+            Some(name) => {
+                // Checked-in delta module: keeps `#define DELTA_TG` at the top so `rerail_ukl_rust` enforces its
+                // checked-in CPU SIMD Rust digest.
+                let text = program_text(source, group);
+                rerail_gpu::kernels::program(&format!("delta_{name}.uglykl"), &text)?
+            }
+            None => {
+                // External or dynamically lowered operation: pass `DELTA_TG` / `UKL_SIMD_WIDTH` via `defines` on CPU
+                // so `rerail_ukl_rust` still matches by digest when checked in (e.g. `square`), while operations
+                // without checked-in Rust run seamlessly on CPU via `ukl_vec` SSA JIT.
+                let text = program_text(source, rerail_delta_exec::ukl::GPU_GROUP);
+                let name = format!("op_{entry}.uglykl");
+                if group == rerail_delta_exec::ukl::GPU_GROUP {
+                    rerail_gpu::kernels::program(&name, &text)?
+                } else {
+                    let g = format!("{group}u");
+                    rerail_gpu::kernels::program_with(&name, &text, &[("DELTA_TG", &g), ("UKL_SIMD_WIDTH", &g)])?
+                }
+            }
+        };
+        self.programs.insert(key, p);
         Ok(p)
     }
 
@@ -405,8 +433,12 @@ impl GpuBound {
             run = run.buffer("blkd", &self.descs);
             run.run(&[1], &[one]).map_err(|e| format!("{entry} delta_guard: {e}"))?;
         }
+        // Where groups of a dispatch do not share plain data, the operation's index phase after each dispatch that may
+        // write pairs (`op::INDEX`): a pair's value indexed a launch after its cells were written.
+        let index = !rerail_gpu::device::shares_within_dispatch() && program.function(&format!("{entry}_{}", rerail_delta_exec::op::INDEX)).is_ok();
         for (k, ph) in phases.iter().enumerate() {
             let name = format!("{entry}_{}", ph.name);
+            let indexes = index && ph.name != rerail_delta_exec::op::HEADER && ph.name != rerail_delta_exec::op::CLEAR;
             let at = std::time::Instant::now();
             {
                 let qr: &ComputeQueue = q;
@@ -429,6 +461,12 @@ impl GpuBound {
                 kernel(&format!("{name}_items"), k, ph.group)?.run(&[1], &[one]).map_err(|e| format!("{name}_items: {e}"))?;
                 for _ in 0..ph.turns {
                     kernel(&name, k, ph.group)?.run_indirect(&self.state, grid, &[MAX_GROUPS], &[threads]).map_err(|e| format!("{name}: {e}"))?;
+                    if indexes {
+                        let (ix, at) = (rerail_delta_exec::op::INDEX_PHASE as usize, format!("{entry}_{}", rerail_delta_exec::op::INDEX));
+                        kernel(&format!("{at}_items"), ix, false)?.run(&[1], &[one]).map_err(|e| format!("{at}_items: {e}"))?;
+                        let grid = 4 * (w * STATE_WORDS + ix * WIDE_WORDS) as u64;
+                        kernel(&at, ix, false)?.run_indirect(&self.state, grid, &[MAX_GROUPS], &[threads]).map_err(|e| format!("{at}: {e}"))?;
+                    }
                     if ph.rounds {
                         kernel(&format!("{name}_again"), k, ph.group)?.run(&[1], &[one]).map_err(|e| format!("{name}_again: {e}"))?;
                     }
@@ -444,7 +482,7 @@ impl GpuBound {
 }
 
 impl OnDevice for GpuBound {
-    fn program(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter], guard: Option<&Guard>) -> Result<(Vec<u32>, Vec<u64>), String> {
+    fn program(&mut self, source: &str, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter], guard: Option<&Guard>) -> Result<(Vec<u32>, Vec<u64>), String> {
         self.check(entry, phases, rooms)?;
         let program = self.program_of(source, entry)?;
         let state = self.start_state(entry, rooms)?;
@@ -460,7 +498,7 @@ impl OnDevice for GpuBound {
         self.read_back(entry, phases, rooms)
     }
 
-    fn encode(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &[Meter], written: &[bool], guard: Option<&Guard>) -> Result<(), String> {
+    fn encode(&mut self, source: &str, entry: &str, phases: &[DevicePhase], rooms: &[Meter], written: &[bool], guard: Option<&Guard>) -> Result<(), String> {
         self.check(entry, phases, rooms)?;
         let program = self.program_of(source, entry)?;
         let state = self.start_state(entry, rooms)?;
@@ -550,6 +588,10 @@ impl GpuBound {
     fn check(&self, entry: &str, phases: &[DevicePhase], rooms: &[Meter]) -> Result<(), String> {
         if phases.len() > PHASES {
             return Err(format!("{entry}: {} phases, past the device's {PHASES}", phases.len()));
+        }
+        // The last phase slot is the index phase's (`op::INDEX_PHASE`) where groups do not share plain data.
+        if phases.len() > rerail_delta_exec::op::INDEX_PHASE as usize && !rerail_gpu::device::shares_within_dispatch() {
+            return Err(format!("{entry}: {} phases, past the device's {} beside its index phase", phases.len(), rerail_delta_exec::op::INDEX_PHASE));
         }
         if rooms.len() != self.wide.0 {
             return Err(format!("{entry}: {} meters for {} instances", rooms.len(), self.wide.0));

@@ -151,6 +151,11 @@ fn results_of(
         return None;
     }
     let n = image.len()?;
+    // Each result entry carries at least a 40-byte rule key + 4-byte clause_len + 4-byte payload len (48 bytes).
+    let remaining = image.bytes.len().saturating_sub(image.at);
+    if n > remaining / 48 {
+        return None;
+    }
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
         let rule = image.key()?;

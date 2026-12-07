@@ -6,6 +6,8 @@ publish = false
 description = "The planning and execution interface below setfix (the Class Executor plan, §3): the executors' traits, the plan they read, and the spec and arrives it is made of."
 
 [features]
+default = ["rerail-logic-core/default"]
+# The tests' hooks of the crates below (scripts/check/check_dev_features.py).
 test-hooks = ["rerail-blocks/test-hooks", "rerail-logic-core/test-hooks", "rerail-prof/test-hooks"]
 
 [dependencies]

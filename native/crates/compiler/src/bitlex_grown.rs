@@ -15,9 +15,11 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct FormulaBlock(Arc<Block>);
 
-/// Its reservation: address space only (`Block::anon`). A kernel reads it by 32-bit word offsets: 16 GiB at most.
+/// Its reservation: address space only (`Block::anon`). Capped at `MAX_BLOCK_BYTES` (`4 GiB - 2 MiB`) in
+/// default 32-bit block mode; 16 GiB under `--features blocks-64bit` on 64-bit targets, and 16 MiB on 32-bit
+/// targets (e.g. wasm32).
 #[cfg(target_pointer_width = "64")]
-const RESERVED: usize = 16 << 30;
+const RESERVED: usize = if rerail_blocks::BLOCKS_32BIT { rerail_blocks::MAX_BLOCK_BYTES } else { 16 << 30 };
 #[cfg(not(target_pointer_width = "64"))]
 const RESERVED: usize = 16 << 20;
 

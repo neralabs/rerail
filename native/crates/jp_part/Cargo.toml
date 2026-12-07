@@ -6,6 +6,7 @@ publish = false
 description = "A join class's parts set up (join class crates, step b): the `Part` enum a run's chain is matched by, and the slots a class's chunks hold. Below the generated class crates (`jc_*`)."
 
 [features]
+# The tests' hooks of the crates below (scripts/check/check_dev_features.py).
 test-hooks = [
     "rerail-join-site/test-hooks",
     "rerail-jp-agg/test-hooks",

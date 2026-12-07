@@ -54,7 +54,7 @@ UKL_INLINE int64_t ic_get(CBlk c, uint32_t i) {
         // The run holding `i`: the last whose first position is at most `i`.
         uint32_t lo = 0u, hi = U32(c, IC_NRUNS_AT);
         while (hi - lo > 1u) {
-            uint32_t mid = (lo + hi) / 2u;
+            uint32_t mid = lo + ((hi - lo) >> 1);
             if (ic_run_start(c, mid) <= i) lo = mid; else hi = mid;
         }
         return base + (int64_t)ic_bits(ic_data(c), (uint64_t)lo * bits, ic_mask(bits));
@@ -83,7 +83,7 @@ UKL_INLINE int64_t ic_get(CBlk c, uint32_t i) {
 UKL_INLINE uint32_t ic_lower_bound(CBlk c, int64_t v) {
     uint32_t lo = 0u, hi = ic_len(c);
     while (lo < hi) {
-        uint32_t mid = (lo + hi) / 2u;
+        uint32_t mid = lo + ((hi - lo) >> 1);
         if (ic_get(c, mid) < v) lo = mid + 1u; else hi = mid;
     }
     return lo;
@@ -98,7 +98,7 @@ UKL_INLINE CBlk packed_col(CBlk p, uint32_t c) { return p + span_at(p, PACKED_CO
 UKL_INLINE int64_t pcol_whole(CBlk pc, uint32_t i) {
     uint32_t s = U32(pc, PCOL_SPLIT_AT);
     int64_t hi = ic_get(pc + PCOL_HI_AT, i);
-    return s == 0u ? hi : (int64_t)(((uint64_t)hi << s) | (uint64_t)ic_get(pc + PCOL_LO_AT, i));
+    return (s == 0u || s >= 64u) ? hi : (int64_t)(((uint64_t)hi << s) | (uint64_t)ic_get(pc + PCOL_LO_AT, i));
 }
 
 // Row `pos`'s value in column `c` (`Packed::get`): a relative column's parts less column 0's same parts.
@@ -107,8 +107,8 @@ UKL_INLINE int64_t packed_get(CBlk p, uint32_t pos, uint32_t c) {
     if (U32(pc, PCOL_REL_AT) == 0u) return pcol_whole(pc, pos);
     int64_t b = pcol_whole(packed_col(p, 0u), pos), hi = ic_get(pc + PCOL_HI_AT, pos);
     uint32_t s = U32(pc, PCOL_SPLIT_AT);
-    if (s == 0u) return hi + b;
-    int64_t lo = ic_get(pc + PCOL_LO_AT, pos) + (b & (((int64_t)1 << s) - 1));
+    if (s == 0u || s >= 63u) return hi + b;
+    int64_t lo = ic_get(pc + PCOL_LO_AT, pos) + (b & (int64_t)((1ull << s) - 1ull));
     return (int64_t)(((uint64_t)(hi + (b >> s)) << s) | (uint64_t)lo);
 }
 
@@ -141,5 +141,6 @@ UKL_INLINE int64_t ranged_get(CBlk r, uint32_t i, uint32_t c) {
     uint32_t k = i >> RANGE_BITS, j = i & ((1u << RANGE_BITS) - 1u);
     if (U32(rc, RCOL_PARTS_AT) == 1u) return ic_get(ranges + k * IC_BYTES, j);
     int64_t hi = ic_get(ranges + 2u * k * IC_BYTES, j), lo = ic_get(ranges + (2u * k + 1u) * IC_BYTES, j);
-    return (int64_t)(((uint64_t)hi << U32(rc, RCOL_SPLIT_AT)) | (uint64_t)lo);
+    uint32_t s = U32(rc, RCOL_SPLIT_AT);
+    return s >= 64u ? hi : (int64_t)(((uint64_t)hi << s) | (uint64_t)lo);
 }

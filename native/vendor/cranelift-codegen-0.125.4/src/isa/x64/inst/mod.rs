@@ -106,7 +106,28 @@ impl Inst {
             | Inst::CoffTlsGetAddr { .. }
             | Inst::Unwind { .. }
             | Inst::DummyUse { .. }
-            | Inst::LabelAddress { .. } => true,
+            | Inst::LabelAddress { .. }
+            | Inst::PrefetchT0 { .. } => true,
+
+            Inst::Avx512IcmpZ { ty, .. } => {
+                if ty.lane_bits() <= 16 {
+                    emit_info.avx512bw()
+                } else {
+                    emit_info.avx512f()
+                }
+            }
+            Inst::Avx512FcmpZ { .. } => emit_info.avx512f(),
+            Inst::Avx512VtestZ { ty, .. } => match ty.lane_bits() {
+                8 | 16 => emit_info.avx512bw(),
+                32 => emit_info.avx512f(),
+                64 => emit_info.avx512f() && emit_info.avx512dq(),
+                _ => false,
+            },
+            Inst::Avx512VhighBitsZ { ty, .. } => match ty.lane_bits() {
+                8 | 16 => emit_info.avx512bw(),
+                32 | 64 => emit_info.avx512f() && emit_info.avx512dq(),
+                _ => false,
+            },
 
             Inst::Atomic128RmwSeq { .. } | Inst::Atomic128XchgSeq { .. } => emit_info.cmpxchg16b(),
 
@@ -319,6 +340,7 @@ impl Inst {
                         asm::inst::movdqu_a::new(to_reg, from_addr).into()
                     }
                     _ if ty.is_vector() && ty.bits() == 256 => asm::inst::vmovdqu_ay::new(to_reg, from_addr).into(),
+                    _ if ty.is_vector() && ty.bits() == 512 => asm::inst::vmovdqu64_az::new(to_reg, from_addr).into(),
                     _ => unimplemented!("unable to load type: {}", ty),
                 };
                 Inst::External { inst }
@@ -360,6 +382,7 @@ impl Inst {
                         asm::inst::movdqu_b::new(to_addr, from_reg).into()
                     }
                     _ if ty.is_vector() && ty.bits() == 256 => asm::inst::vmovdqu_by::new(to_addr, from_reg).into(),
+                    _ if ty.is_vector() && ty.bits() == 512 => asm::inst::vmovdqu64_bz::new(to_addr, from_reg).into(),
                     _ => unimplemented!("unable to store type: {}", ty),
                 }
             }
@@ -830,6 +853,62 @@ impl PrettyPrint for Inst {
                 format!("label_address {dst}, {label:?}")
             }
 
+            Inst::Avx512IcmpZ { ty, cc, unsigned, lhs, rhs, dst } => {
+                let s = match (ty.lane_bits(), *unsigned) {
+                    (8, false) => "b",
+                    (16, false) => "w",
+                    (32, false) => "d",
+                    (64, false) => "q",
+                    (8, true) => "ub",
+                    (16, true) => "uw",
+                    (32, true) => "ud",
+                    (64, true) => "uq",
+                    _ => "?",
+                };
+                let lhs = pretty_print_reg(lhs.to_reg(), 64);
+                let rhs = pretty_print_reg(rhs.to_reg(), 64);
+                let dst = pretty_print_reg(dst.to_reg().to_reg(), 64);
+                format!("vpcmp{s} ${cc}, {rhs}, {lhs}, %k1; vpmovm2{s} %k1, {dst}")
+            }
+
+            Inst::Avx512FcmpZ { is_f64, imm, lhs, rhs, dst } => {
+                let s = if *is_f64 { "pd" } else { "ps" };
+                let lhs = pretty_print_reg(lhs.to_reg(), 64);
+                let rhs = pretty_print_reg(rhs.to_reg(), 64);
+                let dst = pretty_print_reg(dst.to_reg().to_reg(), 64);
+                format!("vcmp{s} ${imm}, {rhs}, {lhs}, %k1; vpmovm2 %k1, {dst}")
+            }
+
+            Inst::Avx512VtestZ { ty, src } => {
+                let (t, k) = match ty.lane_bits() {
+                    8 => ("b", "q"),
+                    16 => ("w", "d"),
+                    32 => ("d", "w"),
+                    64 => ("q", "b"),
+                    _ => ("?", "?"),
+                };
+                let src = pretty_print_reg(src.to_reg(), 64);
+                format!("vptestm{t} {src}, {src}, %k1; kortest{k} %k1, %k1")
+            }
+
+            Inst::Avx512VhighBitsZ { ty, src, dst } => {
+                let (s, k) = match ty.lane_bits() {
+                    8 => ("b", "q"),
+                    16 => ("w", "d"),
+                    32 => ("d", "w"),
+                    64 => ("q", "w"),
+                    _ => ("?", "?"),
+                };
+                let src = pretty_print_reg(src.to_reg(), 64);
+                let dst = pretty_print_reg(dst.to_reg().to_reg(), if ty.lane_bits() == 8 { 8 } else { 4 });
+                format!("vpmov{s}2m {src}, %k1; kmov{k} %k1, {dst}")
+            }
+
+            Inst::PrefetchT0 { addr } => {
+                let addr = pretty_print_reg(addr.to_reg(), 8);
+                format!("prefetcht0 ({addr})")
+            }
+
             Inst::External { inst } => {
                 format!("{inst}")
             }
@@ -1195,6 +1274,25 @@ fn x64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
             collector.reg_def(dst);
         }
 
+        Inst::Avx512IcmpZ { lhs, rhs, dst, .. } | Inst::Avx512FcmpZ { lhs, rhs, dst, .. } => {
+            collector.reg_use(lhs);
+            collector.reg_use(rhs);
+            collector.reg_def(dst);
+        }
+
+        Inst::Avx512VtestZ { src, .. } => {
+            collector.reg_use(src);
+        }
+
+        Inst::Avx512VhighBitsZ { src, dst, .. } => {
+            collector.reg_use(src);
+            collector.reg_def(dst);
+        }
+
+        Inst::PrefetchT0 { addr } => {
+            collector.reg_use(addr);
+        }
+
         Inst::External { inst } => {
             inst.visit(&mut external::RegallocVisitor { collector });
         }
@@ -1369,6 +1467,7 @@ impl MachInst for Inst {
                         asm::inst::movdqa_a::new(dst_reg, src_reg).into()
                     }
                     _ if ty.is_vector() && ty.bits() == 256 => asm::inst::vmovdqu_ay::new(dst_reg, src_reg).into(),
+                    _ if ty.is_vector() && ty.bits() == 512 => asm::inst::vmovdqu64_az::new(dst_reg, src_reg).into(),
                     _ => unimplemented!("unable to move type: {}", ty),
                 }
             }
@@ -1392,8 +1491,9 @@ impl MachInst for Inst {
             types::F64 => Ok((&[RegClass::Float], &[types::F64])),
             types::F128 => Ok((&[RegClass::Float], &[types::F128])),
             types::I128 => Ok((&[RegClass::Int, RegClass::Int], &[types::I64, types::I64])),
-            // A 256-bit vector, in a vector register's whole (AVX2, `wide_vectors`; rerail's patch).
+            // A 256-bit or 512-bit vector, in a vector register's whole (AVX2 / AVX-512; rerail's patch).
             _ if ty.is_vector() && ty.bits() == 256 => Ok((&[RegClass::Float], &[types::I8X32])),
+            _ if ty.is_vector() && ty.bits() == 512 => Ok((&[RegClass::Float], &[types::I8X64])),
             _ if ty.is_vector() && ty.bits() <= 128 => {
                 let types = &[types::I8X2, types::I8X4, types::I8X8, types::I8X16];
                 Ok((
@@ -1545,6 +1645,14 @@ impl asm::AvailableFeatures for &EmitInfo {
 
     fn avx512vl(&self) -> bool {
         self.isa_flags.has_avx512vl()
+    }
+
+    fn avx512bw(&self) -> bool {
+        self.isa_flags.has_avx512bw()
+    }
+
+    fn avx512vpopcntdq(&self) -> bool {
+        self.isa_flags.has_avx512vpopcntdq()
     }
 
     fn cmpxchg16b(&self) -> bool {

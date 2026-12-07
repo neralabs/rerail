@@ -320,6 +320,33 @@
        (LabelAddress (dst WritableGpr)
                      (label MachLabel))
 
+       ;; AVX-512 512-bit integer vector compare (`vpcmp{b,w,d,q}` / `vpcmpu*` -> `k1` -> `vpmovm2*` / `vpternlog*`).
+       (Avx512IcmpZ (ty Type)
+                    (cc u8)
+                    (unsigned bool)
+                    (lhs Xmm)
+                    (rhs Xmm)
+                    (dst WritableXmm))
+
+       ;; AVX-512 512-bit float vector compare (`vcmpps` / `vcmppd` -> `k1` -> `vpmovm2*` / `vpternlog*`).
+       (Avx512FcmpZ (is_f64 bool)
+                    (imm u8)
+                    (lhs Xmm)
+                    (rhs Xmm)
+                    (dst WritableXmm))
+
+       ;; AVX-512 512-bit lane zero/all-nonzero test (`vptestm{b,w,d,q}` -> `k1` + `kortest{q,d,w,b}` -> EFLAGS).
+       (Avx512VtestZ (ty Type)
+                     (src Xmm))
+
+       ;; AVX-512 512-bit lane sign-bit extraction (`vpmov{b,w,d,q}2m` -> `k1` + `kmov{q,d,w}` -> GPR).
+       (Avx512VhighBitsZ (ty Type)
+                         (src Xmm)
+                         (dst WritableGpr))
+
+       ;; Non-faulting L1 read prefetch (`prefetcht0 [addr]`).
+       (PrefetchT0 (addr Gpr))
+
        ;; An instruction assembled outside of cranelift-codegen.
        (External (inst AssemblerInst))))
 
@@ -987,6 +1014,12 @@
 (decl pure has_avx512f () bool)
 (extern constructor has_avx512f has_avx512f)
 
+(decl pure has_avx512bw () bool)
+(extern constructor has_avx512bw has_avx512bw)
+
+(decl pure has_avx512vpopcntdq () bool)
+(extern constructor has_avx512vpopcntdq has_avx512vpopcntdq)
+
 (decl pure has_avx512bitalg () bool)
 (extern constructor has_avx512bitalg has_avx512bitalg)
 
@@ -1392,6 +1425,10 @@
 ;; A 256-bit vector's 32 bytes (rerail's patch, decision 0755).
 (rule 3 (x64_load (ty_vec256 _) addr _ext_kind)
       (x64_vmovdqu_ay addr))
+
+;; A 512-bit vector's 64 bytes (rerail's patch: AVX-512).
+(rule 4 (x64_load (ty_vec512 _) addr _ext_kind)
+      (x64_vmovdqu64_az addr))
 
 (decl x64_mov (SyntheticAmode) Reg)
 (spec (x64_mov addr)
@@ -3924,6 +3961,34 @@
       (let ((dst WritableGpr (temp_writable_gpr))
             (_ Unit (emit (MInst.LabelAddress dst label))))
         dst))
+
+;;;; AVX-512 512-bit Compare / Mask / Prefetch Constructors ;;;;;;;;;;;;;;;;;;;;
+
+(decl x64_avx512_icmp_z (Type u8 bool Xmm Xmm) Xmm)
+(rule (x64_avx512_icmp_z ty cc unsigned lhs rhs)
+      (let ((dst WritableXmm (temp_writable_xmm))
+            (_ Unit (emit (MInst.Avx512IcmpZ ty cc unsigned lhs rhs dst))))
+        dst))
+
+(decl x64_avx512_fcmp_z (bool u8 Xmm Xmm) Xmm)
+(rule (x64_avx512_fcmp_z is_f64 imm lhs rhs)
+      (let ((dst WritableXmm (temp_writable_xmm))
+            (_ Unit (emit (MInst.Avx512FcmpZ is_f64 imm lhs rhs dst))))
+        dst))
+
+(decl x64_avx512_vtest_z (Type Xmm) ProducesFlags)
+(rule (x64_avx512_vtest_z ty src)
+      (ProducesFlags.ProducesFlagsSideEffect (MInst.Avx512VtestZ ty src)))
+
+(decl x64_avx512_vhigh_bits_z (Type Xmm) Gpr)
+(rule (x64_avx512_vhigh_bits_z ty src)
+      (let ((dst WritableGpr (temp_writable_gpr))
+            (_ Unit (emit (MInst.Avx512VhighBitsZ ty src dst))))
+        dst))
+
+(decl x64_prefetch_t0 (Gpr) SideEffectNoResult)
+(rule (x64_prefetch_t0 addr)
+      (SideEffectNoResult.Inst (MInst.PrefetchT0 addr)))
 
 ;;;; Automatic conversions ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 

@@ -35,12 +35,12 @@ def manifests():
     members = tomllib.load(open(os.path.join(ROOT, "Cargo.toml"), "rb"))["workspace"]["members"]
     out = {}
     for member in members:
-        matched = sorted(glob.glob(os.path.join(ROOT, member))) if any(c in member for c in "*?[") else [os.path.join(ROOT, member)]
-        for item in matched:
-            path = os.path.normpath(item)
-            manifest = os.path.join(path, "Cargo.toml")
-            if os.path.isfile(manifest):
-                out[path] = tomllib.load(open(manifest, "rb"))
+        paths = sorted(glob.glob(os.path.join(ROOT, member))) if any(c in member for c in "*?[") else [os.path.join(ROOT, member)]
+        for raw in paths:
+            path = os.path.normpath(raw)
+            manifest_path = os.path.join(path, "Cargo.toml")
+            if os.path.isfile(manifest_path):
+                out[path] = tomllib.load(open(manifest_path, "rb"))
     return out
 
 

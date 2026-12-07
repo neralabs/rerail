@@ -122,6 +122,9 @@ struct L<'a> {
     /// return type.
     at: u32,
     frame: u32,
+    /// Scalar/8-byte frame offset kinds seen so far in this function (`0` int, `1` float, `2` agg), so disjoint
+    /// scopes never share a frame offset across incompatible SSA promotion kinds.
+    slot_kind: HashMap<u32, u8>,
     /// The function's variables numbered so far (a `Local`'s fourth word).
     decls: u32,
     shared: u32,
@@ -149,6 +152,7 @@ pub fn lower(source: &crate::Source, tape: &rerail_c_lean::Tape) -> R<Program> {
         scopes: Vec::new(),
         at: 0,
         frame: 0,
+        slot_kind: HashMap::new(),
         decls: 0,
         shared: 0,
         ret: Ty::Void,
@@ -903,6 +907,7 @@ impl L<'_> {
         let mut words = vec![id, 0, 0, self.m(&ret).0, params.len() as u32];
         self.scopes.push(HashMap::new());
         (self.at, self.frame, self.shared, self.ret, self.decls) = (0, 0, 0, ret, 0);
+        self.slot_kind.clear();
         for (n, t) in &params {
             let at = self.alloc(t);
             words.extend([at, self.m(t).0]);
@@ -938,7 +943,21 @@ impl L<'_> {
     /// A place in the frame for a value of `t`.
     fn alloc(&mut self, t: &Ty) -> u32 {
         let (size, align) = t.layout(&self.structs);
-        let at = self.at.next_multiple_of(align.clamp(8, 16) as u32);
+        let a = align.clamp(8, 16) as u32;
+        let mut at = self.at.next_multiple_of(a);
+        if size <= 8 {
+            let kind = if matches!(t, Ty::Struct(_) | Ty::Array(_, _)) {
+                2u8
+            } else if matches!(t, Ty::Float(_)) {
+                1u8
+            } else {
+                0u8
+            };
+            while self.slot_kind.get(&at).is_some_and(|&prev| prev != kind) {
+                at += a;
+            }
+            self.slot_kind.insert(at, kind);
+        }
         self.at = at + size.max(1) as u32;
         self.frame = self.frame.max(self.at);
         at
@@ -1378,16 +1397,21 @@ impl L<'_> {
                 let t = arg(0).pointee().cloned().unwrap_or(U32);
                 (t.clone(), vec![arg(0), t.clone(), t])
             }
-            Builtin::AtomicInc | Builtin::AtomicDec | Builtin::AtomicLoad => {
+            Builtin::AtomicInc | Builtin::AtomicDec | Builtin::LocalAtomicInc | Builtin::LocalAtomicDec | Builtin::AtomicLoad => {
                 let t = arg(0).pointee().cloned().unwrap_or(U32);
                 (t, vec![arg(0)])
             }
-            Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::AtomicAnd | Builtin::AtomicOr | Builtin::AtomicXor | Builtin::AtomicXchg | Builtin::AtomicMin | Builtin::AtomicMax | Builtin::AtomicStore => {
+            Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::LocalAtomicAdd | Builtin::LocalAtomicSub | Builtin::AtomicAnd | Builtin::AtomicOr | Builtin::AtomicXor | Builtin::AtomicXchg | Builtin::AtomicMin | Builtin::AtomicMax | Builtin::AtomicStore => {
                 let t = arg(0).pointee().cloned().unwrap_or(U32);
                 (t.clone(), vec![arg(0), t])
             }
-            Builtin::Popcount | Builtin::Clz | Builtin::Likely | Builtin::Unlikely => (arg(0), vec![arg(0)]),
+            Builtin::Popcount | Builtin::Clz | Builtin::Sqrt | Builtin::Likely | Builtin::Unlikely => (arg(0), vec![arg(0)]),
             Builtin::ClockNs => (U64, vec![]),
+            Builtin::Prefetch => (Ty::Void, vec![arg(0)]),
+            Builtin::LanesAllEqual => (Ty::Bool, vec![U32]),
+            Builtin::LanesFirst => (U32, vec![U32]),
+            Builtin::MatrixGemmTile => (Ty::Void, vec![U32, arg(1)]),
+            Builtin::MatrixSgMma => (Ty::Void, vec![U32, arg(1), arg(2), arg(3)]),
             Builtin::MulHi | Builtin::Min | Builtin::Max => {
                 let t = Ty::common(&arg(0), &arg(1));
                 (t.clone(), vec![t.clone(), t])
@@ -1447,21 +1471,32 @@ impl L<'_> {
 
     // Expressions' nodes.
 
-    /// Condition `e`'s hint (`IF_LIKELY`, `IF_UNLIKELY`, else 0) and the condition it hints.
-    fn hinted(&self, e: usize) -> R<(u32, usize)> {
-        let x = if self.c.kind(e) == "parenthesized_expression" { self.inner(e)? } else { e };
-        if self.c.kind(x) == "call_expression"
-            && let Some(f) = self.c.child(x, "function")
-            && let Some(a) = self.c.child(x, "arguments")
-            && let [arg] = self.named(a).as_slice()
-        {
-            match self.c.text(f) {
-                "__ukl_likely" => return Ok((crate::k::IF_LIKELY, *arg)),
-                "__ukl_unlikely" => return Ok((crate::k::IF_UNLIKELY, *arg)),
-                _ => {}
+    /// Condition `e`'s hints (`IF_LIKELY`, `IF_UNLIKELY`, `LOOP_UNROLL_2`, `LOOP_UNROLL_4`, else 0) and the condition it hints.
+    fn hinted(&self, mut e: usize) -> R<(u32, usize)> {
+        let mut bits = 0u32;
+        loop {
+            let x = if self.c.kind(e) == "parenthesized_expression" { self.inner(e)? } else { e };
+            if self.c.kind(x) == "call_expression"
+                && let Some(f) = self.c.child(x, "function")
+                && let Some(a) = self.c.child(x, "arguments")
+                && let [arg] = self.named(a).as_slice()
+            {
+                let b = match self.c.text(f) {
+                    "__ukl_likely" => crate::k::IF_LIKELY,
+                    "__ukl_unlikely" => crate::k::IF_UNLIKELY,
+                    "__ukl_unroll2" => crate::k::LOOP_UNROLL_2,
+                    "__ukl_unroll4" => crate::k::LOOP_UNROLL_4,
+                    _ => 0,
+                };
+                if b != 0 {
+                    bits |= b;
+                    e = *arg;
+                    continue;
+                }
             }
+            break;
         }
-        Ok((0, e))
+        Ok((bits, e))
     }
 
     /// A condition: `e` as a `bool`.

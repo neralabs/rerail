@@ -440,6 +440,16 @@ impl Version {
             Version::View { size, .. } | Version::Overlay { size, .. } | Version::Union { size, .. } => *size,
         }
     }
+    /// O(depth) estimate of the version's declared relations (base/header count), used to size header-heavy edits
+    /// against `Builder::size` without materializing `decls()`.
+    pub(crate) fn approx_decl_count(&self) -> usize {
+        match self {
+            Version::Base { image, .. } => image.decl_count(),
+            Version::View { parent, .. } => parent.approx_decl_count(),
+            Version::Overlay { parent, delta, .. } => parent.approx_decl_count().max(delta.decl_count()),
+            Version::Union { header, .. } => header.approx_decl_count(),
+        }
+    }
     /// Every rule its stack numbers, by id, ascending: its own and those an overlay above removed (decision 0385,
     /// `build::flat`).
     pub(crate) fn stack_rules(&self) -> Vec<RuleRef<'_>> {
@@ -538,7 +548,13 @@ impl Version {
         self.down().find(|im| r.0 >= im.rel_base()).expect("a relation of the stack").rel_atom(r)
     }
     pub fn rel_name(&self, r: RelId) -> &str {
-        self.text(self.rel_atom(r))
+        let mut it = self.down();
+        let im = it.find(|im| r.0 >= im.rel_base()).expect("a relation of the stack");
+        let a = im.rel_atom(r);
+        if a.0 >= im.atom_base() {
+            return im.text(a);
+        }
+        it.find(|anc| a.0 >= anc.atom_base()).expect("an atom of the stack").text(a)
     }
 
     // -- rules --

@@ -334,6 +334,15 @@ pub fn node_str(f: FactsIn<'_>, dialect: &Dialect, id: u32) -> Option<String> {
     literal(dialect.family, kind, f.text(id), interpolated(f, dialect, kind, &f.children(id))).str
 }
 
+/// Tape node `id`'s literal value for unvalued languages (`rr_value_lit`'s value), matching `CoreRows::node`.
+pub fn node_literal_value(f: FactsIn<'_>, dialect: &Dialect, id: u32) -> Option<String> {
+    let kind = dialect.name(f, id);
+    if is_comment(kind) {
+        return None;
+    }
+    literal(dialect.family, kind, f.text(id), interpolated(f, dialect, kind, &f.children(id))).value.map(|(v, _)| v)
+}
+
 /// Tape node `id`'s `name(n, s)` in `core.rerail`'s shape: an identifier's text, or a dotted chain's (`name`), or an
 /// rr `variable`'s text; none for a comment. What `CoreRows::node` makes and `@rr_node_name` reads (decision 0353 step 3).
 pub fn node_name(f: FactsIn<'_>, dialect: &Dialect, id: u32) -> Option<String> {

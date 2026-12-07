@@ -4670,7 +4670,12 @@ dependencies = [
  "rerail-blocks",
  "rerail-class-exec",
  "rerail-clif",
+ "rerail-context",
+ "rerail-delta-device",
+ "rerail-delta-exec",
+ "rerail-delta-twins",
  "rerail-exec",
+ "rerail-gpu",
  "rerail-join-chunk",
  "rerail-join-classes",
  "rerail-join-forms",
@@ -4680,6 +4685,8 @@ dependencies = [
  "rerail-logic-core",
  "rerail-reads",
  "rerail-tape-format",
+ "rerail-ukl",
+ "rerail-ukl-vec",
 ]
 
 [[package]]
@@ -4726,6 +4733,7 @@ dependencies = [
  "rerail-error",
  "rerail-simd",
  "rerail-tape-format",
+ "rerail-ukl-lanes",
  "rustc-hash 2.1.3",
 ]
 
@@ -5069,6 +5077,10 @@ dependencies = [
 [[package]]
 name = "rerail-delta-core"
 version = "0.1.0"
+dependencies = [
+ "rerail-simd",
+ "rerail-ukl-lanes",
+]
 
 [[package]]
 name = "rerail-delta-device"
@@ -5620,6 +5632,8 @@ dependencies = [
  "rerail-gpu",
  "rerail-uglycl",
  "rerail-ukl",
+ "rerail-ukl-rust",
+ "rerail-ukl-vec",
  "sha2 0.10.9",
 ]
 
@@ -5708,8 +5722,12 @@ dependencies = [
  "rerail-jc-scan-keyed-text-2",
  "rerail-jc-scan-keyed-text-3",
  "rerail-jc-scan-keyed-text-4",
+ "rerail-jc-scan-keyed-text-5",
+ "rerail-jc-scan-keyed-text-nodes-1",
  "rerail-jc-scan-nodes-1",
  "rerail-jc-scan-text-1",
+ "rerail-jc-scan-text-2",
+ "rerail-jc-scan-text-nodes-1",
 ]
 
 [[package]]
@@ -5910,6 +5928,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-jc-scan-keyed-text-5"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-keyed-text-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
 name = "rerail-jc-scan-nodes-1"
 version = "0.1.0"
 dependencies = [
@@ -5928,6 +5973,31 @@ dependencies = [
  "rerail-join-site",
  "rerail-jp-chain",
  "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-text-2"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-part",
+ "rerail-jp-scan",
+ "rerail-jp-text",
+]
+
+[[package]]
+name = "rerail-jc-scan-text-nodes-1"
+version = "0.1.0"
+dependencies = [
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-nodes",
  "rerail-jp-part",
  "rerail-jp-scan",
  "rerail-jp-text",
@@ -6079,6 +6149,7 @@ dependencies = [
  "rerail-jp-nodes",
  "rerail-jp-rowprog",
  "rerail-jp-text",
+ "rerail-reads",
  "rerail-ukl-rust",
 ]
 
@@ -6145,9 +6216,11 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "rerail-json-aot",
+ "rerail-simd",
  "rerail-simdjson",
  "rerail-simdjson-native",
  "rerail-tape-format",
+ "rerail-ukl-lanes",
 ]
 
 [[package]]
@@ -6778,7 +6851,6 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rerail-accel",
- "rerail-adapters",
  "rerail-blocks",
  "rerail-corpus-memo",
  "rerail-corpus-prep",
@@ -6794,7 +6866,6 @@ dependencies = [
  "rerail-rr",
  "rerail-rr-root",
  "rerail-rr-syntax",
- "rerail-rules-base",
  "rerail-section",
  "rerail-setfix",
  "rerail-store",
@@ -6988,6 +7059,7 @@ version = "0.1.0"
 dependencies = [
  "rerail-node-space",
  "rerail-store-base",
+ "rerail-ukl-lanes",
 ]
 
 [[package]]
@@ -7383,6 +7455,7 @@ dependencies = [
  "rerail-run",
  "rerail-tape-format",
  "rerail-transducer",
+ "rerail-ukl-lanes",
  "rerail-workspace",
  "ruff_python_ast",
  "ruff_python_parser",
@@ -7482,6 +7555,7 @@ dependencies = [
  "rerail-program-image",
  "rerail-rr-syntax",
  "rerail-section",
+ "rerail-simd",
  "rustc-hash 2.1.3",
  "serde_json",
  "sha2 0.11.1",
@@ -8203,6 +8277,7 @@ dependencies = [
  "rerail-simd",
  "rerail-sql-profile",
  "rerail-store",
+ "rerail-ukl-lanes",
  "rerail-ukl-rust",
  "roaring",
  "ruff_python_ast",
@@ -8236,6 +8311,7 @@ name = "rerail-simd8"
 version = "0.1.0"
 dependencies = [
  "rerail-simd",
+ "rerail-ukl-lanes",
 ]
 
 [[package]]
@@ -8402,6 +8478,7 @@ dependencies = [
  "rerail-reads",
  "rerail-tape-format",
  "rerail-tape-lab",
+ "rerail-ukl-lanes",
  "rustc-hash 2.1.3",
 ]
 
@@ -10616,6 +10693,7 @@ dependencies = [
  "rerail-gpu",
  "rerail-json-aot",
  "rerail-reads",
+ "rerail-simd",
  "rerail-tape-format",
  "rerail-ukl-aot",
  "rerail-ukl-label",
@@ -10679,6 +10757,7 @@ dependencies = [
  "rerail-simd",
  "rerail-tape-format",
  "rerail-ukl",
+ "rerail-ukl-lanes",
  "rerail-ukl-vec",
 ]
 

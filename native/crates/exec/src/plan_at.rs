@@ -147,7 +147,7 @@ impl Switches {
             row_programs: !setting(|| std::env::var_os("RERAIL_NO_ROW_PROGRAMS").is_some()),
             view_tests: setting(|| std::env::var("RERAIL_VIEW_TESTS").map_or(true, |v| v != "off")),
             keyed: setting(|| std::env::var("RERAIL_KEYED_BATCH").map_or(true, |v| v != "off")),
-            latest: !std::env::var("RERAIL_SHAPE_LATEST").is_ok_and(|v| v == "off"),
+            latest: !setting(|| std::env::var("RERAIL_SHAPE_LATEST").is_ok_and(|v| v == "off")),
             by_value: setting(|| std::env::var("RERAIL_INDEX_AHEAD").map_or(true, |v| v != "off"))
                 && setting(|| std::env::var("RERAIL_BY_VALUE").map_or(true, |v| v != "off")),
         }
@@ -176,6 +176,11 @@ pub trait PlanAt {
     /// order. A view's, its source's read through it; a relation's, its parts' (`lying_of`, the ranges in their
     /// blocks) or a record the run keeps beside them. `None` where the run holds no rows by `s`.
     fn lying(&self, s: &Source) -> Option<crate::orders::Lying>;
+    /// Fast `lying` for generic execution planning: avoids `HeldView::laid_made` O(N) row scans and caches projected
+    /// view runs once per `HeldView`.
+    fn lying_fast(&self, s: &Source) -> Option<crate::orders::Lying> {
+        self.lying(s)
+    }
     /// Whether relation `s` holds dead rows (deleted, kept in place).
     fn dead(&self, s: &Source) -> bool;
     /// Column `c` of relation `s`, measured (its sketch): `None` where unmeasured, or `s` is a view.
@@ -942,8 +947,8 @@ pub mod held;
 /// Component/cone planning before asking executors (S4d6b).
 pub mod comp;
 mod order;
-pub use comp::{PlannedComp, plan_component, plan_component_with_roles};
-pub use order::{HeadAt, HeadOrder, WriterAt, laid_of, layout_at, listing_at, order_plan, plan_writes, writer_at};
+pub use comp::{PlannedComp, plan_component, plan_component_exec, plan_component_with_roles};
+pub use order::{HeadAt, HeadOrder, WriterAt, laid_of, layout_at, listing_at, order_plan, order_plan_exec, plan_writes, writer_at};
 
 #[cfg(test)]
 mod tests;

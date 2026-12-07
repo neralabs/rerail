@@ -43,19 +43,46 @@ fn next(b: &[u64; 8]) -> u32 {
     (b[7] >> 32) as u32
 }
 
+/// Bitmask (bits 0..7) of slots in a 7-slot bucket whose upper-32-bit tag equals `tag`.
+#[inline(always)]
+fn match_tags_7(b: &[u64; 8], tag: u32, n: usize) -> u32 {
+    use rerail_simd::prelude::*;
+    let tags = u32x8::from_array([
+        (b[0] >> 32) as u32,
+        (b[1] >> 32) as u32,
+        (b[2] >> 32) as u32,
+        (b[3] >> 32) as u32,
+        (b[4] >> 32) as u32,
+        (b[5] >> 32) as u32,
+        (b[6] >> 32) as u32,
+        0,
+    ]);
+    (tags.simd_eq(u32x8::splat(tag)).to_bitmask() as u32) & ((1u32 << n) - 1)
+}
+
 /// The id of the entry whose hash is `h` and for which `eq` holds, in the table of these regions.
 pub fn find_in(buckets: &[[u64; 8]], over: &[[u64; 8]], level: u32, split: u32, h: u64, eq: impl Fn(u32) -> bool) -> Option<u32> {
-    if buckets.is_empty() {
+    if buckets.is_empty() || level >= 63 {
         return None;
     }
     let tag = (h >> 32) as u32;
     let mut b = buckets.get(address(h, level, split))?;
+    let mut steps = 0usize;
     loop {
-        for &slot in &b[..count(b).min(SLOTS)] {
-            if (slot >> 32) as u32 == tag && eq(slot as u32) {
-                return Some(slot as u32);
+        let n = count(b).min(SLOTS);
+        let mut hits = match_tags_7(b, tag, n);
+        while hits != 0 {
+            let i = hits.trailing_zeros() as usize;
+            hits &= hits - 1;
+            let id = b[i] as u32;
+            if eq(id) {
+                return Some(id);
             }
         }
+        if steps >= over.len() {
+            return None;
+        }
+        steps += 1;
         match next(b) {
             0 => return None,
             n => b = over.get(n as usize - 1)?,
@@ -200,5 +227,22 @@ impl Strings {
             .collect();
         let table = Table { buckets: buckets.iter().copied().collect(), over: over.iter().copied().collect(), level, split, count: ends.len() as u64 };
         Strings { bytes: bytes.to_vec(), ends: ends.iter().copied().collect(), hashes, table }
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn find_in_handles_overflow_cycle_and_bad_level() {
+        // Overflow bucket 0 points back to itself (next = 1 -> over[0]): must terminate, never infinite-loop!
+        let mut buckets = [[0u64; 8]; 8];
+        buckets[0][7] = (1u64 << 32) | 1;
+        let mut over = [[0u64; 8]; 1];
+        over[0][7] = (1u64 << 32) | 1;
+        assert_eq!(find_in(&buckets, &over, 3, 0, 0, |_| false), None);
+        // Invalid hash level >= 63 must return None without shift overflow.
+        assert_eq!(find_in(&buckets, &over, 64, 0, 0, |_| true), None);
     }
 }

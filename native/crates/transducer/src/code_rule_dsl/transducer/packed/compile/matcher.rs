@@ -1348,59 +1348,70 @@ impl LoweredWave {
                 Some(Set::And(vec![clause.domain.set(), Set::of(&walk.words)?]))
             })
             .collect();
-        // Each clause's roots on each tape, a pair at a time on the pool: a pair reads its tape's view and labels
-        // alone, so a chunk's wave runs on as many threads as it has pairs, not on its launch's one.
+        // Tape-major on the pool: each tape answers all its active clauses in one task, keeping its `TapeDoc` and
+        // `Index` hot in L1/L2 cache with zero Mutex contention across threads (mirrors `formulas`).
         let entries: Vec<(Entry, Option<Micro>)> = self.clauses.iter().map(|clause| (Entry::of(&clause.program), Micro::of(&clause.program))).collect();
-        let pairs: Vec<(usize, usize)> = (0..self.clauses.len()).flat_map(|c| (0..views.len()).map(move |t| (c, t))).collect();
-        // A pair's roots, whether they are W's to confirm (`limited`), and the CPU it took.
-        let one = |c: usize, t: usize| -> Result<(BTreeSet<u32>, bool, u64), Error> {
-            let started = rerail_prof::thread_cpu();
-            let cpu = || rerail_prof::thread_cpu().saturating_sub(started).as_nanos() as u64;
-            let (clause, (entry, walk)) = (&self.clauses[c], &entries[c]);
-            let (view, sets) = &views[t];
-            if !active[c][t] {
-                return Ok((BTreeSet::new(), false, 0));
-            }
-            if to_w(c, t) {
-                return Ok((clause.unlabelled_candidates(view).collect(), true, cpu()));
-            }
-            // A program that only tests its start's entry and reads labels: its roots are the AND of the labels'
-            // members, in the domain and past the entry.
-            if let Some(labels) = clause.label_formula() {
-                let roots = members_of_all(sets, &labels).filter(|&node| entry.admits(view, node) && in_domain(&clause.domain, view, sets, node)).collect();
-                return Ok((roots, false, cpu()));
-            }
-            if let Some(set) = &formulas[c] {
-                let index = indexes[t].get_or_init(Default::default);
-                return Ok((bit_members(&Reader { tape: view, index, labels: sets, texts: &[] }.eval(set)).collect(), false, cpu()));
-            }
-            // The root walk starts within its anchor (decision 0365): every label it reads is finished.
-            let anchor = anchors.then(|| {
-                // The root walk runs on the interpreter, which tests text at each node it reaches: no rows of its own.
-                let anchor = anchor_bits(&clause.program, walk.as_ref(), None, view, sets, indexes[t].get_or_init(Default::default), clause.domain.demand(), &|_| false);
-                count_anchored(domain(&clause.domain, view, sets).filter(|&node| entry.admits(view, node)), &anchor);
-                anchor
-            });
-            let candidates = || anchored(domain(&clause.domain, view, sets).filter(|&node| entry.admits(view, node)), anchor.as_deref());
-            Ok(match clause_roots(&clause.program, view, sets, candidates, budget)? {
-                Some(roots) => (roots, false, cpu()),
-                None => (candidates().collect(), true, cpu()),
+        let n_clauses = self.clauses.len();
+        let prof = crate::code_rule_dsl::prof::on();
+        let per_tape: Vec<Result<(Vec<(usize, BTreeSet<u32>, bool)>, Vec<u64>), Error>> = {
+            use rayon::prelude::*;
+            crate::code_rule_dsl::logic::profile::on_cores(|| {
+                (0..views.len())
+                    .into_par_iter()
+                    .carried()
+                    .map(|t| {
+                        let (view, sets) = &views[t];
+                        let mut out = Vec::new();
+                        let mut cpu_by_clause = if prof { vec![0u64; n_clauses] } else { Vec::new() };
+                        for c in 0..n_clauses {
+                            if !active[c][t] {
+                                continue;
+                            }
+                            let started = prof.then(rerail_prof::thread_cpu);
+                            let (clause, (entry, walk)) = (&self.clauses[c], &entries[c]);
+                            let (roots, lim) = if to_w(c, t) {
+                                (clause.unlabelled_candidates(view).collect(), true)
+                            } else if let Some(labels) = clause.label_formula() {
+                                (members_of_all(sets, &labels).filter(|&node| entry.admits(view, node) && in_domain(&clause.domain, view, sets, node)).collect(), false)
+                            } else if let Some(set) = &formulas[c] {
+                                let index = indexes[t].get_or_init(Default::default);
+                                (bit_members(&Reader { tape: view, index, labels: sets, texts: &[] }.eval(set)).collect(), false)
+                            } else {
+                                let anchor = anchors.then(|| {
+                                    let anchor = anchor_bits(&clause.program, walk.as_ref(), None, view, sets, indexes[t].get_or_init(Default::default), clause.domain.demand(), &|_| false);
+                                    count_anchored(domain(&clause.domain, view, sets).filter(|&node| entry.admits(view, node)), &anchor);
+                                    anchor
+                                });
+                                let candidates = || anchored(domain(&clause.domain, view, sets).filter(|&node| entry.admits(view, node)), anchor.as_deref());
+                                match clause_roots(&clause.program, view, sets, candidates, budget)? {
+                                    Some(roots) => (roots, false),
+                                    None => (candidates().collect(), true),
+                                }
+                            };
+                            if let Some(s) = started {
+                                cpu_by_clause[c] += rerail_prof::thread_cpu().saturating_sub(s).as_nanos() as u64;
+                            }
+                            out.push((c, roots, lim));
+                        }
+                        Ok((out, cpu_by_clause))
+                    })
+                    .collect()
             })
         };
-        let got: Vec<Result<(BTreeSet<u32>, bool, u64), Error>> = {
-            use rayon::prelude::*;
-            crate::code_rule_dsl::logic::profile::on_cores(|| pairs.par_iter().carried().map(|&(c, t)| one(c, t)).collect())
-        };
         let mut limited = Vec::new();
-        let mut found: Vec<Vec<BTreeSet<u32>>> = (0..self.clauses.len()).map(|_| Vec::with_capacity(views.len())).collect();
-        let mut roots_cpu = vec![0u64; self.clauses.len()];
-        for (&(c, t), got) in pairs.iter().zip(got) {
-            let (roots, to_w, cpu) = got?;
-            if to_w {
-                limited.push((c, t));
+        let mut found: Vec<Vec<BTreeSet<u32>>> = (0..n_clauses).map(|_| vec![BTreeSet::new(); views.len()]).collect();
+        let mut roots_cpu = vec![0u64; n_clauses];
+        for (t, got) in per_tape.into_iter().enumerate() {
+            let (out, cpu_by_clause) = got?;
+            for (c, roots, lim) in out {
+                if lim {
+                    limited.push((c, t));
+                }
+                found[c][t] = roots;
             }
-            found[c].push(roots);
-            roots_cpu[c] += cpu;
+            for (tot, add) in roots_cpu.iter_mut().zip(cpu_by_clause) {
+                *tot += add;
+            }
         }
         Ok((found, WaveRun { limited, roots_cpu, ..WaveRun::default() }))
     }

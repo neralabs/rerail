@@ -41,26 +41,48 @@ pub(crate) struct Found {
     pub(crate) outer: Option<usize>,
 }
 
+/// Converts raw `(start, end, tree)` scope-table annotations into `Found` entries with nested ranges resolved
+/// relative to their enclosing outer annotation tree.
+fn found_from_annotations(raw: impl ExactSizeIterator<Item = (usize, usize, Arc<SubTree>)>) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::with_capacity(raw.len());
+    for (a_start, a_end, tree) in raw {
+        // A nested string's range is in its outer tree's range space: that tree's offset plus its text's.
+        let outer = out.iter().position(|o| {
+            let offset = o.tree.offset();
+            !o.tree.is_error() && offset <= a_start && a_end <= offset + o.tree.text().len()
+        });
+        let (start, end) = match outer {
+            Some(o) => (a_start - out[o].tree.offset(), a_end - out[o].tree.offset()),
+            None => (a_start, a_end),
+        };
+        out.push(Found { start, end, tree, outer });
+    }
+    out
+}
+
 /// The string type definitions of a Python file, sorted by the scope table's order (the source's first, then nested
 /// ones), each nested one's range in its outer annotation's tree's text.
 pub(crate) fn string_annotations(tape: &crate::code_rule_dsl::tape::TapeDoc) -> Result<Vec<Found>, String> {
     let grep = ast_grep_core::AstGrep::doc(tape.clone());
     let table = ScopeTable::build_in(grep.root(), GrammarDialect::Python, usize::MAX, &|| false, Reading::default(), None)
         .map_err(|e| format!("scope table: {e:?}"))?;
-    let mut out: Vec<Found> = Vec::with_capacity(table.annotations.len());
-    for a in &table.annotations {
-        // A nested string's range is in its outer tree's range space: that tree's offset plus its text's.
-        let outer = out.iter().position(|o| {
-            let offset = o.tree.offset();
-            !o.tree.is_error() && offset <= a.start && a.end <= offset + o.tree.text().len()
-        });
-        let (start, end) = match outer {
-            Some(o) => (a.start - out[o].tree.offset(), a.end - out[o].tree.offset()),
-            None => (a.start, a.end),
-        };
-        out.push(Found { start, end, tree: Arc::clone(&a.tree), outer });
+    Ok(found_from_annotations(table.annotations.iter().map(|a| (a.start, a.end, Arc::clone(&a.tree)))))
+}
+
+/// Like [`string_annotations`], reusing a `ScopeTable` already kept in `BuiltTables` (when W or another pass built it)
+/// and handing any newly built `ScopeTable` to `BuiltTables::keep` so downstream `fact_rows.tape` matchers take it
+/// without building a second `ScopeTable` for the same file.
+fn string_annotations_and_keep(tape: &crate::code_rule_dsl::tape::TapeDoc) -> Result<Vec<Found>, String> {
+    use crate::code_rule_dsl::matcher::resolve::BuiltTables;
+    if let Some(raw) = BuiltTables::peek_annotations(tape.document_source()) {
+        return Ok(found_from_annotations(raw.into_iter()));
     }
-    Ok(out)
+    let grep = ast_grep_core::AstGrep::doc(tape.clone());
+    let table = ScopeTable::build_in(grep.root(), GrammarDialect::Python, usize::MAX, &|| false, Reading::default(), None)
+        .map_err(|e| format!("scope table: {e:?}"))?;
+    let found = found_from_annotations(table.annotations.iter().map(|a| (a.start, a.end, Arc::clone(&a.tree))));
+    BuiltTables::keep(tape.document_source(), None, table);
+    Ok(found)
 }
 
 /// A string annotation nested in another: its range in the outer one's text, and its own nested ones.
@@ -93,6 +115,249 @@ type CachedFound = Arc<[(usize, usize, Option<usize>)]>;
 #[derive(Default)]
 struct SharedAnnotations(std::sync::RwLock<rustc_hash::FxHashMap<[u8; 32], Result<CachedFound, String>>>);
 
+/// Trailing ASCII/UTF-8 identifier segment of a call callee or subscript value expression (e.g. `typing.cast`,
+/// `(t.List)` -> `"cast"`, `"List"`), matching `sweep.rs`'s `last_segment`.
+fn last_ident(text: &str) -> &str {
+    let trimmed = text.trim_end_matches(|c: char| c.is_ascii_whitespace() || c == ')');
+    let start = trimmed
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map_or(0, |i| i + 1);
+    &trimmed[start..]
+}
+
+/// Sound fast pre-check on `FactsIn` before building a full `ScopeTable` for `string_annotations`: returns `false`
+/// only when no `string` or `concatenated_string` node in `f` can possibly sit inside any `TypeRoot` that
+/// `scope::python::sweep` records (`type`, `type_alias_statement`, `type_parameter`, `generic_type`, `TypeAlias`
+/// annotated assignment, or a `call`/`subscript` whose head or aliased import matches `TYPING_CALLABLES` /
+/// `SUBSCRIPT_MEMBERS`).
+fn may_have_string_annotations(f: crate::code_rule_dsl::facts::core::FactsIn<'_>, dialect: &Dialect) -> bool {
+    use crate::code_rule_dsl::facts::core::kind_atom;
+    use crate::code_rule_dsl::scope::python::typedefs::{SUBSCRIPT_MEMBERS, TYPING_CALLABLES};
+
+    let source = f.source.as_str();
+    let tag = f.tag;
+    let kind_count = dialect.catalog.kind_count() as u16;
+    let mut string_codes = [0u16; 4];
+    let mut n_str = 0usize;
+    let mut alias_code: Option<u16> = None;
+    for c in 0..kind_count {
+        match dialect.catalog.kind_name(c) {
+            Some("string" | "concatenated_string") if n_str < string_codes.len() => {
+                string_codes[n_str] = c;
+                n_str += 1;
+            }
+            Some("aliased_import") => alias_code = Some(c),
+            _ => {}
+        }
+    }
+    let has_type_alias = source.contains("TypeAlias");
+    // Conservative check: `Literal` / `Annotated` only act as typing constructs when imported from typing/typing_extensions
+    // (and not locally shadowed by `class Literal`/`def Literal` etc.).
+    let has_typing_import = source.contains("typing");
+    let literal_unshadowed = has_typing_import && !source.contains("class Literal") && !source.contains("def Literal");
+    let annotated_unshadowed = has_typing_import && !source.contains("class Annotated") && !source.contains("def Annotated");
+    let mut aliased_checked = false;
+    let mut callable_aliases: Vec<&str> = Vec::new();
+    let mut subscript_aliases: Vec<&str> = Vec::new();
+    let mut is_aliased_name = |f: crate::code_rule_dsl::facts::core::FactsIn<'_>, ident: &str, for_call: bool| -> bool {
+        if !aliased_checked {
+            aliased_checked = true;
+            if let Some(ac) = alias_code {
+                f.each_of_kind(kind_atom(tag, ac), &mut |aid| {
+                    let (a, b) = (f.start(aid) as usize, f.end(aid) as usize);
+                    if let Some(seg) = source.get(a..b)
+                        && let Some((left, right)) = seg.split_once(" as ")
+                    {
+                        let orig = left.trim();
+                        let alias = right.trim();
+                        if alias.is_empty() {
+                            return;
+                        }
+                        let last = orig.rsplit('.').next().unwrap_or(orig);
+                        if TYPING_CALLABLES.contains(&last) {
+                            callable_aliases.push(alias);
+                        }
+                        if last != "Literal" && SUBSCRIPT_MEMBERS.contains(&last) {
+                            subscript_aliases.push(alias);
+                        }
+                    }
+                });
+            }
+        }
+        if for_call { callable_aliases.contains(&ident) } else { subscript_aliases.contains(&ident) }
+    };
+
+    let mut may = false;
+    for &sc in &string_codes[..n_str] {
+        if may {
+            break;
+        }
+        f.each_of_kind(kind_atom(tag, sc), &mut |sid| {
+            if may {
+                return;
+            }
+            // Fast skip f/b/t-prefixed strings (`typedefs::plain_string` rejects them).
+            if let Some(s) = source.get(f.start(sid) as usize..f.end(sid) as usize) {
+                let prefix = &s[..s.find(['\'', '"']).unwrap_or(0)];
+                if prefix.bytes().any(|b| matches!(b, b'f' | b'F' | b'b' | b'B' | b't' | b'T')) {
+                    return;
+                }
+            }
+            // Walk ALL the way up so an enclosing `Literal[...]` (monotonic `TYPING_LITERAL = true`) or `Annotated`
+            // metadata argument or non-typing `call` cancels `type`/`type_parameter` nodes below it.
+            // `state`: None = not yet decided by inner construct; Some(true) = an inner construct enabled
+            // `TYPE_DEFINITION = true`. Any `flags.with(false)` when `state == None` cancels immediately.
+            let mut state: Option<bool> = None;
+            let mut prev = sid;
+            let mut cur = f.parent(sid);
+            while let Some(p) = cur {
+                match dialect.name(f, p) {
+                    "type" | "type_alias_statement" | "type_parameter" => {
+                        state.get_or_insert(true);
+                    }
+                    "generic_type" => {
+                        let children = f.children(p);
+                        if let Some(&head) = children.first()
+                            && prev != head
+                            && let Some(s) = source.get(f.start(head) as usize..f.end(head) as usize)
+                        {
+                            let ident = last_ident(s);
+                            if ident == "Literal" && literal_unshadowed {
+                                // `TYPING_LITERAL = true` is monotonic for the whole subtree.
+                                return;
+                            }
+                            if ident == "Annotated" && annotated_unshadowed
+                                && let Some(&tp) = children.iter().find(|&&c| dialect.name(f, c) == "type_parameter")
+                            {
+                                let mut args = f.children(tp).into_iter().filter(|&c| f.named(c) && dialect.name(f, c) != "comment");
+                                let first_arg = args.next();
+                                let has_second = args.next().is_some();
+                                if has_second && first_arg.is_some_and(|a| sid >= f.subtree_end(a) || sid < a) {
+                                    // Metadata argument of `Annotated[T, ...]` sets `definition = false`.
+                                    if state.is_none() {
+                                        return;
+                                    }
+                                } else {
+                                    state.get_or_insert(true);
+                                }
+                            } else {
+                                state.get_or_insert(true);
+                            }
+                        }
+                    }
+                    "assignment" if has_type_alias => {
+                        // Only `TypeAlias`-annotated assignments read their RHS as a type definition.
+                        let children = f.children(p);
+                        let has_type_child = children.iter().any(|&c| dialect.name(f, c) == "type");
+                        if has_type_child && children.first().is_none_or(|&lhs| prev != lhs) {
+                            state.get_or_insert(true);
+                        }
+                    }
+                    "call" => {
+                        let children = f.children(p);
+                        if let Some(&func) = children.first()
+                            && prev != func
+                            && let Some(s) = source.get(f.start(func) as usize..f.end(func) as usize)
+                        {
+                            let ident = last_ident(s);
+                            let is_alias = is_aliased_name(f, ident, true);
+                            if is_alias {
+                                state.get_or_insert(true);
+                            } else if TYPING_CALLABLES.contains(&ident) {
+                                // Check argument position for callables whose arg 0 is a name or arg >= 1 is a value.
+                                let arg_list = children.iter().copied().find(|&c| dialect.name(f, c) == "argument_list");
+                                let mut non_type_arg = false;
+                                if let Some(al) = arg_list {
+                                    let mut pos_idx = 0usize;
+                                    for arg in f.children(al) {
+                                        if !f.named(arg) || dialect.name(f, arg) == "comment" {
+                                            continue;
+                                        }
+                                        let ak = dialect.name(f, arg);
+                                        if sid >= arg && sid < f.subtree_end(arg) {
+                                            if ak != "keyword_argument" && ak != "dictionary_splat" {
+                                                match ident {
+                                                    "TypeVar" | "NewType" | "NamedTuple" | "TypedDict" | "TypeAliasType" if pos_idx == 0 => {
+                                                        non_type_arg = true;
+                                                    }
+                                                    "cast" | "TypeForm" if pos_idx > 0 => {
+                                                        non_type_arg = true;
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                            break;
+                                        }
+                                        if ak != "keyword_argument" && ak != "dictionary_splat" {
+                                            pos_idx += 1;
+                                        }
+                                    }
+                                }
+                                if non_type_arg {
+                                    if state.is_none() {
+                                        return;
+                                    }
+                                } else {
+                                    state.get_or_insert(true);
+                                }
+                            } else if state.is_none() {
+                                // Any non-typing call passes `flags.with(false)` to all its arguments (`typedefs.rs:735`).
+                                return;
+                            }
+                        }
+                    }
+                    "subscript" => {
+                        let children = f.children(p);
+                        if let Some(&val) = children.first()
+                            && prev != val
+                            && let Some(s) = source.get(f.start(val) as usize..f.end(val) as usize)
+                        {
+                            let ident = last_ident(s);
+                            if ident == "Literal" && literal_unshadowed {
+                                return;
+                            }
+                            if ident == "Annotated" && annotated_unshadowed {
+                                let slices: Vec<u32> = children
+                                    .iter()
+                                    .copied()
+                                    .skip(1)
+                                    .filter(|&c| f.named(c) && dialect.name(f, c) != "comment")
+                                    .collect();
+                                let first_elem = match slices.as_slice() {
+                                    [single] if dialect.name(f, *single) == "tuple" => f
+                                        .children(*single)
+                                        .into_iter()
+                                        .find(|&c| f.named(c) && dialect.name(f, c) != "comment"),
+                                    [first, _, ..] => Some(*first),
+                                    _ => None,
+                                };
+                                if let Some(first) = first_elem {
+                                    if sid >= f.subtree_end(first) || sid < first {
+                                        if state.is_none() {
+                                            return;
+                                        }
+                                    } else {
+                                        state.get_or_insert(true);
+                                    }
+                                }
+                            } else if SUBSCRIPT_MEMBERS.contains(&ident) || is_aliased_name(f, ident, false) {
+                                state.get_or_insert(true);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                prev = p;
+                cur = f.parent(p);
+            }
+            if state == Some(true) {
+                may = true;
+            }
+        });
+    }
+    may
+}
+
 impl Annotations {
     pub(super) fn new(reads: &BTreeSet<String>) -> Self {
         Self { string_annotation: reads.contains(RELATION), ..Self::default() }
@@ -104,10 +369,22 @@ impl Annotations {
         let (true, true, Some(dialect)) = (self.string_annotation, python, dialect) else { return Ok(()) };
         let f = p.f();
         let build_by_range = || -> ByRange {
-            p.node_ids()
-                .filter(|&(_, id, _)| HOSTS.contains(&dialect.name(f, id)))
-                .map(|(local, id, n)| ((f.start(id), f.end(id)), (n, p.located_of(p.global(local)))))
-                .collect()
+            use crate::code_rule_dsl::facts::core::{NONE, kind_atom};
+            let mut by_range = ByRange::default();
+            let tag = f.tag;
+            let kind_count = dialect.catalog.kind_count() as u16;
+            for c in 0..kind_count {
+                if dialect.catalog.kind_name(c).is_some_and(|k| HOSTS.contains(&k)) {
+                    f.each_of_kind(kind_atom(tag, c), &mut |id| {
+                        let local = p.local_of_node(id);
+                        if local != NONE {
+                            let n = p.global_node(local, id);
+                            by_range.insert((f.start(id), f.end(id)), (n, p.located_of(p.global(local))));
+                        }
+                    });
+                }
+            }
+            by_range
         };
         if let Some(g) = d.guest.as_deref() {
             if g.grammar == GRAMMAR {
@@ -134,7 +411,12 @@ impl Annotations {
             Some(Ok(found)) => found,
             Some(Err(_)) => return Ok(()),
             None => {
-                let res = string_annotations(tape).map(|v| {
+                if !may_have_string_annotations(f, dialect) {
+                    let empty: CachedFound = Arc::from([]);
+                    shared.0.write().unwrap_or_else(|e| e.into_inner()).entry(d.digest).or_insert(Ok(empty));
+                    return Ok(());
+                }
+                let res = string_annotations_and_keep(tape).map(|v| {
                     v.into_iter().map(|a| (a.start, a.end, a.outer)).collect::<Vec<_>>().into()
                 });
                 let mut guard = shared.0.write().unwrap_or_else(|e| e.into_inner());
@@ -167,9 +449,8 @@ impl Annotations {
                 && let Some(&(s, at)) = by_range.get(&(start as u32, end as u32))
             {
                 self.hosts.push(s);
-                let inner = std::mem::take(&mut nested[k]);
-                if !inner.is_empty() {
-                    self.nested.insert(at, inner);
+                if !nested[k].is_empty() {
+                    self.nested.insert(at, std::mem::take(&mut nested[k]));
                 }
             }
         }

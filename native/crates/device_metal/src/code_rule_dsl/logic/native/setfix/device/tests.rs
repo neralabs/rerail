@@ -122,8 +122,10 @@ use rerail_blocks::vector::Vector;
         if let Err(e) = counts_agree(cpu, dev, &got[0].2, &got[0].3) {
             panic!("{e} (held: {held})");
         }
+        // The head's bindings, the last step's rows out: its rows in differ where it is the comparison a ranged probe
+        // before it read (`counts_agree`: rule 12's `w > 1020`, the CPU's probe of `u` yielding only the rows it passes).
         for (rule, (c, d)) in cpu.iter().zip(dev).enumerate() {
-            assert_eq!(c.last(), d.last(), "rule {rule}: the head's bindings (held: {held})");
+            assert_eq!(c.last().map(|x| x.1), d.last().map(|x| x.1), "rule {rule}: the head's bindings (held: {held}); each step's, the CPU's {c:?}, the device's {d:?}");
         }
         }
     }
@@ -2659,7 +2661,11 @@ head v0 v2");
         for k in 0..3000_i64 {
             db.execute("INSERT INTO n VALUES (?1, ?2)", rusqlite::params![format!("{}{}", ["foo", "bar", "baz"][(k % 3) as usize], k % 7), k]).unwrap();
         }
+        // `n`'s rows again, for the run alone: what it builds of its input (an index in its block) is not `n`'s, which
+        // the wave makes.
+        db.execute_batch("CREATE TEMP TABLE m AS SELECT * FROM n;").unwrap();
         let n = format!("t:x:{}:{}:si", hex("temp.n"), hex("c0, c1"));
+        let m = format!("t:x:{}:{}:si", hex("temp.m"), hex("c0, c1"));
         let foo = format!("x:{}", hex("foo"));
         // Both read `n`'s verdicts for one text test and its sort by `v0`.
         let waved = format!("pos {n} v0 v1\ntest prefix v0 {foo} 1\npos {n} v0 v2\nlt v1 v2\nlt v2 i:200\nhead v1 v2");
@@ -2673,9 +2679,9 @@ head v0 v2");
             db.execute_batch(&format!("DROP TABLE IF EXISTS temp.{h}; CREATE TEMP TABLE {h} (c0, c1);")).unwrap();
             super::super::open(db, &format!("name {name}\ndevice\nrel {h} si empty\nseed 0 {}", hex(rule))).unwrap();
         }
-        // The stratum run apart, alone, on a thread of its own (the device's resident copies are a thread's): its
-        // rows.
-        let apart2 = apart.clone();
+        // The stratum run apart, alone, on a thread of its own (the device's resident copies are a thread's), over `m`:
+        // its rows.
+        let apart2 = apart.replace(&n, &m);
         let (db, want) = std::thread::spawn(move || {
             open(&db, "alone", "h1", &apart2);
             super::super::run(&db, "alone", 0).unwrap();
@@ -2699,7 +2705,11 @@ head v0 v2");
         let status = super::super::run(&db, "beside", 0).unwrap();
         assert!(!status.ends_with(" 3"), "it ran apart: {status}");
         let report = super::take_report().expect("a device report");
-        assert!(report.refused.is_none() && report.waved == 0 && report.sort_hits > 0, "it read the index the wave built: {report:?}");
+        // What the wave made, read: run as its join classes, the index of `n` by its text the wave's classes built
+        // (found, or taken from the wave's build, which `run_classes` commits first); as the join program, the
+        // verdicts and the sort of the resident cache.
+        let read = if report.classes > 0 { report.class_indexes_found > 0 && report.class_indexes == 0 } else { report.sort_hits > 0 };
+        assert!(report.refused.is_none() && report.waved == 0 && read, "it read the index the wave built: {report:?}");
         super::super::close(&db, "beside").unwrap();
         wave::flush(1).unwrap();
         super::super::run(&db, "in_wave", 0).unwrap();

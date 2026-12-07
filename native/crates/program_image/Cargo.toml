@@ -8,10 +8,13 @@ description = "The program image's core (decision 0377): a program's rules and h
 [features]
 default = []
 test-hooks = ["rerail-blocks/test-hooks", "rerail-prof/test-hooks", "rerail-rr-syntax/test-hooks"]
+trust-mapped = ["rerail-blocks/trust-mapped", "rerail-section/trust-mapped"]
+blocks-64bit = ["rerail-blocks/blocks-64bit", "rerail-section/blocks-64bit"]
 
 [dependencies]
 # Its structures lie in blocks (`rerail_blocks::vector::Vector`, `maps`), as the engine\'s do.
 rerail-blocks = { path = "../blocks" }
+rerail-simd = { path = "../simd" }
 rerail-section = { path = "../section" }
 foldhash = "=0.2.0"
 rerail-prof = { path = "../prof" }

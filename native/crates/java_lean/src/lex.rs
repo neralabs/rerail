@@ -430,12 +430,19 @@ impl<'s> Lexer<'s> {
         }
     }
 
-    /// `DIGITS`: `0`, or `[1-9]` then digits with runs of `_` between them. Its end.
+    /// `DIGITS`: `0`, or `[1-9]` then optionally one `_` before `sep1(/[0-9]+/, /_+/)`. Its end.
     fn digits_dec(&self, s: usize) -> Option<usize> {
         match self.at(s) {
             b'0' => Some(s + 1),
             b'1'..=b'9' => {
                 let mut i = s + 1;
+                if self.at(i) == b'_' {
+                    if self.at(i + 1).is_ascii_digit() {
+                        i += 1;
+                    } else {
+                        return Some(i);
+                    }
+                }
                 loop {
                     while self.at(i).is_ascii_digit() {
                         i += 1;

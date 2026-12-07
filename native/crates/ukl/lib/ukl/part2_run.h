@@ -229,7 +229,7 @@ UKL_INLINE void ukl_p2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
     UklB b;
     ukl_b_file(&b, blk, blk, at);
     UklBWords m = UKL_B_M(&b);
-    if (m[UKL_LEX_REFUSED] != 0u || m[UKL_LEX_SHORT] != 0u || m[UKL_LEX_B_BAD] != UKL_B_NONE || ukl_p1_err(&b)[0] != UKL_P1_NONE)
+    if (m[UKL_LEX_REFUSED] != 0u || m[UKL_LEX_SHORT] != 0u || b.long_short != 0u || m[UKL_LEX_B_BAD] != UKL_B_NONE || ukl_p1_err(&b)[0] != UKL_P1_NONE)
         return;
     UKL_GLOBAL const uint8_t* t = wt + row[0];
     UKL_GLOBAL uint32_t* kept = ukl_p2_kept(aux, row);

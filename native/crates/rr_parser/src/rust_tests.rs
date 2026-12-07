@@ -282,6 +282,8 @@ fn cases() -> Vec<String> {
         ".policy {\"a\": \"\\u{1F600}\"}\n",
         ".policy {\"a\": \"x\", \"b\": [1, {\"c\": \"\\q\"}]}\n",
         ".policy {\"a\": \"x\"}\na(\"\\q\").\n",
+        ".policy\x0c{\"a\": 1}\n",
+        ".policy /* c */ {\"a\": 1}\n",
         // `else e_t2 bytes 2`: two backticks with no closer after them, a token of their two bytes.
         "a(b) :- r(c, ``).\n",
         "a(b) :- r(o, ` `), r(c, ``), r(d, ``x``).\n",

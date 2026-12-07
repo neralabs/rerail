@@ -197,14 +197,54 @@ impl Entries {
         self.put_with(store, part, holder, plan, facts, &[]);
     }
 
+    /// Keeps many partitions' entries in one `store.intern_atoms` + one `store.queue_kept` call so callers outside a
+    /// gather wave (e.g. phase 0's seed graphs) write one file in one transaction instead of N files triggering
+    /// quadratic `MAX_FILES` compactions.
+    pub fn put_many(&self, store: &ContentStore, entries: &[(i64, [u8; 32], Option<[u8; 32]>, &Facts)]) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut strings: Vec<&str> = Vec::new();
+        let mut counts: Vec<usize> = Vec::with_capacity(entries.len());
+        for (_, _, _, facts) in entries {
+            let start = strings.len();
+            strings.extend(
+                facts
+                    .values()
+                    .flatten()
+                    .flat_map(|r| r.iter())
+                    .filter_map(|v| if let Value::Str(s) = v { Some(s.as_ref()) } else { None }),
+            );
+            counts.push(strings.len() - start);
+        }
+        let Ok(atoms) = store.intern_atoms(&strings) else { return };
+        let mut puts = Vec::new();
+        let mut offset = 0usize;
+        for (&(part, holder, plan, facts), n_str) in entries.iter().zip(counts) {
+            let slice = &atoms[offset..offset + n_str];
+            offset += n_str;
+            self.append_puts(part, holder, plan, facts, &[], slice, &mut puts);
+        }
+        if !puts.is_empty() {
+            store.queue_kept(self.space(), puts);
+        }
+    }
+
     /// `put`, and relations of one integer a row (`ints`: each its name and its values in order), written into their
     /// blocks from where they lie: the same relations, rows and digests as rows of `Value::Int` in `facts` make, but
     /// no row made of each value first (a frame's image was a row a word: 2.7 M on cold PostHog).
     pub fn put_with(&self, store: &ContentStore, part: i64, holder: [u8; 32], plan: Option<[u8; 32]>, facts: &Facts, ints: &[(&str, &[i64])]) {
         let strings: Vec<&str> = facts.values().flatten().flat_map(|r| r.iter()).filter_map(|v| if let Value::Str(s) = v { Some(s.as_ref()) } else { None }).collect();
         let Ok(atoms) = store.intern_atoms(&strings) else { return };
-        let mut atoms = atoms.into_iter();
         let mut puts = Vec::new();
+        if self.append_puts(part, holder, plan, facts, ints, &atoms, &mut puts) {
+            store.queue_kept(self.space(), puts);
+        }
+    }
+
+    fn append_puts(&self, part: i64, holder: [u8; 32], plan: Option<[u8; 32]>, facts: &Facts, ints: &[(&str, &[i64])], atoms: &[u32], puts: &mut Vec<KeptPut>) -> bool {
+        let mut atoms = atoms.iter().copied();
+        let start = puts.len();
         for (rel, rows) in facts {
             // The relation's rows by shape: each shape a kept relation, each row led by its place. Counted first, so
             // each shape's rows are written into a block of their size as they are found (`BlockFlat`).
@@ -217,7 +257,10 @@ impl Entries {
             for row in rows {
                 kinds.clear();
                 for v in row.iter() {
-                    let Some(k) = kind(v) else { return };
+                    let Some(k) = kind(v) else {
+                        puts.truncate(start);
+                        return false;
+                    };
                     kinds.push(k);
                 }
                 let id = match shapes.get(kinds.as_slice()) {
@@ -275,7 +318,7 @@ impl Entries {
         // Put whole with its holder: what the partition kept before that this entry has no rows of goes with it, by
         // the writer (`HOLDER`), so a run writes an entry inside its waves with no read of the store.
         puts.push(holder_put(part, holder, plan));
-        store.queue_kept(self.space(), puts);
+        true
     }
 }
 

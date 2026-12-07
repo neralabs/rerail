@@ -7,28 +7,63 @@
 #[cfg(target_arch = "aarch64")]
 pub mod label_parents_w8;
 #[cfg(target_arch = "aarch64")]
+pub mod label_parents_sve2_w8;
+#[cfg(target_arch = "aarch64")]
 pub mod label_leaves_w8;
+#[cfg(target_arch = "aarch64")]
+pub mod label_leaves_sve2_w8;
 /// The delta operations' programs as the CPU device runs them (rerail-delta-device's `program_text` for its groups):
 /// NEON's at 8 lanes; on x86-64 AVX2's at 8 and AVX-512's at 16 (`x86`, decision 0747); on wasm32 SIMD128 at 8
-/// (`delta_wasm`, decision 0753).
-#[cfg(target_arch = "aarch64")]
+/// (`delta_wasm`, decision 0753). Gated behind the `delta` feature so `rerail-engine` never compiles or links them.
+#[cfg(all(feature = "delta", target_arch = "aarch64"))]
 #[allow(unused_comparisons)]
 pub mod delta;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_arch = "aarch64")]
+pub mod forest;
+/// 512-bit per-core NEON (`w = 16`, 4 x 128-bit NEON pipes) random-forest kernels for aarch64.
+#[cfg(target_arch = "aarch64")]
+pub mod forest_neon_w16;
+/// 512-bit Streaming SVE2 (`w = 16`) random-forest kernels for Apple M4/M5 (and ARMv9 SME2),
+/// compiled by `build.rs` with `-march=armv8.6-a+sme2 -O3` and runtime-dispatched via
+/// `rerail_ukl_lanes::matrix::sme2_available()`.
+#[cfg(ukl_sme2_aot)]
+pub mod forest_sme2;
+/// Hardware SVE2 random-forest kernels (8 lanes), compiled on Linux aarch64 and runtime-dispatched via
+/// `rerail_ukl_lanes::sve2::available()`.
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+pub mod forest_sve2;
+/// Portable 1-lane scalar AOT prediction kernels (`predictForest1LaneKernel`, `predictValuesForest1LaneKernel`),
+/// eliminating SIMD tree-walk divergence on CPU across all architectures.
+pub mod forest_scalar;
+/// Hardware SVE2 delta-executor kernels (8 lanes: predicated `ld1w`/`st1w` gathers/scatters, masked
+/// loads/stores, `cnt z.s`), compiled on Linux aarch64 where non-streaming SVE2 exists (zero macOS
+/// compile cost) and runtime-dispatched via `rerail_ukl_lanes::sve2::available()`.
+#[cfg(all(feature = "delta", target_arch = "aarch64", target_os = "linux"))]
+#[allow(unused_comparisons)]
+pub mod delta_sve2;
+#[cfg(all(feature = "delta", target_arch = "x86_64"))]
 #[allow(unused_comparisons)]
 pub mod delta_avx2;
 #[cfg(target_arch = "x86_64")]
+pub mod forest_avx2;
+#[cfg(all(feature = "delta", target_arch = "x86_64"))]
 #[allow(unused_comparisons)]
 pub mod delta_avx512;
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_arch = "x86_64")]
+pub mod forest_avx512;
+#[cfg(all(feature = "delta", target_arch = "wasm32"))]
 #[allow(unused_comparisons)]
 pub mod delta_wasm;
-/// `label_parents` on x86-64: AVX2 at 8 lanes, AVX-512 at 16 (a register each), run where the processor has them
-/// (`x86::avx2`, `x86::avx512`).
+/// `label_parents` and `label_leaves` on x86-64: AVX2 at 8 lanes, AVX-512 at 16 (a register each),
+/// run where the processor has them (`x86::avx2`, `x86::avx512`).
 #[cfg(target_arch = "x86_64")]
 pub mod label_parents_avx2_w8;
 #[cfg(target_arch = "x86_64")]
 pub mod label_parents_avx512_w16;
+#[cfg(target_arch = "x86_64")]
+pub mod label_leaves_avx2_w8;
+#[cfg(target_arch = "x86_64")]
+pub mod label_leaves_avx512_w16;
 /// `label_parents` and `label_leaves` on wasm's 128-bit SIMD at 8 lanes (the browser's / WASI build).
 #[cfg(target_arch = "wasm32")]
 pub mod label_parents_wasm_w8;
@@ -38,6 +73,8 @@ pub mod label_leaves_wasm_w8;
 /// 0747): NEON's names at AVX2's 8 lanes and AVX-512's 16, rerail-ukl-lanes' with the kernels' preludes there.
 #[cfg(target_arch = "x86_64")]
 pub use rerail_ukl_lanes::x86;
+#[cfg(target_arch = "aarch64")]
+pub use rerail_ukl_lanes::sve2;
 pub mod lanes;
 pub mod stage_prof;
 mod sources;
@@ -60,12 +97,61 @@ pub struct Launch {
 /// address), then the shim's two past them: the groups' counts (none: null) and their first's position.
 pub type Kernel = unsafe fn(*const *const u8, &Launch);
 
+/// Optional workgroup-range launcher for Streaming SVE2 kernels: runs workgroups `start..end` of
+/// `grid` inside a single `smstart sm` / `smstop sm` region and single TLS scratch acquisition.
+pub type RangeKernel = unsafe fn(*const *const u8, [u32; 3], [u32; 3], usize, usize);
+
+/// Returns the range launcher for `k` when `k` is a Streaming SVE2 kernel (`forest_sme2`), else `None`.
+pub fn range_for(k: Kernel) -> Option<RangeKernel> {
+    #[cfg(ukl_sme2_aot)]
+    if let Some(rk) = forest_sme2::range_for(k) {
+        return Some(rk);
+    }
+    let _ = k;
+    None
+}
+
 /// Kernel `k` over `groups` groups of `block` threads (1-D), `argv` its arguments (each the address of its bytes).
+///
+/// Phase 5 (E12): large launches (`groups >= 256` on non-WASM hosts) fan workgroups across CPU cores via
+/// `std::thread::scope`, matching `compute_kernel_cpu`'s independent-workgroup execution model while keeping
+/// zero thread-spawn overhead for small grids.
 ///
 /// # Safety
 ///
-/// `argv` holds `k`'s arguments, its buffers as large as the launch reads and writes.
+/// `argv` holds `k`'s arguments, its buffers as large as the launch reads and writes, and `k`'s workgroups are
+/// safe to run concurrently across threads (as UKL GPU workgroups are).
 pub unsafe fn launch(k: Kernel, argv: &[*const u8], groups: u32, block: u32) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if groups >= 256 {
+        let cap = std::env::var("RERAIL_THREADS")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+        let threads = cap.min((groups / 128) as usize);
+        if threads > 1 {
+            let ptr = argv.as_ptr() as usize;
+            let chunk = groups.div_ceil(threads as u32);
+            std::thread::scope(|s| {
+                for t in 0..threads as u32 {
+                    let lo = t.saturating_mul(chunk);
+                    let hi = (lo.saturating_add(chunk)).min(groups);
+                    if lo >= hi {
+                        break;
+                    }
+                    s.spawn(move || {
+                        let ap = ptr as *const *const u8;
+                        for g in lo..hi {
+                            let l = Launch { group: [g, 0, 0], block: [block, 1, 1], groups: [groups, 1, 1] };
+                            unsafe { k(ap, &l) };
+                        }
+                    });
+                }
+            });
+            return;
+        }
+    }
     for g in 0..groups {
         let l = Launch { group: [g, 0, 0], block: [block, 1, 1], groups: [groups, 1, 1] };
         unsafe { k(argv.as_ptr(), &l) };
@@ -109,14 +195,54 @@ pub fn cpu_group() -> u32 {
     8
 }
 
+/// The CPU SIMD group width for random-forest kernels:
+/// - **16 lanes (512-bit)** on **x86-64 AVX-512** (`forest_avx512`, 1.07-1.15x faster than AVX2
+///   on AMD EPYC 9R45) and on **aarch64** (`forest_neon_w16`, 4x128-bit per-core NEON matching
+///   wide 4-pipe ARM64 cores; measured 1.04-1.12x faster across all 3 training benchmarks on
+///   16-core Apple M3 Max, 1.06-1.11x on 18-core Apple M5 Max, and 1.02-1.10x faster than
+///   `forest_sve2` (w=8) on 20-core Linux ARM64 Cortex-X925+A725).
+/// - **8 lanes** on x86-64 AVX2 (`forest_avx2`).
+///
+/// On Apple M4/M5, Streaming SVE2 (`forest_sme2`, `w=16`) is also compiled and opt-in via
+/// `RERAIL_FOREST_SME2=1`: Streaming SVE2 forbids hardware gather/scatter instructions and
+/// crosses a ~125-300 cycle off-core SME FIFO on every gather/scatter/ptest (`gather16`: 188 ns vs
+/// 4.41 ns on 4x128-bit per-core NEON), whereas SME2 ZA matrix outer products (`ukl_lanes::matrix`)
+/// keep data in ZA tiles and stay enabled by default at 9.5-36.4x speedup. Set
+/// `RERAIL_FOREST_SIMD_W=8` or `16` to override width for A/B benchmarking.
+pub fn forest_cpu_group() -> u32 {
+    if let Ok(v) = std::env::var("RERAIL_FOREST_SIMD_W") {
+        if v == "8" {
+            return 8;
+        }
+        if v == "16" {
+            #[cfg(target_arch = "aarch64")]
+            return 16;
+            #[cfg(target_arch = "x86_64")]
+            if x86::avx512() {
+                return 16;
+            }
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        return 16;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    cpu_group()
+}
+
 /// The delta programs' Rust this processor runs: their digests and their kernels by digest, of the set of its
 /// features (`cpu_group`'s), or none.
 type DeltaSet = (&'static [u64], fn(u64) -> Vec<(&'static str, Kernel)>);
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(feature = "delta", target_arch = "aarch64"))]
 fn delta_set() -> Option<DeltaSet> {
+    #[cfg(target_os = "linux")]
+    if rerail_ukl_lanes::sve2::available() {
+        return Some((&delta_sve2::PROGRAMS, delta_sve2::kernels));
+    }
     Some((&delta::PROGRAMS, delta::kernels))
 }
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(feature = "delta", target_arch = "x86_64"))]
 fn delta_set() -> Option<DeltaSet> {
     if x86::avx512() {
         Some((&delta_avx512::PROGRAMS, delta_avx512::kernels))
@@ -126,13 +252,61 @@ fn delta_set() -> Option<DeltaSet> {
         None
     }
 }
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(feature = "delta", target_arch = "wasm32"))]
 fn delta_set() -> Option<DeltaSet> {
     Some((&delta_wasm::PROGRAMS, delta_wasm::kernels))
 }
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "wasm32")))]
+#[cfg(not(all(feature = "delta", any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "wasm32"))))]
 fn delta_set() -> Option<DeltaSet> {
     None
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+fn with_scalar_predict(mut ks: Vec<(&'static str, Kernel)>) -> Vec<(&'static str, Kernel)> {
+    if ks.is_empty() {
+        return ks;
+    }
+    let scalar = forest_scalar::kernels(forest_scalar::DIGEST);
+    for (name, f) in &mut ks {
+        if let Some(&(_, sf)) = scalar.iter().find(|(sn, _)| sn == name) {
+            *f = sf;
+        }
+    }
+    ks
+}
+
+#[cfg(target_arch = "aarch64")]
+fn forest_kernels(d: u64) -> Vec<(&'static str, Kernel)> {
+    #[cfg(ukl_sme2_aot)]
+    if std::env::var_os("RERAIL_FOREST_SME2").is_some()
+        && rerail_ukl_lanes::matrix::sme2_available()
+        && d == forest_sme2::DIGEST
+    {
+        return with_scalar_predict(forest_sme2::kernels(d));
+    }
+    if d == forest_neon_w16::DIGEST {
+        return with_scalar_predict(forest_neon_w16::kernels(d));
+    }
+    #[cfg(target_os = "linux")]
+    if rerail_ukl_lanes::sve2::available() {
+        return with_scalar_predict(forest_sve2::kernels(d));
+    }
+    with_scalar_predict(forest::kernels(d))
+}
+#[cfg(target_arch = "x86_64")]
+fn forest_kernels(d: u64) -> Vec<(&'static str, Kernel)> {
+    // Dispatch by program digest: w=16 runs AVX-512 on AVX-512 CPUs, w=8 runs AVX2.
+    if x86::avx512() && d == forest_avx512::DIGEST {
+        return with_scalar_predict(forest_avx512::kernels(d));
+    }
+    if x86::avx2() && d == forest_avx2::DIGEST {
+        return with_scalar_predict(forest_avx2::kernels(d));
+    }
+    Vec::new()
+}
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+fn forest_kernels(_d: u64) -> Vec<(&'static str, Kernel)> {
+    Vec::new()
 }
 
 /// Whether `text` is a delta operations' program for the CPU's groups (rerail-delta-device's `program_text` for groups
@@ -155,7 +329,32 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
     let mut out: Vec<(&'static str, Kernel)> = Vec::new();
     #[cfg(target_arch = "aarch64")]
     if d == LABEL_PASSES_16 {
-        out.push(("label_parents", label_parents_w8::label_parents_w8));
+        if rerail_ukl_lanes::sve2::available() {
+            out.push(("label_parents", label_parents_sve2_w8::label_parents_w8));
+            out.push(("label_leaves", label_leaves_sve2_w8::label_leaves_w8));
+        } else {
+            out.push(("label_parents", label_parents_w8::label_parents_w8));
+            out.push(("label_leaves", label_leaves_w8::label_leaves_w8));
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if d == LABEL_PASSES_16 {
+        // Real-silicon AMD EPYC 9R45 measurement (after replacing microcoded vpgatherdd/vpscatterdd
+        // with vptestmd + unrolled MLP in avx512.rs): `label_parents_avx512_w16` beats `avx2_w8` by
+        // 1.20-1.50x across all 3 workloads (records: 222.6 vs 165.8 Mnodes/s, 1.22x host;
+        // numbers: 203.9 vs 136.3 Mnodes/s, 5.76x host; random: 159.2 vs 133.3 Mnodes/s, 1.43x host).
+        if x86::avx512() {
+            out.push(("label_parents", label_parents_avx512_w16::label_parents_w16));
+            out.push(("label_leaves", label_leaves_avx512_w16::label_leaves_w16));
+        } else if x86::avx2() {
+            out.push(("label_parents", label_parents_avx2_w8::label_parents_w8));
+            out.push(("label_leaves", label_leaves_avx2_w8::label_leaves_w8));
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    if d == LABEL_PASSES_16 {
+        out.push(("label_parents", label_parents_wasm_w8::label_parents_w8));
+        out.push(("label_leaves", label_leaves_wasm_w8::label_leaves_w8));
     }
     #[cfg(target_arch = "wasm32")]
     if d == LABEL_PASSES_16 {
@@ -174,6 +373,7 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
              is not run in the Rust's place."
         ));
     }
+    out.extend(forest_kernels(d));
     Ok(out)
 }
 
@@ -205,7 +405,7 @@ mod tests {
 
     /// On wasm32, `delta_wasm` is wired into `delta_set` and executes a real delta kernel (`square_map_items` +
     /// `square_map`) using 128-bit WASM SIMD over the full `DeltaTab`/`UKL_BLOCKS` ABI.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(feature = "delta", target_arch = "wasm32"))]
     #[test]
     fn delta_wasm_programs_are_registered_and_run() {
         let (programs, lookup) = super::delta_set().expect("delta_wasm on wasm32");

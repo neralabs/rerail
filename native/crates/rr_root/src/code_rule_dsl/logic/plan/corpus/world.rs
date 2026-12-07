@@ -254,6 +254,52 @@ impl World {
         entries
     }
 
+    /// Batched parallel directory listing: resolves uncached paths via `resolve_all` and reads listings on the pool
+    /// via `Observer::listings_all` instead of serial `realpath` + `read_dir` syscalls.
+    pub fn dirs_all(&mut self, asked: &[String]) -> Vec<Vec<(String, bool)>> {
+        let mut out: Vec<Option<Vec<(String, bool)>>> = vec![None; asked.len()];
+        let mut uncached_idx: Vec<usize> = Vec::new();
+        let mut uncached_asked: Vec<String> = Vec::new();
+        let mut seen_uncached: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for (i, a) in asked.iter().enumerate() {
+            if let Some(entries) = self.dirs.get(a.as_str()) {
+                out[i] = Some(entries.clone());
+            } else if !seen_uncached.contains_key(a.as_str()) {
+                seen_uncached.insert(a.as_str(), uncached_asked.len());
+                uncached_idx.push(i);
+                uncached_asked.push(a.clone());
+            }
+        }
+        if !uncached_asked.is_empty() {
+            let resolved = self.resolve_all(&uncached_asked);
+            let mut valid_pos: Vec<usize> = Vec::new();
+            let mut valid_paths: Vec<PathBuf> = Vec::new();
+            for (j, r) in resolved.into_iter().enumerate() {
+                if let Some(p) = r {
+                    valid_pos.push(j);
+                    valid_paths.push(p);
+                } else {
+                    self.refused.insert(uncached_asked[j].clone());
+                }
+            }
+            if !valid_paths.is_empty() {
+                let listings = crate::content_store::observe::Observer::listings_all(|f| super::observe(|o| f(o)), &valid_paths);
+                for (j, listing) in valid_pos.into_iter().zip(listings) {
+                    let entries: Vec<(String, bool)> = listing
+                        .map(|v| v.into_iter().map(|(name, is_dir, _)| (name, is_dir)).collect())
+                        .unwrap_or_default();
+                    self.dirs.insert(uncached_asked[j].clone(), entries);
+                }
+            }
+            for (i, a) in asked.iter().enumerate() {
+                if out[i].is_none() {
+                    out[i] = Some(self.dirs.get(a.as_str()).cloned().unwrap_or_default());
+                }
+            }
+        }
+        out.into_iter().map(|v| v.unwrap_or_default()).collect()
+    }
+
     /// A Git blob needs a checked read between matching storage observations. An empty stamp
     /// makes an incomplete read ineligible for reuse, even when the tree still names the blob.
     fn read_file(&mut self, asked: &str, path: &Path) -> Option<(Vec<u8>, [u8; 32])> {
@@ -342,6 +388,90 @@ impl World {
         found
     }
 
+    /// Batched parallel content digest lookup using `resolve_all` + `bytes_digests` on the pool.
+    pub fn digests_all(&mut self, asked: &[String]) -> Vec<Option<String>> {
+        let mut out: Vec<Option<Option<String>>> = vec![None; asked.len()];
+        let mut uncached_asked: Vec<String> = Vec::new();
+        let mut seen_uncached: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for (i, a) in asked.iter().enumerate() {
+            if let Some(d) = self.digests.get(a.as_str()) {
+                out[i] = Some(Some(d.clone()));
+            } else if seen_uncached.insert(a.as_str()) {
+                uncached_asked.push(a.clone());
+            }
+        }
+        if !uncached_asked.is_empty() {
+            let resolved = self.resolve_all(&uncached_asked);
+            let mut fs_pos: Vec<usize> = Vec::new();
+            let mut fs_paths: Vec<PathBuf> = Vec::new();
+            let mut git_items: Vec<(usize, PathBuf)> = Vec::new();
+            for (j, r) in resolved.into_iter().enumerate() {
+                match r {
+                    Some(p) if crate::git_workspace::snapshot::contains(&p) => {
+                        if crate::git_workspace::snapshot::is_file(&p) {
+                            git_items.push((j, p));
+                        } else {
+                            self.refused.insert(uncached_asked[j].clone());
+                        }
+                    }
+                    Some(p) => {
+                        fs_pos.push(j);
+                        fs_paths.push(p);
+                    }
+                    None => {
+                        self.refused.insert(uncached_asked[j].clone());
+                    }
+                }
+            }
+            if !fs_paths.is_empty() {
+                use crate::code_rule_dsl::logic::profile::CarriedExt as _;
+                use rayon::prelude::*;
+                let is_files: Vec<bool> = crate::code_rule_dsl::logic::profile::on_cores(|| {
+                    fs_paths.par_iter().carried().map(|p| crate::git_workspace::snapshot::is_file(p)).collect()
+                });
+                let mut file_pos: Vec<usize> = Vec::new();
+                let mut file_paths: Vec<PathBuf> = Vec::new();
+                for ((j, p), ok) in fs_pos.into_iter().zip(fs_paths).zip(is_files) {
+                    if ok {
+                        file_pos.push(j);
+                        file_paths.push(p);
+                    } else {
+                        self.refused.insert(uncached_asked[j].clone());
+                    }
+                }
+                if !file_paths.is_empty() {
+                    let digests = bytes_digests(&file_paths);
+                    for (j, d) in file_pos.into_iter().zip(digests) {
+                        if d.is_empty() {
+                            self.refused.insert(uncached_asked[j].clone());
+                        } else {
+                            self.digests.insert(uncached_asked[j].clone(), d);
+                        }
+                    }
+                }
+            }
+            for (j, p) in git_items {
+                let a = &uncached_asked[j];
+                let d = if let Some((_, digest)) = self.files.get(a.as_str()) {
+                    Some(digest.clone())
+                } else {
+                    self.read_file(a, &p).map(|(_, digest)| hex(&digest))
+                };
+                if let Some(d) = d {
+                    self.digests.insert(a.clone(), d);
+                } else {
+                    self.refused.insert(a.clone());
+                }
+            }
+            for (i, a) in asked.iter().enumerate() {
+                if out[i].is_none() {
+                    out[i] = Some(self.digests.get(a.as_str()).cloned());
+                }
+            }
+        }
+        out.into_iter().map(|v| v.flatten()).collect()
+    }
+
     /// A load's document: the file's canonical path, when it is new, allowed, in the run's grammar and within the
     /// budget. A file of the corpus is a document already, so its load takes nothing. A loaded document is named by
     /// its canonical path: the same file is one document, and its key and memo entries are the same in every
@@ -369,10 +499,15 @@ impl World {
 
     /// `path` is `asked` resolved (`resolve`).
     pub fn load(&mut self, asked: &str, path: Option<&Path>, module: &str, grammar: &str, run_grammar: &str, corpus: &BTreeSet<String>) -> Option<Loaded> {
+        self.load_with_is_file(asked, path, None, module, grammar, run_grammar, corpus)
+    }
+
+    /// `load`, optionally skipping the per-path `is_file` syscall when pre-checked in parallel.
+    pub fn load_with_is_file(&mut self, asked: &str, path: Option<&Path>, prechecked_is_file: Option<bool>, module: &str, grammar: &str, run_grammar: &str, corpus: &BTreeSet<String>) -> Option<Loaded> {
         if corpus.contains(asked) || self.refused.contains(asked) {
             return None;
         }
-        let Some(path) = path.filter(|p| crate::git_workspace::snapshot::is_file(p)).map(|p| p.to_string_lossy().into_owned()) else {
+        let Some(path) = path.filter(|p| prechecked_is_file.unwrap_or_else(|| crate::git_workspace::snapshot::is_file(p))).map(|p| p.to_string_lossy().into_owned()) else {
             self.dropped += 1;
             self.refused.insert(asked.to_owned());
             return None;
@@ -598,39 +733,64 @@ pub fn bytes_digests(paths: &[PathBuf]) -> Vec<String> {
 pub fn bytes_digests_held(paths: &[PathBuf], hold: Option<&super::texts::Sources>) -> Vec<String> {
     use crate::content_store::observe::{DigestRead, DigestStep};
     use rayon::prelude::*;
+    if paths.is_empty() {
+        return Vec::new();
+    }
     let steps: Vec<DigestStep> = super::observe(|o| paths.iter().map(|p| o.digest_step(p)).collect());
+    // Fast path: when every path is already answered by the observer, avoid rayon pool dispatch and a second lock.
+    if steps.iter().all(|s| matches!(s, DigestStep::Answered(_))) {
+        return steps
+            .into_iter()
+            .map(|s| match s {
+                DigestStep::Answered(d) => d.map(|d| hex(&d)).unwrap_or_default(),
+                DigestStep::Read(_) => unreachable!(),
+            })
+            .collect();
+    }
     // A blob several paths share is read and hashed once: its first path's step answers the rest.
     let mut first_by_blob = std::collections::HashMap::new();
     let representatives: Vec<_> = steps.iter().enumerate().map(|(i, step)| match step {
         DigestStep::Read(read) if let Some(key) = read.blob_key() => *first_by_blob.entry(key).or_insert(i),
         _ => i,
     }).collect();
-    let hashed: Vec<_> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-        steps
-            .par_iter().carried()
-            .zip(paths.par_iter().carried())
-            .enumerate()
-            .map(|(i, (s, path))| match s {
-                // Read into the home the builders read it in (a slab's room where a device reads sources, decision
-                // 0353 step 7) when it is kept for them; else a vector, hashed and dropped.
-                DigestStep::Read(r) if representatives[i] == i && hold.is_some() => {
-                    let bytes = r.read_placed(&crate::code_rule_dsl::tape::placed::placer)?;
-                    let hashed = DigestRead::hashed(&bytes);
-                    let mut git_text = None;
-                    if let Some(hold) = hold {
-                        if let Some(s) = r.stat() {
-                            hold.keep(path, crate::content_store::FileStat { size: s.size, mtime_ns: s.mtime_ns, inode: s.ino }, bytes);
-                        } else {
-                            git_text = crate::code_rule_dsl::tape::Text::new(bytes).ok().map(std::sync::Arc::new);
-                        }
-                    }
-                    Some((hashed, git_text))
+    let read_count = steps
+        .iter()
+        .enumerate()
+        .filter(|&(i, s)| matches!(s, DigestStep::Read(_)) && representatives[i] == i)
+        .count();
+    let read_one = |(i, (s, path)): (usize, (&DigestStep, &PathBuf))| match s {
+        // Read into the long-lived room (never a worker thread's `StackRoom`) while `hold` still has budget;
+        // once capped, hash in a transient vector and drop immediately so huge corpora don't pin hundreds of MB.
+        DigestStep::Read(r) if representatives[i] == i && hold.is_some_and(|h| h.has_room()) => {
+            let bytes = rerail_blocks::maps::long(|| r.read_placed(&crate::code_rule_dsl::tape::placed::placer))?;
+            let hashed = DigestRead::hashed(&bytes);
+            let mut git_text = None;
+            if let Some(hold) = hold {
+                if let Some(s) = r.stat() {
+                    hold.keep(path, crate::content_store::FileStat { size: s.size, mtime_ns: s.mtime_ns, inode: s.ino }, bytes);
+                } else {
+                    git_text = crate::code_rule_dsl::tape::Text::new(bytes).ok().map(std::sync::Arc::new);
                 }
-                DigestStep::Read(r) if representatives[i] == i => Some((DigestRead::hashed(&r.read()?), None)),
-                _ => None,
-            })
-            .collect()
-    });
+            }
+            Some((hashed, git_text))
+        }
+        DigestStep::Read(r) if representatives[i] == i => Some((DigestRead::hashed(&r.read()?), None)),
+        _ => None,
+    };
+    // Small batches (e.g. a handful of `.pyi` stubs not emitted by Phase 1) hash inline in microseconds without
+    // calling `on_cores` / `pool().install()`, avoiding rayon work-stealing stalls and cross-thread span contention.
+    let hashed: Vec<_> = if read_count <= 32 {
+        steps.iter().zip(paths.iter()).enumerate().map(read_one).collect()
+    } else {
+        crate::code_rule_dsl::logic::profile::on_cores(|| {
+            steps
+                .par_iter().carried()
+                .zip(paths.par_iter().carried())
+                .enumerate()
+                .map(read_one)
+                .collect()
+        })
+    };
     if let Some(hold) = hold {
         for (path, &first) in paths.iter().zip(&representatives) {
             if let Some((_, Some(text))) = &hashed[first] {

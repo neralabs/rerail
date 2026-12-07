@@ -170,3 +170,39 @@ fn a_bound_guard_is_versioned_for_the_chunk() {
     // The general function keeps its masks: its entry's lanes are not known.
     assert!(ssa.funcs[0].insts.iter().any(|i| i.op == O::Entry), "{listing}");
 }
+
+/// LICM (`simplify::hoist`) hoists pure loop-invariant arithmetic out of a natural loop into its
+/// preheader and preserves exact JIT parity with the interpreter at all widths.
+#[test]
+fn licm_hoists_invariant_address_and_arith_out_of_loop() {
+    let body = "    uint32_t acc = 0u;\n    uint32_t base = lid * 3u + 1u;\n    for (uint32_t i = 0u; i < 8u; i++) {\n        uint32_t inv = (base * 7u) ^ 0x5au;\n        acc += inv + i;\n    }\n    out[lid] = acc;";
+    let (p, k) = crate::tests::kernel_of(body);
+    let mut ssa = crate::tests::ssa_of(&p, &k);
+    let hoisted = crate::simplify::hoist(&mut ssa.full);
+    assert!(hoisted, "expected loop-invariant `(base * 7) ^ 0x5a` to hoist:\n{}", ssa.listing());
+    let got = crate::tests::ran(body);
+    let want: Vec<u32> = (0..64u32)
+        .map(|i| {
+            let base = 3 * i + 1;
+            let inv = base.wrapping_mul(7) ^ 0x5a;
+            (0..8u32).fold(0u32, |a, k| a.wrapping_add(inv.wrapping_add(k)))
+        })
+        .collect();
+    assert_eq!(got, want);
+}
+
+/// Intra-block frame store-to-load forwarding (`simplify::forward_frame`) preserves exact parity
+/// with the interpreter for local structs/arrays (including aliased and overwritten fields).
+#[test]
+fn frame_store_to_load_forwarding_preserves_semantics() {
+    let body = "    uint32_t arr[4];\n    arr[0] = lid + 1u;\n    arr[1] = lid * 3u;\n    uint32_t a = arr[0] + arr[1];\n    arr[0] = a ^ 0xffu;\n    uint32_t b = arr[0] + arr[1];\n    out[lid] = a + b;";
+    let got = crate::tests::ran(body);
+    let want: Vec<u32> = (0..64u32)
+        .map(|i| {
+            let a = (i + 1).wrapping_add(i * 3);
+            let b = (a ^ 0xff).wrapping_add(i * 3);
+            a.wrapping_add(b)
+        })
+        .collect();
+    assert_eq!(got, want);
+}

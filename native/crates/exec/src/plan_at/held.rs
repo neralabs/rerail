@@ -25,6 +25,31 @@ use crate::orders::{Lying, Seen};
 use crate::rule::DeviceFn;
 use crate::spec::{InputKey, Source, Ver};
 
+/// Single-flight slot for a lazily-built shared `LocalOrder` over an immutable `HeldRel` prefix `0..upto`.
+pub struct SharedOrderSlot {
+    pub cols: Vec<usize>,
+    pub key_len: usize,
+    pub hashed: usize,
+    pub upto: u32,
+    pub cell: Arc<OnceLock<Arc<crate::local::LocalOrder>>>,
+}
+
+impl SharedOrderSlot {
+    #[inline]
+    fn matches(&self, key_cols: &[usize], range_col: Option<usize>, hashed: bool, n: u32) -> bool {
+        self.upto == n
+            && (self.hashed > 0) == hashed
+            && !key_cols.is_empty()
+            && key_cols.len() <= self.cols.len()
+            && self.cols[..self.hashed].iter().all(|c| key_cols.contains(c))
+            && key_cols.iter().all(|c| self.cols[..key_cols.len()].contains(c))
+            && range_col.is_none_or(|rc| self.cols.get(key_cols.len()) == Some(&rc))
+    }
+}
+
+/// Shared cache of lazily-built `LocalOrder`s over an immutable `HeldRel`.
+pub type SharedOrders = Arc<RwLock<Vec<SharedOrderSlot>>>;
+
 /// A relation the run holds, as its planning reads it.
 #[derive(Clone)]
 pub struct HeldRel {
@@ -56,6 +81,8 @@ pub struct HeldRel {
     pub from: Option<Arc<dyn vtab::Source>>,
     /// Its rows at the run's start, where it started from a kept relation: what its versions are read from.
     pub start: Option<HeldStart>,
+    /// Lazily-built `LocalOrder` indexes shared across all chunks/cones reading this immutable `HeldRel`.
+    pub shared_orders: SharedOrders,
 }
 
 /// A held relation's rows at the run's start (decision 0364 stage 2): its first `n` rows, the rows of them dead then,
@@ -90,6 +117,136 @@ impl HeldRel {
             None => Lying { runs: self.lying.clone(), len: self.n as u32 },
         }
     }
+
+    /// Returns a shared `LocalOrder` over `0..self.n` answering `key_cols` (and optional `range_col`), building it
+    /// once across all concurrent chunks/cones via a per-order single-flight `OnceLock`.
+    pub fn get_or_build_order(
+        &self,
+        key_cols: &[usize],
+        range_col: Option<usize>,
+        hashed: bool,
+    ) -> Option<Arc<crate::local::LocalOrder>> {
+        if self.k == 0 || key_cols.is_empty() {
+            return None;
+        }
+        let n = self.n as u32;
+        let hit = {
+            let guard = self.shared_orders.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .iter()
+                .find(|s| s.matches(key_cols, range_col, hashed, n))
+                .map(|s| (s.cols.clone(), s.key_len, s.hashed, Arc::clone(&s.cell)))
+        };
+        let (slot_cols, slot_key_len, slot_hashed, cell) = if let Some(h) = hit {
+            h
+        } else {
+            let mut cols = key_cols.to_vec();
+            if let Some(rc) = range_col {
+                if !cols.contains(&rc) {
+                    cols.push(rc);
+                } else {
+                    return None;
+                }
+            }
+            for c in 0..self.k {
+                if !cols.contains(&c) {
+                    cols.push(c);
+                }
+            }
+            let hashed_len = if hashed { key_cols.len() } else { 0 };
+            let mut guard = self.shared_orders.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(s) = guard.iter().find(|s| s.matches(key_cols, range_col, hashed, n)) {
+                (s.cols.clone(), s.key_len, s.hashed, Arc::clone(&s.cell))
+            } else {
+                let cell = Arc::new(OnceLock::new());
+                guard.push(SharedOrderSlot {
+                    cols: cols.clone(),
+                    key_len: key_cols.len(),
+                    hashed: hashed_len,
+                    upto: n,
+                    cell: Arc::clone(&cell),
+                });
+                (cols, key_cols.len(), hashed_len, cell)
+            }
+        };
+        let ord = cell.get_or_init(|| {
+            let mut o = if slot_hashed > 0 {
+                crate::local::LocalOrder::hash_led(slot_cols, slot_hashed)
+            } else {
+                crate::local::LocalOrder::key_led_with_keys(slot_cols, slot_key_len)
+            };
+            o.sync(&self.rows, self.k, n);
+            Arc::new(o)
+        });
+        Some(Arc::clone(ord))
+    }
+
+    /// Returns `(order, built_new)` for an exact-prefix unhashed `LocalOrder` over `0..self.n` answering
+    /// `key_cols` (in exact order) and optional `range_col`. Shares the same `shared_orders` cache as
+    /// [`Self::get_or_build_order`], so CPU (`runner`/`aot`) and GPU (`ukl_cone`) reuse the exact same
+    /// `LocalOrderBlock` zero-copy.
+    pub fn get_or_build_order_exact(
+        &self,
+        key_cols: &[usize],
+        range_col: Option<usize>,
+    ) -> Option<(Arc<crate::local::LocalOrder>, bool)> {
+        if self.k == 0 || key_cols.is_empty() {
+            return None;
+        }
+        let n = self.n as u32;
+        let exact_match = |s: &SharedOrderSlot| {
+            s.upto == n
+                && s.hashed == 0
+                && s.cols.starts_with(key_cols)
+                && range_col.is_none_or(|rc| s.cols.get(key_cols.len()) == Some(&rc))
+        };
+        let hit = {
+            let guard = self.shared_orders.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .iter()
+                .find(|s| exact_match(s))
+                .map(|s| (s.cols.clone(), s.key_len, Arc::clone(&s.cell)))
+        };
+        let (slot_cols, slot_key_len, cell) = if let Some(h) = hit {
+            h
+        } else {
+            let mut cols = key_cols.to_vec();
+            if let Some(rc) = range_col {
+                if !cols.contains(&rc) {
+                    cols.push(rc);
+                } else {
+                    return None;
+                }
+            }
+            for c in 0..self.k {
+                if !cols.contains(&c) {
+                    cols.push(c);
+                }
+            }
+            let mut guard = self.shared_orders.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(s) = guard.iter().find(|s| exact_match(s)) {
+                (s.cols.clone(), s.key_len, Arc::clone(&s.cell))
+            } else {
+                let cell = Arc::new(OnceLock::new());
+                guard.push(SharedOrderSlot {
+                    cols: cols.clone(),
+                    key_len: key_cols.len(),
+                    hashed: 0,
+                    upto: n,
+                    cell: Arc::clone(&cell),
+                });
+                (cols, key_cols.len(), cell)
+            }
+        };
+        let mut built = false;
+        let ord = cell.get_or_init(|| {
+            built = true;
+            let mut o = crate::local::LocalOrder::key_led_with_keys(slot_cols, slot_key_len);
+            o.sync(&self.rows, self.k, n);
+            Arc::new(o)
+        });
+        Some((Arc::clone(ord), built))
+    }
 }
 
 /// A view of a source's rows, read in place (a base input over a bound source, a version's rows by their ids, a
@@ -104,6 +261,7 @@ pub struct HeldView {
     pub of: Option<Arc<str>>,
     seen_gen: usize,
     laid: OnceLock<Laid>,
+    lying_fast: OnceLock<Lying>,
 }
 
 impl HeldView {
@@ -111,7 +269,7 @@ impl HeldView {
     /// constants `eqs` choose (`OnceLock::new()`: found on first ask).
     pub fn new(src: Arc<dyn vtab::Source>, cols: Vector<usize>, ids: Option<OnceLock<Vector<u32>>>, eqs: Vec<(usize, i64)>, of: Option<Arc<str>>) -> HeldView {
         let seen_gen = src.generation();
-        HeldView { src, cols, eqs, ids, of, seen_gen, laid: OnceLock::new() }
+        HeldView { src, cols, eqs, ids, of, seen_gen, laid: OnceLock::new(), lying_fast: OnceLock::new() }
     }
 
     /// Whether the underlying source has grown since this view was constructed (e.g. a `values::Layered` source after
@@ -242,6 +400,32 @@ impl HeldView {
         runs.sort_unstable_by_key(|r| r.0);
         Lying { runs, len: n }
     }
+
+    /// Cached O(runs) projection of `src.laid()` without running `laid_made`'s O(N) row-by-row scan on unordered
+    /// runs or forcing `ids` (e.g. `TextTest::whole`). Built at most once per `HeldView`.
+    pub fn lying_fast(&self) -> Lying {
+        self.lying_fast
+            .get_or_init(|| {
+                if self.ids.is_some() || self.src.made_on_lookup() {
+                    return Lying::default();
+                }
+                let src_laid = self.src.laid();
+                let const_cols = self.src.run_constant_cols();
+                let mut runs: Vec<(u32, u32, Vec<usize>)> = Vec::new();
+                let mut len = 0u32;
+                for (a, b, o) in src_laid.runs() {
+                    len = len.max(b);
+                    if let Some(vo) = order_through_with_consts(o, &self.cols, &self.eqs, const_cols)
+                        && vo.by_values()
+                        && a < b
+                    {
+                        runs.push((a, b, vo.value_cols().collect()));
+                    }
+                }
+                Lying { runs, len }
+            })
+            .clone()
+    }
 }
 
 /// `order`, an order of a source's columns, as one of a view's (`cols`, the source's column each view column reads):
@@ -251,7 +435,7 @@ pub fn order_through(order: &Order, cols: &[usize], eqs: &[(usize, i64)]) -> Opt
     order_through_with_consts(order, cols, eqs, &[])
 }
 
-fn order_through_with_consts(order: &Order, cols: &[usize], eqs: &[(usize, i64)], const_cols: &[usize]) -> Option<Order> {
+pub(super) fn order_through_with_consts(order: &Order, cols: &[usize], eqs: &[(usize, i64)], const_cols: &[usize]) -> Option<Order> {
     let at = |c: usize| cols.iter().position(|&x| x == c);
     let held = |c: &usize| eqs.iter().any(|e| e.0 == *c);
     let mut then: Vec<usize> = Vec::new();
@@ -411,6 +595,13 @@ impl<C: RunCtx + ?Sized> PlanAt for RunFacts<'_, C> {
     fn lying(&self, s: &Source) -> Option<Lying> {
         let r = self.record(s)?;
         Some(r.lying())
+    }
+    fn lying_fast(&self, s: &Source) -> Option<Lying> {
+        let r = self.record(s)?;
+        Some(match &r.view {
+            Some(v) => v.lying_fast(),
+            None => Lying { runs: r.lying.clone(), len: r.n as u32 },
+        })
     }
     fn dead(&self, s: &Source) -> bool {
         self.held(s).is_some_and(|r| r.ndead > 0)

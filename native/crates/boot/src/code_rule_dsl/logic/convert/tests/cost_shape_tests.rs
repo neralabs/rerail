@@ -170,8 +170,6 @@ fn run_on(files: usize, n: usize, device: bool) -> Cost {
     let was = profile::on();
     profile::set(true);
     profile::reset();
-    // The rules' graph's cost (not W's Rust, the run's default).
-    let _rules = crate::code_rule_dsl::logic::rr::set_references_rules();
     let bound = device.then(|| crate::code_rule_dsl::logic::plan::placement::set_binding(crate::code_rule_dsl::logic::plan::placement::Binding::Always));
     crate::code_rule_dsl::logic::plan::corpus::run(PROGRAM, &dir, None, &out, "program", if device { Binding::Metal } else { Binding::Cpu }, 1 << 20).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     drop(bound);

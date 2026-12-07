@@ -47,7 +47,7 @@ impl<'a> P<'a> {
         let n = self.open_in(K::ExpressionList, s);
         loop {
             self.expr(EXPR)?;
-            if self.peek() != T::Comma {
+            if self.peek() != T::Comma || self.at_nl() {
                 break;
             }
             self.tk(K::ExpressionList, K::TComma)?;
@@ -116,7 +116,7 @@ impl<'a> P<'a> {
         self.deeper()?;
         let o = self.unary(slot(f::OPERAND, Ctx::Expr))?;
         self.depth -= 1;
-        if o.ty {
+        if o.ty || (op == K::TStar && o.n.kind == K::TypeConversionExpression) {
             return self.refuse();
         }
         self.close(n);
@@ -532,7 +532,7 @@ impl<'a> P<'a> {
                 }
                 T::Name => typed |= matches!(t.word, w::MAP | w::CHAN | w::FUNC | w::STRUCT | w::INTERFACE),
                 T::LtMinus => typed = true,
-                T::Eof => return false,
+                T::DotDotDot | T::Eof => return false,
                 _ => {}
             }
             j += 1;

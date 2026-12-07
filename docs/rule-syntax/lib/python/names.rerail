@@ -46,12 +46,18 @@
 .decl py_names__member_kw(q: symbol, m: symbol, x: symbol, k: symbol, v: symbol)
 .decl py_names__member_method(q: symbol, m: symbol, x: symbol)
 
+// Per-document symbol helpers (`no_inline`) factor `py_names__*` joins out of per-node `export_at` and recursive
+// `sym_of`: each file's symbol resolution runs once per document instead of per AST node, and stage probes key on
+// the document's symbol asks rather than re-joining `qn`, `attr_of`, and `sym_of`.
+.decl doc_export(d: doc, q0: symbol, q: symbol) no_inline
+doc_export(d, q0, q) :- doc(d, p, _), py_names__asked_at(p, q0), py_names__resolved(q0, q),
+    split_dot(q0, m, _), py_names__reads_at(p, m).
+
 // export_at(n, q0, q): in n's file, the qualified name q0 ("m.x") is q: module m's export x, followed through
 // re-exports to its definition. With `from pkg import App` where pkg/__init__.py has `from .core import App`,
 // "pkg.App" is "pkg.core.App". None where q0's module is no workspace module, or exports no x.
 .decl export_at(n: node, q0: symbol, q: symbol)
-export_at(n, q0, q) :- qn(n, q0), split_dot(q0, m, _), docof(n, d), doc(d, p, _), py_names__reads_at(p, m),
-    py_names__asked_at(p, q0), py_names__resolved(q0, q).
+export_at(n, q0, q) :- qn(n, q0), docof(n, d), doc_export(d, q0, q).
 // sym_of (python/scopes) rule 1: through an import (qn), then re-exports; q0 itself where nothing re-exports it.
 sym_of(n, q) :- export_at(n, _, q).
 sym_of(n, q0) :- qn(n, q0), !qn_exported(n).
@@ -62,9 +68,15 @@ qn_exported(n) :- qn(n, q0), split_dot(q0, m, _), docof(n, d), doc(d, p, _), py_
 // Rule 3: a def or class of the run read as an attribute of its class, by its qualname. A class's members are
 // defined in its own module, which its file reads. The class and the attribute are each a symbol one of the file's
 // asks denotes.
-sym_of(n, q) :- attr_of(n, o, a), sym_of(o, c), docof(n, d), doc(d, p, _), py_names__reads_at(p, m),
-    py_names__asked_at(p, k), py_names__denotes(k, c), py_names__class(c, m), py_names__asked_at(p, k2),
-    py_names__denotes(k2, q), split_dot(q, c, a), py_names__defined(q, m).
+.decl doc_asked_denotes(d: doc, p: symbol, q: symbol) no_inline
+doc_asked_denotes(d, p, q) :- doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q).
+.decl doc_class(d: doc, c: symbol, m: symbol) no_inline
+doc_class(d, c, m) :- doc_asked_denotes(d, p, c), py_names__class(c, m), py_names__reads_at(p, m).
+.decl doc_defined(d: doc, q: symbol, m: symbol) no_inline
+doc_defined(d, q, m) :- doc_asked_denotes(d, p, q), py_names__defined(q, m), py_names__reads_at(p, m).
+.decl doc_class_member(d: doc, c: symbol, a: symbol, q: symbol) no_inline
+doc_class_member(d, c, a, q) :- doc_defined(d, q, m), split_dot(q, c, a), doc_class(d, c, m).
+sym_of(n, q) :- attr_of(n, o, a), sym_of(o, c), docof(n, d), doc_class_member(d, c, a, q).
 
 // site_exported(site): a module-level binding whose name is public in its module (python/imports' public_name): its
 // file's `__all__` lists it, or the file assigns none and the name has no leading `_` and is exported, by a def or

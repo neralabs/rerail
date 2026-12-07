@@ -24,7 +24,36 @@ use objc::{msg_send, sel, sel_impl};
 
 pub use crate::compute_kernel::*;
 
-use metal::{ArgumentRef, ArrayTypeRef, ComputePipelineDescriptor, ComputePipelineState, DeviceRef, Function, Library, MTLArgumentAccess, MTLArgumentType, MTLDataType, MTLPipelineOption, StructTypeRef};
+use metal::{ArgumentRef, ArrayTypeRef, ComputePipelineDescriptor, ComputePipelineState, DeviceRef, Function, Library, MTLArgumentAccess, MTLDataType, MTLPipelineOption, StructTypeRef};
+
+/// This Metal device's directory tag in the kernel store (`apple-m3-max`, `apple-m1-max`, ...).
+pub fn device_tag(device: &DeviceRef) -> String {
+    device.name().chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect()
+}
+
+/// Loads a compute pipeline and its reflection from a persisted Metal binary archive at `path`, failing if the
+/// archive is damaged, missing the function, or built for another driver. On Apple G13, verifies the archive's
+/// machine-code exit numbering before building the pipeline (decision 0672).
+pub fn load_pipeline_from_archive(
+    device: &DeviceRef,
+    descriptor: &metal::ComputePipelineDescriptorRef,
+    options: MTLPipelineOption,
+    path: &std::path::Path,
+    what: &str,
+) -> Result<Option<(ComputePipelineState, metal::ComputePipelineReflection)>, String> {
+    pooled(|| {
+        let ad = metal::BinaryArchiveDescriptor::new();
+        ad.set_url(&file_url(path));
+        let Ok(archive) = device.new_binary_archive_with_descriptor(&ad) else {
+            return Ok(None);
+        };
+        refuse_exit_codes_in(device, path, what)?;
+        descriptor.set_binary_archives(&[&archive]);
+        let p = device.new_compute_pipeline_state_with_reflection(descriptor, options | MTLPipelineOption::FailOnBinaryArchiveMiss);
+        descriptor.set_binary_archives(&[]);
+        Ok(p.ok())
+    })
+}
 
 /// A file URL of `path`, owned. Not `metal::URL::new_with_string`: it wraps `URLWithString:`'s autoreleased URL as
 /// owned, so dropping it releases the URL once too often (a crash in the next autorelease drain).
@@ -178,6 +207,7 @@ fn get_kernel_type_from_data_type(data_type: MTLDataType) -> Result<KernelBaseTy
         ULong4 => basic("u64", 8, &[4]),
         // A pointer a structure holds: 8 bytes in its layout. None is written to device memory (decision 0749).
         Pointer => basic("u64", 8, &[1]),
+        PrimitiveAccelerationStructure | InstanceAccelerationStructure => basic("u64", 8, &[1]),
         other => return Err(format!("getKernelTypeFromDataType: unknown type {other:?}")),
     })
 }
@@ -257,29 +287,35 @@ fn get_kernel_type_from_array_type(array_type: &ArrayTypeRef, name: &str, align:
 /// Parses a Metal kernel argument info structure, and turns it into a compute kernel type.
 fn get_kernel_type(arg: &ArgumentRef) -> Result<ComputeKernelType, String> {
     let name = format!("__metal_arg_{}", arg.name());
-    let (base_type, dims) = match arg.type_() {
-        MTLArgumentType::Buffer => {
+    // Read raw MTLArgumentType so newer values (25 = InstanceAccelerationStructure, 26 = PrimitiveAccelerationStructure)
+    // are handled safely without transmuting into the deprecated Rust enum.
+    let raw_type: u64 = unsafe { msg_send![arg, type] };
+    let (base_type, dims) = match raw_type {
+        0 => {
             let align = arg.buffer_alignment();
             let width = arg.buffer_data_size();
             match arg.buffer_data_type() {
                 MTLDataType::None => return Err("Can't handle void (MtlDataType::None) types".into()),
                 MTLDataType::Struct => (get_kernel_type_from_struct_type(arg.buffer_struct_type(), &name, Some(align), Some(width))?, 0),
                 MTLDataType::Array => return Err("Can't handle arrays as Metal arguments".into()),
+                MTLDataType::PrimitiveAccelerationStructure | MTLDataType::InstanceAccelerationStructure => (basic("u64", 8, &[1]), 0),
                 // If it's a basic type, it must be an array.
                 dt => (get_kernel_type_from_data_type(dt)?, 1),
             }
         }
-        MTLArgumentType::ThreadgroupMemory => (KernelBaseType::Atom { name, width: arg.threadgroup_memory_data_size(), align: arg.threadgroup_memory_alignment() }, 0),
-        _ => return Err("Not implemented: non-buffer and non-thread group argument types".into()),
+        1 => (KernelBaseType::Atom { name, width: arg.threadgroup_memory_data_size(), align: arg.threadgroup_memory_alignment() }, 0),
+        25 | 26 => (basic("u64", 8, &[1]), 0),
+        _ => return Err(format!("Not implemented: non-buffer and non-thread group argument type {raw_type}")),
     };
     Ok(ComputeKernelType { base_type, dims, access: convert_access(arg.access()) })
 }
 
-fn get_disposition(arg_type: MTLArgumentType) -> Result<GridComputeFunctionArgumentDisposition, String> {
-    match arg_type {
-        MTLArgumentType::Buffer => Ok(GridComputeFunctionArgumentDisposition::Buffer),
-        MTLArgumentType::ThreadgroupMemory => Ok(GridComputeFunctionArgumentDisposition::Threadgroup),
-        _ => Err("Unimplemented: Metal sampler or texture arguments".into()),
+fn get_disposition(arg: &ArgumentRef) -> Result<GridComputeFunctionArgumentDisposition, String> {
+    let raw_type: u64 = unsafe { msg_send![arg, type] };
+    match raw_type {
+        0 | 25 | 26 => Ok(GridComputeFunctionArgumentDisposition::Buffer),
+        1 => Ok(GridComputeFunctionArgumentDisposition::Threadgroup),
+        _ => Err(format!("Unimplemented: Metal argument type {raw_type}")),
     }
 }
 
@@ -292,6 +328,10 @@ pub struct MetalComputeFunction {
 
 impl MetalComputeFunction {
     pub fn new(device: &DeviceRef, function: Function) -> Result<Self, String> {
+        Self::new_with_archive_key(device, function, None)
+    }
+
+    fn new_with_archive_key(device: &DeviceRef, function: Function, lib_key: Option<&str>) -> Result<Self, String> {
         let desc = ComputePipelineDescriptor::new();
         desc.set_compute_function(Some(&function));
         let options = MTLPipelineOption::ArgumentInfo | MTLPipelineOption::BufferTypeInfo;
@@ -302,7 +342,7 @@ impl MetalComputeFunction {
             // Its G13 code read first, as every archive's is there (decision 0672).
             refuse_exit_codes_in(device, std::path::Path::new(&path), function.name())?;
             let ad = metal::BinaryArchiveDescriptor::new();
-            ad.set_url(&metal::URL::new_with_string(&format!("file://{}", path.to_string_lossy())));
+            ad.set_url(&file_url(std::path::Path::new(&path)));
             match device.new_binary_archive_with_descriptor(&ad) {
                 Ok(archive) => {
                     desc.set_binary_archives(&[&archive]);
@@ -318,7 +358,56 @@ impl MetalComputeFunction {
                 Err(e) => eprintln!("RERAIL_METAL_BINARY_ARCHIVE: {}: {e}", path.to_string_lossy()),
             }
         }
+        // Persistent Metal binary archive cache in `rerail_device::store` (`metal/<device_tag>/<key>.archive`): skips
+        // Metal back-end compilation across processes for all UKL programs (delta_exec, ukl_cone, gpu::kernels).
+        if let Some(lib_key) = lib_key
+            && crate::store::dir().is_some()
+        {
+            let tag = device_tag(device);
+            let backend = format!("metal/{tag}");
+            let key = crate::store::key(&[b"metal-archive-v1", tag.as_bytes(), lib_key.as_bytes(), function.name().as_bytes()]);
+            if let Some(archive_path) = crate::store::shipped(&backend, &key, "archive")
+                .or_else(|| crate::store::path(&backend, &key, "archive").filter(|p| p.is_file()))
+                && let Some((state, reflection)) = load_pipeline_from_archive(device, &desc, options, &archive_path, function.name())?
+            {
+                crate::store::used(&archive_path);
+                crate::store::count(true);
+                return Self::from_reflection(function, state, &reflection);
+            }
+            if let Some(path) = crate::store::path(&backend, &key, "archive") {
+                let compiled = pooled(|| -> Result<Option<(ComputePipelineState, metal::ComputePipelineReflection)>, String> {
+                    let archive = device.new_binary_archive_with_descriptor(&metal::BinaryArchiveDescriptor::new())?;
+                    if archive.add_compute_pipeline_functions_with_descriptor(&desc).is_err() {
+                        return Ok(None);
+                    }
+                    crate::store::prune_once();
+                    let tmp = path.with_extension(format!("archive.{}.{}", std::process::id(), crate::store::unique()));
+                    if archive.serialize_to_url(&file_url(&tmp)).is_ok() {
+                        if let Err(e) = refuse_exit_codes_in(device, &tmp, function.name()) {
+                            let _ = std::fs::remove_file(&tmp);
+                            return Err(e);
+                        }
+                        if std::fs::rename(&tmp, &path).is_err() {
+                            let _ = std::fs::remove_file(&tmp);
+                        }
+                        desc.set_binary_archives(&[&archive]);
+                        let p = device
+                            .new_compute_pipeline_state_with_reflection(&desc, options | MTLPipelineOption::FailOnBinaryArchiveMiss)
+                            .or_else(|_| device.new_compute_pipeline_state_with_reflection(&desc, options));
+                        desc.set_binary_archives(&[]);
+                        return p.map(Some);
+                    }
+                    let _ = std::fs::remove_file(&tmp);
+                    Ok(None)
+                })?;
+                if let Some((state, reflection)) = compiled {
+                    crate::store::count(false);
+                    return Self::from_reflection(function, state, &reflection);
+                }
+            }
+        }
         let (state, reflection) = checked_pipeline(device, &desc, options, function.name()).map_err(|e| format!("Error making pipeline state for function: {e}"))?;
+        crate::store::count(false);
         Self::from_reflection(function, state, &reflection)
     }
 
@@ -329,7 +418,7 @@ impl MetalComputeFunction {
         let mut arguments = Vec::new();
         for i in 0..args.count() {
             let arg = args.object_at(i).ok_or("argument")?;
-            arguments.push(GridComputeFunctionArgument { name: arg.name().to_string(), disposition: get_disposition(arg.type_())?, ty: get_kernel_type(arg)?, compute_function_arg_index: arg.index() });
+            arguments.push(GridComputeFunctionArgument { name: arg.name().to_string(), disposition: get_disposition(arg)?, ty: get_kernel_type(arg)?, compute_function_arg_index: arg.index() });
         }
         if std::env::var_os("RERAIL_METAL_ENCODER_EACH").is_some() {
             eprintln!("RERAIL_METAL_PIPELINE {}: max threads a group {}, SIMD width {}", function.name(), state.max_total_threads_per_threadgroup(), state.thread_execution_width());
@@ -345,6 +434,7 @@ impl MetalComputeFunction {
 /// A library of compute functions on a device.
 pub struct MetalComputeFunctionLibrary {
     pub mtl_library: Library,
+    lib_key: String,
 }
 
 impl MetalComputeFunctionLibrary {
@@ -404,32 +494,34 @@ impl MetalComputeFunctionLibrary {
                 eprintln!("RERAIL_METAL_SOURCE_DIR: {name}: {e}");
             }
         }
+        let opt_size = std::env::var_os("RERAIL_METAL_OPT_SIZE").is_some();
         let lib = objc::rc::autoreleasepool(|| {
             let options = metal::CompileOptions::new();
             // A debugging aid (`RERAIL_METAL_OPT_SIZE`): Metal's optimization for size
             // (`MTLLibraryOptimizationLevelSize`), a different back end's shape, where a miscompile is suspected.
-            if std::env::var_os("RERAIL_METAL_OPT_SIZE").is_some() {
+            if opt_size {
                 let o: &metal::CompileOptionsRef = &options;
                 let _: () = unsafe { objc::msg_send![o, setOptimizationLevel: 1isize] };
             }
             device.new_library_with_source(preprocessed_source, &options)
         });
         let mtl_library = lib.map_err(|e| format!("Error compiling Metal library from source ({file_name_to_appear_in_error_messages}): {e}"))?;
-        // Compiled: the device layer keeps no Metal form (the engine's Metal kernels are `rerail_accel_gpu::gpu::kernels`').
-        crate::store::count(false);
-        Ok(MetalComputeFunctionLibrary { mtl_library })
+        let opt_tag: &[u8] = if opt_size { b"opt-size" } else { b"" };
+        let lib_key = crate::store::key(&[b"metal-lib-v1", opt_tag, preprocessed_source.as_bytes()]);
+        Ok(MetalComputeFunctionLibrary { mtl_library, lib_key })
     }
 
     /// A library of AIR compiled ahead of time for a tier this device runs (decision 0645: a shipped kernel).
     pub fn from_compiled(device: &DeviceRef, code: &[u8]) -> Result<Self, String> {
         let mtl_library = objc::rc::autoreleasepool(|| device.new_library_with_data(code)).map_err(|e| format!("a compiled Metal library does not load: {e}"))?;
         crate::store::count(true);
-        Ok(MetalComputeFunctionLibrary { mtl_library })
+        let lib_key = crate::store::key(&[b"metal-air-v1", code]);
+        Ok(MetalComputeFunctionLibrary { mtl_library, lib_key })
     }
 
     pub fn get_function(&self, device: &DeviceRef, function_name: &str) -> Result<MetalComputeFunction, String> {
         let function = self.mtl_library.get_function(function_name, None).map_err(|e| format!("Error getting function '{function_name}' from Metal library ({}): {e}", self.mtl_library.function_names().join(", ")))?;
-        MetalComputeFunction::new(device, function)
+        MetalComputeFunction::new_with_archive_key(device, function, Some(&self.lib_key))
     }
 }
 
@@ -478,7 +570,7 @@ pub fn compile_offline(version: u32, source: &str, name: &str) -> Result<Vec<u8>
 /// `flush` commits it (and starts another) and gives an event to await; `finish` flushes and waits.
 pub struct MetalComputeQueue {
     pub queue: metal::CommandQueue,
-    pub command_buffer: metal::CommandBuffer,
+    command_buffer: std::cell::RefCell<Option<metal::CommandBuffer>>,
     /// The command buffer's open encoder, kept across launches (a launch after a launch, a copy after a copy, in
     /// the same encoder: a serial compute encoder runs its dispatches in order, each seeing the last's writes), and
     /// ended when the other kind is needed or at `flush`.
@@ -574,7 +666,19 @@ fn pooled<R>(f: impl FnOnce() -> R) -> R {
 
 impl MetalComputeQueue {
     pub fn new(queue: &metal::CommandQueueRef) -> Self {
-        MetalComputeQueue { queue: queue.to_owned(), command_buffer: pooled(|| queue.new_command_buffer().to_owned()), open: std::cell::RefCell::new(Open::None), staging: Default::default(), concurrent: std::cell::Cell::new(false), encoders: std::cell::Cell::new(0) }
+        MetalComputeQueue { queue: queue.to_owned(), command_buffer: std::cell::RefCell::new(None), open: std::cell::RefCell::new(Open::None), staging: Default::default(), concurrent: std::cell::Cell::new(false), encoders: std::cell::Cell::new(0) }
+    }
+
+    /// The current uncommitted command buffer, allocated lazily on first encode so flushed or unused passes never
+    /// hold a spare command buffer slot on the shared queue.
+    fn cb(&self) -> metal::CommandBuffer {
+        let mut slot = self.command_buffer.borrow_mut();
+        if let Some(cb) = &*slot {
+            return cb.clone();
+        }
+        let cb = pooled(|| self.queue.new_command_buffer().to_owned());
+        *slot = Some(cb.clone());
+        cb
     }
 
     /// The open compute encoder (ending an open blit encoder first).
@@ -584,10 +688,11 @@ impl MetalComputeQueue {
             return e.clone();
         }
         Self::end(&mut open);
+        let cb = self.cb();
         let e = if self.concurrent.get() {
-            pooled(|| self.command_buffer.compute_command_encoder_with_dispatch_type(metal::MTLDispatchType::Concurrent).to_owned())
+            pooled(|| cb.compute_command_encoder_with_dispatch_type(metal::MTLDispatchType::Concurrent).to_owned())
         } else {
-            pooled(|| self.command_buffer.new_compute_command_encoder().to_owned())
+            pooled(|| cb.new_compute_command_encoder().to_owned())
         };
         *open = Open::Compute(e.clone());
         self.encoders.set(self.encoders.get() + 1);
@@ -615,7 +720,8 @@ impl MetalComputeQueue {
             return e.clone();
         }
         Self::end(&mut open);
-        let e = pooled(|| self.command_buffer.new_blit_command_encoder().to_owned());
+        let cb = self.cb();
+        let e = pooled(|| cb.new_blit_command_encoder().to_owned());
         *open = Open::Blit(e.clone());
         e
     }
@@ -703,8 +809,7 @@ impl MetalComputeQueue {
         Self::end(&mut self.open.borrow_mut());
         // The next command buffer stages in memory of its own (this one's is read when it runs).
         *self.staging.borrow_mut() = None;
-        let next = pooled(|| self.queue.new_command_buffer().to_owned());
-        let cb = std::mem::replace(&mut self.command_buffer, next);
+        let cb = self.command_buffer.borrow_mut().take().unwrap_or_else(|| pooled(|| self.queue.new_command_buffer().to_owned()));
         cb.commit();
         MetalComputeEvent { command_buffer: cb }
     }
@@ -715,7 +820,7 @@ impl MetalComputeQueue {
 
     /// Holds the queue's later work until the host signals `event` with `value` or more (`encodeWaitForEvent`).
     pub fn wait_for_event(&self, event: &metal::SharedEventRef, value: u64) {
-        self.command_buffer.encode_wait_for_event(event, value);
+        self.cb().encode_wait_for_event(event, value);
     }
 }
 
@@ -812,6 +917,10 @@ impl MetalBindContext {
 
     pub fn set_thread_group_memory(&mut self, arg_num: u64, n_bytes: u64) {
         self.encoder.set_threadgroup_memory_length(arg_num, n_bytes);
+    }
+
+    pub fn set_acceleration_structure(&mut self, arg_num: u64, accel: &metal::AccelerationStructureRef) {
+        self.encoder.set_acceleration_structure(arg_num, Some(accel));
     }
 
     pub fn launch(&mut self, grid: &[u64], block: &[u64]) -> Result<(), String> {
@@ -961,5 +1070,112 @@ impl Drop for Sparse {
         unsafe {
             let () = msg_send![self.queue, release];
         }
+    }
+}
+
+/// A triangle-mesh bottom-level acceleration structure (BLAS) built on Metal for inline ray tracing (`<ukl/rt.h>`).
+pub struct MetalAccelerationStructure {
+    pub accel: metal::AccelerationStructure,
+    pub size_bytes: u64,
+}
+
+// SAFETY: Metal acceleration structures are thread-safe read-only resources once built (as `metal::Buffer` is).
+unsafe impl Send for MetalAccelerationStructure {}
+unsafe impl Sync for MetalAccelerationStructure {}
+
+impl MetalAccelerationStructure {
+    /// Whether `device` supports Metal ray tracing (Apple M1+ software/hardware; M3/M4/M5 hardware RT).
+    pub fn supports_raytracing(device: &DeviceRef) -> bool {
+        unsafe { msg_send![device, supportsRaytracing] }
+    }
+
+    /// Builds a static opaque-triangle BLAS from `vertices` (`[x, y, z]`) and optional 32-bit `indices`.
+    /// When `compact` is true, compacts the BVH into a tight allocation after building.
+    /// Returns the acceleration structure and the GPU seconds spent building (and compacting) it.
+    pub fn build_triangles(
+        device: &DeviceRef,
+        queue: &metal::CommandQueueRef,
+        vertices: &[[f32; 3]],
+        indices: Option<&[u32]>,
+        compact: bool,
+    ) -> Result<(Self, f64), String> {
+        if !Self::supports_raytracing(device) {
+            return Err("Metal device does not support ray tracing".into());
+        }
+        let tri_count = match indices {
+            Some(idx) => idx.len() / 3,
+            None => vertices.len() / 3,
+        };
+        if tri_count == 0 {
+            return Err("cannot build an acceleration structure with 0 triangles".into());
+        }
+        pooled(|| {
+            let vbuf = device.new_buffer_with_data(
+                vertices.as_ptr().cast(),
+                std::mem::size_of_val(vertices) as u64,
+                metal::MTLResourceOptions::StorageModeShared,
+            );
+            let ibuf = indices.map(|idx| {
+                device.new_buffer_with_data(
+                    idx.as_ptr().cast(),
+                    std::mem::size_of_val(idx) as u64,
+                    metal::MTLResourceOptions::StorageModeShared,
+                )
+            });
+            let geom = metal::AccelerationStructureTriangleGeometryDescriptor::descriptor();
+            geom.set_opaque(true);
+            geom.set_vertex_buffer(Some(&vbuf));
+            geom.set_vertex_stride(12);
+            geom.set_vertex_format(metal::MTLAttributeFormat::Float3);
+            if let Some(ref ib) = ibuf {
+                geom.set_index_buffer(Some(ib));
+                geom.set_index_type(metal::MTLIndexType::UInt32);
+            }
+            geom.set_triangle_count(tri_count as u64);
+
+            let prim_desc = metal::PrimitiveAccelerationStructureDescriptor::descriptor();
+            let geoms = metal::Array::<metal::AccelerationStructureGeometryDescriptor>::from_slice(&[&geom]);
+            prim_desc.set_geometry_descriptors(geoms);
+
+            let sizes = device.acceleration_structure_sizes_with_descriptor(&prim_desc);
+            let raw_accel = device.new_acceleration_structure_with_size(sizes.acceleration_structure_size);
+            let scratch = device.new_buffer(sizes.build_scratch_buffer_size.max(16), metal::MTLResourceOptions::StorageModePrivate);
+
+            let size_buf = compact.then(|| device.new_buffer(8, metal::MTLResourceOptions::StorageModeShared));
+            let cb = queue.new_command_buffer();
+            let enc = cb.new_acceleration_structure_command_encoder();
+            enc.build_acceleration_structure(&raw_accel, &prim_desc, &scratch, 0);
+            if let Some(ref sb) = size_buf {
+                enc.write_compacted_acceleration_structure_size(&raw_accel, sb, 0);
+            }
+            enc.end_encoding();
+            cb.commit();
+            cb.wait_until_completed();
+            if cb.status() != metal::MTLCommandBufferStatus::Completed {
+                return Err(format!("Metal acceleration structure build failed: {:?}", cb.status()));
+            }
+            let (s0, e0): (f64, f64) = unsafe { (msg_send![cb, GPUStartTime], msg_send![cb, GPUEndTime]) };
+            let mut gpu_secs = (e0 - s0).max(0.0);
+
+            if let Some(sb) = size_buf {
+                let compact_size = unsafe { *(sb.contents().cast::<u64>()) };
+                if compact_size > 0 && compact_size < sizes.acceleration_structure_size {
+                    let compact_accel = device.new_acceleration_structure_with_size(compact_size);
+                    let cb2 = queue.new_command_buffer();
+                    let enc2 = cb2.new_acceleration_structure_command_encoder();
+                    enc2.copy_and_compact_acceleration_structure(&raw_accel, &compact_accel);
+                    enc2.end_encoding();
+                    cb2.commit();
+                    cb2.wait_until_completed();
+                    if cb2.status() != metal::MTLCommandBufferStatus::Completed {
+                        return Err(format!("Metal acceleration structure compaction failed: {:?}", cb2.status()));
+                    }
+                    let (s1, e1): (f64, f64) = unsafe { (msg_send![cb2, GPUStartTime], msg_send![cb2, GPUEndTime]) };
+                    gpu_secs += (e1 - s1).max(0.0);
+                    return Ok((MetalAccelerationStructure { accel: compact_accel, size_bytes: compact_size }, gpu_secs));
+                }
+            }
+            Ok((MetalAccelerationStructure { accel: raw_accel, size_bytes: sizes.acceleration_structure_size }, gpu_secs))
+        })
     }
 }

@@ -750,7 +750,7 @@ UKL_INLINE void ukl_p1_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* mee
     UklB b;
     ukl_b_file(&b, blk, meet, at);
     UklBWords m = UKL_B_M(&b);
-    if (c >= b.chunks || m[UKL_LEX_REFUSED] != 0u || m[UKL_LEX_SHORT] != 0u || m[UKL_LEX_B_BAD] != UKL_B_NONE)
+    if (c >= b.chunks || m[UKL_LEX_REFUSED] != 0u || m[UKL_LEX_SHORT] != 0u || b.long_short != 0u || m[UKL_LEX_B_BAD] != UKL_B_NONE)
         return;
     UKL_GLOBAL const uint32_t* tokens = blk + at[4];
     if (ph == UKL_P1_PH_WALK) {

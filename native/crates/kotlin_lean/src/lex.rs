@@ -968,9 +968,10 @@ impl<'s> Lexer<'s> {
                     b'i' => return (if self.word_at(i, b"import") { Asi::Zero } else { Asi::No }, from as u32),
                     b'/' if matches!(self.at(i + 1), b'/' | b'*') => {
                         // The scanner declines; the comment is lexed; the scanner runs again after it.
+                        // `line_comment` is `//.*`, which reads `\r` and stops only at `\n`.
                         let end = if self.at(i + 1) == b'/' {
                             let mut k = i + 2;
-                            while k < n && !matches!(self.src[k], b'\n' | b'\r') {
+                            while k < n && self.src[k] != b'\n' {
                                 k += 1;
                             }
                             k
@@ -1031,7 +1032,12 @@ impl<'s> Lexer<'s> {
                             _ => return zero,
                         };
                         if comment {
-                            lost.push((i as u32, k as u32));
+                            // `tree-sitter-kotlin`'s `scanner.c` only collapses the comment span
+                            // to zero-width `(k, k)` when `while (iswspace) skip(lexer)` actually
+                            // executes (`k > end`); when `k == end` (e.g. `*//*`), the full span stays.
+                            if k > end {
+                                lost.push((i as u32, k as u32));
+                            }
                             from = k;
                             continue 'call;
                         }

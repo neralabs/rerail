@@ -142,6 +142,8 @@ pub struct Directory {
     residency: crate::residency::Residency,
     /// The `.rerail` language's table for `intern` (`intern::language`), made once.
     pub(crate) language: Option<BlockId>,
+    /// The waves' scratch blocks (`wave::Scratch::kept`), kept between runs at the capacity the runs grew them to.
+    pub(crate) wave_scratch: Option<crate::wave::Scratch>,
     /// The validation mode's (`validate`): each operation's work, measured inside its launches.
     work: Work,
     /// The open batch (AD-001): the device launches queued into one command, flushed when the host reaches a block
@@ -284,6 +286,17 @@ impl Later {
     }
 }
 
+/// What one turn of a phase did, for `Directory::account`: `first`, its launch's first turn; `items`, the items it
+/// took; `reads`, its state reads; `walked`, the items it walked; `stopped`, whether it stopped short.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Turn {
+    pub first: bool,
+    pub items: u64,
+    pub reads: u64,
+    pub walked: u64,
+    pub stopped: bool,
+}
+
 /// One operation's phase's work over the launches since the ledger was last taken (`Directory::take_work`): its
 /// launches and turns, its items, and its state reads (each row, liveness word and kill a twin's reads of a trace's
 /// state touch, counted by the launch's table: `gens::Table::counting`).
@@ -295,6 +308,50 @@ pub struct PhaseWork {
     pub turns: u64,
     pub items: u64,
     pub reads: u64,
+    /// The rows its probes and walks examined (P1's touched rows: a scan's grow with the state, an index's do not).
+    pub walked: u64,
+    /// The versions its probes read that no fold had removed yet (a row of the key killed above): the traces'
+    /// log-structured work, which the run's total amortizes, not the edit's.
+    pub unfolded: u64,
+    /// Its turns stopped at a slot's capacity and run again over it grown (or the launch from its first phase): their
+    /// items and rows walked are the room's sizing (what the runs before it needed), not the program's, and are not
+    /// in `items` and `walked`.
+    pub stopped: u64,
+}
+
+/// A turn's work, as the turn log keeps it (`log_turns`): its operation and phase, its launch's first four params words
+/// (a wave's position, whether it opens, its mode and its group), its items and rows walked.
+#[derive(Clone, Debug)]
+pub struct TurnWork {
+    pub op: &'static str,
+    pub phase: &'static str,
+    pub params: [u32; 4],
+    pub items: u64,
+    pub walked: u64,
+}
+
+std::thread_local! {
+    /// The turn log, where it is on: every turn the ledger counts, in the order run, on the thread that runs it (the
+    /// ladder's trace mode: where an edit's work goes, launch by launch). A twin's tiles run on the launching thread.
+    static TURNS: RefCell<Option<Vec<TurnWork>>> = const { RefCell::new(None) };
+    /// The params of the launch whose turns are being counted.
+    static PARAMS: Cell<[u32; 4]> = const { Cell::new([0; 4]) };
+}
+
+/// The turn log turned on (emptied) or off, on this thread.
+pub fn log_turns(on: bool) {
+    TURNS.with(|t| *t.borrow_mut() = on.then(Vec::new));
+}
+
+/// The turns logged since last taken, on this thread (none where the log is off).
+pub fn take_turns() -> Vec<TurnWork> {
+    TURNS.with(|t| t.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+}
+
+/// The params of the launch whose turns follow, for the turn log.
+pub(crate) fn turn_params(params: &[u8]) {
+    let w = |i: usize| params.get(4 * i..4 * i + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().expect("four bytes")));
+    PARAMS.with(|p| p.set([w(0), w(1), w(2), w(3)]));
 }
 
 /// The validation mode: whether it is on, the count its launches' state reads go into, and the ledger.
@@ -302,6 +359,8 @@ pub struct PhaseWork {
 struct Work {
     on: Cell<bool>,
     reads: std::sync::atomic::AtomicU64,
+    walked: std::sync::atomic::AtomicU64,
+    unfolded: std::sync::atomic::AtomicU64,
     ledger: RefCell<Vec<PhaseWork>>,
     /// The word a device launch's kernels count their state reads into (`kind::WORK`): made when the mode is first
     /// turned on.
@@ -501,7 +560,7 @@ impl Directory {
     /// (`work_word`).
     pub fn validate(&mut self, on: bool) {
         if on && self.work.word.is_none() {
-            self.work.word = Some(self.make(kind::WORK, 8));
+            self.work.word = Some(self.make(kind::WORK, 12));
         }
         self.work.on.set(on);
     }
@@ -512,11 +571,13 @@ impl Directory {
         Ok(self.work.word.filter(|_| self.validating()))
     }
 
-    /// The state reads a device launch's kernels counted into the validation mode's word.
-    pub(crate) fn work_word_reads(&self, id: BlockId) -> Result<u64, String> {
-        // Its count's 4 bytes alone, from where the device left them.
-        let r = self.read_range("the validation mode's count", id, BODY_AT, 4)?;
-        Ok(u64::from(u32::from_le_bytes(r.bytes().try_into().expect("4 bytes"))))
+    /// The state reads, the rows walked and the versions no fold had removed read (`unfolded`) a device launch's
+    /// kernels counted into the validation mode's words.
+    pub(crate) fn work_word_reads(&self, id: BlockId) -> Result<(u64, u64, u64), String> {
+        // Its three counts' 12 bytes alone, from where the device left them.
+        let r = self.read_range("the validation mode's count", id, BODY_AT, 12)?;
+        let w = |k: usize| u64::from(u32::from_le_bytes(r.bytes()[4 * k..4 * k + 4].try_into().expect("4 bytes")));
+        Ok((w(0), w(1), w(2)))
     }
 
     /// Whether the validation mode is on.
@@ -529,8 +590,19 @@ impl Directory {
         &self.work.reads
     }
 
-    /// One turn of `op`'s phase `phase` over `items` items, its state reads `reads`; `first`, its launch's first turn.
-    pub(crate) fn account(&self, op: &'static str, phase: &'static str, first: bool, items: u64, reads: u64) {
+    /// The count a validating launch's walked rows go into (`gens::Table::walking`).
+    pub(crate) fn state_walked(&self) -> &std::sync::atomic::AtomicU64 {
+        &self.work.walked
+    }
+
+    /// The count a validating launch's reads of versions no fold has removed go into (`gens::Table::unfolding`).
+    pub(crate) fn state_unfolded(&self) -> &std::sync::atomic::AtomicU64 {
+        &self.work.unfolded
+    }
+
+    /// One turn of `op`'s phase `phase` (`Turn`).
+    pub(crate) fn account(&self, op: &'static str, phase: &'static str, turn: Turn) {
+        let Turn { first, items, reads, walked, stopped } = turn;
         let mut l = self.work.ledger.borrow_mut();
         let w = match l.iter().position(|w| w.op == op && w.phase == phase) {
             Some(i) => &mut l[i],
@@ -543,6 +615,45 @@ impl Directory {
         w.turns += 1;
         w.items += items;
         w.reads += reads;
+        w.walked += walked;
+        w.stopped += u64::from(stopped);
+        if items > 0 || walked > 0 {
+            TURNS.with(|t| {
+                if let Some(log) = t.borrow_mut().as_mut() {
+                    log.push(TurnWork { op, phase, params: PARAMS.with(Cell::get), items, walked });
+                }
+            });
+        }
+    }
+
+    /// The versions no fold had removed that a turn of `op`'s phase `phase` read (`PhaseWork::unfolded`).
+    pub(crate) fn account_unfolded(&self, op: &'static str, phase: &'static str, unfolded: u64) {
+        if unfolded == 0 {
+            return;
+        }
+        let mut l = self.work.ledger.borrow_mut();
+        match l.iter_mut().find(|w| w.op == op && w.phase == phase) {
+            Some(w) => w.unfolded += unfolded,
+            None => l.push(PhaseWork { op, phase, unfolded, ..PhaseWork::default() }),
+        }
+    }
+
+    /// A phase's run's items, rows walked and versions unfolded moved to its stopped runs: the launch stopped at a
+    /// capacity and runs again from its first phase (`op::drive`).
+    pub(crate) fn stopped(&self, op: &'static str, phase: &'static str, items: u64, walked: u64, unfolded: u64) {
+        if let Some(w) = self.work.ledger.borrow_mut().iter_mut().find(|w| w.op == op && w.phase == phase) {
+            w.items -= items;
+            w.walked -= walked;
+            w.unfolded -= unfolded;
+            w.stopped += 1;
+        }
+        TURNS.with(|t| {
+            if let Some(log) = t.borrow_mut().as_mut()
+                && let Some(i) = log.iter().rposition(|w| w.op == op && w.phase == phase && w.items == items && w.walked == walked)
+            {
+                log.remove(i);
+            }
+        });
     }
 
     /// The work ledger since it was last taken, by operation and phase in the order first run; emptied.
@@ -610,8 +721,16 @@ impl Directory {
     /// exact bytes, not a copy: 0353), at the id its name gives, and each block's references from its own reference
     /// table. The directory keeps its blocks' files there from now on.
     pub fn open_kept(folder: &Path, kind: u32) -> Result<Directory, String> {
+        const MAX_KEPT_BLOCK_ID: u32 = 1 << 20;
         let found = rerail_blocks::kept::trace_folder::blocks(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        let n = found.iter().map(|&(id, _)| id as usize + 1).max().unwrap_or(0);
+        let max_id = found.iter().map(|&(id, _)| id).max();
+        if let Some(id) = max_id
+            && !rerail_blocks::TRUST_MAPPED
+            && id >= MAX_KEPT_BLOCK_ID
+        {
+            return Err(format!("{}: kept block id {id} exceeds ceiling {MAX_KEPT_BLOCK_ID}", folder.display()));
+        }
+        let n = max_id.map_or(0, |id| id as usize + 1);
         let mut dir = Directory::default().with_kept(folder);
         dir.entries = (0..n).map(|_| Entry { own: Own::Released, placed: RefCell::new(None), whole: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak: Weak::new(), body: 8, file: None, cap: Cell::new(0), noted: Cell::new(0) }).collect();
         for (id, p) in &found {
@@ -663,6 +782,55 @@ impl Directory {
         let b = Arc::new(b);
         let weak = Arc::downgrade(&b);
         self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), whole: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak, body: body.max(8), file, cap: Cell::new(0), noted: Cell::new(0) });
+        BlockId(self.entries.len() as u32 - 1)
+    }
+
+    /// Adopts an existing open block (e.g., a main-engine `PlanBlock`, `LocalRel`, or `LocalOrderBlock`) into the
+    /// directory with zero copies and without modifying its bytes, returning its `BlockId`.
+    ///
+    /// Unlike `make`, an adopted block does not reserve a `REFS_AT` table; `Directory::reach` follows only explicit
+    /// `refer` edges, so operations may read and write the block's full layout in place through the descriptor table.
+    pub fn adopt_open(&mut self, b: Arc<Block>) -> BlockId {
+        self.sweep();
+        let body = b.used().saturating_sub(BODY_AT);
+        let weak = Arc::downgrade(&b);
+        self.entries.push(Entry {
+            own: Own::Open(b),
+            placed: RefCell::new(None),
+            whole: RefCell::new(None),
+            held: Vec::new(),
+            sealed: Cell::new(0),
+            used: Cell::new(None),
+            begun: Cell::new(false),
+            weak,
+            body,
+            file: None,
+            cap: Cell::new(0),
+            noted: Cell::new(0),
+        });
+        BlockId(self.entries.len() as u32 - 1)
+    }
+
+    /// Adopts an existing frozen block (e.g., a main-engine `HeldRel` or `Slab`) into the directory with zero copies,
+    /// returning its `BlockId`.
+    pub fn adopt_frozen(&mut self, f: Frozen) -> BlockId {
+        self.sweep();
+        let body = f.arc().used().saturating_sub(BODY_AT);
+        let weak = Arc::downgrade(f.arc());
+        self.entries.push(Entry {
+            own: Own::Frozen(f),
+            placed: RefCell::new(None),
+            whole: RefCell::new(None),
+            held: Vec::new(),
+            sealed: Cell::new(0),
+            used: Cell::new(None),
+            begun: Cell::new(false),
+            weak,
+            body,
+            file: None,
+            cap: Cell::new(0),
+            noted: Cell::new(0),
+        });
         BlockId(self.entries.len() as u32 - 1)
     }
 
@@ -1607,5 +1775,25 @@ impl Launch {
         let t = Table::new(&self.table, self.at, &self.reach, &self.written);
         let d = *t.row(id.0).expect("a read block is in its table");
         self.reach.iter().find(|p| p.addr() as u64 == d.addr).expect("pinned").bytes()
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn open_kept_rejects_huge_block_id_without_oom() {
+        if rerail_blocks::TRUST_MAPPED {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rerail-open-kept-dos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        rerail_blocks::mapped::make_folder(&dir).unwrap();
+        // A maliciously named file `4294967295.blk` must be refused before sizing `Directory::entries`.
+        std::fs::write(dir.join("4294967295.blk"), b"").unwrap();
+        let res = Directory::open_kept(&dir, rerail_blocks::block::kind::FACTS);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "huge block id must be rejected instead of OOMing");
     }
 }

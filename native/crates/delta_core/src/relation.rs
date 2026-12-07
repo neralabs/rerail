@@ -200,6 +200,46 @@ impl<'a> NodeIndex<'a> {
         }
     }
 
+    /// A bits' chunk read from a bounded slice `bytes` (and optional `rows` chunk), checked against both lengths when
+    /// `!TRUST_MAPPED` so a corrupted or post-load-mutated header cannot create out-of-bounds slices.
+    pub fn in_slice(bytes: &'a [u8], rows: Option<&'a [u32]>) -> Self {
+        let align = core::mem::align_of::<NodeGroup>().max(core::mem::align_of::<u64>());
+        assert!(
+            bytes.len() >= core::mem::size_of::<NodeHead>()
+                && (bytes.as_ptr() as usize).is_multiple_of(align),
+            "NodeIndex chunk too small or misaligned"
+        );
+        // SAFETY: size and alignment checked above; `NodeHead` is `Pod`.
+        let head = unsafe { &*bytes.as_ptr().cast::<NodeHead>() };
+        let g_n = head.groups as usize;
+        let w_n = head.words as usize;
+        let ranked = rows.is_some();
+        let g_bytes = g_n.checked_mul(core::mem::size_of::<NodeGroup>()).expect("NodeIndex groups overflow");
+        let w_at = Self::GROUPS.checked_add(g_bytes).expect("NodeIndex words offset overflow");
+        let w_bytes = w_n.checked_mul(8).expect("NodeIndex words bytes overflow");
+        let r_at = w_at.checked_add(w_bytes).expect("NodeIndex rank offset overflow");
+        let r_bytes = if ranked { w_n.checked_mul(4).expect("NodeIndex rank bytes overflow") } else { 0 };
+        let total = r_at.checked_add(r_bytes).expect("NodeIndex total bytes overflow");
+        assert!(total <= bytes.len(), "NodeIndex needs {total} bytes, chunk has {}", bytes.len());
+        // SAFETY: every offset and length verified against `bytes.len()`; base is 8-aligned, NodeGroup & u64 & u32 are aligned.
+        unsafe {
+            let base = bytes.as_ptr();
+            let groups = core::slice::from_raw_parts(base.add(Self::GROUPS).cast::<NodeGroup>(), g_n);
+            let words = core::slice::from_raw_parts(base.add(w_at).cast::<u64>(), w_n);
+            let (rank, offs, ids) = match rows {
+                Some(r) => {
+                    let rank = core::slice::from_raw_parts(base.add(r_at).cast::<u32>(), w_n);
+                    let split = (head.values as usize).checked_add(1).expect("NodeIndex values overflow");
+                    assert!(split <= r.len(), "NodeIndex offs {split} past rows chunk {}", r.len());
+                    let (offs, ids) = r.split_at(split);
+                    (rank, offs, ids)
+                }
+                None => (&[][..], &[][..], &[][..]),
+            };
+            NodeIndex { head, groups, words, rank, offs, ids }
+        }
+    }
+
     /// A bits' chunk made by `node_bits_chunk` (no rows), read in place.
     ///
     /// # Safety
@@ -225,8 +265,15 @@ impl<'a> NodeIndex<'a> {
         if self.offs.is_empty() || word >> b & 1 == 0 {
             return &[];
         }
-        let x = (self.rank[w] + (word & ((1u64 << b) - 1)).count_ones()) as usize;
-        &self.ids[self.offs[x] as usize..self.offs[x + 1] as usize]
+        let x = self.rank[w].saturating_add((word & ((1u64 << b) - 1)).count_ones()) as usize;
+        if !crate::TRUST_MAPPED && x.saturating_add(1) >= self.offs.len() {
+            return &[];
+        }
+        let (lo, hi) = (self.offs[x] as usize, self.offs[x + 1] as usize);
+        if !crate::TRUST_MAPPED && (lo > hi || hi > self.ids.len()) {
+            return &[];
+        }
+        &self.ids[lo..hi]
     }
 }
 
@@ -250,8 +297,8 @@ pub fn node_place(groups: &[NodeGroup], words: usize, v: i64, hint: &mut u32) ->
     *hint = k as u32;
     let g = groups[k];
     let x = node_low(v).checked_sub(g.base)?;
-    let w = g.start as usize + x as usize / 64;
-    let end = groups.get(k + 1).map_or(words, |n| n.start as usize);
+    let w = (g.start as usize).saturating_add(x as usize / 64);
+    let end = groups.get(k + 1).map_or(words, |n| (n.start as usize).min(words));
     (w < end).then_some((w, x % 64))
 }
 
@@ -459,10 +506,15 @@ impl Relation {
     /// `get`, a far base's descriptor read in the block whose first byte is at `far` (`RelationW::get_far`).
     pub fn get_at(&self, far: Option<*const u8>, id: u32, c: usize) -> i64 {
         let mut rel = self;
+        let mut hops = 0u32;
         loop {
             let off = rel.base_off.load(Relaxed);
             if id >= rel.base_rows || off == 0 {
                 break;
+            }
+            if !crate::TRUST_MAPPED {
+                hops += 1;
+                assert!(hops <= 4096, "Relation continuation chain exceeded 4096 hops");
             }
             let jump = rel.jump_off.load(Relaxed);
             rel = if jump != 0 && id < rel.jump_rows {
@@ -530,13 +582,19 @@ impl Relation {
         self.dead.as_slice().get((id >> 6) as usize).is_some_and(|w| w >> (id & 63) & 1 != 0)
     }
 
+    /// `dead_bit`, bounds-checked against the backing block slice `base` when `!TRUST_MAPPED`.
+    #[inline]
+    pub fn dead_bit_in(&self, base: &[u8], id: u32) -> bool {
+        self.dead.as_slice_in(base).get((id >> 6) as usize).is_some_and(|w| w >> (id & 63) & 1 != 0)
+    }
+
     /// The membership filter on `cols` over its rows `0..rows` (`try_add_filter`), built: its number.
     pub fn find_filter(&self, cols: &[u16], rows: u32) -> Option<usize> {
         let n = (self.nindex.load(Acquire) as usize).min(self.indexes.len());
         let ix = self.indexes.as_slice();
         // SAFETY: as `find_index`'s.
         let built = |i: usize| unsafe { core::ptr::read_volatile(&raw const ix[i].ncols) } as usize;
-        let found = (0..n).find(|&i| ix[i].ordered == FILTER && built(i) == cols.len() && ix[i].key[..cols.len()] == *cols && ix[i].mask == u64::from(rows));
+        let found = (0..n).find(|&i| ix[i].ordered == FILTER && built(i) == cols.len() && cols.len() <= MAX_KEY && ix[i].key[..cols.len()] == *cols && ix[i].mask == u64::from(rows));
         core::sync::atomic::fence(Acquire);
         found
     }
@@ -546,6 +604,9 @@ impl Relation {
     #[inline]
     pub fn filter_may_hold(&self, i: usize, h: u64) -> bool {
         let f = self.index_at(i).fences.as_slice();
+        if f.is_empty() || (!crate::TRUST_MAPPED && !f.len().is_power_of_two()) {
+            return true;
+        }
         let (w, mask) = crate::bloom::place(h, f.len());
         f[w] as u64 & mask == mask
     }
@@ -570,14 +631,39 @@ impl Relation {
     pub fn node_index(&self, i: usize) -> NodeIndex<'_> {
         let e = self.index_at(i);
         let rows = (e.ordered == NODE_ROWS).then(|| e.offs.as_slice());
+        if !crate::TRUST_MAPPED {
+            let bits_u32 = e.rows.as_slice();
+            let byte_len = bits_u32.len().checked_mul(4).expect("NodeIndex bits byte len overflow");
+            // SAFETY: `bits_u32` is valid for `byte_len` bytes, 8-aligned for `NodeHead` in built chunks.
+            let bits_bytes = unsafe { core::slice::from_raw_parts(bits_u32.as_ptr().cast::<u8>(), byte_len) };
+            return NodeIndex::in_slice(bits_bytes, rows);
+        }
         // SAFETY: a built node index's `rows` is its bits' chunk and `offs` its rows' (`try_add_node_index`),
         // unchanged once built, as long as the relation.
         unsafe { NodeIndex::at(e.rows.as_ptr().cast::<u8>(), rows) }
     }
 
+    /// `node_index`, bounds-checked against the backing block slice `base` when `!TRUST_MAPPED`.
+    #[inline]
+    pub fn node_index_in<'a>(&'a self, base: &'a [u8], i: usize) -> NodeIndex<'a> {
+        let e = self.index_at_in(base, i);
+        let rows = (e.ordered == NODE_ROWS).then(|| e.offs.as_slice_in(base));
+        let bits_u32 = e.rows.as_slice_in(base);
+        let byte_len = bits_u32.len().checked_mul(4).expect("NodeIndex bits byte len overflow");
+        // SAFETY: `bits_u32` is verified within `base` for `byte_len` bytes.
+        let bits_bytes = unsafe { core::slice::from_raw_parts(bits_u32.as_ptr().cast::<u8>(), byte_len) };
+        NodeIndex::in_slice(bits_bytes, rows)
+    }
+
     #[inline]
     pub fn index_at(&self, i: usize) -> &Index {
         &self.indexes.as_slice()[i]
+    }
+
+    /// `index_at`, bounds-checked against the backing block slice `base` when `!TRUST_MAPPED`.
+    #[inline]
+    pub fn index_at_in<'a>(&'a self, base: &'a [u8], i: usize) -> &'a Index {
+        &self.indexes.as_slice_in(base)[i]
     }
 
     /// One relation's rows for a key of hash `h` on index `i`, before liveness and key equality: its bucket (the
@@ -586,11 +672,39 @@ impl Relation {
     pub fn group(&self, i: usize, h: u64) -> &[u32] {
         let ix = self.index_at(i);
         let offs = ix.offs.as_slice();
-        if offs.is_empty() {
+        if offs.len() < 2 {
             return &[];
         }
         let b = (h & ix.mask) as usize;
-        &ix.rows.as_slice()[offs[b] as usize..offs[b + 1] as usize]
+        if !crate::TRUST_MAPPED && b + 1 >= offs.len() {
+            return &[];
+        }
+        let (lo, hi) = (offs[b] as usize, offs[b + 1] as usize);
+        let rows = ix.rows.as_slice();
+        if !crate::TRUST_MAPPED && (lo > hi || hi > rows.len()) {
+            return &[];
+        }
+        &rows[lo..hi]
+    }
+
+    /// `group`, bounds-checked against the backing block slice `base` when `!TRUST_MAPPED`.
+    #[inline]
+    pub fn group_in<'a>(&'a self, base: &'a [u8], i: usize, h: u64) -> &'a [u32] {
+        let ix = self.index_at_in(base, i);
+        let offs = ix.offs.as_slice_in(base);
+        if offs.len() < 2 {
+            return &[];
+        }
+        let b = (h & ix.mask) as usize;
+        if !crate::TRUST_MAPPED && b + 1 >= offs.len() {
+            return &[];
+        }
+        let (lo, hi) = (offs[b] as usize, offs[b + 1] as usize);
+        let rows = ix.rows.as_slice_in(base);
+        if !crate::TRUST_MAPPED && (lo > hi || hi > rows.len()) {
+            return &[];
+        }
+        &rows[lo..hi]
     }
 
     /// `group`, with each place's mark (decision 0671): its key's tag (`mark_tag`) and `MARK_SAME`. The marks are
@@ -598,14 +712,21 @@ impl Relation {
     pub fn group_marked(&self, i: usize, h: u64) -> (&[u32], &[u32]) {
         let ix = self.index_at(i);
         let offs = ix.offs.as_slice();
-        if offs.is_empty() {
+        if offs.len() < 2 {
             return (&[], &[]);
         }
         let b = (h & ix.mask) as usize;
+        if !crate::TRUST_MAPPED && b + 1 >= offs.len() {
+            return (&[], &[]);
+        }
         let (lo, hi) = (offs[b] as usize, offs[b + 1] as usize);
+        let rows = ix.rows.as_slice();
+        if !crate::TRUST_MAPPED && (lo > hi || hi > rows.len()) {
+            return (&[], &[]);
+        }
         let marks = ix.marks.as_slice();
-        let marks = if marks.len() == ix.rows.len() { &marks[lo..hi] } else { &[] };
-        (&ix.rows.as_slice()[lo..hi], marks)
+        let marks = if marks.len() == rows.len() { &marks[lo..hi] } else { &[] };
+        (&rows[lo..hi], marks)
     }
 
     /// Index `i`'s buckets resolved once (`Buckets`): a probe of many keys reads each key's bucket with the index's
@@ -624,12 +745,18 @@ impl Relation {
     pub fn group_of_tag(&self, i: usize, h: u64, mut f: impl FnMut(u32)) {
         let ix = self.index_at(i);
         let offs = ix.offs.as_slice();
-        if offs.is_empty() {
+        if offs.len() < 2 {
             return;
         }
         let b = (h & ix.mask) as usize;
+        if !crate::TRUST_MAPPED && b + 1 >= offs.len() {
+            return;
+        }
         let (lo, hi) = (offs[b] as usize, offs[b + 1] as usize);
         let (rows, marks) = (ix.rows.as_slice(), ix.marks.as_slice());
+        if !crate::TRUST_MAPPED && (lo > hi || hi > rows.len()) {
+            return;
+        }
         if marks.len() != rows.len() {
             rows[lo..hi].iter().for_each(|&r| f(r));
             return;
@@ -647,7 +774,14 @@ impl Relation {
     pub fn buckets(&self, i: usize) -> impl Iterator<Item = &[u32]> + '_ {
         let ix = self.index_at(i);
         let (offs, rows) = (ix.offs.as_slice(), ix.rows.as_slice());
-        offs.windows(2).map(move |w| &rows[w[0] as usize..w[1] as usize])
+        offs.windows(2).map(move |w| {
+            let (lo, hi) = (w[0] as usize, w[1] as usize);
+            if !crate::TRUST_MAPPED && (lo > hi || hi > rows.len()) {
+                &[][..]
+            } else {
+                &rows[lo..hi]
+            }
+        })
     }
 
     /// The index whose key is `cols` over its rows `0..rows` (a hashed one: an ordered index holds no buckets), built.
@@ -711,7 +845,7 @@ impl Relation {
     /// The rows a sorted order holds.
     pub fn order_rows(ix: &Index) -> usize {
         if ix.ordered == ORDER_ROWS {
-            ((ix.mask & 0xffff_ffff) - (ix.mask >> 32)) as usize
+            (ix.mask & 0xffff_ffff).saturating_sub(ix.mask >> 32) as usize
         } else {
             ix.rows.len()
         }

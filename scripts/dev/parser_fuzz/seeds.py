@@ -60,7 +60,9 @@ def load_seeds(extra=None):
         digest = hashlib.sha256(data).hexdigest()
         corpus[dialect].setdefault(digest, (origin, data))
 
-    for line in CATALOG.read_text().splitlines():
+    for line in CATALOG.read_text(encoding="utf-8").split("\n"):
+        if not line.strip():
+            continue
         entry = json.loads(line)
         if "file" in entry:
             path = entry["file"]
@@ -68,7 +70,7 @@ def load_seeds(extra=None):
         else:
             add(entry["dialect"], entry["origin"], entry["text"].encode())
     if REGRESSIONS.is_file():
-        for line in REGRESSIONS.read_text(encoding="utf-8").splitlines():
+        for line in REGRESSIONS.read_text(encoding="utf-8").split("\n"):
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -81,6 +83,56 @@ def load_seeds(extra=None):
         add("aot-uglycl", origin, data)
     for origin, shape in tape_seeds.seeds():
         add("tape", origin, shape)
+    # Seeds for raw-byte and TOCTOU mapped-structure hardening fuzz targets.
+    mapped_seeds = {
+        "mapped-tape-f17p": [
+            ("mapped/f17p-empty", b""),
+            ("mapped/f17p-places-step-same", b"\x00\x84\x00\xf3\x00\x94\x00\xf5\x00\x95\x00\xff\x02\x44\x00"),
+            ("mapped/f17p-e-at-corrupt", b"\x03\x44\x00\x02\x3c\x00\x03\x80\x00\x02\x24\x00"),
+            ("mapped/f17p-stride-mismatch", b"\x0f\x01\x01\xff\x03\x80\x00\x02\x30\x00"),
+            ("mapped/f17p-raw-magic", b"RR17" + b"\x00" * 56 + b"\x01\x00\x00\x00" + b"\x00" * 64),
+        ],
+        "mapped-tape-f17l": [
+            ("mapped/f17l-empty", b""),
+            ("mapped/f17l-line-groups-ff", b"\x03\x80\x00\x02\x40\x00\x03\xc0\x00\x02\x24\x00"),
+            ("mapped/f17l-side-lines-ends", b"\x02\x30\x00\x02\x38\x00\x03\x90\x00\x00\x00\x00\xff"),
+            ("mapped/f17l-raw-magic", b"RR17" + b"\x00" * 60 + b"\x00\x04\x00\x00" + b"\x00" * 60),
+        ],
+        "mapped-tape-f17": [
+            ("mapped/f17-empty", b""),
+            ("mapped/f17-step-same", b"\x00\x20\x00\xfe\x00\x28\x00\xff\x02\x10\x00"),
+            ("mapped/f17-flood-ff", b"\x03\x00\x00\xff\xff\xff\xff\x03\x40\x00"),
+            ("mapped/f17-raw-magic", b"RR17" + b"\x00" * 60),
+        ],
+        "mapped-tape-f16": [
+            ("mapped/f16-empty", b""),
+            ("mapped/f16-parts-max", b"\x02\x10\x00\x02\x14\x00\x03\x20\x00\x04\x40\x00"),
+            ("mapped/f16-raw-magic", b"RRT1" + b"\x00" * 60),
+        ],
+        "mapped-tape-f16z": [
+            ("mapped/f16z-empty", b""),
+            ("mapped/f16z-lz4-bomb", b"\x03\x80\x00\x02\x20\x00\x05\x60\x00\xff\xff\xff\xff"),
+            ("mapped/f16z-raw-magic", b"RRTZ" + b"\x00" * 60),
+        ],
+        "mapped-aux-newlines": [
+            ("mapped/aux-rax1", b"RAX1\x01\x00\xff\xff" + b"\xff" * 40),
+            ("mapped/nl-l32", b"\xff\xff\xff\xff\x20\x00\x00\x00\xff\xff\xff\xff\x00\x00\x00\x00\xff\xff\xff\xff"),
+            ("mapped/aux-mut", b"\x02\x04\x00\x03\x20\x00\x01\x08\x00\xff"),
+        ],
+        "mapped-blocks": [
+            ("mapped/plan-output", b"RRPOUT01" + b"\x01\x00\x00\x00" + b"\x00" * 48),
+            ("mapped/prog-image", b"RRPROG01" + b"\x01\x00\x00\x00" + b"\x00" * 48),
+            ("mapped/ane-const", b"RRBITS01" + b"\x00\x00\x00\x00\x00\x00\x00\x20\x01\x00\x00\x00\x00\x00\x00\x00"),
+            ("mapped/node-index", b"\xe8\x03\x00\x00\xe8\x03\x00\x00" + b"\xff" * 56),
+            ("mapped/runs-magic", b"\x00" * 264 + b"RUN0" + b"\x00" * 300),
+            ("mapped/layer-magic", b"\x00" * 256 + b"LAY0\x01\x00\x00\x00" + b"\x00" * 300),
+            ("mapped/runs-toctou-cycle", b"\x03\x80\x01\x02\x00\x01\x03\x00\x02\x02\x08\x01"),
+            ("mapped/atoms-toctou-full", b"\x03\x00\x01\x03\x80\x01\x02\x40\x00\x00\x00\x02\xff"),
+        ],
+    }
+    for mtarget, entries in mapped_seeds.items():
+        for origin, data in entries:
+            add(mtarget, origin, data)
     if extra:
         for path in sorted(extra.glob("*/*")):
             if path.is_file():

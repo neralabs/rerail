@@ -31,19 +31,21 @@ impl Format {
     pub const ALL: [Format; 4] = [Format::F16, Format::F16Z, Format::F17P, Format::F17_ALL];
     /// 17p: format 17 with each node's place (the default since 2026-12-01, AD-010).
     pub const F17P: Format = Format::F17(Holds { places: true, lines: false });
-    /// 17: format 17 with its places and line groups.
+    /// 17l: format 17 with line groups and without inline places (stride 15, places via aux index).
+    pub const F17L: Format = Format::F17(Holds { places: false, lines: true });
+    /// 17 (17lp): format 17 with both its places and line groups.
     pub const F17_ALL: Format = Format::F17(Holds { places: true, lines: true });
 
-    /// The format named `name` (`RERAIL_TAPE`'s values): `17p` (and the empty name), `17`, `17l`, `17b`, `16`, `16z`.
+    /// The format named `name` (`RERAIL_TAPE`'s values): `17p` (and the empty name), `17` (`17lp`), `17l`, `17b`, `16`, `16z`.
     pub fn parse(name: &str) -> Result<Format, String> {
         Ok(match name {
             "16" => Format::F16,
             "16z" => Format::F16Z,
-            "17" => Format::F17_ALL,
+            "17" | "17lp" | "17pl" => Format::F17_ALL,
             "" | "17p" => Format::F17P,
-            "17l" => Format::F17(Holds { places: false, lines: true }),
+            "17l" => Format::F17L,
             "17b" => Format::F17(Holds { places: false, lines: false }),
-            other => return Err(format!("RERAIL_TAPE={other}: the formats are 16, 16z, 17, 17p, 17l and 17b (format 15 is removed, decision 0631)")),
+            other => return Err(format!("RERAIL_TAPE={other}: the formats are 16, 16z, 17 (17lp), 17p, 17l and 17b (format 15 is removed, decision 0631)")),
         })
     }
 

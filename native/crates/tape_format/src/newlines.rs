@@ -159,9 +159,20 @@ pub fn index_into(out: &mut crate::Vector<u8>, source: &[u8], terminators: Termi
         static WORDS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     WORDS.with_borrow_mut(|words| {
+        let n_words = source.len().div_ceil(64);
         words.clear();
-        words.extend((0..source.len().div_ceil(64)).map(|w| end_bits(source, 64 * w, terminators)));
-        let m = words.iter().map(|w| u64::from(w.count_ones())).sum();
+        let m: u64 = if source.len() >= 1024 && matches!(terminators, Terminators::Lf | Terminators::Newlines) {
+            words.resize(n_words, 0);
+            let cnt = match terminators {
+                Terminators::Lf => rerail_ukl_lanes::wide_ops::find_eq_masks_u8(words, source, b'\n'),
+                Terminators::Newlines => rerail_ukl_lanes::wide_ops::find_crlf_masks_u8(words, source),
+                _ => unreachable!(),
+            };
+            cnt as u64
+        } else {
+            words.extend((0..n_words).map(|w| end_bits(source, 64 * w, terminators)));
+            words.iter().map(|w| u64::from(w.count_ones())).sum()
+        };
         index_of(out, source.len() as u64, m, Ends { words, word: 0, bits: 0 });
     });
 }
@@ -382,17 +393,23 @@ impl Lines {
     }
 }
 
-/// The index checked against itself and its source's length: its fields' sizes add up to its length, and its
-/// buckets cover the source.
+/// The index checked against itself and its source's length: O(1) header check only.
+/// Sample-table entries and high-bit bounds are enforced at read time against `TapeView::tape_len`
+/// so mapped files remain safe even under TOCTOU post-load mutation.
 pub fn check(index: &[u8], source_len: u64) -> Result<(), String> {
     let field = |k: usize| index.get(4 * k..4 * k + 4).map(|b| u64::from(u32::from_le_bytes(b.try_into().expect("4 bytes"))));
     let bad = || "a newline index that does not fit its tape".to_owned();
     let (m, l, zs, os, words) = (field(0).ok_or_else(bad)?, field(1).ok_or_else(bad)?, field(2).ok_or_else(bad)?, field(3).ok_or_else(bad)?, field(4).ok_or_else(bad)?);
-    if l > 32 || m > source_len {
+    if l >= 32 || m > source_len {
         return Err(bad());
     }
     let buckets = (source_len >> l) + 1;
-    let len = HEAD as u64 + 8 * (zs + os + words) + (m * l).div_ceil(8);
+    let total_words = zs.checked_add(os).and_then(|x| x.checked_add(words)).ok_or_else(bad)?;
+    let low_bytes = m.checked_mul(l).ok_or_else(bad)?.div_ceil(8);
+    let len = (HEAD as u64)
+        .checked_add(total_words.checked_mul(8).ok_or_else(bad)?)
+        .and_then(|x| x.checked_add(low_bytes))
+        .ok_or_else(bad)?;
     if len != index.len() as u64 || words != (m + buckets).div_ceil(64) || zs != buckets.div_ceil(SAMPLE as u64) || os != m.div_ceil(SAMPLE as u64) {
         return Err(bad());
     }
@@ -762,5 +779,68 @@ mod by_phases {
             }
         }
         eprintln!("{checked} indexes by phases, each the serial index");
+    }
+
+    #[test]
+    fn a3_bulk_newline_scan_matches_end_bits_and_bench() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        // Build a realistic 1 MiB source file (~45 bytes/line, mixed LF & CRLF + boundary \r\n at 64B offsets).
+        let mut src = Vec::with_capacity(1 << 20);
+        let line = b"    let result = compute_value(alpha, beta) + 42;\n";
+        while src.len() < (1 << 20) {
+            src.extend_from_slice(line);
+            if src.len() % 192 < 50 {
+                src.pop();
+                src.extend_from_slice(b"\r\n");
+            }
+        }
+        src.truncate((1 << 20) + 17); // odd tail past 64B boundary
+
+        let n_words = src.len().div_ceil(64);
+        for term in [Terminators::Lf, Terminators::Newlines] {
+            let mut want_words = Vec::with_capacity(n_words);
+            want_words.extend((0..n_words).map(|w| end_bits(&src, 64 * w, term)));
+            let mut got_words = vec![0u64; n_words];
+            let got_cnt = match term {
+                Terminators::Lf => rerail_ukl_lanes::wide_ops::find_eq_masks_u8(&mut got_words, &src, b'\n'),
+                Terminators::Newlines => rerail_ukl_lanes::wide_ops::find_crlf_masks_u8(&mut got_words, &src),
+                _ => unreachable!(),
+            };
+            let want_cnt: usize = want_words.iter().map(|w| w.count_ones() as usize).sum();
+            assert_eq!(got_cnt, want_cnt, "{term:?} count mismatch");
+            assert_eq!(got_words, want_words, "{term:?} word mask mismatch");
+
+            let iters = 60usize;
+            let t0 = Instant::now();
+            let mut sum_old = 0usize;
+            for _ in 0..iters {
+                want_words.clear();
+                want_words.extend((0..n_words).map(|w| end_bits(black_box(&src), 64 * w, term)));
+                sum_old += want_words.iter().map(|w| w.count_ones() as usize).sum::<usize>();
+            }
+            let dt_old = t0.elapsed().as_secs_f64();
+
+            let t1 = Instant::now();
+            let mut sum_new = 0usize;
+            for _ in 0..iters {
+                sum_new += match term {
+                    Terminators::Lf => rerail_ukl_lanes::wide_ops::find_eq_masks_u8(&mut got_words, black_box(&src), b'\n'),
+                    Terminators::Newlines => rerail_ukl_lanes::wide_ops::find_crlf_masks_u8(&mut got_words, black_box(&src)),
+                    _ => unreachable!(),
+                };
+            }
+            let dt_new = t1.elapsed().as_secs_f64();
+            assert_eq!(sum_old, sum_new);
+            let gb = (src.len() as f64 * iters as f64) / 1e9;
+            eprintln!(
+                "BENCH [tape_format::newlines A3] {term:?} (1MiB x {iters}, backend={:?}): end_bits={:.2} GB/s  wide_ops={:.2} GB/s  speedup={:.2}x",
+                rerail_ukl_lanes::wide_ops::wide_backend(),
+                gb / dt_old,
+                gb / dt_new,
+                dt_old / dt_new,
+            );
+        }
     }
 }

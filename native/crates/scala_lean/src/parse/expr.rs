@@ -73,6 +73,17 @@ impl P<'_> {
         Ok(self.close(n))
     }
 
+    /// `operator_identifier` (the rule, not an aliased infix/postfix operator): `*` wraps `TStar`.
+    pub(super) fn operator_identifier(&mut self, field: u8) -> R<u32> {
+        if self.tok().code == op::STAR {
+            let n = self.open_field(K::OperatorIdentifier, field);
+            self.tk(K::TStar)?;
+            Ok(self.close(n))
+        } else {
+            self.leaf(K::OperatorIdentifier, field)
+        }
+    }
+
     // ---- Expressions.
 
     /// `expression`, given `field`, in the `{expression}` class: its place.
@@ -120,6 +131,9 @@ impl P<'_> {
     /// to its outdent.
     pub(super) fn indented_block(&mut self, field: u8, at: u32) -> R<u32> {
         if self.is_word(w::CASE) && !matches!(self.word_at(1), w::CLASS | w::OBJECT) {
+            if !matches!(field, f::NONE | f::BODY) {
+                return self.refuse();
+            }
             let n = self.t.open(K::IndentedCases, field, at);
             self.with_fol(v::OUTDENT | v::COMMA_OUTDENT, |p| {
                 // To the outdent: a `case` after it is an enclosing match's.
@@ -132,6 +146,9 @@ impl P<'_> {
         }
         let n = self.t.open(K::IndentedBlock, field, at);
         self.statements(Region::Indent, f::NONE)?;
+        if self.count == 0 && self.trailing.is_none() {
+            return self.refuse();
+        }
         self.outdent(n)
     }
 
@@ -176,6 +193,9 @@ impl P<'_> {
                     }
                     self.t.unmark(o);
                     let n = self.close(n);
+                    if !self.tok().nl && (self.is_word(w::UNDERSCORE) || matches!(self.peek(), T::LParen | T::LBracket | T::LBrace)) {
+                        return self.refuse();
+                    }
                     let r = self.suffixes(m, n)?;
                     self.t.unmark(m);
                     return Ok(r);
@@ -235,6 +255,9 @@ impl P<'_> {
             }
             if t.kind == T::Op && t.code == op::COLON && !t.nl {
                 if let Some(eol) = self.colon_argument_ahead()? {
+                    if self.t.kind_at(n) == K::AscriptionExpression {
+                        return self.refuse();
+                    }
                     // A colon argument after an infix expression (`"a" -> b:`): the call's
                     // function is the expression so far.
                     self.t.refield(n, f::FUNCTION);
@@ -242,6 +265,9 @@ impl P<'_> {
                     self.colon_argument(eol)?;
                     n = self.close(x);
                     continue;
+                }
+                if self.t.kind_at(n) == K::AscriptionExpression {
+                    return self.refuse();
                 }
                 self.t.refield(n, f::NONE);
                 let x = self.t.wrap(m, K::AscriptionExpression, f::NONE);
@@ -260,7 +286,10 @@ impl P<'_> {
                     self.tk(K::TStar)?;
                     self.close(r);
                 } else {
-                    self.param_type(f::TYPE)?;
+                    let ty = self.param_type(f::TYPE)?;
+                    if self.t.kind_at(ty) == K::FunctionType {
+                        return self.refuse();
+                    }
                 }
                 n = self.close(x);
                 continue;
@@ -366,7 +395,13 @@ impl P<'_> {
             if t.code == op::MINUS && matches!(nx.kind, T::Int | T::Float) && nx.start == t.end {
                 return self.simple();
             }
-            if matches!(nx.kind, T::RParen | T::Comma | T::RBrace | T::RBracket) || nx.kind == T::Op && op::is_reserved(nx.code) {
+            if nx.nl || nx.kind == T::RParen || (nx.kind == T::Op && matches!(nx.code, op::EQ | op::COLON | op::MINUS | op::PLUS | op::BANG | op::TILDE)) {
+                return self.refuse();
+            }
+            if matches!(nx.kind, T::Comma | T::RBrace | T::RBracket) || nx.kind == T::Op && op::is_reserved(nx.code) {
+                if nx.kind == T::RBrace {
+                    return self.refuse();
+                }
                 // The operator alone (`reduce(_ + _)`'s `+`): an operator name.
                 return self.simple();
             }
@@ -417,6 +452,10 @@ impl P<'_> {
                     && self.layout(AFTER_OPERAND | v::COLON_EOL)?.is_some() => {
                         break;
                     }
+                T::Id if t.code == w::UNDERSCORE && t.nl
+                    && self.layout(AFTER_OPERAND | v::COLON_EOL)?.is_some() => {
+                        break;
+                    }
                 _ => {}
             }
             match t.kind {
@@ -455,7 +494,7 @@ impl P<'_> {
                     self.type_arguments(f::TYPE_ARGUMENTS)?;
                     n = self.close(x);
                 }
-                T::Id if t.code == w::UNDERSCORE && !t.nl => {
+                T::Id if t.code == w::UNDERSCORE => {
                     // `f _`: a method value (the expression and a wildcard, unfielded).
                     self.t.refield(n, f::NONE);
                     let x = self.t.wrap(m, K::MethodValue, f::NONE);
@@ -463,7 +502,6 @@ impl P<'_> {
                     self.tk(K::TUnderscore)?;
                     self.close(y);
                     n = self.close(x);
-                    break;
                 }
                 T::Op if t.code == op::COLON && !t.nl && !self.right_operand => {
                     let Some(eol) = self.colon_argument_ahead()? else { break };
@@ -541,6 +579,7 @@ impl P<'_> {
                 }
                 w::TRUE | w::FALSE | w::NULL => self.literal(),
                 w::NEW => self.instance_expression(),
+                w::IF => self.refuse(),
                 _ if self.text(t) == b"$" && matches!(self.kind_at(1), T::LBrace | T::LBracket) && self.adjacent(0) => self.splice_expression(),
                 _ if Self::is_name(t) => {
                     if self.kind_at(1) == T::Str && self.adjacent(0) {
@@ -557,7 +596,7 @@ impl P<'_> {
             T::Int | T::Float | T::Char | T::Str => self.literal(),
             T::Op if t.code == op::MINUS && matches!(self.kind_at(1), T::Int | T::Float) && self.adjacent(0) => self.literal(),
             T::Op if self.xml_ahead() => self.xml_expression(),
-            T::Op if !op::is_reserved(t.code) && t.code != op::ARROW => self.leaf(K::OperatorIdentifier, f::NONE),
+            T::Op if !op::is_reserved(t.code) && t.code != op::ARROW => self.operator_identifier(f::NONE),
             T::LParen => self.paren_expression(),
             T::LBrace => self.block_or_cases(),
             T::Quote => self.quote_expression(),
@@ -613,6 +652,9 @@ impl P<'_> {
         if b.kind == T::LBrace {
             self.t.token(K::TDollarLBrace, f::NONE, d.start, b.end);
             self.statements(Region::Brace, f::NONE)?;
+            if self.count == 0 {
+                return self.refuse();
+            }
             self.expect(T::RBrace)?;
         } else {
             self.t.token(K::TX24X5b, f::NONE, d.start, b.end);
@@ -642,6 +684,9 @@ impl P<'_> {
                 if p.peek() == T::Comma {
                     p.tk(K::TComma)?;
                     if p.peek() == T::RParen {
+                        if count == 1 {
+                            return p.refuse();
+                        }
                         break;
                     }
                 } else {
@@ -962,7 +1007,12 @@ impl P<'_> {
                     }
                     Some(Ext::Outdent | Ext::CommaOutdent) if region == Region::Indent => return Ok(()),
                     Some(_) => return p.refuse(),
-                    None => {}
+                    None => match p.peek() {
+                        T::Semi => {}
+                        T::RBrace | T::Eof => return Ok(()),
+                        _ if p.is_word(w::CASE) && !matches!(p.word_at(1), w::CLASS | w::OBJECT) => return Ok(()),
+                        _ => return p.refuse(),
+                    },
                 }
             }
         })

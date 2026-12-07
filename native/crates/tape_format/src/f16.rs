@@ -427,7 +427,11 @@ impl Tape16 {
         let buf: crate::home::Home = buf.into();
         let p = placement(&buf)?;
         let source_len = u64_at(&buf, head::SOURCE_LEN)?;
-        Ok(Tape16 { mark: buf[head::MARK], p, source_len, frame: p.frame_of(source_len), buf })
+        let frame = p.frame_of(source_len).map(|mut f| {
+            f.tape_len = buf.len().min(u32::MAX as usize) as u32;
+            f
+        });
+        Ok(Tape16 { mark: buf[head::MARK], p, source_len, frame, buf })
     }
 
     /// Part `j`'s start in side list `k` (one more at the end).
@@ -466,7 +470,8 @@ pub fn read_in_place<'a>(bytes: &'a [u8], lang: &'a Lang) -> Result<F16<'a>, Str
     if bytes[head::MARK] != lang.revision || p.widths != lang.widths {
         return Err(format!("a tape of revision {} (widths {:?}), read with revision {} ({:?})", bytes[head::MARK], p.widths, lang.revision, lang.widths));
     }
-    let frame = p.frame_of(source_len).ok_or("a format 16 tape whose source is past 4 GiB: the reads' offsets do not reach it")?;
+    let mut frame = p.frame_of(source_len).ok_or("a format 16 tape whose source is past 4 GiB: the reads' offsets do not reach it")?;
+    frame.tape_len = bytes.len().min(u32::MAX as usize) as u32;
     presence::of_lang(p.presence_in(bytes), lang)?;
     Ok(F16 { bytes, view: bind(frame, lang)?, lang })
 }
@@ -478,7 +483,9 @@ pub fn view_in_place(bytes: &[u8], lang: &Lang) -> Result<TapeView, String> {
     if bytes.starts_with(MAGIC17) {
         g17::view_of(bytes, lang)
     } else {
-        placement(bytes)?.view(lang, 0)
+        let mut v = placement(bytes)?.view(lang, 0)?;
+        v.tape_len = bytes.len().min(u32::MAX as usize) as u32;
+        Ok(v)
     }
 }
 
@@ -597,6 +604,7 @@ impl Placement {
             lines: at(self.lines)?,
             line_count: self.newlines.checked_add(1).ok_or("a source past 4 G lines")?,
             presence: if self.presence == 0 { 0 } else { at(self.presence)? },
+            tape_len: at(self.end)?,
             ..Default::default()
         })
     }
@@ -770,7 +778,7 @@ UKL_REFLECT_STRUCT(ReadArgs, n, cache)
 UKL_DEFINE_KERNEL(tests, t_reads,
                   ARGS,     ReadArgs, args,      ,
                   RWBUFFER, uint8_t,  tape,      "[bytes]",
-                  ROBUFFER, uint32_t, view,      "[32]",
+                  ROBUFFER, uint32_t, view,      "[35]",
                   ROBUFFER, uint32_t, parentEnd, "[n]",
                   RWBUFFER, uint32_t, out,       "[n * 23]",
                   GID0,     uint32_t, i,         )
@@ -807,7 +815,7 @@ UKL_REFLECT_STRUCT(RandomArgs, n, threads, rounds, cache)
 UKL_DEFINE_KERNEL(tests, t_random,
                   ARGS,     RandomArgs, args,  ,
                   RWBUFFER, uint8_t,    tape,  "[bytes]",
-                  ROBUFFER, uint32_t,   view,  "[32]",
+                  ROBUFFER, uint32_t,   view,  "[35]",
                   ROBUFFER, uint32_t,   want,  "[n * 4]",
                   RWBUFFER, uint32_t,   out,   "[threads * 2]",
                   GID0,     uint32_t,   i,     )
@@ -853,7 +861,7 @@ UKL_REFLECT_STRUCT(SeededArgs, n, threads, rounds, cache, seed)
 UKL_DEFINE_KERNEL(tests, t_random_seeded,
                   ARGS,     SeededArgs, args,  ,
                   RWBUFFER, uint8_t,    tape,  "[bytes]",
-                  ROBUFFER, uint32_t,   view,  "[32]",
+                  ROBUFFER, uint32_t,   view,  "[35]",
                   ROBUFFER, uint32_t,   want,  "[n * 4]",
                   RWBUFFER, uint32_t,   out,   "[threads * 2]",
                   GID0,     uint32_t,   i,     )
@@ -949,6 +957,7 @@ impl<'a> StoredPresence<'a> {
     /// The presence `buf` holds after its tape, checked to fill it, of `lang`'s kinds and fields; `None` where it holds
     /// none (a tape stored without one) or is no format 16 or 16z tape's home.
     pub fn of(buf: &'a [u8], lang: &Lang) -> Option<Self> {
+        let has_e = buf.len() >= g17::HEAD && buf.starts_with(MAGIC17) && u32_at(buf, g17::E_AT) != 0;
         let buf = &buf[..g17::home_end(buf)];
         let (end, blocks) = if buf.starts_with(MAGIC17) {
             g17::end_and_blocks(buf)?
@@ -965,9 +974,17 @@ impl<'a> StoredPresence<'a> {
         if end > buf.len() {
             return None;
         }
-        let at = presence::find(buf, end, blocks).ok().map(|(at, _)| at).filter(|&at| at != 0)?;
+        let found = if has_e { presence::find_before_e(buf, end, blocks) } else { presence::find(buf, end, blocks) };
+        let at = found.ok().map(|(at, _)| at).filter(|&at| at != 0)?;
         presence::of_lang(Some(&buf[at..]), lang).ok()?;
-        Some(StoredPresence { buf, view: TapeView { presence: u32::try_from(at).ok()?, ..Default::default() } })
+        Some(StoredPresence {
+            buf,
+            view: TapeView {
+                presence: u32::try_from(at).ok()?,
+                tape_len: buf.len().min(u32::MAX as usize) as u32,
+                ..Default::default()
+            },
+        })
     }
     /// `Tape::has_kind`: block `block` (`u32::MAX`: the document) may have a node of kind `kind`.
     pub fn has_kind(&self, block: u32, kind: u16) -> bool {
@@ -1179,36 +1196,36 @@ impl Written {
             Written::F16(t) => (&mut t.buf, &mut t.p),
             Written::F16Z(t) => (&mut t.buf, &mut t.p),
             // Format 17's home at a cache line: made again with the index after its presence (one copy; its writer
-            // lays it with the presence where it is given `lay`). If an E-list / granule-list already follows the
-            // presence (`E_AT != 0`), relocate it past the newly laid auxiliary index and adjust its header offsets.
+            // lays it with the presence where it is given `lay`). Where an E/granule list already sits after the
+            // presence (`E_AT`), relocate it after the newly laid index so `presence::find` sees the index.
             Written::F17(t) => {
-                if t.presence_bytes().is_none() || t.aux_bytes().is_some() {
+                let Some((pres_at, pres_end)) = t.presence_range() else {
+                    return Err("an auxiliary index is laid once, after a presence, in a tape's own home".into());
+                };
+                if t.aux_bytes().is_some() {
                     return Err("an auxiliary index is laid once, after a presence, in a tape's own home".into());
                 }
                 crate::aux_index::AuxIndex::read(aux)?;
-                let raw = t.bytes();
-                let old_e = u32_at(raw, g17::E_AT) as usize;
-                let pres_start = t.presence_at();
-                let pres_end = pres_start + presence::len_at_bytes(raw, pres_start);
-                let mut v = raw[..pres_end].to_vec();
-                let at = presence::aux_at(pres_start, pres_end);
+                let old_e = t.e_at();
+                let mut v = t.bytes()[..pres_end].to_vec();
+                let at = presence::aux_at(pres_at, pres_end);
                 v.resize(at, 0);
                 v.extend_from_slice(aux);
                 if old_e != 0 {
                     let new_e = v.len().next_multiple_of(8);
                     v.resize(new_e, 0);
-                    let delta = u32::try_from(new_e - old_e).map_err(|_| "a tape past 4 GiB")?;
-                    let mut e_bytes = raw[old_e..].to_vec();
-                    for off in [0usize, 4, 8, 12] {
-                        let cur = u32_at(&e_bytes, off);
-                        e_bytes[off..off + 4].copy_from_slice(&cur.checked_add(delta).ok_or("a tape past 4 GiB")?.to_le_bytes());
+                    v.extend_from_slice(&t.bytes()[old_e..]);
+                    let delta = u32::try_from(new_e.checked_sub(old_e).ok_or("E list moved backwards")?)
+                        .map_err(|_| "format 17 E list offset overflow")?;
+                    for off in [0usize, 4, 8, 12, 16] {
+                        let cur = u32_at(&v, new_e + off);
+                        if off < 16 || cur != 0 {
+                            let next = cur.checked_add(delta).ok_or("format 17 E list offset overflow")?;
+                            v[new_e + off..new_e + off + 4].copy_from_slice(&next.to_le_bytes());
+                        }
                     }
-                    let g_ent = u32_at(&e_bytes, 16);
-                    if g_ent != 0 {
-                        e_bytes[16..20].copy_from_slice(&g_ent.checked_add(delta).ok_or("a tape past 4 GiB")?.to_le_bytes());
-                    }
-                    v.extend_from_slice(&e_bytes);
-                    v[g17::E_AT..g17::E_AT + 4].copy_from_slice(&u32::try_from(new_e).map_err(|_| "a tape past 4 GiB")?.to_le_bytes());
+                    let new_e32 = u32::try_from(new_e).map_err(|_| "format 17 E list offset overflow")?;
+                    v[g17::E_AT..g17::E_AT + 4].copy_from_slice(&new_e32.to_le_bytes());
                 }
                 *t = g17::Tape17::from_bytes(&v)?;
                 return Ok(());
@@ -1309,13 +1326,9 @@ pub mod presence {
     }
 
     /// The bytes of the presence at `at` in the home `buf`, from its header (`HEAD`, its words, its faults).
-    fn len_at(buf: &[u8], at: usize) -> u64 {
+    pub(super) fn len_at(buf: &[u8], at: usize) -> u64 {
         let w = |k: usize| u64::from(u32_at(buf, at + 4 * k));
         HEAD as u64 + 8 * (w(0) + w(1)) * w(2) + 4 * w(3)
-    }
-
-    pub(super) fn len_at_bytes(buf: &[u8], at: usize) -> usize {
-        len_at(buf, at) as usize
     }
 
     /// Where the presence and the auxiliary index in the home `buf` of a tape `end` bytes long and of `blocks` blocks
@@ -1323,13 +1336,17 @@ pub mod presence {
     /// or one more than the blocks, then, where the home holds one, its auxiliary index (`aux_at`), whose header and
     /// directory are checked (`AuxIndex::read`). An auxiliary index is laid only after a presence.
     pub(super) fn find(buf: &[u8], end: usize, blocks: usize) -> Result<(usize, usize), String> {
-        find_within(buf, end, blocks, false)
+        find_in(buf, end, blocks, false)
     }
 
-    /// Like [`find`], when `padded_to_8` is true allowing up to 7 zero alignment bytes after the presence or auxiliary
-    /// index so a format-17 E-list laid at `home.next_multiple_of(8)` aligns cleanly.
-    pub(super) fn find_within(buf: &[u8], end: usize, blocks: usize, padded_to_8: bool) -> Result<(usize, usize), String> {
-        if buf.len() == end {
+    /// [`find`] over the prefix of a format 17 home before its 8-byte-aligned E/granule list (`E_AT`), permitting
+    /// 0..7 zero alignment bytes after the presence or auxiliary index.
+    pub(super) fn find_before_e(buf: &[u8], end: usize, blocks: usize) -> Result<(usize, usize), String> {
+        find_in(buf, end, blocks, true)
+    }
+
+    fn find_in(buf: &[u8], end: usize, blocks: usize, padded_to_8: bool) -> Result<(usize, usize), String> {
+        if buf.len() == end || (padded_to_8 && end <= buf.len() && end.next_multiple_of(8) == buf.len() && buf[end..].iter().all(|&b| b == 0)) {
             return Ok((0, 0));
         }
         let at = at(end);
@@ -1353,8 +1370,7 @@ pub mod presence {
         }
         let index = crate::aux_index::AuxIndex::read(&buf[aux..]).map_err(|e| format!("a tape's auxiliary index in its home: {e}"))?;
         let aux_end = aux + index.extent();
-        let fits = aux_end == buf.len() || (padded_to_8 && aux_end <= buf.len() && aux_end.next_multiple_of(8) == buf.len() && buf[aux_end..].iter().all(|&b| b == 0));
-        if !fits {
+        if aux_end != buf.len() && !(padded_to_8 && aux_end <= buf.len() && aux_end.next_multiple_of(8) == buf.len() && buf[aux_end..].iter().all(|&b| b == 0)) {
             return Err("a tape's home with bytes past its auxiliary index".into());
         }
         Ok((at, aux))
@@ -1576,7 +1592,14 @@ fn part_groups(codes: &[u8], lang: &Lang, set: &CodeSet, byte: &ByteSet, tail: O
     if let Some((bytes, view, part)) = tail {
         let cut = lang.cut;
         part_codes(bytes, view, part, |local, low| {
-            let number = cut + (u32::from(codes[local]) - cut) * lang.per + low;
+            if local >= codes.len() {
+                return;
+            }
+            let byte = u32::from(codes[local]);
+            if byte < cut {
+                return;
+            }
+            let number = cut.wrapping_add((byte - cut).wrapping_mul(lang.per)).wrapping_add(low);
             out[local / 64] |= u64::from(set.contains(number)) << (local % 64);
         });
     }
@@ -1594,21 +1617,37 @@ fn part_codes(bytes: &[u8], view: &TapeView, part: usize, mut f: impl FnMut(usiz
         return;
     }
     let start = side + from as usize;
+    let limit = (side + to as usize).min(bytes.len());
     let blocks = (view.nodes as usize).div_ceil(BLOCK);
     let sub = PART / BLOCK;
-    let nsub = sub.min(blocks - part * sub);
+    let nsub = sub.min(blocks.saturating_sub(part * sub));
+    if nsub == 0 || start.saturating_add(2 * nsub) > limit {
+        return;
+    }
     let u16_at = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
     let offsets = start + 2 * nsub;
-    let values = offsets + u16_at(start + 2 * (nsub - 1));
+    let total_entries = u16_at(start + 2 * (nsub - 1));
+    let values = offsets.saturating_add(total_entries);
+    if values > limit {
+        return;
+    }
     let vw = ((view.widths >> 16) & 15) as usize;
     let mask = if vw >= 4 { u32::MAX } else { (1u32 << (8 * vw)) - 1 };
     let mut lo = 0;
     for j in 0..nsub {
-        let hi = u16_at(start + 2 * j);
+        let hi = u16_at(start + 2 * j).min(total_entries);
+        if hi < lo {
+            lo = hi;
+            continue;
+        }
         for e in lo..hi {
-            let at = values + e * vw;
+            let at = values.saturating_add(e.saturating_mul(vw));
+            let take = vw.min(4);
+            if offsets + e >= limit || at.saturating_add(take) > limit {
+                return;
+            }
             let mut w = [0u8; 4];
-            w[..vw.min(4)].copy_from_slice(&bytes[at..at + vw.min(4)]);
+            w[..take].copy_from_slice(&bytes[at..at + take]);
             f(j * BLOCK + usize::from(bytes[offsets + e]), u32::from_le_bytes(w) & mask);
         }
         lo = hi;
@@ -1623,13 +1662,13 @@ fn byte_table(lang: &Lang, set: &CodeSet) -> (ByteSet, bool) {
     (ByteSet::of(&byte), set.any_from(cut))
 }
 
-/// A set of byte values as simdjson's nibble tables (Hyperscan's "truffle"): byte `b` is in it where bit `b >> 4`
-/// of `low[b & 15]` is set (`b` below 128), or bit `(b >> 4) - 8` of `high[b & 15]` (128 and above). Each half is
-/// a nibble classification (`classify`), the high nibble's bit from a fixed table, so 64 codes are tested by four
-/// lookups, not a lookup a code.
+/// A set of byte values as simdjson's nibble tables (Hyperscan's "truffle") plus a 256-byte 0/1 table
+/// for 512-bit SME2 (`svtbl2_u8`) and AVX-512VBMI (`vpermi2b`) bulk scanning (`try_match_byteset256_masks_u8`).
 struct ByteSet {
     low: [u8; 16],
     high: [u8; 16],
+    mem256: [u8; 256],
+    has_hi: bool,
 }
 
 /// The high nibble's bit in `ByteSet::low` (0 for a byte at 128 or above) and in `ByteSet::high`.
@@ -1639,15 +1678,19 @@ const NIBBLE_HIGH: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 4, 8, 16, 32, 64, 1
 impl ByteSet {
     fn of(member: &[bool; 256]) -> Self {
         let (mut low, mut high) = ([0u8; 16], [0u8; 16]);
+        let mut mem256 = [0u8; 256];
+        let mut has_hi = false;
         for (b, _) in member.iter().enumerate().filter(|(_, member)| **member) {
+            mem256[b] = 1;
             let (lo, hi) = (b & 15, b >> 4);
             if hi < 8 {
                 low[lo] |= 1 << hi;
             } else {
+                has_hi = true;
                 high[lo] |= 1 << (hi - 8);
             }
         }
-        Self { low, high }
+        Self { low, high, mem256, has_hi }
     }
 }
 
@@ -1674,7 +1717,32 @@ unsafe fn groups_of<S: rerail_simd8::Simd8x64>(codes: &[u8], set: &ByteSet, out:
 }
 
 rerail_simd8::dispatch! {
-    fn code_groups(codes: &[u8], set: &ByteSet, out: &mut [u64; PART / 64]) -> () = groups_of, on code_groups_on;
+    fn code_groups_simd8(codes: &[u8], set: &ByteSet, out: &mut [u64; PART / 64]) -> () = groups_of, on code_groups_on;
+}
+
+/// Bit `j` of `out[g]`: code byte `64 g + j` is in `set`. Dispatches to 512-bit SME2 (`svtbl2_u8` +
+/// `svdot_u32` + `svuzp1`) or AVX-512VBMI when available, else `Simd8x64` (`Avx512`/NEON/AVX2).
+#[inline]
+fn code_groups(codes: &[u8], set: &ByteSet, out: &mut [u64; PART / 64]) {
+    if rerail_ukl_lanes::wide_ops::try_match_byteset256_masks_u8(out, codes, &set.mem256, set.has_hi) {
+        return;
+    }
+    code_groups_simd8(codes, set, out);
+}
+
+/// Bulk multi-`PART` scan over contiguous `codes` into `out` (`out.len() >= codes.len().div_ceil(64)`):
+/// amortizes SME2 512-bit `smstart`/`smstop` across up to 64 KB contiguous runs (`g17::match_groups_in`).
+#[inline]
+fn code_groups_bulk(codes: &[u8], set: &ByteSet, out: &mut [u64]) {
+    if rerail_ukl_lanes::wide_ops::try_match_byteset256_masks_u8(out, codes, &set.mem256, set.has_hi) {
+        return;
+    }
+    for (p, chunk) in codes.chunks(PART).enumerate() {
+        let mut m = [0u64; PART / 64];
+        code_groups_simd8(chunk, set, &mut m);
+        let words = chunk.len().div_ceil(64);
+        out[p * (PART / 64)..p * (PART / 64) + words].copy_from_slice(&m[..words]);
+    }
 }
 
 /// A format 16 tape read in place with its language's choices, through the tape's reads (`crate::reads`, written directly,
@@ -2357,6 +2425,7 @@ impl Tape16Z {
         view.lines = at(self.zat[ZLINES])?;
         view.side = [0, 0, self.id as u32, (self.id >> 32) as u32];
         view.parts = [0; 4];
+        view.tape_len = at(self.buf.len())?;
         Ok(view)
     }
 
@@ -2667,6 +2736,7 @@ impl F16Z<'_> {
             columns: [0, at(c[1]), at(c[2]), at(c[3]), at(c[4])],
             side: ends.map(at),
             parts: std::array::from_fn(|q| at(parts_at + 8 * q)),
+            tape_len: at(size - z::SLOT_BYTES as usize),
             ..Default::default()
         };
         // SAFETY: `SLOT_VIEW + size_of::<TapeView>() <= SLOT_BYTES` (`view::z`), within the entry.
@@ -2674,11 +2744,22 @@ impl F16Z<'_> {
         let dst = &mut entry[z::SLOT_BYTES as usize..];
         let mut scratch = Vec::new();
         for q in 0..PIECES {
-            let bytes = t.piece_bytes(PIECES * b + q, &mut scratch).expect("a 16z block decodes to its length");
-            // To its side part's end, never past it (a raw piece longer than its place: a corrupt tape).
+            // To its side part's end, never past it (a raw piece longer than its place, or corrupt LZ4).
             let at = nb * c[q];
-            let n = bytes.len().min(ends[q] + side[q] - at);
-            dst[at..at + n].copy_from_slice(&bytes[..n]);
+            let end = ends[q] + side[q];
+            let want = end - at;
+            match t.piece_bytes(PIECES * b + q, &mut scratch) {
+                Ok(bytes) => {
+                    let n = bytes.len().min(want);
+                    dst[at..at + n].copy_from_slice(&bytes[..n]);
+                    if n < want {
+                        dst[at + n..end].fill(0);
+                    }
+                }
+                Err(_) => {
+                    dst[at..end].fill(0);
+                }
+            }
         }
         let from = t.zat[ZCKPT] + b * (Z / K) * t.p.cw;
         dst[ckpt_at..ckpt_at + ckpt_len].copy_from_slice(&t.buf[from..from + ckpt_len]);
@@ -2714,17 +2795,27 @@ impl Tape for F16Z<'_> {
         i + self.with(i / Z, |r, v| reads::size(r, v, (i % Z) as u32)) as usize
     }
     /// As format 16's, each step in the block it falls in (a parent's sibling steps cross blocks' starts).
+    /// Guards against zero/out-of-range steps and bounds hops to `K` (preventing infinite loops & quadratic work).
     fn parent(&self, i: usize) -> Option<usize> {
         let mut j = i;
+        let mut hops = 0usize;
         while j > 0 {
             let v = self.with((j - 1) / Z, |r, v| reads::slot(r, v, ((j - 1) % Z) as u32));
             if v & 1 == 0 {
                 return Some(j - 1);
             }
-            if v & 2 != 0 {
-                return Some(j - (v >> 2) as usize);
+            let step = (v >> 2) as usize;
+            if step == 0 || step > j {
+                return None;
             }
-            j -= (v >> 2) as usize;
+            if v & 2 != 0 {
+                return Some(j - step);
+            }
+            if hops >= K {
+                return None;
+            }
+            hops += 1;
+            j -= step;
         }
         None
     }
@@ -5589,5 +5680,62 @@ mod tests {
         _ = both::<Fixed<1, 2, 2>>([1, 2, 2]);
         _ = both::<Fixed<4, 4, 8>>([4, 4, 8]);
         _ = both::<Fixed<3, 1, 1>>([3, 1, 1]);
+    }
+
+    #[test]
+    fn phase3_bulk_code_groups_parity_and_bench() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let n = 64 * PART; // 64 KB contiguous format-17 codes block
+        let mut codes = vec![0u8; n];
+        let mut s = 0x2545_f491_4f6c_dd1du64;
+        for c in &mut codes {
+            s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+            *c = (s >> 8) as u8;
+        }
+        for has_hi in [false, true] {
+            let mut member = [false; 256];
+            for b in 0..256 {
+                if (b < 128 || has_hi) && (b % 9 == 0 || b % 17 == 2) {
+                    member[b] = true;
+                }
+            }
+            let set = ByteSet::of(&member);
+            let mut out_old = vec![0u64; n / 64];
+            let mut out_new = vec![0u64; n / 64];
+            for (p, chunk) in codes.chunks(PART).enumerate() {
+                let mut m = [0u64; PART / 64];
+                code_groups_simd8(chunk, &set, &mut m);
+                out_old[p * (PART / 64)..(p + 1) * (PART / 64)].copy_from_slice(&m);
+            }
+            code_groups_bulk(&codes, &set, &mut out_new);
+            assert_eq!(out_new, out_old, "bulk code_groups mismatch has_hi={has_hi}");
+
+            let iters = 4_000usize;
+            let t0 = Instant::now();
+            for _ in 0..iters {
+                for (p, chunk) in black_box(&codes).chunks(PART).enumerate() {
+                    let mut m = [0u64; PART / 64];
+                    code_groups_simd8(chunk, &set, &mut m);
+                    out_old[p * (PART / 64)..(p + 1) * (PART / 64)].copy_from_slice(&m);
+                }
+                black_box(&out_old);
+            }
+            let dt_old = t0.elapsed().as_secs_f64();
+            let t1 = Instant::now();
+            for _ in 0..iters {
+                code_groups_bulk(black_box(&codes), &set, &mut out_new);
+                black_box(&out_new);
+            }
+            let dt_new = t1.elapsed().as_secs_f64();
+            let bytes = (n * iters) as f64;
+            eprintln!(
+                "BENCH f16::code_groups 64KB (has_hi={has_hi}, backend={:?}): simd8_per_part={:.2} GB/s  bulk_wide={:.2} GB/s  speedup={:.2}x",
+                rerail_ukl_lanes::wide_ops::wide_backend(),
+                bytes / dt_old / 1e9,
+                bytes / dt_new / 1e9,
+                dt_old / dt_new,
+            );
+        }
     }
 }

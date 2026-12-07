@@ -13,6 +13,9 @@ UKL_INLINE uint32_t rr_tape_u32(CBlk tp, uint64_t at) { return *(CLIF_BLOCK_SPAC
 // (the thread's, as the reads take it).
 typedef struct Rr {
     CBlk src, tape, syms, lang;
+    // A wave's value room (R13: a function's values its frame columns read; `rerail_delta_twins::wave`'s `VL_*`): set
+    // by the wave's reads of a document (`wv_doc`); none elsewhere.
+    CBlk vals;
     uint32_t v[VIEW_WORDS];
 } Rr;
 
@@ -21,6 +24,10 @@ typedef struct Rr {
 // at base 0) or format 17's (`g17::Head17::view`), by its magic (AD-011).
 UKL_INLINE void rr_view(CBlk tp, uint64_t len, UKL_PRIVATE uint32_t* v) {
     for (uint32_t k = 0u; k < VIEW_WORDS; k++) v[k] = 0u;
+    v[34] = (uint32_t)(len > 0xfffffffful ? 0xfffffffful : len);
+#if !RERAIL_TRUST_MAPPED
+    if (len < 128ul) return;
+#endif
     v[1] = rr_tape_u32(tp, TAPE_NODES_AT);
     v[19] = RR_CUT;
     v[20] = RR_PER;
@@ -34,12 +41,18 @@ UKL_INLINE void rr_view(CBlk tp, uint64_t len, UKL_PRIVATE uint32_t* v) {
         v[5] = rr_tape_u32(tp, TAPE17_GROUPS_AT);
         v[6] = rr_tape_u32(tp, TAPE17_GROUPS_AT + 4u);
         v[7] = rr_tape_u32(tp, TAPE17_GROUPS_AT + 24u);
-        v[8] = rr_tape_u32(tp, TAPE17_GROUPS_AT + 28u);
+        v[8] = places;
         v[9] = rr_tape_u32(tp, TAPE17_GROUPS_AT + 32u);
         v[10] = places ? TAPE17_GROUP : TAPE17_GROUP_NO_PLACES;
         v[11] = places ? TAPE17_GROUP_MAGIC : TAPE17_GROUP_NO_PLACES_MAGIC;
         v[24] = rr_tape_u32(tp, TAPE17_GROUPS_AT + 8u);
         end = rr_tape_u32(tp, TAPE17_GROUPS_AT + 16u);
+#if !RERAIL_TRUST_MAPPED
+        if (v[5] > end || v[6] > end || v[7] > end || v[9] > end || v[24] > end) {
+            v[1] = 0u;
+            return;
+        }
+#endif
     } else {
         uint32_t w0 = tp[TAPE_WIDTHS_AT], w1 = tp[TAPE_WIDTHS_AT + 1u], w2 = tp[TAPE_WIDTHS_AT + 2u];
         uint32_t widths = w0 | (w1 << 4u) | (w2 << 8u) | ((uint32_t)tp[TAPE_CW_AT] << 12u);
@@ -56,8 +69,15 @@ UKL_INLINE void rr_view(CBlk tp, uint64_t len, UKL_PRIVATE uint32_t* v) {
         v[24] = rr_tape_u32(tp, TAPE_TAIL_AT + 32u);
         end = rr_tape_u32(tp, TAPE_TAIL_AT + 36u);
     }
-    // Its presence, past its end at the next 8 bytes, where its home holds one.
-    v[30] = len > end ? (end + 7u) / 8u * 8u : 0u;
+#if !RERAIL_TRUST_MAPPED
+    if ((uint64_t)end > len) {
+        v[1] = 0u;
+        return;
+    }
+#endif
+    // Its presence, past its end at the next 8 bytes, where its home holds one (rounded in uint64_t so `end` near 4 GiB cannot wrap).
+    uint64_t pres64 = ((uint64_t)end + 7ul) & ~(uint64_t)7ul;
+    v[30] = (len > (uint64_t)end && pres64 <= 0xFFFFFFFFul) ? (uint32_t)pres64 : 0u;
 }
 
 UKL_INLINE Rr rr_of(CBlk src, uint64_t src_at, CBlk tape, uint64_t tape_at, uint64_t tape_len, CBlk syms, CBlk lang) {
@@ -66,6 +86,7 @@ UKL_INLINE Rr rr_of(CBlk src, uint64_t src_at, CBlk tape, uint64_t tape_at, uint
     r.tape = tape + tape_at;
     r.syms = syms;
     r.lang = lang;
+    r.vals = 0;
     rr_view(r.tape, tape_len, r.v);
     return r;
 }
@@ -77,7 +98,11 @@ UKL_INLINE Rr rr_of(CBlk src, uint64_t src_at, CBlk tape, uint64_t tape_at, uint
 UKL_INLINE uint32_t rr_nodes(UKL_PRIVATE const Rr* r) { return r->v[1]; }
 
 // Node `n`'s entry in the language's table: its kind, its field, whether it is extra (a comment).
-UKL_INLINE uint32_t rr_entry(UKL_PRIVATE const Rr* r, uint32_t n) { return U32(r->lang, LANG_CODES_AT + 4u * clif_tape_number(r->tape, r->v, r->tape, n)); }
+UKL_INLINE uint32_t rr_entry(UKL_PRIVATE const Rr* r, uint32_t n) {
+    uint32_t code = clif_tape_number(r->tape, r->v, r->tape, n);
+    uint32_t nc = U32(r->lang, LANG_CODES_N_AT);
+    return code < nc ? U32(r->lang, LANG_CODES_AT + 4u * code) : 0u;
+}
 UKL_INLINE uint32_t rr_kind(UKL_PRIVATE const Rr* r, uint32_t n) { return rr_entry(r, n) & 0xFFFFu; }
 UKL_INLINE uint32_t rr_field(UKL_PRIVATE const Rr* r, uint32_t n) { return (rr_entry(r, n) & ~LANG_EXTRA) >> LANG_FIELD; }
 UKL_INLINE bool rr_extra(UKL_PRIVATE const Rr* r, uint32_t n) { return (rr_entry(r, n) & LANG_EXTRA) != 0u; }
@@ -109,7 +134,7 @@ UKL_INLINE Text rr_text(UKL_PRIVATE const Rr* r, uint32_t n) {
 // A string's value, when node `n` is one and its escapes are: its body between its quotes, its escapes read.
 UKL_INLINE bool rr_string(UKL_PRIVATE const Rr* r, uint32_t n, UKL_PRIVATE Text* x) {
     Text s = rr_text(r, n);
-    if (rr_kind(r, n) != KIND_STRING || s.end - s.at < 2u || s.s[s.at] != '"' || s.s[s.end - 1u] != '"') return false;
+    if (rr_kind(r, n) != KIND_STRING || s.end < s.at || s.end - s.at < 2u || s.s[s.at] != '"' || s.s[s.end - 1u] != '"') return false;
     Text b = {s.s, s.at + 1u, s.end - 1u, true};
     *x = b;
     return text_ok(b);
@@ -134,7 +159,7 @@ UKL_INLINE bool rr_number(UKL_PRIVATE const Rr* r, uint32_t n, UKL_PRIVATE int64
 }
 
 // Node `n`'s symbols (`intern`'s): its text's, and its value's (a string's), 0 for none.
-UKL_INLINE uint64_t rr_sym_at(UKL_PRIVATE const Rr* r, uint32_t n) { return SYMS_NODES_AT + 8u * n; }
+UKL_INLINE uint64_t rr_sym_at(UKL_PRIVATE const Rr* r, uint32_t n) { return (uint64_t)SYMS_NODES_AT + 8ul * (uint64_t)n; }
 UKL_INLINE uint32_t rr_sym_text(UKL_PRIVATE const Rr* r, uint32_t n) { return U32(r->syms, rr_sym_at(r, n)); }
 UKL_INLINE uint32_t rr_sym_value(UKL_PRIVATE const Rr* r, uint32_t n) { return U32(r->syms, rr_sym_at(r, n) + 4u); }
 
@@ -146,3 +171,9 @@ UKL_INLINE Text rr_lang_name(CBlk lang, uint32_t k) {
     return x;
 }
 UKL_INLINE uint32_t rr_lang_names(CBlk lang) { return U32(lang, LANG_NAMES_N_AT); }
+// Where the language's function names' words lie (`intern::lang_fns_at`): the word past its names' bytes.
+UKL_INLINE uint32_t rr_lang_fns_at(CBlk lang) {
+    uint32_t nc = U32(lang, LANG_CODES_N_AT), nn = U32(lang, LANG_NAMES_N_AT);
+    uint32_t ends = LANG_CODES_AT + 4u * nc;
+    return (ends + 4u * nn + U32(lang, ends + 4u * (nn - 1u)) + 3u) & ~3u;
+}

@@ -1679,6 +1679,29 @@ impl TapeImage {
         }
     }
 
+    /// Its source's digest, where this process's writer wrote it (or the tape it copies) from `source`'s very bytes in
+    /// `grammar`, or the store found it by the digest of those bytes (`keyed_by`): then it is not walked again on
+    /// restore (`restore_tree`) and its source is not hashed again; `None` where it must be.
+    pub fn writer_digest(&self, source: &str, grammar: &Grammar) -> Option<[u8; 32]> {
+        let at = (source.as_bytes().as_ptr() as usize, source.len());
+        self.source_digest.filter(|_| self.language == grammar.lang && self.written_from == Some(at))
+    }
+
+    /// This image, the tape the store holds under `digest`, the SHA-256 the caller took of `source`'s very bytes
+    /// (the wave's key, `build_in_wave_as`): restored over those bytes, its source is not hashed again.
+    pub fn keyed_by(mut self, source: &str, digest: [u8; 32]) -> Self {
+        (self.source_digest, self.written_from) = (Some(digest), Some((source.as_bytes().as_ptr() as usize, source.len())));
+        self
+    }
+
+    /// This image, a copy of `written`'s tape (placed in a room), with what `written`'s writer recorded: its source's
+    /// digest and the source it wrote from, so a copy of this process's own tape is not walked again on restore
+    /// (`restore_tree`) any more than the tape it copies.
+    pub fn written_as(mut self, written: &TapeImage) -> Self {
+        (self.source_digest, self.written_from) = (written.source_digest, written.written_from);
+        self
+    }
+
     /// The image in a room where a device reads tapes (`placed::device`), as a parse's is (`place_stored`): itself
     /// where it is placed already or there is no device.
     pub fn housed(&self, grammar: &Arc<Grammar>) -> Result<Self, String> {
@@ -1686,10 +1709,7 @@ impl TapeImage {
         if !self.placed() && placed::device().is_some() {
             let home = self.place_stored()?;
             if home.placed() {
-                let mut placed = Self::from_home(home, grammar)?;
-                (placed.source_digest, placed.written_from) =
-                    (self.source_digest, self.written_from);
-                return Ok(placed);
+                return Ok(Self::from_home(home, grammar)?.written_as(self));
             }
         }
         let _ = grammar;
@@ -2611,18 +2631,11 @@ impl TapeDoc {
         read!("nodes restored", image.node_count());
         // The image is held as it is: the document reads its tape in place (decision 0293), so nothing is copied out of
         // it. A tape this process's writer wrote from these very bytes (`written_16`: their address and length, while
-        // the run holds them) is not walked again, and its source's digest is the writer's. Any other, one read from
+        // the run holds them) is not walked again, and its source's digest is the writer's. A format 17 tape is not
+        // walked either (FQ-001, the user, 2026-12-04: "please turn off the validation for now"): its grammar, its
+        // source's length and its digest, where it holds one, are checked, its nodes are not. Any other, one read from
         // the store or the wire or restored over another text, is checked node by node.
-        let bytes = source.as_bytes();
-        let digest = match (image.source_digest, image.written_from) {
-            (Some(d), Some(at))
-                if image.language == grammar.lang
-                    && at == (bytes.as_ptr() as usize, bytes.len()) =>
-            {
-                d
-            }
-            _ => validated::visit(&source, &grammar, image, budget, |_, _| {})?.0,
-        };
+        let digest = validated::restorable(&source, &grammar, image, budget)?;
         checked(budget)?;
         // Held where a device reads it, the source and the tape alike: the residency takes both as they lie (decision
         // 0353 step 7, row 13). A placed image is shared, not copied. A document no device reads (`house` false: a

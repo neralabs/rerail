@@ -8,6 +8,10 @@ description = "Spike for decision 0266: blocks holding nested, self-relative str
 [features]
 # The tests' shared object for reads outside a run (decision 0442).
 test-hooks = ["rerail-context/test-hooks", "rerail-delta-core/census"]
+# Compile-time trust boundary opt-in (off by default).
+trust-mapped = ["rerail-delta-core/trust-mapped"]
+# Compile-time opt-in to > 4 GiB single blocks (off by default: 32-bit block sizes and offsets).
+blocks-64bit = ["rerail-delta-core/blocks-64bit"]
 
 [dependencies]
 rerail-context = { path = "../context" }

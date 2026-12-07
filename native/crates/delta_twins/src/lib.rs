@@ -41,6 +41,7 @@ pub mod cache;
 pub mod chains;
 pub mod house;
 pub mod drop;
+pub mod functions;
 pub mod intern;
 pub mod k0;
 pub mod refs;
@@ -51,6 +52,7 @@ pub mod tape;
 pub mod trace;
 pub mod uglycl;
 pub mod wave;
+pub mod window;
 
 /// One slot's block as a twin sees it: pinned by the executor, to read or to write (`BlockPin`). A twin reads a
 /// block's structures through `Ctx::block` and its bytes through `pin.bytes()`, and writes only a `Write` slot's.

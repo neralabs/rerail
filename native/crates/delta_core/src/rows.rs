@@ -71,11 +71,18 @@ pub fn sealed_bytes(c: &crate::col::IntCol) -> usize {
 /// Row `i`'s chunk and its place in it.
 #[inline]
 pub fn chunk_of(i: u32, min_log: u32) -> (usize, usize) {
+    if !crate::TRUST_MAPPED {
+        assert!((2..64).contains(&min_log), "Rows::chunk_of invalid min_log {min_log}");
+    }
     let q = ((i as u64) >> min_log) + 1;
     let k = 63 - q.leading_zeros();
-    let l = i as u64 - (((1u64 << k) - 1) << min_log);
+    let l = (i as u64).saturating_sub(((1u64 << k) - 1).wrapping_shl(min_log));
     let qlog = min_log + k - 2;
-    (4 * k as usize + (l >> qlog) as usize, (l & ((1u64 << qlog) - 1)) as usize)
+    let chunk = 4 * k as usize + (l >> qlog) as usize;
+    if !crate::TRUST_MAPPED {
+        assert!(chunk < DIRS, "Rows::chunk_of chunk {chunk} >= {DIRS} (i={i}, min_log={min_log})");
+    }
+    (chunk, (l & ((1u64 << qlog) - 1)) as usize)
 }
 
 impl ColDir {
@@ -325,13 +332,16 @@ pub fn places_in(ids: &[u32], first: u32, len: u32, add: u32, out: &mut [u32]) -
 /// Rows chunk `s` holds.
 #[inline]
 pub fn chunk_rows(s: usize, min_log: u32) -> u64 {
-    1u64 << (min_log as usize + s / 4 - 2)
+    let sh = (min_log as usize).checked_add(s / 4).and_then(|v| v.checked_sub(2)).expect("chunk_rows shift underflow");
+    assert!(sh < 64, "chunk_rows shift {sh} >= 64");
+    1u64 << sh
 }
 
 /// The first row of chunk `s`.
 #[inline]
 pub fn chunk_first(s: usize, min_log: u32) -> u64 {
     let k = s / 4;
+    assert!(k < 64 && min_log < 64, "chunk_first shift out of range");
     (((1u64 << k) - 1) << min_log) + (s % 4) as u64 * chunk_rows(s, min_log)
 }
 
@@ -482,6 +492,54 @@ impl ColRead {
                 }
             }
             i += n as u32;
+        }
+    }
+
+    /// Rows `lo..lo + out.len()` into `out`: resolves chunk & encoding once per chunk span, using direct
+    /// slice copies for raw 8-byte chunks, widening loops for raw 4-byte chunks, and `IntCol::read_range`
+    /// directly into `out` for sealed chunks.
+    #[inline]
+    pub fn read_slice(&self, lo: u32, out: &mut [i64]) {
+        if out.is_empty() {
+            return;
+        }
+        // SAFETY: as `get`'s: rows `lo..lo + out.len()` were claimed and reserved.
+        let d = unsafe { &*self.dir };
+        if d.has_runs() {
+            for (o, i) in out.iter_mut().zip(lo..) {
+                *o = self.get(i);
+            }
+            return;
+        }
+        let signed = d.runs == SIGNED;
+        let mut at = 0usize;
+        while at < out.len() {
+            let i = lo + at as u32;
+            let (chunk, place) = chunk_of(i, self.min_log);
+            let n = ((chunk_rows(chunk, self.min_log) - place as u64).min((out.len() - at) as u64)) as usize;
+            if let Some(sealed) = d.sealed(chunk) {
+                sealed.read_range(place, &mut out[at..at + n]);
+                at += n;
+                continue;
+            }
+            let p = d.at(self.min_log, i);
+            census::note(census::Read::Raw(d as *const _ as usize, d.raw_kind(), census::RANGE, n));
+            unsafe {
+                if self.width == 4 && signed {
+                    let src = core::slice::from_raw_parts(p.cast::<i32>(), n);
+                    for (o, &v) in out[at..at + n].iter_mut().zip(src) {
+                        *o = i64::from(v);
+                    }
+                } else if self.width == 4 {
+                    let src = core::slice::from_raw_parts(p.cast::<u32>(), n);
+                    for (o, &v) in out[at..at + n].iter_mut().zip(src) {
+                        *o = i64::from(v);
+                    }
+                } else {
+                    out[at..at + n].copy_from_slice(core::slice::from_raw_parts(p.cast::<i64>(), n));
+                }
+            }
+            at += n;
         }
     }
 }
@@ -886,18 +944,22 @@ impl Rows {
     /// The first row in `lo..hi` whose column `c` is greater than `key`, every row before `lo` being at most
     /// `key`: galloping forward from `lo`, for a key whose rows are few.
     pub fn upper_from(&self, c: usize, lo: u32, hi: u32, key: i64) -> u32 {
-        let r = self.reader(c);
-        // Rows lo..lo + step are at most key; find a step past which a row is greater.
-        let mut step = 1u32;
-        let mut a = lo;
-        while a < hi && r.get(a) <= key {
-            a = lo + step;
-            step *= 2;
+        if lo >= hi {
+            return lo;
         }
-        // The answer is in (lo + step / 4)..min(a + 1, hi): a binary search there.
-        let (mut l, mut h) = (lo + (step / 4).min(hi - lo), a.min(hi));
+        let r = self.reader(c);
+        // Compute gallop bounds in `u64` so `lo + step` and `step *= 2` can never wrap `u32` into an infinite loop.
+        let (lo64, hi64) = (u64::from(lo), u64::from(hi));
+        let mut step = 1u64;
+        let mut a = lo64;
+        while a < hi64 && r.get(a as u32) <= key {
+            a = lo64 + step;
+            step <<= 1;
+        }
+        // The answer is in (lo + step / 4)..min(a, hi): a binary search there.
+        let (mut l, mut h) = ((lo64 + (step / 4).min(hi64 - lo64)) as u32, a.min(hi64) as u32);
         while l < h {
-            let m = l + (h - l) / 2;
+            let m = crate::mid_u32(l, h);
             if r.get(m) <= key { l = m + 1 } else { h = m }
         }
         l

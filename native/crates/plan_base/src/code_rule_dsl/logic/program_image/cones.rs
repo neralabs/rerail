@@ -126,6 +126,127 @@ impl Graph {
         Ok(Self::over(v, about, &s, leaves, module_of, taken, named))
     }
 
+    /// `taking_named` specialized for `swap_cones`: builds only the integer component graph first, finds `cone_of(exits)`
+    /// (returning `None` immediately with zero rule formatting if no live cone exists), and formats/digests only the
+    /// transitive dependencies of `cone.relations ∪ cone.inputs` (~70 relations instead of all ~3,500 in a large pack).
+    pub fn for_swap(
+        v: &Version,
+        about: &About,
+        s: &super::analyses::Strata,
+        leaves: &dyn Fn(RelId) -> bool,
+        taken: &dyn Fn(RelId) -> bool,
+        named: &dyn Fn(&str) -> bool,
+        exits: &[RelId],
+    ) -> Option<(Graph, Cone)> {
+        let n = v.rel_end() as usize;
+        let mut comp = vec![NONE; n];
+        let comps: Vec<Vec<RelId>> = s.sccs.iter().map(|c| c.iter().copied().filter(|r| !taken(*r)).collect::<Vec<_>>()).filter(|c: &Vec<RelId>| !c.is_empty()).collect();
+        for (i, c) in comps.iter().enumerate() {
+            for r in c {
+                comp[r.index()] = i;
+            }
+        }
+        let m = comps.len();
+        let mut reads: Vec<BTreeSet<RelId>> = vec![BTreeSet::new(); m];
+        let (mut rules, mut rule_reads): (Vec<Vec<super::RuleId>>, Vec<Vec<RelId>>) = (vec![Vec::new(); n], vec![Vec::new(); n]);
+        for r in v.rules() {
+            let h = r.head().rel();
+            rules[h.index()].push(r.id());
+            rule_reads[h.index()].extend(r.reads().map(|a| a.rel()));
+            if comp[h.index()] != NONE {
+                reads[comp[h.index()]].extend(r.reads().map(|a| a.rel()));
+            }
+        }
+        for nat in about.natives.iter() {
+            if comp[nat.rel.index()] != NONE {
+                reads[comp[nat.rel.index()]].extend(nat.reads.iter().copied());
+            }
+        }
+        let reads: Vec<Vec<RelId>> = reads.into_iter().map(|r| r.into_iter().collect()).collect();
+        let mut readers: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); m];
+        for (c, rs) in reads.iter().enumerate() {
+            for r in rs {
+                let d = comp[r.index()];
+                if d != NONE && d != c {
+                    readers[d].insert(c);
+                }
+            }
+        }
+        let outputs: BTreeSet<RelId> = v.outputs().filter_map(|a| v.rel_of(a)).collect();
+        let leaves_vec: Vec<bool> = (0..n as u32).map(|r| outputs.contains(&RelId(r)) || leaves(RelId(r))).collect();
+        let leaving: Vec<bool> = comps.iter().map(|c| c.iter().any(|r| leaves_vec[r.index()])).collect();
+        let readers: Vec<Vec<usize>> = readers.into_iter().map(|r| r.into_iter().collect()).collect();
+        let mut live = vec![false; m];
+        for c in (0..m).rev() {
+            live[c] = leaving[c] || readers[c].iter().any(|&r| live[r]);
+        }
+        let names: Vec<String> = (0..n as u32).map(|r| v.rel_name(RelId(r)).to_owned()).collect();
+        let mut g = Graph {
+            comp,
+            comps,
+            readers,
+            reads,
+            leaving,
+            leaves: leaves_vec,
+            live,
+            module: vec![None; n],
+            rule_texts: vec![Vec::new(); n],
+            contents: vec![0u64; n],
+            rules,
+            rule_reads,
+            names,
+        };
+        let mut cone = g.cone_of(exits)?;
+        // Transitive backward closure of cone.relations ∪ cone.inputs (and their SCC peers in `s.sccs`).
+        let mut needed = vec![false; n];
+        let mut scc_of = vec![NONE; n];
+        for (i, c) in s.sccs.iter().enumerate() {
+            for r in c {
+                scc_of[r.index()] = i;
+            }
+        }
+        let mut stack: Vec<RelId> = Vec::with_capacity(cone.relations.len() + cone.inputs.len());
+        for &r in cone.relations.iter().chain(&cone.inputs) {
+            if !needed[r.index()] {
+                needed[r.index()] = true;
+                stack.push(r);
+            }
+        }
+        while let Some(r) = stack.pop() {
+            let sc = scc_of[r.index()];
+            if sc != NONE {
+                for &peer in &s.sccs[sc] {
+                    if !needed[peer.index()] {
+                        needed[peer.index()] = true;
+                        stack.push(peer);
+                    }
+                }
+            }
+            for &dep in &g.rule_reads[r.index()] {
+                if !needed[dep.index()] {
+                    needed[dep.index()] = true;
+                    stack.push(dep);
+                }
+            }
+        }
+        for r in v.rules() {
+            let h = r.head().rel();
+            if needed[h.index()] {
+                g.rule_texts[h.index()].push(canonical(&v.show_rule(r)));
+            }
+        }
+        for (i, t) in g.rule_texts.iter_mut().enumerate() {
+            if needed[i] {
+                t.sort_unstable();
+                t.dedup();
+            }
+        }
+        let all: Vec<Vec<RelId>> = s.sccs.iter().map(|c| c.iter().copied().collect()).collect();
+        g.contents = content_digests(v, about, &all, &g.rule_texts, &copies(v), named, Some(&needed));
+        cone.key = g.key(&cone.relations);
+        Some((g, cone))
+    }
+
     /// `taking_named`, over `v`'s strata `s`.
     fn over(v: &Version, about: &About, s: &super::analyses::Strata, leaves: &dyn Fn(RelId) -> bool, module_of: &dyn Fn(&str) -> Option<usize>, taken: &dyn Fn(RelId) -> bool, named: &dyn Fn(&str) -> bool) -> Graph {
         let n = v.rel_end() as usize;
@@ -162,7 +283,7 @@ impl Graph {
         // Digests over the whole program's components, whatever is taken: an exit another executor makes is digested
         // after what it reads, as in any other program.
         let all: Vec<Vec<RelId>> = s.sccs.iter().map(|c| c.iter().copied().collect()).collect();
-        let contents = content_digests(v, &all, &rule_texts, &copies(v), named);
+        let contents = content_digests(v, about, &all, &rule_texts, &copies(v), named, None);
         let reads: Vec<Vec<RelId>> = reads.into_iter().map(|r| r.into_iter().collect()).collect();
         let mut readers: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); m];
         for (c, rs) in reads.iter().enumerate() {
@@ -567,9 +688,20 @@ pub fn table(g: &Graph, cones: &Cones) -> String {
 /// (`$d < 1610612736`, `$n < 6917529027641081856`; `profile::dropped`'s `engine_test`) dropped, and the body's
 /// literals sorted: the rule as written, whatever passes ordered or guarded it in a program.
 /// Each relation's content digest (`Graph::digest`), components in dependency order: a rule's text with its head's
-/// name as `rr_self` and each read of a derived relation outside the head's component as `rr_d` and that relation's
-/// digest, canonical again (`canonical`) under those names.
-fn content_digests(v: &Version, comps: &[Vec<RelId>], rule_texts: &[Vec<String>], copies: &std::collections::HashMap<String, u64>, named: &dyn Fn(&str) -> bool) -> Vec<u64> {
+/// name as `rr_self`, each `nearest(..., ks)` kind set replaced by its kinds' content digest (so program-local
+/// `ksNN` numbering never perturbs a relation's digest), compiler-synthesized demand/context guards
+/// (`rr_demand_agg_*`, `rr_h_ctx_*`) over head-bound variables dropped from `rr_h_agg_*` bodies (so demand-lowering
+/// rewrites never break cones), and each read of a derived relation outside the head's component as `rr_d` and that
+/// relation's digest, canonical again (`canonical`) under those names.
+fn content_digests(
+    v: &Version,
+    about: &About,
+    comps: &[Vec<RelId>],
+    rule_texts: &[Vec<String>],
+    copies: &std::collections::HashMap<String, u64>,
+    named: &dyn Fn(&str) -> bool,
+    needed: Option<&[bool]>,
+) -> Vec<u64> {
     use sha2::Digest as _;
     let n = rule_texts.len();
     let mut comp = vec![NONE; n];
@@ -578,6 +710,25 @@ fn content_digests(v: &Version, comps: &[Vec<RelId>], rule_texts: &[Vec<String>]
             comp[r.index()] = i;
         }
     }
+    let ks_digests: std::collections::HashMap<&str, String> = about
+        .kindsets
+        .iter()
+        .map(|k| {
+            let name = v.text(k.0);
+            let mut kinds: Vec<&str> = k.1.as_slice().iter().map(|&a| v.text(a)).collect();
+            kinds.sort_unstable();
+            kinds.dedup();
+            let mut h = sha2::Sha256::new();
+            h.update(b"kindset\0");
+            for kind in kinds {
+                h.update(kind.as_bytes());
+                h.update([0]);
+            }
+            let d: [u8; 32] = h.finalize().into();
+            let w = u64::from_le_bytes(d[..8].try_into().unwrap_or_default());
+            (name, format!("ks_{w:016x}"))
+        })
+        .collect();
     let mut out = vec![0u64; n];
     let mut by_name: std::collections::HashMap<&str, RelId> = std::collections::HashMap::new();
     for r in 0..n as u32 {
@@ -589,33 +740,41 @@ fn content_digests(v: &Version, comps: &[Vec<RelId>], rule_texts: &[Vec<String>]
     let mut first: Vec<RelId> = (0..n as u32).map(RelId).filter(|r| !placed.contains(r)).collect();
     first.append(&mut order);
     for r in first {
-        let plain = copied(v.rel_name(r));
+        if needed.is_some_and(|need| !need[r.index()]) {
+            continue;
+        }
+        let rname = v.rel_name(r);
+        let plain = copied(rname);
         if named(plain) {
             let d: [u8; 32] = sha2::Sha256::new().chain_update(b"input\0").chain_update(plain.as_bytes()).finalize().into();
             out[r.index()] = u64::from_le_bytes(d[..8].try_into().unwrap_or_default());
             continue;
         }
-        if let Some(d) = copies.get(v.rel_name(r)) {
+        if let Some(d) = copies.get(rname) {
             // A stage's copy is the relation it copies.
             out[r.index()] = *d;
             continue;
         }
         let mine = comp[r.index()];
+        let is_agg = rname.starts_with("rr_h_agg_");
         let mut h = sha2::Sha256::new();
         if rule_texts[r.index()].is_empty() {
-            // A base relation: its name is its content (a stage's copy by the relation's name, `staged_…__NAME`).
-            h.update(unstaged(v.rel_name(r)).as_bytes());
+            // A base relation: its name is its content (a stage's copy by the relation's name, `staged_…__NAME`,
+            // and a transduced kind-set base `rr_{near_child,nearest,inside,has}_<ks>` by its kind-set digest).
+            h.update(canonical_base_name(rname, &ks_digests).as_bytes());
         }
         let mut texts: Vec<String> = rule_texts[r.index()]
             .iter()
             .map(|t| {
-                rename_atoms(t, &|name, head| {
+                let t = canonicalize_rule_body(t, &ks_digests, is_agg);
+                rename_atoms(&t, &|name, head| {
                     if head {
                         return Some("rr_self".to_owned());
                     }
                     let x = *by_name.get(name)?;
                     if rule_texts[x.index()].is_empty() && !copies.contains_key(name) && !named(copied(name)) {
-                        return (unstaged(name) != name).then(|| unstaged(name));
+                        let c = canonical_base_name(name, &ks_digests);
+                        return (c != name).then_some(c);
                     }
                     (mine == NONE || comp[x.index()] != mine).then(|| format!("rr_d{:016x}", out[x.index()]))
                 })
@@ -635,6 +794,110 @@ fn content_digests(v: &Version, comps: &[Vec<RelId>], rule_texts: &[Vec<String>]
     out
 }
 
+/// Split a rule body into its top-level comma-separated literals.
+fn split_body_lits(body: &str) -> Vec<&str> {
+    let mut lits: Vec<&str> = Vec::new();
+    let (mut depth, mut quoted, mut start) = (0i32, false, 0usize);
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if quoted => i += 1,
+            b'"' => quoted = !quoted,
+            b'(' | b'[' | b'{' if !quoted => depth += 1,
+            b')' | b']' | b'}' if !quoted => depth -= 1,
+            b',' if !quoted && depth == 0 => {
+                lits.push(body[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    lits.push(body[start..].trim());
+    lits
+}
+
+/// Extract `$var` variable names from a rule fragment (outside string literals).
+fn dollar_vars(s: &str) -> BTreeSet<&str> {
+    let mut out = BTreeSet::new();
+    let bytes = s.as_bytes();
+    let (mut i, mut quoted) = (0usize, false);
+    while i < bytes.len() {
+        if quoted {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                quoted = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            quoted = true;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'$' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if i > start + 1 {
+                out.insert(&s[start..i]);
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Whether `lit` is a compiler-synthesized positive demand/context guard (`rr_demand_agg_*` or `rr_h_ctx_*`) whose
+/// arguments are all variables already bound in `head_vars`.
+fn is_agg_guard_lit(lit: &str, head_vars: &BTreeSet<&str>) -> bool {
+    let Some(open) = lit.find('(') else { return false };
+    let name = &lit[..open];
+    if !(name.starts_with("rr_demand_agg_") || name.starts_with("rr_h_ctx_")) || !lit.ends_with(')') {
+        return false;
+    }
+    let inner = &lit[open + 1..lit.len() - 1];
+    let args: Vec<&str> = inner.split(',').map(str::trim).collect();
+    !args.is_empty() && args.iter().all(|a| a.starts_with('$') && head_vars.contains(a))
+}
+
+/// Replace `nearest($n, $a, ks)` kind-set names by their content digests and (for `rr_h_agg_*` rules) strip
+/// head-bound compiler demand/context guards (`rr_demand_agg_*`, `rr_h_ctx_*`).
+fn canonicalize_rule_body(rule: &str, ks_digests: &std::collections::HashMap<&str, String>, strip_agg_guards: bool) -> String {
+    let Some((head, body)) = rule.split_once(" :- ") else { return rule.to_owned() };
+    let head_vars = if strip_agg_guards { dollar_vars(head) } else { BTreeSet::new() };
+    let mut kept: Vec<String> = Vec::new();
+    for lit in split_body_lits(body) {
+        if lit.is_empty() {
+            continue;
+        }
+        if strip_agg_guards && is_agg_guard_lit(lit, &head_vars) {
+            continue;
+        }
+        if let Some(inner) = lit.strip_prefix("nearest(").and_then(|s| s.strip_suffix(')')) {
+            let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+            if parts.len() == 3
+                && let Some(canon) = ks_digests.get(parts[2])
+            {
+                kept.push(format!("nearest({}, {}, {canon})", parts[0], parts[1]));
+                continue;
+            }
+        }
+        kept.push(lit.to_owned());
+    }
+    kept.sort_unstable();
+    kept.dedup();
+    format!("{head} :- {}", kept.join(", "))
+}
+
 /// The setting that names a stage's copy of a relation (`staged_<hash>__NAME`, an input of the program reading it) and
 /// that relation's digest in the program the stage was cut from (`Graph::digest`), as `COPY DIGEST` in hex: the copy is
 /// digested as the relation it copies, and so is each of its readers whatever stage made it (decision 0766).
@@ -652,6 +915,20 @@ fn copied(name: &str) -> &str {
         Some((h, rest)) if h.bytes().all(|b| b.is_ascii_hexdigit()) => rest,
         _ => name,
     }
+}
+
+/// Canonicalize a base relation's name: strip stage-hash prefix and replace any transduced kind-set suffix
+/// (`rr_{near_child,nearest,inside,has}_<ks>`) with the kind set's content digest.
+fn canonical_base_name(name: &str, ks_digests: &std::collections::HashMap<&str, String>) -> String {
+    let u = unstaged(name);
+    for prefix in ["rr_near_child_", "rr_nearest_", "rr_inside_", "rr_has_"] {
+        if let Some(rest) = u.strip_prefix(prefix)
+            && let Some(canon) = ks_digests.get(rest)
+        {
+            return format!("{prefix}{canon}");
+        }
+    }
+    u
 }
 
 /// A stage's copy's name (`staged_<hash>__NAME`) without the stage's hash, which differs from program to program:
@@ -713,31 +990,14 @@ fn rename_atoms(rule: &str, to: &dyn Fn(&str, bool) -> Option<String>) -> String
 
 pub fn canonical(rule: &str) -> String {
     let Some((head, body)) = rule.split_once(" :- ") else { return rule.to_owned() };
-    let mut lits: Vec<&str> = Vec::new();
-    let (mut depth, mut quoted, mut start) = (0i32, false, 0usize);
-    let bytes = body.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if quoted => i += 1,
-            b'"' => quoted = !quoted,
-            b'(' | b'[' | b'{' if !quoted => depth += 1,
-            b')' | b']' | b'}' if !quoted => depth -= 1,
-            b',' if !quoted && depth == 0 => {
-                lits.push(body[start..i].trim());
-                start = i + 1;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    lits.push(body[start..].trim());
+    let lits = split_body_lits(body);
     let engine_test = |l: &str| {
         let w: Vec<&str> = l.split_whitespace().collect();
         matches!(w.as_slice(), [v, "<", n] if (v.starts_with('$') || v.starts_with("@doc(")) && n.len() >= 9 && n.bytes().all(|b| b.is_ascii_digit()))
     };
     let mut kept: Vec<&str> = lits.into_iter().filter(|l| !l.is_empty() && !engine_test(l)).collect();
     kept.sort_unstable();
+    kept.dedup();
     format!("{head} :- {}", kept.join(", "))
 }
 

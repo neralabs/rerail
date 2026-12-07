@@ -1349,7 +1349,7 @@ impl<'a> P<'a> {
 
     fn parenthesized(&mut self, s: Slot) -> R<N> {
         let n = self.open_in(K::ParenthesizedExpression, s);
-        self.bump()?;
+        self.expect(T::LParen)?;
         let saved = self.asi;
         self.asi = false;
         self.expressions(EXPR)?;
@@ -1393,6 +1393,9 @@ impl<'a> P<'a> {
         self.after = 0;
         if self.ts {
             if self.peek() == T::Bang {
+                if self.peek_at(1).kind != T::Colon {
+                    return self.refuse();
+                }
                 self.tk(K::VariableDeclarator, K::TBang, f::NONE)?;
             }
             if self.peek() == T::Colon {
@@ -1530,6 +1533,9 @@ impl<'a> P<'a> {
             self.tk(K::ForInStatement, K::TFor, f::NONE)?;
             if is_await {
                 self.tk(K::ForInStatement, K::TAwait, f::NONE)?;
+            }
+            if self.peek() != T::LParen {
+                return self.refuse();
             }
             // The `(` is stored after `await`, or before a declaration's kind.
             let declares = self.is_word_at(1, w::VAR) || self.is_word_at(1, w::CONST) || (self.is_word_at(1, w::LET) && {
@@ -3041,7 +3047,21 @@ impl<'a> P<'a> {
             let n = self.open_in(K::UpdateExpression, s);
             let k = if t.kind == T::PlusPlus { K::TPlusPlus } else { K::TMinusMinus };
             self.leaf(k, f::OPERATOR, C_NONE)?;
-            self.unary(slot(f::ARGUMENT, Ctx::Expr), false)?;
+            if self.is_word(w::YIELD) {
+                if !self.yield_ends() {
+                    self.depth -= 1;
+                    return self.refuse();
+                }
+                self.yield_expression(slot(f::ARGUMENT, Ctx::Expr))?;
+            } else {
+                let arg = self.unary(slot(f::ARGUMENT, Ctx::Expr), false)?;
+                // `update_expression` is left-associative in tree-sitter-javascript (`--x--` is
+                // `(--x)--`); refuse stacked updates like `--x--` or `++--x` and fall back.
+                if arg.kind == K::UpdateExpression {
+                    self.depth -= 1;
+                    return self.refuse();
+                }
+            }
             self.close(n);
             self.depth -= 1;
             self.after = V_EXPR;
@@ -3512,6 +3532,7 @@ impl<'a> P<'a> {
                 // tree-sitter's lexer reads `using` as its declarations' keyword where one may
                 // start, and a name `using` can fail to parse: refused.
                 w::USING => self.refuse(),
+                w::INTERFACE if self.ts => self.refuse(),
                 _ => self.leaf_in(K::Identifier, s),
             },
             _ => self.refuse(),
@@ -4001,9 +4022,9 @@ impl<'a> P<'a> {
                     run = end;
                     continue;
                 }
-                // A reference tried and failed (`&` then a letter, a digit or `#`): the `&` is a
+                // A reference tried and failed (`&` then a letter or `#`): the `&` is a
                 // fragment of its own (`x&y`: `x`, `&`, `y`). A `&` no reference starts at is text.
-                if self.at(i + 1).is_ascii_alphanumeric() || self.at(i + 1) == b'#' {
+                if self.at(i + 1).is_ascii_alphabetic() || self.at(i + 1) == b'#' {
                     if run < i {
                         self.leaf_span(K::StringFragment, f::NONE, run as u32, i as u32);
                     }

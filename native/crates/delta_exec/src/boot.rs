@@ -454,7 +454,29 @@ impl Pins {
     /// between keeping one and letting the last go): `None` when none was kept. The atoms' block is the store's own,
     /// opened by its path: its count is the pins'.
     pub fn open(dir: &Directory) -> Result<Option<(BlockId, Pins)>, String> {
-        let word = |b: &[u8], i: usize| b.get(BODY_AT + 8 * i..BODY_AT + 8 * i + 8).map(|_| rerail_blocks::gens::word::<i64>(b, BODY_AT + 8 * i));
+        let word = |b: &[u8], i: usize| -> Option<i64> {
+            let at = i.checked_mul(8).and_then(|o| BODY_AT.checked_add(o))?;
+            let end = at.checked_add(8)?;
+            b.get(at..end)?;
+            Some(rerail_blocks::gens::word::<i64>(b, at))
+        };
+        let validate_counts = |b: &[u8]| -> Result<(usize, usize, u64), String> {
+            let atoms_count = word(b, 1).and_then(|v| u64::try_from(v).ok()).ok_or_else(|| "a kept pins block, bad atoms count".to_string())?;
+            let outs = word(b, 2).and_then(|v| usize::try_from(v).ok()).ok_or_else(|| "a kept pins block, bad outs count".to_string())?;
+            let asks = word(b, 3).and_then(|v| usize::try_from(v).ok()).ok_or_else(|| "a kept pins block, bad asks count".to_string())?;
+            let total_words = HEAD
+                .checked_add(outs)
+                .and_then(|x| x.checked_add(asks))
+                .ok_or_else(|| "a kept pins block, count overflow".to_string())?;
+            let end_byte = total_words
+                .checked_mul(8)
+                .and_then(|n| BODY_AT.checked_add(n))
+                .ok_or_else(|| "a kept pins block, byte overflow".to_string())?;
+            if end_byte > b.len() {
+                return Err("a kept pins block, short".to_string());
+            }
+            Ok((outs, asks, atoms_count))
+        };
         let mut best = None;
         // Kept state enters the engine as a load of its exact bytes (AD-003 A6): the run's answer a kept run left.
         for id in dir.unreferred() {
@@ -463,27 +485,38 @@ impl Pins {
             if word(b, 0) != Some(PINS_MAGIC) {
                 continue;
             }
-            let n = word(b, 2).unwrap_or(0) as usize + word(b, 3).unwrap_or(0) as usize;
-            if word(b, HEAD + n - 1).is_none() {
-                return Err("a kept pins block, short".to_string());
-            }
+            let _ = validate_counts(b)?;
             best = Some(id);
         }
         let Some(id) = best else { return Ok(None) };
         // Its words read where the block holds them.
         let l = dir.read("the run's pins", &[id])?;
         let b = l.block(0);
+        let (outs, asks, atoms_count) = validate_counts(b)?;
         let w = |i: usize| word(b, i).expect("a kept pins block's word");
-        let head = |x: i64| (x >= 0).then_some(BlockId(x as u32));
-        let (outs, asks) = (w(2) as usize, w(3) as usize);
+        let head = |x: i64| -> Result<Option<BlockId>, String> {
+            if x < 0 {
+                Ok(None)
+            } else {
+                u32::try_from(x).map(|id| Some(BlockId(id))).map_err(|_| format!("a kept pins block, bad block id {x}"))
+            }
+        };
+        let mut ask_vec = Vec::with_capacity(asks);
+        for i in HEAD..HEAD + asks {
+            ask_vec.push(head(w(i))?);
+        }
+        let mut out_vec = Vec::with_capacity(outs);
+        for i in HEAD + asks..HEAD + asks + outs {
+            out_vec.push(head(w(i))?);
+        }
         Ok(Some((id, Pins {
-            tape: head(w(4)),
-            world: [head(w(5)), head(w(6)), head(w(7))],
-            blobs: head(w(8)),
-            want: head(w(9)),
-            asks: (HEAD..HEAD + asks).map(|i| head(w(i))).collect(),
-            outs: (HEAD + asks..HEAD + asks + outs).map(|i| head(w(i))).collect(),
-            atoms: Global { block: BlockId(u32::MAX), count: w(1) as u64 },
+            tape: head(w(4))?,
+            world: [head(w(5))?, head(w(6))?, head(w(7))?],
+            blobs: head(w(8))?,
+            want: head(w(9))?,
+            asks: ask_vec,
+            outs: out_vec,
+            atoms: Global { block: BlockId(u32::MAX), count: atoms_count },
         })))
     }
 }
@@ -732,7 +765,7 @@ pub fn chain_versions() -> [String; 4] {
 }
 
 /// What a run of the boot chain must show (0736: Shape and Invariants, §3), whatever runs its launches: cold, ∅ → l0's
-/// 14 rules (L2); unchanged, every trace where it was, the cache unchanged, no read and no launch (L4); comments only,
+/// rules (L2); unchanged, every trace where it was, the cache unchanged, no read and no launch (L4); comments only,
 /// a new source and tape and the same program by value (what leaves a module is judged by value, L9); a rule added,
 /// by value exactly that rule's rows added and none gone; and every run's K-form the plain function's on the document
 /// set as the run left it (L1, L3).
@@ -745,7 +778,7 @@ pub fn check_boot_chain(runs: &[Ran], atoms: impl Fn(&str) -> Option<i64>) {
     }
     // Cold.
     assert!(cold.before.is_none() && !cold.doc.is_identity());
-    assert_eq!(cold.kform[0].len(), 14, "l0's 14 rules");
+    assert_eq!(cold.kform[0].len(), crate::L0_RULES, "l0's rules");
     // Unchanged: the identity everywhere.
     assert!(same.doc.is_identity());
     assert_eq!(same.before.as_ref(), Some(&same.after), "an unchanged run leaves every trace where it was");

@@ -9,7 +9,7 @@ use crate::rule::{self, Src, Step, compile};
 use crate::spec::{ArchivedJoinItem, ArchivedLine as Line, ArchivedStart as Start, Join, JoinSpec, Source, Spec};
 use crate::{CompPlan, Gate, HeadInfo, HeadRole, Lattice, OrderPlan, Request, RulePlan};
 
-use super::{ColumnSketch, Compiling, HeadAt, HeadOrder, Limits, PlanAt, ReadForm, WriterAt, analysed, chained, order_plan, plan_writes, read_at};
+use super::{ColumnSketch, Compiling, HeadAt, HeadOrder, Limits, PlanAt, ReadForm, WriterAt, analysed, chained, order_plan, order_plan_exec, plan_writes, read_at};
 
 /// A component's (or cone's) complete pre-ask plan, owning the plain data that `CompPlan<'_>` borrows.
 pub struct PlannedComp {
@@ -57,6 +57,27 @@ pub fn plan_component_with_roles<P: PlanAt + ?Sized>(
     at: &mut P,
     limits: Limits,
     roles: Option<&[HeadRole]>,
+) -> Result<PlannedComp, String> {
+    plan_component_inner(section, at, limits, roles, true)
+}
+
+/// Lean component/cone planner for executing `ClassExecutor` (`allow_generic = true`): skips `chained()` analysis,
+/// skips decoding `JoinSpec`s for heads with no intra-component reader, and skips unused `OrderPlan::reads`/`laid`.
+pub fn plan_component_exec<P: PlanAt + ?Sized>(
+    section: &Spec,
+    at: &mut P,
+    limits: Limits,
+    roles: Option<&[HeadRole]>,
+) -> Result<PlannedComp, String> {
+    plan_component_inner(section, at, limits, roles, false)
+}
+
+fn plan_component_inner<P: PlanAt + ?Sized>(
+    section: &Spec,
+    at: &mut P,
+    limits: Limits,
+    roles: Option<&[HeadRole]>,
+    need_chains: bool,
 ) -> Result<PlannedComp, String> {
     let spec = section.get();
     let name = spec.name.to_string();
@@ -225,14 +246,22 @@ pub fn plan_component_with_roles<P: PlanAt + ?Sized>(
         })?;
         let srcs = facts.srcs;
         let a = analysed(&compiled.steps, &compiled.out, &compiled.multi, &srcs, at);
-        let chain = chained(&a, &compiled.out, compiled.nslots, &srcs, at, limits);
-        let items: Vec<usize> = (0..archived.items.len())
-            .filter(|k| !compiled.dropped.contains(k) && !matches!(archived.items[*k], ArchivedJoinItem::Head(_)))
-            .collect();
-        let decoded = (items.len() == a.steps.len()).then(|| {
-            let spec = <JoinSpec as rerail_section::Decode>::decode(archived, &rerail_section::Names::NONE);
-            (spec, items)
-        });
+        let chain = if need_chains {
+            chained(&a, &compiled.out, compiled.nslots, &srcs, at, limits)
+        } else {
+            Err(rule::Refused { at: None, why: "skipped for generic exec" })
+        };
+        let decoded = if need_chains {
+            let items: Vec<usize> = (0..archived.items.len())
+                .filter(|k| !compiled.dropped.contains(k) && !matches!(archived.items[*k], ArchivedJoinItem::Head(_)))
+                .collect();
+            (items.len() == a.steps.len()).then(|| {
+                let spec = <JoinSpec as rerail_section::Decode>::decode(archived, &rerail_section::Names::NONE);
+                (spec, items)
+            })
+        } else {
+            None
+        };
         let rows = est.last().copied().filter(|r| r.is_finite()).unwrap_or(1.0).max(1.0);
         Ok(RawWriter { head, delta, is_whole, rule, rows, compiled, srcs, analysed: a, chain, decoded })
     };
@@ -288,6 +317,9 @@ pub fn plan_component_with_roles<P: PlanAt + ?Sized>(
                     continue;
                 }
                 let Some(src) = w.srcs.get(*n).and_then(Option::as_ref) else { continue };
+                if at.view(src).is_some() {
+                    continue;
+                }
                 let col = keys[0].0;
                 let then = w.analysed.ordered.iter().find(|&&(s, _)| s == k).map(|&(_, c)| c);
                 if then.is_some() {
@@ -302,6 +334,42 @@ pub fn plan_component_with_roles<P: PlanAt + ?Sized>(
         }
     }
 
+    // Detect which heads are actually read inside this component/cone.
+    let mut head_is_read = vec![false; heads.len()];
+    let mut any_head_read = false;
+    for w in &raw {
+        for st in &w.analysed.steps {
+            let r_opt = match st {
+                Step::Atom { src: Src::Full(r) | Src::Delta(r) | Src::FullMulti(r, _), .. }
+                | Step::Scalar { src: Src::Full(r) | Src::Delta(r) | Src::FullMulti(r, _), .. }
+                | Step::StrJoin { src: Src::Full(r) | Src::Delta(r) | Src::FullMulti(r, _), .. } => Some(*r),
+                _ => None,
+            };
+            if let Some(r) = r_opt
+                && r < head_is_read.len()
+            {
+                head_is_read[r] = true;
+                any_head_read = true;
+            }
+        }
+    }
+    // In lean exec mode (`!need_chains`), decode `JoinSpec` only for writers of heads that are read intra-component
+    // (needed by `orders::plan` to choose optimal `first_orders` for cone/recursive heads, skipped for exit-only heads).
+    if !need_chains && any_head_read {
+        for w in &mut raw {
+            if head_is_read.get(w.head).copied().unwrap_or(false) {
+                let archived = &*rules[w.rule];
+                let items: Vec<usize> = (0..archived.items.len())
+                    .filter(|k| !w.compiled.dropped.contains(k) && !matches!(archived.items[*k], ArchivedJoinItem::Head(_)))
+                    .collect();
+                w.decoded = (items.len() == w.analysed.steps.len()).then(|| {
+                    let spec = <JoinSpec as rerail_section::Decode>::decode(archived, &rerail_section::Names::NONE);
+                    (spec, items)
+                });
+            }
+        }
+    }
+
     // Build `WriterAt`s and compute the component's `OrderPlan`.
     let writers: Vec<WriterAt<'_>> = raw.iter().map(|w| WriterAt {
         plan: w.decoded.as_ref().map(|(spec, items)| JoinPlan { spec, pre: &[], skip: None, items }),
@@ -310,7 +378,11 @@ pub fn plan_component_with_roles<P: PlanAt + ?Sized>(
         analysed: &w.analysed,
         srcs: &w.srcs,
     }).collect();
-    let (orders, priced) = order_plan(at, &head_ats, &writers, writes);
+    let (orders, priced) = if need_chains {
+        order_plan(at, &head_ats, &writers, writes)
+    } else {
+        order_plan_exec(at, &head_ats, &writers, writes, any_head_read)
+    };
 
     // Per-head reachability to itself (`recursive`).
     let nheads = heads.len();

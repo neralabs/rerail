@@ -141,6 +141,8 @@ struct P<'a> {
     depth: u32,
     /// The text to be lexed again: the parse stops (`Relex`).
     relex: Option<Relex>,
+    /// Set when refusing a valid construct whose trailing NEWLINE must not be joined.
+    no_join: bool,
     /// The line ends joined, in order.
     joins: &'a [u32],
     /// The parse's budget, read as tokens are taken.
@@ -198,6 +200,7 @@ fn parse_from_guarded<Out>(src: &[u8], lexed: &Lexed, joins: &[u32], start: Star
                 last_end: 0,
                 depth: 0,
                 relex: None,
+                no_join: false,
                 joins,
                 guard,
             };
@@ -472,6 +475,9 @@ impl<'a> P<'a> {
     /// A statement failed at the next token: the line end to join there, if any.
     #[cold]
     fn joinable(&self) -> Option<Relex> {
+        if self.no_join {
+            return None;
+        }
         let t = self.tok();
         let dedent = self.toks.get(self.i + 1).is_some_and(|n| n.kind == T::Dedent);
         (t.kind == T::Newline && !dedent).then_some(Relex::Join(t.start))
@@ -838,12 +844,15 @@ impl<'a> P<'a> {
             return Ok(());
         }
         let first = self.list_element(EXPR, false)?;
+        let mut has_splat = first.kind == K::ListSplat;
         let mut count = 1;
         let mut trailing = Option::None;
         while self.peek() == T::Comma {
             let comma = self.bump();
             if can_start_expr(self.peek()) && self.peek() != T::Yield {
-                self.list_element(EXPR, true)?;
+                if self.list_element(EXPR, true)?.kind == K::ListSplat {
+                    has_splat = true;
+                }
                 count += 1;
             } else {
                 trailing = Some(comma);
@@ -894,7 +903,8 @@ impl<'a> P<'a> {
             }
             _ => {
                 if let Some(comma) = trailing {
-                    if first.kind == K::ListSplat {
+                    if has_splat || (self.peek() == T::Newline && !matches!(self.peek_at(1), T::Eof | T::Dedent)) {
+                        self.no_join = true;
                         return self.refuse();
                     }
                     self.leaf_of(comma, K::TComma);
@@ -912,9 +922,9 @@ impl<'a> P<'a> {
         }
         let from = self.i;
         let e = self.exprs(slot(field, Ctx::Expr))?;
-        if e.kind == K::ExpressionList && self.splat_in_collection(from) {
-            // `a, b = [], [c, *d]`: tree-sitter's parse of the list as a `pattern_list` lives on,
-            // and is taken where a statement follows; refused.
+        if e.kind == K::ListSplat || (e.kind == K::ExpressionList && self.splat_in_collection(from)) {
+            // `x = *e` (bare splat RHS) or `a, b = [], [c, *d]`: refuse for exact parity.
+            self.no_join = true;
             return self.refuse();
         }
         let t = self.peek();
@@ -1278,6 +1288,12 @@ impl<'a> P<'a> {
         self.close(p);
         if self.peek() == T::Arrow {
             self.bump();
+            if self.peek() == T::Newline {
+                // `def f() ->\n    x: T`: a missing return type before newline must not join the
+                // next statement's line into the function header.
+                self.no_join = true;
+                return self.refuse();
+            }
             self.ty(f::RETURN_TYPE)?;
         }
         self.colon_suite(f::BODY)?;
@@ -2038,7 +2054,26 @@ impl<'a> P<'a> {
                 self.close(n);
                 Ok(n)
             }
-            T::Name if self.is_soft(0, soft::AWAIT) && matches!(self.peek_at(1), T::Name | T::Int | T::Float | T::StrStart | T::LParen | T::LBracket | T::LBrace | T::True | T::False | T::None | T::Ellipsis) => {
+            T::Name
+                if self.is_soft(0, soft::AWAIT)
+                    && matches!(
+                        self.peek_at(1),
+                        T::Name
+                            | T::Int
+                            | T::Float
+                            | T::StrStart
+                            | T::LParen
+                            | T::LBracket
+                            | T::LBrace
+                            | T::True
+                            | T::False
+                            | T::None
+                            | T::Ellipsis
+                            | T::Plus
+                            | T::Minus
+                            | T::Tilde
+                    ) =>
+            {
                 let n = self.open_in(K::Await, s);
                 self.bump();
                 self.binary(slot(f::NONE, Ctx::Primary), 21)?;

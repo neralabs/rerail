@@ -1,7 +1,17 @@
 //! L1's reading of a K0 tape into K-form rows (decision 0736; Bootstrap from one tape, §4): one fixed walk of a
 //! `.rerail` tape, with no lowering. It reads the kernel subset (K0): clauses of one head; bodies of atoms, negated
-//! atoms and comparisons, in the order written; arguments that are variables, strings, numbers or `_`; facts. It
-//! refuses anything else, naming the node, the first by node order. K0 has no arithmetic.
+//! atoms and comparisons, in the order written; a function's call, `v = @f(a, …)` or `v = a + b` (step kind `fn`, the
+//! *Incremental Primitives* page §9); an aggregate compared by `=`, `v = count : { … }` or `min x : { … } = v` (step
+//! kind `agg`, named by its operator, `count` where it is implied; its value argument 0, `v` argument −1; its body's
+//! literals steps of the same rule keyed under it, `(k, 0)`, `(k, 1)`, …: the page's §11); arguments that are
+//! variables, strings, numbers or `_`; facts; and join
+//! shape hints (`.shape B after A`, `.shape B bound x, …`, decision 0137), each `k_shape` rows of the rule above it. It
+//! refuses anything else, naming the node, the first by node order. K0 computes nothing: a call is read as a step
+//! of its function, which the executor runs.
+//!
+//! A hint's rule is the clause above it, past the hints between: a walk back over the statements before it. The rules
+//! of `bootstrap-l0.rerail` do not read hints (without arithmetic they cannot say "the statement before"); l0 has none,
+//! so P2 still reads P2.
 //!
 //! Its symbols are read, never made: a leaf's text and a string's value from the document's symbols block (`intern`'s
 //! node → symbol facts), and the names it compares (fields, K-form's step kinds) found in the atoms block.
@@ -34,7 +44,7 @@ use rerail_rr_syntax::tape::{FIELD_NAMES, Kind};
 pub type Refusal = (usize, &'static str);
 
 /// Why a document is not K0, by the code control holds (`REFUSED_WHY`).
-pub const WHY: [&str; 14] = [
+pub const WHY: [&str; 23] = [
     "a string that does not unescape",
     "a number past an i64",
     "an argument that is no variable, string, number or `_` (not K0)",
@@ -49,6 +59,15 @@ pub const WHY: [&str; 14] = [
     "a comparison with no operator",
     "a comparison with a side missing",
     "a literal that is no atom, negated atom or comparison (not K0)",
+    "a `.shape` that follows no rule",
+    "a `.shape` that is not `B after A` or `B bound x, …`",
+    "a function's call with no name",
+    "an operation with no operator",
+    "an operation with a side missing",
+    "an aggregate inside an aggregate's body (not K0)",
+    "an aggregate compared by other than `=` (not K0)",
+    "an aggregate's `by` or `sep` (not K0)",
+    "an aggregate with no body",
 ];
 
 /// The document's statements, the pass's items, in node order.
@@ -56,7 +75,7 @@ pub fn statements<'r>(t: &'r Reads<'_>) -> impl Iterator<Item = usize> + 'r {
     t.children(0).filter(|&c| t.counted(c))
 }
 
-/// Walks document `d`'s tape, giving each K-form row to `put` with its relation's place in K-form's eight (`k_order`
+/// Walks document `d`'s tape, giving each K-form row to `put` with its relation's place in K-form's nine (`k_order`
 /// is not the pass's: a module's stratum is its file's place in the bootstrap, `boot(path, k)`). Every step is at key
 /// `(k, -1)`, and the head at `(-1, -1)`. The pass's twin walks it a statement at a time (`statement`).
 pub fn walk(t: &Reads<'_>, d: i64, syms: &[u8], atoms: &[u8], put: &mut dyn FnMut(usize, &[i64])) -> Result<(), Refusal> {
@@ -72,7 +91,10 @@ pub fn statement(t: &Reads<'_>, d: i64, syms: &[u8], atoms: &[u8], c: usize, put
         t.children(p).find(|&c| t.node(c).1 == f)
     };
     let text = |n: usize| i64::from(syms::text(syms, n));
-    let (atom, not, cmp) = (name("atom"), name("not"), name("cmp"));
+    let (atom, not, cmp, fun, agg) = (name("atom"), name("not"), name("cmp"), name("fn"), name("agg"));
+    // An aggregate's operator, `count` where it is implied (no operator node): the language's name for its token.
+    let count = name("count");
+    let (shape, after, bound) = (name("shape"), name("after"), name("bound"));
     // A term: what it is, by its node.
     let term = |n: usize, put: &mut dyn FnMut(usize, &[i64])| -> Result<(), Refusal> {
         let (k, _, _) = t.node(n);
@@ -93,16 +115,39 @@ pub fn statement(t: &Reads<'_>, d: i64, syms: &[u8], atoms: &[u8], c: usize, put
         }
         Ok(())
     };
-    // An argument list's arguments, as step `k`'s of clause `c`.
-    let args = |c: usize, k: i64, list: usize, put: &mut dyn FnMut(usize, &[i64])| -> Result<(), Refusal> {
+    // An argument list's arguments, as step `(k, j)`'s of clause `c`.
+    let args = |c: usize, k: i64, j: i64, list: usize, put: &mut dyn FnMut(usize, &[i64])| -> Result<(), Refusal> {
         for (i, a) in t.children(list).filter(|&a| t.counted(a)).enumerate() {
-            put(2, &[d, c as i64, k, -1, i as i64, a as i64]);
+            put(2, &[d, c as i64, k, j, i as i64, a as i64]);
             term(a, put)?;
         }
         Ok(())
     };
     let relation = |n: usize| -> Result<i64, Refusal> { Ok(text(field(n, "relation").ok_or((n, "no relation"))?)) };
     let head = field_id("head");
+    let is_shape = |s: usize| t.node(s).0 == Kind::Setting as u16 && shape != 0 && field(s, "name").is_some_and(|n| text(n) == shape);
+    if is_shape(c) {
+        // The rule above: the clause before it, past the hints between.
+        let above = statements(t).take_while(|&s| s != c).filter(|&s| !is_shape(s)).last().filter(|&s| t.node(s).0 == Kind::Clause as u16);
+        let h = above.and_then(|a| field(a, "head")).ok_or((c, "a `.shape` that follows no rule"))?;
+        let rel = relation(h)?;
+        // Its words: the relation held back, `after` or `bound`, and the names it waits on.
+        let argument = field_id("argument");
+        let words = || t.children(c).filter(move |&x| t.counted(x) && t.node(x).1 == argument);
+        let bad = (c, "a `.shape` that is not `B after A` or `B bound x, …`");
+        let nw = words().count();
+        if words().any(|w| t.node(w).0 != Kind::Identifier as u16) {
+            return Err(bad);
+        }
+        let (lit, wait) = (words().next().map_or(0, text), words().nth(1).map_or(0, text));
+        if nw < 3 || !(wait == after && after != 0 && nw == 3 || wait == bound && bound != 0) {
+            return Err(bad);
+        }
+        for w in words().skip(2) {
+            put(8, &[d, rel, lit, wait, text(w), c as i64]);
+        }
+        return Ok(());
+    }
     {
         if t.node(c).0 != Kind::Clause as u16 {
             return Err((c, "a statement that is no clause (not K0)"));
@@ -119,39 +164,100 @@ pub fn statement(t: &Reads<'_>, d: i64, syms: &[u8], atoms: &[u8], c: usize, put
         }
         put(0, &[d, c as i64, relation(h)?]);
         if let Some(list) = field(h, "arguments") {
-            args(c, -1, list, put)?;
+            args(c, -1, -1, list, put)?;
         }
         let Some(b) = field(c, "body") else { return Ok(()) };
         if t.node(b).0 != Kind::Conjunction as u16 {
             return Err((b, "a body that is no conjunction (not K0)"));
         }
-        for (i, l) in t.children(b).filter(|&l| t.counted(l)).enumerate() {
-            let i = i as i64;
+        // A literal of clause `c` at key `(k, j)`: an atom, a negated atom, a comparison or a function's call.
+        // An aggregate's is `Ok(Some(node))`, read by the caller (one level: its body's literals are keyed under it).
+        let literal = |l: usize, k: i64, j: i64, put: &mut dyn FnMut(usize, &[i64])| -> Result<Option<usize>, Refusal> {
             let lk = t.node(l).0;
             if lk == Kind::Atom as u16 {
-                put(1, &[d, c as i64, i, -1, atom, relation(l)?]);
+                put(1, &[d, c as i64, k, j, atom, relation(l)?]);
                 if let Some(list) = field(l, "arguments") {
-                    args(c, i, list, put)?;
+                    args(c, k, j, list, put)?;
                 }
             } else if lk == Kind::Negation as u16 {
                 let o = field(l, "operand").ok_or((l, "a negation of nothing"))?;
                 if t.node(o).0 != Kind::Atom as u16 {
                     return Err((o, "a negation of no atom (not K0)"));
                 }
-                put(1, &[d, c as i64, i, -1, not, relation(o)?]);
+                put(1, &[d, c as i64, k, j, not, relation(o)?]);
                 if let Some(list) = field(o, "arguments") {
-                    args(c, i, list, put)?;
+                    args(c, k, j, list, put)?;
                 }
             } else if lk == Kind::Comparison as u16 {
                 let op = field(l, "operator").ok_or((l, "a comparison with no operator"))?;
-                put(1, &[d, c as i64, i, -1, cmp, text(op)]);
-                for (j, side) in ["left", "right"].into_iter().enumerate() {
-                    let a = field(l, side).ok_or((l, "a comparison with a side missing"))?;
-                    put(2, &[d, c as i64, i, -1, j as i64, a as i64]);
+                let (left, right) = (field(l, "left"), field(l, "right"));
+                // An aggregate on either side: the caller's, compared by `=` alone.
+                let is_agg = |n: Option<usize>| n.filter(|&n| t.node(n).0 == Kind::Aggregate as u16);
+                if let Some(a) = is_agg(right).or(is_agg(left)) {
+                    return if text(op) == name("=") { Ok(Some(l)) } else { Err((a, "an aggregate compared by other than `=` (not K0)")) };
+                }
+                // `v = @f(a, …)` and `v = a + b`: a function's call (`fn`), named by the function or the operator, its
+                // arguments `0..` and its result `v` argument −1.
+                let call = right.filter(|&r| [Kind::FunctorCall as u16, Kind::BinaryExpression as u16].contains(&t.node(r).0));
+                if let Some(r) = call.filter(|_| text(op) == name("=")) {
+                    let v = left.ok_or((l, "a comparison with a side missing"))?;
+                    if t.node(r).0 == Kind::FunctorCall as u16 {
+                        put(1, &[d, c as i64, k, j, fun, text(field(r, "function").ok_or((r, "a function's call with no name"))?)]);
+                        if let Some(list) = field(r, "arguments") {
+                            args(c, k, j, list, put)?;
+                        }
+                    } else {
+                        put(1, &[d, c as i64, k, j, fun, text(field(r, "operator").ok_or((r, "an operation with no operator"))?)]);
+                        for (x, side) in ["left", "right"].into_iter().enumerate() {
+                            let a = field(r, side).ok_or((r, "an operation with a side missing"))?;
+                            put(2, &[d, c as i64, k, j, x as i64, a as i64]);
+                            term(a, put)?;
+                        }
+                    }
+                    put(2, &[d, c as i64, k, j, -1, v as i64]);
+                    term(v, put)?;
+                    return Ok(None);
+                }
+                put(1, &[d, c as i64, k, j, cmp, text(op)]);
+                for (x, side) in [left, right].into_iter().enumerate() {
+                    let a = side.ok_or((l, "a comparison with a side missing"))?;
+                    put(2, &[d, c as i64, k, j, x as i64, a as i64]);
                     term(a, put)?;
                 }
             } else {
                 return Err((l, "a literal that is no atom, negated atom or comparison (not K0)"));
+            }
+            Ok(None)
+        };
+        for (i, l) in t.children(b).filter(|&l| t.counted(l)).enumerate() {
+            let i = i as i64;
+            let Some(l) = literal(l, i, -1, put)? else { continue };
+            // `v = agg` or `agg = v`: the aggregate's step at `(i, -1)`, named by its operator (`count` where it is
+            // implied), its value argument 0 and `v` argument −1; its body's literals at `(i, 0..)`.
+            let (left, right) = (field(l, "left"), field(l, "right"));
+            let (a, v) = match right.filter(|&r| t.node(r).0 == Kind::Aggregate as u16) {
+                Some(r) => (r, left),
+                None => (left.expect("an aggregate's side"), right),
+            };
+            let v = v.ok_or((l, "a comparison with a side missing"))?;
+            if field(a, "key").is_some() || field(a, "separator").is_some() {
+                return Err((a, "an aggregate's `by` or `sep` (not K0)"));
+            }
+            put(1, &[d, c as i64, i, -1, agg, field(a, "operator").map_or(count, text)]);
+            if let Some(x) = field(a, "value") {
+                put(2, &[d, c as i64, i, -1, 0, x as i64]);
+                term(x, put)?;
+            }
+            put(2, &[d, c as i64, i, -1, -1, v as i64]);
+            term(v, put)?;
+            let ab = field(a, "body").ok_or((a, "an aggregate with no body"))?;
+            if t.node(ab).0 != Kind::Conjunction as u16 {
+                return Err((ab, "a body that is no conjunction (not K0)"));
+            }
+            for (j, bl) in t.children(ab).filter(|&x| t.counted(x)).enumerate() {
+                if literal(bl, i, j as i64, put)?.is_some() {
+                    return Err((bl, "an aggregate inside an aggregate's body (not K0)"));
+                }
             }
         }
     }
@@ -176,7 +282,7 @@ pub const ATOMS: usize = 1;
 pub const CONTROL: usize = 2;
 pub const GONE: usize = 3;
 pub const RUNS: usize = 4;
-pub const R: usize = 8;
+pub const R: usize = 9;
 /// L1's cache (read-write): each document's sizes, the rows it was given by relation (`cache::keep_sizes`).
 pub const CACHE: usize = RUNS + R;
 /// The `.rerail` language's table (read; `intern::write_language`): what a kernel reads a node's kind and field by.

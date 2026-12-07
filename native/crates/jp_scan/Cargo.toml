@@ -6,6 +6,7 @@ publish = false
 description = "A join class's scan, filter, map and pass parts (join class crates, step b): a relation's rows read where they lie, a chunk at a time."
 
 [features]
+# The tests' hooks of the crates below (scripts/check/check_dev_features.py).
 test-hooks = ["rerail-blocks/test-hooks", "rerail-join-site/test-hooks"]
 
 [dependencies]

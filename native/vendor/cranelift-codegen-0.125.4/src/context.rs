@@ -186,8 +186,18 @@ impl Context {
             self.egraph_pass(isa, ctrl_plane)?;
         }
 
-        // rerail's patch (decision 0755): 256-bit operations x64 has no lowering for, on their halves.
-        if isa.flags().wide_vectors() {
+        // rerail's patch (decision 0755): 512-bit and 256-bit operations x64 has no lowering for, on their halves.
+        if isa.flags().wide_vectors_512() {
+            let isa_flags = isa.isa_flags();
+            let has = |name: &str| isa_flags.iter().any(|v| v.name == name && v.as_bool() == Some(true));
+            let feats = crate::legalizer::split_wide::Avx512Features {
+                dq: has("has_avx512dq"),
+                bitalg: has("has_avx512bitalg"),
+                vpopcntdq: has("has_avx512vpopcntdq"),
+            };
+            crate::legalizer::split_wide::split_wide_512(&mut self.func, feats);
+        }
+        if isa.flags().wide_vectors() || isa.flags().wide_vectors_512() {
             crate::legalizer::split_wide::split_wide(&mut self.func);
         }
 

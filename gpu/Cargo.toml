@@ -7,6 +7,8 @@ description = "The GPU device layer (decision 0440): one interface over Metal (m
 
 [dependencies]
 libc = "0.2.189"
+# Machine-scoped compile mode (`CompileMode`, decision 0442).
+rerail-context = { path = "../native/crates/context" }
 # The device layer, below the preprocessor (re-exported).
 rerail-device = { path = "device" }
 # Kernels preprocessed in-process from UKL, with the UKL libraries carried in the binary (decision 0440 §4, §5).
@@ -21,6 +23,8 @@ rerail-uglycl = { path = "../native/crates/uglycl" }
 rerail-simd8 = { path = "../native/crates/simd8" }
 
 [dev-dependencies]
+# Test builds share the test thread's machine (`outside_a_run` -> `tests_object`, decision 0442).
+rerail-context = { path = "../native/crates/context", features = ["test-hooks"] }
 # The auxiliary index's builder is held to the crate's (`aux_index::build`), over its sample document (decision 0656).
 rerail-tape-format = { path = "../native/crates/tape_format", features = ["test-hooks"] }
 # A block's device buffer read and written in place by a kernel, on each backend (decision 0440 step B).

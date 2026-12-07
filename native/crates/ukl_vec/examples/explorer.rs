@@ -200,6 +200,12 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
                                 o.str("wasm_direct", &describe_wasm(&m));
                                 o.str("wasm_bin", &base64_encode(&m.bytes));
                                 o.num("wasm_bytes", m.bytes.len() as u64);
+                                // A7: Also emit Relaxed-SIMD binary so browsers supporting Relaxed SIMD
+                                // automatically run hardware `relaxed_madd`/`relaxed_laneselect`/`relaxed_min`/`max`.
+                                if let Ok(mr) = wasm::compile_with_options(&s, p.data(), 32, true) {
+                                    o.str("wasm_relaxed_bin", &base64_encode(&mr.bytes));
+                                    o.num("wasm_relaxed_bytes", mr.bytes.len() as u64);
+                                }
                             }
                             Err(e) => o.str("wasm_direct", &format!("refused: {}", e.0)),
                         }

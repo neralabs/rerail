@@ -667,7 +667,7 @@ impl<'a> P<'a> {
                         // The destination ends; a title may follow on the next line. The state
                         // before the break: where the definition ends if it does not.
                         if part == 3 {
-                            if depth > 0 {
+                            if angle || depth > 0 {
                                 return Ok(None);
                             }
                             self.flush_gap(K::LinkDestination);
@@ -685,7 +685,11 @@ impl<'a> P<'a> {
                     _ => fail!(),
                 },
                 Some(t) if t.tok == LINE_ENDING || t.tok == TOKEN_EOF => match part {
-                    3 if depth > 0 => return Ok(None),
+                    3 if angle || depth > 0 => return Ok(None),
+                    // `tree-sitter-markdown`'s grammar has no optional trailing whitespace before `_eof`,
+                    // and its scanner checks EOF before skipping `[ \t]*`, so trailing spaces before EOF
+                    // cannot close a `link_reference_definition`.
+                    4 | 6 if t.tok == TOKEN_EOF && self.at > 0 && matches!(self.byte(self.at - 1), b' ' | b'\t') => fail!(),
                     3 | 4 | 6 => end!(t),
                     _ => fail!(),
                 },
@@ -705,7 +709,7 @@ impl<'a> P<'a> {
                     part = 1;
                     continue;
                 }
-                1 if c == b'[' => {
+                1 if c == b'[' && lexed != Lexed::Word => {
                     self.gap.clear();
                     return Ok(None);
                 }
@@ -918,6 +922,9 @@ impl<'a> P<'a> {
             }
             self.at = end;
             self.last = end;
+            if self.at >= self.src.len() || matches!(self.byte(self.at), b'\n' | b'\r') {
+                return self.refuse();
+            }
             let (n, _) = self.paragraph()?;
             let close = self.blocks(Ctx::Container, n)?;
             return self.end_container(close);
@@ -1157,6 +1164,11 @@ impl<'a> P<'a> {
     /// An HTML block from its start: its lines, to its end condition, and its `_block_close`.
     fn html_block(&mut self, t: Tok) -> R<Option<Tok>> {
         let kind = t.tok;
+        if kind == HTML_BLOCK_4_START {
+            // `tree-sitter-md`'s `_html_block_4` has a GLR conflict on `>` between closing the
+            // block (`seq('>', _close_block)`) and staying in `_line`; refuse to tree-sitter.
+            return Err(Refusal::Parse(t.start as u32));
+        }
         self.open(K::HtmlBlock, 0, t.start);
         self.take(t);
         // Where an end condition has been met (`_close_block`): the rest are lines to the close.

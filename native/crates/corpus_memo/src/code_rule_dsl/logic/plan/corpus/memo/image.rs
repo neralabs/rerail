@@ -247,7 +247,13 @@ pub fn hold(entries: &[&SegmentBytes], atoms: &Atoms) -> StoreResult<usize> {
         }
         read += 1;
         if let Some(n) = syms.and_then(|c| c.first().copied()) {
-            strings.extend((0..n as u32).map(|i| image.string(i)));
+            let n = usize::try_from(n).map_err(|_| bad("negative symbol count"))?;
+            if n > image.strings() {
+                return Err(bad(format!("symbol count {n} exceeds strings {}", image.strings())));
+            }
+            for i in 0..n as u32 {
+                strings.push(image.checked_string(i).map_err(bad)?);
+            }
             continue;
         }
         // An entry written before `SYMS`: its symbol columns read.
@@ -267,7 +273,9 @@ pub fn hold(entries: &[&SegmentBytes], atoms: &Atoms) -> StoreResult<usize> {
         }
         wanted.sort_unstable();
         wanted.dedup();
-        strings.extend(wanted.iter().map(|&i| image.string(i)));
+        for &i in &wanted {
+            strings.push(image.checked_string(i).map_err(bad)?);
+        }
     }
     // The strings many entries share, once, by hash: no string sort.
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(strings.len());

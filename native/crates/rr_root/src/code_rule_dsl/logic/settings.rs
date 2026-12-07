@@ -56,12 +56,28 @@ pub fn program_texts_parsed(paths: &[&std::path::Path], given: Vec<Option<String
     let policy = |text: &str| text.lines().map(str::trim_start).any(|l| l.starts_with(".policy") || l.starts_with(".language"));
     let includes = |text: &str| text.lines().any(|l| l.trim_start().starts_with("#include"));
     // Each including file's canonical path, found once: its seed's, and the text's below (a walk of the path each).
-    let mut seeds = Vec::new();
-    for ((path, text), j) in paths.iter().zip(&texts).zip(&json) {
-        if includes(text) && !j {
-            seeds.push(phase0::Seed::File(dunce::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?));
-        }
-    }
+    let to_canon: Vec<&std::path::Path> = paths
+        .iter()
+        .zip(&texts)
+        .zip(&json)
+        .filter_map(|((path, text), j)| (includes(text) && !*j).then_some(*path))
+        .collect();
+    let seeds: Vec<phase0::Seed> = if to_canon.len() > 16 {
+        use crate::code_rule_dsl::logic::profile::CarriedExt;
+        use rayon::prelude::*;
+        crate::code_rule_dsl::logic::profile::on_cores(|| {
+            to_canon
+                .par_iter()
+                .carried()
+                .map(|path| dunce::canonicalize(path).map(phase0::Seed::File).map_err(|e| format!("{}: {e}", path.display())))
+                .collect::<Result<Vec<_>, String>>()
+        })?
+    } else {
+        to_canon
+            .iter()
+            .map(|path| dunce::canonicalize(path).map(phase0::Seed::File).map_err(|e| format!("{}: {e}", path.display())))
+            .collect::<Result<Vec<_>, String>>()?
+    };
     let mut canonicals = seeds.iter().map(|s| match s {
         phase0::Seed::File(p) => p.clone(),
         phase0::Seed::Text { .. } => unreachable!("a file's seed"),
@@ -72,25 +88,63 @@ pub fn program_texts_parsed(paths: &[&std::path::Path], given: Vec<Option<String
     // The library and the phase programs' directories, found once for every text: each was a search for the checkout
     // (`source_tree::root`, 1.9 M instructions), 0.6 G of a 317-file pack's texts when asked per text.
     let dirs = phase0::Dirs::here();
-    let mut out = Vec::with_capacity(texts.len());
-    let mut parsed: Vec<Parsed> = Vec::with_capacity(texts.len());
+    let library_dir = dirs.as_ref().map(|d| d.lib.as_path());
+    struct WorkItem {
+        text: String,
+        j: bool,
+        graph: Option<std::sync::Arc<phase0::Graph>>,
+        canonical: Option<std::path::PathBuf>,
+    }
+    let mut items = Vec::with_capacity(texts.len());
     for ((_, text), j) in paths.iter().zip(texts).zip(json) {
         if j || !includes(&text) {
-            out.push(if policy(&text) && !includes(&text) { format!("#include \"core.rerail\"\n{text}") } else { text });
-            parsed.push(None);
-            continue;
+            items.push(WorkItem { text, j, graph: None, canonical: None });
+        } else {
+            let graph = graphs.next().expect("a graph per seed");
+            let canonical = canonicals.next().expect("a canonical path per seed");
+            items.push(WorkItem { text, j, graph: Some(graph), canonical: Some(canonical) });
         }
-        let graph = graphs.next().expect("a graph per seed");
+    }
+    let process = |item: WorkItem| -> Result<(String, Parsed, Option<(phase0::Seed, std::sync::Arc<phase0::Graph>)>), String> {
+        let WorkItem { text, j, graph, canonical } = item;
+        if j || graph.is_none() {
+            let own = if policy(&text) && !includes(&text) { format!("#include \"core.rerail\"\n{text}") } else { text };
+            return Ok((own, None, None));
+        }
+        let graph = graph.expect("graph");
+        let canonical = canonical.expect("canonical");
+        let library = library_dir.ok_or_else(|| "the rule library does not canonicalize".to_owned())?;
         // The program as modules (decision 0089): the library files it includes stay `#include`s, read once by a
         // run however many of its programs include them; a file beside it is named from the library, a module too
         // (`module_text`). A policy reads `core.rerail`.
-        let canonical = canonicals.next().expect("a canonical path per seed");
-        let library = dirs.as_ref().map(|d| d.lib.as_path()).ok_or_else(|| "the rule library does not canonicalize".to_owned())?;
         let own = module_text(&canonical, &text, &graph, library)?;
         let own = if policy(&text) && !includes(&own) { format!("#include \"core.rerail\"\n{own}") } else { own };
         // The text's own graph is the file's, cut to what the text includes: kept, so no second run derives it.
         let (seed, file) = crate::code_rule_dsl::logic::rr::text_seed_read(&own).unwrap_or((None, None));
-        if let (Some(seed), Some(dirs)) = (seed, &dirs) {
+        Ok((own, file, seed.map(|s| (s, graph))))
+    };
+    let done: Vec<Result<(String, Parsed, Option<(phase0::Seed, std::sync::Arc<phase0::Graph>)>), String>> = if items.len() > 1 {
+        use crate::code_rule_dsl::logic::profile::CarriedExt;
+        use rayon::prelude::*;
+        let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
+        crate::code_rule_dsl::logic::profile::on_cores(|| {
+            items
+                .into_par_iter()
+                .carried()
+                .map(|item| {
+                    let _in = carry.enter();
+                    process(item)
+                })
+                .collect()
+        })
+    } else {
+        items.into_iter().map(process).collect()
+    };
+    let mut out = Vec::with_capacity(done.len());
+    let mut parsed: Vec<Parsed> = Vec::with_capacity(done.len());
+    for res in done {
+        let (own, file, keep) = res?;
+        if let (Some((seed, graph)), Some(dirs)) = (keep, &dirs) {
             phase0::keep_text(&seed, &graph, dirs);
         }
         out.push(own);
@@ -160,8 +214,7 @@ fn module_text(path: &std::path::Path, text: &str, graph: &crate::code_rule_dsl:
     let from = path.to_string_lossy().into_owned();
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
-        // As phase 0's graph names it (`rr::include_switched`: the reference graph's file under RERAIL_REFERENCES).
-        let name = line.trim_start().strip_prefix("#include").and_then(|rest| rest.split('"').nth(1)).map(super::rr::include_switched);
+        let name = line.trim_start().strip_prefix("#include").and_then(|rest| rest.split('"').nth(1));
         match name {
             Some(name) => {
                 let found = graph.includes.get(&from).into_iter().flatten().find(|(_, n, _)| *n == name).map(|(_, _, p)| p.clone());

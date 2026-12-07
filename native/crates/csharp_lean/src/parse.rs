@@ -377,6 +377,9 @@ pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
 
 fn parse_into_guarded<Out>(src: &[u8], custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     let lx = Lexer::new(src);
+    if let Some(at) = lx.blocks.first_nul() {
+        return Err(Refusal::Lex(at as u32));
+    }
     let mut widths = Widths::guess(src.len());
     loop {
         let w = {
@@ -981,7 +984,16 @@ impl<'a> P<'a> {
     /// empty list's where `empty` (whether `opener closer` is the kind's one shortest word). A
     /// trailing `,` (where `trailing` allows one) keeps itself and the closer.
     fn list(&mut self, parent: K, close: T, empty: bool, trailing: bool, mut item: impl FnMut(&mut Self) -> R<()>) -> R<()> {
+        let expected_open = match close {
+            T::RParen => T::LParen,
+            T::RBracket => T::LBracket,
+            T::RBrace => T::LBrace,
+            _ => unreachable!("a list closer"),
+        };
         let open = self.tok();
+        if open.kind != expected_open {
+            return self.refuse();
+        }
         let Some(open_k) = punct(open.kind) else { return self.refuse() };
         let close_k = punct(close).expect("a closer");
         if self.kind_at(1) == close {

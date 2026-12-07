@@ -408,6 +408,83 @@ fn a_kernel_compiled_once_is_loaded_from_the_store() {
     let _ = std::fs::remove_file(&entry);
 }
 
+/// Persistent Metal binary archive caching in `rerail_device::store`: compiling a Metal pipeline once writes its
+/// binary archive to `metal/<device>/<key>.archive`; a second compile of the same source hits the archive (`(1, 0)`)
+/// and skips back-end codegen; a damaged archive is detected, recompiled (`(0, 1)`), and replaced cleanly.
+#[test]
+fn a_metal_pipeline_compiled_once_is_loaded_from_the_store() {
+    use crate::device::ComputeFunctionLibrary;
+    use rerail_device::store;
+    let Some(shared) = crate::shared::get() else { return };
+    if crate::device::backend() != "Metal" || store::dir().is_none() {
+        return;
+    }
+    let nonce = format!("{}-{:?}", std::process::id(), std::time::SystemTime::now());
+    let text = format!("// {nonce}\n{KERNELS}");
+    let source = crate::kernels::preprocess("device_tests_metal_store.uglykl", &text).unwrap();
+    let build_and_run = || {
+        let before = store::here();
+        let lib = ComputeFunctionLibrary::compile_from_source(&shared.device, &source, "device_tests_metal_store.uglykl").unwrap_or_else(|e| panic!("{e}"));
+        let f = lib.get_function(&shared.device, "d_in_place").unwrap_or_else(|e| panic!("{e}"));
+        let after = store::here();
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Args {
+            n: u32,
+            add: u32,
+        }
+        crate::pod_struct!(Args { n, add });
+        let b = crate::kernels::buffer_of(&[5u32; 64]).unwrap();
+        let mut q = crate::device::ComputeQueue::new(&shared.queue);
+        launch(&q, &f).value("args", &Args { n: 64, add: 1 }).buffer("w", &b).run(&[1], &[64]).unwrap();
+        q.flush().await_().unwrap();
+        assert_eq!(read::<u32>(&b, 64), [11u32; 64]);
+        (after.0 - before.0, after.1 - before.1)
+    };
+    let counts = build_and_run();
+    assert_eq!(counts, (0, 1), "Metal pipeline compiled on first miss");
+    let (counts, entries) = store::recording(build_and_run);
+    assert_eq!(counts, (1, 0), "Metal pipeline loaded from persistent binary archive on second load");
+    let entry = entries.into_iter().rev().find(|p| p.extension().is_some_and(|e| e == "archive")).expect("recorded .archive entry");
+    std::fs::write(&entry, b"not a metal archive").unwrap();
+    let counts = build_and_run();
+    assert_eq!(counts, (0, 1), "a damaged Metal archive is recompiled");
+    assert_ne!(std::fs::read(&entry).unwrap(), b"not a metal archive", "and replaced on disk");
+    let _ = std::fs::remove_file(&entry);
+}
+
+/// Unified `CompileMode` + non-blocking `ready_program` / `ready_behind_program` in `rerail_gpu::kernels`.
+#[test]
+fn ready_behind_program_compiles_without_blocking() {
+    use crate::kernels::{CompileMode, ready_behind_program, ready_program, set_mode};
+    let Some(_shared) = crate::shared::get() else { return };
+    let nonce = format!("{}-{:?}", std::process::id(), std::time::SystemTime::now());
+    let text = format!("// ready_behind {nonce}\n{KERNELS}");
+    let name = "device_tests_ready_behind.uglykl";
+
+    let shared_ctx = rerail_context::shared_here();
+    let machine = shared_ctx.machine();
+    set_mode(machine, CompileMode::Defer);
+    let deferred = ready_program(name, &text).unwrap();
+    set_mode(machine, CompileMode::Wait);
+    assert!(deferred.is_none(), "CompileMode::Defer must return None without compiling");
+
+    let first = ready_behind_program(name, &text).unwrap();
+    assert!(first.is_none(), "ready_behind_program must return None on first call and compile in background");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut ready = None;
+    while std::time::Instant::now() < deadline {
+        if let Some(p) = ready_behind_program(name, &text).unwrap() {
+            ready = Some(p);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let prog = ready.expect("background compile must become ready");
+    assert!(prog.function("d_in_place").is_ok(), "compiled background program must expose d_in_place");
+}
+
 /// Decision 0645 §4: a kernel compiled ahead of time for a target the device runs (`Target::runs`: its own, then
 /// lower ones) is loaded from where it ships, and runs, where it was compiled from the device's own text; another
 /// target's text is not taken.
@@ -555,4 +632,73 @@ fn the_device_clock_counts_nanoseconds() {
     let dt = b.saturating_sub(a);
     eprintln!("{}: the device's clock advanced {dt} ns over the host's {host} ns", crate::device::backend());
     assert!(dt >= 190_000_000 && dt <= host + 20_000_000, "{dt} ns on the device against {host} ns on the host");
+}
+
+const RT_SMOKE: &str = r#"
+#include <ukl/rt.h>
+
+typedef struct RtArgs {
+    uint32_t n;
+    uint32_t pad;
+} RtArgs;
+UKL_REFLECT_STRUCT(RtArgs, n, pad)
+
+UKL_DEFINE_KERNEL(device_tests, rt_trace_smoke,
+                  ARGS,     RtArgs,         args,   ,
+                  RTACCEL,  ukl_rt_accel_t, bvh,    "[1]",
+                  ROBUFFER, float,          origins,"[n * 3]",
+                  RWBUFFER, uint32_t,       hits,   "[n]",
+                  GID0,     uint32_t,       id,     )
+{
+    if (id >= args.n)
+        return;
+    ukl_rt_hit_t h = ukl_rt_trace_closest(
+        bvh,
+        origins[3u * id], origins[3u * id + 1u], origins[3u * id + 2u],
+        0.0f, 0.0f, 1.0f,
+        0.0f, 10.0f);
+    hits[id] = h.hit ? h.prim_id : 0xffffffffu;
+}
+"#;
+
+#[test]
+fn ukl_ray_tracing_hits_expected_triangles() {
+    let Some(shared) = crate::shared::get() else { return };
+    if !crate::device::AccelerationStructure::supported(&shared.device) {
+        eprintln!("no RT support on {}: skipped", crate::device::backend());
+        return;
+    }
+    // Two disjoint quads: quad 0 covers [0,1]x[0,1] at z=1 (prims 0,1), quad 1 covers [0,1]x[0,1] at z=2 (prims 2,3).
+    let verts: [[f32; 3]; 8] = [
+        [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0],
+        [0.0, 0.0, 2.0], [1.0, 0.0, 2.0], [1.0, 1.0, 2.0], [0.0, 1.0, 2.0],
+    ];
+    let indices: [u32; 12] = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+    let (accel, build_s) = crate::device::AccelerationStructure::build_triangles(&shared.device, &shared.queue, &verts, Some(&indices), true).unwrap();
+    eprintln!("RT smoke BLAS built in {:.3} ms ({} bytes)", build_s * 1e3, accel.size_bytes());
+
+    let p = program("rt_smoke.uglykl", RT_SMOKE).unwrap_or_else(|e| panic!("{e}"));
+    let f = p.function("rt_trace_smoke").unwrap_or_else(|e| panic!("{e}"));
+    // Ray 0 starts at z=0.5 -> hits quad 0 (prim 0 or 1); ray 1 starts at z=1.5 -> hits quad 1 (prim 2 or 3);
+    // ray 2 starts outside [0,1]^2 -> misses (0xffffffff).
+    let origins: [f32; 9] = [0.25, 0.25, 0.5, 0.75, 0.25, 1.5, 5.0, 5.0, 0.5];
+    let b_origins = crate::kernels::buffer_of(&origins).unwrap();
+    let b_hits = crate::kernels::alloc::<u32>(3).unwrap();
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RtArgs { n: u32, pad: u32 }
+    crate::pod_struct!(RtArgs { n, pad });
+    let mut q = crate::device::ComputeQueue::new(&shared.queue);
+    launch(&q, f)
+        .value("args", &RtArgs { n: 3, pad: 0 })
+        .accel("bvh", &accel)
+        .buffer("origins", &b_origins)
+        .buffer("hits", &b_hits)
+        .run(&[1], &[32])
+        .unwrap();
+    q.flush().await_().unwrap();
+    let got = read::<u32>(&b_hits, 3);
+    assert_eq!(got[0] >> 1, 0, "ray 0 should hit quad 0, got prim {}", got[0]);
+    assert_eq!(got[1] >> 1, 1, "ray 1 should hit quad 1, got prim {}", got[1]);
+    assert_eq!(got[2], 0xffffffff, "ray 2 should miss, got prim {}", got[2]);
 }

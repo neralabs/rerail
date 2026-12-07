@@ -1928,22 +1928,25 @@ impl Batch {
     /// made. A text-only document's source searched. `None` where a value names no text.
     fn keys_with_texts(&self, values: &[i64]) -> Option<Vec<u32>> {
         let texts: Vec<String> = values.iter().map(|&v| self.atoms.value(u32::try_from(v).ok()?).ok().flatten()).collect::<Option<_>>()?;
-        Some(
-            (0..self.docs.len())
-                .filter(|&i| {
-                    let facts = &self.docs.input(i).facts;
-                    let source = facts.source.as_bytes();
-                    if facts.tape.is_none() {
-                        return texts.iter().any(|t| memchr::memmem::find(source, t.as_bytes()).is_some());
-                    }
-                    self.docs.read_facts(i, |f| {
-                        let index = f.index();
-                        texts.iter().any(|t| index.may_have_text(t.as_bytes(), source))
-                    })
+        let mut needles: Vec<rerail_tape_format::doc_index::TextNeedle<'_>> =
+            texts.iter().map(|t| rerail_tape_format::doc_index::TextNeedle::new(t.as_bytes())).collect();
+        let mut out = Vec::new();
+        for i in 0..self.docs.len() {
+            let facts = &self.docs.input(i).facts;
+            let source = facts.source.as_bytes();
+            let hit = if facts.tape.is_none() {
+                needles.iter_mut().any(|n| n.find_in(source).is_some())
+            } else {
+                self.docs.read_facts(i, |f| {
+                    let index = f.index();
+                    needles.iter_mut().any(|n| index.may_have_text_with(n, source))
                 })
-                .map(|i| self.docs.key(i))
-                .collect(),
-        )
+            };
+            if hit {
+                out.push(self.docs.key(i));
+            }
+        }
+        Some(out)
     }
 
     /// The keys of the documents whose `doc` rows' modules' atoms are `values` (a read of `doc` by its module): each

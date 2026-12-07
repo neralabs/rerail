@@ -223,6 +223,8 @@ pub struct State<'a> {
     arity: u32,
     part: Option<i64>,
     reads: Option<&'a AtomicU64>,
+    walked: Option<&'a AtomicU64>,
+    unfolded: Option<&'a AtomicU64>,
 }
 
 /// Block ids of a chain's layers, newest first: as many as it has, at most `MAX_LAYERS`.
@@ -238,12 +240,21 @@ impl Ids {
     }
 }
 
+/// Whether member `m` answers a key on `cols` by an index: a delta's key index on the first column, a layer's
+/// (`Layer::serves`).
+fn member_serves(m: &Member<'_>, cols: &[u16]) -> bool {
+    match m {
+        Member::Delta(d) => cols.first().is_some_and(|&c| d.runs.keyed(c as usize)),
+        Member::Layer(l) => l.serves(cols),
+    }
+}
+
 impl<'a> State<'a> {
     /// The state at layer `head` (`None`: the empty state, of `arity` columns), its layers reached through `reach`.
     /// Each layer is checked once: reached, committed, of `arity` columns, where the layer above refers to it, and
     /// referred to by it (O§2: a reference is a block id and an offset, the layer's header); at most `MAX_LAYERS`.
     pub fn chain(reach: &'a dyn Reach, head: Option<Id>, arity: usize) -> Result<State<'a>, ChainError> {
-        let s = State { reach, head, arity: arity as u32, part: None, reads: reach.reads() };
+        let s = State { reach, head, arity: arity as u32, part: None, reads: reach.reads(), walked: reach.walked(), unfolded: reach.unfolded() };
         let (mut at, mut depth, mut layers) = (head.map(|h| (h, None)), 0usize, false);
         while let Some((id, off)) = at {
             depth += 1;
@@ -323,6 +334,23 @@ impl<'a> State<'a> {
     /// Whether two states of one trace are the same state.
     pub fn same(&self, other: &State<'_>) -> bool {
         self.head == other.head && self.part == other.part && self.arity == other.arity
+    }
+
+    /// `n` rows a probe walked (its candidates, each examined: P1's touched rows), where the reach counts them.
+    #[inline]
+    pub fn walk(&self, n: usize) {
+        if let Some(r) = self.walked {
+            r.fetch_add(n as u64, Relaxed);
+        }
+    }
+
+    /// `n` versions a probe read that no fold has removed yet (a row of the key killed above), where the reach counts
+    /// them (`Reach::unfolded`): the trace's log-structured work, not the edit's.
+    #[inline]
+    pub fn unfold(&self, n: usize) {
+        if let Some(r) = self.unfolded {
+            r.fetch_add(n as u64, Relaxed);
+        }
     }
 
     #[inline]
@@ -644,7 +672,6 @@ impl<'a> State<'a> {
         }
         self.head?;
         let (mut min, mut max) = (i64::MAX, i64::MIN);
-        let mut top = None;
         for (_, m) in self.members() {
             match m {
                 Member::Layer(l) => {
@@ -652,7 +679,6 @@ impl<'a> State<'a> {
                         min = min.min(s.min);
                         max = max.max(s.max);
                     }
-                    top = top.or(Some(l));
                 }
                 // A delta's: the bounds its writers kept of the rows it added (`RunsHead::bounds`).
                 Member::Delta(d) => {
@@ -663,17 +689,131 @@ impl<'a> State<'a> {
                 }
             }
         }
-        // The newest layer's sketch: a delta's rows are not in it (an estimate).
-        let r = top.and_then(|l| l.reading(c.get())).unwrap_or_default();
+        let r = self.reading(c.get());
         Some(ColStats { min, max, rows: r.rows, ndv: r.ndv, sq: r.sq })
     }
 
     /// Its rows whose `cols` equal `key`, by each layer's indexes (`ProbeIter`).
     pub fn matching(&self, cols: &[ColumnIndex], key: &[i64]) -> ProbeIter<'a> {
+        self.matching_within(cols, key, None)
+    }
+
+    /// `matching`, where `within` (a column and an inclusive range of it: a removal check's level cap, 0364, `MIN..=`
+    /// the level; a range probe's comparison, R14) narrows each layer whose canonical order or an order sorts the key's
+    /// rows by that column next to those in the range (`Layer::range_prefix_range`, `Layer::range_order_range`; the
+    /// joins design pass's §4.8): O(log + the rows in range) a layer. Its other members' rows outside the range are
+    /// still given: the reader's test drops them.
+    pub fn matching_within(&self, cols: &[ColumnIndex], key: &[i64], within: Option<(ColumnIndex, i64, i64)>) -> ProbeIter<'a> {
         assert!(cols.len() <= MAX_COLS && cols.len() == key.len(), "a key of at most MAX_COLS columns");
         let cs: [u16; MAX_COLS] = core::array::from_fn(|i| cols.get(i).map_or(0, |c| c.get() as u16));
         let k: [i64; MAX_COLS] = core::array::from_fn(|i| key.get(i).copied().unwrap_or(0));
-        ProbeIter { chain: *self, cs, k, n: cols.len(), inner: None, layer: self.head }
+        let within = within.map(|(c, lo, hi)| (c.get() as u16, lo, hi));
+        ProbeIter { chain: *self, cs, k, n: cols.len(), within, inner: None, layer: self.head }
+    }
+
+    /// Column `c`'s reading (`stats`' rows, ndv and sq; `ukl/delta/price.h`'s `state_reading`): its newest layer's
+    /// sketch, a delta's rows not in it (an estimate); all 0 when it keeps none.
+    pub fn reading(&self, c: usize) -> crate::sketch::Reading {
+        let top = self.members().find_map(|(_, m)| if let Member::Layer(l) = m { Some(l) } else { None });
+        top.and_then(|l| l.reading(c)).unwrap_or_default()
+    }
+
+    /// Value `v`'s rows in column `c` by its newest layer's sketch's exact counts (`ukl/delta/price.h`'s
+    /// `state_count`): `None` when it keeps none.
+    pub fn count(&self, c: usize, v: i64) -> Option<u64> {
+        let top = self.members().find_map(|(_, m)| if let Member::Layer(l) = m { Some(l) } else { None });
+        top.and_then(|l| l.count(c, v))
+    }
+
+    /// What a probe by the columns `cols` costs, from its members' indexes alone (the *Priced Chain Orders* page, §4;
+    /// `ukl/delta/trace.h`'s `probe_price`): 1 a member whose index answers the key (a delta's key index on its first
+    /// column; a layer's, `Layer::serves`), else each of its rows, walked. Of no key, every row.
+    pub fn probe_price(&self, cols: &[u16]) -> u64 {
+        self.members()
+            .map(|(_, m)| match m {
+                Member::Delta(d) if cols.first().is_some_and(|&c| d.runs.keyed(c as usize)) => 1,
+                Member::Layer(l) if l.serves(cols) => 1,
+                m => m.n() as u64,
+            })
+            .sum()
+    }
+
+    /// What a probe by the columns `cols` costs once its index is built, and the build (the *Priced Chain Orders* page,
+    /// §5; `ukl/delta/price.h`'s `probe_built`): 1 a member, and each row of a member no index answers, built once (a
+    /// whole fold, which takes every delta). Of no key, every row and no build.
+    pub fn probe_built(&self, cols: &[u16]) -> (u64, u64) {
+        if cols.is_empty() {
+            return (self.probe_price(cols), 0);
+        }
+        self.members().fold((0, 0), |(p, b), (_, m)| (p + 1, b + if member_serves(&m, cols) { 0 } else { m.n() as u64 }))
+    }
+
+    /// Whether every member's index answers a key on `cols` (a probe that reads only its key's rows): the trace needs
+    /// no whole fold for it.
+    pub fn serves(&self, cols: &[u16]) -> bool {
+        !cols.is_empty() && self.members().all(|(_, m)| member_serves(&m, cols))
+    }
+
+    /// An upper bound on the rows `matching(cols, key)` gives, from its indexes alone (the joins design pass's F6: a
+    /// count phase counts a run's length, found through the index, and visits no row): each layer's candidates as the
+    /// probe takes them (a prefix range's length, an order's or a permutation's run, a hash group's), every row of a
+    /// layer no index answers; a delta's key bucket's places of the key (its links followed and its keys compared, each
+    /// a read, as a hash index's lookup) or all its pairs. Candidates not live, or not of the key past what the index
+    /// keys on, are the bound's slack.
+    pub fn matching_bound(&self, cols: &[ColumnIndex], key: &[i64]) -> u32 {
+        self.matching_bound_within(cols, key, None)
+    }
+
+    /// `matching_bound` of `matching_within`: a layer it narrows, its narrowed run's length.
+    pub fn matching_bound_within(&self, cols: &[ColumnIndex], key: &[i64], within: Option<(ColumnIndex, i64, i64)>) -> u32 {
+        assert!(cols.len() <= MAX_COLS && cols.len() == key.len(), "a key of at most MAX_COLS columns");
+        let within = within.map(|(c, lo, hi)| (c.get() as u16, lo, hi));
+        let cs: [u16; MAX_COLS] = core::array::from_fn(|i| cols.get(i).map_or(0, |c| c.get() as u16));
+        let (cs, ks) = (&cs[..cols.len()], key);
+        let mut total = 0usize;
+        let mut at = self.head;
+        while let Some(id) = at {
+            let m = self.member(id);
+            at = m.below();
+            total += match m {
+                Member::Delta(d) => match (!cs.is_empty()).then(|| d.runs.key_first(cs[0] as usize, ks[0])).flatten() {
+                    // The bucket's places of the key: its keys compared, as a hash index's lookup compares them, and
+                    // within the range (`within`), on the row the compare reads.
+                    Some(mut next) => {
+                        let mut n = 0;
+                        let mut left = if crate::TRUST_MAPPED { u32::MAX } else { d.runs.head.cap };
+                        while left > 0 {
+                            let Some(i) = next.checked_sub(1) else { break };
+                            left -= 1;
+                            self.touch(1);
+                            n += usize::from(m.cmp_key(d.start + i, cs, ks) == Ordering::Equal && within.is_none_or(|(c, lo, hi)| (lo..=hi).contains(&m.get(d.start + i, c as usize))));
+                            next = d.runs.key_next(cs[0] as usize, i);
+                        }
+                        n
+                    }
+                    None => self.span(&m).len(),
+                },
+                Member::Layer(l) if !l.may_hold(cs, ks) => 0,
+                Member::Layer(l) => {
+                    if let Some(r) = within.and_then(|(c, lo, hi)| l.range_prefix_range(cs, ks, c, (lo, hi), self.span(&m), &|| self.touch(1))) {
+                        r.len()
+                    } else if let Some(p) = within.and_then(|(c, lo, hi)| l.range_order_range(cs, ks, c, (lo, hi))) {
+                        p.len()
+                    } else if let Some(r) = l.prefix_range_counted(cs, ks, self.span(&m), &|| self.touch(1)) {
+                        r.len()
+                    } else if let Some(p) = l.order_range(cs, ks) {
+                        p.len()
+                    } else if let Some((_, at)) = l.perm_range(cs, ks) {
+                        at.len()
+                    } else if let Some(x) = l.rows.find_index(cs, l.n() as u32) {
+                        l.rows.group(x, key_hash(ks)).len()
+                    } else {
+                        self.span(&m).len()
+                    }
+                }
+            };
+        }
+        u32::try_from(total).expect("a state's rows within u32")
     }
 
     /// Its live rows in canonical order (`Scan`).
@@ -879,6 +1019,8 @@ pub struct ProbeIter<'a> {
     cs: [u16; MAX_COLS],
     k: [i64; MAX_COLS],
     n: usize,
+    /// A column and an inclusive range a layer's run is narrowed to (`State::matching_within`).
+    within: Option<(u16, i64, i64)>,
     inner: Option<(Member<'a>, Candidates<'a>)>,
     layer: Option<Id>,
 }
@@ -891,8 +1033,8 @@ enum Candidates<'a> {
     /// A packed layer's permutation index: positions `at` of its `perm`, each an own row from `start`.
     Perm { perm: Dec<'a>, at: core::ops::Range<usize>, start: u32 },
     /// A delta's key index on column `c`: a bucket's values' first places, each from `start` (the next plus one, 0
-    /// at the end).
-    Keyed { runs: crate::runs::Runs<'a>, c: usize, next: u32, start: u32 },
+    /// at the end), bounded by `left` steps so a corrupted cyclic `key_next` chain cannot loop forever.
+    Keyed { runs: crate::runs::Runs<'a>, c: usize, next: u32, start: u32, left: u32 },
 }
 
 impl Iterator for Candidates<'_> {
@@ -903,7 +1045,14 @@ impl Iterator for Candidates<'_> {
             Candidates::Range(r) => r.next(),
             Candidates::Perm { perm, at, start } => at.next().map(|i| *start + perm.get(i) as u32),
             Candidates::Listed(s) => s.next().copied(),
-            Candidates::Keyed { runs, c, next, start } => {
+            Candidates::Keyed { runs, c, next, start, left } => {
+                if !crate::TRUST_MAPPED {
+                    if *left == 0 {
+                        *next = 0;
+                        return None;
+                    }
+                    *left -= 1;
+                }
                 let i = next.checked_sub(1)?;
                 *next = runs.key_next(*c, i);
                 Some(*start + i)
@@ -920,9 +1069,27 @@ impl Iterator for ProbeIter<'_> {
             if let Some((l, ids)) = &mut self.inner {
                 let (cs, ks) = (&self.cs[..self.n], &self.k[..self.n]);
                 let span = self.chain.span(l);
+                // Walked (P1's touched rows, C8's measure): each candidate not of the key (a scan's rows, past what an
+                // index excludes), and each live row of it. A delta's key bucket holds other keys too (its table's load,
+                // not the state's rows): its key's alone. A row of the key killed above is a version no fold has removed
+                // yet: read (`touch`), not walked, and counted as the trace's log-structured work (`unfold`), which the
+                // run's total amortizes. A row of the key outside the range (`within`) is none of the probe's key, as
+                // a layer that narrows to the range never gives it: a scan's row, walked; a key bucket's, read alone.
+                let keyed = matches!(ids, Candidates::Keyed { .. });
+                let within = self.within;
                 for id in ids.by_ref() {
                     self.chain.touch(1);
-                    if span.contains(&id) && self.chain.holds(l, id) && l.cmp_key(id, cs, ks) == Ordering::Equal && !self.chain.killed_above(l, id) {
+                    if !span.contains(&id) {
+                        continue;
+                    }
+                    let hit = l.cmp_key(id, cs, ks) == Ordering::Equal && within.is_none_or(|(c, lo, hi)| (lo..=hi).contains(&l.get(id, c as usize)));
+                    let live = hit && self.chain.holds(l, id) && !self.chain.killed_above(l, id);
+                    if live || (!hit && !keyed) {
+                        self.chain.walk(1);
+                    } else if hit {
+                        self.chain.unfold(1);
+                    }
+                    if live {
                         return Some(RowId::new(id));
                     }
                 }
@@ -936,7 +1103,7 @@ impl Iterator for ProbeIter<'_> {
                 Member::Delta(d) => {
                     let (c, v) = (self.cs[0] as usize, self.k[0]);
                     let ids = match (self.n > 0).then(|| d.runs.key_first(c, v)).flatten() {
-                        Some(next) => Candidates::Keyed { runs: d.runs, c, next, start: d.start },
+                        Some(next) => Candidates::Keyed { runs: d.runs, c, next, start: d.start, left: d.runs.head.cap },
                         None => Candidates::Range(self.chain.span(&m)),
                     };
                     self.inner = Some((m, ids));
@@ -948,7 +1115,12 @@ impl Iterator for ProbeIter<'_> {
                 continue;
             }
             let chain = self.chain;
-            let ids = if let Some(r) = l.prefix_range_counted(cs, ks, chain.span(&m), &|| chain.touch(1)) {
+            let within = self.within;
+            let ids = if let Some(r) = within.and_then(|(c, lo, hi)| l.range_prefix_range(cs, ks, c, (lo, hi), chain.span(&m), &|| chain.touch(1))) {
+                Candidates::Range(r)
+            } else if let Some(p) = within.and_then(|(c, lo, hi)| l.range_order_range(cs, ks, c, (lo, hi))) {
+                Candidates::Listed(p.iter())
+            } else if let Some(r) = l.prefix_range_counted(cs, ks, chain.span(&m), &|| chain.touch(1)) {
                 Candidates::Range(r)
             } else if let Some(p) = l.order_range(cs, ks) {
                 Candidates::Listed(p.iter())
@@ -1099,6 +1271,8 @@ impl Iterator for Scan<'_> {
                     if self.chain.holds(&m, id) && !self.chain.killed_above(&m, id) {
                         return Some(RowId::new(id));
                     }
+                    // A version killed above, no fold has removed yet: log-structured work.
+                    self.chain.unfold(usize::from(self.chain.holds(&m, id)));
                 }
                 return None;
             };
@@ -1109,6 +1283,7 @@ impl Iterator for Scan<'_> {
             if !self.killed(k, id) {
                 return Some(RowId::new(id));
             }
+            self.chain.unfold(1);
         }
     }
 }

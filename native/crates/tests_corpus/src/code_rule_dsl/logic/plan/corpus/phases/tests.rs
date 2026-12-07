@@ -897,9 +897,9 @@ resolved(k, q) :- answer(k, q, _).
         assert_eq!(q.rounds.iter().map(|r| (r.asks, r.files - r.memo.0)).collect::<Vec<_>>(), [(1, 2), (1, 1)], "round 2 builds m.py alone");
         assert_eq!(q.rounds[0].partial_rules, 0, "round 1 has no partial hit");
         // The rules that read the ask: `answer`'s, and `resolved`'s (its copy) keyed by the document it reads (decision
-        // 0729 rule 2: `resolved_rr_dk`) and that form's located one (`resolved_at`); `named`, `sig` and `defn` are not
-        // among them.
-        assert_eq!(q.rounds[1].partial_rules, 3, "round 2's partial hit of m.py runs the rules that read the ask alone (answer's and resolved's), named read from its entry");
+        // 0729 rule 2: `resolved_rr_dk`, reused directly by `Locate::ReadExisting` without a redundant `resolved_at`
+        // copy rule); `named`, `sig` and `defn` are not among them.
+        assert_eq!(q.rounds[1].partial_rules, 2, "round 2's partial hit of m.py runs the rules that read the ask alone (answer's and resolved_rr_dk's), named read from its entry");
         assert_eq!((q.rounds[0].constants_measured, q.rounds[1].constants_measured), (1, 0), "round 2 reads its chunk's constants as round 1 measured them");
     }
 

@@ -1612,6 +1612,25 @@ fn rows_are_located_on_a_version() {
     }
 }
 
+/// A pure single-atom doc-dropping projection of an already-located file-local relation (`any_named(s) :- by_doc(_, s)`)
+/// reuses `by_doc` directly as its located export instead of synthesizing a redundant `any_named_at(d, s) :- by_doc(d, s)`
+/// copy rule in every chunk.
+#[test]
+fn pure_doc_projection_reuses_existing_located_source() {
+    let text = ".decl node(d: number, n: node, kind: symbol, start: number, end: number)\n.decl text(n: node, s: symbol)\n.input node, text\n\
+                .decl by_doc(d: number, s: symbol)\nby_doc(d, s) :- node(d, n, \"function\", _, _), text(n, s).\n\
+                .decl any_named(s: symbol)\nany_named(s) :- by_doc(_, s).\n\
+                .decl all(s: symbol)\nall(s) :- any_named(s).\n.output all\n";
+    let mut pass = Locate::default();
+    let mut p = Pipeline::new("test", crossing(read(text), &["all"]));
+    p.program(&mut pass);
+    let (out, _) = p.finish().unwrap();
+    assert_eq!(pass.result(), Ok(vec!["any_named".to_owned()]));
+    assert!(out.decl_of("any_named_at").is_none(), "no redundant copy relation:\n{}", out.show());
+    let back = rules_of(&out, "any_named");
+    assert!(back.len() == 1 && reads(&out, back[0]) == ["by_doc"], "any_named reads by_doc directly:\n{}", out.show());
+}
+
 /// A located rule keeps its branded atoms (decision 0270, a lowered program's atoms): `named`'s `node(_, n,
 /// "function", _, _)`, its kind branded as lowering brands it, is the atom whose unnamed document column the located
 /// rule names, its other terms copied (`passes::t_of`): the kind stays the same branded atom.

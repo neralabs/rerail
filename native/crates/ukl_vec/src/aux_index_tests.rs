@@ -22,7 +22,7 @@ UKL_REFLECT_STRUCT(ScArgs, n, threads, rare, pad)
 UKL_DEFINE_KERNEL(tests, t_aux_index,
                   ARGS,     ScArgs,   args, ,
                   ROBUFFER, uint8_t,  tape, "[bytes]",
-                  ROBUFFER, uint32_t, view, "[32]",
+                  ROBUFFER, uint32_t, view, "[35]",
                   ROBUFFER, uint8_t,  src,  "[bytes]",
                   RWBUFFER, uint32_t, out,  "[threads * 28]",
                   GID0,     uint32_t, i,    )

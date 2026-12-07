@@ -2,8 +2,8 @@
 //! against their own oracles, through the ladder's), and each rung's grid.
 
 use super::check::{R0_PROGRAMS, grid_case, laws_against, program_case};
-use super::draw::{Rng, chain};
-use super::spec::parse;
+use super::draw::Rng;
+use super::spec::{NoTexts, parse};
 use crate::contract::Bench;
 use crate::sym::Atoms;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,7 +20,7 @@ fn db(rels: &[(&str, &[&[i64]])]) -> super::spec::Db {
 #[test]
 fn the_oracle_joins_counts_filters_and_negates() {
     let p = parse("q(x, z) :- e(x, y), e(y, z).\np(x) :- e(x, y), !f(y, _), x != 2.\nr(x, x) :- e(x, x).\ns(x, y, 7) :- e(x, y), g(_).\n").unwrap();
-    let e = p.eval(&db(&[("e", &[&[1, 2], &[2, 3], &[1, 3], &[3, 3]]), ("f", &[&[3, 0]]), ("g", &[&[5], &[6]])])).unwrap();
+    let e = p.eval(&db(&[("e", &[&[1, 2], &[2, 3], &[1, 3], &[3, 3]]), ("f", &[&[3, 0]]), ("g", &[&[5], &[6]])]), &NoTexts::default()).unwrap();
     assert_eq!(e.rows["q"], rows(&[&[1, 3], &[2, 3], &[3, 3]]));
     // q(1, 3) twice: through 2 and through 3.
     assert_eq!(e.counts["q"], [(vec![1, 3], 2), (vec![2, 3], 1), (vec![3, 3], 1)].into_iter().collect::<BTreeMap<_, _>>());
@@ -29,9 +29,10 @@ fn the_oracle_joins_counts_filters_and_negates() {
     assert_eq!(e.counts["p"], [(vec![1], 1)].into_iter().collect::<BTreeMap<_, _>>());
     assert_eq!(e.rows["r"], rows(&[&[3, 3]]));
     assert!(!p.counted("r"), "a head that reads every variable is a set head");
-    // `g(_)` binds nothing: s is not counted, though each of g's rows is a derivation.
+    // `g(_)` projects g's column away: s is counted, each of g's two rows a derivation of each of its rows.
     assert_eq!(e.rows["s"], rows(&[&[1, 2, 7], &[2, 3, 7], &[1, 3, 7], &[3, 3, 7]]));
-    assert!(!p.counted("s"));
+    assert!(p.counted("s"));
+    assert!(e.counts["s"].values().all(|&c| c == 2), "{:?}", e.counts["s"]);
 }
 
 /// The oracle's levels: a closure's rows by the pass that made them, the ring's, and a witness only from below.
@@ -40,7 +41,7 @@ fn the_oracle_levels_a_closure_and_finds_witnesses_from_below() {
     let p = parse("q(x, y) :- e(x, y).\nq(x, z) :- q(x, y), e(y, z).\n").unwrap();
     // x → 1 → 2 → 3 → 1: a ring entered from 0.
     let input = db(&[("e", &[&[0, 1], &[1, 2], &[2, 3], &[3, 1]])]);
-    let e = p.eval(&input).unwrap();
+    let e = p.eval(&input, &NoTexts::default()).unwrap();
     assert!(p.recursive("q") && !p.counted("q"));
     let l = &e.levels["q"];
     assert_eq!((l[&vec![0, 1]], l[&vec![0, 2]], l[&vec![0, 3]]), (1, 2, 3));
@@ -50,10 +51,10 @@ fn the_oracle_levels_a_closure_and_finds_witnesses_from_below() {
     after.get_mut("e").unwrap().remove(&vec![0, 1]);
     let mut db_after = e.rows.clone();
     db_after.insert("e".into(), after["e"].clone());
-    assert!(p.witness("q", &[0, 1], 1, &db_after, &e.levels).is_none(), "the ring keeps no support from below");
-    assert!(p.witness("q", &[1, 2], 1, &db_after, &e.levels).is_some(), "e(1, 2) still derives q(1, 2) at level 1");
+    assert!(p.witness("q", &[0, 1], 1, &db_after, &e.levels, &NoTexts::default()).is_none(), "the ring keeps no support from below");
+    assert!(p.witness("q", &[1, 2], 1, &db_after, &e.levels, &NoTexts::default()).is_some(), "e(1, 2) still derives q(1, 2) at level 1");
     // The ring's rows are gone from the program's rows over the inputs after.
-    let gone = p.eval(&after).unwrap();
+    let gone = p.eval(&after, &NoTexts::default()).unwrap();
     assert!(gone.rows["q"].iter().all(|r| r[0] != 0), "nothing reaches from 0");
 }
 
@@ -61,7 +62,7 @@ fn the_oracle_levels_a_closure_and_finds_witnesses_from_below() {
 #[test]
 fn the_oracle_refuses_a_negation_in_a_cycle() {
     let p = parse("p(x) :- g(x), !q(x, x).\nq(x, x) :- p(x).\n").unwrap();
-    assert!(p.eval(&db(&[("g", &[&[1]])])).unwrap_err().contains("negation"));
+    assert!(p.eval(&db(&[("g", &[&[1]])]), &NoTexts::default()).unwrap_err().contains("negation"));
 }
 
 /// A program's text is the engine's input and the oracle's: printed and parsed, it is the same program.
@@ -84,10 +85,47 @@ fn r0_refusals_are_named() {
     }
 }
 
+/// C14 at R1: a program refused for each reason a rule's text over the schema can have (`chains::WHY`), each refusal
+/// naming its reason. A step or head wider than a chain is built for, a comparison of no known operator and an argument
+/// that is no term have no text over the schema (its arities are 1 to 3; the parser takes no other); recursion through
+/// negation is R11's (`r11_recursion_through_negation_is_refused`).
+#[test]
+fn r1_each_refusal_names_its_reason() {
+    use rerail_delta_twins::chains::{MAX_STEPS, WHY, WHY_CMP_UNBOUND, WHY_CROSS_VIEW, WHY_HEAD_UNBOUND, WHY_NOT_UNBOUND, WHY_TOO_LONG};
+    let long = format!("p(x) :- {}.", vec!["e(x, y)"; MAX_STEPS + 1].join(", "));
+    let cases = [
+        ("p(x) :- e(x, y), !f(z, _).".to_string(), WHY_NOT_UNBOUND),
+        ("p(x) :- e(x, y), z < 3.".into(), WHY_CMP_UNBOUND),
+        ("p(z) :- e(x, y).".into(), WHY_HEAD_UNBOUND),
+        ("p(n) :- kind(d, n, 4), e(n, n).".into(), WHY_CROSS_VIEW),
+        (long, WHY_TOO_LONG),
+    ];
+    for (text, why) in cases {
+        let (mut bench, atoms) = bench();
+        let prog = parse(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        let e = super::op(&mut bench, atoms, &prog).err().unwrap_or_else(|| panic!("{text}: lowered"));
+        assert!(e.contains(WHY[why as usize]) && e.contains("refused"), "{text}: want {:?}, got {e}", WHY[why as usize]);
+    }
+}
+
 fn bench() -> (Bench, Atoms) {
-    let mut bench = Bench::new().unwrap();
-    let atoms = Atoms::new(&mut bench.dir);
-    (bench, atoms)
+    super::bench().unwrap_or_else(|e| panic!("a ladder's bench: {e}"))
+}
+
+/// R13: a ladder bench's atoms hold `TEXTS` first, each at `TEXT_FIRST` plus its place, so every drawn value is one of
+/// them, and their copies `COPY` after them, so C8's copy of a state is texts too.
+#[test]
+fn the_ladders_texts_have_their_ids() {
+    let (bench, atoms) = bench();
+    for (k, t) in super::TEXTS.iter().enumerate() {
+        assert_eq!(atoms.find(&bench.dir, t), Some(super::TEXT_FIRST + k as i64), "{t:?}");
+    }
+    for (k, t) in super::TEXTS.iter().enumerate() {
+        let copy = super::copy_text(t);
+        assert!(!super::TEXTS.contains(&copy.as_str()), "{copy:?}: a copy is no text");
+        assert_eq!(atoms.find(&bench.dir, &copy), Some(super::TEXT_FIRST + super::COPY + k as i64), "{copy:?}");
+    }
+    assert!(super::draw::DOMAIN.1 <= super::TEXTS.len() as i64, "every value drawn from R13 a text");
 }
 
 fn r0_over(text: &str) {
@@ -109,7 +147,7 @@ fn r0_j4s_negations_keep_every_invariant() {
     r0_over(R0_PROGRAMS[1]);
 }
 
-/// `keyed`: a join reached by keys from every seed, or not.
+/// `keyed`: a join reached by keys from every seed in some order (the planner's), or not.
 #[test]
 fn keyed_programs_reach_every_atom_by_a_key() {
     let keyed = |t: &str| parse(t).unwrap().keyed();
@@ -119,7 +157,9 @@ fn keyed_programs_reach_every_atom_by_a_key() {
     assert!(!keyed("p(x) :- e(x, y), f(z, _)."));
     assert!(keyed("p(x) :- e(x, y), !f(y, _)."), "a negation is no join");
     assert!(!keyed("p(x) :- e(x, y), !g(4)."), "g(4)'s change flips every derivation");
-    assert!(!keyed("q(y, x) :- f(_, y), e(x, 0), !e(x, x)."), "from e(x, x)'s change, f comes first, unkeyed");
+    assert!(!keyed("q(y, x) :- f(_, y), e(x, 0), !e(x, x)."), "from e(x, x)'s change, no order reaches f by a key");
+    assert!(keyed("p(x) :- a(x), c(y), b(x, y)."), "from a's change, b before c: not body order");
+    assert!(!keyed("p(x) :- a(x), c(y), b(x, z)."), "c shares no variable");
     assert!(keyed("q(y, x) :- e(x, 0), f(x, y), !e(x, x)."));
 }
 
@@ -132,10 +172,11 @@ fn the_checkers_catch_a_wrong_engine() {
         ("q(x, y) :- e(x, y), !f(y, _).", "q(x, y) :- e(x, y)."),
         ("p(x) :- e(x, y).", "p(x) :- e(x, x)."),
     ];
+    // Rows each flaw shows on: e not symmetric, f(y, 3) beside e(x, y), f(y, _) beside e(x, y), e(1, 2) not e(1, 1).
+    let c = super::draw::parse_chain("+e(1, 2) +e(2, 3) +e(3, 3) +f(2, 3) +f(3, 1); -e(3, 3); +e(4, 2)").unwrap();
     for (right, engine) in wrong {
         let (mut bench, atoms) = bench();
-        let (c, _) = chain(&mut Rng::new(3), 6);
-        let b = laws_against(&mut bench, atoms, &parse(engine).unwrap(), &parse(right).unwrap(), &c, 2).expect_err(engine);
+        let b = laws_against(&mut bench, atoms, &parse(engine).unwrap(), &parse(right).unwrap(), &c).expect_err(engine);
         assert_eq!(b.id, "C1", "{engine}: {}", b.what);
     }
 }
@@ -144,22 +185,50 @@ fn the_checkers_catch_a_wrong_engine() {
 fn grid(rung: u32, seeds: u64) {
     let seeds = std::env::var("RERAIL_LADDER_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(seeds);
     let (mut failed, mut compared, mut k) = (Vec::new(), 0, (0.0, 0, 0));
+    // C8's k for each body length (the ladder's R4): the largest k an atom over the programs whose longest body is that
+    // long.
+    let mut by_atoms = std::collections::BTreeMap::<usize, (f64, u64)>::new();
     for seed in 0..seeds {
         let (mut bench, atoms) = bench();
         match grid_case(&mut bench, atoms, rung, seed) {
-            Ok((c, ck, n)) => {
+            Ok((c, ck, n, longest)) => {
                 compared += u64::from(c);
                 if ck / n as f64 > k.0 {
                     k = (ck / n as f64, n, seed);
+                }
+                let e = by_atoms.entry(longest).or_insert((0.0, seed));
+                if ck / n as f64 > e.0 {
+                    *e = (ck / n as f64, seed);
                 }
             }
             Err(e) => failed.push(e),
         }
     }
     eprintln!("R{rung}: C8 compared {compared} of {seeds} cases; k {:.2} for each atom at most (seed {}, {} atoms)", k.0, k.2, k.1);
+    let lengths: Vec<String> = by_atoms.iter().map(|(n, (k, seed))| format!("{n}: {k:.2} (seed {seed})")).collect();
+    eprintln!("R{rung}: k an atom by longest body: {}", lengths.join(", "));
     assert!(failed.is_empty(), "{} of {seeds} cases broke:\n\n{}", failed.len(), failed.join("\n\n"));
     // C8 must have compared work in one case in eight at least, or it says little of the rung.
     assert!(8 * compared >= seeds, "C8 compared {compared} of {seeds} cases");
+}
+
+/// The *Priced Chain Orders* page's P1: every order a chain's joins run in gives the same answers. Each chain's joins
+/// lowered in an order drawn for it (`chains::with_drawn_orders`), its tests where their variables are bound, each
+/// step's side by its place in key order; the oracle and the laws hold over every rung's draws.
+#[test]
+fn every_order_gives_the_same_answers() {
+    let mut failed = Vec::new();
+    for rung in [2, 4, 6, 8, 9, 10, 11] {
+        for seed in 0..6u64 {
+            let (prog, chain, edits, _) = super::check::drawn_case(rung, seed);
+            let (mut bench, atoms) = bench();
+            let order = 1 + seed * 7919 + u64::from(rung);
+            if let Err(b) = crate::chains::with_drawn_orders(order, || super::check::answers(&mut bench, atoms, &prog, &chain)) {
+                failed.push(format!("R{rung} seed {seed}, order {order}: {} broken: {}\n{}", b.id, b.what, super::check::pasted(&prog, &chain, &edits)));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} cases broke under drawn orders:\n\n{}", failed.len(), failed.join("\n\n"));
 }
 
 /// R1's grid: one atom (projection, constants, wildcards, a repeated variable, a constant in the head).
@@ -168,10 +237,217 @@ fn r1_grid() {
     grid(1, 16);
 }
 
+/// A state's outputs by hand: each output's name and its rows.
+type Hand<'a> = &'a [(&'a str, &'a [&'a [i64]])];
+
+/// A named case (§1): `program` over `chain` (`draw::chain_text`'s form), its outputs at each state after the first
+/// written by hand (`hand`: each output's rows, by name, `p` to `s` and `p#counts` to `s#counts`; one not named holds
+/// none), the oracle held to them; then every checker over the chain, and `edits` over its last state at N and 2N.
+fn named_case(program: &str, chain: &str, edits: &str, hand: &[Hand<'_>]) {
+    let hand: Vec<Vec<(String, Vec<Vec<i64>>)>> = hand.iter().map(|st| st.iter().map(|(n, rs)| (n.to_string(), rs.iter().map(|r| r.to_vec()).collect())).collect()).collect();
+    named_case_by(program, chain, edits, &|_| hand.clone());
+}
+
+/// The hand-written rows of a named case's states (`named_case_by`): each output's, by name.
+type HandRows = Vec<Vec<(String, Vec<Vec<i64>>)>>;
+
+/// A named case's hand-written rows given each text's atom id after the run (`named_case_by`).
+type HandOf<'a> = &'a dyn Fn(&dyn Fn(&str) -> i64) -> HandRows;
+
+/// R13's hand-written states: each output's rows, by name, of values (`V`).
+type TextStates<'a> = &'a [&'a [(&'a str, &'a [&'a [V]])]];
+
+/// `named_case` whose hand-written rows name texts (R13): `hand` gives them, given each text's atom id after the run
+/// (a text the run made: the id it was interned at; none: the case fails). With the bench after the run.
+fn named_case_by(program: &str, chain: &str, edits: &str, hand: HandOf<'_>) -> (Bench, Atoms) {
+    let prog = parse(program).unwrap();
+    let states = super::draw::states(&super::draw::parse_chain(chain).unwrap());
+    let (mut bench, atoms) = bench();
+    let (compared, k) = super::check::named(&mut bench, atoms, program, chain, edits).unwrap_or_else(|e| panic!("{e}"));
+    let texts = super::AtomTexts::of(&bench.dir, atoms);
+    let id = |t: &str| atoms.find(&bench.dir, t).unwrap_or_else(|| panic!("{t:?}: no atom after the run"));
+    let hand = hand(&id);
+    assert_eq!(states.len() - 1, hand.len(), "a hand-written state for each step");
+    let names: Vec<String> = super::OUTPUTS.iter().map(|o| o.0.to_string()).chain(super::OUTPUTS.iter().map(|o| format!("{}#counts", o.0))).collect();
+    for (k, (live, want)) in states[1..].iter().zip(&hand).enumerate() {
+        let got = super::check::expected(&prog, live, &texts).unwrap();
+        for (name, rows_got) in names.iter().zip(&got) {
+            let w: BTreeSet<Vec<i64>> = want.iter().find(|(n, _)| n == name).map_or_else(BTreeSet::new, |(_, rs)| rs.iter().cloned().collect());
+            assert_eq!(*rows_got, w, "state {k}: {name}");
+        }
+    }
+    eprintln!("C8 compared: {compared}; k {k:.2} ({} atoms, the longest body {})", prog.atoms(), prog.longest());
+    drop(texts);
+    (bench, atoms)
+}
+
+/// R1: a projection's counts (a counted head) through an add, a remove and two rewrites: one that keeps the count,
+/// its derivation swapped, and one that moves a derivation from one row to another.
+#[test]
+fn r1_a_projections_counts_through_add_remove_and_rewrite() {
+    named_case(
+        "p(x) :- e(x, _).\n",
+        "+e(1, 2) +e(1, 3) +e(2, 5); +e(1, 4); -e(2, 5); -e(1, 2) +e(1, 6); -e(1, 3) +e(3, 3); -e(1, 4) -e(1, 6)",
+        "+e(7, 1) +e(7, 2); -e(7, 1); +e(3, 4) -e(3, 3)",
+        &[
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 2], &[2, 1]])],
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 3], &[2, 1]])],
+            &[("p", &[&[1]]), ("p#counts", &[&[1, 3]])],
+            &[("p", &[&[1]]), ("p#counts", &[&[1, 3]])],
+            &[("p", &[&[1], &[3]]), ("p#counts", &[&[1, 2], &[3, 1]])],
+            &[("p", &[&[3]]), ("p#counts", &[&[3, 1]])],
+        ],
+    );
+}
+
+/// R1: a repeated variable filters its atom's rows, in a pair and in a triple: rows whose columns differ derive
+/// nothing, and a row removed that passed takes its head row.
+#[test]
+fn r1_a_repeated_variables_filter() {
+    named_case(
+        "p(x) :- e(x, x).\nr(x, y) :- h(x, y, x).\n",
+        "+e(1, 1) +e(1, 2) +e(2, 2) +h(1, 2, 1) +h(1, 2, 3) +h(4, 4, 4); +e(3, 4) +h(2, 3, 4); -e(2, 2) -h(4, 4, 4)",
+        "+e(5, 5) +h(5, 6, 5); -e(5, 5); +h(6, 6, 7)",
+        &[
+            &[("p", &[&[1], &[2]]), ("r", &[&[1, 2], &[4, 4]])],
+            &[("p", &[&[1], &[2]]), ("r", &[&[1, 2], &[4, 4]])],
+            &[("p", &[&[1]]), ("r", &[&[1, 2]])],
+        ],
+    );
+}
+
+/// R1: `e(x, x)` on the change side: a step whose change holds rows that pass the filter and rows that do not; a
+/// rewrite that turns a match into none on its key, and one that turns none into a match; then every row gone.
+#[test]
+fn r1_a_repeated_variable_on_the_change_side() {
+    named_case(
+        "p(x) :- e(x, x).\n",
+        "+e(1, 1) +e(2, 3); +e(2, 2) +e(3, 4); -e(2, 2) +e(2, 4); -e(2, 3) +e(3, 3); -e(1, 1) -e(2, 4) -e(3, 3) -e(3, 4)",
+        "+e(6, 6) +e(6, 7); -e(6, 6) +e(7, 7); -e(6, 7)",
+        &[&[("p", &[&[1]])], &[("p", &[&[1], &[2]])], &[("p", &[&[1]])], &[("p", &[&[1], &[3]])], &[]],
+    );
+}
+
+/// R1: a constant in the head, before its variables. Its counts and its rows are found by the whole row, not by its
+/// first columns, which every row of the head shares: the work of an edit is the same over the state doubled (the grid's
+/// R1 seed 12, C8: the head's probe walked every row the constants began).
+#[test]
+fn r1_a_constant_in_the_head_is_found_by_its_whole_row() {
+    named_case(
+        "s(3, 0, x) :- f(x, y).\nq(2, x) :- e(x, 3).\n",
+        "+f(1, 2) +f(1, 3) +f(2, 2) +e(4, 3) +e(5, 3) +e(6, 1); -f(1, 2) +e(6, 3); -f(1, 3) -e(4, 3)",
+        "+f(1, 7) +f(8, 8) +e(9, 3); -f(8, 8); -e(9, 3) +e(9, 4)",
+        &[
+            &[("q", &[&[2, 4], &[2, 5]]), ("s", &[&[3, 0, 1], &[3, 0, 2]]), ("s#counts", &[&[3, 0, 1, 2], &[3, 0, 2, 1]])],
+            &[("q", &[&[2, 4], &[2, 5], &[2, 6]]), ("s", &[&[3, 0, 1], &[3, 0, 2]]), ("s#counts", &[&[3, 0, 1, 1], &[3, 0, 2, 1]])],
+            &[("q", &[&[2, 5], &[2, 6]]), ("s", &[&[3, 0, 2]]), ("s#counts", &[&[3, 0, 2, 1]])],
+        ],
+    );
+}
+
+/// R1: a set head whose first column is a constant, its rows gone and added again on their keys (the grid's R1 seed
+/// 123, C8: a probe of the before state by the constant and one variable walked the rows that shared them).
+#[test]
+fn r1_a_set_head_after_a_constant_is_found_by_its_whole_row() {
+    named_case(
+        "s(2, y, x) :- f(x, y).\n",
+        "+f(7, 1) +f(6, 2) +f(5, 0) +f(0, 4); +f(1, 2) +f(1, 7); -f(0, 4) -f(1, 2) -f(1, 7) -f(5, 0) -f(6, 2) -f(7, 1); +f(0, 4) +f(1, 2) +f(1, 7) +f(5, 0) +f(6, 2) +f(7, 1)",
+        "+f(3, 6) +f(5, 8); -f(3, 6) -f(5, 8); +f(3, 6)",
+        &[
+            &[("s", &[&[2, 1, 7], &[2, 2, 6], &[2, 0, 5], &[2, 4, 0]])],
+            &[("s", &[&[2, 1, 7], &[2, 2, 6], &[2, 0, 5], &[2, 4, 0], &[2, 2, 1], &[2, 7, 1]])],
+            &[],
+            &[("s", &[&[2, 1, 7], &[2, 2, 6], &[2, 0, 5], &[2, 4, 0], &[2, 2, 1], &[2, 7, 1]])],
+        ],
+    );
+}
+
+/// R2: both sides of a join changed in one step, each tuple counted once: a counted head (`y` projected) and a set head
+/// keeping every variable over the same join. A tuple whose two rows both come in one step is one derivation, not two
+/// (`q(4, 6)`, then `q(1, 3)`'s second); both of a tuple's rows gone in one step take it once; a rewrite of both sides.
+#[test]
+fn r2_both_sides_changed_in_one_step_count_each_tuple_once() {
+    named_case(
+        "q(x, z) :- e(x, y), f(y, z).\ns(x, y, z) :- e(x, y), f(y, z).\n",
+        "+e(1, 2) +f(2, 3); +e(4, 5) +f(5, 6) +e(1, 5) +f(2, 7); -e(4, 5) -f(5, 6) -e(1, 5) +e(1, 9) +f(9, 3); -e(1, 9) +e(4, 9) -f(2, 3) +f(2, 8)",
+        "+e(5, 9) +f(9, 4); -e(5, 9) -f(2, 7); +f(2, 7)",
+        &[
+            &[("q", &[&[1, 3]]), ("q#counts", &[&[1, 3, 1]]), ("s", &[&[1, 2, 3]])],
+            &[
+                ("q", &[&[1, 3], &[1, 6], &[1, 7], &[4, 6]]),
+                ("q#counts", &[&[1, 3, 1], &[1, 6, 1], &[1, 7, 1], &[4, 6, 1]]),
+                ("s", &[&[1, 2, 3], &[1, 2, 7], &[1, 5, 6], &[4, 5, 6]]),
+            ],
+            &[("q", &[&[1, 3], &[1, 7]]), ("q#counts", &[&[1, 3, 2], &[1, 7, 1]]), ("s", &[&[1, 2, 3], &[1, 2, 7], &[1, 9, 3]])],
+            &[
+                ("q", &[&[1, 7], &[1, 8], &[4, 3]]),
+                ("q#counts", &[&[1, 7, 1], &[1, 8, 1], &[4, 3, 1]]),
+                ("s", &[&[1, 2, 7], &[1, 2, 8], &[4, 9, 3]]),
+            ],
+        ],
+    );
+}
+
+/// R2: a cross product's change, a join with no key. A set head over `e` and `g`, and a counted head over `g` and
+/// `f(_, _)`, each of `f`'s rows a derivation of each of its rows: one side changed, the other, both, and one side to ∅.
+#[test]
+fn r2_a_cross_products_change() {
+    named_case(
+        "s(x, y, z) :- e(x, y), g(z).\np(x) :- g(x), f(_, _).\n",
+        "+e(1, 2) +g(5) +f(1, 1); +g(6) +f(2, 3); +e(3, 4) -f(1, 1); -g(5) +e(7, 7) +f(4, 4); -f(2, 3) -f(4, 4)",
+        "+f(9, 9) +g(9); -g(6); +g(6) -e(7, 7)",
+        &[
+            &[("p", &[&[5]]), ("p#counts", &[&[5, 1]]), ("s", &[&[1, 2, 5]])],
+            &[("p", &[&[5], &[6]]), ("p#counts", &[&[5, 2], &[6, 2]]), ("s", &[&[1, 2, 5], &[1, 2, 6]])],
+            &[("p", &[&[5], &[6]]), ("p#counts", &[&[5, 1], &[6, 1]]), ("s", &[&[1, 2, 5], &[1, 2, 6], &[3, 4, 5], &[3, 4, 6]])],
+            &[("p", &[&[6]]), ("p#counts", &[&[6, 2]]), ("s", &[&[1, 2, 6], &[3, 4, 6], &[7, 7, 6]])],
+            &[("s", &[&[1, 2, 6], &[3, 4, 6], &[7, 7, 6]])],
+        ],
+    );
+}
+
 /// R2's grid: two atoms (a key, two keys, none).
 #[test]
 fn r2_grid() {
     grid(2, 16);
+}
+
+/// R3: a filter that a rewrite flips, between two variables (`x < y`, a set head) and against a constant (`y != 3`, a
+/// counted head): a rewrite on a row's key that turns a pass into a fail, one that turns a fail into a pass, and one
+/// that does both on two keys.
+#[test]
+fn r3_a_filter_that_a_rewrite_flips() {
+    named_case(
+        "q(x, y) :- e(x, y), x < y.\np(x) :- e(x, y), y != 3.\n",
+        "+e(1, 2) +e(2, 3) +e(4, 1); -e(2, 3) +e(2, 5); -e(4, 1) +e(4, 9); -e(1, 2) +e(1, 0); -e(2, 5) +e(2, 3)",
+        "+e(5, 6) +e(6, 3); -e(5, 6) +e(5, 4); -e(6, 3)",
+        &[
+            &[("q", &[&[1, 2], &[2, 3]]), ("p", &[&[1], &[4]]), ("p#counts", &[&[1, 1], &[4, 1]])],
+            &[("q", &[&[1, 2], &[2, 5]]), ("p", &[&[1], &[2], &[4]]), ("p#counts", &[&[1, 1], &[2, 1], &[4, 1]])],
+            &[("q", &[&[1, 2], &[2, 5], &[4, 9]]), ("p", &[&[1], &[2], &[4]]), ("p#counts", &[&[1, 1], &[2, 1], &[4, 1]])],
+            &[("q", &[&[2, 5], &[4, 9]]), ("p", &[&[1], &[2], &[4]]), ("p#counts", &[&[1, 1], &[2, 1], &[4, 1]])],
+            &[("q", &[&[2, 3], &[4, 9]]), ("p", &[&[1], &[4]]), ("p#counts", &[&[1, 1], &[4, 1]])],
+        ],
+    );
+}
+
+/// R3: a fully bound atom, a test (a semi-join), whose row comes and goes: `f(y, x)` bound by `e`, and `g(3)`, a
+/// constant's row, under every row of `e`. Its row comes, goes on one key and comes on another, and comes again in the
+/// step that takes a row of the other side.
+#[test]
+fn r3_a_fully_bound_atoms_row_comes_and_goes() {
+    named_case(
+        "q(x, y) :- e(x, y), f(y, x).\nr(x, y) :- e(x, y), g(3).\n",
+        "+e(1, 2) +e(2, 3) +f(2, 1); +g(3); -f(2, 1) +f(3, 2); -g(3) +g(4); +g(3) -e(1, 2)",
+        "+e(5, 6) +f(6, 5); -g(3); +g(3) -f(6, 5)",
+        &[
+            &[("q", &[&[1, 2]])],
+            &[("q", &[&[1, 2]]), ("r", &[&[1, 2], &[2, 3]])],
+            &[("q", &[&[2, 3]]), ("r", &[&[1, 2], &[2, 3]])],
+            &[("q", &[&[2, 3]])],
+            &[("q", &[&[2, 3]]), ("r", &[&[2, 3]])],
+        ],
+    );
 }
 
 /// R3's grid: comparisons and fully bound atoms.
@@ -180,10 +456,184 @@ fn r3_grid() {
     grid(3, 16);
 }
 
-/// R4's grid: bodies of up to four atoms, self-joins.
+/// R4: a self-join whose relation changes, a term for each of its reads: `e` read twice (a counted head) and three
+/// times (a triangle, a set head). A loop `e(1, 1)` added meets itself on both reads, one derivation (`q(1, 1)`
+/// count 1); a rewrite moves the loop; the triangle's rows come and go with one of its edges.
+#[test]
+fn r4_a_self_join_whose_relation_changes() {
+    named_case(
+        "q(x, z) :- e(x, y), e(y, z).\ns(x, y, z) :- e(x, y), e(y, z), e(z, x).\n",
+        "+e(1, 2) +e(2, 3); +e(3, 1); +e(1, 1); -e(1, 1) +e(2, 2); -e(2, 2) -e(3, 1)",
+        "+e(5, 5); +e(3, 1) -e(5, 5); -e(1, 2)",
+        &[
+            &[("q", &[&[1, 3]]), ("q#counts", &[&[1, 3, 1]])],
+            &[
+                ("q", &[&[1, 3], &[2, 1], &[3, 2]]),
+                ("q#counts", &[&[1, 3, 1], &[2, 1, 1], &[3, 2, 1]]),
+                ("s", &[&[1, 2, 3], &[2, 3, 1], &[3, 1, 2]]),
+            ],
+            &[
+                ("q", &[&[1, 1], &[1, 2], &[1, 3], &[2, 1], &[3, 1], &[3, 2]]),
+                ("q#counts", &[&[1, 1, 1], &[1, 2, 1], &[1, 3, 1], &[2, 1, 1], &[3, 1, 1], &[3, 2, 1]]),
+                ("s", &[&[1, 1, 1], &[1, 2, 3], &[2, 3, 1], &[3, 1, 2]]),
+            ],
+            &[
+                ("q", &[&[1, 2], &[1, 3], &[2, 1], &[2, 2], &[2, 3], &[3, 2]]),
+                ("q#counts", &[&[1, 2, 1], &[1, 3, 1], &[2, 1, 1], &[2, 2, 1], &[2, 3, 1], &[3, 2, 1]]),
+                ("s", &[&[1, 2, 3], &[2, 2, 2], &[2, 3, 1], &[3, 1, 2]]),
+            ],
+            &[("q", &[&[1, 3]]), ("q#counts", &[&[1, 3, 1]])],
+        ],
+    );
+}
+
+/// R4: a body whose terms run in another order than its key order, every one of its three relations changed in one
+/// step: the middle term starts from `h`, reads `e` before it in key order (its rows kept) and `f` past it (its sign's
+/// side). Every term reaches each atom by a key (`x`), so C8 compares. A derivation of `r(1, 4)` swapped for another
+/// in one step, one row gone and two come on two other atoms, keeps its count.
+#[test]
+fn r4_a_body_whose_term_order_differs_from_its_key_order() {
+    named_case(
+        "r(x, w) :- e(x, y), h(x, y, w), f(x, w).\n",
+        "+e(1, 2) +h(1, 2, 4) +f(1, 4); -e(1, 2) +e(1, 3) +h(1, 3, 4) +h(1, 3, 5) -f(1, 4) +f(1, 5); +e(1, 2) +f(1, 4) -h(1, 3, 5) +h(1, 2, 5); -e(1, 3) +e(1, 4) +h(1, 4, 4) -f(1, 5) +f(1, 6) +h(1, 2, 6); -e(1, 2) -e(1, 4) +e(9, 9)",
+        "+e(8, 2) +h(8, 2, 4) +f(8, 4); -h(1, 3, 4) -e(9, 9); +e(9, 9)",
+        &[
+            &[("r", &[&[1, 4]]), ("r#counts", &[&[1, 4, 1]])],
+            &[("r", &[&[1, 5]]), ("r#counts", &[&[1, 5, 1]])],
+            &[("r", &[&[1, 4], &[1, 5]]), ("r#counts", &[&[1, 4, 2], &[1, 5, 1]])],
+            &[("r", &[&[1, 4], &[1, 6]]), ("r#counts", &[&[1, 4, 2], &[1, 6, 1]])],
+            &[],
+        ],
+    );
+}
+
+/// A heavy key (the *Priced Chain Orders* page, §5a, P7): `e(1, _)` a hundred rows, `f(1, _)` three. `g(1)` coming
+/// binds `x`; `e` binds `y`, and `f`, which holds `y` and probes by `x`, is in its group: `f` proposes (three rows, fewer
+/// than `e`'s hundred), each probing `e` by its whole key. The term walks three rows, not a hundred: C8's k holds at N
+/// and 2N (each edit's work within six an atom of its measure), where key order's walk of `e` breaks it.
+#[test]
+fn p7_a_heavy_key_is_proposed_by_its_smaller_atom() {
+    let (program, chain, edits) = super::check::heavy_key_case();
+    named_case(
+        program,
+        &chain,
+        edits,
+        &[&[("q", &[&[2, 3]])], &[("q", &[&[1, 3], &[1, 7], &[2, 3]])], &[("q", &[&[1, 3], &[1, 9], &[2, 3]])], &[("q", &[&[2, 3]])]],
+    );
+}
+
+/// A join shape hint (the *Priced Chain Orders* page, P8; decision 0137) carried from the program's text to the planner:
+/// `.shape f bound y` read by `k0_pass` into `k_shape`, and `g`'s term planned with `f` after `e`. Every checker holds,
+/// the hint changing no answer. (`ukl::tests::a_join_shape_hint_binds_the_search` reads the orders planned.)
+#[test]
+fn p8_a_join_shape_hint_is_carried_to_the_plan() {
+    let (program, chain, edits) = super::check::hint_case();
+    named_case(
+        program,
+        chain,
+        edits,
+        &[
+            &[],
+            &[("q", &[&[1, 2], &[1, 3]]), ("q#counts", &[&[1, 2, 2], &[1, 3, 2]])],
+            &[("q", &[&[1, 2], &[1, 3]]), ("q#counts", &[&[1, 2, 1], &[1, 3, 1]])],
+            &[("q", &[&[1, 3], &[2, 4]]), ("q#counts", &[&[1, 3, 1], &[2, 4, 1]])],
+        ],
+    );
+}
+
+/// R4: five atoms round one key (`x`), each term keyed whichever atom it starts from, so C8 compares and records k at
+/// five atoms: `e` read twice, a test `g(x)`, and `h` binding the pair `e` read. A count is the pairs `(a, b)`: they go
+/// with `g`, come back swapped, and halve with one of `e`'s rows.
+#[test]
+fn r4_five_atoms_round_one_key() {
+    named_case(
+        "q(x, y) :- e(x, a), e(x, b), f(x, y), g(x), h(x, a, b).\n",
+        "+e(1, 2) +e(1, 3) +f(1, 7) +g(1) +h(1, 2, 3) +h(1, 3, 3) +h(1, 2, 2); -g(1); +g(1) +e(1, 4) +h(1, 4, 2) -h(1, 3, 3); +f(1, 8) -e(1, 3); +e(5, 5) +g(5) +h(5, 5, 5) +f(5, 7)",
+        "+e(6, 6) +g(6) +h(6, 6, 6) +f(6, 1); -h(1, 2, 2); +h(1, 2, 2) -g(5)",
+        &[
+            &[("q", &[&[1, 7]]), ("q#counts", &[&[1, 7, 3]])],
+            &[],
+            &[("q", &[&[1, 7]]), ("q#counts", &[&[1, 7, 3]])],
+            &[("q", &[&[1, 7], &[1, 8]]), ("q#counts", &[&[1, 7, 2], &[1, 8, 2]])],
+            &[("q", &[&[1, 7], &[1, 8], &[5, 7]]), ("q#counts", &[&[1, 7, 2], &[1, 8, 2], &[5, 7, 1]])],
+        ],
+    );
+}
+
+/// R4: a body of five atoms (the generator's are four at most, §2): `e` read four times, a walk of four edges, then `f`.
+/// Each count is the number of walks, which a loop and a cycle's edges multiply: `q(3, _)`'s three walks at the end.
+/// Its terms are keyed in a planned order (`Program::keyed`, by connectivity), so C8 compares it: k is 32 over the five
+/// atoms at `+e(6, 1)`, which derives nothing (measure 1) and walks the dead end 1→2→3→{3, 4} that every order walks;
+/// it raised K_PER_ATOM to 6.5 (AD-028).
+#[test]
+fn r4_a_five_atom_body() {
+    let q = |ys: &[(i64, i64)]| -> Vec<Vec<i64>> { ys.iter().flat_map(|&(x, n)| [vec![x, 8, n], vec![x, 9, n]]).collect() };
+    let (s3, s4, s5) = (q(&[(3, 1), (4, 1), (5, 1)]), q(&[(5, 1)]), q(&[(1, 1), (2, 2), (3, 3), (4, 1), (5, 1)]));
+    let rows = |c: &[Vec<i64>]| -> Vec<Vec<i64>> { c.iter().map(|r| r[..2].to_vec()).collect() };
+    let (r3, r4, r5) = (rows(&s3), rows(&s4), rows(&s5));
+    fn as_ref(v: &[Vec<i64>]) -> Vec<&[i64]> {
+        v.iter().map(Vec::as_slice).collect()
+    }
+    let (c3, c4, c5, w3, w4, w5) = (as_ref(&s3), as_ref(&s4), as_ref(&s5), as_ref(&r3), as_ref(&r4), as_ref(&r5));
+    named_case(
+        "q(x, y) :- e(x, a), e(a, b), e(b, c), e(c, d), f(d, y).\n",
+        "+e(1, 2) +e(2, 3) +e(3, 4) +e(4, 5) +f(5, 9); +e(5, 5); +f(5, 8) -e(2, 3); +e(2, 3) +e(3, 3) -e(4, 5); +e(4, 5)",
+        "+e(6, 1); -e(3, 3); +e(3, 3) -f(5, 8)",
+        &[
+            &[("q", &[&[1, 9]]), ("q#counts", &[&[1, 9, 1]])],
+            &[("q", &[&[1, 9], &[2, 9], &[3, 9], &[4, 9], &[5, 9]]), ("q#counts", &[&[1, 9, 1], &[2, 9, 1], &[3, 9, 1], &[4, 9, 1], &[5, 9, 1]])],
+            &[("q", &w3), ("q#counts", &c3)],
+            &[("q", &w4), ("q#counts", &c4)],
+            &[("q", &w5), ("q#counts", &c5)],
+        ],
+    );
+}
+
+/// R4's grid: bodies of up to four atoms, self-joins (a five-atom body is `r4_a_five_atom_body`).
 #[test]
 fn r4_grid() {
     grid(4, 16);
+}
+
+/// R5: a row derived by two rules, one lost: its count drops by one and the row stays. `p` is counted, one of its
+/// rules projecting (`e(x, _)`); a derivation lost from each rule in turn, one swapped across them in one step.
+#[test]
+fn r5_a_row_derived_by_two_rules_one_lost() {
+    named_case(
+        "p(x) :- e(x, _).\np(x) :- g(x).\n",
+        "+e(1, 2) +g(1) +g(3); -g(1); +g(1) -e(1, 2); -g(1)",
+        "+e(5, 5) +g(5); -e(5, 5); -g(3)",
+        &[
+            &[("p", &[&[1], &[3]]), ("p#counts", &[&[1, 2], &[3, 1]])],
+            &[("p", &[&[1], &[3]]), ("p#counts", &[&[1, 1], &[3, 1]])],
+            &[("p", &[&[1], &[3]]), ("p#counts", &[&[1, 1], &[3, 1]])],
+            &[("p", &[&[3]]), ("p#counts", &[&[3, 1]])],
+        ],
+    );
+}
+
+/// R5: a set head's recheck finds the other rule: `q`'s rules keep every variable, so its row lost from one rule is
+/// rechecked (0328) and kept by the other's; lost from both, it goes.
+#[test]
+fn r5_a_set_heads_recheck_finds_the_other_rule() {
+    named_case(
+        "q(x, y) :- e(x, y).\nq(x, y) :- f(x, y).\n",
+        "+e(1, 2) +e(2, 3) +f(2, 3); -e(2, 3); -f(2, 3); -e(1, 2)",
+        "+e(4, 4) +f(4, 4); -f(4, 4); -e(4, 4)",
+        &[&[("q", &[&[1, 2], &[2, 3]])], &[("q", &[&[1, 2], &[2, 3]])], &[("q", &[&[1, 2]])], &[]],
+    );
+}
+
+/// R5: a set head's row lost and found again in one step (0328's gain rule: a candidate that is also a gain is kept,
+/// with no recheck): its derivation moves from one rule to the other, then both rows swap rules at once.
+#[test]
+fn r5_a_set_heads_row_lost_and_found_in_one_step() {
+    named_case(
+        "q(x, y) :- e(x, y).\nq(x, y) :- f(x, y).\n",
+        "+e(1, 2) +e(3, 4); -e(1, 2) +f(1, 2); -f(1, 2) +e(1, 2) -e(3, 4) +f(3, 4); -e(1, 2) -f(3, 4)",
+        "+e(5, 6); -e(5, 6) +f(5, 6); -f(5, 6)",
+        &[&[("q", &[&[1, 2], &[3, 4]])], &[("q", &[&[1, 2], &[3, 4]])], &[("q", &[&[1, 2], &[3, 4]])], &[]],
+    );
 }
 
 /// R5's grid: several rules of one head.
@@ -198,8 +648,7 @@ fn r6_grid() {
     grid(6, 16);
 }
 
-/// R6: an edit that changes stratum 0 and cancels in stratum 1, so stratum 2 is cut off (no work); a counted head read
-/// by a set head.
+/// R6: an edit that changes stratum 0 and cancels in stratum 1, so stratum 2 is cut off (no work).
 #[test]
 fn r6_a_change_that_cancels_cuts_the_next_stratum_off() {
     let prog = parse(super::check::R6_PROGRAM).unwrap();
@@ -213,11 +662,29 @@ fn r6_a_change_that_cancels_cuts_the_next_stratum_off() {
     let steps = super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
     // Strata: q (0); r and p (1); s (2). Step 1 (e(1, 2) added) changes q, not r: s's stratum does no work (its
     // launches find r's change empty on the device: the host reads no word to skip them, AD-004).
-    let rows = |w: &crate::contract::Work| w.rows_read + w.probes + w.rows_written;
+    let rows = |s: &(crate::contract::Work, u64, Vec<super::check::PhaseRow>, u64)| s.0.rows_read + s.0.probes + s.0.rows_written + s.2.iter().map(|p| p.3).sum::<u64>();
     assert_eq!(steps.len(), 3);
-    assert!(rows(&steps[1][0].0) > 0 && rows(&steps[1][1].0) > 0, "q's and r's strata work");
-    assert_eq!(rows(&steps[1][2].0), 0, "s's stratum is cut off: {:?}", steps[1][2].0);
-    assert!(rows(&steps[2][2].0) > 0, "e(1, 1) gone: r loses (1, 1), so s's stratum works");
+    assert!(rows(&steps[1][0]) > 0 && rows(&steps[1][1]) > 0, "q's and r's strata work");
+    assert_eq!(rows(&steps[1][2]), 0, "s's stratum is cut off: {:?}", steps[1][2]);
+    assert!(rows(&steps[2][2]) > 0, "e(1, 1) gone: r loses (1, 1), so s's stratum works");
+}
+
+/// R6: a counted head read by a set head. `p` projects `e` (counted); `q(x, x) :- p(x)` keeps every variable (a set
+/// head) in the next stratum. `p(1)`'s count rises and falls with `q` unchanged (its stratum reads the identity), then
+/// its last derivation goes and `q(1, 1)` with it.
+#[test]
+fn r6_a_counted_head_read_by_a_set_head() {
+    named_case(
+        "p(x) :- e(x, _).\nq(x, x) :- p(x).\n",
+        "+e(1, 2) +e(2, 2); +e(1, 3); -e(1, 2); -e(1, 3)",
+        "+e(5, 5); +e(5, 6); -e(5, 5); -e(5, 6)",
+        &[
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 1], &[2, 1]]), ("q", &[&[1, 1], &[2, 2]])],
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 2], &[2, 1]]), ("q", &[&[1, 1], &[2, 2]])],
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 1], &[2, 1]]), ("q", &[&[1, 1], &[2, 2]])],
+            &[("p", &[&[2]]), ("p#counts", &[&[2, 1]]), ("q", &[&[2, 2]])],
+        ],
+    );
 }
 
 /// R6's program over random chains, every checker.
@@ -230,6 +697,70 @@ fn r6_three_strata_keep_every_invariant() {
 #[test]
 fn r7_grid() {
     grid(7, 16);
+}
+
+/// R7's *flip* edit (`draw::Kind::Flip`): over chains of flips alone, nearly every step changes a row whose key a row
+/// of another input holds, so a negation over it flips.
+#[test]
+fn r7_flips_make_and_take_matches() {
+    use super::draw::{Kind, chain_of, states};
+    let (mut steps, mut flipped) = (0, 0);
+    for seed in 0..32 {
+        let (chain, _) = chain_of(&mut Rng::new(seed), 8, &[Kind::Flip]);
+        let live = states(&chain);
+        for (k, step) in chain.iter().enumerate().skip(1) {
+            steps += 1;
+            let keyed = |q: usize, r: &Vec<i64>| (0..2).filter(|&p| p != q).any(|p| live[k + 1][p].iter().chain(&live[k][p]).any(|o| if q == 2 { o[0] == r[0] } else { o == r }));
+            flipped += usize::from((0..3).any(|q| step[q].iter().any(|(r, _)| keyed(q, r))));
+        }
+    }
+    assert!(flipped * 10 >= steps * 8, "{flipped} of {steps} flip steps change a matched key");
+}
+
+/// R7: D3's flips both ways. `p` projects `e` where `!f(x, _)` holds: `f(1, _)`'s match comes, one of its two matches
+/// goes (no flip), its last goes (the row back), then `f(2, 1)` comes on the other key.
+#[test]
+fn r7_a_negations_flips_both_ways() {
+    named_case(
+        "p(x) :- e(x, _), !f(x, _).\n",
+        "+e(1, 2) +e(2, 3); +f(1, 7) +f(1, 8); -f(1, 7); -f(1, 8); +f(2, 1)",
+        "+e(5, 5); +f(5, 0); -f(5, 0)",
+        &[
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 1], &[2, 1]])],
+            &[("p", &[&[2]]), ("p#counts", &[&[2, 1]])],
+            &[("p", &[&[2]]), ("p#counts", &[&[2, 1]])],
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 1], &[2, 1]])],
+            &[("p", &[&[1]]), ("p#counts", &[&[1, 1]])],
+        ],
+    );
+}
+
+/// R7: a negation's kept side, no match before or after. `e`'s changes probe `f`'s kept rows: `(3, 5)` meets none,
+/// `(3, 4)` meets `f(3, 4)`; `f`'s change `(9, 9)` meets no row of `e`.
+#[test]
+fn r7_a_negations_kept_side() {
+    named_case(
+        "q(x, y) :- e(x, y), !f(x, y).\n",
+        "+e(1, 2) +f(3, 4); +e(3, 5); +e(3, 4); -e(1, 2) +f(9, 9)",
+        "+e(6, 6) +f(7, 7); -e(6, 6)",
+        &[&[("q", &[&[1, 2]])], &[("q", &[&[1, 2], &[3, 5]])], &[("q", &[&[1, 2], &[3, 5]])], &[("q", &[&[3, 5]])]],
+    );
+}
+
+/// R7: a negation whose relation is derived in the stratum below and changes in the same step. `q` reads `f` where
+/// `!p(x)`, `p` projecting `e`: `p` moves from 1 to 2, then `p(1)` comes back as `f(1, 6)` comes, in one step.
+#[test]
+fn r7_a_negation_of_a_lower_strata_head_that_changes_in_the_same_step() {
+    named_case(
+        "p(x) :- e(x, _).\nq(x, y) :- f(x, y), !p(x).\n",
+        "+e(1, 1) +f(1, 2) +f(2, 3); -e(1, 1) +e(2, 5); +e(1, 4) +f(1, 6)",
+        "+e(7, 7) +f(7, 1); -e(7, 7)",
+        &[
+            &[("p", &[&[1]]), ("p#counts", &[&[1, 1]]), ("q", &[&[2, 3]])],
+            &[("p", &[&[2]]), ("p#counts", &[&[2, 1]]), ("q", &[&[1, 2]])],
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 1], &[2, 1]])],
+        ],
+    );
 }
 
 use super::check::R8_PROGRAM as CLOSURE;
@@ -256,7 +787,7 @@ fn r8_a_closure_over_a_40_edge_chain() {
     // its guard and its park's word, the run its words once at its end: the first edit's 40 rounds, the second's 2.
     let st = super::staged::<true>(&mut bench, atoms, &prog).unwrap();
     let wide: crate::contract::Chain = chain.iter().map(|s| s.iter().cloned().chain(std::iter::repeat_n(Vec::new(), super::OUTPUTS.len())).collect()).collect();
-    let (ins, heads) = crate::contract::inputs_of(&mut bench, &super::staged_shapes::<true>(), &wide).unwrap();
+    let (ins, heads) = crate::contract::inputs_of(&mut bench, &st.shapes, &wide).unwrap();
     let mut inst = crate::contract::Instance::new(&st.waves[0], &mut bench.dir).unwrap();
     let mut reads = Vec::new();
     for k in 0..chain.len() {
@@ -308,10 +839,11 @@ fn r8_a_closure_keeps_every_invariant() {
     for seed in 0..4 {
         let prog = parse(CLOSURE).unwrap();
         let mut rng = Rng::new(seed);
-        let (chain, kinds) = super::draw::adding(&mut rng, 8);
-        let (edits, _) = super::draw::adding(&mut rng, 5);
+        let (chain, kinds) = super::draw::chain_of(&mut rng, 8, &super::draw::kinds(super::draw::Features::of(8)));
+        let (edits, _) = super::draw::chain_of(&mut rng, 5, &super::draw::kinds(super::draw::Features::of(8)));
         let (mut bench, atoms) = bench();
-        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits).unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\nchain: {chain:?}", b.id, b.what));
+        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits, &format!("closure seed {seed}"))
+            .unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\n{}", b.id, b.what, super::check::pasted(&prog, &chain, &edits)));
     }
 }
 
@@ -319,12 +851,10 @@ fn r8_a_closure_keeps_every_invariant() {
 /// stratified).
 #[test]
 fn r8_refusals_are_named() {
-    {
-        let (text, why) = ("q(x, y) :- e(x, y), !q(y, x).", "negation of its own recursive part");
-        let (mut bench, atoms) = bench();
-        let e = super::staged::<true>(&mut bench, atoms, &parse(text).unwrap()).err().unwrap_or_else(|| panic!("{text}: staged"));
-        assert!(e.contains("refused") && e.contains(why), "{text}: {e}");
-    }
+    let (text, why) = ("q(x, y) :- e(x, y), !q(y, x).", "negation of its own recursive part");
+    let (mut bench, atoms) = bench();
+    let e = super::staged::<true>(&mut bench, atoms, &parse(text).unwrap()).err().unwrap_or_else(|| panic!("{text}: staged"));
+    assert!(e.contains("refused") && e.contains(why), "{text}: {e}");
 }
 
 /// R8's grid: a linear recursion, its edits only adding.
@@ -380,6 +910,26 @@ fn r9_a_way_in_moves() {
     run_closure(&e_edits(&[path, vec![(3, 4, -1), (21, 4, 1)], vec![(0, 20, 1)]]));
 }
 
+/// R9's *ring* and *deep cut* edits (`draw::Kind::Ring`, `Kind::DeepCut`): over chains of one kind alone, every step
+/// after the first changes a row, and at least a third take a row: a ring's way in, or a long path's middle edge.
+#[test]
+fn r9_rings_and_deep_cuts_take_their_rows() {
+    use super::draw::{Kind, chain_of};
+    for kind in [Kind::Ring, Kind::DeepCut] {
+        let (mut steps, mut empty, mut taken) = (0, 0, 0);
+        for seed in 0..32 {
+            let (chain, _) = chain_of(&mut Rng::new(seed), 8, &[kind]);
+            for step in chain.iter().skip(1) {
+                steps += 1;
+                empty += usize::from(step.iter().all(Vec::is_empty));
+                taken += usize::from(step.iter().flatten().any(|(_, d)| *d < 0));
+            }
+        }
+        assert_eq!(empty, 0, "{kind:?}: {empty} of {steps} steps empty");
+        assert!(taken * 3 >= steps, "{kind:?}: {taken} of {steps} steps take a row");
+    }
+}
+
 /// R9: the closure over random chains that add and remove, every checker.
 #[test]
 fn r9_a_closure_keeps_every_invariant() {
@@ -389,7 +939,8 @@ fn r9_a_closure_keeps_every_invariant() {
         let (chain, kinds) = super::draw::chain(&mut rng, 8);
         let (edits, _) = super::draw::chain(&mut rng, 5);
         let (mut bench, atoms) = bench();
-        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits).unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\nchain: {chain:?}", b.id, b.what));
+        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits, &format!("closure seed {seed}"))
+            .unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\n{}", b.id, b.what, super::check::pasted(&prog, &chain, &edits)));
     }
 }
 
@@ -515,7 +1066,7 @@ fn r12_one_document_of_many_edited() {
     let work = |n: i64| {
         let (mut bench, atoms) = bench();
         let w = super::check::strata_run(&mut bench, atoms, &prog, &edits(&[documents(n), edit.clone()])).unwrap_or_else(|b| panic!("{n} documents: {} broken: {}", b.id, b.what));
-        w[1].iter().map(|s| (s.0.rows_read, s.0.probes, s.0.rows_written, s.1)).collect::<Vec<_>>()
+        w[1].iter().map(|s| (s.0.rows_read, s.0.probes, s.0.rows_written, s.1, s.2.iter().map(|p| p.3).sum::<u64>())).collect::<Vec<_>>()
     };
     assert_eq!(work(4), work(8), "L7: an edit of one document costs work with the documents it leaves alone");
 }
@@ -548,4 +1099,215 @@ fn r12_support_moves_between_documents() {
 #[test]
 fn r12_grid() {
     grid(12, 16);
+}
+
+/// R13's hand-written rows: each state's outputs, by name, as rows of values (`v`: a number, or a text by `id`); each
+/// counted output's counts (`#counts`) too, every row derived once.
+fn texts_hand(states: TextStates<'_>, id: &dyn Fn(&str) -> i64) -> HandRows {
+    let value = |v: &V| match v {
+        V::N(n) => *n,
+        V::T(t) => id(t),
+    };
+    states
+        .iter()
+        .map(|st| {
+            st.iter()
+                .flat_map(|(n, rs)| {
+                    let rows: Vec<Vec<i64>> = rs.iter().map(|r| r.iter().map(value).collect()).collect();
+                    let counts = rows.iter().map(|r| r.iter().copied().chain([1]).collect()).collect();
+                    [(n.to_string(), rows), (format!("{n}#counts"), counts)]
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A value of a hand-written row (R13): a number, or a text.
+enum V {
+    N(i64),
+    T(&'static str),
+}
+use V::{N, T};
+
+/// The atoms of `bench` named `t`: one, for a text a run made however often it was made, lost and made again.
+fn atoms_named(bench: &Bench, atoms: Atoms, t: &str) -> usize {
+    (1..=i64::from(atoms.count(&bench.dir))).filter(|&v| atoms.name(&bench.dir, v) == t).count()
+}
+
+/// R13: a made text interned by two documents. Documents 1 and 2 each make `"az"` (`"a"` then `"z"`, a text no document
+/// holds) in one step; one goes, the other keeps it; then neither, then one again. One atom of it, whoever made it.
+#[test]
+fn r13_a_made_text_interned_by_two_documents() {
+    let (bench, atoms) = named_case_by(super::check::R13_CASES[0].0, super::check::R13_CASES[0].1, super::check::R13_CASES[0].2, &|id| {
+        texts_hand(
+            &[
+                &[("q", &[&[N(1), T("az")], &[N(2), T("az")], &[N(2), T("bz")]])],
+                &[("q", &[&[N(2), T("az")], &[N(2), T("bz")]])],
+                &[("q", &[&[N(2), T("bz")]])],
+                &[("q", &[&[N(1), T("az")], &[N(2), T("bz")]])],
+            ],
+            id,
+        )
+    });
+    assert_eq!(atoms_named(&bench, atoms, "az"), 1, "one atom of a text two documents made");
+}
+
+/// R13: a text gone and back keeps its atom. `"XA"`, the upper case of `"xa"`, made, its one row gone, then made
+/// again: the rows at the first state and the last name the same atom (C1 holds both to the atoms after the run), and
+/// there is one.
+#[test]
+fn r13_a_text_gone_and_back_keeps_its_atom() {
+    let (bench, atoms) = named_case_by(super::check::R13_CASES[1].0, super::check::R13_CASES[1].1, super::check::R13_CASES[1].2, &|id| {
+        texts_hand(&[&[("q", &[&[N(1), T("XA")], &[N(1), T("B")]])], &[("q", &[&[N(1), T("B")]])], &[("q", &[&[N(1), T("XA")], &[N(1), T("B")]])]], id)
+    });
+    assert_eq!(atoms_named(&bench, atoms, "XA"), 1, "a text gone and back keeps its atom");
+}
+
+/// R13: an arithmetic filter flipped by a rewrite. `q` keeps `e(x, y)` where `y` is `x + 2` (a call tested, both
+/// sides bound), `p` the `x` whose `y * 2` passes 10 (a call bound, then filtered); rewrites move rows in and out of
+/// both.
+#[test]
+fn r13_an_arithmetic_filter_flipped_by_a_rewrite() {
+    named_case(
+        super::check::R13_CASES[2].0,
+        super::check::R13_CASES[2].1,
+        super::check::R13_CASES[2].2,
+        &[
+            &[("q", &[&[1, 3], &[4, 6]]), ("p", &[&[4]]), ("p#counts", &[&[4, 1]])],
+            &[("q", &[&[1, 3], &[2, 4], &[4, 6]]), ("p", &[&[4]]), ("p#counts", &[&[4, 1]])],
+            &[("q", &[&[2, 4], &[4, 6]]), ("p", &[&[1], &[4]]), ("p#counts", &[&[1, 1], &[4, 1]])],
+            &[("q", &[&[2, 4]]), ("p", &[&[1]]), ("p#counts", &[&[1, 1]])],
+        ],
+    );
+}
+
+/// R13: a concatenation run backwards. `q` binds `s`, the text that `"b"` follows to make `t`: the call's inverse (a
+/// suffix taken off), no row where `t` does not end so; rewrites change `t`, and so `s`.
+#[test]
+fn r13_a_concatenation_run_backwards() {
+    named_case_by(super::check::R13_CASES[3].0, super::check::R13_CASES[3].1, super::check::R13_CASES[3].2, &|id| {
+        texts_hand(
+            &[
+                &[("q", &[&[N(1), T("a")], &[N(2), T("x")]])],
+                &[("q", &[&[N(1), T("a")], &[N(2), T("x")], &[N(3), T("ba")]])],
+                &[("q", &[&[N(1), T("ab")], &[N(2), T("x")], &[N(3), T("ba")]])],
+                &[("q", &[&[N(1), T("ab")], &[N(3), T("ba")]])],
+            ],
+            id,
+        )
+    });
+}
+
+/// R13's draw: its grid's programs hold calls of every function, each form among them (a result bound, a result
+/// tested, an operand bound backwards), none in a recursive rule; its chains change keys' texts (`Kind::Retext`).
+#[test]
+fn r13_draws_calls_of_every_form() {
+    use super::spec::{Fun, Lit, Term};
+    let (mut funs, mut forms, mut retexts) = (BTreeSet::new(), BTreeSet::new(), 0);
+    for seed in 0..16 {
+        let (prog, _, _, kinds) = super::check::drawn_case(13, seed);
+        retexts += kinds.iter().filter(|k| **k == super::draw::Kind::Retext).count();
+        for r in &prog.rules {
+            let mut bound: BTreeSet<&str> = BTreeSet::new();
+            for l in &r.body {
+                if let Lit::Atom { args, neg: false, .. } = l {
+                    bound.extend(args.iter().filter_map(|t| if let Term::Var(v) = t { Some(v.as_str()) } else { None }));
+                }
+            }
+            for l in &r.body {
+                if let Lit::Call { f, args, out } = l {
+                    let part = prog.strata().into_iter().find(|p| p.contains(&r.head)).unwrap_or_default();
+                    let reads_own = r.body.iter().any(|l| matches!(l, Lit::Atom { rel, .. } if part.contains(rel)));
+                    assert!(!reads_own, "a call in a recursive rule of {}: {r:?}", r.head);
+                    funs.insert(f.name());
+                    let free = |t: &Term| matches!(t, Term::Var(v) if !bound.contains(v.as_str()));
+                    forms.insert(if args.iter().any(free) {
+                        "backwards"
+                    } else if free(out) {
+                        "bound"
+                    } else {
+                        "tested"
+                    });
+                    for t in args.iter().chain([out]) {
+                        if let Term::Var(v) = t {
+                            bound.insert(v.as_str());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let all: BTreeSet<&str> = Fun::ALL.iter().map(|f| f.name()).collect();
+    assert_eq!(funs, all, "every function called");
+    assert_eq!(forms, ["backwards", "bound", "tested"].into_iter().collect(), "every form of call");
+    assert!(retexts > 0, "a key's text changed");
+}
+
+/// R13's grid: every feature to R12, and calls: arithmetic and texts bound, tested, and run backwards, over values
+/// that are texts, with edits that change a key's text.
+#[test]
+fn r13_grid() {
+    grid(13, 16);
+}
+
+/// The trace mode's sweep (`super::trace`), run by hand: every rung's grid over `RERAIL_LADDER_SEEDS` seeds (16 by
+/// default) and the named programs over 4, each case traced to `RERAIL_LADDER_TRACE`, every broken case gathered, not
+/// the first: then `scripts/check/ladder_trace.py FILE` ranks where the work goes.
+///
+/// `RERAIL_LADDER_TRACE=FILE cargo test -p rerail-delta-exec --lib --features test-hooks -- --ignored --exact ladder::tests::trace_sweep`
+#[test]
+#[ignore = "the trace mode's sweep: run by hand with RERAIL_LADDER_TRACE"]
+fn trace_sweep() {
+    use super::check::{R0_PROGRAMS, R6_PROGRAM, R8_PROGRAM, R10_PROGRAMS, R11_PROGRAM, R12_PROGRAM};
+    assert!(super::trace::on(), "the sweep traces to RERAIL_LADDER_TRACE: set it to a file");
+    let seeds = std::env::var("RERAIL_LADDER_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(16);
+    let mut failed = Vec::new();
+    let named = R0_PROGRAMS.into_iter().chain([R6_PROGRAM, R8_PROGRAM]).chain(R10_PROGRAMS).chain([R11_PROGRAM, R12_PROGRAM]);
+    for text in named {
+        for seed in 0..4 {
+            let (mut bench, atoms) = bench();
+            if let Err(e) = program_case(&mut bench, atoms, text, seed) {
+                failed.push(e.lines().next().unwrap_or_default().to_string());
+            }
+        }
+    }
+    for rung in 1..=12 {
+        for seed in 0..seeds {
+            let (mut bench, atoms) = bench();
+            if let Err(e) = grid_case(&mut bench, atoms, rung, seed) {
+                failed.push(e.lines().next().unwrap_or_default().chars().take(200).collect());
+            }
+        }
+    }
+    eprintln!("the sweep: {} cases broke (each a row of the trace):\n{}", failed.len(), failed.join("\n"));
+}
+
+/// P9: a negation's flip in a recursive rule, planned to join `e` by the flipped `z` before `q` by `y` (the change binds
+/// `z`): the planned order adds a frame column key order did not (`e` a join where key order tested it), so the frame
+/// is widened past key order's widest. With the frame not widened, the flip's removals all read one `q` row.
+#[test]
+fn r11_a_planned_flip_widens_the_frame() {
+    let prog = parse("q(x, y) :- e(x, y), !g(y).\nq(x, z) :- q(x, y), e(y, z), !g(z).\n").unwrap();
+    let (e, g) = (0, 2);
+    let path: Vec<(usize, Vec<i64>, i32)> = (0..5).map(|i| (e, vec![i, i + 1], 1)).chain([(e, vec![3, 1], 1), (g, vec![7], 1)]).collect();
+    let chain = edits(&[path, vec![(g, vec![2], 1)], vec![(g, vec![2], -1)], vec![(g, vec![4], 1), (g, vec![7], -1)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// C8's no growth (AD-028): a read of a state by no key is counted, and is growth where C8 compares. `q(x, y) :- g(x),
+/// g(y)` from a change of `g` reads all of `g` for its other atom: at 2N its copy too. The program is not connected,
+/// so C8 does not compare it in a run; here its counts are checked, and C8 compares them as it would a connected
+/// program's.
+#[test]
+fn c8_counts_a_read_by_no_key_as_growth() {
+    let prog = parse("q(x, y) :- g(x), g(y).\n").unwrap();
+    let base = super::draw::parse_chain("+g(1) +g(2) +g(3)").unwrap();
+    let edits = super::draw::parse_chain("+g(4)").unwrap();
+    let (mut bench, atoms) = bench();
+    let (works, amortized, _) = super::check::doubling(&mut bench, atoms, &prog, &base, &edits, "no key").unwrap();
+    let (n, n2) = (works[0][1].5, works[1][1].5);
+    assert!(n >= 3 && n2 >= n + 3, "g read whole by no key: its 3 rows at N, and the copy's 3 more at 2N: {n}, {n2}");
+    let broke = super::check::guarantees(&prog, &super::check::doubled(&base, &edits), &works, &amortized, true, &super::AtomTexts::of(&bench.dir, atoms)).unwrap_err();
+    assert!(broke.what.contains(&format!("edit 1 at 2N read {n2} rows of a state by no key")), "{}", broke.what);
 }

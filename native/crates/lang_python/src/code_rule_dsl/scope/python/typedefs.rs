@@ -32,7 +32,7 @@ use std::sync::Arc;
 const MAX_NESTING: usize = 8;
 
 /// Callees whose arguments a typing callable may read as types (the last segment of the name).
-pub(super) const TYPING_CALLABLES: &[&str] = &[
+pub(crate) const TYPING_CALLABLES: &[&str] = &[
     "cast",
     "TypeForm",
     "NewType",
@@ -50,7 +50,7 @@ pub(super) const TYPING_CALLABLES: &[&str] = &[
 
 /// Subscripted names whose slice may be a type definition or a literal: Ruff's
 /// `is_standard_library_generic_member`, `Literal`, `Annotated` and `TypedDict`.
-pub(super) const SUBSCRIPT_MEMBERS: &[&str] = &[
+pub(crate) const SUBSCRIPT_MEMBERS: &[&str] = &[
     "Literal",
     "Annotated",
     "TypedDict",

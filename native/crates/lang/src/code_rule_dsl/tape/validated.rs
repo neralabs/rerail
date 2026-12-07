@@ -34,15 +34,8 @@ pub fn visit(
     budget: &impl Fn() -> bool,
     sink: impl FnMut(Node, &[u16]),
 ) -> Result<([u8; 32], Vec<(String, bool)>), String> {
-    checked(budget)?;
     // The source's digest, returned: a tape decoded from the wire holds none of its own (`TapeImage::source_digest`).
-    let digest = source_digest(source, budget)?;
-    if image.language != grammar.lang
-        || image.source_len != source.len()
-        || image.source_digest.is_some_and(|stored| stored != digest)
-    {
-        return Err("tape grammar or source revision mismatch".into());
-    }
+    let digest = admitted(source, grammar, image, budget)?;
     // A 16z tape is not walked: its reads hold every offset to its tape, its block and its source, whatever its bytes
     // state (decision 0463; `rerail_clif::reads`, and the host's reads written directly), so a malicious tape reads
     // or writes no memory it should not, and a walk here would decode every block of it (the user, 2026-11-21: "The
@@ -56,6 +49,32 @@ pub fn visit(
     let aliases = rerail_tape_format::with_tape!(image.tape(), |t| visit_tape(&t, source, grammar, budget, sink))?;
     checked(budget)?;
     Ok((digest, aliases))
+}
+
+/// The digest of `image`'s source, `image` checked as a restore takes it: not at all where this process wrote it from
+/// these bytes or the store found it by their digest (`TapeImage::writer_digest`); as a whole, not node by node, for
+/// format 17 (`admitted`, FQ-001); every node walked (`visit`) for any other.
+pub fn restorable(source: &str, grammar: &Grammar, image: &TapeImage, budget: &impl Fn() -> bool) -> Result<[u8; 32], String> {
+    match image.writer_digest(source, grammar) {
+        Some(d) => Ok(d),
+        None if matches!(image.format(), super::formats::Format::F17(_)) => admitted(source, grammar, image, budget),
+        None => visit(source, grammar, image, budget, |_, _| {}).map(|(digest, _)| digest),
+    }
+}
+
+/// `visit`'s checks of `image` as a whole, not its nodes: its grammar, its source's length, and its source's digest
+/// where it holds one. Returns the source's digest. A restore of a format 17 tape takes these alone (FQ-001: the walk
+/// is off until a tape's reads are bounded where they are made).
+pub fn admitted(source: &str, grammar: &Grammar, image: &TapeImage, budget: &impl Fn() -> bool) -> Result<[u8; 32], String> {
+    checked(budget)?;
+    let digest = source_digest(source, budget)?;
+    if image.language != grammar.lang
+        || image.source_len != source.len()
+        || image.source_digest.is_some_and(|stored| stored != digest)
+    {
+        return Err("tape grammar or source revision mismatch".into());
+    }
+    Ok(digest)
 }
 
 fn visit_tape<T: rerail_tape_format::tape::Tape>(

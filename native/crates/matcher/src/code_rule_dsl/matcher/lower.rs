@@ -119,14 +119,24 @@ impl Fact {
             AstMatcher::NthChild(nth) if self.slots.is_empty() && (nth.of_rule.is_none() || nth.of_rule_key.is_some()) => {
                 Some(format!("{:?}|{}|{}|{}|{:?}", nth.of_rule_key, nth.reverse, nth.position.step, nth.position.offset, self.kinds))
             }
+            AstMatcher::Semantic(super::Semantic::Binds(binds)) if self.slots.is_empty() && binds.is_pure_python_parameter() => {
+                Some(format!("py_param|{:?}", self.kinds))
+            }
             _ => None,
         }
     }
 
     /// Whether its findings on a file are a node set (`nth_bits`): a position among siblings
-    /// (`nthChild`) with no slot, or the file's path (`filePath`).
+    /// (`nthChild`) with no slot, the file's path (`filePath`), or a pure syntactic Python parameter `binds`.
     pub fn is_node_set(&self) -> bool {
-        matches!(&self.producer, AstMatcher::NthChild(_) | AstMatcher::Semantic(super::Semantic::FilePath(_))) && self.slots.is_empty()
+        if !self.slots.is_empty() {
+            return false;
+        }
+        match &self.producer {
+            AstMatcher::NthChild(_) | AstMatcher::Semantic(super::Semantic::FilePath(_)) => true,
+            AstMatcher::Semantic(super::Semantic::Binds(b)) => b.is_pure_python_parameter(),
+            _ => false,
+        }
     }
 
     /// Its nodes on `tape` where they are a node set (`is_node_set`), from the tape's sibling
@@ -163,7 +173,27 @@ impl Fact {
             }
             return;
         }
-        let AstMatcher::NthChild(nth) = &self.producer else { unreachable!("a node set is nthChild or filePath") };
+        if let AstMatcher::Semantic(super::Semantic::Binds(binds)) = &self.producer
+            && binds.is_pure_python_parameter()
+        {
+            if tape.has_syntax_error() {
+                let file = ast_grep_core::AstGrep::doc(tape.clone());
+                let (module, tables) = match super::resolve::BuiltTables::take(tape.document_source()) {
+                    Some((module, table)) => (module, vec![table]),
+                    None => (None, Vec::new()),
+                };
+                let _scopes = super::FileScopeSlot::install(tables, module, true);
+                let starts = (0..tape.transducer_len() as u32)
+                    .filter(|&node| self.kinds.as_ref().is_none_or(|kinds| kinds.contains(&tape.transducer_kind(node))));
+                self.each_row(&file, starts, &mut |node, _| {
+                    bits[(node / 64) as usize] |= 1u64 << (node % 64);
+                });
+            } else {
+                write_python_parameter_bits(tape, self.kinds.as_ref(), bits);
+            }
+            return;
+        }
+        let AstMatcher::NthChild(nth) = &self.producer else { unreachable!("a node set is nthChild, filePath, or pure Python parameter binds") };
         nth.bits(tape, &siblings.of(nth, tape), self.kinds.as_ref(), bits);
         // `RERAIL_SETS_CHECK`: the bits against W's rows.
         if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_SETS_CHECK").is_some()) {
@@ -825,5 +855,67 @@ impl Lowering {
             rule: Box::new(rule),
             stop,
         })
+    }
+}
+
+/// Sets the bit of every Python parameter name identifier on a syntax-valid `tape`, matching
+/// `lang_python::scope::python::bind_parameters` without constructing a `ScopeTable`.
+fn write_python_parameter_bits(
+    tape: &crate::code_rule_dsl::tape::TapeDoc,
+    kinds: Option<&BTreeSet<u16>>,
+    bits: &mut [u64],
+) {
+    let cat = crate::code_rule_dsl::language::GrammarDialect::Python.kinds();
+    let k_identifier = cat.kind_id("identifier");
+    if kinds.is_some_and(|ks| !ks.contains(&k_identifier)) {
+        return;
+    }
+    let k_function_definition = cat.kind_id("function_definition");
+    let k_lambda = cat.kind_id("lambda");
+    let k_parameters = cat.kind_id("parameters");
+    let k_lambda_parameters = cat.kind_id("lambda_parameters");
+    let k_default_parameter = cat.kind_id("default_parameter");
+    let k_typed_default_parameter = cat.kind_id("typed_default_parameter");
+    let k_typed_parameter = cat.kind_id("typed_parameter");
+    let k_list_splat_pattern = cat.kind_id("list_splat_pattern");
+    let k_dictionary_splat_pattern = cat.kind_id("dictionary_splat_pattern");
+    let f_parameters = cat.field_id("parameters").unwrap_or(0);
+    let f_name = cat.field_id("name").unwrap_or(0);
+    let f_type = cat.field_id("type").unwrap_or(0);
+
+    let mut param_lists = rerail_blocks::vector::Vector::new();
+    tape.transducer_nodes_of_kinds(&[k_parameters, k_lambda_parameters], &|_| false, &mut param_lists);
+    for pl in param_lists {
+        let Some(owner) = tape.transducer_parent(pl) else { continue };
+        let ok = tape.transducer_kind(owner);
+        if (ok != k_function_definition && ok != k_lambda) || tape.transducer_field(pl) != f_parameters {
+            continue;
+        }
+        for parameter in tape.transducer_children(pl) {
+            if !tape.transducer_is_named(parameter) {
+                continue;
+            }
+            let pk = tape.transducer_kind(parameter);
+            let name = if pk == k_identifier {
+                Some(parameter)
+            } else if pk == k_default_parameter || pk == k_typed_default_parameter {
+                tape.transducer_children(parameter).find(|&c| tape.transducer_field(c) == f_name)
+            } else if pk == k_typed_parameter {
+                tape.transducer_children(parameter).find(|&c| tape.transducer_is_named(c) && tape.transducer_field(c) != f_type)
+            } else if pk == k_list_splat_pattern || pk == k_dictionary_splat_pattern {
+                Some(parameter)
+            } else {
+                None
+            };
+            let Some(mut name) = name else { continue };
+            let nk = tape.transducer_kind(name);
+            if nk == k_list_splat_pattern || nk == k_dictionary_splat_pattern {
+                let Some(inner) = tape.transducer_children(name).find(|&c| tape.transducer_is_named(c)) else { continue };
+                name = inner;
+            }
+            if tape.transducer_kind(name) == k_identifier {
+                bits[(name / 64) as usize] |= 1u64 << (name % 64);
+            }
+        }
     }
 }

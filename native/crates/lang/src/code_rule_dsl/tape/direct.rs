@@ -256,7 +256,7 @@ impl<'a, T: Tape> TNode<'a, T> {
         if parent == NONE {
             return None;
         }
-        let end = self.d.tape.subtree_end(parent as usize);
+        let end = self.d.tape.subtree_end(parent as usize).min(self.d.tape.len());
         self.d.tape.next_sibling(self.index as usize, end).map(|n| self.at(n as u32, parent))
     }
 }
@@ -311,7 +311,8 @@ impl<'a, T: Tape> Syntax<'a> for TNode<'a, T> {
     #[inline]
     fn node_at(&self, id: usize) -> Option<Self> {
         let first = self.index as usize;
-        (first <= id && id < self.d.tape.subtree_end(first)).then(|| self.node(id as u32))
+        let end = self.d.tape.subtree_end(first).min(self.d.tape.len());
+        (first <= id && id < end).then(|| self.node(id as u32))
     }
     /// A tape's subtree is the ids from this node to its subtree's end: read in order (`Tape::preorder_reads`: each
     /// node's code, subtree end and start, T1), the open ancestors on a stack (each with where its subtree ends) give

@@ -783,7 +783,11 @@ fn json_tier1_long_records() {
     for (form, big) in [false, true].into_iter().flat_map(|f| [16u32, 40, 128, 600, rerail_json_aot::LONG, 4000].map(|b| (f, b))) {
         let lx = lexer(Options { long: Some(big), group: Some(form), ..Options::from_env() });
         let form = if form { "a group a piece" } else { "a thread a piece" };
+        // New rooms, so a first run comes up short of its long rooms: its buffers poisoned with all ones, so that a
+        // phase after the token pass that read a token it did not write would follow a long token's slot far past
+        // the block (the GB10 and the CPU device fault), not read a token that happens to fit.
         let mut kept = Kept::default();
+        kept.poison = Some(0xff);
         for (k, f) in all.iter().enumerate() {
             let buf = rerail_json_aot::padded(f);
             let n = f.len();
@@ -1215,7 +1219,7 @@ fn json_tier2_is_opencl_c_1_2() {
             p = p.define(k, Some(v));
         }
         let src = p.file(main, json().tier2).run(main).unwrap_or_else(|e| panic!("{e}"));
-        let Some(checked) = rerail_ukl::opencl_c_1_2(&format!("JSON's tier 2 at width {width}"), &src) else {
+        let Some(checked) = rerail_ukl::check::opencl_c_1_2(&format!("JSON's tier 2 at width {width}"), &src) else {
             eprintln!("no clang here: JSON's tier 2 preprocessed for OpenCL, not compiled");
             return;
         };

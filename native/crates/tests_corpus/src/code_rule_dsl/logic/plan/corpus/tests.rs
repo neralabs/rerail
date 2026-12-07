@@ -2775,27 +2775,27 @@ fn a_count_of_a_relation_of_symbols_reads_its_rows_and_keeps_the_memo() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A staged program whose stage reads W's reference graph (`python/references.rerail`, W's Rust by default), with
-/// `call_of` below the stage and read by the program too.
-const STAGED_W: &str = r##".language python
+/// A staged program whose stage reads the rules' reference graph (`python/references.rerail`), with `call_of` below
+/// the stage and read by the program too.
+const STAGED_REF: &str = r##".language python
 .scope include "**/*.py"
 #include "python/references.rerail"
 .decl call_of(c: node, d: doc, name: symbol)
 call_of(c, d, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
 .decl called(d: doc, name: symbol) cross_file staged  // by the call's document (RR326)
-called(d, x) :- call_of(_, d, x), w_reference_edge(_, _, _).
+called(d, x) :- call_of(_, d, x), reference_edge(_, _, _).
 .decl site(c: node, x: symbol)
 site(c, x) :- call_of(c, _, x), called(_, x).
 .output site
 "##;
 
-/// `STAGED_W`'s run over a small package, with `env` set: its report and `site`'s rows.
-fn staged_w_run(name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<String>>) {
-    staged_w_run_of(STAGED_W, "site", name, env)
+/// `STAGED_REF`'s run over a small package, with `env` set: its report and `site`'s rows.
+fn staged_ref_run(name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<String>>) {
+    staged_ref_run_of(STAGED_REF, "site", name, env)
 }
 
-/// `program`'s run over `STAGED_W`'s package, with `env` set: its report and `output`'s rows.
-fn staged_w_run_of(program: &str, output: &str, name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<String>>) {
+/// `program`'s run over `STAGED_REF`'s package, with `env` set: its report and `output`'s rows.
+fn staged_ref_run_of(program: &str, output: &str, name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<String>>) {
     crate::install_store_functions();
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension(name);
     let _ = std::fs::remove_dir_all(&dir);
@@ -2819,43 +2819,17 @@ fn staged_w_run_of(program: &str, output: &str, name: &str, env: &[(&str, &str)]
     (report, rows)
 }
 
-/// Decision 0734 with W's reference graph in the stage: a run reading W's graph reads no memo hit (the graph needs
-/// every file's tape) but still writes its files' entries, so the program takes `call_of` from them, and the rows are
-/// those of the program deriving it again (`RERAIL_STAGE_SHARED=off`). Before, the stage wrote none, and the program
-/// derived every relation below the stage and built every document again (the dead-code program on `all`: 3 relations,
-/// 2,692 documents). A stage's relation the program does not take now fails the run.
+/// Decision 0734 with the reference graph in the stage: the stage writes its files' entries, so the program takes
+/// `call_of` from them, and the rows are those of the program deriving it again (`RERAIL_STAGE_SHARED=off`).
 #[test]
-fn a_stage_reading_ws_graph_hands_its_relations_to_the_program() {
-    let (shared, rows) = staged_w_run("staged-w-shared", &[]);
+fn a_stage_reading_reference_graph_hands_its_relations_to_the_program() {
+    let (shared, rows) = staged_ref_run("staged-ref-shared", &[]);
     assert!(shared.phase_runs.iter().any(|r| r.name.starts_with("staged_")), "the run is staged: {:?}", shared.phase_runs.iter().map(|r| &r.name).collect::<Vec<_>>());
     assert_eq!(shared.stage_shared, 1, "the program takes call_of from the stage's entries");
     assert!(!rows.is_empty(), "the program ran: {rows:?}");
-    let (apart, want) = staged_w_run("staged-w-apart", &[("RERAIL_STAGE_SHARED", "off")]);
+    let (apart, want) = staged_ref_run("staged-ref-apart", &[("RERAIL_STAGE_SHARED", "off")]);
     assert_eq!(apart.stage_shared, 0);
     assert_eq!(rows, want, "the same rows, call_of taken or derived again");
-}
-
-/// A file's scope table is built once: W's reference graph builds it to summarize the file (`calls::summarize`) and
-/// keeps it, and a `binds` fact on the file's tape takes it rather than building it again (`BuiltTables`). The rows are
-/// those of a run without W's graph, where the fact builds the table itself. The dead-code program on `all` built
-/// each file's table twice: 4.5 K samples of the fact's `ScopeTable::build_with_names` beside W's 16.3 G.
-#[test]
-fn a_binds_fact_takes_the_table_ws_graph_built_for_its_file() {
-    let bare = |w: bool| {
-        format!(
-            "{}.decl bare(w: node, x: symbol)\nbare(w, x) :- ast(d, w, {{\"language\": \"python\", \"rule\": {{\"all\": [{{\"kind\": \"identifier\"}}, {{\"not\": {{\"binds\": {{\"form\": [\"parameter\"]}}}}}}]}}}}){}, text(w, x).\n.output bare\n",
-            if w { STAGED_W.replace(".output site\n", "") } else { ".language python\n.scope include \"**/*.py\"\n".to_owned() },
-            if w { ", called(_, x)" } else { "" },
-        )
-    };
-    let before = crate::code_rule_dsl::matcher::resolve::BuiltTables::taken();
-    let (_, rows) = staged_w_run_of(&bare(true), "bare", "binds-w-table", &[]);
-    assert!(crate::code_rule_dsl::matcher::resolve::BuiltTables::taken() > before, "the fact took W's tables");
-    assert!(!rows.is_empty(), "the program ran");
-    let (_, alone) = staged_w_run_of(&bare(false), "bare", "binds-own-table", &[]);
-    let called: std::collections::BTreeSet<_> = rows.iter().map(|r| r[1].clone()).collect();
-    let alone: Vec<_> = alone.into_iter().filter(|r| called.contains(&r[1])).collect();
-    assert_eq!(rows, alone, "the same rows as the fact's own tables give");
 }
 
 /// Decision 0734: `def`, below the stage and read by the program left too, is derived once, in the stage's run; the

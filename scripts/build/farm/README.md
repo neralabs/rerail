@@ -461,6 +461,7 @@ Parallels keep what the guest has touched), so a guest runs only while the farm 
   then WSL's VM (`wsl --shutdown`, the farm account's own VM; the PC's user's WSL is apart). A
   guest found running that the farm did not start (by hand, with `gcloud`, from another session)
   is left running: it is whoever started it's to stop, and the farm takes commands there meanwhile.
+  `guests adopt NAME` makes it the farm's: stopped once idle, like one the farm started.
 
 Its entry: `"guest": {"on": "local" or the ssh name of its machine, "kind": "lima" | "orb" |
 "parallels" | "wsl" | "gce", "vm": its name}`, and the optional `cpus`, `memory_gb`, `memory_fraction`,
@@ -1016,8 +1017,11 @@ nobody works at them.
 fetches the large files): never this checkout's live copy there, which another command may be
 sending to, and nothing over a slow link but the request. `--follow` runs the newest commit of the
 checkout's HEAD that GitHub has, and restarts the job when it moves; `register` says when HEAD is
-not pushed. It builds in a target directory of its own (`idle-NAME`) through the host's compile
-cache, its copy a basedir like the worktrees'.
+not pushed. It builds in a target directory of its own (`idle-NAME`), kept between runs, and
+without the host's compile cache: that cache's server runs each compile itself, outside the job's
+process group and cgroup, so the job's compiles ran at full priority and counted as other work,
+freezing the job every 30 s through its first build; and a fuzzer's instrumented builds would hit
+nothing there and push the farm's entries out.
 
 **How it gives way.** Three ways, each measured on a DGX Spark's 20 cores with a fixed load (2026-12-05):
 

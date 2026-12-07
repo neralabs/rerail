@@ -6,11 +6,13 @@
 pub mod check;
 pub mod draw;
 pub mod spec;
+pub mod trace;
 
 #[cfg(test)]
 mod tests;
 
 use crate::contract::{Bench, Port, PortSet, Ports};
+use crate::dir::BlockId;
 use crate::sym::Atoms;
 use crate::trace::Trace;
 use crate::wave::Cross;
@@ -67,6 +69,95 @@ pub fn input_shapes() -> Vec<Shape> {
     INPUTS.iter().map(|&(_, n)| doc_cols(n)).collect()
 }
 
+/// The ladder's texts (R13): interned in every ladder bench (`bench`) after the language's names, so that text
+/// `TEXTS[k]` has the atom id `TEXT_FIRST + k`, and from R13 every drawn value (`draw::Rng::texts`) is one of them. A
+/// function reads a value as a text through its atom: the draw's values are numbers to `+` and texts to
+/// `@str_concat`. The texts are related so that calls meet one another: concatenations of shorter ones, upper-case
+/// forms, shared prefixes and suffixes.
+pub const TEXTS: [&str; 40] = [
+    "a", "b", "ab", "ba", "AB", "Ab", "aB", "BA", "x", "xb", "bx", "xa", "ax", "aa", "bb", "AA", "BB", "abab", "ABAB", "aab", "abb", "bab", "aba", "c", "ac", "ca", "bc", "cb", "abc", "cab", "ABC",
+    "X", "XB", "B", "A", "C", "xx", "XX", "cc", "CC",
+];
+/// The atom id of `TEXTS[0]` in a ladder bench (`bench`): the language's names, and the vocabulary document's, before it.
+pub const TEXT_FIRST: i64 = 240;
+
+/// How far C8's disjoint copy of a state moves each value (`check::doubled`): a number `v` becomes `v + COPY`, and so a
+/// text's atom `TEXT_FIRST + k` becomes `TEXT_FIRST + COPY + k`, where every ladder bench holds `copy_text(TEXTS[k])`.
+pub const COPY: i64 = 1000;
+
+/// The copy of a ladder text (C8's disjoint copy, `COPY`): its letters a, b, c, x as p, q, r, y, in the same case, so
+/// that the copies relate as the texts do (`"ab"` is `"a"` then `"b"`, so `"pq"` is `"p"` then `"q"`; the upper case
+/// of `"pq"` is `"PQ"`), and no copy is a text.
+pub fn copy_text(t: &str) -> String {
+    t.chars()
+        .map(|c| match c {
+            'a' => 'p',
+            'b' => 'q',
+            'c' => 'r',
+            'x' => 'y',
+            'A' => 'P',
+            'B' => 'Q',
+            'C' => 'R',
+            'X' => 'Y',
+            o => o,
+        })
+        .collect()
+}
+
+/// The atom id of text `t` of `TEXTS`.
+pub fn text_id(t: &str) -> i64 {
+    TEXT_FIRST + TEXTS.iter().position(|x| *x == t).unwrap_or_else(|| panic!("{t:?}: not one of the ladder's texts")) as i64
+}
+
+/// A ladder's bench on the CPU: a runner, its directory, and its atoms (`atoms`).
+pub fn bench() -> Result<(Bench, Atoms), String> {
+    let mut bench = Bench::new()?;
+    let atoms = atoms(&mut bench)?;
+    Ok((bench, atoms))
+}
+
+/// A new atoms table on `bench` holding `TEXTS` first, and their copies (`copy_text`) `COPY` atoms after them, texts
+/// no run reads between (interned from a document of them, as any document's strings are): every ladder run's.
+pub fn atoms(bench: &mut Bench) -> Result<Atoms, String> {
+    let atoms = Atoms::new(&mut bench.dir);
+    let pad = (0..COPY as usize - TEXTS.len()).map(|k| format!("pad{k}"));
+    let all = TEXTS.iter().map(|t| t.to_string()).chain(pad).chain(TEXTS.iter().map(|t| copy_text(t)));
+    let text: String = all.map(|t| format!("text(\"{t}\").\n")).collect();
+    let ids = crate::files::doc_of(&bench.ops, &mut bench.dir, &mut bench.blobs, &text)?;
+    let place = |bench: &Bench, id: &crate::files::BlobId| bench.blobs.place_now(&bench.dir, id).and_then(|p| p.ok_or_else(|| "a blob not housed".to_string()));
+    let (s, t) = (place(bench, &ids.source)?, place(bench, &ids.tape)?);
+    crate::intern::intern(&bench.ops, &mut bench.dir, &mut bench.blobs, atoms, s, t, "ladder0.rerail", "ladder0")?;
+    bench.blobs.commit(&bench.ops, &mut bench.dir)?;
+    Ok(atoms)
+}
+
+/// The texts of the atoms of a bench's table, for the oracle (`spec::Texts`): a value's text, and a text's id (one the
+/// table does not hold: `spec::Unheld`'s).
+pub struct AtomTexts<'a> {
+    dir: &'a crate::dir::Directory,
+    atoms: Atoms,
+    unheld: spec::Unheld,
+}
+
+impl AtomTexts<'_> {
+    pub fn of(dir: &crate::dir::Directory, atoms: Atoms) -> AtomTexts<'_> {
+        AtomTexts { dir, atoms, unheld: spec::Unheld::default() }
+    }
+}
+
+impl spec::Texts for AtomTexts<'_> {
+    fn text(&self, v: i64) -> Option<String> {
+        if v < 0 {
+            return self.unheld.text(v);
+        }
+        (v >= 1 && v <= i64::from(self.atoms.count(self.dir))).then(|| self.atoms.name(self.dir, v))
+    }
+
+    fn id(&self, t: &str) -> i64 {
+        self.atoms.find(self.dir, t).unwrap_or_else(|| self.unheld.id(t))
+    }
+}
+
 /// A symbol no rule names: a port the run does not read or write (each its own, below this one).
 const UNNAMED: u32 = u32::MAX - 1;
 
@@ -92,7 +183,7 @@ pub fn lower(bench: &mut Bench, atoms: Atoms, docs: &[(String, Option<i64>)]) ->
     // Each document's stratum, as the bootstrap's `k_order(d, k)` gives it.
     let order = crate::kform::RELATIONS.iter().position(|r| r.0 == "k_order").expect("k_order");
     kform[order] = docs.iter().enumerate().filter_map(|(i, (_, k))| k.map(|k| vec![i as i64 + 1, k])).collect();
-    let mut heads = [None; 8];
+    let mut heads = [None; crate::kform::RELATIONS.len()];
     for (k, rs) in kform.iter().enumerate().filter(|(_, rs)| !rs.is_empty()) {
         let mut tr = Trace::new(&crate::kform::shape(k))?;
         let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();
@@ -110,7 +201,7 @@ pub fn op(bench: &mut Bench, atoms: Atoms, prog: &spec::Program) -> Result<Cross
     let mut outs: Vec<u32> = OUTPUTS.iter().enumerate().map(|(k, &(name, _))| sym(name, INPUTS.len() + k)).collect();
     outs.extend([UNNAMED; 4]);
     let counts = OUTPUTS.iter().enumerate().map(|(k, &(name, _))| prog.counted(name).then_some(OUTPUTS.len() + k)).collect();
-    Ok(Cross { chains, ins, outs, docs: None, counts, stratum: None, ports: core::marker::PhantomData })
+    Ok(Cross { chains, ins, outs, docs: None, counts, select: crate::wave::Select::ALL, ports: core::marker::PhantomData })
 }
 
 /// A stratum's ports: `INPUTS`, then `OUTPUTS` (the lower strata's heads), in; `Schema`'s outputs out. With `LV` (a
@@ -142,6 +233,11 @@ pub struct Strata<const LV: bool = false> {
     pub wires: Vec<Vec<crate::contract::Wire>>,
     /// Each output's stage (`None`: no rule derives it).
     pub producer: [Option<usize>; OUTPUTS.len()],
+    /// The pipeline's input shapes (`staged_shapes`).
+    pub shapes: Vec<Shape>,
+    /// Each pipeline input's patterns (`contract::in_patterns`): the chain block's table and the relation's symbol,
+    /// for each input the program names; its folds build the orders its lines probe it by.
+    pub patterns: Vec<Option<(BlockId, u32)>>,
 }
 
 /// The pipeline's input shapes: `INPUTS`, then an empty input of each of `Layered`'s input shapes.
@@ -195,8 +291,10 @@ pub fn staged<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &spec::Prog
         let mut outs: Vec<u32> = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| if mine(j) { sym(name).unwrap_or(UNNAMED) } else { unnamed(Layered::<LV>::INS + j) }).collect();
         outs.extend([UNNAMED; 4]);
         let counts = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| (mine(j) && prog.counted(name)).then_some(OUTPUTS.len() + j)).collect();
-        waves.push(Cross { chains: crate::chains::Chains { block: chains.block, answer: chains.answer }, ins, outs, docs: None, counts, stratum: Some(k as u32), ports: core::marker::PhantomData });
+        waves.push(Cross { chains: crate::chains::Chains { block: chains.block, answer: chains.answer, patterns: chains.patterns.clone(), kform: chains.kform, atoms: chains.atoms, memo: chains.memo }, ins, outs, docs: None, counts, select: crate::wave::Select::stratum(k as u32), ports: core::marker::PhantomData });
         wires.push(w);
     }
-    Ok(Strata { waves, wires, producer })
+    let shapes = staged_shapes::<LV>();
+    let patterns = (0..shapes.len()).map(|i| INPUTS.get(i).and_then(|&(name, _)| sym(name)).map(|s| (chains.block, s))).collect();
+    Ok(Strata { waves, wires, producer, shapes, patterns })
 }

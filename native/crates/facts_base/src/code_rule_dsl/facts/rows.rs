@@ -42,8 +42,9 @@ pub const MAX_SEGMENTS: usize = 8;
 const RESERVES_ADDRESS_SPACE: bool = cfg!(all(any(unix, windows), target_pointer_width = "64"));
 
 /// What a block of relations reserves where a reservation is address space (decision 0445, t49 item 2): enough that
-/// no relation's tail outgrows its block within a run's memory. A Mac gave 4,000 such reservations at once.
-const BLOCK_RESERVE: usize = 16 << 30;
+/// no relation's tail outgrows its block within a run's memory. Capped at `MAX_BLOCK_BYTES` (`4 GiB - 2 MiB`) in
+/// default 32-bit block mode (`!blocks-64bit`); 16 GiB under `--features blocks-64bit`.
+const BLOCK_RESERVE: usize = if rerail_blocks::BLOCKS_32BIT { rerail_blocks::MAX_BLOCK_BYTES } else { 16 << 30 };
 
 impl Life {
     /// What its blocks reserve (a relation larger takes one its size). Where a reservation is memory, a batch's
@@ -189,6 +190,19 @@ impl Facts {
         Facts { block: Arc::new(block), ix: Mutex::new(Vec::new()), given: crate::code_rule_dsl::logic::profile::local::<GivenBack>(), tally, life, shared }
     }
 
+    /// Wraps an already-frozen `rerail_blocks::block::Frozen` (for example a committed `blocks::layer::Layer` mapped
+    /// from disk or frozen in memory) so `InBlock` / `Source::in_block()` binds it in place on CPU and GPU with zero copy.
+    pub fn from_frozen(frozen: rerail_blocks::block::Frozen) -> Arc<Facts> {
+        Arc::new(Facts {
+            block: Arc::clone(frozen.arc()),
+            ix: Mutex::new(Vec::new()),
+            given: crate::code_rule_dsl::logic::profile::local::<GivenBack>(),
+            tally: None,
+            life: Life::Run,
+            shared: false,
+        })
+    }
+
     /// Whether relations are made in it while it has room (`shared`), not one alone in it.
     pub fn is_shared(&self) -> bool {
         self.shared
@@ -311,6 +325,22 @@ fn open_blocks() -> Arc<Open> {
 fn with_open_blocks<R>(f: impl FnOnce(&Open) -> R) -> R {
     let in_run = crate::code_rule_dsl::logic::profile::RUN.try_with(|r| r.borrow().is_some()).unwrap_or(false);
     if in_run { crate::code_rule_dsl::logic::profile::with_local::<Open, R>(f) } else { f(&crate::code_rule_dsl::logic::profile::machine::<Open>()) }
+}
+
+/// Drops the run's cached open-block handles (`Open`) so blocks from finished phases or constant folds whose
+/// relations have already been dropped unmap immediately instead of remaining pinned for the rest of the run.
+/// Any still-live `Part` / `Rows` keeps its own `Arc<Facts>` unaffected.
+pub fn release_open_blocks() {
+    with_open_blocks(|open| {
+        for slot in &open.0 {
+            slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+        for lanes in &open.1.0 {
+            for slot in lanes {
+                slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            }
+        }
+    });
 }
 
 /// Every block leased on this machine, by `Life`, while it lives: what a profile reads (`held`; decision 0442: the
@@ -2887,12 +2917,23 @@ impl Rows {
         Rows { k, life, ..Rows::default() }
     }
 
+    /// How long these rows live.
+    pub fn life(&self) -> Life {
+        self.life
+    }
+
     /// `n` rows of `k` values of a relation that does not grow (an `InRel` made of them): one frozen segment, shared
     /// by a relation started from it without a copy. `k` is given, not read off the rows: with none, a relation started
     /// from them (kept empty, grown in a later run) had no width, and its tail took no row.
     pub fn frozen(k: usize, rows: Vector<i64>, n: usize) -> Rows {
+        Self::frozen_living(k, Life::Run, rows, n)
+    }
+
+    /// `frozen`, placed in blocks of `life` (so `Life::Kept` relations sorted at close do not move into `Life::Run`
+    /// chunk open blocks and pin them past the chunk's end).
+    pub fn frozen_living(k: usize, life: Life, rows: Vector<i64>, n: usize) -> Rows {
         debug_assert_eq!(rows.len(), k * n, "{n} rows of {k} values");
-        let mut r = Rows::new(k);
+        let mut r = Rows::living(k, life);
         if n > 0 && !rows.is_empty() {
             r.hint = n;
             r.extend_from_slice(&rows);
@@ -3337,6 +3378,13 @@ impl Rows {
             }
             None => None,
         }
+    }
+
+    /// Its last part with rows: the one a reader's chain of its parts lies in (`links`, its home block), beside
+    /// which a writer other than its own makes a relation of its rows (`Part::for_writes_beside`), so a reader reads
+    /// them all as one. None for no rows.
+    pub fn last_part(&self) -> Option<&Part> {
+        self.tail.iter().chain(self.segs.iter().rev().map(|(_, p)| p)).find(|p| p.len() > 0)
     }
 
     /// `tail_room`, when the tail's block has no room: the tail moved into a relation with room for them

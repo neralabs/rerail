@@ -7,7 +7,7 @@
 use crate::block::{BODY_AT, Id};
 use crate::bloom::{self, Bloom};
 use crate::hash::row_digest;
-use crate::pod::{set_word, word};
+use crate::pod::{set_word, word, words};
 use crate::relation::{Relation, leading};
 use crate::runs::{MAX_IX, ShapeW};
 use core::cmp::Ordering;
@@ -141,21 +141,44 @@ pub enum OwnRows<'a> {
 
 impl<'a> OwnRows<'a> {
     /// A layer's own rows: its header's encoded form at `head.enc` of `bytes`, else its relation's.
-    pub fn of(bytes: &'a [u8], head: &LayerHead, rows: &'a Relation) -> OwnRows<'a> {
+    /// Returns `Err` if `head.enc` is misaligned or does not fit in `bytes`.
+    pub fn try_of(bytes: &'a [u8], head: &LayerHead, rows: &'a Relation) -> Result<OwnRows<'a>, &'static str> {
         let start = rows.base_rows;
-        let at = head.enc as usize;
+        let Ok(at) = usize::try_from(head.enc) else {
+            return Err("a layer's encoded rows offset overflows");
+        };
         if at == 0 || head.shape.encoding == ENC_OPEN {
-            return OwnRows::Open(rows);
+            return Ok(OwnRows::Open(rows));
         }
-        assert!(at.is_multiple_of(8) && at + 64 <= bytes.len(), "a layer's encoded rows lie in its block");
-        // SAFETY: its writer laid the encoded form out at `at` of the block (`layer_write::encode_open`), frozen since;
-        // its spans are self-relative, read in place.
-        unsafe {
-            match head.shape.encoding {
-                ENC_RANGED => OwnRows::Ranged { cols: &*bytes.as_ptr().add(at).cast::<crate::ranged::Columns>(), start },
-                _ => OwnRows::Packed { p: &*bytes.as_ptr().add(at).cast::<crate::packed::Packed>(), start },
+        match head.shape.encoding {
+            ENC_RANGED => {
+                let need = size_of::<crate::ranged::Columns>();
+                let align = align_of::<crate::ranged::Columns>();
+                if !(bytes.as_ptr() as usize).wrapping_add(at).is_multiple_of(align)
+                    || !at.checked_add(need).is_some_and(|e| e <= bytes.len())
+                {
+                    return Err("a layer's ranged rows lie outside its block");
+                }
+                // SAFETY: checked in-bounds and aligned for `Columns`.
+                Ok(unsafe { OwnRows::Ranged { cols: &*bytes.as_ptr().add(at).cast::<crate::ranged::Columns>(), start } })
+            }
+            _ => {
+                let need = size_of::<crate::packed::Packed>();
+                let align = align_of::<crate::packed::Packed>();
+                if !(bytes.as_ptr() as usize).wrapping_add(at).is_multiple_of(align)
+                    || !at.checked_add(need).is_some_and(|e| e <= bytes.len())
+                {
+                    return Err("a layer's packed rows lie outside its block");
+                }
+                // SAFETY: checked in-bounds and aligned for `Packed`.
+                Ok(unsafe { OwnRows::Packed { p: &*bytes.as_ptr().add(at).cast::<crate::packed::Packed>(), start } })
             }
         }
+    }
+
+    /// A layer's own rows: its header's encoded form at `head.enc` of `bytes`, else its relation's.
+    pub fn of(bytes: &'a [u8], head: &LayerHead, rows: &'a Relation) -> OwnRows<'a> {
+        Self::try_of(bytes, head, rows).expect("a layer's encoded rows lie in its block")
     }
 
     pub fn start(&self) -> u32 {
@@ -202,7 +225,8 @@ impl<'a> OwnRows<'a> {
 #[derive(Clone, Copy)]
 pub struct Layer<'a> {
     pub bytes: &'a [u8],
-    pub head: LayerHead,
+    /// Its header, read where it lies in the block.
+    pub head: &'a LayerHead,
     pub rows: &'a Relation,
     pub parts: &'a Relation,
     pub gone: &'a Relation,
@@ -212,21 +236,31 @@ pub struct Layer<'a> {
 impl<'a> Layer<'a> {
     /// The layer at `BODY_AT` of a block's bytes, committed.
     pub fn new(bytes: &'a [u8]) -> Result<Layer<'a>, &'static str> {
-        if bytes.len() < BODY_AT + LAYER_BODY {
+        if bytes.len() < BODY_AT + LAYER_BODY
+            || !(bytes.as_ptr() as usize).is_multiple_of(align_of::<LayerHead>())
+        {
             return Err("not a layer block");
         }
-        let head: LayerHead = word(bytes, BODY_AT);
+        let head: &'a LayerHead = &words(bytes, BODY_AT, 1)[0];
         if head.magic != LAYER_MAGIC {
             return Err("not a layer block");
         }
         if head.state != COMMITTED {
             return Err("a layer read before it was committed");
         }
-        let rel = |at: u64, what: &'static str| Relation::at(bytes, at as usize).filter(|r| r.is_frozen()).ok_or(what);
+        if !crate::TRUST_MAPPED
+            && (head.shape.arity() > crate::runs::MAX_COLS || head.shape.nidx as usize > MAX_IX)
+        {
+            return Err("a layer's shape is out of bounds");
+        }
+        let rel = |at: u64, what: &'static str| {
+            usize::try_from(at).ok().and_then(|o| Relation::at(bytes, o)).filter(|r| r.is_frozen()).ok_or(what)
+        };
         let rows = rel(head.rows, "the layer's rows, frozen")?;
         let parts = rel(head.parts, "the layer's parts, frozen")?;
         let gone = rel(head.gone, "the layer's gone, frozen")?;
-        Ok(Layer { bytes, head, rows, parts, gone, own: OwnRows::of(bytes, &head, rows) })
+        let own = OwnRows::try_of(bytes, head, rows)?;
+        Ok(Layer { bytes, head, rows, parts, gone, own })
     }
 
     /// Its first own row's id: every id the layer below reads.
@@ -235,7 +269,7 @@ impl<'a> Layer<'a> {
     }
 
     pub fn end(&self) -> u32 {
-        self.start() + self.own.n()
+        self.start().saturating_add(self.own.n())
     }
 
     /// Its own rows.
@@ -305,7 +339,9 @@ impl<'a> Layer<'a> {
         }
         let Some(e) = self.part_at(p) else { return self.start()..self.start() };
         let (first, added) = (self.parts.own(e, 4) as u32, self.parts.own(e, 2) as u32);
-        self.start() + first..self.start() + first + added
+        let from = self.start().saturating_add(first).min(self.end());
+        let to = from.saturating_add(added).min(self.end());
+        from..to
     }
 
     /// Partition `p`'s row of `parts`: its digest's move, rows added and rows gone.
@@ -329,8 +365,9 @@ impl<'a> Layer<'a> {
             return &[];
         }
         let ids = self.gone.rows.col_chunks_u32(1).next().expect("a layer's kills by partition, in one chunk");
-        assert!(ids.len() >= at + n, "a layer's kills by partition, in one chunk");
-        &ids[at..at + n]
+        let end = at.checked_add(n).expect("a layer's kills range overflows");
+        assert!(end <= ids.len(), "a layer's kills by partition, in one chunk");
+        &ids[at..end]
     }
 
     /// Compares own row `id` with `key` on columns `cols`.
@@ -362,20 +399,87 @@ impl<'a> Layer<'a> {
         Some(s + lo as u32..s + hi as u32)
     }
 
+    /// The own rows among `within` whose `cols` equal `key` and whose column `lc` lies in `lo..=hi`, where the canonical
+    /// order begins with `cols` then `lc` (a recursive relation's level, last in it: 0364; a range probe's column, R14):
+    /// the key's range (`prefix_range_counted`), cut where `lc` reaches `lo` and where it passes `hi`, by two
+    /// bisections (the joins design pass's §4.8: a comparison on an indexed column narrows the run). `None` when the
+    /// order does not begin so.
+    pub fn range_prefix_range(&self, cols: &[u16], key: &[i64], lc: u16, (lo, hi): (i64, i64), within: core::ops::Range<u32>, read: &dyn Fn()) -> Option<core::ops::Range<u32>> {
+        let order = self.head.shape.order();
+        let n = cols.len();
+        if n >= order.len() || order[..n].iter().zip(cols).any(|(&o, &c)| u16::from(o) != c) || u16::from(order[n]) != lc {
+            return None;
+        }
+        let r = if n == 0 { within } else { self.prefix_range_counted(cols, key, within, read)? };
+        let first = partition_point(r.len(), |i| self.get(r.start + i as u32, lc as usize) < lo);
+        let end = partition_point(r.len(), |i| self.get(r.start + i as u32, lc as usize) <= hi);
+        Some(r.start + first as u32..r.start + end.max(first) as u32)
+    }
+
+    /// The own rows whose `cols` equal `key` and whose column `lc` lies in `lo..=hi`, by the first sorted order whose key
+    /// starts with `cols` then `lc`: the key's run (`order::find`; all of it, of no key), cut at both ends by bisections
+    /// (as `range_prefix_range`). `None` without such an order.
+    pub fn range_order_range(&self, cols: &[u16], key: &[i64], lc: u16, (lo, hi): (i64, i64)) -> Option<&'a [u32]> {
+        let rows = self.rows;
+        let n = cols.len();
+        let x = rows.orders().find(|&x| {
+            let ix = rows.index_at_in(self.bytes, x);
+            let ncols = (ix.ncols as usize).min(crate::relation::MAX_KEY);
+            let k = &ix.key[..ncols];
+            n < k.len() && k[..n] == *cols && k[n] == lc
+        })?;
+        let ix = rows.index_at_in(self.bytes, x);
+        let ids = ix.rows.as_slice_in(self.bytes);
+        let run = if n == 0 {
+            ids
+        } else {
+            let cmp = |p: usize, m: usize| self.cmp_key(ids[p], &cols[..m], &key[..m]);
+            let (lo, hi) = crate::order::find(ids.len(), ix.fences.as_slice_in(self.bytes), ix.prints.as_slice_in(self.bytes), (ix.ncols as usize).min(crate::relation::MAX_KEY), key, cmp);
+            &ids[lo..hi]
+        };
+        let first = partition_point(run.len(), |i| self.get(run[i], lc as usize) < lo);
+        let end = partition_point(run.len(), |i| self.get(run[i], lc as usize) <= hi);
+        Some(&run[first..end.max(first)])
+    }
+
+    /// Whether an index of its own rows answers a key on `cols` (`State::probe_price`; `ukl/delta/trace.h`'s
+    /// `layer_serves`): the canonical order beginning with them, a sorted order whose key begins with them, a packed
+    /// layer's permutation index on its one column, or a hashed index on exactly them.
+    pub fn serves(&self, cols: &[u16]) -> bool {
+        if cols.is_empty() {
+            return false;
+        }
+        let order = self.head.shape.order();
+        let rows = self.rows;
+        let leads = |k: &[u16]| cols.len() <= k.len() && k[..cols.len()] == *cols;
+        (cols.len() <= order.len() && order[..cols.len()].iter().zip(cols).all(|(&o, &c)| u16::from(o) == c))
+            || rows.orders().any(|x| {
+                let ix = rows.index_at_in(self.bytes, x);
+                leads(&ix.key[..(ix.ncols as usize).min(crate::relation::MAX_KEY)])
+            })
+            || (cols.len() == 1 && self.own.packed().is_some_and(|p| p.indexes.as_slice_in(self.bytes).iter().any(|ix| ix.col == u32::from(cols[0]))))
+            || (0..(rows.nindex.load(core::sync::atomic::Ordering::Acquire) as usize).min(rows.indexes.as_slice_in(self.bytes).len())).any(|x| {
+                let ix = rows.index_at_in(self.bytes, x);
+                let ncols = (ix.ncols as usize).min(crate::relation::MAX_KEY);
+                ix.ordered == crate::relation::HASHED && ncols == cols.len() && ix.key[..ncols] == *cols
+            })
+    }
+
     /// The own rows whose `cols` equal `key` by a sorted order whose key starts with `cols` (`Relation::add_order`):
     /// its ids, found by `order::find` (fences, prints, then bisection). `None` without such an order.
     pub fn order_range(&self, cols: &[u16], key: &[i64]) -> Option<&'a [u32]> {
         let rows = self.rows;
         let x = rows.orders().find(|&x| {
-            let ix = rows.index_at(x);
-            let k = &ix.key[..ix.ncols as usize];
+            let ix = rows.index_at_in(self.bytes, x);
+            let ncols = (ix.ncols as usize).min(crate::relation::MAX_KEY);
+            let k = &ix.key[..ncols];
             !cols.is_empty() && cols.len() <= k.len() && k[..cols.len()] == *cols
         })?;
-        let ix = rows.index_at(x);
-        let ids = ix.rows.as_slice();
+        let ix = rows.index_at_in(self.bytes, x);
+        let ids = ix.rows.as_slice_in(self.bytes);
         // The order prints its whole key (`ix.ncols` columns): a key of them all is found by the prints.
         let cmp = |p: usize, m: usize| self.cmp_key(ids[p], &cols[..m], &key[..m]);
-        let (lo, hi) = crate::order::find(ids.len(), ix.fences.as_slice(), ix.prints.as_slice(), ix.ncols as usize, key, cmp);
+        let (lo, hi) = crate::order::find(ids.len(), ix.fences.as_slice_in(self.bytes), ix.prints.as_slice_in(self.bytes), (ix.ncols as usize).min(crate::relation::MAX_KEY), key, cmp);
         Some(&ids[lo..hi])
     }
 
@@ -386,7 +490,7 @@ impl<'a> Layer<'a> {
         if cols.len() != 1 {
             return None;
         }
-        let ix = p.indexes.as_slice().iter().find(|ix| ix.col == u32::from(cols[0]))?;
+        let ix = p.indexes.as_slice_in(self.bytes).iter().find(|ix| ix.col == u32::from(cols[0]))?;
         let keys = ix.keys.dec();
         let k = keys.lower_bound(0, keys.len(), key[0]);
         if k >= keys.len() || keys.get(k) != key[0] {
@@ -398,16 +502,16 @@ impl<'a> Layer<'a> {
 
     /// Index `x`'s Bloom filter, for a Bloom index.
     pub fn bloom(&self, x: usize) -> Option<&'a Bloom> {
-        let at = self.head.blooms[x];
-        (at != 0).then(|| Bloom::at(self.bytes, at as usize).expect("a layer's Bloom filter"))
+        let at = *self.head.blooms.get(x)?;
+        (at != 0).then(|| usize::try_from(at).ok().and_then(|o| Bloom::at(self.bytes, o))).flatten()
     }
 
     /// Whether a key on `cols` may be among its own rows: false only when a Bloom index on exactly `cols` says no.
     pub fn may_hold(&self, cols: &[u16], key: &[i64]) -> bool {
         let s = &self.head.shape;
-        (0..s.nidx as usize).all(|x| {
+        (0..(s.nidx as usize).min(MAX_IX)).all(|x| {
             let k = s.index_key(x);
-            s.index_kind(x) & IX_BLOOM == 0 || k.len() != cols.len() || k.iter().zip(cols).any(|(&a, &b)| u16::from(a) != b) || self.bloom(x).is_none_or(|b| b.may_hold_hashed(bloom::hash(bloom_key(key.iter().copied()))))
+            s.index_kind(x) & IX_BLOOM == 0 || k.len() != cols.len() || k.iter().zip(cols).any(|(&a, &b)| u16::from(a) != b) || self.bloom(x).is_none_or(|b| b.may_hold_hashed_in(self.bytes, bloom::hash(bloom_key(key.iter().copied()))))
         })
     }
 
@@ -416,13 +520,19 @@ impl<'a> Layer<'a> {
     pub fn reading(&self, c: usize) -> Option<crate::sketch::Reading> {
         crate::sketch::reading(crate::sketch::kept(self.rows, c)?)
     }
+
+    /// Value `v`'s rows in column `c`, as its kept sketch counts them exactly (`sketch::count`): `None` when it keeps
+    /// no sketch, or no exact counts.
+    pub fn count(&self, c: usize, v: i64) -> Option<u64> {
+        crate::sketch::count(crate::sketch::kept(self.rows, c)?, v)
+    }
 }
 
 /// The first `i` in `0..n` for which `pred` is false (`pred` true then false).
 pub fn partition_point(n: usize, pred: impl Fn(usize) -> bool) -> usize {
     let (mut lo, mut hi) = (0, n);
     while lo < hi {
-        let mid = (lo + hi) / 2;
+        let mid = lo + (hi - lo) / 2;
         if pred(mid) { lo = mid + 1 } else { hi = mid }
     }
     lo

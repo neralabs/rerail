@@ -498,7 +498,24 @@ impl<'a> Texts<'a> {
 
     /// `of`, off each text's parse in `parsed` where it has one (`settings::program_texts_parsed`).
     pub fn of_parsed(programs: &'a [&'a str], parsed: &[crate::code_rule_dsl::logic::settings::Parsed]) -> Result<Self> {
-        let reads: Vec<crate::code_rule_dsl::logic::rr::TextRead> = programs.iter().enumerate().map(|(i, t)| crate::code_rule_dsl::logic::rr::read_seed_of(t, parsed.get(i).and_then(Option::as_ref))).collect::<std::result::Result<_, _>>()?;
+        let reads: Vec<crate::code_rule_dsl::logic::rr::TextRead> = if programs.len() > 1 {
+            use crate::code_rule_dsl::logic::profile::CarriedExt;
+            use rayon::prelude::*;
+            let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
+            crate::code_rule_dsl::logic::profile::on_cores(|| {
+                programs
+                    .par_iter()
+                    .enumerate()
+                    .carried()
+                    .map(|(i, t)| {
+                        let _in = carry.enter();
+                        crate::code_rule_dsl::logic::rr::read_seed_of(t, parsed.get(i).and_then(Option::as_ref))
+                    })
+                    .collect::<std::result::Result<Vec<_>, _>>()
+            })?
+        } else {
+            programs.iter().enumerate().map(|(i, t)| crate::code_rule_dsl::logic::rr::read_seed_of(t, parsed.get(i).and_then(Option::as_ref))).collect::<std::result::Result<_, _>>()?
+        };
         let seeds: Vec<phase0::Seed> = reads.iter().filter_map(|r| r.seed.clone()).collect();
         let derived = if phase0::active() { Vec::new() } else { phase0::graphs(&seeds)? };
         let mut at = derived.iter();
@@ -551,6 +568,11 @@ pub fn keep_combined(key: [u8; 32], edit: impl FnOnce(&mut Combined)) {
 /// prints from, already lowered (`Texts::read`): the program itself, not its text lowered again. The image is made
 /// once per combined program and kept for the process (`COMBINED`).
 pub fn combine_version(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32]>], extra: &added::Added, read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>) -> Result<(Arc<crate::code_rule_dsl::logic::program_image::Version>, [u8; 32])> {
+    combine_version_parsed(programs, masked, graphs, &[], extra, read)
+}
+
+/// [`combine_version`], reusing each text's parse in `parsed` where its read made one (`Texts::files`).
+pub fn combine_version_parsed(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32]>], parsed: &[crate::code_rule_dsl::logic::settings::Parsed], extra: &added::Added, read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>) -> Result<(Arc<crate::code_rule_dsl::logic::program_image::Version>, [u8; 32])> {
     let key = texts_digest(masked, graphs, extra, read.is_some() && programs.len() == 1);
     if let Some(v) = combined_kept().0.lock().expect("the combined programs").get(&key).and_then(|k| k.version.clone()) {
         crate::code_rule_dsl::prof::count("corpus.combined_reused", 1);
@@ -560,7 +582,7 @@ pub fn combine_version(programs: &[&str], masked: &[&str], graphs: &[Option<[u8;
     // is (decision 0275): the lowered program is the key, and hiding it again is the step a hit saves. The rows the
     // run adds (decision 0249) are in the key.
     let one = read.filter(|_| programs.len() == 1);
-    let v = combine_stored_version(programs, extra, &key, one)?;
+    let v = combine_stored_version_parsed(programs, parsed, extra, &key, one)?;
     keep_combined(key, |k| k.version = Some(Arc::clone(&v)));
     Ok((v, key))
 }
@@ -568,11 +590,15 @@ pub fn combine_version(programs: &[&str], masked: &[&str], graphs: &[Option<[u8;
 /// The programs linked into one (`combine_linked_as`), and the combine's tail run on it (`tail_version`), with the kept
 /// tail run it was made over or kept, if any (`tail_kept`).
 pub fn combine_tail(programs: &[&str], extra: &added::Added, read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, images_used: Option<&mut Vec<crate::content_store::HashKey>>) -> Result<(Arc<crate::code_rule_dsl::logic::program_image::Version>, Option<[u8; 32]>)> {
+    combine_tail_parsed(programs, &[], extra, read, images_used)
+}
+
+fn combine_tail_parsed(programs: &[&str], parsed: &[crate::code_rule_dsl::logic::settings::Parsed], extra: &added::Added, read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, images_used: Option<&mut Vec<crate::content_store::HashKey>>) -> Result<(Arc<crate::code_rule_dsl::logic::program_image::Version>, Option<[u8; 32]>)> {
     let mut images_used = images_used;
-    let (v, tail) = combine_linked_as::<link::Versioned>(programs, extra, read, images_used.as_deref_mut())?;
+    let (v, tail) = combine_linked_spliced_parsed::<link::Versioned>(programs, parsed, extra, read, images_used.as_deref_mut(), combine_link_mode() != "whole")?;
     // `RERAIL_COMBINE_LINK=check`: the splice (decision 0373) against the programs linked whole.
     if combine_link_mode() == "check" {
-        let (whole, whole_tail) = crate::code_rule_dsl::logic::profile::quiet(|| combine_linked_spliced::<link::Versioned>(programs, extra, read, None, false))?;
+        let (whole, whole_tail) = crate::code_rule_dsl::logic::profile::quiet(|| combine_linked_spliced_parsed::<link::Versioned>(programs, parsed, extra, read, None, false))?;
         assert_eq!((whole.size(), whole.digest()), (v.size(), v.digest()), "the combine's splice is its whole link: {}", crate::code_rule_dsl::logic::program_image::differences(&whole, &v));
         assert_eq!(whole_tail.shape(), tail.shape(), "the combine's splice has its whole link's tail");
         crate::code_rule_dsl::logic::profile::decision("the combine's last link (decision 0373)", || "checked: the splice is the whole link (RERAIL_COMBINE_LINK=check)".into());
@@ -602,12 +628,16 @@ pub fn combine_tail(programs: &[&str], extra: &added::Added, read: Option<&Arc<c
 /// (`combined::lookup_version`), or the combine's tail run on the version (`combine_tail`) and its image kept as the
 /// entry (`combined::record_version`).
 pub fn combine_stored_version(programs: &[&str], extra: &added::Added, key: &[u8; 32], read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>) -> Result<Arc<crate::code_rule_dsl::logic::program_image::Version>> {
+    combine_stored_version_parsed(programs, &[], extra, key, read)
+}
+
+fn combine_stored_version_parsed(programs: &[&str], parsed: &[crate::code_rule_dsl::logic::settings::Parsed], extra: &added::Added, key: &[u8; 32], read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>) -> Result<Arc<crate::code_rule_dsl::logic::program_image::Version>> {
     let store = if keeps_store() && std::env::var_os("RERAIL_DUMP_PROGRAMS").is_none() {
         phases::reading_store()
     } else {
         None
     };
-    let Some(store) = store else { return combine_tail(programs, extra, read, None).map(|(v, _)| v) };
+    let Some(store) = store else { return combine_tail_parsed(programs, parsed, extra, read, None).map(|(v, _)| v) };
     let _reading = store.hold_collection().map_err(|e| Error::Plan(e.to_string()))?;
     let found = {
         let _lookup = crate::code_rule_dsl::logic::profile::span(|| "the combined program, from the store (decision 0094 §6)".into());
@@ -620,7 +650,7 @@ pub fn combine_stored_version(programs: &[&str], extra: &added::Added, key: &[u8
         return Ok(v);
     }
     let mut images = Vec::new();
-    let (made, read) = crate::code_rule_dsl::logic::rr::recording(|| combine_tail(programs, extra, read, Some(&mut images)));
+    let (made, read) = crate::code_rule_dsl::logic::rr::recording(|| combine_tail_parsed(programs, parsed, extra, read, Some(&mut images)));
     let (v, run) = made?;
     {
         let _keep = crate::code_rule_dsl::logic::profile::span(|| "keep the combined program in the store, queued".into());
@@ -992,6 +1022,10 @@ pub fn combine_tail_mode() -> String {
 
 /// `combine_linked_as`, splicing into the last link where `splice` (decision 0373).
 pub fn combine_linked_spliced<P: link::Part>(programs: &[&str], extra: &added::Added, read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, images_used: Option<&mut Vec<crate::content_store::HashKey>>, splice: bool) -> Result<(P::Linked, Tail)> {
+    combine_linked_spliced_parsed::<P>(programs, &[], extra, read, images_used, splice)
+}
+
+fn combine_linked_spliced_parsed<P: link::Part>(programs: &[&str], parsed_files: &[crate::code_rule_dsl::logic::settings::Parsed], extra: &added::Added, read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, images_used: Option<&mut Vec<crate::content_store::HashKey>>, splice: bool) -> Result<(P::Linked, Tail)> {
     // Each program is given the rows the run adds once it is read (decision 0249): rows, not text after it, stated on
     // its version. A program reads only relations it declares: an error here, not the planner's panic later
     // (`front::declared_on`).
@@ -1017,12 +1051,12 @@ pub fn combine_linked_spliced<P: link::Part>(programs: &[&str], extra: &added::A
     type ReadText = (std::result::Result<Option<crate::code_rule_dsl::logic::rr::Text>, front::Error>, Vec<crate::code_rule_dsl::logic::rr::LibraryFile>);
     // The texts at `at` read on the pool, each with the library files it read, not noted yet.
     let read_at = |at: &[usize]| -> Vec<ReadText> {
-        use crate::code_rule_dsl::logic::rr::{read_parsed, read_seed};
+        use crate::code_rule_dsl::logic::rr::{read_parsed, read_seed_of};
         let parsed: Vec<_> = crate::code_rule_dsl::logic::profile::on_cores(|| {
             at.par_iter().carried()
                 .map(|&i| {
                     let _in = carry.enter();
-                    read_seed(programs[i])
+                    read_seed_of(programs[i], parsed_files.get(i).and_then(Option::as_ref))
                 })
                 .collect()
         });
@@ -1332,9 +1366,12 @@ pub fn combine_linked_spliced<P: link::Part>(programs: &[&str], extra: &added::A
     // (`rr_token_anon`) that the undo no longer declared, and the combined program had nothing to answer them (Q67,
     // the data-layer pack).
     if parsed.len() > 1 {
-        for p in parsed.iter_mut() {
-            p.undo_on_request()?;
-        }
+        crate::code_rule_dsl::logic::profile::on_cores(|| {
+            parsed.par_iter_mut().carried().try_for_each(|p| {
+                let _in = carry.enter();
+                p.undo_on_request()
+            })
+        })?;
     }
     // A run that makes guests bounds each program's rules to the documents it shows (decision 0058 §1); a run that
     // makes none is left as written. With the libraries once, the combined program is bounded once (below).
@@ -1342,10 +1379,12 @@ pub fn combine_linked_spliced<P: link::Part>(programs: &[&str], extra: &added::A
         let _hiding = crate::code_rule_dsl::logic::profile::span(|| {
             format!("bound each program to the documents it shows ({} programs, {} rules; decision 0058)", parsed.len(), parsed.iter().map(|p| p.rule_count()).sum::<usize>())
         });
-        for (i, p) in parsed.iter_mut().enumerate() {
-            let _one = crate::code_rule_dsl::logic::profile::span(|| format!("program #{i} ({} rules)", p.rule_count()));
-            p.hide(hiding::BOUND)?;
-        }
+        crate::code_rule_dsl::logic::profile::on_cores(|| {
+            parsed.par_iter_mut().carried().try_for_each(|p| {
+                let _in = carry.enter();
+                p.hide(hiding::BOUND)
+            })
+        })?;
     }
     let _merging = crate::code_rule_dsl::logic::profile::span(|| "merge the programs".into());
     if parsed.len() == 1 {
@@ -1374,14 +1413,24 @@ pub fn combine_linked_spliced<P: link::Part>(programs: &[&str], extra: &added::A
     }
     // Each part's own requests were undone before hiding (above).
     // The library, when held once, is the first part: its names are the run's (decision 0089 §2).
+    let prepped_cap = parsed.len() + usize::from(library.is_some());
     let units = library.into_iter().map(|l| (None, l)).chain(parsed.into_iter().enumerate().map(|(i, p)| (Some(i), p)));
-    let mut rules: Vec<P::Rules> = Vec::new();
-    let mut interfaces: Vec<kept_link::Interface> = Vec::new();
+    // Pass 1 (fast sequential metadata): collect scopes, globs, kindsets, policies, and per-part rename tables.
+    struct MergePrep<P> {
+        unit: Option<usize>,
+        part: P,
+        names: link::Names,
+        policy_idx: Option<usize>,
+        globs: Vec<String>,
+        kinds_of: BTreeMap<String, Vec<String>>,
+    }
+    let mut prepped: Vec<MergePrep<P>> = Vec::with_capacity(prepped_cap);
+    let mut globs_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (unit, part) in units {
         let i = unit.unwrap_or(usize::MAX);
         let prog = part.head();
         let scope = prog.doc_scopes();
-        let (named, library) = front::globals(&prog.settings());
+        let (named, library_flag) = front::globals(&prog.settings());
         // The documents read: those some policy's scope selects; every one when a policy has none.
         all.doc_scopes = match (i, all.doc_scopes.take(), scope.clone()) {
             (0, _, mine) => mine,
@@ -1393,40 +1442,104 @@ pub fn combine_linked_spliced<P: link::Part>(programs: &[&str], extra: &added::A
         };
         let globs = prog.text_globs();
         for g in &globs {
-            if !all.text_globs.contains(g) {
+            if globs_seen.insert(g.clone()) {
                 all.text_globs.push(g.clone());
             }
         }
-        // Kind sets by their kinds: this program's name for each, and the shared one. A set the program reads but
-        // does not hold (a library rule its request copied, `rr::with_cone_version`) is the library's: named as the
-        // library part names it, not left on a name the merge renamed (PR #508's afeb076e5, t47).
+        // Kind sets by their kinds: this program's name for each, and the shared one.
         let mut set_of: BTreeMap<String, String> = if unit.is_some() { library_sets.clone() } else { BTreeMap::new() };
         let kinds_of = prog.kindsets();
         for (name, kinds) in kinds_of.clone() {
             let n = sets.len();
-            let shared = sets.entry(kinds.clone()).or_insert_with(|| format!("ks{n}")).clone();
-            all.kindsets.insert(shared.clone(), kinds);
-            set_of.insert(name, shared);
+            let shared_name = sets.entry(kinds.clone()).or_insert_with(|| format!("ks{n}")).clone();
+            all.kindsets.insert(shared_name.clone(), kinds);
+            set_of.insert(name, shared_name);
         }
         if unit.is_none() {
             library_sets = set_of.clone();
         }
-        // The library's relations keep their names (decision 0089 §2). Named repository readers belong to their
-        // policy (`own_names`): equal relation names alone do not mean equal input files or selectors.
         let own: BTreeSet<String> = if unit.is_some() { own_names(&part, core) } else { BTreeSet::new() };
         let request = unit.and_then(|u| requests[u].clone());
-        // The library held once is no policy's: canonical by construction, made over every document read (0091 §3).
-        if unit.is_some() {
-            policies.push(scoping::Policy { prefix: format!("p{i}_"), own: own.iter().map(|r| format!("p{i}_{r}")).collect(), named, library, scope });
-        }
-        let core_rules = if keeping.is_some() && unit.is_some() { part.shown(core) } else { Vec::new() };
+        let policy_idx = if unit.is_some() {
+            let idx = policies.len();
+            policies.push(scoping::Policy { prefix: format!("p{i}_"), own: own.iter().map(|r| format!("p{i}_{r}")).collect(), named, library: library_flag, scope });
+            Some(idx)
+        } else {
+            None
+        };
         let names = link::Names { i, own, request, set_of };
-        let (header, renamed) = part.into_parts(&names);
-        if keeping.is_some() && let Some(u) = unit {
-            interfaces.push(kept_link::interface(&[&u, &hiding::BOUND, &guests_of[u], &asked[u], &policies.last(), &globs, &kinds_of, &names.set_of, &names.own, &names.request, &crate::code_rule_dsl::logic::program_image::fields::Shown(P::header_fields(&header)), &core_rules]));
+        prepped.push(MergePrep { unit, part, names, policy_idx, globs, kinds_of });
+    }
+    // Extract the library part first (when present) so every rule part can skip redundant library declarations, inputs,
+    // and settings during parallel header extraction.
+    let mut lib_first: Option<(link::ExtractedHeader, P::Rules)> = None;
+    let lib_seen: Option<link::LibrarySeen> = if prepped.first().is_some_and(|mp| mp.unit.is_none()) {
+        let mp = prepped.remove(0);
+        let (header, renamed) = mp.part.into_parts(&mp.names);
+        let extracted = link::Merged::extract(P::header_fields(&header), &mp.names, None);
+        let seen = link::LibrarySeen::from_extracted(&extracted);
+        lib_first = Some((extracted, renamed));
+        Some(seen)
+    } else {
+        None
+    };
+    // Pass 2 (parallel across cores): extract & rename each part's header fields, rename rules (`into_parts`), and compute kept-link interfaces!
+    let want_interfaces = keeping.is_some();
+    let policies_ref = &policies;
+    let guests_ref = &guests_of;
+    let asked_ref = &asked;
+    let lib_seen_ref = lib_seen.as_ref();
+    let extract_part = |mp: MergePrep<P>| {
+        let core_rules = if want_interfaces && mp.unit.is_some() { mp.part.shown(core) } else { Vec::new() };
+        let (header, renamed) = mp.part.into_parts(&mp.names);
+        let iface = if want_interfaces && let Some(u) = mp.unit {
+            let pol = mp.policy_idx.map(|idx| &policies_ref[idx]);
+            Some(kept_link::interface(&[
+                &u,
+                &hiding::BOUND,
+                &guests_ref[u],
+                &asked_ref[u],
+                &pol,
+                &mp.globs,
+                &mp.kinds_of,
+                &mp.names.set_of,
+                &mp.names.own,
+                &mp.names.request,
+                &crate::code_rule_dsl::logic::program_image::fields::Shown(P::header_fields(&header)),
+                &core_rules,
+            ]))
+        } else {
+            None
+        };
+        let extracted = link::Merged::extract(P::header_fields(&header), &mp.names, lib_seen_ref);
+        (extracted, renamed, iface)
+    };
+    let transformed: Vec<(link::ExtractedHeader, P::Rules, Option<kept_link::Interface>)> = if prepped.len() > 1 {
+        crate::code_rule_dsl::logic::profile::on_cores(|| {
+            prepped
+                .into_par_iter()
+                .carried()
+                .map(|mp| {
+                    let _in = carry.enter();
+                    extract_part(mp)
+                })
+                .collect()
+        })
+    } else {
+        prepped.into_iter().map(extract_part).collect()
+    };
+    let mut rules: Vec<P::Rules> = Vec::with_capacity(transformed.len() + usize::from(lib_first.is_some()));
+    let mut interfaces: Vec<kept_link::Interface> = Vec::new();
+    if let Some((extracted, renamed)) = lib_first {
+        rules.push(renamed);
+        all.merge_extracted(extracted);
+    }
+    for (extracted, renamed, iface) in transformed {
+        if let Some(f) = iface {
+            interfaces.push(f);
         }
         rules.push(renamed);
-        all.merge(P::header_fields(&header), &names);
+        all.merge_extracted(extracted);
     }
     let (all, counts) = P::link_counted(all.finish(), rules, core)?;
     let hide = (shared && makes_guests).then_some(hiding::BOUND);

@@ -303,6 +303,17 @@ fn i64_divrem(a: vec2u, b: vec2u) -> array<vec2u, 2> {
 }
 ",
     ),
+    (
+        "wgsl_dot2_f16",
+        &[],
+        "// Two packed f16 pairs multiplied and accumulated into f32 via core WGSL unpack2x16float + fma.
+fn wgsl_dot2_f16(a: u32, b: u32, acc: f32) -> f32 {
+    let pa = unpack2x16float(a);
+    let pb = unpack2x16float(b);
+    return fma(pa.y, pb.y, fma(pa.x, pb.x, acc));
+}
+",
+    ),
 ];
 
 /// What a name declared in a kernel is.
@@ -791,6 +802,9 @@ enum Builtin {
     /// Bit-reinterpreting casts between 32-bit float and integer (`reinterpretIntAsFloat`, `reinterpretUIntAsFloat`, `reinterpretFloatAsInt`).
     BitcastF32,
     BitcastI32,
+    /// Native WGSL f16 unpack (`unpack2x16float(h).x`) and 2-way f16 dot product (`wgsl_dot2_f16`).
+    F16ToF32,
+    Dot2F16,
 }
 
 impl Builtin {
@@ -817,6 +831,8 @@ fn builtin(f: &str) -> Option<Builtin> {
         "fma" => Builtin::Fma,
         "reinterpretIntAsFloat" | "reinterpretUIntAsFloat" => Builtin::BitcastF32,
         "reinterpretFloatAsInt" => Builtin::BitcastI32,
+        "__wgsl_f16_to_f32" => Builtin::F16ToF32,
+        "__wgsl_dot2_f16" => Builtin::Dot2F16,
         _ => return None,
     })
 }
@@ -1203,7 +1219,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             "call_expression" => {
                 let f = self.u.target(self.text(self.bare(self.child(x, "function")?)));
                 match builtin(f) {
-                    Some(Builtin::Fma | Builtin::BitcastF32) => T::F32,
+                    Some(Builtin::Fma | Builtin::BitcastF32 | Builtin::F16ToF32 | Builtin::Dot2F16) => T::F32,
                     Some(Builtin::BitcastI32) => T::I32,
                     _ => match self.u.functions.get(f) {
                         Some(_) => {
@@ -2110,6 +2126,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             writeln!(out, "    {c}").unwrap();
         }
         self.ret = ret;
+        let tagged = ret_tagged.is_some();
         self.ret_tagged = ret_tagged;
         let body = self.child(d, "body")?;
         let body_res = self.block_body(body, 1, out);
@@ -2120,7 +2137,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         // zero after it, never run.
         let last = self.c.named_children(body).into_iter().rfind(|&c| self.kind(c) != "comment");
         if self.ret != T::Void && last.is_some_and(|l| self.kind(l) == "while_statement" && self.c.child(l, "condition").is_some_and(|c| matches!(self.text(self.bare(c)).trim(), "1" | "true"))) {
-            Self::line(out, 1, &format!("return {}();", self.ret.wgsl()));
+            // A tagged pointer's return is its two words ().
+            Self::line(out, 1, &if tagged { "return vec2u();".to_string() } else { format!("return {}();", self.ret.wgsl()) });
         }
         out.push_str("}\n");
         self.scopes.pop();
@@ -3782,6 +3800,11 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 }
                 Builtin::BitcastF32 => E::new(format!("bitcast<f32>({})", a[0].s), T::F32, Form::Primary),
                 Builtin::BitcastI32 => E::new(format!("bitcast<i32>({})", a[0].s), T::I32, Form::Primary),
+                Builtin::F16ToF32 => E::new(format!("unpack2x16float({}).x", convert(&a[0], &T::U32).s), T::F32, Form::Primary),
+                Builtin::Dot2F16 => {
+                    let ops = [convert(&a[0], &T::U32), convert(&a[1], &T::U32), convert(&a[2], &T::F32)];
+                    self.helper("wgsl_dot2_f16", &[&ops[0], &ops[1], &ops[2]], T::F32)
+                }
             });
         }
         let d = *self.u.functions.get(f).ok_or_else(|| self.err(x, &format!("a call of `{f}`, which neither the program nor WGSL defines")))?;

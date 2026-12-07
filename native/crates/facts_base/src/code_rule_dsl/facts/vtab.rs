@@ -556,6 +556,12 @@ pub trait Source: Send + Sync {
     fn lookup_read_at(&self, column: usize, value: i64, columns: &[usize], _cursor: &mut ProbeCursor, each: &mut dyn FnMut(usize, &[i64])) -> bool {
         self.lookup_read(column, value, columns, each)
     }
+    /// Like `lookup_read_at`, but delivers only column values without requiring materialized synthetic row IDs.
+    /// Sources with `made_on_lookup()` (such as `Within`) can stream values directly off the tape without locking
+    /// or allocating row tables.
+    fn lookup_values_at(&self, column: usize, value: i64, columns: &[usize], cursor: &mut ProbeCursor, each: &mut dyn FnMut(&[i64])) -> bool {
+        self.lookup_read_at(column, value, columns, cursor, &mut |_r, vals| each(vals))
+    }
     /// Whether some row with `value` in `column` has `want` in `columns` (a membership step's test, `exists`), read
     /// as `lookup_read_at` would find it, without a row or its values handed on: `None` where the source has no such
     /// test (the caller reads the matches instead).
@@ -1145,6 +1151,11 @@ pub trait Cells: Send + Sync + std::any::Any {
     /// documents as the chunk's rows name it, its cell; any other value as it is (a span, a node of no document of
     /// the chunk's, a value no node). What enters the chunk from outside it (an entry's rows) is read so.
     fn cell_of(&self, v: i64) -> i64;
+    /// Upper bound on document keys present in these cells (default `i64::MAX` when unknown).
+    /// Used to prove hiding guards (`@doc(n) < HIDDEN_KEYS`) hold for every dense cell without per-row lookups.
+    fn max_doc(&self) -> i64 {
+        i64::MAX
+    }
     /// The `node` view a device stage reads a cell's document through (the join program's `cell_doc`, by its page in
     /// the view's directory): the chunk batch's, or the directory over it and its admitted values. `keep`: what the
     /// view holds alive (these cells). `None` where the batch's directory is on no device.

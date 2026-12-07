@@ -335,10 +335,12 @@ UKL_INLINE bool cp_arith(CPP p, CPB b, uint32_t row, UKL_PRIVATE const int64_t* 
 
 // Whether the row passes the program's tests (`RowProg::tested`): pairs of its columns equal.
 UKL_INLINE bool cp_tested(CPP p, CPB b, uint32_t row CPV_PARAMS) {
-    for (uint32_t i = 0u; i < p->ntests && i < 8u; i++) {
-        if (cp_col(p, b, row, p->tests[i][0] CPV_ARGS) != cp_col(p, b, row, p->tests[i][1] CPV_ARGS)) return false;
+    bool ok = true;
+    uint32_t nt = p->ntests < 8u ? p->ntests : 8u;
+    for (uint32_t i = 0u; i <= nt; i++) {
+        if (i < nt && cp_col(p, b, row, p->tests[i][0] CPV_ARGS) != cp_col(p, b, row, p->tests[i][1] CPV_ARGS)) ok = false;
     }
-    return true;
+    return ok;
 }
 
 // Whether a match is a row out (`RowProg::filter`): its arithmetic binds made, and its operations' last bit; what it saw
@@ -428,12 +430,20 @@ UKL_INLINE UKL_GLOBAL uint32_t* cp_pool(UKL_GLOBAL const int64_t* q) {
 
 // ---- The parts ----
 
+// Rows `rel` reads by id (`Relation::len_all`): its own, plus a continuation's `base_rows` (`CONTINUES` = 16 at +4,
+// `base_rows` at +8 = `UKL_REL_BASE_ROWS_AT`).
+UKL_INLINE uint32_t cp_rel_len(CPB b, uint32_t rel) {
+    uint32_t own = clif_rel_len(b, rel);
+    uint32_t flags = *(CLIF_BLOCK_SPACE const uint32_t*)(b + rel + 4u);
+    return (flags & 16u) != 0u ? *(CLIF_BLOCK_SPACE const uint32_t*)(b + rel + UKL_REL_BASE_ROWS_AT) + own : own;
+}
+
 // The rows a part reads: a recursive head's delta or its rows so far (`hof`, by the round's words), else its
-// record's `from..to` (`to` 0: to the relation's length).
+// record's `from..to` (`to` 0: to the relation's length, including any continuation chain).
 UKL_INLINE void cp_range(CPP p, CPB b, UKL_GLOBAL uint32_t* rnd, UKL_PRIVATE uint32_t* from, UKL_PRIVATE uint32_t* to) {
     if (p->hof == CP_NONE) {
         *from = p->from;
-        *to = p->to != 0u ? p->to : clif_rel_len(b, p->rel);
+        *to = p->to != 0u ? p->to : cp_rel_len(b, (uint32_t)p->rel);
         return;
     }
     UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * p->hof;
@@ -552,10 +562,12 @@ UKL_INLINE bool cp_vmatch(CPP p, UKL_PRIVATE const int64_t* s, uint32_t r CPV_PA
         return p->ntests == 0u && vw_has_admits(AB, d, (CLIF_BLOCK_SPACE const int64_t*)cp_at(AB, p->vset), p->vnset, has, r) && (!both || vread(AB, 1u, d, r, 1u, &memo) == other);
     }
     if (r >= p->vrows) return false;
-    for (uint32_t i = 0u; i < p->nkeys && i < 8u; i++) {
-        if (cp_col(p, (CPB)0, r, i CPV_ARGS) != cp_key(p, s, i)) return false;
+    bool ok = true;
+    uint32_t nk = p->nkeys < 8u ? p->nkeys : 8u;
+    for (uint32_t i = 0u; i <= nk; i++) {
+        if (i < nk && cp_col(p, (CPB)0, r, i CPV_ARGS) != cp_key(p, s, i)) ok = false;
     }
-    return true;
+    return ok;
 }
 #endif
 
@@ -609,10 +621,14 @@ UKL_INLINE uint32_t cp_holds(CPP p, CPB b, uint32_t at, UKL_PRIVATE const int64_
         // An input's dead rows (its kills' bits, `InRel::in_block`) none of its rows.
         if (cp_dead(p, b, p->rel, row)) return CP_NONE;
     }
-    for (uint32_t i = 0u; i < p->nkeys && i < 8u; i++) {
-        if (cp_col(p, b, row, i CPV_ARGS) != cp_key(p, s, i)) return CP_NONE;
+    // Trailing no-read step (`i == nk`), as `cp_agg` does: on M5 (macOS 26.4), a counted key-check loop with an early
+    // `return CP_NONE` intermittently lost the last key comparison (`i == nk - 1`) and returned a non-matching row.
+    bool ok = true;
+    uint32_t nk = p->nkeys < 8u ? p->nkeys : 8u;
+    for (uint32_t i = 0u; i <= nk; i++) {
+        if (i < nk && cp_col(p, b, row, i CPV_ARGS) != cp_key(p, s, i)) ok = false;
     }
-    return row;
+    return ok ? row : CP_NONE;
 }
 
 // `Scan`'s row `row` of its relation (a phase's first part, a lane a row; keyed by constants, a lane a place of their
@@ -642,7 +658,7 @@ UKL_INLINE bool cp_scan(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s, UKL_
         if (row >= to + cp_hextra(p, rnd)) return false;
         row = cp_hrow(p, rnd, to, row);
     }
-    if (row >= clif_rel_len(b, p->rel)) return false;
+    if (row >= cp_rel_len(b, (uint32_t)p->rel)) return false;
     if (cp_dead(p, b, p->rel, row)) return false;
     if (!cp_tested(p, b, row CPV_ARGS) || !cp_kept(p, b, row, s, r CPV_ARGS)) return false;
     cp_bind(p, b, row, s CPV_ARGS);
@@ -679,11 +695,14 @@ UKL_INLINE bool cp_exists(CPP p, CPB b, UKL_PRIVATE const int64_t* s CPX_PARAMS 
 #endif
     uint64_t g = cp_bucket(p, b, s CPX_ARGS);
     uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
-    for (uint32_t k = 0u; k < n; k++) {
-        uint32_t row = cp_holds(p, b, at + k, s CPX_ARGS CPV_ARGS);
-        if (row != CP_NONE && cp_tested(p, b, row CPV_ARGS)) return true;
+    // Trailing no-read step (`k == n`), as `cp_agg` does: prevents M5 (macOS 26.4) from losing a match at a bucket's
+    // last place (`k == n - 1`).
+    bool found = false;
+    for (uint32_t k = 0u; k <= n; k++) {
+        uint32_t row = (k < n && !found) ? cp_holds(p, b, at + k, s CPX_ARGS CPV_ARGS) : CP_NONE;
+        if (row != CP_NONE && cp_tested(p, b, row CPV_ARGS)) found = true;
     }
-    return false;
+    return found;
 }
 
 // An `Agg`'s fold so far (`cp_agg`): its matches' count, sum (`over` past 64 bits), least and most.
@@ -783,18 +802,44 @@ UKL_INLINE void cp_probe_out(CPP p, CPB b, bool live, UKL_PRIVATE const int64_t*
     UKL_GLOBAL uint32_t* qp = cp_pool(q);
     uint32_t head = ukl_atomic_poll(&qp[QP_HEAD]), cap = ukl_atomic_poll(&qp[QP_ROOM]) - head;
     UKL_GLOBAL int64_t* items = q + (uint64_t)head * CP_ITEM;
-    uint32_t walk = lo;
-    for (uint32_t j = 0u; j < n && first + j < cap; j++) {
-        UKL_GLOBAL int64_t* it = items + (uint64_t)(first + j) * CP_ITEM;
-        for (uint32_t c = 0u; c < CP_SLOTS; c++) it[c] = s[c];
-        uint32_t place = at + j;
-#ifdef CP_VIEWS
-        if (view) {
-            place = cp_vrow(p, how, walk CPV_ARGS);
-            walk = cp_vnext(p, s, how, walk CPV_ARGS);
+    // Warp-cooperative expansion for skewed hash buckets (`!view && n >= 32u`): all lanes of the SIMD group cooperate
+    // to write each heavy lane's candidates in strided order so one skewed bucket does not stall 31 idle lanes.
+    bool is_heavy = !view && n >= 32u;
+    uint32_t heavy = ukl_sg_ballot(is_heavy __UKL_ARGS);
+    while (heavy != 0u) {
+        uint32_t src = ukl_ctz32(heavy);
+        heavy &= heavy - 1u;
+        uint32_t sn = ukl_sg_shuffle(n, src __UKL_ARGS);
+        uint32_t sat = ukl_sg_shuffle(at, src __UKL_ARGS);
+        uint32_t sfirst = ukl_sg_shuffle(first, src __UKL_ARGS);
+        int64_t ss[CP_SLOTS];
+        for (uint32_t c = 0u; c < CP_SLOTS; c++) {
+            uint64_t raw = (uint64_t)s[c];
+            uint32_t slo = ukl_sg_shuffle((uint32_t)(raw & 0xfffffffful), src __UKL_ARGS);
+            uint32_t shi = ukl_sg_shuffle((uint32_t)(raw >> 32), src __UKL_ARGS);
+            ss[c] = (int64_t)((uint64_t)slo | ((uint64_t)shi << 32));
         }
+        uint32_t lim = sfirst < cap ? (cap - sfirst < sn ? cap - sfirst : sn) : 0u;
+        for (uint32_t j = lane; j < lim; j += UKL_SIMD_WIDTH) {
+            UKL_GLOBAL int64_t* it = items + (uint64_t)(sfirst + j) * CP_ITEM;
+            for (uint32_t c = 0u; c < CP_SLOTS; c++) it[c] = ss[c];
+            it[CP_SLOTS] = (int64_t)(sat + j);
+        }
+    }
+    if (!is_heavy) {
+        uint32_t walk = lo;
+        for (uint32_t j = 0u; j < n && first + j < cap; j++) {
+            UKL_GLOBAL int64_t* it = items + (uint64_t)(first + j) * CP_ITEM;
+            for (uint32_t c = 0u; c < CP_SLOTS; c++) it[c] = s[c];
+            uint32_t place = at + j;
+#ifdef CP_VIEWS
+            if (view) {
+                place = cp_vrow(p, how, walk CPV_ARGS);
+                walk = cp_vnext(p, s, how, walk CPV_ARGS);
+            }
 #endif
-        it[CP_SLOTS] = (int64_t)place;
+            it[CP_SLOTS] = (int64_t)place;
+        }
     }
     ukl_tg_barrier();
 }
@@ -891,7 +936,9 @@ UKL_INLINE uint32_t cp_distinct_why(CPP p, CPB held, UKL_GLOBAL const int64_t* q
             } else {
                 UKL_GLOBAL const int64_t* o = q + (uint64_t)(got - 1u) * CP_ITEM;
                 bool same = true;
-                for (uint32_t c = 0u; c < w; c++) same = same && o[c] == v[c];
+                for (uint32_t c = 0u; c <= w; c++) {
+                    if (c < w && o[c] != v[c]) same = false;
+                }
                 if (same) return CPW_SAME;
             }
             slot = (slot + 1u) & mask;
@@ -909,7 +956,9 @@ UKL_INLINE uint32_t cp_distinct_why(CPP p, CPB held, UKL_GLOBAL const int64_t* q
             uint32_t row = e - 1u;
             if (row >= n) continue;
             bool same = true;
-            for (uint32_t c = 0u; c < w; c++) same = same && (int64_t)clif_rel_get(held, p->held, row, c, p->held) == v[c];
+            for (uint32_t c = 0u; c <= w; c++) {
+                if (c < w && (int64_t)clif_rel_get(held, p->held, row, c, p->held) != v[c]) same = false;
+            }
             if (same) return CPW_HELD;
         }
         return CPW_KEPT;
@@ -919,21 +968,68 @@ UKL_INLINE uint32_t cp_distinct_why(CPP p, CPB held, UKL_GLOBAL const int64_t* q
     uint32_t at = (uint32_t)(g >> 32), m = (uint32_t)g;
     // Its key's tag (`mark_tag`): a row of another tag is not read.
     uint32_t tag = (uint32_t)(h >> 32) & ~1u;
-    for (uint32_t j = 0u; j < m; j++) {
-        if ((clif_rel_group_mark(held, p->held, p->hindex, at + j) & ~1u) != tag) continue;
-        uint32_t row = clif_rel_group_row(held, p->held, p->hindex, at + j);
-        if (cp_dead(p, held, p->held, row)) continue;
-        bool same = true;
-        for (uint32_t c = 0u; c < w; c++) same = same && (int64_t)clif_rel_get(held, p->held, row, c, p->held) == v[c];
-        if (same) return CPW_HELD;
+    bool hit = false;
+    for (uint32_t j = 0u; j <= m; j++) {
+        if (j < m && !hit && (clif_rel_group_mark(held, p->held, p->hindex, at + j) & ~1u) == tag) {
+            uint32_t row = clif_rel_group_row(held, p->held, p->hindex, at + j);
+            if (!cp_dead(p, held, p->held, row)) {
+                bool same = true;
+                for (uint32_t c = 0u; c <= w; c++) {
+                    if (c < w && (int64_t)clif_rel_get(held, p->held, row, c, p->held) != v[c]) same = false;
+                }
+                if (same) hit = true;
+            }
+        }
     }
-    return CPW_KEPT;
+    return hit ? CPW_HELD : CPW_KEPT;
 }
 
-// `cp_distinct_why`, its statistics counted (`CTL_DFIRST`, `CTL_DHELD`): whether the row is kept. Every thread of
-// the group calls it.
+// `cp_distinct_why`, with warp-local pre-dedup before global atomics (`CPD_ONE`, `CPD_BITMAP`, `CPC_P32`, and
+// adjacent-lane hash dedup), and its statistics counted (`CTL_DFIRST`, `CTL_DHELD`): whether the row is kept. Every
+// thread of the group calls it.
 UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_GLOBAL uint32_t* tab, UKL_PRIVATE int64_t* v, uint32_t lane CPX_PARAMS __UKL_PARAMS) {
-    uint32_t why = cp_distinct_why(p, held, q, ctl, k, t, tab, v CPX_ARGS);
+    bool live = t < cp_qn(ctl, k);
+    bool sg_dup = false;
+    if (p->dedup == CPD_ONE) {
+        uint32_t m = ukl_sg_ballot(live __UKL_ARGS);
+        sg_dup = live && lane != ukl_ctz32(m);
+    } else if (p->dedup == CPD_BITMAP || (p->dedup != CPD_PROVEN && p->dcodec == CPC_P32)) {
+        uint32_t w = p->nslots < CP_SLOTS ? p->nslots : CP_SLOTS;
+        uint32_t dk = 0u;
+        if (live) {
+            uint64_t at_q = cp_qat(ctl, k) + t;
+            for (uint32_t c = 0u; c < w; c++) v[c] = q[at_q * CP_ITEM + c];
+            dk = (uint32_t)cp_dkey(p, v);
+        }
+        uint32_t live_m = ukl_sg_ballot(live __UKL_ARGS);
+        uint32_t p1 = ukl_sg_shuffle(dk, lane > 0u ? lane - 1u : 0u __UKL_ARGS);
+        uint32_t p2 = ukl_sg_shuffle(dk, lane >= 2u ? lane - 2u : 0u __UKL_ARGS);
+        uint32_t p4 = ukl_sg_shuffle(dk, lane >= 4u ? lane - 4u : 0u __UKL_ARGS);
+        if (live) {
+            if (lane >= 1u && ((live_m >> (lane - 1u)) & 1u) != 0u && p1 == dk) sg_dup = true;
+            else if (lane >= 2u && ((live_m >> (lane - 2u)) & 1u) != 0u && p2 == dk) sg_dup = true;
+            else if (lane >= 4u && ((live_m >> (lane - 4u)) & 1u) != 0u && p4 == dk) sg_dup = true;
+        }
+    } else if (p->dedup != CPD_PROVEN) {
+        uint32_t w = p->nslots < CP_SLOTS ? p->nslots : CP_SLOTS;
+        uint64_t h = 0ul;
+        if (live) {
+            uint64_t at_q = cp_qat(ctl, k) + t;
+            for (uint32_t c = 0u; c < w; c++) v[c] = q[at_q * CP_ITEM + c];
+            h = cp_row_hash(p, v);
+        }
+        uint32_t live_m = ukl_sg_ballot(live __UKL_ARGS);
+        uint32_t prev = lane > 0u ? lane - 1u : 0u;
+        uint32_t ph_lo = ukl_sg_shuffle((uint32_t)(h & 0xfffffffful), prev __UKL_ARGS);
+        uint32_t ph_hi = ukl_sg_shuffle((uint32_t)(h >> 32), prev __UKL_ARGS);
+        if (live && lane >= 1u && ((live_m >> prev) & 1u) != 0u && ph_lo == (uint32_t)(h & 0xfffffffful) && ph_hi == (uint32_t)(h >> 32)) {
+            uint64_t prev_q = cp_qat(ctl, k) + (t - 1u);
+            bool same = true;
+            for (uint32_t c = 0u; c < w; c++) same = same && q[prev_q * CP_ITEM + c] == v[c];
+            sg_dup = same;
+        }
+    }
+    uint32_t why = sg_dup ? CPW_SAME : cp_distinct_why(p, held, q, ctl, k, t, tab, v CPX_ARGS);
     cp_count(ctl, CTL_DFIRST - CTL_COUNT, why == CPW_KEPT || why == CPW_HELD, lane __UKL_ARGS);
     cp_count(ctl, CTL_DHELD - CTL_COUNT, why == CPW_HELD, lane __UKL_ARGS);
     return why == CPW_KEPT;
@@ -1204,7 +1300,10 @@ UKL_INLINE uint64_t ci_hash(CPB b, uint32_t rel, uint32_t id, UKL_GLOBAL const u
 UKL_INLINE bool ci_same(CPB b, uint32_t rel, uint32_t x, uint32_t y, UKL_GLOBAL const uint32_t* iw, CPB far, uint32_t far_at, uint32_t frows)
 {
     bool same = true;
-    for (uint32_t i = 0u; i < iw[IW_NCOLS] && i < 8u; i++) same = same && ci_get(b, rel, far, far_at, frows, x, iw, i) == ci_get(b, rel, far, far_at, frows, y, iw, i);
+    uint32_t nc = iw[IW_NCOLS] < 8u ? iw[IW_NCOLS] : 8u;
+    for (uint32_t i = 0u; i <= nc; i++) {
+        if (i < nc && ci_get(b, rel, far, far_at, frows, x, iw, i) != ci_get(b, rel, far, far_at, frows, y, iw, i)) same = false;
+    }
     return same;
 }
 
@@ -1959,6 +2058,7 @@ UKL_INLINE int64_t cp_canon(UKL_GLOBAL uint32_t* tx, CPB b, uint32_t len) {
         uint32_t i = (h + p) & (slots - 1u);
         uint32_t e = ukl_atomic_cas(&t[i], 0u, off + 1u);
         if (e == 0u) return cp_made_value(off + 4u, len);
+        ukl_share_acquire();
         UKL_COHERENT const uint8_t* o = (UKL_COHERENT const uint8_t*)(cp_arena(tx) + (e - 1u));
         uint32_t ol = (uint32_t)o[0] | ((uint32_t)o[1] << 8) | ((uint32_t)o[2] << 16) | ((uint32_t)o[3] << 24);
         if (ol != len) continue;
@@ -2233,6 +2333,104 @@ UKL_INLINE bool cp_rx_group(CPB g, CpTxt x, UKL_LOCAL uint32_t* m, UKL_PRIVATE u
         }
         // Not anchored, no thread matched yet: the start again at the next place, the last thread.
         if (seek && !matched && pos < n) cp_rx_closure(g, nd, nd + S, nd + 2u * S, &counts[1u - c], stack, cp_word(g, 2u), pos + 1u, n, CP_NONE, CP_NONE);
+        c = 1u - c;
+    }
+    *from = got0;
+    *to = got1;
+    return got0 != CP_NONE && got1 != CP_NONE;
+}
+
+// Per-lane private-memory Thompson NFA capture for small regexes (`S <= 12`, `<= 120` scratch words): lets all
+// lanes of a SIMD group execute capture groups in full parallel without serializing on shared `UKL_LOCAL` scratch.
+#define CP_RX_PRIV_STATES 12u
+#define CP_RX_PRIV_WORDS 128u
+
+UKL_INLINE void cp_rx_closure_priv(CPB g, UKL_PRIVATE uint32_t* dense, UKL_PRIVATE uint32_t* sparse, UKL_PRIVATE uint32_t* slots, UKL_PRIVATE uint32_t* count,
+                                   UKL_PRIVATE uint32_t* stack, uint32_t sid, uint32_t pos, uint32_t n, uint32_t c0, uint32_t c1) {
+    uint32_t st = cp_word(g, 4u), cap = cp_word(g, 3u);
+    uint32_t cur[2] = {c0, c1};
+    stack[0] = sid;
+    stack[1] = 0u;
+    uint32_t sp = 1u;
+    for (uint32_t turn = 0u; turn < 2u * cap + 2u && sp > 0u; turn++) {
+        sp--;
+        uint32_t a = stack[2u * sp], old = stack[2u * sp + 1u];
+        if ((a & 0x80000000u) != 0u) {
+            cur[a & 1u] = old;
+            continue;
+        }
+        uint32_t i = sparse[a];
+        if (i < *count && dense[i] == a) continue;
+        sparse[a] = *count;
+        dense[*count] = a;
+        slots[2u * *count] = cur[0];
+        slots[2u * *count + 1u] = cur[1];
+        *count += 1u;
+        uint32_t at = st + 4u * a, kind = cp_word(g, at), s1 = cp_word(g, at + 1u), s2 = cp_word(g, at + 2u);
+        if (kind == 3u) {
+            for (uint32_t k = s1; k > 0u && sp < cap; k--) {
+                stack[2u * sp] = cp_word(g, s2 + k - 1u);
+                stack[2u * sp + 1u] = 0u;
+                sp++;
+            }
+        } else if (kind == 4u && sp + 2u <= cap) {
+            if (s1 < 2u) {
+                stack[2u * sp] = 0x80000000u | s1;
+                stack[2u * sp + 1u] = cur[s1];
+                sp++;
+                cur[s1] = pos;
+            }
+            stack[2u * sp] = s2;
+            stack[2u * sp + 1u] = 0u;
+            sp++;
+        } else if (kind == 5u && ((s1 == 0u && pos == 0u) || (s1 == 1u && pos == n)) && sp < cap) {
+            stack[2u * sp] = s2;
+            stack[2u * sp + 1u] = 0u;
+            sp++;
+        }
+    }
+}
+
+UKL_INLINE bool cp_rx_group_priv(CPB g, CpTxt x, UKL_PRIVATE uint32_t* from, UKL_PRIVATE uint32_t* to) {
+    uint32_t pm[CP_RX_PRIV_WORDS];
+    uint32_t S = cp_word(g, 0u), st = cp_word(g, 4u), n = cp_txt_len(x);
+    uint32_t got0 = CP_NONE, got1 = CP_NONE;
+    UKL_PRIVATE uint32_t* lists[2] = {pm, pm + 4u * S};
+    UKL_PRIVATE uint32_t* stack = pm + 8u * S;
+    uint32_t counts[2] = {0u, 0u};
+    uint32_t c = 0u;
+    bool seek = cp_word(g, 5u) != 0u, matched = false;
+    cp_rx_closure_priv(g, lists[0], lists[0] + S, lists[0] + 2u * S, &counts[0], stack, cp_word(g, 2u), 0u, n, CP_NONE, CP_NONE);
+    for (uint32_t pos = 0u; pos <= n && (counts[c] > 0u || (seek && !matched)); pos++) {
+        UKL_PRIVATE uint32_t* cd = lists[c];
+        UKL_PRIVATE uint32_t* cs = lists[c] + 2u * S;
+        UKL_PRIVATE uint32_t* nd = lists[1u - c];
+        counts[1u - c] = 0u;
+        uint32_t b = pos < n ? (uint32_t)cp_txt_byte(x, pos) : 0u;
+        for (uint32_t i = 0u; i < counts[c]; i++) {
+            uint32_t at = st + 4u * cd[i], kind = cp_word(g, at);
+            if (kind == 6u) {
+                got0 = cs[2u * i];
+                got1 = cs[2u * i + 1u];
+                matched = true;
+                break;
+            }
+            if (pos == n) continue;
+            uint32_t next = CP_NONE;
+            if (kind == 1u && cp_word(g, at + 1u) <= b && b <= cp_word(g, at + 2u)) {
+                next = cp_word(g, at + 3u);
+            } else if (kind == 2u) {
+                uint32_t rs = cp_word(g, at + 2u);
+                for (uint32_t k = 0u; k < cp_word(g, at + 1u); k++) {
+                    if (cp_word(g, rs + 3u * k) <= b && b <= cp_word(g, rs + 3u * k + 1u)) {
+                        next = cp_word(g, rs + 3u * k + 2u);
+                        break;
+                    }
+                }
+            }
+            if (next != CP_NONE) cp_rx_closure_priv(g, nd, nd + S, nd + 2u * S, &counts[1u - c], stack, next, pos + 1u, n, cs[2u * i], cs[2u * i + 1u]);
+        }
+        if (seek && !matched && pos < n) cp_rx_closure_priv(g, nd, nd + S, nd + 2u * S, &counts[1u - c], stack, cp_word(g, 2u), pos + 1u, n, CP_NONE, CP_NONE);
         c = 1u - c;
     }
     *from = got0;
@@ -2609,16 +2807,32 @@ UKL_LARGE bool cp_func(CPP p, CPB b, bool live, UKL_PRIVATE int64_t* s CPT_PARAM
     // A string join reads its relation in block `b` (a function of none is bound its chain's first block, unread).
     if (p->tfn == CPF_JOIN) return cp_strjoin(p, b, live, s CPT_ARGS, lane CPX_ARGS __UKL_ARGS);
     if (p->tfn == CPF_TEXT && p->top == 14u) {
-        // A capture group: the SIMD group's scratch its lanes' in turn, each walking its own text's program.
-        UKL_LOCAL uint32_t* m = rxs + (l / UKL_SIMD_WIDTH) * CP_RX_WORDS;
+        // A capture group: small NFAs (`S <= 12`) run in full SIMD parallel using per-lane private scratch; medium
+        // NFAs run `CP_RX_WORDS / (10 * S)` lanes concurrently in the SIMD group's shared scratch; large NFAs run
+        // one lane at a time.
         bool held = true, took = false;
         uint32_t from = CP_NONE, to = CP_NONE;
-        uint32_t todo = ukl_sg_ballot(live __UKL_ARGS);
-        while (todo != 0u) {
-            uint32_t first = ukl_ctz32(todo);
-            todo &= todo - 1u;
-            if (lane == first) took = cp_rx_group(autos + p->tab, cp_txt(p, 0u, s, &held CPT_ARGS), m, &from, &to);
-            ukl_sg_barrier();
+        uint32_t rx_states = cp_word(autos + p->tab, 0u);
+        uint32_t rx_cap = cp_word(autos + p->tab, 3u);
+        if (rx_states <= CP_RX_PRIV_STATES && 8u * rx_states + 2u * rx_cap <= CP_RX_PRIV_WORDS) {
+            if (live) took = cp_rx_group_priv(autos + p->tab, cp_txt(p, 0u, s, &held CPT_ARGS), &from, &to);
+        } else {
+            UKL_LOCAL uint32_t* m = rxs + (l / UKL_SIMD_WIDTH) * CP_RX_WORDS;
+            uint32_t need = 8u * rx_states + 2u * rx_cap;
+            uint32_t ways = need > 0u && need <= CP_RX_WORDS ? CP_RX_WORDS / need : 1u;
+            uint32_t todo = ukl_sg_ballot(live __UKL_ARGS);
+            while (todo != 0u) {
+                uint32_t slot = CP_NONE;
+                for (uint32_t w = 0u; w < ways && todo != 0u; w++) {
+                    uint32_t first = ukl_ctz32(todo);
+                    todo &= todo - 1u;
+                    if (lane == first) slot = w;
+                }
+                if (slot != CP_NONE) {
+                    took = cp_rx_group(autos + p->tab, cp_txt(p, 0u, s, &held CPT_ARGS), m + slot * need, &from, &to);
+                }
+                ukl_sg_barrier();
+            }
         }
         return live && took && cp_fn_text(p, s CPT_ARGS, autos, vc, from, to);
     }
@@ -2889,3 +3103,104 @@ UKL_INLINE void cp_finish(UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL int64_t* q, uint3
     ukl_atomic_store(&ctl[CTL_PHASE], next);
     ukl_chain_set(&ctl[CTL_GRID + 4u * next], (n + JOIN_TG - 1u) / JOIN_TG);
 }
+
+#ifdef CLASS_INTERP
+// Universal GPU stage interpreter (`class_interp`): executes any unseen join chain of `Scan`, `Probe`, `Semi`,
+// `Anti`, `Agg`, `Filter`, `Map`, and `Emit` (including syntax views, dead rows, screens, recursive heads, and
+// lattices) without requiring an AOT-generated `class_<i>` kernel in `KERNELS`.
+// Part metadata is packed in `ClassPart::screen_pad`:
+//   bits  0..8 : op (1=Scan, 2=Probe, 3=Semi, 4=Anti, 5=Agg, 6=Filter, 7=Map, 8=Emit)
+//   bits  8..16: nparts (non-emit parts; `parts[nparts]` is Emit)
+//   bits 16..24: nprobes (number of Probe parts; total phases = nprobes + 3)
+//   bits 24..32: phase index (0..=nprobes) that owns this part.
+#define CPI_SCAN   1u
+#define CPI_PROBE  2u
+#define CPI_SEMI   3u
+#define CPI_ANTI   4u
+#define CPI_AGG    5u
+#define CPI_FILTER 6u
+#define CPI_MAP    7u
+#define CPI_EMIT   8u
+
+UKL_DEFINE_KERNEL(classes, class_interp,
+               ROBUFFER, ClassPart, parts, "[parts]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               RWBUFFER, uint32_t,  maps,  "[the heads' maps]",
+               RWBUFFER, uint32_t,  rnd,   "[the component's words]",
+               RWBUFFER, uint32_t,  tx,    "[the texts made]",
+               UKL_BLOCKS,
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    UklBlocks AB = UKL_BLOCKS_BOUND;
+    uint32_t meta0 = parts[0].screen_pad;
+    uint32_t nparts = (meta0 >> 8) & 0xffu;
+    uint32_t nprobes = (meta0 >> 16) & 0xffu;
+    uint32_t nphases = nprobes + 3u;
+    CPB h = cp_blk(&AB, parts[nparts].hblk), held = cp_blk(&AB, parts[nparts].hheld);
+    CPB atoms = cp_at(AB, parts[nparts].atoms_ref);
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    CPPass pr;
+    if (phase <= nprobes) {
+        bool emitted_probe = false;
+        for (uint32_t i = 0u; i < nparts; i++) {
+            uint32_t m = parts[i].screen_pad;
+            uint32_t op = m & 0xffu;
+            uint32_t pp = (m >> 24) & 0xffu;
+            if (op == CPI_PROBE && pp == phase + 1u) {
+                CPB bi = cp_blk(&AB, parts[i].blk);
+                bool screened = live && cp_screen(&parts[i], s, AB);
+                cp_probe_out(&parts[i], bi, screened, s, q, ctl, phase + 1u, l, lane, part, base CPX_ARGS CPV_ARGS __UKL_ARGS);
+                emitted_probe = true;
+                break;
+            }
+            if (pp != phase) continue;
+            CPB bi = cp_blk(&AB, parts[i].blk);
+            if (op == CPI_SCAN) {
+                live = cp_scan(&parts[i], bi, t, s, &pr CPX_ARGS CPV_ARGS);
+                cp_passed(&parts[i], ctl, &pr, lane __UKL_ARGS);
+            } else if (op == CPI_PROBE) {
+                live = cp_probe_in(&parts[i], bi, q, ctl, phase, t, s, &pr CPX_ARGS CPV_ARGS);
+                cp_passed(&parts[i], ctl, &pr, lane __UKL_ARGS);
+            } else if (op == CPI_SEMI) {
+                live = live && cp_screen(&parts[i], s, AB) && cp_exists(&parts[i], bi, s CPX_ARGS CPV_ARGS);
+            } else if (op == CPI_ANTI) {
+                live = live && (!cp_screen(&parts[i], s, AB) || !cp_exists(&parts[i], bi, s CPX_ARGS CPV_ARGS));
+            } else if (op == CPI_AGG) {
+                live = live && cp_agg(&parts[i], bi, s, ctl, cp_screen(&parts[i], s, AB) CPX_ARGS CPV_ARGS);
+            } else if (op == CPI_FILTER) {
+                live = cp_filter(&parts[i], live, s, &pr CPV_ARGS);
+                cp_passed(&parts[i], ctl, &pr, lane __UKL_ARGS);
+            } else if (op == CPI_MAP) {
+                if (live) cp_map(&parts[i], s);
+            }
+            if (i < 16u) cp_count(ctl, i, live, lane __UKL_ARGS);
+        }
+        if (!emitted_probe) {
+            live = cp_head_texts(&parts[nparts], live, s, tx, atoms, AB);
+            if (nparts < 16u) cp_count(ctl, nparts, live, lane __UKL_ARGS);
+            cp_rows_out(&parts[nparts], live, s, q, ctl, phase + 1u, l, lane, part, base __UKL_ARGS);
+        }
+    } else if (phase == nprobes + 1u) {
+        if (parts[nparts].lat != 0u) {
+            uint32_t slot = cp_lat_group(&parts[nparts], q, ctl, phase, t, tab, tx, atoms, AB);
+            cp_lat_out(slot, q, ctl, phase + 1u, l, lane, part, base __UKL_ARGS);
+        } else {
+            live = cp_distinct(&parts[nparts], held, q, ctl, phase, t, tab, s, lane CPX_ARGS __UKL_ARGS);
+            if (nparts + 1u < 16u) cp_count(ctl, nparts + 1u, live, lane __UKL_ARGS);
+            cp_emit(&parts[nparts], h, live, s, l, lane, part, base CPX_ARGS __UKL_ARGS);
+        }
+    } else if (phase == nprobes + 2u) {
+        cp_lat_merge(&parts[nparts], h, q, ctl, phase, t, tab, tx, atoms, AB CPX_ARGS);
+    }
+    cp_finish(ctl, q, phase, nphases, l);
+}
+#endif

@@ -618,6 +618,15 @@ impl<'s> Lexer<'s> {
                             break;
                         }
                     }
+                    // Single-char Unicode operators are restricted to `OP_SINGLE_UNICODE`
+                    // (`\u2190-\u2194`, `\u2200-\u22ff`); wider `SM_NONASCII` chars like `\u2a00`
+                    // are only valid in multi-character operators. Operators ending in `/` are
+                    // handled by tree-sitter-scala's external scanner, whose Unicode class differs.
+                    if (e == s + n && !matches!(ch as u32, 0x2190..=0x2194 | 0x2200..=0x22ff))
+                        || self.src[e - 1] == b'/'
+                    {
+                        return Err(Refusal::Lex(s as u32));
+                    }
                     (Op, op::NONE, e)
                 } else {
                     return Err(Refusal::Lex(s as u32));
@@ -658,9 +667,10 @@ impl<'s> Lexer<'s> {
         // An operator suffix after `_` (`foo_+`); a lone `_` is a wildcard (`_*` is two tokens).
         if e > s + 1 && self.src[e - 1] == b'_' && op_char(self.at(e)) {
             let c = self.at(e);
-            if c != b'/' || !matches!(self.at(e + 1), b'/' | b'*') {
-                return self.op_end(e);
+            if c == b'/' && matches!(self.at(e + 1), b'/' | b'*') {
+                return Err(Refusal::Lex(e as u32));
             }
+            return self.op_end(e);
         }
         Ok(e)
     }
@@ -690,6 +700,9 @@ impl<'s> Lexer<'s> {
                 && !ch.is_alphanumeric() && !ch.is_whitespace() {
                     return Err(Refusal::Lex(e as u32));
                 }
+        if e > s + 1 && self.src[e - 1] == b'/' {
+            return Err(Refusal::Lex((e - 1) as u32));
+        }
         Ok(e)
     }
 
@@ -710,7 +723,7 @@ impl<'s> Lexer<'s> {
             }
         };
         let mut i = s;
-        if self.at(i) == b'0' && matches!(self.at(i + 1), b'x' | b'X') {
+        if self.at(i) == b'0' && matches!(self.at(i + 1), b'x' | b'X') && self.at(i + 2).is_ascii_hexdigit() {
             i += 2;
             loop {
                 i = swar::class_end(src, i, &HEX);

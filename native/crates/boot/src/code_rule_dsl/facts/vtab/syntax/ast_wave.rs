@@ -139,40 +139,93 @@ fn direct_rows(
     };
     let mut rows = 0;
     let mut nodes = Vec::new();
-    let mut product: Vec<Vec<i64>> = Vec::new();
+    let width = 1 + d.slots.len();
+    // Fast path (99% of AST matchers): every slot is a single `Slot::Node(k)` -> zero heap allocations per root.
+    let all_nodes = d.slots.iter().all(|s| matches!(s, Slot::Node(_)));
+    if all_nodes && width <= 16 {
+        let mut row = [0i64; 16];
+        'roots: for &root in roots {
+            let Some(r) = global(root) else { continue };
+            if let Some(binder) = &d.binder
+                && !binder.bind_lazy(tape, parents, root, &mut nodes)
+            {
+                continue;
+            }
+            row[0] = r;
+            for (idx, slot) in d.slots.iter().enumerate() {
+                if let Slot::Node(k) = *slot {
+                    match global(nodes[k]) {
+                        Some(g) => row[1 + idx] = g,
+                        None => continue 'roots,
+                    }
+                }
+            }
+            out.push(&row[..width]);
+            rows += 1;
+        }
+        return Ok(rows);
+    }
+    // General path (with `Slot::Group` or wide rows): reusable flat buffers, zero per-root `Vec<Vec<i64>>` churn.
+    let mut vals: Vec<i64> = Vec::new();
+    let mut ends: Vec<usize> = Vec::with_capacity(d.slots.len());
+    let mut at: Vec<usize> = vec![0; d.slots.len()];
+    let mut row: Vec<i64> = vec![0; width];
     'roots: for &root in roots {
         let Some(r) = global(root) else { continue };
-        // The tape's parents, read once for every matcher's bindings on it.
         if let Some(binder) = &d.binder
-            && !binder.bind(tape, parents.get_or_init(|| crate::code_rule_dsl::matcher::bind::Parents::of(tape)), root, &mut nodes)
+            && !binder.bind_lazy(tape, parents, root, &mut nodes)
         {
             continue;
         }
-        product.clear();
-        product.push(vec![r]);
+        vals.clear();
+        ends.clear();
         for slot in &d.slots {
-            let values: Vec<i64> = match slot {
+            let before = vals.len();
+            match slot {
                 Slot::Node(k) => match global(nodes[*k]) {
-                    Some(g) => vec![g],
+                    Some(g) => vals.push(g),
                     None => continue 'roots,
                 },
-                Slot::Group(name) => crate::code_rule_dsl::waves::findings::group_texts(&m.groups, name, tape.transducer_text_str(root))
-                    .iter()
-                    .map(|text| atoms.intern(text).map(i64::from))
-                    .collect::<Result<_, _>>()?,
-            };
-            if values.is_empty() {
+                Slot::Group(name) => {
+                    for text in crate::code_rule_dsl::waves::findings::group_texts(&m.groups, name, tape.transducer_text_str(root)) {
+                        vals.push(i64::from(atoms.intern(&text)?));
+                    }
+                }
+            }
+            if vals.len() == before {
                 continue 'roots;
             }
-            product = product.drain(..).flat_map(|row| values.iter().map(move |&v| {
-                let mut row = row.clone();
-                row.push(v);
-                row
-            })).collect();
+            ends.push(vals.len());
         }
-        for row in &product {
-            out.push(row);
+        row[0] = r;
+        for (k, a) in at.iter_mut().enumerate() {
+            *a = if k == 0 { 0 } else { ends[k - 1] };
+        }
+        loop {
+            for (k, &a) in at.iter().enumerate() {
+                row[1 + k] = vals[a];
+            }
+            out.push(&row);
             rows += 1;
+            let mut k = at.len();
+            loop {
+                if k == 0 {
+                    break;
+                }
+                k -= 1;
+                at[k] += 1;
+                if at[k] < ends[k] {
+                    break;
+                }
+                at[k] = if k == 0 { 0 } else { ends[k - 1] };
+                if k == 0 {
+                    k = usize::MAX;
+                    break;
+                }
+            }
+            if k == usize::MAX || at.is_empty() {
+                break;
+            }
         }
     }
     Ok(rows)

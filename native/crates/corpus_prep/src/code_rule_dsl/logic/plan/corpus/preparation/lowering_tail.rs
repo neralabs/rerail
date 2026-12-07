@@ -262,15 +262,13 @@ impl ProgramPass for Unit {
             return Ok(());
         }
         let input = std::sync::Arc::clone(w.input());
-        let b = w.derive()?;
+        let b = w.on()?;
         b.fields().declare(UNIT, &[("x", "int")]);
         b.fields().set_facts(UNIT, &[[crate::code_rule_dsl::logic::front::Value::Int(0)].into()]);
-        for rule in input.rules() {
-            if !lone.contains(&rule.id()) {
-                b.keep(&input, rule);
-                continue;
-            }
-            let mut rb = b.rule().source(rule.id()).head_from(&input, rule, rule.head()).atom(UNIT, &[T::Int(0)]);
+        for &id in &lone {
+            let Some(rule) = input.rule(id) else { continue };
+            b.remove(id);
+            let mut rb = b.rule().source(id).head_from(&input, rule, rule.head()).atom(UNIT, &[T::Int(0)]);
             for l in rule.body() {
                 rb = rb.lit(&input, rule, l);
             }
@@ -1166,7 +1164,7 @@ impl ProgramPass for BooleanRelations {
         nullary.extend(names.iter().cloned());
         let had: Vec<(String, Vec<crate::code_rule_dsl::logic::front::List<crate::code_rule_dsl::logic::front::Value>>)> =
             names.iter().filter(|n| ProgramFields::states_facts(v, n)).map(|n| (n.clone(), ProgramFields::fact_rows(v, n))).collect();
-        let b = w.derive()?;
+        let b = if touched.is_empty() { w.on()? } else { w.derive()? };
         b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Nullary(&nullary));
         for name in &names {
             b.fields().declare(name, &[("rr_unit", "int")]);
@@ -1175,7 +1173,9 @@ impl ProgramPass for BooleanRelations {
             let rows: Vec<_> = rows.iter().map(|row| row.iter().cloned().chain([crate::code_rule_dsl::logic::front::Value::Int(1)]).collect::<Vec<_>>().into()).collect();
             b.fields().set_facts(name, &rows);
         }
-        b.rewrite_all(&input, &mut Unit1 { v: &input, names: &names, touched: &touched })?;
+        if !touched.is_empty() {
+            b.rewrite_all(&input, &mut Unit1 { v: &input, names: &names, touched: &touched })?;
+        }
         Ok(())
     }
 }
@@ -1224,6 +1224,8 @@ pub struct KindSets {
     /// The linked library of a module lowered in its scope (`rr::Library::version`): a set it reads has the library's
     /// kinds first (`kinds_of`).
     pub library: Option<std::sync::Arc<Version>>,
+    /// Precomputed `(library.kindset_map(), sha256)` cached on `Library` across all programs in its scope.
+    pub library_sets: Option<std::sync::Arc<(BTreeMap<String, Vec<String>>, [u8; 32])>>,
     /// The rules that take out the sets no rule reads (`rr/kind-sets.rerail`, decision 0701 §5.1).
     pub rules: fn() -> &'static super::rules_pass::RulesProgram,
 }
@@ -1288,8 +1290,12 @@ impl ProgramPass for KindSets {
         if let Some(library) = &self.library {
             // The library's rules, declarations and facts (its digest), and its kind sets, which the digest does not hold.
             bytes.extend_from_slice(&library.digest().to_le_bytes());
-            let sets = format!("{:?}", library.kindset_map().unwrap_or_default());
-            bytes.extend_from_slice(&crate::content_store::HashKey::sha256(sets.as_bytes()).sha256_bytes().unwrap_or_default());
+            if let Some(cached) = &self.library_sets {
+                bytes.extend_from_slice(&cached.1);
+            } else {
+                let sets = format!("{:?}", library.kindset_map().unwrap_or_default());
+                bytes.extend_from_slice(&crate::content_store::HashKey::sha256(sets.as_bytes()).sha256_bytes().unwrap_or_default());
+            }
         }
         // The rules that take sets out.
         bytes.extend_from_slice((self.rules)().text().as_bytes());
@@ -1299,14 +1305,26 @@ impl ProgramPass for KindSets {
         use crate::code_rule_dsl::logic::front::{Error, axis};
         let input = std::sync::Arc::clone(w.input());
         let v: &Version = &input;
+        let mut kindsets = v.kindset_map()?;
+        // Fast skip: when no new kind sets were named and no existing kind set is held as a relation in `v`,
+        // avoid allocating `w.on()?` or loading the library's kindset map.
+        if self.sets.is_empty()
+            && !kindsets.keys().any(|set| v.declares(set) || v.states_facts(set) || v.rel(set).is_some_and(|rel| v.heads(rel).next().is_some()))
+        {
+            return Ok(());
+        }
         // The step's edit, written as it goes and read through: its fields are stated on it directly. (They were
         // staged on an edit of their own and copied onto it, row by row: python's library 87 µs a program.)
         let b = w.on()?;
-        let mut kindsets = v.kindset_map()?;
         let was_kindsets = kindsets.clone();
         let library = self.library.clone();
-        let library_sets = library.as_ref().map(|l| l.kindset_map()).transpose()?;
-        let library = library.as_deref().zip(library_sets.as_ref());
+        let owned_library_sets = if self.library_sets.is_none() && !self.sets.is_empty() {
+            library.as_ref().map(|l| l.kindset_map()).transpose()?
+        } else {
+            None
+        };
+        let library_sets_ref = self.library_sets.as_ref().map(|c| &c.0).or(owned_library_sets.as_ref());
+        let library = library.as_deref().zip(library_sets_ref);
         let mut gone: BTreeSet<String> = BTreeSet::new();
         let mut derived: BTreeSet<String> = BTreeSet::new();
         for set in std::mem::take(&mut self.sets) {
@@ -1493,16 +1511,20 @@ impl ProgramPass for BuiltinsOut {
     fn settings(&self) -> Vec<u8> {
         self.rewritten.join("\n").into_bytes()
     }
-    fn run(&mut self, _cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
+    fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         use crate::code_rule_dsl::facts::vtab::syntax::WITHIN;
+        let v = cx.v();
         let out: Vec<&str> = crate::code_rule_dsl::logic::rr::lower::builtins(&self.rewritten).filter(|b| *b != WITHIN).collect();
-        let head = w.on()?;
-        for &b in &out {
-            if head.declares(b) {
-                head.fields().undeclare(b);
-            }
+        let decl_out: Vec<&str> = out.iter().copied().filter(|&b| v.declares(b)).collect();
+        let has_in = v.input_names().iter().any(|i| out.contains(&i.as_str()));
+        if decl_out.is_empty() && !has_in {
+            return Ok(());
         }
-        if out.iter().any(|b| head.input_names().iter().any(|i| i == b)) {
+        let head = w.on()?;
+        for b in decl_out {
+            head.fields().undeclare(b);
+        }
+        if has_in {
             head.fields().retain_inputs(|i| !out.contains(&i));
         }
         Ok(())
@@ -1592,7 +1614,24 @@ impl ProgramPass for SpanPatterns {
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         use crate::code_rule_dsl::logic::rr::lower::span_patterns;
         let v = cx.v();
-        if v.rel("rx_span").is_none() && v.rel("ast_match").is_none() {
+        let has_rx = v.rel("rx_span").is_some_and(|r| v.readers(r).next().is_some());
+        if !has_rx {
+            let Some(ast_rel) = v.rel("ast_match") else { return Ok(()) };
+            let mut found_patterns: BTreeSet<String> = BTreeSet::new();
+            for (_, a) in v.readers(ast_rel) {
+                if let Some(TermRef::Str(x)) = a.args().next() {
+                    found_patterns.insert(v.text(x).to_owned());
+                }
+            }
+            if found_patterns.is_empty() {
+                return Ok(());
+            }
+            let was_patterns = v.ast_patterns()?;
+            let mut patterns = was_patterns.clone();
+            patterns.extend(found_patterns);
+            if patterns != was_patterns {
+                w.on()?.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::AstPatterns(&patterns));
+            }
             return Ok(());
         }
         let found = with_span_program(v, self.library.as_ref().map(|(spans, _)| &**spans), span_patterns)?.map_err(|e| e.to_string())?;
@@ -1605,6 +1644,43 @@ impl ProgramPass for SpanPatterns {
         }
         if patterns != was_patterns {
             w.on()?.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::AstPatterns(&patterns));
+        }
+        Ok(())
+    }
+}
+
+/// Fast path for `SpanPatterns` during module tailing when the module neither reads `rx_span` nor extends any
+/// relation of its scope's union: reuses the union's precomputed `rx_spans` and scans only `ast_match` readers
+/// instead of rebuilding `SpanProgram` over the entire library.
+pub struct SpanPatternsKnown {
+    pub rx_spans: BTreeSet<(crate::code_rule_dsl::logic::front::SpanIn, String)>,
+    pub ast_patterns: BTreeSet<String>,
+}
+
+impl ProgramPass for SpanPatternsKnown {
+    const NAME: &'static str = "span patterns";
+    fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
+        let v = cx.v();
+        let (was_spans, was_patterns) = (v.rx_spans()?, v.ast_patterns()?);
+        let mut spans = was_spans.clone();
+        spans.extend(self.rx_spans.iter().cloned());
+        let mut patterns = was_patterns.clone();
+        patterns.extend(self.ast_patterns.iter().cloned());
+        if let Some(ast_rel) = v.rel("ast_match") {
+            for (_, a) in v.readers(ast_rel) {
+                if let Some(TermRef::Str(x)) = a.args().next() {
+                    patterns.insert(v.text(x).to_owned());
+                }
+            }
+        }
+        if spans != was_spans || patterns != was_patterns {
+            let head = w.on()?;
+            if spans != was_spans {
+                head.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::RxSpans(&spans));
+            }
+            if patterns != was_patterns {
+                head.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::AstPatterns(&patterns));
+            }
         }
         Ok(())
     }
@@ -1697,20 +1773,23 @@ impl ProgramPass for Findings {
                         _ => false,
                     })
             }),
-            reads_tool_call: v.rules().flat_map(|r| r.body()).find_map(|l| match l.view() {
-                L::Atom(a) => crate::code_rule_dsl::logic::rr::lower::TOOL_CALLS.into_iter().find(|t| v.rel_name(a.rel()) == *t),
-                _ => None,
-            }),
+            reads_tool_call: {
+                let mut found = None;
+                if crate::code_rule_dsl::logic::rr::lower::TOOL_CALLS.iter().any(|t| v.rel(t).is_some_and(|r| v.readers(r).next().is_some())) {
+                    found = v.rules().flat_map(|r| r.body()).find_map(|l| match l.view() {
+                        L::Atom(a) => crate::code_rule_dsl::logic::rr::lower::TOOL_CALLS.into_iter().find(|t| v.rel_name(a.rel()) == *t),
+                        _ => None,
+                    });
+                }
+                found
+            },
             heads: v.rules().map(|r| v.rel_name(r.head().rel()).to_owned()).collect(),
             reads_guests: {
                 let reads = |v: &Version| {
-                    v.rules().flat_map(|r| r.body()).any(|l| match l.view() {
-                        L::Atom(a) | L::Agg { atom: a, .. } => super::super::guests::READS.contains(&v.rel_name(a.rel())),
-                        _ => false,
-                    })
+                    super::super::guests::READS.iter().any(|name| v.rel(name).is_some_and(|r| v.readers(r).next().is_some()))
                 };
                 let declared = |rel: &str| v.declares(rel) || self.library.as_ref().is_some_and(|l| l.declares(rel));
-                (reads(v) || self.library.as_deref().is_some_and(reads)) && declared("guest_place") && declared("tape_of")
+                declared("guest_place") && declared("tape_of") && (reads(v) || self.library.as_deref().is_some_and(reads))
             },
         };
         let input = std::sync::Arc::clone(w.input());
@@ -1724,7 +1803,20 @@ impl ProgramPass for Findings {
             return Ok(());
         }
         // The program's rules, its own `violation` heads of five columns widened, then the findings' (`findings_on`).
+        let has_five = input.rel("violation").is_some_and(|rel| input.heads(rel).any(|r| r.head().args().count() == 5));
+        if !has_five {
+            // No existing rule rewritten: append findings and field edits as a lightweight overlay without copying
+            // every rule and seeded declaration via `w.derive()`.
+            let b = w.on()?;
+            findings_on(b, &self.pending, seen).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
         let five = |r: crate::code_rule_dsl::logic::program_image::RuleRef<'_>| v.rel_name(r.head().rel()) == "violation" && r.head().args().count() == 5;
+        if !input.rules().any(five) {
+            let b = w.on()?;
+            findings_on(b, &self.pending, seen).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
         let b = w.derive()?;
         use crate::code_rule_dsl::logic::program_image::build::t_of;
         for r in input.rules() {

@@ -325,9 +325,29 @@ pub fn as_outputs_of(v: &std::sync::Arc<Version>, wanted: &[String]) -> Result<s
         (0..v.rel_end()).filter(|&i| need[i as usize]).map(|i| v.rel_name(RelId(i)).to_owned()).collect()
     };
     let mut roots: BTreeSet<String> = wanted.iter().cloned().collect();
-    let needed = reached(&roots);
-    roots.extend(crate::code_rule_dsl::logic::rr::WORLD.iter().filter(|(answer, _)| needed.contains(*answer)).map(|(_, request)| request.to_string()));
-    let needed = reached(&roots);
+    let needed = loop {
+        let cur = reached(&roots);
+        let prev = roots.len();
+        roots.extend(
+            crate::code_rule_dsl::logic::rr::WORLD
+                .iter()
+                .filter(|(answer, _)| cur.contains(*answer))
+                .map(|(_, request)| request.to_string()),
+        );
+        for &(q, a) in &about.answers {
+            if cur.contains(v.rel_name(a)) {
+                roots.insert(v.rel_name(q).to_owned());
+            }
+        }
+        if roots.len() == prev {
+            break cur;
+        }
+    };
+    for rule in v.rules() {
+        if !needed.contains(v.rel_name(rule.head().rel())) {
+            b.remove(rule.id());
+        }
+    }
     b.fields().retain_inputs(|name| !super::git::INPUTS.contains(&name) || needed.contains(name));
     b.finish().map(|(v, _)| v).map_err(super::super::Error::Plan)
 }
@@ -421,6 +441,9 @@ pub fn fold(
     crate::code_rule_dsl::logic::profile::decision("the run's constants (decision 0094 §6)", || {
         format!("{} relations made from no document, {} and given as facts: {}", wanted.len(), if reused { "kept from an earlier run (what they read is as it was)" } else { "derived first" }, wanted.iter().cloned().collect::<Vec<_>>().join(", "))
     });
+    // Release any open relation blocks opened during constant folding (e.g. `rr_interface_req`'s kept block)
+    // so they unmap before the outer run's phases and chunks allocate.
+    crate::code_rule_dsl::facts::rows::release_open_blocks();
     Ok((consulted, plans, frame, native))
 }
 

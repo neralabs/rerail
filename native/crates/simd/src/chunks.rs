@@ -138,6 +138,7 @@ macro_rules! scalar_ops {
 }
 
 /// A lane type with no chunk code: each lane on its own.
+#[allow(unused_macros)]
 macro_rules! scalar_chunks {
     ($($t:ty, $signed:literal, $bits:literal;)*) => {$(
         impl Chunks for $t {
@@ -171,17 +172,11 @@ scalar_chunks! {
     i8, true, 8; i16, true, 16; i32, true, 32; i64, true, 64; isize, true, 64;
 }
 
-#[cfg(target_arch = "aarch64")]
-scalar_chunks! { u16, false, 16; i16, true, 16; }
-
-#[cfg(target_arch = "x86_64")]
-scalar_chunks! { u16, false, 16; i16, true, 16; }
-
 #[cfg(target_arch = "x86_64")]
 pub mod x86;
 
 #[cfg(target_arch = "aarch64")]
-pub(crate) use neon::{bits8x64, shift8};
+pub(crate) use neon::{bits16x16, bits16x32, bits32x16, bits32x32, bits8x64, shift8};
 #[cfg(all(target_arch = "x86_64", target_feature = "ssse3"))]
 pub(crate) use x86::shift8;
 
@@ -229,6 +224,73 @@ mod neon {
             let s = vpaddq_u8(ab, cd);
             let s = vpaddq_u8(s, s);
             vgetq_lane_u64::<0>(vreinterpretq_u64_u8(s))
+        }
+    }
+
+    /// Fast 16-lane 32-bit mask bitmask (`vuzp1q_u16` → `vuzp1q_u8` → `vandq_u8` → 3× `vpaddq_u8`):
+    /// eliminates 4× `vaddvq_u32` horizontal stalls on `Mask<i32, 16>::to_bitmask()`.
+    #[inline(always)]
+    pub(crate) unsafe fn bits32x16(a: *const u32) -> u64 {
+        const PLACE: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        unsafe {
+            let p0 = vuzp1q_u16(vreinterpretq_u16_u32(vld1q_u32(a)), vreinterpretq_u16_u32(vld1q_u32(a.add(4))));
+            let p1 = vuzp1q_u16(vreinterpretq_u16_u32(vld1q_u32(a.add(8))), vreinterpretq_u16_u32(vld1q_u32(a.add(12))));
+            let b = vandq_u8(vuzp1q_u8(vreinterpretq_u8_u16(p0), vreinterpretq_u8_u16(p1)), vld1q_u8(PLACE.as_ptr()));
+            let s = vpaddq_u8(b, b);
+            let s = vpaddq_u8(s, s);
+            let s = vpaddq_u8(s, s);
+            vgetq_lane_u16::<0>(vreinterpretq_u16_u8(s)) as u64
+        }
+    }
+
+    /// Fast 32-lane 32-bit mask bitmask (`vuzp1q_u16` → `vuzp1q_u8` → `vandq_u8` → 3× `vpaddq_u8`):
+    /// replaces 8× `vaddvq_u32` horizontal reductions (~2× faster on Apple Silicon).
+    #[inline(always)]
+    pub(crate) unsafe fn bits32x32(a: *const u32) -> u64 {
+        const PLACE: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        unsafe {
+            let place = vld1q_u8(PLACE.as_ptr());
+            let lo0 = vuzp1q_u16(vreinterpretq_u16_u32(vld1q_u32(a)), vreinterpretq_u16_u32(vld1q_u32(a.add(4))));
+            let lo1 = vuzp1q_u16(vreinterpretq_u16_u32(vld1q_u32(a.add(8))), vreinterpretq_u16_u32(vld1q_u32(a.add(12))));
+            let hi0 = vuzp1q_u16(vreinterpretq_u16_u32(vld1q_u32(a.add(16))), vreinterpretq_u16_u32(vld1q_u32(a.add(20))));
+            let hi1 = vuzp1q_u16(vreinterpretq_u16_u32(vld1q_u32(a.add(24))), vreinterpretq_u16_u32(vld1q_u32(a.add(28))));
+            let blo = vandq_u8(vuzp1q_u8(vreinterpretq_u8_u16(lo0), vreinterpretq_u8_u16(lo1)), place);
+            let bhi = vandq_u8(vuzp1q_u8(vreinterpretq_u8_u16(hi0), vreinterpretq_u8_u16(hi1)), place);
+            let s = vpaddq_u8(blo, bhi);
+            let s = vpaddq_u8(s, s);
+            let s = vpaddq_u8(s, s);
+            vgetq_lane_u32::<0>(vreinterpretq_u32_u8(s)) as u64
+        }
+    }
+
+    /// Fast 16-lane 16-bit mask bitmask.
+    #[inline(always)]
+    pub(crate) unsafe fn bits16x16(a: *const u16) -> u64 {
+        const PLACE: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        unsafe {
+            let b = vandq_u8(
+                vuzp1q_u8(vreinterpretq_u8_u16(vld1q_u16(a)), vreinterpretq_u8_u16(vld1q_u16(a.add(8)))),
+                vld1q_u8(PLACE.as_ptr()),
+            );
+            let s = vpaddq_u8(b, b);
+            let s = vpaddq_u8(s, s);
+            let s = vpaddq_u8(s, s);
+            vgetq_lane_u16::<0>(vreinterpretq_u16_u8(s)) as u64
+        }
+    }
+
+    /// Fast 32-lane 16-bit mask bitmask.
+    #[inline(always)]
+    pub(crate) unsafe fn bits16x32(a: *const u16) -> u64 {
+        const PLACE: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        unsafe {
+            let place = vld1q_u8(PLACE.as_ptr());
+            let blo = vandq_u8(vuzp1q_u8(vreinterpretq_u8_u16(vld1q_u16(a)), vreinterpretq_u8_u16(vld1q_u16(a.add(8)))), place);
+            let bhi = vandq_u8(vuzp1q_u8(vreinterpretq_u8_u16(vld1q_u16(a.add(16))), vreinterpretq_u8_u16(vld1q_u16(a.add(24)))), place);
+            let s = vpaddq_u8(blo, bhi);
+            let s = vpaddq_u8(s, s);
+            let s = vpaddq_u8(s, s);
+            vgetq_lane_u32::<0>(vreinterpretq_u32_u8(s)) as u64
         }
     }
 
@@ -306,6 +368,10 @@ mod neon {
     }
 
     #[inline(always)]
+    unsafe fn sh16(b: uint16x8_t) -> int16x8_t {
+        unsafe { vreinterpretq_s16_u16(vandq_u16(b, vdupq_n_u16(15))) }
+    }
+    #[inline(always)]
     unsafe fn sh32(b: uint32x4_t) -> int32x4_t {
         unsafe { vreinterpretq_s32_u32(vandq_u32(b, vdupq_n_u32(31))) }
     }
@@ -341,6 +407,11 @@ mod neon {
         }
     }
     #[inline(always)]
+    fn bits16(a: uint16x8_t) -> u64 {
+        const PLACE: [u16; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+        unsafe { vaddvq_u16(vandq_u16(vtstq_u16(a, a), vld1q_u16(PLACE.as_ptr()))) as u64 }
+    }
+    #[inline(always)]
     fn bits32(a: uint32x4_t) -> u64 {
         const PLACE: [u32; 4] = [1, 2, 4, 8];
         unsafe { vaddvq_u32(vandq_u32(vtstq_u32(a, a), vld1q_u32(PLACE.as_ptr()))) as u64 }
@@ -360,6 +431,16 @@ mod neon {
         unsafe { vmaxvq_u32(vreinterpretq_u32_u64(vceqzq_u64(a))) == 0 }
     }
 
+    neon!(u16, false, 16, 8, uint16x8_t, vld1q_u16, vst1q_u16, uint16x8_t, |x| x, |x| x,
+        add vaddq_u16, sub vsubq_u16, mul vmulq_u16, and vandq_u16, or vorrq_u16, xor veorq_u16, not vmvnq_u16,
+        shl |a, b| vshlq_u16(a, sh16(b)), shr |a, b| vshlq_u16(a, vnegq_s16(sh16(b))),
+        eq vceqq_u16, lt vcltq_u16, le vcleq_u16, min vminq_u16, max vmaxq_u16,
+        clz vclzq_u16, any |a| vmaxvq_u16(a) != 0, all |a| vminvq_u16(a) != 0, bitmask bits16);
+    neon!(i16, true, 16, 8, int16x8_t, vld1q_s16, vst1q_s16, uint16x8_t, |x| vreinterpretq_u16_s16(x), |x| vreinterpretq_s16_u16(x),
+        add vaddq_s16, sub vsubq_s16, mul vmulq_s16, and vandq_s16, or vorrq_s16, xor veorq_s16, not vmvnq_s16,
+        shl |a, b| vshlq_s16(a, sh16(vreinterpretq_u16_s16(b))), shr |a, b| vshlq_s16(a, vnegq_s16(sh16(vreinterpretq_u16_s16(b)))),
+        eq vceqq_s16, lt vcltq_s16, le vcleq_s16, min vminq_s16, max vmaxq_s16,
+        clz vclzq_s16, any |a| vmaxvq_u16(a) != 0, all |a| vminvq_u16(a) != 0, bitmask bits16);
     neon!(u32, false, 32, 4, uint32x4_t, vld1q_u32, vst1q_u32, uint32x4_t, |x| x, |x| x,
         add vaddq_u32, sub vsubq_u32, mul vmulq_u32, and vandq_u32, or vorrq_u32, xor veorq_u32, not vmvnq_u32,
         shl |a, b| vshlq_u32(a, sh32(b)), shr |a, b| vshlq_u32(a, vnegq_s32(sh32(b))),

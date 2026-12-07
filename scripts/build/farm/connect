@@ -6,7 +6,8 @@
 
 Tried in turn:
 1. `--bridge IF`: the host's link-local address on this Mac's interface IF (a Thunderbolt bridge),
-   looked up by mDNS each time, since it changes when a cable is re-plugged.
+   looked up by mDNS each time, since it changes when a cable is re-plugged, when it answers within
+   1.5 s (mDNS keeps the address of a bridge that is gone).
 2. The LAN: `%h` (a name or an address), when it resolves to an address this Mac reaches without a
    gateway (on one of its own networks) and that answers within 1.5 s. A home LAN's address is never
    tried from elsewhere, where it may be another machine or no route at all.
@@ -122,8 +123,10 @@ def record(alias, path, address, interface=None):
 def main():
     alias, host, port, opts = args()
     if "bridge" in opts:
+        # Only when it answers: mDNS keeps a bridge's address after its cable or interface is gone,
+        # and every connection then timed out there, the LAN never tried (farm 77).
         a = bridge(host, port, opts["bridge"])
-        if a:
+        if a and answers(a, port, 1.5):
             record(alias, "bridge", a, opts["bridge"])
             os.execv("/usr/bin/nc", ["nc", a, port])
     found = lan(host, port)

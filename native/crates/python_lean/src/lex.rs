@@ -267,7 +267,11 @@ pub fn lex_pattern(src: &[u8], joins: &[u32], guard: Guard<'_>) -> Result<Lexed,
 }
 
 fn lex_with(src: &[u8], joins: &[u32], outer: u32, metavariables: bool, guard: Guard<'_>) -> Result<Lexed, Refusal> {
-    let mut l = Lexer { src, b: block::Blocks::of(src), toks: Vec::with_capacity(src.len() / 3 + 16), extras: Vec::new(), p: 0, depth: 0, indents: vec![0], inside_interpolated_string: false, joins, outer, metavariables, guard };
+    let b = block::Blocks::of(src);
+    if let Some(at) = b.first_nul() {
+        return Err(Refusal::Lex(at as u32));
+    }
+    let mut l = Lexer { src, b, toks: Vec::with_capacity(src.len() / 3 + 16), extras: Vec::new(), p: 0, depth: 0, indents: vec![0], inside_interpolated_string: false, joins, outer, metavariables, guard };
     rerail_tape_format::guard::run(|| l.module()).map_err(Refusal::Stopped)??;
     Ok(Lexed { toks: l.toks, extras: l.extras })
 }
@@ -477,26 +481,32 @@ impl<'s> Lexer<'s> {
             if brackets > 0 && line_end && self.dedent_in_brackets(self.p)? {
                 return Err(self.refuse(self.p));
             }
-            if brackets == 0 && line_end && !self.joined() {
-                while let Some((indent, first_comment, _)) = self.scan(self.p)? {
-                    let current = *self.indents.last().expect("an indent");
-                    let p = self.p;
-                    if header && indent > current {
-                        self.indents.push(indent);
-                        self.push(T::Indent, p, p);
-                        open = false;
-                        header = false;
-                        // The scanner again: nothing (the line's indent is the current one).
-                        break;
-                    } else if open {
-                        self.push(T::Newline, p, p);
-                        open = false;
-                        header = false;
-                    } else if indent < current && first_comment < i64::from(current) {
-                        self.indents.pop();
-                        self.push(T::Dedent, p, p);
-                    } else {
-                        break;
+            if brackets == 0 && line_end {
+                if self.joined() {
+                    if self.dedent_on_join(self.p)? {
+                        return Err(self.refuse(self.p));
+                    }
+                } else {
+                    while let Some((indent, first_comment, _)) = self.scan(self.p)? {
+                        let current = *self.indents.last().expect("an indent");
+                        let p = self.p;
+                        if header && indent > current {
+                            self.indents.push(indent);
+                            self.push(T::Indent, p, p);
+                            open = false;
+                            header = false;
+                            // The scanner again: nothing (the line's indent is the current one).
+                            break;
+                        } else if open {
+                            self.push(T::Newline, p, p);
+                            open = false;
+                            header = false;
+                        } else if indent < current && first_comment < i64::from(current) {
+                            self.indents.pop();
+                            self.push(T::Dedent, p, p);
+                        } else {
+                            break;
+                        }
                     }
                 }
             }
@@ -537,7 +547,7 @@ impl<'s> Lexer<'s> {
                 }
                 if self.at(j) == b'\n' {
                     j += 1;
-                } else if j < src.len() {
+                } else {
                     return Err(self.refuse(i));
                 }
                 // Swallowed where a string starts next (the string scanner's blanks).
@@ -586,6 +596,62 @@ impl<'s> Lexer<'s> {
         })
     }
 
+    /// Whether the scanner emits a `DEDENT` at a joined line end `p` (where `NEWLINE`/`INDENT`/
+    /// `DEDENT`/`EXCEPT` are all invalid, so `#` comments are not skipped by the scanner and a
+    /// dedented comment or token triggers `DEDENT`).
+    fn dedent_on_join(&self, p: usize) -> Result<bool, Refusal> {
+        if self.inside_interpolated_string {
+            return Ok(false);
+        }
+        let current = *self.indents.last().expect("an indent");
+        if current == 0 {
+            return Ok(false);
+        }
+        let src = self.src;
+        let (mut i, mut eol, mut indent) = (p, false, 0u32);
+        while i < src.len() {
+            match src[i] {
+                b'\n' => {
+                    eol = true;
+                    indent = 0;
+                    i += 1;
+                }
+                b' ' => {
+                    indent += 1;
+                    i += 1;
+                }
+                b'\r' => {
+                    if self.at(i + 1) != b'\n' {
+                        return Err(self.refuse(i));
+                    }
+                    indent = 0;
+                    i += 1;
+                }
+                0x0c => {
+                    indent = 0;
+                    i += 1;
+                }
+                b'\t' => {
+                    indent += 8;
+                    i += 1;
+                }
+                b'\\' => {
+                    i += 1;
+                    if self.at(i) == b'\r' {
+                        i += 1;
+                    }
+                    if self.at(i) == b'\n' || i >= src.len() {
+                        i += 1;
+                    } else {
+                        return Ok(false);
+                    }
+                }
+                _ => break,
+            }
+        }
+        Ok(eol && indent < current && !matches!(self.at(i), b'\'' | b'"' | b'`'))
+    }
+
     /// Whether a closing bracket may follow the last token: after an operand's end, an opening
     /// bracket (but a subscript's `[`), or a `,`.
     fn closer_may_follow(&self) -> bool {
@@ -624,10 +690,13 @@ impl<'s> Lexer<'s> {
             self.push(kind, i, end);
             return Ok(kind);
         }
-        if c == b'\'' || c == b'"' || c == b'`' {
+        if c == b'\'' || c == b'"' {
             let (prefix, q) = self.string_prefix(i).expect("a quote");
             self.string(i, prefix, q)?;
             return Ok(T::StrEnd);
+        }
+        if c == b'`' {
+            return Err(self.refuse(i));
         }
         if self.metavariables
             && c == b'$'
@@ -924,8 +993,7 @@ pub(crate) fn string_prefix_at(src: &[u8], i: usize) -> Option<(usize, Quote)> {
             b'b' | b'B' => bytes = true,
             b'f' | b'F' | b't' | b'T' => format = true,
             b'u' | b'U' => {}
-            // A backtick too: the scanner reads Python 2's repr quotes as a string's.
-            b'\'' | b'"' | b'`' => break,
+            b'\'' | b'"' => break,
             _ => return None,
         }
         j += 1;

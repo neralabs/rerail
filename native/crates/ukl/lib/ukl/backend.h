@@ -217,7 +217,10 @@ UKL_INLINE float ukl_f16_to_f32_native(uint32_t h) { return float(as_type<half>(
 #define UKL_COHERENT volatile
 #define UKL_LOCAL
 #define UKL_PRIVATE
-#define UKL_TABLE __constant__
+// A table: in global memory, read-only (its loads through the read-only cache), not `__constant__`. The constant space
+// is 64 KB a module (the Unicode tables of `ukl/delta/unicode.h` are 160 KB: ptxas refused `docs_of`), and its cache
+// serves one address a warp at a time: a table's lookups (a binary search a lane) read divergent addresses.
+#define UKL_TABLE __device__ const
 #define UKL_TABLE_SPACE
 
 UKL_INLINE uint32_t ukl_popcount32(uint32_t x) { return __popc(x); }
@@ -487,6 +490,17 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // favoured side without masks where a chunk's lanes all agree on it (rs.rs), and otherwise both sides, masked.
 #define UKL_LIKELY(c) __ukl_likely(c)
 #define UKL_UNLIKELY(c) __ukl_unlikely(c)
+// Loop unroll hints (`UKL_UNROLL_2`, `UKL_UNROLL_4`): unroll uniform loops 2x/4x in SSA to overlap scatter/gather
+// latency (MLP) across iterations.
+#define UKL_UNROLL_2(c) __ukl_unroll2(c)
+#define UKL_UNROLL_4(c) __ukl_unroll4(c)
+// Software L1 prefetch hint (`ukl_prefetch`): decouples address generation from indirect loads on CPU AOT.
+#define ukl_prefetch(p) __ukl_prefetch((const void*)(p))
+// Chunk-local uniformity specialization without cross-chunk SIMD-group synchronization:
+// `ukl_lanes_all_equal(v)` is true when every active lane of the current CPU SIMD chunk holds the same `u32`,
+// and `ukl_lanes_first(v)` yields that value as a statically uniform scalar.
+#define ukl_lanes_all_equal(v) __ukl_lanes_all_equal(v)
+#define ukl_lanes_first(v) __ukl_lanes_first(v)
 // The device's clock for a trace (`ukl_clock_ns`): the host's, in nanoseconds, read once by the SIMD group
 // (rerail-ukl-vec's `ClockNs`).
 #define ukl_clock_ns() __ukl_clock_ns()
@@ -514,7 +528,9 @@ UKL_INLINE uint64_t ukl_umulhi64(uint64_t a, uint64_t b) { return __ukl_mulhi(a,
 UKL_INLINE uint32_t ukl_ctz32(uint32_t x) { return x == 0u ? 32u : 31u - __ukl_clz(x & (0u - x)); }
 UKL_INLINE uint32_t ukl_ctz64(uint64_t x) { return x == 0ul ? 64u : 63u - (uint32_t)__ukl_clz(x & (0ul - x)); }
 // A multiply-add rounded once, by OpenCL C's and MSL's name (`<ukl/dot.h>`).
+#ifndef __UKL_VEC_SHIM_FMA
 UKL_INLINE float fma(float a, float b, float c) { return __ukl_fma(a, b, c); }
+#endif
 
 UKL_INLINE void ukl_tg_barrier() { __ukl_barrier(); }
 UKL_INLINE void ukl_tg_barrier_device() { __ukl_barrier(); }
@@ -754,10 +770,10 @@ UKL_INLINE void ukl_sg_barrier() { mem_fence(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_ME
 // its atomics: a plain load, `volatile` or not, may be answered by a cache another threadgroup's write has not
 // reached (Apple's). So an atomic load is an atomic read-modify-write that changes nothing, an atomic store an
 // exchange, and a coherent load (`ukl_ldc_*`, ukl/memory.h) reads its words' halves so.
-UKL_INLINE uint32_t ukl_atomic_load(UKL_GLOBAL uint32_t* p) { return atomic_or((volatile __global uint32_t*)p, 0u); }
+UKL_INLINE uint32_t ukl_atomic_load(UKL_COHERENT uint32_t* p) { return atomic_or(p, 0u); }
 // A poll of a word another group writes (Metal's comment): every atomic load here is already one.
-UKL_INLINE uint32_t ukl_atomic_poll(UKL_GLOBAL uint32_t* p) { return ukl_atomic_load(p); }
-UKL_INLINE void ukl_atomic_store(UKL_GLOBAL uint32_t* p, uint32_t v) { (void)atomic_xchg((volatile __global uint32_t*)p, v); }
+UKL_INLINE uint32_t ukl_atomic_poll(UKL_COHERENT uint32_t* p) { return ukl_atomic_load(p); }
+UKL_INLINE void ukl_atomic_store(UKL_COHERENT uint32_t* p, uint32_t v) { (void)atomic_xchg(p, v); }
 UKL_INLINE uint64_t __ukl_cl_coherent_load64(volatile __global const uint64_t* p)
 {
     volatile __global uint32_t* w = (volatile __global uint32_t*)p;
@@ -780,14 +796,14 @@ UKL_INLINE void __ukl_cl_coherent_store_bits64(volatile __global uint64_t* p, ui
     }
 }
 #define UKL_COHERENT_STORE_BITS64(p, m, x) __ukl_cl_coherent_store_bits64(p, m, x)
-UKL_INLINE uint32_t ukl_atomic_add(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_add((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_sub(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_sub((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_or(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_or((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_and(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_and((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_exchange(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_xchg((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_min(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_min((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_max(UKL_GLOBAL uint32_t* p, uint32_t v) { return atomic_max((volatile __global uint32_t*)p, v); }
-UKL_INLINE uint32_t ukl_atomic_cas(UKL_GLOBAL uint32_t* p, uint32_t e, uint32_t n) { return atomic_cmpxchg((volatile __global uint32_t*)p, e, n); }
+UKL_INLINE uint32_t ukl_atomic_add(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_add(p, v); }
+UKL_INLINE uint32_t ukl_atomic_sub(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_sub(p, v); }
+UKL_INLINE uint32_t ukl_atomic_or(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_or(p, v); }
+UKL_INLINE uint32_t ukl_atomic_and(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_and(p, v); }
+UKL_INLINE uint32_t ukl_atomic_exchange(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_xchg(p, v); }
+UKL_INLINE uint32_t ukl_atomic_min(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_min(p, v); }
+UKL_INLINE uint32_t ukl_atomic_max(UKL_COHERENT uint32_t* p, uint32_t v) { return atomic_max(p, v); }
+UKL_INLINE uint32_t ukl_atomic_cas(UKL_COHERENT uint32_t* p, uint32_t e, uint32_t n) { return atomic_cmpxchg(p, e, n); }
 // A fence between this thread's device accesses as other threads see them: OpenCL C 3.0's (the device's sub-groups,
 // `UKL_OPENCL_SUBGROUPS`; 2.0's too: AMD's waves). OpenCL 1.2's `mem_fence` orders a work-item's own accesses alone
 // (on an Arc 140V a pool's taker read a pushed block's link from before its push, and a block was handed out twice;
@@ -925,10 +941,15 @@ UKL_INLINE uint32_t ukl_sg_shuffle_down(uint32_t v, uint32_t d)
 #define UKL_NATIVE_SG_SCAN 1
 #define ukl_sg_inclusive_sum_native(v) subgroupInclusiveAdd(v)
 #define ukl_sg_exclusive_sum_native(v) subgroupExclusiveAdd(v)
+#define UKL_NATIVE_F16 1
+#define ukl_f16_to_f32_native(h) __wgsl_f16_to_f32(h)
+#define UKL_NATIVE_DOT2_F16 1
+#define ukl_dot2_f16_native(a, b, acc) __wgsl_dot2_f16((a), (b), (acc))
 
 #else
 #  error "the UKL library has no intrinsics for this backend (ukl/backend.h)"
 #endif
+
 
 // The same atomics on a coherent word (`UKL_COHERENT`): an atomic is served where the word's writes meet already.
 // Overloads in C++ backends whose coherent memory is a qualifier of its own: Metal's `coherent(device)`, and CUDA's
@@ -1025,6 +1046,21 @@ UKL_INLINE uint32_t ukl_mask_rank(ukl_mask_t m, uint32_t l) { return ukl_mask_co
 #endif
 #ifndef UKL_UNLIKELY
 #define UKL_UNLIKELY(c) (c)
+#endif
+#ifndef UKL_UNROLL_2
+#define UKL_UNROLL_2(c) (c)
+#endif
+#ifndef UKL_UNROLL_4
+#define UKL_UNROLL_4(c) (c)
+#endif
+#ifndef ukl_prefetch
+#define ukl_prefetch(p) ((void)(p))
+#endif
+#ifndef ukl_lanes_all_equal
+#define ukl_lanes_all_equal(v) ((void)(v), true)
+#endif
+#ifndef ukl_lanes_first
+#define ukl_lanes_first(v) (v)
 #endif
 
 // A poll of another group's progress: nothing on a GPU, where the groups run at once.

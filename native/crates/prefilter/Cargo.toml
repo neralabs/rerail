@@ -44,6 +44,7 @@ test-hooks = ["dep:tempfile", "rerail-workspace/test-hooks", "rerail-transducer/
 # A 16z tape read through its own cache (`f16::ZCache`, decision 0628 §6).
 rerail-tape-format = { path = "../tape_format" }
 rerail-blocks = { path = "../blocks" }
+rerail-ukl-lanes = { path = "../ukl_lanes" }
 # The panic boundary (`panic_boundary`), mounted by the tree watch's crate, which needs nothing else of W's.
 # `\\?\` free canonical paths on Windows (std's are verbatim, which `/`-joined text and text comparisons break).
 dunce = "=1.0.5"

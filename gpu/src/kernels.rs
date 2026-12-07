@@ -7,7 +7,42 @@ use crate::compute_kernel_grid::GridBindContext;
 use crate::device::{alloc_uninitialized_array_sync, transfer_to_host_sync, Buffer, BufferRef, ComputeFunction, ComputeFunctionLibrary, ComputeQueue};
 use crate::{Pod, Preprocessing};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// What a non-blocking lookup (`ready_program`, `ready_function`) does when a kernel is not compiled yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompileMode {
+    /// Compile it on the caller's thread, and return it.
+    Wait,
+    /// Return `None`, and compile it on a background thread of this process; a later lookup finds it.
+    Background,
+    /// Return `None`, and defer compilation to maintenance / ahead-of-time compilation.
+    Defer,
+}
+
+/// Machine-scoped compile mode (`set_mode`; decision 0442).
+#[derive(Default)]
+struct ModeSet(Mutex<Option<CompileMode>>);
+
+/// The active compile mode: `RERAIL_KERNEL_COMPILE` or `RERAIL_METAL_COMPILE`, else what `set_mode` set on the
+/// current machine, else `Wait`.
+pub fn mode() -> CompileMode {
+    for var in ["RERAIL_KERNEL_COMPILE", "RERAIL_METAL_COMPILE"] {
+        match std::env::var(var).as_deref() {
+            Ok("wait") => return CompileMode::Wait,
+            Ok("background") => return CompileMode::Background,
+            Ok("defer") => return CompileMode::Defer,
+            _ => {}
+        }
+    }
+    rerail_context::machine::<ModeSet>().0.lock().unwrap_or_else(|p| p.into_inner()).unwrap_or(CompileMode::Wait)
+}
+
+/// Sets the compile mode for runs on `machine`; environment variables still take precedence.
+pub fn set_mode(machine: &rerail_context::Machine, mode: CompileMode) {
+    *machine.get::<ModeSet>().0.lock().unwrap_or_else(|p| p.into_inner()) = Some(mode);
+}
 
 
 /// `text`, a UKL source named `name`, preprocessed for the process's device.
@@ -145,52 +180,130 @@ pub fn program_with(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<
     program_on(name, text, defines)
 }
 
-fn program_on(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<&'static Program, String> {
-    type Slot = std::sync::Arc<OnceLock<Result<&'static Program, String>>>;
-    static PROGRAMS: OnceLock<Mutex<HashMap<String, Slot>>> = OnceLock::new();
+#[derive(Default)]
+struct ProgramSlot {
+    done: OnceLock<Result<&'static Program, String>>,
+    building: AtomicBool,
+}
+
+type Slot = Arc<ProgramSlot>;
+
+fn program_key(name: &str, text: &str, defines: &[(&str, &str)]) -> String {
     let digest = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         text.hash(&mut h);
         h.finish()
     };
-    let key: String = std::iter::once(format!("{name} {digest:016x}")).chain(defines.iter().map(|(n, v)| format!(" -D{n}={v}"))).collect();
-    let slot: Slot = std::sync::Arc::clone(PROGRAMS.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner()).entry(key.clone()).or_default());
-    slot.get_or_init(|| {
-        let shared = crate::shared::get().ok_or("no device")?;
-        ship(name, text, defines);
-        let started = std::time::Instant::now();
-        // The join program does not run on the CPU: setfix's classes are the CPU's joins (decision 0724).
-        if shared.device.is_cpu() && rerail_ukl_rust::is_join_program(text, defines) {
-            return Err(format!("{name}: the join program does not run on the CPU (decision 0724: setfix's classes are the CPU's joins)"));
-        }
-        // `RERAIL_CPU_RUST=0` runs a kernel's UKL build in place of its Rust.
-        let rust = !std::env::var("RERAIL_CPU_RUST").is_ok_and(|v| v == "0");
-        let (library, preprocessed, bytes) = if crate::vec::on(&shared.device) {
-            // Its rows the interpreter's, its kernels that are Rust of this text and these defines that Rust.
-            let library = crate::vec::library(name, &format!("/<kernels>/{name}"), text, defines)?;
-            let library = if rust { library.with_rust(text, defines)? } else { library };
-            (library, started.elapsed(), text.len())
-        } else {
-            let source = preprocess_with(name, text, defines)?;
-            let preprocessed = started.elapsed();
-            // Shipped (decision 0645 §4), else the store's or compiled (the device layer's).
-            let library = match rerail_device::store::shipped_dir().and_then(|dir| shipped(&shared.device, dir, &source)) {
-                Some(l) => l,
-                None => ComputeFunctionLibrary::compile_from_source(&shared.device, &source, name)?,
+    std::iter::once(format!("{name} {digest:016x}")).chain(defines.iter().map(|(n, v)| format!(" -D{n}={v}"))).collect()
+}
+
+fn program_slot(key: &str) -> Slot {
+    static PROGRAMS: OnceLock<Mutex<HashMap<String, Slot>>> = OnceLock::new();
+    Arc::clone(PROGRAMS.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner()).entry(key.to_owned()).or_default())
+}
+
+fn compile_into_slot(slot: &ProgramSlot, key: &str, name: &str, text: &str, defines: &[(&str, &str)]) -> Result<&'static Program, String> {
+    slot.done
+        .get_or_init(|| {
+            let shared = crate::shared::get().ok_or("no device")?;
+            ship(name, text, defines);
+            let started = std::time::Instant::now();
+            // The join program does not run on the CPU: setfix's classes are the CPU's joins (decision 0724).
+            if shared.device.is_cpu() && rerail_ukl_rust::is_join_program(text, defines) {
+                return Err(format!("{name}: the join program does not run on the CPU (decision 0724: setfix's classes are the CPU's joins)"));
+            }
+            // `RERAIL_CPU_RUST=0` runs a kernel's UKL build in place of its Rust.
+            let rust = !std::env::var("RERAIL_CPU_RUST").is_ok_and(|v| v == "0");
+            let (library, preprocessed, bytes) = if crate::vec::on(&shared.device) {
+                // Its rows the interpreter's, its kernels that are Rust of this text and these defines that Rust.
+                let library = crate::vec::library(name, &format!("/<kernels>/{name}"), text, defines)?;
+                let library = if rust { library.with_rust(text, defines)? } else { library };
+                (library, started.elapsed(), text.len())
+            } else {
+                let source = preprocess_with(name, text, defines)?;
+                let preprocessed = started.elapsed();
+                // Shipped (decision 0645 §4), else the store's or compiled (the device layer's).
+                let library = match rerail_device::store::shipped_dir().and_then(|dir| shipped(&shared.device, dir, &source)) {
+                    Some(l) => l,
+                    None => ComputeFunctionLibrary::compile_from_source(&shared.device, &source, name)?,
+                };
+                // On the CPU, a kernel that is Rust of this very text and these defines runs as that Rust (decision 0567
+                // step 3).
+                let library = if rust { library.with_rust(text, defines)? } else { library };
+                (library, preprocessed, source.len())
             };
-            // On the CPU, a kernel that is Rust of this very text and these defines runs as that Rust (decision 0567
-            // step 3).
-            let library = if rust { library.with_rust(text, defines)? } else { library };
-            (library, preprocessed, source.len())
-        };
-        // `RERAIL_GPU_TIMES`, a measurement aid: each program's preprocessing and compile (or load), on stderr.
-        if std::env::var_os("RERAIL_GPU_TIMES").is_some() {
-            eprintln!("gpu program {name}: preprocessed {:.3} s ({bytes} bytes), compiled {:.3} s", preprocessed.as_secs_f64(), (started.elapsed() - preprocessed).as_secs_f64());
+            // `RERAIL_GPU_TIMES`, a measurement aid: each program's preprocessing and compile (or load), on stderr.
+            if std::env::var_os("RERAIL_GPU_TIMES").is_some() {
+                eprintln!("gpu program {name}: preprocessed {:.3} s ({bytes} bytes), compiled {:.3} s", preprocessed.as_secs_f64(), (started.elapsed() - preprocessed).as_secs_f64());
+            }
+            Ok(&*Box::leak(Box::new(Program { device: &shared.device, name: key.to_owned(), library, functions: Default::default() })))
+        })
+        .clone()
+}
+
+fn program_on(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<&'static Program, String> {
+    let key = program_key(name, text, defines);
+    let slot = program_slot(&key);
+    compile_into_slot(&slot, &key, name, text, defines)
+}
+
+/// Non-blocking lookup of `program(name, text)` honoring [`mode()`]: returns `Ok(Some(program))` when already built
+/// in memory (or in `CompileMode::Wait`), `Ok(None)` when deferred or compiling in the background (starting a single
+/// background compile thread in `CompileMode::Background`), or `Ok(None)` when no device is present.
+pub fn ready_program(name: &str, text: &str) -> Result<Option<&'static Program>, String> {
+    ready_program_with(name, text, &[])
+}
+
+/// Non-blocking lookup of `program_with(name, text, defines)` honoring [`mode()`].
+pub fn ready_program_with(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<Option<&'static Program>, String> {
+    ready_program_in(mode(), name, text, defines)
+}
+
+/// Like [`ready_program`], but never blocks even in `CompileMode::Wait` (downgrades `Wait` to `Background`).
+pub fn ready_behind_program(name: &str, text: &str) -> Result<Option<&'static Program>, String> {
+    ready_behind_program_with(name, text, &[])
+}
+
+/// Like [`ready_program_with`], but never blocks even in `CompileMode::Wait` (downgrades `Wait` to `Background`).
+pub fn ready_behind_program_with(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<Option<&'static Program>, String> {
+    let m = match mode() {
+        CompileMode::Wait => CompileMode::Background,
+        other => other,
+    };
+    ready_program_in(m, name, text, defines)
+}
+
+fn ready_program_in(m: CompileMode, name: &str, text: &str, defines: &[(&str, &str)]) -> Result<Option<&'static Program>, String> {
+    if crate::shared::get().is_none() {
+        return Ok(None);
+    }
+    let key = program_key(name, text, defines);
+    let slot = program_slot(&key);
+    if let Some(res) = slot.done.get() {
+        return res.clone().map(Some);
+    }
+    match m {
+        CompileMode::Wait => compile_into_slot(&slot, &key, name, text, defines).map(Some),
+        CompileMode::Defer => Ok(None),
+        CompileMode::Background => {
+            if !slot.building.swap(true, AtomicOrdering::AcqRel) {
+                let slot_bg = Arc::clone(&slot);
+                let name_bg = name.to_owned();
+                let text_bg = text.to_owned();
+                let defines_bg: Vec<(String, String)> = defines.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect();
+                let spawned = std::thread::Builder::new().name("rerail-ukl-compile".into()).spawn(move || {
+                    let def_refs: Vec<(&str, &str)> = defines_bg.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                    let _ = compile_into_slot(&slot_bg, &key, &name_bg, &text_bg, &def_refs);
+                    slot_bg.building.store(false, AtomicOrdering::Release);
+                });
+                if spawned.is_err() {
+                    slot.building.store(false, AtomicOrdering::Release);
+                }
+            }
+            Ok(None)
         }
-        Ok(&*Box::leak(Box::new(Program { device: &shared.device, name: key, library, functions: Default::default() })))
-    })
-    .clone()
+    }
 }
 
 /// The backend's text of `text`'s compiled instructions (CUDA's PTX), its defines `defines`, for a test to read which
@@ -198,7 +311,7 @@ fn program_on(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<&'stat
 pub fn native_code(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<Option<String>, String> {
     let Some(shared) = crate::shared::get() else { return Ok(None) };
     if crate::vec::on(&shared.device) {
-        return Ok(None);
+        return crate::vec::native_code(name, &format!("/<kernels>/{name}"), text, defines);
     }
     let source = preprocess_with(name, text, defines)?;
     ComputeFunctionLibrary::native_code(&shared.device, &source, name)
@@ -318,7 +431,7 @@ impl Program {
         if let Some(f) = fns.get(name) {
             return Ok(f);
         }
-        let f = self.library.get_function(self.device, name).map_err(|e| format!("{}: {e}", self.name))?;
+        let f = self.library.get_function(self.device, name).map_err(|e| format!("{} {name}: {e}", self.name))?;
         let f: &'static ComputeFunction = Box::leak(Box::new(f));
         fns.insert(name.to_string(), f);
         Ok(f)
@@ -390,6 +503,16 @@ impl<B: GridBindContext> Launch<'_, B> {
     pub fn local(mut self, name: &str, bytes: u64) -> Self {
         if let Some(i) = self.index(name) {
             self.ctx.set_thread_group_memory(i, bytes);
+        }
+        self
+    }
+
+    /// A ray-tracing acceleration structure for an `RTACCEL` row.
+    pub fn accel(mut self, name: &str, accel: &crate::device::AccelerationStructure) -> Self {
+        if let Some(i) = self.index(name)
+            && let Err(e) = self.ctx.set_acceleration_structure(i, accel)
+        {
+            self.error.get_or_insert(e);
         }
         self
     }

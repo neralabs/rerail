@@ -21,6 +21,9 @@ mod fuzz_regressions;
 #[path = "libfuzzer_tape.rs"]
 mod tape_model;
 
+#[path = "mapped_fuzz.rs"]
+mod mapped_fuzz;
+
 #[cfg(rerail_libfuzzer)]
 #[path = "libfuzzer.rs"]
 mod libfuzzer;
