@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { SECRET_FILE_FINDING_MESSAGE, withheldViolation, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
 import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
-import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery } from "../engine/audit/audit-store.js";
+import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
 import { checkoutAcceptance, placedCheckout } from "../engine/catalog/repository-registry.js";
 import { RERAIL_HOSTS, type AgentRef } from "../engine/adapter-contract.js";
@@ -494,6 +494,38 @@ function addRemovedRuleActivity(rules: Record<string, RuleActivity>, counts: Rul
  * agent (`sessionId`), as its row counts it; any other list, what reached an agent of each violation's session, or of
  * a session that claimed its tie (`claimants`), as the rule's figures count it.
  */
+/** `violations_list`'s query, with the filters its input leaves out left out. */
+function violationHistoryQuery({ since, limit, cursor, ruleId, sessionId, attribution }: { [K in keyof ViolationHistoryQuery]: ViolationHistoryQuery[K] | undefined } & { since: number }): ViolationHistoryQuery {
+  const given = Object.entries({ limit, cursor, ruleId, sessionId, attribution }).filter(([, value]) => value !== undefined);
+  return { since, ...Object.fromEntries(given) };
+}
+
+/**
+ * The sessions a history read in `scope` may name, by id: each session recorded once. In one repository's history a
+ * tie names that repository's sessions alone, as its figures count them: another repository's session that claimed it
+ * too is that repository's to show, and its receipts and notes mark nothing here. Unscoped, every session is in scope.
+ */
+function scopedSessions(stores: RerailApiStores, scope: readonly string[] | undefined) {
+  const recorded = new Map<string, StoredSessionSummary | undefined>();
+  const sessionOf = (id: string) => {
+    if (!recorded.has(id)) recorded.set(id, stores.reader.session(id));
+    return recorded.get(id);
+  };
+  const inScope = (id: string) => {
+    const repositoryId = sessionOf(id)?.repositoryId;
+    return scope === undefined || (repositoryId != null && scope.includes(repositoryId));
+  };
+  return { hostOf: (id: string) => sessionOf(id)?.host ?? null, inScope };
+}
+
+/** The claimants of each of `auditIds` in scope (`inScope`), and how many sessions out of it claimed it too. */
+function scopedClaimants(stores: RerailApiStores, auditIds: readonly string[], inScope: (sessionId: string) => boolean) {
+  const claimed = stores.audits.claimants([...auditIds]);
+  const claimants = new Map([...claimed].map(([auditId, agents]) => [auditId, agents.filter(agent => inScope(agent.sessionId))]));
+  const elsewhere = (auditId: string) => new Set((claimed.get(auditId) ?? []).filter(agent => !inScope(agent.sessionId)).map(agent => agent.sessionId)).size;
+  return { claimants, elsewhere };
+}
+
 function steeredSessions(violations: ReadonlyArray<{ sessionId: string | null; auditId: string }>, claimants: ReadonlyMap<string, readonly AgentRef[]>, sessionId: string | undefined): string[] {
   if (sessionId !== undefined) return [sessionId];
   return [...new Set(violations.flatMap(v => (v.sessionId !== null ? [v.sessionId] : (claimants.get(v.auditId) ?? []).map(c => c.sessionId))))];
@@ -521,7 +553,8 @@ const violationRecordSchema = z.object({
   logReason: logReasonField,
   claimants: z.array(agentRefSchema.extend({
     host: z.string().nullable().describe("The claimant session's coding agent; null when the session is not recorded."),
-  }).strict()).describe("The agents the audit's change is attributed to, each with its session's coding agent: one writer, or each agent of a tie; empty for an unattributed audit or one recorded before."),
+  }).strict()).describe("The agents the audit's change is attributed to, each with its session's coding agent: one writer, or each agent of a tie; empty for an unattributed audit or one recorded before. With `repository`, that repository's sessions' agents alone."),
+  claimantsElsewhere: z.number().int().nonnegative().describe("With `repository`, how many sessions of other repositories claimed the audit's change too, which `claimants` leaves out; 0 without it."),
 }).strict();
 
 const repositoryPathSchema = z.string().refine(value => value === "" || isAbsolute(value), "Repository must be an absolute path or empty for the database default.");
@@ -857,32 +890,14 @@ export const operations: readonly Operation[] = [
     output: z.object({ total: z.number().int().nonnegative(), violations: z.array(violationRecordSchema), nextCursor: nextCursorSchema }),
     handler: (stores, input, caller) => {
       const scope = historyScope(stores, caller, input.repository);
-      const page = stores.audits.listViolationHistory({
-        since: input.since,
-        ...(input.limit === undefined ? {} : { limit: input.limit }),
-        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-        ...(input.ruleId === undefined ? {} : { ruleId: input.ruleId }),
-        ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
-        ...(input.attribution === undefined ? {} : { attribution: input.attribution }),
-      }, scope);
+      const page = stores.audits.listViolationHistory(violationHistoryQuery(input), scope);
       const view = violationView(caller);
       const auditIds = [...new Set(page.violations.map(v => v.auditId))];
       const roots = stores.audits.workspaceRoots(auditIds);
-      const recorded = new Map<string, { host: string; repositoryId: string | null } | undefined>();
-      const sessionOf = (id: string) => {
-        if (!recorded.has(id)) recorded.set(id, stores.reader.session(id));
-        return recorded.get(id);
-      };
-      const hostOf = (id: string) => sessionOf(id)?.host ?? null;
-      // In one repository's history a tie names that repository's sessions alone, as its figures count them: another
-      // repository's session that claimed it too is that repository's to show, and its receipts and notes mark nothing here.
-      const inScope = (id: string) => {
-        if (scope === undefined) return true;
-        const repositoryId = sessionOf(id)?.repositoryId;
-        return repositoryId !== undefined && repositoryId !== null && scope.includes(repositoryId);
-      };
-      const claimants = new Map([...stores.audits.claimants(auditIds)].map(([auditId, agents]) => [auditId, agents.filter(agent => inScope(agent.sessionId))]));
-      const sessionIds = steeredSessions(page.violations, claimants, input.sessionId);
+      const { hostOf, inScope } = scopedSessions(stores, scope);
+      const { claimants, elsewhere } = scopedClaimants(stores, auditIds, inScope);
+      // A session of another repository marks nothing here either, when the read names it.
+      const sessionIds = input.sessionId !== undefined && !inScope(input.sessionId) ? [] : steeredSessions(page.violations, claimants, input.sessionId);
       const reasons = declineReasonsBySteer(stores.reader.placedDeclineNotes(sessionIds));
       const delivered = new Set(stores.reader.deliveredSteers(sessionIds).map(steer => steerKey(steer.auditId, steer.ruleId)));
       return {
@@ -896,6 +911,7 @@ export const operations: readonly Operation[] = [
             checkout: roots.get(auditId) ?? null, at, host, logged,
             delivered: sent, declinedReasons, attribution, logReason,
             claimants: (claimants.get(auditId) ?? []).map(claimant => ({ ...claimant, host: hostOf(claimant.sessionId) })),
+            claimantsElsewhere: elsewhere(auditId),
           };
         }),
         nextCursor: page.nextCursor,

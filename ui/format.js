@@ -94,8 +94,17 @@ const claimantOwner = c => ({
  */
 export function sharedTitle(x) {
   const names = (x.claimants ?? []).map(c => claimantOwner(c).label);
-  const who = names.length === 0 ? "more than one agent" : names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-  return `Shared: edits from ${who} were in this change, so it counts in each one’s session and once in the rule’s figures.`;
+  // Sessions of other repositories that shared it (`claimantsElsewhere`) are theirs to show: named by how many only.
+  const elsewhere = x.claimantsElsewhere ?? 0;
+  if (elsewhere === 0) return `Shared: edits from ${listed(names)} were in this change, so it counts in each one’s session and once in the rule’s figures.`;
+  const others = elsewhere === 1 ? "a session of another repository" : `${elsewhere} sessions of other repositories`;
+  return `Shared: edits from ${listed([...names, others])} were in this change. Here it counts in this repository’s ${plural(names.length, "session")} and once in the rule’s figures.`;
+}
+
+/** "a", "a and b", "a, b and c"; "more than one agent" for none. */
+function listed(names) {
+  if (names.length === 0) return "more than one agent";
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
 /**

@@ -255,10 +255,10 @@ declare module "*/ui/format.js" {
   export interface ViolationOwner { session: string | null; label: string; title: string }
   export function violationOwner(violation: {
     sessionId: string | null; host: string | null; attribution?: "writer" | "tie" | "unattributed" | null;
-    claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }>;
+    claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }>; claimantsElsewhere?: number;
   }): ViolationOwner & { claimants: ViolationOwner[] };
   /** What a shared check is, naming whose edits were in it. */
-  export function sharedTitle(violation: { claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }> }): string;
+  export function sharedTitle(violation: { claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }>; claimantsElsewhere?: number }): string;
   /** Why an unattributed violation was told to no one. */
   export const UNATTRIBUTED_TITLE: string;
   /** The checkout or worktree a violation's check ran in, by its folder's name; null when not recorded. */

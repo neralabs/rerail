@@ -30,6 +30,17 @@ describe("who a violation is credited to", () => {
     ]);
   });
 
+  it("says how many sessions of other repositories shared a check, which one repository's history leaves unnamed", () => {
+    const shared = { sessionId: null, host: null, attribution: "tie" as const, claimants: [{ sessionId: "aaaa-11111111", host: "claude-code" }] };
+
+    expect(violationOwner({ ...shared, claimantsElsewhere: 1 }).title)
+      .toBe("Shared: edits from claude-11111111 and a session of another repository were in this change. Here it counts in this repository’s session and once in the rule’s figures.");
+    expect(violationOwner({ ...shared, claimantsElsewhere: 2 }).title)
+      .toBe("Shared: edits from claude-11111111 and 2 sessions of other repositories were in this change. Here it counts in this repository’s session and once in the rule’s figures.");
+    expect(violationOwner({ ...shared, claimantsElsewhere: 0 }).title)
+      .toBe("Shared: edits from claude-11111111 were in this change, so it counts in each one’s session and once in the rule’s figures.");
+  });
+
   it("names the checkout or worktree a violation's check ran in by its folder, with its full path to hover", () => {
     expect(checkoutOf({ checkout: "/work/rerail/.claude/worktrees/1426-counts" }))
       .toEqual({ name: "1426-counts", label: "in 1426-counts", title: "Checked in /work/rerail/.claude/worktrees/1426-counts" });

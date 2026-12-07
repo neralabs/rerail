@@ -210,7 +210,7 @@ describe("attribution over the API", () => {
     sessionStore.append({ sessionId: there.sessionId, kind: "steering-delivered", observedAt: 2_300, payload: { ruleIds: [RULE] } });
     database.insert(steerFeedback).values({ id: "note", ruleId: RULE, sessionId: there.sessionId, repositoryId: "other", reason: "kept on purpose", rerailVersion: "0", recordedAt: 2_310 }).run();
 
-    type Row = { auditId: string; logged: boolean; delivered: boolean; declinedReasons: string[]; attribution: string; claimants: Array<{ sessionId: string }> };
+    type Row = { auditId: string; logged: boolean; delivered: boolean; declinedReasons: string[]; attribution: string; claimants: Array<{ sessionId: string }>; claimantsElsewhere: number };
     type Counts = { sessionId: string; violationCount: number; steeredViolations: number; deliveredViolations: number; declinedViolations: number; sharedViolations: number };
     const counts = (rows: readonly Row[]) => ({
       violations: rows.length,
@@ -244,7 +244,10 @@ describe("attribution over the API", () => {
     // Here: the shared check, for this repository's session alone, which no steer of reached.
     const repo = await figures("repo");
     expect(repo.lists).toEqual({ here: { violations: 1, steered: 1, delivered: 0, declined: 0, shared: 1 } });
-    expect(repo.rows.map(row => [row.auditId, row.claimants.map(claimant => claimant.sessionId)])).toEqual([[shared, ["here"]]]);
+    expect(repo.rows.map(row => [row.auditId, row.claimants.map(claimant => claimant.sessionId), row.claimantsElsewhere])).toEqual([[shared, ["here"], 1]]);
+    // The other repository's session, named in this repository's history, marks nothing here either.
+    const named = await getJson<{ violations: Row[] }>(`/api/violations?since=0&repository=repo&sessionId=${there.sessionId}`);
+    expect(named.violations.map(row => [row.auditId, row.delivered, row.declinedReasons])).toEqual([[shared, false, []]]);
     // There: the other session's own check alone, delivered.
     const other = await figures("other");
     expect(other.lists).toEqual({ there: { violations: 1, steered: 1, delivered: 1, declined: 0, shared: 0 } });
