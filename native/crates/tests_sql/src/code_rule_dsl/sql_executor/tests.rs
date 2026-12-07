@@ -598,7 +598,18 @@ named(n, x) :- kind(n, "function_definition"), field(n, "name", c), text(c, x).
     assert!(executor.bind_corpus(dir.to_string_lossy().into_owned(), Some(vec!["nope".into()])).is_err());
     // A frame that does not decode fails the statement that needs it, naming the file; a point lookup on a node
     // decodes only that node's document (`n >> 32`), and one on a `doc` column only the document of that key, so a
-    // lookup into another document still answers.
+    // lookup into another document still answers. Exercise the per-file RRIM frame path directly (canonical
+    // `CorpusMemoLayer` runs above drop per-file `RRIM` writes).
+    let rrim_dir = crate::code_rule_dsl::fixtures::temp().with_extension("sql-corpus-rrim");
+    std::fs::create_dir_all(&rrim_dir).unwrap();
+    std::fs::write(rrim_dir.join("a.py"), format!("{marker}def f():\n    pass\n")).unwrap();
+    std::fs::write(rrim_dir.join("b.py"), format!("{marker}def f():\n    pass\ndef g():\n    pass\n")).unwrap();
+    let rrim_out = rrim_dir.join("out");
+    {
+        let _rrim = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_MEMO_LAYER", "off")]);
+        crate::code_rule_dsl::logic::plan::corpus::run(&program, &rrim_dir, None, &rrim_out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    }
+    executor.bind_corpus(rrim_dir.to_string_lossy().into_owned(), Some(vec!["named".into(), "def".into()])).unwrap();
     let integer = |v: &Value| v.as_i64().map_or_else(|| v["integer"].as_str().unwrap().to_owned(), |n| n.to_string());
     let a_node = integer(&rows(&mut executor, "SELECT min(n) FROM named JOIN corpus_document c ON c.doc = n >> 32 WHERE sym_text(c.path) LIKE '%a.py'")[0][0]);
     let a_doc = integer(&rows(&mut executor, "SELECT c.doc FROM corpus_document c WHERE sym_text(c.path) LIKE '%a.py'")[0][0]);
@@ -606,7 +617,7 @@ named(n, x) :- kind(n, "function_definition"), field(n, "name", c), text(c, x).
     // per program that read it), its bytes in the pack cut one short.
     let b: [u8; 32] = {
         use sha2::Digest as _;
-        sha2::Sha256::digest(std::fs::read(dir.join("b.py")).unwrap()).into()
+        sha2::Sha256::digest(std::fs::read(rrim_dir.join("b.py")).unwrap()).into()
     };
     // Through a connection of its own: the executor's refuses a commit while atoms it holds are pending (0049).
     let path = executor.connection().path().expect("a store on disk").to_owned();
@@ -617,11 +628,12 @@ named(n, x) :- kind(n, "function_definition"), field(n, "name", c), text(c, x).
     assert!(changed >= 1);
     // This process holds the frames in memory (decision 0104): an edit from outside is the next process's to read.
     crate::content_store::forget_held_snapshot(&path);
-    executor.bind_corpus(dir.to_string_lossy().into_owned(), Some(vec!["named".into(), "def".into()])).unwrap();
+    executor.bind_corpus(rrim_dir.to_string_lossy().into_owned(), Some(vec!["named".into(), "def".into()])).unwrap();
     assert_eq!(rows(&mut executor, &format!("SELECT count(*) FROM named WHERE n = {a_node}")), json!([[1]]));
     assert_eq!(rows(&mut executor, &format!("SELECT sym_text(x) FROM def WHERE d = {a_doc}")), json!([["f"]]));
     let err = executor.query("SELECT count(*) FROM named".into(), None, None).unwrap_err().to_string();
     assert!(err.contains("b.py") && err.contains("does not decode"), "{err}");
     // No other test reads b.py's content, which is this run's own: its frames are left as they are.
+    let _ = std::fs::remove_dir_all(&rrim_dir);
     let _ = std::fs::remove_dir_all(&dir);
 }

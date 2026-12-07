@@ -690,13 +690,10 @@ impl<'s> Lexer<'s> {
             self.push(kind, i, end);
             return Ok(kind);
         }
-        if c == b'\'' || c == b'"' {
+        if c == b'\'' || c == b'"' || c == b'`' {
             let (prefix, q) = self.string_prefix(i).expect("a quote");
             self.string(i, prefix, q)?;
             return Ok(T::StrEnd);
-        }
-        if c == b'`' {
-            return Err(self.refuse(i));
         }
         if self.metavariables
             && c == b'$'
@@ -993,13 +990,14 @@ pub(crate) fn string_prefix_at(src: &[u8], i: usize) -> Option<(usize, Quote)> {
             b'b' | b'B' => bytes = true,
             b'f' | b'F' | b't' | b'T' => format = true,
             b'u' | b'U' => {}
-            b'\'' | b'"' => break,
+            // A backtick too: the scanner reads Python 2's repr quotes as a single-quoted string.
+            b'\'' | b'"' | b'`' => break,
             _ => return None,
         }
         j += 1;
     }
     let quote = at(j);
-    let triple = at(j + 1) == quote && at(j + 2) == quote;
+    let triple = quote != b'`' && at(j + 1) == quote && at(j + 2) == quote;
     Some((j - i, Quote { quote, triple, raw, bytes, format }))
 }
 

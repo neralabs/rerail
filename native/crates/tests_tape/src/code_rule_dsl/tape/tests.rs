@@ -408,17 +408,38 @@ fn persisted_image_round_trips_without_parsing() {
 fn a_parse_and_its_placed_copy_restore_unwalked_over_their_own_source() {
     let source = String::from("def f(x):\n    return g(x) + 1\n");
     let grammar = Arc::new(Grammar::new(GrammarDialect::Python).unwrap());
-    let image = TapeImage::parse(&grammar, source.as_str(), &|| false).unwrap().unwrap().primary;
-    let digest = image.writer_digest(&source, &grammar).expect("a parse's own tape");
+    let image = TapeImage::parse(&grammar, source.as_str(), &|| false)
+        .unwrap()
+        .unwrap()
+        .primary;
+    let digest = image
+        .writer_digest(&source, &grammar)
+        .expect("a parse's own tape");
     let other = source.clone();
-    assert_eq!(image.writer_digest(&other, &grammar), None, "the same text elsewhere is walked");
+    assert_eq!(
+        image.writer_digest(&other, &grammar),
+        None,
+        "the same text elsewhere is walked"
+    );
     let home = image.place_stored().unwrap();
     let copy = TapeImage::from_home(home.clone(), &grammar).unwrap();
-    assert_eq!(copy.writer_digest(&source, &grammar), None, "a copy with no writer's record is walked");
+    assert_eq!(
+        copy.writer_digest(&source, &grammar),
+        None,
+        "a copy with no writer's record is walked"
+    );
     let copy = copy.written_as(&image);
-    assert_eq!(copy.writer_digest(&source, &grammar), Some(digest), "the copy keeps its writer's record");
+    assert_eq!(
+        copy.writer_digest(&source, &grammar),
+        Some(digest),
+        "the copy keeps its writer's record"
+    );
     let read = TapeImage::from_bytes(&image.to_bytes().unwrap(), &grammar).unwrap();
-    assert_eq!(read.writer_digest(&source, &grammar), None, "an image read from bytes is walked");
+    assert_eq!(
+        read.writer_digest(&source, &grammar),
+        None,
+        "an image read from bytes is walked"
+    );
 }
 
 /// A format 17 tape with no writer's record (read from bytes, as the store's are) restores unwalked (FQ-001), and the
@@ -429,14 +450,37 @@ fn a_format_17_tape_restores_unwalked_and_its_whole_tape_checks_hold() {
     super::formats::this_thread_stores(super::formats::Format::F17P);
     let source = "a = foo(1)\n";
     let grammar = Arc::new(Grammar::new(GrammarDialect::Python).unwrap());
-    let image = TapeImage::parse(&grammar, source, &|| false).unwrap().unwrap().primary;
+    let image = TapeImage::parse(&grammar, source, &|| false)
+        .unwrap()
+        .unwrap()
+        .primary;
     let read = TapeImage::from_bytes(&image.to_bytes().unwrap(), &grammar).unwrap();
     assert!(matches!(read.format(), super::formats::Format::F17(_)));
-    assert_eq!(read.writer_digest(source, &grammar), None, "no writer's record");
-    let doc = TapeDoc::restore(Arc::new(source.to_owned().into()), Arc::clone(&grammar), &read, &|| false).unwrap();
+    assert_eq!(
+        read.writer_digest(source, &grammar),
+        None,
+        "no writer's record"
+    );
+    let doc = TapeDoc::restore(
+        Arc::new(source.to_owned().into()),
+        Arc::clone(&grammar),
+        &read,
+        &|| false,
+    )
+    .unwrap();
     assert_eq!(doc.transducer_len(), read.node_count());
-    assert!(refused(Ok(read.clone()), &Grammar::new(GrammarDialect::TypeScript).unwrap(), source), "another grammar");
-    assert!(refused(Ok(read), &grammar, "a = foo(1)\n\n"), "another source's length");
+    assert!(
+        refused(
+            Ok(read.clone()),
+            &Grammar::new(GrammarDialect::TypeScript).unwrap(),
+            source
+        ),
+        "another grammar"
+    );
+    assert!(
+        refused(Ok(read), &grammar, "a = foo(1)\n\n"),
+        "another source's length"
+    );
 }
 
 /// A file that embeds a program is two documents (`FileImage`): its own tape, which holds its

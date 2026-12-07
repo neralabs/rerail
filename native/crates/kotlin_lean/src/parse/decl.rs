@@ -5,6 +5,11 @@ use super::{P, soft};
 use crate::kinds::{K, f};
 use crate::lex::{Asi, R, T, w};
 
+/// Whether a word code is a Kotlin declaration modifier keyword.
+pub(super) fn is_modifier(code: u8) -> bool {
+    modifier(code).is_some()
+}
+
 /// A modifier word's node kind (`class_modifier`, `visibility_modifier`, …).
 fn modifier(code: u8) -> Option<K> {
     Some(match code {
@@ -766,7 +771,13 @@ impl<'a> P<'a> {
         // In tree-sitter-kotlin, `property_declaration` makes `.` after `receiver_type` optional,
         // so a bare `val receiver.b\n\npacik` (no `: Type`, `=`, `by`, or accessor) parses
         // `receiver.b` as the receiver type and the next line's identifier as the property name.
-        if !has_tail && self.peek() != T::Semi && (self.is_ident() || matches!(self.peek(), T::LParen | T::LBracket)) {
+        // A bare next-line `get`/`set` accessor (no leading modifiers) is parsed as an accessor,
+        // not as the property name (`val String.x\n    get() = 1`).
+        if !has_tail
+            && self.peek() != T::Semi
+            && (self.is_ident() || matches!(self.peek(), T::LParen | T::LBracket))
+            && !matches!(self.declaration_ahead(true), Some((Decl::Getter | Decl::Setter, 0)))
+        {
             return self.refuse();
         }
         Ok(())

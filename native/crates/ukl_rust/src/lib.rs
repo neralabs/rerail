@@ -225,7 +225,7 @@ pub fn forest_cpu_group() -> u32 {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        return 16;
+        16
     }
     #[cfg(not(target_arch = "aarch64"))]
     cpu_group()

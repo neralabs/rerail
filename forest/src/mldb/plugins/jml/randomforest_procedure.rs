@@ -460,8 +460,8 @@ pub fn train_regression_flat_many(
     // Build minimal Rows for trainer initialization (weights/example count only; actual targets come from bags).
     let mut s = MemorySerializer;
     let mut writer = data.rows.get_row_writer(n, n, &mut s, false, (1.0 / n.max(1) as f64) as f32);
-    for i in 0..n {
-        writer.add_row_target(scales[0].to_unit(targets_list[0][i] as f64), 1.0, i as u32)?;
+    for (i, &target) in targets_list[0].iter().enumerate().take(n) {
+        writer.add_row_target(scales[0].to_unit(target as f64), 1.0, i as u32)?;
     }
     data.rows = writer.freeze(&mut s);
 

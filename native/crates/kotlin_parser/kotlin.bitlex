@@ -73,6 +73,9 @@ class backslash = '\\'
 class dollar    = '$'
 class lbrace    = '{'
 class high      = 0x80..0xff
+class utf8_2    = 0xc2..0xdf
+class utf8_3    = 0xe0..0xef
+class utf8_4    = 0xf0..0xf4
 # A letter past ASCII the lean lexer reads in a name (`letter`, `\p{L}` where it is sure): Latin-1
 # and Latin Extended, Greek, Cyrillic, kana, CJK and Hangul, each character's UTF-8 bytes. The
 # second (`u2_*`) and third (`u3_*`) bytes are each lead's that are letters.
@@ -188,7 +191,7 @@ error "a backtick name open at the end of the file" by tokens when f_tick & last
 escape "a character or a backtick name over a line" when (f_chr | f_tick) & eol
 escape "an empty character literal" when o_chr & next(sq)
 escape "an empty backtick name" when o_tick & next(bt)
-escape "a non-ASCII character literal" when o_chr & next(high)
+escape "a non-ASCII character literal with more than one character" when o_chr & next(high) & ~(next(utf8_2) & next(sq, 3) | next(utf8_3) & next(sq, 4) | next(utf8_4) & next(sq, 5))
 escape "a character literal with more than one character" when o_chr & (~next(backslash) & ~next(high) & ~next(sq, 2) | next(backslash) & ~next(u_letter, 2) & ~next(sq, 3) | next(backslash) & next(u_letter, 2) & ~next(sq, 7))
 
 # --- Strings -----------------------------------------------------------------------------------
@@ -200,9 +203,10 @@ escape "a `\$` before a quote or a `$` in a raw string" when rbody & dollar & es
 # A `$` where `esc0` and `esc_dollar` differ, before a backslash (`\$\\$\`): `bs` does not say
 # whether that backslash escapes. Not read.
 escape "a `\$` after a `\$` and backslashes" when body & ~rbody & (esc0 & ~esc_dollar | esc_dollar & ~esc0) & next(backslash)
-# The lean parser starts a template's name at any letter past ASCII, and its lexer refuses one it
-# is not sure of: past ASCII, only `uni` is read, so in a file read a name's byte past ASCII is a
-# letter's (`high`, as in code).
+# `tree-sitter-kotlin-sg`'s C scanner uses locale-dependent `iswalpha`; refuse non-ASCII bytes
+# immediately after `$` in strings (matching `kotlin_lean`) and non-letter bytes past ASCII in
+# interpolated names.
+escape "a template's name starting with a byte past ASCII" when id_dollar & next(high)
 escape "a template's name with a byte past ASCII, not a name's letter" when fill(id_dollar, ~s_word) & high & ~uni
 # Runs of up to four `$`s are told apart; longer ones are not read.
 escape "a run of five `$`s or more in a string" when s_dollar & next(dollar) & next(dollar, 2) & next(dollar, 3) & next(dollar, 4)
@@ -389,9 +393,10 @@ token backtick_name = start o_tick read tick
 # lean lexer reads its first byte, then the next two.
 pairs two_start = "->" "==" "!=" "<=" "&&" "||" "++" "--" "+=" "-=" "*=" "/=" "%=" "::" "?:" ".." "!!" "===" "!==" "..<"
 # A pair's second byte: after a pair's first, which a block comment's last (`*/=`) is not.
-# When `*/` is followed immediately by `==` (`/**/====`), `two_start` starts a phantom `/=` on the
-# comment's `/` and inverts pair parity across the `=` run, so refuse that sequence.
-escape "a `*/` before `==`" when ~code & block_end & next(eq) & next(eq, 2)
+# When `*/` is followed immediately by 3+ `=`s (`/**/====`), `two_start` starts a phantom `/=` on
+# the comment's `/` and inverts pair parity across the `=` run (corrupting `two_start_three` /
+# `second`), so refuse that sequence. `*/=` and `*/==` have no parity inversion.
+escape "a `*/` before `===`" when ~code & block_end & next(eq) & next(eq, 2) & next(eq, 3)
 mask second     = (prev(two_start & ~block_end) | prev(two_start_three, 2)) & code
 mask p_start    = code & punct & ~second & ~nb & ~pre_at
 token punct     = start p_start pair two_start
@@ -579,8 +584,8 @@ mark file_at    = tokens "@" "file" ":"
 # GLR version cap (`MAX_VERSION_COUNT`) on `<` conflicts; refuse them so they fall back to tree-sitter.
 # Exclude a `<` that opens a generic call or generic navigation (`p < q<T>()`, `p < q<T>.z`).
 mark lt_chain    = tokens simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "(" | "[" | "{" | "!" | "-" | "+" | "++" | "--" | "this" | "super" | "null" | "true" | "false" | "@" | "::" (~(";" | "}" | ")" | "]" | ">" | "," | "&&" | "||" | "==" | "!=" | "===" | "!==" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "->" | "else" | "in" | "is" | "as") without semi)* "<",
-                   unless before simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "(" | "[" | "{" | "!" | "-" | "+" | "++" | "--" | "this" | "super" | "null" | "true" | "false" | "@" | "::" (~(";" | "}" | ")" | "]" | ">" | "<" | "," | "&&" | "||" | "==" | "!=" | "===" | "!==" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "->" | "else" | "in" | "is" | "as") without semi)* "<" (simple_identifier | backtick_name | "in" | "," | "." | "?" | "*" | "@" | ":" | "->" | "&" | "(" | ")" | "[" | "]" | "<" | ">")* nest ("<" to ">") ("(" to ")") ">" "(" | "{" | "." | "?." | "::"
-mark deep_prefix = tokens "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--"
+                   unless before simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "(" | "[" | "{" | "!" | "-" | "+" | "++" | "--" | "this" | "super" | "null" | "true" | "false" | "@" | "::" (~(";" | "}" | ")" | "]" | ">" | "<" | "," | "&&" | "||" | "==" | "!=" | "===" | "!==" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "->" | "else" | "in" | "is" | "as") without semi)* "<" (simple_identifier | backtick_name | "in" | "," | "." | "?" | "*" | "@" | ":" | "->" | "&" | "(" | ")" | "[" | "]" | "<" | ">")* nest ("<" to ">") ("(" to ")") ">" "(" | "{" | "." | "?."
+mark deep_prefix = tokens "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--" "!" | "-" | "+" | "++" | "--", before simple_identifier "::" simple_identifier | backtick_name | "class" end
 # A list's trailing comma, before its closer.
 mark trail      = tokens "," ")" | ">" | "]" | "}" | "->"
 # An import's `.` before its `*`, where the name's loop of `.`s stops.
@@ -687,7 +692,11 @@ tree kotlin {
 
   # --- Statements --------------------------------------------------------------------------------
 
-  choice statement nested = paren_destr refused | declaration | lab_loop label (for_statement | while_statement | do_while_statement) | for_statement | while_statement | do_while_statement | assignment | expression [assign_tail]
+  choice statement nested = paren_destr refused | declaration | lab_loop label (for_statement | while_statement | do_while_statement) | for_statement | while_statement | do_while_statement | assignment | ann_expr stmt_prefix [assign_tail] | expression [assign_tail]
+  # At statement start, chained annotations (`@a @b x`) reduce through `_statement_annotation` in
+  # tree-sitter-kotlin rather than nested `prefix_expression`; refuse them here while still
+  # allowing nested annotated expressions inside non-statement expressions (`val x = @A @B g()`).
+  node stmt_prefix      = retag prefix_expression annotation (ann_expr refused | '@' refused | expression)
   # Statements in a block: a line break between them, and before the `}` if it likes.
   node statements nested = statement (semi statement | ';' [statement])* [semi_close]
   choice block          = '{' [statements] '}'
@@ -849,6 +858,10 @@ tree kotlin {
   # `expr_in` asks it at `min <= COMPARISON`.
   choice gen_op         = generic (wrap call_expression _ generic_suffix) (postfix_op | unless no_lambda lambda_call)*
                         | gen_nav (wrap navigation_expression _ generic_nav) (postfix_op | unless no_lambda lambda_call)*
+  # Inside a comparison's right operand, `a<B>::c` parses as chained comparison `(a < B) > (::c)`
+  # in tree-sitter-kotlin, matching `kotlin_lean`'s `generic_suffix(_, in_comparison = true)`.
+  choice gen_op_cmp     = generic (wrap call_expression _ generic_suffix) (postfix_op | unless no_lambda lambda_call)*
+                        | gen_nav (wrap navigation_expression _ generic_nav_cmp) (postfix_op | unless no_lambda lambda_call)*
   choice mul_op         = wrap multiplicative_expression _ ('*' | '/' | '%') as_operand
   # The type after `as`: a user type. Split (`as_split`):
   # its first name, then the navigations over the `as` expression; the loop reads the rest (a
@@ -880,10 +893,10 @@ tree kotlin {
   choice infix_operand nested = unary_tight (as_op | mul_op | add_op | range_op)*
   choice elvis_operand nested = unary_tight (as_op | mul_op | add_op | range_op | infix_op)*
   choice check_operand nested = unary_tight (as_op | mul_op | add_op | range_op | infix_op | elvis_op)*
-  choice cmp_operand nested = unary_tight (gen_op | as_op | mul_op | add_op | range_op | infix_op | elvis_op | check_op)*
+  choice cmp_operand nested = unary_tight (gen_op_cmp | as_op | mul_op | add_op | range_op | infix_op | elvis_op | check_op)*
   # A split's operand (`as_split`): a comparison's, where a keyword no expression starts with is a
   # name, first or an infix operation's (the lean parser's `kw_name`, at the operand's depth).
-  choice split_operand nested = (unary_tight | kw_name (postfix_op | unless no_lambda lambda_call)*) (gen_op | as_op | mul_op | add_op | range_op | infix_op | kw_infix_op | elvis_op | check_op)*
+  choice split_operand nested = (unary_tight | kw_name (postfix_op | unless no_lambda lambda_call)*) (gen_op_cmp | as_op | mul_op | add_op | range_op | infix_op | kw_infix_op | elvis_op | check_op)*
   choice kw_infix_op    = wrap infix_expression _ kw_name infix_operand
   choice eq_operand nested = unary_tight (gen_op | as_op | mul_op | add_op | range_op | infix_op | elvis_op | check_op | cmp_op)*
   choice conj_operand nested = unary_tight (gen_op | as_op | mul_op | add_op | range_op | infix_op | elvis_op | check_op | cmp_op | eq_op)*
@@ -894,7 +907,7 @@ tree kotlin {
   choice unary_tight nested = deep_prefix refused | prefix_expression | primary_tight (postfix_op | unless no_lambda lambda_call)*
   # A prefix operator's operand: the postfix operations, no generic call (the lean parser's
   # `expr(PREFIX)`): the loop reads one over the prefix (`-h<T>()` is `call(prefix(-, h), <T>())`).
-  node prefix_expression = ('!' | '-' | '+' | '++' | '--') unary_tight | ann_expr annotation (ann_expr refused | '@' refused | expression) | label_at label expression | lab_lam label expression
+  node prefix_expression = ('!' | '-' | '+' | '++' | '--') unary_tight | ann_expr annotation expression | label_at label expression | lab_lam label expression
   choice postfix_op     = wrap call_expression _ call_suffix
                         | wrap navigation_expression _ navigation_suffix
                         | wrap indexing_expression _ indexing_suffix
@@ -933,6 +946,7 @@ tree kotlin {
   node callable_reference = [cref type_name] '::' ('class' | name)
   # A navigation after type arguments: its suffix holds them, as the lean parser's `navigation`.
   node generic_nav      = retag navigation_suffix type_arguments ('.' | qdot '?' merge '?.' '.' | '::') ('class' | name)
+  node generic_nav_cmp  = retag navigation_suffix type_arguments ('.' | qdot '?' merge '?.' '.' | '::' refused) ('class' | name)
   node generic_suffix   = retag call_suffix type_arguments [as_open] (value_arguments [unless no_lambda (blk annotated_lambda)] | unless no_lambda annotated_lambda)
   node boolean_literal  = 'true' | 'false'
   node character_literal = "'" [character_escape_seq | uni_escape | char_content] "'"

@@ -316,9 +316,15 @@ impl RoundsMemoLayer {
         Fl: FnOnce() + Send + 'static,
     {
         if let Some(slot) = crate::code_rule_dsl::logic::profile::bound::<RoundsMemoLayer>().0 {
+            let carry = crate::code_rule_dsl::logic::profile::carry();
+            let state_here = crate::code_rule_dsl::logic::run_state::Carry::here();
             let handle = std::thread::Builder::new()
                 .name("rerail-memo-r1".into())
                 .spawn(move || {
+                    crate::code_rule_dsl::logic::profile::engine_thread();
+                    let _in = carry.enter("phases::memo_r1");
+                    let _state = state_here.enter();
+                    let build = build;
                     build().map(|(val, flush)| {
                         let boxed_val: std::sync::Arc<dyn std::any::Any + Send + Sync> = std::sync::Arc::new(val);
                         let boxed_flush: Box<dyn FnOnce() + Send> = Box::new(flush);
@@ -1915,8 +1921,16 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
                         use sha2::Digest as _;
                         let d: [u8; 32] = sha2::Sha256::new().chain_update(e.as_bytes()).finalize().into();
                         // One with no location is another relation (`_v`, its values): its columns are not a located probe's.
-                        let valued = if node.is_none() { "_v" } else { "" };
-                        format!("{PROBE}{}_{}{valued}", d[..4].iter().map(|b| format!("{b:02x}")).collect::<String>(), cols.iter().map(usize::to_string).collect::<Vec<_>>().join("_"))
+                        // A located probe whose location column is `doc` (or another non-`node` type) must not share a
+                        // relation with a `node`-typed probe: mixing a based `node` cell into a `doc`-typed column
+                        // leaves it unlocated on exit (`got.nodes` only locates `node` columns), so `document_of` reads
+                        // the based cell as a foreign document key.
+                        let suffix = match node.as_ref() {
+                            None => "_v".to_owned(),
+                            Some((_, ty)) if ty == "node" => String::new(),
+                            Some((_, ty)) => format!("_{ty}"),
+                        };
+                        format!("{PROBE}{}_{}{suffix}", d[..4].iter().map(|b| format!("{b:02x}")).collect::<String>(), cols.iter().map(usize::to_string).collect::<Vec<_>>().join("_"))
                     };
                     if !probes.iter().any(|(p, _, _)| *p == probe) {
                         let types = v.columns_of(e).unwrap_or_default();
@@ -2837,7 +2851,9 @@ fn run_planned(node: &Planned, upstream: Facts, upstream_blocks: super::memo::Bl
             h.update(encode_rows(rows));
             h.update(b"\0");
         }
-        if let Some(one) = crate::code_rule_dsl::logic::profile::bound::<HeldPhaseOne>().0 {
+        if let Some(slot) = crate::code_rule_dsl::logic::profile::bound::<HeldPhaseOne>().0
+            && let Some(one) = slot.lock().as_ref()
+        {
             h.update(format!("{:?}\0{}\0{:?}\0{:?}", one.root, one.label, one.documents, one.libraries).as_bytes());
         }
         (h.finalize().into(), phase_key)
@@ -2852,7 +2868,7 @@ fn run_planned(node: &Planned, upstream: Facts, upstream_blocks: super::memo::Bl
         let exports: Vec<(String, usize)> = wanted.iter().map(|e| (e.clone(), rows.get(e).map_or(0, Vec::len))).collect();
         let reader_keys = node.read_as.iter().filter_map(|(rel, e)| keys.iter().find(|(k, _)| k == e).map(|(_, k)| (rel.clone(), k.clone()))).collect();
         let report = Report { plans: found.plans.into_iter().collect(), consulted: found.consulted, ..Report::default() };
-        return Ok(Ran { rows, run: PhaseRun { name, report, exports, frame: None, rounds: Vec::new(), keys: reader_keys, beside, prepared_ahead: false } });
+        return Ok(Ran { rows, blocks: BTreeMap::new(), run: PhaseRun { name, report, exports, frame: None, rounds: Vec::new(), keys: reader_keys, beside, prepared_ahead: false } });
     }
     // A stage another run of this run made, or is making (`StageMemo`).
     let memo = crate::code_rule_dsl::logic::profile::bound::<StageMemo>().0.filter(|_| staged(&name).is_some() && rounds_of.is_empty());
@@ -2921,7 +2937,12 @@ fn run_planned(node: &Planned, upstream: Facts, upstream_blocks: super::memo::Bl
     let mut rounds: Vec<Round> = Vec::new();
     let _measured = (!rounds_of.is_empty()).then(|| crate::code_rule_dsl::logic::profile::bind(RoundsMeasured(Some(Default::default()))));
     let _rounds_layer = (!rounds_of.is_empty()).then(|| crate::code_rule_dsl::logic::profile::bind(RoundsMemoLayer(Some(Default::default()))));
-    let block_handoff = std::env::var("RERAIL_PHASE_BLOCK_HANDOFF").map_or(true, |v| v != "off");
+    // Zero-copy `BlockExport` handoff passes raw store atom IDs across phases and rounds, so it is only valid when
+    // every phase shares the same persistent `reading_store()`. Without one (`RERAIL_TAPE_CACHE=off`), each phase
+    // opens its own ephemeral/local store with an independent atom table, so exports must be decoded via `read_exports`.
+    let block_handoff = super::keeps_store()
+        && reading_store().is_some()
+        && std::env::var("RERAIL_PHASE_BLOCK_HANDOFF").map_or(true, |v| v != "off");
     let mut block_wanted_all: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut block_wanted_rounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if block_handoff {
@@ -2934,7 +2955,7 @@ fn run_planned(node: &Planned, upstream: Facts, upstream_blocks: super::memo::Bl
         }
     }
     let (report, rows, blocks) = loop {
-        let cold_first_round = rounds.is_empty() && !rounds_of.is_empty() && asks.values().all(Vec::is_empty);
+        let cold_first_round = rounds.is_empty() && !rounds_of.is_empty() && kept_rows.is_none() && asks.values().all(Vec::is_empty);
         let mut down = upstream.clone();
         let mut down_blocks = upstream_blocks.clone();
         for (r, own) in &own_reads {
@@ -3524,18 +3545,18 @@ pub(super) fn handed_down_digest() -> Option<[u8; 32]> {
         for rel in rels {
             if let Some(block) = blocks.get(rel) {
                 if let Some(a) = &atoms {
-                    hasher.update([b'r']);
+                    hasher.update(b"r");
                     hasher.update((rel.len() as u64).to_le_bytes());
                     hasher.update(rel.as_bytes());
                     hasher.update(super::memo::block_rows_digest(block, a));
                 } else {
-                    hasher.update([b'k']);
+                    hasher.update(b"k");
                     hasher.update((rel.len() as u64).to_le_bytes());
                     hasher.update(rel.as_bytes());
                     hasher.update((block.row_count() as u64).to_le_bytes());
                 }
             } else if let Some(rows) = facts.get(rel) {
-                hasher.update([b'r']);
+                hasher.update(b"r");
                 hasher.update((rel.len() as u64).to_le_bytes());
                 hasher.update(rel.as_bytes());
                 hasher.update(super::memo::rel_rows_digest(rows));

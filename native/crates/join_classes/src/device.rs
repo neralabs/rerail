@@ -3019,7 +3019,9 @@ mod tests {
             }
         }
         let mut want: Vec<Vec<i64>> = scan_rows
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|r| probe_set.contains(&(r[0], r[1], r[2])))
             .map(|r| vec![r[0], r[1], r[3]])
             .collect();

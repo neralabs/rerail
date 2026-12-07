@@ -430,8 +430,8 @@ UKL_DEFINE_KERNEL(test, sme_u32,
             .wrapping_add(13);
         assert_eq!(out[i], want, "sme_u32 mismatch at lane {i}");
     }
-    for i in n..64 {
-        assert_eq!(out[i], 0, "sme_u32 wrote past active lane {i}");
+    for (i, &val) in out.iter().enumerate().take(64).skip(n) {
+        assert_eq!(val, 0, "sme_u32 wrote past active lane {i}");
     }
 
     // Kernel 2: 32-bit float arithmetic inside a uniform loop (`fadd`/`fsub`/`fmul` + `dup` + `ld1w`/`st1w`).
@@ -744,7 +744,7 @@ UKL_DEFINE_KERNEL(test, sme_ops_mix,
     }
     let _ = k_mix.cl_slot(32).set(Ok(compiled_mix));
 
-    let src: Vec<i32> = (0..64).map(|i| (i as i32) * 3 - 45).collect();
+    let src: Vec<i32> = (0..64).map(|i| i * 3 - 45).collect();
     // Include shift counts >= 32 (33, 35, 64) to verify `& 31` masking matches C/UKL semantics.
     let sh: Vec<u32> = (0..64).map(|i| [0, 1, 2, 3, 5, 31, 32, 33, 35, 64][i % 10]).collect();
     let fx: Vec<f32> = (0..64).map(|i| ((i as f32) - 20.0) * 0.25).collect();
@@ -764,7 +764,7 @@ UKL_DEFINE_KERNEL(test, sme_ops_mix,
         let v = src[i];
         let s = sh[i] & 31;
         let neg_v = v.wrapping_neg();
-        let clamped = v.max(-10).min(10);
+        let clamped = v.clamp(-10, 10);
         let shifted = (v.wrapping_shl(s) ^ v.wrapping_shr(s)).wrapping_add(!clamped);
         let want_i = if v > 0 && (sh[i] & 1) != 0 { shifted } else { neg_v };
         assert_eq!(out_i[i], want_i, "sme_ops_mix int mismatch at lane {i}: v={v} sh={}", sh[i]);

@@ -1300,7 +1300,7 @@ impl Runner {
     /// batch is open on `dir`, AD-003 residency, and automatic `Over::Rerun` capacity growth.
     pub fn run_version(&self, dir: &Directory, sig: &'static Signature, v: &Version, slots: &[BlockId], params: &[u8], tiling: Tiling) -> Result<(), String> {
         self.launched.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let device = v.imp.is_ukl().then(|| self.device.as_deref()).flatten();
+        let device = v.imp.is_ukl().then_some(self.device.as_deref()).flatten();
         execute(sig, v, dir, &[(slots, params)], tiling, device, None)
     }
 
@@ -1636,7 +1636,7 @@ fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wi
                         twin_header(sig, &mut ctx);
                     }
                     crate::dir::turn_params(params);
-                    let mut runs = TwinRuns { ctx, twin: *twin, watched: matches!(v.imp, Impl::Twin(_)), name: sig.name };
+                    let mut runs = TwinRuns { ctx, twin, watched: matches!(v.imp, Impl::Twin(_)), name: sig.name };
                     let drove = drive(sig, v, tiling, dir, slots, &mut runs, reran == 0)?;
                     // Each written slot's used body bytes, as the operation said them (AD-003 A4: `Ctx::seal`).
                     let sealed = runs.ctx.meter.sealed;
@@ -1965,7 +1965,6 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
             q.fence.mark_committed();
         }
         let answer = device.flush_batch();
-        let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
         let mut err: Option<String> = answer.as_ref().err().cloned();
         if let (Ok(a), true) = (&answer, dir.validating()) {
             dir.account("batch", "launches", crate::dir::Turn { items: u64::from(a.launches), ..Default::default() });
@@ -1982,6 +1981,9 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
             let drove = if skip || err.is_some() {
                 None
             } else {
+                // Each queued operation run with no outer evaluation open gets its own launch budget (0601),
+                // matching unbatched `execute_from`; when an outer evaluation is open, nested `evaluation` joins it.
+                let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
                 let phases = device_phases(sig, &q.what.v);
                 Some(q.bound.read_back(&q.what.entry, &phases, &mut q.rooms).and_then(|(turns, items)| settle_launch(sig, &q.what.v, dir, &turns, &items, &mut q.rooms, q.what.reran == 0)))
             };

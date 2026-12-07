@@ -616,6 +616,12 @@ impl<'a> View<'a> {
     }
 }
 
+/// Wrapping-sum row hash used by `LayerHead::digest` and `LayerHead::state_digest`.
+#[inline]
+pub fn row_digest(cells: impl IntoIterator<Item = i64>) -> u64 {
+    rerail_delta_core::hash::row_digest(cells.into_iter())
+}
+
 /// Writes a single-layer committed `Layer` block (decision 0736, `Encoding::Open`) from `n` rows accessed via
 /// `get_cell(row, col)`.
 ///
@@ -627,12 +633,6 @@ impl<'a> View<'a> {
 /// - Populates `parts(part, digest, added, gone=0, first, kills_at=0)`, column `ColStats`, column `SketchW` sketches,
 ///   `head.digest`/`head.state_digest`, and (when `build_indexes` is `true`) every `Hash`, `Order`, and `Bloom` index
 ///   declared on `shape`.
-/// Wrapping-sum row hash used by `LayerHead::digest` and `LayerHead::state_digest`.
-#[inline]
-pub fn row_digest(cells: impl IntoIterator<Item = i64>) -> u64 {
-    rerail_delta_core::hash::row_digest(cells.into_iter())
-}
-
 pub fn write_open_layer(
     path: Option<&std::path::Path>,
     shape: &Shape,
@@ -810,7 +810,7 @@ pub fn write_open_layer(
         if build_indexes {
             let scratch_bytes = (live_n * 16 + (1 << 20)).max(2 << 20);
             let mut scratch_mem = vec![0u8; scratch_bytes];
-            for x in 0..shape_w.nidx as usize {
+            for (x, bloom_slot) in blooms.iter_mut().enumerate().take(shape_w.nidx as usize) {
                 let (ix_kind, key) = (shape_w.index_kind(x), shape_w.index_key(x));
                 let cols: Vec<u16> = key.iter().map(|&c| u16::from(c)).collect();
                 if ix_kind & IX_BLOOM != 0 {
@@ -819,7 +819,7 @@ pub fn write_open_layer(
                     for id in own.ids() {
                         b.add_hashed(crate::bloom::hash(bloom_key(cols.iter().map(|&c| own.get(id, c as usize)))));
                     }
-                    blooms[x] = at as u64;
+                    *bloom_slot = at as u64;
                 } else if ix_kind & IX_ORDER != 0 {
                     crate::scratch::Scratch::lend(&mut scratch_mem, |s| {
                         let ids: &mut [u32] = s.take(live_n);
@@ -873,6 +873,32 @@ pub fn write_open_layer(
     let block = Arc::try_unwrap(block).map_err(|_| "layer block still held at freeze".to_string())?;
     let frozen = block.freeze();
     if let (Some(tmp), Some(final_path)) = (&tmp_path, path) {
+        #[cfg(windows)]
+        {
+            // On Windows, `frozen` still holds an open file handle and `MapViewOfFile` on `tmp` (and `freeze`
+            // marked it read-only), so `std::fs::rename` fails with `ERROR_ACCESS_DENIED` while `frozen` is alive
+            // or if `final_path` is read-only. Drop `frozen` first to close the handle/view, clear read-only on an
+            // existing destination, rename `tmp -> final_path`, and re-open `final_path` read-only.
+            drop(frozen);
+            if let Ok(meta) = std::fs::metadata(final_path)
+                && meta.permissions().readonly()
+            {
+                let mut perms = meta.permissions();
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(final_path, perms);
+            }
+            if let Err(e) = std::fs::rename(tmp, final_path) {
+                if let Ok(meta) = std::fs::metadata(tmp) {
+                    let mut perms = meta.permissions();
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(tmp, perms);
+                }
+                let _ = std::fs::remove_file(tmp);
+                return Err(format!("rename {} -> {}: {e}", tmp.display(), final_path.display()));
+            }
+            return Block::open_file(final_path, kind::FACTS);
+        }
+        #[cfg(not(windows))]
         std::fs::rename(tmp, final_path).map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), final_path.display()))?;
     }
     Ok(frozen)

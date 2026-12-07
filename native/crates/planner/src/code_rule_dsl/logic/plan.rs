@@ -462,6 +462,17 @@ impl<'a, 'b> rerail_exec::RunAt for Run<'a, 'b> {
             _ => None,
         }
     }
+    fn node_reads_ahead(&self, name: &str, ns: &[i64]) {
+        let long = self.long.get_or_init(|| {
+            crate::code_rule_dsl::facts::vtab::bound_source(self.db, crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES)
+        });
+        if let Some(nodes) = long.as_deref() {
+            nodes.node_reads_ahead(name, ns);
+        }
+    }
+    fn note_join_work(&self, rows: usize) {
+        crate::code_rule_dsl::logic::run::shape::join_work(rows);
+    }
     fn width_limits(&self) -> (usize, bool) {
         match super::run::current() {
             Some(r) => (r.width.cap(), r.width.cutting()),
@@ -1335,6 +1346,7 @@ impl<'a> Run<'a, '_> {
             // A per-file relation's keyed form, read where it lies past its document (`NativeSpec::Form::skip`).
             held.push(if *skip == 0 { source } else { Arc::new(Past { of: source, skip: *skip }) });
         }
+        let mut form_input_rows: usize = 0;
         let mut out = forms::FormRows::new(width);
         // A cross-file cone's executor's exit, in the run's cross part: no batch, every file's rows read.
         let crossed = {
@@ -1348,6 +1360,7 @@ impl<'a> Run<'a, '_> {
         };
         if let Some(r) = crossed {
             r.map_err(|e| Error::Plan(format!("{rel}: form {name}: {e}")))?;
+            form_input_rows = held.iter().map(|s| s.len()).fold(0usize, usize::saturating_add);
         } else if calls.iter().any(|(_, k)| k.as_ref().is_none_or(|k| !k.is_empty())) {
             let source = vtab::bound_source(self.db, "node").ok_or_else(|| Error::Plan(format!("{rel}: form {name} needs bound syntax facts")))?;
             let batch = source.python_batch().ok_or_else(|| Error::Plan(format!("{rel}: form {name} needs a syntax batch")))?;
@@ -1367,8 +1380,13 @@ impl<'a> Run<'a, '_> {
             let _span = super::profile::span(|| format!("form {name}: {rel}"));
             let db = &self.db;
             let texts = |atoms: &[i64]| super::native::symbol_texts(db, atoms).map_err(|e| e.to_string());
+            let reads_len: usize = held.iter().map(|s| s.len()).fold(0usize, usize::saturating_add);
             for batch in std::iter::once(&batch).chain(&values) {
                 for (column, keys) in &calls {
+                    form_input_rows = form_input_rows.saturating_add(match keys {
+                        Some(ks) => ks.len(),
+                        None => source.len().saturating_add(reads_len),
+                    });
                     let call = forms::FormCall { batch, keys: keys.as_deref(), reads: &held, args, texts: &texts };
                     form.rows(&call, *column, &mut out).map_err(|e| Error::Plan(format!("{rel}: form {name}: {e}")))?;
                 }
@@ -1416,6 +1434,7 @@ impl<'a> Run<'a, '_> {
             self.native_rels.insert(rel.to_owned());
             n
         };
+        crate::code_rule_dsl::logic::run::shape::join_work(form_input_rows.saturating_add(n));
         let asked = || calls.iter().map(|(c, k)| k.as_ref().map_or("all keys".to_owned(), |k| format!("{} keys asked of column {c}", k.len()))).collect::<Vec<_>>().join(", ");
         super::profile::decision("Rust form result", || format!("{rel}: form {name}, {}, rows={}", asked(), n));
         Ok(n)
@@ -4655,8 +4674,10 @@ impl<'a> Run<'a, '_> {
                 let nonrec_default = !class_run::cone_capture_on()
                     && ce_mode.is_none()
                     && class_eligible
+                    && s.probes.is_empty()
                     && s.ngates == 0
-                    && !s.sql_probe.iter().any(|p| *p);
+                    && !s.sql_probe.iter().any(|p| *p)
+                    && !(placement::binding() == placement::Binding::Always && class_run::cone_gpu_fraction() == 0.0);
                 let need_chains = matches!(ce_mode.as_deref(), Some("count" | "declining"));
                 let ask_class = nonrec_default
                     || matches!(ce_mode.as_deref(), Some("on" | "1" | "true" | "count" | "declining"));
@@ -4775,6 +4796,14 @@ impl<'a> Run<'a, '_> {
                 }
             }
         }
+        let profiling = super::profile::on();
+        let cpu_at = if profiling {
+            let (u, s) = crate::code_rule_dsl::prof::thread_usage();
+            u + s
+        } else {
+            0.0
+        };
+        let mut profile_specds: Vec<(Vec<(RuleKey, Vec<Step>)>, Vec<(RuleKey, usize, Vec<Step>)>, Vec<RuleKey>)> = Vec::new();
         let mut ended_rels: HashSet<String> = HashSet::new();
         let mut specs = Vec::with_capacity(cone.strata.len());
         let mut ran_keys: Vec<PlanKey> = Vec::new();
@@ -4785,6 +4814,9 @@ impl<'a> Run<'a, '_> {
                     Specced::Made(specd) => {
                         ran_keys.extend(specd.keys.into_iter().flatten());
                         ran_keys.extend(specd.whole_lines.keys.into_values());
+                        if profiling {
+                            profile_specds.push((specd.orders, specd.probes, specd.seeds));
+                        }
                         specs.push(specd.spec);
                     }
                     Specced::Ended(ran) => {
@@ -4835,6 +4867,15 @@ impl<'a> Run<'a, '_> {
         match prep.run(self) {
             Ok(rerail_exec::Ran::Done) => {
                 spec_plans.commit();
+                if profiling {
+                    let (u, s) = crate::code_rule_dsl::prof::thread_usage();
+                    let total_cpu = (u + s - cpu_at).max(0.0);
+                    let total_lines: usize = profile_specds.iter().map(|(o, p, _)| o.len() + p.len()).sum();
+                    let per_line_cpu = if total_lines > 0 { total_cpu / (total_lines as f64) } else { 0.0 };
+                    for (orders, probes, seeds) in &profile_specds {
+                        self.record_class_profile(orders, probes, seeds, per_line_cpu);
+                    }
+                }
                 for key in ran_keys {
                     Model::ran(key, 1.0);
                 }
@@ -4900,6 +4941,13 @@ impl<'a> Run<'a, '_> {
                 if matches!(res, Native::Ran | Native::Asking(..))
                     && let Some(specd) = this.specd.take()
                 {
+                    if specd.profiling && matches!(res, Native::Ran) {
+                        let (u, s) = crate::code_rule_dsl::prof::thread_usage();
+                        let cpu = (u + s - specd.cpu_at).max(0.0);
+                        let nlines = specd.orders.len() + specd.probes.len();
+                        let per_line_cpu = if nlines > 0 { cpu / (nlines as f64) } else { 0.0 };
+                        this.record_class_profile(&specd.orders, &specd.probes, &specd.seeds, per_line_cpu);
+                    }
                     for key in specd.keys.into_iter().flatten() {
                         Model::ran(key, 1.0);
                     }
@@ -4919,6 +4967,39 @@ impl<'a> Run<'a, '_> {
             out = Ok(res);
         }
         out
+    }
+
+    /// Records native join profile lines (`heads.tsv` and `native.tsv`) for strata executed via `class_exec` when
+    /// profiling is enabled.
+    fn record_class_profile(
+        &self,
+        orders: &[(RuleKey, Vec<Step>)],
+        probes: &[(RuleKey, usize, Vec<Step>)],
+        seeds: &[RuleKey],
+        per_line_cpu: f64,
+    ) {
+        let vs = &self.versions;
+        let line_bodies: Vec<Body<'_>> = orders
+            .iter()
+            .map(|(r, _)| vs.at(*r))
+            .chain(probes.iter().map(|(r, _, _)| vs.at(*r)))
+            .collect();
+        let kinds = seeds
+            .iter()
+            .map(|&r| format!("seed {}", vs.at(r).head_text()))
+            .chain(probes.iter().map(|&(r, ai, _)| format!("join {} (delta at {ai})", vs.at(r).head_text())));
+        for ((o, b), kind) in orders
+            .iter()
+            .map(|(_, o)| o)
+            .chain(probes.iter().map(|p| &p.2))
+            .zip(&line_bodies)
+            .zip(kinds)
+        {
+            let head_rel = b.rel(b.head());
+            let rows = super::native::component::held(self.db, head_rel).map_or(0, |h| h.rows() as u64);
+            let steps = [(0, rows)];
+            super::profile::native(format!("{kind}: {}", shown(Order::new(b, o)).join(" , ")), &steps, per_line_cpu, &[]);
+        }
     }
 
     /// Resumes a stratum that waited (on its device wave, after the wave ran; on its requests, once answered): its
@@ -8625,7 +8706,7 @@ fn plan_views(f: Fields<'_>, vs: &body::Versions, model: &mut Model, rules_by: &
         let gated = f.gates().iter().any(|g| {
             f.text(g.key) == rel || g.rel.is_some_and(|r| f.rel_name(r) == rel) || g.src.is_some_and(|s| f.text(s) == rel) || g.quiet.iter().chain(&g.deps).any(|&r| f.rel_name(r) == rel)
         });
-        if f.lattice(rel) || f.facts(rel).is_some() || gated {
+        if f.lattice(rel) || f.facts(rel).is_some() || gated || f.native(rel).is_some() {
             continue;
         }
         let b = vs.at(*rule);
@@ -9739,7 +9820,79 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                     pending_cone_strata.remove(&m);
                     outcome.native.insert(m_key);
                 } else {
-                    return Err(Error::Plan(format!("cone fallback stratum {m_key} declined native execution")));
+                    let m_scc = &sccs[m];
+                    let m_why = format!("the native engine declined: {}", run.why_not.take().unwrap_or_else(|| "no reason given".into()));
+                    if m_scc.iter().any(|g| f0.gate(g)) {
+                        return Err(Error::Plan(format!("gated negations in {m_scc:?} need native steps for every rule")));
+                    }
+                    if m_scc.iter().any(|r| f0.request(r)) && m_scc.iter().any(|r| f0.produced(r)) {
+                        return Err(Error::Plan(format!("requests in {m_scc:?} are answered only inside the native fixpoint: {m_why}")));
+                    }
+                    super::profile::strict_declined(&m_key, &m_why, run.why_class.as_deref());
+                    let m_read: Vec<String> = m_rules.iter().flat_map(|&r| reads_of(&run.versions, r).map(str::to_owned).collect::<Vec<_>>()).collect();
+                    run.materialize(&m_read)?;
+                    let m_read: Vec<String> = m_rules.iter().flat_map(|&r| reads_of(&run.versions, r).map(str::to_owned).collect::<Vec<_>>()).chain(m_scc.iter().map(str::to_owned)).collect();
+                    run.ensure(&m_read)?;
+                    run.materialize(&m_read)?;
+                    if let [rel] = m_scc.iter().collect::<Vec<_>>().as_slice()
+                        && let Some(native_op) = f0.native(rel)
+                    {
+                        run.native_relation(rel, native_op)?;
+                        run.refresh(rel, false)?;
+                        for c in 0..f0.width(rel) {
+                            let d = run.count(&format!("SELECT count(DISTINCT c{c}) FROM {}", crate::code_rule_dsl::logic::sql::ident(rel)))?;
+                            run.model.ndv.insert((*rel, c), if d == 0 { 1.0 } else { d as f64 });
+                        }
+                    } else {
+                        let mut wanted = BTreeSet::new();
+                        let vs = Arc::clone(&run.versions);
+                        let bodies: Vec<Body<'_>> = m_rules.iter().map(|&r| vs.at(r)).collect();
+                        run.model.wants(bodies.iter().map(|b| (b, None)), &mut wanted);
+                        run.model.make_statistics(f0, &wanted)?;
+                        let mut planned = Vec::new();
+                        for (&rule, b) in m_rules.iter().zip(&bodies) {
+                            run.model.late(f0, b, None, false)?;
+                            let ((order, work, _), _) = run.model.plan_rule_reused(f0, b, None)?;
+                            run.ensure_indexes(Order::new(b, &order))?;
+                            outcome.chosen.push(Chosen {
+                                rule: rule.number().expect("a rule of the program"),
+                                steps: order.iter().map(|s| (s.at, s.mode)).collect(),
+                                head: b.show_head(),
+                                anchor: order.first().map_or_else(|| "scalar".into(), |s| b.show(s.at)),
+                                walks: order.iter().filter_map(|s| s.mode.map(|m| (b.show(s.at), m.name()))).collect(),
+                                work: work.round_ties_even() as i64,
+                            });
+                            planned.push((rule, order));
+                        }
+                        if !m_scc.iter().all(|r| run.views.contains(r)) {
+                            let recursive = m_scc.len() > 1
+                                || planned.iter().zip(&bodies).any(|((_, o), b)| Order::new(b, o).lits().any(|l| matches!(l, Lit::Atom(a) if !a.neg() && m_scc.contains(b.rel(a)))));
+                            let mut ran_native = false;
+                            if recursive {
+                                for r in m_scc {
+                                    db.execute(&format!("CREATE TEMP TABLE delta_{r} AS SELECT * FROM {} WHERE 0", crate::code_rule_dsl::logic::sql::ident(r)), [])?;
+                                }
+                                if (native.contains("fixpoint") && run.native_fixpoint(m_scc, m_rules)?) || (native.contains("setfix") && run.native_set_fixpoint(m_scc, m_rules)?) {
+                                    ran_native = true;
+                                    outcome.native.insert(m_key.clone());
+                                }
+                            }
+                            if !ran_native {
+                                let n = sql_kernel::component(&mut run, m_scc, &planned, recursive)?;
+                                if recursive {
+                                    outcome.iterations.insert(m_key.clone(), n as usize);
+                                }
+                            }
+                            for r in m_scc {
+                                run.refresh(r, false)?;
+                                for c in 0..f0.width(r) {
+                                    let d = run.count(&format!("SELECT count(DISTINCT c{c}) FROM {}", crate::code_rule_dsl::logic::sql::ident(r)))?;
+                                    run.model.ndv.insert((r, c), if d == 0 { 1.0 } else { d as f64 });
+                                }
+                            }
+                        }
+                    }
+                    pending_cone_strata.remove(&m);
                 }
             }
             pending_cone_strata.remove(&at);

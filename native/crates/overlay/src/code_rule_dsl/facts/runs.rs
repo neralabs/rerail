@@ -175,8 +175,8 @@ impl Run {
         }
         for r in 1..rows {
             let mut ordered = std::cmp::Ordering::Equal;
-            for c in 0..key {
-                ordered = columns[c][r - 1].cmp(&columns[c][r]);
+            for col in columns.iter().take(key) {
+                ordered = col[r - 1].cmp(&col[r]);
                 if ordered != std::cmp::Ordering::Equal {
                     break;
                 }

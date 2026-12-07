@@ -623,9 +623,15 @@ impl DeviceForest {
         // Every column at the same stride (the widest column's words), so a node finds its column without a load.
         let stride = rows.columns.iter().map(|c| c.storage.data().len()).max().unwrap_or(0) + 1;
         let words = stride * rows.columns.len() + 1;
-        // Release any pending armed prediction before growing device buffers (avoids CUDA's global stream sync
-        // during allocation deadlocking against `cuStreamWaitValue64` on `shared.waiting`).
-        if scratch.data.as_ref().is_none_or(|(_, cap)| *cap < words)
+        // Release any pending armed prediction before growing device buffers or lazily loading an uncached kernel
+        // (avoids CUDA's context-wide sync during allocation / lazy module loading deadlocking against
+        // `cuStreamWaitValue64` on `shared.waiting`).
+        let items = rows.num_rows * self.num_forests as usize;
+        let (lanes, _) = predict_shape(items, self.max_trees as usize);
+        let kernel_name = if lanes == 1 || rerail_gpu::vec::on(&shared.device) { "predictForest1LaneKernel" } else { "predictForestKernel" };
+        if (scratch.data.as_ref().is_none_or(|(_, cap)| *cap < words)
+            || scratch.out.as_ref().is_none_or(|(_, cap)| *cap < items * 2)
+            || !crate::randomforest_kernels_metal::kernel_cached(kernel_name))
             && let Some(a) = scratch.armed.take()
         {
             let _ = Self::fire(&scratch, &a);
@@ -1076,6 +1082,12 @@ impl DeviceForest {
         fused: bool,
     ) -> Result<(Vec<[f32; 2]>, f64), String> {
         use ComputeKernelArgument::{Buffer as B, Int};
+        // Release any pending armed prediction before allocating scratch buffers or lazily loading kernels
+        // (`rowBucketsKernel` / `predictValuesForest*Kernel`): CUDA allocations and lazy module loading
+        // synchronize the context and deadlock against `cuStreamWaitValue64` on `shared.waiting`.
+        if let Some(a) = scratch.armed.take() {
+            let _ = Self::fire(scratch, &a);
+        }
         let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
         let device = &shared.device;
         let stride = words.iter().copied().max().unwrap_or(0) + 1;
@@ -1615,6 +1627,10 @@ impl DeviceForest {
     #[allow(clippy::too_many_arguments)]
     fn arm(&self, scratch: &mut Scratch, b: &DeviceBucketizer, rows: usize, categorical: Vec<bool>, tables: usize, identity: bool, bufs: Option<ArmedBuffers>) -> Result<Armed, String> {
         use ComputeKernelArgument::{Buffer as B, Int};
+        // Never leave a prior armed wait pending across buffer allocation / kernel loading / re-arming.
+        if let Some(a) = scratch.armed.take() {
+            let _ = Self::fire(scratch, &a);
+        }
         let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
         let device = &shared.device;
         let ncat = categorical.iter().filter(|&&c| c).count();

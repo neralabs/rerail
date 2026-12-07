@@ -146,7 +146,7 @@ fn the_aux_indexes_ukl_reads_are_its_rust_reads() {
     let tape = super::c_tape(&src).unwrap();
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
     let k = super::vector::vectorize(&p, p.kernel("t_aux_index").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
-    let view = rerail_tape_format::f16::placement(t16.extent()).unwrap().view(&lang, 0).unwrap();
+    let view = rerail_tape_format::f16::view_in_place(t16.extent(), &lang).unwrap();
     // SAFETY: the view is plain u32s (`repr(C)`).
     let view_words = unsafe { std::slice::from_raw_parts(std::ptr::from_ref(&view).cast::<u8>(), size_of_val(&view)) };
     let (tb, vb, sb) = (padded(t16.extent()), padded(view_words), padded(&d.source));

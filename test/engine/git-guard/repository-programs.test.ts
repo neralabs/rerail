@@ -779,7 +779,8 @@ async function paddedGit(root: string, bytes: number): Promise<string> {
   const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   const bin = join(root, "bin");
   await mkdir(bin);
-  const padding = `'${real}' "$@" && printf 'local\\000rerail.padding\\n' && head -c ${bytes} /dev/zero | tr '\\000' a && printf '\\000'; exit $?`;
+  const writePadding = `'${process.execPath}' -e 'const fs=require("node:fs");const b=Buffer.alloc(1048576,97);let n=${bytes};while(n>0){const k=Math.min(n,b.length);const s=k===b.length?b:b.subarray(0,k);let o=0;while(o<s.length)o+=fs.writeSync(1,s,o,s.length-o);n-=k;}'`;
+  const padding = `'${real}' "$@" && printf 'local\\000rerail.padding\\n' && ${writePadding} && printf '\\000'; exit $?`;
   const program = ["#!/bin/sh", "for argument in \"$@\"; do", `  case "$argument" in --show-scope) ${padding};; esac`, "done", `exec '${real}' "$@"`];
   await writeFile(join(bin, "git"), `${program.join("\n")}\n`);
   chmodSync(join(bin, "git"), 0o755);

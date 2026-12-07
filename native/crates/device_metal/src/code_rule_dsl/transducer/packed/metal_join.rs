@@ -1823,7 +1823,7 @@ impl Words {
         let hw = if held_keys == 0 { 0 } else { crate::code_rule_dsl::logic::bloom::kept_words_for(held_keys >> sample) };
         let len = ST_HF + 2 * hw;
         let w = Words { held: std::sync::Arc::new(Held::new(4 * len)?), at: 0, len };
-        for i in 0..ST_REG {
+        for i in 0..ST_HF {
             w.set(i, 0);
         }
         w.set(ST_HASHED, u32::from(hashed));

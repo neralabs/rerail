@@ -357,9 +357,8 @@ fn a_split_at_the_last_dot_runs_by_its_class_in_each_form_of_its_parts() {
         ("made", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\nhead v1 v2"), "ss", true),
         ("compared", format!("cat v0 x:{} v2\ntest contains v2 x:{dot} 0\nhead v0 v2", hex("m3")), "ss", true),
         ("one unread", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\nhead v0 v1"), "ss", true),
-        // A part read by a later function (`py_qlast`'s `@rr_strlen(m)`): bound by the split; `Kind::Func` has no CPU
-        // class since d56d445326 (`class_code_calls_nothing_of_setfix`), so it walks, counted unfit.
-        ("read by a function", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\nfunc rr_strlen v3 v1\nlt v3 i:3\nhead v1 v2"), "ss", false),
+        // A part read by a later function (`py_qlast`'s `@rr_strlen(m)`): bound by the split; runs by class via `Part::Func`.
+        ("read by a function", format!("cat v0 v1 v2\ntest contains v2 x:{dot} 0\nfunc rr_strlen v3 v1\nlt v3 i:3\nhead v1 v2"), "ss", true),
     ];
     for (what, rest, cols, runs_by_class) in forms {
         let ran = |mode: class_site::Mode| {

@@ -843,15 +843,19 @@ UKL_INLINE uint32_t ch_bound(CBlk ch, uint32_t o, uint32_t upto, int64_t name) {
 // `CH_KEPT_REL`, `CH_KEPT_DER`). Its steps' count.
 UKL_LARGE uint32_t ch_keep(Kf k, CBlk ch, Pv v, Blk b, uint32_t kat) {
     uint32_t n = 0u;
-    if (v.part == CH_PART_BODY && ch_ar(ch, v.r, CH_AR_TMASK) != 0u) {
+    if (v.part == CH_PART_BODY && ch_ar(ch, v.r, CH_AR_TMASK) != 0u && v.form != CH_FORM_K) {
         U32(b, kat) = CH_SX_C;
         n = 1u;
     }
-    for (uint32_t id = ch_next_step(k, v.m, v.rule, true, 0, 0); id != NONE; id = ch_next_step(k, v.m, v.rule, false, ch_sk(k, id), ch_sj(k, id))) {
-        if (!ch_in_part(k, ch, v.part, v.r, id)) continue;
-        if (n < CH_MAX_STEPS) {
-            U32(b, kat + 4u * n) = id;
-            n++;
+    if (v.form != CH_FORM_COUNT) {
+        uint32_t rank = v.part == CH_PART_BODY ? ch_ar(ch, v.r, CH_AR_RANK) : 0u;
+        int64_t cmpj = (int64_t)((rank & CH_RK_STEP_MASK) >> CH_RK_STEP_SHIFT);
+        for (uint32_t id = ch_next_step(k, v.m, v.rule, true, 0, 0); id != NONE; id = ch_next_step(k, v.m, v.rule, false, ch_sk(k, id), ch_sj(k, id))) {
+            if (!ch_in_part(k, ch, v.part, v.r, id) || (v.form == CH_FORM_K && ch_sj(k, id) == cmpj)) continue;
+            if (n < CH_MAX_STEPS) {
+                U32(b, kat + 4u * n) = id;
+                n++;
+            }
         }
     }
     uint32_t nk = n < CH_MAX_STEPS ? n : CH_MAX_STEPS, at = 0u;
@@ -1617,15 +1621,16 @@ DELTA_LANES(chains_place)
     Kf k = ch_kf(t, PARAMS(ChainsP));
     Blk ch = SLOT(CH_SLOT_BLOCK);
     uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, first = U32(ch, at), n = U32(ch, at + 4u), dir = U32(ch, CH_DIR_AT);
-    uint32_t kat = NONE, kept_part = NONE, kept_r = NONE;
+    uint32_t kat = NONE, kept_part = NONE, kept_r = NONE, kept_form = NONE;
     if (n > 0u && ch_rule_row(k, i) != NONE) kat = ch_kept_at(U32(ch, CH_END_AT), i);
     for (uint32_t x = 0u; x < n; x++) {
         if (kat != NONE) {
             Pv v;
-            if (ch_pv_of(k, (CBlk)ch, i, x, &v) && (v.part != kept_part || v.r != kept_r)) {
+            if (ch_pv_of(k, (CBlk)ch, i, x, &v) && (v.part != kept_part || v.r != kept_r || v.form != kept_form)) {
                 ch_keep(k, (CBlk)ch, v, ch, kat);
                 kept_part = v.part;
                 kept_r = v.r;
+                kept_form = v.form;
             }
         }
         uint32_t why = ch_lower(k, ch, i, x, U32(ch, dir + 4u * (first + x)), (CBlk)ch, 0u, kat, false);

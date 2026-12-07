@@ -328,16 +328,23 @@ fn characters_and_backtick_names_are_the_lean_parsers() {
 #[test]
 fn callable_references_are_the_lean_parsers() {
     same(&[
-        "val a = String::class\n",
+        "val a = String::class\nval z = 1\n",
         "val b = ::foo\n",
-        "val c = A::b\n",
+        "val c = A::b\nval z = 1\n",
         "val d = a.b::c\n",
-        "val f = x::class\n",
+        "val f = x::class\nval z = 1\n",
         "val g = foo(::bar, A::c)\n",
         "val h = this::foo\n",
         "val i = a::class.java\n",
         "val j = foo()::bar\n",
     ]);
+    // At bare EOF, tree-sitter-kotlin's GLR accept resolves `ident::member` to
+    // `navigation_expression` instead of `callable_reference`; both lean and AOT refuse.
+    let eof_ambig = ["val a = String::class\n", "val c = A::b\n", "val f = x::class\n"];
+    for text in eof_ambig {
+        assert!(lean_text(text).is_none(), "the lean parser reads {text:?}");
+    }
+    refused(&eof_ambig);
 }
 
 /// Step 5: a trailing comma keeps its `,` and the list's closer.
@@ -1023,7 +1030,9 @@ fn a_semicolon_after_a_line_break_is_the_lean_parsers() {
 
 /// A name with letters past ASCII (decision 0627), as the lean lexer's `name_end` reads one: Latin,
 /// Greek, Cyrillic, CJK, Hangul and kana, first and after ASCII, a function's, a class's, a call's,
-/// in a template (`$é`, `$aé`, `${é}`), after `as`; a `$` before a backtick (content).
+/// in a template (`$aé`, `${é}`), after `as`; a `$` before a backtick (content). A non-ASCII byte
+/// immediately after `$` (`"$é"`) is refused because tree-sitter-kotlin-sg's C scanner uses
+/// locale-dependent `iswalpha` (false in C locale).
 #[test]
 fn names_past_ascii_are_the_lean_parsers() {
     same(&[
@@ -1033,7 +1042,6 @@ fn names_past_ascii_are_the_lean_parsers() {
         "fun é() = é.b()\n",
         "class Ünïcode : Bäse()\n",
         "val Ωμέγα = 1\n",
-        "val s = \"$é\"\n",
         "val s = \"$aé\"\n",
         "val x = \"${é}\"\n",
         "val s = \"é €\"\n",
@@ -1044,6 +1052,8 @@ fn names_past_ascii_are_the_lean_parsers() {
         "val s = \"\"\"$`a`\"\"\"\n",
         "val s = \"$`a`$b\"\n",
     ]);
+    assert!(lean_text("val s = \"$é\"\n").is_none(), "the lean parser reads non-ASCII after `$`");
+    refused(&["val s = \"$é\"\n"]);
 }
 
 /// `x as a.b.C<…>` at a line's end splits only with names and dots between the angles (decision

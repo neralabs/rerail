@@ -429,38 +429,37 @@ fn resolve_held_rel(rel: &HeldRel) -> Option<BoundInput> {
     }
     if let Some(view) = &rel.view {
         // Path 1: block-backed whole view (e.g. `LayerSource`, materialized `FactRows`), zero-copy.
-        if view.whole() && rel.ndead == 0 {
-            if let Some(ib) = view.src.in_block_whole().filter(|b| b.dead == 0) {
-                let col_map: Vec<usize> = view.cols.iter().copied().collect();
-                let is_id = col_map.len() == rel.k && col_map.iter().enumerate().all(|(i, &c)| i == c);
-                return Some(BoundInput::Block {
-                    ib,
-                    index: None,
-                    gpu_build: None,
-                    col_map: (!is_id).then_some(col_map),
-                    eqs: view.eqs.clone(),
-                });
-            }
+        if view.whole()
+            && rel.ndead == 0
+            && let Some(ib) = view.src.in_block_whole().filter(|b| b.dead == 0)
+        {
+            let col_map: Vec<usize> = view.cols.iter().copied().collect();
+            let is_id = col_map.len() == rel.k && col_map.iter().enumerate().all(|(i, &c)| i == c);
+            return Some(BoundInput::Block {
+                ib,
+                index: None,
+                gpu_build: None,
+                col_map: (!is_id).then_some(col_map),
+                eqs: view.eqs.clone(),
+            });
         }
         // Path 2: device-resident syntax view (`node`, `child`, `field`, `loc_*`, `unit`) read in place via `ViewBinds`.
         #[cfg(all(feature = "device", not(target_family = "wasm")))]
-        if rel.ndead == 0 {
-            if let Some(dv) = view.src.device_view() {
-                if let Some(dir) = dv.in_place.dir_ref() {
-                    // Whole views and eq-filtered views can both be evaluated directly in place on GPU!
-                    if view.whole() || !view.eqs.is_empty() {
-                        return Some(BoundInput::View {
-                            dir,
-                            kind: dv.in_place.kind,
-                            rows: dv.rows as u32,
-                            in_place: dv.in_place,
-                            kind_table: view.src.kind_table(),
-                            col_map: view.cols.iter().copied().collect(),
-                            eqs: view.eqs.clone(),
-                        });
-                    }
-                }
-            }
+        if rel.ndead == 0
+            && let Some(dv) = view.src.device_view()
+            && let Some(dir) = dv.in_place.dir_ref()
+            && (view.whole() || !view.eqs.is_empty())
+        {
+            // Whole views and eq-filtered views can both be evaluated directly in place on GPU!
+            return Some(BoundInput::View {
+                dir,
+                kind: dv.in_place.kind,
+                rows: dv.rows as u32,
+                in_place: dv.in_place,
+                kind_table: view.src.kind_table(),
+                col_map: view.cols.iter().copied().collect(),
+                eqs: view.eqs.clone(),
+            });
         }
         return None;
     }
@@ -627,6 +626,7 @@ fn remap_col(c: usize, col_map: Option<&[usize]>) -> usize {
     col_map.map_or(c, |m| m[c])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_scan_part(
     rel_off: u64,
     lo: u32,
@@ -1135,11 +1135,13 @@ fn commit_gpu_indexes(prep: &mut PreparedGpuPipeline) {
     }
 }
 
+type GpuConeWaveItem<'a> = (&'a ConePlan, usize, &'a [Arc<HeldRel>], &'a PreparedGpuPipeline, ScanWindow);
+
 /// Wave command-buffer batcher (A4): encodes multiple independent prepared GPU pipelines into ONE shared GPU `Pass`
 /// (`Launch::encode` -> single `pass.commit_wait()` -> `Launch::after`), amortizing Metal's ~200 µs wall / ~85 µs host
 /// CPU submission cost across all pipelines in the wave.
 pub struct GpuConeWave<'a> {
-    items: Vec<(&'a ConePlan, usize, &'a [Arc<HeldRel>], &'a PreparedGpuPipeline, ScanWindow)>,
+    items: Vec<GpuConeWaveItem<'a>>,
 }
 
 impl<'a> Default for GpuConeWave<'a> {
@@ -1388,10 +1390,11 @@ pub fn run_cone_recursive_gpu<R: RunAt + ?Sized>(
         }
     };
 
+    type RecRuleBuild = (Vec<ClassPart>, Vec<usize>, Vec<Option<usize>>, usize);
     let build_rec_rule = |pi: usize,
                           chain: &[&'static str],
                           maps_fn: &mut dyn FnMut(usize, &[u32], bool) -> usize|
-     -> anyhow::Result<Option<(Vec<ClassPart>, Vec<usize>, Vec<Option<usize>>, usize)>> {
+     -> anyhow::Result<Option<RecRuleBuild>> {
         let p = &plan.pipelines[pi];
         let SinkPlan::Head { head, out: terms, .. } = &p.sink else { return Ok(None) };
         let lh = head_pos[*head];
@@ -1606,11 +1609,11 @@ pub fn run_cone_recursive_gpu<R: RunAt + ?Sized>(
     }
     let mut merged_rows = 0u32;
     for (h, info) in plan.heads.iter().enumerate() {
-        if info.role == HeadRole::Exit {
-            if let Some(held) = merged.take_exit(h) {
-                merged_rows += held.n as u32;
-                at.publish_exit(h, held)?;
-            }
+        if info.role == HeadRole::Exit
+            && let Some(held) = merged.take_exit(h)
+        {
+            merged_rows += held.n as u32;
+            at.publish_exit(h, held)?;
         }
     }
     let wall_ns = t0.elapsed().as_nanos() as u64;
@@ -1646,10 +1649,10 @@ pub fn run_cone_gpu<R: RunAt + ?Sized>(
     at: &mut R,
     jit: &dyn JitRegistry,
 ) -> anyhow::Result<GpuExecutionReport> {
-    if matches!(plan.stages.as_slice(), [ConeStage::Recursive { .. }]) {
-        if let Some(rep) = run_cone_recursive_gpu(plan, at)? {
-            return Ok(rep);
-        }
+    if matches!(plan.stages.as_slice(), [ConeStage::Recursive { .. }])
+        && let Some(rep) = run_cone_recursive_gpu(plan, at)?
+    {
+        return Ok(rep);
     }
     run_cone_hybrid(plan, at, jit, 1.0)
 }
@@ -1895,7 +1898,7 @@ fn run_cone_wave_ukl_gated<R: RunAt + ?Sized>(
 }
 
 /// Executes a single-stage recursive SCC cone (`ConeStage::Recursive { heads, seeds, steps }`) via general `ukl_cone`
-/// + `UklConeWave` (1 GPU command buffer for all seeds + 1 GPU command buffer per semi-naive `HeadDelta` fixpoint
+/// and `UklConeWave` (1 GPU command buffer for all seeds + 1 GPU command buffer per semi-naive `HeadDelta` fixpoint
 /// round over shared `LocalRel` blocks & `LocalOrderBlock`s!). Supports `InSet`, int-arith `Func`, `TapeAxis`,
 /// `AstMatch`, and fused `Streamed` pipelines inside recursive fixpoints!
 pub fn run_cone_recursive_ukl<R: RunAt + ?Sized>(
@@ -2293,6 +2296,7 @@ fn run_multi_root_wave<R: RunAt + ?Sized>(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
     plan: &ConePlan,
     at: &mut R,
@@ -2620,10 +2624,10 @@ fn run_cone_hybrid_inner<R: RunAt + ?Sized>(
 
     let (gpu_out, cpu_locals_opt) = if effective_target == PLACEMENT_GPU {
         let g = backend.run(plan, root_pi, &inputs, ScanWindow { lo: 0, hi: total_rows })?;
-        if g.is_some() {
-            if let GpuBackendPlan::Built(ref mut prep) = backend {
-                commit_gpu_indexes(prep);
-            }
+        if g.is_some()
+            && let GpuBackendPlan::Built(ref mut prep) = backend
+        {
+            commit_gpu_indexes(prep);
         }
         (g, None)
     } else {

@@ -3324,9 +3324,9 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
     if (l >= p.n) return;
     uint64_t d = p.d;
     uint32_t n = p.n, nf = p.nf;
-    // The whole view, its 34 words (`TapeView`, `cells` its last): a shorter copy read `cells` past its end.
+    // The whole view, its 35 words (`TapeView`, `tape_len` its last): a shorter copy read past its end.
     uint32_t v[35];
-    for (uint32_t q = 0u; q < 34u; q++) v[q] = tv[q];
+    for (uint32_t q = 0u; q < 35u; q++) v[q] = tv[q];
     int64_t r = 0;
     // The lines by their buffer's base and their offset in it (none: a buffer of their own).
     if (k < 5u) r = (int64_t)clif_view_node(b, d, tt, v, zc, ll, 0u, cd, l, k);
@@ -3338,7 +3338,7 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
 }
 "#;
     // The kernel copies the view's words whole: as many as `TapeView` has.
-    assert_eq!(std::mem::size_of::<TapeView>(), 34 * 4, "the probe kernel's copy of the view is its words");
+    assert_eq!(std::mem::size_of::<TapeView>(), 35 * 4, "the probe kernel's copy of the view is its words");
     let jit = rerail_clif::jit::Reads::new();
     // SAFETY: `view_node`'s signature: the entry, the tape's base, its view, its 16z cache, the lines' base, the codes'
     // directory, a local, a column.

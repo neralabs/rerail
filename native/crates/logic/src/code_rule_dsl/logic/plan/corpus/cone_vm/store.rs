@@ -23,7 +23,7 @@ impl DynMatcher {
     pub fn new(op: &str, pat: &str, inner: std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>) -> Self {
         let req_prefix = if op == "glob" && !pat.contains(crate::code_rule_dsl::logic::strings::SET_SEP) {
             let end = pat
-                .find(|c: char| matches!(c, '*' | '?' | '[' | '{' | '\\'))
+                .find(['*', '?', '[', '{', '\\'])
                 .unwrap_or(pat.len());
             pat[..end].to_owned()
         } else {
@@ -302,7 +302,7 @@ fn row_cols_eq(rows: &[i64], width: usize, cols: &[u8], a: u32, b: u32) -> bool 
 
 impl PackedKeyIndex {
     pub fn build(cols: &[u8], rows: &[i64], width: usize) -> Self {
-        let nrows = if width == 0 { 0 } else { rows.len() / width };
+        let nrows = rows.len().checked_div(width).unwrap_or(0);
         if nrows == 0 {
             return PackedKeyIndex {
                 row_ids: Vec::new(),
@@ -400,7 +400,7 @@ impl NodeColIndex {
 
     /// Rebuilds the CSR index in place, reusing `offsets`, `cursor`, and `row_ids` across documents.
     pub fn rebuild_into(&mut self, col: u8, doc_nodes: usize, rows: &[i64], width: usize) -> bool {
-        let nrows = if width == 0 { 0 } else { rows.len() / width };
+        let nrows = rows.len().checked_div(width).unwrap_or(0);
         let c = col as usize;
         self.offsets.clear();
         self.offsets.resize(doc_nodes + 1, 0);
@@ -474,13 +474,13 @@ impl KeyIndex {
     }
 
     pub fn new_packed(cols: Vec<u8>, rows: &[i64], width: usize) -> Self {
-        let nrows = if width == 0 { 0 } else { rows.len() / width };
+        let nrows = rows.len().checked_div(width).unwrap_or(0);
         let packed = PackedKeyIndex::build(&cols, rows, width);
         KeyIndex { cols, data: KeyIndexData::Packed(packed), upto: nrows }
     }
 
     pub fn new_node_col(col: u8, doc_nodes: usize, rows: &[i64], width: usize) -> Self {
-        let nrows = if width == 0 { 0 } else { rows.len() / width };
+        let nrows = rows.len().checked_div(width).unwrap_or(0);
         if let Some(nc) = NodeColIndex::build(col, doc_nodes, rows, width) {
             return KeyIndex { cols: vec![col], data: KeyIndexData::NodeCol(nc), upto: nrows };
         }
@@ -494,7 +494,7 @@ impl KeyIndex {
     }
 
     pub fn extend_for_doc(&mut self, rows: &[i64], width: usize, doc_nodes: usize) {
-        let nrows = if width == 0 { 0 } else { rows.len() / width };
+        let nrows = rows.len().checked_div(width).unwrap_or(0);
         if self.upto >= nrows {
             return;
         }
@@ -1007,7 +1007,7 @@ impl RelStore {
     pub fn contains_2(&self, a: i64, b: i64) -> bool {
         if self.kind == StoreKind::NodeIndexed {
             if !self.head_indexed {
-                return self.rows.chunks_exact(2).any(|r| r[0] == a && r[1] == b);
+                return self.rows.as_chunks::<2>().0.iter().any(|r| r[0] == a && r[1] == b);
             }
             if self.node_overflow {
                 let mut h = FxBuildHasher.build_hasher();
@@ -1046,7 +1046,7 @@ impl RelStore {
                     if self.head_by_node.len() >= self.doc_nodes && self.rows.is_empty() {
                         self.head_indexed = true;
                     } else if self.rows.len() < SMALL_NODE_LIMIT * 2 {
-                        if self.rows.chunks_exact(2).any(|r| r[0] == a && r[1] == b) {
+                        if self.rows.as_chunks::<2>().0.iter().any(|r| r[0] == a && r[1] == b) {
                             return false;
                         }
                         self.rows.push(a);
@@ -1096,7 +1096,7 @@ impl RelStore {
                     if self.head_by_node.len() >= self.doc_nodes && self.rows.is_empty() {
                         self.head_indexed = true;
                     } else if self.rows.len() < SMALL_NODE_LIMIT * 3 {
-                        if self.rows.chunks_exact(3).any(|r| r[0] == a && r[1] == b && r[2] == c) {
+                        if self.rows.as_chunks::<3>().0.iter().any(|r| r[0] == a && r[1] == b && r[2] == c) {
                             return false;
                         }
                         self.rows.push(a);

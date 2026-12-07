@@ -2718,8 +2718,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     return self.store(a, &p, v);
                 }
                 let l = self.lvalue(a)?;
-                if matches!(l.ty, T::Narrow { .. }) {
-                    // A narrow local wraps at its width.
+                if matches!(l.ty, T::Narrow { .. }) || l.ty.wide() {
+                    // A narrow local wraps at its width; a 64-bit local is a `vec2u`, which WGSL cannot `++`/`--`.
                     let v = self.binary(&op[..1], l.clone(), E::new("1", T::Abstract, Form::Primary))?;
                     return Ok(vec![format!("{} = {}", l.s, convert(&v, &l.ty).s)]);
                 }

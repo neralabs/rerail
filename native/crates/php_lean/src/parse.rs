@@ -862,7 +862,7 @@ impl<'a> P<'a> {
         }
         if self.peek() == T::CloseTag {
             self.leaf(K::PhpEndTag, f::NONE, C_NONE)?;
-            if self.peek() != T::Eof || self.last_end as usize != self.src.len() {
+            if self.peek() != T::Eof {
                 return self.refuse();
             }
         }

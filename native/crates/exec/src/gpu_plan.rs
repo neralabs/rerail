@@ -216,9 +216,9 @@ impl PlanBlock {
         gpu_fraction: f32,
     ) -> Self {
         let n_atoms = atoms.len().min(GPU_PLAN_MAX_ATOMS);
-        let rels_bytes = rels.len() * core::mem::size_of::<RelPlanStats>();
+        let rels_bytes = core::mem::size_of_val(rels);
         let atoms_bytes = n_atoms * core::mem::size_of::<JoinAtomDesc>();
-        let ops_bytes = ops.len() * core::mem::size_of::<PlanOpDesc>();
+        let ops_bytes = core::mem::size_of_val(ops);
         let res_bytes = core::mem::size_of::<GpuPlanResult>();
         let need = 256 + rels_bytes + atoms_bytes + ops_bytes + res_bytes + 128;
         let block = Block::anon(block_kind::SCRATCH, need);
@@ -363,7 +363,7 @@ pub fn price_atom_step(
     for c in 0..arity.min(4) {
         if ((eff_bound >> c) & 1) != 0 {
             let ndv = rel.ndv[c].max(1).min(card);
-            let col_fan = (card + ndv - 1) / ndv;
+            let col_fan = card.div_ceil(ndv);
             if best_c == 0xFFFF || col_fan < fan {
                 if best_c != 0xFFFF {
                     let prev_ndv = rel.ndv[best_c as usize].max(1).min(card);
@@ -441,6 +441,7 @@ pub fn price_atom_step(
 ///    falling back to greedy selection for larger rules.
 /// 3. Places deferred negative/semi/agg atoms as soon as all their variables are bound.
 /// 4. Computes CPU/GPU/Hybrid `PlacementDecision` over the embedded `PlanOpDesc[]` and writes `GpuPlanResult` in-place.
+///
 /// Computes the join-order & placement plan directly in-place over a raw `PlanBlock` byte slice (used by both
 /// `plan_block_cpu` and the unified `cone_plan` operation's Rust reference version).
 pub fn plan_block_bytes(bytes: &mut [u8], hdr_off: usize) -> GpuPlanResult {
@@ -534,11 +535,10 @@ fn plan_block_parts(
             let base_rows = dp_rows[mask];
             let base_vars = dp_vars[mask];
             let first = mask == 0;
-            for j in 0..n_pos {
+            for (j, &ai) in pos_idx.iter().enumerate().take(n_pos) {
                 if ((mask >> j) & 1) != 0 {
                     continue;
                 }
-                let ai = pos_idx[j];
                 let (sc, nr) = price_atom_step(rels, &atoms[ai], base_rows, base_vars, first);
                 let cand = base_cost.saturating_add(sc);
                 let next = mask | (1usize << j);
@@ -567,15 +567,15 @@ fn plan_block_parts(
         let mut cur_vars = hdr.start_vars;
         let mut cur_rows = 1u64;
         let mut used = 0u32;
-        for step in 0..n_pos {
+        for (step, slot) in pos_order.iter_mut().enumerate().take(n_pos) {
             let mut best_j = 0usize;
             let mut best_cost = u64::MAX;
             let mut best_rows = u64::MAX;
-            for j in 0..n_pos {
+            for (j, &ai) in pos_idx.iter().enumerate().take(n_pos) {
                 if ((used >> j) & 1) != 0 {
                     continue;
                 }
-                let (sc, nr) = price_atom_step(rels, &atoms[pos_idx[j]], cur_rows, cur_vars, step == 0);
+                let (sc, nr) = price_atom_step(rels, &atoms[ai], cur_rows, cur_vars, step == 0);
                 if sc < best_cost || (sc == best_cost && nr < best_rows) {
                     best_cost = sc;
                     best_rows = nr;
@@ -584,7 +584,7 @@ fn plan_block_parts(
             }
             used |= 1u32 << best_j;
             let ai = pos_idx[best_j];
-            pos_order[step] = ai as u8;
+            *slot = ai as u8;
             total_cost = total_cost.saturating_add(best_cost);
             cur_rows = best_rows;
             cur_vars |= atoms[ai].var_mask;
@@ -599,8 +599,8 @@ fn plan_block_parts(
     let mut sim_rows = 1u64;
     let mut sim_cost = 0u64;
 
-    for pi in 0..n_pos {
-        let ai = pos_order[pi] as usize;
+    for (pi, &ai_u8) in pos_order.iter().enumerate().take(n_pos) {
+        let ai = ai_u8 as usize;
         let (sc, nr) = price_atom_step(rels, &atoms[ai], sim_rows, bound, pi == 0);
         sim_cost = sim_cost.saturating_add(sc);
         sim_rows = nr;
@@ -609,11 +609,10 @@ fn plan_block_parts(
         n_order += 1;
 
         // Fire any ready deferred neg/semi/agg atom immediately to prune intermediate rows early!
-        for di in 0..n_def {
+        for (di, &dai) in def_idx.iter().enumerate().take(n_def) {
             if ((def_used >> di) & 1) != 0 {
                 continue;
             }
-            let dai = def_idx[di];
             if (atoms[dai].var_mask & !bound) == 0 {
                 let (dsc, dnr) = price_atom_step(rels, &atoms[dai], sim_rows, bound, false);
                 sim_cost = sim_cost.saturating_add(dsc);
@@ -624,9 +623,8 @@ fn plan_block_parts(
             }
         }
     }
-    for di in 0..n_def {
+    for (di, &dai) in def_idx.iter().enumerate().take(n_def) {
         if ((def_used >> di) & 1) == 0 {
-            let dai = def_idx[di];
             let (dsc, dnr) = price_atom_step(rels, &atoms[dai], sim_rows, bound, n_order == 0);
             sim_cost = sim_cost.saturating_add(dsc);
             sim_rows = dnr;
@@ -1061,6 +1059,7 @@ pub struct DpScratch {
 
 /// Evaluates step fanout & cost of placing literal `lit` over raw `rels` and `cols` slices.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 pub fn price_flat_step_slices(
     rels: &[PlanRelStat],
     cols: &[PlanColStat],
@@ -1237,19 +1236,19 @@ pub fn plan_batch_dp_slices(
             scratch.last.resize(states, 0);
 
             // Seed step 0: anchor literal if specified, else any positive literal.
-            for i in 0..m {
+            for (i, lit) in lits.iter().enumerate().take(m) {
                 if rule.anchor_lit != NO_ANCHOR && rule.anchor_lit as usize != i {
                     continue;
                 }
-                if lits[i].kind != LIT_POS && rule.anchor_lit == NO_ANCHOR {
+                if lit.kind != LIT_POS && rule.anchor_lit == NO_ANCHOR {
                     continue;
                 }
                 let (base_cost, out_rows, _feat) =
-                    price_flat_step_slices(rels, cols, &lits[i], 0, 1.0, 0, rule.lit_count, rule.seed);
+                    price_flat_step_slices(rels, cols, lit, 0, 1.0, 0, rule.lit_count, rule.seed);
                 let mask = 1usize << i;
                 scratch.cost[mask] = base_cost;
                 scratch.rows[mask] = out_rows;
-                scratch.vars[mask] = lits[i].var_mask;
+                scratch.vars[mask] = lit.var_mask;
                 scratch.prev[mask] = 0;
                 scratch.last[mask] = i as u16;
             }
@@ -1263,11 +1262,10 @@ pub fn plan_batch_dp_slices(
                 let cur_rows = scratch.rows[mask];
                 let cur_vars = scratch.vars[mask];
                 let step_idx = mask.count_ones();
-                for j in 0..m {
+                for (j, lit) in lits.iter().enumerate().take(m) {
                     if (mask & (1usize << j)) != 0 {
                         continue;
                     }
-                    let lit = &lits[j];
                     // Negative and filter literals are safe only once all their variables are bound.
                     if (lit.kind == LIT_NEG || lit.kind == LIT_FILTER) && (lit.var_mask & !cur_vars) != 0 {
                         continue;
@@ -1329,14 +1327,13 @@ pub fn plan_batch_dp_slices(
                 let mut best_j = None;
                 let mut best_cost = f64::INFINITY;
                 let mut best_rows = 0.0;
-                for j in 0..m {
+                for (j, lit) in lits.iter().enumerate().take(m) {
                     if (used & (1u64 << j)) != 0 {
                         continue;
                     }
                     if step_idx == 0 && rule.anchor_lit != NO_ANCHOR && rule.anchor_lit as usize != j {
                         continue;
                     }
-                    let lit = &lits[j];
                     if (lit.kind == LIT_NEG || lit.kind == LIT_FILTER) && (lit.var_mask & !cur_vars) != 0 {
                         continue;
                     }
@@ -1358,8 +1355,8 @@ pub fn plan_batch_dp_slices(
                 }
                 cur_rows = best_rows;
                 total_cost += best_cost;
-                if step_idx < MAX_EXACT_DP_LITS {
-                    order[step_idx] = j as u16;
+                if let Some(slot) = order.get_mut(step_idx) {
+                    *slot = j as u16;
                 }
             }
             out.push(PlanOrderOut {

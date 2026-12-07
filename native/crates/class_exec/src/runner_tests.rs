@@ -3652,7 +3652,7 @@ fn general_cone_ukl_ssa_gpu_and_hybrid_parity() {
         // Code 3: fn name (kind=20, field=1, named)
         // Code 4: arg list (kind=30, field=2, named)
         // Code 5: arg leaf (kind=40, named)
-        let codes = vec![
+        let codes = [
             TapeCode { kind: 1, field: 0, flags: 1, _pad: [0; 3] },
             TapeCode { kind: 10, field: 0, flags: 1, _pad: [0; 3] },
             TapeCode { kind: 99, field: 0, flags: 0, _pad: [0; 3] },
@@ -4013,11 +4013,14 @@ fn gpu_planning_on_shared_block_matches_cpu_and_avoids_cross_products() {
     let mut greedy_rels = Vec::new();
     let mut greedy_atoms = Vec::new();
     for i in 0..10u32 {
-        let mut st = RelPlanStats::default();
-        st.rows = if i == 5 { 100 } else { 10_000 + u64::from(i) * 500 };
-        st.ndv[0] = st.rows.max(1);
-        st.ndv[1] = (st.rows / 2).max(1);
-        st.indexed_col_mask = 1;
+        let rows = if i == 5 { 100 } else { 10_000 + u64::from(i) * 500 };
+        let mut st = RelPlanStats {
+            rows,
+            indexed_col_mask: 1,
+            ..Default::default()
+        };
+        st.ndv[0] = rows.max(1);
+        st.ndv[1] = (rows / 2).max(1);
         greedy_rels.push(st);
         greedy_atoms.push(mk_atom(i, &[Some(i as u8), Some((i + 1) as u8)], 0));
     }

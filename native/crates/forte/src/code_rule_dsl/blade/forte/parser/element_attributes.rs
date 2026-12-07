@@ -31,10 +31,8 @@ impl TreeBuilder<'_, '_> {
         let attr_end = self.find_attribute_region_end()?;
         // Push element to stack so directive children are correctly parented.
         self.open_elements.push(element_idx);
-        let attr_stack_depth = self.open_elements.len();
         let saved_open_directives = std::mem::take(&mut self.open_directives);
         let saved_open_conditions = std::mem::take(&mut self.open_conditions);
-        let saved_open_switches = std::mem::take(&mut self.open_switches);
         let saved_attribute_region_end = self.attribute_region_end.replace(attr_end);
         while self.pos < attr_end {
             self.spend()?;
@@ -60,13 +58,28 @@ impl TreeBuilder<'_, '_> {
             }
             self.build_unified_attribute(attr_end)?;
         }
-        self.close_unmatched_structures_at_depth(attr_stack_depth, self.pos)?;
+        self.close_remaining_attribute_directives();
         self.open_directives = saved_open_directives;
         self.open_conditions = saved_open_conditions;
-        self.open_switches = saved_open_switches;
         self.attribute_region_end = saved_attribute_region_end;
         self.open_elements.pop();
         Ok(())
+    }
+
+    /// `closeRemainingAttributeDirectives`: blocks still open at the tag's end end there.
+    fn close_remaining_attribute_directives(&mut self) {
+        while let Some(frame) = self.open_conditions.pop() {
+            self.pop_if_top(frame.current_branch_idx);
+            self.pop_if_top(frame.block_idx);
+            let block = &mut self.nodes[frame.block_idx];
+            block.token_count = self.pos as i32 - block.token_start;
+        }
+        while let Some(frame) = self.open_directives.pop() {
+            self.pop_if_top(frame.start_directive_idx);
+            self.pop_if_top(frame.block_idx);
+            let block = &mut self.nodes[frame.block_idx];
+            block.token_count = self.pos as i32 - block.token_start;
+        }
     }
 
     /// `buildAttributeNameParts`.

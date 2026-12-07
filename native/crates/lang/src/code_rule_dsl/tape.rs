@@ -1684,13 +1684,17 @@ impl TapeImage {
     /// restore (`restore_tree`) and its source is not hashed again; `None` where it must be.
     pub fn writer_digest(&self, source: &str, grammar: &Grammar) -> Option<[u8; 32]> {
         let at = (source.as_bytes().as_ptr() as usize, source.len());
-        self.source_digest.filter(|_| self.language == grammar.lang && self.written_from == Some(at))
+        self.source_digest
+            .filter(|_| self.language == grammar.lang && self.written_from == Some(at))
     }
 
     /// This image, the tape the store holds under `digest`, the SHA-256 the caller took of `source`'s very bytes
     /// (the wave's key, `build_in_wave_as`): restored over those bytes, its source is not hashed again.
     pub fn keyed_by(mut self, source: &str, digest: [u8; 32]) -> Self {
-        (self.source_digest, self.written_from) = (Some(digest), Some((source.as_bytes().as_ptr() as usize, source.len())));
+        (self.source_digest, self.written_from) = (
+            Some(digest),
+            Some((source.as_bytes().as_ptr() as usize, source.len())),
+        );
         self
     }
 

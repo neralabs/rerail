@@ -338,10 +338,7 @@ unsafe fn amx_extr_col_to_y(y_off: u64, col: u64) {
 unsafe fn amx_genlut_packed_u4_to_u8(tbl_reg: u64, src_x_off: u64, dst_reg: u64) {
     let op = (src_x_off & 0x1FF)
         | ((dst_reg & 0x7) << 20)
-        | (0u64 << 25) // dst in X
-        | (0u64 << 26) // dst is X/Y (not Z)
-        | (13u64 << 53) // mode 13: Lookup u4 (64 packed nibbles = 32 B) -> u8 (64 B)
-        | (0u64 << 59) // table in X[tbl_reg]
+        | (13u64 << 53) // mode 13: Lookup u4 (64 packed nibbles = 32 B) -> u8 (64 B); bits 25,26,59 = 0 (X dst, X table)
         | ((tbl_reg & 0x7) << 60);
     unsafe {
         asm!(
@@ -516,7 +513,7 @@ pub unsafe fn scan16_rows_i16_to_i32(dst: &mut [i32], dst_stride: usize, src: &[
             }
             for c in 0..16usize {
                 xbuf.0[2 * c] = if kk <= c { 1 } else { 0 };
-                xbuf.0[2 * c + 1] = if kk + 1 <= c { 1 } else { 0 };
+                xbuf.0[2 * c + 1] = if kk < c { 1 } else { 0 };
             }
             amx_ldy(ybuf.0.as_ptr().cast(), 0);
             amx_ldx(xbuf.0.as_ptr().cast(), 0);

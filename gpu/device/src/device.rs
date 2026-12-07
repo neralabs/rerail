@@ -928,6 +928,7 @@ impl BindContext<'_> {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 enum BindKind<'a> {
     #[cfg(target_os = "macos")]
     Native(crate::compute_kernel_metal::MetalBindContext),
@@ -982,6 +983,7 @@ impl crate::compute_kernel_grid::GridBindContext for BindContext<'_> {
         }
     }
 
+    #[allow(unused_variables)]
     fn set_acceleration_structure(&mut self, arg_num: u64, accel: &AccelerationStructure) -> Result<(), String> {
         match (&mut self.kind, accel) {
             #[cfg(target_os = "macos")]

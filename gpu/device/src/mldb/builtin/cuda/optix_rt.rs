@@ -209,6 +209,7 @@ struct OptixApi {
 unsafe impl Send for OptixApi {}
 unsafe impl Sync for OptixApi {}
 
+#[allow(clippy::too_many_arguments)]
 impl OptixApi {
     fn open() -> Result<Self, String> {
         let names: &[String] = if cfg!(windows) {
@@ -260,8 +261,10 @@ impl OptixApi {
     }
 
     unsafe fn device_context_create(&self, cu_ctx: CUcontext, opts: *const OptixDeviceContextOptions, out: *mut OptixDeviceContext) -> OptixResult {
-        let f: unsafe extern "C" fn(CUcontext, *const OptixDeviceContextOptions, *mut OptixDeviceContext) -> OptixResult = std::mem::transmute(self.tbl.fns[2]);
-        f(cu_ctx, opts, out)
+        unsafe {
+            let f: unsafe extern "C" fn(CUcontext, *const OptixDeviceContextOptions, *mut OptixDeviceContext) -> OptixResult = std::mem::transmute(self.tbl.fns[2]);
+            f(cu_ctx, opts, out)
+        }
     }
 
     unsafe fn module_create(
@@ -275,14 +278,18 @@ impl OptixApi {
         log_size: *mut usize,
         out: *mut OptixModule,
     ) -> OptixResult {
-        let f: unsafe extern "C" fn(OptixDeviceContext, *const OptixModuleCompileOptions, *const OptixPipelineCompileOptions, *const c_char, usize, *mut c_char, *mut usize, *mut OptixModule) -> OptixResult =
-            std::mem::transmute(self.tbl.fns[12]);
-        f(ctx, m_opts, p_opts, input, input_size, log, log_size, out)
+        unsafe {
+            let f: unsafe extern "C" fn(OptixDeviceContext, *const OptixModuleCompileOptions, *const OptixPipelineCompileOptions, *const c_char, usize, *mut c_char, *mut usize, *mut OptixModule) -> OptixResult =
+                std::mem::transmute(self.tbl.fns[12]);
+            f(ctx, m_opts, p_opts, input, input_size, log, log_size, out)
+        }
     }
 
     unsafe fn module_destroy(&self, m: OptixModule) -> OptixResult {
-        let f: unsafe extern "C" fn(OptixModule) -> OptixResult = std::mem::transmute(self.tbl.fns[15]);
-        f(m)
+        unsafe {
+            let f: unsafe extern "C" fn(OptixModule) -> OptixResult = std::mem::transmute(self.tbl.fns[15]);
+            f(m)
+        }
     }
 
     unsafe fn program_group_create(
@@ -295,14 +302,18 @@ impl OptixApi {
         log_size: *mut usize,
         out: *mut OptixProgramGroup,
     ) -> OptixResult {
-        let f: unsafe extern "C" fn(OptixDeviceContext, *const OptixProgramGroupDesc, c_uint, *const OptixProgramGroupOptions, *mut c_char, *mut usize, *mut OptixProgramGroup) -> OptixResult =
-            std::mem::transmute(self.tbl.fns[18]);
-        f(ctx, descs, n, opts, log, log_size, out)
+        unsafe {
+            let f: unsafe extern "C" fn(OptixDeviceContext, *const OptixProgramGroupDesc, c_uint, *const OptixProgramGroupOptions, *mut c_char, *mut usize, *mut OptixProgramGroup) -> OptixResult =
+                std::mem::transmute(self.tbl.fns[18]);
+            f(ctx, descs, n, opts, log, log_size, out)
+        }
     }
 
     unsafe fn program_group_destroy(&self, pg: OptixProgramGroup) -> OptixResult {
-        let f: unsafe extern "C" fn(OptixProgramGroup) -> OptixResult = std::mem::transmute(self.tbl.fns[19]);
-        f(pg)
+        unsafe {
+            let f: unsafe extern "C" fn(OptixProgramGroup) -> OptixResult = std::mem::transmute(self.tbl.fns[19]);
+            f(pg)
+        }
     }
 
     unsafe fn pipeline_create(
@@ -316,19 +327,25 @@ impl OptixApi {
         log_size: *mut usize,
         out: *mut OptixPipeline,
     ) -> OptixResult {
-        let f: unsafe extern "C" fn(OptixDeviceContext, *const OptixPipelineCompileOptions, *const OptixPipelineLinkOptions, *const OptixProgramGroup, c_uint, *mut c_char, *mut usize, *mut OptixPipeline) -> OptixResult =
-            std::mem::transmute(self.tbl.fns[21]);
-        f(ctx, c_opts, l_opts, pgs, n_pgs, log, log_size, out)
+        unsafe {
+            let f: unsafe extern "C" fn(OptixDeviceContext, *const OptixPipelineCompileOptions, *const OptixPipelineLinkOptions, *const OptixProgramGroup, c_uint, *mut c_char, *mut usize, *mut OptixPipeline) -> OptixResult =
+                std::mem::transmute(self.tbl.fns[21]);
+            f(ctx, c_opts, l_opts, pgs, n_pgs, log, log_size, out)
+        }
     }
 
     unsafe fn pipeline_destroy(&self, p: OptixPipeline) -> OptixResult {
-        let f: unsafe extern "C" fn(OptixPipeline) -> OptixResult = std::mem::transmute(self.tbl.fns[22]);
-        f(p)
+        unsafe {
+            let f: unsafe extern "C" fn(OptixPipeline) -> OptixResult = std::mem::transmute(self.tbl.fns[22]);
+            f(p)
+        }
     }
 
     unsafe fn pipeline_set_stack_size(&self, p: OptixPipeline, d_t: c_uint, d_s: c_uint, cont: c_uint, depth: c_uint) -> OptixResult {
-        let f: unsafe extern "C" fn(OptixPipeline, c_uint, c_uint, c_uint, c_uint) -> OptixResult = std::mem::transmute(self.tbl.fns[23]);
-        f(p, d_t, d_s, cont, depth)
+        unsafe {
+            let f: unsafe extern "C" fn(OptixPipeline, c_uint, c_uint, c_uint, c_uint) -> OptixResult = std::mem::transmute(self.tbl.fns[23]);
+            f(p, d_t, d_s, cont, depth)
+        }
     }
 
     unsafe fn accel_compute_memory_usage(
@@ -339,9 +356,11 @@ impl OptixApi {
         n_inputs: c_uint,
         out: *mut OptixAccelBufferSizes,
     ) -> OptixResult {
-        let f: unsafe extern "C" fn(OptixDeviceContext, *const OptixAccelBuildOptions, *const OptixBuildInput, c_uint, *mut OptixAccelBufferSizes) -> OptixResult =
-            std::mem::transmute(self.tbl.fns[24]);
-        f(ctx, opts, inputs, n_inputs, out)
+        unsafe {
+            let f: unsafe extern "C" fn(OptixDeviceContext, *const OptixAccelBuildOptions, *const OptixBuildInput, c_uint, *mut OptixAccelBufferSizes) -> OptixResult =
+                std::mem::transmute(self.tbl.fns[24]);
+            f(ctx, opts, inputs, n_inputs, out)
+        }
     }
 
     unsafe fn accel_build(
@@ -359,9 +378,11 @@ impl OptixApi {
         emitted: *const OptixAccelEmitDesc,
         n_emitted: c_uint,
     ) -> OptixResult {
-        let f: unsafe extern "C" fn(OptixDeviceContext, CUstream, *const OptixAccelBuildOptions, *const OptixBuildInput, c_uint, CUdeviceptr, usize, CUdeviceptr, usize, *mut OptixTraversableHandle, *const OptixAccelEmitDesc, c_uint) -> OptixResult =
-            std::mem::transmute(self.tbl.fns[25]);
-        f(ctx, stream, opts, inputs, n_inputs, temp, temp_bytes, output, output_bytes, handle, emitted, n_emitted)
+        unsafe {
+            let f: unsafe extern "C" fn(OptixDeviceContext, CUstream, *const OptixAccelBuildOptions, *const OptixBuildInput, c_uint, CUdeviceptr, usize, CUdeviceptr, usize, *mut OptixTraversableHandle, *const OptixAccelEmitDesc, c_uint) -> OptixResult =
+                std::mem::transmute(self.tbl.fns[25]);
+            f(ctx, stream, opts, inputs, n_inputs, temp, temp_bytes, output, output_bytes, handle, emitted, n_emitted)
+        }
     }
 
     unsafe fn accel_compact(
@@ -373,14 +394,18 @@ impl OptixApi {
         output_bytes: usize,
         out_handle: *mut OptixTraversableHandle,
     ) -> OptixResult {
-        let f: unsafe extern "C" fn(OptixDeviceContext, CUstream, OptixTraversableHandle, CUdeviceptr, usize, *mut OptixTraversableHandle) -> OptixResult =
-            std::mem::transmute(self.tbl.fns[29]);
-        f(ctx, stream, input_handle, output, output_bytes, out_handle)
+        unsafe {
+            let f: unsafe extern "C" fn(OptixDeviceContext, CUstream, OptixTraversableHandle, CUdeviceptr, usize, *mut OptixTraversableHandle) -> OptixResult =
+                std::mem::transmute(self.tbl.fns[29]);
+            f(ctx, stream, input_handle, output, output_bytes, out_handle)
+        }
     }
 
     unsafe fn sbt_record_pack_header(&self, pg: OptixProgramGroup, sbt_header: *mut c_void) -> OptixResult {
-        let f: unsafe extern "C" fn(OptixProgramGroup, *mut c_void) -> OptixResult = std::mem::transmute(self.tbl.fns[40]);
-        f(pg, sbt_header)
+        unsafe {
+            let f: unsafe extern "C" fn(OptixProgramGroup, *mut c_void) -> OptixResult = std::mem::transmute(self.tbl.fns[40]);
+            f(pg, sbt_header)
+        }
     }
 
     unsafe fn launch(
@@ -394,9 +419,11 @@ impl OptixApi {
         h: c_uint,
         d: c_uint,
     ) -> OptixResult {
-        let f: unsafe extern "C" fn(OptixPipeline, CUstream, CUdeviceptr, usize, *const OptixShaderBindingTable, c_uint, c_uint, c_uint) -> OptixResult =
-            std::mem::transmute(self.tbl.fns[41]);
-        f(p, stream, params, params_size, sbt, w, h, d)
+        unsafe {
+            let f: unsafe extern "C" fn(OptixPipeline, CUstream, CUdeviceptr, usize, *const OptixShaderBindingTable, c_uint, c_uint, c_uint) -> OptixResult =
+                std::mem::transmute(self.tbl.fns[41]);
+            f(p, stream, params, params_size, sbt, w, h, d)
+        }
     }
 }
 

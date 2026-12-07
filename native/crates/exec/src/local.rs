@@ -18,6 +18,9 @@ use rerail_logic_core::code_rule_dsl::facts::rows::{Life, Part, Rows};
 use crate::plan_at::held::HeldRel;
 use crate::{HeadInfo, HeadRole, Lattice};
 
+/// The lattice top constant matching `rerail_run::code_rule_dsl::logic::native::TOP` (`1 << 62`).
+const LAT_TOP: i64 = 4611686018427387904;
+
 /// Built-in lattice join operations (S8) supported in `LocalRel` without setfix code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LatticeOp {
@@ -41,6 +44,17 @@ impl LatticeOp {
     }
 
     #[inline]
+    fn top(self) -> i64 {
+        match self {
+            LatticeOp::Min => -LAT_TOP,
+            LatticeOp::Max => LAT_TOP,
+            LatticeOp::BitOr => -1,
+            LatticeOp::BitAnd => 0,
+            LatticeOp::ShortlexMin => LAT_TOP,
+        }
+    }
+
+    #[inline]
     fn join(self, old: i64, new: i64, text_of: &dyn Fn(i64) -> String) -> i64 {
         match self {
             LatticeOp::Min => old.min(new),
@@ -48,9 +62,12 @@ impl LatticeOp {
             LatticeOp::BitOr => old | new,
             LatticeOp::BitAnd => old & new,
             LatticeOp::ShortlexMin => {
+                if old == LAT_TOP || new == LAT_TOP {
+                    return LAT_TOP;
+                }
                 let a = text_of(old);
                 let b = text_of(new);
-                match a.len().cmp(&b.len()).then_with(|| a.cmp(&b)) {
+                match a.chars().count().cmp(&b.chars().count()).then_with(|| a.as_bytes().cmp(b.as_bytes())) {
                     Ordering::Greater => new,
                     _ => old,
                 }
@@ -59,13 +76,13 @@ impl LatticeOp {
     }
 
     #[inline]
-    fn widen_val(self, val: i64) -> i64 {
+    fn widen_val(self, old: i64, new: i64) -> i64 {
         match self {
-            LatticeOp::Min => i64::MIN,
-            LatticeOp::Max => i64::MAX,
+            LatticeOp::Min => if new < old { -LAT_TOP } else { new },
+            LatticeOp::Max => if new > old { LAT_TOP } else { new },
             LatticeOp::BitOr => -1,
             LatticeOp::BitAnd => 0,
-            LatticeOp::ShortlexMin => val,
+            LatticeOp::ShortlexMin => new,
         }
     }
 }
@@ -565,7 +582,7 @@ impl LocalOrder {
                 delta.sort_unstable();
                 let mut pos = 0usize;
                 let mut emit = |v0: i64, id: u32| {
-                    if pos % rerail_blocks::order::FENCE == 0 {
+                    if pos.is_multiple_of(rerail_blocks::order::FENCE) {
                         fences_dst[pos / rerail_blocks::order::FENCE] = v0;
                     }
                     ids_dst[pos] = id;
@@ -640,7 +657,7 @@ impl LocalOrder {
                 }
                 let mut pos = 0usize;
                 let mut emit = |v0: i64, v1: i64, id: u32| {
-                    if pos % rerail_blocks::order::FENCE == 0 {
+                    if pos.is_multiple_of(rerail_blocks::order::FENCE) {
                         fences_dst[pos / rerail_blocks::order::FENCE] = v0;
                     }
                     ids_dst[pos] = id;
@@ -1196,18 +1213,20 @@ impl LocalRel {
                 self.n += 1;
                 let lat = self.lattice.as_mut().unwrap();
                 lat.by_key.entry(kh).or_default().push(id);
-                lat.changes.push(0);
+                // First value counts as 1 change (matching `setfix.rs` line 1697 `changes + 1`).
+                lat.changes.push(1);
                 Some(id)
             }
             Some(old_id) => {
                 let old_val = self.rows.get(old_id, vcol);
-                let mut joined = op.join(old_val, row[vcol], text_of);
+                let top = op.top();
+                let mut joined = if old_val == top { top } else { op.join(old_val, row[vcol], text_of) };
                 if joined == old_val {
                     return None;
                 }
-                let count = self.lattice.as_ref().unwrap().changes[old_id as usize] + 1;
-                if widen.is_some_and(|w| count >= w) {
-                    joined = op.widen_val(joined);
+                let prev_changes = self.lattice.as_ref().unwrap().changes[old_id as usize];
+                if widen.is_some_and(|w| prev_changes >= w) {
+                    joined = op.widen_val(old_val, joined);
                     if joined == old_val {
                         return None;
                     }
@@ -1224,7 +1243,7 @@ impl LocalRel {
                 {
                     *slot = new_id;
                 }
-                lat.changes.push(count);
+                lat.changes.push(prev_changes + 1);
                 Some(new_id)
             }
         }
@@ -2018,7 +2037,39 @@ impl LocalRel {
             }
         } else if self.ndead == 0 {
             let n = self.n as usize;
-            (self.rows.freeze(n), n, Vec::new())
+            let lying = if n > 0 && k > 0 {
+                if n == 1 {
+                    vec![(0u32, 1u32, (0..k).collect())]
+                } else {
+                    let mut cols: Vec<usize> = Vec::with_capacity(k);
+                    let mut used = vec![false; k];
+                    'next_col: loop {
+                        for (c, slot) in used.iter_mut().enumerate().take(k) {
+                            if *slot {
+                                continue;
+                            }
+                            let mut nondec = true;
+                            for i in 1..self.n {
+                                let same_prefix = cols.iter().all(|&p| self.rows.get(i - 1, p) == self.rows.get(i, p));
+                                if same_prefix && self.rows.get(i, c) < self.rows.get(i - 1, c) {
+                                    nondec = false;
+                                    break;
+                                }
+                            }
+                            if nondec {
+                                cols.push(c);
+                                *slot = true;
+                                continue 'next_col;
+                            }
+                        }
+                        break;
+                    }
+                    if cols.is_empty() { Vec::new() } else { vec![(0u32, self.n, cols)] }
+                }
+            } else {
+                Vec::new()
+            };
+            (self.rows.freeze(n), n, lying)
         } else {
             let live_n = (self.n - self.ndead) as usize;
             let mut out = Rows::living(k, if self.kept { Life::Kept } else { Life::Run });

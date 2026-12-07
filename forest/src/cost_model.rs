@@ -23,7 +23,7 @@ use crate::bucket::CellValue;
 use crate::dataset_feature_space::{ColumnData, DatasetFeatureSpace, FeatureType};
 use crate::memory_region::Pod;
 use crate::randomforest_predict::{BucketRules, BucketizerColumn, DeviceBucketizer, DeviceForest, FlatForest, PredictNode};
-use crate::randomforest_procedure::{train_regression_flat, Qos, RandomForestProcedureConfig, TargetScale};
+use crate::randomforest_procedure::{Qos, RandomForestProcedureConfig, TargetScale};
 
 /// A finished job, as the model trains on it.
 #[derive(Clone, Debug, PartialEq)]
@@ -186,7 +186,9 @@ impl CostMemo {
 /// categorical columns (in `lanes` and `forms`, the same every batch) and the host's buckets.
 #[derive(Clone, Copy)]
 struct Entry {
+    #[cfg(test)]
     lane_code: u32,
+    #[cfg(test)]
     forms_code: u32,
     lane_bucket: u32,
     forms_bucket: u32,
@@ -196,7 +198,9 @@ struct Entry {
 struct Index {
     /// Per lane (a handful: scanned), its names' entries.
     by_lane: Vec<(String, HashMap<String, Entry, Words>)>,
+    #[cfg(test)]
     lanes: Vec<String>,
+    #[cfg(test)]
     forms: Vec<String>,
 }
 
@@ -206,13 +210,16 @@ impl Index {
         let mut ix = Index::default();
         let mut pairs: Vec<_> = known.iter().filter(|(_, n)| **n >= min).map(|(k, _)| k).collect();
         pairs.sort();
+        #[cfg(test)]
         let code = |names: &mut Vec<String>, n: &str| names.iter().position(|x| x == n).unwrap_or_else(|| {
             names.push(n.to_owned());
             names.len() - 1
         }) as u32;
         for (lane, forms) in pairs {
             let e = Entry {
+                #[cfg(test)]
                 lane_code: code(&mut ix.lanes, lane),
+                #[cfg(test)]
                 forms_code: code(&mut ix.forms, forms),
                 lane_bucket: rules.bucket_of_name(0, Some(lane)),
                 forms_bucket: rules.bucket_of_name(1, Some(forms)),
@@ -435,6 +442,7 @@ impl CostModel {
     }
 
     /// The asked jobs as the device's typed columns: the names by their codes in the index.
+    #[cfg(test)]
     fn columns(&self, queries: &[CostQuery], asked: &[(usize, Entry)]) -> Vec<ColumnData> {
         let num = |f: &dyn Fn(&CostQuery) -> f64| ColumnData::Numeric(asked.iter().map(|&(i, _)| f(&queries[i])).collect());
         vec![
@@ -747,6 +755,7 @@ fn cells<'a>(qs: impl Iterator<Item = CostQuery<'a>>) -> Vec<Vec<CellValue>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::randomforest_procedure::train_regression_flat;
 
     /// Jobs whose cost follows their lane, names and units, with noise.
     fn samples(n: usize) -> Vec<CostSample> {

@@ -597,25 +597,25 @@ pub unsafe extern "C" fn cpu_gemm_tile(kind: u32, desc: *const UklGemmDesc) {
             let mut b_buf = [0u16; KC * 16];
             for bi in 0..4 {
                 let row0 = bi * 16;
-                for bj in 0..4 {
-                    unsafe { load_c_raw(&mut tiles[bj], cp, ldc, d.lc, row0, bj * 16) };
+                for (bj, tile) in tiles.iter_mut().enumerate() {
+                    unsafe { load_c_raw(tile, cp, ldc, d.lc, row0, bj * 16) };
                 }
                 let mut k0 = 0usize;
                 while k0 < k {
                     let kn = (k - k0).min(KC);
                     unsafe { pack_a_16(&mut a_buf[..16 * kn], ap, lda, d.la, row0, k0, kn) };
-                    for bj in 0..4 {
+                    for (bj, tile) in tiles.iter_mut().enumerate() {
                         unsafe { pack_b_16(&mut b_buf[..kn * 16], bp, ldb, d.lb, bj * 16, k0, kn) };
                         if kind == MMA_F16 {
-                            mma_f16(&mut tiles[bj], &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
+                            mma_f16(tile, &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
                         } else {
-                            mma_bf16(&mut tiles[bj], &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
+                            mma_bf16(tile, &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
                         }
                     }
                     k0 += kn;
                 }
-                for bj in 0..4 {
-                    unsafe { store_c_raw(&tiles[bj], cp, ldc, d.lc, row0, bj * 16) };
+                for (bj, tile) in tiles.iter().enumerate() {
+                    unsafe { store_c_raw(tile, cp, ldc, d.lc, row0, bj * 16) };
                 }
             }
         }
@@ -628,21 +628,21 @@ pub unsafe extern "C" fn cpu_gemm_tile(kind: u32, desc: *const UklGemmDesc) {
             let mut b_buf = [0i8; KC * 16];
             for bi in 0..4 {
                 let row0 = bi * 16;
-                for bj in 0..4 {
-                    unsafe { load_c_raw(&mut tiles[bj], cp, ldc, d.lc, row0, bj * 16) };
+                for (bj, tile) in tiles.iter_mut().enumerate() {
+                    unsafe { load_c_raw(tile, cp, ldc, d.lc, row0, bj * 16) };
                 }
                 let mut k0 = 0usize;
                 while k0 < k {
                     let kn = (k - k0).min(KC);
                     unsafe { pack_a_16(&mut a_buf[..16 * kn], ap, lda, d.la, row0, k0, kn) };
-                    for bj in 0..4 {
+                    for (bj, tile) in tiles.iter_mut().enumerate() {
                         unsafe { pack_b_16(&mut b_buf[..kn * 16], bp, ldb, d.lb, bj * 16, k0, kn) };
-                        mma_i8(&mut tiles[bj], &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
+                        mma_i8(tile, &a_buf[..16 * kn], kn, &b_buf[..kn * 16], 16, kn);
                     }
                     k0 += kn;
                 }
-                for bj in 0..4 {
-                    unsafe { store_c_raw(&tiles[bj], cp, ldc, d.lc, row0, bj * 16) };
+                for (bj, tile) in tiles.iter().enumerate() {
+                    unsafe { store_c_raw(tile, cp, ldc, d.lc, row0, bj * 16) };
                 }
             }
         }
@@ -657,8 +657,8 @@ pub unsafe extern "C" fn cpu_gemm_tile(kind: u32, desc: *const UklGemmDesc) {
             let mut b_buf = [0u64; 16 * 16];
             for bi in 0..4 {
                 let row0 = bi * 16;
-                for bj in 0..4 {
-                    unsafe { load_c_raw(&mut tiles[bj], cp, ldc, d.lc, row0, bj * 16) };
+                for (bj, tile) in tiles.iter_mut().enumerate() {
+                    unsafe { load_c_raw(tile, cp, ldc, d.lc, row0, bj * 16) };
                 }
                 let mut w0 = 0usize;
                 while w0 < kw {
@@ -670,7 +670,7 @@ pub unsafe extern "C" fn cpu_gemm_tile(kind: u32, desc: *const UklGemmDesc) {
                             a_buf[i * wn + ww] = unsafe { ap.add(off).read() };
                         }
                     }
-                    for bj in 0..4 {
+                    for (bj, tile) in tiles.iter_mut().enumerate() {
                         let col0 = bj * 16;
                         for j in 0..16 {
                             let col = col0 + j;
@@ -679,12 +679,12 @@ pub unsafe extern "C" fn cpu_gemm_tile(kind: u32, desc: *const UklGemmDesc) {
                                 b_buf[j * wn + ww] = unsafe { bp.add(off).read() };
                             }
                         }
-                        mma_b1(&mut tiles[bj], &a_buf[..16 * wn], wn, &b_buf[..16 * wn], wn, wn);
+                        mma_b1(tile, &a_buf[..16 * wn], wn, &b_buf[..16 * wn], wn, wn);
                     }
                     w0 += wn;
                 }
-                for bj in 0..4 {
-                    unsafe { store_c_raw(&tiles[bj], cp, ldc, d.lc, row0, bj * 16) };
+                for (bj, tile) in tiles.iter().enumerate() {
+                    unsafe { store_c_raw(tile, cp, ldc, d.lc, row0, bj * 16) };
                 }
             }
         }

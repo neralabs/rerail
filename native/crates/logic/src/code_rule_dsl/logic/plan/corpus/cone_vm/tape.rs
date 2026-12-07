@@ -132,15 +132,14 @@ impl TapeCodeCache {
         {
             return std::sync::Arc::clone(tbl);
         }
-        if key.0 != 0 {
-            if let Ok(guard) = shared.read()
-                && let Some((_, tbl)) = guard.iter().find(|(k, _)| *k == key)
-            {
-                let tbl = std::sync::Arc::clone(tbl);
-                self.cached_key = key;
-                self.cached = Some(std::sync::Arc::clone(&tbl));
-                return tbl;
-            }
+        if key.0 != 0
+            && let Ok(guard) = shared.read()
+            && let Some((_, tbl)) = guard.iter().find(|(k, _)| *k == key)
+        {
+            let tbl = std::sync::Arc::clone(tbl);
+            self.cached_key = key;
+            self.cached = Some(std::sync::Arc::clone(&tbl));
+            return tbl;
         }
         let nc = f.code_count();
         let mut info = Vec::with_capacity(nc);

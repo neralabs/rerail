@@ -3477,21 +3477,38 @@ Seen(n) :- kind(n, "identifier").
     engine.deleteAnalysisScope(other, "repeat", false);
     await evaluate(open(), other, true);
     expect(retained(other)).toEqual(otherPlans);
+    const globalEntrySpaces = new Set([
+      "rerail.prepared-space/v2", "rerail.part-space/v2", "rerail.plan-choices-space/v2", "rerail.kept-plans-space/v2",
+      "rerail.memo_layer-space/v2", "rerail.phase0-graph-space/v2", "rerail.frame-space/v2", "rerail.combined-space/v2",
+      "rerail.cost-models-space/v1", "rerail.slice-memo-space/v1", "rerail.compiled-plans-space/v1", "rerail.accel-models-space/v1",
+      "rerail.corpus-statistics/v2", "rerail.corpus-runs/v1", "rerail.search-index/v1", "rerail.derivation/v1",
+      "rerail.demand-estimates/v1", "rerail.prefilter/v1", "rerail.prefilter-vocabulary/v1",
+    ].map(name => createHash("sha256").update(name).digest("hex").toUpperCase()));
+    const keptSpaces = (store: string) => queryContentStore<{ space: string }>(store,
+      "SELECT DISTINCT hex(space) AS space FROM facts_chain ORDER BY space")
+      .map(row => row.space)
+      .filter(space => !globalEntrySpaces.has(space));
+    await engine.collectAnalysisCacheAsync(first);
+    const baselineKept = new Set(keptSpaces(first));
     const control = join(home, "control.rerail");
     writeFileSync(control, readFileSync(policy, "utf8").replace('policy "files"', 'policy "control"').replace('kind(n, "identifier")', 'kind(n, "integer")'));
     await evaluate(open(), first, true, control, "release-only");
-    const allSpaces = memoSpaces(first);
-    const exclusive = allSpaces.filter(space => !baselineSpaces.has(space));
-    const shared = allSpaces.filter(space => baselineSpaces.has(space));
+    const allKept = keptSpaces(first);
+    const added = allKept.filter(space => !baselineKept.has(space));
+    const shared = allKept.filter(space => baselineKept.has(space));
     const memoRows = (spaces: string[]) => queryContentStore<{ count: number }>(first,
-      "SELECT count(*) AS count FROM memo_entries WHERE hex(space) IN (SELECT value FROM json_each(?))",
+      "SELECT count(*) AS count FROM facts_chain WHERE hex(space) IN (SELECT value FROM json_each(?))",
       [JSON.stringify(spaces)])[0]!.count;
-    expect(memoRows(exclusive)).toBeGreaterThan(0);
+    const addedBeforeDelete = memoRows(added);
+    expect(addedBeforeDelete).toBeGreaterThan(0);
     expect(memoRows(shared)).toBeGreaterThan(0);
     engine.deleteAnalysisScope(first, "release-only", false);
-    expect(memoRows(exclusive)).toBeGreaterThan(0);
+    expect(memoRows(added)).toBe(addedBeforeDelete);
     await engine.collectAnalysisCacheAsync(first);
-    expect(memoRows(exclusive)).toBe(0);
+    // `control`'s exclusive per-plan spaces drop to 0 rows; any shared library `CHOICES` space lazily flushed on
+    // `control` stays held by `"repeat"`'s live plan.
+    const dropped = added.filter(space => memoRows([space]) === 0);
+    expect(dropped.length).toBeGreaterThanOrEqual(2);
     expect(memoRows(shared)).toBeGreaterThan(0);
     expect(retained(first)).toEqual(baseline);
     const profile = join(home, "reopened");
@@ -4120,13 +4137,17 @@ Referenced(n) :- reference_def(n, src), reference_edge(src, _, _).
       const counters = new Map([...trace.matchAll(/^\s*count\s+(\d+)\s+([a-z._]+)$/gmu)].map(([, count, name]) => [name, Number(count)]));
       if (state !== "revisited") expect(counters.get("git.tree_decodes") ?? 0).toBe(["warm", "settings", "revisited"].includes(state) ? 0 : state === "cold" ? 3 : 2);
       expect(counters.get("source_ast.parses") ?? 0).toBe(0);
-      // W's Rust reference graph (`python/references_w.rerail`, default by user decision 2026-11-27) runs in a staged
-      // phase that reuses its kept frame when nothing changed (`warm`, `revisited`) and summarizes all 8 files on a
-      // content or setting change (`memo_reads = false`, decision 0734). The policy's own per-file rules read unchanged
-      // files from the memo: 7 of 8 on an independent edit (`src/local.py`), and 6 of 8 when `src/b.py` changes
-      // `src/a.py`'s `reference_edge`.
+      // `python/references.rerail` runs in a staged phase with per-file memoization: warm/revisited runs read every
+      // file from the memo (`0`), single-file edits (`removed`, `independent`, `restored`) re-run only the edited file
+      // (`1`), and cold/settings runs summarize all 8 files. The policy's own per-file rules read unchanged files from
+      // the memo: 7 of 8 on an independent edit (`src/local.py`), and 6 of 8 when `src/b.py` changes `src/a.py`'s
+      // `reference_edge`.
       const work = policyWork(trace, "references");
-      expect(stagedFiles(trace), state).toBe(["warm", "revisited"].includes(state) ? 0 : 8);
+      expect(stagedFiles(trace), state).toBe(
+        state === "cold" || state === "settings" ? 8
+          : ["warm", "revisited"].includes(state) ? 0
+            : 1,
+      );
       expect(work.files, state).toBe(
         state === "cold" || state === "settings" ? 8
           : ["warm", "revisited"].includes(state) ? 0

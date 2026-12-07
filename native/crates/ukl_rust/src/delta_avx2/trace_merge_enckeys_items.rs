@@ -23,12 +23,12 @@ pub unsafe fn merge_enckeys_items_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "merge_enckeys_items: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 121856);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 116736);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(10, 3072, 8, false), (20, 5632, 8, false), (23, 6400, 8, false), (25, 6912, 8, true), (27, 7424, 8, false), (28, 7680, 4, false)]);
+		fill(fp, argv, &[(10, 3072, 8, false, true), (20, 5632, 8, false, true), (23, 6400, 8, false, true), (27, 7424, 8, false, true), (28, 7680, 4, true, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i701a5fa21ada6d18(cx);
+		i98ce769b39c5d035(cx);
 	}
 }

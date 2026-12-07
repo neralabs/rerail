@@ -132,7 +132,7 @@ impl PlacementModel {
     ) -> Self {
         let units = ref_units.max(1.0);
         let load = machine_load.max(1.0);
-        let dispatch_us = (gpu_wall_s * 1e6).min(200.0).max(8.0);
+        let dispatch_us = (gpu_wall_s * 1e6).clamp(8.0, 200.0);
         let gpu_work_us = (gpu_wall_s * 1e6 - dispatch_us).max(1.0);
         Self {
             gpu_dispatch_us: dispatch_us,

@@ -568,12 +568,6 @@ impl Head17 {
 }
 
 impl Tape17 {
-
-    /// Where its presence lies in its home (0 for none).
-    pub(super) fn presence_at(&self) -> usize {
-        self.presence
-    }
-
     /// Its home, given back (`Written::into_own`).
     pub fn into_home(self) -> crate::home::Home {
         self.buf

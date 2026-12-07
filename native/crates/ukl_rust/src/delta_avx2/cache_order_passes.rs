@@ -27,8 +27,8 @@ pub unsafe fn order_passes_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(0, 0, 8, true), (20, 5632, 8, false), (22, 6144, 8, true), (25, 6912, 8, true)]);
+		fill(fp, argv, &[(0, 0, 8, true, true), (20, 5632, 8, false, true), (22, 6144, 8, true, true), (25, 6912, 8, true, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i7fd7f91bfe587abe(cx);
+		i9c70ec20bd0e0e9f(cx);
 	}
 }

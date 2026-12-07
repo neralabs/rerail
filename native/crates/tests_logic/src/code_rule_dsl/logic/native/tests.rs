@@ -883,9 +883,9 @@ fn setfix_join_classes_make_the_walks_texts() {
         // Literal tests over a cross-join (a probe of no key has no CPU class form since d56d445326: walks, unfit).
         (format!("pos {m} v0\npos {n} v1 v2\nlt v2 i:300\nfunc str_concat v3 v0 {}\ntest prefix v1 v3 1\nhead v0 v2", sym("_")), 2, false),
         (format!("pos {m} v0\npos {n} v1 v2\nlt v2 i:300\ntest suffix v1 v0 0\nhead v1 v2"), 2, false),
-        // A regex's replacement (`Kind::Func`, no CPU class since d56d445326: walks, unfit), compared with a text.
-        (format!("pos {n} v0 v1\nfunc rx_replace v2 v0 {} {}\nne v2 {}\nhead v2", sym(r"[a-z]+$"), sym(""), sym("")), 1, false),
-        (format!("pos {m} v0\nfunc rx_replace v1 v0 {} {}\nne v1 {}\nhead v1", sym(r"\.?[^.]+$"), sym(""), sym("")), 1, false),
+        // A regex's replacement (`Kind::Func`, runs by CPU class via `Part::Func`), compared with a text.
+        (format!("pos {n} v0 v1\nfunc rx_replace v2 v0 {} {}\nne v2 {}\nhead v2", sym(r"[a-z]+$"), sym(""), sym("")), 1, true),
+        (format!("pos {m} v0\nfunc rx_replace v1 v0 {} {}\nne v1 {}\nhead v1", sym(r"\.?[^.]+$"), sym(""), sym("")), 1, true),
     ];
     for (k, (join, width, runs_by_class)) in rules.iter().enumerate() {
         let mut runs = Vec::new();

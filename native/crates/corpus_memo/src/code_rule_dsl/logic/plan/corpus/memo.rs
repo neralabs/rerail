@@ -291,7 +291,7 @@ fn hash_block_row(
         match d {
             Domain::Name => {
                 let s = interner.str(v as u32).unwrap_or("");
-                h.update([b's']);
+                h.update(b"s");
                 h.update((s.len() as u64).to_le_bytes());
                 h.update(s.as_bytes());
             }
@@ -299,12 +299,12 @@ fn hash_block_row(
                 let base = rerail_blocks::located::path_atom(v);
                 let s = interner.str(base).unwrap_or("");
                 let p = rerail_lang::code_rule_dsl::path_tables::path_text(s, v);
-                h.update([b's']);
+                h.update(b"s");
                 h.update((p.len() as u64).to_le_bytes());
                 h.update(p.as_bytes());
             }
             _ => {
-                h.update([b'i']);
+                h.update(b"i");
                 h.update(v.to_le_bytes());
             }
         }
@@ -1994,9 +1994,9 @@ impl StageDigests {
                                 for i in 0..prel.rows {
                                     let mut kb = Vec::new();
                                     let mut atoms_k = Vec::with_capacity(spec.cols.len());
-                                    for c in 1..prel.width {
+                                    for (c, &ty) in types.iter().enumerate().take(prel.width).skip(1) {
                                         let v = prel.col(c)[i];
-                                        let val = match types[c] {
+                                        let val = match ty {
                                             col::TEXT => tids.of(v)?,
                                             col::PATH => rerail_blocks::located::path(
                                                 tids.of(i64::from(rerail_blocks::located::path_atom(v)))?,
@@ -2168,17 +2168,17 @@ fn hash_value_row(row: &[crate::code_rule_dsl::logic::front::Value]) -> [u8; 32]
     for v in row {
         match v {
             Value::Str(t) => {
-                h.update([b's']);
+                h.update(b"s");
                 h.update((t.len() as u64).to_le_bytes());
                 h.update(t.as_bytes());
             }
             Value::Int(i) => {
-                h.update([b'i']);
+                h.update(b"i");
                 h.update(i.to_le_bytes());
             }
             other => {
                 let s = format!("{other:?}");
-                h.update([b's']);
+                h.update(b"s");
                 h.update((s.len() as u64).to_le_bytes());
                 h.update(s.as_bytes());
             }
@@ -2662,20 +2662,41 @@ fn part_of(digest: &[u8; 32], path: &str) -> i64 {
     i64::from_le_bytes(h[..8].try_into().expect("8 bytes")) & i64::MAX
 }
 
-/// A memo entry as stored, not decoded: the document's path and key, its content's digest, and its bytes.
+#[derive(Clone)]
+enum FrameSource {
+    Blob(std::sync::Arc<crate::content_store::MemoBlob>),
+    Layer {
+        layer: std::sync::Arc<super::memo_layer::LoadedMemoLayer>,
+        path_atom: i64,
+    },
+}
+
+/// A memo entry as stored, not decoded: the document's path and key, its content's digest, and its backing frame or
+/// canonical `CorpusMemoLayer`.
 #[derive(Clone)]
 pub struct Frame {
     pub path: String,
     key: i64,
     digest: [u8; 32],
-    blob: std::sync::Arc<crate::content_store::MemoBlob>,
+    source: FrameSource,
     /// The atoms its symbols are read as: its reader's store's.
     atoms: std::sync::Arc<crate::content_store::atoms::Atoms>,
 }
 
 impl Frame {
     fn of(blob: std::sync::Arc<crate::content_store::MemoBlob>, atoms: std::sync::Arc<crate::content_store::atoms::Atoms>) -> Frame {
-        Frame { path: blob.path.clone(), key: blob.key, digest: blob.digest, blob, atoms }
+        Frame { path: blob.path.clone(), key: blob.key, digest: blob.digest, source: FrameSource::Blob(blob), atoms }
+    }
+
+    fn from_layer(
+        path: String,
+        key: i64,
+        digest: [u8; 32],
+        layer: std::sync::Arc<super::memo_layer::LoadedMemoLayer>,
+        path_atom: i64,
+        atoms: std::sync::Arc<crate::content_store::atoms::Atoms>,
+    ) -> Frame {
+        Frame { path, key, digest, source: FrameSource::Layer { layer, path_atom }, atoms }
     }
 
     fn entry(&self) -> StoreResult<Entry> {
@@ -2683,21 +2704,33 @@ impl Frame {
     }
 
     fn projected(&self, keep: &dyn Fn(&str) -> bool) -> StoreResult<Entry> {
-        let mut entry = Entry { key: self.key, ..image::decode(&self.blob.bytes, keep, &self.atoms)? };
-        // The identities a later run found its rows hold (decision 0280), kept over it: with those it was made under,
-        // all true while it stands. Bytes kept over it that do not decode add none: the relations are a partial hit's.
-        if let Some(bytes) = self.blob.over.as_ref().filter(|_| keep(COVERED))
-            && let Ok(more) = image::decode(bytes, &|k| k == COVERED, &self.atoms)
-        {
-            let held: Vector<[i64; 2]> = covered(&more).into_iter().collect();
-            if !held.is_empty() {
-                let mut all: Vector<[i64; 2]> = covered(&entry).into_iter().chain(held).collect();
-                all.sort_unstable();
-                all.dedup();
-                entry.rows.insert(COVERED.to_owned(), (2, all.into_iter().flatten().collect()));
+        match &self.source {
+            FrameSource::Blob(blob) => {
+                let mut entry = Entry { key: self.key, ..image::decode(&blob.bytes, keep, &self.atoms)? };
+                // The identities a later run found its rows hold (decision 0280), kept over it: with those it was made under,
+                // all true while it stands. Bytes kept over it that do not decode add none: the relations are a partial hit's.
+                if let Some(bytes) = blob.over.as_ref().filter(|_| keep(COVERED))
+                    && let Ok(more) = image::decode(bytes, &|k| k == COVERED, &self.atoms)
+                {
+                    let held: Vector<[i64; 2]> = covered(&more).into_iter().collect();
+                    if !held.is_empty() {
+                        let mut all: Vector<[i64; 2]> = covered(&entry).into_iter().chain(held).collect();
+                        all.sort_unstable();
+                        all.dedup();
+                        entry.rows.insert(COVERED.to_owned(), (2, all.into_iter().flatten().collect()));
+                    }
+                }
+                Ok(entry)
+            }
+            FrameSource::Layer { layer, path_atom } => {
+                let mut entry = layer
+                    .full_entry_for_doc(self.key, *path_atom, &self.atoms)
+                    .ok_or_else(|| StoreError::Invalid(format!("a corpus memo layer entry for {} is missing", self.path)))?;
+                entry.rows.retain(|k, _| keep(k));
+                entry.outputs.retain(|k, _| keep(k));
+                Ok(entry)
             }
         }
-        Ok(entry)
     }
 }
 
@@ -2721,6 +2754,7 @@ pub fn hold<'a>(store: &ContentStore, blobs: impl IntoIterator<Item = &'a crate:
 /// `decode_frame`.
 pub fn read_run(store: &ContentStore, root: &str) -> StoreResult<Option<(BTreeMap<String, String>, Vec<Frame>)>> {
     let Some((plan, sources, relations)) = store.corpus_run_of(root)? else { return Ok(None) };
+    let source_ids: HashSet<i64> = sources.iter().copied().collect();
     let ids: Vec<SourceId> = sources.into_iter().map(SourceId::from_raw).collect();
     let contents: HashSet<[u8; 32]> = store.source_digests(&ids)?.into_iter().flatten().collect();
     let atoms = store.atoms_handle();
@@ -2730,6 +2764,28 @@ pub fn read_run(store: &ContentStore, root: &str) -> StoreResult<Option<(BTreeMa
         .map(|b| Frame::of(b, std::sync::Arc::clone(&atoms)))
         .filter(|f| contents.contains(&f.digest))
         .collect();
+    let covered: HashSet<i64> = frames.iter().map(|f| f.key).collect();
+    let layer_key = super::memo_layer::layer_key_for_plan(root, &plan, None);
+    if let Some(layer) = super::memo_layer::LoadedMemoLayer::open_raw(store, layer_key) {
+        let layer = std::sync::Arc::new(layer);
+        for (doc_key, path, path_atom, sid, digest) in layer.doc_entries(&atoms) {
+            if covered.contains(&doc_key) {
+                continue;
+            }
+            let matches = sid.is_some_and(|id| source_ids.contains(&id))
+                || digest.is_some_and(|d| contents.contains(&d));
+            if matches {
+                frames.push(Frame::from_layer(
+                    path,
+                    doc_key,
+                    digest.unwrap_or([0; 32]),
+                    std::sync::Arc::clone(&layer),
+                    path_atom,
+                    std::sync::Arc::clone(&atoms),
+                ));
+            }
+        }
+    }
     frames.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Some((relations.into_iter().collect(), frames)))
 }
@@ -2798,13 +2854,16 @@ impl Found {
         if f.key != key {
             return Ok(None);
         }
+        let FrameSource::Blob(blob) = &f.source else {
+            return Ok(None);
+        };
         let image = image::image_for_check(
-            &f.blob.bytes,
+            &blob.bytes,
             &|r| r == COVERED || keep_r(r) || stages.twins.contains(r),
             &|o| keep_out(o) || stages.probe_specs.iter().any(|s| s.probe == o),
             keep_out,
         )?;
-        let over = f.blob.over.as_ref().and_then(|b| image::covered_in(b).ok());
+        let over = blob.over.as_ref().and_then(|b| image::covered_in(b).ok());
         if !stages.is_complete_in_image(&image, over.as_ref(), &f.atoms, ids)? {
             return Ok(None);
         }

@@ -150,7 +150,7 @@ fn fixture() -> &'static SharedFixture {
         let entries: Vec<Entry> = (0..320u16)
             .map(|k| Entry {
                 kind: k,
-                field: (k % 17) as u16,
+                field: k % 17,
                 flags: 0,
                 alias: None,
                 classes: Vec::new(),
@@ -308,23 +308,25 @@ fn fixture() -> &'static SharedFixture {
             b.finish()
         };
 
+        type Fn4 = extern "C" fn(*const u8, *const TapeView, *const u8, u32) -> u32;
+        type Fn5 = extern "C" fn(*const u8, *const TapeView, *const u8, u32, u32) -> u32;
         let reads = rerail_clif::jit::Reads::new();
         let jit = unsafe {
             JitFns {
-                size: std::mem::transmute(reads.function("tape_size")),
-                number: std::mem::transmute(reads.function("tape_number")),
-                start: std::mem::transmute(reads.function("tape_start")),
-                end: std::mem::transmute(reads.function("tape_end")),
-                parent: std::mem::transmute(reads.function("tape_parent")),
-                end_of: std::mem::transmute(reads.function("tape_end_of")),
-                next: std::mem::transmute(reads.function("tape_next")),
-                first_child: std::mem::transmute(reads.function("tape_first_child")),
-                child_count: std::mem::transmute(reads.function("tape_child_count")),
-                line: std::mem::transmute(reads.function("tape_line")),
-                line_start: std::mem::transmute(reads.function("tape_line_start")),
-                has_kind: std::mem::transmute(reads.function("tape_has_kind")),
-                place: std::mem::transmute(reads.function("tape_place")),
-                place_past_comments: std::mem::transmute(reads.function("tape_place_past_comments")),
+                size: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_size")),
+                number: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_number")),
+                start: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_start")),
+                end: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_end")),
+                parent: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_parent")),
+                end_of: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_end_of")),
+                next: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_next")),
+                first_child: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_first_child")),
+                child_count: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_child_count")),
+                line: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_line")),
+                line_start: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_line_start")),
+                has_kind: std::mem::transmute::<*const u8, Fn5>(reads.function("tape_has_kind")),
+                place: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_place")),
+                place_past_comments: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_place_past_comments")),
             }
         };
 
@@ -750,8 +752,10 @@ pub fn check(target: MappedTarget, bytes: &[u8]) -> Result<(), String> {
             }
             if bytes.len() >= 16 {
                 let words: Vec<u32> = bytes
-                    .chunks_exact(4)
-                    .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| u32::from_le_bytes(*c))
                     .collect();
                 if let Ok(ct) = CodeTable::over(Arc::new(words)) {
                     let _ = ct.number(Entry { kind: 1, field: 0, flags: 0, alias: None, classes: Vec::new() }.as_ref());
@@ -796,8 +800,10 @@ pub fn check(target: MappedTarget, bytes: &[u8]) -> Result<(), String> {
             // 3. delta_core NodeIndex::in_slice, Rel::get_in, RelSpan::as_slice_in, pod::words
             if bytes.len() >= 16 {
                 let aligned: Vec<u64> = bytes
-                    .chunks_exact(8)
-                    .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|c| u64::from_le_bytes(*c))
                     .collect();
                 let abytes: &[u8] = unsafe {
                     std::slice::from_raw_parts(aligned.as_ptr() as *const u8, aligned.len() * 8)

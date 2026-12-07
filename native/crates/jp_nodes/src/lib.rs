@@ -582,6 +582,7 @@ impl NodeTextSetup {
     ///
     /// # Safety
     /// `dir_ref` must name a live `ViewDir` in `b` for the duration of the run.
+    #[allow(clippy::too_many_arguments)]
     pub unsafe fn from_dir_ref(
         b: *const u64,
         dir_ref: u64,

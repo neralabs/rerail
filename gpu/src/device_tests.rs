@@ -634,6 +634,7 @@ fn the_device_clock_counts_nanoseconds() {
     assert!(dt >= 190_000_000 && dt <= host + 20_000_000, "{dt} ns on the device against {host} ns on the host");
 }
 
+#[cfg(target_os = "macos")]
 const RT_SMOKE: &str = r#"
 #include <ukl/rt.h>
 
@@ -661,6 +662,37 @@ UKL_DEFINE_KERNEL(device_tests, rt_trace_smoke,
 }
 "#;
 
+#[cfg(not(target_os = "macos"))]
+const RT_SMOKE_OPTIX: &str = r#"
+#include <ukl/rt.h>
+
+typedef struct OptixSmokeParams {
+    ukl_rt_accel_t bvh;
+    const float* origins;
+    uint32_t* hits;
+    uint32_t n;
+    uint32_t pad;
+} OptixSmokeParams;
+
+extern "C" {
+__constant__ OptixSmokeParams optix_params;
+}
+
+extern "C" __global__ void __raygen__rt_trace_smoke()
+{
+    uint32_t id = ukl_optix_launch_index_x();
+    if (id >= optix_params.n)
+        return;
+    const float* origins = optix_params.origins;
+    ukl_rt_hit_t h = ukl_rt_trace_closest(
+        optix_params.bvh,
+        origins[3u * id], origins[3u * id + 1u], origins[3u * id + 2u],
+        0.0f, 0.0f, 1.0f,
+        0.0f, 10.0f);
+    optix_params.hits[id] = h.hit ? h.prim_id : 0xffffffffu;
+}
+"#;
+
 #[test]
 fn ukl_ray_tracing_hits_expected_triangles() {
     let Some(shared) = crate::shared::get() else { return };
@@ -677,26 +709,55 @@ fn ukl_ray_tracing_hits_expected_triangles() {
     let (accel, build_s) = crate::device::AccelerationStructure::build_triangles(&shared.device, &shared.queue, &verts, Some(&indices), true).unwrap();
     eprintln!("RT smoke BLAS built in {:.3} ms ({} bytes)", build_s * 1e3, accel.size_bytes());
 
-    let p = program("rt_smoke.uglykl", RT_SMOKE).unwrap_or_else(|e| panic!("{e}"));
-    let f = p.function("rt_trace_smoke").unwrap_or_else(|e| panic!("{e}"));
     // Ray 0 starts at z=0.5 -> hits quad 0 (prim 0 or 1); ray 1 starts at z=1.5 -> hits quad 1 (prim 2 or 3);
     // ray 2 starts outside [0,1]^2 -> misses (0xffffffff).
     let origins: [f32; 9] = [0.25, 0.25, 0.5, 0.75, 0.25, 1.5, 5.0, 5.0, 0.5];
     let b_origins = crate::kernels::buffer_of(&origins).unwrap();
     let b_hits = crate::kernels::alloc::<u32>(3).unwrap();
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct RtArgs { n: u32, pad: u32 }
-    crate::pod_struct!(RtArgs { n, pad });
-    let mut q = crate::device::ComputeQueue::new(&shared.queue);
-    launch(&q, f)
-        .value("args", &RtArgs { n: 3, pad: 0 })
-        .accel("bvh", &accel)
-        .buffer("origins", &b_origins)
-        .buffer("hits", &b_hits)
-        .run(&[1], &[32])
-        .unwrap();
-    q.flush().await_().unwrap();
+
+    #[cfg(target_os = "macos")]
+    {
+        let p = program("rt_smoke.uglykl", RT_SMOKE).unwrap_or_else(|e| panic!("{e}"));
+        let f = p.function("rt_trace_smoke").unwrap_or_else(|e| panic!("{e}"));
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct RtArgs { n: u32, pad: u32 }
+        crate::pod_struct!(RtArgs { n, pad });
+        let mut q = crate::device::ComputeQueue::new(&shared.queue);
+        launch(&q, f)
+            .value("args", &RtArgs { n: 3, pad: 0 })
+            .accel("bvh", &accel)
+            .buffer("origins", &b_origins)
+            .buffer("hits", &b_hits)
+            .run(&[1], &[32])
+            .unwrap();
+        q.flush().await_().unwrap();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let cuda = shared.device.cuda().expect("OptiX requires a CUDA device");
+        let pre = crate::kernels::preprocess_with("rt_smoke_optix.uglykl", RT_SMOKE_OPTIX, &[("UKL_OPTIX", "1")]).unwrap_or_else(|e| panic!("{e}"));
+        let pipe = crate::optix_rt::OptixPipelineHandle::compile_from_source(
+            cuda,
+            &pre,
+            "rt_smoke_optix.cu",
+            "__raygen__rt_trace_smoke",
+            "optix_params",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let mut pack = crate::optix_rt::OptixParamPack::default();
+        pack.push_accel(&accel)
+            .unwrap()
+            .push_buffer(&b_origins)
+            .unwrap()
+            .push_buffer(&b_hits)
+            .unwrap()
+            .push_u32(3)
+            .push_u32(0);
+        pipe.launch_timed(pack.finish(), 3, 1, 1).unwrap_or_else(|e| panic!("{e}"));
+    }
+
     let got = read::<u32>(&b_hits, 3);
     assert_eq!(got[0] >> 1, 0, "ray 0 should hit quad 0, got prim {}", got[0]);
     assert_eq!(got[1] >> 1, 1, "ray 1 should hit quad 1, got prim {}", got[1]);

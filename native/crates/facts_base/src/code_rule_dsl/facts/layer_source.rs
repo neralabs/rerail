@@ -864,9 +864,7 @@ impl Source for LayerSource {
         let rows = self.block.len as i64;
         let mut out = Vec::with_capacity(self.names.len());
         for (c, name) in self.names.iter().enumerate() {
-            let Some(reading) = l.reading(c) else {
-                return None;
-            };
+            let reading = l.reading(c)?;
             let ndv = (reading.ndv as i64).min(rows).max(i64::from(rows > 0));
             let sq = (reading.sq as i64).max(rows);
             out.push((name.clone(), rows, ndv, sq, sq));

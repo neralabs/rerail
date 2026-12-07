@@ -67,15 +67,16 @@ pub fn layers_dir(store: &ContentStore) -> PathBuf {
     db.with_file_name(format!("{stem}.layers"))
 }
 
-/// Partition key for one `(canonical_root, memo_program, phase)` corpus memo layer.
-pub fn layer_key(canonical_root: &str, memo_program: &[u8; 32], phase: Option<&str>) -> [u8; 32] {
+/// Partition key for one `(canonical_root, plan_digest, phase)` corpus memo layer, where `plan` is
+/// `memo::plan_digest(&memo_program)` (the key `corpus_runs` records).
+pub fn layer_key_for_plan(canonical_root: &str, plan: &[u8; 32], phase: Option<&str>) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(b"rerail.memo-layer-key/");
     h.update(SCHEMA_VERSION.as_bytes());
     h.update([0]);
     h.update(canonical_root.as_bytes());
     h.update([0]);
-    h.update(memo_program);
+    h.update(plan);
     h.update([0]);
     if let Some(p) = phase {
         h.update(p.as_bytes());
@@ -83,6 +84,11 @@ pub fn layer_key(canonical_root: &str, memo_program: &[u8; 32], phase: Option<&s
     h.update([0]);
     h.update(crate::code_rule_dsl::build_ids::engine().as_bytes());
     h.finalize().into()
+}
+
+/// Partition key for one `(canonical_root, memo_program, phase)` corpus memo layer.
+pub fn layer_key(canonical_root: &str, memo_program: &[u8; 32], phase: Option<&str>) -> [u8; 32] {
+    layer_key_for_plan(canonical_root, &memo::plan_digest(memo_program), phase)
 }
 
 /// Compact 64-bit hash of a document's `OwnFile` settings digest (`0` when no `OwnFile` settings are read).
@@ -167,8 +173,8 @@ fn encode_content(c: Content) -> (i64, [i64; 4]) {
         Content::Stored(SourceId(id)) => (CONTENT_STORED, [id, 0, 0, 0]),
         Content::Unstored(sha) => {
             let mut w = [0i64; 4];
-            for (i, chunk) in sha.chunks_exact(8).enumerate() {
-                w[i] = i64::from_le_bytes(chunk.try_into().expect("8 bytes"));
+            for (i, chunk) in sha.as_chunks::<8>().0.iter().enumerate() {
+                w[i] = i64::from_le_bytes(*chunk);
             }
             (CONTENT_UNSTORED, w)
         }
@@ -184,7 +190,7 @@ fn decode_u8s_hex(s: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(s.len() / 2);
-    for chunk in s.as_bytes().chunks_exact(2) {
+    for chunk in s.as_bytes().as_chunks::<2>().0 {
         let hi = (chunk[0] as char).to_digit(16)?;
         let lo = (chunk[1] as char).to_digit(16)?;
         out.push(((hi << 4) | lo) as u8);
@@ -768,6 +774,25 @@ fn hash_value_row_u64(row: &[Value]) -> u64 {
 
 /// Computes the exact per-key additive row digest `key -> (sum_hash ^ count * GOLDEN)` for one stage export
 /// (`phased_blocks` or `phased`). Absent keys implicitly have digest `0`.
+/// Hashes a legacy `Value` row using `rerail_blocks::layer::row_digest` over store atom IDs whenever all string cells
+/// are already interned, matching `BlockExport::state_digest()` bit-for-bit across processes without interning or writing.
+fn value_row_digest(row: &[Value], atoms: &Atoms) -> u64 {
+    let mut vals: Vec<i64> = Vec::with_capacity(row.len());
+    for v in row {
+        match v {
+            Value::Int(i) => vals.push(*i),
+            Value::Str(s) => {
+                let Some(id) = atoms.get(s) else {
+                    return hash_value_row_u64(row);
+                };
+                vals.push(i64::from(id));
+            }
+            _ => return hash_value_row_u64(row),
+        }
+    }
+    rerail_blocks::layer::row_digest(vals)
+}
+
 fn export_key_digests(
     export: &str,
     key_cols: &[usize],
@@ -812,7 +837,7 @@ fn export_key_digests(
             if !present {
                 continue;
             }
-            let rh = hash_value_row_u64(row);
+            let rh = value_row_digest(row, atoms);
             let e = acc.entry(kbuf.clone()).or_insert((0, 0));
             e.0 = e.0.wrapping_add(1);
             e.1 = e.1.wrapping_add(rh);
@@ -870,6 +895,7 @@ pub fn current_export_metas(
     phased: &BTreeMap<String, Vec<Vec<Value>>>,
     phased_blocks: &BlockFacts,
     stage_digests: &StageDigests,
+    atoms: &Atoms,
 ) -> Option<Vec<ExportDigestMeta>> {
     let mut exports: BTreeMap<String, bool> = BTreeMap::new();
     for e in stage_digests.whole_exports() {
@@ -888,31 +914,11 @@ pub fn current_export_metas(
                 is_whole,
             });
         } else if let Some(rows) = phased.get(&export) {
-            // Non-block legacy export: hash whole so unchanged exports still allow CorpusMemoLayer hits.
+            // Non-block legacy export (e.g. `py_names` warm Round 1 loading `asks` from `run_record`): hash with
+            // `value_row_digest` so unchanged exports match `BlockExport::state_digest()` bit-for-bit.
             let mut dig = 0u64;
             for row in rows {
-                let mut h = Sha256::new();
-                for v in row {
-                    match v {
-                        Value::Str(t) => {
-                            h.update([b's']);
-                            h.update((t.len() as u64).to_le_bytes());
-                            h.update(t.as_bytes());
-                        }
-                        Value::Int(i) => {
-                            h.update([b'i']);
-                            h.update(i.to_le_bytes());
-                        }
-                        other => {
-                            let s = format!("{other:?}");
-                            h.update([b's']);
-                            h.update((s.len() as u64).to_le_bytes());
-                            h.update(s.as_bytes());
-                        }
-                    }
-                }
-                let d: [u8; 32] = h.finalize().into();
-                dig = dig.wrapping_add(u64::from_le_bytes(d[..8].try_into().expect("8 bytes")));
+                dig = dig.wrapping_add(value_row_digest(row, atoms));
             }
             out.push(ExportDigestMeta {
                 export,
@@ -1096,7 +1102,7 @@ impl LoadedMemoLayer {
         if layer.atoms_max > 0 && atoms.reads_in_place(i64::from(layer.atoms_max)).ok() != Some(true) {
             return None;
         }
-        let now_exports = current_export_metas(phased, phased_blocks, stage_digests).unwrap_or_default();
+        let now_exports = current_export_metas(phased, phased_blocks, stage_digests, &atoms).unwrap_or_default();
         let prev_by_export: FxHashMap<&str, &ExportDigestMeta> = layer.exports.iter().map(|e| (e.export.as_str(), e)).collect();
         let mut changed_exports: FxHashSet<String> = FxHashSet::default();
         for now_e in &now_exports {
@@ -1129,7 +1135,7 @@ impl LoadedMemoLayer {
     ) -> Option<Self> {
         let loaded_probes = &self.probes;
         // Validate every stage export and compute exact delta-invalidated `doc_key`s.
-        let now_exports = current_export_metas(phased, phased_blocks, stage_digests)?;
+        let now_exports = current_export_metas(phased, phased_blocks, stage_digests, atoms)?;
         let prev_by_export: FxHashMap<&str, &ExportDigestMeta> = self.exports.iter().map(|e| (e.export.as_str(), e)).collect();
         if prev_by_export.len() != now_exports.len() {
             return None;
@@ -1158,9 +1164,9 @@ impl LoadedMemoLayer {
                 && let Some((gone_flat, added_flat)) = block.delta_rows.as_ref()
             {
                 let width = block.arity();
-                if width > 0 {
-                    let gone_n = gone_flat.len() / width;
-                    let added_n = added_flat.len() / width;
+                if let Some(gone_n) = gone_flat.len().checked_div(width)
+                    && let Some(added_n) = added_flat.len().checked_div(width)
+                {
                     let expected_count = prev_e.row_count.checked_sub(gone_n).and_then(|c| c.checked_add(added_n));
                     let expected_digest = prev_e
                         .state_digest
@@ -1174,7 +1180,7 @@ impl LoadedMemoLayer {
                             let mut changed_keys: FxHashSet<Vec<i64>> = FxHashSet::default();
                             let mut kbuf = Vec::with_capacity(klen);
                             for row in gone_flat.chunks_exact(width).chain(added_flat.chunks_exact(width)) {
-                                if extract_delta_probe_key(row, &lp.meta.key_cols, &block.domains, &atoms, &mut kbuf).is_some() {
+                                if extract_delta_probe_key(row, &lp.meta.key_cols, &block.domains, atoms, &mut kbuf).is_some() {
                                     changed_keys.insert(kbuf.clone());
                                 } else if lp.meta.key_cols.iter().any(|&c| !matches!(block.domains.get(c), Some(Domain::Path))) {
                                     ok = false;
@@ -1244,9 +1250,7 @@ impl LoadedMemoLayer {
                     let layer = lp.block.layer();
                     let prefix_cols: Vec<u16> = (0..klen as u16).collect();
                     for ck in &changed_keys {
-                        let Some(range) = layer.prefix_range(&prefix_cols, ck) else {
-                            return None;
-                        };
+                        let range = layer.prefix_range(&prefix_cols, ck)?;
                         for r in range {
                             invalidated_docs.insert(layer.get(r, klen));
                         }
@@ -1260,7 +1264,7 @@ impl LoadedMemoLayer {
                 for lp in loaded_probes.iter().filter(|p| p.meta.export == now_e.export) {
                     let klen = lp.meta.key_cols.len();
                     let layer = lp.block.layer();
-                    if let Some(now_digests) = export_key_digests(&now_e.export, &lp.meta.key_cols, phased, phased_blocks, &atoms) {
+                    if let Some(now_digests) = export_key_digests(&now_e.export, &lp.meta.key_cols, phased, phased_blocks, atoms) {
                         let mut kbuf = vec![0i64; klen];
                         for r in 0..layer.n() as u32 {
                             for (c, slot) in kbuf.iter_mut().enumerate() {
@@ -1332,7 +1336,7 @@ impl LoadedMemoLayer {
             let (lb, extra_blocks) = open_striped_blocks(&dir, rm.width, &rm.file, rm.state_digest, &rm.extra_files)?;
             loaded_rows.push(LoadedRowLayer { meta: rm.clone(), block: lb, extra_blocks });
         }
-        let now_exports = current_export_metas(phased, phased_blocks, stage_digests).unwrap_or_default();
+        let now_exports = current_export_metas(phased, phased_blocks, stage_digests, &atoms).unwrap_or_default();
         let prev_by_export: FxHashMap<&str, &ExportDigestMeta> = meta.exports.iter().map(|e| (e.export.as_str(), e)).collect();
         let mut changed_exports: FxHashSet<String> = FxHashSet::default();
         for now_e in &now_exports {
@@ -1366,6 +1370,75 @@ impl LoadedMemoLayer {
             changed_exports,
             invalidation_note: "partial-only layer".to_owned(),
         })
+    }
+
+    /// Opens a persisted `CorpusMemoLayer` snapshot for read-only inspection (e.g. `memo::read_run` / `bindCorpus`),
+    /// without running stage-export invalidation.
+    pub fn open_raw(store: &ContentStore, key: [u8; 32]) -> Option<Self> {
+        wait_pending();
+        let meta = read_meta(store, &key)?;
+        let atoms = store.atoms_handle();
+        if meta.atoms_max > 0 && atoms.reads_in_place(i64::from(meta.atoms_max)).ok() != Some(true) {
+            return None;
+        }
+        let dir = layers_dir(store);
+        let docs = LayerBlock::open(&dir.join(&meta.docs_file)).ok()?;
+        if docs.arity() != DOCS_COLS || docs.state_digest() != meta.docs_digest {
+            return None;
+        }
+        let mut loaded_outputs = Vec::with_capacity(meta.outputs.len());
+        for om in &meta.outputs {
+            let (lb, extra_blocks) = open_striped_blocks(&dir, om.types.len(), &om.file, om.state_digest, &om.extra_files)?;
+            loaded_outputs.push(LoadedOutLayer { meta: om.clone(), block: lb, extra_blocks });
+        }
+        let mut loaded_rows = Vec::with_capacity(meta.rows.len());
+        for rm in &meta.rows {
+            let (lb, extra_blocks) = open_striped_blocks(&dir, rm.width, &rm.file, rm.state_digest, &rm.extra_files)?;
+            loaded_rows.push(LoadedRowLayer { meta: rm.clone(), block: lb, extra_blocks });
+        }
+        Some(Self {
+            key,
+            table_tag: meta.table_tag,
+            settings_tag: meta.settings_tag,
+            memo_ids_digest: meta.memo_ids_digest,
+            in_memory: false,
+            atoms_max: meta.atoms_max,
+            docs_file: meta.docs_file,
+            docs,
+            outputs: loaded_outputs,
+            rows: loaded_rows,
+            memo_ids: meta.memo_ids,
+            probes: Vec::new(),
+            exports: meta.exports,
+            invalidated_docs: FxHashSet::default(),
+            changed_exports: FxHashSet::default(),
+            invalidation_note: "raw read".to_owned(),
+        })
+    }
+
+    /// Lists every document stored in `docs.blk`: `(doc_key, path, path_atom, stored_source_id, sha256_digest)`.
+    pub fn doc_entries(&self, atoms: &Atoms) -> Vec<(i64, String, i64, Option<i64>, Option<[u8; 32]>)> {
+        let n = self.docs.len();
+        let mut out = Vec::with_capacity(n);
+        atoms.with_interner(|interner| {
+            for r in 0..n {
+                let r = r as u32;
+                let doc_key = self.docs.get(r, 0);
+                let tag = self.docs.get(r, 1);
+                let path_atom = self.docs.get(r, 8);
+                let Some(path) = interner.str(path_atom as u32) else { continue };
+                let sid = (tag == CONTENT_STORED || tag == CONTENT_BOTH).then(|| self.docs.get(r, 11));
+                let digest = (tag == CONTENT_UNSTORED || tag == CONTENT_BOTH).then(|| {
+                    let mut sha = [0u8; 32];
+                    for i in 0..4 {
+                        sha[i * 8..(i + 1) * 8].copy_from_slice(&self.docs.get(r, 2 + i).to_le_bytes());
+                    }
+                    sha
+                });
+                out.push((doc_key, path.to_owned(), path_atom, sid, digest));
+            }
+        });
+        out
     }
 
     /// Checks whether `doc_key` is present in `docs.blk` (used when `kept_hits` rebuilds rows for an unchanged doc).
@@ -2222,12 +2295,12 @@ impl MemoLayerCollector {
             let Some((_, rows)) = entry.outputs.get(&spec.probe) else { continue };
             let types = rows.types();
             for i in 0..rows.len() {
-                for c in 1..rows.width() {
-                    if types[c] == col::TEXT {
+                for (c, &ty) in types.iter().enumerate().take(rows.width()).skip(1) {
+                    if ty == col::TEXT {
                         if let Cell::Text(t) = rows.cell(i, c) {
                             texts.push(t);
                         }
-                    } else if types[c] == col::PATH {
+                    } else if ty == col::PATH {
                         let v = rows.row(i)[c];
                         let s = store.atoms_handle().with_interner(|interner| {
                             let base = rerail_blocks::located::path_atom(v);
@@ -2320,11 +2393,7 @@ impl MemoLayerCollector {
             let arity = if w == 0 { 2 } else { w + 1 };
             let sym_flags = syms.and_then(|s| s.columns(rel, w));
             let dst = self.rows.entry(rel.clone()).or_insert_with(|| (w, arity, CompactI64s::default()));
-            if w == 0 {
-                dst.2.push(doc_key);
-                dst.2.push(1);
-            } else {
-                let n = vals.len() / w;
+            if let Some(n) = vals.len().checked_div(w) {
                 dst.2.reserve(n * arity);
                 for row in vals.chunks_exact(w) {
                     dst.2.push(doc_key);
@@ -2345,6 +2414,9 @@ impl MemoLayerCollector {
                         dst.2.push(v);
                     }
                 }
+            } else {
+                dst.2.push(doc_key);
+                dst.2.push(1);
             }
         }
 
@@ -2420,14 +2492,14 @@ impl MemoLayerCollector {
                 dst.1.reserve(rows.len().min(256) * arity);
                 for i in 0..rows.len() {
                     let start = dst.1.raw.len();
-                    for c in 1..arity {
-                        if types[c] == col::TEXT {
+                    for (c, &ty) in types.iter().enumerate().take(arity).skip(1) {
+                        if ty == col::TEXT {
                             let id = interned_texts.next().expect("interned probe text");
                             if id > self.atoms_max {
                                 self.atoms_max = id;
                             }
                             dst.1.push(i64::from(id));
-                        } else if types[c] == col::PATH {
+                        } else if ty == col::PATH {
                             let id = interned_paths.next().expect("interned probe path");
                             if id > self.atoms_max {
                                 self.atoms_max = id;
@@ -2575,14 +2647,15 @@ fn build_snapshot(store: &ContentStore, args: PersistArgs, write_disk: bool) -> 
     let prior_in_memory = prior.as_ref().is_some_and(|p| p.in_memory);
 
     // Fast no-op check: if we had a valid on-disk prior snapshot, 0 docs were updated/excluded, no docs were removed,
-    // and every stage export has identical `(row_count, state_digest)`, do ZERO disk writes!
-    if write_disk && !prior_in_memory && let Some(ref p) = prior {
+    // and every stage export has identical `(row_count, state_digest)`, do ZERO disk writes! For `build_in_memory`
+    // (`!write_disk`), reuse the on-disk `prior` (`in_memory == false`) so `flush_in_memory` is also a no-op.
+    if !prior_in_memory && let Some(ref p) = prior {
         let same_doc_count = p.docs.len() == live_doc_keys.len() && {
             let l = p.docs.layer();
             (0..l.n() as u32).all(|r| live_doc_keys.contains(&l.get(r, 0)))
         };
         if collector.is_empty() && same_doc_count && p.exports == now_exports {
-            return Ok(None);
+            return Ok(if write_disk { None } else { Some(p.clone()) });
         }
     }
 
@@ -3257,16 +3330,18 @@ static PENDING_WRITES: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec:
 /// Persists an updated `CorpusMemoLayer` snapshot on a background thread (always joined by [`wait_pending`] before
 /// the store drains write-back).
 pub fn persist_async(store: Arc<ContentStore>, args: PersistArgs) {
+    let carry = crate::code_rule_dsl::logic::profile::carry();
     let builder = std::thread::Builder::new().name("rerail-memo-layer".into());
-    match builder.spawn(move || {
+    if let Ok(handle) = builder.spawn(move || {
+        crate::code_rule_dsl::logic::profile::engine_thread();
+        let _in = carry.enter("memo_layer::persist_async");
+        // Bind moved captures after `_in` so `Arc<ContentStore>` drops inside the carried run (decision 0442).
+        let (store, args) = (store, args);
         if let Err(e) = persist_snapshot(&store, args) {
             eprintln!("rerail: memo layer async persist failed: {e}");
         }
     }) {
-        Ok(handle) => {
-            PENDING_WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(handle);
-        }
-        Err(_) => {}
+        PENDING_WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(handle);
     }
 }
 
@@ -3363,7 +3438,7 @@ mod tests {
         collector.record_entry(&store, 1, Content::Stored(SourceId(101)), None, "a.py", None, 11, &entry1, sd1.probe_specs(), &|r| r.starts_with("rr_probe_"), None);
         collector.record_entry(&store, 2, Content::Stored(SourceId(102)), None, "b.py", None, 22, &entry2, sd1.probe_specs(), &|r| r.starts_with("rr_probe_"), None);
 
-        let now_exports = current_export_metas(&BTreeMap::new(), &blocks1, &sd1).expect("export metas");
+        let now_exports = current_export_metas(&BTreeMap::new(), &blocks1, &sd1, &store.atoms_handle()).expect("export metas");
         let wrote = persist_snapshot(
             &store,
             PersistArgs {
@@ -3466,7 +3541,7 @@ mod tests {
         };
         let mut collector_body = MemoLayerCollector::default();
         collector_body.record_entry(&store, 1, Content::Stored(SourceId(999)), None, "a.py", None, 11, &entry1, sd1.probe_specs(), &|r| r.starts_with("rr_probe_"), None);
-        let now_exports_body = current_export_metas(&BTreeMap::new(), &blocks1, &sd1).expect("export metas");
+        let now_exports_body = current_export_metas(&BTreeMap::new(), &blocks1, &sd1, &store.atoms_handle()).expect("export metas");
         let wrote_body = persist_snapshot(
             &store,
             PersistArgs {

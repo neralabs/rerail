@@ -1027,7 +1027,8 @@ pub fn forward_frame(f: &mut Func) -> bool {
     let mut changed = false;
     for bk in 0..s.f.blocks.len() {
         // Maps `addr_v` -> `(slot_key, elem_type, stored_val, store_mask)`.
-        let mut live: HashMap<V, ((u32, i64, bool), M, V, V)> = HashMap::new();
+        type LiveSlot = ((u32, i64, bool), M, V, V);
+        let mut live: HashMap<V, LiveSlot> = HashMap::new();
         let insts = s.f.blocks[bk].insts.clone();
         for x in insts {
             let i = s.f.insts[x as usize];

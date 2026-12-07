@@ -23,12 +23,12 @@ pub unsafe fn chains_finish_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "chains_finish: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 130560);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 132608);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		{ let p = (argv.wrapping_add(0).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(0 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(1792) as *mut u64).write_unaligned((argv.wrapping_add(5).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(2048) as *mut u64).write_unaligned((argv.wrapping_add(6).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(5632 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(21).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(5888 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(22).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6144 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(6400) as *mut u64).write_unaligned((argv.wrapping_add(23).read_unaligned() as *const usize).read_unaligned() as u64); fill(fp, argv, &[(3, 768, 24, true)]);
+		fill(fp, argv, &[(0, 0, 8, true, true), (3, 768, 24, true, false), (4, 1536, 8, false, true), (7, 2304, 8, true, true), (8, 2560, 8, true, true), (9, 2816, 8, true, true), (10, 3072, 8, true, true), (11, 3328, 8, true, true), (12, 3584, 8, true, true), (14, 4096, 8, true, true), (20, 5632, 8, false, true), (23, 6400, 8, true, true), (24, 6656, 8, true, true), (25, 6912, 8, true, true), (26, 7168, 8, true, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i116a31be42510e9a(cx);
+		i00ded89a681813ac(cx);
 	}
 }

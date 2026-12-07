@@ -281,24 +281,27 @@ csa_fixed(d, "schema", p) :- csa_doc(d), doc(d, p, _), p = "l2000_connection/sch
 csa_fixed(d, "_SqliteConnectionCore", p) :- csa_doc(d), doc(d, p, _), p = "impl/sqlite/connection.py".
 csa_fixed(d, "_PostgresConnectionCore", p) :- csa_doc(d), doc(d, p, _), p = "impl/postgres/connection.py".
 csa_fixed(d, "_MariaDBConnectionCore", p) :- csa_doc(d), doc(d, p, _), p = "impl/mariadb/connection.py".
+// csa_has_class(d, cls): d defines a top-level class named cls (node-free projection for cross-file CONN000 rules).
+.decl csa_has_class(d: doc, cls: symbol)
+csa_has_class(d, cls) :- csa_first_class(d, _, cls).
 // csa_has(d, cls, x): the first class named cls in d defines x.
 .decl csa_has(d: doc, cls: symbol, x: symbol)
 csa_has(d, cls, x) :- csa_first_class(d, c, cls), csa_method(c, _, x).
 
-CONN000(@place(p, 1), "missing _SqlConnectionCore") :- csa_fixed(d, "sql", p), !csa_first_class(d, _, "_SqlConnectionCore").
+CONN000(@place(p, 1), "missing _SqlConnectionCore") :- csa_fixed(d, "sql", p), !csa_has_class(d, "_SqlConnectionCore").
 CONN000(@place(p, 1), cat("_SqlConnectionCore defines forbidden schema wrapper ", x)) :- csa_fixed(d, "sql", p),
     csa_has(d, "_SqlConnectionCore", x), csa_sql_forbidden(x).
-CONN000(@place(p, 1), cat("missing ", s)) :- csa_fixed(d, "sql", p), csa_required(s, _), !csa_first_class(d, _, s).
+CONN000(@place(p, 1), cat("missing ", s)) :- csa_fixed(d, "sql", p), csa_required(s, _), !csa_has_class(d, s).
 CONN000(@place(p, 1), cat(s, " missing service-owned method ", x)) :- csa_fixed(d, "sql", p), csa_required(s, x),
-    csa_first_class(d, _, s), !csa_has(d, s, x).
+    csa_has_class(d, s), !csa_has(d, s, x).
 
 // schema_transaction.py: the three facades exist; the polymorphic-columns surface is lazy-only, with an async wrapper.
 .decl csa_facade(v: symbol)
 csa_facade("LazySchemaTransaction"). csa_facade("SyncSchemaTransaction"). csa_facade("AsyncSchemaTransaction").
 .decl csa_facades(d: doc)  // all three exist
-csa_facades(d) :- csa_fixed(d, "schema", _), count : { csa_facade(s), !csa_first_class(d, _, s) } = 0.
+csa_facades(d) :- csa_fixed(d, "schema", _), count : { csa_facade(s), !csa_has_class(d, s) } = 0.
 CONN000(@place(p, 1), cat("missing schema transaction class ", s)) :- csa_fixed(d, "schema", p), csa_facade(s),
-    !csa_first_class(d, _, s).
+    !csa_has_class(d, s).
 CONN000(@place(p, 1), "ensure_polymorphic_columns_exist logic must live in pure_lazy ensure_polymorphic_columns_exist_lazy") :-
     csa_fixed(d, "schema", p), csa_facades(d), !csa_pure_lazy_ensure(d).
 CONN000(@place(p, 1), "SyncSchemaTransaction must not restore eager ensure_polymorphic_columns_exist") :-
@@ -325,11 +328,11 @@ csa_lazy_kw0(f, y) :- csa_lazy_kw(f, "legacy_async", y).
 .decl csa_service_field(v: symbol)  // BACKEND_SERVICE_FIELDS
 csa_service_field("_backend_driver_service"). csa_service_field("_backend_schema_service").
 csa_service_field("_backend_session_context_service"). csa_service_field("_backend_maintenance_service").
-CONN000(@place(p, 1), cat("missing ", k)) :- csa_fixed(d, k, p), prefix("_", k), !csa_first_class(d, _, k).
+CONN000(@place(p, 1), cat("missing ", k)) :- csa_fixed(d, k, p), prefix("_", k), !csa_has_class(d, k).
 CONN000(@place(p, 1), cat(k, " regrew direct method bucket: ", x)) :- csa_fixed(d, k, p), prefix("_", k),
     csa_has(d, k, x), x != "__init__".
 CONN000(@place(p, 1), "missing backend service assembly in __init__") :- csa_fixed(d, k, p), prefix("_", k),
-    csa_first_class(d, _, k), !csa_assembly(d).
+    csa_has_class(d, k), !csa_assembly(d).
 .decl csa_assembly(d: doc)
 csa_assembly(d) :- csa_fixed(d, _, _), node(d, f, "function_definition", _, _), def_name(f, "__init__"),
     count : { csa_service_field(x), !csa_mentions(f, x) } = 0.

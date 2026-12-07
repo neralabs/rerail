@@ -34,7 +34,7 @@ pub struct JoinModel {
     pub costs: (f64, f64),
     pub trained_on: usize,
     /// Lazily projected `FlatPredictNode` residual forest for fused GPU join-order DP (`plan_batch_ukl`).
-    flat_residual: std::sync::OnceLock<Arc<(Vec<(i32, u32, u32, f32)>, Vec<u32>)>>,
+    flat_residual: std::sync::OnceLock<Arc<rerail_accel::models::FlatResidualForest>>,
 }
 
 /// The rounds waiting for a dispatch, each with its slot, and whether one is under way.
@@ -230,7 +230,7 @@ impl JoinModel {
     /// `FlatPredictNode` tuples `(feature_or_leaf, split_bucket, right_child, leaf_value)` over `StepKey`'s 8
     /// quantized step-feature buckets (`[rel_id, meta, bound_mask, card_b, in_b, ndv_b, fan_b, rpk_b]`), so
     /// `plan_batch_ukl` evaluates learned join residuals directly inside the GPU DP transition loop.
-    pub fn flat_residual_forest(&self) -> Arc<(Vec<(i32, u32, u32, f32)>, Vec<u32>)> {
+    pub fn flat_residual_forest(&self) -> Arc<rerail_accel::models::FlatResidualForest> {
         Arc::clone(self.flat_residual.get_or_init(|| {
             let n_trees = self.forest.roots.len();
             if n_trees == 0 {

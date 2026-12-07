@@ -130,10 +130,10 @@ impl JitTierClassifier {
 
     /// Chooses execution tier: uses the learned model once `comparison.model_wins(min_held_out)`, else the static prior.
     pub fn choose(&self, q: &JitTierQuery) -> ExecTier {
-        if self.comparison.model_wins(self.min_held_out) {
-            if let Some((tier, _)) = self.model_choice(q) {
-                return tier;
-            }
+        if self.comparison.model_wins(self.min_held_out)
+            && let Some((tier, _)) = self.model_choice(q)
+        {
+            return tier;
         }
         q.static_prior()
     }
@@ -143,15 +143,15 @@ impl JitTierClassifier {
         let key = q.bucket_key();
         let prior = q.static_prior();
         // Evaluate shadow regret BEFORE updating with the new sample (strict online holdout!).
-        if let Some(b) = self.buckets.get(&key) {
-            if let Some(&(best_ns, _)) = b.tier_ewma_ns.values().min_by(|a, c| a.0.total_cmp(&c.0)) {
-                let prior_est = b.tier_ewma_ns.get(&prior).map_or(measured_ns, |x| x.0);
-                let model_est = self.model_choice(q).map_or(prior_est, |(_, ns)| ns);
-                if b.tier_ewma_ns.len() >= 2 {
-                    self.comparison.held_out += 1;
-                    self.comparison.prior_regret_ns += (prior_est - best_ns).max(0.0);
-                    self.comparison.model_regret_ns += (model_est - best_ns).max(0.0);
-                }
+        if let Some(b) = self.buckets.get(&key)
+            && let Some(&(best_ns, _)) = b.tier_ewma_ns.values().min_by(|a, c| a.0.total_cmp(&c.0))
+        {
+            let prior_est = b.tier_ewma_ns.get(&prior).map_or(measured_ns, |x| x.0);
+            let model_est = self.model_choice(q).map_or(prior_est, |(_, ns)| ns);
+            if b.tier_ewma_ns.len() >= 2 {
+                self.comparison.held_out += 1;
+                self.comparison.prior_regret_ns += (prior_est - best_ns).max(0.0);
+                self.comparison.model_regret_ns += (model_est - best_ns).max(0.0);
             }
         }
         self.comparison.observations += 1;
@@ -298,12 +298,11 @@ impl IndexAheadClassifier {
     }
 
     pub fn should_build(&self, q: &IndexAheadQuery) -> bool {
-        if self.comparison.model_wins(self.min_held_out) {
-            if let Some(&(net_ns, n)) = self.buckets.get(&q.bucket_key()) {
-                if n >= 2 {
-                    return net_ns > 0.0;
-                }
-            }
+        if self.comparison.model_wins(self.min_held_out)
+            && let Some(&(net_ns, n)) = self.buckets.get(&q.bucket_key())
+            && n >= 2
+        {
+            return net_ns > 0.0;
         }
         q.static_prior()
     }
@@ -313,17 +312,17 @@ impl IndexAheadClassifier {
         let net = probe_savings_ns - build_ns;
         let oracle_build = net > 0.0;
         let key = q.bucket_key();
-        if let Some(&(est_net, n)) = self.buckets.get(&key) {
-            if n >= 2 {
-                let prior_build = q.static_prior();
-                let model_build = est_net > 0.0;
-                self.comparison.held_out += 1;
-                if prior_build != oracle_build {
-                    self.comparison.prior_regret_ns += net.abs();
-                }
-                if model_build != oracle_build {
-                    self.comparison.model_regret_ns += net.abs();
-                }
+        if let Some(&(est_net, n)) = self.buckets.get(&key)
+            && n >= 2
+        {
+            let prior_build = q.static_prior();
+            let model_build = est_net > 0.0;
+            self.comparison.held_out += 1;
+            if prior_build != oracle_build {
+                self.comparison.prior_regret_ns += net.abs();
+            }
+            if model_build != oracle_build {
+                self.comparison.model_regret_ns += net.abs();
             }
         }
         self.comparison.observations += 1;
@@ -375,16 +374,15 @@ impl WorkBudgetClassifier {
     }
 
     pub fn budget(&self, lits: u32, total_rows: u64, cores: u32) -> WorkBudget {
-        if self.comparison.model_wins(self.min_held_out) {
-            if let Some(&(sw, wm, ms, n)) = self.buckets.get(&Self::key(lits, total_rows, cores)) {
-                if n >= 2 {
-                    return WorkBudget {
-                        search_work: (sw.round() as u32).clamp(32, 8_192),
-                        window_most: (wm.round() as u32).clamp(8, 256),
-                        morsels: (ms.round() as u32).clamp(1, cores.saturating_mul(8).max(1)),
-                    };
-                }
-            }
+        if self.comparison.model_wins(self.min_held_out)
+            && let Some(&(sw, wm, ms, n)) = self.buckets.get(&Self::key(lits, total_rows, cores))
+            && n >= 2
+        {
+            return WorkBudget {
+                search_work: (sw.round() as u32).clamp(32, 8_192),
+                window_most: (wm.round() as u32).clamp(8, 256),
+                morsels: (ms.round() as u32).clamp(1, cores.saturating_mul(8).max(1)),
+            };
         }
         Self::static_prior(lits, total_rows, cores)
     }
@@ -401,16 +399,16 @@ impl WorkBudgetClassifier {
     ) {
         let k = Self::key(lits, total_rows, cores);
         let prior = Self::static_prior(lits, total_rows, cores);
-        if let Some(&(sw, wm, ms, n)) = self.buckets.get(&k) {
-            if n >= 2 {
-                self.comparison.held_out += 1;
-                self.comparison.prior_regret_ns += (f64::from(prior.search_work) - f64::from(used_search_work)).abs()
-                    + (f64::from(prior.window_most) - f64::from(best_window)).abs()
-                    + (f64::from(prior.morsels) - f64::from(best_morsels)).abs();
-                self.comparison.model_regret_ns += (sw - f64::from(used_search_work)).abs()
-                    + (wm - f64::from(best_window)).abs()
-                    + (ms - f64::from(best_morsels)).abs();
-            }
+        if let Some(&(sw, wm, ms, n)) = self.buckets.get(&k)
+            && n >= 2
+        {
+            self.comparison.held_out += 1;
+            self.comparison.prior_regret_ns += (f64::from(prior.search_work) - f64::from(used_search_work)).abs()
+                + (f64::from(prior.window_most) - f64::from(best_window)).abs()
+                + (f64::from(prior.morsels) - f64::from(best_morsels)).abs();
+            self.comparison.model_regret_ns += (sw - f64::from(used_search_work)).abs()
+                + (wm - f64::from(best_window)).abs()
+                + (ms - f64::from(best_morsels)).abs();
         }
         self.comparison.observations += 1;
         let e = self.buckets.entry(k).or_insert((

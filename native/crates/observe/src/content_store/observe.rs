@@ -2254,7 +2254,7 @@ fn spellings(path: &Path) -> Vec<PathBuf> {
 struct Own(std::collections::HashSet<PathBuf>);
 
 impl Own {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     fn push(&mut self, path: PathBuf) {
         self.0.insert(path);
     }

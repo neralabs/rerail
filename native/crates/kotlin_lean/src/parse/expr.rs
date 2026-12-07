@@ -75,8 +75,9 @@ impl<'a> P<'a> {
     }
 
     fn expr_in(&mut self, m: Mark, min: u8) -> R<()> {
+        let stmt_expr = std::mem::replace(&mut self.stmt_expr, false);
         let is_prefix = matches!(self.peek(), T::PlusPlus | T::MinusMinus | T::Minus | T::Plus | T::Bang);
-        self.unary(m, min)?;
+        self.unary(m, min, stmt_expr)?;
         let mut wrapped = false;
         loop {
             let t = self.tok();
@@ -86,11 +87,19 @@ impl<'a> P<'a> {
             // A generic call or navigation over what is read since `m` (an operand's, deferred to
             // here: see `postfix`).
             if t.kind == T::Lt && min <= prec::COMPARISON && self.generic_suffix(m, min == prec::COMPARISON)? {
-                if self.stmt_expr && (wrapped || is_prefix) {
+                let next_postfix = {
+                    let nt = self.tok();
+                    !(nt.nl && self.ends())
+                        && matches!(
+                            nt.kind,
+                            T::LBracket | T::Dot | T::QuestionDot | T::ColonColon | T::PlusPlus | T::MinusMinus | T::BangBang
+                        )
+                };
+                if stmt_expr && (wrapped || is_prefix) && !next_postfix {
                     return self.refuse();
                 }
                 self.postfix(m, usize::MAX, true, min == prec::COMPARISON)?;
-                if wrapped && {
+                if (wrapped || is_prefix) && {
                     let t = self.tok();
                     !(t.nl && self.ends()) && t.kind == T::Name && (t.tick || ident_word(t.word) || self.kw_name(t))
                 } {
@@ -141,10 +150,18 @@ impl<'a> P<'a> {
                         if self.split_type(m, n)? {
                             continue;
                         }
-                        if self.is_ident_at(0) && self.kind_at(1) == T::Dot {
+                        let ty_start = self.i;
+                        self.ty()?;
+                        // At bare EOF, a dotted type ending in `.ident` (no trailing `<...>` or `?`)
+                        // resolves to `navigation_expression` over `check_expression` in
+                        // tree-sitter-kotlin's GLR accept (`Oct is cons. ir`, `p is Sik\n.Aa.ereh`).
+                        if self.peek() == T::Eof
+                            && self.i >= ty_start + 3
+                            && self.toks[self.i - 2].kind == T::Dot
+                            && self.toks[self.i - 1].kind == T::Name
+                        {
                             return self.refuse();
                         }
-                        self.ty()?;
                     }
                 }
                 K::AsExpression => {
@@ -152,7 +169,15 @@ impl<'a> P<'a> {
                     if self.split_type(m, n)? {
                         continue;
                     }
+                    let ty_start = self.i;
                     self.ty()?;
+                    if self.peek() == T::Eof
+                        && self.i >= ty_start + 3
+                        && self.toks[self.i - 2].kind == T::Dot
+                        && self.toks[self.i - 1].kind == T::Name
+                    {
+                        return self.refuse();
+                    }
                 }
                 K::InfixExpression => {
                     if self.kw_name(t) {
@@ -319,7 +344,7 @@ impl<'a> P<'a> {
 
     /// A prefix operator, an annotation or label before an expression, a spread, or a primary
     /// expression and its suffixes.
-    fn unary(&mut self, m: Mark, min: u8) -> R<()> {
+    fn unary(&mut self, m: Mark, min: u8, stmt_expr: bool) -> R<()> {
         let t = self.tok();
         match t.kind {
             T::PlusPlus | T::MinusMinus | T::Minus | T::Plus | T::Bang => {
@@ -341,8 +366,16 @@ impl<'a> P<'a> {
             T::At => {
                 let n = self.open(K::PrefixExpression);
                 self.annotation_node()?;
-                if self.peek() == T::At || self.tok().nl {
-                    return self.refuse();
+                // At statement start, chained annotations (`@a @b x`) or an annotation followed
+                // by a modifier keyword (`@cl\rsealed`) reduce through `_statement_annotation`
+                // as flat siblings rather than `prefix_expression` in tree-sitter-kotlin.
+                if stmt_expr {
+                    let next = self.tok();
+                    if next.kind == T::At
+                        || (next.kind == T::Name && !next.tick && super::decl::is_modifier(next.word))
+                    {
+                        return self.refuse();
+                    }
                 }
                 self.expr(0)?;
                 self.close(n);
@@ -609,7 +642,9 @@ impl<'a> P<'a> {
                 w::FUN => self.anonymous_function(),
                 w::SUSPEND if self.is_word_at(1, w::FUN) => self.anonymous_function(),
                 _ if self.kind_at(1) == T::ColonColon && ident_word(t.word) => {
-                    if !self.is_word_at(2, w::CLASS) {
+                    // At bare EOF, tree-sitter-kotlin's GLR accept resolves `ident::member` to
+                    // `navigation_expression` instead of `callable_reference`.
+                    if self.kind_at(3) == T::Eof {
                         return self.refuse();
                     }
                     self.callable_reference()
@@ -617,7 +652,7 @@ impl<'a> P<'a> {
                 _ => self.simple_identifier().map(|_| ()),
             },
             T::Name if self.kind_at(1) == T::ColonColon => {
-                if !self.is_word_at(2, w::CLASS) {
+                if self.kind_at(3) == T::Eof {
                     return self.refuse();
                 }
                 self.callable_reference()

@@ -274,7 +274,7 @@ fn ordering_rule(
             continue;
         }
         let cols: Vec<String> = v.decl_of(r).ok_or_else(|| format!("{rel} reads {r}, which is not declared"))?.cols().map(|(_, t)| v.text(t).to_owned()).collect();
-        let r_docs = docs.get(r.as_str());
+        let r_docs = doc_cols.get(r.as_str());
         let bound = first
             .and_then(|f| cols.iter().position(|t| t == "node").map(|i| (i, f)))
             .or_else(|| first_doc.and_then(|d| cols.iter().enumerate().position(|(i, t)| t == "doc" || (t == "int" && r_docs.is_some_and(|ds| ds.contains(&i)))).map(|i| (i, d))));

@@ -745,9 +745,20 @@ pub fn refusals(f: &Fields<'_>, base: &Placed, n: usize, rules_of: &BTreeMap<&st
     // witnesses from, the boundary its planning keeps first. Inlined, the aggregate reads the demand's own join in
     // their place (`need` and `reset` of every name in a document, unbounded: 25M rows priced for 805 keys, 45 s
     // of one stratum over 91 files of the data layer's 50 policies).
-    // Only rules containing an aggregate can have `Body::demand_first()`; skip `Body::of` on the other ~99.5% of rules.
+    // Only rules whose body has a positive atom matching `Body::demand_first()` can return `Some`; skip `Body::of` on
+    // all other rules (~99.5% of rules).
     for k in 0..n {
-        if base.rule(k).body().any(|l| matches!(l.view(), Lit::Agg { .. })) {
+        let r = base.rule(k);
+        let head = v.rel_name(r.head().rel());
+        let may_demand_first = r.body().any(|l| {
+            matches!(l.view(), Lit::Atom(a) if !a.neg() && {
+                let rel = v.rel_name(a.rel());
+                rel.contains("rr_demand_agg_")
+                    || rel.starts_with("rr_pair_cache_")
+                    || rel.strip_prefix(crate::code_rule_dsl::logic::plan::body::PRODUCT_DEMAND) == Some(head)
+            })
+        });
+        if may_demand_first {
             let b = base.body(k);
             if let Some(i) = b.demand_first()
                 && let Some(a) = b.atom(i)

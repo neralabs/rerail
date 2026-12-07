@@ -1939,6 +1939,7 @@ first(x, s, k) :- def(d, x, s, k, _), s = min t : { def(d, x, t, _, _) }.
 /// (`RERAIL_SHAPE_LATEST=off`).
 #[test]
 fn a_max_joined_back_at_its_maximum_gives_the_rows_there() {
+    let _setfix = super::corpus::switches::set(&[("RERAIL_CONES", "rules"), ("RERAIL_CLASS_EXEC", "off"), ("RERAIL_CONE_EXEC", "off")]);
     let program = r#"
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .input node
@@ -1972,6 +1973,7 @@ earliest(k) :- node(d, _, "module", _, _), u = min t : { def(d, "f", t, _) }, de
 /// `rf_fn_seen_at`) is made in its reader, with the same rows as the relation stored (`RERAIL_SHAPE_LATEST=off`).
 #[test]
 fn a_max_relation_made_in_its_reader_gives_the_stored_relations_rows() {
+    let _setfix = super::corpus::switches::set(&[("RERAIL_CONES", "rules"), ("RERAIL_CLASS_EXEC", "off"), ("RERAIL_CONE_EXEC", "off")]);
     let program = r#"
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .input node
@@ -4653,6 +4655,7 @@ fn a_version_with_no_prepared_plan_is_read_back() {
 /// its findings are what the rules say.
 #[test]
 fn a_run_finds_a_fanout_its_rows_break_and_finds_the_same() {
+    let _setfix = super::corpus::switches::set(&[("RERAIL_CONES", "rules"), ("RERAIL_CLASS_EXEC", "off"), ("RERAIL_CONE_EXEC", "off")]);
     let root = crate::code_rule_dsl::fixtures::temp().with_extension("broken-fanout");
     std::fs::create_dir_all(&root).unwrap();
     let statements: String = (0..40).map(|k| format!("f{k}()\n")).collect();
@@ -4696,6 +4699,7 @@ fn a_run_finds_a_fanout_its_rows_break_and_finds_the_same() {
 /// the second row of a key, the run plans `under` from statistics from then on, and its findings are the rules'.
 #[test]
 fn a_run_finds_a_key_its_rows_break_where_they_are_written() {
+    let _setfix = super::corpus::switches::set(&[("RERAIL_CONES", "rules"), ("RERAIL_CLASS_EXEC", "off"), ("RERAIL_CONE_EXEC", "off")]);
     let root = crate::code_rule_dsl::fixtures::temp().with_extension("broken-key");
     std::fs::create_dir_all(&root).unwrap();
     let statements: String = (0..40).map(|k| format!("f{k}()\n")).collect();
@@ -5385,6 +5389,7 @@ fn heavy_values_counted_by_rows_are_those_of_each_value() {
 #[test]
 fn a_reader_of_the_producers_arrival_order_builds_no_index_and_sorts_nothing() {
     use crate::code_rule_dsl::logic::native::setfix;
+    let _setfix = super::corpus::switches::set(&[("RERAIL_CONES", "rules"), ("RERAIL_CLASS_EXEC", "off"), ("RERAIL_CONE_EXEC", "off")]);
     let mut facts = String::new();
     for i in 0..400 {
         facts.push_str(&format!("x({}, {}).\ny({}).\n", i % 50, (i * 37) % 400, (i * 37) % 400));

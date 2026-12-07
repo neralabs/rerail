@@ -873,6 +873,10 @@ fn must(r: CUresult, what: &str) {
 #[derive(Clone, Copy, Debug)]
 pub struct CudaDevice {
     ctx: Ptr,
+    /// Non-blocking utility stream for module reflection (`global`, `struct_type`, `enqueue_of`) and synchronous
+    /// copies: kept off legacy stream 0 so reflection never deadlocks against an armed prediction held on
+    /// `cuStreamWaitValue64`.
+    util_stream: Ptr,
     /// Whose driver it is.
     pub vendor: Vendor,
     /// The compute capability as `major * 10 + minor` (121 for GB10's 12.1); HIP's, which no compile reads.
@@ -1050,7 +1054,9 @@ impl CudaDevice {
             // and maps it elsewhere (0440, "The HIP backend": the device then read unmapped addresses, the IOMMU
             // faulted, and the host's hypervisor missed its DPC deadline). A page registered tells.
             let host_pointer = says_host_pointer && registered_at_host_address(a)?;
-            Ok(CudaDevice { ctx, vendor: a.vendor, sm, arch, simd_width, multiprocessors, max_shared_per_block, pageable, host_pointer, read_only_register, managed })
+            let mut util_stream = std::ptr::null_mut();
+            ck((a.cu_stream_create)(&mut util_stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate (util)")?;
+            Ok(CudaDevice { ctx, util_stream, vendor: a.vendor, sm, arch, simd_width, multiprocessors, max_shared_per_block, pageable, host_pointer, read_only_register, managed })
         }
     }
 
@@ -1280,6 +1286,15 @@ pub fn copy_to_host_sync(device: &CudaDevice, buffer: &CudaBuffer, offset: u64, 
         return Ok(());
     }
     let a = device.current();
+    if device.vendor == Vendor::Hip || device.pageable {
+        let tmp = alloc_uninitialized_array_sync::<u8>(device, dst.len());
+        let stream = device.util_stream;
+        shared_blit(device).copy(a, stream, tmp.device_address(), buffer.0.dev + offset, dst.len())?;
+        ck(unsafe { (a.cu_stream_synchronize)(stream) }, "copy_to_host_sync")?;
+        // SAFETY: `tmp` has at least `dst.len()` bytes and `util_stream` has completed the copy.
+        unsafe { std::ptr::copy_nonoverlapping(tmp.contents().cast::<u8>(), dst.as_mut_ptr(), dst.len()) };
+        return Ok(());
+    }
     ck(unsafe { (a.cu_memcpy_dtoh)(dst.as_mut_ptr().cast(), buffer.0.dev + offset, dst.len()) }, "cuMemcpyDtoH")
 }
 
@@ -1805,8 +1820,22 @@ impl CudaComputeFunctionLibrary {
         let c = CString::new(name).unwrap();
         let (mut p, mut n) = (0, 0);
         ck(unsafe { (a.cu_module_get_global)(&mut p, &mut n, self.module, c.as_ptr()) }, &format!("cuModuleGetGlobal {name}"))?;
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        // Copy via the non-blocking utility stream rather than legacy stream 0 (`cuMemcpyDtoH`): synchronous
+        // stream-0 copies wait on the device and deadlock if an armed prediction is held on `cuStreamWaitValue64`.
+        let buf = alloc_uninitialized_array_sync::<u8>(&self.device, n);
+        let stream = self.device.util_stream;
+        if self.device.vendor == Vendor::Hip || self.device.pageable {
+            shared_blit(&self.device).copy(a, stream, buf.device_address(), p, n)?;
+        } else {
+            ck(unsafe { (a.cu_memcpy_async)(buf.device_address(), p, n, stream) }, "cuMemcpyAsync")?;
+        }
+        ck(unsafe { (a.cu_stream_synchronize)(stream) }, "a global's copy")?;
         let mut v = vec![0u8; n];
-        ck(unsafe { (a.cu_memcpy_dtoh)(v.as_mut_ptr().cast(), p, n) }, "cuMemcpyDtoH")?;
+        // SAFETY: `buf` has at least `n` bytes and `util_stream` has completed the copy into it.
+        unsafe { std::ptr::copy_nonoverlapping(buf.contents().cast::<u8>(), v.as_mut_ptr(), n) };
         Ok(v)
     }
 
@@ -1826,11 +1855,12 @@ impl CudaComputeFunctionLibrary {
         let out = alloc_uninitialized_array_sync::<u64>(&self.device, n);
         let f = self.function_handle(&format!("{ty}__ukl_layout"))?;
         let a = self.device.current();
+        let stream = self.device.util_stream;
         let mut addr = out.device_address();
         let mut params = [(&mut addr as *mut u64).cast::<c_void>()];
         unsafe {
-            ck((a.cu_launch_kernel)(f, 1, 1, 1, 1, 1, 1, 0, std::ptr::null_mut(), params.as_mut_ptr(), std::ptr::null_mut()), "launching a layout kernel")?;
-            ck((a.cu_stream_synchronize)(std::ptr::null_mut()), "a layout kernel")?;
+            ck((a.cu_launch_kernel)(f, 1, 1, 1, 1, 1, 1, 0, stream, params.as_mut_ptr(), std::ptr::null_mut()), "launching a layout kernel")?;
+            ck((a.cu_stream_synchronize)(stream), "a layout kernel")?;
         }
         let l = transfer_to_host_sync::<u64>(&out, n);
         crate::rows::struct_type(ty, &names, &l)
@@ -1892,11 +1922,12 @@ impl CudaComputeFunctionLibrary {
         }
         let address = self.optional_function(&format!("{function_name}__ukl_fn"))?;
         let out = alloc_uninitialized_array_sync::<u64>(&self.device, 1);
+        let stream = self.device.util_stream;
         let mut to = out.device_address();
         let mut ps = [(&mut to as *mut u64).cast::<c_void>()];
         unsafe {
-            ck((a.cu_launch_kernel)(address, 1, 1, 1, 1, 1, 1, 0, std::ptr::null_mut(), ps.as_mut_ptr(), std::ptr::null_mut()), "launching a kernel's address").ok()?;
-            ck((a.cu_stream_synchronize)(std::ptr::null_mut()), "a kernel's address").ok()?;
+            ck((a.cu_launch_kernel)(address, 1, 1, 1, 1, 1, 1, 0, stream, ps.as_mut_ptr(), std::ptr::null_mut()), "launching a kernel's address").ok()?;
+            ck((a.cu_stream_synchronize)(stream), "a kernel's address").ok()?;
         }
         let fn_address = transfer_to_host_sync::<u64>(&out, 1)[0];
         Some(Enqueue { trampoline, at, bytes, fn_address })
@@ -1978,9 +2009,10 @@ impl CudaComputeFunction {
 /// `shared`), two each (its stream, and the side stream its concurrent launches fork onto).
 const STREAMS: usize = 4;
 
-/// The hardware queues asked of the driver: one a stream. Not its maximum of 32: each one costs the context's creation
-/// (`os::nvidia_hardware_queues`).
-const MAX_CONNECTIONS: usize = STREAMS;
+/// The hardware queues asked of the driver: enough for `STREAMS` root streams, `CudaDevice::util_stream`, and
+/// any default/caller stream (e.g. OptiX) so none shares a hardware queue with the waiting root's stream. Not its
+/// maximum of 32: each one costs the context's creation (`os::nvidia_hardware_queues`).
+const MAX_CONNECTIONS: usize = 8;
 
 /// The streams made so far: past `STREAMS`, one would share a hardware queue with the waiting root's.
 static STREAMS_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -2104,6 +2136,11 @@ enum Op {
 unsafe impl Send for CudaQueueRoot {}
 unsafe impl Sync for CudaQueueRoot {}
 
+fn shared_blit(device: &CudaDevice) -> Arc<Blit> {
+    static BLIT: OnceLock<Arc<Blit>> = OnceLock::new();
+    BLIT.get_or_init(|| Arc::new(Blit::new(device))).clone()
+}
+
 impl CudaQueueRoot {
     /// A root on `device`. Made at the process's start (`shared`), the waiting root first.
     pub fn new(device: CudaDevice) -> CudaQueueRoot {
@@ -2113,7 +2150,7 @@ impl CudaQueueRoot {
         let (mut stream, mut side) = (std::ptr::null_mut(), std::ptr::null_mut());
         must(unsafe { (a.cu_stream_create)(&mut stream, CU_STREAM_NON_BLOCKING) }, "cuStreamCreate");
         must(unsafe { (a.cu_stream_create)(&mut side, CU_STREAM_NON_BLOCKING) }, "cuStreamCreate");
-        let blit = (device.vendor == Vendor::Hip || device.pageable).then(|| Arc::new(Blit::new(&device)));
+        let blit = (device.vendor == Vendor::Hip || device.pageable).then(|| shared_blit(&device));
         CudaQueueRoot { device, stream, side, blit }
     }
 }

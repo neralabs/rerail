@@ -231,6 +231,7 @@ impl KeptPicked for BlockFlat {
 }
 
 /// What a put is.
+#[allow(clippy::large_enum_variant)]
 pub enum KeptWhat {
     /// A relation the run derived: its live rows, packed.
     Rows(Box<dyn KeptRows>),

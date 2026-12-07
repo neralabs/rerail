@@ -184,7 +184,7 @@ fn doc_cache_key(p: &crate::code_rule_dsl::facts::vtab::syntax::Projected, doc_k
     h.update(i64::from(p.file()).to_le_bytes());
     h.update(p.len().to_le_bytes());
     h.update([p.place_kind() as u8, u8::from(p.tape_ids()), p.facts.tag]);
-    h.update((p.facts.source.as_bytes().len() as u64).to_le_bytes());
+    h.update((p.facts.source.len() as u64).to_le_bytes());
     h.finalize().into()
 }
 
@@ -329,10 +329,10 @@ fn pack_store_for_cache(
     let has_sym = cols.contains(&ColType::Sym);
     let has_node = !sparse_local.is_empty() && cols.contains(&ColType::Node);
     let mut fits_u32 = true;
-    if cols.contains(&ColType::Int) {
+    if cols.contains(&ColType::Int) || cols.contains(&ColType::Node) {
         for chunk in st.rows.chunks_exact(w) {
             for (c, &ct) in cols.iter().enumerate() {
-                if ct == ColType::Int && (chunk[c] < 0 || chunk[c] > i64::from(u32::MAX)) {
+                if matches!(ct, ColType::Int | ColType::Node) && (chunk[c] < 0 || chunk[c] > i64::from(u32::MAX)) {
                     fits_u32 = false;
                     break;
                 }
@@ -374,7 +374,7 @@ fn pack_store_for_cache(
                 let v = chunk[c];
                 out.push(match ct {
                     ColType::Sym => i64::from(map_sym(v as u32)),
-                    ColType::Node if has_node => i64::from(sparse_local[v as usize]),
+                    ColType::Node if has_node && v >= 0 => i64::from(sparse_local[v as usize]),
                     _ => v,
                 });
             }
@@ -1196,7 +1196,7 @@ fn run_doc(
                 let v = src_row[c];
                 let mapped = match ct {
                     ColType::Sym => i64::from(ws.scratch.syms.intern(&ext.strs[v as usize])),
-                    ColType::Node if node_already_local => v,
+                    ColType::Node if node_already_local || v < 0 => v,
                     ColType::Node => match p.local_of(v as u32) {
                         Some(l) if (l as usize) < tape_n => i64::from(l),
                         _ => {
@@ -1219,7 +1219,7 @@ fn run_doc(
                         let v = src_row[c];
                         vrow.push(match ct {
                             ColType::Sym => i64::from(ws.scratch.syms.intern(&ext.strs[v as usize])),
-                            ColType::Node if node_already_local => v,
+                            ColType::Node if node_already_local || v < 0 => v,
                             ColType::Node => i64::from(p.local_of(v as u32).unwrap_or(0)),
                             ColType::Int => v,
                         });
@@ -1235,6 +1235,7 @@ fn run_doc(
     let delta_ranges = &mut ws.delta_ranges;
     let scratch = &mut ws.scratch;
     let will_publish = cache_plan.write_enabled && cache_key.is_some() && !cache_plan.publish_rids.is_empty() && cached_entry.is_none();
+    let mut unpublishable = if will_publish { vec![false; cone.rels.len()] } else { Vec::new() };
     for (si, stratum) in cone.strata.iter().enumerate() {
         if let Some(rstrat) = &run_stratum
             && !rstrat[si]
@@ -1243,8 +1244,22 @@ fn run_doc(
         }
         let req_kinds = &cone.stratum_req_kinds[si];
         let req_rels = &cone.stratum_req_rels[si];
-        let skip = (!req_kinds.is_empty() && req_kinds.iter().all(|&k| tape.nodes_of_kind(k).is_empty()))
-            || (!req_rels.is_empty() && req_rels.iter().all(|&r| stores[r].is_empty()));
+        let skip_by_kind = !req_kinds.is_empty() && req_kinds.iter().all(|&k| tape.nodes_of_kind(k).is_empty());
+        let skip_by_rel = !req_rels.is_empty() && req_rels.iter().all(|&r| stores[r].is_empty());
+        let skip = skip_by_kind || skip_by_rel;
+        if will_publish {
+            let demand_skip = (skip_by_kind && cone.stratum_kind_is_demand[si]) || skip_by_rel;
+            let dep_unpub = !skip && cone.stratum_reads[si].iter().any(|&dep| unpublishable[dep]);
+            if demand_skip || dep_unpub {
+                let heads: &[usize] = match stratum {
+                    StratumPlan::NonRecursive { heads, .. } | StratumPlan::Recursive { heads, .. } => heads,
+                    StratumPlan::KeyedWalk(kw) => std::slice::from_ref(&kw.walk_rel),
+                };
+                for &h in heads {
+                    unpublishable[h] = true;
+                }
+            }
+        }
         if !skip {
             let t0 = if prof_on { Some(std::time::Instant::now()) } else { None };
             match stratum {
@@ -1327,6 +1342,9 @@ fn run_doc(
         let mut rels_out: Vec<(u128, CachedRows)> = Vec::with_capacity(cache_plan.publish_rids.len());
         let mut est_bytes = 96usize;
         for &rid in &cache_plan.publish_rids {
+            if unpublishable[rid] {
+                continue;
+            }
             let packed = pack_store_for_cache(
                 &stores[rid],
                 &cone.rels[rid].cols,
@@ -1397,7 +1415,7 @@ fn run_doc(
                 if cols.contains(&ColType::Node) {
                     for row in rows.chunks_exact_mut(w) {
                         for (c, &ct) in cols.iter().enumerate() {
-                            if ct == ColType::Node {
+                            if ct == ColType::Node && row[c] >= 0 {
                                 row[c] = i64::from(sparse_local[row[c] as usize]);
                             }
                         }
@@ -1785,10 +1803,10 @@ fn run_rule_ops(
                     return;
                 }
             }
-            Op::NodeStart { max_doc_lt, require_host, .. } | Op::ScanNodeStart { max_doc_lt, require_host, .. } => {
-                if (*require_host && tape.is_guest) || tape.doc_key >= *max_doc_lt {
-                    return;
-                }
+            Op::NodeStart { max_doc_lt, require_host, .. } | Op::ScanNodeStart { max_doc_lt, require_host, .. }
+                if (*require_host && tape.is_guest) || tape.doc_key >= *max_doc_lt =>
+            {
+                return;
             }
             _ => {}
         }
@@ -1861,11 +1879,11 @@ fn run_rule_ops(
                 head_st.insert(&[]);
             }
         } else if w == 2 {
-            for chunk in ws.pending.chunks_exact(2) {
+            for chunk in ws.pending.as_chunks::<2>().0 {
                 head_st.insert_2(chunk[0], chunk[1]);
             }
         } else if w == 3 {
-            for chunk in ws.pending.chunks_exact(3) {
+            for chunk in ws.pending.as_chunks::<3>().0 {
                 head_st.insert_3(chunk[0], chunk[1], chunk[2]);
             }
         } else {
@@ -2486,9 +2504,9 @@ fn eval_step(
                     let f_ok = if let Some(fid) = *field_id {
                         tape.field_id[ci] == fid
                     } else if matches!(field_bind, ColBind::Wild) {
-                        if !tape.field_name.is_empty() { !tape.field_name[ci].is_empty() } else { tape.field_id[ci] != NO_ID }
+                        true
                     } else {
-                        !tape.field_name[ci].is_empty() && apply_sym_bind(*field_bind, tape.field_name[ci], regs, syms)
+                        apply_sym_bind(*field_bind, tape.field_name[ci], regs, syms)
                     };
                     if !f_ok || !apply_col_bind(*child_bind, i64::from(c), regs) {
                         continue;
@@ -2918,16 +2936,10 @@ fn eval_step(
         Op::NearChild { node_reg, ks, anc_bind, child_bind, field_id, field_bind, neg } => {
             let n = regs[*node_reg as usize] as usize;
             let (a, c) = tape.near_and_child_of(*ks, n);
-            // `rr_near_child` requires `n` strictly below `c` (so `c != n as u32`) AND `c` has a field!
-            let has_row = a != NONE && c != NONE && (c as usize) != n && {
-                let ci = c as usize;
-                if let Some(fid) = *field_id {
-                    tape.field_id[ci] == fid
-                } else if !tape.field_name.is_empty() {
-                    !tape.field_name[ci].is_empty()
-                } else {
-                    tape.field_id[ci] != NO_ID
-                }
+            // `rr_near_child` requires `n` strictly below `c` (so `c != n as u32`); `c` need not have a field unless constrained.
+            let has_row = a != NONE && c != NONE && (c as usize) != n && match *field_id {
+                Some(fid) => tape.field_id[c as usize] == fid,
+                None => true,
             };
             if *neg {
                 let hit = has_row
@@ -4067,7 +4079,7 @@ impl Executor for CompiledCone {
                     continue;
                 }
                 if all_node_2 {
-                    for chunk in rows.chunks_exact(2) {
+                    for chunk in rows.as_chunks::<2>().0 {
                         let a = chunk[0];
                         let b = chunk[1];
                         out.cells.push(if a < 0 { a } else { p.global(a as u32) });

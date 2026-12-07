@@ -119,62 +119,80 @@ impl RulesProgram {
         use crate::code_rule_dsl::logic::profile::span;
         let p = self.planned()?;
         let _s = span(|| "a rules pass run".into());
-        ENGINE.with(|engine| {
-            let mut engine = engine.borrow_mut();
-            if engine.is_none() {
+        // Take the thread's engine out of the RefCell before running so Rayon work-stealing inside
+        // `run_atoms_native_over` (e.g. `setfix::access::build_orders` during parallel `describeRr`) cannot
+        // re-enter on the same thread while `ENGINE` is still borrowed.
+        struct EngineGuard(Option<(Modules, rusqlite::Connection)>);
+        impl Drop for EngineGuard {
+            fn drop(&mut self) {
+                if let Some(pair) = self.0.take() {
+                    let _ = ENGINE.try_with(|engine| {
+                        if let Ok(mut slot) = engine.try_borrow_mut()
+                            && slot.is_none()
+                        {
+                            *slot = Some(pair);
+                        }
+                    });
+                }
+            }
+        }
+        let pair = match ENGINE.with(|engine| engine.borrow_mut().take()) {
+            Some(pair) => pair,
+            None => {
                 let _s = span(|| "the thread's engine opened".into());
                 let db = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
                 crate::code_rule_dsl::logic::native::register(&db).map_err(|e| e.to_string())?;
-                *engine = Some((Modules::default(), db));
+                (Modules::default(), db)
             }
-            let Some((modules, db)) = engine.as_ref() else { unreachable!() };
-            // Each input's statistics, measured from its rows as a source bound at run time is (`syntax::statistics`).
-            let mut stats = {
-                let _s = span(|| "statistics: the program's empty".into());
-                plan::Stats::empty_of_lowered(&p.lowered).map_err(|e| e.to_string())?
-            };
-            let mut bound: Vec<(&str, Vec<String>)> = Vec::with_capacity(inputs.len());
-            for (name, source) in inputs {
-                bound.push((name, source.columns()));
-                {
-                    let _s = span(|| "statistics: an input's measured".into());
-                    let measured = crate::code_rule_dsl::facts::vtab::syntax::statistics(source.as_ref());
-                    let width = measured.len();
-                    stats.measured(name, measured.into_iter().map(|(c, rows, ndv, sq, sqd)| (c, [rows, ndv, sq, sqd])), []);
-                    // A column its source counts by value: a probe by it is priced by the rows it joins (the planner's
-                    // join counts, as a corpus run's input statistics give them), not by the column's average.
-                    for c in 0..width {
-                        if let Some(counts) = source.column_counts(c) {
-                            stats.counts.insert((name.to_owned(), c), Arc::new(crate::code_rule_dsl::logic::join_size::JoinCounts::of_counts(counts)));
-                        }
+        };
+        let guard = EngineGuard(Some(pair));
+        let Some((modules, db)) = guard.0.as_ref() else { unreachable!() };
+        // Each input's statistics, measured from its rows as a source bound at run time is (`syntax::statistics`).
+        let mut stats = {
+            let _s = span(|| "statistics: the program's empty".into());
+            plan::Stats::empty_of_lowered(&p.lowered).map_err(|e| e.to_string())?
+        };
+        let mut bound: Vec<(&str, Vec<String>)> = Vec::with_capacity(inputs.len());
+        for (name, source) in inputs {
+            bound.push((name, source.columns()));
+            {
+                let _s = span(|| "statistics: an input's measured".into());
+                let measured = crate::code_rule_dsl::facts::vtab::syntax::statistics(source.as_ref());
+                let width = measured.len();
+                stats.measured(name, measured.into_iter().map(|(c, rows, ndv, sq, sqd)| (c, [rows, ndv, sq, sqd])), []);
+                // A column its source counts by value: a probe by it is priced by the rows it joins (the planner's
+                // join counts, as a corpus run's input statistics give them), not by the column's average.
+                for c in 0..width {
+                    if let Some(counts) = source.column_counts(c) {
+                        stats.counts.insert((name.to_owned(), c), Arc::new(crate::code_rule_dsl::logic::join_size::JoinCounts::of_counts(counts)));
                     }
                 }
-                let _s = span(|| "an input bound".into());
-                modules.bind(db, name, source).map_err(|e| e.to_string())?;
             }
-            let kept: BTreeSet<String> = outputs.iter().map(|o| (*o).to_owned()).collect();
-            // On this thread (`here`): a pass runs inside a pipeline's step, which is already one of the pool's jobs.
-            let ran = {
-                let _s = span(|| "the engine's run".into());
-                plan::run_atoms_native_over(&p.lowered, db, "main", stats, kept, "program,here").map_err(|e| e.to_string())
-            };
-            let _s = span(|| "outputs read, the run forgotten".into());
-            let read = ran.map(|_| {
-                outputs
-                    .iter()
-                    .map(|o| {
-                        let Some(rel) = crate::code_rule_dsl::logic::native::setfix::held(db, o) else { return Vec::new() };
-                        (0..rel.len()).filter(|&id| !crate::code_rule_dsl::logic::native::setfix::is_dead(&rel.dead, id as u32)).map(|id| rel.values(id).iter().copied().collect()).collect()
-                    })
-                    .collect()
-            });
-            // Neither the run's relations nor its inputs' image are held past it.
-            crate::code_rule_dsl::logic::native::setfix::forget_derived(db);
-            for (name, columns) in bound {
-                let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
-                modules.bind(db, name, Arc::new(crate::code_rule_dsl::facts::vtab::Relation::new(&columns, rerail_blocks::order::Order::on(0, &[])))).map_err(|e| e.to_string())?;
-            }
-            read
-        })
+            let _s = span(|| "an input bound".into());
+            modules.bind(db, name, source).map_err(|e| e.to_string())?;
+        }
+        let kept: BTreeSet<String> = outputs.iter().map(|o| (*o).to_owned()).collect();
+        // On this thread (`here`): a pass runs inside a pipeline's step, which is already one of the pool's jobs.
+        let ran = {
+            let _s = span(|| "the engine's run".into());
+            plan::run_atoms_native_over(&p.lowered, db, "main", stats, kept, "program,here").map_err(|e| e.to_string())
+        };
+        let _s = span(|| "outputs read, the run forgotten".into());
+        let read = ran.map(|_| {
+            outputs
+                .iter()
+                .map(|o| {
+                    let Some(rel) = crate::code_rule_dsl::logic::native::setfix::held(db, o) else { return Vec::new() };
+                    (0..rel.len()).filter(|&id| !crate::code_rule_dsl::logic::native::setfix::is_dead(&rel.dead, id as u32)).map(|id| rel.values(id).iter().copied().collect()).collect()
+                })
+                .collect()
+        });
+        // Neither the run's relations nor its inputs' image are held past it.
+        crate::code_rule_dsl::logic::native::setfix::forget_derived(db);
+        for (name, columns) in bound {
+            let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
+            modules.bind(db, name, Arc::new(crate::code_rule_dsl::facts::vtab::Relation::new(&columns, rerail_blocks::order::Order::on(0, &[])))).map_err(|e| e.to_string())?;
+        }
+        read
     }
 }

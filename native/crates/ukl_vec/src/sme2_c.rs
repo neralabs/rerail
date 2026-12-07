@@ -958,9 +958,9 @@ fn compute_param_strides(f: &Func) -> Vec<Option<i64>> {
         })
     };
     let mut st = vec![Stride::Bot; n];
-    for x in 0..n {
+    for (x, slot) in st.iter_mut().enumerate() {
         let i = f.inst(x as V);
-        st[x] = if i.shape == Shape::Uniform {
+        *slot = if i.shape == Shape::Uniform {
             Stride::Const(0)
         } else if i.shape == Shape::Lanes && !i.m.float() && i.m != M::B {
             match i.op {
@@ -1217,10 +1217,10 @@ fn compute_elided_branches(f: &Func, regs: Option<&BarRegions>) -> HashSet<usize
         if bt == bf || rpo_pos[bt] <= rpo_pos[b] || rpo_pos[bf] <= rpo_pos[b] {
             continue;
         }
-        if let Some(r) = regs {
-            if r.is_join[bt] || r.is_join[bf] {
-                continue;
-            }
+        if let Some(r) = regs
+            && (r.is_join[bt] || r.is_join[bf])
+        {
+            continue;
         }
         // `bf` must be a trivial trampoline block (`preds == [b]`, only `O::Jump(join, f_args)`).
         if preds[bf].len() != 1 || preds[bf][0] != b || f.blocks[bf].insts.len() != 1 {
@@ -1231,10 +1231,10 @@ fn compute_elided_branches(f: &Func, regs: Option<&BarRegions>) -> HashSet<usize
             continue;
         }
         let join = f_jump.a as usize;
-        if let Some(r) = regs {
-            if r.is_join[join] {
-                continue;
-            }
+        if let Some(r) = regs
+            && r.is_join[join]
+        {
+            continue;
         }
         let f_args: Vec<V> = f.args_of(f_jump).to_vec();
 
@@ -1249,11 +1249,11 @@ fn compute_elided_branches(f: &Func, regs: Option<&BarRegions>) -> HashSet<usize
             if !sub.insert(u) {
                 continue;
             }
-            if let Some(r) = regs {
-                if r.is_join[u] {
-                    ok = false;
-                    break;
-                }
+            if let Some(r) = regs
+                && r.is_join[u]
+            {
+                ok = false;
+                break;
             }
             if sub.len() > 24 {
                 ok = false;
@@ -1380,6 +1380,7 @@ fn compute_elided_branches(f: &Func, regs: Option<&BarRegions>) -> HashSet<usize
         // Every exit jump to `join` must produce values provably bit-identical to `f_args` when `mask` is all-false!
         // For internal join params inside `sub`, check recursively against their incoming edges in `sub`.
         let sub_param_ok = |t_v: V, f_v: V| -> bool {
+            #[allow(clippy::too_many_arguments)]
             fn check(f: &Func, sub: &HashSet<usize>, preds: &[Vec<usize>], dead: &HashSet<usize>, t_v: V, f_v: V, mask: V, depth: u32) -> bool {
                 if eq_when_mask_false(f, t_v, f_v, mask, 8) {
                     return true;
@@ -1456,13 +1457,13 @@ fn compute_non_empty(f: &Func, elided_br: &HashSet<usize>) -> Vec<HashSet<V>> {
     let order = crate::ssa::rpo(f);
     let mut preds = vec![Vec::new(); nb];
     for &b in &order {
-        if elided_br.contains(&b) {
-            if let Some(&term_v) = f.blocks[b].insts.last() {
-                let ti = f.inst(term_v);
-                if ti.op == O::Br {
-                    preds[ti.b as usize].push(b);
-                    continue;
-                }
+        if elided_br.contains(&b)
+            && let Some(&term_v) = f.blocks[b].insts.last()
+        {
+            let ti = f.inst(term_v);
+            if ti.op == O::Br {
+                preds[ti.b as usize].push(b);
+                continue;
             }
         }
         for s in f.succs(b) {
@@ -1483,14 +1484,14 @@ fn compute_non_empty(f: &Func, elided_br: &HashSet<usize>) -> Vec<HashSet<V>> {
                     continue;
                 };
                 let mut edge = pin.clone();
-                if !elided_br.contains(&p) {
-                    if let Some(&term_v) = f.blocks[p].insts.last() {
-                        let ti = f.inst(term_v);
-                        if ti.op == O::Br && ti.b as usize == b {
-                            let ci = f.inst(ti.a);
-                            if matches!(ci.op, O::Any | O::AnyGroup) {
-                                edge.insert(ci.a);
-                            }
+                if !elided_br.contains(&p)
+                    && let Some(&term_v) = f.blocks[p].insts.last()
+                {
+                    let ti = f.inst(term_v);
+                    if ti.op == O::Br && ti.b as usize == b {
+                        let ci = f.inst(ti.a);
+                        if matches!(ci.op, O::Any | O::AnyGroup) {
+                            edge.insert(ci.a);
                         }
                     }
                 }
@@ -1522,17 +1523,17 @@ fn compute_reachable_and_used(f: &Func, elided_br: &HashSet<usize>) -> (Vec<bool
     let mut stack = vec![0usize];
     reach[0] = true;
     while let Some(b) = stack.pop() {
-        if elided_br.contains(&b) {
-            if let Some(&tv) = f.blocks[b].insts.last() {
-                let ti = f.inst(tv);
-                if ti.op == O::Br {
-                    let s = ti.b as usize;
-                    if !reach[s] {
-                        reach[s] = true;
-                        stack.push(s);
-                    }
-                    continue;
+        if elided_br.contains(&b)
+            && let Some(&tv) = f.blocks[b].insts.last()
+        {
+            let ti = f.inst(tv);
+            if ti.op == O::Br {
+                let s = ti.b as usize;
+                if !reach[s] {
+                    reach[s] = true;
+                    stack.push(s);
                 }
+                continue;
             }
         }
         for s in f.succs(b) {
@@ -1544,8 +1545,8 @@ fn compute_reachable_and_used(f: &Func, elided_br: &HashSet<usize>) -> (Vec<bool
         }
     }
     let mut used = vec![false; f.insts.len()];
-    for b in 0..nb {
-        if !reach[b] {
+    for (b, &is_reach) in reach.iter().enumerate() {
+        if !is_reach {
             continue;
         }
         let term = f.blocks[b].insts.last().copied();
@@ -1690,11 +1691,11 @@ impl<'a, 'b> FnEmit<'a, 'b> {
         let order = crate::ssa::rpo(self.f);
         for &b in &order {
             if !self.reachable[b] {
-                if let Some(regs) = self.regs {
-                    if regs.is_join[b] {
-                        let r = regs.block_reg[b];
-                        let _ = writeln!(self.body, "reg_{r}:; return {END_REG}u;");
-                    }
+                if let Some(regs) = self.regs
+                    && regs.is_join[b]
+                {
+                    let r = regs.block_reg[b];
+                    let _ = writeln!(self.body, "reg_{r}:; return {END_REG}u;");
                 }
                 continue;
             }
@@ -1703,13 +1704,13 @@ impl<'a, 'b> FnEmit<'a, 'b> {
             if b == 0 && self.regs.is_some() {
                 let _ = writeln!(self.body, "reg_0:;");
             }
-            if let Some(regs) = self.regs {
-                if regs.is_join[b] {
-                    let r = regs.block_reg[b];
-                    let _ = writeln!(self.body, "reg_{r}:;");
-                    let vals = regs.live_in[r as usize].clone();
-                    self.emit_reloads(&vals)?;
-                }
+            if let Some(regs) = self.regs
+                && regs.is_join[b]
+            {
+                let r = regs.block_reg[b];
+                let _ = writeln!(self.body, "reg_{r}:;");
+                let vals = regs.live_in[r as usize].clone();
+                self.emit_reloads(&vals)?;
             }
             let _ = writeln!(self.body, "b{b}:;");
             for &p in &self.f.blocks[b].params {
@@ -2326,28 +2327,28 @@ impl<'a, 'b> FnEmit<'a, 'b> {
                 let _ = writeln!(self.body, "    v{p} = {tn};");
             }
         }
-        if let Some(regs) = self.regs {
-            if regs.is_join[to] {
-                let r = regs.block_reg[to];
-                let vals = regs.live_in[r as usize].clone();
-                self.emit_saves(&vals)?;
-                let _ = writeln!(self.body, "    return {r}u;");
-                return Ok(());
-            }
+        if let Some(regs) = self.regs
+            && regs.is_join[to]
+        {
+            let r = regs.block_reg[to];
+            let vals = regs.live_in[r as usize].clone();
+            self.emit_saves(&vals)?;
+            let _ = writeln!(self.body, "    return {r}u;");
+            return Ok(());
         }
         let _ = writeln!(self.body, "    goto b{to};");
         Ok(())
     }
 
     fn emit_branch_to(&mut self, to: usize) -> R<()> {
-        if let Some(regs) = self.regs {
-            if regs.is_join[to] {
-                let r = regs.block_reg[to];
-                let vals = regs.live_in[r as usize].clone();
-                self.emit_saves(&vals)?;
-                let _ = writeln!(self.body, "        return {r}u;");
-                return Ok(());
-            }
+        if let Some(regs) = self.regs
+            && regs.is_join[to]
+        {
+            let r = regs.block_reg[to];
+            let vals = regs.live_in[r as usize].clone();
+            self.emit_saves(&vals)?;
+            let _ = writeln!(self.body, "        return {r}u;");
+            return Ok(());
         }
         let _ = writeln!(self.body, "        goto b{to};");
         Ok(())
@@ -2452,115 +2453,115 @@ impl<'a, 'b> FnEmit<'a, 'b> {
         }
         let k = self.m_expr(i.b);
         // Fast path 1: contiguous unit-stride linear address -> ONE 512-bit predicated `svld1`!
-        if let Some(lin) = self.lin.get(&i.a).cloned() {
-            if lin.stride == i64::from(m.bytes()) {
-                let ptr = format!("(uintptr_t)({})", lin.base);
-                match m {
-                    M::B => {
-                        let _ = writeln!(self.body, "    v{x} = svsel_u32(svcmpne_n_u32(pt32, svld1ub_u32({k}, (const uint8_t*){ptr}), 0u), svdup_u32(1u), svdup_u32(0u));");
-                    }
-                    M::U8 => {
-                        let _ = writeln!(self.body, "    v{x} = svld1ub_u32({k}, (const uint8_t*){ptr});");
-                    }
-                    M::I8 => {
-                        let _ = writeln!(self.body, "    v{x} = svreinterpret_u32_s32(svld1sb_s32({k}, (const int8_t*){ptr}));");
-                    }
-                    M::U16 => {
-                        let _ = writeln!(self.body, "    v{x} = svld1uh_u32({k}, (const uint16_t*){ptr});");
-                    }
-                    M::I16 => {
-                        let _ = writeln!(self.body, "    v{x} = svreinterpret_u32_s32(svld1sh_s32({k}, (const int16_t*){ptr}));");
-                    }
-                    M::U32 | M::I32 => {
-                        let _ = writeln!(self.body, "    v{x} = svld1_u32({k}, (const uint32_t*){ptr});");
-                    }
-                    M::F32 => {
-                        let _ = writeln!(self.body, "    v{x} = svld1_f32({k}, (const float*){ptr});");
-                    }
-                    M::U64 | M::I64 | M::PTR => {
-                        let _ = writeln!(self.body, "    v{x}_0 = svld1_u64(svunpklo_b({k}), (const uint64_t*){ptr});");
-                        let _ = writeln!(self.body, "    v{x}_1 = svld1_u64(svunpkhi_b({k}), ((const uint64_t*){ptr}) + 8);");
-                    }
-                    M::F64 => {
-                        let _ = writeln!(self.body, "    v{x}_0 = svld1_f64(svunpklo_b({k}), (const double*){ptr});");
-                        let _ = writeln!(self.body, "    v{x}_1 = svld1_f64(svunpkhi_b({k}), ((const double*){ptr}) + 8);");
-                    }
-                    _ => return err(format!("contiguous load {m:?}")),
+        if let Some(lin) = self.lin.get(&i.a).cloned()
+            && lin.stride == i64::from(m.bytes())
+        {
+            let ptr = format!("(uintptr_t)({})", lin.base);
+            match m {
+                M::B => {
+                    let _ = writeln!(self.body, "    v{x} = svsel_u32(svcmpne_n_u32(pt32, svld1ub_u32({k}, (const uint8_t*){ptr}), 0u), svdup_u32(1u), svdup_u32(0u));");
                 }
-                return Ok(());
+                M::U8 => {
+                    let _ = writeln!(self.body, "    v{x} = svld1ub_u32({k}, (const uint8_t*){ptr});");
+                }
+                M::I8 => {
+                    let _ = writeln!(self.body, "    v{x} = svreinterpret_u32_s32(svld1sb_s32({k}, (const int8_t*){ptr}));");
+                }
+                M::U16 => {
+                    let _ = writeln!(self.body, "    v{x} = svld1uh_u32({k}, (const uint16_t*){ptr});");
+                }
+                M::I16 => {
+                    let _ = writeln!(self.body, "    v{x} = svreinterpret_u32_s32(svld1sh_s32({k}, (const int16_t*){ptr}));");
+                }
+                M::U32 | M::I32 => {
+                    let _ = writeln!(self.body, "    v{x} = svld1_u32({k}, (const uint32_t*){ptr});");
+                }
+                M::F32 => {
+                    let _ = writeln!(self.body, "    v{x} = svld1_f32({k}, (const float*){ptr});");
+                }
+                M::U64 | M::I64 | M::PTR => {
+                    let _ = writeln!(self.body, "    v{x}_0 = svld1_u64(svunpklo_b({k}), (const uint64_t*){ptr});");
+                    let _ = writeln!(self.body, "    v{x}_1 = svld1_u64(svunpkhi_b({k}), ((const uint64_t*){ptr}) + 8);");
+                }
+                M::F64 => {
+                    let _ = writeln!(self.body, "    v{x}_0 = svld1_f64(svunpklo_b({k}), (const double*){ptr});");
+                    let _ = writeln!(self.body, "    v{x}_1 = svld1_f64(svunpkhi_b({k}), ((const double*){ptr}) + 8);");
+                }
+                _ => return err(format!("contiguous load {m:?}")),
             }
+            return Ok(());
         }
         // Fast path 1a: AoS struct stride (4, 8, 12, or 16 bytes) -> ONE hardware `svld{1,2,3,4}_u32` or `svld2_u64`!
         // Zero stack spills, zero `ukl_bits16`, zero store-forwarding stalls; LLVM CSEs sibling field loads into ONE instruction.
-        if let Some(lin) = self.lin.get(&i.a).cloned() {
-            if let Some((sb, off)) = &lin.aos {
-                let bytes = m.bytes();
-                let off = *off;
-                if matches!(lin.stride, 4 | 8 | 12 | 16) && (u64::from(off) + u64::from(bytes)) <= lin.stride as u64 && off % bytes == 0 {
-                    let ptr = format!("(uintptr_t)({sb})");
-                    if wide(m) && lin.stride == 16 && (off == 0 || off == 8) {
-                        let slot = off / 8;
-                        if m == M::F64 {
-                            let _ = writeln!(self.body, "    v{x}_0 = svget2_f64(svld2_f64(svunpklo_b({k}), (const double*){ptr}), {slot});");
-                            let _ = writeln!(self.body, "    v{x}_1 = svget2_f64(svld2_f64(svunpkhi_b({k}), ((const double*){ptr}) + 16), {slot});");
-                        } else {
-                            let _ = writeln!(self.body, "    v{x}_0 = svget2_u64(svld2_u64(svunpklo_b({k}), (const uint64_t*){ptr}), {slot});");
-                            let _ = writeln!(self.body, "    v{x}_1 = svget2_u64(svld2_u64(svunpkhi_b({k}), ((const uint64_t*){ptr}) + 16), {slot});");
-                        }
-                        return Ok(());
-                    } else if !wide(m) {
-                        let word_idx = off / 4;
-                        let bit_off = (off % 4) * 8;
-                        let w_expr = match lin.stride {
-                            4 => format!("svld1_u32({k}, (const uint32_t*){ptr})"),
-                            8 => format!("svget2_u32(svld2_u32({k}, (const uint32_t*){ptr}), {word_idx})"),
-                            12 => format!("svget3_u32(svld3_u32({k}, (const uint32_t*){ptr}), {word_idx})"),
-                            16 => format!("svget4_u32(svld4_u32({k}, (const uint32_t*){ptr}), {word_idx})"),
-                            _ => unreachable!(),
-                        };
-                        let shifted = if bit_off == 0 {
-                            w_expr.clone()
-                        } else {
-                            format!("svlsr_n_u32_x(pt32, {w_expr}, {bit_off}u)")
-                        };
-                        match m {
-                            M::F32 => {
-                                let _ = writeln!(self.body, "    v{x} = svreinterpret_f32_u32({w_expr});");
-                            }
-                            M::U32 | M::I32 => {
-                                let _ = writeln!(self.body, "    v{x} = {w_expr};");
-                            }
-                            M::U16 => {
-                                let _ = writeln!(self.body, "    v{x} = svand_n_u32_x(pt32, {shifted}, 0xffffu);");
-                            }
-                            M::I16 => {
-                                let lsh = 16 - bit_off;
-                                let top = if lsh == 0 {
-                                    w_expr
-                                } else {
-                                    format!("svlsl_n_u32_x(pt32, {w_expr}, {lsh}u)")
-                                };
-                                let _ = writeln!(self.body, "    v{x} = svreinterpret_u32_s32(svasr_n_s32_x(pt32, svreinterpret_s32_u32({top}), 16));");
-                            }
-                            M::U8 => {
-                                let _ = writeln!(self.body, "    v{x} = svand_n_u32_x(pt32, {shifted}, 0xffu);");
-                            }
-                            M::I8 => {
-                                let lsh = 24 - bit_off;
-                                let top = if lsh == 0 {
-                                    w_expr
-                                } else {
-                                    format!("svlsl_n_u32_x(pt32, {w_expr}, {lsh}u)")
-                                };
-                                let _ = writeln!(self.body, "    v{x} = svreinterpret_u32_s32(svasr_n_s32_x(pt32, svreinterpret_s32_u32({top}), 24));");
-                            }
-                            M::B => {
-                                let _ = writeln!(self.body, "    v{x} = svsel_u32(svcmpne_n_u32(pt32, svand_n_u32_x(pt32, {shifted}, 0xffu), 0u), svdup_u32(1u), svdup_u32(0u));");
-                            }
-                            _ => unreachable!(),
-                        }
-                        return Ok(());
+        if let Some(lin) = self.lin.get(&i.a).cloned()
+            && let Some((sb, off)) = &lin.aos
+        {
+            let bytes = m.bytes();
+            let off = *off;
+            if matches!(lin.stride, 4 | 8 | 12 | 16) && (u64::from(off) + u64::from(bytes)) <= lin.stride as u64 && off % bytes == 0 {
+                let ptr = format!("(uintptr_t)({sb})");
+                if wide(m) && lin.stride == 16 && (off == 0 || off == 8) {
+                    let slot = off / 8;
+                    if m == M::F64 {
+                        let _ = writeln!(self.body, "    v{x}_0 = svget2_f64(svld2_f64(svunpklo_b({k}), (const double*){ptr}), {slot});");
+                        let _ = writeln!(self.body, "    v{x}_1 = svget2_f64(svld2_f64(svunpkhi_b({k}), ((const double*){ptr}) + 16), {slot});");
+                    } else {
+                        let _ = writeln!(self.body, "    v{x}_0 = svget2_u64(svld2_u64(svunpklo_b({k}), (const uint64_t*){ptr}), {slot});");
+                        let _ = writeln!(self.body, "    v{x}_1 = svget2_u64(svld2_u64(svunpkhi_b({k}), ((const uint64_t*){ptr}) + 16), {slot});");
                     }
+                    return Ok(());
+                } else if !wide(m) {
+                    let word_idx = off / 4;
+                    let bit_off = (off % 4) * 8;
+                    let w_expr = match lin.stride {
+                        4 => format!("svld1_u32({k}, (const uint32_t*){ptr})"),
+                        8 => format!("svget2_u32(svld2_u32({k}, (const uint32_t*){ptr}), {word_idx})"),
+                        12 => format!("svget3_u32(svld3_u32({k}, (const uint32_t*){ptr}), {word_idx})"),
+                        16 => format!("svget4_u32(svld4_u32({k}, (const uint32_t*){ptr}), {word_idx})"),
+                        _ => unreachable!(),
+                    };
+                    let shifted = if bit_off == 0 {
+                        w_expr.clone()
+                    } else {
+                        format!("svlsr_n_u32_x(pt32, {w_expr}, {bit_off}u)")
+                    };
+                    match m {
+                        M::F32 => {
+                            let _ = writeln!(self.body, "    v{x} = svreinterpret_f32_u32({w_expr});");
+                        }
+                        M::U32 | M::I32 => {
+                            let _ = writeln!(self.body, "    v{x} = {w_expr};");
+                        }
+                        M::U16 => {
+                            let _ = writeln!(self.body, "    v{x} = svand_n_u32_x(pt32, {shifted}, 0xffffu);");
+                        }
+                        M::I16 => {
+                            let lsh = 16 - bit_off;
+                            let top = if lsh == 0 {
+                                w_expr
+                            } else {
+                                format!("svlsl_n_u32_x(pt32, {w_expr}, {lsh}u)")
+                            };
+                            let _ = writeln!(self.body, "    v{x} = svreinterpret_u32_s32(svasr_n_s32_x(pt32, svreinterpret_s32_u32({top}), 16));");
+                        }
+                        M::U8 => {
+                            let _ = writeln!(self.body, "    v{x} = svand_n_u32_x(pt32, {shifted}, 0xffu);");
+                        }
+                        M::I8 => {
+                            let lsh = 24 - bit_off;
+                            let top = if lsh == 0 {
+                                w_expr
+                            } else {
+                                format!("svlsl_n_u32_x(pt32, {w_expr}, {lsh}u)")
+                            };
+                            let _ = writeln!(self.body, "    v{x} = svreinterpret_u32_s32(svasr_n_s32_x(pt32, svreinterpret_s32_u32({top}), 24));");
+                        }
+                        M::B => {
+                            let _ = writeln!(self.body, "    v{x} = svsel_u32(svcmpne_n_u32(pt32, svand_n_u32_x(pt32, {shifted}, 0xffu), 0u), svdup_u32(1u), svdup_u32(0u));");
+                        }
+                        _ => unreachable!(),
+                    }
+                    return Ok(());
                 }
             }
         }
@@ -2734,36 +2735,36 @@ impl<'a, 'b> FnEmit<'a, 'b> {
             return Ok(());
         }
         // Contiguous unit-stride linear address -> ONE 512-bit predicated `svst1`!
-        if let Some(lin) = self.lin.get(&i.a).cloned() {
-            if lin.stride == i64::from(m.bytes()) {
-                let ptr = format!("(uintptr_t)({})", lin.base);
-                match m {
-                    M::B | M::U8 | M::I8 => {
-                        let _ = writeln!(self.body, "    svst1b_u32({k}, (uint8_t*){ptr}, {});", self.l32_u_expr(i.b));
-                    }
-                    M::U16 | M::I16 => {
-                        let _ = writeln!(self.body, "    svst1h_u32({k}, (uint16_t*){ptr}, {});", self.l32_u_expr(i.b));
-                    }
-                    M::U32 | M::I32 => {
-                        let _ = writeln!(self.body, "    svst1_u32({k}, (uint32_t*){ptr}, {});", self.l32_u_expr(i.b));
-                    }
-                    M::F32 => {
-                        let _ = writeln!(self.body, "    svst1_f32({k}, (float*){ptr}, {});", self.l32_f_expr(i.b));
-                    }
-                    M::U64 | M::I64 | M::PTR => {
-                        let (b0, b1) = self.l64_u_expr(i.b);
-                        let _ = writeln!(self.body, "    svst1_u64(svunpklo_b({k}), (uint64_t*){ptr}, {b0});");
-                        let _ = writeln!(self.body, "    svst1_u64(svunpkhi_b({k}), ((uint64_t*){ptr}) + 8, {b1});");
-                    }
-                    M::F64 => {
-                        let (b0, b1) = self.l64_f_expr(i.b);
-                        let _ = writeln!(self.body, "    svst1_f64(svunpklo_b({k}), (double*){ptr}, {b0});");
-                        let _ = writeln!(self.body, "    svst1_f64(svunpkhi_b({k}), ((double*){ptr}) + 8, {b1});");
-                    }
-                    _ => return err(format!("contiguous store {m:?}")),
+        if let Some(lin) = self.lin.get(&i.a).cloned()
+            && lin.stride == i64::from(m.bytes())
+        {
+            let ptr = format!("(uintptr_t)({})", lin.base);
+            match m {
+                M::B | M::U8 | M::I8 => {
+                    let _ = writeln!(self.body, "    svst1b_u32({k}, (uint8_t*){ptr}, {});", self.l32_u_expr(i.b));
                 }
-                return Ok(());
+                M::U16 | M::I16 => {
+                    let _ = writeln!(self.body, "    svst1h_u32({k}, (uint16_t*){ptr}, {});", self.l32_u_expr(i.b));
+                }
+                M::U32 | M::I32 => {
+                    let _ = writeln!(self.body, "    svst1_u32({k}, (uint32_t*){ptr}, {});", self.l32_u_expr(i.b));
+                }
+                M::F32 => {
+                    let _ = writeln!(self.body, "    svst1_f32({k}, (float*){ptr}, {});", self.l32_f_expr(i.b));
+                }
+                M::U64 | M::I64 | M::PTR => {
+                    let (b0, b1) = self.l64_u_expr(i.b);
+                    let _ = writeln!(self.body, "    svst1_u64(svunpklo_b({k}), (uint64_t*){ptr}, {b0});");
+                    let _ = writeln!(self.body, "    svst1_u64(svunpkhi_b({k}), ((uint64_t*){ptr}) + 8, {b1});");
+                }
+                M::F64 => {
+                    let (b0, b1) = self.l64_f_expr(i.b);
+                    let _ = writeln!(self.body, "    svst1_f64(svunpklo_b({k}), (double*){ptr}, {b0});");
+                    let _ = writeln!(self.body, "    svst1_f64(svunpkhi_b({k}), ((double*){ptr}) + 8, {b1});");
+                }
+                _ => return err(format!("contiguous store {m:?}")),
             }
+            return Ok(());
         }
         // Non-unit constant stride, indexed `base + ix * scale`, or general scatter.
         let t = self.fresh();
@@ -2858,13 +2859,12 @@ impl<'a, 'b> FnEmit<'a, 'b> {
             return Ok(());
         }
         // Contiguous full-width zero: ONE scalar zero call for all 16 lanes!
-        if !copy && full_mask {
-            if let Some(lin) = self.lin.get(&i.a).cloned() {
-                if lin.stride == i64::from(n) {
-                    let _ = writeln!(self.body, "    ukl_zero_bytes((uint64_t)({}), {}u);", lin.base, u64::from(n) * 16);
-                    return Ok(());
-                }
-            }
+        if !copy && full_mask
+            && let Some(lin) = self.lin.get(&i.a).cloned()
+            && lin.stride == i64::from(n)
+        {
+            let _ = writeln!(self.body, "    ukl_zero_bytes((uint64_t)({}), {}u);", lin.base, u64::from(n) * 16);
+            return Ok(());
         }
         let t = self.fresh();
         let to_j = if let Some(lin) = self.lin.get(&i.a).cloned() {
@@ -2992,43 +2992,40 @@ impl<'a, 'b> FnEmit<'a, 'b> {
                             let aos = if matches!(st, 4 | 8 | 12 | 16) { Some((base.clone(), 0)) } else { None };
                             self.lin.insert(x, Lin { base, stride: st, aos });
                         }
-                    } else if let (Some(c), Some(lb)) = (self.konst_i64(i.a), self.lin.get(&i.b).cloned()) {
-                        if let Some(st) = lb.stride.checked_mul(c) {
-                            let base = format!("((uint64_t)({c}ll) * ({}))", lb.base);
-                            let aos = if matches!(st, 4 | 8 | 12 | 16) { Some((base.clone(), 0)) } else { None };
-                            self.lin.insert(x, Lin { base, stride: st, aos });
-                        }
+                    } else if let (Some(c), Some(lb)) = (self.konst_i64(i.a), self.lin.get(&i.b).cloned())
+                        && let Some(st) = lb.stride.checked_mul(c)
+                    {
+                        let base = format!("((uint64_t)({c}ll) * ({}))", lb.base);
+                        let aos = if matches!(st, 4 | 8 | 12 | 16) { Some((base.clone(), 0)) } else { None };
+                        self.lin.insert(x, Lin { base, stride: st, aos });
                     }
                     if let (Some(ia), Some(c)) = (self.idx_at.get(&i.a).cloned(), self.konst_i64(i.b)) {
-                        if ia.base == "0ull" && c > 0 {
-                            if let Some(sc) = ia.scale.checked_mul(c as u64) {
-                                self.idx_at.insert(x, IdxAt { base: "0ull".into(), ix: ia.ix, scale: sc });
-                            }
+                        if ia.base == "0ull" && c > 0
+                            && let Some(sc) = ia.scale.checked_mul(c as u64)
+                        {
+                            self.idx_at.insert(x, IdxAt { base: "0ull".into(), ix: ia.ix, scale: sc });
                         }
-                    } else if let (Some(c), Some(ib)) = (self.konst_i64(i.a), self.idx_at.get(&i.b).cloned()) {
-                        if ib.base == "0ull" && c > 0 {
-                            if let Some(sc) = ib.scale.checked_mul(c as u64) {
-                                self.idx_at.insert(x, IdxAt { base: "0ull".into(), ix: ib.ix, scale: sc });
-                            }
-                        }
+                    } else if let (Some(c), Some(ib)) = (self.konst_i64(i.a), self.idx_at.get(&i.b).cloned())
+                        && ib.base == "0ull" && c > 0
+                        && let Some(sc) = ib.scale.checked_mul(c as u64)
+                    {
+                        self.idx_at.insert(x, IdxAt { base: "0ull".into(), ix: ib.ix, scale: sc });
                     }
                 }
                 Op::Shl => {
-                    if let (Some(la), Some(c)) = (self.lin.get(&i.a).cloned(), self.konst_i64(i.b)) {
-                        if (0..32).contains(&c) {
-                            if let Some(st) = la.stride.checked_mul(1i64 << c) {
-                                let base = format!("(({}) << {c})", la.base);
-                                let aos = if matches!(st, 4 | 8 | 12 | 16) { Some((base.clone(), 0)) } else { None };
-                                self.lin.insert(x, Lin { base, stride: st, aos });
-                            }
-                        }
+                    if let (Some(la), Some(c)) = (self.lin.get(&i.a).cloned(), self.konst_i64(i.b))
+                        && (0..32).contains(&c)
+                        && let Some(st) = la.stride.checked_mul(1i64 << c)
+                    {
+                        let base = format!("(({}) << {c})", la.base);
+                        let aos = if matches!(st, 4 | 8 | 12 | 16) { Some((base.clone(), 0)) } else { None };
+                        self.lin.insert(x, Lin { base, stride: st, aos });
                     }
-                    if let (Some(ia), Some(c)) = (self.idx_at.get(&i.a).cloned(), self.konst_i64(i.b)) {
-                        if ia.base == "0ull" && (0..32).contains(&c) {
-                            if let Some(sc) = ia.scale.checked_shl(c as u32) {
-                                self.idx_at.insert(x, IdxAt { base: "0ull".into(), ix: ia.ix, scale: sc });
-                            }
-                        }
+                    if let (Some(ia), Some(c)) = (self.idx_at.get(&i.a).cloned(), self.konst_i64(i.b))
+                        && ia.base == "0ull" && (0..32).contains(&c)
+                        && let Some(sc) = ia.scale.checked_shl(c as u32)
+                    {
+                        self.idx_at.insert(x, IdxAt { base: "0ull".into(), ix: ia.ix, scale: sc });
                     }
                 }
                 _ => {}

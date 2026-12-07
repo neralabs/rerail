@@ -518,7 +518,7 @@ fn one_k0_pass_launch_reads_every_document() {
     assert_eq!(by_meaning(&one), by_meaning(&each));
     assert!(one[0].len() == 40, "two rules a document");
     // A refusal names its own document.
-    let bad = fx.doc("n(c) :- c = count : { e(_, _) }.\n", "bad.rerail");
+    let bad = fx.doc("n(x) :- e(x, _), count : { f(x, _) } > 1.\n", "bad.rerail");
     let mut with_bad = all.clone();
     with_bad.insert(17, k0_doc(&fx, &bad, 99));
     let e = k0_rows(&mut fx, &with_bad).unwrap_err();

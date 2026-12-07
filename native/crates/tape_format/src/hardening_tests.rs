@@ -177,7 +177,7 @@ fn make_fixture(n_leaves: usize) -> Fixture {
     // Use kind flags with named entries (entry.flags == 0 is named in `named_codes`) so Format 17p
     // actually exercises inline `PLACES`, wide-family `STEP_SAME`, and `SIDE_PLACES` escapes.
     let entries: Vec<Entry> = (0..320u16)
-        .map(|k| Entry { kind: k, field: (k % 17) as u16, flags: 0, alias: None, classes: Vec::new() })
+        .map(|k| Entry { kind: k, field: k % 17, flags: 0, alias: None, classes: Vec::new() })
         .collect();
     let table = CodeTable::new(entries);
     let lang = Lang::new(table, [1, 1, 1], 1).unwrap();
@@ -287,23 +287,25 @@ struct JitFns {
 
 impl JitFns {
     fn from(reads: &rerail_clif::jit::Reads) -> Self {
+        type Fn4 = extern "C" fn(*const u8, *const TapeView, *const u8, u32) -> u32;
+        type Fn5 = extern "C" fn(*const u8, *const TapeView, *const u8, u32, u32) -> u32;
         unsafe {
             Self {
-                size: std::mem::transmute(reads.function("tape_size")),
-                number: std::mem::transmute(reads.function("tape_number")),
-                start: std::mem::transmute(reads.function("tape_start")),
-                end: std::mem::transmute(reads.function("tape_end")),
-                parent: std::mem::transmute(reads.function("tape_parent")),
-                end_of: std::mem::transmute(reads.function("tape_end_of")),
-                next: std::mem::transmute(reads.function("tape_next")),
-                first_child: std::mem::transmute(reads.function("tape_first_child")),
-                child_count: std::mem::transmute(reads.function("tape_child_count")),
-                child: std::mem::transmute(reads.function("tape_child")),
-                line: std::mem::transmute(reads.function("tape_line")),
-                line_start: std::mem::transmute(reads.function("tape_line_start")),
-                has_kind: std::mem::transmute(reads.function("tape_has_kind")),
-                place: std::mem::transmute(reads.function("tape_place")),
-                place_past_comments: std::mem::transmute(reads.function("tape_place_past_comments")),
+                size: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_size")),
+                number: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_number")),
+                start: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_start")),
+                end: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_end")),
+                parent: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_parent")),
+                end_of: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_end_of")),
+                next: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_next")),
+                first_child: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_first_child")),
+                child_count: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_child_count")),
+                child: std::mem::transmute::<*const u8, Fn5>(reads.function("tape_child")),
+                line: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_line")),
+                line_start: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_line_start")),
+                has_kind: std::mem::transmute::<*const u8, Fn5>(reads.function("tape_has_kind")),
+                place: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_place")),
+                place_past_comments: std::mem::transmute::<*const u8, Fn4>(reads.function("tape_place_past_comments")),
             }
         }
     }
@@ -1157,11 +1159,13 @@ fn address_generation_overflow_regressions_rust_clif_and_lanes() {
         // Put all 1s right after the header so a wrapped offset=16 would return 1 instead of 0!
         buf[32..64].fill(0xff);
         let g = GuardedBoth::trailing(&buf);
-        let mut v = TapeView::default();
-        v.format = 16;
-        v.nodes = 32;
-        v.presence = 16;
-        v.tape_len = g.as_slice().len() as u32;
+        let mut v = TapeView {
+            format: 16,
+            nodes: 32,
+            presence: 16,
+            tape_len: g.as_slice().len() as u32,
+            ..Default::default()
+        };
         let tv = u::<usize, 1>(g.as_slice().as_ptr() as usize);
         let vv = u::<usize, 1>((&v as *const TapeView) as usize);
         let zv = u::<usize, 1>(0);
@@ -1195,11 +1199,13 @@ fn address_generation_overflow_regressions_rust_clif_and_lanes() {
         buf[0..4].copy_from_slice(&16u32.to_le_bytes());
         buf[4..8].copy_from_slice(&32u32.to_le_bytes());
         let g = GuardedBoth::trailing(&buf);
-        let mut v = TapeView::default();
-        v.format = 17;
-        v.nodes = 32;
+        let mut v = TapeView {
+            format: 17,
+            nodes: 32,
+            tape_len: g.as_slice().len() as u32,
+            ..Default::default()
+        };
         v.columns[1] = 0xFFFF_FFF8;
-        v.tape_len = g.as_slice().len() as u32;
         let tv = u::<usize, 1>(g.as_slice().as_ptr() as usize);
         let vv = u::<usize, 1>((&v as *const TapeView) as usize);
         let zv = u::<usize, 1>(0);

@@ -297,8 +297,8 @@ impl RowSet {
         let mask = places - 1;
         let ptr = slots.as_mut_ptr();
         let n = tags.len();
-        for i in 0..n.min(PF) {
-            let s = RowSet::home(tags[i]) & mask;
+        for &tag in tags.iter().take(n.min(PF)) {
+            let s = RowSet::home(tag) & mask;
             prefetch(ptr.wrapping_add(s * ROW_SLOT));
         }
         for i in 0..n {

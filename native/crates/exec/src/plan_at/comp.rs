@@ -184,7 +184,12 @@ fn plan_component_inner<P: PlanAt + ?Sized>(
                 gates.push(Gate { done: *done as usize, src: src.get().map(|x| x as usize), quiet: q, after: a });
             }
             Line::Request(r) => requests.push(Request { rel: *r as usize }),
-            Line::Leveled(rels) => cyclic_decl.extend(rels.iter().map(|&r| r as usize)),
+            Line::Leveled(rels) => {
+                cyclic_decl.extend(rels.iter().map(|&r| r as usize));
+                if !rels.is_empty() {
+                    unsupported.get_or_insert("leveled");
+                }
+            }
             Line::KeptOld => {
                 kept_old = true;
                 unsupported.get_or_insert("kept_old");
@@ -326,7 +331,7 @@ fn plan_component_inner<P: PlanAt + ?Sized>(
                     continue;
                 }
                 if let Some(r) = read_at(at, src, &[col], None)
-                    && matches!(r.form, ReadForm::InPlace | ReadForm::Order)
+                    && matches!(r.form, ReadForm::Order)
                 {
                     at.ensure_by_value(src, col);
                 }

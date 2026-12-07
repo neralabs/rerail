@@ -1046,7 +1046,7 @@ impl<'a> FactsIn<'a> {
     }
     /// Streams `(tape_node, code, subtree_end, start, stop)` for every tape node in preorder using format 17's SIMD
     /// group reader (`Tape::preorder_kept`), dispatching the tape format once per document.
-    pub fn preorder_kept_visit(&self, mut visit: impl FnMut(u32, u32, u32, u32, u32)) {
+    pub fn preorder_kept_visit(&self, visit: impl FnMut(u32, u32, u32, u32, u32)) {
         self.preorder_subtree_visit(0, visit);
     }
     /// Streams `(tape_node, code, subtree_end, start, stop)` in preorder for the subtree rooted at tape node `first`

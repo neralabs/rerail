@@ -665,7 +665,7 @@ pub struct ConeRuntimeCtx<'a, R: RunAt + ?Sized> {
     /// Cached `ViewProbePlan`s per `[pipeline][op_idx]` so `HeldView` probes/semi/anti avoid per-chunk planning & retain `block_index`.
     view_probe_plans: Vec<Vec<Option<ViewProbePlan>>>,
     /// Cell-aware `@doc(n)` resolver for dense cell node IDs (`< 1 << 32`, decision 0724 §9).
-    cell_doc: Option<Arc<dyn Fn(i64) -> (i64, i64, i64) + Send + Sync>>,
+    cell_doc: Option<rerail_exec::CellDocFn>,
     /// Upper bound on document keys present in dense cells (`None` when the run has no dense cells).
     cell_max_doc: Option<i64>,
     /// Single-entry `(lo, hi, doc_key)` range cache for `cell_doc` across consecutive lanes & chunks.
@@ -1092,7 +1092,7 @@ fn run_cone_state_inner<R: RunAt + ?Sized>(
 
     // Falling through to the stage loop: lazily resolve Tier 1 fused step-run kernels only now (gated by `min_rows`).
     state.ensure_step_jit(plan, jit, &inputs, est_scan_rows, cell_max_doc);
-    let step_runs_ref: &[Vec<Option<(usize, StepJitFn, *mut u8)>>] = &state.step_runs;
+    let step_runs_ref = state.step_runs.as_slice();
     let mut ctx = ConeRuntimeCtx {
         plan,
         at,
@@ -1313,15 +1313,29 @@ fn drain_answers<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, heads: &[us
 }
 
 fn finish_exits<R: RunAt + ?Sized>(ctx: &mut ConeRuntimeCtx<'_, R>, rounds: u64, t0: Instant) -> anyhow::Result<()> {
+    let scan_rows: usize = ctx
+        .plan
+        .pipelines
+        .iter()
+        .map(|p| match p.ops.first() {
+            Some(OpPlan::Scan { src: ScanSrc::Input(i), .. }) => ctx.inputs[*i].n,
+            Some(OpPlan::Scan { src: ScanSrc::HeadFull(h) | ScanSrc::HeadDelta(h), .. }) => ctx.locals.get(*h).map_or(0, |l| l.len() as usize),
+            _ => 0,
+        })
+        .fold(0usize, usize::saturating_add);
+    let mut local_rows: usize = 0;
     let mut rows = 0u64;
     for (h, info) in ctx.plan.heads.iter().enumerate() {
-        if info.role == HeadRole::Exit
-            && let Some(held) = ctx.locals.take_exit(h)
-        {
-            rows += held.n as u64;
-            ctx.at.publish_exit(h, held)?;
+        if info.role == HeadRole::Exit {
+            if let Some(held) = ctx.locals.take_exit(h) {
+                rows += held.n as u64;
+                ctx.at.publish_exit(h, held)?;
+            }
+        } else if let Some(loc) = ctx.locals.get(h) {
+            local_rows = local_rows.saturating_add(loc.len() as usize);
         }
     }
+    ctx.at.note_join_work(scan_rows.saturating_add(local_rows).saturating_add(rows as usize));
     let ns = t0.elapsed().as_nanos() as u64;
     ctx.at.count().exec(&ctx.plan.name, ctx.plan.pipelines.len() as u64, rounds, rows, ns);
     Ok(())
@@ -2972,8 +2986,11 @@ fn exec_semi_or_anti_view(
                 }
 
                 // 4) `lookup_read_at` (single streaming pass with persistent `ProbeCursor` & `cursor.also`).
-                if decided.is_none() && plan.direct_src && plan.lead.is_some() && plan.read_src.len() <= 8 {
-                    let lead = plan.lead.unwrap();
+                if decided.is_none()
+                    && plan.direct_src
+                    && let Some(lead) = plan.lead
+                    && plan.read_src.len() <= 8
+                {
                     cursor.also = if let Some(&eq0) = view.eqs.first() {
                         Some(eq0)
                     } else if plan.other_key_pos.len() == 1 {
@@ -4292,6 +4309,21 @@ fn exec_func<R: RunAt + ?Sized>(
 ) -> anyhow::Result<()> {
     use rerail_exec::plan_at::catalogue::{EvalVal, eval_func, node_read};
     let is_node_read = node_read(name);
+    if is_node_read && name == "node_path" && let Some(&arg0) = args.first() {
+        let mut ns = Vec::new();
+        for wi in 0..LIVE_WORDS {
+            let mut m = chunk.live[wi];
+            let base = wi * 64;
+            while m != 0 {
+                let bit = m.trailing_zeros() as usize;
+                m &= m - 1;
+                ns.push(eval_key(chunk, base + bit, arg0));
+            }
+        }
+        if !ns.is_empty() {
+            ctx.at.node_reads_ahead(name, &ns);
+        }
+    }
     for wi in 0..LIVE_WORDS {
         let mut m = chunk.live[wi];
         let mut out_mask = 0u64;
@@ -4802,7 +4834,7 @@ unsafe extern "C" fn jit_probe_expand<R: RunAt + ?Sized>(
         if let Some(view) = &ctx.inputs[inp_idx].view {
             let rel = Arc::clone(&ctx.inputs[inp_idx]);
             let v = Arc::clone(view);
-            let (binds_clone, tests_clone): (Vec<(usize, usize)>, Vec<(usize, usize)>) = {
+            let (binds_clone, tests_clone) = {
                 let OpPlan::Probe { binds, tests, .. } = &ctx.plan.pipelines[pi as usize].ops[op_idx as usize] else {
                     return -1;
                 };

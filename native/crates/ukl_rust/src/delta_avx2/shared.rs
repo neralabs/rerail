@@ -189,14 +189,17 @@ pub(super) unsafe fn zrowg(t: [u64; 8], k: &R<1>, n: usize) {
 		}
 	}
 }
-/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's)`, each lane's at
-/// its place and the lane times its bytes, else once, in the first lane's.
+/// The kernel's arguments into its frame (`argv`'s each): `(argument, offset, bytes, each lane's, a pointer)`, each
+/// lane's at its place and the lane times its bytes, else once, in the first lane's. A pointer is the host's `usize`
+/// widened to the device's 8 bytes (wasm32's 4-byte pointers; elsewhere the same 8 bytes).
 #[inline(never)]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool)]) {
-	for &(j, off, n, each) in at {
-		let s = argv.wrapping_add(j).read_unaligned();
+pub(super) unsafe fn fill(fp: *mut u8, argv: *const *const u8, at: &[(usize, usize, usize, bool, bool)]) {
+	for &(j, off, n, each, ptr) in at {
+		let a = argv.wrapping_add(j).read_unaligned();
+		let wide = if ptr { (a as *const usize).read_unaligned() as u64 } else { 0 };
+		let s = if ptr { &wide as *const u64 as *const u8 } else { a };
 		if each {
 			for lane in 0..8 {
 				core::ptr::copy(s, fp.add(off + lane * n), n);
@@ -296,3 +299,11 @@ pub(super) use super::shared_76::*;
 pub(super) use super::shared_77::*;
 pub(super) use super::shared_78::*;
 pub(super) use super::shared_79::*;
+pub(super) use super::shared_80::*;
+pub(super) use super::shared_81::*;
+pub(super) use super::shared_82::*;
+pub(super) use super::shared_83::*;
+pub(super) use super::shared_84::*;
+pub(super) use super::shared_85::*;
+pub(super) use super::shared_86::*;
+pub(super) use super::shared_87::*;

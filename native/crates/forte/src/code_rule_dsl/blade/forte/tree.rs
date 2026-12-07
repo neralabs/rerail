@@ -786,7 +786,20 @@ impl BladeTree {
                     );
                 }
             }
-            items.sort_by_key(|(start, end, _)| (*start, *end));
+            items.sort_by_key(|(s, e, _)| (*s, *e));
+            // Enforce tree invariants (children within parent, non-overlapping siblings in byte
+            // order) even when upstream Forte's flat tree overlaps (e.g. `@switch`/`@endswitch`
+            // inside an unclosed tag's attribute region).
+            for (s, e, _) in &mut items {
+                *s = (*s).clamp(start, end);
+                *e = (*e).clamp(*s, end);
+            }
+            for i in 1..items.len() {
+                let next_start = items[i].0;
+                if items[i - 1].1 > next_start {
+                    items[i - 1].1 = next_start;
+                }
+            }
             pending.extend(
                 items
                     .iter()

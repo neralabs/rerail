@@ -25,8 +25,8 @@ pub unsafe fn order_fences_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(20, 5632, 8, false), (22, 6144, 8, true), (25, 6912, 8, true)]);
+		fill(fp, argv, &[(20, 5632, 8, false, true), (22, 6144, 8, true, true), (25, 6912, 8, true, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i134097fc55db5bf1(cx);
+		ia79a732f9cab79b1(cx);
 	}
 }

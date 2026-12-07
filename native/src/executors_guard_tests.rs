@@ -25,10 +25,9 @@ const MADE: [(&str, &str); 7] = [
 ];
 
 /// The sites allowed besides the owners, each with why: a file, the pattern, and how many times it may appear.
-const EXCEPTIONS: [(&str, &str, usize, &str); 18] = [
+const EXCEPTIONS: [(&str, &str, usize, &str); 20] = [
     ("native/crates/context/src/lib.rs", "ThreadPoolBuilder::new(", 1, "a machine's pool (decision 0442: `Cores`): every job of the machine's callers runs on it; two machines in a process have two"),
     ("native/crates/costs/src/code_rule_dsl/logic/costs.rs", "ThreadPoolBuilder::new(", 1, "the cost model trains at background QoS on two threads, beside the run; the machine's pool runs at the user's"),
-    ("forest/src/mldb/plugins/jml/randomforest_procedure.rs", "ThreadPoolBuilder::new(", 2, "the forest's training bounds the bags trained at once; it runs inside the cost model's background pool"),
     ("accel/src/price_bench.rs", "ThreadPoolBuilder::new(", 1, "the price benchmark measures one core alone"),
     ("native/src/build_grammars.rs", "thread::scope(", 1, "the build script's grammars build a thread each; it runs in cargo, not in the engine's process, and links no rerail crate"),
     ("native/crates/store_base/src/content_store/journal.rs", "dispatch_queue_create(", 2, "the journal's file events come on a GCD queue (FSEvents delivers to one): its declaration and its one call"),
@@ -41,8 +40,11 @@ const EXCEPTIONS: [(&str, &str, usize, &str); 18] = [
     ("native/crates/join_lab/src/main.rs", "thread::scope(", 1, "the join lab's `--jobs N` benchmark worker threads (a lab's binary, not the engine's process; the lab links no accel)"),
     ("native/crates/observe/src/git_access/pool.rs", "thread::Builder::new(", 1, "a Git repository opens on a thread of its own under a time limit, so a disk that stops answering strands that thread and no pool's; opens are rare, no pool work"),
     ("native/crates/prof/src/code_rule_dsl/prof.rs", "thread::Builder::new(", 1, "background allocator page purge (`rerail-release`): prof sits below accel, so `exec::service` is out of its reach"),
-    ("native/crates/class_exec/src/gpu.rs", "thread::scope(", 1, "hybrid CPU+GPU cone execution runs one GPU-submission thread alongside the CPU worker over the same frozen facts"),
+    ("native/crates/class_exec/src/gpu.rs", "thread::scope(", 2, "hybrid CPU+GPU cone execution (batched wave and split-window) runs one GPU-submission thread alongside the CPU worker over the same frozen facts"),
+    ("native/crates/corpus_memo/src/code_rule_dsl/logic/plan/corpus/memo_layer.rs", "thread::Builder::new(", 1, "asynchronous `CorpusMemoLayer` snapshot persist (`rerail-memo-layer`), joined by `wait_pending` before draining the store"),
     ("native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/frame.rs", "thread::Builder::new(", 1, "asynchronous nested-phase frame write (`rerail-frame-put`), joined by `wait_pending` before draining the store"),
+    ("native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/phases.rs", "thread::Builder::new(", 1, "background round-1 in-memory `CorpusMemoLayer` builder (`rerail-memo-r1`), joined by `RoundsMemoLayer::take`/`flush_if_unconsumed`"),
+    ("native/crates/ukl_rust/src/lib.rs", "thread::scope(", 1, "parallel UKL CPU kernel group dispatch (`ukl_rust` sits below accel, so `exec::scoped` is out of its reach)"),
     ("native/crates/ukl_vec/src/lib.rs", "thread::scope(", 1, "offline/CLI Rust kernel codegen across CPU cores (`ukl_vec` links no accel)"),
 ];
 

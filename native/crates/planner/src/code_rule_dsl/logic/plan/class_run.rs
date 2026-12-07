@@ -62,7 +62,9 @@ pub(super) fn class_exec_any_on() -> bool {
 }
 
 pub(super) fn cone_exec_on() -> bool {
-    !cone_capture_on() && switch_default_on("RERAIL_CONE_EXEC")
+    !cone_capture_on()
+        && switch_default_on("RERAIL_CONE_EXEC")
+        && !(super::placement::binding() == super::placement::Binding::Always && cone_gpu_fraction() == 0.0)
 }
 
 pub(super) fn class_jit_on() -> bool {
@@ -321,7 +323,7 @@ pub(super) fn build_body_plan_block(
     b: &Body<'_>,
     first: Option<usize>,
 ) -> Option<(PlanBlock, Vec<usize>, Vec<usize>)> {
-    if b.len() == 0 {
+    if b.is_empty() {
         return None;
     }
     let mut slot_to_var: HashMap<u32, u8> = HashMap::new();

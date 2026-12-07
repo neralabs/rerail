@@ -547,9 +547,11 @@ cpl_missing(x) :- cpl_defined(_, "CACHED_PURE_LAZY_RUNTIME_SOURCE_HASH"), cpl_ru
 cpl_crash(cat("Missing cached pure-lazy runtime symbols: (", l, t, ")")) :- cpl_missing(_),
     n = count : { cpl_missing(_) }, ( n = 1, t = "," ; n > 1, t = "" ),
     l = join r by x sep ", " : { cpl_missing(x), r = @py_repr(x) }.
+.decl cpl_runtime_entry(x: symbol, q: symbol)
+cpl_runtime_entry(x, cat(src, ":", x, ":", @tree_digest_hex(s))) :- cpl_runtime_last(src, x, s).
 .decl cpl_runtime_hash(h: symbol) cross_file staged  // one hash over the runtime files: the run's, no file's
 cpl_runtime_hash(@sha256(p)) :- cpl_runtime_symbol(_, _),
-    p = join q by x sep "|" : { cpl_runtime_last(src, x, s), q = cat(src, ":", x, ":", @tree_digest_hex(s)) }.
+    p = join q by x sep "|" : { cpl_runtime_entry(x, q) }.
 cpl_msg(cat("cached pure-lazy runtime source hash changed: actual=", h, " policy=", v)) :- cpl_runtime_hash(h),
     cpl_str_const(_, "CACHED_PURE_LAZY_RUNTIME_SOURCE_HASH", v), h != v.
 

@@ -229,9 +229,7 @@ fn plan(
         return None;
     }
     let v = program.v();
-    let Some(rel_id) = v.rel(rel) else {
-        return None;
-    };
+    let rel_id = v.rel(rel)?;
     let mut rule_ids: Vec<RuleId> = v.heads(rel_id).map(|r| r.id()).chain(v.readers(rel_id).map(|(r, _)| r.id())).collect();
     if rule_ids.is_empty() {
         return None;
@@ -322,54 +320,66 @@ fn derive_plans(program: &Program<'_>, plans: &[Plan]) -> Result<std::sync::Arc<
     }
     // These relations are guarded once the restrictions hold. Keep explicit demand on other relations.
     let demand: Vec<String> = program.f.demand.iter().filter(|d| !plans.iter().any(|p| &p.rel == *d)).cloned().collect();
+    let write_plan_tail = |v: &Version, b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>, plan: &Plan| -> Result<(), String> {
+        use crate::code_rule_dsl::logic::program_image::fields::FieldsMut as _;
+        let pairs: Vec<(&str, &str)> = plan.columns.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
+        b.fields().declare(&plan.name, &pairs);
+        if !plan.rows.is_empty() {
+            b.fields().set_facts(&plan.name, &plan.rows);
+        }
+        for proof in &plan.proofs {
+            let r = v.rule(proof.rule).expect("a reader of the version");
+            let read = r.body().nth(proof.read).and_then(|l| l.atom()).expect("the read");
+            let head: Vec<T<'_>> = keys(read, &plan.cols).expect("a plain key").iter().map(|t| t_of(r, *t)).collect();
+            let guard: Vec<T<'_>> = if proof.own {
+                keys(r.head(), &plan.cols).expect("a producer's plain key").iter().map(|t| t_of(r, *t)).collect()
+            } else {
+                Vec::new()
+            };
+            // A location column is a node's (its document `@doc` of it) or a document's (decision 0729 rule 2's
+            // `R_rr_dk` key, a `doc` column): the document itself, as the tie reads it.
+            let all = program.columns(&plan.rel).unwrap_or_default();
+            let document = |c: usize| crate::code_rule_dsl::typing::file_local::document_column(&plan.rel) == Some(c) || all.get(c).is_some_and(|(_, t)| t == "doc");
+            let side = |c: usize| {
+                let t = t_of(r, read.args().nth(c).expect("a location column"));
+                if document(c) { t } else { T::Call("doc", vec![t]) }
+            };
+            let ties: Vec<(T<'_>, T<'_>)> = proof.ties.iter().map(|&(x, y)| (side(x), side(y))).collect();
+            write_demand(v, r, b, &plan.name, &head, (&plan.name, &guard), &proof.parts, &ties)?;
+        }
+        Ok(())
+    };
     let write_tail = |v: &Version, b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>| -> Result<(), String> {
         use crate::code_rule_dsl::logic::program_image::fields::FieldsMut as _;
         for plan in plans {
-            let pairs: Vec<(&str, &str)> = plan.columns.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
-            b.fields().declare(&plan.name, &pairs);
-            if !plan.rows.is_empty() {
-                b.fields().set_facts(&plan.name, &plan.rows);
-            }
-            for proof in &plan.proofs {
-                let r = v.rule(proof.rule).expect("a reader of the version");
-                let read = r.body().nth(proof.read).and_then(|l| l.atom()).expect("the read");
-                let head: Vec<T<'_>> = keys(read, &plan.cols).expect("a plain key").iter().map(|t| t_of(r, *t)).collect();
-                let guard: Vec<T<'_>> = if proof.own {
-                    keys(r.head(), &plan.cols).expect("a producer's plain key").iter().map(|t| t_of(r, *t)).collect()
-                } else {
-                    Vec::new()
-                };
-                // A location column is a node's (its document `@doc` of it) or a document's (decision 0729 rule 2's
-                // `R_rr_dk` key, a `doc` column): the document itself, as the tie reads it.
-                let all = program.columns(&plan.rel).unwrap_or_default();
-                let document = |c: usize| crate::code_rule_dsl::typing::file_local::document_column(&plan.rel) == Some(c) || all.get(c).is_some_and(|(_, t)| t == "doc");
-                let side = |c: usize| {
-                    let t = t_of(r, read.args().nth(c).expect("a location column"));
-                    if document(c) { t } else { T::Call("doc", vec![t]) }
-                };
-                let ties: Vec<(T<'_>, T<'_>)> = proof.ties.iter().map(|&(x, y)| (side(x), side(y))).collect();
-                write_demand(v, r, b, &plan.name, &head, (&plan.name, &guard), &proof.parts, &ties)?;
-            }
+            write_plan_tail(v, b, plan)?;
         }
         b.fields().set_field(Field::Qualifiers(&qualifiers));
         b.fields().set_field(Field::Demand(&demand));
         Ok(())
     };
     if let Some(cur) = program.v_arc().filter(|v| v.depth() < 16) {
+        use crate::code_rule_dsl::logic::program_image::fields::FieldsMut as _;
         let v: &Version = cur;
         let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(cur);
-        for (&rid, plan) in &by_producer {
-            let r = v.rule(rid).expect("a producer of the version");
-            b.remove(rid);
-            let key = keys(r.head(), &plan.cols).expect("a producer's plain key");
-            let guard: Vec<T<'_>> = key.iter().map(|t| t_of(r, *t)).collect();
-            let mut rb = rewritten_with(program.rule_origin(r), v, r, &mut b).atom(plan.name.as_str(), &guard);
-            for l in r.body() {
-                rb = rb.lit(v, r, l);
+        // Emit each plan's rewritten producers followed immediately by its demand rules, preserving the exact overlay
+        // rule order produced when plans are installed one at a time.
+        for plan in plans {
+            for &rid in &plan.producers {
+                let r = v.rule(rid).expect("a producer of the version");
+                b.remove(rid);
+                let key = keys(r.head(), &plan.cols).expect("a producer's plain key");
+                let guard: Vec<T<'_>> = key.iter().map(|t| t_of(r, *t)).collect();
+                let mut rb = rewritten_with(program.rule_origin(r), v, r, &mut b).atom(plan.name.as_str(), &guard);
+                for l in r.body() {
+                    rb = rb.lit(v, r, l);
+                }
+                rb.finish()?;
             }
-            rb.finish()?;
+            write_plan_tail(v, &mut b, plan)?;
         }
-        write_tail(v, &mut b)?;
+        b.fields().set_field(Field::Qualifiers(&qualifiers));
+        b.fields().set_field(Field::Demand(&demand));
         return b.finish_overlay();
     }
     program.derive(

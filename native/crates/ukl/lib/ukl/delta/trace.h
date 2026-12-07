@@ -659,7 +659,7 @@ UKL_LARGE uint32_t probe_next(UKL_PRIVATE Probe* p) {
             // A version killed above, no fold has removed yet: the trace's log-structured work (`State::unfold`).
             delta_unfold(p->l.work, 1u);
         }
-        while (p->i < p->end) {
+        while (p->kind != PROBE_KEYED && p->i < p->end) {
             uint32_t id = p->kind == PROBE_BUCKET ? clif_rel_group_row(p->l.rows, 0u, p->x, p->i)
                         : p->kind == PROBE_LISTED ? probe_id(p, p->i)
                         : p->kind == PROBE_PERM ? p->l.start + (uint32_t)ic_get(p->l.enc + p->ids, p->i)

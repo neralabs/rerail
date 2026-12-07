@@ -79,7 +79,7 @@ fn main_sigs() -> Vec<&'static Signature> {
 /// UglyCL kernel declarations for all registered main-engine operations, built once per machine.
 pub fn declarations() -> &'static Declarations {
     let cache = rerail_context::machine::<ProgramCache>();
-    *cache.decls.get_or_init(|| Box::leak(Box::new(program::declarations(&main_sigs()))))
+    cache.decls.get_or_init(|| Box::leak(Box::new(program::declarations(&main_sigs()))))
 }
 
 /// Parses, links, and type-checks an UglyCL program against the registered main-engine operations (cached per machine).
@@ -153,7 +153,7 @@ impl OpsRuntime {
         if std::env::var("RERAIL_OPS_CPU").as_deref() == Ok("1") {
             return Self::cpu();
         }
-        #[cfg(feature = "device")]
+        #[cfg(all(feature = "device", not(target_family = "wasm")))]
         if let Some(gpu) = rerail_delta_device::Gpu::new() {
             return Self::with_device(Box::new(gpu));
         }
@@ -189,7 +189,7 @@ impl OpsRuntime {
             let runner = Runner::empty()?;
             return Ok(OpsRuntime { runner, dir: Directory::default().with_regions() });
         }
-        #[cfg(feature = "device")]
+        #[cfg(all(feature = "device", not(target_family = "wasm")))]
         if let Some(gpu) = rerail_delta_device::Gpu::new() {
             let runner = Runner::empty_on(Box::new(gpu))?;
             let mut dir = Directory::default().with_regions();
@@ -294,14 +294,14 @@ impl OpsRuntime {
 /// Checks whether a registered main-engine UKL kernel flavor is usable on this machine without requiring callers to
 /// touch `rerail_gpu` directly (includes Metal, CUDA, OpenCL, and `RERAIL_GPU=cpu`).
 pub fn device_available() -> bool {
-    #[cfg(feature = "device")]
+    #[cfg(all(feature = "device", not(target_family = "wasm")))]
     {
         if std::env::var("RERAIL_OPS_CPU").as_deref() == Ok("1") {
             return false;
         }
         rerail_delta_device::Gpu::new().is_some()
     }
-    #[cfg(not(feature = "device"))]
+    #[cfg(not(all(feature = "device", not(target_family = "wasm"))))]
     {
         false
     }
@@ -309,14 +309,14 @@ pub fn device_available() -> bool {
 
 /// Checks whether a non-CPU GPU compute device (Metal, CUDA, OpenCL) is available through `OpsRuntime`.
 pub fn gpu_device_available() -> bool {
-    #[cfg(feature = "device")]
+    #[cfg(all(feature = "device", not(target_family = "wasm")))]
     {
         if std::env::var("RERAIL_OPS_CPU").as_deref() == Ok("1") {
             return false;
         }
         rerail_delta_device::Gpu::new().is_some_and(|g| g.devices() != Devices::CPU)
     }
-    #[cfg(not(feature = "device"))]
+    #[cfg(not(all(feature = "device", not(target_family = "wasm"))))]
     {
         false
     }

@@ -409,12 +409,10 @@ fn sme_streaming_eligible(ssa: &Ssa, w: u32, chunked: bool, waits: bool) -> bool
                     O::Un if i.shape == Shape::Lanes => {
                         let op = Op::of(u32::from(i.sub));
                         let om = M(i.d);
-                        let ok = match (om, op) {
-                            (M::U32 | M::I32, Op::Not | Op::Neg | Op::LNot) => true,
-                            (M::F32, Op::Neg) => true,
-                            (M::B, Op::LNot) => true,
-                            _ => false,
-                        };
+                        let ok = matches!(
+                            (om, op),
+                            (M::U32 | M::I32, Op::Not | Op::Neg | Op::LNot) | (M::F32, Op::Neg) | (M::B, Op::LNot)
+                        );
                         if !ok {
                             return false;
                         }
@@ -7277,11 +7275,9 @@ impl<'a, 'b> Cg<'a, 'b> {
                     _ => {
                         if let Some((at, step)) = self.strided(i.a) {
                             let step_abs = step.unsigned_abs();
-                            let stride_lanes = if step_abs == 0 {
-                                w
-                            } else {
-                                (64 / step_abs).clamp(1, u64::from(w)) as u32
-                            };
+                            let stride_lanes = 64u64
+                                .checked_div(step_abs)
+                                .map_or(w, |s| s.clamp(1, u64::from(w)) as u32);
                             let mut j = 0u32;
                             while j < w {
                                 let a = if j == 0 { at } else { self.b.ins().iadd_imm(at, step * i64::from(j)) };

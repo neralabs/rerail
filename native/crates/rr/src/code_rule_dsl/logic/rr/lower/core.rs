@@ -224,7 +224,7 @@ impl Lowerer {
     /// The relation of a rewritten relation's rows, `rr_core_<rel>`, made on its first use.
     fn helper(&mut self, rel: &str) -> String {
         let name = format!("rr_core_{rel}");
-        if !self.prog.declares(&name) {
+        if !self.declares(&name) {
             let (params, own) = shape(rel);
             let cols: Vec<(&str, &str)> = DECLS[rel].iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
             self.prog.fields().declare(&name, &cols);

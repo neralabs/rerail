@@ -125,11 +125,17 @@ pub fn keyed(v: &Version, f: &Fields<'_>) -> BTreeSet<String> {
     let mut readers: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
     let mut out: BTreeSet<String> = BTreeSet::new();
     let mut todo: Vec<&str> = Vec::new();
+    let form_of_doc = |x: &str| {
+        f.native(x).is_some_and(|n| n.kind == crate::code_rule_dsl::logic::program_image::NativeKind::Form)
+            && !f.qualified(x, crate::code_rule_dsl::typing::file_local::CROSS_FILE)
+            && f.declared(x)
+            && f.types(x).iter().any(|t| is_place(t) || *t == "doc")
+    };
     for &h in &eligible {
         for r in rules_of(h) {
             for a in r.reads() {
                 let x = v.rel_name(a.rel());
-                if document_facts(f, x) {
+                if document_facts(f, x) || form_of_doc(x) {
                     if out.insert(h.to_owned()) {
                         todo.push(h);
                     }
@@ -479,12 +485,23 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
                         t.equal.push(name(x));
                         tied.insert(x);
                     }
-                } else if document_facts(f, rel) || (f.derives(rel) && places.iter().any(|x| !made.contains(x))) {
-                    // A document's fact, or a per-file relation left unkeyed (one the requests read) holding a place:
-                    // its place is the rule's one document's too. Not a place the rule tests for one `@place` made
-                    // (`made`): no document's, `docof` has no row of it.
+                } else if document_facts(f, rel)
+                    || (f.derives(rel) && places.iter().any(|x| !made.contains(x)))
+                    || (f.native(rel).is_some_and(|n| n.kind == crate::code_rule_dsl::logic::program_image::NativeKind::Form)
+                        && !f.qualified(rel, crate::code_rule_dsl::typing::file_local::CROSS_FILE)
+                        && types.contains(&"doc"))
+                {
+                    // A document's fact, or a per-file relation left unkeyed (one the requests read or a Rust form)
+                    // holding a place or document column: its place/doc is the rule's one document's too. Not a place
+                    // the rule tests for one `@place` made (`made`): no document's, `docof` has no row of it.
                     let places = if document_facts(f, rel) { places } else { places.into_iter().filter(|x| !made.contains(x)).collect() };
-                    let doc = crate::code_rule_dsl::typing::file_local::document_column(rel).and_then(|c| a.args().nth(c).map(|x| (a.node(), c, x.var())));
+                    let doc_col = crate::code_rule_dsl::typing::file_local::document_column(rel).or_else(|| {
+                        (f.native(rel).is_some_and(|n| n.kind == crate::code_rule_dsl::logic::program_image::NativeKind::Form)
+                            && !f.qualified(rel, crate::code_rule_dsl::typing::file_local::CROSS_FILE))
+                            .then(|| types.iter().position(|t| *t == "doc"))
+                            .flatten()
+                    });
+                    let doc = doc_col.and_then(|c| a.args().nth(c).map(|x| (a.node(), c, x.var())));
                     let wild = a.args().enumerate().find(|(c, x)| matches!(x, TermRef::Wild) && types.get(*c).is_some_and(|t| is_place(t))).map(|(c, _)| (a.node(), c));
                     facts.push(Fact { doc, places, wild });
                 }
@@ -736,7 +753,7 @@ impl ProgramPass for DocKey {
                         demand.push(k);
                     }
                     redemanded = true;
-                    if named_outside(v, &f, r) && seen.insert(r.clone()) {
+                    if named_outside(&f, &native_named, r) && seen.insert(r.clone()) {
                         demand.push(r.clone());
                     }
                 } else if seen.insert(r.clone()) {

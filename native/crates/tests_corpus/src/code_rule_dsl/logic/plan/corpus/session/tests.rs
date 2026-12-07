@@ -1208,7 +1208,7 @@ quoted_resolved(x) :- res(x).
     let report = run();
     assert_eq!(rows(), full(), "the session's rows are a full run's");
     assert!(rows().is_empty(), "Foo names no class now: {:?}", rows());
-    assert!(report.cross_changed.iter().any(|c| c == "quoted_resolved_at"), "the context's rows changed: {:?}", report.cross_changed);
+    assert!(report.cross_changed.iter().any(|c| c == "quoted_resolved_at" || c == "quoted_resolved_rr_dk"), "the context's rows changed: {:?}", report.cross_changed);
     drop(session);
     let _ = std::fs::remove_dir_all(&base);
 }

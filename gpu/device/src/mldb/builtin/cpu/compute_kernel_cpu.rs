@@ -919,6 +919,7 @@ const INLINE_PARAMS: usize = 20;
 
 /// Parameter slot storage for `CpuBindContext`: stack-inline up to 20 parameters (zero heap allocation for every
 /// prediction and most training kernels), spilling to a `Vec` only for larger signatures.
+#[allow(clippy::large_enum_variant)]
 enum ParamSlots {
     Inline { buf: [ParamVal; INLINE_PARAMS], len: usize },
     Heap(Vec<ParamVal>),
@@ -1471,16 +1472,33 @@ UKL_DEFINE_KERNEL(t, t_divergent,
         assert!(matches!(lib.get_function(&device, "t_group").unwrap().entry, Run::Compiled(_)));
     }
 
-    /// A kernel's Rust keeps its threadgroup memory itself: a launch that gives it a threadgroup row is refused.
+    /// A kernel's Rust (`Run::Host`) receives its `RWLOCAL` threadgroup row as a writable pointer in `argv`.
     #[test]
-    fn a_kernel_with_rust_takes_no_threadgroup_row() {
-        unsafe fn host(_: *const *const u8, _: &rerail_ukl_rust::Launch) {}
+    fn a_kernel_with_rust_receives_its_threadgroup_row() {
+        unsafe fn host(argv: *const *const u8, l: &rerail_ukl_rust::Launch) {
+            let n = unsafe { (*argv.add(0) as *const u32).read_unaligned() };
+            let out = unsafe { (*argv.add(1) as *const *mut u32).read_unaligned() };
+            let tmp = unsafe { (*argv.add(2) as *const *mut u32).read_unaligned() };
+            assert!(!tmp.is_null());
+            for lid in 0..l.block[0] {
+                unsafe { tmp.add(lid as usize).write(l.group[0] * 1000 + lid) };
+            }
+            for lid in 0..l.block[0] {
+                let i = l.group[0] * l.block[0] + lid;
+                if i < n {
+                    let v = unsafe { tmp.add((l.block[0] - 1 - lid) as usize).read() };
+                    unsafe { out.add(i as usize).write(v) };
+                }
+            }
+        }
         let Some((device, lib)) = compile("t.uglykl", KERNELS) else { return };
         let lib = lib.with_host(vec![("t_group", host)]);
         let f = lib.get_function(&device, "t_group").unwrap();
-        let out = alloc_uninitialized_array_sync::<u32>(&device, 64);
-        let e = run(&device, &f, &out, Some(64), 1, 64).unwrap_err();
-        assert!(e.contains("no threadgroup row"), "{e}");
+        let out = alloc_uninitialized_array_sync::<u32>(&device, 128);
+        run(&device, &f, &out, Some(128), 2, 64).unwrap();
+        let got = transfer_to_host_sync::<u32>(&out, 128);
+        let want: Vec<u32> = (0..2u32).flat_map(|g| (0..64u32).map(move |lid| g * 1000 + 63 - lid)).collect();
+        assert_eq!(got, want);
     }
 
     /// Threadgroup memory, a barrier and SIMD-group shuffles give each thread what a GPU gives it.

@@ -521,6 +521,9 @@ pub struct Placement {
     /// Where the tape's auxiliary index lies in its home, after its presence (`presence::aux_at`, decision 0656); 0
     /// where the home holds none. Not the tape's layout either.
     pub aux: usize,
+    /// The home's length in bytes (covering the tape, its presence and its auxiliary index; `end` before placement
+    /// reads a home's tail). Not the tape's layout either: `fits` compares the layout without it.
+    pub home_len: usize,
 }
 
 impl Placement {
@@ -534,7 +537,7 @@ impl Placement {
     /// bytes long and a newline index `lines` bytes long of `newlines`, of a source `source_len` long.
     #[allow(clippy::too_many_arguments)]
     fn of(blocks: usize, n: usize, cw: usize, widths: [usize; 3], vw: [usize; 4], sides: [usize; 4], lines: usize, newlines: u32, source_len: u64) -> Self {
-        let mut p = Placement { n, source_len, cw, widths, vw, newlines, blocks, stride: stride_of(widths, cw), side: [0; 4], parts: [0; 4], lines: 0, end: 0, presence: 0, aux: 0 };
+        let mut p = Placement { n, source_len, cw, widths, vw, newlines, blocks, stride: stride_of(widths, cw), side: [0; 4], parts: [0; 4], lines: 0, end: 0, presence: 0, aux: 0, home_len: 0 };
         let count = p.block_count();
         let mut at = p.blocks_end() + 8;
         for (k, len) in sides.iter().enumerate() {
@@ -548,6 +551,7 @@ impl Placement {
         }
         p.lines = at;
         p.end = at + lines + 8;
+        p.home_len = p.end;
         p
     }
 
@@ -604,7 +608,7 @@ impl Placement {
             lines: at(self.lines)?,
             line_count: self.newlines.checked_add(1).ok_or("a source past 4 G lines")?,
             presence: if self.presence == 0 { 0 } else { at(self.presence)? },
-            tape_len: at(self.end)?,
+            tape_len: at(self.home_len)?,
             ..Default::default()
         })
     }
@@ -685,6 +689,7 @@ fn header(buf: &[u8]) -> Result<Placement, String> {
         end: tail[9],
         presence: 0,
         aux: 0,
+        home_len: tail[9],
     };
     if p.blocks != HEAD16 || p.stride != stride_of(widths, cw) || p.end < p.lines + 8 {
         return Err("a format 16 header that does not fit itself".into());
@@ -713,7 +718,7 @@ fn side_lengths(buf: &[u8], parts: [usize; 4], count: usize) -> Result<[usize; 4
 fn fits(p: &Placement, buf: &[u8], parts: [usize; 4]) -> Result<[usize; 4], String> {
     let sides = side_lengths(buf, parts, p.block_count())?;
     let mut laid = Placement::of(p.blocks, p.n, p.cw, p.widths, p.vw, sides, p.end - 8 - p.lines, p.newlines, p.source_len);
-    (laid.presence, laid.aux) = (p.presence, p.aux);
+    (laid.presence, laid.aux, laid.home_len) = (p.presence, p.aux, p.home_len);
     if laid != *p {
         return Err("a format 16 header that does not fit its parts".into());
     }
@@ -731,6 +736,7 @@ pub fn placement(buf: &[u8]) -> Result<Placement, String> {
         return Err(format!("a format 16 tape of {} bytes, its header says {}", buf.len(), p.end));
     }
     (p.presence, p.aux) = presence::find(buf, p.end, p.block_count())?;
+    p.home_len = buf.len();
     if buf[head::Z..HEAD16].iter().any(|&b| b != 0) {
         return Err("a format 16 tape with a 16z tape's fields".into());
     }
@@ -1192,9 +1198,9 @@ impl Written {
     /// (`presence::aux_at`): written once where it is computed, stored, placed and loaded with the tape (decision 0656
     /// step 3). A home without a presence, or with an auxiliary index already, or placed, is refused.
     pub fn lay_aux(&mut self, aux: &[u8]) -> Result<(), String> {
-        let (buf, p) = match self {
-            Written::F16(t) => (&mut t.buf, &mut t.p),
-            Written::F16Z(t) => (&mut t.buf, &mut t.p),
+        let (buf, p, frame) = match self {
+            Written::F16(t) => (&mut t.buf, &mut t.p, Some(&mut t.frame)),
+            Written::F16Z(t) => (&mut t.buf, &mut t.p, None),
             // Format 17's home at a cache line: made again with the index after its presence (one copy; its writer
             // lays it with the presence where it is given `lay`). Where an E/granule list already sits after the
             // presence (`E_AT`), relocate it after the newly laid index so `presence::find` sees the index.
@@ -1240,6 +1246,10 @@ impl Written {
         v.resize(at, 0);
         v.extend_from_slice(aux);
         p.aux = at;
+        p.home_len = v.len();
+        if let Some(Some(f)) = frame {
+            f.tape_len = v.len().min(u32::MAX as usize) as u32;
+        }
         Ok(())
     }
 }
@@ -2228,6 +2238,7 @@ impl Tape16Z {
         // Its presence, after it in its home, where it has one.
         let mut p = p;
         (p.presence, p.aux) = presence::find(&buf, zat[ZEND], count)?;
+        p.home_len = buf.len();
         fits(&p, &buf, std::array::from_fn(|k| at_parts + 4 * k * (count + 1)))?;
         let source_len = u64_at(&buf, head::SOURCE_LEN)?;
         check_lines(&buf[zat[ZLINES]..zat[ZLINES] + lines], &p, source_len)?;
@@ -5695,9 +5706,9 @@ mod tests {
         }
         for has_hi in [false, true] {
             let mut member = [false; 256];
-            for b in 0..256 {
+            for (b, slot) in member.iter_mut().enumerate() {
                 if (b < 128 || has_hi) && (b % 9 == 0 || b % 17 == 2) {
-                    member[b] = true;
+                    *slot = true;
                 }
             }
             let set = ByteSet::of(&member);

@@ -23,12 +23,12 @@ pub unsafe fn merge_encplan_w8(argv: *const *const u8, l: &Launch) {
 	assert!(n == 8, "merge_encplan: a group of one SIMD group (8 threads)");
 	let mut tgm = core::mem::MaybeUninit::<[u64; 1]>::uninit();
 	let tg = tgm.as_mut_ptr() as *mut u8;
-	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 275456);
+	let frames: *mut u8 = scratch(n.div_ceil(8) as usize * 0 + 261632);
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		{ let p = (argv.wrapping_add(0).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(0 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(1536) as *mut u64).write_unaligned((argv.wrapping_add(4).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(1792) as *mut u64).write_unaligned((argv.wrapping_add(5).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(2304) as *mut u64).write_unaligned((argv.wrapping_add(7).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(2560) as *mut u64).write_unaligned((argv.wrapping_add(8).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(3072) as *mut u64).write_unaligned((argv.wrapping_add(10).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(3584) as *mut u64).write_unaligned((argv.wrapping_add(12).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(4096) as *mut u64).write_unaligned((argv.wrapping_add(14).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(5120) as *mut u64).write_unaligned((argv.wrapping_add(18).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); (fp.add(6400) as *mut u64).write_unaligned((argv.wrapping_add(23).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(25).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6912 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(26).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(7168 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(27).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(7424 + lane * 8) as *mut u64).write_unaligned(p); } } fill(fp, argv, &[(3, 768, 24, true), (28, 7680, 4, true)]);
+		fill(fp, argv, &[(0, 0, 8, true, true), (3, 768, 24, true, false), (4, 1536, 8, false, true), (5, 1792, 8, false, true), (7, 2304, 8, false, true), (8, 2560, 8, false, true), (10, 3072, 8, false, true), (11, 3328, 8, true, true), (12, 3584, 8, false, true), (14, 4096, 8, false, true), (18, 5120, 8, false, true), (20, 5632, 8, false, true), (23, 6400, 8, false, true), (26, 7168, 8, false, true), (27, 7424, 8, true, true), (28, 7680, 4, false, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i6cf1719c76f91c71(cx);
+		ib1bca3ca2fd31594(cx);
 	}
 }

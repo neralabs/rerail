@@ -137,7 +137,7 @@ fn make(path: &Path) {
             let _ = handle.written();
         }
         crate::content_store::ContentStore::forget(&store);
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = remove_tree(&staging);
         crate::content_store::prepare_cache_directory(&staging).expect("the template's staging directory");
         drop(crate::content_store::ContentStore::open(&store).expect("an empty store"));
     }
@@ -160,14 +160,14 @@ fn make(path: &Path) {
     for suffix in FOLDERS {
         let (made, at) = (beside(&published, suffix), beside(path, suffix));
         if at.exists() {
-            std::fs::remove_dir_all(&at).expect("the old template's folders");
+            remove_tree(&at).expect("the old template's folders");
         }
         if made.exists() {
             std::fs::rename(&made, &at).expect("the template's folders, published");
         }
     }
     std::fs::rename(&published, path).expect("the template, published");
-    let _ = std::fs::remove_dir_all(&staging);
+    let _ = remove_tree(&staging);
     crate::content_store::ContentStore::forget(&store);
     held_whole(path);
 }
@@ -258,7 +258,7 @@ impl Drop for Store {
         // Its observer goes with it (`observe::forget`): the store's own handles have closed with the test's runs.
         crate::content_store::observe::forget(&crate::content_store::observe::store_beside(&self.path));
         crate::content_store::ContentStore::forget(&self.path);
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = remove_tree(&self.dir);
     }
 }
 
@@ -287,7 +287,7 @@ pub fn copy() -> Store {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = copies().join(format!("{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = remove_tree(&dir);
     crate::content_store::prepare_cache_directory(&dir).expect("a test store's directory");
     let path = dir.join("store.sqlite");
     clone_file(template, &path).expect("a copy of the template");
@@ -431,7 +431,7 @@ fn sweep_copies() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(pid) = name.split('-').next().and_then(|p| p.parse::<i32>().ok()) else { continue };
         if crate::content_store::process_gone(pid) {
-            let _ = std::fs::remove_dir_all(entry.path());
+            let _ = remove_tree(&entry.path());
         }
     }
 }
@@ -453,7 +453,7 @@ fn sweep_templates(dir: &Path, key: &str) {
                 let _ = std::fs::remove_file(dir.join(format!("{other}{suffix}")));
             }
             for suffix in FOLDERS {
-                let _ = std::fs::remove_dir_all(dir.join(format!("{other}.sqlite{suffix}")));
+                let _ = remove_tree(&dir.join(format!("{other}.sqlite{suffix}")));
             }
         }
     }
@@ -465,7 +465,47 @@ fn sweep_templates(dir: &Path, key: &str) {
         }
         if crate::content_store::process_gone(pid) {
             let path = entry.path();
-            let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            let _ = if path.is_dir() { remove_tree(&path) } else { remove_file_any(&path) };
+        }
+    }
+}
+
+/// Removes `dir` and its contents; on Windows clears the read-only attribute on frozen `.blk` files first so
+/// `remove_dir_all` does not fail with `ERROR_ACCESS_DENIED`.
+fn remove_tree(dir: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        clear_readonly_tree(dir);
+    }
+    std::fs::remove_dir_all(dir)
+}
+
+fn remove_file_any(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.permissions().readonly()
+    {
+        let mut perms = meta.permissions();
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+    std::fs::remove_file(path)
+}
+
+#[cfg(windows)]
+fn clear_readonly_tree(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if let Ok(ft) = entry.file_type() {
+            if ft.is_dir() {
+                clear_readonly_tree(&path);
+            } else if let Ok(meta) = entry.metadata()
+                && meta.permissions().readonly()
+            {
+                let mut perms = meta.permissions();
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(&path, perms);
+            }
         }
     }
 }

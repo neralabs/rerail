@@ -30,8 +30,8 @@ pub unsafe fn drop_parts_drop_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		{ let p = (argv.wrapping_add(4).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(1536 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(5).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(1792 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(6).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(2048 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(9).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(2816 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(10).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(3072 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(14).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(4096 + lane * 8) as *mut u64).write_unaligned(p); } } { let p = (argv.wrapping_add(16).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(4608 + lane * 8) as *mut u64).write_unaligned(p); } } (fp.add(5632) as *mut u64).write_unaligned((argv.wrapping_add(20).read_unaligned() as *const usize).read_unaligned() as u64); { let p = (argv.wrapping_add(24).read_unaligned() as *const usize).read_unaligned() as u64; for lane in 0..8 { (fp.add(6656 + lane * 8) as *mut u64).write_unaligned(p); } } 
+		fill(fp, argv, &[(4, 1536, 8, true, true), (5, 1792, 8, true, true), (6, 2048, 8, true, true), (9, 2816, 8, true, true), (10, 3072, 8, true, true), (14, 4096, 8, true, true), (20, 5632, 8, false, true), (24, 6656, 8, true, true)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		i6dd3a9e554cf6d35(cx);
+		i39bf38d941d8afd2(cx);
 	}
 }

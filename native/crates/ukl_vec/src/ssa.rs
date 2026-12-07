@@ -1306,24 +1306,24 @@ pub fn build_with(
         let one_build = |ones: &HashSet<(u32, u32)>, refuted: &HashSet<usize>| {
             let t = std::time::Instant::now();
             n_builds.set(n_builds.get() + 1);
-            let r = (|| {
-            let mut b = Fb::new(&v, &exits, &bodies, &funcs, root, k == 0, data, &aliased, &uniform, &inside, &sites);
-            b.ver = at;
-            b.one_of = Some(&one_of);
-            b.apart.clone_from(&apart);
-            b.cold.clone_from(&cold);
-            b.versions = &versions;
-            b.one_entry = one_entry;
-            b.distinct_args.clone_from(&distinct_args);
-            b.levels = !inside.contains(&k);
-            b.alias_ok = alias_ok;
-            b.region = region;
-            b.ones = ones.clone();
-            b.refuted = refuted.clone();
-            b.lost_wants = Some(&lost_wants);
-            b.promote(root, &args);
-            b.function(at as u32, name.clone(), region, FnSig { args: &args, uni: &uni, ret }, root)
-            })();
+            let r = {
+                let mut b = Fb::new(&v, &exits, &bodies, &funcs, root, k == 0, data, &aliased, &uniform, &inside, &sites);
+                b.ver = at;
+                b.one_of = Some(&one_of);
+                b.apart.clone_from(&apart);
+                b.cold.clone_from(&cold);
+                b.versions = &versions;
+                b.one_entry = one_entry;
+                b.distinct_args.clone_from(&distinct_args);
+                b.levels = !inside.contains(&k);
+                b.alias_ok = alias_ok;
+                b.region = region;
+                b.ones = ones.clone();
+                b.refuted = refuted.clone();
+                b.lost_wants = Some(&lost_wants);
+                b.promote(root, &args);
+                b.function(at as u32, name.clone(), region, FnSig { args: &args, uni: &uni, ret }, root)
+            };
             t_builds.set(t_builds.get() + t.elapsed().as_secs_f64());
             r
         };
@@ -4309,6 +4309,11 @@ impl<'a, 't> Fb<'a, 't> {
 
     /// A kept variable's value as `m` (its writes' type may differ in sign or width of the same bytes).
     fn read_var(&mut self, var: u64, m: M) -> V {
+        // Record the variable's type before reading so a loop condition lowered ahead of its body
+        // (`do { x = ...; } while (x != u);` for an uninitialized local) creates its unsealed phi at `m`
+        // instead of falling back to `M::U64` and emitting a mismatched `Cast(U64 -> m)` once `try_trivial`
+        // replaces the phi with the body's `m`-typed value.
+        self.var_m.entry(var).or_insert(m);
         let x = self.read(var);
         let vm = self.var_type(var);
         if vm == m { x } else { self.cast(x, vm, m) }

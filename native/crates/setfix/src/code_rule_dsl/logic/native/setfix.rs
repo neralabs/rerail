@@ -7171,8 +7171,7 @@ impl Counts {
         for j in 0..n {
             slots[j] = (Self::mix(batch[j]) >> (64 - bits)) as usize;
         }
-        for j in 0..n.min(PF) {
-            let s = slots[j];
+        for &s in slots.iter().take(n.min(PF)) {
             keys::prefetch(counts.as_ptr().wrapping_add(s));
             keys::prefetch(keys.as_ptr().wrapping_add(s));
         }
@@ -12290,8 +12289,7 @@ fn stated_sorted(rows: &Rows, k: usize, n: usize) -> runs::Sorted {
         while at < hi {
             let m = ((hi - at) as usize).min(WINDOW);
             part.read_range(0, at, &mut col0[..m]);
-            for j in 0..m {
-                let c0 = col0[j];
+            for (j, &c0) in col0.iter().enumerate().take(m) {
                 let r = first + (at - lo) + j as u32;
                 if has_prev {
                     if c0 < prev0 {
@@ -12306,12 +12304,12 @@ fn stated_sorted(rows: &Rows, k: usize, n: usize) -> runs::Sorted {
                             // `prev` is immediately before `cur_in_part` within this segment (segment boundaries
                             // eagerly populate `prev_tail` below).
                             let prev_in_part = cur_in_part - 1;
-                            for c in 1..k {
-                                prev_tail[c] = part.get(prev_in_part, c);
+                            for (c, slot) in prev_tail.iter_mut().enumerate().take(k).skip(1) {
+                                *slot = part.get(prev_in_part, c);
                             }
                         }
-                        for c in 1..k {
-                            cur_tail[c] = part.get(cur_in_part, c);
+                        for (c, slot) in cur_tail.iter_mut().enumerate().take(k).skip(1) {
+                            *slot = part.get(cur_in_part, c);
                         }
                         let mut gt = false;
                         for c in 1..k {
@@ -12339,8 +12337,8 @@ fn stated_sorted(rows: &Rows, k: usize, n: usize) -> runs::Sorted {
         }
         if hi > lo && k > 1 && !prev_tail_loaded {
             let last = hi - 1;
-            for c in 1..k {
-                prev_tail[c] = part.get(last, c);
+            for (c, slot) in prev_tail.iter_mut().enumerate().take(k).skip(1) {
+                *slot = part.get(last, c);
             }
             prev_tail_loaded = true;
         }

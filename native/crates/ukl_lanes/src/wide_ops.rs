@@ -884,7 +884,7 @@ pub fn find_eq_masks_u8(out_masks: &mut [u64], src: &[u8], needle: u8) -> usize 
     }
     #[cfg(target_arch = "aarch64")]
     {
-        return neon::find_eq_masks_u8(out_masks, src, needle);
+        neon::find_eq_masks_u8(out_masks, src, needle)
     }
     #[cfg(not(target_arch = "aarch64"))]
     scalar::find_eq_masks_u8(out_masks, src, needle)
@@ -908,7 +908,7 @@ pub fn find_crlf_masks_u8(out_masks: &mut [u64], src: &[u8]) -> usize {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        return neon::find_crlf_masks_u8(out_masks, src);
+        neon::find_crlf_masks_u8(out_masks, src)
     }
     #[cfg(not(target_arch = "aarch64"))]
     scalar::find_crlf_masks_u8(out_masks, src)
@@ -1382,7 +1382,7 @@ pub fn try_stage1_ascii128_masks_hi<const M: usize>(
         if let Some(slot) = first_nul {
             *slot = nul;
         }
-        return true;
+        true
     }
     #[cfg(target_arch = "x86_64")]
     if n_blocks >= 4 && x86_wide::has_avx512vbmi() {
@@ -1530,7 +1530,7 @@ pub fn try_stage1_ascii128_masks_u16<const M: usize>(
                 blk += 1;
             }
         }
-        return true;
+        true
     }
     #[cfg(target_arch = "x86_64")]
     if n_blocks >= 4 && x86_wide::has_avx512vbmi() {
@@ -1651,7 +1651,7 @@ pub fn try_stage1_ascii128_masks_utf8_cont<const M: usize>(
                 blk += 1;
             }
         }
-        return true;
+        true
     }
     #[cfg(target_arch = "x86_64")]
     if n_blocks >= 4 && x86_wide::has_avx512vbmi() {
@@ -1770,7 +1770,6 @@ pub fn key_mix_slice(h: &mut [u64], vals: &[i64]) {
                 *hp.add(i) = key_mix_scalar_one(*hp.add(i), *vp.add(i));
             }
         }
-        return;
     }
     #[cfg(target_arch = "x86_64")]
     {
@@ -1929,7 +1928,6 @@ pub fn key_mix_const_slice(h: &mut [u64], v: i64) {
                 *hp.add(i) = key_mix_scalar_one(*hp.add(i), vu);
             }
         }
-        return;
     }
     #[cfg(target_arch = "x86_64")]
     {
@@ -2082,7 +2080,6 @@ pub fn key_mix_at_u16_slice(h: &mut [u64], col: &[i64], rows: &[u16]) {
             h[i] = key_mix_scalar_one(h[i], col[rows[i] as usize] as u64);
             i += 1;
         }
-        return;
     }
     #[cfg(not(target_arch = "aarch64"))]
     {
@@ -2153,7 +2150,7 @@ fn bitmap_op_popcnt_u64<const OP: u32>(out: &mut [u64], other: &[u64]) -> usize 
                 total += r.count_ones() as usize;
                 i += 1;
             }
-            return total;
+            total
         }
     }
     #[cfg(target_arch = "x86_64")]
@@ -2306,6 +2303,7 @@ pub fn bitmap_or_popcnt_u64(out: &mut [u64], other: &[u64]) -> usize {
 /// prefix-sums 16 positions in one SIMD batch (NEON `vmovl`+`vextq`+`vst1q_u32` or AVX2
 /// `_mm256_cvtepu8_epi32`+prefix-sum+`_mm256_storeu_si256`) with a single overflow/bounds check.
 #[inline]
+#[allow(clippy::result_unit_err)]
 pub fn decode_varint_deltas_u32(bytes: &[u8], out: &mut [u32], max_exclusive: Option<u32>) -> Result<usize, ()> {
     let len = bytes.len();
     if len == 0 {
@@ -2431,7 +2429,7 @@ pub fn decode_varint_deltas_u32(bytes: &[u8], out: &mut [u32], max_exclusive: Op
                 break;
             }
         }
-        return Ok(written);
+        Ok(written)
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -2726,15 +2724,15 @@ pub fn try_radix_sort_u64_bits(keys: &mut [u64], scratch: &mut [core::mem::Maybe
 
     let mut active = [0u32; 6];
     let mut n_active = 0usize;
-    for p in 0..passes {
+    for (p, hist) in hists.iter_mut().enumerate().take(passes) {
         let shift = (p as u32) * RADIX_BITS;
         let first_d = ((first >> shift) & MASK) as usize;
-        if hists[p][first_d] as usize == n {
+        if hist[first_d] as usize == n {
             continue;
         }
         // Exclusive prefix sum in place.
         let mut sum = 0u32;
-        for c in hists[p].iter_mut() {
+        for c in hist.iter_mut() {
             let v = *c;
             *c = sum;
             sum = sum.wrapping_add(v);
@@ -2831,17 +2829,17 @@ pub fn try_radix_sort_u128_bits(
     }
     let mut active = [0u8; 16];
     let mut n_active = 0usize;
-    for p in 0..bytes {
+    for (p, hist) in hists.iter_mut().enumerate().take(bytes) {
         let first_d = if p < 8 {
             ((first[1] >> (p * 8)) & 0xff) as usize
         } else {
             ((first[0] >> ((p - 8) * 8)) & 0xff) as usize
         };
-        if hists[p][first_d] as usize == n {
+        if hist[first_d] as usize == n {
             continue;
         }
         let mut sum = 0u32;
-        for c in hists[p].iter_mut() {
+        for c in hist.iter_mut() {
             let v = *c;
             *c = sum;
             sum = sum.wrapping_add(v);
@@ -3842,17 +3840,17 @@ mod tests {
             unsafe {
                 let w = vld1q_u32([1u32, 2, 4, 8].as_ptr());
                 let mut b = 0u32;
-                for r in 0..8 {
-                    b |= vaddvq_u32(vandq_u32(k[r], w)) << (4 * r);
+                for (r, &kr) in k.iter().enumerate() {
+                    b |= vaddvq_u32(vandq_u32(kr, w)) << (4 * r);
                 }
                 b
             }
         }
         let make_mask = |bits: u32| -> w32::R<8> {
             let mut a = [0u32; 32];
-            for j in 0..32 {
+            for (j, slot) in a.iter_mut().enumerate() {
                 if (bits >> j) & 1 != 0 {
-                    a[j] = u32::MAX;
+                    *slot = u32::MAX;
                 }
             }
             unsafe { w32::regs8(a) }
@@ -3976,9 +3974,9 @@ mod tests {
         }
         for has_hi in [false, true] {
             let mut mem256 = [0u8; 256];
-            for b in 0..256usize {
+            for (b, slot) in mem256.iter_mut().enumerate() {
                 if (b < 128 || has_hi) && (b % 7 == 0 || b % 19 == 3) {
-                    mem256[b] = 1;
+                    *slot = 1;
                 }
             }
             for &len in &[256usize, 512, 1024, 1024 + 19, 4096 + 37] {
@@ -4073,7 +4071,7 @@ mod tests {
 
         // 4. 512-bit SME2 / AVX-512VBMI batched Stage-1 ASCII-128 multi-class bitmask scanner
         let mut lut128 = [0u8; 128];
-        for b in 0..128usize {
+        for (b, slot) in lut128.iter_mut().enumerate() {
             let c = b as u8;
             let mut m = 0u8;
             if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' { m |= 1 << 0; }
@@ -4083,7 +4081,7 @@ mod tests {
             if matches!(c, b'*' | b'\n' | b'\r') { m |= 1 << 4; }
             if matches!(c, b'/' | b'\\' | b'[' | b']' | b'\n' | b'\r') { m |= 1 << 5; }
             if matches!(c, b'<' | b'>' | b'{' | b'}' | b'&' | b'\n') { m |= 1 << 6; }
-            lut128[b] = m;
+            *slot = m;
         }
         let n_blocks = 1024usize; // 64 KB source file
         let mut text = vec![0u8; n_blocks * 64 + 17];
@@ -4099,13 +4097,13 @@ mod tests {
         if try_stage1_ascii128_masks(&mut got7, &text, &lut128, Some(&mut nul)) {
             assert_eq!(nul, Some(33_333), "first_nul mismatch");
             let mut want7 = vec![[0u64; 7]; n_blocks];
-            for blk in 0..n_blocks {
+            for (blk, want_blk) in want7.iter_mut().enumerate() {
                 for j in 0..64 {
                     let b = text[blk * 64 + j];
                     let cls = if b < 128 { lut128[usize::from(b)] } else { 0 };
-                    for m in 0..7 {
+                    for (m, slot) in want_blk.iter_mut().enumerate() {
                         if (cls >> m) & 1 != 0 {
-                            want7[blk][m] |= 1u64 << j;
+                            *slot |= 1u64 << j;
                         }
                     }
                 }
@@ -4141,8 +4139,8 @@ mod tests {
             let mut hc_got = h_init.clone();
             let mut hc_want = h_init.clone();
             key_mix_const_slice(&mut hc_got, c);
-            for i in 0..n {
-                hc_want[i] = key_mix_scalar_one(hc_want[i], c as u64);
+            for slot in &mut hc_want {
+                *slot = key_mix_scalar_one(*slot, c as u64);
             }
             assert_eq!(hc_got, hc_want, "key_mix_const_slice mismatch at n={n}");
 
@@ -4187,13 +4185,13 @@ mod tests {
         let mut got_hi = vec![[0u64; 7]; 4];
         if try_stage1_ascii128_masks_hi(&mut got_hi, &text[..256], &lut128, 0b0000_0001, None) {
             let mut want_hi = vec![[0u64; 7]; 4];
-            for blk in 0..4 {
+            for (blk, want_blk) in want_hi.iter_mut().enumerate() {
                 for j in 0..64 {
                     let b = text[blk * 64 + j];
                     let cls = if b < 128 { lut128[usize::from(b)] } else { 0b0000_0001 };
-                    for m in 0..7 {
+                    for (m, slot) in want_blk.iter_mut().enumerate() {
                         if (cls >> m) & 1 != 0 {
-                            want_hi[blk][m] |= 1u64 << j;
+                            *slot |= 1u64 << j;
                         }
                     }
                 }
@@ -4383,7 +4381,7 @@ mod tests {
         // 2. first_byte_eq_or_ne parity across lengths 0..=140
         for len in [0usize, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 130] {
             let mut buf = vec![0x42u8; len];
-            assert_eq!(first_byte_eq_or_ne(&buf, 0x42, true), if len == 0 { 0 } else { 0 });
+            assert_eq!(first_byte_eq_or_ne(&buf, 0x42, true), 0);
             assert_eq!(first_byte_eq_or_ne(&buf, 0x42, false), len);
             if len > 0 {
                 for pos in [0, len / 2, len - 1] {
@@ -4408,12 +4406,12 @@ mod tests {
                     }
                     let mut got = vec![0i64; n];
                     unpack_bits_i64(&words, bit, bits, mask, base, &mut got);
-                    for j in 0..n {
+                    for (j, &g) in got.iter().enumerate() {
                         let b = bit + j * bits as usize;
                         let (w, sh) = (b >> 6, (b & 63) as u32);
                         let v = if sh == 0 { words[w] } else { (words[w] >> sh) | (words[w + 1] << (64 - sh)) };
                         let want = base.wrapping_add((v & mask) as i64);
-                        assert_eq!(got[j], want, "bits={bits} n={n} lo={lo} j={j}");
+                        assert_eq!(g, want, "bits={bits} n={n} lo={lo} j={j}");
                     }
                 }
             }

@@ -749,8 +749,7 @@ impl<'a> FeatureSamplingTrainerKernel<'a> {
             let d_flat_leaf_preds = buf_of("flat-leaf-preds")?;
             let d_flat_subsets = buf_of("flat-subsets")?;
             let metas = transfer_to_host_sync::<FlatTreeMeta>(d_flat_meta, total_trees);
-            for t in 0..total_trees {
-                let tdi = tdis[t];
+            for (t, &tdi) in tdis.iter().enumerate().take(total_trees) {
                 let stopped = tdi.status == TREE_DEPTH_STATUS_STOPPED;
                 if tdi.status != 0 && !stopped {
                     return Err(format!("tree {t}: device stopped with status {}: {}", tdi.status as i32, print_tree_depth_info(&tdi)));

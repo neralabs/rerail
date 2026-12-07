@@ -442,7 +442,13 @@ fn a_sites_function_is_one_read() {
 fn a_qualified_name_does_not_list_a_scopes_descendants() {
     let (c, _) = case();
     let made = c.made("rf_qn").max(1);
-    let widest = c.plans.iter().filter(|(p, _)| p.contains("rf_qn($f, $q)")).flat_map(|(_, s)| s.iter().map(|x| x.1)).max().unwrap_or(0);
+    let widest = c
+        .plans
+        .iter()
+        .filter(|(p, _)| profile::kinds::head(p.split_once("] ").map_or(p.as_str(), |x| x.1)) == "rf_qn")
+        .flat_map(|(_, s)| s.iter().map(|x| x.1))
+        .max()
+        .unwrap_or(0);
     assert!(widest <= 2 * made, "rf_qn: a step made {widest} rows for {made} qualified names. Its plans:\n{}", c.shown("rf_qn"));
 }
 

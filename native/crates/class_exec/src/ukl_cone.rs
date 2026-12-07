@@ -1577,14 +1577,15 @@ impl PlacementTracker {
 
     /// Returns a calibrated `PlacementModel` snapshot for `wave_batch_size`.
     pub fn snapshot(&self, wave_batch_size: u32) -> rerail_exec::pipeline::PlacementModel {
-        let mut m = rerail_exec::pipeline::PlacementModel::default();
-        m.gpu_dispatch_us = (self.gpu_dispatch_us_x1000.load(Ordering::Relaxed) as f64) / 1000.0;
-        m.host_cpu_dispatch_us = (self.host_cpu_dispatch_us_x1000.load(Ordering::Relaxed) as f64) / 1000.0;
-        m.cpu_ns_per_unit = (self.cpu_ns_x1000.load(Ordering::Relaxed) as f64) / 1000.0;
-        m.gpu_ns_per_unit = (self.gpu_ns_x1000.load(Ordering::Relaxed) as f64) / 1000.0;
-        m.machine_load = self.cached_machine_load();
-        m.wave_batch_size = wave_batch_size.max(1);
-        m
+        rerail_exec::pipeline::PlacementModel {
+            gpu_dispatch_us: (self.gpu_dispatch_us_x1000.load(Ordering::Relaxed) as f64) / 1000.0,
+            host_cpu_dispatch_us: (self.host_cpu_dispatch_us_x1000.load(Ordering::Relaxed) as f64) / 1000.0,
+            cpu_ns_per_unit: (self.cpu_ns_x1000.load(Ordering::Relaxed) as f64) / 1000.0,
+            gpu_ns_per_unit: (self.gpu_ns_x1000.load(Ordering::Relaxed) as f64) / 1000.0,
+            machine_load: self.cached_machine_load(),
+            wave_batch_size: wave_batch_size.max(1),
+            ..Default::default()
+        }
     }
 
     pub fn samples(&self) -> (u64, u64) {
@@ -1592,12 +1593,14 @@ impl PlacementTracker {
     }
 }
 
+type ProgramCacheMap = HashMap<(u64, usize), Option<Arc<UklConeProgram>>>;
+
 /// Thread-safe persistent cache for lowered general [`UklConeProgram`]s (keyed by `(cone_digest, root_pi)`) and
 /// shared-block [`LocalOrderBlock`]s (keyed by ABA-safe `(Weak<Facts>, rel_at, rows, key_cols, range_col)`),
 /// plus live [`PlacementTracker`] EWMA timing feedback for auto-tuned Hybrid CPU+GPU splits.
 #[derive(Default)]
 pub struct UklConeCache {
-    programs: RwLock<HashMap<(u64, usize), Option<Arc<UklConeProgram>>>>,
+    programs: RwLock<ProgramCacheMap>,
     compiled_kernels: RwLock<std::collections::HashSet<(u64, usize)>>,
     orders: RwLock<HashMap<OrderCacheKey, (Weak<Facts>, LocalOrderBlock)>>,
     pub(crate) view_hash: std::sync::Mutex<Vec<crate::runner::SharedViewHashSlot>>,
@@ -2714,14 +2717,12 @@ impl<'a> CpuExecState<'a> {
                                 let ce = tc.tape.end_of(af.cur);
                                 let mut ch = af.cur + 1;
                                 while ch < ce {
-                                    if !named || (tc.code_flags(ch) & 1) != 0 {
-                                        if sp < AST_STACK_CAP {
-                                            let mut nf = af;
-                                            nf.cur = ch;
-                                            nf.pc = af.pc + 1;
-                                            stk[sp] = nf;
-                                            sp += 1;
-                                        }
+                                    if (!named || (tc.code_flags(ch) & 1) != 0) && sp < AST_STACK_CAP {
+                                        let mut nf = af;
+                                        nf.cur = ch;
+                                        nf.pc = af.pc + 1;
+                                        stk[sp] = nf;
+                                        sp += 1;
                                     }
                                     ch = tc.tape.end_of(ch);
                                 }
@@ -2730,14 +2731,12 @@ impl<'a> CpuExecState<'a> {
                             AstInst::Descend { named } => {
                                 let ce = tc.tape.end_of(af.cur);
                                 for ch in (af.cur + 1)..ce {
-                                    if !named || (tc.code_flags(ch) & 1) != 0 {
-                                        if sp < AST_STACK_CAP {
-                                            let mut nf = af;
-                                            nf.cur = ch;
-                                            nf.pc = af.pc + 1;
-                                            stk[sp] = nf;
-                                            sp += 1;
-                                        }
+                                    if (!named || (tc.code_flags(ch) & 1) != 0) && sp < AST_STACK_CAP {
+                                        let mut nf = af;
+                                        nf.cur = ch;
+                                        nf.pc = af.pc + 1;
+                                        stk[sp] = nf;
+                                        sp += 1;
                                     }
                                 }
                                 af.pc = program.len();
@@ -2745,14 +2744,12 @@ impl<'a> CpuExecState<'a> {
                             AstInst::Following { named } => {
                                 let mut ch = tc.next_sibling(af.cur);
                                 while ch != none {
-                                    if !named || (tc.code_flags(ch) & 1) != 0 {
-                                        if sp < AST_STACK_CAP {
-                                            let mut nf = af;
-                                            nf.cur = ch;
-                                            nf.pc = af.pc + 1;
-                                            stk[sp] = nf;
-                                            sp += 1;
-                                        }
+                                    if (!named || (tc.code_flags(ch) & 1) != 0) && sp < AST_STACK_CAP {
+                                        let mut nf = af;
+                                        nf.cur = ch;
+                                        nf.pc = af.pc + 1;
+                                        stk[sp] = nf;
+                                        sp += 1;
                                     }
                                     ch = tc.next_sibling(ch);
                                 }

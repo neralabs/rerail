@@ -2012,7 +2012,9 @@ fn var_types(
     columns: &BTreeMap<(String, usize), BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
 ) -> BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>> {
     use crate::code_rule_dsl::facts::core::PlaceType as P;
+    use crate::code_rule_dsl::logic::program_image::CmpOp;
     let mut out: BTreeMap<Slot, BTreeSet<_>> = BTreeMap::new();
+    let mut eqs: Vec<(Slot, Slot)> = Vec::new();
     for l in r.body() {
         match l.view() {
             L::Nearest { n, a, .. } => {
@@ -2033,7 +2035,34 @@ fn var_types(
                     }
                 }
             }
+            L::Cmp { op: CmpOp::Eq, l: TermRef::Var(a), r: TermRef::Var(b) } if a != b => {
+                eqs.push((a, b));
+            }
             _ => {}
+        }
+    }
+    if !eqs.is_empty() {
+        loop {
+            let mut changed = false;
+            for &(a, b) in &eqs {
+                let a_tys: Vec<_> = out.get(&a).map_or_else(Vec::new, |s| s.iter().copied().collect());
+                let b_tys: Vec<_> = out.get(&b).map_or_else(Vec::new, |s| s.iter().copied().collect());
+                if !b_tys.is_empty() {
+                    let e = out.entry(a).or_default();
+                    let n = e.len();
+                    e.extend(b_tys);
+                    changed |= e.len() != n;
+                }
+                if !a_tys.is_empty() {
+                    let e = out.entry(b).or_default();
+                    let n = e.len();
+                    e.extend(a_tys);
+                    changed |= e.len() != n;
+                }
+            }
+            if !changed {
+                break;
+            }
         }
     }
     out

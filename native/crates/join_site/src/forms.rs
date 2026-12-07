@@ -1480,7 +1480,7 @@ impl At for HashLedSearch<'_> {
     }
     #[inline]
     fn gather(&self, c: usize, ps: &[u32], out: &mut [i64]) {
-        self.segs.gather_mapped(self.cols[c], &self.ids, ps, out);
+        self.segs.gather_mapped(self.cols[c], self.ids, ps, out);
     }
 }
 

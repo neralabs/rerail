@@ -38,7 +38,7 @@ include!("carried.rs");
 
 /// The Metal front end's own headers, which it includes in every source itself: empty when a source that names them
 /// (a hand-written MSL kernel that takes the library's headers) is preprocessed ahead of it.
-const METAL_OWN: &[&str] = &["metal_stdlib", "metal_atomic", "metal_tensor", "metal_raytracing", METAL_MPP];
+pub(crate) const METAL_OWN: &[&str] = &["metal_stdlib", "metal_atomic", "metal_tensor", "metal_raytracing", METAL_MPP];
 
 /// Metal 4's tensor operations (`matmul2d`, decision 0617's M5 form): a header of the front end's that it does not
 /// include by itself, so a preprocessed text that included it names it again, first (`Preprocess::run`).

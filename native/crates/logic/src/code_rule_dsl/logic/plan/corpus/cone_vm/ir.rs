@@ -108,10 +108,10 @@ impl CompiledMatcher {
                 if let Ok(re) = regex::Regex::new(p) {
                     return Ok(Self::Regex(Arc::new(re)));
                 }
-            } else if op == "irx" {
-                if let Ok(re) = regex::RegexBuilder::new(p).case_insensitive(true).build() {
-                    return Ok(Self::Regex(Arc::new(re)));
-                }
+            } else if op == "irx"
+                && let Ok(re) = regex::RegexBuilder::new(p).case_insensitive(true).build()
+            {
+                return Ok(Self::Regex(Arc::new(re)));
             }
         }
         Matcher::new(op, pats).map(|m| Self::Text(Arc::new(m)))
@@ -465,6 +465,10 @@ pub struct CompiledCone {
     /// Per-stratum consumer-kind guard: if non-empty, stratum `si` can only contribute to an exit when at least one
     /// `kind_id` in `stratum_req_kinds[si]` is present in the document (e.g., `tp_decl` requires `"type_parameter"`).
     pub stratum_req_kinds: Vec<Vec<u16>>,
+    /// True when `stratum_req_kinds[si]` came from backward consumer `demand` rather than forward `prov`: skipping `si`
+    /// then proves nothing about `si`'s head for other phases/consumers, so `run_doc` must not publish `Empty` into
+    /// `RunDocCache`.
+    pub stratum_kind_is_demand: Vec<bool>,
     /// Per-stratum upstream-relation guard: if non-empty, stratum `si` can only contribute to an exit when at least
     /// one earlier-computed relation in `stratum_req_rels[si]` is non-empty (e.g., `tp_decl` / `tp_decl_id` require
     /// `tp_owner`, which is empty on 99.9% of Python files!).

@@ -462,12 +462,19 @@ impl<'a> P<'a> {
                 }
                 if let Some(tok) = tok {
                     if ext & (x::LTW | x::LTP) != 0 {
-                        self.relex_risk(&now[a..z], &tok, ext, now.len() > 1)?;
+                        let multi = now.len() > 2
+                            || now.iter().any(|v| v.f.iter().any(|f| !matches!(f, F::Seq { .. } | F::LinkText)));
+                        self.relex_risk(&now[a..z], &tok, ext, multi)?;
                     }
                     for v in &now[a..z] {
                         out.clear();
                         self.feed(v, &tok, &mut out);
                         let group = if out.len() > 1 {
+                            if self.merges >= MAX_LINKS {
+                                // A fork after `MAX_LINK_COUNT` merged image readings overflows
+                                // tree-sitter's stack link cap on the next merge.
+                                return Err(Refusal::Parse(pos));
+                            }
                             self.groups += 1;
                             self.groups
                         } else {
@@ -480,7 +487,7 @@ impl<'a> P<'a> {
                             {
                                 self.merged_at = start;
                                 self.merges += 1;
-                                if self.merges >= MAX_LINKS {
+                                if self.merges > MAX_LINKS {
                                     // tree-sitter's stack keeps at most `MAX_LINK_COUNT` links a
                                     // node, and drops the readings past them (with nine images,
                                     // the first is read as `!` and a link): refused.
@@ -492,11 +499,19 @@ impl<'a> P<'a> {
                 }
                 a = z;
             }
+            // Count distinct GLR states (ignoring `group`, which only tracks same-token forks
+            // before merging) against tree-sitter's `MAX_VERSION_COUNT` cap.
+            let mut distinct = 0usize;
+            for (idx, v) in vs.iter().enumerate() {
+                if !vs[..idx].iter().any(|u| u.pos == v.pos && u.sc == v.sc && u.last == v.last && u.f == v.f) {
+                    distinct += 1;
+                }
+            }
             #[cfg(test)]
             let cap = std::env::var("RERAIL_MDI_CAP").ok().and_then(|c| c.parse().ok()).unwrap_or(MAX_VERSIONS);
             #[cfg(not(test))]
             let cap = MAX_VERSIONS;
-            if vs.len() > cap {
+            if distinct > cap {
                 return Err(Refusal::Parse(pos));
             }
         }

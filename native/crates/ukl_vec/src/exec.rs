@@ -242,63 +242,6 @@ pub fn kernel_digest(p: &Program, k: &Kernel) -> String {
     format!("{:016x}{:016x}", h[0], h[1])
 }
 
-/// The inlining budget the CPU's JIT uses (`RERAIL_UKL_JIT_INLINE`), else `rsa::JIT_INLINED_VALUES`.
-pub fn kept_inline() -> usize {
-    std::env::var("RERAIL_UKL_JIT_INLINE").ok().and_then(|s| s.parse().ok()).unwrap_or(crate::rsa::JIT_INLINED_VALUES)
-}
-
-/// A 128-bit content digest of kernel `k` and the parts of `p` its SSA/Cranelift compile reads (its vectorized
-/// tape, its bodies' names/arities/called flags, and the constant-memory globals its tape references): unchanged
-/// kernels across program specializations share one cache key.
-pub fn kernel_digest(p: &Program, k: &Kernel) -> String {
-    let mut h = [0xcbf2_9ce4_8422_2325u64, 0x8422_2325_cbf2_9ce4u64];
-    let mut feed = |bytes: &[u8]| {
-        for &b in bytes.iter().chain(&[0u8]) {
-            h[0] = (h[0] ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
-            h[1] = (h[1] ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(5);
-        }
-    };
-    feed(k.name.as_bytes());
-    feed(&(k.tape.nodes.len() as u64).to_le_bytes());
-    for n in &k.tape.nodes {
-        for &w in n {
-            feed(&w.to_le_bytes());
-        }
-    }
-    feed(&(k.tape.words.len() as u64).to_le_bytes());
-    for &w in &k.tape.words {
-        feed(&w.to_le_bytes());
-    }
-    let v = View::new(&k.tape);
-    for b in v.children(0).skip(1) {
-        let f = &p.funcs[v.w(b, 1) as usize];
-        feed(f.name.as_bytes());
-        feed(&(f.params.len() as u64).to_le_bytes());
-        feed(&[u8::from(f.called)]);
-    }
-    let mut globals: Vec<u32> = (0..v.len()).filter(|&i| v.kind(i) == crate::k::Kind::Global).map(|i| v.w(i, 0)).collect();
-    if !globals.is_empty() {
-        globals.sort_unstable();
-        globals.dedup();
-        let data = p.data();
-        let mut ranges: Vec<(u32, u32)> = p.globals.values().map(|(ty, off)| (*off, ty.layout(&p.structs).0 as u32)).collect();
-        ranges.sort_unstable();
-        for at in globals {
-            feed(&at.to_le_bytes());
-            if let Some(&(off, len)) = ranges.iter().find(|&&(off, len)| at >= off && at < off.saturating_add(len)) {
-                let end = (off as usize + len as usize).min(data.len());
-                feed(&off.to_le_bytes());
-                feed(&data[off as usize..end]);
-            } else if (at as usize) < data.len() {
-                let tail = &data[at as usize..];
-                let end = tail.iter().position(|&b| b == 0).map_or(tail.len(), |z| z + 1);
-                feed(&tail[..end]);
-            }
-        }
-    }
-    format!("{:016x}{:016x}", h[0], h[1])
-}
-
 /// The same, from its kept form (`cl::load`), which `kept` reads back, else compiled, its kept form given to `keep`.
 pub fn compiled_kept<'k>(p: &Program, k: &'k Kernel, kept: impl FnOnce() -> Option<Vec<u8>>, keep: impl FnOnce(&[u8])) -> R<&'k Compiled> {
     compiled_kept_sg(p, k, 32, kept, keep)
@@ -1167,7 +1110,7 @@ fn try_ukl_library_fast_path(k: &Kernel, args: &[ArgRef<'_>], launch: &Launch) -
                     if popcount != 0 {
                         // Use SME2/AVX-512/NEON 64-bit bulk popcount over aligned u64 chunks.
                         let n64 = len / 2;
-                        let acc = if n64 > 0 && (sl.as_ptr() as usize) % 8 == 0 {
+                        if n64 > 0 && (sl.as_ptr() as usize).is_multiple_of(8) {
                             let s64 = unsafe { std::slice::from_raw_parts(sl.as_ptr().cast::<u64>(), n64) };
                             let mut s = rerail_ukl_lanes::wide_ops::popcnt_sum_u64(s64) as u32;
                             if len & 1 != 0 {
@@ -1182,8 +1125,7 @@ fn try_ukl_library_fast_path(k: &Kernel, args: &[ArgRef<'_>], launch: &Launch) -
                                 s = s.wrapping_add(v);
                             }
                             s
-                        };
-                        acc
+                        }
                     } else {
                         let (mut s0, mut s1, mut s2, mut s3) = (0u32, 0u32, 0u32, 0u32);
                         let mut i = 0;

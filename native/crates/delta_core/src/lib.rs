@@ -71,8 +71,8 @@ pub type BlockSize = u64;
 
 // Static compile-time overflow proofs for 32-bit block mode.
 const _: () = {
-    assert!(MAX_BLOCK_BYTES_32 % BLOCK_PAGE_BYTES == 0, "32-bit block cap is a whole number of 16 KiB pages");
-    assert!(MAX_BLOCK_BYTES_32 % BLOCK_HUGE_PAGE_BYTES == 0, "32-bit block cap is a whole number of 2 MiB huge pages");
+    assert!(MAX_BLOCK_BYTES_32.is_multiple_of(BLOCK_PAGE_BYTES), "32-bit block cap is a whole number of 16 KiB pages");
+    assert!(MAX_BLOCK_BYTES_32.is_multiple_of(BLOCK_HUGE_PAGE_BYTES), "32-bit block cap is a whole number of 2 MiB huge pages");
     assert!(MAX_BLOCK_BYTES_32 <= u32::MAX as usize, "32-bit block cap fits in u32");
     assert!(
         (MAX_BLOCK_BYTES_32 as u64) + (BLOCK_HUGE_PAGE_BYTES as u64 - 1) <= u32::MAX as u64,

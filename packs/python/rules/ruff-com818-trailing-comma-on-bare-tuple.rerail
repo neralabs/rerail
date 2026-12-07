@@ -26,3 +26,17 @@ COM818(c) :- (kind(p, "module") ; kind(p, "block")), child(p, s, _),
     match("[\\s\\S]*(?<c>,)[ \\t]*(?:#[^\\r\\n]*)?[\\s\\\\]*", s), !semicolon_after(s).
 .decl semicolon_after(s: node)
 semicolon_after(s) :- node_to_token_after(s, u), token_text(u, ";").
+// Tree-sitter merges a bare-tuple target line with a following assignment into one `pattern_list` (`self.x,\n self.y = 1`).
+// A real multi-line target has a `line_continuation` on that line (`b, \\\n c = a`).
+COM818(c) :- pl_item(pl, i, e), pl_item(pl, j, e2), i < j, !pl_between(pl, i, j),
+    node_end_line_number(e, le), node_line_number(e2, l2), le < l2,
+    !pl_continued(pl, le), node_to_end_line(e, ln),
+    match("[\\s\\S]*(?<c>,)[ \\t]*(?:#[^\\r\\n]*)?[ \\t]*", ln).
+.decl pl_item(pl: node, i: number, e: node)
+pl_item(pl, i, e) :- (kind(a, "assignment") ; kind(a, "augmented_assignment")), field(a, "left", pl),
+    kind(pl, "pattern_list"), child(pl, e, i), !kind(e, "comment"), !kind(e, "line_continuation").
+.decl pl_between(pl: node, i: number, j: number)
+pl_between(pl, i, j) :- pl_item(pl, i, _), pl_item(pl, k, _), pl_item(pl, j, _), i < k, k < j.
+.decl pl_continued(pl: node, l: number)
+pl_continued(pl, l) :- pl_item(pl, _, _), child(pl, lc, _), kind(lc, "line_continuation"),
+    node_line_number(lc, l).

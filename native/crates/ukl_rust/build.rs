@@ -33,23 +33,21 @@ fn main() {
     build.compile("rerail_ukl_forest_sme2");
     println!("cargo:rustc-cfg=ukl_sme2_aot");
 
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        if let Ok(out) = build
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && let Ok(out) = build
             .get_compiler()
             .to_command()
             .arg("--print-file-name=libclang_rt.osx.a")
             .output()
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout);
+        let rt = std::path::PathBuf::from(s.trim());
+        if rt.is_file()
+            && let Some(dir) = rt.parent()
         {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout);
-                let rt = std::path::PathBuf::from(s.trim());
-                if rt.is_file() {
-                    if let Some(dir) = rt.parent() {
-                        println!("cargo:rustc-link-search=native={}", dir.display());
-                        println!("cargo:rustc-link-lib=static=clang_rt.osx");
-                    }
-                }
-            }
+            println!("cargo:rustc-link-search=native={}", dir.display());
+            println!("cargo:rustc-link-lib=static=clang_rt.osx");
         }
     }
 }

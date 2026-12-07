@@ -427,7 +427,7 @@ impl World {
                 use crate::code_rule_dsl::logic::profile::CarriedExt as _;
                 use rayon::prelude::*;
                 let is_files: Vec<bool> = crate::code_rule_dsl::logic::profile::on_cores(|| {
-                    fs_paths.par_iter().carried().map(|p| crate::git_workspace::snapshot::is_file(p)).collect()
+                    fs_paths.par_iter().carried().map(crate::git_workspace::snapshot::is_file).collect()
                 });
                 let mut file_pos: Vec<usize> = Vec::new();
                 let mut file_paths: Vec<PathBuf> = Vec::new();

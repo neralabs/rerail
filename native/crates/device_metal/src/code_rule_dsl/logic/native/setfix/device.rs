@@ -2155,8 +2155,8 @@ fn dedup_stats(h: usize, codec: u32, st: &mj::Words) -> crate::code_rule_dsl::lo
     use crate::code_rule_dsl::logic::bloom::Words as _;
     let held = HeldFilter::of(st);
     let hashed = st.get(mj::ST_HASHED) != 0;
-    let scale = 1u32 << st.get(mj::ST_SAMPLE);
-    let distinct = hashed.then(|| super::sketch::hll_distinct((0..256).map(|r| st.get(mj::ST_REG + r).min(255) as u8)) * scale as usize);
+    let scale = 1u32 << st.get(mj::ST_SAMPLE).min(31);
+    let distinct = hashed.then(|| super::sketch::hll_distinct((0..256).map(|r| st.get(mj::ST_REG + r).min(255) as u8)).saturating_mul(scale as usize));
     let (rows_in, may) = (st.get(mj::ST_LAST), st.get(mj::ST_LAST_MAY).saturating_mul(scale));
     crate::code_rule_dsl::logic::profile::DedupStats {
         head: h,

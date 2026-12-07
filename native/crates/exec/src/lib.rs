@@ -370,6 +370,11 @@ pub trait RunAt {
     fn node_read(&self, _name: &str, _n: i64, _more: &[i64]) -> Option<plan_at::catalogue::EvalVal> {
         None
     }
+    /// Pre-reads a batch of nodes for a node-reading function (e.g. `node_path`, batch-interning base paths via
+    /// `Source::node_reads_ahead`).
+    fn node_reads_ahead(&self, _name: &str, _ns: &[i64]) {}
+    /// Records join work (scanned + emitted rows) executed by `class_exec` for `run::shape::join_work`.
+    fn note_join_work(&self, _rows: usize) {}
     /// Resolves a zero-copy shared-block tape handle (`TapeView` + tape bytes + code metadata) for first-class
     /// `OpPlan::TapeAxis` and `OpPlan::AstMatch` operators (shared across Rust, Cranelift CLIF JIT, and GPU UKL).
     fn tape_handle(&self, _tape_id: usize) -> Option<pipeline::TapeHandle> {
@@ -396,7 +401,7 @@ pub trait RunAt {
     /// Cell-aware `@doc(n)` resolver for runs with dense cell node IDs (`< 1 << 32`, decision 0724 §9).
     /// Returns `(doc_key, range_lo, range_hi)` where every based cell in `[range_lo, range_hi)` belongs to `doc_key`
     /// (or `(-1, i64::MAX, i64::MIN)` when `v` is in no page), enabling O(1) inline range caching across chunk lanes.
-    fn cell_doc(&self) -> Option<Arc<dyn Fn(i64) -> (i64, i64, i64) + Send + Sync>> {
+    fn cell_doc(&self) -> Option<CellDocFn> {
         None
     }
     /// Upper bound on document keys present in dense cells (`None` when the run has no dense cells).
@@ -407,3 +412,6 @@ pub trait RunAt {
     fn observe(&mut self, read: ReadSeen);
     fn count(&self) -> Arc<Counts>;
 }
+
+/// Cell-aware `@doc(n)` resolver returning `(doc_key, range_lo, range_hi)`.
+pub type CellDocFn = Arc<dyn Fn(i64) -> (i64, i64, i64) + Send + Sync>;

@@ -394,21 +394,23 @@ fn plan_probe<R: RunAt + ?Sized>(
             if rel.n == 0 {
                 return if empty_short_circuits { Err(true) } else { Ok(None) };
             }
-            if !want_ranged && allow_by_value && key_cols.len() == 1 && rel.ndead == 0 {
-                if let Some(ib) = rel
+            if !want_ranged
+                && allow_by_value
+                && key_cols.len() == 1
+                && rel.ndead == 0
+                && let Some(ib) = rel
                     .rows
                     .in_one_block_unlinked()
                     .filter(|b| b.rows as usize == rel.n && b.relation().base_rows == 0)
-                {
-                    let c0 = key_cols[0] as u16;
-                    let has_bv = ib
-                        .relation()
-                        .find_node_index(rerail_blocks::relation::NODE_ROWS, c0, ib.rows)
-                        .is_some()
-                        || (form == Form::ByValue && ib.own_node_rows(c0).is_some());
-                    if has_bv {
-                        return Ok(Some((ProbePlanKind::ByValue { inp_idx, key_col: c0 }, "ByValue")));
-                    }
+            {
+                let c0 = key_cols[0] as u16;
+                let has_bv = ib
+                    .relation()
+                    .find_node_index(rerail_blocks::relation::NODE_ROWS, c0, ib.rows)
+                    .is_some()
+                    || (form == Form::ByValue && ib.own_node_rows(c0).is_some());
+                if has_bv {
+                    return Ok(Some((ProbePlanKind::ByValue { inp_idx, key_col: c0 }, "ByValue")));
                 }
             }
             if single_lying_answers(rel, key_cols, range_col) {

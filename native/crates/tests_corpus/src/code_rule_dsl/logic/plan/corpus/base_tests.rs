@@ -1799,6 +1799,7 @@ same_bound(n, m) :- pair(n, p), pair(m, p), n < m, kind(n, k), kind(m, j), j = k
 /// order), both ways round.
 #[test]
 fn nodes_compared_after_a_fused_atom_are_ordered_in_its_row_program() {
+    let _cpu = on_the_cpu_walk(&[]);
     let dir = corpus("order-looks", &[TREE]);
     let program = r#"
 .decl pair(n: node, p: node)
@@ -1832,6 +1833,7 @@ after_at(n, m) :- pair(n, p), pair(m, p), n != m, node(_, n, _, s, _), node(_, m
 /// `if`'s alternatives (a field an `if` holds once an `elif` and `else`: no lookup, every one a row).
 #[test]
 fn a_child_by_its_parent_and_place_is_a_lookup_after_a_fused_atom() {
+    let _cpu = on_the_cpu_walk(&[]);
     let dir = corpus("keyed-looks", &[TREE, ("u.py", "if a:\n    pass\nelif b:\n    pass\nelif c:\n    pass\nelse:\n    pass\n")]);
     let program = r#"
 .decl kids(p: node, c: node, i: number)
@@ -2067,6 +2069,7 @@ not_calls(p, l, k) :- kind(c, "expression_statement"), child(c, n, _), node(_, n
 #[test]
 fn aggregates_over_summaries_built_ahead_give_each_groups_rows() {
     use crate::code_rule_dsl::logic::native::component::summaries_built_whole;
+    let _cpu = on_the_cpu_walk(&[]);
     let sources: Vec<(String, String)> = (0..120).map(|i| (format!("f{i:03}.py"), format!("{}{}", "x = 1\n".repeat(i % 3), "f()\n".repeat(i % 5 + 1)))).collect();
     let files: Vec<(&str, &str)> = sources.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
     let dir = corpus("summaries-ahead", &files);
@@ -2099,6 +2102,7 @@ first(p, l) :- doc(d, p, _), l = min x : { calls(d, x) }.
 #[test]
 fn field_scans_over_a_value_index_built_ahead_give_each_fields_rows() {
     use crate::code_rule_dsl::logic::native::component::value_indexes_built;
+    let _cpu = on_the_cpu_walk(&[]);
     let sources: Vec<(String, String)> = (0..80).map(|i| (format!("g{i:02}.py"), (0..(i % 4 + 1)).map(|k| format!("a{k} = b{k} + c{k}\n")).collect())).collect();
     let files: Vec<(&str, &str)> = sources.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
     let dir = corpus("field-index", &files);
@@ -2538,8 +2542,9 @@ left_kinds(l, k) :- kind(b, "binary_operator"), field(b, "left", x), node(_, x, 
 "#;
     // The run's own scope, held here: its counts are read before it ends.
     let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
-    // The batches' switches are the process's: held for the test's life (`FORCED`).
+    // The batches' switches are the process's: held for the test's life (`FORCED`), taken before the run's switches.
     let _forced = FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _cpu = on_the_cpu_walk(&[]);
     kind_batches_forced(Some(true));
     let before = kind_batched_rows();
     let got = run(&dir, program, &["operands", "not_assigned", "left_kinds"]);
@@ -2633,8 +2638,9 @@ seen(n, f) :- kind(n, "identifier"), within(n, f), kind(f, "function_definition"
 far(n, g) :- owner(n, f), pair(f, g), n < g, !seen(n, g).
 .output owner, pair, far
 "#;
-    // The batches' switches are the process's: held for the test's life (`FORCED`).
+    // The batches' switches are the process's: held for the test's life (`FORCED`), taken before the run's switches.
     let _forced = FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _cpu = on_the_cpu_walk(&[]);
     keyed_batches_forced(Some(true));
     span_batches_forced(Some(false));
     let off = run(&dir_off, program, &["owner", "pair", "far"]);
@@ -2656,7 +2662,13 @@ far(n, g) :- owner(n, f), pair(f, g), n < g, !seen(n, g).
 /// The switches are the test's own (`switches::set`), held while the guard lives: set in the process, they reached
 /// every test run after it (`nodes_compared_after_a_fused_atom_are_ordered_in_its_row_program` lost its row program).
 fn on_the_cpu_walk(more: &[(&str, &str)]) -> super::switches::Set {
-    let mut vars = vec![("RERAIL_DEVICE_JOINS", "off"), ("RERAIL_SETFIX_CLASS", "off")];
+    let mut vars = vec![
+        ("RERAIL_DEVICE_JOINS", "off"),
+        ("RERAIL_SETFIX_CLASS", "off"),
+        ("RERAIL_CLASS_EXEC", "off"),
+        ("RERAIL_CONE_EXEC", "off"),
+        ("RERAIL_CONES", "rules"),
+    ];
     vars.extend_from_slice(more);
     super::switches::set(&vars)
 }

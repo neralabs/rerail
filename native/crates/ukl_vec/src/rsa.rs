@@ -540,7 +540,7 @@ pub fn kernel_text(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u
     let words = cv.p(0);
     let (frame, tg, np) = (words[0], words[1], words[2] as usize);
     let params: Vec<(u32, M)> = (0..np).map(|j| (words[crate::code::HEADER + 2 * j], M(words[crate::code::HEADER + 2 * j + 1]))).collect();
-    let mut m = Mo { ssa: &ssa, t, w, p: w / t.lanes(), l: t.lanes(), name: k.name.clone(), frame, tg, params, data: prog.data(), out: String::new(), group: false, uses_frame: false, uses_data: false, state: 0, slots: HashMap::new(), never, one_group, called: one_group, kargs: HashMap::new() };
+    let mut m = Mo { ssa, t, w, p: w / t.lanes(), l: t.lanes(), name: k.name.clone(), frame, tg, params, data: prog.data(), out: String::new(), group: false, uses_frame: false, uses_data: false, state: 0, slots: HashMap::new(), never, one_group, called: one_group, kargs: HashMap::new() };
     m.kargs = kernel_args(ssa);
     m.module()?;
     Ok(crate::rs::for_target(&m.out, t))
@@ -2984,7 +2984,7 @@ impl<'m, 'a> Fp<'m, 'a> {
             }
         };
         let up_expr = |src: &str, d: u32| -> Option<String> {
-            if d % l == 0 {
+            if d.is_multiple_of(l) {
                 let step = (d / l) as usize;
                 Some(map_r_expr(p, &format!("if r >= {step} {{ {src}.0[r - {step}] }} else {{ {src}.0[r] }}")))
             } else {
@@ -3046,7 +3046,7 @@ impl<'m, 'a> Fp<'m, 'a> {
                     }
                 }
                 Builtin::SubGroupShuffleDown if full && d > 0 && d < w => {
-                    if d % l == 0 {
+                    if d.is_multiple_of(l) {
                         let step = (d / l) as usize;
                         self.def(x, map_r_expr(p, &format!("if r + {step} < {p} {{ {xs}.0[r + {step}] }} else {{ {xs}.0[r] }}")));
                         return Ok(());
@@ -3531,7 +3531,7 @@ impl<'m, 'a> Fp<'m, 'a> {
                     n2 = 2 * p
                 )
             } else {
-                let one = self.woven_store_word(x, i, &form, 0, &el, "v", full, &k);
+                let one = self.woven_store_word(x, i, &form, 0, el, "v", full, &k);
                 format!("{{ let v = {v}; {one} }}")
             };
             self.line(s);

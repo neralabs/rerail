@@ -58,10 +58,27 @@ pub fn clang(backend: Backend, main: &str) -> Option<String> {
     }
     c.arg(format!("-I{f}")).arg(format!("-I{HERE}/mldb/builtin/{}/ukl", backend.dir())).arg(format!("-I{HERE}/mldb/block/ukl"));
     c.arg(format!("-I{HERE}/lib")).arg(format!("-I{HERE}"));
+    let mut metal_stub: Option<std::path::PathBuf> = None;
+    if matches!(backend, Backend::Metal { .. }) {
+        let dir = std::env::temp_dir().join(format!("rerail-ukl-metal-own-{}", std::process::id()));
+        for h in crate::METAL_OWN {
+            let p = dir.join(h);
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if !p.exists() {
+                let _ = std::fs::write(&p, b"");
+            }
+        }
+        c.arg(format!("-I{}", dir.display()));
+        metal_stub = Some(dir);
+    }
     for (n, v) in backend.predefines() {
         c.arg(format!("-D{n}={}", v.unwrap_or_default()));
     }
-    let o = c.arg(main).output().ok()?;
+    let o = c.arg(main).output().ok();
+    let _ = metal_stub;
+    let o = o?;
     assert!(o.status.success(), "clang -E failed: {}", String::from_utf8_lossy(&o.stderr));
     Some(String::from_utf8_lossy(&o.stdout).into_owned())
 }

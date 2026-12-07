@@ -1910,7 +1910,9 @@ UKL_LARGE uint32_t wn_probe(Blk c, uint32_t tb, uint32_t m, UKL_PRIVATE const in
         uint32_t at = base + s * bytes, st = ukl_atomic_load((UKL_GLOBAL uint32_t*)(c + at));
         if (st == WN_EMPTY) return NONE;
         if (st == WN_LIVE_E) {
-            ukl_fence_device();
+#if UKL_SHARE
+            ukl_share_acquire();
+#endif
             bool same = U32(c, at + 4u) == m;
             for (uint32_t j = 0u; j < n && same; j++) same = I64(c, at + 8u + 8u * j) == key[j];
             if (same) return at;
@@ -1931,7 +1933,9 @@ UKL_LARGE uint32_t wn_claim(Blk c, uint32_t tb, uint32_t m, UKL_PRIVATE const in
         if (ukl_atomic_load(w) == WN_EMPTY && ukl_atomic_cas(w, WN_EMPTY, WN_CLAIMING) == WN_EMPTY) {
             U32(c, at + 4u) = m;
             for (uint32_t j = 0u; j < n; j++) I64(c, at + 8u + 8u * j) = key[j];
-            ukl_fence_device();
+#if UKL_SHARE
+            ukl_share_release();
+#endif
             ukl_atomic_store(w, WN_LIVE_E);
             ukl_atomic_add(WN_HW(c, tb == 0u ? WN_GFILL : WN_VFILL), 1u);
             ukl_atomic_add(WN_HW(c, tb == 0u ? WN_GLIVE : WN_VLIVE), 1u);

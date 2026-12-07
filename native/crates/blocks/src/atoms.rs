@@ -626,9 +626,7 @@ impl AtomsW {
     fn append_raw_by(r: &AtomsRoot, raw: &Raw, len: usize, h: u64, fill: impl FnOnce(&mut [u8])) -> Option<u32> {
         let n = r.count.load(Relaxed);
         let at = r.bytes_len.load(Relaxed);
-        let Some(end) = at.checked_add(len as u64) else {
-            return None;
-        };
+        let end = at.checked_add(len as u64)?;
         let cap_limit = u64::from(raw.cap).min(raw.ends_len.min(raw.hashes_len) as u64);
         let bytes_limit = raw.bytes_cap.min(raw.strings_len as u64);
         let placed_limit = (raw.mask.saturating_add(1) / 4).saturating_mul(3);

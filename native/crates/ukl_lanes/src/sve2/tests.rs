@@ -90,8 +90,8 @@ fn sve2_native_instructions_match_scalar() {
             let sample = b"{\"k\": [1, 2], x}";
             let got_m = match_u8(core::arch::aarch64::vld1q_u8(sample.as_ptr()), core::arch::aarch64::vld1q_u8(needles.as_ptr()));
             let mut want_m = 0u16;
-            for j in 0..16 {
-                if needles.contains(&sample[j]) {
+            for (j, &b) in sample.iter().enumerate() {
+                if needles.contains(&b) {
                     want_m |= 1u16 << j;
                 }
             }

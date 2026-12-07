@@ -27,8 +27,8 @@ pub unsafe fn wave_retract_write_items_w8(argv: *const *const u8, l: &Launch) {
 	for c in 0..n.div_ceil(8) as usize {
 		let lid0 = (c * 8) as u32;
 		let fp = frames;
-		fill(fp, argv, &[(20, 5632, 8, false), (28, 7680, 4, false)]);
+		fill(fp, argv, &[(20, 5632, 8, false, true), (28, 7680, 4, true, false)]);
 		let cx = Cx { l, lid0, fp: frames.wrapping_add(c * 0), tg, argv };
-		ifbfb6aabae7825d2(cx);
+		icf643264240a2aa4(cx);
 	}
 }

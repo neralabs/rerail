@@ -51,10 +51,13 @@ pub trait LearnedJoin: std::fmt::Debug + Send + Sync + 'static {
     /// Optional flattened residual forest `(nodes, tree_roots)` projected onto `PlanBatchBlock`'s 8 quantized step
     /// buckets so the fused GPU join-order DP kernel (`plan_batch_ukl`) evaluates learned residuals directly on-device.
     /// Each node tuple is `(feature_or_leaf, split_bucket, right_child, leaf_value)`.
-    fn flat_residual_forest(&self) -> Option<Arc<(Vec<(i32, u32, u32, f32)>, Vec<u32>)>> {
+    fn flat_residual_forest(&self) -> Option<Arc<FlatResidualForest>> {
         None
     }
 }
+
+/// Flattened residual forest `(nodes, tree_roots)` for on-device join-order DP evaluation.
+pub type FlatResidualForest = (Vec<(i32, u32, u32, f32)>, Vec<u32>);
 
 /// A comparison of a trained cost model with the prices (`Models::compare_cost`), and the model.
 pub type Compared = (Comparison, Arc<dyn LearnedCost>);

@@ -765,7 +765,7 @@ pub enum TextFnOp {
 #[derive(Clone, Copy, Debug)]
 pub enum FuncOp {
     /// Compiled DFA text test (`text::table::Table` parts at `tab` in the automata block).
-    Test { x: Opnd, tab: *const u8, parts: u32, want: bool },
+    Test { x: Opnd, tab: *const u8, parts: u32, want: bool, test_id: Option<u32> },
     /// Function of text(s) to integer (`str_cmp`, `rr_strlen`, `sql_instr`).
     Num { f: NumOp, x: Opnd, y: Option<Opnd>, to: usize, test_val: Option<Val> },
     /// Function of text(s)/number(s) to text (`TextFnOp`).
@@ -778,6 +778,7 @@ pub enum FuncOp {
         to: usize,
         found: bool,
         test_val: Option<Val>,
+        kept_fn: Option<u32>,
     },
 }
 
@@ -785,6 +786,8 @@ pub enum FuncOp {
 pub struct Func;
 pub struct FuncSetup {
     pub atoms: *const u8,
+    /// Store's rolling verdict & text cache (`atoms.kept().cache()`, decision 0478 steps 2d/2e), or null.
+    pub kept: *const u8,
     pub book: Texts,
     pub op: FuncOp,
     pub unheld: core::cell::Cell<u64>,
@@ -795,9 +798,10 @@ pub struct FuncSetup {
 }
 
 impl FuncSetup {
-    pub fn new(atoms: *const u8, book: Texts, op: FuncOp) -> Self {
+    pub fn new(atoms: *const u8, kept: *const u8, book: Texts, op: FuncOp) -> Self {
         FuncSetup {
             atoms,
+            kept,
             book,
             op,
             unheld: Default::default(),
@@ -1104,16 +1108,41 @@ impl<const S: usize> Step<S> for Func {
         let mut rxs = s.rxs.borrow_mut();
         let ids = s.book.borrow().ids;
         match s.op {
-            FuncOp::Test { x, tab, parts, want } => {
+            FuncOp::Test { x, tab, parts, want, test_id } => {
+                use rerail_reads::view::cache as vcache;
                 for &r in &at[..n] {
                     let r = r as usize;
-                    xb.clear();
-                    let held = opnd_bytes(s.atoms, &s.book, x, c, r, &mut xb);
-                    if !held && !ids {
-                        s.unheld.set(s.unheld.get() + 1);
-                    }
-                    // SAFETY: `tab` points into the run's automata block, kept alive across the run.
-                    let ok = unsafe { run_dfa_test(tab, parts, &xb) };
+                    let cached_sym = match (x, test_id) {
+                        (Opnd::Sym(v), Some(tid)) if !s.kept.is_null() => u32::try_from(val(v, c, r)).ok().map(|sym| (tid, sym)),
+                        _ => None,
+                    };
+                    let ok = if let Some((tid, sym)) = cached_sym {
+                        // SAFETY: `s.kept` points to the store's rolling verdict cache for the run.
+                        match unsafe { vcache::verdict_get(s.kept, tid, sym) } {
+                            vcache::PASSES => true,
+                            vcache::FAILS => false,
+                            _ => {
+                                xb.clear();
+                                let held = opnd_bytes(s.atoms, &s.book, x, c, r, &mut xb);
+                                if !held && !ids {
+                                    s.unheld.set(s.unheld.get() + 1);
+                                }
+                                // SAFETY: `tab` points into the run's automata block, kept alive across the run.
+                                let res = unsafe { run_dfa_test(tab, parts, &xb) };
+                                // SAFETY: `s.kept` is the store's rolling verdict cache.
+                                unsafe { vcache::verdict_put(s.kept, tid, sym, if res { vcache::PASSES } else { vcache::FAILS }) };
+                                res
+                            }
+                        }
+                    } else {
+                        xb.clear();
+                        let held = opnd_bytes(s.atoms, &s.book, x, c, r, &mut xb);
+                        if !held && !ids {
+                            s.unheld.set(s.unheld.get() + 1);
+                        }
+                        // SAFETY: `tab` points into the run's automata block, kept alive across the run.
+                        unsafe { run_dfa_test(tab, parts, &xb) }
+                    };
                     if ok != want {
                         c.live[r / 64] &= !(1 << (r % 64));
                     }
@@ -1148,9 +1177,35 @@ impl<const S: usize> Step<S> for Func {
                     }
                 }
             }
-            FuncOp::Text { f, x, y, n0, n1, to, found, test_val } => {
+            FuncOp::Text { f, x, y, n0, n1, to, found, test_val, kept_fn } => {
+                use rerail_reads::view::cache as vcache;
+                const TEXT_MOST: usize = 4096;
                 for &r in &at[..n] {
                     let r = r as usize;
+                    let keep_key = match (x, kept_fn) {
+                        (Opnd::Sym(v), Some(fns)) if !s.kept.is_null() => u32::try_from(val(v, c, r)).ok().map(|sym| (fns, sym)),
+                        _ => None,
+                    };
+                    ob.clear();
+                    let cached_hit = if let Some((fns, sym)) = keep_key {
+                        // SAFETY: `s.kept` is the store's rolling text cache for the run.
+                        unsafe {
+                            let res = vcache::text_find(s.kept, fns, sym);
+                            if res & 3 == 0 {
+                                let e = (res & !3) as *const u8;
+                                let len = e.add(vcache::LEN as usize).cast::<u32>().read() as usize - vcache::PAYLOAD as usize;
+                                ob.extend_from_slice(core::slice::from_raw_parts(e.add(vcache::PAYLOAD as usize), len));
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    } else {
+                        false
+                    };
+                    let out_slice: &[u8] = if cached_hit {
+                        &ob
+                    } else {
                     xb.clear();
                     let mut held = opnd_bytes(s.atoms, &s.book, x, c, r, &mut xb);
                     if let Some(yo) = y {
@@ -1160,8 +1215,7 @@ impl<const S: usize> Step<S> for Func {
                     if !held && !ids {
                         s.unheld.set(s.unheld.get() + 1);
                     }
-                    ob.clear();
-                    let out_slice: &[u8] = match f {
+                    let slice: &[u8] = match f {
                         TextFnOp::Lower => {
                             if let Ok(st) = core::str::from_utf8(&xb) {
                                 ob.extend_from_slice(st.to_lowercase().as_bytes());
@@ -1256,6 +1310,19 @@ impl<const S: usize> Step<S> for Func {
                             };
                             &xb[a..b]
                         }
+                    };
+                    if let Some((fns, sym)) = keep_key && slice.len() <= TEXT_MOST && core::str::from_utf8(slice).is_ok() {
+                        // SAFETY: `s.kept` is the store's rolling text cache; an entry taken is this thread's to write.
+                        unsafe {
+                            let res = vcache::text_open(s.kept, fns, sym, slice.len() as u32);
+                            if res & 3 == vcache::TAKEN as u64 {
+                                let e = (res & !3) as *mut u8;
+                                core::ptr::copy_nonoverlapping(slice.as_ptr(), e.add(vcache::PAYLOAD as usize), slice.len());
+                                vcache::done(s.kept, res);
+                            }
+                        }
+                    }
+                    slice
                     };
                     if let Some(tv) = test_val {
                         let ok = atom(s.atoms, val(tv, c, r)).is_some_and(|want| want == out_slice);

@@ -45,9 +45,9 @@ pub unsafe fn mma_f32(c: &mut [f32; 256], a: &[f32], lda: usize, b: &[f32], ldb:
     let bp = b.as_ptr();
     for r0 in (0..16).step_by(4) {
         let mut acc = [[unsafe { vdupq_n_f32(0.0) }; 4]; 4];
-        for r in 0..4 {
-            for col_v in 0..4 {
-                acc[r][col_v] = unsafe { vld1q_f32(cp.add((r0 + r) * 16 + col_v * 4)) };
+        for (r, acc_row) in acc.iter_mut().enumerate() {
+            for (col_v, cell) in acc_row.iter_mut().enumerate() {
+                *cell = unsafe { vld1q_f32(cp.add((r0 + r) * 16 + col_v * 4)) };
             }
         }
         for kk in 0..k {
@@ -55,17 +55,17 @@ pub unsafe fn mma_f32(c: &mut [f32; 256], a: &[f32], lda: usize, b: &[f32], ldb:
             let b1 = unsafe { vld1q_f32(bp.add(kk * ldb + 4)) };
             let b2 = unsafe { vld1q_f32(bp.add(kk * ldb + 8)) };
             let b3 = unsafe { vld1q_f32(bp.add(kk * ldb + 12)) };
-            for r in 0..4 {
+            for (r, acc_row) in acc.iter_mut().enumerate() {
                 let av = unsafe { vdupq_n_f32(*ap.add((r0 + r) * lda + kk)) };
-                acc[r][0] = unsafe { vfmaq_f32(acc[r][0], av, b0) };
-                acc[r][1] = unsafe { vfmaq_f32(acc[r][1], av, b1) };
-                acc[r][2] = unsafe { vfmaq_f32(acc[r][2], av, b2) };
-                acc[r][3] = unsafe { vfmaq_f32(acc[r][3], av, b3) };
+                acc_row[0] = unsafe { vfmaq_f32(acc_row[0], av, b0) };
+                acc_row[1] = unsafe { vfmaq_f32(acc_row[1], av, b1) };
+                acc_row[2] = unsafe { vfmaq_f32(acc_row[2], av, b2) };
+                acc_row[3] = unsafe { vfmaq_f32(acc_row[3], av, b3) };
             }
         }
-        for r in 0..4 {
-            for col_v in 0..4 {
-                unsafe { vst1q_f32(cp.add((r0 + r) * 16 + col_v * 4), acc[r][col_v]) };
+        for (r, acc_row) in acc.iter().enumerate() {
+            for (col_v, &cell) in acc_row.iter().enumerate() {
+                unsafe { vst1q_f32(cp.add((r0 + r) * 16 + col_v * 4), cell) };
             }
         }
     }
@@ -124,38 +124,38 @@ unsafe fn mma_f16_hw(c: &mut [f32; 256], a: &[u16], lda: usize, b: &[u16], ldb: 
     while k0 < k {
         let kn = (k - k0).min(8);
         if kn == 8 {
-            for i in 0..16 {
+            for (i, a_row) in a_f32.iter_mut().enumerate() {
                 let (lo, hi) = unsafe { f16x8_to_f32x4x2(ap.add(i * lda + k0)) };
                 unsafe {
-                    vst1q_f32(a_f32[i].as_mut_ptr(), lo);
-                    vst1q_f32(a_f32[i].as_mut_ptr().add(4), hi);
+                    vst1q_f32(a_row.as_mut_ptr(), lo);
+                    vst1q_f32(a_row.as_mut_ptr().add(4), hi);
                 }
             }
         } else {
             let mut tmp = [0u16; 8];
-            for i in 0..16 {
-                for dk in 0..kn {
-                    tmp[dk] = unsafe { *ap.add(i * lda + k0 + dk) };
+            for (i, a_row) in a_f32.iter_mut().enumerate() {
+                for (dk, t) in tmp.iter_mut().enumerate().take(kn) {
+                    *t = unsafe { *ap.add(i * lda + k0 + dk) };
                 }
                 let (lo, hi) = unsafe { f16x8_to_f32x4x2(tmp.as_ptr()) };
                 unsafe {
-                    vst1q_f32(a_f32[i].as_mut_ptr(), lo);
-                    vst1q_f32(a_f32[i].as_mut_ptr().add(4), hi);
+                    vst1q_f32(a_row.as_mut_ptr(), lo);
+                    vst1q_f32(a_row.as_mut_ptr().add(4), hi);
                 }
             }
         }
         let mut b_f32 = [[vdupq_n_f32(0.0); 4]; 8];
-        for dk in 0..kn {
+        for (dk, b_row) in b_f32.iter_mut().enumerate().take(kn) {
             let row = unsafe { bp.add((k0 + dk) * ldb) };
             let (b0, b1) = unsafe { f16x8_to_f32x4x2(row) };
             let (b2, b3) = unsafe { f16x8_to_f32x4x2(row.add(8)) };
-            b_f32[dk] = [b0, b1, b2, b3];
+            *b_row = [b0, b1, b2, b3];
         }
         for r0 in (0..16).step_by(4) {
             let mut acc = [[vdupq_n_f32(0.0); 4]; 4];
-            for r in 0..4 {
-                for col_v in 0..4 {
-                    acc[r][col_v] = unsafe { vld1q_f32(cp.add((r0 + r) * 16 + col_v * 4)) };
+            for (r, acc_row) in acc.iter_mut().enumerate() {
+                for (col_v, cell) in acc_row.iter_mut().enumerate() {
+                    *cell = unsafe { vld1q_f32(cp.add((r0 + r) * 16 + col_v * 4)) };
                 }
             }
             for dk in 0..kn {
@@ -168,9 +168,9 @@ unsafe fn mma_f16_hw(c: &mut [f32; 256], a: &[u16], lda: usize, b: &[u16], ldb: 
                     acc[r][3] = vfmaq_f32(acc[r][3], av, b3);
                 }
             }
-            for r in 0..4 {
-                for col_v in 0..4 {
-                    unsafe { vst1q_f32(cp.add((r0 + r) * 16 + col_v * 4), acc[r][col_v]) };
+            for (r, acc_row) in acc.iter().enumerate() {
+                for (col_v, &cell) in acc_row.iter().enumerate() {
+                    unsafe { vst1q_f32(cp.add((r0 + r) * 16 + col_v * 4), cell) };
                 }
             }
         }
@@ -197,9 +197,9 @@ unsafe fn mma_bf16_bfmmla(c: &mut [f32; 256], a: &[u16], lda: usize, b: &[u16], 
         for r0 in (0..16).step_by(4) {
             // 2 row-pairs × 8 col-pairs = 16 NEON accumulators (each holds a 2×2 f32 sub-tile: [r0c0, r0c1, r1c0, r1c1]).
             let mut acc = [[vdupq_n_f32(0.0); 8]; 2];
-            for rp in 0..2 {
+            for (rp, acc_row) in acc.iter_mut().enumerate() {
                 let row = r0 + rp * 2;
-                for cp_idx in 0..8 {
+                for (cp_idx, cell) in acc_row.iter_mut().enumerate() {
                     let col = cp_idx * 2;
                     let init = [
                         unsafe { *cp.add(row * 16 + col) },
@@ -207,26 +207,26 @@ unsafe fn mma_bf16_bfmmla(c: &mut [f32; 256], a: &[u16], lda: usize, b: &[u16], 
                         unsafe { *cp.add((row + 1) * 16 + col) },
                         unsafe { *cp.add((row + 1) * 16 + col + 1) },
                     ];
-                    acc[rp][cp_idx] = unsafe { vld1q_f32(init.as_ptr()) };
+                    *cell = unsafe { vld1q_f32(init.as_ptr()) };
                 }
             }
             let mut kk = 0usize;
             while kk < k4 {
                 let mut a_pack = [vdupq_n_u16(0); 2];
-                for rp in 0..2 {
+                for (rp, slot) in a_pack.iter_mut().enumerate() {
                     let row = r0 + rp * 2;
                     let a0 = unsafe { vld1_u16(ap.add(row * lda + kk)) };
                     let a1 = unsafe { vld1_u16(ap.add((row + 1) * lda + kk)) };
-                    a_pack[rp] = vcombine_u16(a0, a1);
+                    *slot = vcombine_u16(a0, a1);
                 }
                 // Pack 4 rows of B[kk..kk+4, 0..16] transposed into 8 B-column-pairs of 2×4 bf16.
                 let mut b_tmp = [[0u16; 8]; 8];
                 for dk in 0..4 {
                     let brow = unsafe { bp.add((kk + dk) * ldb) };
-                    for cp_idx in 0..8 {
+                    for (cp_idx, b_slot) in b_tmp.iter_mut().enumerate() {
                         let col = cp_idx * 2;
-                        b_tmp[cp_idx][dk] = unsafe { *brow.add(col) };
-                        b_tmp[cp_idx][4 + dk] = unsafe { *brow.add(col + 1) };
+                        b_slot[dk] = unsafe { *brow.add(col) };
+                        b_slot[4 + dk] = unsafe { *brow.add(col + 1) };
                     }
                 }
                 for cp_idx in 0..8 {
@@ -248,12 +248,12 @@ unsafe fn mma_bf16_bfmmla(c: &mut [f32; 256], a: &[u16], lda: usize, b: &[u16], 
                 }
                 kk += 4;
             }
-            for rp in 0..2 {
+            for (rp, acc_row) in acc.iter().enumerate() {
                 let row = r0 + rp * 2;
-                for cp_idx in 0..8 {
+                for (cp_idx, &cell) in acc_row.iter().enumerate() {
                     let col = cp_idx * 2;
                     let mut out = [0.0f32; 4];
-                    unsafe { vst1q_f32(out.as_mut_ptr(), acc[rp][cp_idx]) };
+                    unsafe { vst1q_f32(out.as_mut_ptr(), cell) };
                     unsafe {
                         *cp.add(row * 16 + col) = out[0];
                         *cp.add(row * 16 + col + 1) = out[1];
@@ -279,9 +279,9 @@ unsafe fn mma_bf16_neon_range(c: &mut [f32; 256], a: &[u16], lda: usize, b: &[u1
     let bp = b.as_ptr();
     for r0 in (0..16).step_by(4) {
         let mut acc = [[unsafe { vdupq_n_f32(0.0) }; 4]; 4];
-        for r in 0..4 {
-            for col_v in 0..4 {
-                acc[r][col_v] = unsafe { vld1q_f32(cp.add((r0 + r) * 16 + col_v * 4)) };
+        for (r, acc_row) in acc.iter_mut().enumerate() {
+            for (col_v, cell) in acc_row.iter_mut().enumerate() {
+                *cell = unsafe { vld1q_f32(cp.add((r0 + r) * 16 + col_v * 4)) };
             }
         }
         for kk in k_start..k_end {
@@ -291,18 +291,18 @@ unsafe fn mma_bf16_neon_range(c: &mut [f32; 256], a: &[u16], lda: usize, b: &[u1
             let b1 = unsafe { vreinterpretq_f32_u32(vshlq_n_u32::<16>(vmovl_high_u16(bh0))) };
             let b2 = unsafe { vreinterpretq_f32_u32(vshlq_n_u32::<16>(vmovl_u16(vget_low_u16(bh1)))) };
             let b3 = unsafe { vreinterpretq_f32_u32(vshlq_n_u32::<16>(vmovl_high_u16(bh1))) };
-            for r in 0..4 {
+            for (r, acc_row) in acc.iter_mut().enumerate() {
                 let bits = u32::from(unsafe { *ap.add((r0 + r) * lda + kk) }) << 16;
                 let av = unsafe { vdupq_n_f32(f32::from_bits(bits)) };
-                acc[r][0] = unsafe { vfmaq_f32(acc[r][0], av, b0) };
-                acc[r][1] = unsafe { vfmaq_f32(acc[r][1], av, b1) };
-                acc[r][2] = unsafe { vfmaq_f32(acc[r][2], av, b2) };
-                acc[r][3] = unsafe { vfmaq_f32(acc[r][3], av, b3) };
+                acc_row[0] = unsafe { vfmaq_f32(acc_row[0], av, b0) };
+                acc_row[1] = unsafe { vfmaq_f32(acc_row[1], av, b1) };
+                acc_row[2] = unsafe { vfmaq_f32(acc_row[2], av, b2) };
+                acc_row[3] = unsafe { vfmaq_f32(acc_row[3], av, b3) };
             }
         }
-        for r in 0..4 {
-            for col_v in 0..4 {
-                unsafe { vst1q_f32(cp.add((r0 + r) * 16 + col_v * 4), acc[r][col_v]) };
+        for (r, acc_row) in acc.iter().enumerate() {
+            for (col_v, &cell) in acc_row.iter().enumerate() {
+                unsafe { vst1q_f32(cp.add((r0 + r) * 16 + col_v * 4), cell) };
             }
         }
     }
@@ -328,9 +328,9 @@ unsafe fn mma_i8_smmla(c: &mut [i32; 256], a: &[i8], lda: usize, b: &[i8], ldb: 
     if k8 > 0 {
         for r0 in (0..16).step_by(4) {
             let mut acc = [[vdupq_n_s32(0); 8]; 2];
-            for rp in 0..2 {
+            for (rp, acc_row) in acc.iter_mut().enumerate() {
                 let row = r0 + rp * 2;
-                for cp_idx in 0..8 {
+                for (cp_idx, cell) in acc_row.iter_mut().enumerate() {
                     let col = cp_idx * 2;
                     let init = [
                         unsafe { *cp.add(row * 16 + col) },
@@ -338,25 +338,25 @@ unsafe fn mma_i8_smmla(c: &mut [i32; 256], a: &[i8], lda: usize, b: &[i8], ldb: 
                         unsafe { *cp.add((row + 1) * 16 + col) },
                         unsafe { *cp.add((row + 1) * 16 + col + 1) },
                     ];
-                    acc[rp][cp_idx] = unsafe { vld1q_s32(init.as_ptr()) };
+                    *cell = unsafe { vld1q_s32(init.as_ptr()) };
                 }
             }
             let mut kk = 0usize;
             while kk < k8 {
                 let mut a_pack = [vdupq_n_s8(0); 2];
-                for rp in 0..2 {
+                for (rp, slot) in a_pack.iter_mut().enumerate() {
                     let row = r0 + rp * 2;
                     let a0 = unsafe { vld1_s8(ap.add(row * lda + kk)) };
                     let a1 = unsafe { vld1_s8(ap.add((row + 1) * lda + kk)) };
-                    a_pack[rp] = vcombine_s8(a0, a1);
+                    *slot = vcombine_s8(a0, a1);
                 }
                 let mut b_tmp = [[0i8; 16]; 8];
                 for dk in 0..8 {
                     let brow = unsafe { bp.add((kk + dk) * ldb) };
-                    for cp_idx in 0..8 {
+                    for (cp_idx, b_slot) in b_tmp.iter_mut().enumerate() {
                         let col = cp_idx * 2;
-                        b_tmp[cp_idx][dk] = unsafe { *brow.add(col) };
-                        b_tmp[cp_idx][8 + dk] = unsafe { *brow.add(col + 1) };
+                        b_slot[dk] = unsafe { *brow.add(col) };
+                        b_slot[8 + dk] = unsafe { *brow.add(col + 1) };
                     }
                 }
                 for cp_idx in 0..8 {
@@ -378,12 +378,12 @@ unsafe fn mma_i8_smmla(c: &mut [i32; 256], a: &[i8], lda: usize, b: &[i8], ldb: 
                 }
                 kk += 8;
             }
-            for rp in 0..2 {
+            for (rp, acc_row) in acc.iter().enumerate() {
                 let row = r0 + rp * 2;
-                for cp_idx in 0..8 {
+                for (cp_idx, &cell) in acc_row.iter().enumerate() {
                     let col = cp_idx * 2;
                     let mut out = [0i32; 4];
-                    unsafe { vst1q_s32(out.as_mut_ptr(), acc[rp][cp_idx]) };
+                    unsafe { vst1q_s32(out.as_mut_ptr(), cell) };
                     unsafe {
                         *cp.add(row * 16 + col) = out[0];
                         *cp.add(row * 16 + col + 1) = out[1];
@@ -409,9 +409,9 @@ unsafe fn mma_i8_sdot(c: &mut [i32; 256], a: &[i8], lda: usize, b: &[i8], ldb: u
     if k4 > 0 {
         for r0 in (0..16).step_by(4) {
             let mut acc = [[vdupq_n_s32(0); 4]; 4];
-            for r in 0..4 {
-                for col_v in 0..4 {
-                    acc[r][col_v] = unsafe { vld1q_s32(cp.add((r0 + r) * 16 + col_v * 4)) };
+            for (r, acc_row) in acc.iter_mut().enumerate() {
+                for (col_v, cell) in acc_row.iter_mut().enumerate() {
+                    *cell = unsafe { vld1q_s32(cp.add((r0 + r) * 16 + col_v * 4)) };
                 }
             }
             let mut kk = 0usize;
@@ -419,9 +419,9 @@ unsafe fn mma_i8_sdot(c: &mut [i32; 256], a: &[i8], lda: usize, b: &[i8], ldb: u
                 let mut b_quad = [[0i8; 16]; 4];
                 for dk in 0..4 {
                     let brow = unsafe { bp.add((kk + dk) * ldb) };
-                    for col_v in 0..4 {
+                    for (col_v, bq) in b_quad.iter_mut().enumerate() {
                         for lane in 0..4 {
-                            b_quad[col_v][lane * 4 + dk] = unsafe { *brow.add(col_v * 4 + lane) };
+                            bq[lane * 4 + dk] = unsafe { *brow.add(col_v * 4 + lane) };
                         }
                     }
                 }
@@ -429,19 +429,19 @@ unsafe fn mma_i8_sdot(c: &mut [i32; 256], a: &[i8], lda: usize, b: &[i8], ldb: u
                 let bv1 = unsafe { vld1q_s8(b_quad[1].as_ptr()) };
                 let bv2 = unsafe { vld1q_s8(b_quad[2].as_ptr()) };
                 let bv3 = unsafe { vld1q_s8(b_quad[3].as_ptr()) };
-                for r in 0..4 {
+                for (r, acc_row) in acc.iter_mut().enumerate() {
                     let q = unsafe { (ap.add((r0 + r) * lda + kk) as *const i32).read_unaligned() };
                     let av = vreinterpretq_s8_s32(vdupq_n_s32(q));
-                    acc[r][0] = vdotq_s32(acc[r][0], av, bv0);
-                    acc[r][1] = vdotq_s32(acc[r][1], av, bv1);
-                    acc[r][2] = vdotq_s32(acc[r][2], av, bv2);
-                    acc[r][3] = vdotq_s32(acc[r][3], av, bv3);
+                    acc_row[0] = vdotq_s32(acc_row[0], av, bv0);
+                    acc_row[1] = vdotq_s32(acc_row[1], av, bv1);
+                    acc_row[2] = vdotq_s32(acc_row[2], av, bv2);
+                    acc_row[3] = vdotq_s32(acc_row[3], av, bv3);
                 }
                 kk += 4;
             }
-            for r in 0..4 {
-                for col_v in 0..4 {
-                    unsafe { vst1q_s32(cp.add((r0 + r) * 16 + col_v * 4), acc[r][col_v]) };
+            for (r, acc_row) in acc.iter().enumerate() {
+                for (col_v, &cell) in acc_row.iter().enumerate() {
+                    unsafe { vst1q_s32(cp.add((r0 + r) * 16 + col_v * 4), cell) };
                 }
             }
         }
@@ -457,9 +457,9 @@ unsafe fn mma_i8_neon_range(c: &mut [i32; 256], a: &[i8], lda: usize, b: &[i8], 
     let bp = b.as_ptr();
     for r0 in (0..16).step_by(4) {
         let mut acc = [[unsafe { vdupq_n_s32(0) }; 4]; 4];
-        for r in 0..4 {
-            for col_v in 0..4 {
-                acc[r][col_v] = unsafe { vld1q_s32(cp.add((r0 + r) * 16 + col_v * 4)) };
+        for (r, acc_row) in acc.iter_mut().enumerate() {
+            for (col_v, cell) in acc_row.iter_mut().enumerate() {
+                *cell = unsafe { vld1q_s32(cp.add((r0 + r) * 16 + col_v * 4)) };
             }
         }
         for kk in k_start..k_end {
@@ -470,17 +470,17 @@ unsafe fn mma_i8_neon_range(c: &mut [i32; 256], a: &[i8], lda: usize, b: &[i8], 
             let b1 = unsafe { vmovl_high_s16(b_lo16) };
             let b2 = unsafe { vmovl_s16(vget_low_s16(b_hi16)) };
             let b3 = unsafe { vmovl_high_s16(b_hi16) };
-            for r in 0..4 {
+            for (r, acc_row) in acc.iter_mut().enumerate() {
                 let av = unsafe { vdupq_n_s32(i32::from(*ap.add((r0 + r) * lda + kk))) };
-                acc[r][0] = unsafe { vmlaq_s32(acc[r][0], av, b0) };
-                acc[r][1] = unsafe { vmlaq_s32(acc[r][1], av, b1) };
-                acc[r][2] = unsafe { vmlaq_s32(acc[r][2], av, b2) };
-                acc[r][3] = unsafe { vmlaq_s32(acc[r][3], av, b3) };
+                acc_row[0] = unsafe { vmlaq_s32(acc_row[0], av, b0) };
+                acc_row[1] = unsafe { vmlaq_s32(acc_row[1], av, b1) };
+                acc_row[2] = unsafe { vmlaq_s32(acc_row[2], av, b2) };
+                acc_row[3] = unsafe { vmlaq_s32(acc_row[3], av, b3) };
             }
         }
-        for r in 0..4 {
-            for col_v in 0..4 {
-                unsafe { vst1q_s32(cp.add((r0 + r) * 16 + col_v * 4), acc[r][col_v]) };
+        for (r, acc_row) in acc.iter().enumerate() {
+            for (col_v, &cell) in acc_row.iter().enumerate() {
+                unsafe { vst1q_s32(cp.add((r0 + r) * 16 + col_v * 4), cell) };
             }
         }
     }
@@ -494,27 +494,27 @@ pub unsafe fn mma_b1(c: &mut [i32; 256], a: &[u64], lda: usize, b: &[u64], ldb: 
     let mut b_col = [0u64; 16];
     let mut acc = [[unsafe { vdupq_n_u64(0) }; 8]; 16];
     for w in 0..k_words {
-        for j in 0..16 {
-            b_col[j] = unsafe { *bp.add(j * ldb + w) };
+        for (j, slot) in b_col.iter_mut().enumerate() {
+            *slot = unsafe { *bp.add(j * ldb + w) };
         }
         let mut bv = [unsafe { vdupq_n_u8(0) }; 8];
-        for j2 in 0..8 {
-            bv[j2] = unsafe { vreinterpretq_u8_u64(vld1q_u64(b_col.as_ptr().add(j2 * 2))) };
+        for (j2, slot) in bv.iter_mut().enumerate() {
+            *slot = unsafe { vreinterpretq_u8_u64(vld1q_u64(b_col.as_ptr().add(j2 * 2))) };
         }
-        for i in 0..16 {
+        for (i, acc_row) in acc.iter_mut().enumerate() {
             let av = unsafe { vreinterpretq_u8_u64(vdupq_n_u64(*ap.add(i * lda + w))) };
-            for j2 in 0..8 {
-                let cnt = unsafe { vcntq_u8(vandq_u8(av, bv[j2])) };
+            for (cell, &b) in acc_row.iter_mut().zip(&bv) {
+                let cnt = unsafe { vcntq_u8(vandq_u8(av, b)) };
                 let s16 = unsafe { vpaddlq_u8(cnt) };
                 let s32 = unsafe { vpaddlq_u16(s16) };
-                acc[i][j2] = unsafe { vpadalq_u32(acc[i][j2], s32) };
+                *cell = unsafe { vpadalq_u32(*cell, s32) };
             }
         }
     }
-    for i in 0..16 {
-        for j2 in 0..8 {
-            let lo = unsafe { vgetq_lane_u64::<0>(acc[i][j2]) } as i32;
-            let hi = unsafe { vgetq_lane_u64::<1>(acc[i][j2]) } as i32;
+    for (i, acc_row) in acc.iter().enumerate() {
+        for (j2, &cell) in acc_row.iter().enumerate() {
+            let lo = unsafe { vgetq_lane_u64::<0>(cell) } as i32;
+            let hi = unsafe { vgetq_lane_u64::<1>(cell) } as i32;
             unsafe {
                 *cp.add(i * 16 + j2 * 2) += lo;
                 *cp.add(i * 16 + j2 * 2 + 1) += hi;

@@ -945,6 +945,7 @@ struct SigArgs<'a> {
 
 /// Resolves a CPU `Kind::NodeText` step's `ViewInPlace` (for `rr_node_text_any` only; `rr_node_text` filters by
 /// `Item::Node` and `text.len() > TEXT_INLINE` on the host), or why not.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn cpu_node_text_view(j: &JoinRule, step: &Step, read: &'static str) -> std::result::Result<(crate::code_rule_dsl::facts::vtab::ViewInPlace, bool), &'static str> {
     let lines = match read {
         "rr_node_text_any" => true,
@@ -979,17 +980,17 @@ fn cpu_func_op(
             let Step::Test { s: subj, matcher, want, .. } = step else { return Err("a test's part of no test") };
             let m = matcher.as_ref().map(|h| j.bound(h)).ok_or("a text test of a pattern no constant")?;
             let table = crate::code_rule_dsl::text::table::table(m.plans()).map_err(|_| "a text test of no table (a backtracking pattern)")?;
-            let x = match (*subj, made & 1 != 0) {
-                (Key::Slot(x), true) => Opnd::Made(Val::Slot(x)),
-                (k, _) => Opnd::Sym(val(k)),
+            let (x, test_id) = match (*subj, made & 1 != 0) {
+                (Key::Slot(x), true) => (Opnd::Made(Val::Slot(x)), None),
+                (k, _) => (Opnd::Sym(val(k)), crate::code_rule_dsl::text::table::test_id(m.plans())),
             };
             let bytes = table.automaton.bytes();
             let ptr = bytes.as_ptr();
             autos.push(bytes);
-            Ok(FuncOp::Test { x, tab: ptr, parts: table.parts, want: *want })
+            Ok(FuncOp::Test { x, tab: ptr, parts: table.parts, want: *want, test_id })
         }
         TextPart::Func { to, found, test, made } => {
-            let Step::Func { name, args, texts, .. } = step else { return Err("a function's part of no function") };
+            let Step::Func { name, args, texts, kept, .. } = step else { return Err("a function's part of no function") };
             if texts.is_some() {
                 return Err("a node's read (the CPU class reads no node source here)");
             }
@@ -1066,7 +1067,9 @@ fn cpu_func_op(
                         },
                         _ => return Err("a function the CPU class has no form of"),
                     };
-                    Ok(FuncOp::Text { f: op, x: text(0)?, y, n0, n1, to, found, test_val })
+                    let x0 = text(0)?;
+                    let kept_fn = kept.filter(|_| matches!(args.first(), Some(Key::Slot(_))) && matches!(x0, Opnd::Sym(_)));
+                    Ok(FuncOp::Text { f: op, x: x0, y, n0, n1, to, found, test_val, kept_fn })
                 }
                 _ => Err("a function the CPU class has no form of"),
             }
@@ -1235,11 +1238,19 @@ fn signature(plan: &Plan, j: &JoinRule, store: &Store, head: usize, a: &SigArgs<
             }
             Kind::Pass | Kind::MadeText | Kind::TextIs | Kind::TextOp => Vec::new(),
             Kind::NodeText => {
-                let Some(TextPart::Node { read, .. }) = plan.texts[q] else { return no(i, "NodeText", "a node text of no text part") };
-                if let Err(why) = cpu_node_text_view(j, step, read) {
-                    return no(i, "NodeText", why);
+                #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                {
+                    let Some(TextPart::Node { read, .. }) = plan.texts[q] else { return no(i, "NodeText", "a node text of no text part") };
+                    if let Err(why) = cpu_node_text_view(j, step, read) {
+                        return no(i, "NodeText", why);
+                    }
+                    Vec::new()
                 }
-                Vec::new()
+                #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+                {
+                    let _ = (step, q);
+                    return no(i, "NodeText", "a node view in place is unavailable on this target");
+                }
             }
             Kind::Func => {
                 let Some(tp) = plan.texts[q] else { return no(i, "Func", "a function of no text part") };
@@ -1533,6 +1544,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let bind_slots: Vec<usize> = ys.iter().copied().filter(|&y| preset_of(y).is_none()).collect();
     let group_seen = Cell::new([0u64; 2]);
     let mut parts: Vec<Part<'_>> = Vec::with_capacity(kinds.len() + 1);
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let mut kept_views: Vec<crate::code_rule_dsl::facts::vtab::ViewInPlace> = Vec::new();
     let mut kept_autos: Vec<crate::code_rule_dsl::text::automata::Bytes> = Vec::new();
     // Each part's form, the signature's (its parts in the order they are made).
@@ -1645,6 +1657,13 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 continue;
             }
             Kind::NodeText => {
+                #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+                {
+                    let _ = (step, q, &book);
+                    unreachable!("Kind::NodeText is refused on this target")
+                }
+                #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                {
                 let Some(TextPart::Node { from, to, found, none, read }) = plan.texts[q] else { unreachable!("a node text's part") };
                 let book = book.clone().expect("a node text's book");
                 let (view, lines) = cpu_node_text_view(j, step, read).expect("a node text's view its signature's");
@@ -1666,12 +1685,14 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 };
                 parts.push(Part::NodeText(setup));
                 continue;
+                }
             }
             Kind::Func => {
                 let tp = plan.texts[q].expect("a function's text part");
                 let book = book.clone().expect("a function's book");
+                let kept_cache = syms.borrow().atoms.kept().cache();
                 let op = cpu_func_op(j, step, tp, &val, &syms.borrow().atoms, &mut kept_autos).expect("a function's form its signature's");
-                parts.push(Part::Func(rerail_join_classes::text::FuncSetup::new(atoms, book, op)));
+                parts.push(Part::Func(rerail_join_classes::text::FuncSetup::new(atoms, kept_cache, book, op)));
                 continue;
             }
             Kind::Agg => {
@@ -2157,6 +2178,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         let unheld = parts.iter().any(|p| matches!(p, Part::NodeText(nt) if nt.unheld.get() > 0));
         if unheld {
             drop(parts);
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             drop(kept_views);
             drop(kept_autos);
             return unfit(j, store, "a node text's unheld node: fell back to walk");
@@ -2166,7 +2188,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             out.rows.borrow_mut().clear();
         }
     }
-    let _ = (&kept_views, &kept_autos);
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    let _ = &kept_views;
+    let _ = &kept_autos;
     ticks.stop();
     if let Some(c) = step_clock.as_mut() {
         let places: Vec<usize> = spans.iter().map(|&(i, _)| i).chain([steps]).collect();

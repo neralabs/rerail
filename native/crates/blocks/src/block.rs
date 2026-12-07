@@ -985,9 +985,37 @@ impl Block {
             self.stamp_frozen();
         }
         if let Some(f) = &self.file {
-            cut(f, len as u64).expect("truncate a journal block");
-            // Frozen: read-only on disk too (`mapped`, decision 0574).
-            crate::mapped::mark_frozen(f).expect("mark a frozen block's file read-only");
+            #[cfg(windows)]
+            {
+                // On Windows, `set_len` fails with `ERROR_USER_MAPPED_FILE` while a view maps the file, leaving
+                // every frozen file block at its full sparse reservation (tens of MiB to 16 GiB). Copying a test
+                // store template (`std::fs::copy`) then materializes sparse tails as dense zeros and fills the disk
+                // (`STATUS_IN_PAGE_ERROR`). Unmap the writable view first, truncate to the exact frozen `len`,
+                // re-map read-only, and mark the file read-only on disk.
+                let _ = crate::windows::flush_view(self.base, len);
+                self.gpu.get_mut().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(vm) = self.vm.take() {
+                    unsafe { crate::mem::release_guarded(vm) };
+                } else {
+                    crate::windows::unmap_view(self.base);
+                }
+                f.set_len(len as u64).expect("truncate a frozen file block");
+                let vm = crate::mem::map_file_guarded(f, len, false, crate::mem::VmOptions::for_file(len, false))
+                    .expect("re-map frozen file block read-only");
+                self.base = vm.base;
+                self.reserved = len;
+                self.ext.base.store(vm.base as usize, Relaxed);
+                self.vm = Some(vm);
+                self.ledger.resized(len);
+                // Frozen: read-only on disk too (`mapped`, decision 0574).
+                crate::mapped::mark_frozen(f).expect("mark a frozen block's file read-only");
+            }
+            #[cfg(not(windows))]
+            {
+                cut(f, len as u64).expect("truncate a journal block");
+                // Frozen: read-only on disk too (`mapped`, decision 0574).
+                crate::mapped::mark_frozen(f).expect("mark a frozen block's file read-only");
+            }
         } else if self.backing.is_none() {
             // A free-listed block's reservation past its length goes back: nothing is written there now.
             // Whole 1 MiB below `HUGE_PAGE`, whole 2 MiB (`HUGE_PAGE`) at or above `HUGE_PAGE` so frozen
@@ -1018,8 +1046,8 @@ impl Block {
             }
         }
         let mut b = self;
-        // Unix: nothing is left to truncate, and the mapping outlives the file's descriptor: it is closed.
-        #[cfg(unix)]
+        // Nothing is left to truncate, and the mapping outlives the file's handle: it is closed.
+        #[cfg(any(unix, windows))]
         {
             b.file = None;
         }

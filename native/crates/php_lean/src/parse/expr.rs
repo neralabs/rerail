@@ -700,6 +700,9 @@ impl<'a> P<'a> {
                 self.close(n);
                 Ok(n)
             }
+            // Bare `self`/`parent` (not followed by `::`) are keywords (`relative_scope`) in
+            // tree-sitter-php, not standalone `primary_expression` names.
+            w::SELF | w::PARENT => self.refuse(),
             w::ARRAY => {
                 if next != T::LParen {
                     return self.refuse();

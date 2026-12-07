@@ -196,6 +196,9 @@ pub fn put_async_with(
         crate::code_rule_dsl::logic::profile::engine_thread();
         let _in = carry.enter("frame::put_async");
         let _state = state_here.enter();
+        // Bind moved captures as locals after `_in` so they drop while still inside the carried run
+        // (`ContentStore::drop` queues atoms through `write_back`, which reads `Budgets`, decision 0442).
+        let (store, make_payload, reads, plans, summary) = (store, make_payload, reads, plans, summary);
         let (image, layers) = make_payload();
         put(&store, &key, &Frame { reads, plans, summary, image: image.into(), layers, then: None });
     }) {

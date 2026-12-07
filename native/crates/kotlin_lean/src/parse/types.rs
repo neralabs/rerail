@@ -182,9 +182,6 @@ impl<'a> P<'a> {
                 self.type_arguments()?;
             }
             if self.peek() == T::Dot && self.i != self.type_stop && self.is_ident_at(1) {
-                if self.tok().nl {
-                    return self.refuse();
-                }
                 self.tk(K::TDot)?;
             } else {
                 break;

@@ -188,7 +188,7 @@ fn direct_rows(
                 },
                 Slot::Group(name) => {
                     for text in crate::code_rule_dsl::waves::findings::group_texts(&m.groups, name, tape.transducer_text_str(root)) {
-                        vals.push(i64::from(atoms.intern(&text)?));
+                        vals.push(i64::from(atoms.intern(text)?));
                     }
                 }
             }

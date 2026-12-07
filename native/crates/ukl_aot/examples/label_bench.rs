@@ -40,14 +40,14 @@ fn parents_kernel() -> (&'static str, rerail_ukl_rust::Kernel) {
         if rerail_ukl_lanes::sve2::available() {
             return ("label_parents_sve2_w8", rerail_ukl_rust::label_parents_sve2_w8::label_parents_w8);
         }
-        return ("label_parents_w8", rerail_ukl_rust::label_parents_w8::label_parents_w8);
+        ("label_parents_w8", rerail_ukl_rust::label_parents_w8::label_parents_w8)
     }
     #[cfg(target_arch = "x86_64")]
     {
         if rerail_ukl_lanes::x86::avx512() && std::env::var_os("LABEL_AVX2").is_none() {
             return ("label_parents_avx512_w16", rerail_ukl_rust::label_parents_avx512_w16::label_parents_w16);
         }
-        return ("label_parents_avx2_w8", rerail_ukl_rust::label_parents_avx2_w8::label_parents_w8);
+        ("label_parents_avx2_w8", rerail_ukl_rust::label_parents_avx2_w8::label_parents_w8)
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     {
@@ -62,14 +62,14 @@ fn leaves_kernel() -> (&'static str, rerail_ukl_rust::Kernel) {
         if rerail_ukl_lanes::sve2::available() {
             return ("label_leaves_sve2_w8", rerail_ukl_rust::label_leaves_sve2_w8::label_leaves_w8);
         }
-        return ("label_leaves_w8", rerail_ukl_rust::label_leaves_w8::label_leaves_w8);
+        ("label_leaves_w8", rerail_ukl_rust::label_leaves_w8::label_leaves_w8)
     }
     #[cfg(target_arch = "x86_64")]
     {
         if rerail_ukl_lanes::x86::avx512() && std::env::var_os("LABEL_AVX2").is_none() {
             return ("label_leaves_avx512_w16", rerail_ukl_rust::label_leaves_avx512_w16::label_leaves_w16);
         }
-        return ("label_leaves_avx2_w8", rerail_ukl_rust::label_leaves_avx2_w8::label_leaves_w8);
+        ("label_leaves_avx2_w8", rerail_ukl_rust::label_leaves_avx2_w8::label_leaves_w8)
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     {

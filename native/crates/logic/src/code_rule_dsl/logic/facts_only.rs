@@ -443,6 +443,16 @@ const STATE: &[(&str, &str)] = &[
     // The kept puts' reuse spike (RERAIL_KEPT_REUSE_SPIKE): its file and the put's narrow bytes, a measuring aid.
     ("content_store/kept_facts.rs", "FILE"),
     ("content_store/kept_facts.rs", "NARROW"),
+    // Compiled cone bytecode & registered executors (`cone_vm.rs`), keyed by program digest: in-memory compiled
+    // form of the rule text itself (as regex `CACHE`), not a kept query result.
+    ("code_rule_dsl/logic/plan/corpus/cone_vm.rs", "COMPILED_CACHE"),
+    // In-flight background memo-layer writes (`memo_layer.rs`): live writer queue, not a kept result.
+    ("code_rule_dsl/logic/plan/corpus/memo_layer.rs", "PENDING_WRITES"),
+    // Run-scoped phase block capture and in-memory round-1 -> round-2 handoff (`phases.rs`): gone when the phase ends.
+    ("code_rule_dsl/logic/plan/corpus/phases.rs", "BlockCapture"),
+    ("code_rule_dsl/logic/plan/corpus/phases.rs", "RoundsMemoLayer"),
+    // Check-order hint of the last changed leaf path (`reuse.rs`): accelerates exact miss checks, holds no result.
+    ("code_rule_dsl/logic/plan/corpus/reuse.rs", "LAST_CHANGED_LEAF"),
 ];
 /// Maps (file, static) that are caches not yet facts, with the 0104 step that moves each.
 const NOT_YET_MAPS: &[(&str, &str, &str)] = &[];

@@ -317,7 +317,7 @@ impl Lowerer {
         lits.iter().find_map(|l| match l {
             Lit::Atom { rel, args, neg: false } if is_capture(rel, args, v) => Some(self.capture_type(v, &args[1], lits, written, depth)),
             Lit::Atom { rel, args, neg: false } => {
-                let cols = self.prog.columns_of(rel.as_str())?;
+                let cols = self.columns_of(rel.as_str())?;
                 let c = args.iter().position(|a| matches!(a, STerm::Var(x) if x == v)).filter(|&c| c < cols.len())?;
                 let span = written.get(rel.as_str()).and_then(|types| types.get(c)).is_some_and(|ty| matches!(ty.as_str(), "span" | "loc" | "line" | "match" | "token" | "place"));
                 Some((cols[c].1.clone(), span))

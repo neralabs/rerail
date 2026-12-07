@@ -123,7 +123,7 @@ impl<'i> Program<'i> {
     /// The pass's input held as an `Arc`, allowing even the first rewrite step to build an overlay instead of
     /// deriving a full copy of the version.
     pub fn of_arc(input: &'i Arc<Version>) -> Program<'i> {
-        Program { input: &**input, input_arc: Some(input), made: None, overlay_of_origin: true, f: Fields::of(input), readers: std::sync::OnceLock::new() }
+        Program { input, input_arc: Some(input), made: None, overlay_of_origin: true, f: Fields::of(input), readers: std::sync::OnceLock::new() }
     }
 
     /// The version as the rewrites have made it.

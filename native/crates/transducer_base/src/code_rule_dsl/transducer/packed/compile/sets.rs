@@ -870,8 +870,8 @@ impl Reader<'_> {
             return true;
         }
         let held = |node: u32| has(&of, node) && self.named_ok(node, named);
-        for word_idx in 0..bits.len() {
-            let mut word = bits[word_idx];
+        for (word_idx, slot) in bits.iter_mut().enumerate() {
+            let mut word = *slot;
             if word == 0 {
                 continue;
             }
@@ -892,7 +892,7 @@ impl Reader<'_> {
                     keep_word &= !(1u64 << bit);
                 }
             }
-            bits[word_idx] = keep_word;
+            *slot = keep_word;
         }
         true
     }

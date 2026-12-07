@@ -41,11 +41,17 @@ pub mod declared {
     include!(concat!(env!("OUT_DIR"), "/randomforest_kernels_declared.rs"));
 }
 
+static KERNEL_CACHE: OnceLock<Mutex<HashMap<String, &'static GridComputeKernelSpecialization>>> = OnceLock::new();
+
+/// Whether kernel `name` has already been resolved and cached on the shared device.
+pub fn kernel_cached(name: &str) -> bool {
+    KERNEL_CACHE.get().is_some_and(|ks| ks.lock().unwrap().contains_key(name))
+}
+
 /// Kernel `name` (its function's name), its template made from its declared rows and specialized against its
 /// function on the shared device (once).
 pub fn kernel(name: &str) -> Result<&'static GridComputeKernelSpecialization, String> {
-    static KS: OnceLock<Mutex<HashMap<String, &'static GridComputeKernelSpecialization>>> = OnceLock::new();
-    let mut ks = KS.get_or_init(Default::default).lock().unwrap();
+    let mut ks = KERNEL_CACHE.get_or_init(Default::default).lock().unwrap();
     if let Some(k) = ks.get(name) {
         return Ok(k);
     }
@@ -238,8 +244,8 @@ mod tests {
             let files = rerail_ukl_vec::sme2_c::forest_sme2_files("/<forest>/randomforest_kernels_ukl.h", &text, AOT_KERNELS)
                 .unwrap_or_else(|e| panic!("forest_sme2: {}", e.0));
             if write {
-                std::fs::create_dir_all(&dir).unwrap();
-                for e in std::fs::read_dir(&dir).unwrap() {
+                std::fs::create_dir_all(dir).unwrap();
+                for e in std::fs::read_dir(dir).unwrap() {
                     let p = e.unwrap().path();
                     if !files.iter().any(|(f, _)| p.file_name().is_some_and(|n| n == f.as_str())) {
                         std::fs::remove_file(&p).unwrap();

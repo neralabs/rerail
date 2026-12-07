@@ -396,7 +396,7 @@ fn a_refused_mark_is_checked() {
         (refuse, "refuse json_bad in json_document", "calls one that does not"),
         (refuse, "refuse json_bad in json_document json_member json_array", "no nested level"),
         (refuse, "refuse json_bad in source_file json_document json_array", "the root"),
-        ("agg_word json_bad fix_on", "agg_word fix_on", "no hidden mark"),
+        ("apart colon_neg json_bad fix_on", "apart colon_neg fix_on", "no hidden mark"),
         ("(',' json_value)*] ']'", "(',' json_value)*] ']' ['.']", "may end only after its last token"),
     ] {
         assert_eq!(source.matches(from).count(), 1, "{from}");

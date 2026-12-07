@@ -35,7 +35,8 @@ impl<'a> P<'a> {
             return self.refuse();
         }
         // `x is M(...)` (unqualified invocation): tree-sitter-c-sharp reads `(x is M)(...)`.
-        if self.is_ident_at(1) && self.kind_at(2) == T::LParen {
+        // `not (...)` is a negated parenthesized pattern, not an invocation.
+        if self.is_ident_at(1) && !self.is_word_at(1, w::NOT) && self.kind_at(2) == T::LParen {
             return self.refuse();
         }
         let is_expression = match self.is_type_ahead() {
@@ -253,9 +254,10 @@ impl<'a> P<'a> {
                 // `(a)` and `*p` are lvalues' aliases whose symbols are not read.
                 return (!matches!(k, K::ParenthesizedExpression | K::PrefixUnaryExpression)).then_some(true);
             }
-            // A prefix unary left operand (`&p & b is X && ...`) across a lower-precedence chain
-            // (`scan.low < min`) can tie-break differently in tree-sitter-c-sharp's GLR.
-            if k == K::PrefixUnaryExpression && scan.low < min {
+            // A prefix unary left operand (`&p & b is X && ...`) across a strictly lower-precedence
+            // chain (`scan.low + 1 < min`, since left-associative operators pass `prec + 1` as
+            // `min`) can tie-break differently in tree-sitter-c-sharp's GLR.
+            if k == K::PrefixUnaryExpression && scan.low + 1 < min {
                 return None;
             }
             return Some(!matches!(

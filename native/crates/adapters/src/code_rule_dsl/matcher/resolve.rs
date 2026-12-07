@@ -919,8 +919,16 @@ impl BuiltTables {
         crate::code_rule_dsl::logic::profile::with_shared::<Self, _>(|kept| {
             let tables = kept.tables.lock();
             let same = tables.get(&key)?;
-            let (_, _, table) = same.iter().find(|(text, _, _)| text.as_str() == source.as_str())?;
-            Some(table.annotations.iter().map(|a| (a.start, a.end, Arc::clone(&a.tree))).collect())
+            let (_, _, table) = same
+                .iter()
+                .find(|(text, _, _)| text.as_str() == source.as_str())?;
+            Some(
+                table
+                    .annotations
+                    .iter()
+                    .map(|a| (a.start, a.end, Arc::clone(&a.tree)))
+                    .collect(),
+            )
         })
     }
 

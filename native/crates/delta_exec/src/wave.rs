@@ -446,13 +446,25 @@ fn single_parts(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: BlockI
         for ((t, &(sym, arity)), b) in traces.into_iter().zip(&outs).zip(blocks) {
             let mut t = t;
             let layer = match (&ran, &folded) {
-                (Ok(_), Ok(())) => match t.consolidate(ops, dir, b, crate::op::Tiling::WHOLE) {
-                    Ok(l) => l,
-                    Err(e) => {
-                        folded = Err(e);
+                (Ok(_), Ok(())) => {
+                    let empty = !dir.begun(b)
+                        || dir
+                            .flush_for("a scratch runs block's claims", &[b])
+                            .and_then(|()| dir.words::<1>("a scratch runs block's claims", b, rerail_blocks::layer::CLAIMED_AT))
+                            .is_ok_and(|[w]| w == 0);
+                    if empty {
+                        dir.release(b);
                         None
+                    } else {
+                        match t.consolidate(ops, dir, b, crate::op::Tiling::WHOLE) {
+                            Ok(l) => l,
+                            Err(e) => {
+                                folded = Err(e);
+                                None
+                            }
+                        }
                     }
-                },
+                }
                 _ => {
                     dir.release(b);
                     None
@@ -535,10 +547,22 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
     let mut folded: Result<Vec<Bind>, String> = Ok(Vec::new());
     for ((t, &(sym, arity)), &b) in traces.iter_mut().zip(&ks).zip(&runs1[runs.len()..]) {
         match (&first, &mut folded) {
-            (Ok(_), Ok(v)) => match t.consolidate(ops, dir, b, crate::op::Tiling::WHOLE) {
-                Ok(layer) => v.push(Bind { sym, arity, before: None, after: layer, out: None, docs: None, counts: None }),
-                Err(e) => folded = Err(e),
-            },
+            (Ok(_), Ok(v)) => {
+                let empty = !dir.begun(b)
+                    || dir
+                        .flush_for("a rank scratch runs block's claims", &[b])
+                        .and_then(|()| dir.words::<1>("a rank scratch runs block's claims", b, rerail_blocks::layer::CLAIMED_AT))
+                        .is_ok_and(|[w]| w == 0);
+                if empty {
+                    dir.release(b);
+                    v.push(Bind { sym, arity, before: None, after: None, out: None, docs: None, counts: None });
+                } else {
+                    match t.consolidate(ops, dir, b, crate::op::Tiling::WHOLE) {
+                        Ok(layer) => v.push(Bind { sym, arity, before: None, after: layer, out: None, docs: None, counts: None }),
+                        Err(e) => folded = Err(e),
+                    }
+                }
+            }
             _ => dir.release(b),
         }
     }

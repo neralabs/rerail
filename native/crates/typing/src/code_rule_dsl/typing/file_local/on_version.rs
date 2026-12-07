@@ -61,6 +61,9 @@ pub struct FileLocal {
     /// The breaks of decision 0729's rules the split found (RR323: a per-file relation reading the run's relation of no
     /// document), by relation: the program is refused, nothing is moved. Never stored: a split with one is no analysis.
     pub breaks: BTreeMap<String, String>,
+    /// Placing columns (locations plus path keys) for derived relations where they differ from `locations`,
+    /// so `ById::of` preserves path-key columns when carrying a split across an edit (`FileLocal::maintain`).
+    placing_extra: BTreeMap<String, Vector<usize>>,
     keys: Keys,
 }
 
@@ -80,6 +83,7 @@ impl PartialEq for FileLocal {
             && self.row_documents == o.row_documents
             && self.run_values == o.run_values
             && self.no_document == o.no_document
+            && self.placing_extra == o.placing_extra
             && self.keys == o.keys
     }
 }
@@ -428,6 +432,7 @@ impl Analysis for FileLocal {
         out.extend(self.nullable.iter().map(|(r, c)| vec![tag(9), str(r), cols(c)]));
         out.extend(self.row_documents.iter().map(|(r, c)| vec![tag(13), str(r), cols(c)]));
         out.extend(self.run_values.iter().map(|r| vec![tag(11), str(r)]));
+        out.extend(self.placing_extra.iter().map(|(r, c)| vec![tag(15), str(r), cols(c)]));
         Some(out)
     }
     fn of_rows(_v: &Version, rows: &[crate::code_rule_dsl::logic::program_image::manager::Row]) -> Option<FileLocal> {
@@ -449,6 +454,7 @@ impl Analysis for FileLocal {
                 [Value::Int(9), Value::Str(n), Value::Str(c)] => drop(f.nullable.insert(n.to_string(), cols(c)?)),
                 [Value::Int(13), Value::Str(n), Value::Str(c)] => drop(f.row_documents.insert(n.to_string(), cols(c)?)),
                 [Value::Int(11), Value::Str(n)] => drop(f.run_values.insert(n.to_string())),
+                [Value::Int(15), Value::Str(n), Value::Str(c)] => drop(f.placing_extra.insert(n.to_string(), cols(c)?)),
                 _ => return None,
             }
         }
@@ -654,7 +660,7 @@ impl ById {
         };
         for (x, c) in &f.locations {
             if let Some(r) = id(x) {
-                b.locs[r] = Some(c.clone());
+                b.locs[r] = Some(f.placing_extra.get(x).cloned().unwrap_or_else(|| c.clone()));
                 b.real[r] = c.clone();
             }
         }
@@ -690,11 +696,12 @@ impl ById {
             || self.run_value[r] != o.run_value[r]
             || self.row_doc[r] != o.row_doc[r]
             || self.real[r] != o.real[r]
+            || self.locs[r] != o.locs[r]
             || self.nulls[r] != o.nulls[r]
             || self.causes[r] != o.causes[r]
             || self.breaks[r] != o.breaks[r];
         seen || match (&self.exact, &o.exact) {
-            (Some(a), Some(b)) => a.run_only[r] != b.run_only[r] || a.of_run[r] != b.of_run[r] || a.one_row[r] != b.one_row[r] || self.locs[r] != o.locs[r],
+            (Some(a), Some(b)) => a.run_only[r] != b.run_only[r] || a.of_run[r] != b.of_run[r] || a.one_row[r] != b.one_row[r],
             _ => false,
         }
     }
@@ -2011,6 +2018,9 @@ impl<'v> Program<'v> {
             row_documents: derived().filter(|&(r, _)| ids.row_doc[r]).map(|(r, x)| (x.to_owned(), ids.real[r].clone())).collect(),
             causes: derived().filter_map(|(r, x)| ids.causes[r].clone().map(|c| (x.to_owned(), c))).collect(),
             breaks: derived().filter_map(|(r, x)| ids.breaks[r].clone().map(|c| (x.to_owned(), c))).collect(),
+            placing_extra: derived()
+                .filter_map(|(r, x)| ids.locs[r].as_ref().filter(|l| **l != ids.real[r]).map(|l| (x.to_owned(), l.clone())))
+                .collect(),
             ..Default::default()
         };
         self.finish(split, self.keys())

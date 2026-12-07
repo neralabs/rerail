@@ -244,7 +244,7 @@ impl RtForestGeometry {
         let mut max_rays: u32 = 0;
         // Build per-subtree box index only for host simulation.
         let mut boxes_by_st: Vec<Vec<(usize, [f32; 4], f32)>> = vec![Vec::new(); self.subtrees.len()];
-        for (bi, chunk) in self.vertices.chunks_exact(4).enumerate() {
+        for (bi, chunk) in self.vertices.as_chunks::<4>().0.iter().enumerate() {
             // Recover subtree from grid coordinates.
             let n_st = self.subtrees.len().max(1);
             let side = (n_st as f64).cbrt().ceil() as usize;
@@ -257,8 +257,8 @@ impl RtForestGeometry {
         let sample_rows = rows.num_rows.min(256);
         let mut buckets = vec![0u32; self.num_features];
         for r in 0..sample_rows {
-            for f in 0..self.num_features {
-                buckets[f] = rows.columns[f].get(r as u32);
+            for (bucket, col) in buckets.iter_mut().zip(&rows.columns) {
+                *bucket = col.get(r as u32);
             }
             for &root in &self.tree_roots {
                 let mut at = root;
@@ -1589,13 +1589,13 @@ mod tests {
         // Regime 1: 3 continuous features, 100 trees, depth 20 (exact 1.00 ray/tree ceiling).
         {
             let n = 12000usize;
-            let mut cols = vec![Vec::with_capacity(n); 3];
+            let mut cols: Vec<Vec<CellValue>> = (0..3).map(|_| Vec::with_capacity(n)).collect();
             let mut targets = Vec::with_capacity(n);
             for i in 0..n {
                 let x = ((i * 7919) % 10000) as f64 / 10000.0;
                 let y = ((i * 104729) % 10000) as f64 / 10000.0;
                 let z = ((i * 15485863) % 10000) as f64 / 10000.0;
-                let t = (x * 3.0 + (y * 6.28).sin() + z * z * 2.0) as f32;
+                let t = (x * 3.0 + (y * std::f64::consts::TAU).sin() + z * z * 2.0) as f32;
                 cols[0].push(CellValue::Float(x));
                 cols[1].push(CellValue::Float(y));
                 cols[2].push(CellValue::Float(z));
@@ -1636,14 +1636,14 @@ mod tests {
         {
             let n = 12000usize;
             let nf = 16usize;
-            let mut cols = vec![Vec::with_capacity(n); nf];
+            let mut cols: Vec<Vec<CellValue>> = (0..nf).map(|_| Vec::with_capacity(n)).collect();
             let mut targets = Vec::with_capacity(n);
             for i in 0..n {
                 let mut sum = 0.0f64;
-                for f in 0..nf {
+                for (f, col) in cols.iter_mut().enumerate() {
                     let h = ((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (f as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)) >> 40;
                     let v = (h % 1000) as f64 / 1000.0;
-                    cols[f].push(CellValue::Float(v));
+                    col.push(CellValue::Float(v));
                     sum += v * (1.0 / (f as f64 + 1.0));
                 }
                 targets.push(sum as f32);
@@ -1684,7 +1684,7 @@ mod tests {
 
         // Build both a 3-feature forest (100 trees) and CostModel (2x100 trees).
         let n = 12000usize;
-        let mut cols3 = vec![Vec::with_capacity(n); 3];
+        let mut cols3: Vec<Vec<CellValue>> = (0..3).map(|_| Vec::with_capacity(n)).collect();
         let mut targets3 = Vec::with_capacity(n);
         for i in 0..n {
             let x = ((i * 7919) % 10000) as f64 / 10000.0;
@@ -1693,7 +1693,7 @@ mod tests {
             cols3[0].push(CellValue::Float(x));
             cols3[1].push(CellValue::Float(y));
             cols3[2].push(CellValue::Float(z));
-            targets3.push((x * 3.0 + (y * 6.28).sin() + z * z * 2.0) as f32);
+            targets3.push((x * 3.0 + (y * std::f64::consts::TAU).sin() + z * z * 2.0) as f32);
         }
         let named3: Vec<(String, Vec<CellValue>)> = ["x", "y", "z"].iter().map(|s| s.to_string()).zip(cols3.clone()).collect();
         let fs3 = Arc::new(DatasetFeatureSpace::from_columns(&named3, FeatureType::Real).unwrap());
@@ -2069,7 +2069,7 @@ mod tests {
 
         // Case 1: 3-feature 100-tree forest (random) + pure ALU
         let n = 12000usize;
-        let mut cols3 = vec![Vec::with_capacity(n); 3];
+        let mut cols3: Vec<Vec<CellValue>> = (0..3).map(|_| Vec::with_capacity(n)).collect();
         let mut targets3 = Vec::with_capacity(n);
         for i in 0..n {
             let x = ((i * 7919) % 10000) as f64 / 10000.0;
@@ -2078,7 +2078,7 @@ mod tests {
             cols3[0].push(CellValue::Float(x));
             cols3[1].push(CellValue::Float(y));
             cols3[2].push(CellValue::Float(z));
-            targets3.push((x * 3.0 + (y * 6.28).sin() + z * z * 2.0) as f32);
+            targets3.push((x * 3.0 + (y * std::f64::consts::TAU).sin() + z * z * 2.0) as f32);
         }
         let named3: Vec<(String, Vec<CellValue>)> = ["x", "y", "z"].iter().map(|s| s.to_string()).zip(cols3.clone()).collect();
         let fs3 = Arc::new(DatasetFeatureSpace::from_columns(&named3, FeatureType::Real).unwrap());
@@ -2202,19 +2202,19 @@ mod tests {
         // C) Wide 16-feature (4 categorical + 12 real, 12K rows, 40 trees, depth 20, categorical subsets ON)
         let nw = 12000usize;
         let nf = 16usize;
-        let mut wcols = vec![Vec::with_capacity(nw); nf];
+        let mut wcols: Vec<Vec<CellValue>> = (0..nf).map(|_| Vec::with_capacity(nw)).collect();
         let mut wt = Vec::with_capacity(nw);
         for i in 0..nw {
             let mut sum = 0.0f64;
-            for f in 0..nf {
+            for (f, col) in wcols.iter_mut().enumerate() {
                 let h = ((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (f as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)) >> 40;
                 if f < 4 {
                     let cat = h % 32;
-                    wcols[f].push(CellValue::String(format!("c{cat}")));
+                    col.push(CellValue::String(format!("c{cat}")));
                     sum += if cat < 16 { 0.5 } else { -0.5 };
                 } else {
                     let v = (h % 1000) as f64 / 1000.0;
-                    wcols[f].push(CellValue::Float(v));
+                    col.push(CellValue::Float(v));
                     sum += v * (1.0 / (f as f64 + 1.0));
                 }
             }

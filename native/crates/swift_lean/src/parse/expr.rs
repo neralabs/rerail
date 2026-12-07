@@ -436,13 +436,13 @@ impl<'a> P<'a> {
             while self.kind_at(j) == T::Dot && self.kind_at(j + 1) == T::Name {
                 j += 2;
             }
-            if !matches!(self.word_at(j - 1), w::TYPE_T | w::PROTOCOL_T) {
-                if matches!(self.kind_at(j), T::RParen | T::Eof | T::Semi) {
-                    let u = self.open_field(K::UserType, f::NAME);
-                    self.ident_as(K::TypeIdentifier, f::NONE)?;
-                    self.close(u);
-                    return Ok(());
-                }
+            if !matches!(self.word_at(j - 1), w::TYPE_T | w::PROTOCOL_T)
+                && matches!(self.kind_at(j), T::RParen | T::Eof | T::Semi)
+            {
+                let u = self.open_field(K::UserType, f::NAME);
+                self.ident_as(K::TypeIdentifier, f::NONE)?;
+                self.close(u);
+                return Ok(());
             }
         }
         self.ty_f(f::TYPE)

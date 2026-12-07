@@ -1076,6 +1076,9 @@ impl<L: Layout> P<'_, L> {
                         st = 19;
                         continue 'run;
                     } else {
+                        if !self.pat_colon_neg_0(self.i, self.n) {
+                            return self.refuse();
+                        }
                         self.word_pass_as(w::COLON_MINUS_26)?;
                         self.pass_as(self.kind() == t::NUMBER)?;
                         st = 3;
@@ -2589,6 +2592,19 @@ impl<L: Layout> P<'_, L> {
             }
             j += 1;
         }
+    }
+
+    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens)]
+    fn pat_colon_neg_0(&self, j: usize, prev: usize) -> bool {
+        let mut j = j;
+        if self.word_at(j) != w::COLON_MINUS_26 {
+            return false;
+        }
+        j += 1;
+        if !(self.kind_at(j) == t::NUMBER && !self.bit_at(j, 12)) {
+            return false;
+        }
+        return true;
     }
 
     /// Past the token, to the next grammar token's record.

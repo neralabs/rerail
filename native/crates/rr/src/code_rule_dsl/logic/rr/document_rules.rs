@@ -295,7 +295,10 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
     }
     // A relation declared a setting (`setting`, `keyed`, `by_path`, decision 0710) is read beside every file, as a
     // `.keyed` relation is, not the cross part's alone.
-    let setting = |r: &str| quals.get(r).is_some_and(|w| crate::code_rule_dsl::logic::front::Setting::of(w.iter().map(String::as_str)).is_some());
+    let setting = |r: &str| {
+        let is_setting = |w: &BTreeSet<String>| crate::code_rule_dsl::logic::front::Setting::of(w.iter().map(String::as_str)).is_some();
+        own_quals.get(r).is_some_and(is_setting) || seeded.get(r).is_some_and(is_setting)
+    };
     let run = |r: &str| the_runs(r) && !derived.contains(r) && !setting(r);
     // A read of a document's rows in a file: a base relation's, or a per-file relation's that holds them.
     let doc_rows = |r: &str| (base().contains(r) && !derived.contains(r)) || (rows.contains(r) && !routed(r));
