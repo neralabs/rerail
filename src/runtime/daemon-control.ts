@@ -2027,6 +2027,7 @@ export interface DetachedLaunch {
   cwd: string | undefined;
   env: NodeJS.ProcessEnv;
   logFile: string;
+  /** On macOS and Linux, a channel on the daemon's stdin over which it says by when its TLS reads settle. */
   watchTls?: boolean;
 }
 

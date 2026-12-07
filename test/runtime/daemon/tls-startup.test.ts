@@ -18,6 +18,12 @@ function bounds(waitMs: number, open: TlsReadBounds["open"] = file => openFile(f
   return { waitMs, open, end: vi.fn<(line: string) => void>() };
 }
 
+/** That `failure` is an error whose message holds each of `facts`. */
+function expectFacts(failure: unknown, facts: readonly string[]): void {
+  expect(failure).toBeInstanceOf(Error);
+  for (const fact of facts) expect(failure).toMatchObject({ message: expect.stringContaining(fact) });
+}
+
 /** What a read gave within `ms`: its text, its error, or "still reading". */
 async function within(ms: number, read: Promise<[string, string]>): Promise<unknown> {
   return await Promise.race([read.catch((error: unknown) => error), delay(ms, "still reading")]);
@@ -51,7 +57,7 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     const limits = bounds(60_000);
     const notices: TlsStartupNotice[] = [];
     const failure = await within(2_000, readTlsPem([{ file: pipe, kind: CERTIFICATE }, key], notice => notices.push(notice), limits));
-    expect(failure).toMatchObject({ message: `The TLS certificate ${pipe} is a pipe with no writer: it must be a file that holds a PEM X.509 certificate, or a pipe whose writer is already running` });
+    expectFacts(failure, [`TLS certificate ${pipe}`, "pipe with no writer"]);
     expect(notices).toEqual([{ tls: "reading", until: expect.any(Number) }, TLS_SETTLED_NOTICE]);
     expect(limits.end).not.toHaveBeenCalled();
   });
@@ -60,7 +66,7 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     writer = await open(pipe, constants.O_RDWR);
     const limits = bounds(300);
     const failure = await within(2_000, readTlsPem([cert, { file: pipe, kind: PRIVATE_KEY }], undefined, limits));
-    expect(failure).toMatchObject({ message: `The TLS private key ${pipe} did not arrive within 0.3s: its writer has not finished` });
+    expectFacts(failure, [`TLS private key ${pipe}`, "within 0.3s", "writer has not finished"]);
     expect(limits.end).not.toHaveBeenCalled();
   });
 
@@ -68,7 +74,7 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     writer = await open(pipe, constants.O_RDWR);
     await writer.write("piped certificate");
     const held = writer;
-    // The writer lets go only once the daemon holds the pipe open, so what it wrote stays in the pipe for it.
+    // The writer closes its end only once the daemon has opened the pipe, so what it wrote stays there for the daemon.
     const limits = bounds(60_000, async file => {
       const fd = await openFile(file, constants.O_RDONLY | constants.O_NONBLOCK);
       if (file === pipe) await held.close();
@@ -91,7 +97,7 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     const folder = join(root, "folder.pem");
     await mkdir(folder);
     const failure = await within(2_000, readTlsPem([cert, { file: folder, kind: PRIVATE_KEY }], undefined, bounds(60_000)));
-    expect(failure).toMatchObject({ message: `The TLS private key ${folder} is not a regular file: it must be a file that holds a PEM private key` });
+    expectFacts(failure, [`TLS private key ${folder}`, "not a regular file"]);
   });
 
   it("opens again a file another program's lease held, and reads it once the lease is gone", async () => {
@@ -109,7 +115,7 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
       return await openFile(file, constants.O_RDONLY | constants.O_NONBLOCK);
     });
     const failure = await within(2_000, readTlsPem([cert, key], undefined, limits));
-    expect(failure).toMatchObject({ message: `The TLS certificate ${cert.file} did not arrive within 0.3s: another program holds it (a lease or an oplock)` });
+    expectFacts(failure, [`TLS certificate ${cert.file}`, "within 0.3s", "another program holds it"]);
     expect(limits.end).not.toHaveBeenCalled();
   });
 

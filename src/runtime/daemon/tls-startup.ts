@@ -197,7 +197,7 @@ async function openUnleased(input: TlsInput, reads: TlsReads): Promise<number> {
     try {
       return await reads.call(`opening ${input.file}`, () => reads.open(input.file));
     } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "EAGAIN")) throw error;
+      if (!wouldWait(error)) throw error;
     }
     await reads.pause(input);
   }
@@ -245,9 +245,14 @@ async function firstChunk(fd: number): Promise<Buffer | undefined> {
     const { bytesRead } = await readFd(fd, buffer, 0, buffer.length, null);
     return buffer.subarray(0, bytesRead);
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EAGAIN") return undefined;
+    if (wouldWait(error)) return undefined;
     throw error;
   }
+}
+
+/** Whether `error` is the system's EAGAIN: the call would have had to wait, and returned instead. */
+function wouldWait(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "EAGAIN";
 }
 
 /** `first`, then the rest of the pipe `fd` until its writer closes it; the socket owns and closes `fd`. */
