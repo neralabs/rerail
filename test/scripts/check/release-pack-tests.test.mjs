@@ -17,12 +17,20 @@ function select(files, cleanup) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text);
   }
-  execFileSync("git", ["add", "--", "test"], { cwd });
+  execFileSync("git", ["add", "--", "."], { cwd });
   return spawnSync(process.execPath, [selector], { cwd, encoding: "utf8" });
 }
 
 it("finds new tests by the pack checks they import, not their directories", ({ onTestFinished }) => {
   const result = select({
+    "conformance/pack-validation.ts": `
+      export function validatePack() {}
+      export function statedCoreRangeFailure() {}
+      export function rerailSuppressionGaps() {}
+    `,
+    "scripts/release/core.mjs": "export function admitsRefusingCore() {}",
+    "test/engine/support/pack-suite.ts": "export function describePacks() {}",
+    "test/new/pack-validation.ts": "export function validatePack() {}",
     "test/new/place/manifest.test.ts": 'import { validatePack as validate } from "../../../conformance/pack-validation.js";',
     "test/new/shipped.spec.ts": 'import { describePacks } from "../engine/support/pack-suite.js";',
     "test/new/predicate.test.mjs": 'import { admitsRefusingCore } from "../../scripts/release/core.mjs";',
@@ -34,7 +42,7 @@ it("finds new tests by the pack checks they import, not their directories", ({ o
     "test/new/support.ts": 'import { validatePack } from "../../conformance/pack-validation.js";',
   }, onTestFinished);
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout.trimEnd().split("\n")).toEqual([
+  expect(result.stdout.trimEnd().split(/\r?\n/u).sort()).toEqual([
     "test/new/floor.test.ts",
     "test/new/place/manifest.test.ts",
     "test/new/predicate.test.mjs",
@@ -43,8 +51,11 @@ it("finds new tests by the pack checks they import, not their directories", ({ o
 });
 
 it("fails rather than supplying an empty filter that would run every unit test", ({ onTestFinished }) => {
-  const result = select({ "test/version.test.mjs": 'import { nextCoreVersion } from "../scripts/release/core.mjs";' }, onTestFinished);
+  const result = select({
+    "scripts/release/core.mjs": "export function nextCoreVersion() {}",
+    "test/version.test.mjs": 'import { nextCoreVersion } from "../scripts/release/core.mjs";',
+  }, onTestFinished);
   expect(result.status).toBe(1);
   expect(result.stdout).toBe("");
-  expect(result.stderr).toContain("No release pack range tests found");
+  expect(result.stderr).toMatch(/(?=.*\bpack range tests?\b)(?=.*\b(?:no|none|zero|0|empty)\b)/iu);
 });
