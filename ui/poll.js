@@ -14,7 +14,7 @@
  * further pages the person loaded.
  */
 import { ACCESS_KEY, follow, get, madeButUnconfirmed, send } from "./api.js";
-import { data, ui, sinceFor, setScope, pagedList, panelRuleId, keepRestoredDates } from "./state.js";
+import { data, ui, activityWindow, sameActivityRange, sinceFor, setScope, pagedList, panelRuleId, keepRestoredDates } from "./state.js";
 import { toStoredRules } from "./derive.js";
 import { findingsOwner, historyRuleId } from "./history-model.js";
 import { promptText } from "./sessions-model.js";
@@ -337,20 +337,29 @@ export async function publishedPacksFor(scope) {
   if (inScope(scope)) data.publishedPacks = published;
 }
 
-async function loadActivity(since, target) {
+async function loadActivity({ since, range }, target) {
   const body = await fetchFresh(`/api/rules/activity?since=${since}${repositoryFilter()}`, target);
   if (body === undefined) return false;
   data[target] = body.rules;
   data[`${target}Sessions`] = body.sessions;
-  if (target === "activity") data.activitySince = body.since;
+  if (target === "activity") {
+    data.activityWindow = { range, since: body.since };
+    if (body.since === 0) {
+      data.activityAll = body.rules;
+      data.activityAllSessions = body.sessions;
+      refetch("activityAll"); // The all-time slot now holds a reply from a different request.
+    }
+  }
   return true;
 }
 
 /** Overview's Recent sessions: the range's newest few, and how many started in it. */
-async function loadRecentSessions(since) {
-  const body = await fetchFresh(`/api/sessions?since=${since}&limit=${RECENT_SESSIONS}${repositoryFilter()}`, "recentSessions");
+async function loadRecentSessions(window) {
+  // Different ranges can return the same body and tag. Read the new range in full so it can take ownership.
+  if (!sameActivityRange(data.recentSessions?.window, window)) refetch("recentSessions");
+  const body = await fetchFresh(`/api/sessions?since=${window.since}&limit=${RECENT_SESSIONS}${repositoryFilter()}`, "recentSessions");
   if (body === undefined) return false;
-  data.recentSessions = { rows: body.sessions, total: body.total };
+  data.recentSessions = { rows: body.sessions, total: body.total, window };
   return true;
 }
 
@@ -780,15 +789,15 @@ function pumpTitles() {
 const NEEDS = {
   rules: () => loadRules(),
   packs: () => loadPacks(),
-  activity: since => [loadActivity(since, "activity"), since === 0 ? false : loadActivity(0, "activityAll")],
-  recentSessions: since => loadRecentSessions(since),
-  findings: since => {
+  activity: window => [loadActivity(window, "activity"), window.since === 0 ? false : loadActivity({ since: 0 }, "activityAll")],
+  recentSessions: loadRecentSessions,
+  findings: ({ since }) => {
     const ruleId = historyRuleId();
     const only = ui.histAttribution === null ? "" : `&attribution=${encodeURIComponent(ui.histAttribution)}`;
     return ruleId === null ? [] : loadFirstPage("findings", "violations",
       `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}&limit=${FINDINGS_PAGE}${repositoryFilter()}`, findingsOwner(ruleId));
   },
-  ruleFindings: since => {
+  ruleFindings: ({ since }) => {
     const ruleId = panelRuleId();
     return ruleId === null ? [] : loadFirstPage("ruleFindings", "violations",
       `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}&limit=${RULE_FINDINGS_PAGE}${repositoryFilter()}`, ruleId);
@@ -807,42 +816,40 @@ export function setNeeds(needs) {
   pageNeeds = needs;
 }
 
-function neededJobs(since, health) {
+function neededJobs(window, health) {
   const jobs = [];
   for (const name of new Set(pageNeeds())) {
     const load = NEEDS[name];
     if (load === undefined) throw new Error(`No poll need is called "${name}"`);
-    if (name === "mergeAssist" || name === "mergeAssistCount") jobs.push(health.then(() => load(since)));
-    else jobs.push(...[load(since)].flat());
+    if (name === "mergeAssist" || name === "mergeAssistCount") jobs.push(health.then(() => load(window)));
+    else jobs.push(...[load(window)].flat());
   }
   return jobs;
 }
 
 /** The scoped repository's context (first, when its key is not known yet), then what the page needs. */
-async function scopedJobs(since, health) {
+async function scopedJobs(window, health) {
   const context = data.repository === null ? [await loadContext()] : [loadContext()];
-  return [...context, ...neededJobs(since, health)];
+  return [...context, ...neededJobs(window, health)];
 }
 
-async function poll() {
-  const since = sinceFor();
+async function poll(window) {
   const started = generation;
   try {
     // Every read is under the one `Promise.all` from the start: a context read that fails while the shared reads are
     // still out must not leave their failures unhandled.
     const health = loadHealth();
-    const scoped = ui.scope === null ? [] : scopedJobs(since, health).then(jobs => Promise.all(jobs));
+    const scoped = ui.scope === null ? [] : scopedJobs(window, health).then(jobs => Promise.all(jobs));
     const results = (await Promise.all([loadRepositories(), health, scoped])).flat();
     if (started !== generation) return;
-    pollAnswered(results, since);
+    pollAnswered(results);
   } catch (error) {
     if (started === generation) pollFailed(error);
   }
 }
 
 /** A poll's reads all answered: the page holds what the daemon had, and the pause is the pace again. */
-function pollAnswered(results, since) {
-  if (since === 0) { data.activityAll = data.activity; data.activityAllSessions = data.activitySessions; }
+function pollAnswered(results) {
   data.updatedAt = Date.now();
   data.disconnected = false;
   data.accessRequired = false;
@@ -881,8 +888,9 @@ export async function refresh() {
   const asked = Date.now();
   data.readingSince = asked;
   accessRead = storedAccess();
-  windowRead = sinceFor();
-  inFlight = poll();
+  const window = activityWindow();
+  windowRead = window.since;
+  inFlight = poll(window);
   try { await inFlight; } finally { inFlight = null; }
   afterRead(asked);
   if (queued) { queued = false; await refresh(); }
@@ -1197,7 +1205,7 @@ export function changeScope(scope) {
   ui.mergeScanning = false;
   Object.assign(data, {
     repository: null, checkout: null, rules: new Map(), attachedPacks: new Map(), activity: {}, activityAll: {},
-    activitySince: null, activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
+    activityWindow: null, activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
     sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, missing: false,
     mergeAssist: null, mergeAssistError: null, behindSince: 0,
   });

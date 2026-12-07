@@ -46,8 +46,8 @@ export const data = {
   /** id → activity for the last answered range, and for all time (`since=0`). */
   activity: {},
   activityAll: {},
-  /** The `since` of the answer in `activity` and `activitySessions`, or null before the first answer. */
-  activitySince: null,
+  /** The request window of `activity` and `activitySessions`, or null before the first answer. */
+  activityWindow: null,
   /** `{ started, withViolations }`: sessions in the range, and since install, from the activity answers. */
   activitySessions: null,
   activityAllSessions: null,
@@ -187,6 +187,16 @@ export function sinceFor(range = ui.range) {
   if (range === 0) return startOfDay();
   if (range >= ALL_TIME) return 0;
   return Math.floor((Date.now() - range * 86_400_000) / QUANTUM) * QUANTUM;
+}
+
+export function activityWindow() {
+  const range = ui.range;
+  return { range, since: sinceFor(range) };
+}
+
+/** A rolling range stays selected as it slides; Today starts a different day at midnight. */
+export function sameActivityRange(read, { range, since }) {
+  return read?.range === range && (range !== 0 || read.since === since);
 }
 
 const RANGE_LABEL = { 0: "today", 7: "in the last 7 days", 30: "in the last 30 days" };

@@ -310,8 +310,9 @@ function onHashChange() {
 function onPopState() {
   const scope = readScope(location.search);
   if (scope?.repository === ui.scope?.repository && scope?.checkout === ui.scope?.checkout) return;
+  appliedHash = location.hash;
   resetRepositoryView();
-  const route = parseRoute(location.hash);
+  const route = parseRoute(appliedHash);
   ui.view = route.view ?? "overview";
   ui.pack = route.pack ?? null;
   changeScope(scope);

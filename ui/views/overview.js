@@ -6,7 +6,7 @@
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
 import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME } from "../format.js";
 import { isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
-import { data, ui, ALL_TIME, activityAllOf, fires, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, sinceFor, stateHere, titleOf } from "../state.js";
+import { data, ui, ALL_TIME, activityAllOf, activityWindow, fires, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, sameActivityRange, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
 import { ensureTitle } from "../poll.js";
 import { invalidate } from "../shell.js";
@@ -25,7 +25,7 @@ const RECENT_SESSIONS = 5;
 /* ---------- what the page knows ---------- */
 
 /** The selected range and the since-install session count have both answered. */
-const activityReady = () => data.loaded && data.activitySince === sinceFor() && data.activityAllSessions !== null;
+const activityReady = () => data.loaded && sameActivityRange(data.activityWindow, activityWindow()) && data.activityAllSessions !== null;
 
 /** Rule packs added here with a rule, and the custom rules: the Rules on tile's line and its link. */
 function ruleSources() {
@@ -368,7 +368,7 @@ function renderLists(top, repo) {
   setText(page.topNote, `Rules ranked by violations logged, ${label}.`);
   syncChildren(page.topList, top, item => item.id, ruleRow, updateRuleRow);
 
-  const recent = data.recentSessions;
+  const recent = sameActivityRange(data.recentSessions?.window, activityWindow()) ? data.recentSessions : null;
   const rows = (recent?.rows ?? []).slice(0, RECENT_SESSIONS);
   rows.forEach(ensureTitle);
   page.recent.hidden = rows.length === 0;
