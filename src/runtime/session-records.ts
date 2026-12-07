@@ -399,12 +399,26 @@ export const RECORDS_GITIGNORE: FixedStore = listed({
 /**
  * The stores a session's writers and `rerail scrub` share. The `session-records` check keeps calls to the ledger
  * file writers in this module. TypeScript rejects fresh literals and spreads as stores: they lack `ListedStore`'s
- * protected mark.
+ * protected mark. A cast or `Object.assign` keeps that mark, so each writer also refuses a store this list does not
+ * hold (`assertListed`).
  */
 export const SESSION_RECORD_STORES: readonly RecordStore[] = [
   SESSION_LEDGER, WATERMARKS, HELD_STEERS, CURSOR_CLOUD_START, CODEX_PATCH_CALLS, CURSOR_TOOL_CALLS, CURSOR_TRANSCRIPT_MARK,
   CLAUDE_BACKGROUND_MARK, RECORDS_GITIGNORE,
 ];
+
+/** The stores of `SESSION_RECORD_STORES`, by identity: a copy of one is no member. */
+const LISTED_STORES: ReadonlySet<RecordStore> = new Set(SESSION_RECORD_STORES);
+
+/**
+ * Throws unless `store` is itself one of `SESSION_RECORD_STORES`, before anything is written: `rerail scrub` reads only
+ * the files of the listed stores, so a file written through any other store would never be scrubbed.
+ */
+function assertListed(store: RecordStore): void {
+  if (!LISTED_STORES.has(store)) {
+    throw new Error(`${store.noun} (${store.file}) is no store of SESSION_RECORD_STORES: rerail scrub would never read its files`);
+  }
+}
 
 /** Where the next line of a JSON-lines record file goes: after a newline its last line lacks, or over a write cut short. */
 export interface JsonlAppendState {
@@ -419,6 +433,7 @@ export interface JsonlAppendState {
  * fails with EPERM.
  */
 export async function appendRecordLine(store: LineStore, path: string, value: unknown, state: JsonlAppendState): Promise<void> {
+  assertListed(store);
   await makeLedgerFolder(dirname(path));
   if (state.truncateTo !== null) await truncateLedgerFile(path, state.truncateTo);
   const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
@@ -443,6 +458,7 @@ async function truncateLedgerFile(path: string, bytes: number): Promise<void> {
 
 /** Replaces the file at `path` with the store's disk form, syncing first if the store requires it. */
 export async function writeRecord(store: WholeStore, path: string, value: unknown): Promise<void> {
+  assertListed(store);
   const text = JSON.stringify(store.form(value));
   const directory = dirname(path);
   if (store.syncBeforeRename) {
@@ -455,6 +471,7 @@ export async function writeRecord(store: WholeStore, path: string, value: unknow
 
 /** Writes the file of `store` at `path` whole with the store's own text (`writeLedgerFile`). */
 export async function writeFixedRecord(store: FixedStore, path: string): Promise<void> {
+  assertListed(store);
   await writeLedgerFile(path, dirname(path), store.text, store.mode);
 }
 
