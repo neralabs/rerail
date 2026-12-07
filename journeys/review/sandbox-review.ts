@@ -10,7 +10,8 @@ import type { Redaction } from "./redact.js";
 
 type Redacted = Pick<Sandbox, "root" | "home" | "repo" | "rerailHome">;
 
-const spellings = (path: string): string[] => (existsSync(path) ? [...new Set([path, realpathSync(path)])] : [path]);
+/** `path` as given, resolved, and resolved by the system (a Windows 8.3 short name in full). */
+const spellings = (path: string): string[] => (existsSync(path) ? [...new Set([path, realpathSync(path), realpathSync.native(path)])] : [path]);
 
 export function sandboxRedaction(sandbox: Redacted): Redaction {
   const token = accessTokenOf(sandbox.rerailHome);

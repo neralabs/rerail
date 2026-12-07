@@ -150,7 +150,7 @@ function screenshotFigure(shot: Screenshot): string {
   const clamp = (value: number): number => Math.min(100, Math.max(0, value));
   const pins = shot.pins.map((pin, index) => `<span class="pin" style="left:${clamp((pin.x / shot.width) * 100).toFixed(2)}%;top:${clamp((pin.y / shot.height) * 100).toFixed(2)}%">${index + 1}</span>`).join("");
   const labels = shot.pins.length === 0 ? "" : `<ol class="pins">${shot.pins.map((pin) => `<li>${escapeHtml(pin.label)}</li>`).join("")}</ol>`;
-  return `<figure class="shot"><figcaption>Dashboard, ${shot.width}×${shot.height} viewport</figcaption><div class="frame"><img src="data:image/png;base64,${shot.png.replace(/[^A-Za-z0-9+/=]/gu, "")}" alt="The dashboard at this step"/>${pins}</div>${labels}</figure>`;
+  return `<figure class="shot"><figcaption>Dashboard, ${Number(shot.width)}×${Number(shot.height)} viewport</figcaption><div class="frame"><img src="data:image/png;base64,${shot.png.replace(/[^A-Za-z0-9+/=]/gu, "")}" alt="The dashboard at this step"/>${pins}</div>${labels}</figure>`;
 }
 
 /** What happened, said from the record and the verdict; the product's own text follows it on the card. */

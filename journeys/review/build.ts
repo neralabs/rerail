@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url";
 import { attentionLine, needsAttention } from "./compare.js";
 import { pageFile, platformName, renderIndex, renderJourney, reviewJourney, type JourneyReview, type RunInfo } from "./render.js";
 import { REVIEWED_JOURNEYS } from "./steps.js";
-import { REFERENCE_PLATFORM, type ReviewRecord } from "./types.js";
+import { REFERENCE_PLATFORM, type JourneySpec, type ReviewRecord } from "./types.js";
 
 /** The artifact the pages are uploaded as, which the summary names. */
 export const REVIEW_ARTIFACT = "journeys-review";
@@ -24,12 +24,16 @@ function isReviewRecord(value: unknown): value is ReviewRecord {
   return typeof record.journey === "string" && typeof record.platform === "string" && typeof record.core === "string" && Array.isArray(record.steps);
 }
 
-/** The review record in the file at `path`; none when it is not one. */
-function readRecord(path: string): ReviewRecord | undefined {
+/** A review record's file name, `<journey>.<platform>.json`. */
+const RECORD_FILE = new RegExp(`^(?:${REVIEWED_JOURNEYS.map((journey) => journey.id).join("|")})\\.[^.]+\\.json$`, "u");
+
+/** The review record in the file at `path`; none when it is not one, with a warning when it is named as one. */
+function readRecord(path: string, name: string): ReviewRecord | undefined {
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
     return isReviewRecord(parsed) ? parsed : undefined;
-  } catch {
+  } catch (error) {
+    if (RECORD_FILE.test(name)) console.warn(`journey review: ${path} is left out, as it does not read as JSON: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   }
 }
@@ -40,20 +44,33 @@ export function readRecords(folder: string): ReviewRecord[] {
   // No job uploaded anything (every one was cancelled): no records, and the pages say so.
   if (!existsSync(folder)) return records;
   for (const entry of readdirSync(folder, { withFileTypes: true, recursive: true })) {
-    const record = entry.isFile() && entry.name.endsWith(".json") ? readRecord(join(entry.parentPath, entry.name)) : undefined;
+    const record = entry.isFile() && entry.name.endsWith(".json") ? readRecord(join(entry.parentPath, entry.name), entry.name) : undefined;
     if (record !== undefined) records.push(record);
   }
   return records;
 }
 
-/** The run summary's lines: what needs attention on the reference platform, and where the pages are. */
-export function summaryLines(reviews: readonly JourneyReview[]): string[] {
+const counted = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
+
+/** The summary's head: the steps that need attention and the journeys with no reference data, or that all is within budget. */
+function headLine(steps: number, journeys: number): string {
+  const parts = [steps > 0 ? `${counted(steps, "step needs", "steps need")} attention` : "", journeys > 0 ? `${counted(journeys, "journey has", "journeys have")} no data` : ""];
+  return parts.filter((part) => part !== "").join(", ") || "every step within budget";
+}
+
+/**
+ * The run summary's lines: what needs attention on the reference platform, each reviewed journey with no data there
+ * (`missing` wrote no record at all: its set-up failed before its first step, or its job never ran), and where the
+ * pages are.
+ */
+export function summaryLines(reviews: readonly JourneyReview[], missing: readonly JourneySpec[] = []): string[] {
   const reference = reviews.filter((review) => review.primary.platform === REFERENCE_PLATFORM);
+  const where = platformName(REFERENCE_PLATFORM);
   if (reviews.length === 0) return [`Journey review: no review data in this run.`];
-  if (reference.length === 0) return [`Journey review: no ${platformName(REFERENCE_PLATFORM)} data, so nothing compared with the budgets · pages in the artifact ${REVIEW_ARTIFACT}`];
+  if (reference.length === 0) return [`Journey review: no ${where} data, so nothing compared with the budgets · pages in the artifact ${REVIEW_ARTIFACT}`];
   const attention = reference.flatMap((review) => review.verdicts.filter(needsAttention).map((verdict) => `- ${review.spec.id}, ${verdict.spec.title}: ${attentionLine(verdict)}`));
-  const head = attention.length === 0 ? "every step within budget" : `${attention.length} step${attention.length === 1 ? "" : "s"} need${attention.length === 1 ? "s" : ""} attention`;
-  return [`Journey review: ${head} on ${platformName(REFERENCE_PLATFORM)} · pages in the artifact ${REVIEW_ARTIFACT}`, ...attention];
+  const unmeasured = [...reviews.filter((review) => !reference.includes(review)).map((review) => review.spec), ...missing].map((spec) => `- ${spec.id}: no ${where} data`);
+  return [`Journey review: ${headLine(attention.length, unmeasured.length)} on ${where} · pages in the artifact ${REVIEW_ARTIFACT}`, ...attention, ...unmeasured];
 }
 
 /** Writes `index.html` and a page per reviewed journey with records into `out`, and answers the summary's lines. */
@@ -69,7 +86,7 @@ export function buildReview(records: readonly ReviewRecord[], out: string, run: 
   }
   const missing = REVIEWED_JOURNEYS.filter((spec) => !reviews.some((review) => review.spec === spec));
   writeFileSync(join(out, "index.html"), renderIndex(reviews, missing, run));
-  return summaryLines(reviews);
+  return summaryLines(reviews, missing);
 }
 
 function argument(args: readonly string[], name: string): string | undefined {

@@ -141,6 +141,13 @@ describe("redaction", () => {
     const out = redactText("C:\\Users\\a\\sandbox\\repo and C:/Users/a/sandbox/repo", { secrets: [], paths: [{ path: "C:\\Users\\a\\sandbox\\repo", as: "<repo>" }] });
     expect(out).toBe("<repo> and <repo>");
   });
+
+  it("replaces a Windows path in a hook's JSON answer, with its backslashes doubled, whatever its case", () => {
+    const answer = JSON.stringify({ hookSpecificOutput: { additionalContext: "Rerail found 1 problem in D:\\a\\_temp\\Sandbox\\repo\\src\\a.ts" } });
+    const out = redactText(`${answer} d:\\A\\_TEMP\\sandbox\\repo`, { secrets: [], paths: [{ path: "D:\\a\\_temp\\sandbox\\repo", as: "<repo>" }] });
+    expect(out).toBe(`${JSON.stringify({ hookSpecificOutput: { additionalContext: "Rerail found 1 problem in <repo>\\src\\a.ts" } })} <repo>`);
+    expect(out).not.toMatch(/_temp/iu);
+  });
 });
 
 describe("the review page", () => {
@@ -171,6 +178,8 @@ describe("the review page", () => {
     expect(html).not.toMatch(/(?:src|href)="(?:https?:)?\/\//u);
     expect(html).toContain('class="band-good"');
     expect(html).toContain('class="band-bad"');
+    const odd = { png: "", width: '<img src="https://x">' as unknown as number, height: 720, pins: [] };
+    expect(renderJourney(reviewJourney(JOURNEY, [record([ran({ id: "a", screenshot: odd })])]), RUN)).toContain("Dashboard, NaN×720 viewport");
   });
 
   it("puts each pin at its point as a share of the image, inside the frame", () => {
@@ -199,18 +208,32 @@ describe("building the review", () => {
     const fresh = reviewedJourney("fresh-install")!;
     const steps: StepRecord[] = [ran({ id: "install", responseMs: 40_000 }), ran({ id: "scan", responseMs: 17_000 }), { id: "first-edit", interactions: 1, responseMs: 150, steer: "none", passed: false, failure: "the session is steered" }];
     writeFileSync(join(input, "journeys-results-scripted-linux", "review", "fresh-install.linux-x64.json"), JSON.stringify(record(steps)));
+    // noisy-rule ran only on macOS; feedback's Linux record was cut short by a job killed mid-write.
+    mkdirSync(join(input, "journeys-results-scripted-macos", "review"), { recursive: true });
+    writeFileSync(join(input, "journeys-results-scripted-macos", "review", "noisy-rule.darwin-arm64.json"), JSON.stringify({ journey: "noisy-rule", platform: "darwin-arm64", core: "0.2.4", steps: [ran({ id: "steered" })] }));
+    writeFileSync(join(input, "journeys-results-scripted-linux", "review", "feedback.linux-x64.json"), '{"journey": "feedback", "pla');
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const records = readRecords(input);
-    expect(records).toHaveLength(1);
+    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([expect.stringMatching(/feedback\.linux-x64\.json is left out, as it does not read as JSON/u)]);
+    warned.mockRestore();
+    expect(records.map((each) => each.journey).sort()).toEqual(["fresh-install", "noisy-rule"]);
     expect(readRecords(join(input, "no-job-uploaded"))).toEqual([]);
 
     const out = join(scratch(), "pages");
     const lines = buildReview(records, out, RUN);
-    expect(readdirSync(out).sort()).toEqual(["fresh-install.html", "index.html"]);
+    expect(readdirSync(out).sort()).toEqual(["fresh-install.html", "index.html", "noisy-rule.html"]);
+    // A journey with no Linux record is listed, so the head line never reads clean without it.
     expect(lines).toEqual([
-      "Journey review: 2 steps need attention on Linux x64 · pages in the artifact journeys-review",
+      "Journey review: 2 steps need attention, 3 journeys have no data on Linux x64 · pages in the artifact journeys-review",
       `- fresh-install, ${fresh.steps.find((step) => step.id === "scan")!.title}: 17 s (acceptable 10 s)`,
       `- fresh-install, ${fresh.steps.find((step) => step.id === "first-edit")!.title}: failed: the session is steered; no steer`,
+      "- noisy-rule: no Linux x64 data",
+      "- rule-creation: no Linux x64 data",
+      "- feedback: no Linux x64 data",
     ]);
+    const clean = reviewJourney(fresh, [record([ran({ id: "install", responseMs: 40_000 })])]);
+    expect(summaryLines([clean])[0]).toBe("Journey review: every step within budget on Linux x64 · pages in the artifact journeys-review");
+    expect(summaryLines([clean], [reviewedJourney("feedback")!])[0]).toBe("Journey review: 1 journey has no data on Linux x64 · pages in the artifact journeys-review");
     const index = readFileSync(join(out, "index.html"), "utf8");
     expect(index).toContain('href="fresh-install.html"');
     expect(index).toContain("No review data from this run for:");
@@ -310,6 +333,26 @@ describe("the recorder", () => {
     expect(written.steps[0]).toMatchObject({ id: "steered", interactions: 1, responseMs: 35, steer: "late" });
     expect(written.steps[1]).toMatchObject({ id: "turn-off", interactions: 1, passed: true });
     expect(written.steps[2]).toMatchObject({ id: "open-sheet", interactions: 1, responseMs: 1_250 });
+  });
+
+  it("keeps the time of an action that throws", async () => {
+    const dir = scratch();
+    const review = journeyReview("noisy-rule", { core: () => "0.2.4", redaction, dir, platform: "linux-x64" });
+    await expect(review.step("turn-off", (step) => step.click(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      throw new Error("the switch never flipped");
+    }))).rejects.toThrow("never flipped");
+    const runs: Array<{ event: string; startedAt: number; endedAt: number }> = [];
+    await expect(review.step("steered", (step) => step.agentCall({ hookRuns: () => runs }, async () => {
+      runs.push({ event: "PreToolUse", startedAt: 0, endedAt: 70 });
+      throw new Error("the hook failed");
+    }))).rejects.toThrow("the hook failed");
+    const written = JSON.parse(readFileSync(join(dir, "noisy-rule.linux-x64.json"), "utf8")) as ReviewRecord;
+    expect(written.steps[0]).toMatchObject({ id: "turn-off", interactions: 1, passed: false, failure: "the switch never flipped" });
+    expect(written.steps[0]!.responseMs).toBeGreaterThanOrEqual(25);
+    expect(written.steps[1]).toMatchObject({ id: "steered", interactions: 1, responseMs: 70, passed: false });
+    // The file is written whole and renamed into place: nothing half-written is left beside it.
+    expect(readdirSync(dir)).toEqual(["noisy-rule.linux-x64.json"]);
   });
 
   it("never fails a step or hides its error when a redaction, a screenshot or the write fails", async () => {

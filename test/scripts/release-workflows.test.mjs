@@ -411,6 +411,8 @@ describe("journeys.yml", () => {
     expect(build.run).toContain('--summary "$GITHUB_STEP_SUMMARY"');
     expect(build.env.JOURNEYS_COMMIT).toBe("${{ needs.plan.outputs.commit }}");
     expect(build["continue-on-error"]).toBe(true);
+    expect(build.if).toBe("${{ !cancelled() }}");
+    expect(summary.steps.find((step) => step.name === "Upload the journey review").if).toBe("${{ !cancelled() }}");
     expect(summary.steps.find((step) => step.name === "Upload the journey review").with).toMatchObject({ name: "journeys-review", path: "${{ runner.temp }}/journeys-review/" });
     const run = scripted.steps.find((step) => step.name === "Run the scripted journeys");
     expect(run.env.RERAIL_JOURNEY_REVIEW_DIR).toBe("${{ runner.temp }}/journeys/review");

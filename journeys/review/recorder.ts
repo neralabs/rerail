@@ -11,7 +11,7 @@
  * Recording never fails a journey or hides why it failed: a screenshot, a redaction or a write that throws is only
  * warned about, and what could not be redacted is left out.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { redactText, type Redaction } from "./redact.js";
@@ -118,10 +118,14 @@ async function shoot(page: Page, pins: Array<{ locator: Locator; label: string }
   return { png: png.toString("base64"), width: viewport.width, height: viewport.height, pins: placed };
 }
 
-async function timed<T>(action: () => Promise<T>): Promise<{ value: T; ms: number }> {
+/** Runs `action`, and hands its time to `took` whether it resolves or throws: a failed action's time matters most. */
+async function timed<T>(action: () => Promise<T>, took: (ms: number) => void): Promise<T> {
   const started = performance.now();
-  const value = await action();
-  return { value, ms: performance.now() - started };
+  try {
+    return await action();
+  } finally {
+    took(performance.now() - started);
+  }
 }
 
 /** Records the steps of the reviewed journey `journeyId` (`steps.ts`); throws when `steps.ts` has no such journey. */
@@ -147,7 +151,10 @@ export function journeyReview(journeyId: string, options: ReviewOptions): Journe
     try {
       record.core = options.core();
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, `${record.journey}.${record.platform}.json`), `${JSON.stringify(record, null, 2)}\n`);
+      // Written beside it and renamed into place, so a job killed mid-write leaves the last whole file.
+      const file = join(dir, `${record.journey}.${record.platform}.json`);
+      writeFileSync(`${file}.partial`, `${JSON.stringify(record, null, 2)}\n`);
+      renameSync(`${file}.partial`, file);
     } catch (error) {
       warn("the data", error);
     }
@@ -167,38 +174,40 @@ export function journeyReview(journeyId: string, options: ReviewOptions): Journe
       const context: StepContext = {
         typed: async (action) => {
           step.interactions++;
-          const { value, ms } = await timed(action);
-          addTime(ms);
-          return value;
+          return await timed(action, addTime);
         },
         agentCall: async (session, call) => {
           step.interactions++;
           const from = session.hookRuns().length;
-          const turn = await call();
-          addTime(hookTime(session, from, (event) => TOOL_CALL_EVENT.test(event)));
-          step.steer = turn.steeredAtResult ? "at-result" : turn.steers.length > 0 ? "late" : "none";
-          showed(turn.output);
-          return turn;
+          try {
+            const turn = await call();
+            step.steer = turn.steeredAtResult ? "at-result" : turn.steers.length > 0 ? "late" : "none";
+            showed(turn.output);
+            return turn;
+          } finally {
+            addTime(hookTime(session, from, (event) => TOOL_CALL_EVENT.test(event)));
+          }
         },
         sessionEvent: async (session, send) => {
           const from = session.hookRuns().length;
-          const said = await send();
-          addTime(hookTime(session, from));
-          showed(said);
-          return said;
+          try {
+            const said = await send();
+            showed(said);
+            return said;
+          } finally {
+            addTime(hookTime(session, from));
+          }
         },
         steer: (arrival) => {
           step.steer = arrival;
         },
         click: async (action, ready) => {
           step.interactions++;
-          const { value, ms } = await timed(async () => {
+          return await timed(async () => {
             const done = await action();
             await ready?.();
             return done;
-          });
-          addTime(ms);
-          return value;
+          }, addTime);
         },
         acted: (ms) => {
           step.interactions++;

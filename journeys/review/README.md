@@ -36,10 +36,13 @@ within optimal. +2 only from a person.
 ## Informational only
 
 Nothing here fails a job or touches the pass that gates promotion. A screenshot, redaction or write that fails is only
-warned about, never failing the step or hiding why it failed, and the `summary` job's build continues on error. A set-up
-that fails is recorded on the step it failed in. Response times move with the runner's load, so they
+warned about, never failing the step or hiding why it failed, and the `summary` job's build runs even after an earlier
+step failed and continues on error. In fresh-install, whose set-up is a reviewed step, a set-up that fails is recorded
+on the step it failed in. The other three journeys' set-up is not one of their steps, so when it fails the journey has
+no data, and the run summary says so. Response times move with the runner's load, so they
 are compared with the budgets on Linux x64 only (`REFERENCE_PLATFORM`); the other platforms' times show beside them.
-Interactions and steers are compared everywhere. The run summary lists each step that needs attention on Linux x64.
+Interactions and steers are compared everywhere. The run summary lists each step that needs attention on Linux x64, and
+each reviewed journey with no Linux x64 data, so it never reads clean without it.
 
 ## Adding a step, or a journey
 
