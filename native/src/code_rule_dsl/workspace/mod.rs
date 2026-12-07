@@ -432,6 +432,10 @@ pub struct WorkspaceState {
     /// configurations and server graphs: `ingest::ProjectState`).
     pub project: Box<dyn ingest::ProjectState>,
     pub dirty_files: BTreeSet<String>,
+    /// The paths deferred requests that carry them (`Request::carry_replaced`) replaced since the
+    /// last request that did not defer: that request replaces them too, so its delta reports their
+    /// global findings, which the deferred requests left out.
+    pub carried_replaced: BTreeSet<String>,
     pub grammars: BTreeMap<String, Arc<tape::Grammar>>,
     pub storage: Option<StorageContext>,
     /// Removed paths whose overlay rows a busy store kept (`ingest::apply_request`): the next

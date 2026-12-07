@@ -824,11 +824,11 @@ fn binary_workspace_request_matches_json_and_rejects_malformed_lengths() {
         };
         let mut result: Value = serde_json::from_str(&task.compute().unwrap()).unwrap();
         workspace.close();
-        // Timings differ from run to run; everything else is the result.
+        // Timings, under `profile` only where profiling is on; the metrics' counts stay compared.
         result["evaluation"]
             .as_object_mut()
             .unwrap()
-            .remove("metrics");
+            .remove("profile");
         result
     };
     let from_buffer = apply(String::new(), Some(buffer.clone()));
@@ -1570,6 +1570,7 @@ fn apply(state: &mut WorkspaceState, files: &[(&str, &str, &str)], removed: &[&s
             removed: removed.iter().map(|path| (*path).to_owned()).collect(),
             defer_global: false,
             quiet: false,
+            carry_replaced: false,
         },
     )
     .unwrap();

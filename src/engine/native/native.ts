@@ -301,6 +301,8 @@ export interface NativePackageFactsReader {
 /**
  * A workspace request. A file without a `package` that the engine reads manifests for gets the nearest `package.json`
  * among the workspace's files (a `{ path: ".../package.json", language: "json", source }` entry, sent in any request).
+ * `carryReplaced`, with `deferGlobal`, has the engine report this request's paths, global findings included, in the
+ * answer of the next request that does not defer.
  */
 export function encodeCodeRuleWorkspaceRequest(request: {
   revision: number;
@@ -308,6 +310,7 @@ export function encodeCodeRuleWorkspaceRequest(request: {
   removed: readonly string[];
   deferGlobal?: boolean;
   quiet?: boolean;
+  carryReplaced?: boolean;
 }): Buffer {
   // Each source is encoded once, straight into the request: no per-source Buffer, no concatenation.
   const sourceBytes = request.files.map((file) => Buffer.byteLength(file.source, "utf8"));
@@ -324,6 +327,7 @@ export function encodeCodeRuleWorkspaceRequest(request: {
       removed: request.removed,
       deferGlobal: request.deferGlobal ?? false,
       quiet: request.quiet ?? false,
+      carryReplaced: request.carryReplaced ?? false,
     }),
     "utf8",
   );
