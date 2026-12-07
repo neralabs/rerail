@@ -46,7 +46,7 @@ pub unsafe fn wave_map_scan_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i18519f4d33b2376c(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
+			i7d9293e575adddea(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
 		}
 	}
 }

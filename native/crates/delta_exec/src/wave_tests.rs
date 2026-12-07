@@ -131,6 +131,7 @@ fn single_file_aggregates_group_each_documents_rows() {
     let past10 = |c: &[(i64, i64)]| c.iter().filter(|k| k.0 > 10).count() as i64;
     assert!(kids.values().any(|c| past10(c) == 0) && kids.values().any(|c| past10(c) > 0), "an empty group and a full one: {kids:?}");
     assert_eq!(got[rel("k_step")], per(&|d, p, c| c.iter().map(|&(n, x)| vec![d, p, n, x, c.iter().filter(|k| k.1 < x).count() as i64, past10(c)]).collect()), "rank, and a count with empty groups (0)");
+    assert_eq!(got[rel("k_arg")], per(&|d, p, c| c.iter().map(|&(n, x)| vec![d, p, n, x, c.iter().filter(|k| k.1 < x).map(|k| k.1).sum(), 0]).collect()), "a sum over a context's range (0 below the first)");
 }
 
 /// `SINGLE_AGGS` as the file grain's reader (S4d), over a document on disk edited (a clause's children changed, one
@@ -1027,6 +1028,167 @@ fn a_contexts_stages_give_its_rules_rows() {
     stages_give(&mut bench, &mut stages, &wires, &[pair()], &chain, &|live| {
         live[0].iter().map(|x| vec![x[0], x[1], live[0].iter().filter(|y| y[0] == x[0] && y[1] < x[1]).count() as i64]).collect()
     });
+}
+
+/// Rank `a` of rule item `item`'s form set in the chain block (R14, S5: `AR_FORM`): the rank's, or the range's.
+fn rank_form(dir: &crate::dir::Directory, ch: &Chains, item: usize, a: usize, rank: bool) {
+    use rerail_delta_twins::chains::{AR_FORM, AR_RANK, FORM_RANK, agg_word, set_agg_word};
+    let b = dir.block(ch.block).expect("the chain block");
+    let mut w = rerail_blocks::region::pin_block(&b, "the chain block", true).expect("a write pin");
+    let bytes = w.bytes_mut().expect("a write pin");
+    assert_ne!(agg_word(bytes, item, a, AR_RANK), 0, "a rank");
+    set_agg_word(bytes, item, a, AR_FORM, if rank { FORM_RANK } else { 0 });
+}
+
+/// A rank's bodies' stage over a body of three columns (R14, S5): `e` and the context `C` in, `G(x, j, n)` out.
+struct RankBodies3;
+
+impl crate::contract::PortSet for RankBodies3 {
+    const INS: usize = 2;
+    const GLOBALS: usize = 0;
+    const OUTS: usize = 1;
+
+    fn ports() -> crate::contract::Ports {
+        use crate::contract::{Port, Ports};
+        Ports { ins: vec![Port { name: "e", shape: cols(3) }, Port { name: "C0.0", shape: pair() }], globals: Vec::new(), outs: vec![Port { name: "G0.0", shape: cols(3) }] }
+    }
+}
+
+/// S5's check of a rank's forms: rule `src`'s bodies' stage (a rank `count : { b(x, i), i op j }`, its context `C(x,
+/// j)`; with `wide`, its body `e(x, i, _)`, each of whose rows counts) over chains of edits of its body's relation and of
+/// `C`, in the rank's form and the range's. Its cold rows are each `C` row's count of the body's rows of its `x` whose
+/// `i` holds `cmp(i, j)`, where it is not 0; every law kept (a delta's terms are the range form's in both, a cold run
+/// the form's). Groups with ties, empty groups and groups of one key come of the small domain.
+fn ranks_keep_the_laws(src: &str, cmp: fn(i64, i64) -> bool, wide: bool) {
+    let mut fx = Fx::new();
+    let ch = lowered(&mut fx, &[("rank.rerail", src)]);
+    assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "a cross-file rule");
+    let (body, c, g) = (fx.s(if wide { "e" } else { "b" }) as u32, rerail_delta_twins::chains::agg_rel(0, 0, rerail_delta_twins::chains::AGG_C), rerail_delta_twins::chains::agg_rel(0, 0, rerail_delta_twins::chains::AGG_G));
+    let select = Select { stratum: None, part: rerail_delta_twins::chains::PART_BODY };
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    // A body row `(x, v)` of the chain, wide: `(x, v % 3, v / 3)` (a bijection: each edit stays one).
+    let widen = |r: &[i64]| if wide { vec![r[0], r[1] % 3, r[1] / 3] } else { r.to_vec() };
+    let want = |live: &[BTreeSet<Vec<i64>>]| {
+        let rows: BTreeSet<Vec<i64>> = live[1].iter().filter_map(|cr| {
+            let n = live[0].iter().filter(|b| b[0] == cr[0] && cmp(b[1], cr[1])).count() as i64;
+            (n != 0).then(|| vec![cr[0], cr[1], n])
+        }).collect();
+        vec![rows]
+    };
+    for rank in [true, false] {
+        rank_form(&bench.dir, &ch, 0, 0, rank);
+        for seed in 0..4 {
+            let pairs = fact_chain(seed, 2, 12);
+            let chain: crate::contract::Chain = pairs.iter().map(|step| vec![step[0].iter().map(|(r, d)| (widen(r), *d)).collect(), step[1].clone()]).collect();
+            let shapes = [if wide { cols(3) } else { pair() }, pair()];
+            let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &shapes, &chain).unwrap();
+            let globals = vec![Vec::new(); heads.len()];
+            let chains = Chains { block: ch.block, answer: ch.answer, patterns: ch.patterns.clone(), kform: ch.kform, atoms: ch.atoms, memo: ch.memo };
+            let laws = if wide {
+                let op: Cross<RankBodies3> = Cross { chains, ins: vec![body, c], outs: vec![g], docs: None, counts: vec![None], select, ports: core::marker::PhantomData };
+                cold_rows_are(&op, &mut bench, &ins, &heads, &chain, want);
+                crate::contract::harness_on(&op, &mut bench, &mut ins, &heads, &globals, 2, None)
+            } else {
+                let op: Cross<CtxBodies> = Cross { chains, ins: vec![body, c], outs: vec![g], docs: None, counts: vec![None], select, ports: core::marker::PhantomData };
+                cold_rows_are(&op, &mut bench, &ins, &heads, &chain, want);
+                crate::contract::harness_on(&op, &mut bench, &mut ins, &heads, &globals, 2, None)
+            };
+            if let Err(b) = laws {
+                panic!("{src}, rank form {rank}, seed {seed}: {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_ranks_forms_give_its_counts_below_and_above() {
+    ranks_keep_the_laws("r(x, j, n) :- b(x, j), n = count : { b(x, i), i < j }.\n", |i, j| i < j, false);
+    ranks_keep_the_laws("r(x, j, n) :- b(x, j), n = count : { b(x, i), i >= j }.\n", |i, j| i >= j, false);
+}
+
+#[test]
+fn a_ranks_forms_give_its_counts_with_its_comparison_either_way() {
+    ranks_keep_the_laws("r(x, j, n) :- b(x, j), n = count : { b(x, i), j > i }.\n", |i, j| j > i, false);
+    ranks_keep_the_laws("r(x, j, n) :- b(x, j), n = count : { b(x, i), j <= i }.\n", |i, j| j <= i, false);
+    ranks_keep_the_laws("r(x, j, n) :- b(x, j), n = count : { b(x, i), i <= j }.\n", |i, j| i <= j, false);
+    ranks_keep_the_laws("r(x, j, n) :- b(x, j), n = count : { b(x, i), i > j }.\n", |i, j| i > j, false);
+}
+
+/// S5: a body with a `_` (`e(x, i, _)`): each of its rows counts, its rank chain's `K` a column of the `_`'s.
+#[test]
+fn a_ranks_body_with_a_wildcard_counts_each_row() {
+    ranks_keep_the_laws("r(x, j, n) :- b(x, j), n = count : { e(x, i, _), i < j }.\n", |i, j| i < j, true);
+}
+
+/// C8's named case for S5: a rank's bodies' cold run over one group of `g` keys (`b(0, 0..g)`, its context the same
+/// keys), at `g` and `2g`. The range form walks each key's range (its rows read about g²/2, four times at twice the
+/// keys); the rank form reads each body row and each context row once (twice), each count two binary searches.
+#[test]
+fn a_ranks_cold_run_grows_as_its_keys_in_the_rank_form() {
+    let mut fx = Fx::new();
+    let ch = lowered(&mut fx, &[("rank.rerail", "r(x, j, n) :- b(x, j), n = count : { b(x, i), i < j }.\n")]);
+    let (b, c, g) = (fx.s("b") as u32, rerail_delta_twins::chains::agg_rel(0, 0, rerail_delta_twins::chains::AGG_C), rerail_delta_twins::chains::agg_rel(0, 0, rerail_delta_twins::chains::AGG_G));
+    let select = Select { stratum: None, part: rerail_delta_twins::chains::PART_BODY };
+    let gshape = cols(3).encode().unwrap();
+    let read = |fx: &mut Fx, keys: i64, rank: bool| {
+        rank_form(&fx.dir, &ch, 0, 0, rank);
+        let rows: Vec<(Vec<i64>, i32)> = (0..keys).map(|k| (vec![0, k], 1)).collect();
+        let mut traces = [Trace::new(&pair()).unwrap(), Trace::new(&pair()).unwrap()];
+        let heads: Vec<BlockId> = traces.iter_mut().map(|t| push_layer(&fx.ops, &mut fx.dir, t, &rows).unwrap()).collect();
+        let binds = [
+            Bind { sym: b, arity: 2, before: None, after: Some(heads[0]), out: None, docs: None, counts: None },
+            Bind { sym: c, arity: 2, before: None, after: Some(heads[1]), out: None, docs: None, counts: None },
+            Bind { sym: g, arity: 3, before: None, after: None, out: Some(0), docs: None, counts: None },
+        ];
+        let runs = crate::trace::open_runs(&mut fx.dir, &gshape, keys as usize);
+        let work = cross_file(&fx.ops, &mut fx.dir, &ch, &binds, &[gshape], &[runs], select, true, None).unwrap();
+        fx.dir.release(runs);
+        for mut t in traces {
+            t.clear(&mut fx.dir);
+        }
+        work.rows_read
+    };
+    let (rank, range) = ([read(&mut fx, 40, true), read(&mut fx, 80, true)], [read(&mut fx, 40, false), read(&mut fx, 80, false)]);
+    eprintln!("rows read at 40 keys and 80: the rank form {rank:?}, the range form {range:?}");
+    assert!(range[1] >= 7 * range[0] / 2, "the range form's rows read grow as the keys' square: {range:?}");
+    assert!(rank[1] <= 2 * rank[0] + 4, "the rank form's grow as the keys: {rank:?}");
+    assert!(rank[1] < range[1] / 10, "at 80 keys, the rank form reads a tenth of the range form's: {rank:?} {range:?}");
+}
+
+/// S5's choice: `plan_order` prices a rank's cold run in its two forms over its inputs (`b` and the context `C`, each
+/// `groups` groups of `keys` keys) and writes the cheaper (`AR_FORM`): the rank form over one group of 200 keys (the
+/// range form's walks about 200²/2 rows, the rank form's 200 bindings and 200 binary searches), the range form over 200
+/// groups of one key (a probe and a row each, against the rank form's fold and searches).
+#[test]
+fn the_planner_takes_a_ranks_form_by_its_groups() {
+    use rerail_delta_twins::chains::{AGG_C, AR_FORM, CH_AGGS_AT, FORM_RANK, ME_BINDS, ME_PRICE, ME_ROWS, MEMO_AT, MEMO_ENTRY, agg_rel, agg_word, list};
+    let form = |groups: i64, keys: i64| -> u32 {
+        let mut fx = Fx::new();
+        let ch = lowered(&mut fx, &[("rank.rerail", "r(x, j, n) :- b(x, j), n = count : { b(x, i), i < j }.\n")]);
+        let rows: Vec<(Vec<i64>, i32)> = (0..groups).flat_map(|g| (0..keys).map(move |k| (vec![g, k], 1))).collect();
+        let mut traces = [Trace::new(&pair()).unwrap(), Trace::new(&pair()).unwrap()];
+        let heads: Vec<BlockId> = traces.iter_mut().map(|t| push_layer(&fx.ops, &mut fx.dir, t, &rows).unwrap()).collect();
+        let binds = [
+            Bind { sym: fx.s("b") as u32, arity: 2, before: None, after: Some(heads[0]), out: None, docs: None, counts: None },
+            Bind { sym: agg_rel(0, 0, AGG_C), arity: 2, before: None, after: Some(heads[1]), out: None, docs: None, counts: None },
+        ];
+        let rels = crate::wave::rels_block(&mut fx.dir, &binds, &[], Select { stratum: None, part: rerail_delta_twins::chains::PART_BODY }).unwrap();
+        crate::chains::plan_order(&fx.ops, &mut fx.dir, &ch, rels, 0, false).unwrap();
+        let l = fx.dir.read("the chains and memo", &[ch.block, ch.memo]).unwrap();
+        let (b, memo) = (l.block(0), l.block(1));
+        let lines: Vec<String> = list(b, CH_AGGS_AT)
+            .map(|x| {
+                let e = MEMO_AT + MEMO_ENTRY * x as usize;
+                let w = |at: usize| rerail_blocks::gens::word::<u64>(memo, e + at);
+                format!("{x}: price {} binds {} rows₀ {}", w(ME_PRICE), w(ME_BINDS), rerail_blocks::gens::word::<u32>(memo, e + ME_ROWS))
+            })
+            .collect();
+        let f = agg_word(b, 0, 0, AR_FORM);
+        eprintln!("{groups} groups of {keys} keys: form {f}; {lines:?}");
+        f
+    };
+    assert_eq!(form(1, 200), FORM_RANK, "one group of 200 keys: the rank form");
+    assert_eq!(form(200, 1), 0, "200 groups of one key: the range form");
 }
 
 /// Every `min` or `max` aggregate's window room (`cap₀`) in the chain block set to `cap0` (R14, S4c's tests: a room of

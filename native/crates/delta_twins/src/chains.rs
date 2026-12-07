@@ -211,8 +211,10 @@ pub const ITEM_RECORD: usize = 20;
 /// binds (its relation `C`'s columns, a bit a variable) and which its body only tests (a bit a variable; none: no
 /// context); its context's steps (a bit a key `k` of its rule's: a step `(k, -1)`, two words); its context's chains
 /// and its body's; a `min` or `max`'s window's first room (`cap₀`: S4c, the most extreme values a group's window holds
-/// before its first rederive); then its shared variables' names, `MAX_ARITY` of them, in the order its body first reads
-/// them.
+/// before its first rederive); its rank's word (`AR_RANK`, S5: 0, none) and the form its cold run takes (`AR_FORM`,
+/// S5: `FORM_RANK`, or 0, the range's; a rank's starts at the rank's, which a single-file rule's keeps, and the planner
+/// prices the two for a cross-file rule's); then its shared variables' names, `MAX_ARITY` of them, in the order its body
+/// first reads them, and a rank's key variable `i` in the slot past them.
 pub const AGG_BYTES: usize = AR_X + 8 * MAX_ARITY;
 pub const AR_K: usize = 0;
 pub const AR_OP: usize = 4;
@@ -224,7 +226,26 @@ pub const AR_STEPS: usize = 24;
 pub const AR_CCHAINS: usize = 32;
 pub const AR_BCHAINS: usize = 36;
 pub const AR_CAP0: usize = 40;
-pub const AR_X: usize = 48;
+pub const AR_RANK: usize = 44;
+pub const AR_FORM: usize = 48;
+pub const AR_X: usize = 56;
+/// `AR_FORM`'s rank form (S5): the rank chain, `K` folded, a count a context row.
+pub const FORM_RANK: u32 = 1;
+
+/// A rank's word (R14, S5; the *Incremental Primitives* page, "S5, in detail"): a `count` whose body tests its one
+/// context variable `j` (its only tested variable, every shared one bound by its context) by one comparison `i op j`
+/// alone, `i` a variable of the body's own. Its comparison's code (`<` .. `>=`: 2 to 5; 0, no rank form), whether `i`
+/// is its first entry, its step `(k, s)`, `j`'s place among the shared variables, and `K`'s widest arity. The form
+/// chosen is a word of its own (`AR_FORM`): the planner's lane writes it and no lane of the planner reads it.
+pub const RK_CODE_MASK: u32 = 0x7;
+pub const RK_FIRST: u32 = 1 << 3;
+pub const RK_STEP_SHIFT: u32 = 4;
+pub const RK_STEP_MASK: u32 = 0x3F << RK_STEP_SHIFT;
+pub const RK_J_SHIFT: u32 = 10;
+pub const RK_J_MASK: u32 = 0x1F << RK_J_SHIFT;
+pub const RK_ARITY_SHIFT: u32 = 16;
+pub const RK_ARITY_MASK: u32 = 0xFF << RK_ARITY_SHIFT;
+const _: () = assert!(MAX_STEPS <= 64 && MAX_ARITY < 32);
 /// A `min` or `max`'s first window room until the planner chooses it (the *Incremental Primitives* page, §11 "S4, in
 /// detail": a constant in the chain block, in each aggregate's record; S6 measures the groups).
 pub const AGG_CAP0: u32 = 16;
@@ -260,6 +281,11 @@ pub const OP_CHECK: u32 = 8;
 /// column's (`adds`): the index of its value in the wave's value room (`SRC_VALUE`). A result bound already, or a
 /// constant, is tested against the value; `_` asks only that it has one.
 pub const OP_MAP: u32 = 9;
+/// A rank's count (R14, S5): its relation `K`'s after state, one folded layer (its rows in its canonical order, each
+/// live), its entries `X'`'s values then `j`'s; the rows of `K` whose first columns are `X'` and whose next, `i`, holds
+/// the comparison (`WH_COUNT_*`) against `j`, counted by two binary searches over the rows' cells. Its frame column (it
+/// adds one) holds the count, read at `SRC_COUNT`; a count of 0 ends the tuple. `semi`'s kernel runs it.
+pub const OP_COUNT: u32 = 10;
 
 /// A chain's wave: the single-file wave's, the cross-file wave's (a cold chain or a term), or a recheck chain (0328: a
 /// head row a lost derivation made a candidate, derived again over the after side or retracted).
@@ -274,6 +300,14 @@ pub const WAVE_BODY: u32 = 4;
 /// the single-file chains (S4); their heads the document's `C`, `G` or `M`.
 pub const WAVE_SINGLE_CONTEXT: u32 = 5;
 pub const WAVE_SINGLE_BODY: u32 = 6;
+/// A rank's chains (S5): its rank chain, the body without its context's literal and its comparison, its head `K` (every
+/// variable the body binds, `X'` then `i` first, and a `_` of a source or join a column of its own: a row a binding); its
+/// count chain, `source C; count K; head G(X, n)`, run in a pass of its own (`PART_RANK`) once `K` is folded. Then the
+/// single-file wave's.
+pub const WAVE_RANK_BODY: u32 = 8;
+pub const WAVE_RANK: u32 = 9;
+pub const WAVE_SINGLE_RANK_BODY: u32 = 10;
+pub const WAVE_SINGLE_RANK: u32 = 11;
 /// A `min` or `max` body's seeded chain (S4c): its group's key given (`R_a(X)`: a rederive candidate's row of the
 /// aggregate's `G` before, at key `(k, -3)`), then the body's steps over the after states, its head the body's `M`. Run in the
 /// rederive pass alone (`MODE_REDERIVE`), for the groups whose window emptied while values lay past it.
@@ -281,13 +315,14 @@ pub const WAVE_REDERIVE: u32 = 7;
 
 /// Whether wave `w` is the single-file wave's: a rule's own chain, or its aggregates' (none of them planned).
 pub const fn single_wave(w: u32) -> bool {
-    matches!(w, WAVE_SINGLE | WAVE_SINGLE_CONTEXT | WAVE_SINGLE_BODY)
+    matches!(w, WAVE_SINGLE | WAVE_SINGLE_CONTEXT | WAVE_SINGLE_BODY | WAVE_SINGLE_RANK_BODY | WAVE_SINGLE_RANK)
 }
 
 /// Whether the planner plans a chain of wave `w`: a cross-file chain's but a seeded body chain's (its key given, its
-/// steps in key order: a pass that runs where a window emptied).
+/// steps in key order: a pass that runs where a window emptied) and a rank's count chain (a source and a count: no
+/// join to order).
 pub const fn planned(w: u32) -> bool {
-    !single_wave(w) && w != WAVE_REDERIVE
+    !single_wave(w) && w != WAVE_REDERIVE && w != WAVE_RANK
 }
 
 pub const TAG_BIND: u32 = 1;
@@ -302,6 +337,8 @@ pub const TAG_EMPTY: u32 = 7;
 /// A location's sources past the views: a function's value (its frame column the value's index in the wave's value
 /// room), the trace of the step that added its frame column, and the run's document.
 pub const SRC_VALUE: u32 = 0xFD;
+/// A count's location (S5): its frame column's word is the value.
+pub const SRC_COUNT: u32 = 0xFC;
 pub const SRC_TRACE: u32 = 0xFE;
 pub const SRC_DOC: u32 = 0xFF;
 /// A frame column of none.
@@ -329,13 +366,13 @@ pub const HEAD_AGG_MASK: u32 = 0x7 << HEAD_AGG_SHIFT;
 
 /// The aggregates' relations (R14, S3): named by the chain block, past every atom (atoms count up from 0, far below
 /// 2^31): `G` (a row a group, the aggregate's value its last column), `M` (`min` and `max`'s body's head, whose name
-/// keys its values' claims: a group's window is its stage's cache's, S4c), `C` (the context) and `S` (reserved: no
-/// relation), by the rule's item and the aggregate's place among its rule's, four names a place.
+/// keys its values' claims: a group's window is its stage's cache's, S4c), `C` (the context) and `K` (a rank's
+/// bindings, S5), by the rule's item and the aggregate's place among its rule's, four names a place.
 pub const AGG_REL: u32 = 1 << 31;
 pub const AGG_G: u32 = 0;
 pub const AGG_M: u32 = 1;
 pub const AGG_C: u32 = 2;
-pub const AGG_S: u32 = 3;
+pub const AGG_K: u32 = 3;
 pub const AGG_PARTS: u32 = 4;
 /// The most aggregates a rule holds (each a step and a literal of its body at least), and the most rules a chain block
 /// names aggregates' relations for.
@@ -697,7 +734,7 @@ fn analyse(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], r0: usize, n: usize,
         }
         let Some(op) = (0..AGG_OPS.len()).find(|&o| names[N_COUNT + o] != 0 && names[N_COUNT + o] == k.get(STEP, id, 5)) else { return WHY_AGG_FORM };
         let r = r0 + AGG_BYTES * a;
-        for (at, v) in [(AR_K, sk as u32), (AR_OP, op as u32 + 1), (AR_A, a as u32), (AR_NX, 0), (AR_CMASK, 0), (AR_TMASK, 0), (AR_CCHAINS, 0), (AR_BCHAINS, 0), (AR_CAP0, AGG_CAP0)] {
+        for (at, v) in [(AR_K, sk as u32), (AR_OP, op as u32 + 1), (AR_A, a as u32), (AR_NX, 0), (AR_CMASK, 0), (AR_TMASK, 0), (AR_CCHAINS, 0), (AR_BCHAINS, 0), (AR_CAP0, AGG_CAP0), (AR_RANK, 0), (AR_FORM, 0)] {
             set_word::<u32>(ch, r + at, v);
         }
         set_word::<u64>(ch, r + AR_STEPS, 0);
@@ -783,10 +820,12 @@ fn analyse(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], r0: usize, n: usize,
             cchains = if single { 1 } else { 1 + keys.iter().filter(|&&id| steps >> k.key(id).0 & 1 != 0 && k.key(id).1 < 0 && !reads_none(names, k.get(STEP, id, 4))).count() as u32 };
         }
         // A body's chains: its cold chain and a term a step that reads a relation; a `min` or `max`'s, its seeded chain
-        // too (S4c: its rederive).
+        // too (S4c: its rederive); a rank's, its rank chain and its count chain last (S5).
         let seeded = u32::from(matches!(ar(ch, r, AR_OP), AGG_MIN | AGG_MAX));
-        let bchains = if single { 1 } else { 1 + u32::from(tmask != 0) + keys.iter().filter(|&&id| body(id) && !reads_none(names, k.get(STEP, id, 4))).count() as u32 + seeded };
-        for (at, v) in [(AR_NX, nx as u32), (AR_CMASK, cmask), (AR_TMASK, tmask), (AR_CCHAINS, cchains), (AR_BCHAINS, bchains)] {
+        let rank = rank_of(k, names, ch, r, keys, (m, rule), nx, tmask, cmask);
+        let ranks = if rank != 0 { 2 } else { 0 };
+        let bchains = ranks + if single { 1 } else { 1 + u32::from(tmask != 0) + keys.iter().filter(|&&id| body(id) && !reads_none(names, k.get(STEP, id, 4))).count() as u32 + seeded };
+        for (at, v) in [(AR_NX, nx as u32), (AR_CMASK, cmask), (AR_TMASK, tmask), (AR_CCHAINS, cchains), (AR_BCHAINS, bchains), (AR_RANK, rank), (AR_FORM, if rank != 0 { FORM_RANK } else { 0 })] {
             set_word::<u32>(ch, r + at, v);
         }
         set_word::<u64>(ch, r + AR_STEPS, steps);
@@ -794,12 +833,72 @@ fn analyse(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], r0: usize, n: usize,
     0
 }
 
+/// The rank word (`AR_RANK`, S5) of the aggregate whose record is at byte `r` (its shared variables `nx`, those its body
+/// only tests `tmask`, those its context binds `cmask`), its key `i`'s name in `AR_X`'s slot past them: 0 where it is no
+/// rank (a `count` whose one tested variable `j` its context binds with every other shared one, which its body reads in
+/// one comparison `i op j` alone, `op` an order's and `i` a variable an atom or call of its body binds, not shared; its
+/// `K` at most `MAX_ARITY` wide: `X'`, `i`, each other variable its body binds and each `_` of an atom of its body). The
+/// work is the body's size: its steps' columns against its steps' columns.
+#[allow(clippy::too_many_arguments)]
+fn rank_of(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], r: usize, keys: &[RowId], (m, rule): (i64, i64), nx: usize, tmask: u32, cmask: u32) -> u32 {
+    let ka = i64::from(ar(ch, r, AR_K) as i32);
+    let body = |id: RowId| k.key(id).0 == ka && k.key(id).1 >= 0;
+    if ar(ch, r, AR_OP) != AGG_COUNT || tmask.count_ones() != 1 || cmask != (1u32 << nx) - 1 || nx + 1 >= MAX_ARITY {
+        return 0;
+    }
+    let jx = tmask.trailing_zeros() as usize;
+    let jv = ar_x(ch, r, jx);
+    let shared = |v: i64| (0..nx).any(|x| ar_x(ch, r, x) == v);
+    // The one step of the body that reads `j`: a comparison of an order, its other entry a variable `i`.
+    let mut readers = keys.iter().copied().filter(|&id| body(id) && has_var(k, names, m, rule, id, jv));
+    let (Some(cmp), None) = (readers.next(), readers.next()) else { return 0 };
+    let (sk, sj) = k.key(cmp);
+    if k.get(STEP, cmp, 4) != names[N_CMP] || k.arity(m, rule, sk, sj) != 2 || sj >= MAX_STEPS as i64 {
+        return 0;
+    }
+    let rel = k.get(STEP, cmp, 5);
+    let Some(code) = (0..6).find(|&q| names[7 + q] != 0 && names[7 + q] == rel).map(|q| q as u32).filter(|&c| ranges(c)) else { return 0 };
+    let (a, b) = (step_term(k, names, m, rule, cmp, 0), step_term(k, names, m, rule, cmp, 1));
+    let (first, iv) = match (a, b) {
+        ((TAG_BIND, x), (TAG_BIND, y)) if y == jv && x != jv => (true, x),
+        ((TAG_BIND, x), (TAG_BIND, y)) if x == jv && y != jv => (false, y),
+        _ => return 0,
+    };
+    if shared(iv) || !keys.iter().any(|&id| body(id) && id != cmp && binds_var(k, names, m, rule, id, iv)) {
+        return 0;
+    }
+    // `K`'s widest: `X'` and `i`, then each other variable a step of the body binds (once), and each `_` of its atoms.
+    let mut width = nx;
+    let seen = |id: RowId, i: usize, v: i64| {
+        // Whether a step before `id` in key order binds `v`, or a column of its before `i` reads it.
+        keys.iter().take_while(|&&q| q != id).any(|&q| body(q) && q != cmp && binds_var(k, names, m, rule, q, v)) || (0..i).any(|c| step_term(k, names, m, rule, id, c) == (TAG_BIND, v))
+    };
+    for &id in keys.iter().filter(|&&id| body(id) && id != cmp) {
+        let (qk, qj) = k.key(id);
+        let kind = k.get(STEP, id, 4);
+        for i in 0..k.arity(m, rule, qk, qj) {
+            match step_term(k, names, m, rule, id, i) {
+                (TAG_BIND, v) if v != iv && !shared(v) && binds_var(k, names, m, rule, id, v) && !seen(id, i, v) => width += 1,
+                (TAG_WILD, _) if kind == names[N_ATOM] => width += 1,
+                _ => {}
+            }
+        }
+    }
+    if width > MAX_ARITY {
+        return 0;
+    }
+    set_word::<i64>(ch, r + AR_X + 8 * nx, iv);
+    code | if first { RK_FIRST } else { 0 } | (sj as u32) << RK_STEP_SHIFT | (jx as u32) << RK_J_SHIFT | (width as u32) << RK_ARITY_SHIFT
+}
+
 /// A rule item's parts (R14, S3), each lowered into chains of its own: the rule (every step but its aggregates'
 /// bodies', an aggregate's step read as an atom of its `G`), an aggregate's context (its record's steps) and an
-/// aggregate's body (its steps `(k, 0..)`, its context's literal `C` first where it has one).
+/// aggregate's body (its steps `(k, 0..)`, its context's literal `C` first where it has one). A run's selection of the
+/// ranks' count chains (S5: `PART_RANK`, a pass of its own once their `K` are folded) is a part of a body's.
 pub const PART_RULE: u32 = 0;
 pub const PART_CONTEXT: u32 = 1;
 pub const PART_BODY: u32 = 2;
+pub const PART_RANK: u32 = 3;
 
 /// Whether step `id` is in part `part` (its aggregate's record at byte `r`, the rule's none).
 fn in_part(k: &Kf<'_>, ch: &[u8], part: u32, r: usize, id: RowId) -> bool {
@@ -871,9 +970,16 @@ struct Rv<'k, 't> {
     recs: (usize, usize),
     /// The chain's place among its part's: 0 its cold chain, then a term each (the rule's: then its recheck chain).
     c: u32,
+    /// A body's chain's form (S5): its own (`FORM_PLAIN`), a rank's rank chain (`FORM_K`) or its count chain
+    /// (`FORM_COUNT`), the body's last two.
+    form: u32,
     keys: [Sx; MAX_STEPS],
     n: usize,
 }
+
+const FORM_PLAIN: u32 = 0;
+const FORM_K: u32 = 1;
+const FORM_COUNT: u32 = 2;
 
 impl<'k, 't> Rv<'k, 't> {
     /// Chain `c` of rule item `item`: its part, found from the chains each part has (the rule's first, then each
@@ -900,14 +1006,28 @@ impl<'k, 't> Rv<'k, 't> {
                 c -= cc + bc;
             }
         }
-        let mut rv = Rv { k, names, m, rule, item, head, part, r, recs, c, keys: [Sx::C; MAX_STEPS], n: 0 };
-        if part == PART_BODY && ar(ch, r, AR_TMASK) != 0 {
+        // A rank's last two chains (S5): its rank chain (no context literal, no comparison), its count chain (the
+        // context literal alone; its count step `lower`'s).
+        let rank = if part == PART_BODY { ar(ch, r, AR_RANK) } else { 0 };
+        let bc = if part == PART_BODY { ar(ch, r, AR_BCHAINS) } else { 0 };
+        let form = match rank & RK_CODE_MASK != 0 {
+            true if c + 2 == bc => FORM_K,
+            true if c + 1 == bc => FORM_COUNT,
+            _ => FORM_PLAIN,
+        };
+        let mut rv = Rv { k, names, m, rule, item, head, part, r, recs, c, form, keys: [Sx::C; MAX_STEPS], n: 0 };
+        if part == PART_BODY && ar(ch, r, AR_TMASK) != 0 && form != FORM_K {
             rv.n = 1;
         }
+        if form == FORM_COUNT {
+            return Some(rv);
+        }
+        let ka = i64::from(ar(ch, r, AR_K) as i32);
+        let cmp = (ka, i64::from((rank & RK_STEP_MASK) >> RK_STEP_SHIFT));
         let mut at = None;
         while let Some(id) = k.next_step(m, rule, at) {
             at = Some(k.key(id));
-            if in_part(k, ch, part, r, id) && rv.n < MAX_STEPS {
+            if in_part(k, ch, part, r, id) && rv.n < MAX_STEPS && !(form == FORM_K && k.key(id) == cmp) {
                 rv.keys[rv.n] = Sx::K(id);
                 rv.n += 1;
             }
@@ -999,11 +1119,13 @@ impl<'k, 't> Rv<'k, 't> {
     /// The part's head: its relation (the rule's head; `C`; a body's `G`, or `M` for `min` and `max`), its arity, its
     /// column `i` (a body's: its shared variables, then 1 for `count`, the value for the rest), and its `where` word's
     /// aggregate (a body's operator: `HEAD_AGG_SHIFT`).
+    /// A rank chain's head is `K` (its columns `lower`'s, `K`'s widest its room here); a count chain's `G`, a set head.
     fn head_rel(&self, ch: &[u8]) -> i64 {
         let a = ar(ch, self.r, AR_A) as usize;
         match self.part {
             PART_RULE => self.head,
             PART_CONTEXT => i64::from(agg_rel(self.item, a, AGG_C)),
+            _ if self.form == FORM_K => i64::from(agg_rel(self.item, a, AGG_K)),
             _ => i64::from(agg_rel(self.item, a, if matches!(ar(ch, self.r, AR_OP), AGG_MIN | AGG_MAX) { AGG_M } else { AGG_G })),
         }
     }
@@ -1012,6 +1134,7 @@ impl<'k, 't> Rv<'k, 't> {
         match self.part {
             PART_RULE => self.k.arity(self.m, self.rule, -1, -1),
             PART_CONTEXT => ar(ch, self.r, AR_CMASK).count_ones() as usize,
+            _ if self.form == FORM_K => ((ar(ch, self.r, AR_RANK) & RK_ARITY_MASK) >> RK_ARITY_SHIFT) as usize,
             _ => ar(ch, self.r, AR_NX) as usize + 1,
         }
     }
@@ -1028,7 +1151,7 @@ impl<'k, 't> Rv<'k, 't> {
     }
 
     fn head_agg(&self, ch: &[u8]) -> u32 {
-        if self.part == PART_BODY { ar(ch, self.r, AR_OP) << HEAD_AGG_SHIFT } else { 0 }
+        if self.part == PART_BODY && self.form == FORM_PLAIN { ar(ch, self.r, AR_OP) << HEAD_AGG_SHIFT } else { 0 }
     }
 }
 
@@ -1110,6 +1233,14 @@ fn measure(k: &Kf<'_>, names: &[i64; NAMES], ch: &mut [u8], item: usize) -> Meas
             if part == PART_BODY && !single && matches!(ar(ch, g, AR_OP), AGG_MIN | AGG_MAX) {
                 r.words = r.words.max(chain_words(s + 1, cols + ar(ch, g, AR_NX) as usize + 1, head) as u32);
                 r.steps = r.steps.max(s as u32 + 1);
+            }
+            // A rank's (S5): its rank chain's head `K` at its widest; its count chain, `C`'s columns and the count's
+            // (`X`'s each), its head `G`'s.
+            let rank = ar(ch, g, AR_RANK);
+            if part == PART_BODY && rank & RK_CODE_MASK != 0 {
+                let (nx, kw) = (ar(ch, g, AR_NX) as usize, ((rank & RK_ARITY_MASK) >> RK_ARITY_SHIFT) as usize);
+                r.words = r.words.max(chain_words(s, cols, kw) as u32).max(chain_words(2, 2 * nx, nx + 1) as u32);
+                r.steps = r.steps.max(2);
             }
             r.traces = r.traces.max(traces);
             r.chains += chains;
@@ -1232,20 +1363,24 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
     let (m, rule, n) = (rv.m, rv.rule, rv.n);
     let single = single_file(k, names, m, rule);
     let (head, head_arity, head_agg) = (rv.head_rel(b), rv.head_arity(b), rv.head_agg(b));
-    // A single-file chain's document variable (R14, S4d): the one a view's first column binds. A step on a relation
-    // (a context's `C`, an aggregate's `G`) reads it as the seed's document, a known column.
+    // A single-file chain's document variable (R14, S4d): the one a view's first column of its part binds (a rank's
+    // count chain's too, which reads no view, S5). A step on a relation (a context's `C`, an aggregate's `G`, a rank's
+    // `K`) reads it as the seed's document, a known column.
     let docvar = if single {
-        (0..n).find_map(|x| {
-            let kind = rv.kind(x);
-            if kind == names[N_CMP] || kind == names[N_FN] {
-                return None;
+        let mut at = None;
+        let mut found = None;
+        while let Some(id) = k.next_step(m, rule, at) {
+            at = Some(k.key(id));
+            let (sk, sj) = k.key(id);
+            let kind = k.get(STEP, id, 4);
+            if found.is_some() || !in_part(k, b, rv.part, rv.r, id) || kind == names[N_CMP] || kind == names[N_FN] || is_agg(k, names, id) || view_of(names, k.get(STEP, id, 5), k.arity(m, rule, sk, sj)).is_none() {
+                continue;
             }
-            view_of(names, rv.rel(b, x), rv.arity(b, x))?;
-            match rv.term(b, x, 0) {
-                (TAG_BIND, name) => Some(name),
-                _ => None,
+            if let (TAG_BIND, name) = step_term(k, names, m, rule, id, 0) {
+                found = Some(name);
             }
-        })
+        }
+        found
     } else {
         None
     };
@@ -1255,7 +1390,7 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
     for x in 0..n {
         if !reads_none(names, rv.kind(x)) {
             reads += 1;
-            if rv.c > 0 && reads == rv.c {
+            if rv.c > 0 && reads == rv.c && rv.form == FORM_PLAIN {
                 (term, term_at) = (Some(x), x as u32);
             }
         }
@@ -1268,6 +1403,8 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
     let rederive = minmax && !single && rv.c == reads + 1;
     let given = recheck || rederive;
     let wave = match rv.part {
+        PART_BODY if rv.form == FORM_K => if single { WAVE_SINGLE_RANK_BODY } else { WAVE_RANK_BODY },
+        PART_BODY if rv.form == FORM_COUNT => if single { WAVE_SINGLE_RANK } else { WAVE_RANK },
         PART_BODY if rederive => WAVE_REDERIVE,
         PART_CONTEXT if single => WAVE_SINGLE_CONTEXT,
         PART_BODY if single => WAVE_SINGLE_BODY,
@@ -1277,7 +1414,8 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         _ if recheck => WAVE_RECHECK,
         _ => WAVE_CROSS,
     };
-    for (x, v) in [m as u32, rule as u32, head as u32, k.stratum(m), term_at, wave, n as u32 + u32::from(given), 0, head_arity as u32, item as u32, c, 0].into_iter().enumerate() {
+    let counts = rv.form == FORM_COUNT;
+    for (x, v) in [m as u32, rule as u32, head as u32, k.stratum(m), term_at, wave, n as u32 + u32::from(given || counts), 0, head_arity as u32, item as u32, c, 0].into_iter().enumerate() {
         w.set(x, v);
     }
     let (mut s, mut width, mut first) = (CHAIN_WORDS, 0u32, true);
@@ -1445,6 +1583,10 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         let mut terms = [(0u32, 0i64); MAX_ARITY];
         for (i, t) in terms.iter_mut().enumerate().take(arity) {
             *t = rv.term(ch, x, i);
+            // A rank chain's `_` of a source or join: a column of `K` of its own (S5), so each binding is a row.
+            if rv.form == FORM_K && t.0 == TAG_WILD && matches!(op, OP_SOURCE | OP_JOIN) {
+                *t = (TAG_BIND, wild_name(s, i));
+            }
         }
         w.set(s, op);
         w.set(s + 1, rel as u32);
@@ -1499,6 +1641,63 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         w.set(7, width);
         return 0;
     }
+    // A rank's count chain's count step (S5): `K` probed by `X'`'s values, then `j`'s (the context's columns where it
+    // bound them, the document where it is its variable); its count a frame column of its own.
+    let mut count_at = NONE32;
+    if counts {
+        let (rank, nx) = (ar(&w.b[..], rv.r, AR_RANK), ar(&w.b[..], rv.r, AR_NX) as usize);
+        let jx = ((rank & RK_J_MASK) >> RK_J_SHIFT) as usize;
+        let krel = agg_rel(item, ar(&w.b[..], rv.r, AR_A) as usize, AGG_K);
+        let cmp = (rank & (RK_CODE_MASK | RK_FIRST)) << WH_COUNT_SHIFT;
+        for (x, v) in [OP_COUNT, krel, nx as u32, WHERE_TRACE | SIDE_AFTER << 8 | cmp, ar(&w.b[..], rv.r, AR_K), -4i32 as u32, width, (1u32 << nx) - 1].into_iter().enumerate() {
+            w.set(s + x, v);
+        }
+        for (e, x) in (0..nx).filter(|&x| x != jx).chain([jx]).enumerate() {
+            let val = ar_x(&w.b[..], rv.r, x);
+            let e = s + STEP_WORDS + COL_WORDS * e;
+            let l = match w.bound(e, val) {
+                Some(f) => w.get(f + 1),
+                None if Some(val) == docvar => loc(FCOL_NONE, SRC_DOC, 0),
+                None => return WHY_HEAD_UNBOUND,
+            };
+            w.set(e, TAG_READ);
+            w.set(e + 1, l);
+            w.set64(e + 2, val);
+        }
+        s += STEP_WORDS + COL_WORDS * nx;
+        count_at = width;
+        width += 1;
+    }
+    // A rank chain's head `K` (S5): `X'` (the shared variables but `j`), `i`, then each other variable an entry bound,
+    // in the chain's order.
+    let mut kcols = [0i64; MAX_ARITY];
+    let mut kn = 0usize;
+    if rv.form == FORM_K {
+        let (rank, nx) = (ar(&w.b[..], rv.r, AR_RANK), ar(&w.b[..], rv.r, AR_NX) as usize);
+        let jx = ((rank & RK_J_MASK) >> RK_J_SHIFT) as usize;
+        for x in (0..nx).filter(|&x| x != jx).chain([nx]) {
+            kcols[kn] = ar_x(&w.b[..], rv.r, x);
+            kn += 1;
+        }
+        let mut q = CHAIN_WORDS;
+        while q < s {
+            let arity = w.get(q + 2) as usize;
+            for c in 0..arity {
+                let e = q + STEP_WORDS + COL_WORDS * c;
+                let name = w.get64(e + 2);
+                if w.get(e) == TAG_BIND && !kcols[..kn].contains(&name) {
+                    if kn == MAX_ARITY {
+                        return WHY_TOO_WIDE;
+                    }
+                    kcols[kn] = name;
+                    kn += 1;
+                }
+            }
+            q += STEP_WORDS + COL_WORDS * arity;
+        }
+        w.set(8, kn as u32);
+    }
+    let head_arity = if rv.form == FORM_K { kn } else { head_arity };
     // The head: each column a constant, or a variable a step bound; a body's, its aggregate's operator marked.
     w.set(s, OP_HEAD);
     w.set(s + 1, head as u32);
@@ -1509,9 +1708,11 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
     w.set(s + 6, NONE32);
     let mut mask = 0u32;
     for i in 0..head_arity {
-        let (tag, val) = rv.head_term(&w.b[..], i);
+        let (tag, val) = if rv.form == FORM_K { (TAG_BIND, kcols.get(i).copied().unwrap_or(0)) } else { rv.head_term(&w.b[..], i) };
         let e = s + STEP_WORDS + COL_WORDS * i;
         let (tag, l) = match tag {
+            // A count chain's value: its count (S5).
+            _ if counts && i + 1 == head_arity => (TAG_READ, loc(count_at, SRC_COUNT, 0)),
             TAG_BIND => match w.bound(s, val) {
                 Some(f) => (TAG_READ, w.get(f + 1)),
                 None if Some(val) == docvar => (TAG_READ, loc(FCOL_NONE, SRC_DOC, 0)),
@@ -1808,6 +2009,15 @@ pub const WH_OWN: u32 = 1 << 28;
 /// probe binds every shared variable; and its change as a term's source, whose walk gives the empty cell's change beside
 /// each row (S4).
 pub const WH_EMPTY: u32 = 1 << 29;
+/// A rank's count step's comparison (S5, `OP_COUNT`): its code and `RK_FIRST`, at the bits a join's group takes.
+pub const WH_COUNT_SHIFT: u32 = 17;
+pub const WH_COUNT_MASK: u32 = 0xF << WH_COUNT_SHIFT;
+
+/// A `_` of a rank chain's source or join (S5), bound as a variable of its own: its name, by the step's word and its
+/// column (below every name a rule's variables take).
+pub const fn wild_name(s: usize, i: usize) -> i64 {
+    i64::MIN | (s as i64) << 8 | i as i64
+}
 
 /// Whether a comparison's code is one a range reads: `<`, `<=`, `>`, `>=` (`wave::compare`'s 2 to 5).
 pub const fn ranges(code: u32) -> bool {
@@ -2020,7 +2230,8 @@ fn insert_patterns(ch: &mut [u8], rules: usize) -> u32 {
                 // A ranged step's pattern: its key's columns, then its range's column (plus one, a byte up: R14).
                 let range = range_of(ch, s).map_or(0, |(_, _, c)| c + 1);
                 let mask = word::<u32>(ch, s + 28);
-                if op != OP_FILTER && op != OP_GIVEN && op != OP_MAP && wh & 0xFF == WHERE_TRACE && (mask != 0 || range != 0) && pattern_insert(ch, ptable, pcap, rel, arity | range << 8 | mask << 16) {
+                // A count's (S5) is none: it searches `K`'s canonical order, no index.
+                if op != OP_FILTER && op != OP_GIVEN && op != OP_MAP && op != OP_COUNT && wh & 0xFF == WHERE_TRACE && (mask != 0 || range != 0) && pattern_insert(ch, ptable, pcap, rel, arity | range << 8 | mask << 16) {
                     patterns += 1;
                 }
                 let vars = (0..arity as usize).filter(|&c| matches!(word::<u32>(ch, s + 4 * (STEP_WORDS + COL_WORDS * c)), TAG_BIND | TAG_SYM | TAG_NUM)).fold(0u32, |m, c| m | 1 << c);
@@ -2394,8 +2605,8 @@ fn round_chain(ch: &mut [u8], rules: usize, dir: usize, o: usize) -> bool {
 }
 
 /// The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains,
-/// 4 and 5 the aggregates' contexts' and bodies' chains, 6 and 7 a single-file rule's aggregates' (R14), 8 the seeded
-/// body chains (S4c).
+/// 4 and 5 the aggregates' contexts' and bodies' chains (a rank's two too, S5), 6 and 7 a single-file rule's
+/// aggregates' (R14), 8 the seeded body chains (S4c).
 const LISTS: usize = 9;
 fn list_of(ch: &[u8], o: usize) -> usize {
     match word::<u32>(ch, o + 20) {
@@ -2403,9 +2614,9 @@ fn list_of(ch: &[u8], o: usize) -> usize {
         WAVE_SINGLE => 0,
         WAVE_RECHECK => 3,
         WAVE_CONTEXT => 4,
-        WAVE_BODY => 5,
+        WAVE_BODY | WAVE_RANK_BODY | WAVE_RANK => 5,
         WAVE_SINGLE_CONTEXT => 6,
-        WAVE_SINGLE_BODY => 7,
+        WAVE_SINGLE_BODY | WAVE_SINGLE_RANK_BODY | WAVE_SINGLE_RANK => 7,
         _ if word::<u32>(ch, o + 16) == NONE32 => 1,
         _ => 2,
     }
@@ -2487,6 +2698,17 @@ pub fn list(ch: &[u8], at: usize) -> impl Iterator<Item = u32> + '_ {
 /// Rule item `item`'s aggregate `a`'s record's word at `at` (R14: `AR_*`), read where it lies.
 pub fn agg_word(ch: &[u8], item: usize, a: usize, at: usize) -> u32 {
     ar(ch, records(ch, item).0 + AGG_BYTES * a, at)
+}
+
+/// Word `at` (`AR_RANK`, `AR_FORM`: S5) of the aggregate whose body chain `x` is (its own, a term, its rank chain or its
+/// count chain; the head names the aggregate: `agg_rel`), read where it lies; 0 for any other chain.
+pub fn chain_agg_word(ch: &[u8], x: usize, at: usize) -> u32 {
+    let o = chain_at(ch, x);
+    let head = word::<u32>(ch, o + 8);
+    if !matches!(word::<u32>(ch, o + 20), WAVE_BODY | WAVE_SINGLE_BODY | WAVE_RANK_BODY | WAVE_RANK | WAVE_SINGLE_RANK_BODY | WAVE_SINGLE_RANK) || head & AGG_REL == 0 {
+        return 0;
+    }
+    agg_word(ch, word::<u32>(ch, o + 36) as usize, ((head & 0xFF) / AGG_PARTS) as usize, at)
 }
 
 /// Its word at `at` set (a test's `cap₀`: `AR_CAP0`, before the planner chooses it).
@@ -2610,8 +2832,11 @@ pub const ME_SEEN: usize = ME_FIRST + 4;
 pub const ME_FOUND: usize = ME_SEEN + 4 * MAX_STEPS;
 pub const ME_OBS: usize = ME_FOUND + 4 * MAX_STEPS;
 pub const ME_OBS_MASK: usize = ME_OBS + 8 * MAX_STEPS;
-pub const MEMO_ENTRY: usize = ME_OBS_MASK + 4 * MAX_STEPS;
-const _: () = assert!(ME_RAN.is_multiple_of(8) && ME_OBS.is_multiple_of(8) && MEMO_ENTRY.is_multiple_of(8));
+/// Then the bindings its chosen order's walk ends with (u64, the counters' units: the rows its head is priced to get;
+/// S5's choice of a rank's form reads its rank chain's).
+pub const ME_BINDS: usize = ME_OBS_MASK + 4 * MAX_STEPS;
+pub const MEMO_ENTRY: usize = ME_BINDS + 8;
+const _: () = assert!(ME_RAN.is_multiple_of(8) && ME_OBS.is_multiple_of(8) && ME_BINDS.is_multiple_of(8) && MEMO_ENTRY.is_multiple_of(8));
 /// The memo's header: the due list's length (`plan_lines`' `list`), and the fold list's (`plan_order`'s `patterns`).
 /// The due list, a chain's number a word, past the entries (`memo_list_at`); the fold list, a relation's symbol a
 /// word, past it (`memo_folds_at`: at most one a pattern).
@@ -3015,7 +3240,7 @@ impl Line<'_, '_> {
 
 /// A walk's answer: its price (`Q` a row: orders are compared before it is rounded to rows), the order, its joins, each key place's basis and rows, and its cross products (joins
 /// placed with no column bound).
-type Walked = (u64, Order, usize, [u8; MAX_STEPS], [u64; MAX_STEPS], u32);
+type Walked = (u64, Order, usize, [u8; MAX_STEPS], [u64; MAX_STEPS], u32, u64);
 
 /// Whether walk `a` is cheaper than `b`: fewer cross products, then a lower price. A cross product reads its relation
 /// whole, so its work grows with the state, and a keyed probe's does not (0137: joins that share a bound column before
@@ -3034,8 +3259,8 @@ enum Pick {
 }
 
 /// Line `l`'s steps run in an order picked by `mode` (`given` the order a `Pick::Given` walk takes), from the steps
-/// `placed` at its start: its price, the joins in the order chosen, each key place's basis and rows. `None`: a step
-/// not priced.
+/// `placed` at its start: its price, the joins in the order chosen, each key place's basis and rows, its cross
+/// products, and the bindings it ends with (the fixed point). `None`: a step not priced.
 fn walk(l: &Line<'_, '_>, mut placed: u64, mode: Pick, given: &Order) -> Option<Walked> {
     let (mut price, mut b) = (0u64, Q);
     let (mut order, mut joins) = (key_order(), 0usize);
@@ -3092,7 +3317,7 @@ fn walk(l: &Line<'_, '_>, mut placed: u64, mode: Pick, given: &Order) -> Option<
             at += 1;
         }
     }
-    Some((price, order, joins, basis, rows, crosses))
+    Some((price, order, joins, basis, rows, crosses, b))
 }
 
 /// Line `l`'s tests closed over the steps `placed` (every step not placed whose variables are all bound and whose hints
@@ -3235,12 +3460,12 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let Some(rv) = Rv::of(&k, &names, ch, it, cn) else { continue };
         let n = rv.n;
         let start = if term_at == NONE32 { 0 } else { 1u64 << term_at };
-        let (state, order, kp, price, joins, basis, rows) = {
+        let (state, order, kp, price, joins, basis, rows, binds) = {
             let head = rv.head_rel(ch);
             let line = Line { k: &k, names: &names, ch: &*ch, table, rels, memo: &*memo, e, m, head, recheck: wave == WAVE_RECHECK, rv, n, o };
             let first = u64::from(word::<u32>(memo, e + ME_FIRST)).max(1);
             if p.seed != 0 {
-                (PLANNED_DRAWN, drawn_order(p.seed, x as u32), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS])
+                (PLANNED_DRAWN, drawn_order(p.seed, x as u32), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS], 0)
             } else {
                 let ko = key_order();
                 match (walk(&line, start, Pick::Key, &ko), walk(&line, start, Pick::Greedy, &ko)) {
@@ -3254,14 +3479,15 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                             }
                         }
                         let (s, b) = best;
-                        (s, b.1, key.0 >> 16, b.0 >> 16, b.2, b.3, b.4)
+                        (s, b.1, key.0 >> 16, b.0 >> 16, b.2, b.3, b.4, b.6 >> 16)
                     }
-                    _ => (PLANNED_UNPRICED, key_order(), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS]),
+                    _ => (PLANNED_UNPRICED, key_order(), 0, 0, 0, [0u8; MAX_STEPS], [0u64; MAX_STEPS], 0),
                 }
             }
         };
         set_word::<u64>(memo, e + ME_PRICE, price);
         set_word::<u64>(memo, e + ME_KEY_PRICE, kp);
+        set_word::<u64>(memo, e + ME_BINDS, binds);
         set_word::<u32>(memo, e + ME_STATE, state);
         set_word::<u32>(memo, e + ME_JOINS, joins as u32);
         for y in 0..MAX_STEPS {
@@ -3294,6 +3520,7 @@ fn plan_order(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
 fn plan_patterns(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let table = c.table;
     let ([rels], [ch, memo]) = c.views([RELS], [CHAIN_BLOCK, MEMO]);
+    choose_forms(ch, memo);
     let (ptable, pcap) = (word::<u32>(ch, CH_PTABLE_AT) as usize, word::<u32>(ch, CH_PCAP_AT) as usize);
     for e in 0..pcap {
         set_word::<u32>(ch, ptable + 8 * e, 0);
@@ -3338,6 +3565,40 @@ fn plan_patterns(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         }
     }
     set_word::<u32>(memo, MH_FOLDS_AT, folds as u32);
+}
+
+/// Each cross-file rank's cold run's form (S5; the *Incremental Primitives* page, "S5, in detail": the choice), once
+/// `order` priced every line: its range form's price, its own cold body chain's line (`C`'s `c` rows, each walking its
+/// range), against its rank form's, its rank chain's line (`k` bindings), their fold (k log k) and a binary search of
+/// `K` a context row (c log k). The rank form where it is cheaper, else the range form (the shape before S5): written
+/// in its record (`AR_FORM`). A rank whose lines are not both priced (a test's drawn orders, a line not priced, a
+/// listed run that priced neither yet) keeps its form. A walk of the chains, each a rank's own cold body chain at most
+/// once: O(chains).
+fn choose_forms(ch: &mut [u8], memo: &[u8]) {
+    let priced = |x: usize| matches!(word::<u32>(memo, MEMO_AT + MEMO_ENTRY * x + ME_STATE), PLANNED_KEY | PLANNED_PRICED | PLANNED_SEARCHED);
+    for x in 0..word::<u32>(ch, CH_CHAINS_AT) as usize {
+        let o = chain_at(ch, x);
+        let head = word::<u32>(ch, o + 8);
+        if word::<u32>(ch, o + 20) != WAVE_BODY || word::<u32>(ch, o + 16) != NONE32 || head & AGG_REL == 0 {
+            continue;
+        }
+        let (item, a) = (word::<u32>(ch, o + 36) as usize, ((head & 0xFF) / AGG_PARTS) as usize);
+        if agg_word(ch, item, a, AR_RANK) & RK_CODE_MASK == 0 {
+            continue;
+        }
+        // The rank chain: the body's last but one (`Rv::of`'s `FORM_K`), its chains in a row from the cold chain.
+        let xr = x + agg_word(ch, item, a, AR_BCHAINS) as usize - 2;
+        if !priced(x) || !priced(xr) {
+            continue;
+        }
+        let (e, er) = (MEMO_AT + MEMO_ENTRY * x, MEMO_AT + MEMO_ENTRY * xr);
+        let range = word::<u64>(memo, e + ME_PRICE);
+        let cr = u64::from(word::<u32>(memo, e + ME_ROWS));
+        let k = word::<u64>(memo, er + ME_BINDS).max(1);
+        let lg = u64::from(64 - k.leading_zeros());
+        let rank = word::<u64>(memo, er + ME_PRICE).saturating_add(k.saturating_mul(lg)).saturating_add(cr.saturating_mul(lg));
+        set_agg_word(ch, item, a, AR_FORM, if rank < range { FORM_RANK } else { 0 });
+    }
 }
 
 pub const PLAN_ORDER_PHASES: &[TwinPhase] = &[

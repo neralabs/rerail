@@ -47,20 +47,22 @@ fn launch(fx: &mut Fx, heads: &[Option<BlockId>; crate::kform::RELATIONS.len()])
 /// (a variable bound `v@f.c`, at the frame column `f`'s row and column `c`, or `v@doc`; read `v`; tested against its
 /// own row `=v`; a constant; `_`; the empty text `""`; a function's value bound `v@f.value`), its side in the
 /// cross-file wave and the frame column it adds (`+f`). A function's step is `map`, its call's name and the function
-/// it runs by (`+/sub`: `+` read backwards). An aggregate's relations (R14) are `G`, `M`, `C` and `S`, by their rule's
+/// it runs by (`+/sub`: `+` read backwards). An aggregate's relations (R14) are `G`, `M`, `C` and `K`, by their rule's
 /// item and the aggregate's place (`G3.0`); a probe that reads an empty group as 0 is `empty`; a body's head names its
-/// operator.
+/// operator. A rank's count step (S5) is `count`, its last entry `K`'s next column's comparison with `j` (`<i`: below
+/// `i`); its value `#f`, frame column `f`'s.
 fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
     let w: Vec<u32> = chain_words_at(ch, chain_at(ch, x)).collect();
     let name = |s: u32| {
         if s & AGG_REL != 0 {
-            format!("{}{}.{}", ["G", "M", "C", "S"][(s & 0xFF) as usize % 4], s >> 8 & 0x7F_FFFF, (s & 0xFF) / 4)
+            format!("{}{}.{}", ["G", "M", "C", "K"][(s & 0xFF) as usize % 4], s >> 8 & 0x7F_FFFF, (s & 0xFF) / 4)
         } else {
             fx.atoms.name(&fx.dir, i64::from(s))
         }
     };
     let cross = !single_wave(w[5]);
-    let mut out = format!("{} {}", name(w[2]), ["single", "cross", "recheck", "context", "body", "single context", "single body", "rederive"][w[5] as usize]);
+    let waves = ["single", "cross", "recheck", "context", "body", "single context", "single body", "rederive", "rank body", "rank", "single rank body", "single rank"];
+    let mut out = format!("{} {}", name(w[2]), waves[w[5] as usize]);
     if w[4] != NONE32 {
         out += &format!(" term {}", w[4]);
     }
@@ -76,6 +78,14 @@ fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
                 match w[e] {
                     TAG_BIND if loc_src(l) == SRC_DOC => format!("{}@doc", name(val as u32)),
                     TAG_BIND if loc_src(l) == SRC_VALUE => format!("{}@{}.value", name(val as u32), loc_fcol(l)),
+                    TAG_READ if loc_src(l) == SRC_COUNT => format!("#{}", loc_fcol(l)),
+                    TAG_BIND if val < 0 => format!("_@{}.{}", loc_fcol(l), loc_col(l)),
+                    TAG_READ if val < 0 => "_".into(),
+                    TAG_READ if op == OP_COUNT && c + 1 == arity => {
+                        let cmp = (wh & WH_COUNT_MASK) >> WH_COUNT_SHIFT;
+                        let code = if cmp & RK_FIRST != 0 { cmp & RK_CODE_MASK } else { [0, 0, 4, 5, 2, 3][(cmp & RK_CODE_MASK) as usize] };
+                        format!("{}{}", ["", "", "<", "<=", ">", ">="][code as usize], name(val as u32))
+                    }
                     TAG_EMPTY => "\"\"".into(),
                     TAG_BIND => format!("{}@{}.{}", name(val as u32), loc_fcol(l), loc_col(l)),
                     TAG_READ => name(val as u32),
@@ -87,7 +97,7 @@ fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
                 }
             })
             .collect();
-        let opn = ["", "source", "join", "semi", "anti", "filter", "head", "given", "check", "map"];
+        let opn = ["", "source", "join", "semi", "anti", "filter", "head", "given", "check", "map", "count"];
         if p == w[6] as usize && op == OP_CHECK {
             out += " -> check";
             break;
@@ -285,6 +295,8 @@ fn calls_lower_to_map_steps() {
 /// counted), or `M`'s values (`min`: counted). A rank: its body only tests `j`, so its context, the rule's `k(g, j)`,
 /// binds `g` and `j` into `C`, counted, which the body reads first (its `ΔC` term). No body has a recheck chain; the
 /// `min`'s has its seeded chain (S4c): its group's key given from `G`'s before state, then the body over the after side.
+/// The rank has its rank chain (S5: the body but `C` and `i < j`, its head `K(g, i)`) and its count chain (`C`'s rows,
+/// each counting `K`'s rows of its `g` below its `j`).
 #[test]
 fn aggregates_lower_in_parts() {
     let mut fx = Fx::new();
@@ -307,6 +319,8 @@ fn aggregates_lower_in_parts() {
         "G3.0 body term 0: source C3.0(g@0.0, j@0.1) change +0; join k(g, i@1.1) signed +1; filter <(i, j) -> G3.0(g, j, 1) count",
         "G3.0 body term 1: source k(g@0.0, i@0.1) change +0; join C3.0(g, j@1.1) kept +1; filter <(i, j) -> G3.0(g, j, 1) count",
         "G3.0 body: source C3.0(g@0.0, j@0.1) after +0; join k(g, i@1.1) after +1; filter <(i, j) -> G3.0(g, j, 1) count",
+        "G3.0 rank: source C3.0(g@0.0, j@0.1) after +0; count K3.0(g, <j) after +1 -> G3.0(g, j, #1)",
+        "K3.0 rank body: source k(g@0.0, i@0.1) after +0 -> K3.0(g, i)",
         "M2.0 body term 0: source q(x@0.0, y@0.1) change +0 -> M2.0(x, y) min counted",
         "M2.0 body: source q(x@0.0, y@0.1) after +0 -> M2.0(x, y) min counted",
         "M2.0 rederive: given G2.0(x@0.0, _) before +0; join q(x, y@1.1) after +1 -> M2.0(x, y) min counted",
@@ -331,14 +345,20 @@ fn aggregates_lower_in_parts() {
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
     let a = answer(b);
-    assert_eq!((a.refused, a.chains, a.derives), (0, 28, 1));
-    // The aggregates' list: the contexts' chains, then the bodies'.
+    assert_eq!((a.refused, a.chains, a.derives), (0, 30, 1));
+    // The aggregates' list: the contexts' chains, then the bodies' (the rank's two last).
     let aggs: Vec<u32> = list(b, CH_AGGS_AT).map(|x| word::<u32>(b, chain_at(b, x as usize) + 20)).collect();
-    assert_eq!(aggs, [WAVE_CONTEXT, WAVE_CONTEXT].into_iter().chain([WAVE_BODY; 9]).collect::<Vec<_>>());
+    assert_eq!(aggs, [WAVE_CONTEXT, WAVE_CONTEXT].into_iter().chain([WAVE_BODY; 9]).chain([WAVE_RANK_BODY, WAVE_RANK]).collect::<Vec<_>>());
     // The rank's record: its key, operator, place, shared variables (`g`, `j`), its context's columns (both) and what its
-    // body only tests (`j`), its context's step (key 0), its chains (2, 3).
+    // body only tests (`j`), its context's step (key 0), its chains (2, 5: the rank's two among them).
     let rec: Vec<u32> = records_of(b, 3).next().unwrap().take(10).collect();
-    assert_eq!(rec, vec![1, AGG_COUNT, 0, 2, 0b11, 0b10, 1, 0, 2, 3]);
+    assert_eq!(rec, vec![1, AGG_COUNT, 0, 2, 0b11, 0b10, 1, 0, 2, 5]);
+    // Its rank word (S5): `<`, `i` first, its comparison the body's step 1, `j` the second shared variable, `K` two
+    // wide; its form the rank's until the planner prices the two; `i` past the shared variables.
+    assert_eq!(agg_word(b, 3, 0, AR_RANK), 2 | RK_FIRST | 1 << RK_STEP_SHIFT | 1 << RK_J_SHIFT | 2 << RK_ARITY_SHIFT);
+    assert_eq!(agg_word(b, 3, 0, AR_FORM), FORM_RANK);
+    let i = i64::from(agg_word(b, 3, 0, AR_X + 16)) | i64::from(agg_word(b, 3, 0, AR_X + 20)) << 32;
+    assert_eq!(fx.atoms.name(&fx.dir, i), "i");
     // The `min`'s seeded chain (S4c) is the derives list's, its window's first room cap₀.
     let derives: Vec<u32> = list(b, CH_DERIVES_AT).map(|x| word::<u32>(b, chain_at(b, x as usize) + 20)).collect();
     assert_eq!(derives, [WAVE_REDERIVE]);
@@ -370,7 +390,9 @@ fn aggregates_refuse_by_name() {
 /// `n`, and the rule probes `G` by both once `kind` binds them. A child's rank among its siblings: its body only tests
 /// `i`, so its context, the rule's `child(d, p, i, n)`, binds `d`, `p` and `i` into `C`, counted, which the body reads
 /// first, by its document (S4d: a step on a relation reads the document's variable as the seed's document, so each
-/// document's seed probes its own rows of `C`).
+/// document's seed probes its own rows of `C`). The rank has its rank chain and its count chain too (S5): `K1.0(d, p,
+/// j, _)` (the `_` a column of its own), and `source C; count K` whose last entry is `K`'s `j` below `i`, by the
+/// document.
 #[test]
 fn single_file_aggregates_lower_per_document() {
     let mut fx = Fx::new();
@@ -385,6 +407,8 @@ fn single_file_aggregates_lower_per_document() {
         r#"C1.0 single context: source child(d@doc, p@0.1, i@0.2, n@0.3) +0 -> C1.0(d, p, i) counted"#,
         r#"G0.0 single body: source child(d@doc, n@0.1, _, k@0.3) +0 -> G0.0(d, n, 1) count"#,
         r#"G1.0 single body: source C1.0(d, p@0.1, i@0.2) +0; join child(d@doc, p, j@1.2, _) +1; filter <(j, i) -> G1.0(d, p, i, 1) count"#,
+        r#"G1.0 single rank: source C1.0(d, p@0.1, i@0.2) +0; count K1.0(d, p, <i) +1 -> G1.0(d, p, i, #1)"#,
+        r#"K1.0 single rank body: source child(d@doc, p@0.1, j@0.2, _@0.3) +0 -> K1.0(d, p, j, _)"#,
         r#"a single: source kind(d@doc, n@0.1, "clause") +0; join G0.0(d, n, c@1.2) empty +1 -> a(d, n, c)"#,
         r#"r single: source child(d@doc, p@0.1, i@0.2, n@0.3) +0; join G1.0(d, p, i, c@1.3) empty +1 -> r(d, n, c)"#,
     ];
@@ -392,10 +416,11 @@ fn single_file_aggregates_lower_per_document() {
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
     let a = answer(b);
-    assert_eq!((a.refused, a.chains), (0, 5));
-    // The single-file aggregates' list: the context's chain, then the bodies'; none in the cross-file one.
+    assert_eq!((a.refused, a.chains), (0, 7));
+    // The single-file aggregates' list: the context's chain, then the bodies' (the rank's two last); none in the
+    // cross-file one.
     let aggs: Vec<u32> = list(b, CH_SAGGS_AT).map(|x| word::<u32>(b, chain_at(b, x as usize) + 20)).collect();
-    assert_eq!(aggs, vec![WAVE_SINGLE_CONTEXT, WAVE_SINGLE_BODY, WAVE_SINGLE_BODY]);
+    assert_eq!(aggs, vec![WAVE_SINGLE_CONTEXT, WAVE_SINGLE_BODY, WAVE_SINGLE_BODY, WAVE_SINGLE_RANK_BODY, WAVE_SINGLE_RANK]);
     assert_eq!(list(b, CH_AGGS_AT).count(), 0);
 }
 
