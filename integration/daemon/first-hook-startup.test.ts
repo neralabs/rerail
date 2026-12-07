@@ -19,12 +19,13 @@ const daemon = resolve(ENTRY_POINTS.daemon);
 const hookLauncher = resolve(ENTRY_POINTS.hookLauncher);
 const claudeHook = resolve(ENTRY_POINTS.claudeHook);
 
-/** Records files loaded from dist on the daemon's main thread and fresh SQLite binding loads before it starts. */
-async function traceStartup(root: string): Promise<{ nodeOptions: string; trace: string }> {
+/** Records daemon file loads and can park a separate SQLite probe until the test releases it. */
+async function traceStartup(root: string, holdProbe = false) {
   const trace = join(root, "daemon-imports.txt");
+  const release = join(root, "release-probe");
   const preload = join(root, "trace-imports.mjs");
   await writeFile(preload, `
-    import { appendFileSync } from "node:fs";
+    import { appendFileSync, existsSync } from "node:fs";
     import { registerHooks } from "node:module";
     import { extname, isAbsolute, relative, sep } from "node:path";
     import { fileURLToPath, pathToFileURL } from "node:url";
@@ -49,12 +50,22 @@ async function traceStartup(root: string): Promise<{ nodeOptions: string; trace:
       process.dlopen = function (module, file, ...args) {
         const loaded = dlopen.call(this, module, file, ...args);
         // Prebuilt and locally built bindings have different file names.
-        if (extname(file) === ".node" && file.split(sep).includes("better-sqlite3")) log("SQLite probe child");
+        if (extname(file) === ".node" && file.split(sep).includes("better-sqlite3")) {
+          log("SQLite probe child");
+          if (${holdProbe}) {
+            const pause = new Int32Array(new SharedArrayBuffer(4));
+            const deadline = Date.now() + 30_000;
+            while (!existsSync(${JSON.stringify(release)})) {
+              if (Date.now() > deadline) throw new Error("the test did not release the SQLite probe");
+              Atomics.wait(pause, 0, 0, 20);
+            }
+          }
+        }
         return loaded;
       };
     }
   `);
-  return { nodeOptions: `--import=${pathToFileURL(preload).href}`, trace };
+  return { nodeOptions: `--import=${pathToFileURL(preload).href}`, trace, release };
 }
 
 async function prepareRepository(repo: string, home: string): Promise<void> {
@@ -71,10 +82,13 @@ async function prepareRepository(repo: string, home: string): Promise<void> {
   }
 }
 
+function sessionInput(repo: string): string {
+  return JSON.stringify({ session_id: "cold-start", cwd: repo, hook_event_name: "SessionStart", source: "startup" });
+}
+
 function sessionStart(repo: string, env: NodeJS.ProcessEnv): string {
   const args = [hookLauncher, process.execPath, claudeHook];
-  const input = JSON.stringify({ session_id: "cold-start", cwd: repo, hook_event_name: "SessionStart", source: "startup" });
-  const hook = spawnSync(process.execPath, args, { cwd: repo, env, input, encoding: "utf8", timeout: 40_000 });
+  const hook = spawnSync(process.execPath, args, { cwd: repo, env, input: sessionInput(repo), encoding: "utf8", timeout: 40_000 });
   const log = join(env.RERAIL_HOME ?? repo, "daemon.log");
   const startup = existsSync(log) ? readFileSync(log, "utf8").slice(-4_000) : "no daemon log";
   expect(hook.status, hook.error?.message ?? hook.stderr).toBe(0);
@@ -188,6 +202,32 @@ test("a cold Claude Code hook records its session and returns the same context a
     expectSetUpSession(cold);
     await expectRecordedSession(home);
     expect(contextOf(sessionStart(repo, env))).toBe(cold);
+  });
+});
+
+test("a healthy cold hook needs no separate SQLite probe before answering", { timeout: 60_000 }, async () => {
+  await coldRepository(async ({ root, repo, env }) => {
+    const { nodeOptions, trace, release } = await traceStartup(root, true);
+    const args = [hookLauncher, process.execPath, claudeHook];
+    const reply = run(process.execPath, args, { cwd: repo, env: { ...env, NODE_OPTIONS: nodeOptions }, timeout: 40_000 });
+    reply.child.stdin?.end(sessionInput(repo));
+    const abort = new AbortController();
+    const observed = (async () => {
+      while (!abort.signal.aborted) {
+        if (existsSync(trace) && readFileSync(trace, "utf8").includes("SQLite probe child")) return "probe blocked the first hook";
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return "test ended";
+    })();
+    try {
+      const first = await Promise.race([reply.then(() => "hook answered"), observed]);
+      expect(first).toBe("hook answered");
+      expectSetUpSession(contextOf((await reply).stdout));
+    } finally {
+      abort.abort();
+      await writeFile(release, "");
+      await Promise.allSettled([reply, observed]);
+    }
   });
 });
 
