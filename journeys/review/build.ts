@@ -27,15 +27,21 @@ function isReviewRecord(value: unknown): value is ReviewRecord {
 /** A review record's file name, `<journey>.<platform>.json`. */
 const RECORD_FILE = new RegExp(`^(?:${REVIEWED_JOURNEYS.map((journey) => journey.id).join("|")})\\.[^.]+\\.json$`, "u");
 
+/** Leaves out the file at `path`, warning why when it is named as a review record. */
+function leftOut(path: string, name: string, why: string): undefined {
+  if (RECORD_FILE.test(name)) console.warn(`journey review: ${path} is left out, as ${why}`);
+  return undefined;
+}
+
 /** The review record in the file at `path`; none when it is not one, with a warning when it is named as one. */
 function readRecord(path: string, name: string): ReviewRecord | undefined {
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-    return isReviewRecord(parsed) ? parsed : undefined;
+    parsed = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
-    if (RECORD_FILE.test(name)) console.warn(`journey review: ${path} is left out, as it does not read as JSON: ${error instanceof Error ? error.message : String(error)}`);
-    return undefined;
+    return leftOut(path, name, `it could not be read as JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
+  return isReviewRecord(parsed) ? parsed : leftOut(path, name, "it is not a review record");
 }
 
 /** Every review record in `folder`, at any depth; a JSON file that is not one (vitest's report) is skipped. */

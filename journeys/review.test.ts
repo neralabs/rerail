@@ -212,9 +212,14 @@ describe("building the review", () => {
     mkdirSync(join(input, "journeys-results-scripted-macos", "review"), { recursive: true });
     writeFileSync(join(input, "journeys-results-scripted-macos", "review", "noisy-rule.darwin-arm64.json"), JSON.stringify({ journey: "noisy-rule", platform: "darwin-arm64", core: "0.2.4", steps: [ran({ id: "steered" })] }));
     writeFileSync(join(input, "journeys-results-scripted-linux", "review", "feedback.linux-x64.json"), '{"journey": "feedback", "pla');
+    // rule-creation's Linux record is JSON of another shape, as after a change to the recorder.
+    writeFileSync(join(input, "journeys-results-scripted-linux", "review", "rule-creation.linux-x64.json"), JSON.stringify({ journey: "rule-creation", steps: {} }));
     const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const records = readRecords(input);
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([expect.stringMatching(/feedback\.linux-x64\.json is left out, as it does not read as JSON/u)]);
+    expect(warned.mock.calls.map(([line]) => String(line)).sort()).toEqual([
+      expect.stringMatching(/feedback\.linux-x64\.json is left out, as it could not be read as JSON: /u),
+      expect.stringMatching(/rule-creation\.linux-x64\.json is left out, as it is not a review record$/u),
+    ]);
     warned.mockRestore();
     expect(records.map((each) => each.journey).sort()).toEqual(["fresh-install", "noisy-rule"]);
     expect(readRecords(join(input, "no-job-uploaded"))).toEqual([]);
