@@ -114,7 +114,11 @@ impl<'a> P<'a> {
                     }
                 }
                 code => {
-                    // A modifier, where a declaration follows.
+                    // A modifier, where a declaration follows; `external@t` is a label, not a
+                    // modifier followed by an annotation.
+                    if next.kind == T::At && next.start == t.end {
+                        return None;
+                    }
                     modifier(code)?;
                     k += 1;
                     continue;
@@ -262,7 +266,7 @@ impl<'a> P<'a> {
             if t.kind == T::Name && !t.tick && modifier(t.word).is_some() && (!params || matches!(t.word, w::VARARG | w::NOINLINE | w::CROSSINLINE)) {
                 // A modifier where a name, `val`/`var` or another modifier follows it.
                 let n = self.peek_at(k + 1);
-                if n.kind == T::Name || n.kind == T::At {
+                if n.kind == T::Name || (n.kind == T::At && n.start > t.end) {
                     k += 1;
                     continue;
                 }
@@ -275,6 +279,9 @@ impl<'a> P<'a> {
 
     /// `annotation`.
     pub(super) fn annotation_node(&mut self) -> R<()> {
+        if !self.adjacent(0) {
+            return self.refuse();
+        }
         let n = self.open(K::Annotation);
         self.tk(K::TAt)?;
         let t = self.tok();

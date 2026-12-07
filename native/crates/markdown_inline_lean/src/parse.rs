@@ -465,7 +465,7 @@ impl<'a> P<'a> {
                             {
                                 self.merged_at = start;
                                 self.merges += 1;
-                                if self.merges > MAX_LINKS {
+                                if self.merges >= MAX_LINKS {
                                     // tree-sitter's stack keeps at most `MAX_LINK_COUNT` links a
                                     // node, and drops the readings past them (with nine images,
                                     // the first is read as `!` and a link): refused.
