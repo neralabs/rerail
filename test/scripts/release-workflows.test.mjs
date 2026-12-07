@@ -370,14 +370,33 @@ describe("journeys.yml", () => {
     // Its own install or download failing must not fail the run, whose success a pass needs; record needs none of it.
     expect(summary["continue-on-error"]).toBe(true);
     expect(jobs.record.needs).not.toContain("summary");
-    expect(summary.steps.at(-1).run).toContain("jobs=scripted-linux,scripted-macos,scripted-windows\n");
-    expect(summary.steps.at(-1).run).toContain('if [ "$AGENT" != skipped ]; then jobs="$jobs,agent-linux"; fi');
-    expect(summary.steps.at(-1).run).toContain('if [ "$AGENT_WINDOWS" != skipped ]; then jobs="$jobs,agent-windows"; fi');
-    expect(summary.steps.at(-1).run).toContain('--jobs "$jobs"');
-    expect(summary.steps.at(-1).env.AGENT).toBe("${{ needs.agent.result }}");
-    expect(summary.steps.at(-1).env.AGENT_WINDOWS).toBe("${{ needs.agent-windows.result }}");
-    expect(summary.steps.at(-1).run).toContain('--recorded "$RECORDED"');
-    expect(summary.steps.at(-1).env.RECORDED).toBe("${{ needs.record.result }}");
+    const written = summary.steps.find((step) => step.name === "Write the run summary");
+    expect(written.run).toContain("jobs=scripted-linux,scripted-macos,scripted-windows\n");
+    expect(written.run).toContain('if [ "$AGENT" != skipped ]; then jobs="$jobs,agent-linux"; fi');
+    expect(written.run).toContain('if [ "$AGENT_WINDOWS" != skipped ]; then jobs="$jobs,agent-windows"; fi');
+    expect(written.run).toContain('--jobs "$jobs"');
+    expect(written.env.AGENT).toBe("${{ needs.agent.result }}");
+    expect(written.env.AGENT_WINDOWS).toBe("${{ needs.agent-windows.result }}");
+    expect(written.run).toContain('--recorded "$RECORDED"');
+    expect(written.env.RECORDED).toBe("${{ needs.record.result }}");
+  });
+
+  it("builds the journey review from every job's results after the summary, and uploads it, never failing the run", () => {
+    const { summary, scripted } = jobs;
+    const names = summary.steps.map((step) => step.name);
+    const build = summary.steps.find((step) => step.name === "Build the journey review");
+    expect(names.indexOf("Build the journey review")).toBeGreaterThan(names.indexOf("Write the run summary"));
+    // build.ts runs through tsx, which the job's install brings.
+    expect(names.indexOf("Install the release scripts' dependencies")).toBeGreaterThan(-1);
+    expect(build.run).toContain('journeys/review/build.ts --in "$RUNNER_TEMP/results"');
+    expect(build.run).toContain('--summary "$GITHUB_STEP_SUMMARY"');
+    expect(build.env.JOURNEYS_COMMIT).toBe("${{ needs.plan.outputs.commit }}");
+    expect(build["continue-on-error"]).toBe(true);
+    expect(summary.steps.find((step) => step.name === "Upload the journey review").with).toMatchObject({ name: "journeys-review", path: "${{ runner.temp }}/journeys-review/" });
+    const run = scripted.steps.find((step) => step.name === "Run the scripted journeys");
+    expect(run.env.RERAIL_JOURNEY_REVIEW_DIR).toBe("${{ runner.temp }}/journeys/review");
+    const upload = scripted.steps.find((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"));
+    expect(upload.with.path).toContain("${{ runner.temp }}/journeys/review/");
   });
 
   // `ref` can name any commit GitHub serves for this repository, a fork's pull request head among them, and the agent

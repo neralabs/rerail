@@ -99,8 +99,16 @@ of the candidate set, so not tested, with why.
 `npm run test:journeys:unit` runs the unit tests in this folder, such as `inventories.test.ts`; CI's lint job runs them
 on every pull request.
 
+## Journey review
+
+Four journeys (fresh-install, rule-creation, noisy-rule, feedback) record each step a person or coding agent takes,
+with its response time and interactions, against a performance budget in `review/steps.ts`. The `summary` job builds a
+page per journey from them, uploaded as the artifact `journeys-review`, and lists each step that needs attention. It is
+informational only. See [review/README.md](review/README.md).
+
 ## Layout
 
 - `support/`: the inventories, and the helpers the journeys share.
 - `manifest.ts`, `exemptions.ts`: what each journey covers, and what is exempt.
 - `run.ts`: `npm run journeys`, which reads `--core` and `--agent` and hands the rest to vitest.
+- `review/`: the journey review's budgets, recorder and page builder.

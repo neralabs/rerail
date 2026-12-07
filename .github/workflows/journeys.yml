@@ -23,7 +23,8 @@ name: Release journeys
 # `journeys-pass-<hash>`, kept 90 days, after checking that npm still holds that set, so a pass never names a set that
 # moved during the run. `summary` writes the run summary: failures only (a journey whose set-up failed among them), the
 # passed count, the known bugs found fixed and those still open, the agent journeys that passed on their retry, and the
-# packs the set left out.
+# packs the set left out. It also builds the journey review, the artifact `journeys-review`: a page per reviewed
+# journey with each step's response time and interactions against its budget (journeys/review/README.md).
 #
 # No job runs in the `release` environment, so the run starts without an approval. The agent jobs get only the
 # provider variables CI's provider-smoke and real-sessions jobs use, and only on the step that runs the journeys. They
@@ -172,6 +173,8 @@ jobs:
           TMPDIR: ${{ runner.temp }}/journeys/sandboxes
           TEMP: ${{ runner.temp }}/journeys/sandboxes
           TMP: ${{ runner.temp }}/journeys/sandboxes
+          # The journey review's data (journeys/review/README.md), outside the sandboxes, which a passing journey removes.
+          RERAIL_JOURNEY_REVIEW_DIR: ${{ runner.temp }}/journeys/review
         run: |
           set -eo pipefail
           # Two journeys at a time: each runs npx installs and a daemon, and more at once starve the runner, so a daemon
@@ -189,6 +192,7 @@ jobs:
           path: |
             ${{ runner.temp }}/journeys/results.json
             ${{ runner.temp }}/journeys/journeys.log
+            ${{ runner.temp }}/journeys/review/
             ${{ runner.temp }}/journeys/sandboxes/rerail-journey-*/artifacts/
           if-no-files-found: ignore
           retention-days: 14
@@ -495,3 +499,20 @@ jobs:
           if [ "$AGENT_WINDOWS" != skipped ]; then jobs="$jobs,agent-windows"; fi
           node scripts/release/candidates/journeys-record.mjs summary --results "$RUNNER_TEMP/results" \
             --jobs "$jobs" "${set[@]}" --run-url "$RUN_URL" --recorded "$RECORDED" >> "$GITHUB_STEP_SUMMARY"
+
+      # The journey review (journeys/review/README.md): a page per reviewed journey, with each step's response time and
+      # interactions against its budget, for design and product. Informational: what is over budget is listed in the
+      # summary and never fails the run, and nothing of it bears on the pass `record` uploads.
+      - name: Build the journey review
+        continue-on-error: true
+        env:
+          JOURNEYS_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: node --import tsx journeys/review/build.ts --in "$RUNNER_TEMP/results" --out "$RUNNER_TEMP/journeys-review" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the journey review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journeys-review
+          path: ${{ runner.temp }}/journeys-review/
+          if-no-files-found: ignore
+          retention-days: 30

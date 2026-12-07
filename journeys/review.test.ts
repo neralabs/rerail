@@ -1,0 +1,418 @@
+import { mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { JOURNEYS } from "./manifest.js";
+import { buildReview, readRecords, runInfo, summaryLines } from "./review/build.js";
+import { attentionLine, budgetStatus, formatMs, judgeStep, overage } from "./review/compare.js";
+import { journeyReview } from "./review/recorder.js";
+import { redactText } from "./review/redact.js";
+import { reviewedSetUp } from "./review/setup-steps.js";
+import type { SetupProgress, SetupScreens } from "./support/install.js";
+import { escapeHtml, hurtsMost, renderJourney, reviewJourney, wouldHelp } from "./review/render.js";
+import { REVIEWED_JOURNEYS, reviewedJourney } from "./review/steps.js";
+import type { JourneySpec, ReviewRecord, StepRecord, StepSpec } from "./review/types.js";
+
+const RUN = { builtAt: "2026-12-07T00:00:00.000Z" };
+
+/** A step with a 1 s / 10 s response budget, one interaction, and optionally a steer. */
+const spec = (overrides: Partial<StepSpec> = {}): StepSpec => ({
+  id: "scan",
+  title: "Let it scan the repo",
+  where: "Terminal",
+  did: "Answered yes.",
+  expected: "Suggested packs.",
+  budget: { responseMs: { optimal: 1_000, acceptable: 10_000 }, interactions: { optimal: 1, acceptable: 1 } },
+  ...overrides,
+});
+/** A step's record; an override set to undefined leaves its field out. */
+const ran = (overrides: { [K in keyof StepRecord]?: StepRecord[K] | undefined } = {}): StepRecord =>
+  Object.fromEntries(Object.entries({ id: "scan", interactions: 1, responseMs: 500, passed: true, ...overrides }).filter(([, value]) => value !== undefined)) as unknown as StepRecord;
+
+const JOURNEY: JourneySpec = {
+  id: "fresh-install",
+  title: "Fresh install",
+  who: "A developer.",
+  goal: "Turn Rerail on.",
+  mistake: "The agent breaks a rule.",
+  steps: [
+    spec({ id: "a", title: "Step A" }),
+    spec({ id: "b", title: "Step B" }),
+    spec({ id: "c", title: "Step C", budget: { interactions: { optimal: 1, acceptable: 1 }, steer: true } }),
+    spec({ id: "d", title: "Step D" }),
+  ],
+};
+const record = (steps: StepRecord[], platform = "linux-x64"): ReviewRecord => ({ journey: "fresh-install", platform, core: "0.2.4", steps });
+
+const folders: string[] = [];
+const scratch = (): string => {
+  const folder = mkdtempSync(join(tmpdir(), "journey-review-"));
+  folders.push(folder);
+  return folder;
+};
+afterEach(() => {
+  for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
+});
+
+describe("the reviewed journeys' steps and budgets", () => {
+  it("names only journeys the manifest has, each step once, with every optimal threshold within its acceptable one", () => {
+    const manifest = new Set(JOURNEYS.map((journey) => journey.id));
+    for (const journey of REVIEWED_JOURNEYS) {
+      expect(manifest, journey.id).toContain(journey.id);
+      const ids = journey.steps.map((step) => step.id);
+      expect(new Set(ids).size, `${journey.id}'s step ids`).toBe(ids.length);
+      for (const step of journey.steps) {
+        const { responseMs, interactions } = step.budget;
+        if (responseMs !== undefined) expect(responseMs.optimal, `${journey.id}/${step.id}`).toBeLessThanOrEqual(responseMs.acceptable);
+        expect(interactions.optimal, `${journey.id}/${step.id}`).toBeLessThanOrEqual(interactions.acceptable);
+      }
+    }
+    expect(REVIEWED_JOURNEYS.map((journey) => journey.id)).toEqual(["fresh-install", "rule-creation", "noisy-rule", "feedback"]);
+  });
+});
+
+describe("the budget check", () => {
+  it("puts a value at a threshold within it, and says when a measure is missing or has no budget", () => {
+    const threshold = { optimal: 1_000, acceptable: 10_000 };
+    expect(budgetStatus(1_000, threshold)).toBe("optimal");
+    expect(budgetStatus(1_001, threshold)).toBe("acceptable");
+    expect(budgetStatus(10_000, threshold)).toBe("acceptable");
+    expect(budgetStatus(10_001, threshold)).toBe("over");
+    expect(budgetStatus(undefined, threshold)).toBe("not-measured");
+    expect(budgetStatus(5, undefined)).toBe("not-compared");
+  });
+
+  it("derives +1 within optimal, 0 within acceptable or unmeasured, −1 over budget, −2 failed or with an open bug", () => {
+    const score = (record: StepRecord | undefined, step = spec()) => judgeStep(step, record, { reference: true }).score;
+    expect(score(ran())).toBe(1);
+    expect(score(ran({ responseMs: 5_000 }))).toBe(0);
+    expect(score(ran({ responseMs: undefined }))).toBe(0);
+    expect(score(ran({ responseMs: 17_000 }))).toBe(-1);
+    expect(score(ran({ interactions: 2 }))).toBe(-1);
+    expect(score(ran({ passed: false, failure: "expected true" }))).toBe(-2);
+    expect(score(ran({ knownBug: "#623" }))).toBe(-2);
+    expect(score(undefined), "a step the run never reached").toBe(0);
+  });
+
+  it("judges a steer: at its result optimal, late acceptable, none over budget", () => {
+    const steered = spec({ budget: { interactions: { optimal: 1, acceptable: 1 }, steer: true } });
+    const judged = (steer: StepRecord["steer"]) => judgeStep(steered, ran({ responseMs: undefined, steer }), { reference: true });
+    expect(judged("at-result")).toMatchObject({ steer: "optimal", score: 1 });
+    expect(judged("late")).toMatchObject({ steer: "acceptable", score: 0 });
+    expect(judged("none")).toMatchObject({ steer: "over", score: -1 });
+    expect(attentionLine(judged("none"))).toBe("no steer");
+  });
+
+  it("compares response times on the reference platform only, interactions everywhere", () => {
+    const slow = ran({ responseMs: 60_000 });
+    expect(judgeStep(spec(), slow, { reference: false })).toMatchObject({ response: "not-compared", score: 1 });
+    expect(judgeStep(spec(), ran({ interactions: 3 }), { reference: false })).toMatchObject({ interactions: "over", score: -1 });
+  });
+
+  it("takes a person's score in place of the derived one, and says so", () => {
+    const scored = spec({ score: { value: 2, reason: "the suggestions read well" } });
+    expect(judgeStep(scored, ran({ responseMs: 17_000 }), { reference: true })).toMatchObject({ score: 2, scoredBy: "person", response: "over" });
+  });
+
+  it("says what is over budget in one line, and how far", () => {
+    const verdict = judgeStep(spec(), ran({ responseMs: 17_000 }), { reference: true });
+    expect(attentionLine(verdict)).toBe("17 s (acceptable 10 s)");
+    expect(overage(verdict)).toBeCloseTo(1.7);
+    expect(formatMs(340)).toBe("340 ms");
+    expect(formatMs(2_190)).toBe("2.2 s");
+  });
+});
+
+describe("redaction", () => {
+  it("blanks the token and a one-time code, and removes dashboard links and the sandbox's paths", () => {
+    const text = "token tok-0123456789 code 987654\nManage http://127.0.0.1:20040/?repository=x&code=987654#rules\nin /private/tmp/rerail-journey-a/home/.rerail and /private/tmp/rerail-journey-a/repo/src";
+    const out = redactText(text, {
+      secrets: ["tok-0123456789", "987654", "ab"],
+      paths: [
+        { path: "/private/tmp/rerail-journey-a", as: "<sandbox>" },
+        { path: "/private/tmp/rerail-journey-a/home", as: "~" },
+        { path: "/private/tmp/rerail-journey-a/repo", as: "<repo>" },
+      ],
+    });
+    expect(out).toBe("token *** code ***\nManage [dashboard link]\nin ~/.rerail and <repo>/src");
+  });
+
+  it("replaces a Windows path written with either slash", () => {
+    const out = redactText("C:\\Users\\a\\sandbox\\repo and C:/Users/a/sandbox/repo", { secrets: [], paths: [{ path: "C:\\Users\\a\\sandbox\\repo", as: "<repo>" }] });
+    expect(out).toBe("<repo> and <repo>");
+  });
+});
+
+describe("the review page", () => {
+  const steps = [ran({ id: "a" }), ran({ id: "b", responseMs: 17_000 }), ran({ id: "c", responseMs: undefined, steer: "none", passed: false, failure: "expected the steer" })];
+
+  it("judges the reference platform's record and shows the others' times beside it", () => {
+    const review = reviewJourney(JOURNEY, [record(steps, "darwin-arm64"), record(steps.map((step) => (step.id === "b" ? { ...step, responseMs: 2_000 } : step)))]);
+    expect(review.primary.platform).toBe("linux-x64");
+    const html = renderJourney(review, RUN);
+    expect(html).toContain("macOS arm64 17 s");
+    expect(review.verdicts.map((verdict) => verdict.score)).toEqual([1, 0, -2, 0]);
+  });
+
+  it("marks a step the run never reached as not run, and lists a recorded step steps.ts does not have", () => {
+    const html = renderJourney(reviewJourney(JOURNEY, [record([...steps, ran({ id: "renamed" })])]), RUN);
+    expect(html).toContain("The run did not reach this step");
+    expect(html).toContain("Not known: the run did not reach this step.");
+    expect(html.match(/Nothing to fix: within budget\./gu), "only step a ran within budget").toHaveLength(1);
+    expect(html).toContain("has no entry for: renamed");
+    const failed = renderJourney(reviewJourney(JOURNEY, [record([ran({ id: "a", passed: false, failure: "Nothing of it was run." })])]), RUN);
+    expect(failed).toContain("It failed: Nothing of it was run. ");
+  });
+
+  it("escapes the product's text and has no external asset", () => {
+    const html = renderJourney(reviewJourney(JOURNEY, [record([ran({ id: "a", productText: '<script>alert("x")</script>' })])]), RUN);
+    expect(html).not.toContain("<script>");
+    expect(html).toContain(escapeHtml('<script>alert("x")</script>'));
+    expect(html).not.toMatch(/(?:src|href)="(?:https?:)?\/\//u);
+    expect(html).toContain('class="band-good"');
+    expect(html).toContain('class="band-bad"');
+  });
+
+  it("puts each pin at its point as a share of the image, inside the frame", () => {
+    const screenshot = { png: "iVBORw0KGgo=", width: 1280, height: 720, pins: [{ x: 640, y: 180, label: "the count" }, { x: 2_000, y: -5, label: "off the page" }] };
+    const html = renderJourney(reviewJourney(JOURNEY, [record([ran({ id: "a", screenshot })])]), RUN);
+    expect(html).toContain('style="left:50.00%;top:25.00%"');
+    expect(html).toContain('style="left:100.00%;top:0.00%"');
+    expect(html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+  });
+
+  it("orders what hurts most by score, then by how far over budget, at most five, with what would help", () => {
+    const many: JourneySpec = { ...JOURNEY, steps: ["a", "b", "c", "d", "e", "f", "g"].map((id) => spec({ id, title: id })) };
+    const records = [ran({ id: "a", responseMs: 12_000 }), ran({ id: "b", passed: false }), ran({ id: "c", responseMs: 40_000 }), ran({ id: "d" }), ran({ id: "e", knownBug: "#623" }), ran({ id: "f", responseMs: 20_000 }), ran({ id: "g", responseMs: 11_000 })];
+    const hurts = hurtsMost(reviewJourney(many, [{ ...record(records), journey: many.id }]).verdicts);
+    expect(hurts.map((verdict) => verdict.spec.id)).toEqual(["b", "e", "c", "f", "a"]);
+    expect(wouldHelp(hurts[2]!)).toBe("Bring the response from 40 s under 1.0 s.");
+    expect(wouldHelp(hurts[1]!)).toBe("Fix #623.");
+  });
+});
+
+describe("building the review", () => {
+  it("reads records at any depth, skips other JSON, writes a page per journey and the index, and summarizes the reference platform", () => {
+    const input = scratch();
+    mkdirSync(join(input, "journeys-results-scripted-linux", "review"), { recursive: true });
+    writeFileSync(join(input, "journeys-results-scripted-linux", "results.json"), JSON.stringify({ testResults: [] }));
+    const fresh = reviewedJourney("fresh-install")!;
+    const steps: StepRecord[] = [ran({ id: "install", responseMs: 40_000 }), ran({ id: "scan", responseMs: 17_000 }), { id: "first-edit", interactions: 1, responseMs: 150, steer: "none", passed: false, failure: "the session is steered" }];
+    writeFileSync(join(input, "journeys-results-scripted-linux", "review", "fresh-install.linux-x64.json"), JSON.stringify(record(steps)));
+    const records = readRecords(input);
+    expect(records).toHaveLength(1);
+    expect(readRecords(join(input, "no-job-uploaded"))).toEqual([]);
+
+    const out = join(scratch(), "pages");
+    const lines = buildReview(records, out, RUN);
+    expect(readdirSync(out).sort()).toEqual(["fresh-install.html", "index.html"]);
+    expect(lines).toEqual([
+      "Journey review: 2 steps need attention on Linux x64 · pages in the artifact journeys-review",
+      `- fresh-install, ${fresh.steps.find((step) => step.id === "scan")!.title}: 17 s (acceptable 10 s)`,
+      `- fresh-install, ${fresh.steps.find((step) => step.id === "first-edit")!.title}: failed: the session is steered; no steer`,
+    ]);
+    const index = readFileSync(join(out, "index.html"), "utf8");
+    expect(index).toContain('href="fresh-install.html"');
+    expect(index).toContain("No review data from this run for:");
+  });
+
+  it("says nothing was compared when no record is from the reference platform", () => {
+    const review = reviewJourney(JOURNEY, [record([ran({ id: "a" })], "win32-x64")]);
+    expect(summaryLines([review])).toEqual(["Journey review: no Linux x64 data, so nothing compared with the budgets · pages in the artifact journeys-review"]);
+  });
+
+  it("names the run from GitHub's variables", () => {
+    expect(runInfo({ GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "7", JOURNEYS_COMMIT: "abc" }, RUN.builtAt)).toEqual({ ...RUN, runUrl: "https://github.com/o/r/actions/runs/7", commit: "abc" });
+    expect(runInfo({}, RUN.builtAt)).toEqual(RUN);
+  });
+});
+
+const SETUP_IDS = { install: "install", answers: { sessions: "sessions", "read-repo": "scan", "confirm-packs": "start-packs" } };
+const ANSWERS = [{ question: "sessions", elapsedMs: 300 }, { question: "repo-config", elapsedMs: 50 }, { question: "read-repo", elapsedMs: 17_000 }, { question: "confirm-packs", elapsedMs: 13_000 }];
+
+/** Fills `progress` as `setUpRerail` does: the first run, its screens, the first `answered` answers, and the question being answered. */
+function settingUp(progress: SetupProgress, answered: number, answering?: string): void {
+  progress.firstRunElapsedMs = 42_000;
+  progress.firstRunStderr = [{ text: "Downloading @neralabs/rerail@0.2.4 from npm…", at: 1 }, { text: "npm notice New major version of npm available!", at: 2 }];
+  Object.assign(progress.questions, { sessions: "Allow?", "repo-config": "Use the config?", "read-repo": "Scan?", "confirm-packs": "4 packs suggested" });
+  progress.answers.push(...ANSWERS.slice(0, answered));
+  if (answering !== undefined) progress.answering = answering;
+}
+
+describe("the recorder", () => {
+  const redaction = () => ({ secrets: ["tok-0123456789"], paths: [{ path: "/private/tmp/rerail-journey-a/repo", as: "<repo>" }] });
+
+  it("writes nothing without a folder, yet refuses a journey or step steps.ts does not have", async () => {
+    const review = journeyReview("fresh-install", { core: () => "0.2.4", redaction, dir: "" });
+    expect(await review.step("sessions", async (step) => step.typed(async () => 7))).toBe(7);
+    expect(() => journeyReview("old-violations", { core: () => "0.2.4", redaction })).toThrow("no journey old-violations");
+    await expect(review.step("nope", async () => undefined)).rejects.toThrow("no step nope in fresh-install");
+  });
+
+  it("times and counts each action, records an agent call's hooks and steer, and keeps a step that throws as failed", async () => {
+    const dir = scratch();
+    const review = journeyReview("fresh-install", { core: () => "0.2.4", redaction, dir, platform: "linux-x64" });
+    await review.step("scan", async (step) => {
+      await step.typed(async () => undefined);
+      step.text("Manage http://127.0.0.1:1/?code=x in /private/tmp/rerail-journey-a/repo with tok-0123456789");
+    });
+    const runs = [{ event: "SessionStart", startedAt: 0, endedAt: 100 }];
+    const session = { hookRuns: () => runs };
+    await review.step("first-edit", (step) =>
+      step.agentCall(session, async () => {
+        // Only the call's own hooks are its time: not the turn's prompt or its end.
+        runs.push(
+          { event: "UserPromptSubmit", startedAt: 150, endedAt: 190 },
+          { event: "PreToolUse", startedAt: 200, endedAt: 260 },
+          { event: "PostToolUse", startedAt: 300, endedAt: 340 },
+          { event: "Stop", startedAt: 400, endedAt: 900 },
+        );
+        return { steered: true, steeredAtResult: false, output: "Rerail found 1 problem\n" };
+      }),
+    );
+    await expect(review.step("fix", async () => {
+      throw new Error("expected false to be true\nmore");
+    })).rejects.toThrow("expected false");
+
+    const written = JSON.parse(readFileSync(join(dir, "fresh-install.linux-x64.json"), "utf8")) as ReviewRecord;
+    expect(written.steps.map(({ id, interactions, passed }) => ({ id, interactions, passed }))).toEqual([
+      { id: "scan", interactions: 1, passed: true },
+      { id: "first-edit", interactions: 1, passed: true },
+      { id: "fix", interactions: 0, passed: false },
+    ]);
+    expect(written.steps[0]!.productText).toBe("Manage [dashboard link] in <repo> with ***");
+    expect(written.steps[1]).toMatchObject({ responseMs: 100, steer: "late", productText: "Rerail found 1 problem" });
+    expect(written.steps[2]!.failure).toBe("expected false to be true");
+
+    await expect(review.step("overview", async () => {
+      throw new Error("set-up stopped at error:\nnpm installed core without its engine.\nmore");
+    })).rejects.toThrow();
+    const again = JSON.parse(readFileSync(join(dir, "fresh-install.linux-x64.json"), "utf8")) as ReviewRecord;
+    expect(again.steps.at(-1)!.failure).toBe("set-up stopped at error: npm installed core without its engine.");
+  });
+
+  it("records a session's start, a click with its result, an action timed elsewhere, and a turn that reads its steers", async () => {
+    const dir = scratch();
+    const review = journeyReview("noisy-rule", { core: () => "0.2.5", redaction, dir, platform: "linux-x64" });
+    const runs = [{ event: "SessionStart", startedAt: 0, endedAt: 30 }];
+    const session = { hookRuns: () => runs };
+    await review.step("steered", async (step) => {
+      await step.sessionEvent(session, async () => {
+        runs.push({ event: "SessionStart", startedAt: 40, endedAt: 75 });
+        return "Rerail is on in this repo\n";
+      });
+      await step.agentCall(session, async () => ({ steers: [{}], steeredAtResult: false, output: "late" }));
+    });
+    expect(await review.step("turn-off", (step) => step.click(async () => "flipped"))).toBe("flipped");
+    await review.step("open-sheet", async (step) => step.acted(1_250));
+    const written = JSON.parse(readFileSync(join(dir, "noisy-rule.linux-x64.json"), "utf8")) as ReviewRecord;
+    expect(written.core).toBe("0.2.5");
+    expect(written.steps[0]).toMatchObject({ id: "steered", interactions: 1, responseMs: 35, steer: "late" });
+    expect(written.steps[1]).toMatchObject({ id: "turn-off", interactions: 1, passed: true });
+    expect(written.steps[2]).toMatchObject({ id: "open-sheet", interactions: 1, responseMs: 1_250 });
+  });
+
+  it("never fails a step or hides its error when a redaction, a screenshot or the write fails", async () => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const blocked = join(scratch(), "a-file");
+      writeFileSync(blocked, "");
+      const broken = () => {
+        throw new Error("no sandbox yet");
+      };
+      const review = journeyReview("noisy-rule", { core: () => "0.2.4", redaction: broken, dir: join(blocked, "review"), platform: "linux-x64" });
+      const page = { viewportSize: () => ({ width: 10, height: 10 }), screenshot: async () => Promise.reject(new Error("page closed")) };
+      await review.step("open-sheet", async (step) => {
+        step.text("tok-0123456789");
+        await step.screenshot(page as never, []);
+      });
+      await expect(review.step("quiet", async () => {
+        throw new Error("the rule still steered");
+      })).rejects.toThrow("the rule still steered");
+      expect(warned.mock.calls.map(([line]) => String(line))).toEqual(expect.arrayContaining([
+        expect.stringContaining("a text not recorded: no sandbox yet"),
+        expect.stringContaining("step open-sheet's screenshot not recorded: page closed"),
+        expect.stringContaining("the data not recorded"),
+      ]));
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  it("takes no screenshot when nothing is recorded", async () => {
+    const review = journeyReview("noisy-rule", { core: () => "0.2.4", redaction, dir: "" });
+    const page = { viewportSize: vi.fn(() => null), screenshot: vi.fn(async () => Buffer.from("")) };
+    await review.step("open-sheet", async (step) => step.screenshot(page as never, []));
+    expect(page.screenshot).not.toHaveBeenCalled();
+    expect(page.viewportSize).not.toHaveBeenCalled();
+  });
+
+  it("runs the steps of a variant the review does not show without writing them", async () => {
+    const dir = scratch();
+    const review = journeyReview("feedback", { core: () => "0.2.4", redaction, dir, record: false });
+    await review.step("list", async (step) => step.typed(async () => undefined));
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("records set-up's run and each question it answered as steps, with the screen each answer brought", async () => {
+    const dir = scratch();
+    const review = journeyReview("fresh-install", { core: () => "0.2.4", redaction, dir, platform: "linux-x64" });
+    const screens = await reviewedSetUp(review, SETUP_IDS, async (progress) => {
+      settingUp(progress, ANSWERS.length);
+      return { questions: progress.questions, summary: "Rerail is on", firstRunStderr: [], firstRunEndedAt: 3 };
+    });
+    expect(screens.summary).toBe("Rerail is on");
+    const written = JSON.parse(readFileSync(join(dir, "fresh-install.linux-x64.json"), "utf8")) as ReviewRecord;
+    expect(written.steps.map(({ id, responseMs, interactions, productText }) => ({ id, responseMs, interactions, productText }))).toEqual([
+      { id: "install", responseMs: 42_000, interactions: 1, productText: "Downloading @neralabs/rerail@0.2.4 from npm…" },
+      { id: "sessions", responseMs: 300, interactions: 1, productText: "Use the config?" },
+      { id: "scan", responseMs: 17_000, interactions: 1, productText: "4 packs suggested" },
+      { id: "start-packs", responseMs: 13_000, interactions: 1, productText: "Rerail is on" },
+    ]);
+  });
+
+  it("records a set-up that throws on the step it failed in, and nothing after it", async () => {
+    const failing = async (fill: (progress: SetupProgress) => void): Promise<ReviewRecord["steps"]> => {
+      const dir = scratch();
+      const review = journeyReview("fresh-install", { core: () => "0.2.4", redaction, dir, platform: "linux-x64" });
+      await expect(reviewedSetUp(review, SETUP_IDS, async (progress): Promise<SetupScreens> => {
+        fill(progress);
+        throw new Error("set-up stopped at error:\nnpm installed core without its engine.");
+      })).rejects.toThrow("set-up stopped");
+      return (JSON.parse(readFileSync(join(dir, "fresh-install.linux-x64.json"), "utf8")) as ReviewRecord).steps;
+    };
+    const summarized = (steps: ReviewRecord["steps"]) => steps.map(({ id, passed, interactions, responseMs }) => ({ id, passed, interactions, responseMs }));
+
+    // Before set-up's first screen: the install.
+    const install = await failing(() => undefined);
+    expect(summarized(install)).toEqual([{ id: "install", passed: false, interactions: 1, responseMs: expect.any(Number) }]);
+    expect(install[0]!.failure).toBe("set-up stopped at error: npm installed core without its engine.");
+
+    // While answering a question the review has a step for: that step, untimed.
+    expect(summarized(await failing((progress) => settingUp(progress, 2, "read-repo")))).toEqual([
+      { id: "install", passed: true, interactions: 1, responseMs: 42_000 },
+      { id: "sessions", passed: true, interactions: 1, responseMs: 300 },
+      { id: "scan", passed: false, interactions: 1, responseMs: undefined },
+    ]);
+
+    // While answering a question it has none for, or after the last answer: the step whose answer brought it.
+    expect(summarized(await failing((progress) => settingUp(progress, 1, "repo-config"))).at(-1)).toEqual({ id: "sessions", passed: false, interactions: 1, responseMs: 300 });
+    expect(summarized(await failing((progress) => settingUp(progress, ANSWERS.length))).at(-1)).toEqual({ id: "start-packs", passed: false, interactions: 1, responseMs: 13_000 });
+  });
+
+  it("never lets the token, a code, a link or a sandbox path reach the pages", async () => {
+    const dir = scratch();
+    const review = journeyReview("fresh-install", { core: () => "0.2.4", redaction: () => ({ secrets: ["tok-0123456789", "code-55aa77"], paths: [{ path: "/private/tmp/rerail-journey-a", as: "<sandbox>" }] }), dir, platform: "linux-x64" });
+    const leaky = "tok-0123456789 code-55aa77 http://localhost:20040/#rules /private/tmp/rerail-journey-a/home";
+    await review.step("start-packs", async (step) => step.text(leaky)).catch(() => undefined);
+    await review.step("overview", async () => {
+      throw new Error(leaky);
+    }).catch(() => undefined);
+    const out = join(scratch(), "pages");
+    buildReview(readRecords(dir), out, RUN);
+    for (const name of readdirSync(out)) {
+      const html = readFileSync(join(out, name), "utf8");
+      for (const leak of ["tok-0123456789", "code-55aa77", "localhost:20040", "/private/tmp/rerail-journey-a"]) expect(html, `${name} holds ${leak}`).not.toContain(leak);
+    }
+  });
+});

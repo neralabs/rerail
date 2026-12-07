@@ -12,7 +12,7 @@ import { expect as expectPage } from "@playwright/test";
 import { expect } from "vitest";
 import type { CandidateSet } from "./candidate-set.js";
 import { accessLink, daemonClient, readDaemonFile } from "./daemon-client.js";
-import { openDashboard } from "./dashboard.js";
+import { openDashboard, type OpenedDashboard } from "./dashboard.js";
 import type { Sandbox } from "./sandbox.js";
 
 /** The npm scope and prefix of every rule pack. */
@@ -164,9 +164,10 @@ export async function expectStartedWithPackRules(sandbox: Sandbox, packsScreen: 
 
 /**
  * The daemon lists exactly the recommended packs, and the dashboard, opened from the access link a person opens with no
- * view named, shows the repository's Overview, with the repository and each pack.
+ * view named, shows the repository's Overview, with the repository and each pack. `drawn` is given the page once all of
+ * it shows, before it closes.
  */
-export async function expectOverviewShowsPacks(sandbox: Sandbox): Promise<void> {
+export async function expectOverviewShowsPacks(sandbox: Sandbox, drawn?: (dashboard: OpenedDashboard) => Promise<void>): Promise<void> {
   const { name } = await repositoryRules(sandbox);
   const { packs } = await daemonClient(sandbox).get<{ packs: Array<{ id: string; name: string }> }>("/api/rule-packs");
   const recommendedIds = [...(await recommendedPacks(sandbox)).keys()].map((npmName) => npmName.slice(PACK_PREFIX.length));
@@ -178,6 +179,7 @@ export async function expectOverviewShowsPacks(sandbox: Sandbox): Promise<void> 
     await expectPage(page.locator("#content .rollhead h2")).toHaveText("Overview");
     await expectPage(page.locator("#repopick")).toHaveText(name);
     for (const pack of packs) await expectPage(page.locator("#sidenav"), pack.id).toContainText(pack.name);
+    await drawn?.(dashboard);
   } finally {
     await dashboard.close();
   }

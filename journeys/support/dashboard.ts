@@ -11,20 +11,29 @@ import type { Page } from "@playwright/test";
 import { accessLink, readDaemonFile } from "./daemon-client.js";
 import type { Sandbox } from "./sandbox.js";
 
+/** The dashboard open in Chromium, and when its link was opened (`Date.now()`), so a view's response can be timed. */
+export interface OpenedDashboard {
+  page: Page;
+  openedAt: number;
+  close(): Promise<void>;
+}
+
 /**
  * Opens the dashboard at `page` on the daemon (its root by default; a path with a query and a hash, such as
  * `/?repository=…#overview`, opens that view).
  */
-export async function openDashboard(sandbox: Sandbox, page = "/"): Promise<{ page: Page; close(): Promise<void> }> {
+export async function openDashboard(sandbox: Sandbox, page = "/"): Promise<OpenedDashboard> {
   const { chromium } = await import("@playwright/test");
   const state = readDaemonFile(sandbox);
   const browser = await chromium.launch({ env: sandbox.env("person") });
   let context: Awaited<ReturnType<typeof browser.newContext>>;
   let opened: Page;
+  let openedAt = 0;
   try {
     context = await browser.newContext();
     await context.tracing.start({ screenshots: true, snapshots: true });
     opened = await context.newPage();
+    openedAt = Date.now();
     await opened.goto(accessLink(state, new URL(page, state.url).href));
   } catch (error) {
     // The page never opened: nothing will call close, so the browser is closed here rather than left running.
@@ -33,6 +42,7 @@ export async function openDashboard(sandbox: Sandbox, page = "/"): Promise<{ pag
   }
   return {
     page: opened,
+    openedAt,
     close: async () => {
       const artifacts = join(sandbox.root, "artifacts");
       mkdirSync(artifacts, { recursive: true });
