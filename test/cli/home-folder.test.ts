@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { isHomeFolder } from "../../src/cli/repository-setup.js";
+import { isHomeFolder } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 const roots: string[] = [];

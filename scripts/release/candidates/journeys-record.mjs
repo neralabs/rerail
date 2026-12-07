@@ -340,6 +340,8 @@ const TERMINAL_STYLE = /\u001b\[[0-9;]*m/gu;
 const firstLine = (text) => String(text).split("\n").find((line) => line.trim() !== "")?.trim() ?? "";
 /** A table cell's text: one line, with no pipe to end the cell early. */
 const cell = (text) => text.replaceAll("|", "\\|");
+/** A failure's row of the summary's table; a failure of no one journey or test leaves those cells empty. */
+const failureRow = ({ job, file, test, error }) => `| ${[job, file === "" ? "" : `\`${file}\``, cell(test), cell(error)].map((text) => (text === "" ? "" : `${text} `)).join("| ")}|`;
 
 /** A journey file's path from the repository root, whichever checkout ran it. */
 function journeyPath(path) {
@@ -408,8 +410,8 @@ function readJob(results, job) {
 /** Files a failed test under `part`: a known bug's check that found the bug fixed, or a failure. */
 function addFailure(part, job, test) {
   const bug = KNOWN_BUG_FIXED.exec(firstLine(test.failure));
-  if (bug === null) part.failures.push(`| ${job} | \`${test.file}\` | ${cell(test.name)} | ${cell(firstLine(test.failure))} |`);
-  else part.fixed.push(`- fixed: switch on. ${job}: \`${test.file}\` › ${test.name}: ${bug[1]} no longer reproduces. Make the check a plain test and take the issue out of \`KNOWN_BUGS\`.`);
+  if (bug === null) part.failures.push({ job, file: test.file, test: test.name, error: firstLine(test.failure) });
+  else part.fixed.push({ job, file: test.file, test: test.name, bug: bug[1] });
 }
 
 /**
@@ -421,7 +423,7 @@ function addSetUpFailure(part, job, failed, suites) {
   const named = suites.length > 0 ? suites : [{ suite: "", error: "" }];
   for (const { suite, error } of named) {
     const why = firstLine(failed.message) || firstLine(error) || "the error is in the job's log";
-    part.failures.push(`| ${job} | \`${failed.file}\` | ${cell(setUpWhat(failed, suite))} | ${cell(why)} |`);
+    part.failures.push({ job, file: failed.file, test: setUpWhat(failed, suite), error: why });
   }
 }
 
@@ -438,12 +440,12 @@ function setUpWhat(failed, suite) {
 }
 
 /**
- * The row of a job whose vitest failed with no failure to show for it, an error outside every test or no journey run
- * at all; undefined when the job has a failure row, or vitest did not fail.
+ * The failure of a job whose vitest failed with no failure to show for it, an error outside every test or no journey
+ * run at all; undefined when the job has a failure, or vitest did not fail.
  */
 function unexplainedFailure(job, read, part) {
   if (part.failures.length + part.fixed.length > 0 || (read.success && read.ran > 0)) return undefined;
-  return `| ${job} | | | ${read.ran === 0 ? "no journey ran: every one was skipped" : "vitest failed outside any test (an unhandled error)"}; see the job's log |`;
+  return { job, file: "", test: "", error: `${read.ran === 0 ? "no journey ran: every one was skipped" : "vitest failed outside any test (an unhandled error)"}; see the job's log` };
 }
 
 /** The open known bugs whose checks passed, which they do while the bug holds. */
@@ -454,18 +456,21 @@ function openBugs(job, passed) {
   });
 }
 
-/** A job's part of the summary: passed count, failure rows, fixed and open known bugs, retries that passed, and no report. */
+/**
+ * A job's part of the summary: passed count, failures (each its job, journey file, test and error's first line), known
+ * bugs found fixed and those still open, retries that passed, and no report.
+ */
 function summarizeJob(job, read) {
   const part = { passed: 0, failures: [], fixed: [], open: [], retriedPasses: [], unreported: [] };
   if (read === undefined) {
-    part.unreported.push(`| ${job} | | | no results: the job ended before the journeys wrote their report; see its log |`);
+    part.unreported.push({ job, file: "", test: "", error: "no results: the job ended before the journeys wrote their report; see its log" });
     return part;
   }
   const passed = read.tests.filter((test) => test.status === "passed");
   part.passed = passed.length;
   for (const test of read.tests.filter((one) => one.status === "failed")) addFailure(part, job, test);
   for (const failed of read.setUpFailed) addSetUpFailure(part, job, failed, read.failedSuites.get(failed.file) ?? []);
-  part.failures.push(...[unexplainedFailure(job, read, part)].filter((row) => row !== undefined));
+  part.failures.push(...[unexplainedFailure(job, read, part)].filter((failure) => failure !== undefined));
   part.open = openBugs(job, passed);
   const passedNames = new Set(passed.map((test) => test.name));
   for (const retry of read.retried.filter((one) => passedNames.has(one.name))) part.retriedPasses.push(`- ${job}: ${retry.name} (first attempt: ${retry.failure})`);
@@ -492,47 +497,62 @@ function leftOutLines(setPath) {
   }
 }
 
+/** A known bug whose check found it fixed, as the summary lists it. */
+const fixedLine = ({ job, file, test, bug }) => `- fixed: switch on. ${job}: \`${file}\` › ${test}: ${bug} no longer reproduces. Make the check a plain test and take the issue out of \`KNOWN_BUGS\`.`;
+
 /** A heading and its lines, or nothing when it has none. */
 const section = (heading, lines) => (lines.length === 0 ? [] : ["", `### ${heading}`, "", ...lines]);
 
 /** The summary's first line: the passed count, the failed count, and the jobs that wrote no report. */
-function countsLine(passed, failed, unreported) {
+export function countsLine(passed, failed, unreported) {
   const counts = [`**${passed} passed**`, failed === 0 ? "none failed" : `${failed} failed`];
   if (unreported > 0) counts.push(`${unreported} ${unreported === 1 ? "job" : "jobs"} wrote no results`);
   return `${counts.join(", ")}.`;
 }
 
-/** The summary's Markdown from every job's part: the counts, then only what needs a person's attention. */
-function renderSummary(parts, runUrl, leftOut, recorded) {
-  const all = (key) => parts.flatMap((part) => part[key]);
-  const failed = all("failures").length + all("fixed").length;
-  const unreported = all("unreported").length;
-  const failures = [...all("failures"), ...all("unreported")];
+/** The summary's Markdown from a run's results ({@link summarizeRun}): the counts, then only what needs a person's attention. */
+function renderSummary(run, runUrl, leftOut, recorded) {
+  const failed = run.failures.length + run.fixed.length;
+  const unreported = run.unreported.length;
+  const failures = [...run.failures, ...run.unreported].map(failureRow);
   const table = failures.length === 0 ? [] : ["| Job | Journey | Test | Error |", "|---|---|---|---|", ...failures];
   const link = failed + unreported > 0 && runUrl ? ["", `Each job's kept sandboxes (their \`artifacts\` folders) are in the run's artifacts: ${runUrl}`] : [];
   return [
     "## Release journeys",
     "",
-    countsLine(parts.reduce((sum, part) => sum + part.passed, 0), failed, unreported),
+    countsLine(run.passed, failed, unreported),
     ...(recorded === undefined || recorded === "success" ? [] : ["", `**No pass was recorded** (the record job: ${recorded}), so no promotion counts this run.`]),
     ...section("Failures", table),
-    ...section("Known bugs fixed", all("fixed")),
-    ...section("Known bugs still open", openBugLines(all("open"))),
-    ...section("Agent journeys that passed on retry", all("retriedPasses")),
+    ...section("Known bugs fixed", run.fixed.map(fixedLine)),
+    ...section("Known bugs still open", openBugLines(run.open)),
+    ...section("Agent journeys that passed on retry", run.retriedPasses),
     ...section("Packs left out of the candidate set, so not tested", leftOut),
     ...link,
   ].join("\n");
 }
 
-/** A job's part of the summary; a report it cannot read (a truncated file, say) is a row naming why, never a throw. */
+/** A job's part of the summary; a report it cannot read (a truncated file, say) is a failure naming why, never a throw. */
 function summarizeJobSafely(results, job) {
   try {
     return summarizeJob(job, readJob(results, job));
   } catch (error) {
     const part = summarizeJob(job, undefined);
-    part.unreported = [`| ${job} | | | its results could not be read: ${cell(firstLine(error instanceof Error ? error.message : String(error)))} |`];
+    part.unreported = [{ job, file: "", test: "", error: `its results could not be read: ${firstLine(error instanceof Error ? error.message : String(error))}` }];
     return part;
   }
+}
+
+/**
+ * A run's results, from each of `jobs`' folder `journeys-results-<job>` under `results`: the passed count; `failures`
+ * and `unreported` (a job that wrote no report it could read), each `{ job, file, test, error }` with `file` and `test`
+ * empty when the failure is of no one journey or test; the known bugs whose checks found them `fixed`, which count as
+ * failures (each `{ job, file, test, bug }`), and those still `open`; and the agent journeys that passed only on their
+ * retry. It never throws.
+ */
+export function summarizeRun(results, jobs) {
+  const parts = jobs.map((job) => summarizeJobSafely(results, job));
+  const all = (key) => parts.flatMap((part) => part[key]);
+  return { passed: parts.reduce((sum, part) => sum + part.passed, 0), failures: all("failures"), unreported: all("unreported"), fixed: all("fixed"), open: all("open"), retriedPasses: all("retriedPasses") };
 }
 
 // The summary never fails its job: the recording run must conclude successfully for its pass to count, so a summary
@@ -542,7 +562,7 @@ function summaryCommand(argv, io) {
   const results = resolvePath(io.cwd, required(found, "results"));
   const jobs = required(found, "jobs").split(",").map((job) => job.trim()).filter((job) => job !== "");
   try {
-    io.print(renderSummary(jobs.map((job) => summarizeJobSafely(results, job)), found["run-url"], leftOutLines(found.set === undefined ? undefined : resolvePath(io.cwd, found.set)), found.recorded));
+    io.print(renderSummary(summarizeRun(results, jobs), found["run-url"], leftOutLines(found.set === undefined ? undefined : resolvePath(io.cwd, found.set)), found.recorded));
   } catch (error) {
     io.print(`## Release journeys\n\nThe summary could not be written: ${error instanceof Error ? error.message : String(error)}. Each job's log and its \`journeys-results-*\` artifact hold the results.`);
   }

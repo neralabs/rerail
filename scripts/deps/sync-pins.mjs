@@ -31,8 +31,8 @@ export const DIFFERENTIAL_TEST = "test/engine/code-rule/code-rule-dsl-upstream-d
 
 /**
  * Each workflow that calls one of neralabs/reviewer's: its file, the workflow it calls, and whether its pin must carry
- * Dependabot's `# vX.Y.Z` comment. release-prep.yml pins neralabs/reviewer#22's merge commit until Reviewer's release,
- * and that commit has no version. It takes the comment, and `versioned`, when it moves to the release, before it merges.
+ * Dependabot's `# vX.Y.Z` comment. release-prep.yml pins neralabs/reviewer#26's merge commit until Reviewer's release,
+ * and that commit has no version. It takes the comment, and `versioned`, when it moves to the release.
  */
 export const REVIEWER_CALLERS = [
   { file: ".github/workflows/reviewer.yml", called: "review.yml", versioned: true },

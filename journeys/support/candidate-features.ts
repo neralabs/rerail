@@ -70,6 +70,39 @@ export const FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT = "0.2.3";
 /** The first core release whose `rerail rules add` takes a `.rerail` rule; an older one takes a draft's JSON alone. */
 export const FIRST_CORE_ADDING_RERAIL_RULES = "0.2.3";
 
+/**
+ * The first core release whose status line draws a session's latest audit when it ran outside the session's own
+ * folder (another worktree, a submodule, another repository); an older one reads "audit unavailable" there (PR 1427,
+ * aed154016a, #642, first tagged in v0.2.4).
+ */
+export const FIRST_CORE_DRAWING_AN_AUDIT_ELSEWHERE = "0.2.4";
+
+/**
+ * The first core release whose dashboard link carries a one-time code the daemon issues (`POST /access/code`), which
+ * the page exchanges once for the access token; an older one's link carries the token itself, and has no such route
+ * (741e8e5d2c, first tagged in v0.2.4).
+ */
+export const FIRST_CORE_WITH_DASHBOARD_LINK_CODES = "0.2.4";
+
+/**
+ * The first core release that files a checkout a coding agent's session reaches first, by its remote alone, under the
+ * repository Rerail already knows by that remote without running its rules there, until a person accepts it
+ * (`rerail start` there, or `POST /api/checkouts/accept`). An older one runs the repository's rules there at once, and
+ * has no such route (741e8e5d2c, first tagged in v0.2.4).
+ */
+export const FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS = "0.2.4";
+
+/**
+ * The first core release whose daemon reads `.rerail` rule files in a child process, and answers a file it has no
+ * reading of yet as still being read (741e8e5d2c, first tagged in v0.2.4). From it, `rerail rules add` returns before
+ * a `.rerail` rule is listed (#1440); an older one lists the rule by then.
+ */
+export const FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS = "0.2.4";
+
 // TODO(PR 1198): set to the first core release that includes PR 1198 (packs add attaches the pack) once it ships.
-/** The first core release whose `rerail packs add` adds the pack to the repository of the checkout it runs in. */
+/**
+ * The first core release whose `rerail packs add` adds the pack to the repository of the checkout it runs in. From it,
+ * `rerail packs recommend` says which suggested packs are added here and ends with the command for the others, or
+ * with none; an older one always ends `Install them with: rerail packs add …`.
+ */
 export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";

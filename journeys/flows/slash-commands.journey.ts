@@ -18,7 +18,7 @@ import { setUpRerail } from "../support/install.js";
 import { slashCommands } from "../support/inventories.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession, type Host, type ScriptedSession } from "../support/scripted-agent.js";
+import { scriptedSession, steerFor, type Host, type ScriptedSession } from "../support/scripted-agent.js";
 import { expectDashboardLinkAnswers, expectDemoSteeredOnce, expectDryRunRemovedNothing, expectListsEveryCommand, expectUpdateChecked, gitPorcelain, rerailState, type Sigil } from "../support/state-checks.js";
 
 const HOSTS: Array<{ host: Host; sigil: Sigil }> = [
@@ -103,7 +103,7 @@ describe.each(HOSTS)("slash commands in $host", ({ host, sigil }) => {
 
   it(`${sigil}rerail-manage prints a dashboard link that answers 200`, async (context) => {
     await requireShipped(context, "rerail-manage");
-    await expectDashboardLinkAnswers(installed(), ok(await run("rerail-manage", ["manage"])).stdout);
+    await expectDashboardLinkAnswers(ok(await run("rerail-manage", ["manage"])).stdout);
   });
 
   it(`${sigil}rerail-show-me steers, records the steer, and cleans up`, async (context) => {
@@ -117,7 +117,7 @@ describe.each(HOSTS)("slash commands in $host", ({ host, sigil }) => {
       const fixed = await session!.write(demo.path, demo.fixed);
       await auditSettled(api, sessionId);
       // The steer comes in the edit's turn, or the next when the audit outlasts the hook's wait.
-      expect(broken.steered || fixed.steered, `a steer came back:\n${broken.output}\n${fixed.output}`).toBe(true);
+      expect(steerFor(demo.path, broken, fixed), `a steer came back:\n${broken.output}\n${fixed.output}`).toBeDefined();
       await expectDemoSteeredOnce(installed(), sessionId, demo.ruleId);
     } finally {
       ok(await run("rerail-show-me", ["show-me", "--cleanup"]));

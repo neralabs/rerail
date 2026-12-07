@@ -36,7 +36,7 @@ import { unfiledBug } from "../support/known-bugs.js";
 import { listenerPids } from "../support/port-listeners.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession } from "../support/scripted-agent.js";
+import { scriptedSession, steerFor } from "../support/scripted-agent.js";
 import type { EffectiveRule } from "../support/state-checks.js";
 
 const PACK_PREFIX = "@neralabs/rerail-pack-";
@@ -197,9 +197,9 @@ async function buildStart(rerail: Sandbox, previous: CandidateSet): Promise<void
   // A session breaks it once, and is steered.
   const session = scriptedSession(rerail, "claude-code", "upgrade-before");
   await session.start();
-  const steered = await session.write("src/debug.ts", BREAKS_RULE);
-  expect(steered.steered, steered.output).toBe(true);
-  expect(steered.output).toContain(RULE_ID);
+  const broken = await session.write("src/debug.ts", BREAKS_RULE);
+  expect(steerFor("src/debug.ts", broken), broken.output).toBeDefined();
+  expect(broken.output).toContain(RULE_ID);
   await session.stop();
 }
 
@@ -345,11 +345,11 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
 
     // The candidate steers: its daemon is what answers, and the rule is still on in Steer.
     await assertCandidateInstalled(installed(), candidate.core, enginesApart());
-    const steered = await session.write("src/after.ts", BREAKS_RULE);
-    expect(steered.steered, steered.output).toBe(true);
-    expect(steered.output).toContain(RULE_ID);
+    const broken = await session.write("src/after.ts", BREAKS_RULE);
+    expect(steerFor("src/after.ts", broken), broken.output).toBeDefined();
+    expect(broken.output).toContain(RULE_ID);
     const fixed = await session.write("src/after.ts", "logger.info('debugging');\n");
-    expect(fixed.steered, fixed.output).toBe(false);
+    expect(fixed.steers, fixed.output).toEqual([]);
     assertSteers(await snapshot("after-steer"));
     await session.stop();
     // From the first release without the approval guard, nothing asks for an approval after the upgrade either.

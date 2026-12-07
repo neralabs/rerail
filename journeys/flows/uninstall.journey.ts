@@ -28,7 +28,7 @@ import { knownBug } from "../support/known-bugs.js";
 import { slashCommands } from "../support/inventories.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession, type Host } from "../support/scripted-agent.js";
+import { scriptedSession, steerFor, type Host } from "../support/scripted-agent.js";
 
 /** npx downloads core and its engine package; set-up then installs the packs. */
 const SETUP_TIMEOUT_MS = 1_200_000;
@@ -60,7 +60,7 @@ async function sandboxWithData(name: string, rerailHome?: "default"): Promise<{ 
     try {
       const file = breakingFile(RULE);
       const broken = await session.write(file.path, file.text);
-      expect(broken.steered, `${RULE.id} steers the session that breaks it:\n${broken.output}`).toBe(true);
+      expect(steerFor(file.path, broken), `${RULE.id} steers the session that breaks it:\n${broken.output}`).toBeDefined();
       await auditSettled(api, BEFORE_SESSION);
     } finally {
       await session.stop();
@@ -228,8 +228,9 @@ describe("uninstall keeping a backup, then reinstall", () => {
       const fixed = await session.write(file.path, "current();\n");
       await auditSettled(api, sessionId);
       // The steer comes in the edit's turn, or in the next when the first audit of a daemon that just started outlasts the hook's wait.
-      expect(broken.steered || fixed.steered, `${RULE.id} steers:\n${broken.output}\n${fixed.output}`).toBe(true);
-      expect(broken.output + fixed.output).toContain(RULE.id);
+      const steer = steerFor(file.path, broken, fixed);
+      expect(steer, `${RULE.id} steers:\n${broken.output}\n${fixed.output}`).toBeDefined();
+      expect(steer!.text).toContain(RULE.id);
       const { violations } = await api.get<{ violations: Array<{ logged: boolean }> }>("/api/violations", { sessionId, ruleId: RULE.id, since: "0", limit: "200" });
       expect(violations.map((each) => each.logged), "the session's own findings of the rule, steered").toEqual([false]);
     } finally {

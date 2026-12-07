@@ -1,0 +1,133 @@
+name: Nightly release journeys
+
+# Every night, the release journeys (journeys.yml, journeys/README.md) on a build of main, so that a journey main has
+# broken is found, and fixed, before a release candidate is cut rather than at its promotion. Nothing is published:
+#
+#   1. `version` names the build `<core's next version>-main.g<commit>` (scripts/release/candidates/main-build.mjs): a
+#      version npm does not hold, newer than every release.
+#   2. `package` packs main at that version, as a release is packed (package.yml).
+#   3. `journeys` runs both tiers on it (journeys.yml with `build`): each sandbox's registry serves the build's tarballs
+#      beside npm's packages, and the packs are npm's, as the candidate set picks them for a release. The run records no
+#      pass, so no promotion can count it.
+#   4. `track` keeps one issue for a failure, as long as it lasts (scripts/release/candidates/nightly-issue.mjs): the
+#      first night that fails opens it, each later one comments on it, and the first night that passes closes it.
+#
+# It starts after release-cache.yml's nightly run has saved the compile cache stores the build starts from. Run it by
+# hand to test main again once a fix is merged:
+#
+#   gh workflow run journeys-nightly.yml --ref main
+#
+# On another branch it builds and tests that branch's commit, and leaves the issue alone. The agent tier runs real
+# coding agents with the provider keys, on every run.
+
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time on a branch, so two runs never write the tracking issue at once; a run in progress is not cancelled.
+concurrency:
+  group: journeys-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Name the build
+    # Forks that turn scheduled workflows on skip it, and with it every job below.
+    if: github.repository_owner == 'neralabs'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      # main-build.mjs compares versions with semver; no install script runs.
+      - name: Install the release scripts' dependencies
+        run: npm ci --ignore-scripts
+
+      - id: version
+        name: Name the build's version
+        run: node scripts/release/candidates/main-build.mjs version --commit "$GITHUB_SHA"
+
+  package:
+    name: Build main
+    needs: version
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    # package.yml's native builds read main's compile cache stores from its runs' artifacts.
+    permissions:
+      contents: read
+      actions: read
+
+  journeys:
+    name: Release journeys
+    needs: [version, package]
+    uses: ./.github/workflows/journeys.yml
+    with:
+      core: ${{ needs.version.outputs.version }}
+      build: true
+    # The provider keys by name: the agent tier needs these two and nothing else.
+    secrets:
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+      CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+
+  # The one job that may write issues. It runs whatever the build and the journeys came to, but not for a run someone
+  # cancelled, and only for main: a run by hand on another branch says nothing about main.
+  track:
+    name: Tracking issue
+    needs: [version, package, journeys]
+    if: ${{ !cancelled() && github.repository_owner == 'neralabs' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install the release scripts' dependencies
+        run: npm ci --ignore-scripts
+
+      # Absent when the build failed or a job wrote none; the issue then says so.
+      - name: Download each job's results
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: journeys-results-*
+          path: ${{ runner.temp }}/results
+
+      # The build has no name when the job that names it failed; the issue then says the build failed, and names none.
+      - name: Open, update or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ needs.version.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PACKAGE: ${{ needs.package.result }}
+          JOURNEYS: ${{ needs.journeys.result }}
+        run: |
+          node scripts/release/candidates/nightly-issue.mjs track --build "${BUILD:-unnamed}" --commit "$GITHUB_SHA" \
+            --run-url "$RUN_URL" --package "$PACKAGE" --journeys "$JOURNEYS" --results "$RUNNER_TEMP/results" \
+            --jobs scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows

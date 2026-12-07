@@ -29,7 +29,7 @@ import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { inFolderCommand, scriptedSession, shellWriteCommand, type Host, type ScriptedSession } from "../support/scripted-agent.js";
+import { inFolderCommand, scriptedSession, shellWriteCommand, steerFor, type Host, type ScriptedSession, type Steer } from "../support/scripted-agent.js";
 import { gitAsPerson, useGitIdentity } from "../support/situations.js";
 
 /** npx downloads core and its engine package. */
@@ -121,34 +121,35 @@ describe("files a coding agent writes with a shell command", () => {
 
   /**
    * The session writes a file that breaks the rule in the other worktree, by a shell call that runs there, and makes one
-   * more call there. Answers who the finding is recorded for and whether either call steered.
+   * more call there. Answers who the finding is recorded for and the steer for the write, from either call.
    */
-  const writeInOtherWorktree = async (host: Host): Promise<{ sessionId: string; owners: Array<ReturnType<typeof owner>>; steered: boolean; output: string }> => {
+  const writeInOtherWorktree = async (host: Host): Promise<{ sessionId: string; owners: Array<ReturnType<typeof owner>>; steer: Steer | undefined; output: string }> => {
     const sessionId = `shell-writes-other-${host}`;
     const since = Date.now();
-    let result = { sessionId, owners: [] as Array<ReturnType<typeof owner>>, steered: false, output: "" };
+    const file = `src/other-${host}.ts`;
+    let result = { sessionId, owners: [] as Array<ReturnType<typeof owner>>, steer: undefined as Steer | undefined, output: "" };
     await inSession(host, sessionId, async (session) => {
-      const written = await session.write(`src/other-${host}.ts`, BREAKS, { via: "shell", cwd: other() });
+      const written = await session.write(file, BREAKS, { via: "shell", cwd: other() });
       // The write is checked and recorded, for whoever Rerail takes it to be, before the next call.
       const owners = (await awaitFindings(api(), { ruleId: RULE.id, since }, `other-${host}.ts`)).map(owner);
       const next = await session.shell("git status --short", { cwd: other() });
-      result = { sessionId, owners, steered: written.steered || next.steered, output: `${written.output}\n${next.output}` };
+      result = { sessionId, owners, steer: steerFor(file, written, next), output: `${written.output}\n${next.output}` };
     });
     return result;
   };
 
   it("claude-code: a file a shell command writes in another worktree, running there, is the session's and steers it", async () => {
-    const { sessionId, owners, steered, output } = await writeInOtherWorktree("claude-code");
+    const { sessionId, owners, steer, output } = await writeInOtherWorktree("claude-code");
     expect(owners, "who the finding is recorded for").toEqual([{ sessionId, logged: false }]);
-    expect(steered, `${RULE.id} steers claude-code for its write in the other worktree:\n${output}`).toBe(true);
+    expect(steer, `${RULE.id} steers claude-code for its write in the other worktree:\n${output}`).toBeDefined();
   }, STEP_TIMEOUT_MS);
 
   it("cursor: a file a shell command writes in another worktree, running there, is the session's and steers it", async (context) => {
     const { core } = await journeyCandidate();
     if (predatesRelease(core, FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT)) context.skip(`the candidate (${core}) predates a Cursor session's write in another worktree being its own (first in ${FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT}, #1325)`);
-    const { sessionId, owners, steered, output } = await writeInOtherWorktree("cursor");
+    const { sessionId, owners, steer, output } = await writeInOtherWorktree("cursor");
     expect(owners, "who the finding is recorded for").toEqual([{ sessionId, logged: false }]);
-    expect(steered, `${RULE.id} steers cursor for its write in the other worktree:\n${output}`).toBe(true);
+    expect(steer, `${RULE.id} steers cursor for its write in the other worktree:\n${output}`).toBeDefined();
   }, STEP_TIMEOUT_MS);
 
   it("records a `cd <other worktree> && …` shell write for the session that ran it, in Steer", async (context) => {

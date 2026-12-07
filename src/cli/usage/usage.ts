@@ -26,7 +26,7 @@ export function usage(): string {
     "  rerail install --refresh",
     "  rerail start [--repo <dir>] [--repository] [--agents <list>] [--answer <answer>] [--json] [--relay] [--database <file>] [--cursor-cloud]",
     "  rerail stop [<host> [<session-id>]] [--repo <dir>] [--repository] [--database <file>]",
-    "  rerail state [--set-up] [--repo <dir>] [--database <file>]",
+    "  rerail state [--set-up | --never-started] [--repo <dir>] [--database <file>]",
     "  rerail status",
     "  rerail version",
     "  rerail daemon start [--dev] [--port <port>] [--host <host>] [--allow-remote] [--public-host <name,...>] [--tls-cert <pem> --tls-key <pem>] [--insecure-http] [--workspace-root <dir>] [--open]",

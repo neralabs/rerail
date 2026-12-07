@@ -157,3 +157,18 @@ describe("rerail seed", () => {
     answers(rerail(["state", "--set-up"]), "set-up\n", 0);
   }, 60_000);
 });
+
+describe("rerail state --never-started", () => {
+  it("says never-started only in a Git checkout nobody ever started, stopped or set up Rerail in, reading nothing it cannot", () => {
+    answers(rerail(["state", "--never-started"]), "never-started\n", 0);
+    // Outside Git there is no repository to turn on.
+    answers(rerail(["state", "--never-started"], { cwd: folder }), "not-never-started\n", 0);
+    // A database that cannot be read leaves the person told nothing.
+    writeFileSync(join(folder, "not-a-database.sqlite"), "not a database");
+    answers(rerail(["state", "--never-started", "--database", join(folder, "not-a-database.sqlite")]), "not-never-started\n", 0);
+    answers(rerail(["state", "--never-started", "--database", folder]), "not-never-started\n", 0);
+    // Seeding sets the checkout's repository up, which counts as Rerail having been here.
+    expect(rerail(["seed"]).status).toBe(0);
+    answers(rerail(["state", "--never-started"]), "not-never-started\n", 0);
+  }, 60_000);
+});

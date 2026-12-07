@@ -1,6 +1,6 @@
 /**
  * A rule's enforcement: what Rerail does with it on a violation, as it runs now. A tag in the Enforcement column of a
- * rule table (a pack's page, Created by you, Overview) and on the "On a violation" line of the rule's sheet, where
+ * rule table (a pack's page, Custom rules, Overview) and on the "On a violation" line of the rule's sheet, where
  * the Steer · Log only choice under it changes the mode. The tag takes the mode's own outcome colours and icon, as
  * History shows them.
  */

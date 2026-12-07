@@ -31,7 +31,7 @@ import type { StepContext } from "../review/recorder.js";
 import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession, type ScriptedSession } from "../support/scripted-agent.js";
+import { scriptedSession, steerFor, type ScriptedSession, type Steer } from "../support/scripted-agent.js";
 
 /** npx downloads core and its engine package. */
 const SETUP_TIMEOUT_MS = 1_200_000;
@@ -66,16 +66,16 @@ describe("turning a noisy rule down from the dashboard", () => {
     (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { sessionId: SESSION_ID, since: "0", limit: "200" })).violations;
 
   /**
-   * The session's next write: a new file that breaks both rules. Answers whether it steered, what it said, and the
-   * rules of the findings it recorded, logged or steered.
+   * The session's next write: a new file that breaks both rules. Answers the steer for it in the write's turn, what
+   * the turn's hooks said, and the rules of the findings it recorded, logged or steered.
    */
-  const breakBoth = async (step: StepContext): Promise<{ steered: boolean; output: string; recorded: Array<{ ruleId: string; logged: boolean }> }> => {
+  const breakBoth = async (step: StepContext): Promise<{ steer: Steer | undefined; output: string; recorded: Array<{ ruleId: string; logged: boolean }> }> => {
     const before = new Set((await findings()).map((each) => each.id));
-    const path = `src/noisy${++writes}.ts`;
-    const turn = await step.agentCall(open(), () => open().write(path, `${NOISY.marker}();\n${STEADY.marker}();\n`));
+    const file = `src/noisy${++writes}.ts`;
+    const turn = await step.agentCall(open(), () => open().write(file, `${NOISY.marker}();\n${STEADY.marker}();\n`));
     await auditSettled(api(), SESSION_ID);
     const recorded = (await findings()).filter((each) => !before.has(each.id)).map(({ ruleId, logged }) => ({ ruleId, logged })).sort((a, b) => a.ruleId.localeCompare(b.ruleId));
-    return { steered: turn.steered, output: turn.output, recorded };
+    return { steer: steerFor(file, turn), output: turn.output, recorded };
   };
 
   /** The noisy rule's sheet on the dashboard, drawn from the daemon's data: its switch reads `on`. */
@@ -108,7 +108,7 @@ describe("turning a noisy rule down from the dashboard", () => {
     const file = breakingFile(NOISY);
     await review.step("steered", async (step) => {
       const broken = await step.agentCall(steeredSession, () => steeredSession.write(file.path, file.text));
-      expect(broken.steered, `${NOISY.id} steers the session:\n${broken.output}`).toBe(true);
+      expect(steerFor(file.path, broken), `${NOISY.id} steers the session:\n${broken.output}`).toBeDefined();
       expect(broken.output).toContain(NOISY.id);
     });
     await auditSettled(daemonClient(sandbox), SESSION_ID);
@@ -154,7 +154,7 @@ describe("turning a noisy rule down from the dashboard", () => {
       });
       await review.step("steers-again", async (step) => {
         const on = await breakBoth(step);
-        expect(on.steered, on.output).toBe(true);
+        expect(on.steer, on.output).toBeDefined();
         expect(on.output, "the steer of the write after the rule was turned on again").toContain(NOISY.id);
         expect(on.recorded, "the findings of the write after the rule was turned on again").toEqual([{ ruleId: NOISY.id, logged: false }, { ruleId: STEADY.id, logged: false }]);
       });

@@ -28,3 +28,6 @@ export function newerFloor(a: string | undefined, b: string | undefined): string
 export function packRuleDocuments(directory: string): Record<string, unknown>;
 export function coreRefusals(version: string, documents: Record<string, Record<string, unknown>>): Record<string, string[]>;
 export function raisedCoreRange(floor: string): string;
+// The installer plugins' pins of core's version, for the release journeys (journeys/agent/skills.journey.ts).
+export const PLUGIN_PINS: string[];
+export function setPluginVersion(text: string, version: string): string;

@@ -138,6 +138,9 @@ gh workflow run release-prep.yml -f promote=<version>  # also check the lead of 
 - **`promote=<version>`:** the model checks that version's lead too, even with nothing merged since the last run. Its
   edit reaches `main` only when the Release pull request merges ([Before promoting](#before-promoting)).
 
+The model run stops at a spending cap: $250 for a `full=true` or `entries=true` run, which checks every entry, and $20
+for any other. A run that reaches it fails and pushes nothing; the cap is `max_budget_usd` in `release-prep.yml`.
+
 <details>
 <summary>The status comment</summary>
 
@@ -347,6 +350,14 @@ promotion is refused unless the release journeys passed on what it would promote
 
   A refused promotion prints the set, its hash and this command. Once that run passes, re-run the refused promote job.
   A release run whose own journeys failed skipped its promotion: promote by hand ([Promoting](#promoting)).
+
+  **Before a release candidate exists,** the same journeys run every night on a build of `main`
+  (`.github/workflows/journeys-nightly.yml`), so a journey `main` has broken is fixed before the release is cut, not at
+  its promotion. The run packs `main` as a release is packed, at a version npm does not hold
+  (`<core's next version>-main.g<commit>`), and publishes nothing: each journey's own registry serves the build beside
+  npm's packages. It records no pass, so it never stands in for the gate above. A failure opens one issue, "Nightly
+  release journeys fail on main", which each later failing night comments on and the first passing night closes. Read
+  that issue, or the last nightly run's summary, before starting a release.
 - **Exploratory testing of what changed.** The manual hour now goes to exploratory testing of what this release
   changed. `rerail update --channel next` installs its core, then updates your installed packs to their newest
   versions on `next`, so the packs under test are the release's too. Once it is promoted, the dashboard offers the

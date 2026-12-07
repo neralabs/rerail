@@ -267,7 +267,7 @@ describe("the recorder", () => {
           { event: "PostToolUse", startedAt: 300, endedAt: 340 },
           { event: "Stop", startedAt: 400, endedAt: 900 },
         );
-        return { steered: true, steeredAtResult: false, output: "Rerail found 1 problem\n" };
+        return { steers: [{}], steeredAtResult: false, output: "Rerail found 1 problem\n" };
       }),
     );
     await expect(review.step("fix", async () => {
@@ -291,7 +291,7 @@ describe("the recorder", () => {
     expect(again.steps.at(-1)!.failure).toBe("set-up stopped at error: npm installed core without its engine.");
   });
 
-  it("records a session's start, a click with its result, an action timed elsewhere, and a turn that reads its steers", async () => {
+  it("records a session's start, a click with its result, an action timed elsewhere, and a turn's late steer", async () => {
     const dir = scratch();
     const review = journeyReview("noisy-rule", { core: () => "0.2.5", redaction, dir, platform: "linux-x64" });
     const runs = [{ event: "SessionStart", startedAt: 0, endedAt: 30 }];

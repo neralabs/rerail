@@ -30,18 +30,14 @@ export interface TimedHooks {
 const TOOL_CALL_EVENT = /^(?:pre|post)tooluse$/iu;
 
 /**
- * A turn's answer, as `ScriptedSession.write` gives it: whether its answer to the call's result carried the call's own
- * steer, and every steer of the turn (`steers`) or whether there was one (`steered`, before PR 1383 read the steers).
+ * A turn's answer, as `ScriptedSession.write` gives it: every steer of the turn, whether its answer to the call's result
+ * carried the call's own steer, and what the hooks said.
  */
 export interface SteeredTurn {
-  steers?: readonly unknown[];
-  steered?: boolean;
+  steers: readonly unknown[];
   steeredAtResult: boolean;
   output: string;
 }
-
-/** Whether a hook of the turn steered the agent, whatever its lead. */
-const steeredIn = (turn: SteeredTurn): boolean => turn.steered === true || (turn.steers?.length ?? 0) > 0;
 
 /** What a step's body records. Each action is timed from its start to the product's answer. */
 export interface StepContext {
@@ -180,7 +176,7 @@ export function journeyReview(journeyId: string, options: ReviewOptions): Journe
           const from = session.hookRuns().length;
           const turn = await call();
           addTime(hookTime(session, from, (event) => TOOL_CALL_EVENT.test(event)));
-          step.steer = turn.steeredAtResult ? "at-result" : steeredIn(turn) ? "late" : "none";
+          step.steer = turn.steeredAtResult ? "at-result" : turn.steers.length > 0 ? "late" : "none";
           showed(turn.output);
           return turn;
         },

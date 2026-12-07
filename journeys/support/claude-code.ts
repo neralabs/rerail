@@ -11,10 +11,12 @@
  * run left in state (the daemon's API, files, `rerail state`); a transcript is read only for what the product printed
  * in a tool call's result, never for what the model said.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "vitest";
 import { configureHostAuth, hostCli, run } from "../../scripts/host/host-harness.js";
+import { PLUGIN_PINS, setPluginVersion } from "../../scripts/release/core.mjs";
 import { CORE_PACKAGE, type CandidateSet } from "./candidate-set.js";
 import { journeyCandidate } from "./run-config.js";
 import { createSandbox, type RepositoryKind, type Sandbox } from "./sandbox.js";
@@ -137,6 +139,29 @@ export function checkPluginPins(pluginDir: string, version: string): void {
   const named = references.map((reference) => reference ?? "no version (unversioned @neralabs/rerail)");
   const other = [manifest, ...named].filter((pinned) => pinned !== version);
   if (other.length > 0) throw new Error(`the Claude Code plugin pins ${[...new Set(other)].join(", ")} (plugin.json ${manifest}; @neralabs/rerail references ${named.join(", ")}), not the candidate's ${version}`);
+}
+
+/** Where the repository keeps the Claude Code plugin. */
+export const CLAUDE_PLUGIN_PATH = "plugins/claude";
+
+/**
+ * The Claude Code plugin of a local build (`--build`): the one the checkout at `repositoryRoot` holds, since the build
+ * was packed from that commit and no tag names it, copied to a folder of its own with the build's version written into
+ * the files that pin core's, as the Release pull request writes a release's (`setPluginVersion`). The pins are checked
+ * all the same ({@link checkPluginPins}), which here only shows the files were written: on a build they hold by
+ * construction, and the plugin a release tags is checked on that release's own run. Answers the plugin's folder and
+ * the folder to remove after.
+ */
+export function builtPlugin(repositoryRoot: string, core: string): { plugin: string; extracted: string } {
+  const extracted = mkdtempSync(join(tmpdir(), "rerail-journey-plugin-"));
+  const plugin = join(extracted, ...CLAUDE_PLUGIN_PATH.split("/"));
+  cpSync(join(repositoryRoot, CLAUDE_PLUGIN_PATH), plugin, { recursive: true });
+  for (const pinned of PLUGIN_PINS.filter((file) => file.startsWith(`${CLAUDE_PLUGIN_PATH}/`))) {
+    const path = join(extracted, ...pinned.split("/"));
+    writeFileSync(path, setPluginVersion(readFileSync(path, "utf8"), core));
+  }
+  checkPluginPins(plugin, core);
+  return { plugin, extracted };
 }
 
 /**

@@ -20,11 +20,34 @@ export type Host = "claude-code" | "codex" | "cursor";
 /** How a coding agent writes a file: its edit tool, or a command in its shell. */
 export type WriteKind = "edit-tool" | "shell";
 
+/** The hook of a turn that carried a steer: one before the tool call, the one at its result, or one at the turn's end. */
+export type TurnPoint = "before" | "result" | "end";
+
+/** One steer a hook's answer carried, as the agent reads it (`steerBlock` in `src/engine/code-rule/rerail-steer.ts`). */
+export interface Steer {
+  at: TurnPoint;
+  /**
+   * How the steer opens (`docs/in-session-surfaces.md`, "Leads by trigger"):
+   * - `edit`, `Rerail found N problems in your last edit:`: the check of an edit a hook was still waiting for.
+   * - `late`, `Rerail finished checking your earlier edits after you moved on:`: a check that finished after its edit's
+   *   hook had answered. Its findings may be of an earlier turn's edit, so only {@link Steer.files} say whose it is.
+   *   A core without PR 1375 (0.2.3 and earlier) gives most such steers the `edit` lead.
+   */
+  lead: "edit" | "late";
+  /** The file of each finding, as the steer writes it (relative to the session's folder), each once, `/`-separated. */
+  files: string[];
+  /** The steer's own lines: its lead and its findings. */
+  text: string;
+}
+
 /** What one turn's hooks answered. */
 export interface TurnResult {
-  /** Whether a hook of the turn steered the agent. */
-  steered: boolean;
-  /** Whether the answer to the tool call's result steered it: the check at the call's result, before the turn ended. */
+  /** Every steer the turn's hooks carried, in order, whatever its lead. Empty when no hook of the turn steered the agent. */
+  steers: Steer[];
+  /**
+   * Whether the answer to the tool call's result carried that call's own steer: one with the edit's lead, the check at
+   * the call's result. A late steer in that answer is never the call's own.
+   */
   steeredAtResult: boolean;
   /** Every hook's answer in the turn, in order. */
   output: string;
@@ -258,8 +281,67 @@ function cursorEvents(sessionId: string, cwd: string): HostEvents {
   };
 }
 
-/** The text a hook's answer carries when it steers the agent: the agent-facing list every host's steer starts with. */
-const STEER = /Rerail found \d+ problems? in your last edit/u;
+/** The two leads a code rule's steer for an edit opens with, each a whole line (`steerLead` in `rerail-steer.ts`). */
+const STEER_LEAD = /^(?:(Rerail found \d+ problems? in your last edit:)|Rerail finished checking your earlier edits after you moved on:)$/u;
+/**
+ * A finding's first line, `- <place> — <message> [<rule>]`: the place is `path:line:col`, or a bare path, written as
+ * inline code from 0.2.4 (741e8e5d2c) and as it is before.
+ */
+const FINDING_PLACE = /^- (?:(`+) ?(.*?) ?\1|(\S.*?)) — /u;
+
+/** Every string in a hook's answer: each string value of its JSON, at any depth, or the answer itself when it is no JSON. */
+function answerTexts(answer: string): string[] {
+  const strings = (value: unknown): string[] => {
+    if (typeof value === "string") return [value];
+    if (value !== null && typeof value === "object") return Object.values(value).flatMap(strings);
+    return [];
+  };
+  try {
+    return strings(JSON.parse(answer));
+  } catch {
+    return [answer];
+  }
+}
+
+/**
+ * The steers for an edit that a hook's `answer` carries, with `at` naming the hook: each block from one of the two
+ * leads through its findings (a bullet line, and the lines indented under it). One answer may carry a late steer and
+ * the call's own.
+ */
+export function steersIn(answer: string, at: TurnPoint): Steer[] {
+  const steers: Steer[] = [];
+  for (const text of answerTexts(answer)) {
+    const lines = text.split("\n");
+    for (let index = 0; index < lines.length; index++) {
+      const lead = STEER_LEAD.exec(lines[index]!);
+      if (lead === null) continue;
+      const block = [lines[index]!];
+      const files = new Set<string>();
+      while (index + 1 < lines.length && /^(?:- | {2})/u.test(lines[index + 1]!)) {
+        const line = lines[++index]!;
+        block.push(line);
+        const found = FINDING_PLACE.exec(line);
+        const place = found?.[2] ?? found?.[3];
+        if (place !== undefined) files.add(place.replace(/:\d+:\d+$/u, "").replaceAll("\\", "/"));
+      }
+      steers.push({ at, lead: lead[1] === undefined ? "late" : "edit", files: [...files], text: block.join("\n") });
+    }
+  }
+  return steers;
+}
+
+/**
+ * The steer for the session's write of `file` among `turns`: the first that names it, with either lead. The first
+ * turn is the write's own; a later one is a call the session made after it, which carries the steer when the check
+ * outlasted the write's hooks. A turn not made (undefined) is passed over. `file` is the path as the journey wrote it,
+ * matched as the end of the path the steer names, which is relative to the session's folder (`../other/src/a.ts`
+ * for a write of `src/a.ts` in another worktree).
+ */
+export function steerFor(file: string, ...turns: Array<TurnResult | undefined>): Steer | undefined {
+  const wanted = file.replaceAll("\\", "/");
+  const names = (named: string): boolean => named === wanted || named.endsWith(`/${wanted}`);
+  return turns.flatMap((turn) => turn?.steers ?? []).find((steer) => steer.files.some(names));
+}
 
 /** How long one shell call may run: a Git command over the sandbox's small repository takes well under this. */
 const SHELL_TIMEOUT_MS = 120_000;
@@ -317,13 +399,13 @@ export function scriptedSession(sandbox: Sandbox, host: Host, sessionId: string,
     const atResult = await send(turnEvents.result(outcome));
     const end = await sendAll(turnEvents.end);
     const output = [...before, atResult, ...end].join("\n");
-    const steered = STEER.test(output);
-    if (steered) {
+    const steers = [...before.flatMap((answer) => steersIn(answer, "before")), ...steersIn(atResult, "result"), ...end.flatMap((answer) => steersIn(answer, "end"))];
+    if (steers.length > 0) {
       const kept = lastSteerPath(sandbox, sessionId);
       mkdirSync(dirname(kept), { recursive: true });
       writeFileSync(kept, output);
     }
-    return { steered, steeredAtResult: STEER.test(atResult), output, ...outcome };
+    return { steers, steeredAtResult: steers.some((steer) => steer.at === "result" && steer.lead === "edit"), output, ...outcome };
   };
   const runShell = (command: string, callCwd: string): Promise<ProgramResult> => {
     const spawned = shellSpawn(host, command, process.platform);
@@ -339,16 +421,16 @@ export function scriptedSession(sandbox: Sandbox, host: Host, sessionId: string,
       mkdirSync(dirname(absolute), { recursive: true });
       if ((writeOptions.via ?? OWN_WRITE[host]) === "shell") {
         const command = shellWriteCommand(host, absolute, text);
-        const { steered, steeredAtResult, output, status, stderr } = await turn({ tool: "shell", command }, callCwd, () => runShell(command, callCwd));
+        const { steers, steeredAtResult, output, status, stderr } = await turn({ tool: "shell", command }, callCwd, () => runShell(command, callCwd));
         if (status !== 0) throw new Error(`${host}'s shell did not write ${absolute}: it exited ${status}\n${stderr}`);
-        return { steered, steeredAtResult, output };
+        return { steers, steeredAtResult, output };
       }
       const before = existsSync(absolute) ? readFileSync(absolute, "utf8") : undefined;
-      const { steered, steeredAtResult, output } = await turn({ tool: "edit-tool", path: absolute, text, before }, callCwd, async () => {
+      const { steers, steeredAtResult, output } = await turn({ tool: "edit-tool", path: absolute, text, before }, callCwd, async () => {
         writeFileSync(absolute, text);
         return { status: 0, stdout: "", stderr: "" };
       });
-      return { steered, steeredAtResult, output };
+      return { steers, steeredAtResult, output };
     },
     shell: async (command, shellOptions = {}) => {
       const callCwd = shellOptions.cwd ?? cwd;

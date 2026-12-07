@@ -3,7 +3,7 @@
  * candidate registry took and answered each request. `rerail update` and set-up's install name each step on a line of
  * its own, `<label>…`, as it starts (#556, PR #562).
  */
-import type { RegistryRequest } from "./candidate-registry.js";
+import type { RegistryRequest } from "./registry/candidate-registry.js";
 import type { TimedLine } from "./process.js";
 
 /** A step that waits on npm, as its line starts: checking for the newest Rerail, downloading, checking signatures. */

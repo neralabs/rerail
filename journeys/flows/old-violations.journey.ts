@@ -25,7 +25,7 @@ import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession, type ScriptedSession, type ShellResult, type TurnResult } from "../support/scripted-agent.js";
+import { scriptedSession, steerFor, type ScriptedSession, type ShellResult, type TurnResult } from "../support/scripted-agent.js";
 import { commitFiles, currentBranch, gitAsPerson, useGitIdentity } from "../support/situations.js";
 
 /** npx downloads core and its engine package. */
@@ -79,16 +79,20 @@ describe("old violations in a repository", () => {
   const sentinel = async (open: ScriptedSession, sessionId: string): Promise<void> => {
     const file = `src/sentinel${++sentinels}.ts`;
     const written = await open.write(file, `${CALL};\n`);
-    expect(written.steered, `the sentinel write ${file} steers:\n${written.output}`).toBe(true);
+    expect(steerFor(file, written), `the sentinel write ${file} steers:\n${written.output}`).toBeDefined();
     await auditSettled(api(), sessionId);
     expect(await ownIn(sessionId, `sentinel${sentinels}.ts`), `the sentinel ${file}'s finding`).toHaveLength(1);
   };
 
-  /** The session's one-line edit is steered and reported on line 3 of `file` alone, never on its line 1. */
+  /**
+   * The session's one-line edit is steered in its own turn and reported on line 3 of `file` alone, never on its line 1.
+   * Which lead the steer opens with is not this check's subject.
+   */
   const expectOnlyChangedLine = async (file: string, turn: TurnResult): Promise<void> => {
-    expect(turn.steered, `the edit of ${file} steers:\n${turn.output}`).toBe(true);
-    expect(turn.output, "the steer names the changed line").toContain(`${file}:3:`);
-    expect(turn.output, "the steer names no line the edit did not change").not.toContain(`${file}:1:`);
+    const steer = steerFor(file, turn);
+    expect(steer, `the edit of ${file} steers:\n${turn.output}`).toBeDefined();
+    expect(steer!.text, "the steer names the changed line").toContain(`${file}:3:`);
+    expect(turn.output, "the steer names no line the edit did not change (an edit made while the session's code rules open is reported whole: #1439)").not.toContain(`${file}:1:`);
     await auditSettled(api(), WRITER);
     expect(await ownIn(WRITER, file), `the session's findings in ${file}`).toHaveLength(1);
   };
@@ -109,7 +113,7 @@ describe("old violations in a repository", () => {
 
   /** What `rewrite` answers when the command steered no one: no steer in its turn, and no finding but the next write's. */
   const expectSteeredNoOne = (command: string, { ran, recorded, sentinelFile }: Awaited<ReturnType<typeof rewrite>>): void => {
-    expect(ran.steered, `${command} steers the session that ran it:\n${ran.output}`).toBe(false);
+    expect(ran.steers, `${command} steers the session that ran it:\n${ran.output}`).toEqual([]);
     expect(recorded, `findings recorded for the session from ${command} to its next write`).toEqual([expect.stringMatching(sentinelFile)]);
   };
 
@@ -201,7 +205,7 @@ describe("old violations in a repository", () => {
 
   it("steers the other open session for none of it", async () => {
     const turn = await session(bystander).shell("git status --short");
-    expect(turn.steered, `the bystander's next command:\n${turn.output}`).toBe(false);
+    expect(turn.steers, `the bystander's next command:\n${turn.output}`).toEqual([]);
     await sentinel(session(bystander), BYSTANDER);
     expect((await own(BYSTANDER)).filter((each) => !/sentinel/u.test(each.path ?? "")), "the bystander's findings other than its own writes").toEqual([]);
   }, STEP_TIMEOUT_MS);

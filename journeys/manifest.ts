@@ -224,7 +224,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
     tier: "scripted",
     covers: {
       commands: ["setup"],
-      routes: ["GET /api/repositories", "GET /api/repository/rules", "GET /api/violations", "GET /api/sessions/{sessionId}"],
+      routes: ["GET /api/repositories", "GET /api/repository/rules", "GET /api/violations", "GET /api/sessions/{sessionId}", "GET /api/presentation", "POST /api/checkouts/accept"],
       hosts: ["claude-code"],
       situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:old-violations", "sessions:one", "install:fresh", "network:online"],
     },

@@ -25,12 +25,12 @@ import { ENTRY_POINTS } from "../../src/engine/index.js";
 import { APPROVAL_GUARD_SKIP_REASON, approvalAsked, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { candidateSlashCommands, notShippedReason } from "../support/inventories.js";
 import type { CandidateSet } from "../support/candidate-set.js";
-import { AGENT_TIER, checkPluginPins, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, cleanLauncherOutput, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, withRetry } from "../support/claude-code.js";
+import { AGENT_TIER, builtPlugin, checkPluginPins, CLAUDE_PLUGIN_PATH, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, cleanLauncherOutput, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, withRetry } from "../support/claude-code.js";
 import { auditSettled, awaitFindings } from "../support/audit.js";
 import { approveWhereAsked } from "../support/created-rule.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, SETUP_ANSWERS, setUpRerail } from "../support/install.js";
-import { journeyCandidate } from "../support/run-config.js";
+import { journeyBuild, journeyCandidate } from "../support/run-config.js";
 import type { Sandbox } from "../support/sandbox.js";
 import { scriptedSession } from "../support/scripted-agent.js";
 import { commitFiles, useGitIdentity } from "../support/situations.js";
@@ -52,7 +52,6 @@ import {
 
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 /** The Claude Code plugin a person installs from the plugin directory (one skill, `install`), in the repository. */
-const CLAUDE_PLUGIN_PATH = "plugins/claude";
 
 /** Set-up asks three questions; a person who answered this many times more is answering something else. */
 const MOST_SETUP_REPLIES = 4;
@@ -151,6 +150,9 @@ function taggedPlugin(core: string): { plugin: string; extracted: string } {
   return { plugin, extracted };
 }
 
+/** The Claude Code plugin that installs the candidate: its release's, or a local build's. */
+const candidatePlugin = (core: string): { plugin: string; extracted: string } => (journeyBuild() === undefined ? taggedPlugin(core) : builtPlugin(REPOSITORY_ROOT, core));
+
 /** Whether `scope` checks the whole repository: added at its root, with an include glob that reaches beyond `src/`. */
 function checksWholeRepository(scope: Scope): boolean {
   return scope.folder === "" && scope.include.some((glob) => !glob.startsWith("src/"));
@@ -247,7 +249,7 @@ const SLASH_CHECKS: Array<{ names: string[]; check: (run: SlashRun) => Promise<v
   },
   { names: ["rerail-show-me"], check: checkShowMe },
   { names: ["rerail"], check: checkOverview },
-  { names: ["rerail-manage"], check: async ({ sandbox, command }) => expectDashboardLinkAnswers(sandbox, ranCleanly((await command("/rerail-manage")).transcriptPath, ["manage", "--print"])) },
+  { names: ["rerail-manage"], check: async ({ command }) => expectDashboardLinkAnswers(ranCleanly((await command("/rerail-manage")).transcriptPath, ["manage", "--print"])) },
   { names: ["rerail-help"], check: async ({ shipped, command }) => expectListsEveryCommand(ranCleanly((await command("/rerail-help")).transcriptPath, ["session"]), "/", shipped) },
   {
     names: ["rerail-update"],
@@ -272,8 +274,9 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
   it("A1: the install skill sets Rerail up in the repository, in the state F1 finds", async (context) => {
     requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
     requireDisposableRunner();
-    // The plugin of the candidate's own release, which installs the version it pins: the candidate's.
-    const { plugin, extracted } = taggedPlugin((await journeyCandidate()).core);
+    // The plugin of the candidate's own release (or of the build under test), which installs the version it pins: the
+    // candidate's.
+    const { plugin, extracted } = candidatePlugin((await journeyCandidate()).core);
     try {
       await withRetry(2, (attempt) => inFreshSandbox(`agent-install-${attempt}`, "react-ts", async (sandbox, candidate) => {
         // Installed into the sandbox, as a person's plugin directory holds it.

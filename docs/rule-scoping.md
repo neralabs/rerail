@@ -120,11 +120,11 @@ A repository is **Not set up** until its first configuration. Starting Rerail th
 - An earlier version of set-up may have offered the dashboard's review. If nothing was changed there, set-up goes straight to the confirm question.
 - A repository set up any way (the dashboard, `rerail rules add`, `/rerail-create`, a coding agent adding rules or packs, `rerail rules import`) is set up. Starting it starts what is attached, asking nothing.
 - Set-up run again in a set-up repository never asks again: it shows the summary, or says Rerail is stopped there.
-- Set-up never adds rules created by you; you add them yourself.
+- Set-up never adds the custom rules kept on this computer; you add them yourself.
 
 </details>
 
-A set-up repository runs only what is attached to it, plus each checkout's own rule documents in `.rerail/rules/` ([a worktree's own rules](rule-packs.md#a-worktrees-own-rules)). Installed packs' rules run only in repositories that add them; no other rule file in the working tree is read.
+A set-up repository runs only what is attached to it, plus each checkout's own rule documents in `.rerail/rules/` ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)). Installed packs' rules run only in repositories that add them; no other rule file in the working tree is read.
 
 ### The repository's own lint config
 
@@ -192,20 +192,20 @@ The exact reading rules (what counts as data in a flat config, the order each li
 Rules come from three sources; attachments make them present in a folder, and settings decide how they run.
 
 - **By Rerail**: rules of the rule packs installed from npm (`$RERAIL_HOME/packs`). The dashboard labels a third party's pack's rules **By** its publisher instead (`By @acme`; [third parties' packs](rule-packs.md#third-parties-packs)).
-- **Created by you**: the library, rules people wrote, stored once per machine.
-- **In this worktree**: rule documents in one checkout's `.rerail/rules/`, present in that checkout only ([a worktree's own rules](rule-packs.md#a-worktrees-own-rules)).
+- **Custom rules, in the repo**: rule documents in the repository's own `.rerail/rules/`, where `/rerail-create` writes a rule you ask for; a file runs in the checkout that holds it, and once committed, in every checkout of the branch ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
+- **Custom rules, on this computer**: the library, rules people wrote, stored once per machine. `/rerail-create` keeps a rule here when you ask for that, and the rules it suggests on its own.
 
 <details>
 <summary>Source details</summary>
 
 - **By Rerail** rules are read from the installed packs and never copied into the database. A third party's pack is installed and read the same way, and everything below applies to it.
-- **Created by you:** a library rule can't take a By Rerail rule's id, and an id keeps one kind (`code` or `conversation`). If an installed pack later ships a rule with a library rule's id, the library rule wins and the By Rerail rule is reported as unavailable.
-- **In this worktree:** the documents are read from the checkout's working tree as the pack `worktree`. They are present in that whole checkout without an attachment, and in no other. Settings apply to them as to any pack's rules.
+- **Custom rules, on this computer:** a library rule can't take a By Rerail rule's id, and an id keeps one kind (`code` or `conversation`). If an installed pack later ships a rule with a library rule's id, the library rule wins and the By Rerail rule is reported as unavailable.
+- **Custom rules, in the repo:** the documents are read from the checkout's working tree as the pack `worktree`. They are present in that whole checkout without an attachment, and in no other. Settings apply to them as to any pack's rules.
 
 </details>
 
 - A **rule attachment** adds a rule pack, a By Rerail rule or a library rule to a repository, in a folder (`""` is the whole repository).
-- A **rule setting** changes `on`, `mode`, `suppressions` or `config` for one rule or one whole pack in a folder. It belongs to the repository (the default for every checkout) or to one checkout (this worktree only).
+- A **rule setting** changes `on`, `mode`, `suppressions` or `config` for one rule or one whole pack in a folder. It belongs to the repository (the default for every checkout) or to one checkout (that checkout only).
 
 <details>
 <summary>Attachment and setting fields</summary>
@@ -364,7 +364,7 @@ A checkout wins, then the repository, then the calling agent's checkout. A repos
 | `rule_packs_published` | `GET /api/rule-packs/published` | The packs `rerail packs recommend` offers, installed or not, each with the folder to add it in where it fits. |
 | `coding_agents_list` | `GET /api/coding-agents` | Each coding agent Rerail works with: found on this computer, connected, and any problem. Changes nothing. |
 | `rerail_rules_list` | `GET /api/rerail-rules` | By Rerail rules, each with its pack. |
-| `library_rules_list`, `library_rules_get`, `library_rules_upsert`, `library_rules_remove` | `/api/library-rules[/{id}]` | Rules created by you. Upsert can attach a new rule (`attach: true`) and copies a By Rerail rule on edit. |
+| `library_rules_list`, `library_rules_get`, `library_rules_upsert`, `library_rules_remove` | `/api/library-rules[/{id}]` | The custom rules kept on this computer (the library). Upsert can attach a new rule (`attach: true`) and copies a By Rerail rule on edit. |
 
 </details>
 

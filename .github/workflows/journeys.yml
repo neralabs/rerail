@@ -17,6 +17,13 @@ name: Release journeys
 #
 #   gh workflow run journeys.yml --ref main -f core=<version|next|latest>
 #
+# A build of main is tested too, so that a journey main has broken is found before a release candidate is cut:
+# journeys-nightly.yml packs main (package.yml) at a version no registry holds and calls this with `build`. Each job
+# then downloads that run's `rerail-package` artifact, and every sandbox's registry serves its tarballs beside npm's
+# packages (`npm run journeys -- --build`, journeys/support/registry/local-build.ts), so the journeys install the build as they
+# install a release; the packs are still npm's. Such a run records no pass, whatever its outcome: a pass names a set
+# npm holds, and a promotion must never count a build nothing published.
+#
 # Jobs: `plan` resolves the set once, so every job tests the same core version. The scripted tier runs on Linux x64,
 # macOS arm64 and Windows x64. The agent tier runs real coding agents on Linux x64, with Claude Code's real-session
 # journey on Windows x64 too. Only when every job passed does `record` upload the set as the artifact
@@ -43,6 +50,11 @@ on:
         required: false
         default: ""
         type: string
+      build:
+        description: Whether `core` is the version of a build the calling run packed (its rerail-package artifact), not one npm holds. Such a run records no pass
+        required: false
+        default: false
+        type: boolean
     secrets:
       AZURE_OPENAI_API_KEY:
         description: The Azure AI key for Claude Code (Foundry), Codex, OMP and Pi
@@ -166,9 +178,18 @@ jobs:
         run: |
           node -e 'require("node:fs").mkdirSync(require("node:path").join(process.env.RUNNER_TEMP, "journeys", "sandboxes"), { recursive: true })'
 
+      # A build of main (journeys-nightly.yml): the tarballs the calling run packed, which each sandbox's registry serves.
+      - name: Download the build
+        if: inputs.build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rerail-package
+          path: ${{ runner.temp }}/rerail-package
+
       - name: Run the scripted journeys
         env:
           CORE: ${{ needs.plan.outputs.core }}
+          BUILD: ${{ inputs.build && format('{0}/rerail-package', runner.temp) || '' }}
           RESULTS: ${{ runner.temp }}/journeys
           TMPDIR: ${{ runner.temp }}/journeys/sandboxes
           TEMP: ${{ runner.temp }}/journeys/sandboxes
@@ -179,7 +200,7 @@ jobs:
           set -eo pipefail
           # Two journeys at a time: each runs npx installs and a daemon, and more at once starve the runner, so a daemon
           # comes up after set-up stopped waiting for it (#537).
-          npm run journeys -- --core "$CORE" --exclude 'journeys/agent/**' --maxWorkers=2 \
+          npm run journeys -- --core "$CORE" ${BUILD:+--build "$BUILD"} --exclude 'journeys/agent/**' --maxWorkers=2 \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
           # A job that ran no journey (no report, or every journey skipped) must not count as passed.
           node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
@@ -199,8 +220,9 @@ jobs:
 
   # The agent tier: Claude Code runs the skills and slash commands (A1 to A4), and Claude Code, Codex, Cursor, OMP and Pi
   # each run a real session that Rerail steers (S5). The CLIs are the versions provider-smoke and real-sessions pin. A1
-  # installs the Claude Code plugin from the candidate's own tag, so the checkout has every tag. It runs only the run's
-  # own commit, the one its workflow file names: it holds the provider keys, which another `ref`'s code would get.
+  # installs the Claude Code plugin from the candidate's own tag, so the checkout has every tag; a build has no tag, and
+  # A1 installs the checkout's plugin, pinned to the build's version. It runs only the run's own commit, the one its
+  # workflow file names: it holds the provider keys, which another `ref`'s code would get.
   agent:
     name: Agent journeys (Linux x64)
     needs: plan
@@ -244,10 +266,19 @@ jobs:
       - name: Make the results' and the sandboxes' folders
         run: mkdir -p "$RUNNER_TEMP/journeys/sandboxes"
 
+      # A build of main (journeys-nightly.yml): the tarballs the calling run packed, which each sandbox's registry serves.
+      - name: Download the build
+        if: inputs.build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rerail-package
+          path: ${{ runner.temp }}/rerail-package
+
       # CI=true, which GitHub sets, is what lets the agents run with full permissions (requireDisposableRunner).
       - name: Run the agent journeys
         env:
           CORE: ${{ needs.plan.outputs.core }}
+          BUILD: ${{ inputs.build && format('{0}/rerail-package', runner.temp) || '' }}
           RESULTS: ${{ runner.temp }}/journeys
           TMPDIR: ${{ runner.temp }}/journeys/sandboxes
           # One Azure AI key serves both the Foundry Anthropic endpoint and the Azure OpenAI endpoint (provider-smoke).
@@ -270,7 +301,7 @@ jobs:
             echo "::error::The agent journeys need repository secret/variable(s): ${missing[*]}"
             exit 1
           fi
-          npm run journeys -- --core "$CORE" --agent journeys/agent \
+          npm run journeys -- --core "$CORE" ${BUILD:+--build "$BUILD"} --agent journeys/agent \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
           # A job that ran no journey (no report, or every journey skipped) must not count as passed.
           node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
@@ -335,9 +366,18 @@ jobs:
         run: |
           node -e 'require("node:fs").mkdirSync(require("node:path").join(process.env.RUNNER_TEMP, "journeys", "sandboxes"), { recursive: true })'
 
+      # A build of main (journeys-nightly.yml): the tarballs the calling run packed, which each sandbox's registry serves.
+      - name: Download the build
+        if: inputs.build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rerail-package
+          path: ${{ runner.temp }}/rerail-package
+
       - name: Run Claude Code's real-session journey
         env:
           CORE: ${{ needs.plan.outputs.core }}
+          BUILD: ${{ inputs.build && format('{0}/rerail-package', runner.temp) || '' }}
           RESULTS: ${{ runner.temp }}/journeys
           TEMP: ${{ runner.temp }}/journeys/sandboxes
           TMP: ${{ runner.temp }}/journeys/sandboxes
@@ -354,7 +394,7 @@ jobs:
             echo "::error::The agent journeys need repository secret/variable(s): ${missing[*]}"
             exit 1
           fi
-          npm run journeys -- --core "$CORE" --agent journeys/agent/real-agents.journey.ts \
+          npm run journeys -- --core "$CORE" ${BUILD:+--build "$BUILD"} --agent journeys/agent/real-agents.journey.ts \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
           # A job that ran no journey (no report, or every journey skipped) must not count as passed.
           node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
@@ -381,10 +421,11 @@ jobs:
 
   # The pass record: only after every job passed, and only for the set npm still holds. A set that moved during the run
   # (a pack published to `next` meanwhile) was not the one every job installed, so the run records nothing; run it again.
+  # Never for a build: npm holds no such set, and no promotion may count it.
   record:
     name: Record the pass
     needs: [plan, scripted, agent, agent-windows]
-    if: success()
+    if: success() && !inputs.build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -443,9 +484,9 @@ jobs:
           overwrite: true
 
   # Failures only and the passed count, whatever the jobs' outcome (journeys-record.mjs summary), and whether `record`
-  # recorded a pass: green jobs whose pass was refused (the set moved, or another `ref`) must not read as a pass. The
-  # summary never fails: a run must conclude successfully for its pass to count, so a summary that failed would block
-  # the promotion.
+  # recorded a pass: green jobs whose pass was refused or never due (the set moved, another `ref`, a build) must not
+  # read as a pass. The summary never fails: a run must conclude successfully for its pass to count, so a summary that
+  # failed would block the promotion.
   summary:
     name: Run summary
     needs: [plan, scripted, agent, agent-windows, record]

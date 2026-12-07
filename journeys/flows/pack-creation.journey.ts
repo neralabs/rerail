@@ -24,7 +24,7 @@ import { addPack } from "../support/pack-add.js";
 import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession } from "../support/scripted-agent.js";
+import { scriptedSession, steerFor } from "../support/scripted-agent.js";
 import type { EffectiveRule } from "../support/state-checks.js";
 
 /** npx downloads core and its engine package. */
@@ -200,13 +200,13 @@ describe.each(WHERE)("a pack made in the repository, added from $name", ({ cwd, 
       if (!predates) {
         for (const rule of RULES) {
           const broken = await session.write(rule.path, caughtText(rule));
-          expect(broken.steered, `${rule.id} steers the session that breaks it:\n${broken.output}`).toBe(true);
+          expect(steerFor(rule.path, broken), `${rule.id} steers the session that breaks it:\n${broken.output}`).toBeDefined();
           expect(broken.output).toContain(`[${rule.id}]`);
           await auditSettled(api, sessionId);
           const own = await api.get<{ violations: Array<{ logged: boolean }> }>("/api/violations", { sessionId, ruleId: rule.id, since: "0", limit: "200" });
           expect(own.violations.map((violation) => violation.logged), `${rule.id}: the session's own findings, steered`).toEqual([false]);
           const fixed = await session.write(rule.path, passesText());
-          expect(fixed.steered, `${rule.id}'s fix is not steered:\n${fixed.output}`).toBe(false);
+          expect(fixed.steers, `${rule.id}'s fix is not steered:\n${fixed.output}`).toEqual([]);
         }
       }
 

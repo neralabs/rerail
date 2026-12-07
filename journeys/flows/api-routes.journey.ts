@@ -106,7 +106,7 @@ describe("The daemon's routes, called as the dashboard and the CLI call them", (
     await session.start();
     // A turn that breaks nothing, so the session has events beyond its start.
     const written = await session.write("src/api_routes_clean.py", "VALUE = 1\n");
-    expect(written.steered, written.output).toBe(false);
+    expect(written.steers, written.output).toEqual([]);
     failed = false;
   }, SETUP_TIMEOUT_MS);
 
@@ -196,14 +196,25 @@ describe("The daemon's routes, called as the dashboard and the CLI call them", (
   });
 
   it("lists the By Rerail rules of the installed packs, each with its pack, and only code rules when asked for them", async () => {
-    const all = await api().get<{ rules: Array<{ kind: string; packId: string | null; rule: { id: string } }> }>("/api/rerail-rules");
-    expect(all.rules.length, "the rules of the installed packs").toBeGreaterThan(0);
-    expect(all.rules.some((rule) => typeof rule.packId === "string"), "a rule that names its pack").toBe(true);
-    const code = await api().get<{ rules: Array<{ kind: string }> }>("/api/rerail-rules", { kind: "code" });
-    // The installed packs ship code rules, so the filter must list some: an empty answer would pass the checks below.
-    expect(all.rules.filter((rule) => rule.kind === "code").length, "code rules among all").toBeGreaterThan(0);
-    expect(code.rules.length, "the code rules listed for kind=code").toBe(all.rules.filter((rule) => rule.kind === "code").length);
-    expect(code.rules.every((rule) => rule.kind === "code"), "the kinds listed for code").toBe(true);
+    type Listed = { kind: string; packId: string | null; rule: { id: string } };
+    const listed = async (query: Record<string, string> = {}): Promise<Listed[]> => (await api().get<{ rules: Listed[] }>("/api/rerail-rules", query)).rules;
+    const ids = (rules: Listed[]): string[] => rules.map((each) => each.rule.id).sort();
+    const all = await listed();
+    expect(all.length, "the rules of the installed packs").toBeGreaterThan(0);
+    expect(all.some((rule) => typeof rule.packId === "string"), "a rule that names its pack").toBe(true);
+    // The filter is by what a rule checks, source files (`code`) or the coding agent's tool calls (`conversation`), as
+    // `ruleKindOf` (`src/engine/catalog/rule-store.ts`) reads it. A record's own `kind` is the format the rule is
+    // written in, so a `.rerail` rule, the only kind the packs ship now, is listed as `rerail` under either filter, and
+    // the answer does not say which of the two it checks. What is asserted is that the filters split the rules, each
+    // rule under exactly one; a `.rerail` rule filed under the wrong one would not be caught here.
+    const code = await listed({ kind: "code" });
+    const conversation = await listed({ kind: "conversation" });
+    // The installed packs ship rules that check source files, so the filter must list some: an empty answer would pass
+    // the checks below.
+    expect(code.length, "the rules listed for kind=code").toBeGreaterThan(0);
+    expect(ids([...code, ...conversation]), "the rules of the two filters together, each listed once").toEqual(ids(all));
+    expect(ids(code.filter((rule) => rule.kind === "conversation")), "rules written as conversation rules, listed for kind=code").toEqual([]);
+    expect(ids(conversation.filter((rule) => rule.kind === "code")), "rules written as code rules, listed for kind=conversation").toEqual([]);
   });
 
   it("creates a rule in the library, reads it by its id, replaces it, deletes it, and refuses it once gone", async () => {

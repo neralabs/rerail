@@ -8,7 +8,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { accessLink, readDaemonFile } from "./daemon-client.js";
+import { dashboardLink } from "./daemon-client.js";
 import type { Sandbox } from "./sandbox.js";
 
 /** The dashboard open in Chromium, and when its link was opened (`Date.now()`), so a view's response can be timed. */
@@ -20,11 +20,12 @@ export interface OpenedDashboard {
 
 /**
  * Opens the dashboard at `page` on the daemon (its root by default; a path with a query and a hash, such as
- * `/?repository=…#overview`, opens that view).
+ * `/?repository=…#overview`, opens that view), on a link of its own ({@link dashboardLink}): a link with a one-time
+ * code opens the dashboard once, so every call asks for a new one.
  */
 export async function openDashboard(sandbox: Sandbox, page = "/"): Promise<OpenedDashboard> {
   const { chromium } = await import("@playwright/test");
-  const state = readDaemonFile(sandbox);
+  const link = await dashboardLink(sandbox, page);
   const browser = await chromium.launch({ env: sandbox.env("person") });
   let context: Awaited<ReturnType<typeof browser.newContext>>;
   let opened: Page;
@@ -34,7 +35,7 @@ export async function openDashboard(sandbox: Sandbox, page = "/"): Promise<Opene
     await context.tracing.start({ screenshots: true, snapshots: true });
     opened = await context.newPage();
     openedAt = Date.now();
-    await opened.goto(accessLink(state, new URL(page, state.url).href));
+    await opened.goto(link);
   } catch (error) {
     // The page never opened: nothing will call close, so the browser is closed here rather than left running.
     await browser.close();
