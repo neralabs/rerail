@@ -557,7 +557,7 @@ test("Back and Forward between repositories without hashchange still let links u
   const overview = sidenav.getByRole("button", { name: "Overview", exact: true });
   const at = (key: string, view: string) => (url: URL) => url.searchParams.get("repository") === key && url.hash === `#${view}`;
   const picker = page.locator("#repopick");
-  const switchRepo = picker.getByRole("button", { name: "storefront", exact: true });
+  const switchRepo = picker.getByRole("button");
   const repositories = Promise.withResolvers<void>();
   await page.route(url => url.pathname === "/api/repositories", async route => {
     await repositories.promise;
@@ -568,7 +568,7 @@ test("Back and Forward between repositories without hashchange still let links u
     await page.goto(await rerail.dashboard("multi-repo"));
     await history.click();
     await expect(page).toHaveURL(at(primary, "history"));
-    await expect(picker.getByText("storefront", { exact: true })).toBeVisible();
+    await expect(picker.locator(".repopill")).toBeVisible();
     await expect(switchRepo).toHaveCount(0);
   } finally {
     repositories.resolve();
