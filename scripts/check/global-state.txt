@@ -616,6 +616,9 @@ native/crates/ukl_rust/src/stage_prof.rs::GLOBAL	run	the stage profile's file an
 native/crates/ukl_rust/src/stage_prof.rs::ON	stays	whether items tally (RERAIL_STAGE_TALLY): the process's environment, read once
 native/crates/ukl_vec/src/cl.rs::MAX_BITS	machine	CPU AVX2/AVX-512 SIMD width probe
 native/crates/ukl_vec/src/cl.rs::SVL	machine	CPU SME2 streaming vector length probe
+native/crates/ukl_vec/src/exec.rs::GSTAT	stays	RERAIL_UKL_VEC_GATHER_STATS dev-hook counters flushed at process exit
+native/crates/ukl_vec/src/exec.rs::GSTAT_NAMES	stays	RERAIL_UKL_VEC_GATHER_STATS dev-hook site names table
+native/crates/ukl_vec/src/exec.rs::ON	stays	computed once from RERAIL_UKL_VEC_GATHER_STATS environment variable
 native/crates/ukl_vec/src/lib.rs::BASE	review	
 native/crates/ukl_vec/src/lib_rs.rs::LIBS	review	
 native/crates/ukl_vec/src/vector.rs::V	stays	computed once from the environment (a debugging trace's variable)
