@@ -2567,6 +2567,41 @@ mixed(n, q) :- kind(n, "identifier"), text(n, x), docof(n, d), mixed_tgt(d, s, t
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Decision 0786: a path a derived relation carries from its own document (`governed(d, f) :- doc(d, f, _), …`, as
+/// `tsx/modules.rerail`'s `by_file` reads `package_for(f, dir)`) keys a setting read by it as the file's own. Read as
+/// any file's, every file's `package_for` rows keyed the entry, and a file added anywhere (one more row) missed every
+/// TypeScript file's entries: 0 of 1,595 from the memo, a check as long as the first run. A column one rule fills from
+/// another path is no own path.
+#[test]
+fn a_path_carried_from_its_own_document_keys_its_settings_as_its_own() {
+    use crate::code_rule_dsl::logic::plan::corpus::memo::{SettingsScope, settings_scopes};
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("settings-carried-path");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rule = dir.join("program.rerail");
+    std::fs::write(&rule, r#"
+.decl governed(d: number, f: symbol)
+governed(d, f) :- doc(d, f, _), suffix(".ts", f).
+.decl by_file(d: number, t: symbol)
+by_file(d, t) :- governed(d, f), package_for(f, dir), package_field(dir, "type", t).
+by_file(d, "module") :- governed(d, f), !package_for(f, _).
+.decl typed(n: node, t: symbol)
+typed(n, t) :- kind(n, "program"), docof(n, d), by_file(d, t).
+.output typed
+.decl elsewhere(d: number, f: symbol)
+elsewhere(d, f) :- doc(d, f, _).
+elsewhere(d, f) :- kind(n, "string"), text(n, f), docof(n, d).
+.decl other(n: node, t: symbol)
+other(n, t) :- kind(n, "program"), docof(n, d), elsewhere(d, f), package_for(f, dir), package_field(dir, "type", t).
+.output other
+"#).unwrap();
+    let v = crate::code_rule_dsl::logic::program_image::Builder::of_program(&crate::code_rule_dsl::logic::rr::parse_file(&rule).unwrap()).unwrap().finish().unwrap().0;
+    let placed = crate::code_rule_dsl::logic::plan::body::Placed::whole(v);
+    let scopes = settings_scopes(&placed, &["typed", "other"].map(str::to_owned).into_iter().collect());
+    assert_eq!(scopes.get("typed"), Some(&SettingsScope::OwnFile), "{scopes:?}");
+    assert_eq!(scopes.get("other"), Some(&SettingsScope::Of(["package_field", "package_for"].map(str::to_owned).into_iter().collect())), "{scopes:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 /// Decision 0710: Python's module privacy (D1xx's `doc_public`, Ruff's `is_private_module`) walks the package's folders
 /// over `file`, a setting, at the file's own path: no engine table. A segment starting with `_` and no dunder makes a

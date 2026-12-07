@@ -904,6 +904,11 @@ one and each worktree) share.
   the checkout stops using its repository's session process, which ends where no other checkout uses it. A run the
   removal cut short ends the same way. A removed checkout's place in an idle process goes when the queue next starts a
   turn, and the process with it where it was the last.
+- **What a session holds.** Between checks a repository's session process keeps, for each rule program it ran (a pack's
+  rules run as several programs), each file's rows (512 MB at most; past that, the programs a check runs first stay,
+  and a program no check has run lately goes first) and the cross-file relations it derived, in memory of their own.
+  So it holds about what one program's run needs plus what it keeps, not every pack's run at once, and a check after
+  an edit reads and evaluates only the files the edit changed.
 - **Worktrees inside the checkout.** The list of the checkout's files that rules read (whether an import's target
   exists, which `package.json` a file belongs to) leaves out every folder below it that is a checkout of its own: one
   holding a `.git` entry, such as a subagent's worktree Claude Code adds under `.claude/worktrees/`, a clone or a
