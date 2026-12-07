@@ -1,4 +1,5 @@
 .policy "ruff-pyi006-bad-version-info-comparison" revision 2
+.engine "0.3.0"
 .description "Compare sys.version_info with only the less-than or greater-than-or-equal operators; the other operators give surprising results on patch releases."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-ruf019-unnecessary-key-check" revision 3
+.engine "0.3.0"
 .description "Use dict.get() instead of testing a key with in and then indexing the dictionary in the same condition; get() returns None for a missing key."
 .language python
 .mode steer

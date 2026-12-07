@@ -1,4 +1,5 @@
 .policy "ruff-d215-overindented-section-underline" revision 2
+.engine "0.3.0"
 .description "Align a docstring section's dashed underline with the docstring's own indentation, not deeper than it."
 .language python
 .mode steer

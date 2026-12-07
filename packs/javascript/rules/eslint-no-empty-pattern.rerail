@@ -1,4 +1,5 @@
 .policy "eslint-no-empty-pattern" revision 5
+.engine "0.3.0"
 .description "Avoid empty object and array destructuring patterns; they bind nothing and usually mean a default value was intended."
 .language typescript
 .mode steer

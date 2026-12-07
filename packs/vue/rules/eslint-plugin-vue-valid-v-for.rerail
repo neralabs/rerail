@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-valid-v-for" revision 3
+.engine "0.3.0"
 .description "Write v-for directives with a value, valid aliases and no argument or modifiers, and key components in a loop with the loop variables."
 .language vue
 .mode steer

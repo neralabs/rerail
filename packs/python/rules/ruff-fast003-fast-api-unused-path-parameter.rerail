@@ -1,4 +1,5 @@
 .policy "ruff-fast003-fast-api-unused-path-parameter" revision 2
+.engine "0.3.0"
 .description "Declare each path parameter of a FastAPI route as a function parameter, so the route can read the value its path captures."
 .language python
 .mode steer

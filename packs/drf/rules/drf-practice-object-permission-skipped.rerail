@@ -1,4 +1,5 @@
 .policy "drf-practice-object-permission-skipped" revision 1
+.engine "0.3.0"
 .description "Call check_object_permissions on the row a DRF handler reads or changes by its URL id when the view's permission classes check objects."
 .language python
 .mode steer

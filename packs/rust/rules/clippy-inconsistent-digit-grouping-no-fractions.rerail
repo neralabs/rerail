@@ -1,4 +1,5 @@
 .policy "clippy-inconsistent-digit-grouping-no-fractions" revision 3
+.engine "0.3.0"
 .description "Group the integer digits of Rust decimal literals with underscores in equal-size groups; this variant leaves fractions unchecked."
 .language rust
 .mode steer

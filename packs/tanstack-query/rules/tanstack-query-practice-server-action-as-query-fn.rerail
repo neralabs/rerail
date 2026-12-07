@@ -1,4 +1,5 @@
 .policy "tanstack-query-practice-server-action-as-query-fn" revision 1
+.engine "0.3.0"
 .description "A TanStack Query queryFn that runs on the client must not be or call a Server Action from a 'use server' module; fetch through a Route Handler and keep Server Actions for mutations."
 .language typescript
 .mode steer

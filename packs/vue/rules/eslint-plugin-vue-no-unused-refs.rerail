@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-no-unused-refs" revision 2
+.engine "0.3.0"
 .description "Remove template ref attributes that the Vue component never reads through $refs, useTemplateRef or a setup binding."
 .language vue
 .mode steer

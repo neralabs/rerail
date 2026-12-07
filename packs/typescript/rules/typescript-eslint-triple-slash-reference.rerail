@@ -1,4 +1,5 @@
 .policy "typescript-eslint-triple-slash-reference" revision 2
+.engine "0.3.0"
 .description "Use import declarations instead of triple-slash path references, and drop triple-slash type references to modules the file already imports."
 .language typescript
 .mode steer

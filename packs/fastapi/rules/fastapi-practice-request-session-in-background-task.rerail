@@ -1,4 +1,5 @@
 .policy "fastapi-practice-request-session-in-background-task" revision 1
+.engine "0.3.0"
 .description "Don't hand a FastAPI background task a database session that its middleware, a function-scoped dependency or a with block closes first; pass ids and open a new session inside the task."
 .language python
 .mode steer

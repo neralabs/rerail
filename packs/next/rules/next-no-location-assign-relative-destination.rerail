@@ -1,4 +1,5 @@
 .policy "next-no-location-assign-relative-destination" revision 2
+.engine "0.3.0"
 .description "Don't navigate to internal pages by setting location.href or calling location.assign with a relative URL; use redirect() or the router for client-side navigation."
 .language typescript
 .mode steer

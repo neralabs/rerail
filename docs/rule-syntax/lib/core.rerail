@@ -883,6 +883,8 @@
 //     code {c} in "SEC\d+"                     the codes it may produce; a row outside them is Unknown, not a finding
 // .violation V(…, t: symbol) tag {t}          an extra key field: findings at one place stay apart (one per probe)
 // .mode block | steer | log                   the policy's default; `.mode log CODE, …` for some codes
+// .engine "0.3.0"                             optional: the Rerail engine version the file was written for (semver);
+//                                             newer versions are refused, older versions warn
 // .severity V warning | error                 presentation and `.budget … by severity`; never decides blocking
 // .gate V, W                                  when they have keys, those are the report; every other file of the
 //                                              policy is Unknown(gated). Gates may not depend on other violations.

@@ -1,4 +1,5 @@
 .policy "rr-aggregate-pitfalls" revision 1
+.engine "0.3.0"
 .description "Avoid min/max aggregates over symbol columns that compare intern IDs and avoid binding two aggregates to the same variable."
 .language rr
 .mode steer

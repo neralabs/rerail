@@ -1,4 +1,5 @@
 .policy "clippy-needless-raw-strings" revision 2
+.engine "0.3.0"
 .description "Use a plain Rust string literal instead of a raw one when the contents hold no backslash or quote."
 .language rust
 .mode steer

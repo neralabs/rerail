@@ -1,4 +1,5 @@
 .policy "typescript-eslint-consistent-generic-constructors" revision 5
+.engine "0.3.0"
 .description "Put generic type arguments on the constructor call rather than the type annotation when initializing with new."
 .language typescript
 .mode steer

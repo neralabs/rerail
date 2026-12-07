@@ -1,4 +1,5 @@
 .policy "rerail-workflow-script-facts" revision 2
+.engine "0.3.0"
 .description "Take hook paths, what core ships, tool-pack lists and per-pack needs in workflows from the code and data that own them, not hand-kept copies or name tests; copies go stale."
 .mode log
 .scope include ".github/workflows/**/*.yml", ".github/workflows/**/*.yaml", ".github/actions/**/*.yml", ".github/actions/**/*.yaml"

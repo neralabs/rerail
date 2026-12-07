@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-no-unused-vars" revision 2
+.engine "0.3.0"
 .description "Remove v-for aliases and slot parameters that the Vue template never uses."
 .language vue
 .mode steer

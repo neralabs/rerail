@@ -1,4 +1,5 @@
 .policy "ruff-td005-missing-todo-description" revision 2
+.engine "0.3.0"
 .description "Describe the work after a TODO, FIXME or XXX tag instead of leaving the tag bare; readers need to know what is meant to be done."
 .language python
 .mode steer

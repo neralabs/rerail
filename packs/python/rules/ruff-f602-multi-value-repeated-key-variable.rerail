@@ -1,4 +1,5 @@
 .policy "ruff-f602-multi-value-repeated-key-variable" revision 2
+.engine "0.3.0"
 .description "Avoid repeating the same variable as a key in a Python dict literal; the later value silently overwrites the earlier one."
 .language python
 .mode steer

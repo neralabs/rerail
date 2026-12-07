@@ -1,4 +1,5 @@
 .policy "eslint-yoda" revision 5
+.engine "0.3.0"
 .description "Put the literal on the right side of comparisons, after the variable; reversed yoda conditions are harder to read."
 .language typescript
 .mode steer

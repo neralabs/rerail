@@ -1,4 +1,5 @@
 .policy "ruff-pth123-builtin-open" revision 2
+.engine "0.3.0"
 .description "Use the open method of a Path object instead of the open builtin; pathlib reads better than passing path strings around."
 .language python
 .mode steer

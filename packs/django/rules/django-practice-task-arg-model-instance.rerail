@@ -1,4 +1,5 @@
 .policy "django-practice-task-arg-model-instance" revision 1
+.engine "0.3.0"
 .description "Pass a model's primary key to a Celery task and re-fetch the row in the task, never the model instance itself."
 .language python
 .mode steer

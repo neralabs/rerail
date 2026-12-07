@@ -1,4 +1,5 @@
 .policy "eslint-grouped-accessor-pairs" revision 5
+.engine "0.3.0"
 .description "Keep a property's getter and setter next to each other in objects, classes and type declarations."
 .language typescript
 .mode steer

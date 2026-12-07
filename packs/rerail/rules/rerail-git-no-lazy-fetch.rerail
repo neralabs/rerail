@@ -1,4 +1,5 @@
 .policy "rerail-git-no-lazy-fetch" revision 3
+.engine "0.3.0"
 .description "Start Git in Rerail's source only through the engine's Git module, with lazy fetch off; otherwise a partial clone fetches missing objects from its remote."
 .language typescript
 .mode steer

@@ -1,4 +1,5 @@
 .policy "celery-practice-task-arg-not-serializable" revision 1
+.engine "0.3.0"
 .description "Pass a Celery task plain data (ids, strings, lists, dicts), never a SQLAlchemy model or session, a set, an open file, a lambda, a generator or a function."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "bandit-b302-marshal" revision 2
+.engine "0.3.0"
 .description "Avoid marshal.load() and marshal.loads(); marshal is not safe against malicious or malformed data, so never use it on untrusted input."
 .language python
 .mode steer

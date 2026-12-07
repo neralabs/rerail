@@ -1,4 +1,5 @@
 .policy "ruff-f507-percent-format-positional-count-mismatch" revision 2
+.engine "0.3.0"
 .description "Match the number of %-format placeholders to the number of values supplied; a mismatch raises TypeError at run time."
 .language python
 .mode steer

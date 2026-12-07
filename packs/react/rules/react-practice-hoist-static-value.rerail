@@ -1,4 +1,5 @@
 .policy "react-practice-hoist-static-value" revision 2
+.engine "0.3.0"
 .description "Move objects, arrays and functions that read nothing from a component or hook to module scope when they are passed to child components, custom hooks or dependency arrays."
 .language typescript
 .mode steer

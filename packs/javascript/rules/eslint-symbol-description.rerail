@@ -1,4 +1,5 @@
 .policy "eslint-symbol-description" revision 2
+.engine "0.3.0"
 .description "Give every Symbol() call a description; it identifies the symbol when debugging."
 .language typescript
 .mode steer

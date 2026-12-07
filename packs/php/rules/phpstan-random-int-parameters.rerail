@@ -1,4 +1,5 @@
 .policy "phpstan-random-int-parameters" revision 2
+.engine "0.3.0"
 .description "Pass random_int() a minimum no greater than its maximum; otherwise it throws at runtime."
 .language php
 .mode steer

@@ -1,4 +1,5 @@
 .policy "rr-dynamic-regex" revision 1
+.engine "0.3.0"
 .description "Avoid building regex patterns dynamically with cat() or @concat() from runtime variables because each row recompiles the regex."
 .language rr
 .mode log

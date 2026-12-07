@@ -1,4 +1,5 @@
 .policy "ruff-t100-debugger" revision 2
+.engine "0.3.0"
 .description "Remove debugger imports and calls such as pdb.set_trace() and breakpoint() before committing."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "eslint-no-extra-label" revision 3
+.engine "0.3.0"
 .description "Remove labels from break and continue when they target the nearest enclosing loop or switch anyway."
 .language typescript
 .mode steer

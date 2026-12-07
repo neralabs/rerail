@@ -1,4 +1,5 @@
 .policy "ruff-up030-format-literals" revision 2
+.engine "0.3.0"
 .description "Use automatic field numbering in str.format() strings instead of explicit positional indices."
 .language python
 .mode steer

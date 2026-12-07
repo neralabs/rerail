@@ -1,4 +1,5 @@
 .policy "react-no-unescaped-entities" revision 2
+.engine "0.3.0"
 .description "Escape \" and ' in JSX text as HTML entities or string expressions; a stray quote there is often a leftover from a string or attribute."
 .language typescript
 .mode steer

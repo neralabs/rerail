@@ -1,4 +1,5 @@
 .policy "eslint-no-warning-comments" revision 5
+.engine "0.3.0"
 .description "Remove comments that start with TODO, FIXME or XXX; track unfinished work in an issue instead."
 .language typescript
 .mode steer

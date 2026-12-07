@@ -1,4 +1,5 @@
 .policy "rr-kind-disjunction-explosion" revision 1
+.engine "0.3.0"
 .description "Replace multi-branch kind() or kind-name disjunctions with a small constant fact table to avoid multiplying surrounding joins."
 .language rr
 .mode log

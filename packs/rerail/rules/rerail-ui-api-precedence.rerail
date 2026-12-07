@@ -1,4 +1,5 @@
 .policy "rerail-ui-api-precedence" revision 2
+.engine "0.3.0"
 .description "Show what the rules API says decides each rule setting in the dashboard, rather than ranking or building those deciders in the page; the engine owns precedence."
 .language javascript
 .mode log

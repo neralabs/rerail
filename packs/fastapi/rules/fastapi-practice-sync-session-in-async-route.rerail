@@ -1,4 +1,5 @@
 .policy "fastapi-practice-sync-session-in-async-route" revision 1
+.engine "0.3.0"
 .description "Keep sync SQLAlchemy session work out of async FastAPI routes, dependencies, middleware and the helpers they call; use def, an AsyncSession or run_in_threadpool."
 .language python
 .mode steer

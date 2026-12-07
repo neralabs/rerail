@@ -1,4 +1,5 @@
 .policy "eslint-no-return-assign" revision 5
+.engine "0.3.0"
 .description "Don't assign inside a return statement or an arrow function's expression body unless it is wrapped in parentheses; it reads like a mistyped comparison."
 .language typescript
 .mode steer

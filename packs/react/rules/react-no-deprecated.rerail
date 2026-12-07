@@ -1,4 +1,5 @@
 .policy "react-no-deprecated" revision 2
+.engine "0.3.0"
 .description "Replace deprecated React APIs, such as ReactDOM.render, React.createClass, React.PropTypes and unprefixed componentWillMount, with their current equivalents."
 .language typescript
 .mode steer

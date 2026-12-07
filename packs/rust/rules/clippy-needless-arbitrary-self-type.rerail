@@ -1,4 +1,5 @@
 .policy "clippy-needless-arbitrary-self-type" revision 2
+.engine "0.3.0"
 .description "Write a Rust method receiver as self, &self or &mut self instead of spelling out its Self type."
 .language rust
 .mode steer

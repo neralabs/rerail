@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-require-imports" revision 3
+.engine "0.3.0"
 .description "Use ES import statements instead of require() calls or import-equals-require in TypeScript; they give typed, statically analyzable imports."
 .language typescript
 .mode steer

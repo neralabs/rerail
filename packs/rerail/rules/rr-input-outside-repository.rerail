@@ -1,4 +1,5 @@
 .policy "rr-input-outside-repository" revision 1
+.engine "0.3.0"
 .description "A rule's input file is read from outside the repository: an absolute path, or one that climbs out of it."
 .language rr
 .mode steer

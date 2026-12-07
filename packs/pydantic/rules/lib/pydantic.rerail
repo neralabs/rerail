@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/pydantic: Pydantic v2 models, fields, config, validators, instances and the project's pinned major version, as
 // the pydantic-practice rules read them. Names resolve through imports (python/names' sym_of), so `import pydantic`
 // with `pydantic.BaseModel`, `from pydantic import BaseModel` and `from pydantic.main import BaseModel` all reach a

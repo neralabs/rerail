@@ -1,4 +1,5 @@
 .policy "django-practice-lazy-translation-at-import" revision 1
+.engine "0.3.0"
 .description "Use gettext_lazy, not gettext, for text translated when the module is imported: class bodies, field options, module constants and default arguments."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "typescript-eslint-member-ordering" revision 3
+.engine "0.3.0"
 .description "Order TypeScript class and interface members by kind: signatures, then fields, constructors, accessors and finally methods, static and public first."
 .language typescript
 .mode steer

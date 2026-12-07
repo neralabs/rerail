@@ -1,4 +1,5 @@
 .policy "typescript-eslint-default-param-last" revision 5
+.engine "0.3.0"
 .description "Put defaulted and optional parameters after required ones in TypeScript functions; callers otherwise can't omit them."
 .language typescript
 .mode steer

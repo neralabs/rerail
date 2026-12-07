@@ -1,4 +1,5 @@
 .policy "bandit-b609-linux-commands-wildcard-injection" revision 2
+.engine "0.3.0"
 .description "Avoid wildcards in shell commands that run chown, chmod, tar or rsync; crafted file names can inject extra options."
 .language python
 .mode steer

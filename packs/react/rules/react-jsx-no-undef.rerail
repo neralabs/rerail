@@ -1,4 +1,5 @@
 .policy "react-jsx-no-undef" revision 2
+.engine "0.3.0"
 .description "Import or declare every component used in JSX in the same file; an undefined component name crashes at render."
 .language typescript
 .mode steer

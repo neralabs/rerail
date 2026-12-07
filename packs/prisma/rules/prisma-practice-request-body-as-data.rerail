@@ -1,4 +1,5 @@
 .policy "prisma-practice-request-body-as-data" revision 1
+.engine "0.3.0"
 .description "Do not pass a request body or a Server Action's argument straight to Prisma as data: parse it with a schema that lists the writable fields, or pick the fields."
 .language typescript
 .mode log

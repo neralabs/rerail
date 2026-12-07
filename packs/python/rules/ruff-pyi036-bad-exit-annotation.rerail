@@ -1,4 +1,5 @@
 .policy "ruff-pyi036-bad-exit-annotation" revision 2
+.engine "0.3.0"
 .description "Declare exit and aexit methods with the three standard arguments or star-args, annotated as object or as the exception type, exception and traceback each unioned with None."
 .language python
 .mode steer

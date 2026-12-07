@@ -1,4 +1,5 @@
 .policy "react-practice-side-effect-in-render" revision 2
+.engine "0.3.0"
 .description "Don't navigate, send analytics events or dispatch store actions in the body of a component or hook; do it in an event handler or an effect, since render can run many times."
 .language typescript
 .mode steer

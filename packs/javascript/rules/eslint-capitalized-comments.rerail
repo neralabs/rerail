@@ -1,4 +1,5 @@
 .policy "eslint-capitalized-comments" revision 6
+.engine "0.3.0"
 .description "Start every comment with a capital letter; directive comments and comments starting with a URL are skipped."
 .language typescript
 .mode steer

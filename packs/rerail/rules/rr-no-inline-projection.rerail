@@ -1,4 +1,5 @@
 .policy "rr-no-inline-projection" revision 1
+.engine "0.3.0"
 .description "Mark shared projection helpers no_inline, avoid wide multi-wildcard probes on staged or cross-file relations, and factor repeated doc-to-path lookups."
 .language rr
 .mode log

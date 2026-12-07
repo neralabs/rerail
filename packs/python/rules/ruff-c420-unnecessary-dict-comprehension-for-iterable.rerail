@@ -1,4 +1,5 @@
 .policy "ruff-c420-unnecessary-dict-comprehension-for-iterable" revision 3
+.engine "0.3.0"
 .description "Use dict.fromkeys(iterable, value) instead of a dict comprehension that maps each item to the same constant value; it is clearer and faster."
 .language python
 .mode steer

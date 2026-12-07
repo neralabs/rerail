@@ -1,4 +1,5 @@
 .policy "ruff-c409-unnecessary-literal-within-tuple-call" revision 3
+.engine "0.3.0"
 .description "Write a tuple literal instead of passing a list or tuple literal to the tuple constructor; the extra call only adds work."
 .language python
 .mode steer

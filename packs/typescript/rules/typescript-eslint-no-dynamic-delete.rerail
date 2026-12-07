@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-dynamic-delete" revision 2
+.engine "0.3.0"
 .description "Avoid delete with a computed key in TypeScript; use a Map or Set for dynamic keys instead."
 .language typescript
 .mode steer

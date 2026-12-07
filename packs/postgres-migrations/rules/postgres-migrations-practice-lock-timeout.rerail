@@ -1,4 +1,5 @@
 .policy "postgres-migrations-practice-lock-timeout" revision 1
+.engine "0.3.0"
 .description "Start a Postgres migration that locks an existing table with SET lock_timeout, so a lock it waits for does not queue every query on the table behind it."
 .language sql
 .mode log

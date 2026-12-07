@@ -1,4 +1,5 @@
 .policy "next-practice-revalidate-unknown-target" revision 1
+.engine "0.3.0"
 .description "Revalidate a route the app has; a misspelt, renamed or untyped revalidatePath target refreshes nothing, and readers keep serving stale data."
 .language typescript
 .mode steer

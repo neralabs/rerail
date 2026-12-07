@@ -1,4 +1,5 @@
 .policy "rerail-pack-rule-test-placement" revision 2
+.engine "0.3.0"
 .description "Keep a test of one or a few code rules of a single pack in the code-rule tests' pack-rules folder; engine-feature, pack-wide and conversation-rule tests stay where they are."
 .language typescript
 .mode steer

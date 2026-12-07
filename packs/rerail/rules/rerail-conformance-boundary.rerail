@@ -1,4 +1,5 @@
 .policy "rerail-conformance-boundary" revision 2
+.engine "0.3.0"
 .description "Keep conformance independent of the authoring path: run programs through its command runner, import nothing from the pack-data or upstream scripts or pack generators, and hold no recorders."
 .language typescript
 .mode steer

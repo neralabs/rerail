@@ -1,4 +1,5 @@
 .policy "ruff-pyi030-unnecessary-literal-union" revision 2
+.engine "0.3.0"
 .description "Merge the Literal members of a union into a single Literal listing all the values; it means the same thing and is shorter."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "fastapi-practice-lifecycle-event-handler" revision 1
+.engine "0.3.0"
 .description "Put a FastAPI app's startup and shutdown code in its lifespan instead of event handlers; adding a lifespan later silently stops every handler."
 .language python
 .mode log

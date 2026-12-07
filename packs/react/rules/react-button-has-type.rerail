@@ -1,4 +1,5 @@
 .policy "react-button-has-type" revision 2
+.engine "0.3.0"
 .description "Give every button an explicit type of button, submit or reset; a button without one submits its form by default."
 .language typescript
 .mode steer

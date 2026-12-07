@@ -1,4 +1,5 @@
 .policy "ruff-ruf009-function-call-in-dataclass-default-argument" revision 2
+.engine "0.3.0"
 .description "Avoid function calls in dataclass field defaults; the call runs once at class definition, so every instance shares its result."
 .language python
 .mode steer

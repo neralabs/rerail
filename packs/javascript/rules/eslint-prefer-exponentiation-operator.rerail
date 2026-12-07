@@ -1,4 +1,5 @@
 .policy "eslint-prefer-exponentiation-operator" revision 3
+.engine "0.3.0"
 .description "Use the ** exponentiation operator instead of calling Math.pow(); it is shorter and reads like the math it expresses."
 .language typescript
 .mode steer

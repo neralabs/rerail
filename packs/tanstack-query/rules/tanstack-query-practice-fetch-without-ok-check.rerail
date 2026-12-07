@@ -1,4 +1,5 @@
 .policy "tanstack-query-practice-fetch-without-ok-check" revision 1
+.engine "0.3.0"
 .description "A fetch() that feeds a TanStack Query queryFn or mutationFn must throw on an HTTP error status (check res.ok), or the failed request counts as success."
 .language typescript
 .mode log

@@ -1,4 +1,5 @@
 .policy "react-self-closing-comp" revision 2
+.engine "0.3.0"
 .description "Write elements without children as self-closing tags instead of an empty opening and closing pair."
 .language typescript
 .mode steer

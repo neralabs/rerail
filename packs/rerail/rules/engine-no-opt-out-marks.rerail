@@ -1,4 +1,5 @@
 .policy "engine-no-opt-out-marks" revision 2
+.engine "0.3.0"
 .description "Write no opt-out comment mark that excuses code from an engine rule, such as copy, host point, or zeroing comments."
 .language rust
 .mode steer

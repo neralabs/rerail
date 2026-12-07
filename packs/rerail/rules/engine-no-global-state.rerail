@@ -1,4 +1,5 @@
 .policy "engine-no-global-state" revision 1
+.engine "0.3.0"
 .description "Keep the delta executor and its twins free of process state: no mutable static, cell, lock, atomic or thread-local."
 .language rust
 .mode steer

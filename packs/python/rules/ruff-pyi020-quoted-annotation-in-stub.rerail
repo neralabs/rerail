@@ -1,4 +1,5 @@
 .policy "ruff-pyi020-quoted-annotation-in-stub" revision 2
+.engine "0.3.0"
 .description "Write type annotations in stub files without quotes; stubs resolve forward references natively, so quotes are never needed."
 .language python
 .mode steer

@@ -1,0 +1,59 @@
+.policy "rr-engine-version" revision 1
+.engine "0.3.0"
+.description "Declare the target Rerail engine version on every policy file and update pre-0.3.0 engine headers to 0.3.0."
+.language rr
+.mode log
+.scope include "**/*.rerail"
+
+// Optional (for now) header declaring the Rerail engine version a `.rerail` file was written for:
+//   .policy "my-rule" revision 1
+//   .engine "0.3.0"
+// Rules written for an older engine warn at load time and can be updated with the suggested edit below; rules
+// declaring a newer engine than the running build are refused.
+
+.decl in_test(x: node)
+in_test(x) :- (kind(t, "test_block") ; kind(t, "fixtures_block")), within(x, t).
+
+.decl policy_setting(d: doc, s: node)
+policy_setting(d, s) :- kind(s, "setting"), !in_test(s), child(s, k, 0), text(k, "policy"), docof(s, d).
+
+.decl engine_setting(d: doc, s: node, arg: node, ver: symbol)
+engine_setting(d, s, arg, ver) :- kind(s, "setting"), !in_test(s), child(s, k, 0), text(k, "engine"),
+    child(s, arg, 1), kind(arg, "string"), text(arg, raw), match("\"(?<ver>[^\"]*)\"", raw), docof(s, d).
+
+.decl has_engine(d: doc)
+has_engine(d) :- kind(s, "setting"), !in_test(s), child(s, k, 0), text(k, "engine"), docof(s, d).
+
+.violation OUTDATED_ENGINE_VERSION(at: node, ver: symbol) code "RR407"
+    "`.engine \"{ver}\"` targets an older Rerail engine before 0.3.0: update the rule and bump `.engine` to `\"0.3.0\"`."
+    fix update_engine "Update `.engine` version to `\"0.3.0\"`"
+OUTDATED_ENGINE_VERSION(arg, ver) :- engine_setting(_, _, arg, ver), match("0\\.[012]\\..*", ver).
+update_engine(arg, _) => replace(arg, `"0.3.0"`).
+
+.violation MISSING_ENGINE_VERSION(at: node) code "RR408"
+    "Policy file omits `.engine \"0.3.0\"`: declare the Rerail engine version this rule was written for."
+    fix safe add_engine "Add `.engine \"0.3.0\"` below `.policy`"
+MISSING_ENGINE_VERSION(p) :- policy_setting(d, p), !has_engine(d).
+add_engine(p) => insert_after(p, `.engine "0.3.0"`).
+
+.test outdated_and_missing_engine_headers_are_reported exactly
+    .fixture "packs/example/rules/old-engine.rerail" ```
+        .policy "old-engine" revision 1
+        .engine "0.2.4"
+        .language python
+        .mode steer
+        ```
+    .fixture "packs/example/rules/missing-engine.rerail" ```
+        .policy "missing-engine" revision 1
+        .language python
+        .mode steer
+        ```
+    .fixture "packs/example/rules/current-engine.rerail" ```
+        .policy "current-engine" revision 1
+        .engine "0.3.0"
+        .language python
+        .mode steer
+        ```
+    .expect RR407 at "packs/example/rules/old-engine.rerail":2
+    .expect RR408 at "packs/example/rules/missing-engine.rerail":1
+.end

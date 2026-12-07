@@ -1,4 +1,5 @@
 .policy "drf-practice-related-field-not-prefetched" revision 1
+.engine "0.3.0"
 .description "Load every relation a DRF list view's serializer reads in the view's queryset (select or prefetch it), so a list request does not run one extra query per row."
 .language python
 .mode log

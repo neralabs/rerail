@@ -1,4 +1,5 @@
 .policy "clippy-precedence-bits" revision 5
+.engine "0.3.0"
 .description "Parenthesize shifts used as operands of a bitwise AND, OR or XOR in Rust; the precedence is easy to misread."
 .language rust
 .mode steer

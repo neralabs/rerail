@@ -1,4 +1,5 @@
 .policy "ruff-f633-invalid-print-syntax" revision 2
+.engine "0.3.0"
 .description "Use print()'s file argument instead of Python 2's >> redirection, which raises TypeError with the print function."
 .language python
 .mode steer

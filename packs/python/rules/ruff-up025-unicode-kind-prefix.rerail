@@ -1,4 +1,5 @@
 .policy "ruff-up025-unicode-kind-prefix" revision 2
+.engine "0.3.0"
 .description "Remove the u prefix from string literals; all Python 3 strings are already Unicode."
 .language python
 .mode steer

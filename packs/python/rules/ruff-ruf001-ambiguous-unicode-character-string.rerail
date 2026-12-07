@@ -1,4 +1,5 @@
 .policy "ruff-ruf001-ambiguous-unicode-character-string" revision 2
+.engine "0.3.0"
 .description "Avoid look-alike Unicode characters in string literals; they read like ASCII letters or punctuation but are different characters."
 .language python
 .mode steer

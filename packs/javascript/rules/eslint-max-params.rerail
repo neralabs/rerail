@@ -1,4 +1,5 @@
 .policy "eslint-max-params" revision 5
+.engine "0.3.0"
 .description "Keep JavaScript functions to 3 parameters or fewer; pass an options object instead of a long parameter list."
 .language javascript
 .mode steer

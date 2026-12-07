@@ -1,4 +1,5 @@
 .policy "rerail-pack-data-through-publish" revision 2
+.engine "0.3.0"
 .mode steer
 .scope tool_calls
 // Pack data reaches the fixtures bucket only through review: staged in publish/ (fixtures:stage), committed, and

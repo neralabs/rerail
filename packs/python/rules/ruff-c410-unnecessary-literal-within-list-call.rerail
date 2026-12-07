@@ -1,4 +1,5 @@
 .policy "ruff-c410-unnecessary-literal-within-list-call" revision 2
+.engine "0.3.0"
 .description "Write a list literal instead of passing a list or tuple literal to the list constructor; the call only copies the literal."
 .language python
 .mode steer

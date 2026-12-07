@@ -1,4 +1,5 @@
 .policy "rerail-fixed-value-lists" revision 2
+.engine "0.3.0"
 .description "Derive host, audit scope, mode, status and failure code, rule mode and pack category lists from their shared constants instead of restating the values."
 .language typescript
 .mode log

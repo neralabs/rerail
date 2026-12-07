@@ -1,4 +1,5 @@
 .policy "eslint-no-void" revision 5
+.engine "0.3.0"
 .description "Avoid the void operator; write undefined directly when you mean it."
 .language typescript
 .mode steer

@@ -1,4 +1,5 @@
 .policy "eslint-no-script-url" revision 5
+.engine "0.3.0"
 .description "Avoid javascript: URLs in strings and template literals; running code from a URL is a form of eval."
 .language typescript
 .mode steer

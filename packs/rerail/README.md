@@ -5,7 +5,7 @@ written down (REVIEW.md, CONTEXT.md, `src/README.md`, `docs/`) and has broken be
 repository with `.rerail` rule files or `packs/*/pack.json`; it is a `repository` pack, added for the whole repository (see
 `docs/rule-packs.md`).
 
-The pack ships 79 rules: 44 in Steer mode, which steer the coding agent in the session, and 35 in Log mode, which only
+The pack ships 80 rules: 44 in Steer mode, which steer the coding agent in the session, and 36 in Log mode, which only
 record. A Steer rule matches nothing on `main` today. A rule is in Log when code the maintainers merged still breaks
 it, when the place the code should use does not exist yet, or when it should run a while before it steers. Each Log
 rule's Gaps say which, and what has to land before it can steer. Every rule is a code rule but
@@ -61,6 +61,7 @@ rules, whose files are under `.github/`, come from a copy of the tree. Live chec
 | Rule authoring | `rr-removed-guest-relations` | Removed 0.2.x `guest`, `doc_role`, `doc_root` relations and `.guests` directives (decision 0431) | Steer |
 | Rule authoring | `rr-legacy-place-relations` | Removed `src_line_lf`/`tape_line`/`split_line`/`lf_line` and untyped `line`/`col`/`source`/`src_line`/`first_token` reads (decision 0724) | Steer |
 | Rule authoring | `rr-legacy-column-types` | Legacy `loc`/`span` column aliases and document columns declared as `number` instead of `doc` (decisions 0724, 0729) | Steer |
+| Rule authoring | `rr-engine-version` | Missing `.engine` header on a policy file (`RR408`) or an outdated pre-0.3.0 `.engine` header (`RR407`) | Log |
 | Rule authoring | `rr-cross-part-reads-a-base-relation` | A `cross_file` relation's rule reading a base relation directly instead of a per-file derived relation (decision 0727) | Steer |
 | Rule authoring | `rr-document-columns` | Missing `doc` column, place column in `cross_file`, unstaged cross-file read from per-file rule, or multi-document per-file rule (decision 0729) | Steer |
 | Rule authoring | `rr-input-outside-repository` | An `.input` directive reading an absolute path or a path climbing out of the repository | Steer |
@@ -694,6 +695,10 @@ Flags `.rerail` rules that call removed 0.2.x line-splitting relations (`src_lin
 ### `rr-legacy-column-types`
 
 Flags `.decl` and `.violation` columns that use the 0.2.x `loc` or `span` place aliases instead of `place` (or the concrete `node`, `line`, `token`, `match` type), and `.decl` columns typed `number` that a clause binds from a `doc`-typed core relation (`doc`, `docof`, `document_line`, etc.). Change them to `doc` and the specific place type for Rerail 0.3.0.
+
+### `rr-engine-version`
+
+Flags `.rerail` policy files that omit the optional `.engine "0.3.0"` header (`RR408`) or declare an outdated pre-0.3.0 engine version (`RR407`), with quick fixes to add or update `.engine "0.3.0"`.
 
 ### `rr-cross-part-reads-a-base-relation`
 

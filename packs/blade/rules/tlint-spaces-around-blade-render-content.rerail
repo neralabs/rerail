@@ -1,4 +1,5 @@
 .policy "tlint-spaces-around-blade-render-content" revision 3
+.engine "0.3.0"
 .description "Write single-line Blade echoes, escaped or raw, with exactly one space inside each delimiter."
 .language blade
 .mode steer

@@ -1,4 +1,5 @@
 .policy "django-practice-function-decorator-on-method" revision 1
+.engine "0.3.0"
 .description "Apply Django's view decorators to a class's methods through @method_decorator(...), not directly."
 .language python
 .mode steer

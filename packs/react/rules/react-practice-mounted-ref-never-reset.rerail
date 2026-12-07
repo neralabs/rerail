@@ -1,4 +1,5 @@
 .policy "react-practice-mounted-ref-never-reset" revision 2
+.engine "0.3.0"
 .description "Set a mount ref back to true in the effect's setup when its cleanup sets it false; a Strict Mode re-run or an Activity re-show otherwise leaves it false for good."
 .language typescript
 .mode steer

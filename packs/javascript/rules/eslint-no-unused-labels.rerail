@@ -1,4 +1,5 @@
 .policy "eslint-no-unused-labels" revision 3
+.engine "0.3.0"
 .description "Remove labels that no break or continue statement uses; they are dead code that confuses readers."
 .language typescript
 .mode steer

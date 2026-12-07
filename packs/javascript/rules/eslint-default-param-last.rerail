@@ -1,4 +1,5 @@
 .policy "eslint-default-param-last" revision 3
+.engine "0.3.0"
 .description "Put JavaScript parameters with default values after the required ones; a default before a required parameter can only be used by passing undefined."
 .language javascript
 .mode steer

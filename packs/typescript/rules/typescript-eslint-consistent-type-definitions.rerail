@@ -1,4 +1,5 @@
 .policy "typescript-eslint-consistent-type-definitions" revision 7
+.engine "0.3.0"
 .description "Use an interface instead of a type alias to define TypeScript object types."
 .language typescript
 .mode steer

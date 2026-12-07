@@ -1,4 +1,5 @@
 .policy "alembic-practice-empty-downgrade" revision 1
+.engine "0.3.0"
 .description "Write the reverse operations in an Alembic revision's downgrade(), or raise if it is irreversible, where the migration tree implements its downgrades."
 .language python
 .mode log

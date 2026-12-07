@@ -1,4 +1,5 @@
 .policy "django-practice-bulk-not-loop" revision 1
+.engine "0.3.0"
 .description "Create, update or fetch model rows in bulk (bulk_create, bulk_update, in_bulk) rather than with one query per loop iteration."
 .language python
 .mode log

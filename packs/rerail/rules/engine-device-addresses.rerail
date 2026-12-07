@@ -1,4 +1,5 @@
 .policy "engine-device-addresses" revision 1
+.engine "0.3.0"
 .description "Store a block reference (descriptor and offset, decision 0740) instead of a raw device address in any record a device reads."
 .language rust
 .mode steer

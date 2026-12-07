@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-non-null-assertion" revision 5
+.engine "0.3.0"
 .description "Avoid non-null assertions in TypeScript; check for null or undefined explicitly so the type system can verify it."
 .language typescript
 .mode steer

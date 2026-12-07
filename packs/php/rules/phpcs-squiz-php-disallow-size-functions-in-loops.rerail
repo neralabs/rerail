@@ -1,4 +1,5 @@
 .policy "phpcs-squiz-php-disallow-size-functions-in-loops" revision 3
+.engine "0.3.0"
 .description "Hoist count(), sizeof() and strlen() out of PHP loop conditions unless the loop changes what they measure; they are recomputed on every pass."
 .language php
 .mode steer

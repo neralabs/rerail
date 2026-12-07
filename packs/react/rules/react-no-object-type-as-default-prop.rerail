@@ -1,4 +1,5 @@
 .policy "react-no-object-type-as-default-prop" revision 2
+.engine "0.3.0"
 .description "Avoid object, array, function, JSX and other newly created values as destructured prop defaults in function components; each render gets a new reference."
 .language typescript
 .mode steer

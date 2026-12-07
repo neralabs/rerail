@@ -1,4 +1,5 @@
 .policy "ruff-f634-if-tuple" revision 3
+.engine "0.3.0"
 .description "Don't use a tuple as an if or elif condition; a non-empty tuple is always true, so the branch always runs."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "engine-host-hashes" revision 1
+.engine "0.3.0"
 .description "Hash blobs in an operation, every blob of the run in one launch, placed by the runner: the host hashes nothing."
 .language rust
 .mode log

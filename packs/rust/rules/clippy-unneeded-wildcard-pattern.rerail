@@ -1,4 +1,5 @@
 .policy "clippy-unneeded-wildcard-pattern" revision 3
+.engine "0.3.0"
 .description "Remove wildcard patterns next to a rest pattern in Rust; the rest pattern already ignores those elements."
 .language rust
 .mode steer

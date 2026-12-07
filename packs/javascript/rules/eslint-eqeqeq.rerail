@@ -1,4 +1,5 @@
 .policy "eslint-eqeqeq" revision 5
+.engine "0.3.0"
 .description "Use === and !== instead of == and !=; loose equality applies surprising type coercion."
 .language typescript
 .mode steer

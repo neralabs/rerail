@@ -1,4 +1,5 @@
 .policy "rerail-no-message-classification" revision 2
+.engine "0.3.0"
 .description "Classify a failure by its code or a shared constant, not by another Rerail component's message wording, in TypeScript and Rust; build steer notices from structured rule data."
 .language rust
 .mode log

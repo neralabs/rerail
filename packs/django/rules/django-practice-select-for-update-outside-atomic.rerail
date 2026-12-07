@@ -1,4 +1,5 @@
 .policy "django-practice-select-for-update-outside-atomic" revision 1
+.engine "0.3.0"
 .description "Evaluate a select_for_update() queryset inside transaction.atomic(), in the function or in every caller chain that reaches it."
 .language python
 .mode log

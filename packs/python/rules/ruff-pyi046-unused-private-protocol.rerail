@@ -1,4 +1,5 @@
 .policy "ruff-pyi046-unused-private-protocol" revision 2
+.engine "0.3.0"
 .description "Use, make public or remove a private Protocol class that nothing in its file references; an unused private protocol is likely a mistake."
 .language python
 .mode steer

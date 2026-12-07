@@ -1,4 +1,5 @@
 .policy "ruff-fix001-line-contains-fixme" revision 2
+.engine "0.3.0"
 .description "Resolve the bug or unexpected behavior a FIXME comment marks before shipping, then remove the comment."
 .language python
 .mode steer

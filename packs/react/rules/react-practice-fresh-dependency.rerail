@@ -1,4 +1,5 @@
 .policy "react-practice-fresh-dependency" revision 2
+.engine "0.3.0"
 .description "Keep values rebuilt on every render, such as filter or map results and the props object, out of effect, memo and callback dependency arrays."
 .language typescript
 .mode steer

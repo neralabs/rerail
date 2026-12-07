@@ -1,4 +1,5 @@
 .policy "ruff-d402-signature-in-docstring" revision 2
+.engine "0.3.0"
 .description "Describe what a function does in its docstring's first line instead of repeating its signature."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "python-security-jwt-unverified" revision 1
+.engine "0.3.0"
 .description "Verify a JSON Web Token's signature against a fixed list of algorithms before trusting its claims, and never let the token's own header choose the algorithm."
 .language python
 .mode steer

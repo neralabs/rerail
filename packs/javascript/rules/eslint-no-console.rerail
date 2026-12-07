@@ -1,4 +1,5 @@
 .policy "eslint-no-console" revision 5
+.engine "0.3.0"
 .description "Remove console calls; use a proper logger instead of leaving debug output in the code."
 .language typescript
 .mode steer

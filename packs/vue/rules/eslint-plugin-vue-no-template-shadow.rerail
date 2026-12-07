@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-no-template-shadow" revision 2
+.engine "0.3.0"
 .description "Avoid naming a v-for alias or slot parameter after an outer template variable, prop, data, computed, method or setup binding; it shadows that name."
 .language vue
 .mode steer

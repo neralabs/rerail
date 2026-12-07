@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/sqlalchemy_loops: loops over ORM rows and the relationships they read on each row, for the lazy-load rules.
 // Include it after lib/sqlalchemy.rerail.
 //

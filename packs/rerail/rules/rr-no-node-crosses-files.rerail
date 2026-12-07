@@ -1,4 +1,5 @@
 .policy "rr-no-node-crosses-files" revision 2
+.engine "0.3.0"
 .description "Keep nodes, lines, matches, and tokens out of cross_file declarations, cross-file inputs, and unlocated recursions."
 .language rr
 .mode steer

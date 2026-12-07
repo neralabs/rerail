@@ -1,4 +1,5 @@
 .policy "ruff-async105-trio-sync-call" revision 2
+.engine "0.3.0"
 .description "Await calls to trio's async functions such as trio.sleep; without await the call only creates a coroutine that never runs."
 .language python
 .mode steer

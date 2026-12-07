@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-empty-function" revision 8
+.engine "0.3.0"
 .description "Avoid empty TypeScript functions, methods and arrows; add the missing code or a comment explaining why it is empty."
 .language typescript
 .mode steer

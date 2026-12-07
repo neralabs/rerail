@@ -1,4 +1,5 @@
 .policy "ruff-pt030-pytest-warns-too-broad" revision 3
+.engine "0.3.0"
 .description "Pass a match pattern to pytest.warns for Warning, UserWarning or DeprecationWarning, or expect a more specific warning; a generic warning also catches unrelated ones."
 .language python
 .mode steer

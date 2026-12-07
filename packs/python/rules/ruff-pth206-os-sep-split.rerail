@@ -1,4 +1,5 @@
 .policy "ruff-pth206-os-sep-split" revision 2
+.engine "0.3.0"
 .description "Use Path.parts instead of splitting a path string on os.sep; path objects read better than string-based path handling."
 .language python
 .mode steer

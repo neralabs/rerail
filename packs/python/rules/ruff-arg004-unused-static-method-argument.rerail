@@ -1,4 +1,5 @@
 .policy "ruff-arg004-unused-static-method-argument" revision 3
+.engine "0.3.0"
 .description "Remove static method parameters the body never reads, or prefix them with an underscore when the signature must stay and no caller passes them by keyword."
 .language python
 .mode steer

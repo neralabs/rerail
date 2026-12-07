@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-unused-private-class-members" revision 3
+.engine "0.3.0"
 .description "Remove private and #private class members that nothing in their class reads; they are dead code."
 .language typescript
 .mode steer

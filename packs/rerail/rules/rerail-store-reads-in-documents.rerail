@@ -1,4 +1,5 @@
 .policy "rerail-store-reads-in-documents" revision 2
+.engine "0.3.0"
 .description "Read a stored file's source or tape only through the workspace document contract, not by calling the content store from other engine code."
 .language rust
 .mode log

@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/sqlalchemy: SQLAlchemy 2.0's models, relationships, sessions, statements and events, with SQLModel and
 // Flask-SQLAlchemy, as the sqlalchemy-practice rules read them. Names resolve through imports (python/names'
 // sym_of), so `from sqlalchemy.orm import Session`, `import sqlalchemy.orm as orm; orm.Session` and `from sqlmodel

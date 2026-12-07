@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-extra-non-null-assertion" revision 5
+.engine "0.3.0"
 .description "Remove repeated non-null assertions and ones placed before an optional chain; they add nothing."
 .language typescript
 .mode steer

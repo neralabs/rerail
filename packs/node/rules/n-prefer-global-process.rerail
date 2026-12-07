@@ -1,4 +1,5 @@
 .policy "n-prefer-global-process" revision 3
+.engine "0.3.0"
 .description "Use the global process instead of importing or requiring the process module; it is always available in Node.js."
 .language typescript
 .mode steer

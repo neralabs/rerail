@@ -1,4 +1,5 @@
 .policy "eslint-arrow-body-style" revision 5
+.engine "0.3.0"
 .description "Drop the braces and return from an arrow function whose body only returns a value; write the value directly after the arrow."
 .language typescript
 .mode steer

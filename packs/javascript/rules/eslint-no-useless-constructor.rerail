@@ -1,4 +1,5 @@
 .policy "eslint-no-useless-constructor" revision 6
+.engine "0.3.0"
 .description "Remove JavaScript constructors that are empty in a base class or only pass their arguments to super(); the default constructor does the same."
 .language typescript
 .mode steer

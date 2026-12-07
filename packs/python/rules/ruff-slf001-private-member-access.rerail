@@ -1,4 +1,5 @@
 .policy "ruff-slf001-private-member-access" revision 2
+.engine "0.3.0"
 .description "Avoid accessing underscore-prefixed members of other objects; use the class's public interface, since private members can change without notice."
 .language python
 .mode steer

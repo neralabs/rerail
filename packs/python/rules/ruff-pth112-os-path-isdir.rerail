@@ -1,4 +1,5 @@
 .policy "ruff-pth112-os-path-isdir" revision 2
+.engine "0.3.0"
 .description "Use Path.is_dir() instead of os.path.isdir(); path objects read better than string-based os.path calls."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "sqlfluff-rf06-references-quoting" revision 2
+.engine "0.3.0"
 .description "Remove double quotes from SQL identifiers that mean the same unquoted; PostgreSQL folds unquoted names to lower case anyway."
 .language sql
 .mode steer

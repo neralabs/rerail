@@ -1,4 +1,5 @@
 .policy "celery-practice-result-get-in-task" revision 1
+.engine "0.3.0"
 .description "Chain Celery tasks instead of waiting on a result inside a task: a task blocked on .get() holds a worker slot, and when every slot waits the pool deadlocks."
 .language python
 .mode steer

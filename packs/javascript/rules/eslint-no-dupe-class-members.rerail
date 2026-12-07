@@ -1,4 +1,5 @@
 .policy "eslint-no-dupe-class-members" revision 6
+.engine "0.3.0"
 .description "Don't declare the same method or field twice in a JavaScript class; the later one silently overwrites the earlier."
 .language javascript
 .mode steer

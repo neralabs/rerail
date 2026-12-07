@@ -1,4 +1,5 @@
 .policy "rr-nearest-in-field" revision 1
+.engine "0.3.0"
 .description "Combine nearest() with an enclosing field() or child() and within() check into nearest_in_field() or four-argument nearest()."
 .language rr
 .mode log

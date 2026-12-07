@@ -1,4 +1,5 @@
 .policy "rr-walk-costs" revision 1
+.engine "0.3.0"
 .description "Walk trees and recursions from the narrow side, avoid catch-all kind seeds, and constrain rare-within-common subtree walks."
 .language rr
 .mode log

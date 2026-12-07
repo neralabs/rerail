@@ -1,4 +1,5 @@
 .policy "eslint-sort-keys" revision 4
+.engine "0.3.0"
 .description "Sort object literal keys in ascending, case-sensitive alphabetical order, starting a new run after each spread."
 .language typescript
 .mode steer

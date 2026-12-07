@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // COPY: packs/django/rules/lib/django.rerail, unchanged below this line. A pack's rules can include only core's library
 // and files beside them, so lib/drf.rerail includes this copy; keep it identical to the django pack's.
 // lib/django: Django's models, querysets, transactions, views and settings, as the django-practice rules read

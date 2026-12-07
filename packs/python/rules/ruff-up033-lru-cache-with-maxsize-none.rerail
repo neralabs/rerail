@@ -1,4 +1,5 @@
 .policy "ruff-up033-lru-cache-with-maxsize-none" revision 2
+.engine "0.3.0"
 .description "Use functools.cache instead of functools.lru_cache with maxsize=None; it is the same unbounded cache without the call."
 .language python
 .mode steer

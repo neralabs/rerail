@@ -1,4 +1,5 @@
 .policy "engine-no-zeroing-on-hand-out" revision 3
+.engine "0.3.0"
 .description "Hand out memory as it was: the block allocator, rooms, chunks and regions never zero what they give."
 .language rust
 .mode steer

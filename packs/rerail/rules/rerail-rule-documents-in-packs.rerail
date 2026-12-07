@@ -1,4 +1,5 @@
 .policy "rerail-rule-documents-in-packs" revision 3
+.engine "0.3.0"
 .description "Keep code and conversation rules in a pack's rules or candidates folder and rule drafts out of the repository; engine test inputs belong under fixtures."
 .mode steer
 .scope include "**/*.json"

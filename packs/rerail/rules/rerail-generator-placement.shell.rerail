@@ -1,4 +1,5 @@
 .policy "rerail-generator-placement" revision 2
+.engine "0.3.0"
 .description "Keep scripts in packs or the engine sources that write committed files under scripts/generate, not beside their output; fixtures, upstream oracles and tests are exempt."
 .mode steer
 .scope include "packs/**/*.sh", "native/src/**/*.sh", "native/crates/*/src/code_rule_dsl/**/*.sh", "native/crates/*/src/content_store/**/*.sh", "native/crates/*/src/git_access/**/*.sh", "native/crates/*/src/tree_watch/**/*.sh"

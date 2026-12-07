@@ -1,4 +1,5 @@
 .policy "ruff-up031-printf-string-formatting" revision 2
+.engine "0.3.0"
 .description "Prefer an f-string or str.format() over printf-style percent formatting; it is more readable and avoids tuple-versus-value surprises."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "next-no-typos" revision 3
+.engine "0.3.0"
 .description "Spell getStaticProps, getStaticPaths and getServerSideProps exactly in page files; an export one letter off is silently ignored by Next.js."
 .language typescript
 .mode steer

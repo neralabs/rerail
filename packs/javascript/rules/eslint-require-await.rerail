@@ -1,4 +1,5 @@
 .policy "eslint-require-await" revision 4
+.engine "0.3.0"
 .description "Remove async from JavaScript functions that never await anything; it adds overhead and often hides a missing await."
 .language typescript
 .mode steer

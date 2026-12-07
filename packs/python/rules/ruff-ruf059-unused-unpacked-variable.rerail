@@ -1,4 +1,5 @@
 .policy "ruff-ruf059-unused-unpacked-variable" revision 1
+.engine "0.3.0"
 .description "Prefix unused variables from tuple or list unpacking with an underscore; unused names suggest a mistake or confuse readers."
 .language python
 .mode steer

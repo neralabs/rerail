@@ -1,4 +1,5 @@
 .policy "engine-block-layout-fields" revision 1
+.engine "0.3.0"
 .description "Give a block's layout (a Pod type) fixed-width fields and no addresses: no usize, isize, pointer or reference."
 .language rust
 .mode steer

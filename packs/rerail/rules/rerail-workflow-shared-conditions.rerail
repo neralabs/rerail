@@ -1,4 +1,5 @@
 .policy "rerail-workflow-shared-conditions" revision 2
+.engine "0.3.0"
 .description "Decide the release pull request skip once per workflow, in one job output every job reads, instead of repeating the branch test in each job."
 .mode log
 .scope include ".github/workflows/**/*.yml", ".github/workflows/**/*.yaml", ".github/actions/**/*.yml", ".github/actions/**/*.yaml"

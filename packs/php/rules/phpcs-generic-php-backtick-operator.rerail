@@ -1,4 +1,5 @@
 .policy "phpcs-generic-php-backtick-operator" revision 3
+.engine "0.3.0"
 .description "Avoid the backtick shell operator in PHP; it runs shell commands implicitly and invites command injection."
 .language php
 .mode steer

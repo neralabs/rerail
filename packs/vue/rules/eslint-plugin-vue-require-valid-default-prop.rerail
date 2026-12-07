@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-require-valid-default-prop" revision 3
+.engine "0.3.0"
 .description "Make a Vue prop's default value match its declared type, and return object and array defaults from a factory function."
 .language vue
 .mode steer

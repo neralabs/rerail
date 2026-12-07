@@ -1,4 +1,5 @@
 .policy "alembic-practice-concurrent-index-outside-autocommit" revision 1
+.engine "0.3.0"
 .description "Run concurrent index builds and drops in Alembic migrations inside an autocommit block; PostgreSQL refuses CONCURRENTLY inside a transaction."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "eslint-prefer-template" revision 5
+.engine "0.3.0"
 .description "Use template literals instead of building strings by joining string literals and other values with +."
 .language typescript
 .mode steer

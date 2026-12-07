@@ -1,4 +1,5 @@
 .policy "pydantic-practice-validator-returns-value" revision 1
+.engine "0.3.0"
 .description "Return the value from a Pydantic validator on every path that does not raise; a path that ends without one makes the field or model None."
 .language python
 .mode steer

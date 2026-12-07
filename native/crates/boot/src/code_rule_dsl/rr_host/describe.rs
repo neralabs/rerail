@@ -119,6 +119,7 @@ fn described(path: &Path) -> Result<Value, String> {
     Ok(json!({
         "path": path, "ok": true, "id": header.id, "revision": header.revision, "description": header.description,
         "mode": header.mode, "language": header.language,
+        "engine": header.engine, "engineWarning": header.engine_warning,
         "scope": scope(&program, &header),
         "codes": codes(&program, &header.id).map_err(|e| format!("{}: {e}", path.display()))?,
         "tests": tests(path)?,
@@ -383,18 +384,23 @@ struct Header {
     description: Option<String>,
     mode: String,
     language: Option<String>,
+    engine: Option<String>,
+    engine_warning: Option<String>,
     tool_calls: bool,
 }
 
 impl Header {
     fn of(settings: &[(String, String)]) -> Result<Header, String> {
         let (id, revision) = policy(setting(settings, "policy").ok_or("no `.policy \"id\" revision N`")?)?;
+        let (engine, engine_warning) = rr::lower::engine_version::summarize_settings(settings)?;
         Ok(Header {
             id,
             revision,
             description: setting(settings, "description").map(first_text).transpose()?.flatten(),
             mode: mode(settings)?,
             language: setting(settings, "language").map(first_text).transpose()?.flatten(),
+            engine,
+            engine_warning,
             tool_calls: settings.iter().any(|(key, text)| key == "scope" && text.trim() == "tool_calls"),
         })
     }

@@ -1,4 +1,5 @@
 .policy "bandit-b415-import-pyghmi" revision 2
+.engine "0.3.0"
 .description "Avoid importing pyghmi; IPMI is an insecure protocol, so prefer an encrypted management protocol."
 .language python
 .mode steer

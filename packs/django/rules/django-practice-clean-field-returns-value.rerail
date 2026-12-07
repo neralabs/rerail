@@ -1,4 +1,5 @@
 .policy "django-practice-clean-field-returns-value" revision 1
+.engine "0.3.0"
 .description "A Django form's clean_<field>() must return the field's cleaned value on every path that does not raise."
 .language python
 .mode steer

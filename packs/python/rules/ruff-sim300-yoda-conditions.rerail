@@ -1,4 +1,5 @@
 .policy "ruff-sim300-yoda-conditions" revision 3
+.engine "0.3.0"
 .description "Put the variable first and the constant or literal second in comparisons, avoiding Yoda conditions; it reads the way you would say it."
 .language python
 .mode steer

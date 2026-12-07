@@ -1,4 +1,5 @@
 .policy "ruff-c415-unnecessary-subscript-reversal" revision 2
+.engine "0.3.0"
 .description "Don't reverse an iterable with a slice before passing it to set, sorted or reversed; each of them reorders or reverses it again anyway."
 .language python
 .mode steer

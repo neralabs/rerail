@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/alembic: Alembic migrations, the SQLAlchemy models they change, and the env.py that runs them, as the
 // alembic-practice rules read them. Names resolve through imports (python/names' sym_of), so `from alembic import op`
 // makes `op.create_index(...)` an Alembic operation and `import sqlalchemy as sa` makes `sa.Column(...)` a Column.

@@ -1,4 +1,5 @@
 .policy "typescript-eslint-explicit-module-boundary-types" revision 2
+.engine "0.3.0"
 .description "Declare return and parameter types on exported TypeScript functions and public class methods; the module's API then doesn't depend on inference."
 .language typescript
 .mode steer

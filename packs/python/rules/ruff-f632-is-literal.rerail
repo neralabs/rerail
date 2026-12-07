@@ -1,4 +1,5 @@
 .policy "ruff-f632-is-literal" revision 3
+.engine "0.3.0"
 .description "Use == or != instead of is or is not to compare literal values; the identity of such values is unreliable."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "eslint-func-name-matching" revision 5
+.engine "0.3.0"
 .description "Give a named function expression the same name as the variable, property or class field it is assigned to."
 .language typescript
 .mode steer

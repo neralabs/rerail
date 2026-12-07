@@ -1,4 +1,5 @@
 .policy "next-no-document-import-in-page" revision 4
+.engine "0.3.0"
 .description "Import next/document only in pages/_document; the custom Document API does not work in regular pages or components."
 .language typescript
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-ruf051-if-key-in-dict-del" revision 1
+.engine "0.3.0"
 .description "Use dict pop with a None default instead of testing a key with in and then deleting it; it removes the key in one step."
 .language python
 .mode steer

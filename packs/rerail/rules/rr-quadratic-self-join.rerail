@@ -1,4 +1,5 @@
 .policy "rr-quadratic-self-join" revision 1
+.engine "0.3.0"
 .description "Replace quadratic self-joins for argmin, universal negation, duplicate detection, and gap checks with aggregates or lattices."
 .language rr
 .mode log

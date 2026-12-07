@@ -1,4 +1,5 @@
 .policy "bladestan-identical-always-true" revision 2
+.engine "0.3.0"
 .description "Remove strict === comparisons in Blade templates that are always true from values the template itself sets; the check is dead logic or hides a bug."
 .language blade
 .mode steer

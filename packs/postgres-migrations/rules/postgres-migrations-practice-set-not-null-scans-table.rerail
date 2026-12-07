@@ -1,4 +1,5 @@
 .policy "postgres-migrations-practice-set-not-null-scans-table" revision 1
+.engine "0.3.0"
 .description "In a Postgres migration, make an existing table's column NOT NULL only after a validated CHECK (col IS NOT NULL) exists, so SET NOT NULL does not scan the whole table under an ACCESS EXCLUSIVE lock."
 .language sql
 .mode steer

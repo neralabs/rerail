@@ -1,4 +1,5 @@
 .policy "rr-unscoped-ast-helper" revision 1
+.engine "0.3.0"
 .description "Scope broad AST text helpers to their callers' nodes and always bind the first argument of nearest() to avoid full subtree walks."
 .language rr
 .mode log

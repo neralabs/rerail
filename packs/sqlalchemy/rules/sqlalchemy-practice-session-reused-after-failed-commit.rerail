@@ -1,4 +1,5 @@
 .policy "sqlalchemy-practice-session-reused-after-failed-commit" revision 1
+.engine "0.3.0"
 .description "Roll back the SQLAlchemy session in an except handler that swallows a failed commit() or flush() when the session is used again afterwards."
 .language python
 .mode steer

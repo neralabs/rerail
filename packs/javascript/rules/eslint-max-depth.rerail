@@ -1,4 +1,5 @@
 .policy "eslint-max-depth" revision 3
+.engine "0.3.0"
 .description "Keep blocks nested at most 4 levels deep within a function; extract deeper logic or return early."
 .language typescript
 .mode steer

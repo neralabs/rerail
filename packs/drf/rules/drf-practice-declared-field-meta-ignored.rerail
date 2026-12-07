@@ -1,4 +1,5 @@
 .policy "drf-practice-declared-field-meta-ignored" revision 1
+.engine "0.3.0"
 .description "Put options on a DRF serializer's declared field itself, not in Meta's read_only_fields or extra_kwargs, which DRF ignores for declared fields."
 .language python
 .mode steer

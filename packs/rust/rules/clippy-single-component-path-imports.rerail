@@ -1,4 +1,5 @@
 .policy "clippy-single-component-path-imports" revision 2
+.engine "0.3.0"
 .description "Remove private imports of a bare crate name in Rust 2018 and later; the crate is already in scope without them."
 .language rust
 .mode steer

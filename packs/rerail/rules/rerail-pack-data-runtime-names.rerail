@@ -1,4 +1,5 @@
 .policy "rerail-pack-data-runtime-names" revision 2
+.engine "0.3.0"
 .description "Take a pack-data recipe's tool runtime from the upstream runtime its gates manifest names, never a versioned name written or built in the recipe, so a version bump reaches it."
 .language typescript
 .mode steer

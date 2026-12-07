@@ -1,4 +1,5 @@
 .policy "ruff-isc001-single-line-implicit-string-concatenation" revision 2
+.engine "0.3.0"
 .description "Join string literals that are implicitly concatenated on one line into a single literal; the split adds nothing and may hide a forgotten comma."
 .language python
 .mode steer

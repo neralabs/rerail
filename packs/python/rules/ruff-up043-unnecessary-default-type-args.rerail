@@ -1,4 +1,5 @@
 .policy "ruff-up043-unnecessary-default-type-args" revision 2
+.engine "0.3.0"
 .description "Omit the trailing None type arguments from Generator and AsyncGenerator annotations; they are the defaults since Python 3.13."
 .language python
 .mode steer

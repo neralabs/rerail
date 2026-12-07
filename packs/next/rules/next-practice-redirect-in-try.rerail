@@ -1,4 +1,5 @@
 .policy "next-practice-redirect-in-try" revision 1
+.engine "0.3.0"
 .description "Call redirect(), notFound() and the other throwing next/navigation functions outside a try whose catch swallows errors, or rethrow them from the catch with unstable_rethrow(err)."
 .language typescript
 .mode steer

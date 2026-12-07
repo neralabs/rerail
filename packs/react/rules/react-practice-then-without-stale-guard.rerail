@@ -1,4 +1,5 @@
 .policy "react-practice-then-without-stale-guard" revision 2
+.engine "0.3.0"
 .description "Ignore stale results when an effect with dependencies writes a .then result to state; an earlier, slower response can overwrite the state of the latest run."
 .language typescript
 .mode steer

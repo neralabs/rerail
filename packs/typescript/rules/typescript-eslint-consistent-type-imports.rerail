@@ -1,4 +1,5 @@
 .policy "typescript-eslint-consistent-type-imports" revision 3
+.engine "0.3.0"
 .description "Use import type for TypeScript imports whose bindings are only used as types, and use import type instead of import() type annotations."
 .language typescript
 .mode steer

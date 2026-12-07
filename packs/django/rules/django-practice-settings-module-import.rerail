@@ -1,4 +1,5 @@
 .policy "django-practice-settings-module-import" revision 1
+.engine "0.3.0"
 .description "Read settings through django.conf.settings, not by importing the project's settings module."
 .language python
 .mode steer

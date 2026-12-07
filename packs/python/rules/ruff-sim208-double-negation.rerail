@@ -1,4 +1,5 @@
 .policy "ruff-sim208-double-negation" revision 2
+.engine "0.3.0"
 .description "Remove double negation with not not; use the value itself, or bool() if you need a real boolean."
 .language python
 .mode steer

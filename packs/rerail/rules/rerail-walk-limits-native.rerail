@@ -1,4 +1,5 @@
 .policy "rerail-walk-limits-native" revision 2
+.engine "0.3.0"
 .description "Pass a Rust repository walk its skipped folders and file and byte limits in the host's index options instead of restating them; budgets for other inputs may differ."
 .language rust
 .mode log

@@ -1,4 +1,5 @@
 .policy "clippy-unusual-byte-groupings" revision 3
+.engine "0.3.0"
 .description "Split Rust binary, octal and hexadecimal literals into equal-size digit groups; uneven groups hide the bit layout."
 .language rust
 .mode steer

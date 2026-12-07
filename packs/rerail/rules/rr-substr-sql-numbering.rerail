@@ -1,4 +1,5 @@
 .policy "rr-substr-sql-numbering" revision 1
+.engine "0.3.0"
 .description "Avoid SQL-style @substr indexing or arity and prefer cat() prefix decomposition over slicing by prefix length."
 .language rr
 .mode steer

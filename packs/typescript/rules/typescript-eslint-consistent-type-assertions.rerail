@@ -1,4 +1,5 @@
 .policy "typescript-eslint-consistent-type-assertions" revision 2
+.engine "0.3.0"
 .description "Write TypeScript type assertions with as instead of angle brackets; the angle-bracket form can't be used in TSX files."
 .language typescript
 .mode steer

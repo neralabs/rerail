@@ -1,4 +1,5 @@
 .policy "celery-practice-dispatch-before-commit" revision 1
+.engine "0.3.0"
 .description "Send Celery tasks after the SQLAlchemy session commits, not between a write and its commit, so the worker never reads rows that are not committed yet."
 .language python
 .mode steer

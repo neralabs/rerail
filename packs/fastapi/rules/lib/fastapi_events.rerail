@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/fastapi_events: FastAPI and Starlette startup/shutdown handler registrations, as the two fastapi-practice
 // event rules read them (on-event-handler: a handler that never runs; lifecycle-event-handler: every other one).
 //

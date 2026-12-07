@@ -1,4 +1,5 @@
 .policy "eslint-use-isnan" revision 5
+.engine "0.3.0"
 .description "Use Number.isNaN() instead of comparing with NaN or switching on NaN; NaN never equals anything, itself included."
 .language typescript
 .mode steer

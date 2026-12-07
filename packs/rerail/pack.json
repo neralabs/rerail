@@ -1702,6 +1702,27 @@
           "text": ".decl item(k: node, name: symbol, pos: number)\n.decl ok_min(k: node, m: number)\nok_min(k, m) :- item(k, _, _), m = min p : { item(k, _, p) }.\n"
         }
       }
+    },
+    {
+      "id": "rr-engine-version",
+      "document": "rules/rr-engine-version.rerail",
+      "title": "Declare the target Rerail engine version with .engine and update pre-0.3.0 headers",
+      "group": "Rule authoring",
+      "dimensions": {
+        "risk": "maintainability",
+        "layer": "code",
+        "severity": "low"
+      },
+      "examples": {
+        "caught": {
+          "path": "packs/example/rules/old-engine.rerail",
+          "text": ".policy \"old-engine\" revision 1\n.engine \"0.2.4\"\n.language python\n.mode steer\n"
+        },
+        "passes": {
+          "path": "packs/example/rules/current-engine.rerail",
+          "text": ".policy \"current-engine\" revision 1\n.engine \"0.3.0\"\n.language python\n.mode steer\n"
+        }
+      }
     }
   ]
 }

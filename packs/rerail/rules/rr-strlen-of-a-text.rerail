@@ -1,4 +1,5 @@
 .policy "rr-strlen-of-a-text" revision 1
+.engine "0.3.0"
 .description "Use @text_len(n) instead of interning a node text solely to measure its length with strlen."
 .language rr
 .mode steer

@@ -1,4 +1,5 @@
 .policy "eslint-operator-assignment" revision 7
+.engine "0.3.0"
 .description "Use compound assignment operators like += when a variable is assigned the result of an operation on itself."
 .language typescript
 .mode steer

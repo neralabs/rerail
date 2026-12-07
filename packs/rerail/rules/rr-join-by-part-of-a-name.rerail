@@ -1,4 +1,5 @@
 .policy "rr-join-by-part-of-a-name" revision 1
+.engine "0.3.0"
 .description "Key a relation by its prefix or suffix instead of joining through a part test, and avoid duplicate split_dot calls on one name."
 .language rr
 .mode steer

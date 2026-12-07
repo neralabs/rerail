@@ -1,4 +1,5 @@
 .policy "phpstan-if-always-false" revision 3
+.engine "0.3.0"
 .description "Remove PHP if statements whose condition is always false, except declaration stubs kept for autoloaders and IDEs; the block is dead code."
 .language php
 .mode steer

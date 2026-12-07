@@ -1,4 +1,5 @@
 .policy "ruff-b003-assignment-to-os-environ" revision 2
+.engine "0.3.0"
 .description "Don't assign a new value to os.environ; it doesn't change the real process environment, so update or clear the existing mapping instead."
 .language python
 .mode steer

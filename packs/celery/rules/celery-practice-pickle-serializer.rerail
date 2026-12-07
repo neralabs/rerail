@@ -1,4 +1,5 @@
 .policy "celery-practice-pickle-serializer" revision 1
+.engine "0.3.0"
 .description "Keep Celery off pickle for task messages and results; a worker that accepts pickle runs code from any message on the broker."
 .language python
 .mode steer

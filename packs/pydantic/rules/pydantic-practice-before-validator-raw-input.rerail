@@ -1,4 +1,5 @@
 .policy "pydantic-practice-before-validator-raw-input" revision 1
+.engine "0.3.0"
 .description "Check the type of a before, wrap or plain validator's raw input before calling its methods or indexing it; other input raises a TypeError or AttributeError, not a validation error."
 .language python
 .mode log

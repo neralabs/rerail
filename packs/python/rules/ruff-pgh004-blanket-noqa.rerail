@@ -1,4 +1,5 @@
 .policy "ruff-pgh004-blanket-noqa" revision 2
+.engine "0.3.0"
 .description "Name specific rule codes in noqa comments instead of suppressing every check, and put a colon before the codes; a blanket noqa hides unrelated problems."
 .language python
 .mode steer

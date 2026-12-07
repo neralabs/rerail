@@ -395,6 +395,10 @@ export type RrDescription =
       description: string | null;
       mode: "block" | "steer" | "log";
       language: string | null;
+      /** Optional `.engine "<semver>"` header declared by the rule or its includes (highest version), or null when omitted. */
+      engine?: string | null | undefined;
+      /** Non-null warning when `.engine` targets an older Rerail engine than the running build. */
+      engineWarning?: string | null | undefined;
       /**
        * The files it reads, as its run selects them: `text` names those read as text whatever their language. `calls`:
        * of a rule that reads tool calls, the calls a finding of it can be at in a run given one call (one of `tools`, with

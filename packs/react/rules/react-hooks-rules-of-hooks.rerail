@@ -1,4 +1,5 @@
 .policy "react-hooks-rules-of-hooks" revision 2
+.engine "0.3.0"
 .description "Call React hooks only at the top level of components and custom hooks, never in conditions, loops, nested callbacks, async functions or after an early return."
 .language typescript
 .mode steer

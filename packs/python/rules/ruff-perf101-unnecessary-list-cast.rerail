@@ -1,4 +1,5 @@
 .policy "ruff-perf101-unnecessary-list-cast" revision 2
+.engine "0.3.0"
 .description "Iterate over a list, tuple or set directly in a for loop instead of first copying it into a new list, unless the loop changes it; the copy only costs time."
 .language python
 .mode steer

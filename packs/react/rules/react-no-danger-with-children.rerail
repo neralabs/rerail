@@ -1,4 +1,5 @@
 .policy "react-no-danger-with-children" revision 2
+.engine "0.3.0"
 .description "Don't give an element both dangerouslySetInnerHTML and children; React throws when both are set."
 .language typescript
 .mode steer

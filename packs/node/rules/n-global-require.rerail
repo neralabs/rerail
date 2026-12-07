@@ -1,4 +1,5 @@
 .policy "n-global-require" revision 5
+.engine "0.3.0"
 .description "Keep require() calls at the top level of a module, not inside functions or blocks; nested requires hide dependencies and load synchronously mid-run."
 .language typescript
 .mode steer

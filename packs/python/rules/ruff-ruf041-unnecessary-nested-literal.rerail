@@ -1,4 +1,5 @@
 .policy "ruff-ruf041-unnecessary-nested-literal" revision 1
+.engine "0.3.0"
 .description "Flatten a Literal that wraps another Literal into a single Literal; the nesting adds nothing but noise."
 .language python
 .mode steer

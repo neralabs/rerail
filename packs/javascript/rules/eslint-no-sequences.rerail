@@ -1,4 +1,5 @@
 .policy "eslint-no-sequences" revision 3
+.engine "0.3.0"
 .description "Avoid the comma operator outside for-loop headers unless the sequence is wrapped in parentheses; it hides side effects and is easily mistaken for a separator."
 .language typescript
 .mode steer

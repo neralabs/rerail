@@ -1,4 +1,5 @@
 .policy "eslint-id-length" revision 5
+.engine "0.3.0"
 .description "Avoid one-character names for variables, parameters, functions, classes, properties and imports; use names that say what they hold."
 .language typescript
 .mode steer

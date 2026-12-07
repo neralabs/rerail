@@ -1,4 +1,5 @@
 .policy "rr-node-span-columns" revision 2
+.engine "0.3.0"
 .description "Keep each relation column to one type: never mix nodes with spans or place a node or match directly into a symbol column."
 .language rr
 .mode steer

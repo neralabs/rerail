@@ -1,4 +1,5 @@
 .policy "rr-recursion-carries-a-column" revision 1
+.engine "0.3.0"
 .description "Avoid carrying a redundantly mapped key or an unread hop counter column across recursive steps."
 .language rr
 .mode steer

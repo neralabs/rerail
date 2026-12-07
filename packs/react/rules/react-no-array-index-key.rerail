@@ -1,4 +1,5 @@
 .policy "react-no-array-index-key" revision 2
+.engine "0.3.0"
 .description "Use a stable id from the item, not the array index, as a list key; index keys mix up state and rendering when items are reordered, inserted or removed."
 .language typescript
 .mode steer

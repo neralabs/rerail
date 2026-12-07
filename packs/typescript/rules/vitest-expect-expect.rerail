@@ -1,4 +1,5 @@
 .policy "vitest-expect-expect" revision 3
+.engine "0.3.0"
 .description "Add at least one expect or assert call to every Vitest test; a test without assertions passes no matter what the code does."
 .language typescript
 .mode steer

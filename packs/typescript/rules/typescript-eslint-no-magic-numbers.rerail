@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-magic-numbers" revision 2
+.engine "0.3.0"
 .description "Give number literals a named constant instead of using them inline in expressions, arguments and types; an unnamed number hides what it means."
 .language typescript
 .mode steer

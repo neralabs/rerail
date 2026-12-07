@@ -1,4 +1,5 @@
 .policy "ruff-ruf003-ambiguous-unicode-character-comment" revision 1
+.engine "0.3.0"
 .description "Avoid look-alike Unicode characters in comments; they read like ASCII letters or punctuation but are different characters."
 .language python
 .mode steer

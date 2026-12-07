@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-no-v-html" revision 2
+.engine "0.3.0"
 .description "Avoid the v-html directive; rendering raw HTML can expose users to XSS attacks."
 .language vue
 .mode steer

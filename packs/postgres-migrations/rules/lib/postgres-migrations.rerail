@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/postgres-migrations: SQL migrations run on PostgreSQL, as the postgres-migrations-practice rules read them:
 // which files are migrations and in what order they run, which of them have not run yet, which database and runner a
 // migrations folder belongs to, which table a statement works on, and whether that table can hold rows when the

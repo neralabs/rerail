@@ -1,4 +1,5 @@
 .policy "ruff-up007-non-pep604-annotation-union" revision 2
+.engine "0.3.0"
 .description "Write union types as X | Y instead of Union[X, Y]; the union operator is shorter and needs no typing import."
 .language python
 .mode steer

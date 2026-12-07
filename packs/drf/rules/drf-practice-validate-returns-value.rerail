@@ -1,4 +1,5 @@
 .policy "drf-practice-validate-returns-value" revision 1
+.engine "0.3.0"
 .description "Return the validated value from every path of a DRF serializer's validate_<field>() and validate() that does not raise."
 .language python
 .mode steer

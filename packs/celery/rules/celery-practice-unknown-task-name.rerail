@@ -1,4 +1,5 @@
 .policy "celery-practice-unknown-task-name" revision 1
+.engine "0.3.0"
 .description "Name Celery tasks by strings that match a registered task; a worker discards messages for unknown names, so a mistyped beat entry never runs."
 .language python
 .mode log

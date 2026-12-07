@@ -1,4 +1,5 @@
 .policy "phpcs-generic-php-no-silenced-errors" revision 3
+.engine "0.3.0"
 .description "Avoid the @ error-control operator in PHP outside race-safe directory checks and deprecation notices; it hides every warning, so handle failures explicitly."
 .language php
 .mode steer

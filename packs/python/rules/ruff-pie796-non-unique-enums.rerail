@@ -1,4 +1,5 @@
 .policy "ruff-pie796-non-unique-enums" revision 2
+.engine "0.3.0"
 .description "Give each Enum member a unique value; a duplicate becomes an alias of the earlier member instead of a new one."
 .language python
 .mode steer

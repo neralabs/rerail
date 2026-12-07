@@ -1,4 +1,5 @@
 .policy "ruff-up009-utf8-encoding-declaration" revision 2
+.engine "0.3.0"
 .description "Remove the UTF-8 encoding declaration comment at the top of a Python file; UTF-8 is already the default source encoding."
 .language python
 .mode steer

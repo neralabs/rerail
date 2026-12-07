@@ -1,4 +1,5 @@
 .policy "ruff-up012-unnecessary-encode-utf8" revision 2
+.engine "0.3.0"
 .description "Use a bytes literal instead of encoding an ASCII string literal, and omit a redundant UTF-8 encoding argument; UTF-8 is already the default."
 .language python
 .mode steer

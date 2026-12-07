@@ -1,4 +1,5 @@
 .policy "engine-no-machine-paths" revision 1
+.engine "0.3.0"
 .description "Name no machine in the tree: no home directory or user's path in the engine's Rust, tests included."
 .language rust
 .mode steer

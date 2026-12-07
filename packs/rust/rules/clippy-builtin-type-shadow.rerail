@@ -1,4 +1,5 @@
 .policy "clippy-builtin-type-shadow" revision 3
+.engine "0.3.0"
 .description "Don't name a Rust generic type parameter after a primitive type such as u32 or bool; it shadows the real type inside the item."
 .language rust
 .mode steer

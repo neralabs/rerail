@@ -1,4 +1,5 @@
 .policy "ruff-pt002-pytest-fixture-positional-args" revision 2
+.engine "0.3.0"
 .description "Pass pytest fixture configuration such as scope or params as keyword arguments, not positionally, for clarity."
 .language python
 .mode steer

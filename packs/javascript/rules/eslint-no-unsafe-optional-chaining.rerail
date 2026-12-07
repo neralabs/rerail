@@ -1,4 +1,5 @@
 .policy "eslint-no-unsafe-optional-chaining" revision 4
+.engine "0.3.0"
 .description "Don't use an optional chain where undefined would throw, such as calling, destructuring, spreading or constructing from it; check for undefined first."
 .language typescript
 .mode steer

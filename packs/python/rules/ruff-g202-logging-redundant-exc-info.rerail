@@ -1,4 +1,5 @@
 .policy "ruff-g202-logging-redundant-exc-info" revision 3
+.engine "0.3.0"
 .description "Remove exc_info from exception logging calls inside exception handlers; the exception method already logs the traceback."
 .language python
 .mode steer

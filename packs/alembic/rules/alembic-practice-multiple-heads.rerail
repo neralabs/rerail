@@ -1,4 +1,5 @@
 .policy "alembic-practice-multiple-heads" revision 1
+.engine "0.3.0"
 .description "Keep each Alembic migration history to one head: base a new revision on the current head or add a merge revision, and give an intended parallel branch a branch label."
 .language python
 .mode steer

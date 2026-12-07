@@ -1,4 +1,5 @@
 .policy "rr-cross-part-reads-a-base-relation" revision 2
+.engine "0.3.0"
 .description "A cross-file relation's rule reads a base relation: the cross part reads none (decision 0727)."
 .language rr
 .mode steer

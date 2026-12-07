@@ -1,4 +1,5 @@
 .policy "sqlalchemy-practice-connect-without-commit" revision 1
+.engine "0.3.0"
 .description "Commit writes made on a connection from engine.connect(), or open it with engine.begin(); an uncommitted connection is rolled back when it closes."
 .language python
 .mode log

@@ -1,4 +1,5 @@
 .policy "ukl-join-one-candidate-walk" revision 2
+.engine "0.3.0"
 .description "Keep each UKL join candidate walk to one loop body and one call site so the GPU backend does not overflow 8-bit loop-exit numbering."
 .language uglykl
 .mode steer

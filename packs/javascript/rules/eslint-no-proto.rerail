@@ -1,4 +1,5 @@
 .policy "eslint-no-proto" revision 5
+.engine "0.3.0"
 .description "Avoid the deprecated __proto__ property; use Object.getPrototypeOf() and Object.setPrototypeOf() instead."
 .language typescript
 .mode steer

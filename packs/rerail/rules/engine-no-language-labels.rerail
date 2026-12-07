@@ -1,4 +1,5 @@
 .policy "engine-no-language-labels" revision 1
+.engine "0.3.0"
 .description "Keep languages out of the new engine's generic layers: no language label in the blocks, the delta executor or its twins."
 .language rust
 .mode steer

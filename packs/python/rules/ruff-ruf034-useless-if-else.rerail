@@ -1,4 +1,5 @@
 .policy "ruff-ruf034-useless-if-else" revision 2
+.engine "0.3.0"
 .description "Avoid a conditional expression whose two branches are identical; use the value directly, since the condition changes nothing."
 .language python
 .mode steer

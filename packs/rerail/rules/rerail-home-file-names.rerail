@@ -1,4 +1,5 @@
 .policy "rerail-home-file-names" revision 2
+.engine "0.3.0"
 .description "Build each list of the Rerail home's files from the file-name constants their writers export, not by spelling the names again; a hand-kept list misses the next file a writer adds."
 .language typescript
 .mode log

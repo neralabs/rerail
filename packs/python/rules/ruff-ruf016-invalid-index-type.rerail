@@ -1,4 +1,5 @@
 .policy "ruff-ruf016-invalid-index-type" revision 3
+.engine "0.3.0"
 .description "Index list, tuple, string and bytes literals only with integers or slices; any other index type fails at runtime."
 .language python
 .mode steer

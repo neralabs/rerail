@@ -1,4 +1,5 @@
 .policy "ruff-b009-get-attr-with-constant" revision 2
+.engine "0.3.0"
 .description "Use plain attribute access instead of getattr() with a constant name only where the object's type declares the attribute; elsewhere getattr() keeps type checkers satisfied."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "eslint-no-delete-var" revision 3
+.engine "0.3.0"
 .description "Don't use delete on a plain variable; delete only removes object properties and is a syntax error on variables in strict mode."
 .language typescript
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ukl-sweep-one-walk" revision 1
+.engine "0.3.0"
 .description "Reach run_task from a single call site in the UKL label sweep build so inlining does not inflate GPU register allocation compile time."
 .language uglykl
 .mode steer

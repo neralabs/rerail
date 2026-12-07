@@ -1,4 +1,5 @@
 .policy "typescript-eslint-class-literal-property-style" revision 9
+.engine "0.3.0"
 .description "Use a readonly field instead of a getter that just returns a literal value, unless a subclass overrides that getter as an accessor."
 .language typescript
 .mode steer

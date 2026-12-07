@@ -1,4 +1,5 @@
 .policy "ruff-fast001-fast-api-redundant-response-model" revision 3
+.engine "0.3.0"
 .description "Remove a FastAPI route's response_model argument when it repeats the return annotation; FastAPI already infers the response model from it."
 .language python
 .mode steer

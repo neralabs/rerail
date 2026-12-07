@@ -1,4 +1,5 @@
 .policy "eslint-no-var" revision 3
+.engine "0.3.0"
 .description "Use let or const instead of var in JavaScript; they are block-scoped and avoid hoisting surprises."
 .language typescript
 .mode steer

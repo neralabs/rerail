@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-no-side-effects-in-computed-properties" revision 2
+.engine "0.3.0"
 .description "Keep Vue computed properties free of side effects such as assigning to or mutating component state; a computed should only derive a value."
 .language vue
 .mode steer

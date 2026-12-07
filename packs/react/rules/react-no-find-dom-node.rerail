@@ -1,4 +1,5 @@
 .policy "react-no-find-dom-node" revision 2
+.engine "0.3.0"
 .description "Use refs instead of findDOMNode(); it is deprecated, fails in StrictMode and doesn't work with function components."
 .language typescript
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-pth116-os-stat" revision 2
+.engine "0.3.0"
 .description "Use Path.stat(), Path.owner() or Path.group() instead of os.stat(); path objects read better than string-based os calls."
 .language python
 .mode steer

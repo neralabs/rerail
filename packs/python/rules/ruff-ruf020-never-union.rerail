@@ -1,4 +1,5 @@
 .policy "ruff-ruf020-never-union" revision 3
+.engine "0.3.0"
 .description "Remove Never and NoReturn from union types; they have no values, so the union equals its other members."
 .language python
 .mode steer

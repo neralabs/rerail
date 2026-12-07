@@ -1,4 +1,5 @@
 .policy "rr-violation-template-and-guest-place" revision 1
+.engine "0.3.0"
 .description "Check violation message placeholders against declared columns and avoid reporting embedded guest nodes directly as violation places."
 .language rr
 .mode steer

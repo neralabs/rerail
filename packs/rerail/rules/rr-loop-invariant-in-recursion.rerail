@@ -1,4 +1,5 @@
 .policy "rr-loop-invariant-in-recursion" revision 1
+.engine "0.3.0"
 .description "Precompute loop-invariant tree walks and filters outside recursive clauses instead of repeating them on every wave."
 .language rr
 .mode log

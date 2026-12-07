@@ -1,4 +1,5 @@
 .policy "ruff-pyi058-generator-return-from-iter-method" revision 3
+.engine "0.3.0"
 .description "Annotate a simple iteration method as returning an iterator, not a generator; the kind of iterator it returns is an implementation detail."
 .language python
 .mode steer

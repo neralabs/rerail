@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-attribute-hyphenation" revision 2
+.engine "0.3.0"
 .description "Use hyphenated (kebab-case) attribute and prop names, not camelCase, on Vue components and slots in templates."
 .language vue
 .mode steer

@@ -1,4 +1,5 @@
 .policy "react-hooks-immutability" revision 2
+.engine "0.3.0"
 .description "Avoid mutating props, state, hook results and outer values in React components and hooks, reassigning their locals after render, or reading variables before they are declared."
 .language typescript
 .mode steer

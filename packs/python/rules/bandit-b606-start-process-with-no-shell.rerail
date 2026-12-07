@@ -1,4 +1,5 @@
 .policy "bandit-b606-start-process-with-no-shell" revision 2
+.engine "0.3.0"
 .description "Validate input passed to the os exec, spawn and startfile functions; they start whatever program and arguments they receive."
 .language python
 .mode steer

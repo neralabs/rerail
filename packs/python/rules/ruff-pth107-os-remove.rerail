@@ -1,4 +1,5 @@
 .policy "ruff-pth107-os-remove" revision 3
+.engine "0.3.0"
 .description "Use Path.unlink() instead of os.remove(); path objects read better than string-based os calls."
 .language python
 .mode steer

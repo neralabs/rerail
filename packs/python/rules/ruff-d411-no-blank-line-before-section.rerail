@@ -1,4 +1,5 @@
 .policy "ruff-d411-no-blank-line-before-section" revision 2
+.engine "0.3.0"
 .description "Put a blank line before each docstring section header, such as Args or Returns, to separate it from the text above."
 .language python
 .mode steer

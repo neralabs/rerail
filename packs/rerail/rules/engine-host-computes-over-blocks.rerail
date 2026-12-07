@@ -1,4 +1,5 @@
 .policy "engine-host-computes-over-blocks" revision 3
+.engine "0.3.0"
 .description "Compute over a relation's rows, a trace's layers or a tape in an operation the runner places: the host loops over none of them."
 .language rust
 .mode log

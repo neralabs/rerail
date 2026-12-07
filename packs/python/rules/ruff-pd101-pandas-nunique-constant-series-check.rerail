@@ -1,4 +1,5 @@
 .policy "ruff-pd101-pandas-nunique-constant-series-check" revision 3
+.engine "0.3.0"
 .description "Avoid comparing nunique() with 1 to check whether a pandas Series is constant; compare its values with the first one instead, which stops at the first difference."
 .language python
 .mode steer

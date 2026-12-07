@@ -1,4 +1,5 @@
 .policy "typescript-eslint-prefer-for-of" revision 3
+.engine "0.3.0"
 .description "Use a for-of loop instead of an indexed for loop that only reads each element of one array."
 .language typescript
 .mode steer

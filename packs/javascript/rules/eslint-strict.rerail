@@ -1,4 +1,5 @@
 .policy "eslint-strict" revision 3
+.engine "0.3.0"
 .description "Use 'use strict' only where it takes effect: once globally in CommonJS, per function in scripts, and never in ES modules or classes."
 .language typescript
 .mode steer

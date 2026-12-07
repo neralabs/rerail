@@ -1,4 +1,5 @@
 .policy "react-practice-selector-returns-new-collection" revision 2
+.engine "0.3.0"
 .description "Avoid selectors on the app's own store hooks that return a new object or array without a shallow comparison; the component may re-render on every store change."
 .language typescript
 .mode steer

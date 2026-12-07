@@ -1,4 +1,5 @@
 .policy "eslint-no-bitwise" revision 5
+.engine "0.3.0"
 .description "Avoid bitwise operators; they are rare in application code and usually a typo for a logical operator."
 .language typescript
 .mode steer

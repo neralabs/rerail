@@ -1,4 +1,5 @@
 .policy "sqlfluff-st10-structure-constant-expression" revision 2
+.engine "0.3.0"
 .description "Remove SQL comparisons that are always true or false, such as an expression compared to itself or two literals; 1 = 1 and 1 = 0 are allowed."
 .language sql
 .mode steer

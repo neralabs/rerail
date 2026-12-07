@@ -1,4 +1,5 @@
 .policy "rr-document-columns" revision 1
+.engine "0.3.0"
 .description "Placement is declared, never inferred: a cross-file relation reads relations that name their document, holds no place, and a per-file rule reads it only when staged (decision 0729)."
 .language rr
 .mode steer

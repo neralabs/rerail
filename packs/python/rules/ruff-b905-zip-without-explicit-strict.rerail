@@ -1,4 +1,5 @@
 .policy "ruff-b905-zip-without-explicit-strict" revision 3
+.engine "0.3.0"
 .description "Pass strict= explicitly to zip() over two or more iterables on Python 3.10+; otherwise mismatched lengths are truncated silently."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-b021-f-string-docstring" revision 2
+.engine "0.3.0"
 .description "Use a plain string literal, not an f-string, for docstrings; Python doesn't treat an f-string as a docstring."
 .language python
 .mode steer

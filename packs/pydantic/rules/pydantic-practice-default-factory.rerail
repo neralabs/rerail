@@ -1,4 +1,5 @@
 .policy "pydantic-practice-default-factory" revision 1
+.engine "0.3.0"
 .description "Give a Pydantic field whose default must differ per instance (a timestamp, a UUID, a token) a default factory, not a default computed once by a call."
 .language python
 .mode steer

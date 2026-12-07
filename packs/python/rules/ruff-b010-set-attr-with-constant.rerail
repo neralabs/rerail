@@ -1,4 +1,5 @@
 .policy "ruff-b010-set-attr-with-constant" revision 2
+.engine "0.3.0"
 .description "Use plain attribute assignment instead of setattr() with a constant name only where the object's type declares the attribute; elsewhere setattr() keeps type checkers satisfied."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-rse102-unnecessary-paren-on-raise-exception" revision 2
+.engine "0.3.0"
 .description "Remove the empty parentheses when raising an exception class; raise instantiates the class itself."
 .language python
 .mode steer

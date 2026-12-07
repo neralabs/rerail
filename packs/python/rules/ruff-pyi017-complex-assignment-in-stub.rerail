@@ -1,4 +1,5 @@
 .policy "ruff-pyi017-complex-assignment-in-stub" revision 2
+.engine "0.3.0"
 .description "Declare each name in a stub file with its own simple assignment instead of chained, unpacking, attribute or item assignments; a stub only declares names."
 .language python
 .mode steer

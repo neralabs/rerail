@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/python_practice: core Python as the python-practice rules read it: which code runs in a coroutine, which calls
 // block the event loop or start a second one, which calls make a coroutine or a task, and what a contextmanager
 // generator runs after its yield. Names resolve through imports (python/names' sym_of), so `import time;

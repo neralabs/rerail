@@ -1,4 +1,5 @@
 .policy "ruff-g101-logging-extra-attr-clash" revision 2
+.engine "0.3.0"
 .description "Avoid extra keys that clash with built-in LogRecord attributes in logging calls; the logging call raises KeyError when they collide."
 .language python
 .mode steer

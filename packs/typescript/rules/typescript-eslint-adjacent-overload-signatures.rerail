@@ -1,4 +1,5 @@
 .policy "typescript-eslint-adjacent-overload-signatures" revision 3
+.engine "0.3.0"
 .description "Keep all overload signatures of a TypeScript function, method, call or constructor next to each other; scattered overloads are hard to read together."
 .language typescript
 .mode steer

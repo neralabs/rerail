@@ -1,4 +1,5 @@
 .policy "ruff-pth210-invalid-pathlib-with-suffix" revision 2
+.engine "0.3.0"
 .description "Pass a suffix that starts with a dot to Path.with_suffix(); a suffix without one raises an error at runtime."
 .language python
 .mode steer

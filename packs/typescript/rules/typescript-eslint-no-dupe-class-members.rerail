@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-dupe-class-members" revision 8
+.engine "0.3.0"
 .description "Remove duplicate member names in a TypeScript class; the later one silently overwrites the earlier."
 .language typescript
 .mode steer

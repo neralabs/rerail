@@ -1,4 +1,5 @@
 .policy "python-security-code-injection" revision 1
+.engine "0.3.0"
 .description "Never let client request data reach Python evaluation, imports, pickle-style or unsafe YAML deserializers, or a template's source; parse it as data instead."
 .language python
 .mode steer

@@ -291,8 +291,10 @@ share.
 
 A rule may be a `.rerail` file instead of a JSON document: `"document": "rules/<id>.rerail"`. The file is the
 rule. Its `.policy` id is its file name and the entry's `id`. Core asks the engine to read it, with every file it
-includes, and takes from it what it says: its revision, `.description`, `.mode`, `.language`, `.scope`, the
-violation codes it reports, the options its rules read and each violation's `suppress` and `fix` lines. `pack.json`
+includes, and takes from it what it says: its revision, optional `.engine "<semver>"` target version, `.description`,
+`.mode`, `.language`, `.scope`, the violation codes it reports, the options its rules read and each violation's
+`suppress` and `fix` lines. A `.rerail` file whose `.engine` version is newer than the running engine is refused; one
+written for an older engine warns without blocking. `pack.json`
 restates none of it; `title`, `group`, `mode`, `on`, `heldOff`, `examples` and `dimensions` are given there as for
 every rule. A rule that reads files is a code rule; one that reads the coding agent's tool calls (`.scope
 tool_calls`) is a conversation rule (below).

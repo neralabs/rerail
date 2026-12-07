@@ -1,4 +1,5 @@
 .policy "ruff-c418-unnecessary-literal-within-dict-call" revision 3
+.engine "0.3.0"
 .description "Remove dict() calls wrapped around a dict literal or dict comprehension; the inner expression already builds a dictionary."
 .language python
 .mode steer

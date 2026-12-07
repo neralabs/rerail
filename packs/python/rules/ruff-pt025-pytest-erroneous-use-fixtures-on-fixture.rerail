@@ -1,4 +1,5 @@
 .policy "ruff-pt025-pytest-erroneous-use-fixtures-on-fixture" revision 2
+.engine "0.3.0"
 .description "Don't apply a pytest usefixtures marker to a fixture function; it has no effect there, so request other fixtures as parameters instead."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-npy201-numpy2-deprecation" revision 2
+.engine "0.3.0"
 .description "Replace NumPy members that NumPy 2.0 removes from the main namespace with their supported replacements."
 .language python
 .mode steer

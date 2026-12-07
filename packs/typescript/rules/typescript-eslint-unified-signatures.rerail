@@ -1,4 +1,5 @@
 .policy "typescript-eslint-unified-signatures" revision 7
+.engine "0.3.0"
 .description "Combine TypeScript overloads that differ only in one parameter type or one extra parameter into a single signature with a union or optional parameter."
 .language typescript
 .mode steer

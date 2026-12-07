@@ -1,4 +1,5 @@
 .policy "ruff-d403-first-word-uncapitalized" revision 2
+.engine "0.3.0"
 .description "Capitalize the first word of every function docstring."
 .language python
 .mode steer

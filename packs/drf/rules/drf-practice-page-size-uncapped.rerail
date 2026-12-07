@@ -1,4 +1,5 @@
 .policy "drf-practice-page-size-uncapped" revision 1
+.engine "0.3.0"
 .description "Cap the page size a client can request from a DRF paginator, so one request cannot load and serialise a whole table."
 .language python
 .mode steer

@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/fastapi: FastAPI and Starlette apps, routers, routes, dependencies, request sessions and background tasks, as
 // the fastapi-practice rules read them. Names resolve through imports (python/names' sym_of), so `from fastapi
 // import Depends` and `import fastapi` both reach "fastapi.Depends"; class bases resolve through the phase py_names.

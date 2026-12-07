@@ -1,4 +1,5 @@
 .policy "react-jsx-key" revision 2
+.engine "0.3.0"
 .description "Add a key prop to JSX elements in array literals and to those returned from map or Array.from callbacks; React needs keys to track list items between renders."
 .language typescript
 .mode steer

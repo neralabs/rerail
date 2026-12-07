@@ -1,4 +1,5 @@
 .policy "drf-practice-view-without-permission" revision 1
+.engine "0.3.0"
 .description "Give every DRF view its permission classes when the project's settings leave the default permission open to everyone."
 .language python
 .mode steer

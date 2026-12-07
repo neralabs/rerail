@@ -1,4 +1,5 @@
 .policy "ruff-td004-missing-todo-colon" revision 2
+.engine "0.3.0"
 .description "Put a colon straight after the TODO tag and its author, so every TODO comment has the same shape."
 .language python
 .mode steer

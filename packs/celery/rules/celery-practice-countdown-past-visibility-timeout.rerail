@@ -1,4 +1,5 @@
 .policy "celery-practice-countdown-past-visibility-timeout" revision 1
+.engine "0.3.0"
 .description "Keep Celery countdowns, etas and retry delays under the broker's redelivery limit (one hour on Redis, 30 minutes on SQS and RabbitMQ by default), or the waiting task runs twice or fails."
 .language python
 .mode steer

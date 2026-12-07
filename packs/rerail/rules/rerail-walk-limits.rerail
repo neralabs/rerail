@@ -1,4 +1,5 @@
 .policy "rerail-walk-limits" revision 2
+.engine "0.3.0"
 .description "Take a TypeScript repository walk's skipped folders and file and byte limits from the code rule enforcer instead of restating them; budgets for other inputs may differ."
 .language typescript
 .mode steer

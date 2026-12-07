@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-return-in-computed-property" revision 3
+.engine "0.3.0"
 .description "Return a value on every path of a Vue computed property getter; a getter that can end without returning yields undefined."
 .language vue
 .mode steer

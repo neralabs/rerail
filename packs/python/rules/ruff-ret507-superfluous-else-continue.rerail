@@ -1,4 +1,5 @@
 .policy "ruff-ret507-superfluous-else-continue" revision 2
+.engine "0.3.0"
 .description "Remove the else or elif after an if branch that continues the loop, and dedent its code; the branch already skips ahead."
 .language python
 .mode steer

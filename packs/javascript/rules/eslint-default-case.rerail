@@ -1,4 +1,5 @@
 .policy "eslint-default-case" revision 5
+.engine "0.3.0"
 .description "Add a default case to every switch, or a trailing \"no default\" comment when omitting it is deliberate."
 .language typescript
 .mode steer

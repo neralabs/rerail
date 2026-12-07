@@ -1,4 +1,5 @@
 .policy "react-hooks-refs" revision 2
+.engine "0.3.0"
 .description "Read and write refs only in effects and event handlers, never while a component or hook renders, so what it shows never depends on a value React does not track."
 .language typescript
 .mode steer

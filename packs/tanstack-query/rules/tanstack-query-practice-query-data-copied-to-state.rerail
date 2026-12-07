@@ -1,4 +1,5 @@
 .policy "tanstack-query-practice-query-data-copied-to-state" revision 1
+.engine "0.3.0"
 .description "Read a query's data where it is used instead of copying it into useState, whose copy does not follow refetches and cache updates."
 .language typescript
 .mode steer

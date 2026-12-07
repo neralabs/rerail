@@ -1,4 +1,5 @@
 .policy "fastapi-practice-route-shadowed" revision 1
+.engine "0.3.0"
 .description "Declare a FastAPI route before any earlier route of its router whose path pattern matches its paths, or the earlier route answers them and this one is never served."
 .language python
 .mode steer

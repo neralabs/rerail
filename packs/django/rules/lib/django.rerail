@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/django: Django's models, querysets, transactions, views and settings, as the django-practice rules read
 // them. Names resolve through imports (python/names' sym_of), so `from django.db import models` and
 // `from django.db.models import ForeignKey` both reach "django.db.models.ForeignKey"; class bases resolve across the

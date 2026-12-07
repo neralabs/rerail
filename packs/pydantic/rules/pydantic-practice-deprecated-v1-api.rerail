@@ -1,4 +1,5 @@
 .policy "pydantic-practice-deprecated-v1-api" revision 1
+.engine "0.3.0"
 .description "Move models of a project pinned to Pydantic 2 off the Pydantic 1 methods, validators, nested Config and helpers that Pydantic 2 deprecates and Pydantic 3 removes."
 .language python
 .mode log

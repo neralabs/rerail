@@ -1,4 +1,5 @@
 .policy "clippy-large-digit-groups" revision 3
+.engine "0.3.0"
 .description "Keep underscore-separated digit groups in Rust decimal literals to four digits or fewer; longer groups defeat the separators."
 .language rust
 .mode steer

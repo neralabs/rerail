@@ -1,4 +1,5 @@
 .policy "prisma-practice-one-client" revision 1
+.engine "0.3.0"
 .description "Create PrismaClient once per process: never per call in a route handler, server action or request helper, and in a Next.js app cache the module-level client on globalThis."
 .language typescript
 .mode log

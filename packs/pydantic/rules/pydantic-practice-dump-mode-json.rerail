@@ -1,4 +1,5 @@
 .policy "pydantic-practice-dump-mode-json" revision 1
+.engine "0.3.0"
 .description "Dump a model in JSON mode before handing it to json.dumps, a JSONResponse or an HTTP client's json argument, when the model has a field json cannot encode."
 .language python
 .mode steer

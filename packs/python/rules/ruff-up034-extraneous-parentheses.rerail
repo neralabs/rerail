@@ -1,4 +1,5 @@
 .policy "ruff-up034-extraneous-parentheses" revision 2
+.engine "0.3.0"
 .description "Remove redundant doubled parentheses around an expression; one pair is enough."
 .language python
 .mode steer

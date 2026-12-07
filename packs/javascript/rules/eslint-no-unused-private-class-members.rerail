@@ -1,4 +1,5 @@
 .policy "eslint-no-unused-private-class-members" revision 3
+.engine "0.3.0"
 .description "Remove private class fields, methods and accessors that are never used inside the class; assignments alone don't count as use."
 .language typescript
 .mode steer

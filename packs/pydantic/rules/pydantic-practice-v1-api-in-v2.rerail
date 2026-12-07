@@ -1,4 +1,5 @@
 .policy "pydantic-practice-v1-api-in-v2" revision 1
+.engine "0.3.0"
 .description "Replace the Pydantic 1 Field arguments, Config keys, settings import and calls that Pydantic 2 removed or ignores, on models of a project pinned to Pydantic 2."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-no-ref-as-operand" revision 3
+.engine "0.3.0"
 .description "Use .value when reading or writing a Vue ref or computed in script code; using the ref object itself as an operand acts on the wrapper, not its value."
 .language vue
 .mode steer

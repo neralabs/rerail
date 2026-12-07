@@ -1,4 +1,5 @@
 .policy "ruff-c413-unnecessary-call-around-sorted" revision 3
+.engine "0.3.0"
 .description "Remove a list or reversed call wrapped around sorted; sorted already returns a new list and can sort in reverse order itself."
 .language python
 .mode steer

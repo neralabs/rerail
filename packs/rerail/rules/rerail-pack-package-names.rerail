@@ -1,4 +1,5 @@
 .policy "rerail-pack-package-names" revision 2
+.engine "0.3.0"
 .description "Build and parse rule pack npm package names and install folders through the rule pack catalog's naming helpers instead of spelling out the pack name prefix in code."
 .language typescript
 .mode steer

@@ -1,4 +1,5 @@
 .policy "rerail-language-branching" revision 2
+.engine "0.3.0"
 .description "Branch on a language, family or embedding only in its Engine Adapter, embedder, the registry or the family's own modules; elsewhere ask the adapter or read the registry."
 .language typescript
 .mode log

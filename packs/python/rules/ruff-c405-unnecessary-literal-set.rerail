@@ -1,4 +1,5 @@
 .policy "ruff-c405-unnecessary-literal-set" revision 2
+.engine "0.3.0"
 .description "Write a set literal instead of passing a list or tuple literal to set(); the call builds a throwaway sequence first."
 .language python
 .mode steer

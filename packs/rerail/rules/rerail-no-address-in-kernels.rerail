@@ -1,4 +1,5 @@
 .policy "rerail-no-address-in-kernels" revision 2
+.engine "0.3.0"
 .description "Keep pointers out of sized kernel memory records and never cast between pointers and integers; address blocks through offsets and bound block references."
 .mode log
 .scope include "**/*.uglykl", "native/crates/ukl/lib/**/*.h", "native/crates/ukl/mldb/**/*.h", "native/crates/ukl/mldb/**/*.cl", "accel/**/*.h", "gpu/**/*.metal", "gpu/**/*.h"

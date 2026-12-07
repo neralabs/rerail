@@ -1,4 +1,5 @@
 .policy "engine-host-never-sorts" revision 1
+.engine "0.3.0"
 .description "Leave every sort to the program: the delta executor and its device runner take runs as they lie and sort nothing."
 .language rust
 .mode steer

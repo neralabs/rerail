@@ -1,4 +1,5 @@
 .policy "django-practice-runpython-live-model" revision 1
+.engine "0.3.0"
 .description "Keep RunPython migrations from calling helpers in other modules that use the app's live model classes; pass them historical models from apps.get_model."
 .language python
 .mode steer

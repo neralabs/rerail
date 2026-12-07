@@ -1,4 +1,5 @@
 .policy "eslint-no-extra-bind" revision 4
+.engine "0.3.0"
 .description "Remove bind() calls that do nothing because the function is an arrow function or never uses this."
 .language typescript
 .mode steer

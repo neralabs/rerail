@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-no-async-in-computed-properties" revision 3
+.engine "0.3.0"
 .description "Keep Vue computed properties synchronous, with no async getter, await, promises, nextTick or timers; a computed must return its value right away."
 .language vue
 .mode steer

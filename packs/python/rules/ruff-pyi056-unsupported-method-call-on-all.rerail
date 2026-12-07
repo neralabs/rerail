@@ -1,4 +1,5 @@
 .policy "ruff-pyi056-unsupported-method-call-on-all" revision 2
+.engine "0.3.0"
 .description "Use += to add names to the module's export list instead of calling append, extend or remove on it; type checkers do not all support those method calls."
 .language python
 .mode steer

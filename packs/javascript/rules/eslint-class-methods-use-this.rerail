@@ -1,4 +1,5 @@
 .policy "eslint-class-methods-use-this" revision 6
+.engine "0.3.0"
 .description "Make JavaScript class methods that never use this or super static, or move them out of the class; they don't depend on the instance."
 .language javascript
 .mode steer

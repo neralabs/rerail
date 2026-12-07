@@ -1,4 +1,5 @@
 .policy "rerail-grammar-node-kinds" revision 2
+.engine "0.3.0"
 .description "Name a grammar's node kinds only on its family's Engine Adapter or in the family's own modules; shared engine code reads them from the adapter."
 .language rust
 .mode log

@@ -1,4 +1,5 @@
 .policy "alembic-practice-model-import-in-migration" revision 1
+.engine "0.3.0"
 .description "Declare the tables an Alembic migration reads or writes inside the migration instead of importing the application's ORM models; their enums, types and constants are fine."
 .language python
 .mode steer

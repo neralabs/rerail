@@ -1,4 +1,5 @@
 .policy "eslint-no-new-wrappers" revision 4
+.engine "0.3.0"
 .description "Don't use new with String, Number or Boolean; it creates wrapper objects that behave unlike primitives."
 .language typescript
 .mode steer

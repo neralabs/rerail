@@ -1,4 +1,5 @@
 .policy "ruff-b026-star-arg-unpacking-after-keyword-arg" revision 2
+.engine "0.3.0"
 .description "Put star-argument unpacking before keyword arguments in calls; placing it after is legal but misleading about argument order."
 .language python
 .mode steer

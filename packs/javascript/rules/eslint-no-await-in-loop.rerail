@@ -1,4 +1,5 @@
 .policy "eslint-no-await-in-loop" revision 3
+.engine "0.3.0"
 .description "Avoid await inside loops; start the independent operations together and await them at once with Promise.all."
 .language typescript
 .mode steer

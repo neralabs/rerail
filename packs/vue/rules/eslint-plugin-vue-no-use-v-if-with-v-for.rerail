@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-no-use-v-if-with-v-for" revision 2
+.engine "0.3.0"
 .description "Don't put v-if on the same element as v-for; filter the list in a computed property or move the condition to a wrapper element."
 .language vue
 .mode steer

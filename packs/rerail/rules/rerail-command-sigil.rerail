@@ -1,4 +1,5 @@
 .policy "rerail-command-sigil" revision 2
+.engine "0.3.0"
 .description "Take the command sigil a coding agent types from its adapter capabilities, not from a Codex test or a slash hard-coded before a Rerail command in text a Codex user can read."
 .language typescript
 .mode steer

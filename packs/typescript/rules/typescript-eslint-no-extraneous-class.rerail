@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-extraneous-class" revision 3
+.engine "0.3.0"
 .description "Avoid classes that are empty, hold only a constructor, or hold only static members; use plain functions, objects or modules instead."
 .language typescript
 .mode steer

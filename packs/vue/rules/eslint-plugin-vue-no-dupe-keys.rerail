@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-no-dupe-keys" revision 3
+.engine "0.3.0"
 .description "Avoid reusing a name across a Vue component's props, computed, data, methods and setup, or a prop name for a script setup binding; the names collide in the template."
 .language vue
 .mode steer

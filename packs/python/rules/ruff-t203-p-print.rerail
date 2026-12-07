@@ -1,4 +1,5 @@
 .policy "ruff-t203-p-print" revision 3
+.engine "0.3.0"
 .description "Use a logger instead of pprint; pretty-printed output can leak sensitive data and cannot be configured by clients."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "react-hooks-exhaustive-deps" revision 2
+.engine "0.3.0"
 .description "List exactly the component values an effect, useCallback, useMemo or useImperativeHandle callback reads in its dependency array; a missing one leaves the callback reading stale values."
 .language typescript
 .mode steer

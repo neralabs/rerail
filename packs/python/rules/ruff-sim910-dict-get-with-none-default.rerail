@@ -1,4 +1,5 @@
 .policy "ruff-sim910-dict-get-with-none-default" revision 2
+.engine "0.3.0"
 .description "Drop the redundant None default from dict.get() calls; get() already returns None for a missing key."
 .language python
 .mode steer

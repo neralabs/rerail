@@ -1,4 +1,5 @@
 .policy "clippy-precedence" revision 4
+.engine "0.3.0"
 .description "Parenthesize arithmetic used as an operand of a shift or bitwise operator in Rust; the precedence is easy to misread."
 .language rust
 .mode steer

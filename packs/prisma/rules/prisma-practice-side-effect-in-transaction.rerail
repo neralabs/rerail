@@ -1,4 +1,5 @@
 .policy "prisma-practice-side-effect-in-transaction" revision 1
+.engine "0.3.0"
 .description "Send mail, charge payments, call HTTP APIs and enqueue jobs before or after a Prisma interactive transaction, not inside its callback."
 .language typescript
 .mode log

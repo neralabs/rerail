@@ -1,4 +1,5 @@
 .policy "react-jsx-no-constructed-context-values" revision 3
+.engine "0.3.0"
 .description "Memoize the value passed to a React context provider; an object, array or function created during render gives every consumer a new value and rerenders it."
 .language typescript
 .mode steer

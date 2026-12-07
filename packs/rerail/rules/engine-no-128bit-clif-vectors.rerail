@@ -1,4 +1,5 @@
 .policy "engine-no-128bit-clif-vectors" revision 1
+.engine "0.3.0"
 .description "Avoid hardcoding 128-bit Cranelift vector types (types::I8X16, I16X8, I32X4, I64X2, F32X4, F64X2) in JIT compilers: parameterize vector width by the target (128 / 256 / 512 bits)."
 .language rust
 .mode log

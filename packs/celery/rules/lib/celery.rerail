@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/celery: Celery apps, tasks, dispatches and settings, and the SQLAlchemy sessions and models around them, as the
 // celery-practice rules read them. Names resolve through imports (python/names' sym_of), so `from celery import
 // shared_task` and `import celery; @celery.shared_task` both reach "celery.shared_task", and a task imported from

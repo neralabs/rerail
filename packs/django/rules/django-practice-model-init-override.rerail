@@ -1,4 +1,5 @@
 .policy "django-practice-model-init-override" revision 1
+.engine "0.3.0"
 .description "Do not read model fields in, or change the signature of, a Django model's __init__; record loaded values in from_db or a post_init receiver, and build new objects in a classmethod or manager method."
 .language python
 .mode steer

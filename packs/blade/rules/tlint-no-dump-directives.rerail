@@ -1,4 +1,5 @@
 .policy "tlint-no-dump-directives" revision 3
+.engine "0.3.0"
 .description "Remove @dd and @dump directives from Blade templates before shipping; they dump debug output into the page."
 .language blade
 .mode steer

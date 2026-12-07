@@ -1,4 +1,5 @@
 .policy "eslint-sort-imports" revision 3
+.engine "0.3.0"
 .description "Sort import declarations by import style and then alphabetically, and list the names inside each import alphabetically."
 .language typescript
 .mode steer

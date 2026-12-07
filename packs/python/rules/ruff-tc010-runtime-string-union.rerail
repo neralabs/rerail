@@ -1,4 +1,5 @@
 .policy "ruff-tc010-runtime-string-union" revision 3
+.engine "0.3.0"
 .description "Avoid quoted members in X | Y union types that Python evaluates at runtime; quote the whole union or remove the quotes, since a string cannot be an operand of the | operator."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "engine-no-raw-neon-or-arch-simd" revision 1
+.engine "0.3.0"
 .description "Use the engine's generic SIMD crates (rerail_simd, rerail_simd8, rerail_ukl_lanes::wide_ops) instead of raw NEON or ISA-specific arch SIMD intrinsics."
 .language rust
 .mode steer

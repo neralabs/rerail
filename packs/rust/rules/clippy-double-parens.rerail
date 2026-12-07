@@ -1,4 +1,5 @@
 .policy "clippy-double-parens" revision 3
+.engine "0.3.0"
 .description "Remove redundant double parentheses around Rust expressions and around a call's only argument."
 .language rust
 .mode steer

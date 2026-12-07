@@ -1,4 +1,5 @@
 .policy "rr-legacy-column-types" revision 1
+.engine "0.3.0"
 .description "Replace 0.2.x loc and span place aliases with place, node, line, token, or match, and declare document columns as doc instead of number."
 .language rr
 .mode steer

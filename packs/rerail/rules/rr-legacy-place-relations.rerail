@@ -1,4 +1,5 @@
 .policy "rr-legacy-place-relations" revision 1
+.engine "0.3.0"
 .description "Replace removed 0.2.x line relations and untyped engine-only place reads with typed document_line, node_line_number, and place conversions."
 .language rr
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-up019-typing-text-str-alias" revision 3
+.engine "0.3.0"
 .description "Use str instead of typing.Text; Text is an alias of str that only exists for Python 2 compatibility and is deprecated."
 .language python
 .mode steer

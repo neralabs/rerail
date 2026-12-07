@@ -1,4 +1,5 @@
 .policy "rerail-fixtures-root" revision 3
+.engine "0.3.0"
 .description "Use the fixtures_dir and oracle macros to reach the fixtures directory from Rust code in native, not relative paths or the oracles variable; only they follow its override."
 .language rust
 .mode steer

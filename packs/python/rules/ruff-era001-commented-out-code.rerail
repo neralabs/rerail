@@ -1,4 +1,5 @@
 .policy "ruff-era001-commented-out-code" revision 3
+.engine "0.3.0"
 .description "Remove commented-out code; version control keeps the history, and dead code left in comments goes stale."
 .language python
 .mode steer

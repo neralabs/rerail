@@ -1,4 +1,5 @@
 .policy "rr-stage-and-cross-hygiene" revision 1
+.engine "0.3.0"
 .description "Keep staged and cross-file boundaries clean by avoiding redundant staging, dual staged/unstaged reads, unused doc columns, and wide tagged unions."
 .language rr
 .mode log

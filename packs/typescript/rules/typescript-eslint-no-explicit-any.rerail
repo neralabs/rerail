@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-explicit-any" revision 5
+.engine "0.3.0"
 .description "Avoid the any type in TypeScript; it switches off type checking, so use unknown or a precise type instead."
 .language typescript
 .mode steer

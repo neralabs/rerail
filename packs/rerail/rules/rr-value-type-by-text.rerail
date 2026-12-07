@@ -1,4 +1,5 @@
 .policy "rr-value-type-by-text" revision 1
+.engine "0.3.0"
 .description "Use value_type_of(n, t) or static_value_type_of(n, t) instead of joining value(n, v) with value_type(v, t), which conflates string and number literals."
 .language rr
 .mode steer

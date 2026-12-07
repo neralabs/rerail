@@ -1,4 +1,5 @@
 .policy "django-practice-save-ignores-update-fields" revision 1
+.engine "0.3.0"
 .description "When a model's save() override sets a field before calling super().save(), add that field to update_fields when the caller gave one."
 .language python
 .mode steer

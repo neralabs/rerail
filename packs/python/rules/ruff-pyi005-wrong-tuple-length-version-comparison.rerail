@@ -1,4 +1,5 @@
 .policy "ruff-pyi005-wrong-tuple-length-version-comparison" revision 2
+.engine "0.3.0"
 .description "Compare a sys.version_info slice only with a tuple of the same length in stub files; a tuple of another length is never equal."
 .language python
 .mode steer

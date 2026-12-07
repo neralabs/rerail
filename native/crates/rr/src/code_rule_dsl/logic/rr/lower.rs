@@ -56,6 +56,7 @@
 
 use rerail_blocks::vector::Vector;
 pub mod core;
+pub mod engine_version;
 pub mod first;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use self::core::drop_unread_core;
@@ -1134,6 +1135,8 @@ pub fn lower_module_seeded_written_with_edits(statements: Statements, seeds: &Se
     let mut shapes: Vec<(crate::code_rule_dsl::logic::front::Shape, usize)> = Vec::new();
     // `.layout r …` (decision 0361): read once every declaration is, as `r`'s columns name its facts.
     let mut layouts: Vec<(String, usize)> = Vec::new();
+    // `.engine "<semver>"`: optional per-file engine version; at most one per file, refused if newer than this engine.
+    let mut seen_engine: std::collections::HashMap<*const super::from_tape::RrFile, usize> = std::collections::HashMap::new();
     // The facts its clauses state, by relation, stated on the header once read.
     let mut own_facts: BTreeMap<String, Vec<crate::code_rule_dsl::logic::front::List<Value>>> = BTreeMap::new();
     // Each statement is read off its node as the walk reaches it, and what it states written at once.
@@ -1205,6 +1208,16 @@ pub fn lower_module_seeded_written_with_edits(statements: Statements, seeds: &Se
                 }
             }
             S::Setting { key: "layout", text } => layouts.push((text.to_owned(), line)),
+            S::Setting { key: "engine", text } => {
+                let (raw, ver) = engine_version::parse_setting(text).map_err(|m| at(Error::Syntax(m)))?;
+                if let Some(prev) = seen_engine.insert(std::sync::Arc::as_ptr(st.file()), line) {
+                    return Err(at(Error::Syntax(format!("a file states at most one `.engine` version (already set on line {prev})"))));
+                }
+                if let Some(warning) = engine_version::check(&raw, &ver).map_err(|m| at(Error::Syntax(m)))? {
+                    eprintln!("rerail: warning: line {line}: {warning}");
+                }
+                l.prog.push_setting("engine".to_owned(), quote(&raw));
+            }
             S::Setting { key, text } => l.prog.push_setting(key.to_owned(), text.to_owned()),
             S::Violation(_) => {
                 l.violation(&t, node).map_err(at)?

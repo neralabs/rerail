@@ -1,4 +1,5 @@
 .policy "fastapi-practice-http-client-per-request" revision 1
+.engine "0.3.0"
 .description "Don't build an httpx or aiohttp client, or call their one-shot request functions, in a FastAPI route, dependency or middleware or a helper they call; reuse one client for the app."
 .language python
 .mode log

@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-no-watch-after-await" revision 3
+.engine "0.3.0"
 .description "Call watch and watchEffect before any await in a Vue setup() function, or keep their stop handle; a watcher made after an await is not tied to the component and leaks."
 .language vue
 .mode steer

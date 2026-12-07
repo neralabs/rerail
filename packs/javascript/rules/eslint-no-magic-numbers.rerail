@@ -1,4 +1,5 @@
 .policy "eslint-no-magic-numbers" revision 5
+.engine "0.3.0"
 .description "Replace unexplained numeric literals in JavaScript expressions with named constants."
 .language typescript
 .mode steer

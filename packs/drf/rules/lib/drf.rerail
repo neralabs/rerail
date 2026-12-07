@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/drf: Django REST framework's views, serializers, permissions, pagination and settings, as the drf-practice rules
 // read them. Names resolve through imports (python/names' sym_of), so `from rest_framework import generics` and
 // `from rest_framework.generics import ListAPIView` both reach "rest_framework.generics.ListAPIView". Django's models,
