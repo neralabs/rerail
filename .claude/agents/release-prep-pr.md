@@ -44,7 +44,8 @@ settle, item `stale <n>: not reached`.
    - A fix for something no release had: find the commit that brought the bug: Grep `context/diffs/` for the lines the
      fix changed or removed, as added lines. When a commit since stable added them, `commits.md` names the first release
      that has it: "In no release yet" means no release had it, so remove the bullet; a release candidate above `stable`
-     means keep it. When none did, look for them in the stable tree. Never remove an entry, or say no release had it,
+     means keep it, unless that is also the first release that has the fix (the PR's own line in `commits.md`): then
+     both shipped together, no release had the bug, and the bullet goes. When none did, look for them in the stable tree. Never remove an entry, or say no release had it,
      because a name (a helper, a flag) is absent from the stable tree: that needs the stable tree's code for the
      behaviour, read, showing it already behaved as the entry says. When unsure, `needs-you`, never a removal.
    - Under the right `### <Type>` heading: the change type that matters most to the person upgrading
@@ -60,9 +61,12 @@ settle, item `stale <n>: not reached`.
      sentences with a semicolon or ", and" to meet the count. When a bullet cannot be shortened without losing a fact,
      leave it and report `needs-you`.
 
-   A missing core entry you can write from the diff: add a bullet `- <text>` under its `### <Type>` heading in
-   `CHANGELOG.md`'s first section, adding the heading in the order Added, Changed, Deprecated, Removed, Fixed,
-   Security when the section has none. A missing pack entry goes in that pack's new section of
+   Only a PR no release has yet can be missing an entry: when `commits.md` names a release for its commit (a release
+   candidate above `stable`, after a Release pull request merged), that release's section holds its notes as that
+   release settled them, and a PR with none there gets none anywhere: report `ok`, naming the release. A missing core
+   entry you can write from the diff: add a bullet `- <text>` under its `### <Type>` heading in `CHANGELOG.md`'s first
+   section, adding the heading in the order Added, Changed, Deprecated, Removed, Fixed, Security when the section has
+   none; never a second heading of a type the section has. A missing pack entry goes in that pack's new section of
    `packs/<id>/CHANGELOG.md` the same way; when the pack has no new section on this branch, it needs a changeset
    through a pull request to `main`: report it as `needs-you`.
 2. **`earlier-entries`.** Does this PR make an entry since stable false, or say the same as one? Fix that bullet,

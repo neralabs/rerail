@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { answeredFacts, type AdapterEvent, type EventAnswerFacts, type RerailEventLoop, type RerailHost } from "../engine/adapter-contract.js";
 import { autostartTurnedOff, DaemonUnreachableError, hookRerailStarted, lostEventReason, unreachable } from "./hook-host.js";
-import { recordHookFailure } from "../engine/storage/hook-records/hook-failures.js";
+import { recordHookFailure, thrownReason } from "../engine/storage/hook-records/hook-failures.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import {
   decodeRerailEventFrame,
@@ -196,7 +196,7 @@ async function endpointOrWhyNot(event: AdapterEvent, replaceOtherPackage: boolea
 
 /** Writes an event that failed to the hook failure log under the stream's name for it, as `runHostHook` writes a hook's. */
 function recordLostEvent(host: RerailHost, event: AdapterEvent["kind"], error: unknown): void {
-  if (!autostartTurnedOff(error)) recordHookFailure({ host, event, reason: error instanceof Error ? error.message : String(error) });
+  if (!autostartTurnedOff(error)) recordHookFailure({ host, event, reason: thrownReason(error) });
 }
 
 export async function runRerailEventStream(options: RunRerailEventStreamOptions = {}): Promise<void> {

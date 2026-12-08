@@ -39,9 +39,9 @@ export function bundledCodeRuleDslDirectory(): string {
 }
 
 /**
- * Experimental: `relational` clauses, which carry SQL over the engine's relations (internal testing). Off, a rule that
- * has one is refused where it is written and does not run where it is stored, with this reason; undefined when `rule`
- * may run. `RERAIL_EXPERIMENTAL_RELATIONAL_RULES`.
+ * Internal testing: `relational` clauses, which carry SQL over the engine's relations. Off, a rule that has one is
+ * refused where it is written and does not run where it is stored, with this reason; undefined when `rule` may run.
+ * `RERAIL_EXPERIMENTAL_RELATIONAL_RULES`.
  */
 export function relationalRulesOff(rule: Pick<CodeRule, "clauses">): string | undefined {
   if (experimentEnabled("RELATIONAL_RULES") || !rule.clauses.some(clause => "relational" in clause)) return undefined;

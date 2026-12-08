@@ -81,6 +81,15 @@ interface PartStart {
 const PART_START_PAST_CLOCK_MS = 16 + 1;
 
 /**
+ * The reason the failure log gives for a thrown `error`: its message, but for a parser's error, whose message quotes the
+ * text it could not parse (a held file's, a prompt's), the error's name and fixed words alone.
+ */
+export function thrownReason(error: unknown): string {
+  if (error instanceof SyntaxError) return `${error.name}: Rerail could not parse a text it read (the parser's message is omitted because it quotes that text)`;
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
  * Appends one failure. Never throws: a hook must not break the session over its own bookkeeping. A log that could not
  * be moved aside and has reached `CAP_FAILURE_BYTES` keeps what it holds, and the failure is not written.
  */
