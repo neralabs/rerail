@@ -8,7 +8,7 @@ description: >-
   compiles cold; it never fails for want of it. The Actions cache is not used. cc-rs wraps its C and C++ compiler
   in RUSTC_WRAPPER when that is sccache, so CC and CXX stay as they are. Use it after the Rust toolchain's set-up and
   before the first cargo or napi command; the job needs `actions: read` to find main's store. Its post-job step prints
-  the hit statistics. On Windows it sets LINK to `/Brepro`, so a proc macro links to the same bytes in every build and
+  the hit statistics. On Windows it sets LINK to `-Brepro`, so a proc macro links to the same bytes in every build and
   the crates using it hit.
 
   Upstream sccache caches what rustc does not link: libraries (rlib, staticlib) and C objects. A crate rustc links
@@ -65,7 +65,9 @@ runs:
     # (job 147233236566, 19 minutes) spent 45 to 85 s on each of rerail-rr, rerail-transducer and rerail-logic before
     # the next crate started, where Linux x64 (job 147233236218, 4 minutes) started all of them within 2 s; the lean
     # parsers, which use no proc macro, went by within a second on both. Its Windows store grew from 500 MB to 691 MB,
-    # its Linux one by 38 MB.
+    # its Linux one by 38 MB. It is spelled `-Brepro`, which link.exe takes as it takes `/Brepro`: Git Bash, which runs
+    # cargo in ci.yml's Windows jobs, rewrites an environment value starting with `/` into a Windows path, and link.exe
+    # then read `C:\Program Files\Git\Brepro` and failed (LNK1181, job 147572366264).
     - id: env
       name: Route compiles through sccache
       shell: bash
@@ -81,7 +83,7 @@ runs:
           echo "SCCACHE_CACHE_SIZE=$SIZE"
           echo "SCCACHE_IDLE_TIMEOUT=0"
           echo "CARGO_INCREMENTAL=0"
-          if [ "$RUNNER_OS" = Windows ]; then echo "LINK=/Brepro"; fi
+          if [ "$RUNNER_OS" = Windows ]; then echo "LINK=-Brepro"; fi
         } >> "$GITHUB_ENV"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
         echo "artifact=rust-compile-cache-$RUNNER_OS-$RUNNER_ARCH-$NAME" >> "$GITHUB_OUTPUT"
