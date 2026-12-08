@@ -203,8 +203,8 @@ describe("a Cursor transcript state that does not parse", () => {
   const prompt = (text: string) => line("user", `<timestamp>t</timestamp>\n<user_query>\n${text}\n</user_query>`);
   const tool = (id: string) => ({ tool_use_id: id, tool_name: "Shell", tool_input: { command: "ls" } });
   /** What Rerail writes after the state's path and reason. */
-  const readAgain = ": Rerail starts it again from the transcript's first line";
-  const where = ", where Rerail keeps how far it read this Cursor session's transcript, ";
+  const readAgain = ". Rerail rewrote it; the transcript is read again from its first line";
+  const where = " (how far Rerail has read this Cursor session's transcript) ";
 
   function recordingLoop(): RerailEventLoop & { events: AdapterEvent[] } {
     const events: AdapterEvent[] = [];
@@ -253,7 +253,7 @@ describe("a Cursor transcript state that does not parse", () => {
     // The lines read again keep their ids, so the daemon, which drops an id it holds, records each line once.
     expect(after.slice(0, 2).map(event => event.eventId)).toEqual(before.slice(0, 2));
     const logged = await failures(home);
-    expect(logged).toEqual([expect.objectContaining({ host: "cursor", event: "postToolUse", reason: `${state}${where}is no JSON${readAgain}` })]);
+    expect(logged).toEqual([expect.objectContaining({ host: "cursor", event: "postToolUse", reason: `Damaged file ${state}${where}is not valid JSON${readAgain}` })]);
     expect(JSON.stringify(logged)).not.toContain("Qm7Lx2");
     expect(JSON.parse(await readFile(state, "utf8"))).toMatchObject({ latestAssistantText: "answer two" });
   });
@@ -268,7 +268,7 @@ describe("a Cursor transcript state that does not parse", () => {
     await handleCursorEvent({ ...common, ...tool("t1"), hook_event_name: "postToolUse", tool_output: "a" }, loop, storage);
 
     expect(loop.events.map(event => event.kind)).toEqual(["call", "result"]);
-    expect(await failures(home)).toEqual([expect.objectContaining({ event: "preToolUse", reason: `${state}${where}is not what Rerail writes there${readAgain}` })]);
+    expect(await failures(home)).toEqual([expect.objectContaining({ event: "preToolUse", reason: `Damaged file ${state}${where}is valid JSON but not in the format Rerail writes${readAgain}` })]);
     expect(JSON.parse(await readFile(state, "utf8"))).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: false });
   });
 

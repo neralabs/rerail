@@ -3,7 +3,7 @@ import { hookText, type RerailEventLoop } from "../../engine/adapter-contract.js
 import { claudeWorkspace } from "./claude-event-adapter.js";
 import { handleClaudeEvent, supportsClaudeHook } from "./claude-hook-adapter.js";
 import { endsOnceWritten, serveHook, serveHookEntry, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
-import { recordHookFailure } from "../../harness/hook-failures.js";
+import { recordHookFailure, thrownReason } from "../../harness/hook-failures.js";
 import { offHereNote } from "../../harness/off-here.js";
 import { answerAutostartOff, hookRerailStarted, runHostHook, withDaemonDeadline, type HookOptions } from "../../harness/hook-host.js";
 
@@ -37,7 +37,7 @@ function handingOver(eventLoop: RerailEventLoop, handed: { left: boolean }): Rer
       if (await Promise.race([answer.then(() => true), delay(SESSION_END_ANSWER_MS, false, { ref: false })])) return await answer;
       handed.left = true;
       void answer.catch((error: unknown) => {
-        recordHookFailure({ host: "claude-code", event: "SessionEnd", reason: error instanceof Error ? error.message : String(error) });
+        recordHookFailure({ host: "claude-code", event: "SessionEnd", reason: thrownReason(error) });
       });
       return [];
     },
