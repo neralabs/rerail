@@ -1,1 +1,0 @@
-A `.rerail` rule added with `rerail rules add` runs as soon as the command returns, instead of failing the checks of the next second with "Rerail is still reading this rule file". A rule file the daemon is still reading is now listed as being read, fails no check, and no longer makes daemon.log say its pack was left out.
