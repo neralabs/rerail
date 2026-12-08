@@ -75,14 +75,12 @@ import childProcess from "node:child_process";
 import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 const spawn = childProcess.spawnSync;
+const report = (file, status = 0) => ({ status, stdout: readFileSync(new URL(file, import.meta.url), "utf8") });
 childProcess.spawnSync = (command, args, options) => {
-  if (command === "npm") return { status: 0, stdout: '{"vulnerabilities":{}}' };
+  if (command === "npm") return report("./npm-clean.json");
   if (command !== "cargo-audit") return spawn(command, args, options);
   const lock = readFileSync(args[args.indexOf("--file") + 1], "utf8");
-  const list = lock.includes('name = "reported-crate"') ? [{
-    advisory: { id: "RUSTSEC-2099-0001" }, package: { name: "reported-crate", version: "1.0.0" },
-  }] : [];
-  return { status: list.length ? 1 : 0, stdout: JSON.stringify({ vulnerabilities: { list } }) };
+  return lock.includes('name = "reported-crate"') ? report("./cargo-reported.json", 1) : report("./cargo-clean.json");
 };
 syncBuiltinESMExports();
 `;
@@ -101,6 +99,9 @@ function auditCheckout(run) {
     write(script, "");
     copyFileSync(new URL(`../../../${script}`, import.meta.url), join(cwd, script));
     write("audit-tools.mjs", auditTools);
+    write("npm-clean.json", JSON.stringify(npmReport({})));
+    write("cargo-clean.json", JSON.stringify(cargoReport()));
+    write("cargo-reported.json", JSON.stringify(cargoReport(["reported-crate", "1.0.0", "RUSTSEC-2099-0001"])));
     write("package.json", "{}");
     write("package-lock.json", "{}");
     write("Cargo.lock", "version = 4\n");
