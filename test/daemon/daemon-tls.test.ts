@@ -619,12 +619,11 @@ Start-Sleep ${HOLD_MS / 1_000}`;
     const shared = { platform: "win32" as const, acl: { otherReaders: () => ["BU"] } };
     const oplock = await holdOplock(files.keyFile);
     if (oplock !== "held") skip(`PowerShell could not hold an oplock here: ${oplock}`);
-    // A Node that is there but cannot run (spawn fails: one that is gone is looked for in its place, decision 0779),
-    // and one that ends before its script runs. An open of the held key in the daemon itself would wait as long as the
-    // holder lives, and keep the daemon's process from exiting.
-    await mkdir(join(root, "broken"));
+    // A Node path that is there but no program (a folder: its spawn fails, as a gone Node's did before one in its place
+    // was looked for, decision 0779), and one that ends before its script runs. An open of the held key in the daemon
+    // itself would wait as long as the holder lives, and keep the daemon's process from exiting.
     const broken = join(root, "broken", "node.exe");
-    await writeFile(broken, "not a program\n");
+    await mkdir(broken, { recursive: true });
     const cannotStart: [string, () => Promise<void>][] = [
       ["could not start", async () => { process.execPath = broken; }],
       ["ended (exit code 3) before it opened them", async () => { await beforeEachNodeStart("process.exit(3);"); }],
