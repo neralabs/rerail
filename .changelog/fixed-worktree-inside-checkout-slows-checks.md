@@ -1,0 +1,1 @@
+Adding or removing a worktree inside a checkout, as Claude Code does for each subagent under `.claude/worktrees/`, no longer makes the checkout's next `.rerail` check evaluate every file again (about a minute on a large repository). The rules' list of a checkout's files leaves out folders that are checkouts of their own.

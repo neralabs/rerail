@@ -1,22 +1,12 @@
-import { mkdir, open, readFile, stat, type FileHandle } from "node:fs/promises";
-import { dirname } from "node:path";
+import { open, stat, type FileHandle } from "node:fs/promises";
 import { z } from "zod";
 import type { AdapterEvent, AdapterSession, RerailEventLoop } from "../../engine/adapter-contract.js";
 import { createHash } from "node:crypto";
+import { readHeldFile, type HeldFile, type HeldRead } from "../../harness/pending/held-file.js";
 import { pendingPath, type HookInput, persistPending } from "../../harness/hook-adapter.js";
-import { recordHookFailure } from "../../harness/hook-failures.js";
+import { recordHookFailure } from "../../engine/storage/hook-records/hook-failures.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
-import { replaceFile } from "../../engine/file-replace.js";
-
-const CursorTranscriptStateSchema = z
-  .object({
-    path: z.string().nullable(),
-    offset: z.number().int().nonnegative(),
-    latestAssistantText: z.string(),
-    nativeTextMode: z.boolean(),
-  })
-  .strict();
-type CursorTranscriptState = z.infer<typeof CursorTranscriptStateSchema>;
+import { CURSOR_TRANSCRIPT_MARK, CursorTranscriptStateSchema, writeRecord, type CursorTranscriptState } from "../../runtime/session-records.js";
 
 const TranscriptPartSchema = z
   .object({
@@ -55,52 +45,35 @@ function transcriptStatePath(storageRoot: string, sessionId: string): string {
 }
 
 /**
- * The session's sidecar at `path`, or the transcript's start where there is none. A sidecar that does not parse, as a
- * hand edit or a system crash right after its write can leave it, holds no offset the reader can trust, so the reader
- * starts again from the transcript's first line, as for a session with no sidecar: each line keeps its event id
- * (`recordEventId`), so the daemon drops the lines it recorded before and checks the ones it never had. Nothing is read
- * from the damaged text: a session that sends its own text (`sendsOwnText`) reads its transcript until its next prompt
- * marks it again, and the prompts and replies its hooks sent are recorded once more under the transcript's ids. The
- * sidecar is named once in the hook failure log, which `rerail status` prints, for the hook `event`, by a fixed reason
- * and never its text (the parser's message quotes the characters around the damage, the agent's last reply among them),
- * and replaced by the start, so no later hook meets it. The caller holds the session's lock.
+ * A sidecar that does not parse, as a hand edit or a system crash right after its write can leave it, holds no offset
+ * the reader can trust, so the reader starts again from the transcript's first line, as for a session with no sidecar:
+ * each line keeps its event id (`recordEventId`), so the daemon drops the lines it recorded before and checks the ones
+ * it never had. Nothing is read from the damaged text: a session that sends its own text (`sendsOwnText`) reads its
+ * transcript until its next prompt marks it again, and the prompts and replies its hooks sent are recorded once more
+ * under the transcript's ids. The sidecar is replaced by the start, so no later hook meets it.
  */
-async function readState(path: string, event: string): Promise<CursorTranscriptState> {
-  let text: string;
-  try {
-    text = await readFile(path, "utf8");
-  } catch (error) {
-    if (isErrno(error, "ENOENT")) return { ...INITIAL_STATE };
-    throw error;
-  }
-  const state = parsedState(text);
-  if (typeof state !== "string") return state;
-  recordHookFailure({ host: "cursor", event, reason: `${path}, where Rerail keeps how far it read this Cursor session's transcript, ${state}: Rerail starts it again from the transcript's first line` });
-  const start = { ...INITIAL_STATE };
-  await writeState(path, start);
-  return start;
-}
+const TRANSCRIPT_MARK: HeldFile<CursorTranscriptState> = {
+  holds: "how far Rerail has read this Cursor session's transcript",
+  lost: "the transcript is read again from its first line",
+  decode: value => CursorTranscriptStateSchema.safeParse(value).data,
+  replacement: () => ({ ...INITIAL_STATE }),
+};
 
-/** The sidecar `text` holds, or why it holds none, in fixed words. */
-function parsedState(text: string): CursorTranscriptState | string {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text) as unknown;
-  } catch {
-    return "is no JSON";
-  }
-  const state = CursorTranscriptStateSchema.safeParse(parsed);
-  return state.success ? state.data : "is not what Rerail writes there";
+/**
+ * The session's sidecar at `path` (`readHeldFile`, naming a damaged one for the hook `event`, `read` saying how), or the
+ * transcript's start where there is none.
+ */
+async function readState(path: string, event: string, read?: HeldRead): Promise<CursorTranscriptState> {
+  return (await readHeldFile(path, TRANSCRIPT_MARK, event, read)) ?? { ...INITIAL_STATE };
 }
 
 /** The hook's name for the failure log. */
-function hookName(input: HookInput): string {
+export function hookName(input: HookInput): string {
   return typeof input.hook_event_name === "string" ? input.hook_event_name : "unknown";
 }
 
 async function writeState(path: string, state: CursorTranscriptState): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  await replaceFile(path, JSON.stringify(state), { mode: 0o600 });
+  await writeRecord(CURSOR_TRANSCRIPT_MARK, path, state);
 }
 
 function userText(record: TranscriptRecord): string | undefined {
@@ -348,13 +321,13 @@ async function transcriptThere(path: string): Promise<boolean> {
 
 /**
  * Whether the session's text comes from its transcript at this hook, what `ingestCursorTranscript` would answer with
- * no line read and the sidecar's mark left where it is (one that does not parse put back to the start, as there): the
- * session sends no text of its own (a `beforeSubmitPrompt` here records that it does, as there), and the hook names a
- * transcript that is there.
+ * no line read and the sidecar's mark left where it is (one that does not parse put back to the start, as there, unless
+ * `read` says to leave it, for a caller without the session's lock): the session sends no text of its own (a
+ * `beforeSubmitPrompt` here records that it does, as there), and the hook names a transcript that is there.
  */
-export async function transcriptCarriesText(input: HookInput, descriptor: AdapterSession, storageRoot: string): Promise<boolean> {
+export async function transcriptCarriesText(input: HookInput, descriptor: AdapterSession, storageRoot: string, read?: HeldRead): Promise<boolean> {
   const statePath = transcriptStatePath(storageRoot, descriptor.sessionId);
-  if (await sendsOwnText(input, statePath, await readState(statePath, hookName(input)))) return false;
+  if (await sendsOwnText(input, statePath, await readState(statePath, hookName(input), read))) return false;
   const path = namedTranscript(input);
   return path !== undefined && await transcriptThere(path);
 }

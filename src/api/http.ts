@@ -4,6 +4,7 @@ import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { duplicateJsonKeyError } from "../engine/json-duplicate-keys.js";
+import type { RememberedBrowsers } from "./remembered-browsers.js";
 import {
   codeRuleAstRelationSchema,
   codeRuleAstRuleSchema,
@@ -20,9 +21,11 @@ import { semanticSchemaComponents } from "../engine/code-rule/code-rule-schema-s
 import { conversationRuleSchema, matchConditionSchema, sampleSourceSchema } from "../engine/catalog/rule-schema.js";
 import { auditControlsSchema, auditRequestSchema } from "../engine/audit/audit-control-schema.js";
 import {
+  DAEMON_ACCESS_CHALLENGE_PATH,
   DAEMON_ACCESS_CODE_HEADER,
   DAEMON_ACCESS_EXCHANGE_PATH,
   DAEMON_ACCESS_HEADER,
+  DAEMON_ACCESS_RESUME_PATH,
   DASHBOARD_CODE_TTL_MS,
   sameSecret,
 } from "../runtime/daemon-control.js";
@@ -202,10 +205,15 @@ const ACCESS_CODE_INVALID = "This dashboard link was used already or has expired
  * The one-time codes a dashboard link carries in place of the capability. Each is exchanged at most once, within
  * `ttlMs` of its issue, and then forgotten: a link a browser's history, sync or an extension kept opens nothing later,
  * and a page sent to a link with a code the daemon never issued gets nothing to store. Codes are kept by their digest.
+ *
+ * A code is issued to `remember` the browser that exchanges it ({@link RememberedBrowsers}) only where no caller ever
+ * sees it: the daemon hands its link to its own opener. A code a caller is given (`POST /access/code`, for a link a
+ * command prints) connects a browser until the daemon stops, and registers no key: whoever holds the capability or
+ * reads such a code could otherwise register a key of its own and keep access past every restart.
  */
 export class DashboardAccessCodes {
-  /** Each live code's digest and when it expires, oldest first. */
-  readonly #codes = new Map<string, number>();
+  /** Each live code's digest, when it expires and whether it remembers its browser, oldest first. */
+  readonly #codes = new Map<string, { expires: number; remember: boolean }>();
   readonly #ttlMs: number;
   readonly #now: () => number;
 
@@ -214,30 +222,42 @@ export class DashboardAccessCodes {
     this.#now = now;
   }
 
-  /** A fresh code, exchangeable once within the lifetime. */
-  issue(): string {
+  /** A fresh code, exchangeable once within the lifetime; `remember` only for a link no caller sees. */
+  issue({ remember = false }: { remember?: boolean } = {}): string {
     this.#forgetExpired();
     const code = randomBytes(32).toString("base64url");
-    this.#codes.set(codeDigest(code), this.#now() + this.#ttlMs);
+    this.#codes.set(codeDigest(code), { expires: this.#now() + this.#ttlMs, remember });
     if (this.#codes.size > MAX_DASHBOARD_CODES) this.#codes.delete(this.#codes.keys().next().value!);
     return code;
   }
 
-  /** Whether `code` is one this issued and has not expired or been redeemed; it is forgotten either way. */
-  redeem(code: string | undefined): boolean {
+  /**
+   * `code`, when it is one this issued and has not expired or been redeemed: whether it remembers its browser.
+   * Undefined otherwise. It is forgotten either way.
+   */
+  redeem(code: string | undefined): { readonly remember: boolean } | undefined {
     this.#forgetExpired();
-    if (code === undefined || code === "") return false;
-    return this.#codes.delete(codeDigest(code));
+    if (code === undefined || code === "") return undefined;
+    const digest = codeDigest(code);
+    const issued = this.#codes.get(digest);
+    this.#codes.delete(digest);
+    return issued === undefined ? undefined : { remember: issued.remember };
   }
 
   #forgetExpired(): void {
     const now = this.#now();
-    for (const [digest, expires] of this.#codes) if (expires <= now) this.#codes.delete(digest);
+    for (const [digest, { expires }] of this.#codes) if (expires <= now) this.#codes.delete(digest);
   }
 }
 
 function codeDigest(code: string): string {
   return createHash("sha256").update(code).digest("hex");
+}
+
+/** How the access check reaches the browsers a loopback daemon remembers: the store, and the dashboard's own origin. */
+export interface RememberedBrowserAccess {
+  readonly browsers: RememberedBrowsers;
+  origin(): string;
 }
 
 /**
@@ -250,12 +270,36 @@ function codeDigest(code: string): string {
  * so no other site can forge one either. The page keeps the capability in its origin's storage, from the exchange of
  * the code in the link that opened it (`POST` {@link DAEMON_ACCESS_EXCHANGE_PATH} with the code in
  * {@link DAEMON_ACCESS_CODE_HEADER}), which answers the capability once per code `codes` issued and 401 otherwise.
+ *
+ * Where `remembered` is given (a loopback daemon of a home), a page on the dashboard's own origin opened by a link the
+ * daemon handed its own opener (a code issued to `remember`, never one a caller was given) also gives the public half
+ * of its browser's key with the code, and the answer names the key (`browserKey`). After a restart, that page gets the
+ * new capability from a challenge ({@link DAEMON_ACCESS_CHALLENGE_PATH}) its key signs
+ * ({@link DAEMON_ACCESS_RESUME_PATH}), with no link ({@link RememberedBrowsers}). Both answer only a request whose
+ * `Origin` is the dashboard's own; any other is refused (403). `Origin` keeps browsers on other sites out; a process
+ * can write it, which is why only a code no process saw registers a key.
  */
-export function accessCapability(token: string, codes: DashboardAccessCodes): MiddlewareHandler {
+export function accessCapability(token: string, codes: DashboardAccessCodes, remembered?: RememberedBrowserAccess): MiddlewareHandler {
   return async (context, next) => {
     if (context.req.method === "POST" && context.req.path === DAEMON_ACCESS_EXCHANGE_PATH) {
       context.header("cache-control", "no-store");
-      if (!codes.redeem(context.req.header(DAEMON_ACCESS_CODE_HEADER))) return context.json({ error: "access-code-invalid", message: ACCESS_CODE_INVALID }, 401);
+      const redeemed = codes.redeem(context.req.header(DAEMON_ACCESS_CODE_HEADER));
+      if (redeemed === undefined) return context.json({ error: "access-code-invalid", message: ACCESS_CODE_INVALID }, 401);
+      let browserKey: string | undefined;
+      if (redeemed.remember && remembered !== undefined && context.req.header("origin") === remembered.origin()) {
+        const body = await requestBody(context);
+        browserKey = await remembered.browsers.remember(body?.publicKey, remembered.origin(), body?.replaces);
+      }
+      return context.json(browserKey === undefined ? { accessToken: token } : { accessToken: token, browserKey });
+    }
+    if (remembered !== undefined && context.req.method === "POST"
+      && (context.req.path === DAEMON_ACCESS_CHALLENGE_PATH || context.req.path === DAEMON_ACCESS_RESUME_PATH)) {
+      context.header("cache-control", "no-store");
+      const origin = remembered.origin();
+      if (context.req.header("origin") !== origin) return context.json({ error: "access-origin-forbidden" }, 403);
+      if (context.req.path === DAEMON_ACCESS_CHALLENGE_PATH) return context.json({ challenge: remembered.browsers.challenge() });
+      const refused = await remembered.browsers.resume(await requestBody(context), origin);
+      if (refused !== undefined) return context.json({ error: refused, message: ACCESS_RESUME_REFUSED }, 401);
       return context.json({ accessToken: token });
     }
     const pageFile = (context.req.method === "GET" || context.req.method === "HEAD") && PUBLIC_PAGE_FILE.test(context.req.path);
@@ -267,6 +311,15 @@ export function accessCapability(token: string, codes: DashboardAccessCodes): Mi
     }
     return context.json({ error: "access-required", message: ACCESS_REQUIRED }, 401);
   };
+}
+
+/** What a resume that was refused is told: the browser has to be connected again from a fresh link. */
+const ACCESS_RESUME_REFUSED = "This browser is not one the Rerail daemon remembers. Run rerail manage to connect it.";
+
+/** A request's JSON body as an object's fields, or undefined when it has none. */
+async function requestBody(context: Context): Promise<Record<string, unknown> | undefined> {
+  const body: unknown = await context.req.json().catch(() => undefined);
+  return typeof body === "object" && body !== null ? body as Record<string, unknown> : undefined;
 }
 
 /**

@@ -645,7 +645,8 @@ async function refreshSession(id, detail) {
 /** The session's head from the daemon; null when a session already loaded is gone (it is dropped). */
 async function sessionHead(id, detail) {
   try {
-    return (await get(`/api/sessions/${encodeURIComponent(id)}`)).body;
+    // In one repository's dashboard the session's declined count is that repository's, as its row and list are.
+    return (await get(`/api/sessions/${encodeURIComponent(id)}${repositoryFilter().replace(/^&/u, "?")}`)).body;
   } catch (error) {
     if (!detail.loaded || !/answered 404$/u.test(error.message)) throw error;
     dropSession(id);

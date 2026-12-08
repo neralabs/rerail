@@ -1,0 +1,1 @@
+A session in any coding agent, started in a Git repository where Rerail was never started, now says once `Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note` (Codex: `$`), instead of showing nothing; Cursor asks the model to relay it. Stopped repositories, folders outside Git and your home folder stay silent.

@@ -41,13 +41,14 @@
 
 // ---- functions ------------------------------------------------------------------------------------------------
 // Babel's Function: what the compiler compiles. Methods are not, and classes are skipped whole. Scopes, whose
-// code runs when called, are functions and methods: function_node.
+// code runs when called, are functions and methods: function_node. Only in a file of react_code (tsx/react-hooks):
+// what the compiler checks starts at a Hook call or JSX there.
 .decl rc_fn_kind(k: symbol)
 rc_fn_kind(k) :- function_kind(k), k != "method_definition".
 .decl rc_fn(f: node)
-rc_fn(f) :- kind(f, k), rc_fn_kind(k).
+rc_fn(f) :- kind(f, k), rc_fn_kind(k), docof(f, d), react_code(d).
 .decl rc_own(n: node, g: node)
-rc_own(n, g) :- nearest(n, g, function_kind).
+rc_own(n, g) :- docof(n, d), react_code(d), nearest(n, g, function_kind).
 
 // rc_name(f, n): getFunctionName. A declaration's id, or what the function is stored to:
 //   const Button = () => …     Button = function () {}     { Button: () => … }     ({ Button = () => … })
@@ -72,9 +73,13 @@ rc_hook_call(c) :- hook_call(c, f), rc_hook_ref(f).
 .decl rc_react_call(c: node, x: symbol)  // isReactAPI: x(…) or React.x(…)
 rc_react_call(c, x) :- kind(c, "call_expression"), field(c, "function", n), deps_name(n, x).
 
-// callsHooksOrCreatesJsx: in f's own code, nested functions skipped (methods are not).
+// callsHooksOrCreatesJsx: in f's own code, nested functions skipped (methods are not). The climb starts at the JSX
+// elements and Hook calls, not at every node as within_stop's would: a file without them climbs nowhere.
 .decl rc_hooks_or_jsx(f: node)
-rc_hooks_or_jsx(f) :- rc_fn(f), within_stop(n, f, rc_fn), (jsx_el(n) ; rc_hook_call(n)).
+rc_hooks_or_jsx(f) :- rc_marker_above(f), rc_fn(f).
+.decl rc_marker_above(a: node)  // a is above a JSX element or Hook call, at most up to that node's own function
+rc_marker_above(p) :- (jsx_el(n) ; rc_hook_call(n)), child(p, n, _).
+rc_marker_above(q) :- rc_marker_above(p), !rc_fn(p), child(q, p, _).
 
 // isValidComponentParams: none; one that is not a rest; or (props, ref) with the second a plain name holding
 // "ref" or "Ref". A props annotation of an array, tuple, function, literal or primitive type rules it out.
@@ -244,7 +249,8 @@ rc_set_state(c) :- kind(c, "call_expression"), field(c, "function", n), kind(n, 
 .decl rc_ref_site(s: node)
 rc_ref_site(s) :- kind(s, "variable_declarator"), field(s, "value", c), rc_react_call(c, "useRef").
 rc_ref_site(s) :- ref_site(_, s), (kind(s, "variable_declarator"), field(s, "name", n) ; n = s), kind(n, k),
-    (k = "identifier" ; k = "shorthand_property_identifier_pattern"), (text(n, "ref") ; glob("**Ref", n)).
+    (k = "identifier" ; k = "shorthand_property_identifier_pattern"), (text(n, "ref") ; glob("**Ref", n)), docof(s, d),
+    react_code(d).
 
 // rc_current(m): m is `r.current` for a ref r.
 .decl rc_current(m: node)

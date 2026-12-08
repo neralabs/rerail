@@ -49,7 +49,6 @@ import {
   MACHINE_WITHOUT_ENGINE,
   machineWithoutEngine,
   commandOpeningLine,
-  openDashboard,
   openDashboardFromCommand,
   openLinkForCommand,
   dashboardOpenRequest,
@@ -934,7 +933,7 @@ describe("Rerail daemon control", () => {
   }, 15_000);
 });
 
-describe("openDashboard", () => {
+describe("opening the dashboard", () => {
   const url = "http://127.0.0.1:4737/#rules";
   // Orca runs on macOS and Linux, and never on Windows: these tests open pages as macOS does, on every OS.
   const desktopOpener = browserOpener(url, "darwin")!.command;
@@ -1069,9 +1068,10 @@ describe("openDashboard", () => {
     expect(spawned).toEqual([{ command: installed, env: { ...session, PATH: system } }]);
   });
 
-  // A coding agent's shell pipes a command's output: the daemon opens the page, so the link's code never reaches that
-  // output, and no opener the command's environment chose runs.
-  it("has the daemon open the page when the command's output is not a terminal, and opens nothing here", async () => {
+  // Every command has the daemon open the page, at a terminal as when a coding agent's shell pipes its output: the
+  // link's code reaches neither the command nor its output, no opener the command's environment chose runs, and the
+  // browser it connects is one the daemon remembers.
+  it("has the daemon open the page at a terminal and piped, and opens nothing here", async () => {
     const home = outsideOrca.RERAIL_HOME!;
     await mkdir(home, { recursive: true });
     const asked: Array<{ access: string | undefined; body: unknown }> = [];
@@ -1091,25 +1091,26 @@ describe("openDashboard", () => {
       await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: `${origin}/`, accessToken: "cap" })));
       const page = `${origin}/#rules`;
       for (const env of [outsideOrca, underOrca]) {
-        const { commands, machine } = opening(env, () => { throw new Error("orca must not be spawned here"); });
-        expect(await openDashboardFromCommand(page, { isTTY: false }, machine, candidates)).toEqual({ opening: "orca-tab" });
-        expect(commands).toEqual([]);
+        for (const isTTY of [false, true]) {
+          const { commands, machine } = opening(env, () => { throw new Error("orca must not be spawned here"); });
+          expect(await openDashboardFromCommand(page, { isTTY }, machine)).toEqual({ opening: "orca-tab" });
+          expect(commands).toEqual([]);
+        }
       }
       // The page, and the Orca tab the command runs in, which the daemon opens it in; nothing else.
-      expect(asked).toEqual([{ access: "cap", body: { page } }, { access: "cap", body: { page, orcaTabId: "tab-1" } }]);
+      const outside = { access: "cap", body: { page } };
+      const inside = { access: "cap", body: { page, orcaTabId: "tab-1" } };
+      expect(asked).toEqual([outside, outside, inside, inside]);
       // A daemon that refuses opens nothing, and the command says so.
       await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: `${origin}/`, accessToken: "stale" })));
-      expect(await openDashboardFromCommand(page, {}, opening(outsideOrca, () => undefined).machine, candidates)).toEqual({ opening: "unanswered" });
+      expect(await openDashboardFromCommand(page, {}, opening(outsideOrca, () => undefined).machine)).toEqual({ opening: "unanswered" });
       // BROWSER=none asks no daemon.
-      expect(await openDashboardFromCommand(page, {}, opening({ ...outsideOrca, BROWSER: "none" }, () => undefined).machine, candidates)).toEqual({ opening: "not-opened" });
-      expect(asked).toHaveLength(2);
+      expect(await openDashboardFromCommand(page, {}, opening({ ...outsideOrca, BROWSER: "none" }, () => undefined).machine)).toEqual({ opening: "not-opened" });
+      expect(asked).toHaveLength(4);
     } finally {
       daemon.close();
       await once(daemon, "close");
     }
-    const { commands, machine } = opening(outsideOrca, () => { throw new Error("orca must not be spawned"); });
-    expect(await openDashboardFromCommand(url, { isTTY: true }, machine, candidates)).toEqual({ opening: "system-browser" });
-    expect(commands).toEqual([desktopOpener]);
   });
 
   // A devcontainer, an SSH host, WSL without xdg-utils: the person is told nothing opened, and how to open the page.
@@ -1129,12 +1130,14 @@ describe("openDashboard", () => {
       const page = `${origin}/#rules`;
       const machine = fakeMachine("linux", { env: { RERAIL_HOME: home, PATH: "" } });
 
-      const atTerminal = await openDashboardFromCommand(page, { isTTY: true }, machine, candidates);
+      const atTerminal = await openDashboardFromCommand(page, { isTTY: true }, machine);
       const link = `${origin}/?rerail-access=one-time#rules`;
       expect(atTerminal).toEqual({ opening: "none", reason: noOpener, link });
       expect(commandOpeningLine(atTerminal, page)).toBe(`Rerail could not open a browser (${noOpener}). Open this link in a browser; it works once, within 5 minutes: ${link}`);
+      // A daemon that did not answer the open may still have issued the printed link's code.
+      expect(commandOpeningLine({ opening: "unanswered", link }, page)).toBe(`The Rerail daemon did not open the dashboard. Open this link in a browser; it works once, within 5 minutes: ${link}`);
 
-      const piped = await openDashboardFromCommand(page, { isTTY: false }, machine, candidates);
+      const piped = await openDashboardFromCommand(page, { isTTY: false }, machine);
       expect(piped).toEqual({ opening: "none", reason: noOpener });
       const said = commandOpeningLine(piped, page);
       expect(said).toBe(`Rerail could not open a browser (${noOpener}). The dashboard is at ${page}; to sign in, run \`rerail manage\` in a terminal of your own.`);
@@ -1197,37 +1200,37 @@ describe("openDashboard", () => {
     ]) expect(dashboardOpenRequest(state, body), JSON.stringify(body)).toBeUndefined();
   });
 
-  it("opens no browser and no Orca tab under BROWSER=none, and says so, so the caller shows the link", async () => {
-    for (const env of [outsideOrca, underOrca]) {
-      const { commands, machine } = opening({ ...env, BROWSER: "none" }, () => { throw new Error("orca must not be spawned"); });
-      expect(await openDashboard(url, machine, candidates)).toBe("not-opened");
+  it("opens no browser and no Orca tab under the daemon's BROWSER=none, and says so, so the caller shows the link", async () => {
+    for (const tab of [undefined, "tab-1"]) {
+      const { commands, machine } = opening({ ...outsideOrca, BROWSER: "none" }, () => { throw new Error("orca must not be spawned"); });
+      expect(await openLinkForCommand(url, tab, machine, candidates)).toEqual({ opening: "not-opened" });
       expect(commands).toEqual([]);
     }
     // `rerail daemon start --open` hands its link to the browser opener alone; the fake machine refuses every spawn.
     expect(await openInBrowser(url, fakeMachine("win32", { env: { BROWSER: "none" } }))).toEqual({ started: false, reason: "BROWSER is set to none, so no browser opened." });
   });
 
-  it("uses the desktop browser outside Orca", async () => {
+  it("uses the desktop browser for a command that runs in no Orca tab", async () => {
     const { commands, machine } = opening(outsideOrca, () => { throw new Error("orca must not be spawned"); });
-    expect(await openDashboard(url, machine, candidates)).toBe("system-browser");
+    expect(await openLinkForCommand(url, undefined, machine, candidates)).toEqual({ opening: "system-browser" });
     expect(commands).toEqual([desktopOpener]);
   });
 
   it("opens a tab in the Orca window through its installed absolute path", async () => {
-    const { commands, machine } = opening(underOrca, child => child.emit("exit", 0, null));
-    expect(await openDashboard(url, machine, candidates)).toBe("orca-tab");
+    const { commands, machine } = opening(outsideOrca, child => child.emit("exit", 0, null));
+    expect(await openLinkForCommand(url, "tab-1", machine, candidates)).toEqual({ opening: "orca-tab" });
     expect(commands).toEqual([orca]);
   });
 
   it("uses the desktop browser without consulting PATH when no Orca CLI is installed", async () => {
-    const { commands, machine } = opening(underOrca, () => { throw new Error("orca must not be spawned"); });
-    expect(await openDashboard(url, machine, [join(scratch, "missing", "orca")])).toBe("system-browser");
+    const { commands, machine } = opening(outsideOrca, () => { throw new Error("orca must not be spawned"); });
+    expect(await openLinkForCommand(url, "tab-1", machine, [join(scratch, "missing", "orca")])).toEqual({ opening: "system-browser" });
     expect(commands).toEqual([desktopOpener]);
   });
 
   it("falls back to the desktop browser when orca cannot be spawned", async () => {
-    const { commands, machine } = opening(underOrca, child => child.emit("error", Object.assign(new Error("spawn orca EACCES"), { code: "EACCES" })));
-    expect(await openDashboard(url, machine, candidates)).toBe("system-browser");
+    const { commands, machine } = opening(outsideOrca, child => child.emit("error", Object.assign(new Error("spawn orca EACCES"), { code: "EACCES" })));
+    expect(await openLinkForCommand(url, "tab-1", machine, candidates)).toEqual({ opening: "system-browser" });
     expect(commands).toEqual([orca, desktopOpener]);
   });
 
@@ -1253,12 +1256,12 @@ describe("openDashboard", () => {
   });
 
   it("falls back to the desktop browser when orca fails", async () => {
-    const { commands, machine } = opening(underOrca, child => child.emit("exit", 1, null));
-    expect(await openDashboard(url, machine, candidates)).toBe("system-browser");
+    const { commands, machine } = opening(outsideOrca, child => child.emit("exit", 1, null));
+    expect(await openLinkForCommand(url, "tab-1", machine, candidates)).toEqual({ opening: "system-browser" });
     expect(commands).toEqual([orca, desktopOpener]);
   });
 
-  it("hands the browser a one-time code the home daemon issued, never its capability, only for that daemon's own pages", async () => {
+  it("prints a link with a one-time code the home daemon issued, never its capability, only for that daemon's own pages", async () => {
     const home = outsideOrca.RERAIL_HOME!;
     await mkdir(home, { recursive: true });
     // The home's daemon: it issues a code to a request with its capability, and refuses any other.
@@ -1272,9 +1275,7 @@ describe("openDashboard", () => {
       const origin = `http://127.0.0.1:${(daemon.address() as AddressInfo).port}`;
       const page = `${origin}/#rules`;
       await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: `${origin}/`, accessToken: "cap" })));
-      const { commands, machine } = opening(underOrca, child => child.emit("exit", 0, null), `${origin}/?rerail-access=one-time#rules`);
-      expect(await openDashboard(page, machine, candidates)).toBe("orca-tab");
-      expect(commands).toEqual([orca]);
+      expect(await dashboardAccessLink(page, home, "darwin")).toBe(`${origin}/?rerail-access=one-time#rules`);
       // Another origin is not this daemon, which is not asked; a daemon that refuses gives no code, and the page goes as it is.
       expect(await dashboardAccessLink("http://127.0.0.1:1/#rules", home, "darwin")).toBe("http://127.0.0.1:1/#rules");
       await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: `${origin}/`, accessToken: "stale" })));
