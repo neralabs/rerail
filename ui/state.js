@@ -208,14 +208,20 @@ export function sameActivityRange(read, { range, since }) {
   return read?.range === range && (range !== 0 || read.since === since);
 }
 
+/** Read results use null for pending. An empty collection or zero is an answer only after its own read. */
+const answer = (ready, value) => (ready ? value : null);
+
 /** The activity reply in hand answers the selected range, not a range selected before it. */
 export const activityAnswered = () => sameActivityRange(data.activityWindow, activityWindow());
-/** id → activity in the selected range: empty until that range's reply is in, never an earlier range's. */
-export const rangeActivity = () => (activityAnswered() ? data.activity : {});
-/** `{ started, withViolations }` in the selected range: `null` until that range's reply is in. */
-export const rangeSessions = () => (activityAnswered() ? data.activitySessions : null);
-/** Overview's Recent sessions for the selected range: `null` until that range's reply is in. */
-export const rangeRecentSessions = () => (sameActivityRange(data.recentSessions?.window, activityWindow()) ? data.recentSessions : null);
+export const selectedActivity = () => answer(activityAnswered(), data.activity);
+/** Activity for calculations that never show a figure until the selected range has answered. */
+export const rangeActivity = () => selectedActivity() ?? {};
+export const rangeSessions = () => answer(activityAnswered(), data.activitySessions);
+export const rangeRecentSessions = () => answer(sameActivityRange(data.recentSessions?.window, activityWindow()), data.recentSessions);
+export const activityAllAnswered = () => data.activityAllSessions !== null;
+
+/** The scoped Sessions list, including an answered list with no rows. Scope changes clear its pages. */
+export const sessionsPage = () => answer(data.sessions.pages > 0, data.sessions);
 
 const RANGE_LABEL = { 0: "today", 7: "in the last 7 days", 30: "in the last 30 days" };
 export const rangeLabel = () => RANGE_LABEL[ui.range] ?? "since install";
@@ -229,7 +235,7 @@ export const activityAllOf = id => data.activityAll[id] ?? NONE;
 export const isMeasured = id => activityOf(id).measured !== false;
 /** The number a row shows: distinct violations in range (Q20b). Cosine rules read 0 (Q22a). */
 export const fires = id => (isMeasured(id) ? activityOf(id).distinctViolations : 0);
-export const allFires = id => (isMeasured(id) ? activityAllOf(id).distinctViolations : 0);
+export const allFires = id => answer(activityAllAnswered(), activityAllOf(id).measured === false ? 0 : activityAllOf(id).distinctViolations);
 /** Whether any audit since install evaluated or flagged the rule: what makes a zero mean "clean" rather than "never run". */
 export const isAudited = id => isMeasured(id) && (activityAllOf(id).audits > 0 || activityAllOf(id).distinctViolations > 0);
 export const rerails = id => activityOf(id).rerails;

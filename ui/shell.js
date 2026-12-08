@@ -8,7 +8,7 @@ import { h, icon } from "./dom.js";
 import { failed } from "./format.js";
 import { settingWrites } from "./settings-writes.js";
 import { attachmentWrites } from "./attachments.js";
-import { data, ui, panelRuleId, readScope, setScope, repoName, packById, packRuleOf, isAttached } from "./state.js";
+import { data, ui, panelRuleId, readScope, setScope, repoName, packById, packRuleOf, isAttached, sessionsPage } from "./state.js";
 import { isWorktreePack } from "./derive.js";
 import { refreshNow, changeScope } from "./poll.js";
 import { bootRoute, parseRoute, repositoryUrl, urlFor } from "./routes.js";
@@ -230,16 +230,16 @@ function moveTo(route) {
 export function go(route) {
   const moved = leavesView(route);
   if (moved) moveTo(route);
-  if (moved || CARRIED.some(key => route[key] !== undefined)) hooks.enter(route);
+  if (moved || CARRIED.some(key => route[key] !== undefined)) enterWhenReady(route);
   invalidate();
   if (moved || route.conflict !== undefined) refreshNow();
 }
 
-/** A session link from the address, entered once its repository's first poll is in. */
+/** A requested session and filter, kept until the scoped Sessions list has answered. */
 let pendingSession = null;
 
 function enterWhenReady(route) {
-  pendingSession = route.session === undefined ? null : route;
+  pendingSession = route.session !== undefined && sessionsPage() === null ? route : null;
   if (pendingSession === null) hooks.enter(route);
 }
 /** A `#rule/<id>` link, checked once the first rules list is in. */
@@ -335,30 +335,31 @@ function onPopState() {
  */
 function adoptOnlyRepository() {
   if (ui.scope !== null || !data.loaded || data.repositories.length !== 1) return false;
-  const url = new URL(repositoryUrl(location.href, data.repositories[0].repositoryKey));
-  // Adoption changes the scope only. A hash awaiting hashchange still belongs to the browser.
-  url.hash = location.hash;
+  const url = new URL(location.href);
+  // Unlike picking a different repository, adoption fills in the scope without changing the link.
+  url.searchParams.set("repository", data.repositories[0].repositoryKey);
   history.replaceState(null, "", url.href);
-  const route = parseRoute(location.hash);
-  changeScope(readScope(location.search));
-  hooks.enter({ ...route, view: ui.view });
+  const route = bootRoute(url.search, url.hash);
+  changeScope(readScope(url.search));
+  enterWhenReady({ ...route, view: ui.view });
   applyRule(route);
   return true;
 }
 
 /** The deep links waiting on the first lists: a rule link is checked, a session link entered; else the view's `afterPoll`. */
 function applyPendingLinks() {
-  if (pendingRule !== null) { const id = pendingRule; pendingRule = null; checkRule(id); }
-  if (pendingSession === null) { hooks.afterPoll(); return; }
-  const route = pendingSession;
-  pendingSession = null;
-  if (ui.view === "sessions") hooks.enter(route);
+  if (pendingRule !== null && data.loaded) { const id = pendingRule; pendingRule = null; checkRule(id); }
+  if (pendingSession === null) {
+    if (data.loaded) hooks.afterPoll();
+  } else if (sessionsPage() !== null) {
+    enterWhenReady(pendingSession);
+  }
 }
 
 /** After each poll: the only repository is adopted; deep links apply once the first lists are in; then the view's `afterPoll`. */
 export function afterPoll() {
   invalidate();
-  if (adoptOnlyRepository() || !data.loaded || ui.scope === null || data.missing) return;
+  if (adoptOnlyRepository() || ui.scope === null || data.missing || data.accessRequired) return;
   applyPendingLinks();
 }
 

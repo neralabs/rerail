@@ -116,7 +116,8 @@ function statCards(id) {
   const when = rangeCaption();
   // The range's two cards wait for its reply rather than read zero.
   const [logged, declined] = activityAnswered() ? [fmt(fires(id)), fmt(outcomesOf(id).declined)] : ["–", "–"];
-  return [[logged, when], [declined, when], [fmt(allFires(id)), "since install"]];
+  const all = allFires(id);
+  return [[logged, when], [declined, when], [all === null ? "–" : fmt(all), "since install"]];
 }
 
 function renderStats(stored, id) {

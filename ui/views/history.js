@@ -103,7 +103,7 @@ function renderList(a, ranked, id) {
   if (a.search.value !== query) a.search.value = query;
   const shown = filterRanked(ranked, query);
   syncChildren(a.rows, shown, r => r.id, createListRow, (node, r) => updateListRow(node, r, id));
-  setAttr(a.noMatch, "hidden", shown.length > 0);
+  setAttr(a.noMatch, "hidden", !activityAnswered() || shown.length > 0);
 }
 
 /** The rule's heading: its title, or with the list hidden a picker over every listed rule (and the shown one). */
