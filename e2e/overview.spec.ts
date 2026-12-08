@@ -377,11 +377,14 @@ test("Recent sessions keeps showing rows when two ranges return the same tag", a
   expect(month.headers().etag).toBe(tag);
 
   const all = content(page).getByRole("button", { name: "View all 2" });
+  const visibleSessionIds = () => recentRows(page).filter({ visible: true }).evaluateAll(rows => rows.map(row => row.getAttribute("data-i")));
   await page.goto(url);
   await expect(all).toBeVisible();
+  await expect.poll(async () => (await visibleSessionIds()).sort()).toEqual([...manifest.sessionIds].sort());
   await rangeButton(page, 30).click();
   await expect(all).toBeVisible();
   await expect(content(page).locator(".ovrecent .ghead p")).toContainText("last 30 days");
+  await expect.poll(async () => (await visibleSessionIds()).sort()).toEqual([...manifest.sessionIds].sort());
 });
 
 test("activity tiles wait for the selected range when its reply follows an older one", async ({ page, rerail }) => {
@@ -446,7 +449,8 @@ test("Custom rules and a rule's sheet wait for the selected range before countin
   const on = content(page).getByRole("button", { name: "Rules on" });
   const rows = content(page).locator(".ppage .row");
   const share = content(page).locator(".ppage .shr");
-  const cards = page.locator("#panel .pstats b");
+  const stats = page.locator("#panel .pstats");
+  const sinceInstall = /\b[1-9][\d,]*\s+logged\s+since install/u;
   let ids: string[] = [];
   let target: string | undefined;
   try {
@@ -463,14 +467,15 @@ test("Custom rules and a rule's sheet wait for the selected range before countin
     target = ids.find(id => (month.rules[id]?.distinctViolations ?? 0) > 0);
     if (target === undefined) throw new Error("Expected a custom rule with violations in the last 30 days");
     await content(page).locator(`.ppage .row[data-i="${target}"] .t`).click();
-    await expect(cards).toHaveCount(3);
-    await expect(cards.nth(0)).not.toHaveText(/\p{Decimal_Number}/u);
-    await expect(cards.nth(1)).not.toHaveText(/\p{Decimal_Number}/u);
+    await expect(stats).toContainText(sinceInstall, { useInnerText: true });
+    await expect(stats).toContainText(/Loading|–/u, { useInnerText: true });
+    await expect(stats).not.toContainText(/\b[\d,]+\s+declined\b|\b[\d,]+\s+logged\b(?!\s+since install)/u, { useInnerText: true });
   } finally {
     reply.resolve();
   }
 
-  await expect(cards.nth(0)).toHaveText(String(month.rules[target ?? ""]?.distinctViolations));
+  const figure = month.rules[target ?? ""]?.distinctViolations;
+  await expect(stats).toContainText(new RegExp(`\\b${figure}\\s+logged\\s+last 30 days`, "u"), { useInnerText: true });
   const logged = ids.reduce((sum, id) => sum + (month.rules[id]?.distinctViolations ?? 0), 0);
   await expect(share).toHaveText(new RegExp(`^${logged} of [\\d,]+ `, "u"));
   await expect(share).toHaveAttribute("title", /in the last 30 days/u);
@@ -499,6 +504,58 @@ test("a known rule opened from Settings waits for its since-install figure", asy
   await expect(panel.getByText(/^\s*[1-9][\d,]*\s*logged\s*since install\s*$/u)).toBeVisible();
 });
 
+test("a rule row does not say it never ran while the all-time read is pending", async ({ page, rerail }) => {
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === "0", async route => {
+    requested.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+  const rules = content(page);
+  const count = (id: string) => rules.locator(`.row[data-i="${id}"] .count`);
+  const older = count("typescript-eslint-no-empty-object-type");
+  try {
+    await page.goto(await rerail.dashboard("mature", { hash: "settings" }));
+    await expect(page.locator("#statusText")).toHaveText("Live");
+    await page.locator('#sidenav [data-i="pack/typescript"]').click();
+    await requested.promise;
+    const search = rules.getByRole("searchbox");
+    await expect.poll(async () => {
+      await search.dispatchEvent("input");
+      return count("typescript-eslint-no-non-null-assertion").innerText();
+    }).toMatch(/[1-9]/u);
+    await expect(older).not.toHaveAttribute("title", "Not run yet.");
+  } finally {
+    reply.resolve();
+  }
+  await expect(older).toHaveText("0");
+});
+
+test("a rule sheet waits for its own recent history before saying the range is empty", async ({ page, rerail }) => {
+  const id = "storefront-no-raw-fetch";
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/violations" && url.searchParams.get("ruleId") === id, async route => {
+    requested.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+  const recent = page.locator("#panel section").filter({ has: page.getByRole("heading", { name: "Recent history" }) });
+  try {
+    await page.goto(await rerail.dashboard("mature", { hash: "created" }));
+    await expect(page.locator("#statusText")).toHaveText("Live");
+    await content(page).locator(`.row[data-i="${id}"] .t`).click();
+    await requested.promise;
+    await expect(recent).toBeVisible();
+    await expect(recent.getByText("Nothing in this range.")).toBeHidden();
+    await expect(recent.getByText("None yet.")).toBeHidden();
+  } finally {
+    reply.resolve();
+  }
+  await expect(recent.getByRole("button", { name: /in History$/u })).toBeVisible();
+});
+
 test("Has violations waits for activity before reporting the rules shown", async ({ page, rerail }) => {
   const requested = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<void>();
@@ -518,7 +575,7 @@ test("Has violations waits for activity before reporting the rules shown", async
     await page.locator('#sidenav [data-i="pack/javascript"]').click();
     await expect(row).toBeVisible();
     await filter.selectOption({ label: "Has violations" });
-    await expect(filter).toHaveValue("fired");
+    await expect(filter.locator("option:checked")).toHaveText("Has violations");
     await expect(rules.getByText("No matches.")).toBeHidden();
     await expect(rules.getByText(/\b0 of [\d,]+ shown/u)).toBeHidden();
     await expect(rules.getByText(/Loading violations/u)).toBeVisible();
@@ -527,7 +584,7 @@ test("Has violations waits for activity before reporting the rules shown", async
   }
   await expect(row).toBeVisible();
   await expect(rules.getByText(/Loading violations/u)).toBeHidden();
-  await expect(filter).toHaveValue("fired");
+  await expect(filter.locator("option:checked")).toHaveText("Has violations");
   await rules.getByRole("searchbox").fill("a rule that does not exist");
   await expect(rules.getByText("No matches.")).toBeVisible();
   await expect(rules.getByText(/\b0 of [\d,]+ shown/u)).toBeVisible();

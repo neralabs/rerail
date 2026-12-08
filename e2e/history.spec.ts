@@ -95,6 +95,55 @@ test.describe("History by rule over a mature repository", () => {
     await expect(violationRows(page).first()).toBeVisible();
   });
 
+  test("a rule link does not call a rule deleted while the rules are loading", async ({ page, rerail }) => {
+    const requested = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    await page.route(url => url.pathname === "/api/repository/rules", async route => {
+      requested.resolve();
+      await reply.promise;
+      await route.continue();
+    });
+    try {
+      await page.goto(await rerail.dashboard("mature", { hash: "history?rule=eslint-eqeqeq" }));
+      await requested.promise;
+      await expect(content(page).getByText("eslint-eqeqeq", { exact: true }).first()).toBeVisible();
+      await expect(content(page).getByText("Deleted rule", { exact: true })).toBeHidden();
+      await expect(content(page).getByText("No longer in this repo", { exact: true })).toBeHidden();
+    } finally {
+      reply.resolve();
+    }
+    await expect(content(page).getByRole("button", { name: "Open rule", exact: true })).toBeVisible();
+  });
+
+  test("an empty range waits to say whether a rule logged before it", async ({ page, rerail }) => {
+    const id = "typescript-eslint-no-empty-object-type";
+    const requested = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === "0", async route => {
+      requested.resolve();
+      await reply.promise;
+      await route.continue();
+    });
+    const findings = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return response.ok() && url.pathname === "/api/violations" && url.searchParams.get("ruleId") === id;
+    });
+    try {
+      await page.goto(await rerail.dashboard("mature", { hash: `history?rule=${id}` }));
+      await requested.promise;
+      await findings;
+      await expect.poll(async () => {
+        await rangeButton(page, 7).dispatchEvent("click");
+        return content(page).locator(".hscroll").innerText();
+      }).toMatch(/Loading history/u);
+      await expect(content(page).getByText("No violations logged yet.")).toBeHidden();
+    } finally {
+      reply.resolve();
+    }
+    await expect(content(page).getByRole("heading", { name: "Nothing in this range." })).toBeVisible();
+    await expect(content(page).getByText(/violations before that/u)).toBeVisible();
+  });
+
   test("selecting a rule shows its violations and survives a reload", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "history" }));
     const row = ruleRows(page).and(page.locator('[data-i="eslint-eqeqeq"]'));

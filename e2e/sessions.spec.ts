@@ -13,6 +13,54 @@ const headerId = (page: Page) => page.locator("#content .shead");
 const transcriptDrawn = (page: Page) => page.locator("#content .tl .evt").first().waitFor();
 
 test.describe("History by session", () => {
+  test("the first sessions read does not show an empty history while pending", async ({ page, rerail }) => {
+    const requested = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    await page.route(url => url.pathname === "/api/sessions", async route => {
+      requested.resolve();
+      await reply.promise;
+      await route.continue();
+    });
+    try {
+      await page.goto(await rerail.dashboard("mature", { hash: "sessions" }));
+      await requested.promise;
+      await expect(page.getByRole("heading", { name: "History by session" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "No sessions yet." })).toBeHidden();
+    } finally {
+      reply.resolve();
+    }
+    await expect(headerId(page)).toBeVisible();
+    await expect(page.locator("#content .srow").first()).toBeVisible();
+  });
+
+  test("a session outside the first page has no zero count while its violations are unread", async ({ page, rerail }) => {
+    const { manifest } = await rerail.scenario("mature");
+    const id = manifest.sessionIds[0];
+    if (id === undefined) throw new Error("Expected an older seeded session");
+    const link = new URL(await rerail.dashboard("mature", { hash: "sessions" }));
+    link.searchParams.set("sessionId", id);
+    await page.route(url => url.pathname === "/api/sessions", route => {
+      const firstPage = new URL(route.request().url());
+      firstPage.searchParams.set("limit", "1");
+      return route.continue({ url: firstPage.href });
+    });
+    const reply = Promise.withResolvers<void>();
+    let first = true;
+    await page.route(url => url.pathname === "/api/violations" && url.searchParams.get("sessionId") === id, async route => {
+      if (first) { first = false; await route.abort(); return; }
+      await reply.promise;
+      await route.continue();
+    });
+    const stats = headerId(page).locator(".stats");
+    try {
+      await page.goto(link.href);
+      await expect(headerId(page)).toHaveAttribute("data-session", id);
+      await expect(stats.getByText("0 violations", { exact: true })).toBeHidden();
+    } finally {
+      reply.resolve();
+    }
+    await expect(stats.getByText(/^[1-9]\d* violations?$/u)).toBeVisible();
+  });
   test("mature: the open session is selected first and reads live, with its counts on the row", async ({ page, rerail }) => {
     const { manifest } = await rerail.scenario("mature");
     const open = manifest.sessionIds.at(-1)!;

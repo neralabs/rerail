@@ -34,6 +34,49 @@ const packSwitch = (page: Page, name: string) => page.locator("#content .packall
   .and(page.getByLabel(new RegExp(`^Turn all \\d+ ${name.replace(/[.()]/gu, "\\$&")} rules`, "u")));
 const ruleSwitches = (page: Page) => page.locator("#content [role=switch][data-act=toggle]");
 
+test("the catalog waits for installed packs before counting them", async ({ page, rerail }) => {
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/rule-packs", async route => {
+    requested.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+  const content = page.locator("#content");
+  try {
+    await page.goto(await rerail.dashboard("mature", { hash: "packs" }));
+    await requested.promise;
+    await expect(content.getByRole("heading", { name: /^Rule packs/u }).first()).toBeVisible();
+    await expect(content.getByText("0 of 0 added")).toBeHidden();
+  } finally {
+    reply.resolve();
+  }
+  await expect(content.getByText(/^3 of [1-9]\d* added$/u)).toBeVisible();
+});
+
+test("the setup review waits for installed packs before ruling out a match", async ({ page, rerail }) => {
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/rule-packs", async route => {
+    requested.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+  const url = await rerail.dashboard("not-set-up", { hash: "packs?review=1" });
+  const picks = await suggestedPackIds(rerail, url);
+  expect(picks.size).toBeGreaterThan(0);
+  const catalog = page.locator("#content");
+  try {
+    await page.goto(url);
+    await requested.promise;
+    await expect(catalog.getByText("Loading rule packs…", { exact: true })).toBeVisible();
+    await expect(catalog.getByText(/^No rule pack matches/u)).toBeHidden();
+  } finally {
+    reply.resolve();
+  }
+  await expect(catalog.getByRole("switch").first()).toBeVisible();
+});
+
 test.describe("rule pack pages and the catalog over mature", () => {
   // One seeded daemon per worker: the writes of one test are the next one's starting point.
   test.describe.configure({ mode: "serial" });
@@ -176,8 +219,20 @@ test.describe("rule pack pages and the catalog over mature", () => {
       ],
     };
     let answer: object = read;
-    await page.route("**/api/rule-packs/published?**", async route => { await route.fulfill({ json: answer }); });
-    await page.goto(url);
+    const reply = Promise.withResolvers<void>();
+    await page.route("**/api/rule-packs/published?**", async route => {
+      await reply.promise;
+      await route.fulfill({ json: answer });
+    });
+    const content = page.locator("#content");
+    try {
+      await page.goto(url);
+      await expect(content.getByText(/Reading the other rule packs/u)).toBeVisible();
+      await expect(content.getByRole("button", { name: "Add pack" }).first()).toBeVisible();
+      await expect(content.getByText(/^\d+ of \d+ added$/u)).toBeHidden();
+    } finally {
+      reply.resolve();
+    }
 
     const group = (title: string) => page.locator("#content .groups > .ghead.grp", { hasText: title }).locator("xpath=following-sibling::div[1]");
     const django = group("Other rule packs").locator(".pcard.pub").filter({ has: page.locator("b", { hasText: /^Django$/u }) });

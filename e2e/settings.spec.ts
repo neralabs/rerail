@@ -18,6 +18,26 @@ async function started(rerail: RerailScenarios, origin: string, key: string): Pr
 
 const repoRow = (page: Page, key: string) => page.locator(`#content [data-repo="${key}"]`);
 
+test("Repos does not report an empty list before the list answers", async ({ page, rerail }) => {
+  const { manifest } = await rerail.scenario("mature");
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/repositories", async route => {
+    requested.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+  try {
+    await page.goto(await rerail.dashboard("mature", { hash: "settings" }));
+    await requested.promise;
+    await expect(page.getByRole("heading", { name: "Repos", exact: true })).toBeVisible();
+    await expect(page.getByText("Rerail has not seen a repo yet.")).toBeHidden();
+  } finally {
+    reply.resolve();
+  }
+  await expect(repoRow(page, manifest.primary.repositoryKey)).toContainText(manifest.primary.displayName);
+});
+
 test.describe("Settings over a repo with history", () => {
   test("shows the day Rerail was installed, with its year", async ({ page, rerail }) => {
     const { origin } = await rerail.scenario("mature");

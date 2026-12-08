@@ -154,10 +154,11 @@ describe("History after the range changes", () => {
     ui.range = 30;
 
     expect(rankedRules()).toEqual([]);
-    expect(outcomesOf("a").all).toBe(0);
+    expect(outcomesOf("a")?.all ?? 0).toBe(0);
     expect(unattributedOf("a")).not.toBe(1);
 
     data.activityWindow = activityWindow();
+    expect(outcomesOf("a")?.all).toBe(2);
     expect(rankedRules().map(r => [r.id, r.count, r.unattributed])).toEqual([["a", 2, 1]]);
   });
 });
