@@ -35,8 +35,14 @@ export function unattributedOf(id) {
   return a === undefined || a.measured === false ? 0 : a.unattributedViolations ?? 0;
 }
 
-/** What `data.findings` holds for rule `id` under History's attribution filter: its owner, as the poll writes it. */
-export const findingsOwner = id => (ui.histAttribution === null ? id : `${id}\u0000${ui.histAttribution}`);
+/** All and the separate Unattributed list need no outcome filter. */
+export const findingsOutcome = () => (ui.histOutcome === "all" || ui.histAttribution !== null ? null : ui.histOutcome);
+
+/** The rule and filter of the rows that can be shown in the detail. */
+export function findingsOwner(id) {
+  const filter = ui.histAttribution ?? findingsOutcome();
+  return filter === null ? id : `${id}\u0000${filter}`;
+}
 
 /** A row's title: the stored rule's, else (a rule no longer here) its id. */
 export const historyTitle = id => {

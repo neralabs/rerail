@@ -28,6 +28,8 @@ import { ApiError, defineOperation, experimentalSummary, writtenWhenFree, type O
 import { mergeAssistOperations } from "./merge-assist-operations.js";
 import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyScope, repositoryOperations, resolveTarget, within } from "./repository-operations.js";
 import { inactiveField, inactiveOf, targetShape } from "./repository-contracts.js";
+import { VIOLATION_OUTCOMES } from "../engine/audit/audit-store.js";
+import { violationOutcomeFilter } from "../runtime/session-store.js";
 import { agentRefSchema, presentationDaemonSchema, presentationResponseSchema, sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 
 /** How many of a session's `source-discovery-gap` places `sessions_get` lists: what the dashboard shows of them. */
@@ -837,11 +839,14 @@ export const operations: readonly Operation[] = [
       ruleId: z.string().min(1).optional().describe("Restrict to one rule id."),
       sessionId: z.string().min(1).optional().describe("Restrict to one session: its own audits, and the ties it is a claimant of."),
       attribution: z.enum(AUDIT_ATTRIBUTIONS).optional().describe("Restrict to audits of this attribution; unattributed lists what the rules' figures leave out."),
+      outcome: z.enum(VIOLATION_OUTCOMES).optional().describe("Restrict to Log only, Steered but not declined, or Declined. Omit for every outcome."),
       ...repositoryFilter,
     }).strict(),
     output: z.object({ total: z.number().int().nonnegative(), violations: z.array(violationRecordSchema), nextCursor: nextCursorSchema }),
     handler: (stores, input, caller) => {
+      const outcomeFilter = violationOutcomeFilter(input);
       const page = stores.audits.listViolationHistory({
+        ...(outcomeFilter === undefined ? {} : { outcomeFilter }),
         since: input.since,
         ...(input.limit === undefined ? {} : { limit: input.limit }),
         ...(input.cursor === undefined ? {} : { cursor: input.cursor }),

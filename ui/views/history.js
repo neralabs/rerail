@@ -17,7 +17,7 @@ import { loadMoreFindings, refreshNow } from "../poll.js";
 import { invalidate, loadMore } from "../shell.js";
 import { rangeControl, syncRange } from "../render/range.js";
 import {
-  OUTCOME_CHIPS, outcomesOf, rankedRules, filterRanked, historyRuleId, historyTitle, historyOrigin, historyEmpty, unattributedOf, findingsOwner,
+  OUTCOME_CHIPS, outcomesOf, rankedRules, filterRanked, historyRuleId, historyTitle, historyOrigin, historyEmpty, unattributedOf, findingsOutcome, findingsOwner,
 } from "../history-model.js";
 
 export const needs = ["rules", "packs", "activity", "findings"];
@@ -261,21 +261,43 @@ function renderSummary(line, id) {
  */
 function renderUnattributed(link, n) {
   const only = ui.histAttribution === "unattributed";
+  const back = ui.histOutcome === "all" ? "Show all" : `Show ${OUTCOME_CHIPS.find(([key]) => key === ui.histOutcome)[1]}`;
   setAttr(link, "hidden", n === 0 && !only);
   setAttr(link, "aria-pressed", String(only));
-  setAttr(link, "title", only ? "Show every violation of this rule" : "Show only the violations of changes no agent claimed. No one was steered for them.");
-  setText(link, only ? `Only ${fmt(n)} unattributed · Show all` : `${fmt(n)} unattributed`);
+  setAttr(link, "title", only ? `${back} for this rule` : "Show only the violations of changes no agent claimed. No one was steered for them.");
+  setText(link, only ? `Only ${fmt(n)} unattributed · ${back}` : `${fmt(n)} unattributed`);
+}
+
+/** A detail page lists individual sightings, so its count comes from the same query as its rows. */
+function renderFilteredSummary(line, id, outcome, total) {
+  const word = OUTCOME_TEXT[outcome][0], label = rangeLabel();
+  setContent(line.firstChild, JSON.stringify([outcome, total, label]), () => [
+    h("span", null, h("b", null, fmt(total)), ` ${word} ${plural(total, "violation")} ${label}`),
+  ]);
+  renderUnattributed(line.lastChild, unattributedOf(id));
+}
+
+function renderFilteredNothing(nothing, outcome) {
+  setText(nothing.querySelector("h3"), `No ${OUTCOME_TEXT[outcome][0]} violations ${rangeLabel()}.`);
+  for (const part of nothing.querySelectorAll("p")) setAttr(part, "hidden", true);
+}
+
+function renderFindingsSummary(a, id, slot) {
+  const outcome = findingsOutcome(), none = slot?.rows.length === 0;
+  if (outcome === null) renderSummary(a.summaryLine, id);
+  else renderFilteredSummary(a.summaryLine, id, outcome, slot?.total ?? 0);
+  setAttr(a.nothing, "hidden", !none);
+  setAttr(a.summaryLine.firstChild, "hidden", none || (outcome !== null && slot === null));
+  if (!none) return;
+  if (outcome === null) renderNothing(a.nothing, id);
+  else renderFilteredNothing(a.nothing, outcome);
 }
 
 function renderViolations(a, id, told) {
-  const slot = data.findings, loaded = slot.owner === findingsOwner(id) && slot.pages > 0;
-  renderSummary(a.summaryLine, id);
-  const none = loaded && slot.rows.length === 0;
-  setAttr(a.nothing, "hidden", !none);
-  setAttr(a.summaryLine.firstChild, "hidden", none);
-  if (none) renderNothing(a.nothing, id);
+  const slot = data.findings.owner === findingsOwner(id) && data.findings.pages > 0 ? data.findings : null;
+  renderFindingsSummary(a, id, slot);
   syncChildren(a.violations, violationItems(id), i => i.key, createViolation, (node, item) => updateViolation(node, item, told));
-  renderMore(a.more, loaded ? slot : null);
+  renderMore(a.more, slot);
 }
 
 /** "Load more · N left" while the loaded violations (`slot`, null before its first page) have a page after them. */

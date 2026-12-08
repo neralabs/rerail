@@ -219,6 +219,8 @@ A card reads Steered, and the session's row and header count it as steered, only
 
 History by rule counts each of a rule's violations once, in one of four outcomes: Log only (recorded on Log, so the agent was not told), Steered (sent to the agent: a steer of its rule reached the agent after its check finished), Not sent (on Steer, but none did, or found by the repository's own check with no session), or Declined (a steer a note answered). Every violation is logged; a declined one counts as declined only, even when another audit recorded it on Log. Its All · Log only · Steered · Declined chips rank the rules by one outcome, each rule's row says in red how many it had declined, and each violation shows its outcome, a declined one with the agent's reasons. The counts are per violation, but each row in the list is one sighting and shows that sighting's outcome: a violation whose steer was declined and that a later audit recorded on Log shows a Declined row and a Log only row, and counts once, as declined.
 
+The outcome chip also filters the selected rule's detail. The detail counts matching rows, including repeats across audits. Use the Unattributed link to see those rows on their own, then return to the chip's list.
+
 <details>
 <summary>What is recorded and printed</summary>
 
@@ -539,6 +541,8 @@ Every operation is both an HTTP route under `/api` and an MCP tool of the same n
 | `merge_assist_scan` | `POST /api/merge-assist/scan` | Internal testing; experimental. Find the checkout's in-flight conflicts now: overlapping changes with open pull requests, listed afresh through `gh`, and with branches checked out in other worktrees of the repository (recent remote-tracking branches when pull requests cannot be read). A coding agent may scan only its own checkout and the checkouts inside it. |
 | `merge_assist_settings_set` | `PUT /api/merge-assist/settings` | Internal testing; experimental. `{ enabled?, hook? }`, at least one: `enabled` turns Merge Assist on or off for the checkout's repository (off fires `closed` for every open conflict, then clears every checkout's conflicts, last scan and `gh` readiness; the settings stay); `hook` sets the conflict hook command, `{ command: string[], timeoutSeconds? }` (an argv array of 1–64 non-empty strings, run without a shell; 1–60 seconds, 10 by default), or `null` removes it. Answers the status. People only. |
 | `merge_assist_conflict_dismiss` | `POST /api/merge-assist/conflicts/dismiss` | Internal testing; experimental. `{ repository?, checkout?, conflictId }`: dismiss an open in-flight conflict as not a conflict. It stays dismissed for its question and that branch, and the conflict hook hears `closed` once. Answers the status. People only: a coding agent reads conflicts through `merge_assist_get` and gets `403 agent-not-permitted` here; a conflict already dismissed is `409 invalid-state`, an unknown one `404 not-found`, and with Merge Assist off `409 disabled`. |
+
+`violations_list` also accepts `outcome=logged` (Log only), `outcome=steered` (sent and not declined), or `outcome=declined`. Omit `outcome` for all rows. Unattributed rows do not match an outcome. Both `total` and `nextCursor` refer to the filtered set; use the same filters on each page.
 
 `src/api/http.ts` mounts the operations with Hono and emits OpenAPI; `src/api/mcp.ts` registers them as MCP tools.
 

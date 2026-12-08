@@ -95,15 +95,19 @@ test.describe("History by rule over a mature repository", () => {
     await expect(declined.locator(".hoc")).toHaveText("Declined");
     await expect(declined.locator(".hsaid .k")).toHaveText("Agent said");
     await expect(declined.locator(".hsaid .v")).not.toBeEmpty();
-    // Its other violations were steered and not declined.
-    await expect(content(page).locator('.hist .ev[data-outcome="steered"] .hoc').first()).toHaveText("Steered");
+    await expect(violationRows(page)).toHaveCount(1);
 
-    // Under Steered, the rule counts its steered violations alone, as its summary line does.
     await chips.filter({ hasText: "Steered" }).click();
     await rule.click();
     await expect(page).toHaveURL(/#history\?outcome=steered&rule=typescript-eslint-no-non-null-assertion$/u);
-    const steered = await content(page).locator(".hsum .tsum span").filter({ hasText: /steered$/u }).textContent();
-    await expect(rule.locator(".c b")).toHaveText(steered!.replace(" steered", ""));
+    await expect(violationRows(page).first().locator(".hoc")).toHaveText("Steered");
+    await expect(violationRows(page).locator(".hoc").filter({ hasNotText: /^Steered$/u })).toHaveCount(0);
+    await expect(content(page).locator(".hsum .tsum")).toContainText(/\d+ steered violations?/u);
+
+    await chips.filter({ hasText: "All" }).click();
+    await rule.click();
+    await expect(declined).toHaveCount(1);
+    await expect(content(page).locator('.hist .ev[data-outcome="steered"] .hoc').first()).toHaveText("Steered");
   });
 
   test("a legacy #activity?rule= link shows that rule", async ({ page, rerail }) => {

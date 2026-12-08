@@ -6,6 +6,7 @@ import { deserialize, serialize } from "node:v8";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { AdapterSession, AgentRef, RerailHost } from "../engine/adapter-contract.js";
+import type { ViolationHistoryOutcomeFilter, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import type { DiscoveryGap, DiscoveryPendingBoundary, IgnoredEdit } from "../engine/code-rule/code-rule-bridge.js";
 import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
@@ -299,6 +300,33 @@ const declinedDeliveredViolationCount = (session: SQL) => sql`(
   SELECT count(*) FROM (${declinedSteersOf(session)} INTERSECT ${deliveredSteersOf(session)}) steer
   CROSS JOIN ${auditViolations} overlap ON overlap.audit_id = steer.auditId AND overlap.rule_id = steer.ruleId
   WHERE overlap.logged = 0)`;
+
+/** Use the same receipt and note placement for the history filter as for the row badges. */
+export function violationOutcomeFilter(input: {
+  outcome?: ViolationHistoryOutcomeFilter["kind"] | undefined;
+  ruleId?: string | undefined;
+  sessionId?: string | undefined;
+  since: number;
+}): ViolationHistoryQuery["outcomeFilter"] {
+  const { outcome, since } = input;
+  if (outcome === undefined) return undefined;
+  if (outcome === "logged") return () => ({ kind: outcome });
+  const ruleId = input.ruleId?.trim(), sessionId = input.sessionId?.trim();
+  return repositoryIds => {
+    const scoped = (session: SQL) => and(
+      sessionId ? sql`${session} = ${sessionId}` : undefined,
+      repositoryIds === undefined ? undefined : sql`${session} IN (${sessionsOfRepository(repositoryIds)})`,
+    );
+    const notes = and(sql`note.recorded_at >= ${since}`, scoped(sql`note.session_id`), ruleId ? sql`note.rule_id = ${ruleId}` : undefined);
+    // Omit unplaced notes: a null audit id in a pair makes NOT IN unknown instead of true.
+    const declined = sql`SELECT auditId, ruleId FROM (
+      SELECT ${DECLINED_AUDIT} AS auditId, note.rule_id AS ruleId FROM ${steerFeedback} note WHERE ${notes}
+    ) WHERE auditId IS NOT NULL`;
+    if (outcome === "declined") return { kind: outcome, declined };
+    const receipts = and(eq(events.kind, "steering-delivered"), scoped(sql`${events.sessionId}`), ruleId ? sql`rule.value = ${ruleId}` : undefined);
+    return { kind: outcome, declined, delivered: deliveredAudits(receipts, sql`json_valid(${events.payloadJson})`) };
+  };
+}
 
 export interface SessionPageQuery {
   /** Only sessions started at or after this instant. */

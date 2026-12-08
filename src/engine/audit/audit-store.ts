@@ -341,7 +341,16 @@ export interface RuleActivityTotals {
   unattributedViolations: number;
 }
 
+export const VIOLATION_OUTCOMES = ["logged", "steered", "declined"] as const;
+
+/** The runtime supplies the matching (auditId, ruleId) pairs from receipts and notes. */
+export type ViolationHistoryOutcomeFilter =
+  | { kind: "logged" }
+  | { kind: "declined"; declined: SQL }
+  | { kind: "steered"; declined: SQL; delivered: SQL };
+
 export interface ViolationHistoryQuery {
+  outcomeFilter?: (repositoryId: Repository) => ViolationHistoryOutcomeFilter;
   /** Epoch milliseconds; audits started at or after this instant. `0` means every audit. */
   since: number;
   ruleId?: string;
@@ -1008,9 +1017,20 @@ function sayHistoryLeftOut({ database, log }: AuditSource, auditId: string): voi
     + `violations of audit ${auditId}: the ${column} of its row holds no JSON object for them, which only a damaged file or a hand edit leaves.\n`);
 }
 
+function historyOutcomeMatching(filter: ViolationHistoryOutcomeFilter | undefined): SQL | undefined {
+  if (filter === undefined) return undefined;
+  // Older audits have no attribution. Only explicitly unattributed audits are outside the outcomes.
+  const attributed = sql`${auditViolations.attribution} IS NOT 'unattributed'`;
+  if (filter.kind === "logged") return and(attributed, eq(auditViolations.logged, true));
+  const steer = sql`(${auditViolations.auditId}, ${auditViolations.ruleId})`;
+  const declined = sql`${steer} IN (${filter.declined})`;
+  const matched = filter.kind === "declined" ? declined : sql`${steer} IN (${filter.delivered}) AND NOT (${declined})`;
+  return and(attributed, eq(auditViolations.logged, false), matched);
+}
+
 /**
- * The history rows `query` asks for, as a condition on `audit_violations`: its range, owner, rule, attribution and
- * session. A session's are its own audits' and those of the ties it claimed (`audit_claimants`), which no session owns.
+ * The history rows `query` asks for, as a condition on `audit_violations`.
+ * A session's are its own audits' and those of the ties it claimed (`audit_claimants`), which no session owns.
  */
 function historyMatching(query: ViolationHistoryQuery, repositoryId?: Repository): SQL | undefined {
   const ruleId = query.ruleId?.trim() || null;
@@ -1022,6 +1042,7 @@ function historyMatching(query: ViolationHistoryQuery, repositoryId?: Repository
     scopedOwner(auditViolations.sessionId, auditViolations.repositoryId, repositoryId),
     ruleId === null ? undefined : eq(auditViolations.ruleId, ruleId),
     query.attribution === undefined ? undefined : eq(auditViolations.attribution, query.attribution),
+    historyOutcomeMatching(query.outcomeFilter?.(repositoryId)),
     sessionId === null ? undefined : sql`(${auditViolations.sessionId} = ${sessionId} OR ${claimed})`,
   );
 }

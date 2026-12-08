@@ -16,7 +16,7 @@
 import { ACCESS_KEY, follow, get, madeButUnconfirmed, send } from "./api.js";
 import { data, ui, sinceFor, setScope, pagedList, panelRuleId, keepRestoredDates } from "./state.js";
 import { toStoredRules } from "./derive.js";
-import { findingsOwner, historyRuleId } from "./history-model.js";
+import { findingsOutcome, findingsOwner, historyRuleId } from "./history-model.js";
 import { promptText } from "./sessions-model.js";
 import { failed } from "./format.js";
 
@@ -766,7 +766,7 @@ function pumpTitles() {
  * - `packs`: every rule pack installed on this machine, and the scoped checkout's own rules (`data.packs`).
  * - `activity`: each rule's activity in the range and since install (`data.activity`, `activityAll`, their sessions).
  * - `recentSessions`: the range's five newest sessions and how many started in it (`data.recentSessions`).
- * - `findings`: History's shown rule's violations in the range, only its unattributed ones under that filter
+ * - `findings`: History's shown rule's violations in the range under the detail's filter
  *   (`data.findings`, owner `findingsOwner`); nothing without a rule.
  * - `ruleFindings`: the open rule sheet's violations in the range (`data.ruleFindings`); nothing without one.
  * - `sessions`: the first page of the sessions list (`data.sessions`).
@@ -784,8 +784,10 @@ const NEEDS = {
   findings: since => {
     const ruleId = historyRuleId();
     const only = ui.histAttribution === null ? "" : `&attribution=${encodeURIComponent(ui.histAttribution)}`;
+    const outcome = findingsOutcome();
+    const outcomeParam = outcome === null ? "" : `&outcome=${encodeURIComponent(outcome)}`;
     return ruleId === null ? [] : loadFirstPage("findings", "violations",
-      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}&limit=${FINDINGS_PAGE}${repositoryFilter()}`, findingsOwner(ruleId));
+      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}${outcomeParam}&limit=${FINDINGS_PAGE}${repositoryFilter()}`, findingsOwner(ruleId));
   },
   ruleFindings: since => {
     const ruleId = panelRuleId();
