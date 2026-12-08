@@ -384,7 +384,7 @@ pt_step(n, m, o, cat("[", k, "]")) :- pt_chain(n, m), kind(m, "subscript"), fiel
 .decl pt_loc(n: node, e: node, p: symbol, how: symbol)
 pt_loc(n, e, p, how) :- pt_at(n, e, p, how).
 pt_loc(n, o, cat(s, p), how) :- pt_loc(n, m, p, how), pt_step(n, m, o, s).
-.decl pt_change(n: node)
+.decl pt_change(n: node) no_inline
 pt_change(n) :- pt_at(n, _, _, how), how != "restore".
 // pt_covers(n, e, p, a): restoring a below e puts back n's change of p below e. At the change's own row, a is p, ""
 // (e itself put back), and p's whole-container form; each step up the chain prefixes the segment, and adds the

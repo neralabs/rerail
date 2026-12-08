@@ -20,9 +20,13 @@
     suppress ruff "TID252"
 TID252(i, n, m) :- kind(i, "import_from_statement"), field(i, "module_name", r), kind(r, "relative_import"), text(r, m),
     child(r, p, 0), kind(p, "import_prefix"), text(p, dots), relative_banned(dots), child(i, n, _),
-    (kind(n, "dotted_name") ; kind(n, "aliased_import") ; kind(n, "wildcard_import")).
+    kind(n, kk_1), ks_b79d2e_1(kk_1).
 // relative_banned(dots): an import prefix of two dots or more by default ("parents"), of any with "all".
 .decl relative_banned(dots: symbol)
 relative_banned(dots) :- kind(p, "import_prefix"), text(p, dots), option("flake8-tidy-imports.ban-relative-imports", "all").
 relative_banned(dots) :- kind(p, "import_prefix"), text(p, dots), !option("flake8-tidy-imports.ban-relative-imports", "all"),
     match("[\\s\\\\]*\\.[\\s\\\\]*\\.[\\s\\S]*", dots).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_b79d2e_1(k: symbol)
+ks_b79d2e_1("dotted_name"). ks_b79d2e_1("aliased_import"). ks_b79d2e_1("wildcard_import").

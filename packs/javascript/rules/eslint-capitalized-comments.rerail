@@ -36,7 +36,7 @@ first_char(c, @slice(w, 0, 1)) :- js_comment(c, t, _), !tool_comment(c), bare(c,
 // part (decision 0677).
 .decl upper(c: node, u: symbol)
 upper(c, u) :- first_char(c, x), upper_char(x, u).
-.decl bare(c: node, b: symbol)  // the comment's value with its asterisks removed
+.decl bare(c: node, b: symbol) no_inline  // the comment's value with its asterisks removed
 bare(c, @replace_all(v, "\\*", "")) :- js_comment(c, _, v).
 .decl url(c: node)  // starts with something like a URL:  // https://example.com/a
 url(c) :- bare(c, b), match("\\s*[^:/?#\\s]+://[^?#][\\s\\S]*", b).

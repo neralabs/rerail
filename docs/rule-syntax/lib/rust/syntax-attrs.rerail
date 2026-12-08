@@ -35,8 +35,8 @@ cfg_args(g, a) :- lint_attr(_, "cfg_attr", g, a), !dead_pred(g).
 .decl dead_pred(g: node)   // (test, …)   (any(), …)   (not(clippy), …)
 .stored dead_pred "inside a token_tree every token but the closing bracket is stored: each is one of the grammar's token choices"
 dead_pred(g) :- child(g, p, 0), text(p, "test"), node_to_token_after(p, k), token_text(k, ",").
-dead_pred(g) :- child(g, p, 0), text(p, "any"), next_sibling(p, q), text(q, s), match("\\(\\s*\\)", s).
-dead_pred(g) :- child(g, p, 0), text(p, "not"), next_sibling(p, q), text(q, s), match("\\(\\s*clippy\\s*\\)", s).
+dead_pred(g) :- child(g, p, 0), text(p, "any"), next_sibling(p, q), match("\\(\\s*\\)", q).
+dead_pred(g) :- child(g, p, 0), text(p, "not"), next_sibling(p, q), match("\\(\\s*clippy\\s*\\)", q).
 
 // has_reason(g): the last item is `reason = "…"` (rustc takes the reason only there): `(x, reason = "why",)`.
 .decl has_reason(g: node)

@@ -74,9 +74,7 @@ excused(f) :- option("ignoreArrayIndexes", "true"), estree_parent(f, p), kind(p,
     field(p, "index", i), deparen(i, f), signed(f, v), array_index(v).
 excused(f) :- parse_radix(f).
 // ESLint asks whether the parent's type starts with JSX; a kind is no text, so the grammar's JSX kinds are listed.
-excused(f) :- estree_parent(f, p), (kind(p, "jsx_element") ; kind(p, "jsx_self_closing_element") ; kind(p, "jsx_opening_element") ;
-    kind(p, "jsx_closing_element") ; kind(p, "jsx_attribute") ; kind(p, "jsx_expression") ; kind(p, "jsx_namespace_name") ;
-    kind(p, "jsx_text")).
+excused(f) :- estree_parent(f, p), kind(p, kk_1), ks_3952cf_1(kk_1).
 excused(f) :- option("ignoreEnums", "true"), estree_parent(f, p), kind(p, "enum_assignment").
 excused(f) :- option("ignoreReadonlyClassProperties", "true"), estree_parent(f, p), field_value(p, f), kind(p, "public_field_definition"),
     op(p, "readonly").
@@ -114,3 +112,7 @@ parse_radix(f) :- kind(c, "call_expression"), call_arg(c, x, 1), deparen(x, f), 
 union_climb_stop(n) :- kind(n, k), k != "union_type", k != "parenthesized_type".
 .decl type_climb_stop(n: node)
 type_climb_stop(n) :- kind(n, k), k != "union_type", k != "intersection_type", k != "parenthesized_type".
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_3952cf_1(k: symbol)
+ks_3952cf_1("jsx_element"). ks_3952cf_1("jsx_self_closing_element"). ks_3952cf_1("jsx_opening_element"). ks_3952cf_1("jsx_closing_element"). ks_3952cf_1("jsx_attribute"). ks_3952cf_1("jsx_expression"). ks_3952cf_1("jsx_namespace_name"). ks_3952cf_1("jsx_text").

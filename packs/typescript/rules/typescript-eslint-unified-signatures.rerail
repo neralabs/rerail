@@ -175,12 +175,10 @@ outer_tparam(g, x) :- (kind(g, "class_body") ; kind(g, "interface_body")), child
     child(tp, p, _), kind(p, "type_parameter"), field(p, "name", n), text(n, x).
 .decl reaches(t: node, u: node)
 reaches(t, t) :- type_of(_, t).
-reaches(t, u) :- reaches(t, v), (kind(v, "array_type") ; kind(v, "readonly_type") ; kind(v, "index_type_query") ;
-    kind(v, "parenthesized_type")), child(v, u, 0).
+reaches(t, u) :- reaches(t, v), kind(v, kk_1), ks_f7267a_1(kk_1), child(v, u, 0).
 // `{ [K in X]: V }`: an object type whose index signature is a mapped clause; its value type V.
 reaches(t, u) :- reaches(t, v), kind(v, "object_type"), child(v, ix, _), kind(ix, "index_signature"), child(ix, c, _),
-    kind(c, "mapped_type_clause"), child(ix, a, _), (kind(a, "type_annotation") ; kind(a, "omitting_type_annotation") ;
-    kind(a, "adding_type_annotation") ; kind(a, "opting_type_annotation")), child(a, u, 0).
+    kind(c, "mapped_type_clause"), child(ix, a, _), kind(a, kk_2), ks_f7267a_2(kk_2), child(a, u, 0).
 
 // ---- the two ways ----
 // one_differs(a, b, p, q): as many parameters, alike but for the one at p (in a) and q (in b), plain on both sides.
@@ -247,6 +245,13 @@ block_before(t, c) :- run_before(t, c), text(c, x), prefix("/*", x).
 
 // Tests (decision 0130). The review of batch typescript-04 found each of these; typescript-eslint 8.70 reports
 // at the lines named here and nowhere else.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_f7267a_1(k: symbol)
+ks_f7267a_1("array_type"). ks_f7267a_1("readonly_type"). ks_f7267a_1("index_type_query"). ks_f7267a_1("parenthesized_type").
+.decl ks_f7267a_2(k: symbol)
+ks_f7267a_2("type_annotation"). ks_f7267a_2("omitting_type_annotation"). ks_f7267a_2("adding_type_annotation"). ks_f7267a_2("opting_type_annotation").
+
 .test computed_identifier_keys_group_by_name exactly
     .fixture "u1.ts" ```
         declare const sa: unique symbol;

@@ -36,7 +36,7 @@ exported_decl(e, x) :- !field(e, "source", _), child(e, c, _), kind(c, "export_c
 // def_of(d, x): the name declared by declaration d, for the declaration kinds that can follow `export`.
 .decl def_of(d: node, x: symbol)
 def_of(d, x) :- kind(d, k),
-    (k = "function_declaration" ; k = "class_declaration" ; k = "interface_declaration" ; k = "type_alias_declaration"),
+    ks_06d349_1(k),
     field(d, "name", n), text(n, x).
 // `export const a = 1, b = 2` declares a and b: one row per declarator.
 def_of(d, x) :- kind(d, "lexical_declaration"), child(d, v, _), kind(v, "variable_declarator"), field(v, "name", n), text(n, x).
@@ -74,3 +74,7 @@ local_of(sp, l) :- !field(sp, "alias", _), field(sp, "name", n), spec_name(n, l)
 // source_of: the module specifier string of the enclosing import statement, without quotes: "./util", "react".
 .decl source_of(n: node, m: symbol)
 source_of(n, m) :- nearest(n, i, "import_statement"), field(i, "source", s), str(s, m).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_06d349_1(k: symbol)
+ks_06d349_1("function_declaration"). ks_06d349_1("class_declaration"). ks_06d349_1("interface_declaration"). ks_06d349_1("type_alias_declaration").

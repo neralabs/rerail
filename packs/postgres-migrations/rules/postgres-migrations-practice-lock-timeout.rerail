@@ -126,12 +126,9 @@ lt_weak_alter(s) :- kind(s, "alter_table"), child(s, v, _), lt_weak_action(v),
 .decl lt_weak_action(a: node)
 lt_weak_action(a) :- lt_action(a), kind(a, "validate_constraint").
 lt_weak_action(a) :- lt_action(a), (kind(a, "set_storage_parameters") ; kind(a, "reset_storage_parameters")),
-    text(a, x),
-    match("(?is)\\s*(?:set|reset)\\s*\\(\\s*(?:toast\\.[a-z_]+|toast_tuple_target|autovacuum_[a-z_]+|fillfactor|parallel_workers)(?:\\s*=\\s*[^,)]*)?(?:\\s*,\\s*(?:toast\\.[a-z_]+|toast_tuple_target|autovacuum_[a-z_]+|fillfactor|parallel_workers)(?:\\s*=\\s*[^,)]*)?)*\\s*\\)\\s*", x).
-lt_weak_action(a) :- lt_action(a), kind(a, "alter_column"), text(a, x),
-    match("(?is)\\s*alter\\s+(?:column\\s+)?(?:\"[^\"]+\"|\\S+)\\s+(?:set\\s+statistics\\b|(?:set|reset)\\s*\\().*", x).
-lt_weak_action(a) :- lt_action(a), kind(a, "alter_table_action"), text(a, x),
-    match("(?is)\\s*(?:cluster\\s+on|set\\s+without\\s+cluster)\\b.*", x).
+    match("(?is)\\s*(?:set|reset)\\s*\\(\\s*(?:toast\\.[a-z_]+|toast_tuple_target|autovacuum_[a-z_]+|fillfactor|parallel_workers)(?:\\s*=\\s*[^,)]*)?(?:\\s*,\\s*(?:toast\\.[a-z_]+|toast_tuple_target|autovacuum_[a-z_]+|fillfactor|parallel_workers)(?:\\s*=\\s*[^,)]*)?)*\\s*\\)\\s*", a).
+lt_weak_action(a) :- lt_action(a), kind(a, "alter_column"), match("(?is)\\s*alter\\s+(?:column\\s+)?(?:\"[^\"]+\"|\\S+)\\s+(?:set\\s+statistics\\b|(?:set|reset)\\s*\\().*", a).
+lt_weak_action(a) :- lt_action(a), kind(a, "alter_table_action"), match("(?is)\\s*(?:cluster\\s+on|set\\s+without\\s+cluster)\\b.*", a).
 // lt_action(a): a child of an ALTER TABLE that is an action: anything but the statement's own keywords, its table name
 // and comments.
 .decl lt_action(a: node)
@@ -152,8 +149,7 @@ lt_sets(x) :- kind(s, "statement"), text(s, x),
     match("(?is).*set_config\\s*\\(\\s*'lock_timeout'\\s*,\\s*'\\s*0*\\.?0*[1-9].*", x).
 // lt_repo_timeout(): a migration sets lock_timeout for the role or the database.
 .decl lt_repo_timeout_at(d: doc) cross_file staged
-lt_repo_timeout_at(d) :- kind(s, "statement"), text(s, x),
-    match("(?is)\\s*alter\\s+(?:role|user|database)\\b.*\\bset\\s+lock_timeout\\b.*", x), docof(s, d).
+lt_repo_timeout_at(d) :- kind(s, "statement"), match("(?is)\\s*alter\\s+(?:role|user|database)\\b.*\\bset\\s+lock_timeout\\b.*", s), docof(s, d).
 .decl lt_repo_timeout()
 lt_repo_timeout() :- lt_repo_timeout_at(_).
 .decl lt_pkg_dir(a: symbol)

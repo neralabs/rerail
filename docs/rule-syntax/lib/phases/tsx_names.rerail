@@ -30,11 +30,11 @@
     asks_at as asked_at by_path 1, resolved by_key
 
 // Per-file facts handed to the cross-file part (each declares `d: doc`, no node id crosses, decisions 0677, 0729).
-.decl ts_doc_path(d: doc, p: symbol) staged
+.decl ts_doc_path(d: doc, p: symbol) no_inline staged
 ts_doc_path(d, p) :- doc(d, p, _).
 .decl ts_doc_mod(d: doc, p: symbol, m: symbol) staged
 ts_doc_mod(d, p, m) :- doc(d, p, m), m != "".
-.decl ts_doc_empty(d: doc, p: symbol) staged
+.decl ts_doc_empty(d: doc, p: symbol) no_inline staged
 ts_doc_empty(d, p) :- doc(d, p, "").
 
 // module_at(p, m): a file's module is its path without its extension, `src/util.ts` -> "src/util". Where files of one
@@ -138,5 +138,5 @@ exports(m, x, q) :- asked(m, x), fwd(m, x, t, y), exports(t, y, q).
 exports(m, x, @qname(t, y)) :- asked(m, x), fwd_pkg(m, x, t, y).
 exports(m, x, q) :- asked(m, x), star_of(m, t), exports(t, x, q), x != "default".
 // resolved(k, q): what each ask k = t#x denotes.
-.decl resolved(k: symbol, q: symbol) cross_file
+.decl resolved(k: symbol, q: symbol) no_inline cross_file
 resolved(@qname(t, x), q) :- exports(t, x, q).

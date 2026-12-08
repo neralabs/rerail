@@ -257,7 +257,7 @@ cel_task_decorator(f, m, nq, nk) :- kind(f, "function_definition"), decorator(f,
     cel_task_fn(m, nq, nk).
 cel_task_decorator(f, m, nq, nk) :- kind(f, "function_definition"), decorator(f, e), unparen(e, m), kind(m, "call"),
     field(m, "function", fn), cel_task_fn(fn, nq, nk).
-.decl cel_task(f: node, nq: symbol, nk: symbol)
+.decl cel_task(f: node, nq: symbol, nk: symbol) no_inline
 cel_task(f, nq, nk) :- cel_task_decorator(f, _, nq, nk).
 cel_is_if(d, fq, "task", nq, nk) :- cel_task(f, nq, nk), qualname(f, fq), docof(f, d).
 .decl cel_task_option(f: node, k: symbol, v: node, nq: symbol, nk: symbol)

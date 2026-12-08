@@ -32,8 +32,7 @@ node_global("require").
 .decl path_source(n: node)
 path_source(r) :- (x = "__dirname" ; x = "__filename"), cjs_ref(r, x), kind(r, "identifier"), docof(r, d),
     !global_written(d, x).
-path_source(n) :- static_prop(n, o, x), kind(o, "meta_property"), text(o, t),
-    match("import\\s*\\.\\s*meta", t), (x = "dirname" ; x = "filename" ; x = "url").
+path_source(n) :- static_prop(n, o, x), kind(o, "meta_property"), match("import\\s*\\.\\s*meta", o), (x = "dirname" ; x = "filename" ; x = "url").
 // global_written(d, x): document d writes the CommonJS global x: an assignment's, update's or for-in/of target,
 // in a destructuring pattern too (names.rerail's write_ref).
 .decl global_written(d: doc, x: symbol)

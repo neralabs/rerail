@@ -172,7 +172,7 @@ drf_str_at(v, e, s) :- unparen(v, u), kind(u, "binary_operator"), op(u, "+"), (f
 drf_str_at(v, e, s) :- unparen(v, u), kind(u, k), drf_seq(k), child(u, sp, _), kind(sp, "list_splat"), child(sp, x, 0),
     drf_str_at(x, e, s).
 drf_str_at(v, e, s) :- unparen(v, u), drf_const(u, w), drf_str_at(w, e, s).
-.decl drf_str_elem(v: node, s: symbol)
+.decl drf_str_elem(v: node, s: symbol) no_inline
 drf_str_elem(v, s) :- drf_str_at(v, _, s).
 // drf_const(n, v): identifier n, where a list, tuple, dict or string is expected (drf_const_use), reads a module-level
 // constant of its own module whose value is v. Every top-level assignment counts (may).
@@ -260,36 +260,36 @@ drf_hsubv(hk, w) :- drf_hv(h, v), unparen(v, u), kind(u, "call"), call_arg(u, -1
 // drf_hconst(cq): home cq is a module-level constant; drf_hconst_x(cq, m, x) splits it into module m and name x.
 .decl drf_hconst_at(d: doc, cq: symbol)
 drf_hconst_at(d, cq) :- kind(s, "module"), rasg(s, x, _, _), modname(s, m), cq = @dot(m, x), docof(s, d).
-.decl drf_hconst(cq: symbol) cross_file
+.decl drf_hconst(cq: symbol) no_inline cross_file
 drf_hconst(cq) :- drf_hconst_at(_, cq).
 .decl drf_hconst_x_at(d: doc, cq: symbol, m: symbol, x: symbol)
 drf_hconst_x_at(d, cq, m, x) :- kind(s, "module"), rasg(s, x, _, _), modname(s, m), cq = @dot(m, x), docof(s, d).
-.decl drf_hconst_x(cq: symbol, m: symbol, x: symbol) cross_file
+.decl drf_hconst_x(cq: symbol, m: symbol, x: symbol) no_inline cross_file
 drf_hconst_x(cq, m, x) :- drf_hconst_x_at(_, cq, m, x).
 .decl drf_hkind_at(d: doc, h: symbol, k: symbol)
 drf_hkind_at(d, h, k) :- drf_hv(h, v), unparen(v, u), kind(u, k), docof(v, d).
-.decl drf_hkind(h: symbol, k: symbol) cross_file
+.decl drf_hkind(h: symbol, k: symbol) no_inline cross_file
 drf_hkind(h, k) :- drf_hkind_at(_, h, k).
 .decl drf_hstr_at(d: doc, h: symbol, s: symbol)
 drf_hstr_at(d, h, s) :- drf_hv(h, v), unparen(v, u), str(u, s), docof(v, d).
-.decl drf_hstr(h: symbol, s: symbol) cross_file
+.decl drf_hstr(h: symbol, s: symbol) no_inline cross_file
 drf_hstr(h, s) :- drf_hstr_at(_, h, s).
 .decl drf_hsym_at(d: doc, h: symbol, s: symbol)
 drf_hsym_at(d, h, s) :- drf_hv(h, v), unparen(v, u), sym_of(u, s), docof(v, d).
-.decl drf_hsym(h: symbol, s: symbol) cross_file
+.decl drf_hsym(h: symbol, s: symbol) no_inline cross_file
 drf_hsym(h, s) :- drf_hsym_at(_, h, s).
 .decl drf_hcall_at(d: doc, h: symbol, f: symbol)
 drf_hcall_at(d, h, f) :- drf_hv(h, v), unparen(v, u), kind(u, "call"), field(u, "function", fn), sym_of(fn, f), docof(v, d).
-.decl drf_hcall(h: symbol, f: symbol) cross_file
+.decl drf_hcall(h: symbol, f: symbol) no_inline cross_file
 drf_hcall(h, f) :- drf_hcall_at(_, h, f).
 // drf_htext(h, t): an entry's or keyword argument's value has text t (an option compared with a declaration's).
 .decl drf_htext_at(d: doc, h: symbol, t: symbol)
 drf_htext_at(d, hk, t) :- drf_hsubv(hk, w), text(w, t), docof(w, d).
-.decl drf_htext(h: symbol, t: symbol) cross_file
+.decl drf_htext(h: symbol, t: symbol) no_inline cross_file
 drf_htext(h, t) :- drf_htext_at(_, h, t).
 .decl drf_hint_at(d: doc, h: symbol, t: symbol)
 drf_hint_at(d, h, t) :- drf_hv(h, v), unparen(v, u), kind(u, "integer"), text(u, t), docof(v, d).
-.decl drf_hint(h: symbol, t: symbol) cross_file
+.decl drf_hint(h: symbol, t: symbol) no_inline cross_file
 drf_hint(h, t) :- drf_hint_at(_, h, t).
 // drf_vlit_at(v, e, s): string node e written in expression v holds s: v itself, an element of a list, tuple or set,
 // an operand of `+`, an element of a `*splat` of a list or tuple, through parentheses. drf_vref(v, cq): v holds, in
@@ -319,20 +319,20 @@ drf_vmref(v, b, k) :- drf_vpart(v, u), attr_of(u, o, k), attr_of(o, bn, "Meta"),
 // The same of a home.
 .decl drf_hlit_at(d: doc, h: symbol, s: symbol)
 drf_hlit_at(d, h, s) :- drf_hv(h, v), drf_vlit_at(v, _, s), docof(v, d).
-.decl drf_hlit(h: symbol, s: symbol) cross_file
+.decl drf_hlit(h: symbol, s: symbol) no_inline cross_file
 drf_hlit(h, s) :- drf_hlit_at(_, h, s).
 .decl drf_href_at(d: doc, h: symbol, cq: symbol)
 drf_href_at(d, h, cq) :- drf_hv(h, v), drf_vref(v, cq), docof(v, d).
-.decl drf_href(h: symbol, cq: symbol) cross_file
+.decl drf_href(h: symbol, cq: symbol) no_inline cross_file
 drf_href(h, cq) :- drf_href_at(_, h, cq).
 .decl drf_hmref_at(d: doc, h: symbol, b: symbol, k: symbol)
 drf_hmref_at(d, h, b, k) :- drf_hv(h, v), drf_vmref(v, b, k), docof(v, d).
-.decl drf_hmref(h: symbol, b: symbol, k: symbol) cross_file
+.decl drf_hmref(h: symbol, b: symbol, k: symbol) no_inline cross_file
 drf_hmref(h, b, k) :- drf_hmref_at(_, h, b, k).
 // drf_hname(h, cq): h's value is itself the name of module constant cq (a dict or list held elsewhere).
 .decl drf_hname_at(d: doc, h: symbol, cq: symbol)
 drf_hname_at(d, h, cq) :- drf_hv(h, v), unparen(v, n), drf_vname(n, cq), docof(v, d).
-.decl drf_hname(h: symbol, cq: symbol) cross_file
+.decl drf_hname(h: symbol, cq: symbol) no_inline cross_file
 drf_hname(h, cq) :- drf_hname_at(_, h, cq).
 // drf_hsub(h, key, hk): h's value is a dict literal or `dict(...)` with entry key, home hk.
 .decl drf_hsub_at(d: doc, h: symbol, key: symbol, hk: symbol)
@@ -340,23 +340,23 @@ drf_hsub_at(d, h, key, hk) :- drf_hv(h, v), unparen(v, u), kind(u, "dictionary")
     field(p, "key", kn), str(kn, key), hk = cat(h, "[", key, "]"), docof(v, d).
 drf_hsub_at(d, h, key, hk) :- drf_hv(h, v), unparen(v, u), kind(u, "call"), field(u, "function", f), sym_of(f, "builtins.dict"),
     call_arg(u, -1, key, _), hk = cat(h, "[", key, "]"), docof(v, d).
-.decl drf_hsub(h: symbol, key: symbol, hk: symbol) cross_file
+.decl drf_hsub(h: symbol, key: symbol, hk: symbol) no_inline cross_file
 drf_hsub(h, key, hk) :- drf_hsub_at(_, h, key, hk).
 // drf_hkw(h, key, hk): h's value is a call passing key=..., home hk; drf_hsplat(h, cq): it passes `**NAME`, NAME
 // naming module constant cq.
 .decl drf_hkw_at(d: doc, h: symbol, key: symbol, hk: symbol)
 drf_hkw_at(d, h, key, hk) :- drf_hv(h, v), unparen(v, u), kind(u, "call"), call_arg(u, -1, key, _), hk = cat(h, "(", key, ")"), docof(v, d).
-.decl drf_hkw(h: symbol, key: symbol, hk: symbol) cross_file
+.decl drf_hkw(h: symbol, key: symbol, hk: symbol) no_inline cross_file
 drf_hkw(h, key, hk) :- drf_hkw_at(_, h, key, hk).
 .decl drf_hsplat_at(d: doc, h: symbol, cq: symbol)
 drf_hsplat_at(d, h, cq) :- drf_hv(h, v), unparen(v, u), kind(u, "call"), field(u, "arguments", al), child(al, ds, _),
     kind(ds, "dictionary_splat"), child(ds, n, 0), drf_vname(n, cq), docof(v, d).
-.decl drf_hsplat(h: symbol, cq: symbol) cross_file
+.decl drf_hsplat(h: symbol, cq: symbol) no_inline cross_file
 drf_hsplat(h, cq) :- drf_hsplat_at(_, h, cq).
 // drf_hperm(h, s): h's value names permission class s (a list or tuple, through `&`, `|`, `~`).
 .decl drf_hperm_at(d: doc, h: symbol, s: symbol)
 drf_hperm_at(d, h, s) :- drf_hv(h, v), drf_perm_elem(v, e), sym_of(e, s), docof(v, d).
-.decl drf_hperm(h: symbol, s: symbol) cross_file
+.decl drf_hperm(h: symbol, s: symbol) no_inline cross_file
 drf_hperm(h, s) :- drf_hperm_at(_, h, s).
 
 // ---- values across files, by symbol --------------------------------------------------------------------------------
@@ -388,78 +388,78 @@ drf_kw_q(h, key, hk) :- drf_hsplat(h, cq0), drf_const_q(cq0, cq), drf_sub_q(cq, 
 // ---- classes, one file each (symbols) -----------------------------------------------------------------------------
 .decl drf_qrun_at(d: doc, q: symbol)
 drf_qrun_at(d, q) :- class_def(c, q), docof(c, d).
-.decl drf_qrun(q: symbol) cross_file
+.decl drf_qrun(q: symbol) no_inline cross_file
 drf_qrun(q) :- drf_qrun_at(_, q).
 .decl drf_qrun_x_at(d: doc, q: symbol, x: symbol)
 drf_qrun_x_at(d, q, x) :- class_def(c, q), split_dot(q, _, x), docof(c, d).
-.decl drf_qrun_x(q: symbol, x: symbol) cross_file
+.decl drf_qrun_x(q: symbol, x: symbol) no_inline cross_file
 drf_qrun_x(q, x) :- drf_qrun_x_at(_, q, x).
 .decl drf_qbase_at(d: doc, q: symbol, b: symbol)
 drf_qbase_at(d, q, b) :- class_def(c, q), drf_base(c, b), docof(c, d).
-.decl drf_qbase(q: symbol, b: symbol) cross_file
+.decl drf_qbase(q: symbol, b: symbol) no_inline cross_file
 drf_qbase(q, b) :- drf_qbase_at(_, q, b).
 .decl drf_qtest_at(d: doc, q: symbol)
 drf_qtest_at(d, q) :- class_def(c, q), docof(c, d), dj_test_doc(d).
-.decl drf_qtest(q: symbol) cross_file
+.decl drf_qtest(q: symbol) no_inline cross_file
 drf_qtest(q) :- drf_qtest_at(_, q).
 .decl drf_qmethod_at(d: doc, q: symbol, x: symbol, fq: symbol)
 drf_qmethod_at(d, q, x, fq) :- class_def(c, q), drf_own_method(c, x, f), qualname(f, fq), docof(c, d).
-.decl drf_qmethod(q: symbol, x: symbol, fq: symbol) cross_file
+.decl drf_qmethod(q: symbol, x: symbol, fq: symbol) no_inline cross_file
 drf_qmethod(q, x, fq) :- drf_qmethod_at(_, q, x, fq).
-.decl drf_qmethod_name(q: symbol, x: symbol) cross_file
+.decl drf_qmethod_name(q: symbol, x: symbol) no_inline cross_file
 drf_qmethod_name(q, x) :- drf_qmethod(q, x, _).
 .decl drf_qattr_at(d: doc, q: symbol, x: symbol)
 drf_qattr_at(d, q, x) :- class_def(c, q), drf_own_attr(c, x, _, _), docof(c, d).
-.decl drf_qattr(q: symbol, x: symbol) cross_file
+.decl drf_qattr(q: symbol, x: symbol) no_inline cross_file
 drf_qattr(q, x) :- drf_qattr_at(_, q, x).
 // drf_qmeta(q, mq): class q's body declares `class Meta`, of qualname mq.
 .decl drf_qmeta_at(d: doc, q: symbol, mq: symbol)
 drf_qmeta_at(d, q, mq) :- class_def(c, q), kind(m, "class_definition"), def_name(m, "Meta"), nearest(m, c, scope),
     class_def(m, mq), docof(c, d).
-.decl drf_qmeta(q: symbol, mq: symbol) cross_file
+.decl drf_qmeta(q: symbol, mq: symbol) no_inline cross_file
 drf_qmeta(q, mq) :- drf_qmeta_at(_, q, mq).
-.decl drf_qhas_meta(q: symbol) cross_file
+.decl drf_qhas_meta(q: symbol) no_inline cross_file
 drf_qhas_meta(q) :- drf_qmeta(q, _).
 .decl drf_decl_own_at(d: doc, q: symbol, x: symbol)
 drf_decl_own_at(d, q, x) :- class_def(c, q), drf_own_attr(c, x, v, _), unparen(v, k), kind(k, "call"), docof(c, d).
-.decl drf_decl_own(q: symbol, x: symbol) cross_file
+.decl drf_decl_own(q: symbol, x: symbol) no_inline cross_file
 drf_decl_own(q, x) :- drf_decl_own_at(_, q, x).
 .decl drf_qaction_at(d: doc, fq: symbol)
 drf_qaction_at(d, fq) :- drf_action_def(f, _), qualname(f, fq), docof(f, d).
-.decl drf_qaction(fq: symbol) cross_file
+.decl drf_qaction(fq: symbol) no_inline cross_file
 drf_qaction(fq) :- drf_qaction_at(_, fq).
 .decl drf_qaction_detail_at(d: doc, fq: symbol)
 drf_qaction_detail_at(d, fq) :- drf_action_detail(f), qualname(f, fq), docof(f, d).
-.decl drf_qaction_detail(fq: symbol) cross_file
+.decl drf_qaction_detail(fq: symbol) no_inline cross_file
 drf_qaction_detail(fq) :- drf_qaction_detail_at(_, fq).
 .decl drf_action_perm_q_at(d: doc, fq: symbol, s: symbol)
 drf_action_perm_q_at(d, fq, s) :- drf_action_def(f, e), drf_kw(e, "permission_classes", val), drf_perm_elem(val, x),
     sym_of(x, s), qualname(f, fq), docof(f, d).
-.decl drf_action_perm_q(fq: symbol, s: symbol) cross_file
+.decl drf_action_perm_q(fq: symbol, s: symbol) no_inline cross_file
 drf_action_perm_q(fq, s) :- drf_action_perm_q_at(_, fq, s).
 // drf_qret_sym(fq, s): a return of get_serializer_class() fq names s.
 .decl drf_qret_sym_at(d: doc, fq: symbol, s: symbol)
 drf_qret_sym_at(d, fq, s) :- kind(f, "function_definition"), def_name(f, "get_serializer_class"), kind(r, "return_statement"),
     def_frame(r, f), child(r, e, 0), unparen(e, u), sym_of(u, s), qualname(f, fq), docof(f, d).
-.decl drf_qret_sym(fq: symbol, s: symbol) cross_file
+.decl drf_qret_sym(fq: symbol, s: symbol) no_inline cross_file
 drf_qret_sym(fq, s) :- drf_qret_sym_at(_, fq, s).
 // drf_vqs_root(v, s): v is a queryset chain from `M.objects` (a manager), M naming s. drf_hqs_root(h, s): of a home.
 .decl drf_vqs_root(v: node, s: symbol)
 drf_vqs_root(v, s) :- unparen(v, u), dj_qs_root(u, r), sym_of(r, s).
 .decl drf_hqs_root_at(d: doc, h: symbol, s: symbol)
 drf_hqs_root_at(d, h, s) :- drf_hv(h, v), drf_vqs_root(v, s), docof(v, d).
-.decl drf_hqs_root(h: symbol, s: symbol) cross_file
+.decl drf_hqs_root(h: symbol, s: symbol) no_inline cross_file
 drf_hqs_root(h, s) :- drf_hqs_root_at(_, h, s).
 // drf_qmodel(q): class q is a model by its own file's reading (lib/django's dj_model, through the phase py_names).
 .decl drf_qmodel_at(d: doc, q: symbol)
 drf_qmodel_at(d, q) :- class_def(c, q), dj_model(c), docof(c, d).
-.decl drf_qmodel(q: symbol) cross_file
+.decl drf_qmodel(q: symbol) no_inline cross_file
 drf_qmodel(q) :- drf_qmodel_at(_, q).
 // drf_init_sets(fq, x): def fq (an `__init__`) assigns `self.x = ...`.
 .decl drf_init_sets_at(d: doc, fq: symbol, x: symbol)
 drf_init_sets_at(d, fq, x) :- kind(f, "function_definition"), def_name(f, "__init__"), kind(a, "assignment"), def_frame(a, f),
     field(a, "left", l), attr_of(l, o, x), text(o, "self"), qualname(f, fq), docof(f, d).
-.decl drf_init_sets(fq: symbol, x: symbol) cross_file
+.decl drf_init_sets(fq: symbol, x: symbol) no_inline cross_file
 drf_init_sets(fq, x) :- drf_init_sets_at(_, fq, x).
 
 // ---- DRF classes, by symbol --------------------------------------------------------------------------------------
@@ -484,7 +484,7 @@ drf_receiver_at(d, q) :- attr_of(_, o, a), (a = "objects" ; a = "as_view" ; a = 
 drf_receiver_at(d, q) :- kind(k, "call"), field(k, "function", fn), attr_of(fn, _, "register"), call_arg(k, _, _, a),
     sym_of(a, q), docof(k, d).
 drf_receiver_at(d, q) :- drf_fn_perm(f, q), docof(f, d).
-.decl drf_receiver(q: symbol) cross_file
+.decl drf_receiver(q: symbol) no_inline cross_file
 drf_receiver(q) :- drf_receiver_at(_, q).
 // drf_cls_q(q0, q): the dotted name q0 names run class q. Its exact qualname; else, as the project imports it: a run's
 // module names can carry a prefix the project's own imports do not (plane's apps/api/plane/app/views/base.py is
@@ -505,7 +505,7 @@ drf_sup(q, b) :- drf_qbase(q, b0), drf_cls_q(b0, b).
 .decl drf_anc(q: symbol, b: symbol) cross_file
 drf_anc(q, b) :- drf_sup(q, b).
 drf_anc(q, b) :- drf_sup(q, m), drf_anc(m, b).
-.decl drf_has_sub(q: symbol) cross_file
+.decl drf_has_sub(q: symbol) no_inline cross_file
 drf_has_sub(q) :- drf_sup(_, q).
 // drf_lib(q, b): a linear closure seeded from the bases that are rest_framework classes, or third-party classes known
 // to derive from one (drf_ext_base). A base of the run is followed through drf_cls_q, so a base imported through the
@@ -526,9 +526,9 @@ drf_ext_base("dynamic_rest.serializers.DynamicModelSerializer", "rest_framework.
 drf_ext_base("rest_framework_json_api.serializers.ModelSerializer", "rest_framework.serializers.ModelSerializer").
 .decl drf_class_mod_q(q: symbol, m: symbol, x: symbol) cross_file
 drf_class_mod_q(q, m, x) :- drf_lib(q, b), split_dot(b, m, x).
-.decl drf_class_q(q: symbol, x: symbol) cross_file
+.decl drf_class_q(q: symbol, x: symbol) no_inline cross_file
 drf_class_q(q, x) :- drf_class_mod_q(q, _, x).
-.decl drf_node_q(q: symbol) cross_file
+.decl drf_node_q(q: symbol) no_inline cross_file
 drf_node_q(q) :- drf_class_mod_q(q, _, _).
 // drf_model_q(q): run class q is a Django model: by its own file's reading (drf_qmodel), or with a run base that is
 // one, followed through drf_cls_q.
@@ -539,7 +539,7 @@ drf_model_q(q) :- drf_anc(q, b), drf_qmodel(b).
 // dj_has_field, its body and its ancestors' through the phase py_names), or a run base's, followed through drf_cls_q.
 .decl drf_qfield_at(d: doc, q: symbol, x: symbol, t: symbol)
 drf_qfield_at(d, q, x, t) :- class_def(c, q), dj_has_field(c, x, t), docof(c, d).
-.decl drf_qfield(q: symbol, x: symbol, t: symbol) cross_file
+.decl drf_qfield(q: symbol, x: symbol, t: symbol) no_inline cross_file
 drf_qfield(q, x, t) :- drf_qfield_at(_, q, x, t).
 .decl drf_model_field_q(q: symbol, x: symbol, t: symbol) cross_file
 drf_model_field_q(q, x, t) :- drf_qfield(q, x, t).
@@ -553,7 +553,7 @@ drf_method_q(q, x, fq) :- drf_node_q(q), drf_anc(q, b), drf_qmethod(b, x, fq), !
 .decl drf_attr_q(q: symbol, x: symbol, h: symbol) cross_file
 drf_attr_q(q, x, h) :- drf_node_q(q), drf_qattr(q, x), h = @dot(q, x).
 drf_attr_q(q, x, h) :- drf_node_q(q), drf_anc(q, b), drf_qattr(b, x), !drf_qattr(q, x), h = @dot(b, x).
-.decl drf_has_attr_q(q: symbol, x: symbol) cross_file
+.decl drf_has_attr_q(q: symbol, x: symbol) no_inline cross_file
 drf_has_attr_q(q, x) :- drf_attr_q(q, x, _).
 
 // ---- views -------------------------------------------------------------------------------------------------------
@@ -638,18 +638,18 @@ drf_view_sets_perms_q(v) :- drf_view_q(v), drf_has_attr_q(v, "permission_classes
 drf_view_sets_perms_q(v) :- drf_view_q(v), drf_method_q(v, "get_permissions", _).
 .decl drf_perm_default_set_at(d: doc) staged
 drf_perm_default_set_at(d) :- drf_setting("DEFAULT_PERMISSION_CLASSES", v), docof(v, d).
-.decl drf_perm_default_set() cross_file staged
+.decl drf_perm_default_set() no_inline cross_file staged
 drf_perm_default_set() :- drf_perm_default_set_at(_).
-.decl drf_default_perm(s: symbol) cross_file
+.decl drf_default_perm(s: symbol) no_inline cross_file
 drf_default_perm(s) :- drf_setting_class("DEFAULT_PERMISSION_CLASSES", s).
 .decl drf_effective_perm_q(v: symbol, s: symbol) cross_file
 drf_effective_perm_q(v, s) :- drf_view_perm_q(v, s).
 drf_effective_perm_q(v, s) :- drf_view_q(v), !drf_view_sets_perms_q(v), drf_default_perm(s).
-.decl drf_permission_q(q: symbol) cross_file
+.decl drf_permission_q(q: symbol) no_inline cross_file
 drf_permission_q(q) :- drf_class_mod_q(q, "rest_framework.permissions", _).
 
 // ---- pagination --------------------------------------------------------------------------------------------------
-.decl drf_pagination_q(q: symbol) cross_file
+.decl drf_pagination_q(q: symbol) no_inline cross_file
 drf_pagination_q(q) :- drf_class_mod_q(q, "rest_framework.pagination", _).
 
 // ---- settings ----------------------------------------------------------------------------------------------------
@@ -660,7 +660,7 @@ drf_settings_asg(a, v) :- kind(a, "assignment"), field(a, "left", l), kind(l, "i
 drf_settings_dict(m) :- drf_settings_asg(_, m), kind(m, "dictionary").
 .decl drf_settings_known_at(d: doc) staged
 drf_settings_known_at(d) :- drf_settings_asg(a, _), docof(a, d).
-.decl drf_settings_known() cross_file staged
+.decl drf_settings_known() no_inline cross_file staged
 drf_settings_known() :- drf_settings_known_at(_).
 .decl drf_setting(k: symbol, v: node)
 drf_setting(k, v) :- drf_settings_dict(m), child(m, p, _), kind(p, "pair"), field(p, "key", kn), str(kn, k),
@@ -684,11 +684,11 @@ drf_setting_class(k, s) :- drf_setting_ref(k, cq0), drf_const_q(cq0, cq), drf_st
 drf_setting_here_at(d, k, s) :- drf_setting(k, v), drf_str_elem(v, s), docof(v, d).
 drf_setting_here_at(d, k, s) :- drf_setting(k, v), unparen(v, u), sym_of(u, s), docof(v, d).
 drf_setting_here_at(d, k, s) :- drf_setting(k, v), unparen(v, u), kind(u, t), drf_seq(t), child(u, e, _), sym_of(e, s), docof(v, d).
-.decl drf_setting_here(k: symbol, s: symbol) cross_file
+.decl drf_setting_here(k: symbol, s: symbol) no_inline cross_file
 drf_setting_here(k, s) :- drf_setting_here_at(_, k, s).
 // drf_setting_ref(k, cq): setting k's value holds the name of module constant cq (its strings are drf_strs's).
 .decl drf_setting_ref_at(d: doc, k: symbol, cq: symbol)
 drf_setting_ref_at(d, k, cq) :- drf_setting(k, v), drf_vref(v, cq), docof(v, d).
-.decl drf_setting_ref(k: symbol, cq: symbol) cross_file
+.decl drf_setting_ref(k: symbol, cq: symbol) no_inline cross_file
 drf_setting_ref(k, cq) :- drf_setting_ref_at(_, k, cq).
 drf_const_ask(cq) :- drf_setting_ref(_, cq).

@@ -77,8 +77,7 @@ dc_sees(d, k, o) :- dc_sees(d, k, l), dc_sees(_, l, o).
 // dc_tested(x): declaration, clause or atom x is a `.test` block's: a test's program, not the file's. The tests'
 // programs are checked as programs of their own (`no_test_program_breaks_the_document_rules`).
 .decl dc_tested(x: node)
-dc_tested(x) :- kind(t, "test_block"), within(x, t), (kind(x, "declaration") ; kind(x, "violation_declaration") ;
-    kind(x, "clause") ; kind(x, "atom")).
+dc_tested(x) :- kind(t, "test_block"), within(x, t), kind(x, kk_1), ks_12369b_1(kk_1).
 
 // dc_decl(x, k, r): declaration x of program k declares r: a `.decl`, or a `.violation`, whose findings are made in
 // their files (0727 §3).
@@ -287,7 +286,7 @@ dc_base(d, r) :- dc_col(_, k, r, t), dc_doc_or_place(t), doc(d, p, _), dc_key(d,
 .decl dc_lib_defined(r: symbol) staged
 dc_lib_defined(r) :- dc_defined(_, k, r), dc_lib(_, k).
 
-.decl dc_doc_or_place(t: symbol)
+.decl dc_doc_or_place(t: symbol) staged
 dc_doc_or_place("doc").
 dc_doc_or_place(t) :- dc_place_type(t).
 
@@ -529,6 +528,11 @@ dc_staged_doc_read(c) :- dc_staged_rule(c, k, _, _), field(c, "body", b), kind(a
     field(a, "relation", an), text(an, r), dc_vis(k, r, o), dc_rows(o, r), !dc_cross(o, r).
 dc_staged_doc_read(c) :- dc_staged_rule(c, _, _, _), field(c, "body", b), kind(q, "pattern_match"), within(q, b),
     !dc_unbound_cmp(q).
+
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_12369b_1(k: symbol)
+ks_12369b_1("declaration"). ks_12369b_1("violation_declaration"). ks_12369b_1("clause"). ks_12369b_1("atom").
 
 .test example_caught_is_reported
     .fixture "packs/example/rules/bad-placement.rerail" ```

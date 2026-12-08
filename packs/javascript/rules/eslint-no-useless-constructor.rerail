@@ -39,7 +39,7 @@ odd_param(m) :- fn_param(m, p, _), !kind(p, "identifier"), !kind(p, "rest_patter
 passes_on(m, c) :- ctor(m), within(c, m), call_arg(c, a, 0), !call_arg(c, _, 1), kind(a, "spread_element"), child(a, x, 0),
     kind(x, "identifier"), text(x, "arguments").
 passes_on(m, c) :- ctor(m), within(c, m), kind(c, "call_expression"), field(c, "function", f), kind(f, "super"),
-    k = count : { fn_param(m, _, _) }, k = count : { call_arg(c, _, _) },
+    k = count : { fn_param(m, _, _) }, k_2 = count : { call_arg(c, _, _) }, k = k_2,
     count : { fn_param(m, p, i), !same_arg(p, c, i) } = 0.
 .decl same_arg(p: node, c: node, i: number)
 same_arg(p, c, i) :- fn_param(m, p, i), ctor(m), within(c, m), call_arg(c, a, i), kind(p, "identifier"), kind(a, "identifier"),

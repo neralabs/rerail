@@ -41,8 +41,7 @@ stub_sub(s) :- s_gen(s, _), parsed_in(s, h), docof(h, d), stub_file(d).
 // lone tuple item, `X[(a, b)]`, as Ruff does without the comma). The tape leaves the `,` out, so s's text says
 // it: after the item, a comma, then only blanks and comments before the `]`.
 .decl one_tuple(s: node)
-one_tuple(s) :- sub_of(s, _), count : { sub_item(s, _, _) } = 1, text(s, x),
-    match("[\\s\\S]*,\\s*(#[^\\n]*\\s*)*\\]", x).
+one_tuple(s) :- sub_of(s, _), count : { sub_item(s, _, _) } = 1, match("[\\s\\S]*,\\s*(#[^\\n]*\\s*)*\\]", s).
 
 // In a string annotation's tree. upgrade-typing's subscripts do not read those trees (sub_of's sym_at resolves no
 // name there), so these are its copies that do, each reaching parsed_in: typing's tsub and pyi_sym.
@@ -51,7 +50,7 @@ UP043_str(s, w, h) :- s_gen_at(s, k, h), k > 1, s_arg(s, k - 1, a), kind(a, "non
 .decl s_gen_at(s: node, k: number, h: node)
 s_gen_at(s, k, h) :- parsed_in(s, h), !complex_str(h), tsub(s, v, 0, _), pyi_sym(v, q), split_dot(q, m, x),
     generator_module(m), arity(x, k), count : { s_arg(s, _, _) } = k.
-.decl s_gen(s: node, k: number)
+.decl s_gen(s: node, k: number) no_inline
 s_gen(s, k) :- s_gen_at(s, k, _).
 // s_arg(s, i, a): a is s's i-th argument, a lone tuple's elements unpacked as type_arg does.
 .decl s_arg(s: node, i: number, a: node)

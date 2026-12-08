@@ -37,7 +37,7 @@ logical(l) :- kind(l, "binary_expression"), (op(l, "&&") ; op(l, "||") ; op(l, "
 // optional_chain(x): x is part of an a?.b chain, which ESTree wraps in a ChainExpression: a?.b(), a.b?.().
 // Parentheses end the chain: (a?.b)() is a plain call.
 .decl optional_chain(x: node)
-optional_chain(x) :- (kind(x, "call_expression") ; kind(x, "member_expression") ; kind(x, "subscript_expression")),
+optional_chain(x) :- kind(x, kk_1), ks_64e59b_1(kk_1),
     field(x, "optional_chain", _).
 // The TypeScript grammar writes the `?.` of a call `f?.(x)` as a token of the call, not as a field.
 optional_chain(x) :- kind(x, "call_expression"), op(x, "?.").
@@ -49,3 +49,7 @@ empty_string(l) :- kind(l, "string"), value(l, "").
 // boolean_var(l): `const show = true; … {show && …}`: the variable's initialiser is true or false.
 .decl boolean_var(l: node)
 boolean_var(l) :- kind(l, "identifier"), ref_site(l, site), binding_value(site, v), (kind(v, "true") ; kind(v, "false")).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_64e59b_1(k: symbol)
+ks_64e59b_1("call_expression"). ks_64e59b_1("member_expression"). ks_64e59b_1("subscript_expression").

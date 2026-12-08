@@ -84,9 +84,7 @@ excused(f) :- option("ignoreArrayIndexes", "true"), estree_parent(f, p), kind(p,
     field(p, "index", i), deparen(i, f), signed(_, f, _, v), array_index(v).
 excused(f) :- parse_radix(f).
 // ESLint asks whether the parent's type starts with JSX; a kind is no text, so the grammar's JSX kinds are listed.
-excused(f) :- estree_parent(f, p), (kind(p, "jsx_element") ; kind(p, "jsx_self_closing_element") ; kind(p, "jsx_opening_element") ;
-    kind(p, "jsx_closing_element") ; kind(p, "jsx_attribute") ; kind(p, "jsx_expression") ; kind(p, "jsx_namespace_name") ;
-    kind(p, "jsx_text")).
+excused(f) :- estree_parent(f, p), kind(p, kk_1), ks_7c4898_1(kk_1).
 .decl listed(v: symbol)  // the ignore list has value v
 listed(v) :- signed(_, _, _, v), option_item("ignore", _, i), ignored(i, v).
 .decl listed_num(f: node)  // number f's value is in the ignore list
@@ -140,3 +138,7 @@ parse_radix(f) :- kind(c, "call_expression"), call_arg(c, x, 1), deparen(x, f), 
 union_climb_stop(n) :- kind(n, k), k != "union_type", k != "parenthesized_type".
 .decl type_climb_stop(n: node)
 type_climb_stop(n) :- kind(n, k), k != "union_type", k != "intersection_type", k != "parenthesized_type".
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_7c4898_1(k: symbol)
+ks_7c4898_1("jsx_element"). ks_7c4898_1("jsx_self_closing_element"). ks_7c4898_1("jsx_opening_element"). ks_7c4898_1("jsx_closing_element"). ks_7c4898_1("jsx_attribute"). ks_7c4898_1("jsx_expression"). ks_7c4898_1("jsx_namespace_name"). ks_7c4898_1("jsx_text").

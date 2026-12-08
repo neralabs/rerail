@@ -55,7 +55,7 @@ fspec_rest(s, sign, z, alt, zero, width, grouping, precision, ty) :- fspec_fa(s,
     match("(?<sign>[-+ ]?)(?<z>z?)(?<alt>#?)(?<zero>0?)(?<width>[0-9]*)(?<grouping>[_,]?)\\.(?<precision>[0-9]+)(?<ty>[bcdeEfFgGnosxX%]?)", r).
 fspec_rest(s, sign, z, alt, zero, width, grouping, "", ty) :- fspec_fa(s, _, _, r),
     match("(?<sign>[-+ ]?)(?<z>z?)(?<alt>#?)(?<zero>0?)(?<width>[0-9]*)(?<grouping>[_,]?)(?<ty>[bcdeEfFgGnosxX%]?)", r).
-.decl fspec_std(s: node)
+.decl fspec_std(s: node) no_inline
 fspec_std(s) :- fspec_rest(s, _, _, _, _, _, _, _, _).
 .decl fspec_other(s: node)
 fspec_other(s) :- fspec_text(s, _), !fspec_std(s).

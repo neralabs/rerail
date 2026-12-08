@@ -12,7 +12,7 @@
 //   .guests off                       -> remove; rules read guests only when they ask via `parsed` / `sub_tape`
 
 .decl rgr_tested(x: node)
-rgr_tested(x) :- kind(tb, "test_block"), within(x, tb), (kind(x, "atom") ; kind(x, "setting") ; kind(x, "declaration")).
+rgr_tested(x) :- kind(tb, "test_block"), within(x, tb), kind(x, kk_1), ks_d94bde_1(kk_1).
 
 .decl rgr_local_decl(d: doc, rel: symbol)
 rgr_local_decl(d, rel) :- kind(x, "declaration"), !rgr_tested(x), field(x, "name", n), text(n, rel), docof(x, d).
@@ -33,8 +33,13 @@ to_doc_grammar(a, "doc_role") :- field(a, "relation", rn) => replace(rn, `doc_gr
 .violation REMOVED_GUESTS_DIRECTIVE(at: node) code "RR402"
     "`.guests` was removed in Rerail 0.3.0 (decision 0431): remove this directive; rules only inspect guests when they query `parsed` or `sub_tape`."
     fix safe remove_guests "Remove retired `.guests` directive"
-REMOVED_GUESTS_DIRECTIVE(s) :- kind(s, "setting"), !rgr_tested(s), text(s, t), match("\\s*\\.guests\\b.*", t).
+REMOVED_GUESTS_DIRECTIVE(s) :- kind(s, "setting"), !rgr_tested(s), match("\\s*\\.guests\\b.*", s).
 remove_guests(s) => delete(s).
+
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_d94bde_1(k: symbol)
+ks_d94bde_1("atom"). ks_d94bde_1("setting"). ks_d94bde_1("declaration").
 
 .test removed_guest_relations_and_directive_are_caught exactly
     .fixture "packs/example/rules/old-vue.rerail" ```

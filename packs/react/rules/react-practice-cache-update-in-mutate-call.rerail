@@ -35,10 +35,9 @@ mutate_callee(f) :- kind(f, "identifier"), ref_site(f, p), (field(pp, "value", p
 // unwrapped(o, w): w is o, or a parenthesis, `as` or `satisfies` around it, with only those between.
 .decl unwrapped(o: node, w: node)
 unwrapped(o, o) :- kind(o, "object").
-unwrapped(o, w) :- unwrapped(o, x), child(w, x, _), (kind(w, "parenthesized_expression") ; kind(w, "as_expression") ;
-    kind(w, "satisfies_expression")).
+unwrapped(o, w) :- unwrapped(o, x), child(w, x, _), kind(w, kk_1), ks_b78fa8_1(kk_1).
 // second_arg(x, c): x is call c's second argument.
-.decl second_arg(x: node, c: node)
+.decl second_arg(x: node, c: node) no_inline
 second_arg(x, c) :- call_arg(c, x, 1).
 
 // options(o): object o holds per-call options.
@@ -56,8 +55,7 @@ factory_result(w, a) :- kind(a, "arrow_function"), field(a, "body", b), kind(b, 
     kind(r, "return_statement"), child(r, w, _).
 .decl unwrapped_call(m: node, w: node)  // the useMemo call, in parentheses or a cast or not
 unwrapped_call(m, m) :- kind(m, "call_expression").
-unwrapped_call(m, w) :- unwrapped_call(m, x), child(w, x, _), (kind(w, "parenthesized_expression") ;
-    kind(w, "as_expression") ; kind(w, "satisfies_expression")).
+unwrapped_call(m, w) :- unwrapped_call(m, x), child(w, x, _), kind(w, kk_1), ks_b78fa8_1(kk_1).
 // opts_var(d): `const opts = …` where some mutate call in the file passes a name `opts` as its second argument.
 .decl opts_var(d: node)
 opts_var(d) :- kind(d, "variable_declarator"), field(d, "name", n), kind(n, "identifier"), text(n, x), docof(d, doc),
@@ -76,8 +74,7 @@ callback_key(k) :- text(k, t), glob("{onSuccess,onSettled,onError,'on{Success,Se
 // cache_call(c, m): c updates the cache through method m.
 .decl cache_call(c: node, m: node)
 cache_call(c, p) :- callee_member(c, f, p, x), glob("{invalidateQueries,setQueryData,setQueriesData,resetQueries,removeQueries}", x).
-cache_call(c, p) :- callee_member(c, f, p, "refetchQueries"), (query_file(f) ; field(f, "object", o), text(o, t),
-    match("(?i)(.*\\.)?(query_?client|qc)", t)).
+cache_call(c, p) :- callee_member(c, f, p, "refetchQueries"), (query_file(f) ; field(f, "object", o), match("(?i)(.*\\.)?(query_?client|qc)", o)).
 cache_call(c, p) :- callee_member(c, f, p, x), glob("{invalidate,refetch,reset,setData,setInfiniteData}", x),
     trpc_receiver(f).
 .decl callee_member(c: node, f: node, p: node, x: symbol)
@@ -90,8 +87,7 @@ query_file(f) :- callee_member(_, f, _, "refetchQueries"), inside(f, prog, "prog
 // trpc_receiver(f): f's object is a plain chain (`utils.post`, `trpc.useUtils().post`) that holds a useUtils() or
 // useContext() call, or a name declared from one.
 .decl trpc_receiver(f: node)
-trpc_receiver(f) :- callee_member(_, f, _, _), field(f, "object", o), text(o, t),
-    match("([\\w$]+|\\(\\))(\\??\\.[\\w$]+|\\(\\))*", t), (utils_ref(o) ; has(o, x, utils_kind), utils_ref(x)).
+trpc_receiver(f) :- callee_member(_, f, _, _), field(f, "object", o), match("([\\w$]+|\\(\\))(\\??\\.[\\w$]+|\\(\\))*", o), (utils_ref(o) ; has(o, x, utils_kind), utils_ref(x)).
 .decl utils_kind(k: symbol)
 utils_kind("call_expression"). utils_kind("identifier").
 .decl utils_ref(x: node)
@@ -100,8 +96,7 @@ utils_ref(x) :- kind(x, "identifier"), ref_site(x, site), binding_value(site, v)
 utils_ref(x) :- kind(x, "identifier"), ref_site(x, site), (d = site ; inside(site, d, "variable_declarator")),
     kind(d, "variable_declarator"), field(d, "value", v), utils_call(v).
 .decl utils_call(c: node)
-utils_call(c) :- kind(c, "call_expression"), field(c, "function", f), text(f, t),
-    match("([\\w$]+\\.)+use(Utils|Context)|use(Utils|TRPCUtils|TrpcUtils)", t).
+utils_call(c) :- kind(c, "call_expression"), field(c, "function", f), match("([\\w$]+\\.)+use(Utils|Context)|use(Utils|TRPCUtils|TrpcUtils)", f).
 
 .violation CACHE_UPDATE_IN_MUTATE_CALL(at: node, m: symbol)
     "Move this {m} call into the mutation's own options: callbacks passed to mutate() are dropped if the component unmounts first. Keep toasts here."
@@ -109,6 +104,11 @@ CACHE_UPDATE_IN_MUTATE_CALL(c, x) :- cache_call(c, p), nearest(c, f, function_ki
     docof(c, d), react_doc(d).
 
 // The pack's example pair: the caught example is reported, the passing one is not.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_b78fa8_1(k: symbol)
+ks_b78fa8_1("parenthesized_expression"). ks_b78fa8_1("as_expression"). ks_b78fa8_1("satisfies_expression").
+
 .test the_caught_example_is_reported
     .fixture "src/settings/ProfileForm.tsx" ```
         import { useMutation, useQueryClient } from "@tanstack/react-query";

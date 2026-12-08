@@ -124,7 +124,7 @@ ses_client_own(dd, @qname(m, x)) :- kind(d, "variable_declarator"), field(d, "na
     ts_module(dd, m).
 // ses_client_sym(q): the binding q holds a client: a top-level binding of a file whose value makes one, read by
 // every file that imports it, or a module that is one.
-.decl ses_client_sym(q: symbol)
+.decl ses_client_sym(q: symbol) staged
 ses_client_sym(q) :- ses_client_own(_, q).
 ses_client_sym(q) :- ses_module_client(q).
 

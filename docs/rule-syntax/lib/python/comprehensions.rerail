@@ -51,6 +51,8 @@ c4_builtin_here(n, x) :- c4_builtin_ask(n, x), builtin(x), !c4_shadow(n, x).
 .decl c4_shadow(n: node, x: symbol)
 c4_shadow(n, x) :- c4_builtin_ask(n, x), binding(s, x, site, _), (within(n, s), !kind(s, "class_definition") ;
     scope_node(n, s), kind(s, "class_definition")), (!runs_at_import(n) ; earlier(site, n)).
+.shape within bound n
+.shape binding bound s, x
 c4_shadow(n, x) :- c4_builtin_ask(n, x), docof(n, d), modnode(d, m), star(m).
 .decl c4_only(c: node, a: node)
 c4_only(c, m) :- call_only(c, a), unparen(a, m).

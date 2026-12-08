@@ -27,7 +27,7 @@ FAST001(k, v0) :- fast_route(f, dc), call_kwarg(dc, "response_model", v0), ast_u
 // plain_type(e): e is a name, or a subscript of names, each resolving to a binding made before it (or a
 // builtin), as Ruff's is_identical_types compares them: an undefined `Foo` matches nothing.
 .decl plain_type(e: node)
-plain_type(e) :- (kind(e, "identifier") ; kind(e, "subscript") ; kind(e, "generic_type")),
+plain_type(e) :- kind(e, kk_1), ks_9dc96f_1(kk_1),
     count : { within(n, e), !kind(n, "identifier"), !type_part(n) } = 0, !unresolved(e).
 .decl unresolved(e: node)
 unresolved(e) :- kind(e, "identifier"), !resolved(e).
@@ -46,3 +46,7 @@ flat(e, x) :- plain_type(e), text(e, y), a = @replace_all(@replace_all(y, "#[^\\
     c = @replace_all(b, "\\(([A-Za-z_][A-Za-z0-9_.]*)\\)", "$1"),
     d = @replace_all(c, "\\(([A-Za-z_][A-Za-z0-9_.]*)\\)", "$1"),
     x = @replace_all(@replace_all(d, "\\[([^\\[\\],]*),\\]", "[($1,)]"), ",]", "]").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_9dc96f_1(k: symbol)
+ks_9dc96f_1("identifier"). ks_9dc96f_1("subscript"). ks_9dc96f_1("generic_type").

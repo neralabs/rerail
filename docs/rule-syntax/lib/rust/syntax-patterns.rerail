@@ -29,7 +29,7 @@ bare_pat(p, q) :- (kind(p, "ref_pattern") ; kind(p, "mut_pattern")), child(p, c,
     k != "mutable_specifier", bare_pat(c, q).
 
 .decl rest_pat(p: node, r: node)
-rest_pat(p, r) :- (kind(p, "tuple_pattern") ; kind(p, "tuple_struct_pattern") ; kind(p, "slice_pattern")),
+rest_pat(p, r) :- kind(p, kk_1), ks_15909b_1(kk_1),
     child(p, r, _), kind(r, "remaining_field_pattern").
 
 // A `_` element is `_` written as a whole element: `(_,`, `, _,`, `, _)`. `&_`, `x @ _` and `_ | 0` are other
@@ -56,7 +56,7 @@ unparen(p, q) :- paren_pat(p, r), unparen(r, q).
 
 // Clippy's pattern lints visit these; `for` patterns are not among them.
 .decl top_pattern(p: node)
-top_pattern(p) :- (kind(s, "let_declaration") ; kind(s, "let_condition") ; kind(s, "parameter")),
+top_pattern(p) :- kind(s, kk_2), ks_15909b_2(kk_2),
     field(s, "pattern", p).
 top_pattern(p) :- kind(m, "match_pattern"), child(m, p, 0), !field(m, "condition", p).
 top_pattern(p) :- kind(c, "closure_parameters"), child(c, p, _), !kind(p, "parameter").
@@ -71,14 +71,14 @@ seq_pat(p, o) :- kind(p, "tuple_struct_pattern"), field(p, "type", t), node_to_t
 elem_child(p, c) :- seq_pat(p, _), child(p, c, _), kind(c, k), !comment_kind(k), !field(p, "type", c).
 .decl elem_pos(p: node, s: number)   // an element of p starts at offset s
 elem_pos(p, s) :- elem_child(p, c), node(_, c, _, s, _).
-elem_pos(p, s) :- seq_pat(p, _), (kind(p, "tuple_pattern") ; kind(p, "slice_pattern") ; kind(p, "tuple_struct_pattern")),
+elem_pos(p, s) :- seq_pat(p, _), kind(p, kk_2), ks_15909b_1(kk_2),
     token(p, _, "_", s, _).
 .decl elem_index(p: node, s: number, i: number)
 elem_index(p, s, i) :- elem_pos(p, s), i = count : { elem_pos(p, t), t < s }.
 .decl elem_node(p: node, i: number, c: node)
 elem_node(p, i, c) :- elem_child(p, c), node(_, c, _, s, _), elem_index(p, s, i).
 .decl elem_is_wild(p: node, i: number)
-elem_is_wild(p, i) :- (kind(p, "tuple_pattern") ; kind(p, "slice_pattern") ; kind(p, "tuple_struct_pattern")),
+elem_is_wild(p, i) :- kind(p, kk_2), ks_15909b_1(kk_2),
     token(p, _, "_", s, _), elem_index(p, s, i).
 // The `_` token itself, a span to report at: the token after the opener, or after the separator that follows
 // the element before. The tape keeps the tokens beside a `_` (its separators and brackets) with it.
@@ -93,3 +93,9 @@ elem_key(p, i, k, r) :- elem_node(p, i, c), unparen(c, q), text(q, s), k = @repl
 elem_key(p, i, "_", 0) :- elem_is_wild(p, i).
 .decl elem_count(p: node, n: number)
 elem_count(p, n) :- seq_pat(p, _), n = count : { elem_pos(p, _) }.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_15909b_1(k: symbol)
+ks_15909b_1("tuple_pattern"). ks_15909b_1("tuple_struct_pattern"). ks_15909b_1("slice_pattern").
+.decl ks_15909b_2(k: symbol)
+ks_15909b_2("let_declaration"). ks_15909b_2("let_condition"). ks_15909b_2("parameter").

@@ -46,7 +46,7 @@
 rc_fn_kind(k) :- function_kind(k), k != "method_definition".
 .decl rc_fn(f: node)
 rc_fn(f) :- kind(f, k), rc_fn_kind(k).
-.decl rc_own(n: node, g: node)
+.decl rc_own(n: node, g: node) no_inline
 rc_own(n, g) :- nearest(n, g, function_kind).
 
 // rc_name(f, n): getFunctionName. A declaration's id, or what the function is stored to:

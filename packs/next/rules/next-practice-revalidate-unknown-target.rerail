@@ -53,7 +53,7 @@ UntypedPattern(c, p) :- rut_untyped_pattern(c), rut_arg(c, 0, a), text(a, p), do
 // (dependencies, devDependencies or peerDependencies), not only an import that names next/cache.
 .decl rut_next_doc(d: doc)
 rut_next_doc(d) :- doc(d, p, _), package_for(p, dir), rut_next_pkg(dir).
-.decl rut_next_pkg(dir: symbol)
+.decl rut_next_pkg(dir: symbol) no_inline
 rut_next_pkg(dir) :- package_field(dir, k, _),
     (k = "dependencies/next" ; k = "devDependencies/next" ; k = "peerDependencies/next").
 

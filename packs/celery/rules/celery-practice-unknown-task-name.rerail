@@ -88,7 +88,7 @@ uk_str_sym(v, q) :- unparen(v, u), (kind(u, "identifier") ; kind(u, "attribute")
 .decl uk_const_at(d: doc, q: symbol, n: symbol) staged
 uk_const_at(d, @dot(mq, x), n) :- modnode(d, m), modname(m, mq), asg(m, x, w, _), str(w, n), count : { asg(m, x, _, _) } = 1.
 uk_const_at(d, @dot(cq, x), n) :- class_def(c, cq), docof(c, d), asg(c, x, w, _), str(w, n), count : { asg(c, x, _, _) } = 1.
-.decl uk_const(q: symbol, n: symbol) cross_file staged
+.decl uk_const(q: symbol, n: symbol) no_inline cross_file staged
 uk_const(q, n) :- uk_const_at(_, q, n).
 
 // ---- the names the run uses --------------------------------------------------------------------------------------
@@ -159,7 +159,7 @@ uk_ref_sym(e, q, nq, nk) :- uk_site(e, _, nq, nk), uk_str_sym(e, q).
 // uk_reg(n, how): a task of the run is registered as n, "explicit" (a name= or a class's name attribute) or "implicit"
 // (<module>.<def>, <module>.<Class>). A fact of the whole run (cross_file, names alone), from what each file states
 // of its own tasks: uk_reg_here (a string), uk_reg_sym (a constant, uk_const).
-.decl uk_reg(n: symbol, how: symbol) cross_file staged
+.decl uk_reg(n: symbol, how: symbol) cross_file 
 uk_reg(n, how) :- uk_reg_here(_, n, how, nq, nk), uk_holds(nq, nk).
 uk_reg(n, how) :- uk_reg_sym(_, q, how, nq, nk), uk_holds(nq, nk), uk_const(q, n).
 .decl uk_reg_here(d: doc, n: symbol, how: symbol, nq: symbol, nk: symbol)
@@ -206,7 +206,7 @@ uk_class_named(c) :- uk_class_name_attr(c, _).
 // ---- the names asked about ---------------------------------------------------------------------------------------
 // uk_name(n): a string some site names a task by (a superset: whatever its site needs). uk_unknown(n): no task of
 // the run registers n, the run owns n, and n is none of Celery's own. Facts of the whole run, over names alone.
-.decl uk_name(n: symbol) cross_file staged
+.decl uk_name(n: symbol) cross_file 
 uk_name(n) :- uk_ref_name(_, n).
 uk_name(n) :- uk_ref_const(_, q), uk_const(q, n).
 .decl uk_ref_name(d: doc, n: symbol) staged
@@ -215,21 +215,24 @@ uk_ref_name(d, n) :- uk_ref(e, n, _, _), docof(e, d).
 uk_ref_const(d, q) :- uk_ref_sym(e, q, _, _), docof(e, d).
 .decl uk_unknown(n: symbol) cross_file staged
 uk_unknown(n) :- uk_name(n), !uk_known(n), uk_owned(n), !uk_celery_own(n).
-.decl uk_known(n: symbol) cross_file staged
+.decl uk_reg_implicit_suffix(s: symbol) cross_file
+uk_reg_implicit_suffix(t) :- uk_reg(q, "implicit"), match("^[^.]+\\.(?<t>.+)$", q).
+uk_reg_implicit_suffix(t) :- uk_reg_implicit_suffix(q), match("^[^.]+\\.(?<t>.+)$", q).
+.decl uk_known(n: symbol) cross_file
 uk_known(n) :- uk_name(n), uk_reg(n, _).
-uk_known(n) :- uk_name(n), uk_reg(q, "implicit"), suffix(cat(".", n), q).
+uk_known(n) :- uk_name(n), uk_reg_implicit_suffix(n).
 
 // ---- ownership ---------------------------------------------------------------------------------------------------
 // uk_owned(n): n's module part is exactly a module of the run, or n's first segment is shared by an explicit dotted
 // name. A module that merely ends with n's module part (`app.tasks` for `tasks.x`) does not own it: another service's
 // worker may well have a top-level `tasks` module.
-.decl uk_owned(n: symbol) cross_file staged
+.decl uk_owned(n: symbol) cross_file 
 uk_owned(n) :- uk_name(n), split_dot(n, m, _), m != "", uk_module(_, m).
 uk_owned(n) :- uk_name(n), split_dot(n, m, _), m != "", h = @head(n), uk_reg(x, "explicit"), x != h, @head(x) = h.
 .decl uk_module(d: doc, m: symbol)
 uk_module(d, m) :- doc(d, _, m).
 // uk_celery_own(n): Celery's own tasks (celery/app/builtins.py registers them as `celery.*`).
-.decl uk_celery_own(n: symbol) cross_file staged
+.decl uk_celery_own(n: symbol) cross_file 
 uk_celery_own(n) :- uk_name(n), @head(n) = "celery".
 // uk_moved(n, q): a task whose def is named for n's last segment is registered as q. Each file states its tasks' def
 // names and registered names (uk_task_def).

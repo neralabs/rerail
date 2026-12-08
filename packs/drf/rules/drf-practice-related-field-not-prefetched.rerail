@@ -85,12 +85,12 @@ RelatedFieldNotPrefetched(at, vn, sn, load) :- rnp_load_text(v, sc, load), rnp_w
     split_dot(v, _, vn), split_dot(sc, _, sn).
 
 // rnp_miss(v, sc, r, many): view v's list misses relation r; rnp_lookups joins them per kind as a call's arguments.
-.decl rnp_miss(v: symbol, sc: symbol, r: symbol, many: symbol) cross_file
+.decl rnp_miss(v: symbol, sc: symbol, r: symbol, many: symbol) no_inline cross_file
 rnp_miss(v, sc, r, many) :- rnp_hit(v, sc, _, r, many).
 .decl rnp_lookups(v: symbol, sc: symbol, many: symbol, s: symbol) cross_file
 rnp_lookups(v, sc, many, s) :- rnp_miss(v, sc, _, many),
     s = join q by r sep ", " : { rnp_miss(v, sc, r, many), q = cat("\"", r, "\"") }.
-.decl rnp_misses(v: symbol, sc: symbol, many: symbol) cross_file
+.decl rnp_misses(v: symbol, sc: symbol, many: symbol) no_inline cross_file
 rnp_misses(v, sc, many) :- rnp_miss(v, sc, _, many).
 .decl rnp_load_text(v: symbol, sc: symbol, t: symbol) cross_file staged
 rnp_load_text(v, sc, t) :- rnp_lookups(v, sc, "one", a), rnp_lookups(v, sc, "many", b),
@@ -123,7 +123,7 @@ rnp_fwd_at(c, x, k, many) :- dj_class_field(c, x, k, t), rnp_rel_class(t, many).
 rnp_fwd_at(c, x, k, many) :- rnp_body_call(c, x, k), field(k, "function", fn), sym_of(fn, q), rnp_ext_rel(q, many).
 .decl rnp_fwd_doc(d: doc, cq: symbol, x: symbol, many: symbol)
 rnp_fwd_doc(d, cq, x, many) :- rnp_fwd_at(c, x, _, many), class_def(c, cq), docof(c, d).
-.decl rnp_fwd(cq: symbol, x: symbol, many: symbol) cross_file
+.decl rnp_fwd(cq: symbol, x: symbol, many: symbol) no_inline cross_file
 rnp_fwd(cq, x, many) :- rnp_fwd_doc(_, cq, x, many).
 // rnp_rel(mc, r, many, dir): r is a relation of model mc: a forward field of mc or its bases ("fwd"), or the
 // accessor of another model's relation to mc ("rev").
@@ -138,16 +138,16 @@ rnp_to(k, a) :- rnp_fwd_at(_, _, k, _), call_arg(k, -1, "to", a).
 // string s. Stated in x's file.
 .decl rnp_to_sym_at(d: doc, x: symbol, f: symbol, s: symbol)
 rnp_to_sym_at(d, xq, f, s) :- rnp_fwd_at(x, f, k, _), rnp_to(k, a), unparen(a, u), sym_of(u, s), class_def(x, xq), docof(x, d).
-.decl rnp_to_sym(x: symbol, f: symbol, s: symbol) cross_file
+.decl rnp_to_sym(x: symbol, f: symbol, s: symbol) no_inline cross_file
 rnp_to_sym(x, f, s) :- rnp_to_sym_at(_, x, f, s).
 .decl rnp_to_str_at(d: doc, x: symbol, f: symbol, s: symbol)
 rnp_to_str_at(d, xq, f, s) :- rnp_fwd_at(x, f, k, _), rnp_to(k, a), str(a, s), class_def(x, xq), docof(x, d).
-.decl rnp_to_str(x: symbol, f: symbol, s: symbol) cross_file
+.decl rnp_to_str(x: symbol, f: symbol, s: symbol) no_inline cross_file
 rnp_to_str(x, f, s) :- rnp_to_str_at(_, x, f, s).
 .decl rnp_to_str_name_at(d: doc, x: symbol, f: symbol, n: symbol)
 rnp_to_str_name_at(d, xq, f, n) :- rnp_fwd_at(x, f, k, _), rnp_to(k, a), str(a, s),
     match("[A-Za-z_][A-Za-z0-9_]*\\.(?<n>[A-Za-z_][A-Za-z0-9_]*)", s), class_def(x, xq), docof(x, d).
-.decl rnp_to_str_name(x: symbol, f: symbol, n: symbol) cross_file
+.decl rnp_to_str_name(x: symbol, f: symbol, n: symbol) no_inline cross_file
 rnp_to_str_name(x, f, n) :- rnp_to_str_name_at(_, x, f, n).
 // The names this rule resolves through lib/drf's drf_cls_q beyond lib's own: relation targets and manager classes.
 drf_cls_ask(s) :- rnp_to_sym(_, _, s).
@@ -168,7 +168,7 @@ rnp_rev_at(d, xq, f, r, "many") :- rnp_fwd_at(x, f, k, _), !call_arg(k, -1, "rel
     def_name(x, n), r = cat(@lower(n), "_set"), class_def(x, xq), docof(x, d).
 rnp_rev_at(d, xq, f, r, "one") :- rnp_fwd_at(x, f, k, "one"), !call_arg(k, -1, "related_name", _), rnp_one_to_one(k),
     def_name(x, n), r = @lower(n), class_def(x, xq), docof(x, d).
-.decl rnp_rev(x: symbol, f: symbol, r: symbol, many: symbol) cross_file
+.decl rnp_rev(x: symbol, f: symbol, r: symbol, many: symbol) no_inline cross_file
 rnp_rev(x, f, r, many) :- rnp_rev_at(_, x, f, r, many).
 .decl rnp_one_to_one(k: node)
 rnp_one_to_one(k) :- dj_class_field(_, _, k, "OneToOneField").
@@ -187,30 +187,36 @@ rnp_view(v, sc, mc) :- drf_list_view_q(v), !drf_qtest(v), drf_attr_q(v, "seriali
     drf_cls_q(s, sc), drf_model_serializer_q(sc), drf_meta_model_q(sc, mc),
     !drf_method_q(v, "get_serializer_class", _), !drf_method_q(v, "get_serializer", _),
     !drf_method_q(sc, "to_representation", _).
+.decl rnp_view_v(v: symbol) no_inline cross_file
+rnp_view_v(v) :- rnp_view(v, _, _).
+.decl rnp_view_sc(sc: symbol) no_inline cross_file
+rnp_view_sc(sc) :- rnp_view(_, sc, _).
+.decl rnp_view_mc(mc: symbol) no_inline cross_file
+rnp_view_mc(mc) :- rnp_view(_, _, mc).
 
 // ---- serializer fields that read a relation per row --------------------------------------------------------------
 // rnp_listed(sc, x): serializer sc's Meta.fields names x. rnp_covered(sc, x): its fields are "__all__", or it sets
 // exclude (and no fields), so every forward model field not excluded is in.
 .decl rnp_listed(sc: symbol, x: symbol) cross_file
-rnp_listed(sc, x) :- rnp_view(_, sc, _), drf_opt_str(sc, "fields", x, _).
+rnp_listed(sc, x) :- rnp_view_sc(sc), drf_opt_str(sc, "fields", x, _).
 .decl rnp_has_fields(sc: symbol) cross_file
-rnp_has_fields(sc) :- rnp_view(_, sc, _), drf_opt(sc, "fields", _).
+rnp_has_fields(sc) :- rnp_view_sc(sc), drf_opt(sc, "fields", _).
 .decl rnp_has_exclude(sc: symbol) cross_file
-rnp_has_exclude(sc) :- rnp_view(_, sc, _), drf_opt(sc, "exclude", _).
+rnp_has_exclude(sc) :- rnp_view_sc(sc), drf_opt(sc, "exclude", _).
 .decl rnp_excluded(sc: symbol, x: symbol) cross_file
-rnp_excluded(sc, x) :- rnp_view(_, sc, _), drf_opt_str(sc, "exclude", x, _).
+rnp_excluded(sc, x) :- rnp_view_sc(sc), drf_opt_str(sc, "exclude", x, _).
 .decl rnp_covered(sc: symbol, x: symbol) cross_file
 rnp_covered(sc, x) :- rnp_view(_, sc, mc), drf_fields_all_q(sc), rnp_rel(mc, x, _, "fwd").
 rnp_covered(sc, x) :- rnp_view(_, sc, mc), !rnp_has_fields(sc), rnp_has_exclude(sc), rnp_rel(mc, x, _, "fwd"),
     !rnp_excluded(sc, x).
 .decl rnp_in(sc: symbol, x: symbol) cross_file
 rnp_in(sc, x) :- rnp_listed(sc, x).
-rnp_in(sc, x) :- rnp_view(_, sc, _), drf_fields_all_q(sc), drf_declared_q(sc, x, _).
-rnp_in(sc, x) :- rnp_view(_, sc, _), !rnp_has_fields(sc), rnp_has_exclude(sc), drf_declared_q(sc, x, _).
+rnp_in(sc, x) :- rnp_view_sc(sc), drf_fields_all_q(sc), drf_declared_q(sc, x, _).
+rnp_in(sc, x) :- rnp_view_sc(sc), !rnp_has_fields(sc), rnp_has_exclude(sc), drf_declared_q(sc, x, _).
 // Declared fields, by their declaration's home hd. rnp_path(hd, x, p): field x reads attribute path p of the row: its
 // source, else its name.
 .decl rnp_decl(sc: symbol, x: symbol, hd: symbol) cross_file
-rnp_decl(sc, x, hd) :- rnp_view(_, sc, _), drf_declared_q(sc, x, o), hd = @dot(o, x), rnp_in(sc, x),
+rnp_decl(sc, x, hd) :- rnp_view_sc(sc), drf_declared_q(sc, x, o), hd = @dot(o, x), rnp_in(sc, x),
     !rnp_kw_true(hd, "write_only"), !rnp_silent_kind(hd), !rnp_custom_get(hd).
 .decl rnp_kw_true(hd: symbol, key: symbol) cross_file
 rnp_kw_true(hd, key) :- drf_kw_q(hd, key, hk), drf_hkind(hk, "true").
@@ -226,13 +232,13 @@ rnp_custom_get(hd) :- drf_hcall(hd, f), drf_cls_q(f, c),
 .decl rnp_path(hd: symbol, x: symbol, p: symbol) cross_file
 rnp_path(hd, x, p) :- rnp_decl(_, x, hd), drf_kw_q(hd, "source", hk), drf_hstr(hk, p).
 rnp_path(hd, x, x) :- rnp_decl(_, x, hd), !rnp_has_source(hd).
-.decl rnp_has_source(hd: symbol) cross_file
+.decl rnp_has_source(hd: symbol) no_inline cross_file
 rnp_has_source(hd) :- drf_kw_q(hd, "source", _).
 // rnp_pk_only(hd): the field reads the key of a one-row relation, not the related row.
 .decl rnp_pk_only(hd: symbol) cross_file
 rnp_pk_only(hd) :- drf_decl_kind_q(hd, "PrimaryKeyRelatedField").
 rnp_pk_only(hd) :- drf_decl_kind_q(hd, "HyperlinkedRelatedField"), !rnp_lookup_field(hd).
-.decl rnp_lookup_field(hd: symbol) cross_file
+.decl rnp_lookup_field(hd: symbol) no_inline cross_file
 rnp_lookup_field(hd) :- drf_kw_q(hd, "lookup_field", _).
 // rnp_reads(sc, x, r, many): serializer sc's field x reads relation r of each row.
 .decl rnp_reads(sc: symbol, x: symbol, r: symbol, many: symbol) cross_file
@@ -243,14 +249,14 @@ rnp_reads(sc, x, r, many) :- rnp_view(_, sc, mc), rnp_decl(sc, x, hd), rnp_path(
 // Fields ModelSerializer builds: a many relation named in fields (or a forward one covered by "__all__"/exclude), and
 // with depth >= 1 any relation.
 .decl rnp_auto(sc: symbol, x: symbol) cross_file
-rnp_auto(sc, x) :- rnp_view(_, sc, _), (rnp_listed(sc, x) ; rnp_covered(sc, x)), !rnp_declared(sc, x),
+rnp_auto(sc, x) :- rnp_view_sc(sc), (rnp_listed(sc, x) ; rnp_covered(sc, x)), !rnp_declared(sc, x),
     !rnp_write_only_kw(sc, x).
 .decl rnp_declared(sc: symbol, x: symbol) cross_file
-rnp_declared(sc, x) :- rnp_view(_, sc, _), drf_declared_q(sc, x, _).
+rnp_declared(sc, x) :- rnp_view_sc(sc), drf_declared_q(sc, x, _).
 .decl rnp_write_only_kw(sc: symbol, x: symbol) cross_file
-rnp_write_only_kw(sc, x) :- rnp_view(_, sc, _), drf_extra_kw_q(sc, x, "write_only", _).
+rnp_write_only_kw(sc, x) :- rnp_view_sc(sc), drf_extra_kw_q(sc, x, "write_only", _).
 .decl rnp_deep(sc: symbol) cross_file
-rnp_deep(sc) :- rnp_view(_, sc, _), drf_opt(sc, "depth", h), drf_hint(h, t), t != "0".
+rnp_deep(sc) :- rnp_view_sc(sc), drf_opt(sc, "depth", h), drf_hint(h, t), t != "0".
 rnp_reads(sc, x, x, "many") :- rnp_view(_, sc, mc), rnp_auto(sc, x), rnp_rel(mc, x, "many", _).
 rnp_reads(sc, x, x, many) :- rnp_view(_, sc, mc), rnp_deep(sc), rnp_auto(sc, x), rnp_rel(mc, x, many, "fwd").
 
@@ -259,13 +265,13 @@ rnp_reads(sc, x, x, many) :- rnp_view(_, sc, mc), rnp_deep(sc), rnp_auto(sc, x),
 // its own file (rnp_hscope and the facts below, keyed by the scope's symbol); the view picks its scopes by symbol.
 // rnp_qfn(v, fq): a get_queryset() view v runs: its own, else a run base's; and the bases' when one calls super().
 .decl rnp_qfn(v: symbol, fq: symbol) cross_file
-rnp_qfn(v, fq) :- rnp_view(v, _, _), drf_method_q(v, "get_queryset", fq).
+rnp_qfn(v, fq) :- rnp_view_v(v), drf_method_q(v, "get_queryset", fq).
 rnp_qfn(v, gq) :- rnp_qfn(v, fq), rnp_super_calls(fq, "get_queryset"), drf_anc(v, b),
     drf_qmethod(b, "get_queryset", gq).
 // rnp_super_calls(fq, m): def fq calls `super().m(...)`.
 .decl rnp_super_calls_at(d: doc, fq: symbol, m: symbol)
 rnp_super_calls_at(d, fq, m) :- rnp_super_call(c, m), within(c, f), kind(f, "function_definition"), qualname(f, fq), docof(f, d).
-.decl rnp_super_calls(fq: symbol, m: symbol) cross_file
+.decl rnp_super_calls(fq: symbol, m: symbol) no_inline cross_file
 rnp_super_calls(fq, m) :- rnp_super_calls_at(_, fq, m).
 // rnp_super_call(c, m): c is `super().m(...)`.
 .decl rnp_super_call(c: node, m: symbol)
@@ -278,7 +284,7 @@ rnp_self_call(c, m) :- kind(c, "call"), field(c, "function", fn), attr_of(fn, o,
 // rnp_scope(v, s): a scope view v's queryset is read in: a get_queryset() it runs, or its queryset attribute.
 .decl rnp_scope(v: symbol, s: symbol) cross_file
 rnp_scope(v, fq) :- rnp_qfn(v, fq).
-rnp_scope(v, h) :- rnp_view(v, _, _), drf_view_q(v), drf_attr_q(v, "queryset", h).
+rnp_scope(v, h) :- rnp_view_v(v), drf_view_q(v), drf_attr_q(v, "queryset", h).
 // rnp_hscope(s, h): node h is scope s: a get_queryset() def, or a class-body queryset attribute's value.
 .decl rnp_hscope(s: symbol, h: node)
 rnp_hscope(s, f) :- kind(f, "function_definition"), def_name(f, "get_queryset"), qualname(f, s).
@@ -315,21 +321,21 @@ rnp_root(x, q) :- rnp_ex(x, _), unparen(x, u), attr_of(u, o, "objects"), !rnp_se
 // (rnp_s_root), one from `self.model.objects` (rnp_s_self_model), a `.filter(k=...)` along a chain (rnp_s_filter_kw).
 .decl rnp_s_unseen_at(d: doc, s: symbol)
 rnp_s_unseen_at(d, s) :- rnp_hscope(s, h), rnp_ex(x, h), !rnp_seen(x, h), docof(h, d).
-.decl rnp_s_unseen(s: symbol) cross_file
+.decl rnp_s_unseen(s: symbol) no_inline cross_file
 rnp_s_unseen(s) :- rnp_s_unseen_at(_, s).
 .decl rnp_s_root_at(d: doc, s: symbol, q: symbol)
 rnp_s_root_at(d, s, q) :- rnp_hscope(s, h), rnp_ex(x, h), rnp_root(x, q), docof(h, d).
-.decl rnp_s_root(s: symbol, q: symbol) cross_file
+.decl rnp_s_root(s: symbol, q: symbol) no_inline cross_file
 rnp_s_root(s, q) :- rnp_s_root_at(_, s, q).
 drf_cls_ask(q) :- rnp_s_root(_, q).
 .decl rnp_s_self_model_at(d: doc, s: symbol)
 rnp_s_self_model_at(d, s) :- rnp_hscope(s, h), rnp_ex(x, h), unparen(x, u), rnp_self_model(u), docof(h, d).
-.decl rnp_s_self_model(s: symbol) cross_file
+.decl rnp_s_self_model(s: symbol) no_inline cross_file
 rnp_s_self_model(s) :- rnp_s_self_model_at(_, s).
 .decl rnp_s_filter_kw_at(d: doc, s: symbol, k: symbol)
 rnp_s_filter_kw_at(d, s, k) :- rnp_hscope(s, h), rnp_ex(x, h), unparen(x, u), kind(u, "call"), field(u, "function", fn),
     attr_of(fn, _, "filter"), call_arg(u, -1, k, _), docof(h, d).
-.decl rnp_s_filter_kw(s: symbol, k: symbol) cross_file
+.decl rnp_s_filter_kw(s: symbol, k: symbol) no_inline cross_file
 rnp_s_filter_kw(s, k) :- rnp_s_filter_kw_at(_, s, k).
 // rnp_model_attr(v, mc): view v's (inherited) `model = ...` names mc, the model `self.model` reads.
 .decl rnp_model_attr(v: symbol, mc: symbol) cross_file
@@ -340,19 +346,19 @@ rnp_hidden(v, mc) :- rnp_view(v, _, mc), rnp_scope(v, s), rnp_s_unseen(s).
 rnp_hidden(v, mc) :- rnp_view(v, _, mc), rnp_scope(v, s), rnp_s_root(s, q), !drf_cls_q(q, mc).
 rnp_hidden(v, mc) :- rnp_view(v, _, mc), rnp_scope(v, s), rnp_s_self_model(s), !rnp_model_attr(v, mc).
 rnp_hidden(v, mc) :- rnp_view(v, _, mc), rnp_custom_manager(mc).
-.decl rnp_has_qs(v: symbol) cross_file
+.decl rnp_has_qs(v: symbol) no_inline cross_file
 rnp_has_qs(v) :- rnp_scope(v, _).
 // rnp_custom_manager(mc): mc (or a model base) sets `objects` to a manager class of the run, directly or through
 // `.from_queryset(...)`, that overrides get_queryset itself or through a run base.
 .decl rnp_custom_manager(mc: symbol) cross_file
-rnp_custom_manager(mc) :- rnp_view(_, _, mc), rnp_model_class(mc, c), rnp_mgr_sym(c, s), drf_cls_q(s, m),
+rnp_custom_manager(mc) :- rnp_view_mc(mc), rnp_model_class(mc, c), rnp_mgr_sym(c, s), drf_cls_q(s, m),
     rnp_gq_class(m).
 // rnp_mgr_sym(c, s): class c's body sets `objects` to a call of s, or of `S.from_queryset(...)` with S naming s.
 .decl rnp_mgr_sym_at(d: doc, c: symbol, s: symbol)
 rnp_mgr_sym_at(d, cq, s) :- rnp_body_call(c, "objects", k), field(k, "function", fn), sym_of(fn, s), class_def(c, cq), docof(c, d).
 rnp_mgr_sym_at(d, cq, s) :- rnp_body_call(c, "objects", k), field(k, "function", fn), kind(fn, "call"),
     field(fn, "function", g), attr_of(g, o, "from_queryset"), sym_of(o, s), class_def(c, cq), docof(c, d).
-.decl rnp_mgr_sym(c: symbol, s: symbol) cross_file
+.decl rnp_mgr_sym(c: symbol, s: symbol) no_inline cross_file
 rnp_mgr_sym(c, s) :- rnp_mgr_sym_at(_, c, s).
 // rnp_gq_class(m): manager or queryset class m of the run overrides get_queryset, itself or through a run base.
 .decl rnp_gq_class(m: symbol) cross_file
@@ -361,13 +367,13 @@ rnp_gq_class(m) :- drf_anc(m, b), drf_qmethod(b, "get_queryset", _).
 
 // rnp_loaded(v, r, many): a select_related/prefetch_related call in view v's class body, or a run base view's, loads r.
 .decl rnp_view_class(v: symbol, c: symbol) cross_file
-rnp_view_class(v, v) :- rnp_view(v, _, _).
-rnp_view_class(v, b) :- rnp_view(v, _, _), drf_anc(v, b).
+rnp_view_class(v, v) :- rnp_view_v(v).
+rnp_view_class(v, b) :- rnp_view_v(v), drf_anc(v, b).
 // rnp_qload(c, s): a load call within class c's body loads s; rnp_qopaque(c): one has an argument the rule cannot
 // read. Stated in c's file.
 .decl rnp_qload_at(d: doc, c: symbol, s: symbol)
 rnp_qload_at(d, cq, s) :- drf_related_load(k, s), within(k, c), kind(c, "class_definition"), class_def(c, cq), docof(c, d).
-.decl rnp_qload(c: symbol, s: symbol) cross_file
+.decl rnp_qload(c: symbol, s: symbol) no_inline cross_file
 rnp_qload(c, s) :- rnp_qload_at(_, c, s).
 .decl rnp_load(v: symbol, s: symbol) cross_file
 rnp_load(v, s) :- rnp_view_class(v, c), rnp_qload(c, s).
@@ -390,7 +396,7 @@ rnp_opaque_call(k) :- rnp_load_call(k), field(k, "arguments", al), child(al, sp,
     child(sp, x, 0), !kind(x, "identifier").
 .decl rnp_qopaque_at(d: doc, c: symbol)
 rnp_qopaque_at(d, cq) :- rnp_opaque_call(k), within(k, c), kind(c, "class_definition"), class_def(c, cq), docof(c, d).
-.decl rnp_qopaque(c: symbol) cross_file
+.decl rnp_qopaque(c: symbol) no_inline cross_file
 rnp_qopaque(c) :- rnp_qopaque_at(_, c).
 .decl rnp_opaque(v: symbol) cross_file
 rnp_opaque(v) :- rnp_view_class(v, c), rnp_qopaque(c).
@@ -399,7 +405,7 @@ rnp_opaque(v) :- rnp_view_class(v, c), rnp_qopaque(c).
 // rnp_list_fn(v, fq): a list() of the run view v runs: its own, else a run base's; and the bases' when one calls
 // super().list().
 .decl rnp_list_fn(v: symbol, fq: symbol) cross_file
-rnp_list_fn(v, fq) :- rnp_view(v, _, _), drf_method_q(v, "list", fq).
+rnp_list_fn(v, fq) :- rnp_view_v(v), drf_method_q(v, "list", fq).
 rnp_list_fn(v, gq) :- rnp_list_fn(v, fq), rnp_super_calls(fq, "list"), drf_anc(v, b), drf_qmethod(b, "list", gq).
 // rnp_list_ser(fq): list() fq serialises with the view's serializer: it calls `self.get_serializer(...)` or
 // `super().list(...)`.
@@ -408,7 +414,7 @@ rnp_list_ser_at(d, fq) :- rnp_self_call(c, "get_serializer"), within(c, f), kind
     def_name(f, "list"), qualname(f, fq), docof(f, d).
 rnp_list_ser_at(d, fq) :- rnp_super_call(c, "list"), within(c, f), kind(f, "function_definition"), def_name(f, "list"),
     qualname(f, fq), docof(f, d).
-.decl rnp_list_ser(fq: symbol) cross_file
+.decl rnp_list_ser(fq: symbol) no_inline cross_file
 rnp_list_ser(fq) :- rnp_list_ser_at(_, fq).
 // rnp_list_other(v): a list() view v runs serialises with something else.
 .decl rnp_list_other(v: symbol) cross_file
@@ -421,16 +427,16 @@ rnp_pro_fn("django.db.models.prefetch_related_objects"). rnp_pro_fn("django.db.m
 rnp_list_hook("list"). rnp_list_hook("paginate_queryset"). rnp_list_hook("get_queryset").
 rnp_list_hook("filter_queryset").
 .decl rnp_hook_fn(v: symbol, fq: symbol) cross_file
-rnp_hook_fn(v, fq) :- rnp_view(v, _, _), rnp_list_hook(x), drf_method_q(v, x, fq).
+rnp_hook_fn(v, fq) :- rnp_view_v(v), rnp_list_hook(x), drf_method_q(v, x, fq).
 rnp_hook_fn(v, fq) :- rnp_list_fn(v, fq).
 rnp_hook_fn(v, fq) :- rnp_qfn(v, fq).
-rnp_hook_fn(v, gq) :- rnp_view(v, _, _), rnp_list_hook(x), drf_method_q(v, x, fq), rnp_super_calls(fq, x),
+rnp_hook_fn(v, gq) :- rnp_view_v(v), rnp_list_hook(x), drf_method_q(v, x, fq), rnp_super_calls(fq, x),
     drf_anc(v, b), drf_qmethod(b, x, gq).
 // rnp_pro_in(fq): def fq calls prefetch_related_objects().
 .decl rnp_pro_in_at(d: doc, fq: symbol)
 rnp_pro_in_at(d, fq) :- kind(c, "call"), within(c, f), kind(f, "function_definition"), field(c, "function", fn),
     sym_of(fn, q), rnp_pro_fn(q), qualname(f, fq), docof(f, d).
-.decl rnp_pro_in(fq: symbol) cross_file
+.decl rnp_pro_in(fq: symbol) no_inline cross_file
 rnp_pro_in(fq) :- rnp_pro_in_at(_, fq).
 .decl rnp_pro(v: symbol) cross_file
 rnp_pro(v) :- rnp_hook_fn(v, fq), rnp_pro_in(fq).
@@ -442,13 +448,13 @@ rnp_unique_decl_at(d, cq, f) :- rnp_body_call(c, f, k), field(k, "function", fn)
     suffix("OneToOneField", t), class_def(c, cq), docof(c, d).
 rnp_unique_decl_at(d, cq, f) :- rnp_body_call(c, f, k), (drf_kw_true(k, "unique") ; drf_kw_true(k, "primary_key")),
     class_def(c, cq), docof(c, d).
-.decl rnp_unique_decl(c: symbol, f: symbol) cross_file
+.decl rnp_unique_decl(c: symbol, f: symbol) no_inline cross_file
 rnp_unique_decl(c, f) :- rnp_unique_decl_at(_, c, f).
 .decl rnp_unique_field(mc: symbol, f: symbol) cross_file
-rnp_unique_field(mc, f) :- rnp_view(_, _, mc), rnp_model_class(mc, c), rnp_unique_decl(c, f).
+rnp_unique_field(mc, f) :- rnp_view_mc(mc), rnp_model_class(mc, c), rnp_unique_decl(c, f).
 .decl rnp_unique_kw(mc: symbol, k: symbol) cross_file
-rnp_unique_kw(mc, "pk") :- rnp_view(_, _, mc).
-rnp_unique_kw(mc, "id") :- rnp_view(_, _, mc).
+rnp_unique_kw(mc, "pk") :- rnp_view_mc(mc).
+rnp_unique_kw(mc, "id") :- rnp_view_mc(mc).
 rnp_unique_kw(mc, f) :- rnp_unique_field(mc, f).
 rnp_unique_kw(mc, k) :- rnp_unique_field(mc, f), k = cat(f, "_id").
 rnp_unique_kw(mc, k) :- rnp_unique_field(mc, f), k = cat(f, "__pk").
@@ -469,7 +475,7 @@ rnp_hit(v, sc, x, r, many) :- rnp_view(v, sc, mc), rnp_reads(sc, x, r, many), rn
     !rnp_left(v), !rnp_loaded(v, r, many).
 // rnp_where(v, sc, key): own get_queryset ("gq|v"), else own queryset ("qs|v"), else own serializer_class ("sc|v"),
 // else the class name ("name|v") unless a run base view listing with the same serializer is itself a hit.
-.decl rnp_own_gq(v: symbol) cross_file
+.decl rnp_own_gq(v: symbol) no_inline cross_file
 rnp_own_gq(v) :- drf_qmethod(v, "get_queryset", _).
 .decl rnp_own(v: symbol) cross_file
 rnp_own(v) :- rnp_own_gq(v).

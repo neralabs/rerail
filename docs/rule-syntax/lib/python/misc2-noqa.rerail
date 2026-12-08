@@ -55,6 +55,5 @@ own_line_comment(c) :- kind(c, "comment"), docof(c, d), node_line_number(c, l), 
 // Ruff (blanket_type_ignore.rs): at each `#`, whitespace, `type` or `pyright`, a colon right away, whitespace,
 // `ignore`; then nothing, or another comment, is a blanket, reported from that `#`. `ignore[...]` names codes (an
 // empty `[]` too). A `#`-to-`#` segment of the comment that is exactly the marker is such a `#`.
-.decl type_ignore_blanket(c: node, D: span)
-type_ignore_blanket(c, D) :- kind(c, "comment"), match_all("(?<D>#[^#]*)", c), text(D, s),
-    match("#\\s*(?:type|pyright):\\s*ignore\\s*", s).
+.decl type_ignore_blanket(c: node, D: place)
+type_ignore_blanket(c, D) :- kind(c, "comment"), match_all("(?<D>#[^#]*)", c), match("#\\s*(?:type|pyright):\\s*ignore\\s*", D).

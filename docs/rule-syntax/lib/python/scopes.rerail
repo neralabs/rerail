@@ -58,7 +58,7 @@ first_for(c, fc) :- comp_scope(k), kind(c, k), child(c, fc, i), kind(fc, "for_in
     count : { child(c, g, j), kind(g, "for_in_clause"), j < i } = 0.
 
 // modnode(d, m): m is the root "module" node of document d.
-.decl modnode(d: doc, m: node)
+.decl modnode(d: doc, m: node) no_inline
 modnode(d, m) :- node(d, m, "module", _, _).
 // modname(m, q): module node m has the dotted module name q (e.g. "pkg.sub.mod"), from the document facts.
 .decl modname(m: node, q: symbol)
@@ -79,8 +79,7 @@ kwpat_key(n) :- kind(k, "keyword_pattern"), child(k, n, 0).
 // `case os.sep`: an attribute of the first name, not a name read.
 .decl pat_tail(n: node)
 pat_tail(n) :- kind(d, "dotted_name"), child(d, n, i), i > 0, child(p, d, _),
-    (kind(p, "case_pattern") ; kind(p, "class_pattern") ; kind(p, "dict_pattern") ; kind(p, "keyword_pattern") ;
-     kind(p, "union_pattern")).
+    kind(p, kk_1), ks_47d746_1(kk_1).
 // rdefn(s, x, f): `def x(...)` or `class x:` statement f sits directly in scope s, so it binds x there.
 // e.g. in `def outer(): def inner(): ...`, rdefn(outer, "inner", <inner's def>).
 .decl rdefn(s: node, x: symbol, f: node)
@@ -300,6 +299,8 @@ tp_decl(d, x) :- tp_decl_cand(_, d), kind(d, "constrained_type"), child(d, ty, 0
 // tp_ref(n, x): n names type parameter x inside the definition that declares it.
 .decl tp_ref(n: node, x: symbol)
 tp_ref(n, x) :- tp_doc(d), docof(n, d), nameref(n, x), tp_name(o, x), docof(o, d), within(n, o).
+.shape within bound n
+.shape tp_name bound o, x
 // tp_doc(d): a document that declares type parameters (PEP 695); only its names are tested against them. Joined on x
 // alone, every name read met each parameter of its spelling in the batch, to be dropped by `within`.
 .decl tp_doc(d: doc)
@@ -507,15 +508,15 @@ glob_site(s, n, g) :- kind(g, "global_statement"), child(g, n, _), kind(n, "iden
 del_site(s, n, st) :- kind(st, "delete_statement"), del_unbinds(st, n), !del_conditional(st), nearest(st, s, scope).
 .decl del_unbinds(st: node, n: node)
 del_unbinds(st, n) :- kind(st, "delete_statement"), child(st, n, _), kind(n, "identifier").
-del_unbinds(st, n) :- kind(st, "delete_statement"), child(st, l, _), (kind(l, "expression_list") ; kind(l, "parenthesized_expression") ; kind(l, "tuple") ; kind(l, "list")),
+del_unbinds(st, n) :- kind(st, "delete_statement"), child(st, l, _), kind(l, kk_2), ks_47d746_2(kk_2),
     child(l, n, _), kind(n, "identifier").
 // del_conditional(st): main's `conditional_delete`: an `if`, `while` or `match` around st at any depth, an `except`
 // clause in st's own function or class body, or the `else` of a `for`, `while` or `try` around it.
 .decl del_conditional(st: node)
 del_conditional(st) :- kind(st, "delete_statement"), within(st, a),
-    (kind(a, "if_statement") ; kind(a, "while_statement") ; kind(a, "match_statement")).
+    kind(a, kk_3), ks_47d746_3(kk_3).
 del_conditional(st) :- kind(st, "delete_statement"), within(st, a), kind(a, "else_clause"), child(p, a, _),
-    (kind(p, "for_statement") ; kind(p, "while_statement") ; kind(p, "try_statement")).
+    kind(p, kk_4), ks_47d746_4(kk_4).
 del_conditional(st) :- kind(st, "delete_statement"), within(st, a), (kind(a, "except_clause") ; kind(a, "except_group_clause")),
     count : { within(st, f), within(f, a), (kind(f, "function_definition") ; kind(f, "class_definition")) } = 0.
 bind_name(n, g) :- glob_site(_, n, g).
@@ -556,7 +557,7 @@ bind_only(i) :- kind(t, "type_alias_statement"), field(t, "left", l), within(i, 
 .decl tp_alias_read(i: node)
 tp_alias_read(i) :- kind(t, "type_alias_statement"), field(t, "left", l), child(l, g, 0), kind(g, "generic_type"),
     child(g, tp, _), kind(tp, "type_parameter"), within(i, tp), kind(i, "identifier"), !tp_site(t, i).
-bind_only(n) :- (kind(i, "import_statement") ; kind(i, "import_from_statement") ; kind(i, "future_import_statement")),
+bind_only(n) :- kind(i, kk_5), ks_47d746_5(kk_5),
     within(n, i), kind(n, "identifier").
 bind_only(n) :- (kind(g, "global_statement") ; kind(g, "nonlocal_statement")), child(g, n, _), kind(n, "identifier").
 .decl aug_target(t: node)
@@ -743,3 +744,15 @@ builtin("UnicodeTranslateError"). builtin("UnicodeWarning"). builtin("WindowsErr
 builtin("None"). builtin("True"). builtin("copyright"). builtin("credits"). builtin("exit"). builtin("license").
 builtin("quit"). builtin("__build_class__"). builtin("__loader__"). builtin("__package__").
 builtin("__annotations__"). builtin("__builtins__"). builtin("__cached__").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_47d746_1(k: symbol)
+ks_47d746_1("case_pattern"). ks_47d746_1("class_pattern"). ks_47d746_1("dict_pattern"). ks_47d746_1("keyword_pattern"). ks_47d746_1("union_pattern").
+.decl ks_47d746_2(k: symbol)
+ks_47d746_2("expression_list"). ks_47d746_2("parenthesized_expression"). ks_47d746_2("tuple"). ks_47d746_2("list").
+.decl ks_47d746_3(k: symbol)
+ks_47d746_3("if_statement"). ks_47d746_3("while_statement"). ks_47d746_3("match_statement").
+.decl ks_47d746_4(k: symbol)
+ks_47d746_4("for_statement"). ks_47d746_4("while_statement"). ks_47d746_4("try_statement").
+.decl ks_47d746_5(k: symbol)
+ks_47d746_5("import_statement"). ks_47d746_5("import_from_statement"). ks_47d746_5("future_import_statement").

@@ -39,7 +39,7 @@ layout_at(q) :- kind(c, "call_expression"), field(c, "arguments", q), kind(q, "t
 // with d and v (9.39 knows only gimsuy).
 no_unexpected_multiline(t, "Move the / onto the line of the numerator, or add a semicolon if the previous line ends a statement.") :-
     kind(b, "binary_expression"), op(b, "/"), field(b, "left", e), deparen(e, n), kind(n, "binary_expression"),
-    op(n, "/"), field(b, "right", r), structural_before(r, ""), text(r, g), match("(?s)[dgimsuvy]+\\b.*", g),
+    op(n, "/"), field(b, "right", r), structural_before(r, ""), match("(?s)[dgimsuvy]+\\b.*", r),
     field(n, "left", x), after_line(x, l), !node_end_line_number(x, l), div_op(x, t).
 layout_at(x) :- kind(n, "binary_expression"), op(n, "/"), field(n, "left", x).
 // div_op(x, t): the operator after left operand x.

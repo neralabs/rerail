@@ -128,14 +128,18 @@ assignee(e) :- estree_parent(e, a), (kind(a, "assignment_expression") ; kind(a, 
 assignee(e) :- estree_parent(e, u), kind(u, "unary_expression"), op(u, "delete").
 assignee(e) :- estree_parent(e, u), kind(u, "update_expression").
 assignee(e) :- estree_parent(e, a), (kind(a, "array_pattern") ; kind(a, "rest_pattern")).
-assignee(e) :- estree_parent(e, w), (kind(w, "non_null_expression") ; kind(w, "as_expression") ;
-    kind(w, "satisfies_expression") ; kind(w, "type_assertion")), assignee(w).
+assignee(e) :- estree_parent(e, w), kind(w, kk_1), ks_a3c9f6_1(kk_1), assignee(w).
 
 // The plugin's rewrites (a readonly field, a getter) are suggestions only, so no fix is offered.
 
 // ---- tests: the review's counterexamples (typescript-eslint 8.74.0) -------------------------------------------
 
 // A key with no static value pairs with no setter, whatever its text.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_a3c9f6_1(k: symbol)
+ks_a3c9f6_1("non_null_expression"). ks_a3c9f6_1("as_expression"). ks_a3c9f6_1("satisfies_expression"). ks_a3c9f6_1("type_assertion").
+
 .test a_computed_key_without_a_value_pairs_with_nothing exactly
     .fixture "f2.ts" ```
         export function f(k: string) {

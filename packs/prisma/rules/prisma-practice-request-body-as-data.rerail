@@ -68,7 +68,7 @@ rbd_model(d, @lower(m)) :- doc(d, p, _), suffix(".prisma", p), document_source(d
 rbd_write(c, m, op, k, s, w) :- rbd_shape(c, m, op, k, r), pcg_client(r, s, w).
 .decl rbd_shape(c: node, m: symbol, op: symbol, k: symbol, r: node)
 rbd_shape(c, m, op, k, r) :- called(c, f), static_prop(f, o, op), rbd_write_key(op, k), static_prop(o, r, m).
-.decl pcg_ask(r: node)
+.decl pcg_ask(r: node) no_inline
 pcg_ask(r) :- rbd_shape(_, _, _, _, r).
 // ---- the Prisma client gate (the same block in each rule of the pack that matches `<r>.<model>.<op>(…)`) ----------
 // pcg_client(r, s, w): receiver r (pcg_ask) is a Prisma client where pcg_holds(p, s, w) holds for r's file at path p.
@@ -141,8 +141,7 @@ pcg_prisma_site(s) :- kind(t, "call_expression"), callee(t, m), static_prop(m, _
 pcg_other_site(s) :- kind(t, "call_expression"), callee(t, m), static_prop(m, _, "transaction"), call_arg(t, a, 0),
     deparen(a, f), (kind(f, "arrow_function") ; kind(f, "function_expression")),
     (field(f, "parameter", s) ; field(f, "parameters", ps), within(s, ps)).
-pcg_other_site(s) :- pcg_site_value(s, v), text(v, t),
-    match("(?s)\\s*(?:await\\s+)?(?:drizzle|knex|Knex)\\s*\\(.*|.*\\bnew\\s+(?:Kysely|Sequelize|DataSource|MikroORM)\\b.*", t).
+pcg_other_site(s) :- pcg_site_value(s, v), match("(?s)\\s*(?:await\\s+)?(?:drizzle|knex|Knex)\\s*\\(.*|.*\\bnew\\s+(?:Kysely|Sequelize|DataSource|MikroORM)\\b.*", v).
 pcg_other_site(s) :- pcg_site_type(s, t), !contains("Prisma", t),
     match("(?s).*\\b(?:\\w+Database|Kysely|Knex|DataSource|EntityManager|Repository|Sequelize|MikroORM)\\b.*", t).
 // pcg_site_type(s, t): the annotation text of a parameter, variable or class field at s.

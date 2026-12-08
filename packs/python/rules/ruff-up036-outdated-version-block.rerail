@@ -55,7 +55,7 @@ ordering("<"). ordering("<="). ordering(">"). ordering(">=").
 part(v, i, to_number(x)) :- kind(v, "tuple"), child(v, e, i), unparen(e, e1), kind(e1, "integer"), value(e1, x),
     match("[0-9]+", x).
 .decl int_tuple(v: node, k: number)
-int_tuple(v, k) :- kind(v, "tuple"), k = count : { child(v, e, _), !kind(e, "comment") }, k = count : { part(v, _, _) },
+int_tuple(v, k) :- kind(v, "tuple"), k = count : { child(v, e, _), !kind(e, "comment") }, k_2 = count : { part(v, _, _) }, k = k_2,
     k > 0.
 .decl invalid(v: node)
 invalid(v) :- int_tuple(v, _), part(v, 0, n), n > 255.

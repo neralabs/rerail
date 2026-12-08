@@ -22,7 +22,7 @@ prefer_template(t) :- concat_top(t), concat_leaf(t, s), string_like(s), concat_l
 
 // concat_top(t): a `+` whose ESTree parent is not a `+`.  concat_leaf(t, x): x is an operand in t's chain that is
 // not itself a `+`:   a + ("b" + c)   has leaves a, "b" and c.
-.decl concat(n: node)
+.decl concat(n: node) no_inline
 concat(n) :- binop(n, "+", _, _).
 .decl concat_top(t: node)
 concat_top(t) :- concat(t), !concat_parent(t).

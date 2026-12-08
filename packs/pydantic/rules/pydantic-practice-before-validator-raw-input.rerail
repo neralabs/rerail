@@ -147,6 +147,10 @@ bvr_deco(f, dl, "before") :- bvr_fn(f, _, "raw"), pd_validator(f, _, api, _), (a
 // bvr_ref(f, x, r): identifier r reads f's parameter x (in f or a lambda or comprehension inside it).
 .decl bvr_ref(f: node, x: symbol, r: node)
 bvr_ref(f, x, r) :- bvr_fn(f, x, _), kind(r, "identifier"), text(r, x), within(r, f), look(r, x, f).
+.shape within bound r
+.shape look bound f, x
+.shape within bound r
+.shape bvr_fn bound f, x
 
 // bvr_use(f, x, u, what, exc): node u uses r, a read of x, as one type: what the message calls it, and the
 // exception other input raises.
@@ -274,7 +278,7 @@ bvr_fnv_reached(vk) :- pd_fnv_attached(vk, _, c), bvr_reach_cls(c).
 // A model parsed from anything else (an ORM row, another model's dump, the project's settings, a parameter whose
 // origin the function does not show) is not exposed by that call. Evidence a route's raw parameter gives counts when
 // the route's object is a router (bvr_ev_q's o).
-.decl bvr_exposed(c: symbol) cross_file staged
+.decl bvr_exposed(c: symbol) cross_file 
 bvr_exposed(c) :- bvr_ev_q(_, c, "").
 bvr_exposed(c) :- bvr_ev_q(_, c, o), pd_router_obj(o).
 bvr_exposed(c) :- bvr_ev_adapter_q(_, g, ""), bvr_adapter_q(_, g, c).
@@ -283,7 +287,7 @@ bvr_exposed(c) :- bvr_exposed(p), bvr_field_ref_q(_, p, c).
 bvr_exposed(c) :- bvr_exposed(p), pd_ancestor(p, b), bvr_field_ref_q(_, b, c).
 // bvr_ev_q(d, c, o): this file, outside test code, validates model c from foreign data (o "") or from a raw parameter
 // of a def decorated as a route of module-level object o (when o is a router).
-.decl bvr_ev_q(d: doc, c: symbol, o: symbol) staged
+.decl bvr_ev_q(d: doc, c: symbol, o: symbol) 
 bvr_ev_q(d, c, o) :- pd_route_via(f, o), docof(f, d), !pd_test_doc(d), sig_param(f, p, _, _, _, t, _), !bvr_built_param(p),
     pd_class_ref(n, c), (n = t ; within(n, t)).
 bvr_ev_q(d, c, "") :- bvr_parse_call(k, c, m), docof(k, d), !pd_test_doc(d), bvr_raw_text(m).

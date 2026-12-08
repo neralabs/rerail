@@ -37,7 +37,7 @@ sub_key(s, i, k) :- key_check(_, _, _, s, _), child(s, k, j), j > 0, !kind(k, "c
 .decl tuple_key(s: node)
 tuple_key(s) :- sub_key(s, 1, _).
 tuple_key(s) :- sub_key(s, _, k), kind(k, "list_splat").
-tuple_key(s) :- sub_key(s, _, _), text(s, t), match("(?s).*,\\s*(#[^\\n]*\\s*)*\\]", t).
+tuple_key(s) :- sub_key(s, _, _), match("(?s).*,\\s*(#[^\\n]*\\s*)*\\]", s).
 .decl tup_item(u: node, i: number, e: node)
 tup_item(u, i, e) :- key_check(_, k1, _, s, _), tuple_key(s), unparen(k1, u), kind(u, "tuple"), child(u, e, j),
     !kind(e, "comment"), i = count : { child(u, c, j0), j0 < j, !kind(c, "comment") }.

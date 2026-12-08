@@ -54,8 +54,7 @@ member_named(k, x, m) :- create_class(k), child(k, m, _), kind(m, "shorthand_pro
 // an abstract method are MethodDefinitions too (TSAbstractMethodDefinition), with the same key.
 //   { componentDidMount() {} }   class A { componentDidMount = () => {} }   pair key `componentDidMount: …`
 .decl method_key(m: node, x: symbol)
-method_key(m, x) :- (kind(m, "method_definition") ; kind(m, "field_definition") ; kind(m, "public_field_definition") ;
-    kind(m, "method_signature") ; kind(m, "abstract_method_signature")),
+method_key(m, x) :- kind(m, kk_1), ks_9b1739_1(kk_1),
     (field(m, "name", n) ; field(m, "property", n)), estree_name(n, x).
 method_key(m, x) :- (kind(m, "pair") ; kind(m, "pair_pattern")), field(m, "key", n), estree_name(n, x).
 // estree_name(n, x): ESTree's `.name` of key or property node n.
@@ -220,3 +219,7 @@ comp_fn(f) :- fn_component(f, _).
 .decl parent_component(n: node, c: node)
 parent_component(n, k) :- comp_owner(n, k).
 parent_component(n, c) :- !comp_owner(n, _), nearest(n, f, comp_fn), fn_component(f, c), node(_, n, _, _, _).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_9b1739_1(k: symbol)
+ks_9b1739_1("method_definition"). ks_9b1739_1("field_definition"). ks_9b1739_1("public_field_definition"). ks_9b1739_1("method_signature"). ks_9b1739_1("abstract_method_signature").

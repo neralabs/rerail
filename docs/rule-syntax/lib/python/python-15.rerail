@@ -46,7 +46,7 @@
 
 // ---- the lookup --------------------------------------------------------------------------------------------------
 .decl lookup_name(x: symbol) extensible
-.decl lookup_ask(n: node, x: symbol) extensible
+.decl lookup_ask(n: node, x: symbol) no_inline extensible
 .decl lookup_builtin(n: node, x: symbol)
 lookup_builtin(n, x) :- lookup_ask(n, x), builtin(x), !lookup_seen(n, x).
 .decl lookup_seen(n: node, x: symbol)
@@ -94,6 +94,8 @@ lookup_open(q, p) :- lookup_chain(_, _, s), lookup_host(s, h), lookup_run(h, q),
 .decl lookup_done(n: node, s: node)
 lookup_done(n, s) :- lookup_chain(n, x, s), lookup_chain(n, x, f), (kind(f, "function_definition") ; kind(f, "lambda")),
     within(f, s).
+.shape within bound f
+.shape lookup_chain bound s, x
 lookup_done(n, s) :- lookup_chain(n, _, s), typedef_node(n).
 
 // lookup_bind(s, x, site, how): a binding of x in scope s, where it is written (no `global` moves it).

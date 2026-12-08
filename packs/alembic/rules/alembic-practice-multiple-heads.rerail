@@ -63,7 +63,7 @@ mh_valued(e) :- mh_value(e, _).
 // mh_rev(d, r): revision file d (outside test code) has id r.
 .decl mh_rev(d: doc, r: symbol) staged
 mh_rev(d, r) :- al_migration_doc(d), !al_test_doc(d), al_top_assign(d, "revision", v), mh_value(v, r).
-.decl mh_dir(d: doc, p: symbol) staged
+.decl mh_dir(d: doc, p: symbol) 
 mh_dir(d, p) :- mh_rev(d, _), doc(d, f, _), p = @replace_all(cat("/", f), "/[^/]*$", "").
 // mh_down_elem(d, e): e names a parent of revision d: its down_revision, or each element of a tuple or list. None
 // (a base) names none.
@@ -73,61 +73,61 @@ mh_down_value(d, u) :- mh_rev(d, _), al_top_assign(d, "down_revision", v), unpar
 mh_down_elem(d, u) :- mh_down_value(d, u), !kind(u, "tuple"), !kind(u, "list"), !kind(u, "none").
 mh_down_elem(d, e) :- mh_down_value(d, u), (kind(u, "tuple") ; kind(u, "list")), child(u, e, _), !kind(e, "comment").
 // mh_down(d, r): revision d names the parent id r.
-.decl mh_down(d: doc, r: symbol) staged
+.decl mh_down(d: doc, r: symbol) staged 
 mh_down(d, r) :- mh_down_elem(d, e), mh_value(e, r).
 // The graph spans the revision files of the run on purpose: each file states its own id, directory and parent ids
 // (mh_rev, mh_dir, mh_down), and the cross_file relations below join them by revision id string and directory path.
 // They hold documents, ids and paths: no node, no position.
 // mh_known(r): some revision of the run has id r. mh_dir_has(p, r): directory p holds a revision with id r.
-.decl mh_known(r: symbol) cross_file staged
+.decl mh_known(r: symbol) no_inline cross_file 
 mh_known(r) :- mh_rev(_, r).
-.decl mh_dir_has(p: symbol, r: symbol) cross_file staged
+.decl mh_dir_has(p: symbol, r: symbol) cross_file 
 mh_dir_has(p, r) :- mh_rev(d, r), mh_dir(d, p).
 // mh_parent(n, m): n's parent m, in n's directory first, else anywhere in the run.
-.decl mh_parent(n: doc, m: doc) cross_file staged
+.decl mh_parent(n: doc, m: doc) cross_file 
 mh_parent(n, m) :- mh_dir(n, p), mh_down(n, r), mh_rev(m, r), mh_dir(m, p), m != n.
 mh_parent(n, m) :- mh_dir(n, p), mh_down(n, r), !mh_dir_has(p, r), mh_rev(m, r), m != n.
 // mh_unknown(d): a parent of d is unknown: an element that is no readable value (mh_unread, in d's own file), or an
 // id no revision of the run has.
-.decl mh_unknown(d: doc) cross_file staged
+.decl mh_unknown(d: doc) cross_file 
 mh_unknown(d) :- mh_unread(d).
 mh_unknown(d) :- mh_down(d, r), !mh_known(r).
-.decl mh_unread(d: doc) staged
+.decl mh_unread(d: doc) 
 mh_unread(d) :- mh_down_elem(d, e), !mh_valued(e).
 // mh_up(n, m): m is n or an ancestor of n.
-.decl mh_up(n: doc, m: doc) cross_file staged
+.decl mh_up(n: doc, m: doc) cross_file 
 mh_up(n, n) :- mh_rev(n, _).
 mh_up(n, m) :- mh_up(n, k), mh_parent(k, m).
-.decl mh_has_child(m: doc) cross_file staged
+.decl mh_has_child(m: doc) no_inline cross_file 
 mh_has_child(m) :- mh_parent(_, m).
-.decl mh_head(h: doc) cross_file staged
+.decl mh_head(h: doc) cross_file 
 mh_head(h) :- mh_rev(h, _), !mh_has_child(h).
 // mh_pair(h, o): two heads with different ids of one history: they share an ancestor, or they sit in one version
 // directory (a second base).
-.decl mh_pair(h: doc, o: doc) cross_file staged
+.decl mh_pair(h: doc, o: doc) cross_file 
 mh_pair(h, o) :- mh_head(h), mh_head(o), h != o, mh_rev(h, r), mh_rev(o, s), r != s, mh_up(h, a), mh_up(o, a).
 mh_pair(h, o) :- mh_head(h), mh_head(o), h != o, mh_rev(h, r), mh_rev(o, s), r != s, mh_dir(h, p), mh_dir(o, p).
 // mh_line(h, o, x): x is on h's own line: h or an ancestor of h that is not o or an ancestor of o.
-.decl mh_line(h: doc, o: doc, x: doc) cross_file staged
+.decl mh_line(h: doc, o: doc, x: doc) cross_file 
 mh_line(h, o, x) :- mh_pair(h, o), mh_up(h, x), !mh_up(o, x).
 // mh_marked(h, o): h's line sets branch_labels: an intentional branch. depends_on is no mark: it joins no heads.
-.decl mh_marked(h: doc, o: doc) cross_file staged
+.decl mh_marked(h: doc, o: doc) cross_file 
 mh_marked(h, o) :- mh_line(h, o, x), al_branch_labeled(x).
 // mh_doubt(h, o): h's line holds a revision whose parent is unknown, so its real place in the history is too.
-.decl mh_doubt(h: doc, o: doc) cross_file staged
+.decl mh_doubt(h: doc, o: doc) cross_file 
 mh_doubt(h, o) :- mh_line(h, o, x), mh_unknown(x).
 // mh_movable(n): revision n has at most one parent id (a base, a string, a tuple or list of one), so it can be rebased.
-.decl mh_movable(n: doc) staged
+.decl mh_movable(n: doc) 
 mh_movable(n) :- mh_rev(n, _), count : { mh_down(n, _) } <= 1.
 // mh_line_root(h, o, x): x is a first revision of h's line: a movable revision whose parent lies on o's ancestry, or a
 // base. Pointing x at o makes o an ancestor of h. A line made only of merges (two branches that each ran `alembic merge
 // heads` on the same heads) has none.
-.decl mh_line_root(h: doc, o: doc, x: symbol) cross_file staged
+.decl mh_line_root(h: doc, o: doc, x: symbol) cross_file 
 mh_line_root(h, o, x) :- mh_line(h, o, n), mh_movable(n), mh_parent(n, p), mh_up(o, p), mh_rev(n, x).
 mh_line_root(h, o, x) :- mh_line(h, o, n), mh_movable(n), !mh_has_parent(n), mh_rev(n, x).
-.decl mh_has_parent(n: doc) cross_file staged
+.decl mh_has_parent(n: doc) no_inline cross_file 
 mh_has_parent(n) :- mh_parent(n, _).
-.decl mh_has_root(h: doc, o: doc) cross_file staged
+.decl mh_has_root(h: doc, o: doc) no_inline cross_file 
 mh_has_root(h, o) :- mh_line_root(h, o, _).
 // mh_down_assign(d, a): the module-level `down_revision = ...` assignment of revision d.
 .decl mh_down_assign(d: doc, a: node)
@@ -135,7 +135,7 @@ mh_down_assign(d, a) :- kind(a, "assignment"), field(a, "left", l), kind(l, "ide
     nearest(a, m, scope), kind(m, "module"), docof(a, d), mh_rev(d, _).
 
 // mh_conflict(h, o): heads h and o of one history, neither line an intentional branch, both lines fully known.
-.decl mh_conflict(h: doc, o: doc) cross_file staged
+.decl mh_conflict(h: doc, o: doc) cross_file 
 mh_conflict(h, o) :- mh_pair(h, o), !mh_marked(h, o), !mh_marked(o, h), !mh_doubt(h, o), !mh_doubt(o, h).
 .decl mh_report(h: doc, s: symbol, x: symbol) cross_file staged
 mh_report(h, s, x) :- mh_conflict(h, o), mh_line_root(h, o, x), mh_rev(o, s).

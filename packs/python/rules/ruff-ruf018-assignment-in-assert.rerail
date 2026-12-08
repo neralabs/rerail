@@ -42,15 +42,18 @@ ev(s, x, b, e, "yes") :- binding(s, x, b, "except"), node(_, b, _, _, e).
 ev(s, x, n, e, "yes") :- del_site(s, n, _), text(n, x), node(_, n, _, _, e).
 // prev(b, p): p is the binding b shadows.
 .decl prev(b: node, p: node)
-prev(b, p) :- ev(s, x, b, eb, _), ev(s, x, p, ep, _), ep < eb, count : { ev(s, x, _, eq, _), eq > ep, eq < eb } = 0.
+prev(b, p) :- ev(s, x, b, eb, _), ep = max eq : { ev(s, x, _, eq, _), eq < eb }, ev(s, x, p, ep, _).
+// next_ev(s, x, ep, en): the offset en of the earliest binding of x in s after ep.
+.decl next_ev(s: node, x: symbol, ep: number, en: number)
+next_ev(s, x, ep, en) :- ev(s, x, _, ep, _), en = min eq : { ev(s, x, _, eq, _), eq > ep }.
 // carry(t, p): t holds p's references.
 .decl carry(t: node, p: node)
 carry(t, t) :- assert_walrus(_, t, _).
 carry(t, p) :- carry(t, b), prev(b, p), ev(_, _, p, _, "no").
 // ref(p, n): n reads binding p, in source order: after it and before the next binding, not in a deferred body.
 .decl ref(p: node, n: node)
-ref(p, n) :- carry(_, p), ev(s, x, p, ep, _), read(s, x, n, sn), sn > ep, !deferred(n, s),
-    count : { ev(s, x, _, eq, _), eq > ep, eq < sn } = 0.
+ref(p, n) :- carry(_, p), ev(s, x, p, ep, _), read(s, x, n, sn), sn > ep, !deferred(n, s), !next_ev(s, x, ep, _).
+ref(p, n) :- carry(_, p), ev(s, x, p, ep, _), next_ev(s, x, ep, en), read(s, x, n, sn), sn > ep, sn <= en, !deferred(n, s).
 .decl read(s: node, x: symbol, n: node, sn: number)
 read(s, x, n, sn) :- load_ref(n, x), look(n, x, s), node(_, n, _, sn, _).
 read(s, x, n, sn) :- del_unbinds(_, n), text(n, x), look(n, x, s), node(_, n, _, sn, _).

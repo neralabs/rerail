@@ -10,8 +10,7 @@
 //   .input facts(IO=file, filename="/etc/passwd")        absolute
 //   .input facts(IO=file, filename="../other/x.csv")     climbs out
 .violation outside_input(at: node) code "RR101" "input file outside the repository"
-outside_input(p) :- node(_, p, "io_relation", _, _), field(p, "parameters", t), text(t, s),
-    match(".*filename=\"(/|\\.\\./).*", s).
+outside_input(p) :- node(_, p, "io_relation", _, _), field(p, "parameters", t), match(".*filename=\"(/|\\.\\./).*", t).
 
 .test example_caught_is_reported
     .fixture "packs/example/rules/bad-input.rerail" ```

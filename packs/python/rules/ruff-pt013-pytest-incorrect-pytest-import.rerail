@@ -26,4 +26,4 @@ PT013(i, "Replace this with `import pytest` and refer to each member as `pytest.
 // stand around its dots (`pytest . mark`). (A glob "pytest{,.*}" would say it, but its empty alternative never
 // matches today.)
 .decl pytest_module(d: node)
-pytest_module(d) :- kind(d, "dotted_name"), text(d, m), match("pytest([\\s\\\\]*\\.[\\s\\S]*)?", m).
+pytest_module(d) :- kind(d, "dotted_name"), match("pytest([\\s\\\\]*\\.[\\s\\S]*)?", d).

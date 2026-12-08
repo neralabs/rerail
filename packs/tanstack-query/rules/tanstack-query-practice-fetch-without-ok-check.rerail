@@ -140,7 +140,7 @@ fwoc_dk1(p, h, cat(r, ".", x), m) :- fwoc_dk0(p, h, r, b), kind(b, "object"), fw
 fwoc_dk2(p, h, cat(r, ".", x), m) :- fwoc_dk1(p, h, r, b), kind(b, "object"), fwoc_member(b, x, m).
 .decl fwoc_dk3(p: symbol, h: symbol, r: symbol, n: node)
 fwoc_dk3(p, h, cat(r, ".", x), m) :- fwoc_dk2(p, h, r, b), kind(b, "object"), fwoc_member(b, x, m).
-.decl fwoc_def_key(e: symbol, n: node)
+.decl fwoc_def_key(e: symbol, n: node) no_inline
 fwoc_def_key(cat(p, "#", h, r), n) :- fwoc_dk(p, h, r, n).
 .decl fwoc_key_def(d: doc, p: symbol, h: symbol, r: symbol)
 fwoc_key_def(d, p, h, r) :- fwoc_dk(p, h, r, n), docof(n, d).
@@ -251,7 +251,7 @@ fwoc_cite_row(e, cat(p, "|", s, "|", xr), p, s, xr) :- fwoc_opt_first(_, p, s, x
 fwoc_cite_later(e, w) :- fwoc_cite_row(e, w, _, _, _), fwoc_cite_row(e, w2, _, _, _), w2 < w.
 .decl fwoc_cite(e: symbol, p: symbol, k: symbol, op: node_path) cross_file
 fwoc_cite(e, p, k, op) :- fwoc_cite_row(e, w, p, s, xr), !fwoc_cite_later(e, w), fwoc_opt_first(_, p, s, xr, k, op).
-.decl fwoc_kreached(e: symbol) cross_file
+.decl fwoc_kreached(e: symbol) no_inline cross_file
 fwoc_kreached(e) :- fwoc_cite_row(e, _, _, _, _).
 
 // ---- the fetch, in its file ----------------------------------------------------------------------------------------

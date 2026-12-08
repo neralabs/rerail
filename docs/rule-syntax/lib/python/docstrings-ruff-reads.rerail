@@ -21,5 +21,5 @@
 
 .decl ruff_doc(s: node)
 ruff_doc(s) :- doc_of(o, s), !tuple_pseudodoc(o), docof(s, d), !unparsed_doc(d).
-.decl unparsed_doc(d: number)  // document d holds a tree-sitter ERROR node
+.decl unparsed_doc(d: doc)  // document d holds a tree-sitter ERROR node
 unparsed_doc(d) :- kind(n, "ERROR"), docof(n, d).

@@ -144,7 +144,7 @@ literal(e, "float", v) :- kind(e, "float"), value(e, v), !imaginary(e).
 literal(e, "complex", t) :- imaginary(e), text(e, t).
 literal(e, "ellipsis", "...") :- kind(e, "ellipsis").
 .decl imaginary(e: node)  // `1024j`: tree-sitter calls it an integer or a float
-imaginary(e) :- (kind(e, "integer") ; kind(e, "float")), text(e, t), match(".*[jJ]", t).
+imaginary(e) :- (kind(e, "integer") ; kind(e, "float")), match(".*[jJ]", e).
 literal(e, t, v) :- kind(e, "string"), string_kind(e, t), value(e, v).
 literal(e, t, v) :- kind(e, "concatenated_string"), child(e, s0, 0), string_kind(s0, t),
     !mixed(e), v = join s by i sep "" : { child(e, p, i), kind(p, "string"), value(p, s) }.

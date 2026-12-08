@@ -37,7 +37,7 @@ length_of(m, o) :- kind(m, "subscript_expression"), field(m, "index", i), named(
 // `a?.b.length`, `a?.b!.length`, `f?.().length`. Parentheses close a chain: `(a?.b).length` and `f(a?.b).length`
 // are plain members. With tsx/ts-a's in_chain's clauses (the last three), as when the two shared its name.
 .decl pfo_in_chain(e: node)
-pfo_in_chain(e) :- (kind(e, "member_expression") ; kind(e, "subscript_expression") ; kind(e, "call_expression")),
+pfo_in_chain(e) :- kind(e, kk_1), ks_9e2a51_1(kk_1),
     child(e, q, _), kind(q, "optional_chain").
 pfo_in_chain(e) :- (kind(e, "member_expression") ; kind(e, "subscript_expression")), field(e, "object", o),
     pfo_in_chain(o).
@@ -83,8 +83,7 @@ place(o) :- place(m), lifted(m, u), estree_parent(u, p), kind(p, "pair"), field(
     child(o, p, _), kind(o, "object").
 .decl lifted(m: node, u: node)
 lifted(m, m) :- place(m).
-lifted(m, u) :- lifted(m, w), child(u, w, _), (kind(u, "parenthesized_expression") ; kind(u, "non_null_expression") ;
-    kind(u, "as_expression") ; kind(u, "satisfies_expression") ; kind(u, "type_assertion")).
+lifted(m, u) :- lifted(m, w), child(u, w, _), kind(u, kk_2), ks_9e2a51_2(kk_2).
 .decl written_by(p: node, u: node)
 written_by(p, u) :- (kind(p, "assignment_expression") ; kind(p, "augmented_assignment_expression")), field(p, "left", l),
     deparen(l, u).
@@ -95,6 +94,13 @@ written_by(p, u) :- kind(p, "pair"), field(p, "value", v), deparen(v, u), child(
 
 // Tests (decision 0130). The review of batch typescript-04 found each of these; typescript-eslint 8.70 reports
 // at the loops named here and nowhere else.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_9e2a51_1(k: symbol)
+ks_9e2a51_1("member_expression"). ks_9e2a51_1("subscript_expression"). ks_9e2a51_1("call_expression").
+.decl ks_9e2a51_2(k: symbol)
+ks_9e2a51_2("parenthesized_expression"). ks_9e2a51_2("non_null_expression"). ks_9e2a51_2("as_expression"). ks_9e2a51_2("satisfies_expression"). ks_9e2a51_2("type_assertion").
+
 .test a_computed_length_counts exactly
     .fixture "p1.ts" ```
         declare const a: number[];

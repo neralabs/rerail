@@ -52,8 +52,7 @@ part(x, "namespace") :- decl(x, _, _), clause(x, c), kind(c, "namespace_export")
 part(x, "default") :- decl(x, _, _), clause(x, c), kind(c, "import_clause"), child(c, i, _), kind(i, "identifier").
 part(x, "all") :- kind(x, "export_statement"), decl(x, _, _), op(x, "*").
 .decl clause(x: node, c: node)  // what x imports or exports: import_clause, export_clause, namespace_export
-clause(x, c) :- decl(x, _, _), child(x, c, _), (kind(c, "import_clause") ; kind(c, "export_clause") ;
-    kind(c, "namespace_export")).
+clause(x, c) :- decl(x, _, _), child(x, c, _), kind(c, kk_1), ks_399561_1(kk_1).
 .decl typed(x: node)  // import type …, export type …
 typed(x) :- decl(x, _, _), op(x, "type").
 
@@ -69,3 +68,7 @@ types_apart(x, p) :- typed(x), typed(p), shape(x, s), shape(p, t), (s = "default
 apart("all", "named"). apart("all", "namespace"). apart("all", "default").
 apart("named", "all"). apart("namespace", "all"). apart("default", "all").
 apart("namespace", "named"). apart("named", "namespace").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_399561_1(k: symbol)
+ks_399561_1("import_clause"). ks_399561_1("export_clause"). ks_399561_1("namespace_export").

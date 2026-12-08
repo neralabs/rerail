@@ -16,7 +16,7 @@
 
 .decl native_test_item(n: node)
 native_test_item(n) :- kind(a, "attribute_item"), match("#\\[cfg\\((?:test|all\\(test\\b[^\\]]*)\\)\\]", a),
-    attached(a, n), (kind(n, "mod_item") ; kind(n, "function_item") ; kind(n, "impl_item")).
+    attached(a, n), kind(n, kk_1), ks_d113c5_1(kk_1).
 .decl in_native_test(n: node)
 in_native_test(n) :- native_test_item(t), within(n, t).
 
@@ -25,3 +25,7 @@ native_label(n) :- kind(n, "string_literal"), glob("\"{python,typescript,tsx,jav
 
 .decl family_owned(d: doc)
 family_owned(d) :- doc(d, p, _), match("(?s:.*)(?:^|/)(?:(?:python|ecma|php|blade|vue|rust|sql)(?:\\.rs$|/)|(?:python|php|rust)_[a-z_]+(?:\\.rs$|/)|phpdoc(?:\\.rs$|/)|arguments_sql\\.rs$|suppress/(?:biome|clippy|eslint|noqa|nosec|oxlint|phpcs|phpstan|psalm|sqlfluff)\\.rs$|literal/(?:annotation|brace|percent|offsets|semantic|printf|scanf|eslint_directive)\\.rs$|embed/[a-z_]+\\.rs$|code_rule_dsl/(?:import_target/|npm_ignore/|module_graph(?:\\.rs$|/)|package_manifest\\.rs$|module_path\\.rs$|identifier(?:\\.rs$|/)))(?s:.*)", p).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_d113c5_1(k: symbol)
+ks_d113c5_1("mod_item"). ks_d113c5_1("function_item"). ks_d113c5_1("impl_item").

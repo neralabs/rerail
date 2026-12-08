@@ -81,13 +81,12 @@ up34_cut(x, l * 10000000 + c) :- up34_flat(x, p), p != x, kind(p, "yield"), node
 // element always (`(1,)`), a pattern `(a,)` when its text ends so.
 up34_cut(x, l * 10000000 + c) :- up34_owner(x, u), kind(x, "tuple"), node_to_end_position(u, e),
     node_line_number(e, l), node_start_column(e, c).
-up34_cut(x, l * 10000000 + c) :- up34_owner(x, u), kind(x, "tuple_pattern"), text(x, t),
-    match("[\\s\\S]*,\\s*(#[^\\n]*\\s*)*\\)", t), node_to_end_position(u, e),
+up34_cut(x, l * 10000000 + c) :- up34_owner(x, u), kind(x, "tuple_pattern"), match("[\\s\\S]*,\\s*(#[^\\n]*\\s*)*\\)", x), node_to_end_position(u, e),
     node_line_number(e, l), node_start_column(e, c).
 
 // The scan's passes. up34_reads(v, w): the attempt at the `(` before v reads the `(` before w: x's own, one in x
 // before what stops the scan, or the token after x's `)` when that is a `(`.
-.decl up34_opener(w: node)
+.decl up34_opener(w: node) no_inline
 up34_opener(w) :- up34_attempt(w, _, _).
 .decl up34_reads(v: node, w: node)
 up34_reads(v, w) :- up34_attempt(v, _, w), up34_opener(w).

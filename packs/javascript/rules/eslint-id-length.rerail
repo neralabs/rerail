@@ -28,7 +28,7 @@ id_length(n, cat("Identifier name ", p, "'", x, "' is too long (> ", to_string(k
 min_len(to_number(m)) :- option("min", m).
 min_len(2) :- !option("min", _).
 // graphemes(x, k): x has k graphemes. An escape id_value does not decode (`\u8888`) is one character.
-.decl graphemes(x: symbol, k: number)
+.decl graphemes(x: symbol, k: number) no_inline
 graphemes(x, strlen(@replace_all(@replace_all(x, "\\\\u\\{[0-9a-fA-F]+\\}|\\\\u[0-9a-fA-F]{4}", "_"),
     "[\\p{M}\\x{200C}\\x{200D}]", ""))) :- named(_, x, _).
 
@@ -49,8 +49,7 @@ excepted(x) :- candidate(_, x, _), option_item("exceptionPatterns", _, p), match
 // checked(n): the identifiers ESLint checks, by their ESTree parent. Declarations: always.
 .decl checked(n: node)
 checked(n) :- kind(d, "variable_declarator"), field(d, "name", n), kind(n, "identifier").
-checked(n) :- (kind(f, "function_declaration") ; kind(f, "function_expression") ; kind(f, "generator_function") ;
-    kind(f, "generator_function_declaration") ; kind(f, "class_declaration") ; kind(f, "abstract_class_declaration")),
+checked(n) :- kind(f, kk_1), ks_e57281_1(kk_1),
     field(f, "name", n).
 checked(n) :- kind(h, "class_heritage"), child(h, n, 0), kind(n, "identifier"), child(c, h, _),
     kind(c, "class_declaration").                                              // class A extends B: B too
@@ -90,7 +89,7 @@ prop_name(n) :- kind(m, "method_definition"), child(o, m, _), kind(o, "object"),
 prop_name(n) :- kind(p, "pair_pattern"), field(p, "value", v), kind(v, "identifier"), field(p, "key", n), same_text(n, v).
 prop_name(n) :- kind(n, "shorthand_property_identifier_pattern"), child(o, n, _), kind(o, "object_pattern").
 prop_name(n) :- assigned_member(m), field(m, f, n), (f = "object" ; f = "property"),
-    (kind(n, "identifier") ; kind(n, "property_identifier") ; kind(n, "private_property_identifier")).
+    kind(n, kk_2), ks_e57281_2(kk_2).
 // attr_key(k): a key of import attributes, which are not names:  import(m, { with: { type: "json" } }),
 // import x from "m" with { type: "json" }.
 .decl attr_key(k: node)
@@ -125,9 +124,7 @@ param_property(p) :- child(p, m, _), (kind(m, "accessibility_modifier") ; kind(m
 param_property(p) :- (kind(p, "required_parameter") ; kind(p, "optional_parameter")), op(p, "readonly").
 own_param(n) :- kind(f, "arrow_function"), field(f, "parameter", n), kind(n, "identifier").
 .decl body_params(ps: node)  // the parameter list of a function ESTree gives a body
-body_params(ps) :- field(f, "parameters", ps), (kind(f, "function_declaration") ; kind(f, "function_expression") ;
-    kind(f, "generator_function") ; kind(f, "generator_function_declaration") ; kind(f, "arrow_function") ;
-    kind(f, "method_definition")).
+body_params(ps) :- field(f, "parameters", ps), kind(f, kk_3), ks_e57281_3(kk_3).
 .decl member_key(k: node, n: node)  // a class member's key: `m`, `#m`, or the identifier in `[m]`
 member_key(k, k) :- (kind(k, "property_identifier") ; kind(k, "private_property_identifier") ; kind(k, "identifier")).
 member_key(k, n) :- kind(k, "computed_property_name"), child(k, n, 0), kind(n, "identifier").
@@ -136,3 +133,11 @@ same_text(a, b) :- id_name(a, x), id_name(b, x), a != b, child(p, a, _), child(p
 .decl same_name(m: node, n: node)  // import { a as a }: the imported and local names are the same
 same_name(m, n) :- kind(i, "import_specifier"), field(i, "name", m), field(i, "alias", n), id_name(n, x),
     (id_name(m, x) ; str(m, x)).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_e57281_1(k: symbol)
+ks_e57281_1("function_declaration"). ks_e57281_1("function_expression"). ks_e57281_1("generator_function"). ks_e57281_1("generator_function_declaration"). ks_e57281_1("class_declaration"). ks_e57281_1("abstract_class_declaration").
+.decl ks_e57281_2(k: symbol)
+ks_e57281_2("identifier"). ks_e57281_2("property_identifier"). ks_e57281_2("private_property_identifier").
+.decl ks_e57281_3(k: symbol)
+ks_e57281_3("function_declaration"). ks_e57281_3("function_expression"). ks_e57281_3("generator_function"). ks_e57281_3("generator_function_declaration"). ks_e57281_3("arrow_function"). ks_e57281_3("method_definition").

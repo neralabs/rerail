@@ -49,7 +49,7 @@ unsafe(f) :- kind(c, "call_expression"), !field(c, "optional_chain", _), field(c
     kind(f, "parenthesized_expression").
 unsafe(f) :- kind(n, "new_expression"), field(n, "constructor", f).
 unsafe(t) :- kind(c, "call_expression"), field(c, "arguments", a), kind(a, "template_string"), field(c, "function", t).
-unsafe(r) :- (kind(a, "assignment_expression") ; kind(a, "assignment_pattern") ; kind(a, "variable_declarator")),
+unsafe(r) :- kind(a, kk_1), ks_bb87fc_1(kk_1),
     (field(a, "left", l) ; field(a, "name", l)), (kind(l, "object_pattern") ; kind(l, "array_pattern")),
     (field(a, "right", r) ; field(a, "value", r)).
 unsafe(r) :- kind(s, "for_in_statement"), op(s, "of"), field(s, "right", r).
@@ -66,6 +66,11 @@ arithmetic(x) :- kind(b, "binary_expression"), op(b, o), (o = "+" ; o = "-" ; o 
 arithmetic(x) :- kind(u, "unary_expression"), (op(u, "+") ; op(u, "-")), field(u, "argument", x).
 arithmetic(r) :- kind(a, "augmented_assignment_expression"), op(a, o),
     (o = "+=" ; o = "-=" ; o = "*=" ; o = "/=" ; o = "%=" ; o = "**="), field(a, "right", r).
+
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_bb87fc_1(k: symbol)
+ks_bb87fc_1("assignment_expression"). ks_bb87fc_1("assignment_pattern"). ks_bb87fc_1("variable_declarator").
 
 .test a_jsx_spread_attribute_is_safe exactly
     .fixture "a.jsx" ```

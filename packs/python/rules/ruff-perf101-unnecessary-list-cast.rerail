@@ -20,10 +20,10 @@
     suppress ruff "PERF101"
     fix safe drop_cast "Remove the `list()` call"
 PERF101(it, "Loop over the list, tuple or set directly instead of copying it with `list(...)`; the copy changes nothing here.") :-
-    perf_for(_, _, it), list_cast(it, a), (kind(a, "tuple") ; kind(a, "list") ; kind(a, "set")).
+    perf_for(_, _, it), list_cast(it, a), kind(a, kk_1), ks_4a9de1_1(kk_1).
 PERF101(it, cat("Loop over `", x, "` directly instead of `list(", x, ")`. Keep the copy if the loop body changes `", x, "` in a way the rule cannot see, such as through a helper call.")) :-
     perf_for(f, _, it), list_cast(it, a), kind(a, "identifier"), text(a, x), perf_latest_site(a, site),
-    perf_site_value(site, v), (kind(v, "tuple") ; kind(v, "list") ; kind(v, "set") ; kind(v, "expression_list")),
+    perf_site_value(site, v), kind(v, kk_2), ks_4a9de1_2(kk_2),
     !mutated(f, x).
 drop_cast(it, _) :- list_cast(it, a), !has(it, _, "comment") => replace(it, `$a`).
 
@@ -49,7 +49,7 @@ mutated(f, x) :- scope_node(f, s), kind(s, "function_definition"), has(s, n, "no
     has(n, name, "identifier"), text(name, x).
 .decl collection_rebind(site: node)
 collection_rebind(site) :- perf_site_value(site, v),
-    (kind(v, "tuple") ; kind(v, "list") ; kind(v, "set") ; kind(v, "expression_list")).
+    kind(v, kk_2), ks_4a9de1_2(kk_2).
 .decl del_target(d: node, t: node)
 del_target(d, t) :- kind(d, "delete_statement"), child(d, e, _), !kind(e, "expression_list"), unparen(e, t).
 del_target(d, t) :- kind(d, "delete_statement"), child(d, l, _), kind(l, "expression_list"), child(l, e, _),
@@ -57,3 +57,9 @@ del_target(d, t) :- kind(d, "delete_statement"), child(d, l, _), kind(l, "expres
 .decl mutator(m: symbol)
 mutator("append"). mutator("insert"). mutator("extend"). mutator("remove"). mutator("pop"). mutator("clear").
 mutator("reverse"). mutator("sort").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_4a9de1_1(k: symbol)
+ks_4a9de1_1("tuple"). ks_4a9de1_1("list"). ks_4a9de1_1("set").
+.decl ks_4a9de1_2(k: symbol)
+ks_4a9de1_2("tuple"). ks_4a9de1_2("list"). ks_4a9de1_2("set"). ks_4a9de1_2("expression_list").

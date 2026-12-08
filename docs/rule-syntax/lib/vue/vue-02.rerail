@@ -62,6 +62,8 @@ vv_read(r, n) :- vv_site(r, m), vv_moved(m, n).
 // vv_moved(m, n): slot parameter m names what the same element's earlier v-for alias n does, which reads resolve to.
 .decl vv_moved(m: node, n: node)
 vv_moved(m, n) :- vv_param(m, x, o), vv_param(n, x, a), vv_same_element(a, o), within(o, a), vv_attr_first(n, m).
+.shape within bound o
+.shape vv_param bound a, x
 
 // A second view node in a body needs its own docof (or a structural atom such as within) to the view: without one it
 // has no rows (an engine gap, NOTES-vue-02.md).
@@ -103,8 +105,7 @@ vv_module_name(k) :- vv_pattern_name(k), nearest_in_field(k, d, "variable_declar
     child(v, d, _), (kind(v, "lexical_declaration") ; kind(v, "variable_declaration")), child(p, v, _),
     kind(p, "program"), nearest(k, p, fn_scope).
 vv_module_name(k) :- kind(k, "type_identifier"), field(t, "name", k),
-    (kind(t, "type_alias_declaration") ; kind(t, "interface_declaration") ; kind(t, "class_declaration") ;
-     kind(t, "abstract_class_declaration")), nearest(t, p, block_scope), kind(p, "program").
+    kind(t, kk_1), ks_f0e8f5_1(kk_1), nearest(t, p, block_scope), kind(p, "program").
 // An enum's name is an identifier, but tsx/names declares nothing for it.
 vv_module_name(k) :- kind(k, "identifier"), field(t, "name", k), kind(t, "enum_declaration"),
     nearest(t, p, block_scope), kind(p, "program").
@@ -124,3 +125,7 @@ vv_marker(m, k) :- kind(m, "empty_statement"), host_node(m, t), kind(t, "start_t
 .decl vv_setup_tag(t: node)
 vv_setup_tag(t) :- kind(t, "start_tag"),
     match("<script(?:\\s+[^\\s\"'<>/=]+(?:\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s\"'<>=`]+))?)*\\s+setup(?:[\\s/>=]|$).*", t).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_f0e8f5_1(k: symbol)
+ks_f0e8f5_1("type_alias_declaration"). ks_f0e8f5_1("interface_declaration"). ks_f0e8f5_1("class_declaration"). ks_f0e8f5_1("abstract_class_declaration").

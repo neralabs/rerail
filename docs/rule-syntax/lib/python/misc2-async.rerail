@@ -84,7 +84,11 @@ async_sleep_arg("trio.sleep", "trio", "seconds"). async_sleep_arg("anyio.sleep",
 async_checkpoint(b) :- kind(b, "block"), has(b, a, async_point), within_stop(a, b, async_opaque).
 .decl async_point(n: node)
 async_point(a) :- kind(a, "await").
-async_point(s) :- (kind(s, "with_statement") ; kind(s, "for_statement") ; kind(s, "for_in_clause")), op(s, "async").
+async_point(s) :- kind(s, kk_1), ks_5a0690_1(kk_1), op(s, "async").
 // The visitor does not enter a nested def or class, decorators included.
 .decl async_opaque(k: symbol)
 async_opaque("function_definition"). async_opaque("class_definition"). async_opaque("decorated_definition").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_5a0690_1(k: symbol)
+ks_5a0690_1("with_statement"). ks_5a0690_1("for_statement"). ks_5a0690_1("for_in_clause").

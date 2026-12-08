@@ -49,9 +49,7 @@ checked_type(n) :- cast_type(n, _), !top_cast(n).
 top_cast(n) :- cast_type(n, t), type_child(t, y), kind(y, "predefined_type"), (text(y, "any") ; text(y, "unknown")).
 // as_parameter(n): isAsParameter, on ESTree's parent (parentheses aside).
 .decl as_parameter(n: node)
-as_parameter(n) :- estree_parent(n, p), (kind(p, "call_expression") ; kind(p, "new_expression") ;
-    kind(p, "throw_statement") ; kind(p, "jsx_expression") ; kind(p, "assignment_pattern") ;
-    kind(p, "object_assignment_pattern") ; kind(p, "required_parameter") ; kind(p, "optional_parameter")).
+as_parameter(n) :- estree_parent(n, p), kind(p, kk_1), ks_c502eb_1(kk_1).
 as_parameter(n) :- estree_parent(n, a), kind(a, "arguments"), estree_parent(a, c),
     (kind(c, "call_expression") ; kind(c, "new_expression")).
 as_parameter(n) :- estree_parent(n, s), kind(s, "template_substitution"), estree_parent(s, t),
@@ -80,10 +78,13 @@ loose_op("&"). loose_op("|"). loose_op("^").
 // value, property value, template substitution, spread, operand of `?:`, `,`, yield, an arrow's body, an
 // assignment's right side, or an operand of a looser binary operator.
 .decl bare(n: node)
-bare(n) :- assertion(n, _, "angle-bracket"), child(p, n, _), kind(p, k), (k = "parenthesized_expression" ;
-    k = "expression_statement" ; k = "variable_declarator" ; k = "public_field_definition" ; k = "return_statement" ;
-    k = "throw_statement" ; k = "pair" ; k = "template_substitution" ; k = "spread_element" ;
-    k = "ternary_expression" ; k = "sequence_expression" ; k = "yield_expression").
+bare(n) :- assertion(n, _, "angle-bracket"), child(p, n, _), kind(p, k), ks_c502eb_2(k).
 bare(n) :- assertion(n, _, "angle-bracket"), child(p, n, _), (kind(p, "arrow_function"), field(p, "body", n) ;
     (kind(p, "assignment_expression") ; kind(p, "augmented_assignment_expression")), field(p, "right", n) ;
     kind(p, "binary_expression"), op(p, o), loose_op(o)).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_c502eb_1(k: symbol)
+ks_c502eb_1("call_expression"). ks_c502eb_1("new_expression"). ks_c502eb_1("throw_statement"). ks_c502eb_1("jsx_expression"). ks_c502eb_1("assignment_pattern"). ks_c502eb_1("object_assignment_pattern"). ks_c502eb_1("required_parameter"). ks_c502eb_1("optional_parameter").
+.decl ks_c502eb_2(k: symbol)
+ks_c502eb_2("parenthesized_expression"). ks_c502eb_2("expression_statement"). ks_c502eb_2("variable_declarator"). ks_c502eb_2("public_field_definition"). ks_c502eb_2("return_statement"). ks_c502eb_2("throw_statement"). ks_c502eb_2("pair"). ks_c502eb_2("template_substitution"). ks_c502eb_2("spread_element"). ks_c502eb_2("ternary_expression"). ks_c502eb_2("sequence_expression"). ks_c502eb_2("yield_expression").

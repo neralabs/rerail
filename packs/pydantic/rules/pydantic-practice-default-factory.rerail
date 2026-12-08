@@ -94,7 +94,7 @@ dfo_default(d, m) :- dfo_pdc_default(d, m).
 // module reads it by g, on purpose across files, holding no node.
 .decl dfo_alias_use_q(d: doc, g: symbol) staged
 dfo_alias_use_q(d, g) :- pd_field(c, _, _, t), !pd_settings(c), pd_ann_global(t, g), docof(c, d).
-.decl dfo_alias_used(g: symbol) cross_file staged
+.decl dfo_alias_used(g: symbol) no_inline cross_file staged
 dfo_alias_used(g) :- dfo_alias_use_q(_, g).
 
 // dfo_private(c, d): model c's private attribute gets default d: `_x: T = d`, or `PrivateAttr(d)` /

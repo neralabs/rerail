@@ -87,8 +87,7 @@ bnl_locks(c) :- bnl_fetch(c, _), field(c, "function", f), kind(s, "call"), withi
 .decl bnl_loop(v: symbol, body: node)
 bnl_loop(v, b) :- kind(s, "for_statement"), field(s, "left", l), bnl_target(l, v), field(s, "body", b).
 bnl_loop(v, comp) :- kind(fc, "for_in_clause"), field(fc, "left", l), bnl_target(l, v), child(comp, fc, _),
-    (kind(comp, "list_comprehension") ; kind(comp, "set_comprehension") ; kind(comp, "dictionary_comprehension") ;
-    kind(comp, "generator_expression")).
+    kind(comp, kk_1), ks_88a211_1(kk_1).
 .decl bnl_target(l: node, v: symbol)
 bnl_target(l, v) :- kind(l, "identifier"), text(l, v).
 bnl_target(l, v) :- (kind(l, "pattern_list") ; kind(l, "tuple_pattern")), child(l, i, _), kind(i, "identifier"),
@@ -127,6 +126,11 @@ bnl_kwarg_name(i) :- kind(k, "keyword_argument"), field(k, "name", i).
 
 // The cases, `upstream/django-practice/authored/django-practice-bulk-not-loop/`, read as one repository: each line
 // ending in `# caught` is reported, and no other line.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_88a211_1(k: symbol)
+ks_88a211_1("list_comprehension"). ks_88a211_1("set_comprehension"). ks_88a211_1("dictionary_comprehension"). ks_88a211_1("generator_expression").
+
 .test cases exactly
     .fixture "shop/imports.py" from "../upstream/django-practice/authored/django-practice-bulk-not-loop/shop/imports.py"
     .fixture "shop/models.py" from "../upstream/django-practice/authored/django-practice-bulk-not-loop/shop/models.py"

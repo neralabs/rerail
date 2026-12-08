@@ -208,7 +208,7 @@ pos_kind("posonly"). pos_kind("pos").
 .decl simple_value(e: node, lvl: symbol)
 simple_value(e, "item") :- simple_item(e).
 simple_value(e, "top") :- simple_item(e).
-simple_value(e, "top") :- unparen(e, m), (kind(m, "list") ; kind(m, "tuple") ; kind(m, "set")),
+simple_value(e, "top") :- unparen(e, m), kind(m, kk_1), ks_bed54e_1(kk_1),
     count : { child(m, x, _), !kind(x, "comment") } <= 10, count : { child(m, x, _), !kind(x, "comment"),
     !simple_item(x) } = 0.
 simple_value(e, "top") :- unparen(e, m), kind(m, "dictionary"), count : { child(m, x, _), !kind(x, "comment") } <= 10,
@@ -259,7 +259,7 @@ pep604(e) :- unparen(e, m), kind(m, "binary_operator"), op(m, "|"), field(m, "le
     pep604_member(l), pep604_member(r).
 .decl pep604_member(e: node)
 pep604_member(e) :- pep604(e).
-pep604_member(e) :- unparen(e, m), kind(m, k), (k = "identifier" ; k = "attribute" ; k = "subscript" ; k = "none").
+pep604_member(e) :- unparen(e, m), kind(m, k), ks_bed54e_2(k).
 // special_name(t): target t is `__all__` at module level, or `__match_args__` / `__slots__` in a class body.
 // Their values have runtime meaning, so the stub rules leave them alone (PYI015, PYI035, PYI052).
 .decl special_name(t: node)
@@ -486,6 +486,8 @@ typevar_name(e, x) :- kind(e, "identifier"), text(e, x), ref_site(e, site), bind
     typevar_call(v, "TypeVar").
 typevar_name(e, x) :- kind(e, "identifier"), text(e, x), within(e, o), kind(o, "function_definition"),
     tparam_named(o, x, "typevar"), count : { within(e, g), within(g, o), kind(g, "function_definition") } = 0.
+.shape within bound e
+.shape tparam_named bound o, x
 // lit_key(m, k): a Literal member compared as Ruff's ComparableExpr does: by kind and value, so "a" and 'a' are
 // one member, and True and 1 are two. Other members compare by tree, so `{1, 3}` and `{1,3}` are one.
 .decl lit_key(m: node, k: number)
@@ -519,3 +521,9 @@ abc_base(c, x) :- class_ancestor(c, q), split_dot(q, m, x), (m = "typing" ; m = 
 .decl class_ancestor(c: node, q: symbol)
 class_ancestor(c, q) :- class_base_sym(c, q).
 class_ancestor(c, q) :- class_base_sym(c, b), class_def(c2, b), docof(c, d), docof(c2, d), class_ancestor(c2, q).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_bed54e_1(k: symbol)
+ks_bed54e_1("list"). ks_bed54e_1("tuple"). ks_bed54e_1("set").
+.decl ks_bed54e_2(k: symbol)
+ks_bed54e_2("identifier"). ks_bed54e_2("attribute"). ks_bed54e_2("subscript"). ks_bed54e_2("none").

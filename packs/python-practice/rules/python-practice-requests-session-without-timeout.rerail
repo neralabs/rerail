@@ -65,7 +65,7 @@ SessionCallTimeoutNone(c, x, p, l) :- rst_call(c, ct, x), pp_kwarg(c, "timeout",
 // least term (a `min` over symbols would order their ids).
 .decl rst_first(ct: symbol, p: symbol, l: symbol) cross_file staged
 rst_first(ct, p, l) :- rst_bad(ct, ot), !rst_later(ct, ot), rst_origin_at(_, ot, _, _, p, l).
-.decl rst_later(ct: symbol, ot: symbol) cross_file staged
+.decl rst_later(ct: symbol, ot: symbol) cross_file 
 rst_later(ct, ot) :- rst_bad(ct, ot), rst_bad(ct, pt), pt < ot.
 
 // ---- calls -------------------------------------------------------------------------------------------------------
@@ -75,7 +75,7 @@ rst_later(ct, ot) :- rst_bad(ct, ot), rst_bad(ct, pt), pt < ot.
 .decl rst_call(c: node, ct: symbol, x: symbol)
 rst_call(c, ct, x) :- kind(c, "call"), field(c, "function", fn), attr_of(fn, _, v), pp_http_verb(v), pp_live(c),
     docof(c, d), !rst_example_doc(d), pp_frame(c, _), text(fn, x), pt_tm(c, ct).
-.decl rst_site(d: doc, ct: symbol, v: symbol, s: symbol, rt: symbol, a: symbol) staged
+.decl rst_site(d: doc, ct: symbol, v: symbol, s: symbol, rt: symbol, a: symbol) 
 rst_site(d, ct, v, s, rt, a) :- rst_call(c, ct, _), field(c, "function", fn), attr_of(fn, r, v), rst_flow(r, s),
     pt_tm(r, rt), attr_of(r, sv, a), kind(sv, "identifier"), text(sv, "self"), docof(c, d).
 rst_site(d, ct, v, s, rt, "") :- rst_call(c, ct, _), field(c, "function", fn), attr_of(fn, r, v), rst_flow(r, s),
@@ -84,7 +84,7 @@ rst_site(d, ct, v, s, rt, "") :- rst_call(c, ct, _), field(c, "function", fn), a
 rst_self_recv(r) :- attr_of(r, sv, _), kind(sv, "identifier"), text(sv, "self").
 // rst_bad(c, o): the call c's receiver holds the Session made at o, which sets no timeout of its own (its class), has
 // no timeout adapter mounted, and no patch that sets a timeout covers this call on this instance.
-.decl rst_bad(ct: symbol, ot: symbol) cross_file staged
+.decl rst_bad(ct: symbol, ot: symbol) cross_file 
 rst_bad(ct, ot) :- rst_site(_, ct, v, s, rt, a), rst_src(s, ot), !rst_safe_origin(ot), !rst_adapted(ot),
     !rst_cover_origin(ot, v), !rst_cover_local(rt, ot, v), !rst_cover_self(a, ot, v).
 .decl rst_example_doc(d: doc)
@@ -105,16 +105,16 @@ rst_origin(o, k) :- kind(o, "call"), field(o, "function", f), sym_of(f, k), doco
     py_names__asked_at(p, k0), py_names__denotes(k0, k), py_names__ancestor(k, _, b), (b = "requests.Session" ; b = "requests.sessions.Session").
 // rst_origin_at(d, o, k, sc, p, l): the call whose term is o makes a Session of class k, in the scope whose term is sc,
 // at line l of path p. Stated in its file.
-.decl rst_origin_at(d: doc, ot: symbol, k: symbol, st: symbol, p: symbol, l: symbol) staged
+.decl rst_origin_at(d: doc, ot: symbol, k: symbol, st: symbol, p: symbol, l: symbol) 
 rst_origin_at(d, ot, k, st, p, ls) :- rst_origin(o, k), pt_tm(o, ot), scope_node(o, sc), pt_tm(sc, st), docof(o, d),
     doc(d, p, _), node_line_number(o, l), ls = to_string(l).
 // rst_safe_origin(o): o's class sets a default timeout itself: its method request or send (its own or a run
 // ancestor's) names `timeout` in its body.
-.decl rst_safe_origin(ot: symbol) cross_file staged
+.decl rst_safe_origin(ot: symbol) cross_file 
 rst_safe_origin(ot) :- rst_origin_at(_, ot, k, _, _, _), (x = "request" ; x = "send"), mro_method_sym(_, k, x, f),
     rst_timeout_def(_, f).
 // rst_timeout_def(d, f): def f names `timeout` in its body. Stated in f's file.
-.decl rst_timeout_def(d: doc, f: symbol) staged
+.decl rst_timeout_def(d: doc, f: symbol) 
 rst_timeout_def(d, fq) :- kind(f, "function_definition"), text(f, t), contains("timeout", t), pt_def(f, fq), docof(f, d).
 
 // ---- where a value comes from ------------------------------------------------------------------------------------
@@ -143,6 +143,8 @@ rst_flow(c, cat("r:", g)) :- rst_need(c), kind(c, "call"), call_target(c, g).
 rst_flow(e, s) :- rst_need(e), latest_assign(e, x, a), rasg(_, x, r, a), rst_flow(r, s).
 rst_flow(e, s) :- rst_need(e), ast_name(e, x), expr_ctx(e, "load"), rst_with(w, x, s), within(e, w),
     scope_node(e, sc), scope_node(w, sc).
+.shape within bound e
+.shape rst_with bound w, x
 // a module global, read in a function of its module, or imported from another; a name of an enclosing function,
 // read in a lambda or nested def (a closure)
 rst_flow(e, s) :- rst_need(e), ast_name(e, x), expr_ctx(e, "load"), look(e, x, m), (kind(m, "module") ;
@@ -159,32 +161,32 @@ rst_with(w, x, s) :- kind(wi, "with_item"), field(wi, "value", ap), kind(ap, "as
 // rst_ret(d, g, s): def g returns a value from s. rst_glob(d, q, s): module global q (`pkg.mod.session`) is assigned a
 // value from s. rst_attr_src(d, k, a, s): instances of class k get attribute a from s: `self.a = …` in a method of k, or
 // a class attribute. Each is stated in its file.
-.decl rst_ret(d: doc, g: symbol, s: symbol) staged
+.decl rst_ret(d: doc, g: symbol, s: symbol) 
 rst_ret(d, gq, s) :- kind(r, "return_statement"), child(r, v, 0), pp_frame(r, g), rst_flow(v, s), pt_def(g, gq), docof(r, d).
-.decl rst_glob(d: doc, q: symbol, s: symbol) staged
+.decl rst_glob(d: doc, q: symbol, s: symbol) 
 rst_glob(d, q, s) :- kind(m, "module"), live_asg(m, x, r), rst_flow(r, s), modname(m, mq), q = cat(cat(mq, "."), x), docof(m, d).
-.decl rst_attr_src(d: doc, k: symbol, a: symbol, s: symbol) staged
+.decl rst_attr_src(d: doc, k: symbol, a: symbol, s: symbol) 
 rst_attr_src(d, k, a, s) :- assigned_attr(f, "self", a, r), nearest(f, c, scope), class_def(c, k), rst_flow(r, s), docof(f, d).
 rst_attr_src(d, k, a, s) :- class_def(c, k), asg(c, a, r, _), rst_flow(r, s), docof(c, d).
 // rst_src(s, o): source s may hold the Session made at the call whose term is o: through the returns of the defs, the
 // module globals and the attributes of a class or a base class of it.
-.decl rst_src(s: symbol, ot: symbol) cross_file staged
+.decl rst_src(s: symbol, ot: symbol) cross_file 
 rst_src(s, ot) :- rst_origin_at(_, ot, _, _, _, _), s = cat("o:", ot).
 rst_src(s, ot) :- rst_ret(_, g, s0), rst_src(s0, ot), s = cat("r:", g).
 rst_src(s, ot) :- rst_glob(_, q, s0), rst_src(s0, ot), s = cat("g:", q).
 rst_src(s, ot) :- rst_attr_of(k, a, ot), s = cat(cat(cat("a:", k), "|"), a).
-.decl rst_attr_of(k: symbol, a: symbol, ot: symbol) cross_file staged
+.decl rst_attr_of(k: symbol, a: symbol, ot: symbol) cross_file 
 rst_attr_of(k, a, ot) :- rst_attr_src(_, k, a, s), rst_src(s, ot).
 rst_attr_of(k, a, ot) :- subclass(_, k, b), rst_attr_of(b, a, ot).
 
 // ---- adapters ----------------------------------------------------------------------------------------------------
 // rst_timeout_adapter(k): class k of the run derives from HTTPAdapter and its send() names `timeout`.
-.decl rst_timeout_adapter(k: symbol) cross_file staged
+.decl rst_timeout_adapter(k: symbol) cross_file 
 rst_timeout_adapter(k) :- subclass(_, k, b), (b = "requests.adapters.HTTPAdapter" ; b = "requests.adapters.BaseAdapter"),
     mro_method_sym(_, k, "send", f), rst_timeout_def(_, f).
 // rst_mount(d, s, k): `<r>.mount(prefix, adapter)`, r from source s, installs a new adapter of class k: built in the
 // call, or a local name bound to one (rst_adapter_cls).
-.decl rst_mount(d: doc, s: symbol, k: symbol) staged
+.decl rst_mount(d: doc, s: symbol, k: symbol) 
 rst_mount(d, s, k) :- rst_mount_arg(m, a), field(m, "function", fn), attr_of(fn, r, "mount"), rst_flow(r, s),
     rst_adapter_cls(a, k), docof(m, d).
 .decl rst_mount_arg(m: node, a: node)
@@ -198,7 +200,7 @@ rst_adapter_cls(e, k) :- rst_adapter_need(e), kind(e, "call"), field(e, "functio
 rst_adapter_cls(e, k) :- rst_adapter_need(e), latest_assign(e, x, a), rasg(_, x, r, a), unparen(r, m),
     rst_adapter_cls(m, k).
 // rst_adapted(o): a timeout adapter is mounted on the Session made at o.
-.decl rst_adapted(ot: symbol) cross_file staged
+.decl rst_adapted(ot: symbol) cross_file 
 rst_adapted(ot) :- rst_mount(_, s, k), rst_timeout_adapter(k), rst_src(s, ot).
 
 // ---- patches -----------------------------------------------------------------------------------------------------
@@ -217,12 +219,12 @@ rst_sets_timeout(v, "") :- kind(v, "lambda"), text(v, t), contains("timeout", t)
 rst_sets_timeout(v, cat("n:", q)) :- (kind(v, "identifier") ; kind(v, "attribute")), sym_of(v, q).
 .decl rst_witness_base(w: symbol)
 rst_witness_base("").
-.decl rst_witness(w: symbol) cross_file staged
+.decl rst_witness(w: symbol) cross_file 
 rst_witness(w) :- rst_witness_base(w).
 rst_witness(w) :- rst_timeout_def(_, g), w = cat("t:", g).
 rst_witness(w) :- rst_timeout_q(_, q), w = cat("n:", q).
 // rst_timeout_q(d, q): the def whose qualified name is q names `timeout` in its body. Stated in its file.
-.decl rst_timeout_q(d: doc, q: symbol) staged
+.decl rst_timeout_q(d: doc, q: symbol) 
 rst_timeout_q(d, q) :- kind(g, "function_definition"), qualname(g, q), text(g, t), contains("timeout", t), docof(g, d).
 // rst_covers(m, v): replacing method m covers verb v. Replacing `request` or `send` covers every verb, since the verbs
 // call them; replacing `get` covers `get` only.
@@ -232,22 +234,22 @@ rst_covers(m, v) :- pp_http_verb(v), (m = "request" ; m = "send" ; m = v).
 // new one per call): it is in the scope that creates the origin (the factory, or the module of a global:
 // rst_cover_origin), or its receiver is the call's receiver's text in the same scope (a local: rst_cover_local), or
 // both are the same `self.x` (rst_cover_self).
-.decl rst_scope_patch(d: doc, s: symbol, m: symbol, w: symbol, st: symbol) staged
+.decl rst_scope_patch(d: doc, s: symbol, m: symbol, w: symbol, st: symbol) 
 rst_scope_patch(d, s, m, w, st) :- rst_patch(pr, m, w), rst_flow(pr, s), scope_node(pr, sc), pt_tm(sc, st), docof(pr, d).
-.decl rst_cover_origin(ot: symbol, v: symbol) cross_file staged
+.decl rst_cover_origin(ot: symbol, v: symbol) cross_file 
 rst_cover_origin(ot, v) :- rst_scope_patch(_, s, m, w, st), rst_witness(w), rst_src(s, ot), rst_origin_at(_, ot, _, st, _, _),
     rst_covers(m, v).
 // rst_local_patch(d, r, s, m, w): a patch whose receiver (from s) is written as the call receiver whose term is r, in its
 // scope. Stated in their file.
-.decl rst_local_patch(d: doc, rt: symbol, s: symbol, m: symbol, w: symbol) staged
+.decl rst_local_patch(d: doc, rt: symbol, s: symbol, m: symbol, w: symbol) 
 rst_local_patch(d, rt, s, m, w) :- rst_call(c, _, _), field(c, "function", fn), attr_of(fn, r, _), rst_patch(pr, m, w),
     text(pr, t), text(r, t), scope_node(pr, sc), scope_node(r, sc), rst_flow(pr, s), pt_tm(r, rt), docof(c, d).
-.decl rst_cover_local(rt: symbol, ot: symbol, v: symbol) cross_file staged
+.decl rst_cover_local(rt: symbol, ot: symbol, v: symbol) cross_file 
 rst_cover_local(rt, ot, v) :- rst_local_patch(_, rt, s, m, w), rst_witness(w), rst_src(s, ot), rst_covers(m, v).
-.decl rst_self_patch(d: doc, a: symbol, s: symbol, m: symbol, w: symbol) staged
+.decl rst_self_patch(d: doc, a: symbol, s: symbol, m: symbol, w: symbol) 
 rst_self_patch(d, a, s, m, w) :- rst_patch(pr, m, w), attr_of(pr, ps, a), kind(ps, "identifier"), text(ps, "self"),
     rst_flow(pr, s), docof(pr, d).
-.decl rst_cover_self(a: symbol, ot: symbol, v: symbol) cross_file staged
+.decl rst_cover_self(a: symbol, ot: symbol, v: symbol) cross_file 
 rst_cover_self(a, ot, v) :- rst_self_patch(_, a, s, m, w), rst_witness(w), rst_src(s, ot), rst_covers(m, v).
 
 // The cases, `upstream/python-practice/authored/python-practice-requests-session-without-timeout/`, read as one

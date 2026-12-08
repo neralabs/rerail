@@ -100,7 +100,7 @@ p0_exists(c) :- p0_split(c, dir, base), dir_entry(dir, base, 0).
 p0_before(f, at, n, r) :- p0_cand(f, at, n, q, c), p0_exists(c), p0_cand(f, at, n, r, _), q < r.
 .decl p0_resolved(from: symbol, at: number, name: symbol, path: symbol) cross_file
 p0_resolved(f, at, n, c) :- p0_cand(f, at, n, r, c), p0_exists(c), !p0_before(f, at, n, r).
-.decl p0_found(from: symbol, at: number, name: symbol) cross_file
+.decl p0_found(from: symbol, at: number, name: symbol) no_inline cross_file
 p0_found(f, at, n) :- p0_resolved(f, at, n, _).
 load(c, c, "rr") :- p0_resolved(_, _, _, c).
 

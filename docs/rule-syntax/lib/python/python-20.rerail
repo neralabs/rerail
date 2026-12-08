@@ -88,21 +88,23 @@ ruff_store(n, @nfkc(x), s) :- ruff_store_site(n), text(n, x), ruff_at(n, s).
 //       def f(self, x=(aB := 1)): ...    aB is visited in C
 //       ys = [y for y in (cD := xs)]     cD is visited in C
 //       class K((eF := object)): ...     eF is in neither
-.decl ruff_at(n: node, s: node)
-ruff_at(n, c) :- ruff_want(n), nearest(n, c, lscope), !ruff_outer(n, c), !ruff_typed(n, c).
-ruff_at(n, s) :- ruff_want(n), nearest(n, c, lscope), ruff_outer(n, c), ruff_at(c, s).
-.decl ruff_want(n: node)
-ruff_want(n) :- ruff_store_site(n).
-ruff_want(c) :- ruff_want(n), nearest(n, c, lscope), ruff_outer(n, c).
+.decl ruff_lscope_node(s: node)
+ruff_lscope_node(s) :- kind(s, k), lscope(k).
+.decl ruff_scope_parent(n: node, c: node)
+ruff_scope_parent(n, c) :- ruff_store_site(n), nearest(n, c, lscope).
+ruff_scope_parent(n, c) :- ruff_lscope_node(n), nearest(n, c, lscope).
 .decl ruff_outer(n: node, c: node)  // n is in a part of scope node c that runs in the scope around c
-ruff_outer(n, c) :- ruff_want(n), nearest(n, c, lscope), first_for(c, fc), field(fc, "right", r), (n = r ; within(n, r)).
-ruff_outer(n, c) :- ruff_want(n), nearest(n, c, lscope), field(c, "parameters", ps), child(ps, p, _),
+ruff_outer(n, c) :- ruff_scope_parent(n, c), first_for(c, fc), field(fc, "right", r), (n = r ; within(n, r)).
+ruff_outer(n, c) :- ruff_scope_parent(n, c), field(c, "parameters", ps), child(ps, p, _),
     field(p, "value", v), (n = v ; within(n, v)).
 .decl ruff_typed(n: node, c: node)
-ruff_typed(n, c) :- ruff_want(n), nearest_in_field(n, c, lscope, "superclasses").
-ruff_typed(n, c) :- ruff_want(n), nearest(n, c, lscope), inside(n, _, "type_parameter").
-ruff_typed(n, c) :- ruff_want(n), nearest(n, c, lscope), inside(n, t, "type_alias_statement"), field(t, "right", r),
+ruff_typed(n, c) :- ruff_scope_parent(n, c), nearest_in_field(n, c, lscope, "superclasses").
+ruff_typed(n, c) :- ruff_scope_parent(n, c), inside(n, _, "type_parameter").
+ruff_typed(n, c) :- ruff_scope_parent(n, c), inside(n, t, "type_alias_statement"), field(t, "right", r),
     (n = r ; within(n, r)).
+.decl ruff_at(n: node, s: node)
+ruff_at(n, c) :- ruff_scope_parent(n, c), !ruff_outer(n, c), !ruff_typed(n, c).
+ruff_at(n, s) :- ruff_outer(n, c), ruff_at(c, s).
 
 // ---- 5. classes --------------------------------------------------------------------------------------------------
 .decl ruff_class_name(nm: node, x: symbol)

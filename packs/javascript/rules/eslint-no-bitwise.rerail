@@ -19,9 +19,12 @@ bitwise("^="). bitwise("|="). bitwise("&="). bitwise("<<="). bitwise(">>="). bit
     suppress eslint "no-bitwise"
     suppress oxlint "no-bitwise"
     suppress biome "lint/suspicious/noBitwiseOperators"
-no_bitwise(n, o) :- (kind(n, "binary_expression") ; kind(n, "augmented_assignment_expression") ;
-    kind(n, "unary_expression")), op(n, o), bitwise(o), !option_item("allow", _, o), !int32_hint(n).
+no_bitwise(n, o) :- kind(n, kk_1), ks_33a7fd_1(kk_1), op(n, o), bitwise(o), !option_item("allow", _, o), !int32_hint(n).
 
 // int32Hint: `x | 0`, with the literal 0 on the right (ESLint: node.right is a Literal whose value is 0).
 .decl int32_hint(n: node)
 int32_hint(n) :- option("int32Hint", "true"), binop(n, "|", _, r), zero(r).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_33a7fd_1(k: symbol)
+ks_33a7fd_1("binary_expression"). ks_33a7fd_1("augmented_assignment_expression"). ks_33a7fd_1("unary_expression").

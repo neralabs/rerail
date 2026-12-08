@@ -231,7 +231,7 @@ pgm_created_pending(g, x) :- pgm_created_in(_, g, x, p), git_rev("base", b), @gi
 // CONCURRENTLY.
 .decl pgm_partitioned_at(d: doc, g: symbol, x: symbol) cross_file staged
 pgm_partitioned_at(d, g, x) :- kind(e, "create_table"), pgm_target(e, x), child(e, c, _), kind(c, "table_partition"),
-    text(c, s), match("(?is)\\s*partition\\s+by\\b.*", s), docof(e, d), pgm_mig(d, g, _).
+    match("(?is)\\s*partition\\s+by\\b.*", c), docof(e, d), pgm_mig(d, g, _).
 .decl pgm_partitioned(g: symbol, x: symbol)
 pgm_partitioned(g, x) :- pgm_partitioned_at(_, g, x).
 // pgm_locked_at(d, x, i, m): `LOCK [TABLE] [ONLY] x [IN <mode> MODE]` at offset i of d. m is "all" for ACCESS
@@ -240,7 +240,7 @@ pgm_partitioned(g, x) :- pgm_partitioned_at(_, g, x).
 // the end of that transaction, so a migration that takes "all" has chosen to stop the table for its whole run, and
 // its later statements on the table wait for no other session.
 .decl pgm_locked_at(d: doc, x: symbol, i: number, m: symbol)
-pgm_locked_at(d, x, i, m) :- kind(e, "statement"), text(e, s), match("(?is)\\s*lock\\b.*", s), pgm_lock_mode(e, m),
+pgm_locked_at(d, x, i, m) :- kind(e, "statement"), match("(?is)\\s*lock\\b.*", e), pgm_lock_mode(e, m),
     within(o, e), pgm_ref(o, x), node(d, e, _, i, _).
 .decl pgm_lock_mode(e: node, m: symbol)
 pgm_lock_mode(e, "all") :- kind(e, "statement"), text(e, s), match("(?is)\\s*lock\\b.*", s),

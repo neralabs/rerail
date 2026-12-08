@@ -98,7 +98,7 @@ npm01_lit(s, x, "import") :- kind(c, "call_expression"), field(c, "function", f)
     npm01_lit_text(s, x).
 .decl npm01_lit_text(s: node, x: symbol)
 npm01_lit_text(s, t) :- kind(s, "number"), text(s, t), match("0|[1-9][0-9]*", t).
-npm01_lit_text(s, t) :- (kind(s, "true") ; kind(s, "false") ; kind(s, "null") ; kind(s, "regex")), text(s, t).
+npm01_lit_text(s, t) :- kind(s, kk_1), ks_1c7e1f_1(kk_1), text(s, t).
 .decl npm01_ts(p: symbol)  // a TypeScript file (isTypescript)
 npm01_ts(p) :- npm01_req(_, _, _, p), (suffix(".ts", p) ; suffix(".tsx", p) ; suffix(".cts", p) ; suffix(".mts", p)).
 .decl npm01_tsc_allow(d: symbol)
@@ -248,7 +248,7 @@ npm01_seq(b, pre, to_number(l), to_number(h), post) :- npm01_entry(_, _, b),
 .decl npm01_seq_at(b: symbol, i: number)
 npm01_seq_at(b, lo) :- npm01_seq(b, _, lo, hi, _), lo <= hi.
 npm01_seq_at(b, i + 1) :- npm01_seq_at(b, i), npm01_seq(b, _, _, hi, _), i < hi.
-.decl npm01_has_files(dir: symbol)
+.decl npm01_has_files(dir: symbol) no_inline
 npm01_has_files(dir) :- npm01_files(dir, _, _, _).
 .decl npm01_files_in(d: doc, dir: symbol, rel: symbol)  // a `files` entry takes rel or a folder above it
 npm01_files_in(d, dir, rel) :- npm01_files(dir, 0, b, x), npm01_part(d, dir, rel, a, _), iglob(b, a), (x = "" ; !iglob(x, a)).
@@ -307,3 +307,7 @@ npm01_unpublished(n, st, "npm does not publish this file, so the published packa
 npm01_unpublished(n, st, "This package is only a devDependency, so the published package cannot load it.") :-
     npm01_req(n, x, st, _), docof(n, d), npm01_checked(d, dir), !builtin_spec(x), spec_package(n, m),
     pkg_dep(dir, "devDependencies", m), !pkg_runtime_dep(dir, m), !allow_module(m).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_1c7e1f_1(k: symbol)
+ks_1c7e1f_1("true"). ks_1c7e1f_1("false"). ks_1c7e1f_1("null"). ks_1c7e1f_1("regex").

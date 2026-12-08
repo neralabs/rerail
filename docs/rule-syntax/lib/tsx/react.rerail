@@ -52,7 +52,7 @@
 //   a top-level `import { h } from "preact"` (or createElement) from another JSX library,
 //   or, failing both, a package.json that depends on another JSX library and not on React, react-dom,
 //   react-native or next.
-.decl react_doc(d: number)
+.decl react_doc(d: doc)
 react_doc(d) :- doc(d, _, _), !other_jsx(d).
 .decl other_jsx(d: doc)
 other_jsx(d) :- import_source_names(d, "other").
@@ -110,7 +110,7 @@ dep_package("babel-plugin-react-compiler", "compiler"). dep_package("react-compi
 // compiler being on: it does not see `compilationMode: "annotation"` (only components marked "use memo" are
 // compiled), a component marked "use no memo", or a compiler declared only in an ancestor package.json (a monorepo's
 // root). eslint-plugin-react does not look for the compiler (divergences.json).
-.decl compiled(d: number)
+.decl compiled(d: doc)
 compiled(d) :- doc(d, p, _), package_for(p, dir), deps_on(dir, "compiler").
 
 // pragma(d, p): eslint-plugin-react's getFromContext. The first comment with `@jsx X.y` gives X.
@@ -211,7 +211,7 @@ class_component(k) :- class_target(k, t), next_sibling(c, t), kind(c, "comment")
 .decl superclass(k: node, s: node)
 superclass(k, s) :- (kind(k, "class_declaration") ; kind(k, "class")), child(k, h, _), kind(h, "class_heritage"),
     child(h, e, _), !not_stmt(e), !kind(e, "extends_clause"), !kind(e, "implements_clause"), deparen(e, s).
-superclass(k, s) :- (kind(k, "class_declaration") ; kind(k, "class") ; kind(k, "abstract_class_declaration")),
+superclass(k, s) :- kind(k, kk_1), ks_76c07c_1(kk_1),
     child(k, h, _), kind(h, "class_heritage"), child(h, e, _), kind(e, "extends_clause"), field(e, "value", v),
     deparen(v, s).
 .decl component_base(s: node)
@@ -231,7 +231,7 @@ pragma_member(s, x) :- kind(s, "subscript_expression"), !field(s, "optional_chai
 // a line's start naming React.Component or React.PureComponent and nothing after it up to the next tag.
 //   /** @extends React.Component */ class Legacy { … }
 .decl class_target(k: node, t: node)
-class_target(k, t) :- (kind(k, "class_declaration") ; kind(k, "abstract_class_declaration") ; kind(k, "class")),
+class_target(k, t) :- kind(k, kk_1), ks_76c07c_1(kk_1),
     child(t, k, _), kind(t, "export_statement").
 class_target(k, k) :- (kind(k, "class_declaration") ; kind(k, "abstract_class_declaration")), child(t, k, _),
     !kind(t, "export_statement").
@@ -244,9 +244,8 @@ estree_up(p, g) :- estree_up(x, p), kind(x, "class"), (estree_parent(p, g), !kin
 // jsdoc_extends(c): comment c is a JSDoc block naming React.Component or React.PureComponent with @extends or
 // @augments. Keyed by the comment, in its own file (decision 0677).
 .decl jsdoc_extends(c: node)
-jsdoc_extends(c) :- kind(c, "comment"), text(c, s),
-    match("(?s)/\\*\\*(?:.*\\n)?[ \\t]*\\*?[ \\t]*@(?:extends|augments)\\s+React\\.(?:Pure)?Component[ \\t]*(?:\\*/|(?:\\n[ \\t]*\\*?[ \\t]*)+(?:\\*/|@.*))",
-    s).
+jsdoc_extends(c) :- kind(c, "comment"), match("(?s)/\\*\\*(?:.*\\n)?[ \\t]*\\*?[ \\t]*@(?:extends|augments)\\s+React\\.(?:Pure)?Component[ \\t]*(?:\\*/|(?:\\n[ \\t]*\\*?[ \\t]*)+(?:\\*/|@.*))",
+    c).
 // isES5Component: an object passed to createReactClass or the pragma's React.createReactClass, called or with `new`.
 //   const Hello = createReactClass({ render() { … } });
 .decl create_class(k: node)
@@ -265,3 +264,7 @@ comp_member(k, m, x) :- class_component(k), field(k, "body", b), child(b, m, _),
     kind(n, "string"), str(n, x).
 comp_member(k, m, x) :- create_class(k), child(k, m, _), (kind(m, "pair"), field(m, "key", n) ;
     kind(m, "method_definition"), field(m, "name", n)), (kind(n, "property_identifier"), text(n, x) ; kind(n, "string"), str(n, x)).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_76c07c_1(k: symbol)
+ks_76c07c_1("class_declaration"). ks_76c07c_1("class"). ks_76c07c_1("abstract_class_declaration").

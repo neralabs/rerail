@@ -20,4 +20,4 @@ render_spaces(e) :- blade_echo(e), text(e, t), match("\\{\\{[^\\n]*\\}\\}|\\{!![
 // after_at never holds in the engine's tree: Forte reads `@{{ … }}` as an escape, never an echo (blade/syntax.rerail).
 // It is kept for parity with the JSON rule, which tests the text before the echo, and costs one join.
 .decl after_at(e: node)  // the node right before e ends with `@`
-after_at(e) :- blade_echo(e), next_sibling(p, e), text(p, pt), match("[\\s\\S]*@", pt).
+after_at(e) :- blade_echo(e), next_sibling(p, e), match("[\\s\\S]*@", p).

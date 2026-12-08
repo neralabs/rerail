@@ -78,7 +78,7 @@ xb_decl_staged(d, k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, 
 // of strings (`parse_of`, `split_dot`) and the searches of the graphs they are given (`dfs_first`), which are no
 // document's.
 .decl xb_base(d: doc, r: symbol) staged
-xb_base(d, r) :- kind(io, "io_directive"), text(io, s), match("\\.input.*", s), field(io, "relation", ir),
+xb_base(d, r) :- kind(io, "io_directive"), match("\\.input.*", io), field(io, "relation", ir),
     field(ir, "name", n), text(n, r), docof(io, d), doc(d, p, _), match("(?:.*/)?lib/core\\.rerail", p),
     !xb_repository(r).
 

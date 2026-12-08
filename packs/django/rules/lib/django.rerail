@@ -286,8 +286,7 @@ dj_field_kw(c, x, k, v) :- dj_has_field(c, x, _), class_anc_kw(c, x, k, v).
 dj_attname(c, x, x) :- dj_has_field(c, x, _).
 dj_attname(c, cat(x, "_id"), x) :- dj_has_field(c, x, t), dj_fk_class(t).
 .decl dj_model_method(c: node, f: node, x: symbol)
-dj_model_method(c, f, x) :- dj_model(c), kind(f, "function_definition"), nearest(f, c, scope), field(c, "body", b),
-    within(f, b), def_name(f, x).
+dj_model_method(c, f, x) :- dj_model(c), kind(f, "function_definition"), nearest_in_field(f, c, scope, "body"), def_name(f, x).
 
 // ---- querysets ---------------------------------------------------------------------------------------------------
 // dj_manager, dj_qs, dj_qs_root: python/django-shared (the phase dj_names reads a view's queryset too).
@@ -691,9 +690,9 @@ dj_alterfield_at(d, e, i, m, x) :- dj_alterfield(o, d, i, m, x), dj_key_of(o, e)
 .decl dj_pk_def_at(d: doc, e: symbol, j: number, m: symbol, x: symbol) staged
 dj_pk_def_at(d, e, j, m, x) :- dj_field_def(p, d, j, m, x), dj_mig_field(p, x, f, _), call_arg(f, -1, "primary_key", v),
     kind(v, "true"), dj_key_of(p, e).
-.decl dj_pk_def(e: symbol, j: number, m: symbol, x: symbol) cross_file staged
+.decl dj_pk_def(e: symbol, j: number, m: symbol, x: symbol) no_inline cross_file staged
 dj_pk_def(e, j, m, x) :- dj_pk_def_at(_, e, j, m, x).
-.decl dj_pk_name(m: symbol, x: symbol) cross_file staged
+.decl dj_pk_name(m: symbol, x: symbol) no_inline cross_file staged
 dj_pk_name(m, x) :- dj_pk_def(_, _, m, x).
 // dj_field_rel(d, e, j, t): a definition at item j of migration d (key e) is a ForeignKey or OneToOneField call to model t.
 .decl dj_field_rel(d: doc, e: symbol, j: number, t: symbol)
@@ -752,7 +751,7 @@ dj_db_string(n, "postgresql") :- kind(n, "string"), str(n, s), (prefix("django.d
 // table, so the PostgreSQL lock and transaction hazards do not apply as stated.
 // Declared cross_file: each is a fact about every file of the repository (an existence and its negation), and holds
 // nothing; a rule tests it in its output, at its own node.
-.decl dj_pg_named() cross_file
+.decl dj_pg_named() no_inline cross_file
 dj_pg_named() :- dj_db_string(_, "postgresql").
 .decl dj_mysql_only() cross_file
 dj_mysql_only() :- dj_db_string(_, "mysql"), !dj_pg_named().
@@ -806,7 +805,7 @@ dj_one_row_qs(q, r) :- kind(q, "call"), py_no_args(q), field(q, "function", f), 
 //   if not qs and ready: ...                        py_truth(<not qs and ready>), py_truth(<not qs>),
 //                                                   py_truth(<qs>), py_truth(<ready>)
 .decl py_truth(e: node)
-py_truth(m) :- (kind(s, "if_statement") ; kind(s, "elif_clause") ; kind(s, "while_statement")),
+py_truth(m) :- kind(s, kk_1), ks_dc5c53_1(kk_1),
     field(s, "condition", c), unparen(c, m).
 py_truth(m) :- kind(s, "assert_statement"), child(s, c, 0), unparen(c, m).
 py_truth(m) :- kind(s, "conditional_expression"), child(s, c, 1), unparen(c, m).
@@ -873,3 +872,7 @@ py_may_end(b) :- py_raise_block(b), body_len(b, k), j = k - 1, body_stmt(b, s, j
 py_may_end(b) :- py_raise_block(b), body_len(b, k), j = k - 1, body_stmt(b, s, j), kind(s, "if_statement"),
     !py_has_else(s).
 py_may_end(b) :- py_raise_block(b), body_len(b, k), j = k - 1, body_stmt(b, s, j), py_if_branch(s, cb), py_may_end(cb).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_dc5c53_1(k: symbol)
+ks_dc5c53_1("if_statement"). ks_dc5c53_1("elif_clause"). ks_dc5c53_1("while_statement").

@@ -22,7 +22,7 @@
 .decl use(at: node, api: symbol, how: symbol)
 use(at, p, how) :- api_use(at, p, how), tabled(p, how), !ignored(p).
 use(e, p, "read") :- export_all(e, m), tabled(p, "read"), match("(?<pm>[^#]+)#[^.]+", p), pm = m, !ignored(p).
-.decl tabled(api: symbol, how: symbol)
+.decl tabled(api: symbol, how: symbol) staged
 tabled(p, how) :- api_since(p, how, _).
 tabled(p, how) :- api_never(p, how).
 // ignores lists names as the plugin spells them: "fs.promises.readFile", "process.getBuiltinModule"; "fs" covers

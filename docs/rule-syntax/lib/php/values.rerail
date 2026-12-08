@@ -159,8 +159,7 @@ php_binder_kind("by_ref").
 .decl php_dynamic(s: node) extensible
 php_dynamic(s) :- kind(d, "dynamic_variable_name"), nearest(d, s, php_scope_kind).
 php_dynamic(s) :- php_call_written(c, x), (x = "extract" ; x = "parse_str" ; x = "eval"), nearest(c, s, php_scope_kind).
-php_dynamic(s) :- (kind(i, "include_expression") ; kind(i, "include_once_expression") ; kind(i, "require_expression") ;
-    kind(i, "require_once_expression")), nearest(i, s, php_scope_kind).
+php_dynamic(s) :- kind(i, kk_1), ks_74a35e_1(kk_1), nearest(i, s, php_scope_kind).
 
 // php_follow(u, e): u reads a variable whose only write is `u's variable = e;`, run before u.
 .decl php_follow(u: node, e: node)
@@ -192,3 +191,7 @@ php_compare_op("&&"). php_compare_op("||"). php_compare_op("<"). php_compare_op(
 php_compare_op(">="). php_compare_op("instanceof").
 .decl php_var_doc_above(i: node)
 php_var_doc_above(i) :- doc_comment(i, c), doc_type(c, "var", _).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_74a35e_1(k: symbol)
+ks_74a35e_1("include_expression"). ks_74a35e_1("include_once_expression"). ks_74a35e_1("require_expression"). ks_74a35e_1("require_once_expression").

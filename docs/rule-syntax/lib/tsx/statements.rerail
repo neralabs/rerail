@@ -99,7 +99,7 @@ dangling_if(x) :- body(x, b, w), w != "if", w != "else", w != "do", dangling_if(
 // `x()\n;` still counts as one line.
 .decl code_end_line(n: node, l: number)
 code_end_line(n, l) :- node_end_line_number(n, l), text(n, t), !match("(?s).*;", t).
-code_end_line(n, l) :- text(n, t), match("(?s).*;", t), last_code_child(n, c), node_end_line_number(c, l).
+code_end_line(n, l) :- match("(?s).*;", n), last_code_child(n, c), node_end_line_number(c, l).
 .decl last_code_child(n: node, c: node)
 last_code_child(n, c) :- child(n, c, i), !kind(c, "comment"), !code_child_after(n, i).
 .decl code_child_after(n: node, i: number)
@@ -138,7 +138,7 @@ closes_block(x) :- last_code_child(_, x), node(_, x, _, _, e), (k = x ; within(k
     kind(k, "statement_block"), !value_body(k).
 .decl value_body(k: node)  // the body of a function used as a value
 value_body(k) :- field(f, "body", k), kind(f, fk),
-    (fk = "function_expression" ; fk = "arrow_function" ; fk = "generator_function" ; fk = "method_definition").
+    ks_0380e5_1(fk).
 // unbrace(b): `{ x(); }` becomes ` x(); `: both braces go, everything between them stays. After a keyword with
 // no space, `do{x()}while(c)` or `else{x()}`, the `{` becomes a space, or `dox()` would be one identifier. The
 // braces are the block's first and last characters (the tape keeps no token for them).
@@ -228,3 +228,7 @@ is_comment(n) :- kind(n, k), comment_kind(k).
 .decl prev_stmt(x: node, p: node)
 prev_stmt(x, p) :- next_sibling(p, x), !is_comment(p).
 prev_stmt(x, p) :- next_sibling(c, x), is_comment(c), prev_stmt(c, p).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_0380e5_1(k: symbol)
+ks_0380e5_1("function_expression"). ks_0380e5_1("arrow_function"). ks_0380e5_1("generator_function"). ks_0380e5_1("method_definition").

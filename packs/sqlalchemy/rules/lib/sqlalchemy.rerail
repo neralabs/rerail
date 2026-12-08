@@ -643,7 +643,7 @@ sa_param_for_at(d, gq, i, "", x) :- sa_param_q(d, gq, i, x).
 sa_param_for_at(d, gq, i, "attr", x) :- sa_param_q(d, gq, 0, s), (s = "self" ; s = "cls"), sa_param_q(d, gq, i1, x), i = i1 - 1,
     i >= 0.
 sa_param_for_at(d, gq, i, "attr", x) :- sa_param_q(d, gq, 0, s), s != "self", s != "cls", sa_param_q(d, gq, i, x).
-.decl sa_param_for(g: symbol, i: number, b: symbol, x: symbol) cross_file staged
+.decl sa_param_for(g: symbol, i: number, b: symbol, x: symbol) no_inline cross_file staged
 sa_param_for(gq, i, b, x) :- sa_param_for_at(_, gq, i, b, x).
 // sa_call_form(c, b): call c's function is an attribute (`obj.m(...)`, b "attr") or not (b "").
 .decl sa_call_form(c: node, b: symbol)
@@ -739,11 +739,12 @@ sa_as_name(ap, x) :- kind(ap, "as_pattern"), field(ap, "alias", t), within(i, t)
 // `*_session`, `self.session`, `self._session`, `self.db_session` (k ""); or a parameter of any name that a caller in
 // the run fills with a session (FastAPI's unannotated `db`, called as `import_tags(db, names)` from a route whose `db:
 // Session = Depends(get_db)`): k "param <g> <x>", e reading parameter x of def g (by its symbol).
+.decl sa_call_recv(e: node)
+sa_call_recv(s) :- kind(c, "call"), field(c, "function", f), attr_of(f, o, _), unparen(o, s).
 .decl sa_session_like(e: node, k: symbol)
 sa_session_like(e, k) :- sa_session(e, k).
-sa_session_like(e, "") :- kind(e, "identifier"), text(e, x),
-    match("_?(?:db_|async_|sync_|orm_|read_|write_)?session", x), docof(e, d), sa_doc(d).
-sa_session_like(e, "") :- attr_of(e, _, x),
+sa_session_like(e, "") :- sa_call_recv(e), kind(e, "identifier"), match("_?(?:db_|async_|sync_|orm_|read_|write_)?session", e), docof(e, d), sa_doc(d).
+sa_session_like(e, "") :- sa_call_recv(e), attr_of(e, _, x),
     match("_?(?:db_|async_|sync_|orm_|read_|write_)?session", x), docof(e, d), sa_doc(d).
 sa_session_like(e, cat("param ", gq, " ", x)) :- sa_param_recv(e, g, x), pt_def(g, gq).
 // sa_param_recv(e, g, x): e, the receiver of a method call in a file importing SQLAlchemy, reads parameter x of def g.

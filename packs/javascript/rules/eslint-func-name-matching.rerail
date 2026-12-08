@@ -63,9 +63,9 @@ module_exports(l) :- static_prop(l, o, "exports"), kind(o, "identifier"), text(o
 // `$`, ZWNJ or ZWJ: 'ᢅ' (U+1885, Mn) is not. The test is written where the name is bound (here and in stored): a
 // relation of names only has no file (see func_name_matching).
 .decl property(p: node, x: symbol)
-property(p, x) :- (kind(p, "pair") ; kind(p, "field_definition") ; kind(p, "public_field_definition")),
+property(p, x) :- kind(p, kk_1), ks_e5319a_1(kk_1),
     holder_key(p, k), kind(k, "property_identifier"), text(k, x).
-property(p, x) :- (kind(p, "pair") ; kind(p, "field_definition") ; kind(p, "public_field_definition")),
+property(p, x) :- kind(p, kk_1), ks_e5319a_1(kk_1),
     estree_key(p, k), kind(k, "string"), value(k, x),
     (!es5_names(), match("[\\p{ID_Start}$_][\\p{ID_Continue}$\\x{200C}\\x{200D}]*", x) ;
      es5_names(), match("[\\p{L}\\p{Nl}$_][\\p{L}\\p{Nl}\\p{Mn}\\p{Mc}\\p{Nd}\\p{Pc}$\\x{200C}\\x{200D}]*", x)),
@@ -106,3 +106,7 @@ says(1, "should match property") :- !never().
 says(0, "should match variable") :- !never().
 says(1, "should not match property") :- never().
 says(0, "should not match variable") :- never().
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_e5319a_1(k: symbol)
+ks_e5319a_1("pair"). ks_e5319a_1("field_definition"). ks_e5319a_1("public_field_definition").

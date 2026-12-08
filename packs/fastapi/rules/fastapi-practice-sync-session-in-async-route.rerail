@@ -85,16 +85,16 @@ ss_start_at(d, fq, g) :- ss_frame_call(f, c), ss_tgt(c, g), pt_def(f, fq), docof
 ss_start_prop(d, fq, kq, pp, m) :- ss_frame_call(f, c), ss_prop_site(c, kq, pp, m), pt_def(f, fq), docof(f, d).
 // ss_start(g): an async start's call surely calls the sync def g: the call program's only answers, or, where it has
 // none, a method reached through a property (ss_prop_target).
-.decl ss_start(g: symbol) cross_file staged
+.decl ss_start(g: symbol) cross_file 
 ss_start(g) :- ss_start_at(_, fq, g), ss_async_start(fq), ss_sync(g).
 ss_start(g) :- ss_start_prop(_, fq, kq, pp, m), ss_prop_target(kq, pp, m, g), ss_async_start(fq), ss_sync(g).
 .decl ss_sync_at(d: doc, g: symbol) staged
 ss_sync_at(d, gq) :- kind(g, "function_definition"), !is_async(g), pt_def(g, gq), docof(g, d).
-.decl ss_sync(g: symbol) cross_file staged
+.decl ss_sync(g: symbol) no_inline cross_file staged
 ss_sync(gq) :- ss_sync_at(_, gq).
 // ss_reach(g, h): from start g, the sync def h runs in the same thread: g, or a call in a reached def's own frame
 // (ss_edge, ss_prop_edge: stated in the calling def's file).
-.decl ss_reach(g: symbol, h: symbol) cross_file staged
+.decl ss_reach(g: symbol, h: symbol) cross_file 
 ss_reach(g, g) :- ss_start(g).
 ss_reach(g, h) :- ss_reach(g, x), ss_edge(_, x, h), ss_sync(h).
 ss_reach(g, h) :- ss_reach(g, x), ss_prop_edge(_, x, kq, pp, m), ss_prop_target(kq, pp, m, h), ss_sync(h).
@@ -111,11 +111,11 @@ ss_prop_edge(d, xq, kq, pp, m) :- ss_prop_site(c, kq, pp, m), nearest(c, x, ss_s
 ss_work_at(d, hq, i, p, l, what, c1, c2, c3) :- ss_work(o, h, what, c1, c2, c3), visit_index(o, v),
     i = count : { ss_work(o2, h, _, _, _, _), visit_index(o2, v2), v2 < v }, pt_def(h, hq), node_line_number(o, ln),
     l = to_string(ln), docof(o, d), doc(d, p, _).
-.decl ss_work_ok(h: symbol, i: number, p: symbol, l: symbol, what: symbol) cross_file staged
+.decl ss_work_ok(h: symbol, i: number, p: symbol, l: symbol, what: symbol) cross_file 
 ss_work_ok(hq, i, p, l, what) :- ss_work_at(_, hq, i, p, l, what, c1, c2, c3), ss_ok(c1, c2, c3).
-.decl ss_hit(g: symbol, h: symbol) cross_file staged
+.decl ss_hit(g: symbol, h: symbol) cross_file 
 ss_hit(g, h) :- ss_reach(g, h), ss_work_ok(h, _, _, _, _).
-.decl ss_later_hit(g: symbol, h: symbol) cross_file staged
+.decl ss_later_hit(g: symbol, h: symbol) cross_file 
 ss_later_hit(g, h) :- ss_hit(g, h), ss_hit(g, h2), h2 < h.
 .decl ss_first(g: symbol, what: symbol, p: symbol, l: symbol) cross_file staged
 ss_first(g, what, p, l) :- ss_hit(g, h), !ss_later_hit(g, h), i = min j : { ss_work_ok(h, j, _, _, _) },
@@ -149,14 +149,14 @@ ss_class_of(t, q) :- fa_sub(t, q).
 .decl ss_base(d: doc, q: symbol, b: symbol) staged
 ss_base(d, q, b) :- class_def(c, q), class_base(c, b), docof(c, d).
 ss_base(d, q, b) :- class_def(c, q), field(c, "superclasses", al), child(al, e, _), fa_sub(e, b), docof(c, d).
-.decl ss_super(q: symbol, b: symbol) cross_file staged
+.decl ss_super(q: symbol, b: symbol) cross_file 
 ss_super(q, b) :- ss_base(_, q, b).
 ss_super(q, b) :- ss_super(q, m), ss_base(_, m, b).
 .decl ss_own_meth(d: doc, q: symbol, m: symbol, g: symbol) staged
 ss_own_meth(d, q, m, gq) :- method(q, m, g), pt_def(g, gq), docof(g, d).
-.decl ss_has_meth(q: symbol, m: symbol) cross_file staged
+.decl ss_has_meth(q: symbol, m: symbol) no_inline cross_file 
 ss_has_meth(q, m) :- ss_own_meth(_, q, m, _).
-.decl ss_meth(q: symbol, m: symbol, g: symbol) cross_file staged
+.decl ss_meth(q: symbol, m: symbol, g: symbol) cross_file 
 ss_meth(q, m, g) :- ss_own_meth(_, q, m, g).
 ss_meth(q, m, g) :- ss_super(q, b), ss_own_meth(_, b, m, g), !ss_has_meth(q, m).
 
@@ -226,7 +226,7 @@ ss_mk(v, "retcm", g, "") :- kind(v, "call"), call_target(v, g).
 // ss_cm(g): def g is decorated with contextlib.contextmanager. Stated in its file.
 .decl ss_cm_at(d: doc, g: symbol) staged
 ss_cm_at(d, gq) :- decorator(g, e), unparen(e, m), sym_of(m, "contextlib.contextmanager"), pt_def(g, gq), docof(g, d).
-.decl ss_cm(g: symbol) cross_file staged
+.decl ss_cm(g: symbol) no_inline cross_file 
 ss_cm(g) :- ss_cm_at(_, g).
 // ss_ty(t, c1, c2, c3): type expression t names a sync session class: directly (lib/fastapi's fa_session_type, or
 // fa_session_type_ext for an alias of another module), through ClassVar, or through a module alias of this file.
@@ -239,7 +239,7 @@ ss_ty(t, c1, c2, c3) :- fa_value(t, v), fa_sub(v, _), ss_ty(v, c1, c2, c3).
 ss_ty(t, c1, c2, c3) :- fa_strip(t, m), m != t, ss_ty(m, c1, c2, c3).
 
 // ss_name_ok(h, x): in def h, the name x holds a sync session.
-.decl ss_name_ok(h: symbol, x: symbol) cross_file staged
+.decl ss_name_ok(h: symbol, x: symbol) cross_file 
 // The request's session, from the parameter's type or its dependency.
 ss_name_ok(h, x) :- fa_session_param(h, x, "sync").
 ss_name_ok(h, x) :- ss_name_src(_, h, x, c1, c2, c3), ss_ok(c1, c2, c3).
@@ -293,7 +293,7 @@ ss_static(h) :- decorator(h, e), unparen(e, m), kind(m, "identifier"), text(m, "
 // ss_returns_ok(g): def g returns or yields a sync session: its return annotation names one (`-> Session`,
 // `-> Iterator[Session]` on a @contextmanager), or it returns or yields a session it makes or holds (ss_ret_src,
 // stated in g's file).
-.decl ss_returns_ok(g: symbol) cross_file staged
+.decl ss_returns_ok(g: symbol) cross_file 
 ss_returns_ok(g) :- ss_ret_src(_, g, c1, c2, c3), ss_ok(c1, c2, c3).
 .decl ss_ret_src(d: doc, g: symbol, c1: symbol, c2: symbol, c3: symbol) staged
 ss_ret_src(d, gq, c1, c2, c3) :- kind(g, "function_definition"), field(g, "return_type", rt0), fa_strip(rt0, rt),
@@ -312,9 +312,9 @@ ss_attr_src(d, q, a, c1, c2, c3) :- assigned_attr(m, "self", a, r0), unparen(r0,
     nearest(m, c, scope), class_def(c, q), docof(c, d).
 ss_attr_src(d, q, a, c1, c2, c3) :- assigned_attr(m, "self", a, r0), unparen(r0, r), ss_mk(r, c1, c2, c3),
     nearest(m, c, scope), class_def(c, q), docof(c, d).
-.decl ss_attr_ok(q: symbol, a: symbol) cross_file staged
+.decl ss_attr_ok(q: symbol, a: symbol) cross_file 
 ss_attr_ok(q, a) :- ss_attr_src(_, q, a, c1, c2, c3), ss_ok(c1, c2, c3).
-.decl ss_class_attr(q: symbol, a: symbol) cross_file staged
+.decl ss_class_attr(q: symbol, a: symbol) cross_file 
 ss_class_attr(q, a) :- ss_attr_ok(q, a).
 ss_class_attr(q, a) :- ss_super(q, b), ss_attr_ok(b, a).
 
@@ -325,7 +325,7 @@ ss_state_asg(a, r) :- kind(n, "assignment"), field(n, "left", l), attr_of(l, s, 
 .decl ss_state_src(d: doc, a: symbol, c1: symbol, c2: symbol, c3: symbol) staged
 ss_state_src(d, a, c1, c2, c3) :- ss_state_asg(a, r), ss_mk(r, c1, c2, c3), docof(r, d).
 ss_state_src(d, a, c1, c2, c3) :- ss_state_asg(a, r), ss_ec(r, c1, c2, c3), docof(r, d).
-.decl ss_state_ok(a: symbol) cross_file staged
+.decl ss_state_ok(a: symbol) cross_file 
 ss_state_ok(a) :- ss_state_src(_, a, c1, c2, c3), ss_ok(c1, c2, c3).
 
 // The cases, `upstream/fastapi-practice/authored/fastapi-practice-sync-session-in-async-route/`, read as one

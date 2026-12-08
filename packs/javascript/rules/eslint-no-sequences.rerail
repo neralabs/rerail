@@ -39,8 +39,12 @@ layout_at(s) :- kind(s, "sequence_expression").
 // syntax_parens(s, k): s is the test of if/while/do, a switch's or with's head, or an arrow's body, inside k
 // pairs of parentheses (the statement's own pair counts).
 .decl syntax_parens(s: node, k: number)
-syntax_parens(s, k) :- (kind(p, "if_statement") ; kind(p, "while_statement") ; kind(p, "do_statement")),
+syntax_parens(s, k) :- kind(p, kk_1), ks_7fd50d_1(kk_1),
     field(p, "condition", e), deparen_count(e, s, k), kind(s, "sequence_expression").
 syntax_parens(s, k) :- (kind(p, "switch_statement"), field(p, "value", e) ; kind(p, "with_statement"),
     field(p, "object", e)), deparen_count(e, s, k), kind(s, "sequence_expression").
 syntax_parens(s, k) :- kind(p, "arrow_function"), field(p, "body", e), deparen_count(e, s, k), kind(s, "sequence_expression").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_7fd50d_1(k: symbol)
+ks_7fd50d_1("if_statement"). ks_7fd50d_1("while_statement"). ks_7fd50d_1("do_statement").

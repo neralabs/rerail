@@ -49,7 +49,7 @@ declared(f, 1) :- (kind(f, "function_declaration") ; kind(f, "generator_function
 // assigned(v, f, e): declarator v's value is function expression or arrow f; e = 1 under `export`.
 .decl assigned(v: node, f: node, e: number)
 assigned(v, f, e) :- kind(v, "variable_declarator"), field(v, "value", x), deparen(x, f),
-    (kind(f, "function_expression") ; kind(f, "generator_function") ; kind(f, "arrow_function")),
+    kind(f, kk_1), ks_deaff6_1(kk_1),
     child(d, v, _), (export_parent(d), e = 1 ; !export_parent(d), e = 0).
 .decl export_parent(d: node)  // d stands directly under `export`
 export_parent(d) :- child(x, d, _), kind(x, "export_statement").
@@ -65,3 +65,7 @@ overloaded(f) :- declared(f, 0), field(f, "name", n), text(n, x), child(c, f, _)
 overloaded(f) :- declared(f, 1), field(f, "name", n), text(n, x), child(e, f, _), child(l, e, _),
     child(l, e2, _), kind(e2, "export_statement"), child(e2, s, _), kind(s, "function_signature"),
     field(s, "name", m), text(m, x).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_deaff6_1(k: symbol)
+ks_deaff6_1("function_expression"). ks_deaff6_1("generator_function"). ks_deaff6_1("arrow_function").

@@ -28,7 +28,7 @@ pt_fscope("module"). pt_fscope("function_definition"). pt_fscope("lambda").
 .decl pt_fdef(kind: symbol)
 pt_fdef("function_definition").
 
-.decl pt_modnode(d: doc, m: node)
+.decl pt_modnode(d: doc, m: node) no_inline
 pt_modnode(d, m) :- node(d, m, "module", _, _).
 .decl pt_modname(m: node, q: symbol)
 pt_modname(m, q) :- pt_modnode(d, m), doc(d, _, q).
@@ -401,13 +401,13 @@ pt_explicit_params(c) :- pt_basex(c, e), pt_pform(e).
 .decl pt_gbase_at(c: node, e: node, j: number)
 pt_gbase_at(c, e, j) :- field(c, "superclasses", al), child(al, e, j), kind(e, "subscript"), !pt_pform(e), pt_sarg(e, _, a),
     kind(a, "identifier"), text(a, y), nearest(c, m, pt_scope), pt_tvarq(m, y).
-.decl pt_gbase_later(c: node, j: number)
-pt_gbase_later(c, j) :- pt_gbase_at(c, _, j), pt_gbase_at(c, _, i), i < j.
+.decl pt_gbase_first(c: node, j: number)
+pt_gbase_first(c, j) :- pt_gbase_at(c, _, _), j = min i : { pt_gbase_at(c, _, i) }.
 .decl pt_cparam(c: node, i: number, y: symbol)
 pt_cparam(c, i, y) :- pt_basex(c, e), pt_pform(e), pt_sarg(e, i, a), kind(a, "identifier"), text(a, y).
 // Else the type variables of its first base with one as an argument (`_GeneratorContextManager`'s first base takes
 // `Generator[_T_co, ...]`, not a type variable).
-pt_cparam(c, i, y) :- pt_gbase_at(c, e, j), !pt_gbase_later(c, j), !pt_explicit_params(c), pt_sarg(e, i, a), kind(a, "identifier"), text(a, y),
+pt_cparam(c, i, y) :- pt_gbase_first(c, j), pt_gbase_at(c, e, j), !pt_explicit_params(c), pt_sarg(e, i, a), kind(a, "identifier"), text(a, y),
     nearest(c, m, pt_scope), pt_tvarq(m, y).
 .decl pt_tparg(k: node, x: node)
 pt_tparg(k, x) :- pt_basex(k, b), pt_sarg(b, _, x), kind(x, "identifier"), text(x, z), pt_cparam(k, _, z).
@@ -656,7 +656,7 @@ pt_ckwname(c, k) :- kind(c, "call"), field(c, "arguments", as), child(as, a, _),
 pt_litcls(a, "builtins.str") :- kind(a, "string"), !pt_litbytes(a).
 pt_litcls(a, "builtins.bytes") :- pt_litbytes(a).
 .decl pt_litbytes(a: node)
-pt_litbytes(a) :- kind(a, "string"), text(a, t), match("^[bB].*", t).
+pt_litbytes(a) :- kind(a, "string"), match("^[bB].*", a).
 pt_litcls(a, "builtins.int") :- kind(a, "integer").
 pt_litcls(a, "builtins.float") :- kind(a, "float").
 pt_litcls(a, "builtins.bool") :- kind(a, "true").

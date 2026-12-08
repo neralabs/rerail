@@ -62,8 +62,18 @@ sora_inherited(kq, fx, x, ct, what, w) :- sora_start(kq, fq, ct, gq), !sora_own(
 .decl sora_own(k: symbol, f: symbol) staged
 sora_own(fq, fq) :- sora_home(_, fq, fq).
 sora_own(kq, fq) :- sora_frame(fq, kq), method_sym(_, kq, _, fq).
+.decl sora_ran_fn(h: symbol) no_inline staged
+sora_ran_fn(hq) :- sora_ran(_, hq, _, _).
+.decl sora_sync_fn(g: symbol) no_inline staged
+sora_sync_fn(gq) :- sora_sync(_, gq, _).
+.decl sora_call_key(f: symbol, c: node_path) no_inline staged
+sora_call_key(fq, ct) :- sora_call_at(_, fq, ct, _).
+.decl sora_self_call_site(x: symbol, c: node_path) no_inline staged
+sora_self_call_site(xq, ct) :- sora_self_call_at(_, xq, ct, _).
+.decl sora_self_call_meth(x: symbol, m: symbol) no_inline staged
+sora_self_call_meth(xq, m) :- sora_self_call_at(_, xq, _, m).
 .decl sora_hit(k: symbol, f: symbol, c: node_path, h: symbol) staged
-sora_hit(kq, fq, ct, hq) :- sora_start(kq, fq, ct, gq), sora_reach(kq, gq, hq), sora_ran(_, hq, _, _).
+sora_hit(kq, fq, ct, hq) :- sora_start(kq, fq, ct, gq), sora_reach(kq, gq, hq), sora_ran_fn(hq).
 .decl sora_new(k: symbol, f: symbol, c: node_path, h: symbol) staged
 sora_new(kq, fq, ct, hq) :- sora_hit(kq, fq, ct, hq), !sora_own(kq, fq), method_sym(_, bq, _, fq), !sora_hit(bq, fq, ct, hq).
 .decl sora_first_new(k: symbol, f: symbol, c: node_path, h: symbol) staged
@@ -71,7 +81,7 @@ sora_first_new(kq, fq, ct, hq) :- sora_new(kq, fq, ct, hq), !sora_later_new(kq, 
 .decl sora_later_new(k: symbol, f: symbol, c: node_path, h: symbol) staged
 sora_later_new(kq, fq, ct, hq) :- sora_new(kq, fq, ct, hq), sora_new(kq, fq, ct, gq), gq < hq.
 .decl sora_hit_from(k: symbol, g: symbol, h: symbol) staged
-sora_hit_from(kq, gq, hq) :- sora_reach(kq, gq, hq), sora_ran(_, hq, _, _).
+sora_hit_from(kq, gq, hq) :- sora_reach(kq, gq, hq), sora_ran_fn(hq).
 .decl sora_first(k: symbol, g: symbol, h: symbol) staged
 sora_first(kq, gq, hq) :- sora_hit_from(kq, gq, hq), !sora_later(kq, gq, hq).
 .decl sora_later(k: symbol, g: symbol, h: symbol) staged
@@ -83,10 +93,10 @@ sora_later(kq, gq, hq) :- sora_hit_from(kq, gq, hq), sora_hit_from(kq, gq, iq), 
 // that is itself a query (sora_direct: a blocking QuerySet method, save() on an instance it can see) is
 // SyncOrmInAsync's.
 .decl sora_start(k: symbol, f: symbol, c: node_path, g: symbol) staged
-sora_start(kq, fq, ct, gq) :- sora_call_at(_, fq, ct, _), !sora_direct_at(_, fq, ct), sora_frame(fq, kq),
-    sora_self_call_at(_, fq, ct, m), mro_method_sym(_, kq, m, gq), sora_sync(_, gq, _).
-sora_start(kq, fq, ct, gq) :- sora_call_at(_, fq, ct, _), !sora_direct_at(_, fq, ct), sora_frame(fq, kq),
-    sora_sure(fq, ct, gq), sora_sync(_, gq, _), !sora_self_bound(kq, fq, ct).
+sora_start(kq, fq, ct, gq) :- sora_call_key(fq, ct), !sora_direct_at(_, fq, ct), sora_frame(fq, kq),
+    sora_self_call_at(_, fq, ct, m), mro_method_sym(_, kq, m, gq), sora_sync_fn(gq).
+sora_start(kq, fq, ct, gq) :- sora_call_key(fq, ct), !sora_direct_at(_, fq, ct), sora_frame(fq, kq),
+    sora_sure(fq, ct, gq), sora_sync_fn(gq), !sora_self_bound(kq, fq, ct).
 // sora_call_at(f, c, fx): call c is in async def f's own frame (f named fx), outside test code. Stated in f's file. sora_direct_at(f, c): c is a query itself.
 .decl sora_call_at(d: doc, f: symbol, c: node_path, fx: symbol) staged
 sora_call_at(d, fq, ct, fx) :- kind(c, "call"), nearest(c, f, dj_region_stop), is_async(f), docof(c, d),
@@ -122,7 +132,7 @@ sora_self_call_at(d, xq, ct, m) :- sora_self_site(x, c, m), pt_def(x, xq), ct = 
 .decl sora_own_method(k: symbol, x: symbol) staged
 sora_own_method(kq, xq) :- sora_frame(_, kq), method_sym(_, bq, _, xq), (bq = kq ; subclass(_, kq, bq)).
 .decl sora_self_bound(k: symbol, f: symbol, c: node_path) staged
-sora_self_bound(kq, xq, ct) :- sora_self_call_at(_, xq, ct, _), sora_own_method(kq, xq).
+sora_self_bound(kq, xq, ct) :- sora_self_call_site(xq, ct), sora_own_method(kq, xq).
 .decl sora_direct(c: node)
 sora_direct(c) :- sora_query(c, _, _), kind(c, "call").
 // sora_offloaded(g): calling g returns an awaitable that runs g in a worker thread.
@@ -133,10 +143,10 @@ sora_offloaded(g) :- decorator(g, e), (unparen(e, m) ; (kind(e, "call"), field(e
 // calls through sync functions, none offloaded, with `self.m()` in k's methods going to k's m.
 .decl sora_reach(k: symbol, g: symbol, h: symbol) staged
 sora_reach(kq, gq, gq) :- sora_start(kq, _, _, gq).
-sora_reach(kq, gq, hq) :- sora_reach(kq, gq, xq), sora_self_call_at(_, xq, _, m), sora_own_method(kq, xq),
-    mro_method_sym(_, kq, m, hq), sora_sync(_, hq, _).
-sora_reach(kq, gq, hq) :- sora_reach(kq, gq, xq), sora_edge(xq, hq, "call"), sora_sync(_, hq, _).
-sora_reach(kq, gq, hq) :- sora_reach(kq, gq, xq), sora_edge(xq, hq, "self"), !sora_own_method(kq, xq), sora_sync(_, hq, _).
+sora_reach(kq, gq, hq) :- sora_reach(kq, gq, xq), sora_self_call_meth(xq, m), sora_own_method(kq, xq),
+    mro_method_sym(_, kq, m, hq), sora_sync_fn(hq).
+sora_reach(kq, gq, hq) :- sora_reach(kq, gq, xq), sora_edge(xq, hq, "call"), sora_sync_fn(hq).
+sora_reach(kq, gq, hq) :- sora_reach(kq, gq, xq), sora_edge(xq, hq, "self"), !sora_own_method(kq, xq), sora_sync_fn(hq).
 // sora_edge(x, h, how): a call in function x's own frame (not a nested def or lambda, which runs later) may call h: a
 // call-graph edge, or a model method call; at a `self.m(...)` site (`self`) or another (`call`). Stated in x's file.
 .decl sora_edge(x: symbol, h: symbol, how: symbol) staged

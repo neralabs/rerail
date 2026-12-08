@@ -14,7 +14,9 @@
 .violation F602(at: node, x: symbol) code "F602"
     "Remove or merge the repeated key `{x}` in this dict; the later value silently overwrites the earlier one."
     suppress ruff "F602"
-F602(e, x) :- name_key(d, i, e, x), name_key(d, j, _, x), j < i.
+F602(e, x) :- name_key(d, i, e, x), first_name_key(d, x, j), j < i.
+.decl first_name_key(d: node, x: symbol, j: number)
+first_name_key(d, x, j) :- name_key(d, _, _, x), j = min k : { name_key(d, k, _, x) }.
 // name_key(d, i, e, x): dict display d's i-th entry has the name x as its key (through parentheses).
 .decl name_key(d: node, i: number, e: node, x: symbol)
 name_key(d, i, e, x) :- kind(d, "dictionary"), child(d, p, i), kind(p, "pair"), field(p, "key", k), unparen(k, e),

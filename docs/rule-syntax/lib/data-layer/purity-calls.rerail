@@ -67,7 +67,7 @@ pc_under_skipped(f) :- kind(f, "function_definition"), pc_skipped(g), within(f, 
 pc_rec0(f, d, q) :- kind(f, "function_definition"), !pc_skipped(f), !pc_under_skipped(f), pc_qn(f, q), docof(f, d).
 .decl pc_sym(d: doc, q: symbol, f: node)
 pc_sym(d, q, f) :- pc_rec0(f, d, q), count : { pc_rec0(g, d, q), earlier(f, g) } = 0.
-.decl pc_rec(f: node)
+.decl pc_rec(f: node) no_inline
 pc_rec(f) :- pc_sym(_, _, f).
 .decl pc_fq(s: symbol, f: node)
 pc_fq(cat(m, ".", q), f) :- pc_sym(d, q, f), doc(d, _, m), m != "".
@@ -88,8 +88,7 @@ pc_bind_target(a, t) :- kind(w, "with_item"), field(w, "value", a), kind(a, "as_
 // pc_bound(t, x): _extract_bound_names: a Name target, or the Names of a tuple / list target.
 .decl pc_bound(t: node, x: symbol)
 pc_bound(t, x) :- kind(t, "identifier"), text(t, x).
-pc_bound(t, x) :- (kind(t, "pattern_list") ; kind(t, "tuple_pattern") ; kind(t, "list_pattern") ; kind(t, "tuple") ;
-    kind(t, "list") ; kind(t, "parenthesized_expression")), child(t, e, _), pc_bound(e, x).
+pc_bound(t, x) :- kind(t, kk_1), ks_a0e260_1(kk_1), child(t, e, _), pc_bound(e, x).
 .decl pc_local(f: node, x: symbol)
 pc_local(f, x) :- kind(f, "function_definition"), field(f, "body", b), within_stop(a, b, pc_fnk), pc_bind_target(a, t),
     pc_bound(t, x), !pc_declg(f, x).
@@ -123,7 +122,7 @@ pc_ref(f, c, e) :- pc_rec(f), field(f, "body", b), within_stop(c, b, pc_fnk), ki
 pc_shadowed(f, e) :- pc_rec(f), docof(f, d), pc_root(e, x), docof(e, d), (pc_local(f, x) ; pc_param(f, x)), x != "self",
     x != "cls".
 // _resolve_fqname: the record whose "module.qualname" is the longest dotted prefix of s (s itself included).
-.decl pc_want(s: symbol) staged
+.decl pc_want(s: symbol) no_inline staged
 .decl pc_pre(s: symbol, p: symbol) staged
 pc_pre(s, s) :- pc_want(s).
 pc_pre(s, p) :- pc_pre(s, q), split_dot(q, p, qx).
@@ -203,3 +202,7 @@ pc_tgt(f, g, 0) :- pc_ask_s(_, f, s), pc_res(s, g).
 pc_tgt(f, g, v) :- pc_ask_m(_, f, m, cq, x), pc_mans(m, cq, x, g, v).
 .decl pc_edge(f: symbol, g: symbol, via: number) staged
 pc_edge(f, g, v) :- pc_tgt(f, g, v), f != g.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_a0e260_1(k: symbol)
+ks_a0e260_1("pattern_list"). ks_a0e260_1("tuple_pattern"). ks_a0e260_1("list_pattern"). ks_a0e260_1("tuple"). ks_a0e260_1("list"). ks_a0e260_1("parenthesized_expression").

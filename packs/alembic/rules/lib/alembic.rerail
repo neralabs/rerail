@@ -145,7 +145,7 @@ al_env_doc(d) :- file_name(d, "env.py"), (kind(e, "identifier") ; kind(e, "attri
 al_env_tree(d, e) :- al_env_dir(e, r), al_migration_path(d, p), prefix(r, p).
 .decl al_env_dir(e: doc, r: symbol)
 al_env_dir(e, r) :- al_env_doc(e), doc(e, ep, _), r = @replace_all(ep, "env\\.py$", "").
-.decl al_in_some_tree(d: doc) cross_file staged
+.decl al_in_some_tree(d: doc) no_inline cross_file staged
 al_in_some_tree(d) :- al_env_tree(d, _).
 // al_env_reads(e, d): env.py e's settings come from document d: e itself, a module of the run e imports a name from
 // (`from app.db import engine`), or a module e imports whole (`from app import db`), whose engine options (isolation
@@ -199,7 +199,7 @@ al_parent(n, m) :- al_rev_dir(n, p), al_down_revision(n, r), !al_dir_has(_, p, r
 .decl al_ancestor(n: doc, m: doc) cross_file staged
 al_ancestor(n, m) :- al_parent(n, m).
 al_ancestor(n, m) :- al_ancestor(n, k), al_parent(k, m).
-.decl al_has_child(m: doc) cross_file staged
+.decl al_has_child(m: doc) no_inline cross_file staged
 al_has_child(m) :- al_parent(_, m).
 .decl al_head(h: doc)
 al_head(h) :- al_rev_dir(h, _), !al_has_child(h).
@@ -468,9 +468,9 @@ al_qtype_via_at(d, q0, r) :- al_type_def(d, q0, i), al_type_far_of(i, r).
 al_far_undef_at(d, q) :- al_type_far(h, q), docof(h, d), doc(d, p, _), !al_far_defined(p, q).
 .decl al_far_defined(p: symbol, q: symbol)
 al_far_defined(p, q) :- al_type_far(h, q), docof(h, d), doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q), py_names__own_def(q, _).
-.decl al_const_name_at(d: doc, q: symbol) staged
+.decl al_const_name_at(d: doc, q: symbol) no_inline staged
 al_const_name_at(d, q) :- al_const_def(d, q, _).
-.decl al_const_name(q: symbol) cross_file staged
+.decl al_const_name(q: symbol) no_inline cross_file staged
 al_const_name(q) :- al_const_name_at(_, q).
 .decl al_qtype(q0: symbol, q: symbol) cross_file staged
 al_qtype(q0, q) :- al_qtype_at(_, q0, q).
@@ -607,8 +607,7 @@ al_db_of(e, db) :- al_db_str(e, s), y = @lower(s), ((prefix("postgres", y), db =
     db = "mssql") ; (prefix("oracle", y), db = "oracle")).
 .decl al_db_str(e: node, s: symbol)
 al_db_str(e, s) :- al_cond(c), kind(c, "comparison_operator"), child(c, e, _), unparen(e, u), str(u, s).
-al_db_str(e, s) :- al_cond(c), kind(c, "comparison_operator"), child(c, l, _), unparen(l, u), (kind(u, "set") ;
-    kind(u, "tuple") ; kind(u, "list")), child(u, e, _), str(e, s).
+al_db_str(e, s) :- al_cond(c), kind(c, "comparison_operator"), child(c, l, _), unparen(l, u), kind(u, kk_1), ks_4ac30b_1(kk_1), child(u, e, _), str(e, s).
 // al_cond(x): x is a test the dialect reading looks at: an if/elif condition, a part of one, the value a test
 // function returns (any function whose body is one return: another file may call it), or the value a tested name
 // was assigned.
@@ -691,10 +690,10 @@ al_fn_non_pg(q, w) :- al_fn_db(q, w, db, "is"), db != "pg".
 .decl al_db_set(u: node, db: symbol)
 al_db_set(u, db) :- al_db_set_one(u, db).
 al_db_set(u, "other") :- al_db_str(e, _), child(u, e, _), n = count : { child(u, _, _) },
-    n = count : { child(u, f, _), al_db_of(f, b), b != "pg" }, !al_db_set_one(u, _).
+    n_2 = count : { child(u, f, _), al_db_of(f, b), b != "pg" }, n = n_2, !al_db_set_one(u, _).
 .decl al_db_set_one(u: node, db: symbol)
 al_db_set_one(u, db) :- al_db_of(e, db), child(u, e, _), n = count : { child(u, _, _) },
-    n = count : { child(u, f, _), al_db_of(f, db) }.
+    n_2 = count : { child(u, f, _), al_db_of(f, db) }, n = n_2.
 // al_isinstance_db(x, db): `isinstance(_, K)` with K a class of SQLAlchemy's dialect package for db.
 .decl al_isinstance_db(x: node, db: symbol)
 al_isinstance_db(x, db) :- al_cond(x), kind(x, "call"), field(x, "function", fn), text(fn, "isinstance"),
@@ -781,7 +780,7 @@ al_model(k, t) :- al_sqlmodel_table(k), !al_tablename(k, _), def_name(k, x), t =
 // mapped classes, by qualified name alone.
 .decl al_model_q_at(d: doc, q: symbol) staged
 al_model_q_at(d, q) :- al_model(k, _), class_def(k, q), docof(k, d).
-.decl al_model_q(q: symbol) cross_file staged
+.decl al_model_q(q: symbol) no_inline cross_file staged
 al_model_q(q) :- al_model_q_at(_, q).
 .decl al_mapped_value(v: node)
 al_mapped_value(v) :- unparen(v, c), al_column_call(c).
@@ -818,3 +817,7 @@ al_sqlmodel_field_at(d, q, x) :- al_sqlmodel_field(k, x, _), class_def(k, q), do
 .decl al_env_configure(c: node)
 al_env_configure(c) :- kind(c, "call"), field(c, "function", f), sym_of(f, "alembic.context.configure"), docof(c, d),
     al_env_doc(d).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_4ac30b_1(k: symbol)
+ks_4ac30b_1("set"). ks_4ac30b_1("tuple"). ks_4ac30b_1("list").

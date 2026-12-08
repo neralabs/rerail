@@ -25,5 +25,9 @@ no_non_null_asserted_optional_chain(x) :- non_null(n, x), in_chain(x), child(n, 
 // is reported in its place.
 .decl chain_goes_on(n: node)
 chain_goes_on(n) :- kind(n, "non_null_expression"), (field(p, "object", n) ; field(p, "function", n)),
-    (kind(p, "member_expression") ; kind(p, "subscript_expression") ; kind(p, "call_expression")).
+    kind(p, kk_1), ks_01ceda_1(kk_1).
 chain_goes_on(n) :- kind(n, "non_null_expression"), child(p, n, 0), kind(p, "non_null_expression").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_01ceda_1(k: symbol)
+ks_01ceda_1("member_expression"). ks_01ceda_1("subscript_expression"). ks_01ceda_1("call_expression").

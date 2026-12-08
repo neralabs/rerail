@@ -89,8 +89,7 @@ poc_up(n, n, n) :- poc_ctor(n, _).
 poc_up(n, r, r) :- poc_root(n, e), kind(dcl, "variable_declarator"), field(dcl, "value", e), ref_site(r, dcl).
 poc_up(n, x, p) :- poc_up(n, x, y), poc_wrap(y, p).
 .decl poc_wrap(x: node, p: node)
-poc_wrap(x, p) :- child(p, x, 0), kind(p, k), (k = "parenthesized_expression" ; k = "as_expression" ;
-    k = "satisfies_expression" ; k = "non_null_expression" ; k = "await_expression").
+poc_wrap(x, p) :- child(p, x, 0), kind(p, k), ks_c800ec_1(k).
 poc_wrap(x, p) :- field(m, "object", x), kind(m, "member_expression"), field(m, "property", q), text(q, "$extends"),
     field(p, "function", m), kind(p, "call_expression").
 // poc_root(n, e): e is a largest expression that carries n's client.
@@ -167,6 +166,11 @@ poc_offline_name("tools"). poc_offline_name("playwright"). poc_offline_name("cyp
 
 // The cases, `upstream/prisma-practice/authored/prisma-practice-one-client/`, read as one repository: each line ending
 // in `// caught` is reported, and no other line.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_c800ec_1(k: symbol)
+ks_c800ec_1("parenthesized_expression"). ks_c800ec_1("as_expression"). ks_c800ec_1("satisfies_expression"). ks_c800ec_1("non_null_expression"). ks_c800ec_1("await_expression").
+
 .test cases exactly
     .fixture "package.json" from "../upstream/prisma-practice/authored/prisma-practice-one-client/package.json"
     .fixture "tsconfig.json" from "../upstream/prisma-practice/authored/prisma-practice-one-client/tsconfig.json"

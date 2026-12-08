@@ -28,10 +28,10 @@ valid_v_for(t, "Custom elements in iteration require 'v-bind:key' directives.") 
 valid_v_for(k, "Expected 'v-bind:key' directive to use the variables which are defined by the 'v-for' directive.") :-
     checked(a, e), vdir(e, k, "bind", "key"), !key_uses(k, a).
 
-.decl vfor_dir(e: node, a: node)
+.decl vfor_dir(e: node, a: node) no_inline
 vfor_dir(e, a) :- vdir(e, a, "for", _).
 .decl has_value(a: node)
-has_value(a) :- vval(a, v), text(v, t), match("[\\s\\S]*\\S[\\s\\S]*", t).
+has_value(a) :- vval(a, v), match("[\\s\\S]*\\S[\\s\\S]*", v).
 // alias_text(a, s): what the alias's parentheses hold, as text: "a,,b" of v-for="(a,,b) in xs".
 .decl alias_text(a: node, s: symbol)
 alias_text(a, s) :- vfor_dir(_, a), vval(a, v), text(v, t), match("\\s*\\((?<s>[\\s\\S]*)\\)\\s+(?:in|of)\\s+\\S[\\s\\S]*", t).

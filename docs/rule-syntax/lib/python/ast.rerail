@@ -300,26 +300,30 @@ ast_constant(n) :- string_form(n, "bytes"), !fstring(n).
 // ---- 6. names of definitions -------------------------------------------------------------------------------------
 // The checks key findings and allowlists by several spellings of "where": these are the ones two or more use.
 // class_path(n, s): the classes around n, outermost first: "Outer.Inner". No module, no functions.
+.decl class_parent(c: node, o: node)
+class_parent(c, o) :- kind(c, "class_definition"), nearest(c, o, "class_definition").
 .decl class_chain(c: node, s: symbol)
-class_chain(c, x) :- kind(c, "class_definition"), def_name(c, x), !nearest(c, _, "class_definition").
-class_chain(c, @dot(p, x)) :- kind(c, "class_definition"), def_name(c, x), nearest(c, o, "class_definition"),
-    class_chain(o, p).
+class_chain(c, x) :- kind(c, "class_definition"), def_name(c, x), !class_parent(c, _).
+class_chain(c, @dot(p, x)) :- class_parent(c, o), def_name(c, x), class_chain(o, p).
 .decl class_path(n: node, s: symbol)
 class_path(n, s) :- nearest(n, c, "class_definition"), class_chain(c, s).
 // def_chain(f, s): def f and the defs around it, outermost first: "outer.inner". Classes left out.
+.decl def_parent(f: node, g: node)
+def_parent(f, g) :- kind(f, "function_definition"), nearest(f, g, "function_definition").
 .decl def_chain(f: node, s: symbol)
-def_chain(f, x) :- kind(f, "function_definition"), def_name(f, x), !nearest(f, _, "function_definition").
-def_chain(f, @dot(p, x)) :- kind(f, "function_definition"), def_name(f, x), nearest(f, g, "function_definition"),
-    def_chain(g, p).
+def_chain(f, x) :- kind(f, "function_definition"), def_name(f, x), !def_parent(f, _).
+def_chain(f, @dot(p, x)) :- def_parent(f, g), def_name(f, x), def_chain(g, p).
 // owner_path(f, s): the class names, then the def names: "Service.run.helper". Linters' "Class.func".
 .decl owner_path(f: node, s: symbol)
 owner_path(f, @dot(c, p)) :- def_chain(f, p), class_path(f, c).
 owner_path(f, p) :- def_chain(f, p), !nearest(f, _, "class_definition").
 // py_qualname(f, q): Python's __qualname__: `def f(): def g()` gives "f.<locals>.g"; a method "C.m".
+.decl def_scope_parent(f: node, x: symbol, s: node)
+def_scope_parent(f, x, s) :- def_name(f, x), nearest(f, s, scope).
 .decl py_qualname(f: node, q: symbol)
-py_qualname(f, x) :- def_name(f, x), nearest(f, s, scope), kind(s, "module").
-py_qualname(f, @dot(p, x)) :- def_name(f, x), nearest(f, s, scope), kind(s, "class_definition"), py_qualname(s, p).
-py_qualname(f, @dot(@dot(p, "<locals>"), x)) :- def_name(f, x), nearest(f, s, scope),
+py_qualname(f, x) :- def_scope_parent(f, x, s), kind(s, "module").
+py_qualname(f, @dot(p, x)) :- def_scope_parent(f, x, s), kind(s, "class_definition"), py_qualname(s, p).
+py_qualname(f, @dot(@dot(p, "<locals>"), x)) :- def_scope_parent(f, x, s),
     kind(s, "function_definition"), py_qualname(s, p).
 // stub_file(d): document d is a stub, a `.pyi` file. Python never runs one.
 .decl stub_file(d: doc)

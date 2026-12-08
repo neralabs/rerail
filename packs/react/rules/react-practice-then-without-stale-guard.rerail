@@ -80,8 +80,7 @@ tws_dep_ref(n) :- tws_deps(l, a), child(a, e, _), !tws_stable_dep(e), tws_flat(e
 // tws_stable_dep(e): dependency e is a setter, dispatch, a ref, `.current` or an API client, by its text. Keyed by the
 // element, in its own file (decision 0677).
 .decl tws_stable_dep(e: node)
-tws_stable_dep(e) :- tws_deps(_, a), child(a, e, _), text(e, x),
-    match("set[A-Z][A-Za-z0-9_$]*|dispatch|[\\s\\S]*Ref|[\\s\\S]*\\.current|api|client|storage|supabase|sdk|db|http|[\\s\\S]*(Api|Client|Manager|Service|Storage|Sdk)", x).
+tws_stable_dep(e) :- tws_deps(_, a), child(a, e, _), match("set[A-Z][A-Za-z0-9_$]*|dispatch|[\\s\\S]*Ref|[\\s\\S]*\\.current|api|client|storage|supabase|sdk|db|http|[\\s\\S]*(Api|Client|Manager|Service|Storage|Sdk)", e).
 // tws_flat(n, x): n, a dependency's kind inside an effect's arguments, as text with each run of white space left out,
 // or one space where it parts two word characters (`await x`, `a in b`).
 .decl tws_flat(n: node, x: symbol)
@@ -106,8 +105,7 @@ tws_dep_arg(x) :- kind(x, "identifier"), !tws_callee(x), ref_site(x, s), (kind(s
 .decl tws_callee(x: node)
 tws_callee(x) :- field(c, "function", x), kind(c, "call_expression").
 .decl tws_static_promise(t: node)  // Promise.resolve(…).then, Promise.reject(…).then
-tws_static_promise(t) :- tws_receiver(t, o), kind(o, "call_expression"), field(o, "function", g), text(g, s),
-    match("Promise\\s*\\.\\s*(resolve|reject)", s).
+tws_static_promise(t) :- tws_receiver(t, o), kind(o, "call_expression"), field(o, "function", g), match("Promise\\s*\\.\\s*(resolve|reject)", g).
 .decl tws_inner_write(t: node)  // an earlier .then of the chain already writes state
 tws_inner_write(t) :- tws_receiver(t, o), has(o, i, "call_expression"), tws_writes(i, _).
 
@@ -133,10 +131,9 @@ tws_abort_guard(t) :- tws_writes(t, _), tws_receiver(t, o), within_stop(n, o, fu
     tws_effect_cb(cb), within(t, cb), tws_cleanup(cb, f), has(f, c, "call_expression"), field(c, "function", g),
     kind(g, "member_expression"), field(g, "property", p), text(p, "abort").
 .decl tws_signal(n: node)
-tws_signal(n) :- (kind(n, "identifier") ; kind(n, "property_identifier") ; kind(n, "shorthand_property_identifier")),
+tws_signal(n) :- kind(n, kk_1), ks_8d1988_1(kk_1),
     text(n, "signal").
-tws_signal(n) :- kind(n, "identifier"), ref_site(n, s), binding_value(s, v), kind(v, "new_expression"), text(v, x),
-    match("new\\s+AbortController\\b[\\s\\S]*", x).
+tws_signal(n) :- kind(n, "identifier"), ref_site(n, s), binding_value(s, v), kind(v, "new_expression"), match("new\\s+AbortController\\b[\\s\\S]*", v).
 // A ref guard in the effect: `if (…x.current…) return;` and `x.current = true`.
 .decl tws_ref_guard(t: node)
 tws_ref_guard(t) :- tws_writes(t, _), tws_effect_cb(cb), within(t, cb), tws_current_return(cb), tws_current_true(cb).
@@ -179,6 +176,11 @@ tws_keyed_arg(ca) :- has(ca, c, "call_expression"), field(c, "function", g), kin
 
 // Review (react-practice-b): a dependency split across lines in the request or in the array is still the
 // dependency; a comment inside it makes it another tree, as in the original.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_8d1988_1(k: symbol)
+ks_8d1988_1("identifier"). ks_8d1988_1("property_identifier"). ks_8d1988_1("shorthand_property_identifier").
+
 .test a_dependency_split_across_lines_is_still_read exactly
     .fixture "src/tws-multiline-dep.tsx" ```
         import { useEffect, useState } from "react";

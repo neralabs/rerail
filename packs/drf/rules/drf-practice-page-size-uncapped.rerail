@@ -105,11 +105,11 @@ psu_pass_through_at(d, fq, x) :- kind(f, "function_definition"), def_name(f, x),
     kind(r, "return_statement"), def_frame(r, f), child(r, e, 0), unparen(e, u), kind(u, "call"),
     field(u, "function", fn), attr_of(fn, s, x), kind(s, "call"), field(s, "function", sf), text(sf, "super"),
     !psu_checks_at(f), qualname(f, fq), docof(f, d).
-.decl psu_pass_through(fq: symbol, x: symbol) cross_file
+.decl psu_pass_through(fq: symbol, x: symbol) no_inline cross_file
 psu_pass_through(fq, x) :- psu_pass_through_at(_, fq, x).
 .decl psu_checks_doc(d: doc, fq: symbol)
 psu_checks_doc(d, fq) :- psu_checks_at(f), qualname(f, fq), docof(f, d).
-.decl psu_checks(fq: symbol) cross_file
+.decl psu_checks(fq: symbol) no_inline cross_file
 psu_checks(fq) :- psu_checks_doc(_, fq).
 .decl psu_checks_at(f: node)
 psu_checks_at(f) :- kind(r, "raise_statement"), def_frame(r, f).
@@ -129,13 +129,13 @@ psu_used(q) :- drf_pagination_q(q), psu_called(q).
 // reads (the phase py_names).
 .decl psu_pag_sym_at(d: doc, s: symbol)
 psu_pag_sym_at(d, s) :- psu_pag_value(e), unparen(e, u), sym_of(u, s), docof(e, d).
-.decl psu_pag_sym(s: symbol) cross_file
+.decl psu_pag_sym(s: symbol) no_inline cross_file
 psu_pag_sym(s) :- psu_pag_sym_at(_, s).
 drf_cls_ask(s) :- psu_pag_sym(s).
 .decl psu_called_at(d: doc, q: symbol)
 psu_called_at(d, q) :- kind(k, "call"), field(k, "function", fn), sym_of(fn, q), docof(k, d), doc(d, p, _),
     py_names__asked_at(p, k0), py_names__denotes(k0, q), py_names__class_named(q, _).
-.decl psu_called(q: symbol) cross_file
+.decl psu_called(q: symbol) no_inline cross_file
 psu_called(q) :- psu_called_at(_, q).
 
 // The cases, `upstream/drf-practice/authored/drf-practice-page-size-uncapped/`, read as two repositories: each line

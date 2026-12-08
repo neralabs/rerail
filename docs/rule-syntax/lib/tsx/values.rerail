@@ -116,8 +116,7 @@ pass_through(n, p) :- kind(p, "binary_expression"), (op(p, "&&") ; op(p, "||") ;
     (field(p, "left", n) ; field(p, "right", n)).
 pass_through(n, p) :- kind(p, "sequence_expression"), child(p, n, i), !kind(n, "comment"),
     count : { child(p, o, j), j > i, !kind(o, "comment") } = 0.
-pass_through(n, p) :- kind(p, k), (k = "as_expression" ; k = "satisfies_expression" ; k = "non_null_expression" ;
-    k = "type_assertion" ; k = "instantiation_expression"), child(p, n, 0).
+pass_through(n, p) :- kind(p, k), ks_b426e5_1(k), child(p, n, 0).
 pass_through(n, a) :- kind(a, "assignment_expression"), field(a, "right", n).
 // first_arg(c, s): s is call c's first argument; a comment (`require(/* why */ "fs")`) is not one.
 .decl first_arg(c: node, s: node)
@@ -245,3 +244,7 @@ dev_node(d, r) :- doc(d, f, _), package_for(f, dir), dev_entry(dir, i, r),
     i = min j : { dev_entry(dir, j, _) }.
 .decl dev_ok(d: doc)
 dev_ok(d) :- dev_node(d, r), @semver_valid(r) = 1.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_b426e5_1(k: symbol)
+ks_b426e5_1("as_expression"). ks_b426e5_1("satisfies_expression"). ks_b426e5_1("non_null_expression"). ks_b426e5_1("type_assertion"). ks_b426e5_1("instantiation_expression").

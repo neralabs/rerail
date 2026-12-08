@@ -39,8 +39,7 @@ derived(x, m, how) :- dep_fn(x, fn), field(fn, "body", b), kind(b, "statement_bl
     kind(n, "identifier"), text(n, t), text(x, t), field(d, "value", v), fresh(v, m, how).
 .decl fresh(v: node, m: symbol, how: symbol)  // in parentheses, a cast or `!`, or not
 fresh(v, m, how) :- fresh_call(v, m, how).
-fresh(v, m, how) :- (kind(v, "parenthesized_expression") ; kind(v, "as_expression") ; kind(v, "satisfies_expression") ;
-    kind(v, "non_null_expression")), first_named(v, w), fresh(w, m, how).
+fresh(v, m, how) :- kind(v, kk_1), ks_df5bb0_1(kk_1), first_named(v, w), fresh(w, m, how).
 .decl fresh_call(c: node, m: symbol, how: symbol)
 fresh_call(c, x, "array") :- method_call(c, f), field(f, "property", p), kind(p, "property_identifier"), text(p, x),
     (x = "filter" ; x = "map" ; x = "flatMap" ; x = "split").
@@ -151,6 +150,11 @@ FRESH_PROPS_MEMO(x, t, ht) :- props(x, _), dep(x, c, f, h), passed_on(x, c), (h 
     text(x, t), text(f, ht), docof(x, d), react_doc(d).
 
 // The pack's example pair: the caught example is reported, the passing one is not.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_df5bb0_1(k: symbol)
+ks_df5bb0_1("parenthesized_expression"). ks_df5bb0_1("as_expression"). ks_df5bb0_1("satisfies_expression"). ks_df5bb0_1("non_null_expression").
+
 .test the_caught_example_is_reported
     .fixture "src/components/TodoList.tsx" ```
         import { useEffect, useState } from 'react';

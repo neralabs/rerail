@@ -17,7 +17,7 @@
     suppress clippy "clippy::precedence_bits", "clippy::restriction", "warnings"
 precedence_bits(e) :- binary(e, op, l, r), bitwise_op(op), (operand(l, s) ; operand(r, s)), shift_op(s),
     !operand_arith(e).
-.decl operand(e: node, op: symbol)  // e is an unparenthesized binary expression with operator op
+.decl operand(e: node, op: symbol) no_inline  // e is an unparenthesized binary expression with operator op
 operand(e, op) :- binary(e, op, _, _).
 .decl operand_arith(e: node)
 operand_arith(e) :- binary(e, _, l, r), (operand(l, a) ; operand(r, a)), arith_op(a).

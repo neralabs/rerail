@@ -213,27 +213,27 @@ ci_env_cand(r) :- ci_fs(_, r).
 ci_env_cand(v) :- ci_env_cand(r), kind(r, "identifier"), text(r, x), look(r, x, h), asg(h, x, v0, _), unparen(v0, v).
 ci_env_cand(v) :- modnode(_, m), asg(m, _, v0, _), unparen(v0, v).
 // ci_modvar(d, q, ek, o): module variable q of this file (`<module>.<x>`) is bound to an environment of kind ek, by o.
-.decl ci_modvar(d: doc, q: symbol, ek: symbol, o: symbol) staged
+.decl ci_modvar(d: doc, q: symbol, ek: symbol, o: symbol) 
 ci_modvar(d, cat(mq, cat(".", x)), ek, o) :- modnode(d, m), modname(m, mq), asg(m, x, v0, _), unparen(v0, v),
     ci_env_kind(v, ek, o).
 // ci_xvar(q, ek): module variable q is an environment of kind ek: by its module's own binding, or through the module
 // variables it names, across files by qualified name (`from app.templating import env`, decision 0691: a module's
 // variable read in another file is a meant crossing, keyed by symbol), so it is declared cross_file.
-.decl ci_xvar(q: symbol, ek: symbol) cross_file staged
+.decl ci_xvar(q: symbol, ek: symbol) cross_file 
 ci_xvar(q, ek) :- ci_modvar(_, q, ek, "T").
 ci_xvar(q, ek) :- ci_modvar(_, q, ek, o), match("M\\|(?<q2>.*)", o), ci_xvar(q2, ek).
 // ci_env_at(d, r, ek, o): `from_string` receiver r, by its term, is an environment of kind ek by o.
-.decl ci_env_at(d: doc, r: symbol, ek: symbol, o: symbol) staged
+.decl ci_env_at(d: doc, r: symbol, ek: symbol, o: symbol) 
 ci_env_at(d, rt, ek, o) :- ci_fs(_, r), ci_env_kind(r, ek, o), pt_tm(r, rt), docof(r, d).
 // ci_xek(r, ek): `from_string` receiver r, by its term, is an environment of kind ek.
-.decl ci_xek(r: symbol, ek: symbol) cross_file staged
+.decl ci_xek(r: symbol, ek: symbol) cross_file 
 ci_xek(rt, ek) :- ci_env_at(_, rt, ek, "T").
 ci_xek(rt, ek) :- ci_env_at(_, rt, ek, o), match("M\\|(?<q>.*)", o), ci_xvar(q, ek).
 // ci_fs_at(d, c, r): `from_string` call c on receiver r, by their terms. ci_fs_named(d, c): its receiver is named like an
 // environment, in a file that builds no sandbox.
-.decl ci_fs_at(d: doc, c: symbol, r: symbol) staged
+.decl ci_fs_at(d: doc, c: symbol, r: symbol) 
 ci_fs_at(d, ct, rt) :- ci_fs(c, r), pt_tm(c, ct), pt_tm(r, rt), docof(c, d).
-.decl ci_fs_named(d: doc, c: symbol) staged
+.decl ci_fs_named(d: doc, c: symbol) 
 ci_fs_named(d, ct) :- ci_fs(c, r), ci_env_named(r), docof(c, d), !ci_sandbox_doc(d), pt_tm(c, ct).
 // ci_xfs(c, how): `from_string` call c is a sink: of a Django template (how "dj") or another ("tpl").
 .decl ci_xfs(c: symbol, how: symbol) cross_file staged

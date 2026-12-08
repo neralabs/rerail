@@ -21,7 +21,7 @@
 .decl fact(n: node)
 fact(n) :- kind(n, "string_literal"), match("\"(?:\\.?(?:py|pyi|ts|tsx|mts|cts|js|jsx|mjs|cjs|php|vue|rs|sql|blade\\.php)|python|typescript|javascript|blade|rust|ecma)\"", n).
 .decl facts(n: node, k: number)  // n holds k facts, at any depth
-facts(n, k) :- (kind(n, "array_expression") ; kind(n, "or_pattern") ; kind(n, "macro_invocation")),
+facts(n, k) :- kind(n, kk_1), ks_d8a950_1(kk_1),
     k = count : { has(n, f, "string_literal"), fact(f) }.
 
 // `x.ends_with(".py")`, `x.strip_suffix(".tsx")`.
@@ -65,6 +65,11 @@ SUFFIX_TO_LANGUAGE_ARM(a) :- suffix_arm(a), !in_native_test(a), docof(a, d), doc
     !match("(?s:.*)(?:(?:^|/)(?:(?:python|ecma|php|blade|vue|rust|sql)(?:\\.rs$|/)|embed/[a-z_]+\\.rs$))(?s:.*)", p).
 
 // The pack's example (packs/rerail/pack.json).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_d8a950_1(k: symbol)
+ks_d8a950_1("array_expression"). ks_d8a950_1("or_pattern"). ks_d8a950_1("macro_invocation").
+
 .test a_hand_kept_suffix_list_is_reported exactly
     .fixture "native/src/git_workspace.rs" ```
         /// The extensions of the files the host evaluates (`SOURCE_LANGUAGES` in

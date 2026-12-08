@@ -47,11 +47,11 @@ rr_cx_from_name(i, x) :- kind(i, "import_from_statement"), field(i, "name", a), 
     field(a, "name", n), text(n, x).
 
 // The module a document is.
-.decl rr_cx_module(d: doc, q: symbol)
+.decl rr_cx_module(d: doc, q: symbol) no_inline
 rr_cx_module(d, q) :- doc(d, _, q), q != "".
 
 // Each document.
-.decl rr_cx_own(d: doc)
+.decl rr_cx_own(d: doc) no_inline
 rr_cx_own(d) :- doc(d, _, _).
 
 // A file h's program, the document g underneath (decision 0431 §4: `rr_program`, the engine's), stands in h. Its tree

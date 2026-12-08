@@ -205,7 +205,7 @@ site_form(d, f) :- decl_site(_, _, d, f, _).
 // import's local name.
 .decl bind_name(n: node, site: node)
 bind_name(d, d) :- decl_site(_, _, d, _, _),
-    (kind(d, "identifier") ; kind(d, "shorthand_property_identifier_pattern") ; kind(d, "undefined")).
+    kind(d, kk_1), ks_1057f8_1(kk_1).
 bind_name(n, d) :- decl_site(_, _, d, _, _), kind(d, "import_specifier"), field(d, "alias", n).
 bind_name(n, d) :- decl_site(_, _, d, _, _), kind(d, "import_specifier"), !field(d, "alias", _), field(d, "name", n).
 bind_name(n, d) :- decl_site(_, _, d, _, _), (kind(d, "import_clause") ; kind(d, "namespace_import")), child(d, n, 0),
@@ -498,7 +498,7 @@ unread_ref(r) :- write_target(r, a), kind(a, "augmented_assignment_expression"),
 unread_ref(r) :- kind(u, "update_expression"), field(u, "argument", r), child(st, u, _), kind(st, "expression_statement").
 // write_target(r, a): r is written by a: a's `left` is r, or a destructuring pattern r is in (`a[i] = 1` writes no a).
 .decl write_target(r: node, a: node)
-write_target(r, a) :- (kind(a, "assignment_expression") ; kind(a, "augmented_assignment_expression") ; kind(a, "for_in_statement")),
+write_target(r, a) :- kind(a, kk_2), ks_1057f8_2(kk_2),
     field(a, "left", p), (r = p ; within(r, p), (kind(p, "object_pattern") ; kind(p, "array_pattern"))), kind(r, k), (k = "identifier" ; k = "shorthand_property_identifier_pattern").
 // site_only: no other declaration of the same name in the same scope and namespace (`var x; var x;` fails it).
 .decl site_only(site: node)  // the variable's one declaration in its scope
@@ -554,3 +554,9 @@ own_write(w, sc, x) :- var_write(w, sc, x), nearest(w, f, fn_scope), var_fscope(
 write_anchor(a, d) :- binding(sc, x, d, _), own_write(a, sc, x), count : { own_write(w, sc, x), w > a } = 0.
 write_anchor(a, d) :- binding(sc, x, d, _), count : { own_write(_, sc, x) } = 0,
     binding(sc, x, d1, _), bind_name(a, d1), count : { binding(sc, x, d2, _), d2 < d1 } = 0.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_1057f8_1(k: symbol)
+ks_1057f8_1("identifier"). ks_1057f8_1("shorthand_property_identifier_pattern"). ks_1057f8_1("undefined").
+.decl ks_1057f8_2(k: symbol)
+ks_1057f8_2("assignment_expression"). ks_1057f8_2("augmented_assignment_expression"). ks_1057f8_2("for_in_statement").

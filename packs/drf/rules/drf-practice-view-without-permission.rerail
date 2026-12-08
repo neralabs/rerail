@@ -85,7 +85,7 @@ vwp_view(q) :- drf_view_q(q), !drf_view_sets_perms_q(q), !drf_has_sub(q), split_
 vwp_no_auth(q) :- drf_attr_q(q, "authentication_classes", h), vwp_empty(h).
 .decl vwp_empty_at(d: doc, h: symbol)
 vwp_empty_at(d, h) :- drf_hv(h, v), unparen(v, u), kind(u, k), drf_seq(k), !vwp_has_elem(u), docof(v, d).
-.decl vwp_empty(h: symbol) cross_file
+.decl vwp_empty(h: symbol) no_inline cross_file
 vwp_empty(h) :- vwp_empty_at(_, h).
 .decl vwp_has_elem(u: node)
 vwp_has_elem(u) :- child(u, e, _), !kind(e, "comment").
@@ -96,7 +96,7 @@ vwp_has_elem(u) :- child(u, e, _), !kind(e, "comment").
 vwp_actions_only(q) :- drf_handler_q(q, fq, _), vwp_guarded(fq), !vwp_open_handler(q), !vwp_lib_handlers(q).
 .decl vwp_guarded_at(d: doc, fq: symbol)
 vwp_guarded_at(d, fq) :- drf_action_def(f, e), drf_kw(e, "permission_classes", _), qualname(f, fq), docof(f, d).
-.decl vwp_guarded(fq: symbol) cross_file
+.decl vwp_guarded(fq: symbol) no_inline cross_file
 vwp_guarded(fq) :- vwp_guarded_at(_, fq).
 .decl vwp_open_handler(q: symbol) cross_file
 vwp_open_handler(q) :- drf_handler_q(q, fq, _), !vwp_guarded(fq).

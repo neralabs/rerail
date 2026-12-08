@@ -191,7 +191,7 @@ anc(q, b) :- base(q, b).
 anc(q, b) :- base(q, m), anc(m, b).
 .decl ancestor(m: symbol, q: symbol, b: symbol) cross_file
 ancestor(m, q, b) :- class(_, m, q), anc(q, b).
-.decl run_class(q: symbol) cross_file
+.decl run_class(q: symbol) no_inline cross_file
 run_class(q) :- class(_, _, q).
 .decl library_ancestor(m: symbol, q: symbol, b: symbol) cross_file
 library_ancestor(m, q, b) :- ancestor(m, q, b), !run_class(b).

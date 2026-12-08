@@ -22,6 +22,8 @@ F402(t, x) :- loop_var(t, x, s), shadows(t, x, s, i), binding(_, x, i, "import")
 // The future import is the loop's module's (decision 0652: `i < t` compared nodes of any two files).
 F402(t, x) :- loop_var(t, x, m), kind(m, "module"), future_bind(i, x), within(i, m), i < t, !nearest(t, _, branch_block),
     count : { binding(m, x, o, _), o < t } = 0.
+.shape within bound i
+.shape loop_var bound m, x
 .decl future_bind(i: node, x: symbol)
 future_bind(i, x) :- kind(f, "future_import_statement"), field(f, "name", i), kind(i, "dotted_name"), text(i, x).
 future_bind(i, x) :- kind(f, "future_import_statement"), field(f, "name", a), field(a, "alias", i), text(i, x).
@@ -29,10 +31,9 @@ future_bind(i, x) :- kind(f, "future_import_statement"), field(f, "name", a), fi
 loop_var(t, x, s) :- binding(s, x, t, "for"), nearest(t, f, target_stmt), kind(f, "for_statement").
 // shadows(t, x, s, i): binding site i is what loop variable t replaces.
 .decl shadows(t: node, x: symbol, s: node, i: node)
-shadows(t, x, s, i) :- loop_var(t, x, s), binding(s, x, i, _), i < t,
-    count : { binding(s, x, o, _), i < o, o < t } = 0.
+shadows(t, x, s, i) :- loop_var(t, x, s), i = max o : { binding(s, x, o, _), o < t }.
 shadows(t, x, s, i) :- loop_var(t, x, s), count : { binding(s, x, o, _), o < t } = 0,
-    nearest(s, p, fscope), owner(p, x, q), binding(q, x, i, _), count : { binding(q, x, o, _), o > i } = 0.
+    nearest(s, p, fscope), owner(p, x, q), i = max o : { binding(q, x, o, _) }.
 // owner(p, x, q): q is the first scope from p outwards (classes skipped) that binds x.
 .decl owner(p: node, x: symbol, q: node)
 owner(p, x, p) :- owner_ask(p, x), bound_in(p, x).

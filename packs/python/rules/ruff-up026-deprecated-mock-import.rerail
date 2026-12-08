@@ -39,7 +39,7 @@ mock_attr(e) :- attr_of(_, o, _), unparen(o, e), attr_of(e, h0, "mock"), unparen
 .context annotation of python roots ann_tree exports mock_attr
 .from annotation mock_attr as ann_mock_attr
 // item_spelled(i, a, y): item a of `import` statement i names module y, spaces taken out (`mock . mock`).
-.decl item_spelled(i: node, a: node, y: symbol)
+.decl item_spelled(i: node, a: node, y: symbol) no_inline
 item_spelled(i, a, @replace_all(x, "\\s+", "")) :- plain_import(i, a, x, _).
 // mock_import(i, d): statement i of document d imports the `mock` package or a module in it (Ruff's add_module:
 // the first segment of an `import` item or of a non-relative `from` module).

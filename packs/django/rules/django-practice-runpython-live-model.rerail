@@ -114,7 +114,7 @@ rpl_guard(hq, nt, x, k, "self") :- rpl_none_guard(n, x), nearest(n, h, fdef), pa
     pt_def(h, hq), pt_tm(n, nt).
 rpl_guard(hq, nt, x, k, "") :- rpl_none_guard(n, x), nearest(n, h, fdef), param(h, x, k), !rpl_bound_first(h),
     pt_def(h, hq), pt_tm(n, nt).
-.decl rpl_bound_first(h: node)
+.decl rpl_bound_first(h: node) no_inline
 rpl_bound_first(h) :- param(h, s, 0), (s = "self" ; s = "cls").
 // rpl_pass(c, x, j, how): call c (its term) passes a value other than None as keyword x (j is -1), or at position j (x
 // is ""), its callee a plain name (how "name") or an attribute ("attr").
@@ -211,7 +211,7 @@ rpl_use(xt, tq, hq, ut, q, mx) :- rpl_at(xt, tq, hq, et), rpl_site_k(hq, ut, q),
 // rpl_first(c, t): the helper exit c names, the least of its helpers that hit (a symbol's order). The use the finding
 // names is chosen without comparing places across files: the helper's own first use, else the first use in the least
 // def it reaches (rpl_first_h), first by line in that def (rpl_first_u), then by model and name (rpl_pick).
-.decl rpl_hit_t(c: symbol, t: symbol)
+.decl rpl_hit_t(c: symbol, t: symbol) no_inline
 rpl_hit_t(ct, tq) :- rpl_use(ct, tq, _, _, _, _).
 .decl rpl_first(c: symbol, t: symbol)
 rpl_first(ct, tq) :- rpl_hit_t(ct, tq), !rpl_later_t(ct, tq).

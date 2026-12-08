@@ -93,7 +93,7 @@ piece(e, p) :- looked(e), kind(e, "concatenated_string"), child(e, p, _), kind(p
 // blank(p): a str literal with nothing between its quotes. Read from the text: value() has no rows in a tree parsed
 // from a string (NOTES-python-05, gap 1).
 .decl blank(p: node)
-blank(p) :- piece(_, p), text(p, t), match("[rRuU]?(\"\"|''|\"\"\"\"\"\"|'''''')", t).
+blank(p) :- piece(_, p), match("[rRuU]?(\"\"|''|\"\"\"\"\"\"|'''''')", p).
 .decl full(e: node)
 full(e) :- looked(e), kind(e, k), k != "none", k != "string", k != "concatenated_string".
 full(e) :- piece(e, p), strprefix(p, x), !contains("f", x), !blank(p).   // bytes, a t-string, "a"

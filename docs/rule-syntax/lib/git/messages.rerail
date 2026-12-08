@@ -13,7 +13,7 @@ git_trailer_paragraph(r, c, block) :-
 
 // Remove fields with their continuation lines before counting ordinary lines. Git accepts a mixed paragraph
 // when it contains a generated prefix and at least one out of every four counted lines is a trailer.
-.decl git_trailer_counts(paragraph: symbol, fields: number, ordinary: number)
+.decl git_trailer_counts(paragraph: symbol, fields: number, ordinary: number) no_inline
 git_trailer_counts(b, fields, ordinary) :-
     git_trailer_paragraph(_, _, b),
     header = "(?m)^(?:[a-zA-Z0-9-]+[ \\t]*:|\\(cherry picked from commit )",

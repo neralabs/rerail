@@ -35,7 +35,7 @@
 srl_rows(q) :- dj_qs(q), kind(q, "call"), !dj_qs_has(q, "values"), !dj_qs_has(q, "values_list"),
     !dj_qs_has(q, "raw").
 // srl_m2m(r, x): the model r names has x as a many-to-many field, declared in its body or an ancestor's of the run.
-.decl srl_m2m(r: node, x: symbol)
+.decl srl_m2m(r: node, x: symbol) no_inline
 srl_m2m(r, x) :- dj_model_field(r, x, t), (t = "ManyToManyField" ; t = "ParentalManyToManyField").
 // srl_loop(q, x, b): a loop over queryset q (or over `q.iterator(...)`) binds each row to name x, and b holds the
 // code that runs per row: a for statement's body, or a comprehension (whose iterable, q, is excluded where uses are
@@ -45,8 +45,7 @@ srl_loop(q, x, b) :- kind(s, "for_statement"), field(s, "left", l), kind(l, "ide
     field(s, "right", r), srl_source(r, q), field(s, "body", b).
 srl_loop(q, x, c) :- kind(fc, "for_in_clause"), field(fc, "left", l), kind(l, "identifier"), text(l, x),
     field(fc, "right", r), srl_source(r, q), child(c, fc, _),
-    (kind(c, "list_comprehension") ; kind(c, "set_comprehension") ; kind(c, "dictionary_comprehension") ;
-     kind(c, "generator_expression")).
+    kind(c, kk_1), ks_aef9c2_1(kk_1).
 // srl_source(r, q): loop iterable r is the row queryset q, or `q.iterator(...)` (q may be the manager itself there).
 .decl srl_source(r: node, q: node)
 srl_source(r, q) :- unparen(r, q), srl_rows(q).
@@ -80,6 +79,11 @@ srl_not_manager(q, rel) :- dj_qs_model(q, mc), dj_model_has_method(mc, rel), !sr
 
 // The cases, `upstream/django-practice/authored/django-practice-select-related-in-loop/`, read as one repository: each
 // line ending in `# caught` is reported, and no other line.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_aef9c2_1(k: symbol)
+ks_aef9c2_1("list_comprehension"). ks_aef9c2_1("set_comprehension"). ks_aef9c2_1("dictionary_comprehension"). ks_aef9c2_1("generator_expression").
+
 .test cases exactly
     .fixture "shop/base.py" from "../upstream/django-practice/authored/django-practice-select-related-in-loop/shop/base.py"
     .fixture "shop/models.py" from "../upstream/django-practice/authored/django-practice-select-related-in-loop/shop/models.py"

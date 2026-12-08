@@ -69,7 +69,7 @@ c14_global_ref(f, s) :- c14_fn(c, f), c14_file(c), kind(f, "identifier"), text(f
 c14_seen(f, s) :- c14_global_ref(f, s), docof(f, d), c14_bimport(i, d), !nearest(i, _, fdef).
 c14_seen(f, s) :- c14_global_ref(f, s), docof(f, d), c14_bimport(i, d), nearest(i, g, fdef), c14_depth(g, dg),
     c14_depth(s, ds), (dg < ds ; dg = ds, visit_index(g, a), visit_index(s, b), a < b ; g = s, earlier(i, f)).
-.decl c14_bimport(i: node, d: number)
+.decl c14_bimport(i: node, d: doc)
 c14_bimport(i, d) :- import_alias(i, _, "builtins", _, _), docof(i, d).
 // c14_depth(g, n): function g is nested in n - 1 functions.
 .decl c14_depth_ask(g: node)

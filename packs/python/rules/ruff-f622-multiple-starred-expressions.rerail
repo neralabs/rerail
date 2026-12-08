@@ -22,5 +22,9 @@ pattern_kind("pattern_list"). pattern_kind("tuple_pattern"). pattern_kind("list_
 // with_target(t): t is (part of) the target of `with … as`, through tuples, lists and parentheses.
 .decl with_target(t: node)
 with_target(t) :- kind(p, "as_pattern_target"), child(p, t, 0).
-with_target(t) :- with_target(p), (kind(p, "tuple") ; kind(p, "list") ; kind(p, "parenthesized_expression")),
+with_target(t) :- with_target(p), kind(p, kk_1), ks_21e1da_1(kk_1),
     child(p, t, _).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_21e1da_1(k: symbol)
+ks_21e1da_1("tuple"). ks_21e1da_1("list"). ks_21e1da_1("parenthesized_expression").

@@ -88,7 +88,7 @@ resolved_int(e) :- unparen(e, m), kind(m, "binary_operator"), !op(m, "/"), !op(m
     field(m, "left", l), pth_num_type(l), field(m, "right", r), pth_num_type(r).
 resolved_int(e) :- unparen(e, m), pth_either(m, l, r), pth_num_type(l), pth_num_type(r), (resolved_int(l) ; resolved_int(r)).
 .decl resolved_bool(e: node)
-resolved_bool(e) :- unparen(e, m), (kind(m, "true") ; kind(m, "false") ; kind(m, "not_operator")).
+resolved_bool(e) :- unparen(e, m), kind(m, kk_1), ks_529e46_1(kk_1).
 resolved_bool(e) :- unparen(e, m), kind(m, "named_expression"), field(m, "value", v), resolved_bool(v).
 resolved_bool(e) :- unparen(e, m), pth_either(m, l, r), resolved_bool(l), resolved_bool(r).
 .decl pth_num_type(e: node)
@@ -135,8 +135,7 @@ pth_unpack(te, ve) :- pth_unpack(t, v), unparen(t, tm), pth_seq(tm), unparen(v, 
 pth_rhs(a, v) :- kind(a, "assignment"), field(a, "right", v), !kind(v, "assignment").
 pth_rhs(a, v) :- kind(a, "assignment"), field(a, "right", r), kind(r, "assignment"), pth_rhs(r, v).
 .decl pth_seq(e: node)
-pth_seq(e) :- kind(e, k), (k = "tuple" ; k = "list" ; k = "pattern_list" ; k = "tuple_pattern" ; k = "list_pattern" ;
-    k = "expression_list" ; k = "set"), !pth_starred(e).
+pth_seq(e) :- kind(e, k), ks_529e46_2(k), !pth_starred(e).
 .decl pth_starred(e: node)
 pth_starred(e) :- child(e, c, _), (kind(c, "list_splat") ; kind(c, "list_splat_pattern")).
 .decl pth_seq_len(e: node, k: number)
@@ -199,3 +198,9 @@ pth_path_site(b) :- site_ann(b, h), ruff_qual(h, q), path_class(q).
 .decl path_obj(e: node)
 path_obj(e) :- unparen(e, n), kind(n, "identifier"), only_site(n, b), pth_path_site(b).
 path_obj(e) :- path_init(e).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_529e46_1(k: symbol)
+ks_529e46_1("true"). ks_529e46_1("false"). ks_529e46_1("not_operator").
+.decl ks_529e46_2(k: symbol)
+ks_529e46_2("tuple"). ks_529e46_2("list"). ks_529e46_2("pattern_list"). ks_529e46_2("tuple_pattern"). ks_529e46_2("list_pattern"). ks_529e46_2("expression_list"). ks_529e46_2("set").

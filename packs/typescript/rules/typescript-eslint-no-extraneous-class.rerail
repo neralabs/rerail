@@ -51,8 +51,7 @@ ctor_with_properties(m) :- ts_ctor(m), field(m, "parameters", ps), child(ps, p, 
 .decl instance_like(b: node)
 instance_like(b) :- ts_member(b, m, _), ctor_with_properties(m).
 instance_like(b) :- ts_member(b, m, _), !ts_ctor(m), !op(m, "static"),
-    (kind(m, "method_definition") ; kind(m, "method_signature") ; kind(m, "public_field_definition") ;
-     kind(m, "index_signature")).
+    kind(m, kk_1), ks_c90e96_1(kk_1).
 instance_like(b) :- ts_member(b, m, _), (kind(m, "abstract_method_signature") ; kind(m, "public_field_definition"),
     op(m, "abstract") ; kind(m, "method_definition"), op(m, "abstract")).
 
@@ -68,6 +67,11 @@ says("onlyStatic", "Replace this static-only class with module-level functions a
 // ---- tests ------------------------------------------------------------------------------------------------------
 
 // With allowWithDecorator, a decorator before `export` exempts the class as one after it does.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_c90e96_1(k: symbol)
+ks_c90e96_1("method_definition"). ks_c90e96_1("method_signature"). ks_c90e96_1("public_field_definition"). ks_c90e96_1("index_signature").
+
 .test a_decorator_before_export_is_the_class_s exactly
     .given with_decorator
     with_decorator().

@@ -139,7 +139,7 @@ v1d_at(n) :- v1d_old_dunder(n, _, _).
 DeprecatedMethod(n, a, new) :- v1d_old_dunder(n, a, new), v1d_report(n, nk), !pd_shim_elsewhere(nk).
 
 // ---- validators (pydantic's only: the library resolves the decorator to pydantic's own names) ---------------------
-.decl v1d_validator(e: node)
+.decl v1d_validator(e: node) no_inline
 v1d_validator(e) :- pd_validator_deco(_, "validator", e).
 v1d_at(e) :- v1d_validator(e).
 DeprecatedValidator(e) :- v1d_validator(e), v1d_report(e, nk), !pd_shim_elsewhere(nk).

@@ -43,5 +43,5 @@ unused_part(e) :- tuple_target(e), count : { has(e, n, "identifier"), !perf_unus
 // Ruff and the JSON leave an unread loop-target name alone when its previous binding was read and has not been
 // rebound since. An earlier unread loop binding does not suppress a later finding.
 .decl prior_binding_used(e: node)
-prior_binding_used(e) :- kind(e, "identifier"), text(e, x), tscope(e, s), binding(s, x, b, _), b < e,
-    count : { binding(s, x, later, _), b < later, later < e } = 0, ref_site(r, b), r < e.
+prior_binding_used(e) :- (items_loop(_, e, _) ; items_loop(_, _, e)), kind(e, "identifier"), text(e, x), tscope(e, s),
+    b = max later : { binding(s, x, later, _), later < e }, ref_site(r, b), r < e.

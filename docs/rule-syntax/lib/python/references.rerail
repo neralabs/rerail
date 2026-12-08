@@ -71,9 +71,11 @@ rf_in(n, h) :- rf_site(n), nearest(n, g, fdef), !rf_in_body(n, g), rf_fn_in(g, h
 // rf_fn_in(g, h): the same for a function g.
 .decl rf_fn_body(g: node, h: node)
 rf_fn_body(g, h) :- rf_is_function(g), nearest_in_field(g, h, fdef, "body").
+.decl rf_fn_nonbody_parent(g: node, h0: node)
+rf_fn_nonbody_parent(g, h0) :- rf_is_function(g), nearest(g, h0, fdef), !rf_fn_body(g, h0).
 .decl rf_fn_in(g: node, h: node)
 rf_fn_in(g, h) :- rf_fn_body(g, h).
-rf_fn_in(g, h) :- rf_is_function(g), nearest(g, h0, fdef), !rf_fn_body(g, h0), rf_fn_in(h0, h).
+rf_fn_in(g, h) :- rf_fn_nonbody_parent(g, h0), rf_fn_in(h0, h).
 // rf_top(g, t): t is the outermost function around g's body, or g.
 .decl rf_top(g: node, t: node)
 rf_top(g, g) :- rf_is_function(g), !rf_fn_in(g, _).
@@ -142,7 +144,7 @@ rf_in_annot(a) :- rf_annot(a).
 rf_in_annot(c) :- rf_in_annot(p), child(p, c, _).
 // rf_annot(a): an annotation: a parameter's or an assignment's type, a function's return type.
 .decl rf_annot(a: node)
-rf_annot(a) :- (kind(p, "typed_parameter") ; kind(p, "typed_default_parameter") ; kind(p, "assignment")), field(p, "type", a).
+rf_annot(a) :- kind(p, kk_1), ks_1ac3df_1(kk_1), field(p, "type", a).
 rf_annot(a) :- kind(f, "function_definition"), field(f, "return_type", a).
 // rf_future(d): document d reads its annotations after the module: it imports `annotations` from `__future__`, or is a
 // stub.
@@ -220,7 +222,7 @@ rf_mlast(m, x, site) :- rf_mbind(m, x, site, _), !rf_mreset(m, x, _).
 rf_mlive(m, x, site, form) :- rf_mlast(m, x, site), rf_mbind(m, x, site, form), form != "del".
 .decl rf_mlive_n(m: node, x: symbol, k: number)
 rf_mlive_n(m, x, k) :- rf_mlive(m, x, _, _), k = count : { rf_mlive(m, x, _, _) }.
-.decl rf_mlive_other(m: node, x: symbol)
+.decl rf_mlive_other(m: node, x: symbol) no_inline
 rf_mlive_other(m, x) :- rf_mlive(m, x, _, f), f != "def", f != "class".
 // rf_mlatest(m, x, site, form): the module's latest binding of x, which a function's body reads.
 .decl rf_mlatest_at(m: node, x: symbol, s: number)
@@ -483,8 +485,8 @@ rf_path_module(d, a) :- rf_pydoc(d, p), rf_module(d, m),
 // rf_spelled(d, q, a): name q of document d spelled with its path's module.
 .decl rf_spelled(d: doc, q: symbol, a: symbol)
 rf_spelled(d, m, a) :- rf_path_module(d, a), rf_module(d, m), m != "".
-rf_spelled(d, q, @concat(a, @substr(q, @strlen(m), @strlen(q)))) :- rf_path_module(d, a), rf_module(d, m), m != "",
-    rf_qn(f, q), docof(f, d), @substr(q, 0, @strlen(m) + 1) = @concat(m, ".").
+rf_spelled(d, q, @concat(a, ".", rest)) :- rf_path_module(d, a), rf_module(d, m), m != "",
+    rf_qn(f, q), docof(f, d), p = @concat(m, "."), q = cat(p, rest).
 // rf_shadowed(f): a later definition of the same qualified name replaces f.
 .decl rf_shadowed(f: node)
 rf_shadowed(f) :- rf_redefines(g, f).
@@ -511,21 +513,21 @@ rf_module_name(d, a) :- rf_path_module(d, a).
 
 // ---- classes: a base's class, and the bases breadth first ----------------------------------------------------------
 // Doc-free cross-file projections of the minimal per-file exits, avoiding duplicate cone exports with unused doc cols.
-.decl rf_class_x(c: symbol) cross_file
+.decl rf_class_x(c: symbol) no_inline cross_file
 rf_class_x(c) :- rf_class_own(_, c, _).
-.decl rf_nonclass_x(c: symbol) cross_file
+.decl rf_nonclass_x(c: symbol) no_inline cross_file
 rf_nonclass_x(c) :- rf_named_fn(_, c, _).
 .decl rf_only_classes_x(c: symbol) cross_file
 rf_only_classes_x(c) :- rf_class_x(c), !rf_nonclass_x(c).
-.decl rf_any_named_x(q: symbol) cross_file
+.decl rf_any_named_x(q: symbol) no_inline cross_file
 rf_any_named_x(q) :- rf_named_sym(_, q, _).
-.decl rf_bare_declared_x(m: symbol, x: symbol) cross_file
+.decl rf_bare_declared_x(m: symbol, x: symbol) no_inline cross_file
 rf_bare_declared_x(m, x) :- rf_declared(_, m, x, _).
-.decl rf_member_key_x(q: symbol) cross_file
+.decl rf_member_key_x(q: symbol) no_inline cross_file
 rf_member_key_x(q) :- rf_member_import(_, q, _).
-.decl rf_init_named_x(c: symbol, x: symbol) cross_file
+.decl rf_init_named_x(c: symbol, x: symbol) no_inline cross_file
 rf_init_named_x(c, x) :- rf_init_param(_, c, x, _).
-.decl rf_field_key_x(k: symbol) cross_file
+.decl rf_field_key_x(k: symbol) no_inline cross_file
 rf_field_key_x(k) :- rf_field_decl(_, c, x, _), k = @concat(c, ".", x).
 .decl rf_module_alias_x(t: symbol) cross_file
 rf_module_alias_x(t) :- rf_member_import(_, _, t), rf_module_name(_, t), !rf_any_named_x(t).
@@ -571,7 +573,7 @@ rf_named_fn_split(b, f, d) :- rf_named_fn(_, q, d), split_dot(q, b, f).
 .decl rf_member_fn(b: symbol, f: symbol, d: symbol) cross_file
 rf_member_fn(b, f, d) :- rf_named_fn_split(b, f, d), rf_class_x(b).
 // rf_self_want(c, f): deduplicated (class, method) pairs referenced by self/cls.
-.decl rf_self_want(c: symbol, f: symbol) cross_file
+.decl rf_self_want(c: symbol, f: symbol) no_inline cross_file
 rf_self_want(c, f) :- rf_ref_self(_, _, c, f).
 // rf_method_want(c, f): class c's method f is queried by a reference or link.
 .decl rf_method_want(c: symbol, f: symbol) cross_file
@@ -588,7 +590,7 @@ rf_method_first(c, f, r) :- rf_method_want(c, f), rf_order(c, b, r), rf_member_f
 .decl rf_method(c: symbol, f: symbol, d: symbol) cross_file
 rf_method(c, f, d) :- rf_method_first(c, f, r), rf_order(c, b, r), rf_member_fn(b, f, d).
 // rf_super_method(c, f, d): the same past c itself (demand-gated to super references).
-.decl rf_super_want(c: symbol, f: symbol) cross_file
+.decl rf_super_want(c: symbol, f: symbol) no_inline cross_file
 rf_super_want(c, f) :- rf_ref_super(_, _, c, f).
 .decl rf_super_first(c: symbol, f: symbol, route: rf_shortlex<>) cross_file
 rf_super_first(c, f, r) :- rf_super_want(c, f), rf_order(c, b, r), r != "", rf_member_fn(b, f, _).
@@ -606,7 +608,7 @@ rf_want(q, 0) :- rf_ref_bare(_, _, m, x, q), q != "", !rf_bare_declared_x(m, x),
 rf_want(q, 0) :- rf_unq_sym(_, _, c, x, q, m), q != "", !rf_own_fn(c, x), !rf_bare_declared_x(m, x), !rf_bare_imported(m, x).
 rf_want(q, 0) :- rf_sib_sym(_, _, q).
 rf_want(t, h + 1) :- rf_want(q, h), h < 16, rf_link_via(q, t).
-.decl rf_want_q(q: symbol) cross_file
+.decl rf_want_q(q: symbol) no_inline cross_file
 rf_want_q(q) :- rf_want(q, _).
 // rf_link(q, d): name q links to definition d (its symbol).
 .decl rf_link(q: symbol, d: symbol) cross_file
@@ -617,7 +619,7 @@ rf_any_named(d, q) :- rf_named_def(q, f), docof(f, d).
 // Else the module's import of the name's last part.
 .decl rf_via_import(q: symbol, t: symbol) cross_file
 rf_via_import(q, t) :- rf_want_q(q), !rf_any_named_x(q), split_dot(q, m, x), rf_imported(_, m, x, t).
-.decl rf_bare_imported(m: symbol, x: symbol) cross_file
+.decl rf_bare_imported(m: symbol, x: symbol) no_inline cross_file
 rf_bare_imported(m, x) :- rf_imported(_, m, x, _).
 // Else a member's import (`m.x` where module m imports x).
 .decl rf_member_key(d: doc, q: symbol)
@@ -678,7 +680,7 @@ rf_target(t, d, "name") :- rf_ref_name(_, t, q), rf_link(q, d).
 rf_target(t, d, "sibling") :- rf_sib_sym(_, t, q), rf_link(q, d).
 // unqualified: the class's own function of that name, else the module's bare name.
 // Cross-file: a class's own function, by qualified name, wherever the class is defined (decision 0652).
-.decl rf_own_fn(c: symbol, x: symbol) cross_file
+.decl rf_own_fn(c: symbol, x: symbol) no_inline cross_file
 rf_own_fn(c, x) :- rf_named_fn_split(c, x, _).
 .decl rf_own_fn_sym(c: symbol, x: symbol, d: symbol) cross_file
 rf_own_fn_sym(c, x, d) :- rf_named_fn_split(c, x, d).
@@ -706,7 +708,7 @@ rf_target(t, d, "unqualified") :- rf_unq_sym(_, t, c, x, q, m), q != "", !rf_own
 rf_target(t, d, "self") :- rf_ref_self(_, t, c, f), rf_method(c, f, d).
 // Else a method a subclass's other base supplies (a mixin's): the first subclass by name, its first such base, as
 // W's order of subclasses (by their names' text) and of a class's bases.
-.decl rf_has_method(c: symbol, f: symbol) cross_file
+.decl rf_has_method(c: symbol, f: symbol) no_inline cross_file
 rf_has_method(c, f) :- rf_method(c, f, _).
 .decl rf_compose_at(c: symbol, f: symbol, key: symbol, b: symbol) cross_file
 rf_compose_at(c, f, key, b) :- rf_self_want(c, f), !rf_has_method(c, f), rf_base_class(k, _, c), rf_base_class(k, i, b),
@@ -734,7 +736,7 @@ rf_field_cand(c, x, @concat(r, "b"), ty) :- rf_field_want(c, x), references_fiel
 .decl rf_field_want(c: symbol, x: symbol) cross_file
 rf_field_want(c, x) :- rf_ref_field(_, _, c, x, _).
 rf_field_want(c, x) :- rf_class_field(_, c, x, _).
-.decl rf_field_first(c: symbol, x: symbol, key: rf_shortlex<>) cross_file
+.decl rf_field_first(c: symbol, x: symbol, key: rf_shortlex<>) no_inline cross_file
 rf_field_first(c, x, k) :- rf_field_cand(c, x, k, _).
 .decl rf_field_type(c: symbol, x: symbol, ty: symbol, m: symbol) cross_file
 rf_field_type(c, x, ty, m) :- rf_field_first(c, x, k), rf_field_cand(c, x, k, ty),
@@ -837,7 +839,7 @@ rf_type_want(m, ty) :- rf_ref_type(_, _, m, ty, _).
 rf_type_want(m, ty) :- rf_field_type(_, _, ty, m).
 .decl rf_type_by_import(m: symbol, ty: symbol, k: symbol) cross_file
 rf_type_by_import(m, ty, k) :- rf_type_want(m, ty), rf_imported(_, m, ty, q), rf_fq_class(q, k).
-.decl rf_has_type_import(m: symbol, ty: symbol) cross_file
+.decl rf_has_type_import(m: symbol, ty: symbol) no_inline cross_file
 rf_has_type_import(m, ty) :- rf_type_by_import(m, ty, _).
 .decl rf_type_class(m: symbol, ty: symbol, k: symbol) cross_file
 rf_type_class(m, ty, k) :- rf_type_by_import(m, ty, k).
@@ -938,3 +940,7 @@ rf_open(t) :- rf_ref_bare(_, t, m, x, q), q != "", !rf_bare_declared_x(m, x), !r
 rf_open(t) :- rf_unq_sym(_, t, c, x, _, m), !rf_own_fn(c, x), rf_bare_open(m, x).
 rf_open(t) :- rf_unq_sym(_, t, c, x, q, m), q != "", !rf_own_fn(c, x), !rf_bare_declared_x(m, x), !rf_bare_imported(m, x),
     rf_open_name(q).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_1ac3df_1(k: symbol)
+ks_1ac3df_1("typed_parameter"). ks_1ac3df_1("typed_default_parameter"). ks_1ac3df_1("assignment").

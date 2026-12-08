@@ -285,20 +285,20 @@ cwc_fn_sqlite_q(d, gq) :- cwc_fn_val(g, v), cwc_val_sqlite(v), pt_def(g, gq), do
 cwc_fn_calls_q(d, gq, hq) :- cwc_fn_val(g, v), cwc_val_calls(v, hq), pt_def(g, gq), docof(g, d).
 // Across files: cwc_fn_auto_x(g), def g returns an autocommit engine, through further calls; cwc_var_auto_x(q),
 // module variable q holds one; cwc_auto_q(ek), engine expression ek evaluates to one. The same for SQLite.
-.decl cwc_fn_auto_x(g: symbol) cross_file staged
+.decl cwc_fn_auto_x(g: symbol) cross_file 
 cwc_fn_auto_x(gq) :- cwc_fn_auto_q(_, gq).
 cwc_fn_auto_x(gq) :- cwc_fn_calls_q(_, gq, hq), cwc_fn_auto_x(hq).
-.decl cwc_var_auto_x(q: symbol) cross_file staged
+.decl cwc_var_auto_x(q: symbol) cross_file 
 cwc_var_auto_x(q) :- cwc_var_auto_q(_, q).
 cwc_var_auto_x(q) :- cwc_var_calls_q(_, q, gq), cwc_fn_auto_x(gq).
 .decl cwc_auto_q(ek: symbol) cross_file staged
 cwc_auto_q(ek) :- cwc_e_auto_q(_, ek).
 cwc_auto_q(ek) :- cwc_e_calls_q(_, ek, gq), cwc_fn_auto_x(gq).
 cwc_auto_q(ek) :- cwc_e_var_q(_, ek, q), cwc_var_auto_x(q).
-.decl cwc_fn_sqlite_x(g: symbol) cross_file staged
+.decl cwc_fn_sqlite_x(g: symbol) cross_file 
 cwc_fn_sqlite_x(gq) :- cwc_fn_sqlite_q(_, gq).
 cwc_fn_sqlite_x(gq) :- cwc_fn_calls_q(_, gq, hq), cwc_fn_sqlite_x(hq).
-.decl cwc_var_sqlite_x(q: symbol) cross_file staged
+.decl cwc_var_sqlite_x(q: symbol) cross_file 
 cwc_var_sqlite_x(q) :- cwc_var_sqlite_q(_, q).
 cwc_var_sqlite_x(q) :- cwc_var_calls_q(_, q, gq), cwc_fn_sqlite_x(gq).
 .decl cwc_sqlite_q(ek: symbol) cross_file staged

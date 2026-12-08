@@ -41,8 +41,8 @@ hook_name(n) :- kind(n, "member_expression"), field(n, "object", o), kind(o, "id
 
 // in_body(n, f): n is in top function f's own body, not in a function nested in it.
 .decl in_body(n: node, f: node)
-in_body(n, f) :- (kind(n, "lexical_declaration") ; kind(n, "function_declaration")), nearest(n, f, function_kind),
-    top(f), field(f, "body", b), kind(b, "statement_block"), within(n, b).
+in_body(n, f) :- (kind(n, "lexical_declaration") ; kind(n, "function_declaration")), nearest_in_field(n, f, function_kind, "body"),
+    top(f), field(f, "body", b), kind(b, "statement_block").
 // own(site, f): the declaration at site belongs to top function f's own scope: its nearest function is f.
 .decl own(site: node, f: node)
 own(site, f) :- ref_site(_, site), nearest(site, f, function_kind), top(f).
@@ -62,6 +62,8 @@ type_param_read(r, f) :- top(f), more_site(f, x, _, "type_param"), has(f, r, "ty
 .decl nearer_type_param(r: node, x: symbol, f: node)
 nearer_type_param(r, x, f) :- top(f), has(f, r, "type_identifier"), text(r, x), more_site(o, x, _, "type_param"), o != f,
     within(r, o), within(o, f).
+.shape within bound r
+.shape more_site bound o, x
 
 // candidate(v, f): the value of a const, or a function declaration, in top function f's body.
 .decl candidate(v: node, f: node)
@@ -87,7 +89,7 @@ static_literal(v) :- literal(v), !works(v).
 literal(v) :- const_value(_, _, v, _), shape(v).
 .decl shape(v: node)
 shape(v) :- kind(v, "object") ; kind(v, "array").
-shape(v) :- (kind(v, "as_expression") ; kind(v, "satisfies_expression") ; kind(v, "parenthesized_expression")),
+shape(v) :- kind(v, kk_1), ks_599331_1(kk_1),
     child(v, w, 0), shape(w).
 .decl works(v: node)
 works(v) :- literal(v), outside_fn(v, e), eager(e).
@@ -96,8 +98,7 @@ works(v) :- literal(v), outside_fn(v, e), eager(e).
 outside_fn(v, e) :- literal(v), child(v, e, _).
 outside_fn(v, e) :- outside_fn(v, x), !function_node(x), child(x, e, _).
 .decl eager(e: node)
-eager(e) :- outside_fn(_, e), kind(e, k), (k = "call_expression" ; k = "new_expression" ; k = "await_expression" ;
-    k = "this" ; k = "yield_expression").
+eager(e) :- outside_fn(_, e), kind(e, k), ks_599331_2(k).
 eager(e) :- outside_fn(_, e), pr_global(e, x), (x = "window" ; x = "document" ; x = "navigator" ; x = "location" ;
     x = "localStorage" ; x = "sessionStorage" ; x = "history" ; x = "screen" ; x = "globalThis" ; x = "self").
 eager(e) :- outside_fn(_, e), kind(e, "identifier"), ref_site(e, site), !inside(site, _, function_kind),
@@ -182,6 +183,13 @@ HOIST_STATIC_FUNCTION(g, x) :- static_function(g, f), !reads_component(g, f), fi
     escape(f, x), !mutated(f, x), docof(g, doc), react_doc(doc).
 
 // The pack's example pair: the caught example is reported, the passing one is not.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_599331_1(k: symbol)
+ks_599331_1("as_expression"). ks_599331_1("satisfies_expression"). ks_599331_1("parenthesized_expression").
+.decl ks_599331_2(k: symbol)
+ks_599331_2("call_expression"). ks_599331_2("new_expression"). ks_599331_2("await_expression"). ks_599331_2("this"). ks_599331_2("yield_expression").
+
 .test the_caught_example_is_reported
     .fixture "src/settings/ShortcutTable.tsx" ```
         import { Table } from './Table';

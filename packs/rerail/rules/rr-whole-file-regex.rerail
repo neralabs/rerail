@@ -86,10 +86,8 @@ whole_file_regex(k) :- wf_regexed(c, k, s), wf_text(c, s).
 
 // A matcher whose node is the root (`wf_root_kind`'s kinds) with a capturing `regex` (a named group) beside its kind:
 // in one object, or the next of an `all`.
-whole_file_matcher_regex(j) :- kind(j, "json_object"), !wf_in_test(j), text(j, t),
-    match("(?s).*\"kind\"\\s*:\\s*\"(?:module|program|source_file|translation_unit|compilation_unit|document|stylesheet)\"\\s*(?:\\}\\s*,\\s*\\{|,)\\s*\"regex\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\(\\?P?<(?:[^\"\\\\]|\\\\.)*\".*", t).
-whole_file_matcher_regex(j) :- kind(j, "json_object"), !wf_in_test(j), text(j, t),
-    match("(?s).*\"regex\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\(\\?P?<(?:[^\"\\\\]|\\\\.)*\"\\s*(?:\\}\\s*,\\s*\\{|,)\\s*\"kind\"\\s*:\\s*\"(?:module|program|source_file|translation_unit|compilation_unit|document|stylesheet)\".*", t).
+whole_file_matcher_regex(j) :- kind(j, "json_object"), !wf_in_test(j), match("(?s).*\"kind\"\\s*:\\s*\"(?:module|program|source_file|translation_unit|compilation_unit|document|stylesheet)\"\\s*(?:\\}\\s*,\\s*\\{|,)\\s*\"regex\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\(\\?P?<(?:[^\"\\\\]|\\\\.)*\".*", j).
+whole_file_matcher_regex(j) :- kind(j, "json_object"), !wf_in_test(j), match("(?s).*\"regex\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\(\\?P?<(?:[^\"\\\\]|\\\\.)*\"\\s*(?:\\}\\s*,\\s*\\{|,)\\s*\"kind\"\\s*:\\s*\"(?:module|program|source_file|translation_unit|compilation_unit|document|stylesheet)\".*", j).
 
 // ---- RR108: text(sp, s) materialized solely to test a non-capturing regex --------------------------------------
 
@@ -109,6 +107,10 @@ wf_plain_match(c, ma, s) :- kind(c, "clause"), !wf_in_test(c), field(c, "body", 
 .decl wf_var_other_use(c: node, ta: node, ma: node, s: symbol)
 wf_var_other_use(c, ta, ma, s) :- wf_text_bind(c, ta, _, s), wf_plain_match(c, ma, s),
     kind(v, "variable"), within(v, c), text(v, s), !within(v, ta), !within(v, ma).
+.shape within bound v
+.shape wf_text_bind bound c, s
+.shape within bound v
+.shape wf_plain_match bound c, s
 
 text_materialized_for_match(ta) :- wf_text_bind(c, ta, _, s), wf_plain_match(c, ma, s),
     !wf_var_other_use(c, ta, ma, s).

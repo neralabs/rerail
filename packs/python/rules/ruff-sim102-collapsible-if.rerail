@@ -44,7 +44,7 @@ mergeable_test(c) :- (kind(c, "if_statement") ; kind(c, "elif_clause")), field(c
 // main_check(m): `__name__ == "__main__"`, the name first, with any one comparison operator.
 .decl main_check(m: node)
 main_check(m) :- kind(m, "comparison_operator"), child(m, n, 0), text(n, "__name__"), kind(n, "identifier"),
-    child(m, s, 1), kind(s, "string"), text(s, t), match("[uUrR]?[\"']+__main__[\"']+", t), !child(m, _, 2).
+    child(m, s, 1), kind(s, "string"), match("[uUrR]?[\"']+__main__[\"']+", s), !child(m, _, 2).
 // plain_if(b, i): body b is the one statement i, an if with no elif or else.
 .decl plain_if(b: node, i: node)
 plain_if(b, i) :- body_len(b, 1), body_stmt(b, i, 0), kind(i, "if_statement"), !py_orelse(i, _).

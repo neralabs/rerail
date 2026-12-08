@@ -70,7 +70,7 @@ static_string(s, v) :- kind(s, "string"), value(s, v).
 static_string(s, v) :- kind(s, "template_string"), value(s, v),
     count : { child(s, c, _), kind(c, "template_substitution") } = 0.
 static_string(s, v) :- kind(s, "number"), value(s, v).
-static_string(s, v) :- (kind(s, "true") ; kind(s, "false") ; kind(s, "null") ; kind(s, "regex")), text(s, v).
+static_string(s, v) :- kind(s, kk_1), ks_5f3af7_1(kk_1), text(s, v).
 // key_static(k, x): getStaticPropertyName of a Property, MethodDefinition or PropertyDefinition, from its key node.
 //   ({ a() {}, "a"() {}, ["a"]() {}, [`a`]: 1 })     all four are "a";   { 0x10: 1 } is "16"
 .decl key_static(k: node, x: symbol)
@@ -211,3 +211,7 @@ limit(o, d, k) :- limit_rule(o, d), option(o, v), k = to_number(v).
 limit(o, d, k) :- limit_rule(o, d), !option(o, _), option("option", v), k = to_number(v).
 limit(o, d, d) :- limit_rule(o, d), !option(o, _), !option("option", _).
 .decl limit_rule(o: symbol, d: number) extensible  // the including rule's numeric option and default, as facts
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_5f3af7_1(k: symbol)
+ks_5f3af7_1("true"). ks_5f3af7_1("false"). ks_5f3af7_1("null"). ks_5f3af7_1("regex").

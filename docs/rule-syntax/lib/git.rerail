@@ -41,7 +41,7 @@ git_record(r, oid, v, field, pos, a, b, n, o) :-
     git_record_key(r, oid, v), git_object_of(r, oid, field, pos, a, b, n, o), field != "error", field != "storage".
 .cache git_record by git_record_key
 
-.decl git_object_kind(repo: symbol, oid: symbol, kind: symbol)
+.decl git_object_kind(repo: symbol, oid: symbol, kind: symbol) no_inline
 git_object_kind(r, oid, kind) :- git_record(r, oid, _, "kind", _, kind, _, _, _).
 
 .decl git_commit(repo: symbol, commit: symbol, tree: symbol)
@@ -57,7 +57,7 @@ git_message_readable(r, c) :- git_message(r, c, _).
 .decl git_parent(repo: symbol, commit: symbol, position: number, parent: symbol)
 git_parent(r, c, i, p) :- git_record(r, c, _, "parent", i, p, _, _, _).
 
-.decl git_message(repo: symbol, commit: symbol, text: symbol)
+.decl git_message(repo: symbol, commit: symbol, text: symbol) no_inline
 git_message(r, c, msg) :- git_record(r, c, _, "message", _, msg, _, _, _).
 
 .decl git_subject(repo: symbol, commit: symbol, text: symbol)
@@ -89,10 +89,10 @@ git_header(r, c, i, name, value) :- git_record(r, c, _, "header", i, name, value
 .decl git_header_bytes(repo: symbol, commit: symbol, position: number, hex_name: symbol, hex_value: symbol)
 git_header_bytes(r, c, i, name, value) :- git_record(r, c, _, "header-bytes", i, name, value, _, _).
 
-.decl git_tree_entry(repo: symbol, tree: symbol, name: symbol, mode: number, target: symbol)
+.decl git_tree_entry(repo: symbol, tree: symbol, name: symbol, mode: number, target: symbol) no_inline
 git_tree_entry(r, t, name, mode, target) :- git_record(r, t, _, "entry", _, name, target, mode, _).
 
-.decl git_tree_entry_bytes(repo: symbol, tree: symbol, hex_name: symbol, mode: number, target: symbol)
+.decl git_tree_entry_bytes(repo: symbol, tree: symbol, hex_name: symbol, mode: number, target: symbol) no_inline
 git_tree_entry_bytes(r, t, hex_name, mode, target) :- git_record(r, t, _, "entry-bytes", _, hex_name, target, mode, _).
 
 .decl git_tag_target(repo: symbol, tag: symbol, kind: symbol, target: symbol)

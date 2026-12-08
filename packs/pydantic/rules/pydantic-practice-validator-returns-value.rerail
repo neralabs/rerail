@@ -157,7 +157,7 @@ pvr_call_stmt(s, q) :- kind(s, "expression_statement"), child(s, e, 0), !child(s
 // function, followed through the run's call graph to any depth (`def fail(msg): raise ValueError(msg)`, `def
 // reject(msg): log(msg); fail(msg)`). Each def's file says how its body ends, by symbol (pvr_ends_q); the chain joins
 // the defs' modules by symbol, on purpose, holding no node. pvr_blocked(ck): a call ck names never returns.
-.decl pvr_noreturn(q: symbol) cross_file staged
+.decl pvr_noreturn(q: symbol) cross_file 
 pvr_noreturn("sys.exit"). pvr_noreturn("os._exit"). pvr_noreturn("typing.assert_never").
 pvr_noreturn("typing_extensions.assert_never").
 pvr_noreturn(q) :- pvr_ends_q(_, q, "raise").
@@ -169,7 +169,7 @@ pvr_blocked(ck) :- pvr_conj(_, ck, c1, _), pvr_blocked(c1).
 pvr_blocked(ck) :- pvr_conj(_, ck, _, c2), pvr_blocked(c2).
 // pvr_ends_q(d, q, how): def q of this file ends in a `raise` (how "raise"), or is annotated NoReturn or Never (how
 // "never"); pvr_ends_call_q(d, q, q2): its last statement is a call of q2.
-.decl pvr_ends_q(d: doc, q: symbol, how: symbol) staged
+.decl pvr_ends_q(d: doc, q: symbol, how: symbol) 
 pvr_ends_q(d, q, "raise") :- pvr_last_stmt(q, s), kind(s, "raise_statement"), docof(s, d).
 pvr_ends_q(d, q, "never") :- kind(g, "function_definition"), qualname(g, q), field(g, "return_type", t),
     (n = t ; within(n, t)), sym_of(n, r), (r = "typing.NoReturn" ; r = "typing.Never" ; r = "typing_extensions.NoReturn" ;

@@ -41,7 +41,7 @@
 // A module's name is path_module's: the path with `/` as `.`, `__init__` kept (_module_name_for_file).
 
 // la_cls(k, d, q): class k is collected: at module level, or directly in a collected class. q is "Outer.Inner".
-.decl la_cls(k: node, d: number, q: symbol)
+.decl la_cls(k: node, d: doc, q: symbol)
 la_cls(k, d, x) :- kind(k, "class_definition"), ast_parent(k, m), kind(m, "module"), def_name(k, x), docof(k, d).
 la_cls(k, d, @dot(p, x)) :- kind(k, "class_definition"), ast_parent(k, o), la_cls(o, d, p), def_name(k, x).
 
@@ -270,7 +270,7 @@ la_call(f, c) :- la_scan(f, c), kind(c, "call").
 la_asg(s, x, v, "rhs") :- la_stmt(_, _, s), asgstmt(a, s), assign_target(a, t), kind(t, "identifier"), text(t, x),
     assign_value(a, v0), unparen(v0, v).
 la_asg(s, x, v, "elt") :- la_stmt(_, _, s), asgstmt(a, s), assign_target(a, t),
-    (kind(t, "pattern_list") ; kind(t, "tuple_pattern") ; kind(t, "list_pattern")), child(t, e, _),
+    kind(t, kk_1), ks_f2d5ce_1(kk_1), child(t, e, _),
     kind(e, "identifier"), text(e, x), assign_value(a, v0), unparen(v0, v).
 // la_site(n): where state is read: scanned calls, and assignment statements (aliases are judged there).
 .decl la_site(n: node)
@@ -422,7 +422,7 @@ la_ask_cb(s, v) :- la_ask_cb(n, e), kind(e, "identifier"), text(e, x), la_vis(n,
 la_ask_cb(n, a) :- la_ask_cb(n, e), la_cb_part(e, a).
 .decl la_cb_part(e: node, a: node)
 la_cb_part(e, a) :- kind(e, "call"), (la_arg(e, _, a) ; la_kwv(e, a)).
-la_cb_part(e, a) :- (kind(e, "tuple") ; kind(e, "list") ; kind(e, "set") ; kind(e, "expression_list")),
+la_cb_part(e, a) :- kind(e, kk_2), ks_f2d5ce_2(kk_2),
     child(e, a0, _), !kind(a0, "comment"), unparen(a0, a).
 la_cb_part(e, a) :- kind(e, "dictionary"), child(e, p, _), kind(p, "pair"), (field(p, "key", a0) ; field(p, "value", a0)),
     unparen(a0, a).
@@ -453,7 +453,7 @@ la_dyn(n, e) :- la_ask_dyn(n, e), kind(e, "call"), field(e, "function", g), !la_
 .decl la_getattr_call(n: node, e: node)
 la_getattr_call(n, e) :- la_ask_dyn(n, e), kind(e, "call"), field(e, "function", g), la_cstr(n, g, s), la_getattr(s).
 .decl la_upper_name(t: node)
-la_upper_name(t) :- kind(t, "identifier"), text(t, x), match("[^a-z]*[A-Z][^a-z]*", x).
+la_upper_name(t) :- kind(t, "identifier"), match("[^a-z]*[A-Z][^a-z]*", t).
 .decl la_behavior_part(p: symbol)
 la_behavior_part(p) :- la_set("SERVERPLAN_BEHAVIOR_KEY_PARTS", p).
 .decl la_getattr(s: symbol)
@@ -527,3 +527,9 @@ la_conn(e) :- (attr_of(e, o, _) ; kind(e, "call"), field(e, "function", o) ;
 .decl la_set(name: symbol, v: symbol) extensible
 .decl la_side_queue(x: symbol)
 la_side_queue(x) :- la_set("BOOTSTRAP_LAZY_FORBIDDEN_SIDE_QUEUE_ATTRS", x).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_f2d5ce_1(k: symbol)
+ks_f2d5ce_1("pattern_list"). ks_f2d5ce_1("tuple_pattern"). ks_f2d5ce_1("list_pattern").
+.decl ks_f2d5ce_2(k: symbol)
+ks_f2d5ce_2("tuple"). ks_f2d5ce_2("list"). ks_f2d5ce_2("set"). ks_f2d5ce_2("expression_list").

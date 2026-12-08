@@ -137,7 +137,7 @@ py_listed(d) :- py_file_at(_, _, d, _), dir_entry(d, _, _).
 // py_at(q, f, layer): a file of q in that layer.
 .decl py_stub_at(q: symbol, f: symbol, layer: symbol) cross_file
 py_stub_at(q, f, l) :- py_file_at(q, l, d, n), x = cat(n, ".pyi"), dir_entry(d, x, 0), f = cat(d, "/", x).
-.decl py_has_stub(q: symbol, layer: symbol) cross_file
+.decl py_has_stub(q: symbol, layer: symbol) no_inline cross_file
 py_has_stub(q, l) :- py_stub_at(q, _, l).
 .decl py_at(q: symbol, f: symbol, layer: symbol) cross_file
 py_at(q, f, l) :- py_stub_at(q, f, l).

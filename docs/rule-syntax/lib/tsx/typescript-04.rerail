@@ -117,8 +117,7 @@ test_case_name("bench").
 // def_fn(id, f): the scope manager's definition of binding id is function f (a function expression, an arrow
 // function or a method's function): one of its parameters, or a function expression's name.
 .decl def_fn(id: node, f: node)
-def_fn(id, f) :- variable(f, _, id, "param"), (kind(f, "function_expression") ; kind(f, "generator_function") ;
-    kind(f, "arrow_function") ; kind(f, "method_definition")).
+def_fn(id, f) :- variable(f, _, id, "param"), kind(f, kk_1), ks_bc1236_1(kk_1).
 def_fn(n, f) :- variable(n, _, n, "function-name"), fexpr_name(f, n).
 // object_context(f, x): f's first object-pattern parameter (no default) has a first property keyed x. TypeScript's
 // grammar wraps a parameter (`required_parameter`); JavaScript's lists the pattern itself, a default as an
@@ -179,7 +178,7 @@ member_ok(c, f, 0) :- vmember(c, _, y, 0), allowed(f, y, "first").
 member_ok(c, f, i) :- vmember(c, _, y, i), allowed(f, y, "any").
 member_ok(c, f, i) :- vmember(c, _, y, i), vsteps(c, n), i = n - 1, allowed(f, y, "last").
 member_ok(c, f, 0) :- vmember(c, _, y, 0), vsteps(c, 1), allowed(f, y, "alone").
-member_off(c, f) :- family(_, f), vmember(c, _, y, i), vmember(c, _, y, j), i < j.
+member_off(c, f) :- family(_, f), vmember(c, _, y, _), n = count : { vmember(c, _, y, i) }, n >= 2.
 .decl valid_chain(c: node, x: symbol)
 valid_chain(c, x) :- vhead(h, x, "vitest"), vroot(c, h), family(x, f), vsteps(c, n), n <= 3, !member_off(c, f).
 valid_chain(c, x) :- vhead(h, x, "vitest"), vroot(c, h), (x = "vi" ; x = "vitest").
@@ -219,3 +218,7 @@ mode_key(c, x, k) :- options_object(c, o), mode_prop(o, e, x, k), (x = "only" ; 
     kind(e, "pair"), field(e, "value", v), deparen(v, t), kind(t, "true").
 .decl later_mode_prop(o: node, e: node, x: symbol)
 later_mode_prop(o, e, x) :- mode_prop(o, e, x, _), mode_prop(o, f, x, _), precedes(e, f).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_bc1236_1(k: symbol)
+ks_bc1236_1("function_expression"). ks_bc1236_1("generator_function"). ks_bc1236_1("arrow_function"). ks_bc1236_1("method_definition").

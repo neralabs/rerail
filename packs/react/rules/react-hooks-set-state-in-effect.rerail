@@ -102,18 +102,22 @@ tainted(g, s) :- kind(a, "assignment_expression"), ref_controlled(g, a), field(a
 //   const el = ref.current; if (el && el.offsetWidth < el.scrollWidth) setTip(true);
 //   const menu = ref.current; if (!menu) return; if (x) f(); setHeight(f(menu));   not reported
 //   if (!ref.current) return; switch (s) { case 1: setS(2); }                       reported: the switch decides
-.decl ref_controlled(g: node, c: node)
-ref_controlled(g, c) :- checked(g), rc_own(c, g), inside(c, s, "if_statement"), within(s, g), field(s, "condition", t),
-    derived(g, t), !within(c, t).
-ref_controlled(g, c) :- checked(g), rc_own(c, g), inside(c, s, "ternary_expression"), within(s, g),
-    field(s, "condition", t), derived(g, t), !within(c, t).
-ref_controlled(g, c) :- checked(g), rc_own(c, g), inside(c, s, "binary_expression"), within(s, g), rc_lazy(s),
-    field(s, "left", t), derived(g, t), !within(c, t).
-ref_controlled(g, c) :- checked(g), rc_own(c, g), inside(c, s, "switch_statement"), within(s, g), field(s, "value", t),
-    derived(g, t), !within(c, t).
-ref_controlled(g, c) :- checked(g), rc_own(c, g), kind(s, "if_statement"), rc_own(s, g), field(s, "condition", t),
-    derived(g, t), has(s, r, return_kind), rc_own(r, g), node(_, s, _, _, e), node(_, c, _, i, _), e <= i,
+// ctrl_edge(g, c, t): static control-dependence edge from test expression t to node c in function g,
+// hoisted out of the derived/ref_controlled recursion so AST walks run once instead of every wave.
+.decl ctrl_edge(g: node, c: node, t: node)
+ctrl_edge(g, c, t) :- checked(g), rc_own(c, g), inside(c, s, "if_statement"), within(s, g), field(s, "condition", t),
+    !within(c, t).
+ctrl_edge(g, c, t) :- checked(g), rc_own(c, g), inside(c, s, "ternary_expression"), within(s, g),
+    field(s, "condition", t), !within(c, t).
+ctrl_edge(g, c, t) :- checked(g), rc_own(c, g), inside(c, s, "binary_expression"), within(s, g), rc_lazy(s),
+    field(s, "left", t), !within(c, t).
+ctrl_edge(g, c, t) :- checked(g), rc_own(c, g), inside(c, s, "switch_statement"), within(s, g), field(s, "value", t),
+    !within(c, t).
+ctrl_edge(g, c, t) :- checked(g), rc_own(c, g), kind(s, "if_statement"), rc_own(s, g), field(s, "condition", t),
+    has(s, r, return_kind), rc_own(r, g), node(_, s, _, _, e), node(_, c, _, i, _), e <= i,
     !branch_after(g, c, e).
+.decl ref_controlled(g: node, c: node)
+ref_controlled(g, c) :- ctrl_edge(g, c, t), derived(g, t).
 // branch_after(g, c, e): c sits in a branch, or in a lazy `&&`/`||`, of g's own code that starts at or after
 // byte e, the end of an `if` of g. Over base relations only, so its negation stays out of derived's recursion (two
 // `count … = 0` there lowered to another program when printed and read again).

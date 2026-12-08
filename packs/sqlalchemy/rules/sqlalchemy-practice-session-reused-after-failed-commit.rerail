@@ -74,7 +74,7 @@ srf_why(t, x, s, "the next loop iteration uses the same session") :- srf_candida
     srf_loop_reuse(t, x, s).
 srf_why(t, x, s, "code after the try uses the session again") :- srf_candidate(t, x, s, _), !srf_handler_use(t, x, s),
     !srf_loop_reuse(t, x, s), srf_later_use(t, x, s).
-.decl srf_why_any(t: node, x: node, s: node)
+.decl srf_why_any(t: node, x: node, s: node) no_inline
 srf_why_any(t, x, s) :- srf_why(t, x, s, _).
 // srf_handler_use(t, x, s): handler x itself calls a method on s (`session.execute(update(...))` to mark a failure).
 .decl srf_handler_use(t: node, x: node, s: node)
@@ -283,6 +283,8 @@ srf_caller_loop(c, an, l) :- srf_arg(c, an), srf_loop(l, lb), within_stop(c, lb,
 .decl srf_name_bound_in(c: node, an: symbol, l: node)
 srf_name_bound_in(c, an, l) :- srf_caller_loop(c, an, l), nearest(c, g, fdef), binding(g, an, site, form), form != "param",
     within(site, l).
+.shape within bound site
+.shape srf_caller_loop bound l, an
 .decl srf_caller_later(c: node, an: symbol)
 srf_caller_later(c, an) :- srf_arg(c, an), nearest(c, g, fdef), srf_climb(c, st), body_stmt(b, st, i),
     !srf_exit_inside(c, st), within(b, g), body_stmt(b, st2, j), j > i, has(st2, r, "identifier"), text(r, an),

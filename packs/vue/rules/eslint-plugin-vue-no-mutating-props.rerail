@@ -54,11 +54,13 @@ static_parent(r) :- vmut_object(m, r), static_prop(m, r, _).
 // ---- script: `this` and its aliases, in their innermost component --------------------------------------------------
 .decl this_member(m: node, x: symbol)
 this_member(m, x) :- thisish(t), this_prop(t, m, x), vcomp(o), within(t, o), !inner(t, o), vname(o, "props", x, _).
+.shape within bound t
+.shape vname bound o, x
 .decl thisish(t: node)
 thisish(t) :- kind(t, "this"), vin_script(t).
 thisish(t) :- kind(t, "identifier"), vin_script(t), ref_site(t, dcl), kind(dcl, "variable_declarator"),
     field(dcl, "value", v), deparen(v, w), kind(w, "this"), child(l, dcl, _), kind(l, "lexical_declaration"),
-    text(l, s), match("const\\b[\\s\\S]*", s).
+    match("const\\b[\\s\\S]*", l).
 .decl inner(t: node, o: node)
 inner(t, o) :- thisish(t), vcomp(o), vcomp(o2), o2 != o, within(t, o2), within(o2, o).
 

@@ -20,7 +20,7 @@ PYI014(d) :- (kind(f, "function_definition") ; kind(f, "lambda")), in_stub(f), s
 // without line continuations. tree-sitter makes each `\` inside a display a child, which simple_value counts as an
 // item: `[1, …, 9, \` / `10]` has ten items to Ruff, eleven children to simple_value.
 .decl simple_display(e: node)
-simple_display(e) :- unparen(e, m), (kind(m, "list") ; kind(m, "tuple") ; kind(m, "set")),
+simple_display(e) :- unparen(e, m), kind(m, kk_1), ks_f0efef_1(kk_1),
     count : { child(m, x, _), !kind(x, "comment"), !kind(x, "line_continuation") } <= 10,
     count : { child(m, x, _), !kind(x, "comment"), !kind(x, "line_continuation"), !simple_item(x) } = 0.
 simple_display(e) :- unparen(e, m), kind(m, "dictionary"),
@@ -28,6 +28,11 @@ simple_display(e) :- unparen(e, m), kind(m, "dictionary"),
     count : { child(m, x, _), !kind(x, "comment"), !kind(x, "line_continuation"), !simple_pair(x) } = 0.
 
 // Ruff 0.17.6: PYI014 at lines 2 and 4. Before: nothing (only defs were asked).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_f0efef_1(k: symbol)
+ks_f0efef_1("list"). ks_f0efef_1("tuple"). ks_f0efef_1("set").
+
 .test lambda_defaults exactly
     .fixture "a.pyi" ```
         import os

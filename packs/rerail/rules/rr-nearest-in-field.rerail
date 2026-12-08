@@ -54,11 +54,15 @@ nif_match_b(c, nr, fa, fld, p) :- pos_atom(c, nr, "nearest"), atom_var(nr, 0, n)
 .decl p_used_outside_a(c: node, fa: node, wa: node, p: symbol)
 p_used_outside_a(c, fa, wa, p) :- nif_match_a(c, _, fa, wa, _, p),
     kind(v, "variable"), within(v, c), text(v, p), !within(v, fa), !within(v, wa).
+.shape within bound v
+.shape nif_match_a bound c, p
 
 // p_used_outside_b(c, nr, fa, p): variable p appears in clause c outside nr and fa.
 .decl p_used_outside_b(c: node, nr: node, fa: node, p: symbol)
 p_used_outside_b(c, nr, fa, p) :- nif_match_b(c, nr, fa, _, p),
     kind(v, "variable"), within(v, c), text(v, p), !within(v, nr), !within(v, fa).
+.shape within bound v
+.shape nif_match_b bound c, p
 
 use_nearest_in_field(nr, fld) :- nif_match_a(_, nr, _, _, fld, _).
 use_nearest_in_field(nr, fld) :- nif_match_b(_, nr, _, fld, _).

@@ -30,7 +30,7 @@ ISC004(s) :- in_ann_tree(s), in_tuple(s).
 // in_tuple(s): s is an implicit concatenation, an element of a list, tuple or set display.
 .decl in_tuple(s: node)
 in_tuple(s) :- kind(s, "concatenated_string"), child(c, s, _), kind(c, k),
-    (k = "list" ; k = "tuple" ; k = "set" ; k = "expression_list").
+    ks_4b277c_1(k).
 // Where tree-sitter lists a tuple's items in their parent, a comma beside the item makes the tuple: a subscript
 // (`d["a" "b", 1]`, `d["a" "b",]`), an annotation's subscript (a type_parameter of `type` items), a bare tuple
 // statement. The tape keeps no `,` token, so the comma is read in the source around the item.
@@ -47,3 +47,7 @@ in_tuple(s) :- kind(s, "concatenated_string"), child(c, s, _), kind(c, "print_st
 comma_beside(x) :- structural_after(x, a), contains(",", a).
 comma_beside(x) :- structural_before(x, b), contains(",", b).
 comma_beside(x) :- child(c, x, _), node_text(c, t), match("[\\s\\S]*,\\s*\\]?", t).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_4b277c_1(k: symbol)
+ks_4b277c_1("list"). ks_4b277c_1("tuple"). ks_4b277c_1("set"). ks_4b277c_1("expression_list").

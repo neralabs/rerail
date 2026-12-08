@@ -72,13 +72,12 @@ lti_eager("ungettext").
 // lti_frame: code under a def or lambda runs when it is called, except a def's parameter defaults (lti_at_import).
 .decl lti_frame(k: symbol)
 lti_frame("function_definition"). lti_frame("lambda").
-.decl lti_framed(n: node)
+.decl lti_framed(n: node) no_inline
 lti_framed(n) :- nearest(n, _, lti_frame).
 // lti_at_import(n): n runs at import: no def or lambda holds it, or it is a default of a def that runs at import.
 .decl lti_at_import(n: node)
 lti_at_import(n) :- kind(n, "call"), !lti_framed(n).
-lti_at_import(n) :- kind(n, "call"), nearest(n, f, lti_frame), kind(f, "function_definition"), field(f, "parameters", ps),
-    within(n, ps), !lti_framed(f).
+lti_at_import(n) :- kind(n, "call"), nearest_in_field(n, f, lti_frame, "parameters"), kind(f, "function_definition"), !lti_framed(f).
 
 // The cases, `upstream/django-practice/authored/django-practice-lazy-translation-at-import/`, read as one repository:
 // each line ending in `# caught` is reported, and no other line.

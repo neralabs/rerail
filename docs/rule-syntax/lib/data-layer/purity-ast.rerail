@@ -41,6 +41,8 @@ short_name(e, x) :- kind(e, "parenthesized_expression"), unparen(e, m), m != e, 
 walk_name(r, x) :- walk_leaf(r, x).
 walk_name(r, x) :- within(n, r), walk_leaf(n, x).
 walk_name(f, x) :- decorator(f, e), (walk_leaf(e, x) ; within(n, e), walk_leaf(n, x)).
+.shape within bound n
+.shape walk_leaf bound e, x
 .decl walk_leaf(n: node, x: symbol)  // n itself is a Name x or an Attribute `….x`
 walk_leaf(n, x) :- ast_name(n, x).
 walk_leaf(n, x) :- attr_of(n, _, x).

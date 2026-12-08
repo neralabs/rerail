@@ -57,15 +57,15 @@
 // `transactional_ddl=False` (a literal or a constant of env.py; an imported constant through lib/alembic's
 // al_kw_ext), or an AUTOCOMMIT isolation level set in env.py or the module it imports its engine from (al_env_reads,
 // by document: ci_autocommit_doc is each file's own).
-.decl ci_no_tx_env(e: doc) cross_file staged
+.decl ci_no_tx_env(e: doc) cross_file 
 ci_no_tx_env(e) :- ci_off_here(e).
 ci_no_tx_env(e) :- ci_off_ext(e).
 ci_no_tx_env(e) :- al_env_reads(e, d), ci_autocommit_doc(d).
-.decl ci_off_here(e: doc) staged
+.decl ci_off_here(e: doc) 
 ci_off_here(e) :- al_env_configure(k), al_false_kw(k, "transactional_ddl"), docof(k, e).
 .decl ci_configure_at(e: doc, t: symbol)
 ci_configure_at(e, t) :- al_env_configure(k), al_term(k, e, t).
-.decl ci_off_ext(e: doc) staged
+.decl ci_off_ext(e: doc) 
 ci_off_ext(e) :- ci_configure_at(e, t), al_kw_ext(e, t, "transactional_ddl", "false").
 .decl ci_autocommit_doc(d: doc)
 ci_autocommit_doc(d) :- call_arg(k, -1, "isolation_level", v), docof(k, d), unparen(v, u), kind(u, "string"),

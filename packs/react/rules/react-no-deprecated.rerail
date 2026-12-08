@@ -51,8 +51,7 @@ prop_key(p, x) :- kind(p, "shorthand_property_identifier_pattern"), text(p, x).
 prop_key(p, x) :- kind(p, "object_assignment_pattern"), field(p, "left", l), text(l, x).
 prop_key(p, x) :- kind(p, "pair_pattern"), field(p, "key", k), estree_name(k, x).
 .decl in_name(n: node)  // n is (inside) a JSX tag name or a type query
-in_name(n) :- estree_parent(n, p), (kind(p, "jsx_opening_element") ; kind(p, "jsx_closing_element") ;
-    kind(p, "jsx_self_closing_element") ; kind(p, "type_query")).
+in_name(n) :- estree_parent(n, p), kind(p, kk_1), ks_beaeb1_1(kk_1).
 in_name(n) :- estree_parent(n, p), kind(p, "member_expression"), in_name(p).
 .decl member_key(m: node, k: node)  // getPropertyNameNode: the member's key
 member_key(m, k) :- (field(m, "name", k) ; field(m, "property", k) ; field(m, "key", k)).
@@ -112,3 +111,7 @@ replacement("getMeasurementsSummaryMap", "getWasted").
 lifecycle_new("componentWillMount", "componentDidMount or the constructor").
 lifecycle_new("componentWillReceiveProps", "componentDidUpdate or getDerivedStateFromProps").
 lifecycle_new("componentWillUpdate", "componentDidUpdate with getSnapshotBeforeUpdate").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_beaeb1_1(k: symbol)
+ks_beaeb1_1("jsx_opening_element"). ks_beaeb1_1("jsx_closing_element"). ks_beaeb1_1("jsx_self_closing_element"). ks_beaeb1_1("type_query").

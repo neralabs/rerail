@@ -32,8 +32,7 @@ unused(l, x) :- label_of(l, x), count : { jump_label(_, x, l) } = 0.
 unlabel(n, _) :- field(l, "label", n), field(l, "body", b), !commented(l, b), !may_be_directive(l, b),
     !body_runs_on(l, b) => replace(l, `$b`).
 .decl body_runs_on(l: node, b: node)  // without the label, body b would continue the statement before
-body_runs_on(l, b) :- unused(l, _), field(l, "body", b), prev_code(l, s), !match("(?s).*[:;{]\\s*", s), text(b, t),
-    match("(?s)[(\\[\\-+/`].*", t).
+body_runs_on(l, b) :- unused(l, _), field(l, "body", b), prev_code(l, s), !match("(?s).*[:;{]\\s*", s), match("(?s)[(\\[\\-+/`].*", b).
 layout_at(l) :- unused(l, _).
 .decl commented(l: node, b: node)  // a comment between the label and the body:  a: /* c */ for (;;) {}
 commented(l, b) :- unused(l, _), field(l, "body", b), kind(c, "comment"), child(l, c, _), precedes(c, b).

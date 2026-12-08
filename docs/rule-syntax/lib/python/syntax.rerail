@@ -62,15 +62,14 @@ doc_stmt(s, e) :- kind(s, "expression_statement"), child(s, e0, 0), !child(s, _,
 
 // fstring(n): n is an `ast.JoinedStr`: an f-string, or adjacent literals one of which is.
 .decl fstring(n: node)
-fstring(n) :- kind(n, "string"), child(n, s0, 0), kind(s0, "string_start"), text(s0, t),
-    match("[rRbBuU]*[fF][rR]?[\"'].*", t).
+fstring(n) :- kind(n, "string"), child(n, s0, 0), kind(s0, "string_start"), match("[rRbBuU]*[fF][rR]?[\"'].*", s0).
 fstring(c) :- kind(c, "concatenated_string"), child(c, s, _), fstring(s).
 // string_form(n, f): "str", "fstr", "bytes" or "tstr" (a template string, PEP 750), from the prefix.
 .decl string_form(n: node, f: symbol)
 string_form(n, "fstr") :- fstring(n).
-string_form(n, "bytes") :- kind(n, "string"), child(n, s0, 0), text(s0, t), match("[rR]?[bB][rR]?[\"'].*", t).
-string_form(n, "tstr") :- kind(n, "string"), child(n, s0, 0), text(s0, t), match("[rR]?[tT][rR]?[\"'].*", t).
-string_form(n, "str") :- kind(n, "string"), child(n, s0, 0), text(s0, t), match("[rRuU]*[\"'].*", t).
+string_form(n, "bytes") :- kind(n, "string"), child(n, s0, 0), match("[rR]?[bB][rR]?[\"'].*", s0).
+string_form(n, "tstr") :- kind(n, "string"), child(n, s0, 0), match("[rR]?[tT][rR]?[\"'].*", s0).
+string_form(n, "str") :- kind(n, "string"), child(n, s0, 0), match("[rRuU]*[\"'].*", s0).
 // A string Constant's syntactic type does not require a scalar decoded value.
 // Python strings can contain lone surrogates, which Rust String cannot represent.
 .decl plain_str_node(e: node)

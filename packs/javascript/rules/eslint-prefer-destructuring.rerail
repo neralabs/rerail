@@ -59,14 +59,14 @@ enabled(w, d) :- form(w), form_of(d), !flat(), nested(), nested_opt(w, d, "true"
 form("VariableDeclarator"). form("AssignmentExpression").
 .decl form_of(d: symbol)
 form_of("array"). form_of("object").
-.decl flat()
+.decl flat() no_inline
 flat() :- opt(_, _, _).
-.decl nested()
+.decl nested() no_inline
 nested() :- nested_opt(_, _, _).
-.decl opt(w: symbol, d: symbol, v: symbol)  // the flat form: { array, object }, for both kinds
+.decl opt(w: symbol, d: symbol, v: symbol) staged  // the flat form: { array, object }, for both kinds
 opt(w, "array", v) :- form(w), option("array", v).
 opt(w, "object", v) :- form(w), option("object", v).
-.decl nested_opt(w: symbol, d: symbol, v: symbol)  // the nested form, by its dotted name (rrlab flattens with "/")
+.decl nested_opt(w: symbol, d: symbol, v: symbol) staged  // the nested form, by its dotted name (rrlab flattens with "/")
 nested_opt("VariableDeclarator", "array", v) :- option("VariableDeclarator.array", v) ; option("VariableDeclarator/array", v).
 nested_opt("VariableDeclarator", "object", v) :- option("VariableDeclarator.object", v) ; option("VariableDeclarator/object", v).
 nested_opt("AssignmentExpression", "array", v) :- option("AssignmentExpression.array", v) ;

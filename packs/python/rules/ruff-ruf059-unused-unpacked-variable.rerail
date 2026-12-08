@@ -32,10 +32,9 @@ unpack_root(t) :- assign_target(a, t), tuple_like(t), assign_target(a, o), !tupl
 unpack_root(t) :- kind(p, "as_pattern"), child(p, g, _), kind(g, "as_pattern_target"), child(g, t, 0), unparen(t, m),
     (kind(m, "tuple") ; kind(m, "tuple_pattern"), !paren_pattern(m)).
 .decl tuple_like(t: node)
-tuple_like(t) :- unparen(t, m), kind(m, k), (k = "pattern_list" ; k = "tuple_pattern" ; k = "list_pattern" ;
-    k = "tuple" ; k = "list"), !paren_pattern(m).
+tuple_like(t) :- unparen(t, m), kind(m, k), ks_11ad5c_1(k), !paren_pattern(m).
 .decl value_tuple(v: node)
-value_tuple(v) :- unparen(v, m), kind(m, k), (k = "expression_list" ; k = "tuple" ; k = "list" ; k = "set").
+value_tuple(v) :- unparen(v, m), kind(m, k), ks_11ad5c_2(k).
 // unpack_name(t, n): the name n is bound inside target t, through nested tuples, lists, parentheses and `*`,
 // or by a walrus anywhere inside it: `a, d[(y := 1)] = t` binds y.
 .decl unpack_name(t: node, n: node)
@@ -54,3 +53,9 @@ unpack_part(t, c) :- unpack_part(t, p), paren_pattern(p), child(p, i, 0), unpare
 calls_locals(f) :- call_q(c, "builtins.locals"), scope_node(c, f).
 .decl read_in_fn(f: node, x: symbol)
 read_in_fn(f, x) :- look(n, x, f), kind(f, "function_definition"), expr_ctx(n, c), c != "store".
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_11ad5c_1(k: symbol)
+ks_11ad5c_1("pattern_list"). ks_11ad5c_1("tuple_pattern"). ks_11ad5c_1("list_pattern"). ks_11ad5c_1("tuple"). ks_11ad5c_1("list").
+.decl ks_11ad5c_2(k: symbol)
+ks_11ad5c_2("expression_list"). ks_11ad5c_2("tuple"). ks_11ad5c_2("list"). ks_11ad5c_2("set").

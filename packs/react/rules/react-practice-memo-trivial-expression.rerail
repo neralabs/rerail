@@ -96,15 +96,13 @@ ref_same_ask(e, x, "static") :- memo_shape(cb), call_arg(c, cb, 0), deps(c, a), 
 // The returned value is a dependency (or one cast: `user as T`, `user satisfies T`, `user!`).
 .decl identity(c: node, e: node)
 identity(c, e) :- memo(c, _, e), listed(c, e).
-identity(c, e) :- memo(c, _, e), (kind(e, "as_expression") ; kind(e, "satisfies_expression") ;
-    kind(e, "non_null_expression")), first_named(e, i), listed(c, i).
+identity(c, e) :- memo(c, _, e), kind(e, kk_1), ks_7448dc_1(kk_1), first_named(e, i), listed(c, i).
 ref_same_ask(x, i, "static") :- memo_shape(cb), call_arg(c, cb, 0), returns(cb, e), deps(c, a), child(a, x, _),
     !kind(x, "comment"), first_named(e, i).
 // The returned value reads a property: a member or subscript, maybe cast or in parentheses.
 .decl property_read(e: node)
 property_read(e) :- memo(_, _, e), (kind(e, "member_expression") ; kind(e, "subscript_expression")).
-property_read(e) :- memo(_, _, e), (kind(e, "as_expression") ; kind(e, "satisfies_expression") ;
-    kind(e, "non_null_expression") ; kind(e, "parenthesized_expression")), first_named(e, a),
+property_read(e) :- memo(_, _, e), kind(e, kk_2), ks_7448dc_2(kk_2), first_named(e, a),
     (kind(a, "member_expression") ; kind(a, "subscript_expression")).
 
 .violation MEMO_IDENTITY(at: node, e: symbol)
@@ -118,6 +116,13 @@ MEMO_PROPERTY_READ(c, t) :- memo(c, _, e), !identity(c, e), property_read(e), te
 MEMO_TRIVIAL_EXPRESSION(c, t) :- memo(c, _, e), !identity(c, e), !property_read(e), text(e, t).
 
 // The pack's example pair: the caught example is reported, the passing one is not.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_7448dc_1(k: symbol)
+ks_7448dc_1("as_expression"). ks_7448dc_1("satisfies_expression"). ks_7448dc_1("non_null_expression").
+.decl ks_7448dc_2(k: symbol)
+ks_7448dc_2("as_expression"). ks_7448dc_2("satisfies_expression"). ks_7448dc_2("non_null_expression"). ks_7448dc_2("parenthesized_expression").
+
 .test the_caught_example_is_reported
     .fixture "src/presentation/ParamsProvider.tsx" ```
         import { useMemo } from 'react';

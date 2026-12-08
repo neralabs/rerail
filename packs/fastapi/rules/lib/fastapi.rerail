@@ -199,8 +199,7 @@ fa_alias(e, a) :- fa_value(e, a), fa_annotated(a, _, _).
 .decl fa_type_root(e: node)
 fa_type_root(a) :- sig_param(_, _, _, _, _, a0, _), fa_strip(a0, a).
 fa_type_root(a) :- kind(f, "function_definition"), field(f, "return_type", a0), fa_strip(a0, a).
-fa_type_root(v) :- fa_module_var(_, v), (kind(v, "subscript") ; kind(v, "generic_type") ; kind(v, "binary_operator") ;
-    kind(v, "identifier") ; kind(v, "attribute")).
+fa_type_root(v) :- fa_module_var(_, v), kind(v, kk_1), ks_aacc7a_1(kk_1).
 .decl fa_type_down(e: node, m: node)
 fa_type_down(e, e) :- fa_type_root(e).
 fa_type_down(e, b) :- fa_type_down(e, m), fa_annotated(m, b, _).
@@ -219,13 +218,13 @@ fa_optional(m, a) :- (kind(m, "binary_operator") ; kind(m, "union_type")), child
 // in q's file.
 .decl fa_var_call_at(d: doc, q: symbol, k: symbol) staged
 fa_var_call_at(d, q, k) :- fa_module_var(q, v), kind(v, "call"), field(v, "function", f), sym_of(f, k), docof(v, d).
-.decl fa_var_call(q: symbol, k: symbol) cross_file staged
+.decl fa_var_call(q: symbol, k: symbol) no_inline cross_file staged
 fa_var_call(q, k) :- fa_var_call_at(_, q, k).
 // fa_var_type(q, tq): module variable q is an `Annotated[...]` alias whose core type (fa_type_core) names tq:
 // `CurrentUser = Annotated[User, Depends(...)]` gives the User class's symbol. Stated in q's file.
 .decl fa_var_type_at(d: doc, q: symbol, tq: symbol) staged
 fa_var_type_at(d, q, tq) :- fa_module_var(q, v), fa_annotated(v, _, _), fa_type_core(v, t), sym_of(t, tq), docof(v, d).
-.decl fa_var_type(q: symbol, tq: symbol) cross_file staged
+.decl fa_var_type(q: symbol, tq: symbol) no_inline cross_file staged
 fa_var_type(q, tq) :- fa_var_type_at(_, q, tq).
 
 // ---- apps and routers --------------------------------------------------------------------------------------------
@@ -254,7 +253,7 @@ fa_rkey(r, k) :- fa_router(r, _), !fa_module_var(_, r), docof(r, d), doc(d, p, _
 // fa_router_key(key, k): key is an app (k "app") or a router (k "router"), stated in the file that builds it.
 .decl fa_router_key_at(d: doc, key: symbol, k: symbol) staged
 fa_router_key_at(d, key, k) :- fa_router(r, k), fa_rkey(r, key), docof(r, d).
-.decl fa_router_key(key: symbol, k: symbol) cross_file staged
+.decl fa_router_key(key: symbol, k: symbol) no_inline cross_file staged
 fa_router_key(key, k) :- fa_router_key_at(_, key, k).
 .decl fa_router_ref(o: node, key: symbol)
 fa_router_ref(o, k) :- fa_value(o, r), fa_ctor(r, _), fa_rkey(r, k).
@@ -301,7 +300,7 @@ fa_hand_route(dc, k, m, e) :- kind(c, "call"), field(c, "function", dc0), unpare
 fa_route_at_doc(d, fq, k, m) :- fa_route(f, _, k, m), pt_def(f, fq), docof(f, d).
 fa_route_at_doc(d, fq, k, "api_route") :- fa_add_route(_, k, e), sym_of(e, fq), docof(e, d).
 fa_route_at_doc(d, fq, k, m) :- fa_hand_route(_, k, m, e), sym_of(e, fq), docof(e, d).
-.decl fa_route_at(fq: symbol, key: symbol, m: symbol) cross_file staged
+.decl fa_route_at(fq: symbol, key: symbol, m: symbol) no_inline cross_file staged
 fa_route_at(fq, k, m) :- fa_route_at_doc(_, fq, k, m).
 // fa_route_def(fq): def fq is a route of an app or router.
 .decl fa_route_def(fq: symbol) cross_file staged
@@ -357,7 +356,7 @@ fa_spec_runs("def", q, q) :- fa_spec(_, "def", q).
 fa_spec_runs("class", q, g) :- fa_spec(_, "class", q), mro_method_sym(_, q, "__init__", g).
 fa_spec_runs("inst", k, g) :- fa_spec(_, "inst", k), mro_method_sym(_, k, "__call__", g).
 fa_spec_runs("var", q, g) :- fa_spec(_, "var", q), fa_var_call(q, k), mro_method_sym(_, k, "__call__", g).
-.decl fa_dependency(g: symbol) cross_file staged
+.decl fa_dependency(g: symbol) no_inline cross_file staged
 fa_dependency(g) :- fa_spec_runs(_, _, g).
 // fa_param's annotation and default are each unset or stripped (fa_strip). Each case is its own rule, so every row
 // reads its def's signature: a relation of unset values alone would have no file.
@@ -389,7 +388,7 @@ fa_ann_ext(a, q) :- fa_optional(a, b), fa_ann_ext(b, q).
 fa_alias_dep(q, c) :- fa_module_var(q, v), fa_annotated(v, _, c), fa_depends(c).
 .decl fa_alias_spec_doc(d: doc, aq: symbol, how: symbol, q: symbol) staged
 fa_alias_spec_doc(d, aq, how, q) :- fa_alias_dep(aq, c), fa_dep_spec(c, how, q), docof(c, d).
-.decl fa_alias_spec(aq: symbol, how: symbol, q: symbol) cross_file staged
+.decl fa_alias_spec(aq: symbol, how: symbol, q: symbol) no_inline cross_file staged
 fa_alias_spec(aq, how, q) :- fa_alias_spec_doc(_, aq, how, q).
 .decl fa_param_type(f: node, p: node, x: symbol, t: node)
 fa_param_type(f, p, x, t) :- fa_param(f, p, x, a, _), fa_type_core(a, t).
@@ -407,7 +406,7 @@ fa_list_item(l, e) :- (kind(l, "list") ; kind(l, "tuple")), child(l, e0, _), !ki
 fa_pspec_here(d, fq, x, how, q) :- fa_param_dep(f, _, x, c), fa_dep_spec(c, how, q), pt_def(f, fq), docof(f, d).
 .decl fa_palias_doc(d: doc, fq: symbol, x: symbol, aq: symbol) staged
 fa_palias_doc(d, fq, x, aq) :- fa_param_alias(f, _, x, aq), pt_def(f, fq), docof(f, d).
-.decl fa_palias_at(fq: symbol, x: symbol, aq: symbol) cross_file staged
+.decl fa_palias_at(fq: symbol, x: symbol, aq: symbol) no_inline cross_file staged
 fa_palias_at(fq, x, aq) :- fa_palias_doc(_, fq, x, aq).
 .decl fa_pspec(fq: symbol, x: symbol, how: symbol, q: symbol) cross_file staged
 fa_pspec(fq, x, how, q) :- fa_pspec_here(_, fq, x, how, q).
@@ -415,7 +414,7 @@ fa_pspec(fq, x, how, q) :- fa_palias_at(fq, x, aq), fa_alias_spec(aq, how, q).
 // fa_dspec(fq, how, q): route fq's decorator lists a Depends call of spec (how, q) in `dependencies=[...]`.
 .decl fa_dspec_doc(d: doc, fq: symbol, how: symbol, q: symbol) staged
 fa_dspec_doc(d, fq, how, q) :- fa_route(f, dc, _, _), fa_decorator_dep(dc, c), fa_dep_spec(c, how, q), pt_def(f, fq), docof(f, d).
-.decl fa_dspec(fq: symbol, how: symbol, q: symbol) cross_file staged
+.decl fa_dspec(fq: symbol, how: symbol, q: symbol) no_inline cross_file staged
 fa_dspec(fq, how, q) :- fa_dspec_doc(_, fq, how, q).
 // fa_needs(f, g): to call f, FastAPI first runs g.
 .decl fa_needs(f: symbol, g: symbol) cross_file staged
@@ -510,7 +509,7 @@ fa_maker_value(v, "async") :- kind(v, "call"), field(v, "function", f), sym_of(f
 // fa_var_maker(q, how): module variable q is bound to a session maker, stated in q's file.
 .decl fa_var_maker_at(d: doc, q: symbol, how: symbol) staged
 fa_var_maker_at(d, q, how) :- fa_module_var(q, v), fa_maker_value(v, how), docof(v, d).
-.decl fa_var_maker(q: symbol, how: symbol) cross_file staged
+.decl fa_var_maker(q: symbol, how: symbol) no_inline cross_file staged
 fa_var_maker(q, how) :- fa_var_maker_at(_, q, how).
 .decl fa_session_maker(v: node, how: symbol)
 fa_session_maker(v, how) :- kind(v, "call"), field(v, "function", f), fa_session_name(f, how).
@@ -597,3 +596,7 @@ fa_fastapi_doc(d) :- import_alias(i, _, m, _, _), (m = "fastapi" ; prefix("fasta
     prefix("starlette.", m)), docof(i, d).
 fa_fastapi_doc(d) :- kind(i, "import_from_statement"), module_text(i, m), (m = "fastapi" ; prefix("fastapi.", m) ;
     m = "starlette" ; prefix("starlette.", m)), docof(i, d).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_aacc7a_1(k: symbol)
+ks_aacc7a_1("subscript"). ks_aacc7a_1("generic_type"). ks_aacc7a_1("binary_operator"). ks_aacc7a_1("identifier"). ks_aacc7a_1("attribute").

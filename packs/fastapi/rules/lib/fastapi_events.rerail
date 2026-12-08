@@ -68,7 +68,7 @@ oe_foreign(o) :- oe_reg(_, o, _), kind(o, "identifier"), text(o, x), look(o, x, 
 oe_foreign_call(v) :- kind(v, "call"), field(v, "function", f), sym_of(f, q), !fa_ctor(v, _), !fa_defq(f, q, "def").
 .decl oe_var_foreign_at(d: doc, q: symbol) staged
 oe_var_foreign_at(d, q) :- fa_module_var(q, v), oe_foreign_call(v), docof(v, d).
-.decl oe_var_foreign(q: symbol) cross_file staged
+.decl oe_var_foreign(q: symbol) no_inline cross_file staged
 oe_var_foreign(q) :- oe_var_foreign_at(_, q).
 
 // ---- by symbol ---------------------------------------------------------------------------------------------------
@@ -98,7 +98,7 @@ oe_site_at(p, t, m) :- oe_lit_at(_, p, t, m, q), !oe_app_recv(p, t), !oe_var_for
 oe_lifespan_app(r) :- fa_ctor(r, "app"), fa_router_kw(r, "lifespan", v), !kind(v, "none").
 .decl oe_lifespan_key_at(d: doc, key: symbol) staged
 oe_lifespan_key_at(d, k) :- oe_lifespan_app(r), fa_rkey(r, k), docof(r, d).
-.decl oe_lifespan_key(key: symbol) cross_file staged
+.decl oe_lifespan_key(key: symbol) no_inline cross_file staged
 oe_lifespan_key(k) :- oe_lifespan_key_at(_, k).
 // oe_param_site(c, f, x): registration c's receiver is parameter x of def f. oe_param_at(d, p, t, fq, x): by symbols.
 .decl oe_param_site(c: node, f: node, x: symbol)

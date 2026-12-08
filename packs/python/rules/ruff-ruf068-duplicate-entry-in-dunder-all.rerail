@@ -22,7 +22,9 @@
 .violation RUF068(at: node, dup: symbol) code "RUF068"
     "{dup} is already listed earlier in this `__all__` list; remove the repeat, or correct it if another name was meant."
     suppress ruff "RUF068"
-RUF068(m, t) :- all_item(v, m, j, s), all_item(v, _, j0, s), j0 < j, text(m, t).
+RUF068(m, t) :- all_item(v, m, j, s), first_all_item(v, s, j0), j0 < j, text(m, t).
+.decl first_all_item(v: node, s: symbol, j0: number)
+first_all_item(v, s, j0) :- all_item(v, _, _, s), j0 = min j : { all_item(v, _, j, s) }.
 
 // all_item(v, m, j, s): child j of a module `__all__` sequence v is the str literal m, value s.
 .decl all_item(v: node, m: node, j: number, s: symbol)
@@ -42,12 +44,10 @@ frag_str(c, s) :- in_type_str(c, _), kind(c, "concatenated_string"),
 
 // site(v, a): statement or call a gives sequence v to `__all__`, in any scope.
 .decl site(v: node, a: node)
-site(v, a) :- kind(a, "assignment"), field(a, "left", l), text(l, t), match("[(\\s]*__all__[)\\s]*", t),
+site(v, a) :- kind(a, "assignment"), field(a, "left", l), match("[(\\s]*__all__[)\\s]*", l),
     field(a, "right", v), one_target(a), ordered(v).
-site(v, a) :- kind(a, "augmented_assignment"), op(a, "+="), field(a, "left", l), text(l, t),
-    match("[(\\s]*__all__[)\\s]*", t), field(a, "right", v), ordered(v).
-site(v, c) :- kind(c, "call"), field(c, "function", f), unparen(f, g), attr_of(g, o, "extend"), text(o, t),
-    match("[(\\s]*__all__[)\\s]*", t), field(c, "arguments", al), !kind(al, "generator_expression"),
+site(v, a) :- kind(a, "augmented_assignment"), op(a, "+="), field(a, "left", l), match("[(\\s]*__all__[)\\s]*", l), field(a, "right", v), ordered(v).
+site(v, c) :- kind(c, "call"), field(c, "function", f), unparen(f, g), attr_of(g, o, "extend"), match("[(\\s]*__all__[)\\s]*", o), field(c, "arguments", al), !kind(al, "generator_expression"),
     child(al, v, _), ordered(v), count : { child(al, b, _), !kind(b, "comment"), !kind(b, "line_continuation") } = 1.
 // Not python/ruff's call_only: in a tree parsed from a string, kind(al, "argument_list") does not hold (NOTES).
 .decl seq_str(v: node, m: node, j: number, s: symbol)
@@ -63,18 +63,24 @@ seq_str(v0, m, j, s) :- site(v0, _), unparen(v0, v), child(v, e, j), unparen(e, 
 .decl rscope(kind: symbol)
 rscope(k) :- lscope(k).
 rscope("type_alias_statement").
+.decl rscope_node(s: node)
+rscope_node(s) :- kind(s, k), rscope(k).
+.decl ev_step(p: node, f: node)
+ev_step(p, f) :- (site(_, p) ; rscope_node(p)), nearest(p, f, rscope), outlet(x, f), (p = x ; within(p, x)).
 .decl ev(n: node, p: node)
 ev(n, n) :- site(_, n).
-ev(n, f) :- ev(n, p), nearest(p, f, rscope), outlet(x, f), (p = x ; within(p, x)).
+ev(n, f) :- ev(n, p), ev_step(p, f).
 .decl runs_in(n: node, w: symbol)
 runs_in(n, "module") :- ev(n, p), nearest(p, m, rscope), kind(m, "module").
 runs_in(n, "free") :- ev(n, p), !nearest(p, _, rscope).
 // tstr(s): s is a string in a type context that mentions `__all__`: the strings parsed.
 .decl tstr(s: node)
 tstr(s) :- type_ctx(s), str_node(s), text(s, t), contains("__all__", t).
+.decl evs_step(p: node, f: node)
+evs_step(p, f) :- (tstr(p) ; rscope_node(p)), nearest(p, f, rscope), outlet(x, f), (p = x ; within(p, x)).
 .decl evs(n: node, p: node)
 evs(n, n) :- tstr(n).
-evs(n, f) :- evs(n, p), nearest(p, f, rscope), outlet(x, f), (p = x ; within(p, x)).
+evs(n, f) :- evs(n, p), evs_step(p, f).
 .decl str_at_module(s: node)
 str_at_module(s) :- evs(s, p), nearest(p, m, rscope), kind(m, "module").
 str_at_module(s) :- evs(s, p), !nearest(p, _, rscope), in_type_str(p, h), str_at_module(h).

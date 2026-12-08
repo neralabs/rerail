@@ -35,9 +35,9 @@
 
 #include "tsx/node.rerail"   // builtin_spec; values.rerail
 
-.decl trace_module(m: symbol) extensible
-.decl trace_member(m: symbol, x: symbol) extensible
-.decl trace_global(g: symbol)
+.decl trace_module(m: symbol) no_inline extensible
+.decl trace_member(m: symbol, x: symbol) staged no_inline extensible
+.decl trace_global(g: symbol) no_inline
 // The tables values.rerail follows. (Other rules' tables may add rows; the uses below only ask for what is traced.)
 node_module(m, m) :- trace_module(m).
 node_module(cat("node:", m), m) :- trace_module(m), builtin_spec(cat("node:", m)).

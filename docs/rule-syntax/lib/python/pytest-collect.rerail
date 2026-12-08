@@ -43,7 +43,7 @@
 .decl collect_disabled(path: symbol)
 
 // ---- 1. files and names ------------------------------------------------------------------------------------------
-.decl collect_file(d: number)
+.decl collect_file(d: doc)
 // A file's own document: the strings parsed inside it (annotations) are documents of the same path, without a
 // module node.
 collect_file(d) :- doc(d, p, _), collect_root(r), prefix(r, p), file_name(d, x), match("test_.*\\.py", x),

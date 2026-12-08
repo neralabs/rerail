@@ -104,9 +104,9 @@ asks_at(p, k) :- sym_at(_, p, k), asked_key(k).
 h_class(q, m) :- handed_obj(q), class(_, m, q).
 .decl h_class_named(q: symbol, m: symbol) cross_file
 h_class_named(q, m) :- handed_sym(q), class(_, m, q).
-.decl h_own_class(q: symbol, m: symbol) cross_file
+.decl h_own_class(q: symbol, m: symbol) no_inline cross_file
 h_own_class(q, m) :- class(_, m, q).
-.decl h_own_def(q: symbol, m: symbol) cross_file
+.decl h_own_def(q: symbol, m: symbol) no_inline cross_file
 h_own_def(q, m) :- defined(_, m, q).
 .decl h_defined(q: symbol, m: symbol) cross_file
 h_defined(q, m) :- handed_attr(q), defined(_, m, q).

@@ -34,7 +34,7 @@ len_of(e, k) :- len_want(e), kind(e, "parenthesized_expression"), child(e, x, _)
 
 // List, tuple and set literals: the plain elements, plus each `*xs`'s length, folded in source order.
 .decl len_seq(l: node)
-len_seq(l) :- len_want(l), (kind(l, "list") ; kind(l, "tuple") ; kind(l, "set")).
+len_seq(l) :- len_want(l), kind(l, kk_1), ks_b7d36f_1(kk_1).
 .decl len_plain(l: node, n: number)
 // (len_seq in the count too, so that its view holds the asked lists only, not every child edge.)
 len_plain(l, n) :- len_seq(l),
@@ -63,8 +63,7 @@ len_of(e, t) :- len_want(e), kind(e, "binary_operator"), op(e, "*"), field(e, "l
 
 // A comprehension: the product of its `for` clauses' lengths. An `if` clause makes it an upper bound.
 .decl len_comp(e: node)
-len_comp(e) :- len_want(e), (kind(e, "list_comprehension") ; kind(e, "set_comprehension") ;
-    kind(e, "generator_expression") ; kind(e, "dictionary_comprehension")).
+len_comp(e) :- len_want(e), kind(e, kk_2), ks_b7d36f_2(kk_2).
 .decl len_gen(e: node, g: node, j: number)
 len_gen(e, g, j) :- len_comp(e), child(e, g, _), kind(g, "for_in_clause"),
     j = count : { child(e, g2, _), kind(g2, "for_in_clause"), g2 < g }.
@@ -125,3 +124,9 @@ len_of(e, k) :- len_call(e, f), (f = "keys" ; f = "values" ; f = "items"), len_n
 
 .decl len_size(e: node, k: number)
 len_size(e, k) :- len_of(e, _), k = max n : { len_of(e, n) }.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_b7d36f_1(k: symbol)
+ks_b7d36f_1("list"). ks_b7d36f_1("tuple"). ks_b7d36f_1("set").
+.decl ks_b7d36f_2(k: symbol)
+ks_b7d36f_2("list_comprehension"). ks_b7d36f_2("set_comprehension"). ks_b7d36f_2("generator_expression"). ks_b7d36f_2("dictionary_comprehension").

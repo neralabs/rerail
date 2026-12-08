@@ -127,7 +127,7 @@ hc_def_ok(d, fq) :- kind(f, "function_definition"), docof(f, d), !fa_test_doc(d)
 hc_start(fq) :- fa_per_request(fq), hc_def_ok(_, fq).
 // hc_reach(f, h): per-request f runs def h: f itself, or through calls (sync or awaited), not through a cached def or a
 // call whose result is kept (hc_kept: a lazily built singleton).
-.decl hc_reach(f: symbol, h: symbol) cross_file staged
+.decl hc_reach(f: symbol, h: symbol) cross_file 
 hc_reach(f, f) :- hc_start(f).
 hc_reach(f, h) :- hc_reach(f, g), hc_edge(_, g, h), !hc_cached_x(h).
 // hc_edge(d, g, h): a call in def g's frame, whose result is not kept, may run def h. Stated in g's file.
@@ -136,13 +136,13 @@ hc_edge(d, gq, h) :- owner(c, g), call_target(c, h), !hc_kept(c, g), pt_def(g, g
 // hc_first(h, f): the least per-request f (by symbol) that reaches h.
 .decl hc_first(h: symbol, f: symbol) cross_file staged
 hc_first(h, f) :- hc_reach(f, h), !hc_later(h, f).
-.decl hc_later(h: symbol, f: symbol) cross_file staged
+.decl hc_later(h: symbol, f: symbol) cross_file 
 hc_later(h, f) :- hc_reach(f, h), hc_reach(g, h), g < f.
 // hc_def_at(d, f, fx, p, l): def f is named fx, at line l of path p. Stated in its file.
 .decl hc_def_at(d: doc, f: symbol, fx: symbol, p: symbol, l: symbol) staged
 hc_def_at(d, fq, fx, p, l) :- kind(f, "function_definition"), pt_def(f, fq), def_name(f, fx), docof(f, d), doc(d, p, _),
     node_line_number(f, ln), l = to_string(ln).
-.decl hc_def_x(f: symbol, fx: symbol, p: symbol, l: symbol) cross_file staged
+.decl hc_def_x(f: symbol, fx: symbol, p: symbol, l: symbol) no_inline cross_file staged
 hc_def_x(f, fx, p, l) :- hc_def_at(_, f, fx, p, l).
 // hc_cached(g): g's result is cached across calls (`@functools.lru_cache`, `@functools.cache`, `@alru_cache`), or by
 // hand: a `return o.x` under an `if` in g, where g also sets `o.x` (`if fresh: return self._cache` ... `self._cache =
@@ -156,7 +156,7 @@ hc_cached(g) :- kind(rs, "return_statement"), def_frame(rs, g), child(rs, v0, 0)
     field(s, "left", l), attr_of(l, o2, x), text(o2, ot).
 .decl hc_cached_q(d: doc, g: symbol) staged
 hc_cached_q(d, gq) :- hc_cached(g), pt_def(g, gq), docof(g, d).
-.decl hc_cached_x(g: symbol) cross_file staged
+.decl hc_cached_x(g: symbol) no_inline cross_file 
 hc_cached_x(g) :- hc_cached_q(_, g).
 .decl hc_cache_q(q: symbol)
 hc_cache_q("functools.lru_cache"). hc_cache_q("functools.cache"). hc_cache_q("async_lru.alru_cache").

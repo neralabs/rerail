@@ -110,7 +110,7 @@ open_tuple(t) :- kind(t, "tuple"), child(t, c, _), !kind(c, "comment"), unparen(
     !kind(m, "tuple").
 open_tuple(t) :- kind(t, "tuple"), child(t, c, _), unparen(c, m), kind(m, "tuple"), open_tuple(m).
 .decl singleton(e: node)  // None, True, False or `...`
-singleton(e) :- unparen(e, m), (kind(m, "none") ; kind(m, "true") ; kind(m, "false") ; kind(m, "ellipsis")).
+singleton(e) :- unparen(e, m), kind(m, kk_1), ks_efff96_1(kk_1).
 .decl const_non_singleton(e: node)  // `"abc"`, `1`, `()`, `(None,)`: compared with `is`, it is F632
 const_non_singleton(e) :- py_const(e), !singleton(e).
 .decl mutable_literal(e: node)  // a list, set or dict display or comprehension
@@ -277,3 +277,7 @@ canon_number(e, t, u) :- num_source(e, t), u = @replace_all(t, "_", ""), !match(
 .decl num_source(e: node, t: symbol)
 num_source(e, v) :- kind(e, "float"), (value(e, v) ; !value(e, _), text(e, v)).
 num_source(e, b) :- (kind(e, "integer") ; kind(e, "float")), text(e, t), match("(?<b>[\\s\\S]*)[jJ]", t).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_efff96_1(k: symbol)
+ks_efff96_1("none"). ks_efff96_1("true"). ks_efff96_1("false"). ks_efff96_1("ellipsis").

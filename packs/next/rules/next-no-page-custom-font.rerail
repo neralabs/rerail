@@ -94,6 +94,8 @@ keyword("class"). keyword("function"). keyword("new"). keyword("this"). keyword(
 keyword("delete"). keyword("null"). keyword("true"). keyword("false"). keyword("super"). keyword("import").
 keyword("interface"). keyword("enum").
 .decl named_decl(c: node, x: symbol)  // the ESTree nodes with an id named x: functions, classes, declarators
-named_decl(c, x) :- kind(c, k), (k = "function_declaration" ; k = "function_expression" ; k = "class_declaration" ;
-    k = "abstract_class_declaration" ; k = "class" ; k = "variable_declarator" ;
-    k = "generator_function_declaration" ; k = "generator_function"), field(c, "name", n), text(n, x).
+named_decl(c, x) :- kind(c, k), ks_29bb20_1(k), field(c, "name", n), text(n, x).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_29bb20_1(k: symbol)
+ks_29bb20_1("function_declaration"). ks_29bb20_1("function_expression"). ks_29bb20_1("class_declaration"). ks_29bb20_1("abstract_class_declaration"). ks_29bb20_1("class"). ks_29bb20_1("variable_declarator"). ks_29bb20_1("generator_function_declaration"). ks_29bb20_1("generator_function").

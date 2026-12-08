@@ -14,9 +14,12 @@
 //   if (ecosystem === "python") …                    not reported: not named for a language
 // Named for a language: language, lang, dialect, family, or a name like sourceLanguage, dialectOf(…), ruleFamilyFor(…).
 
-// A label: "python", 'tsx', … .
+// A label: "python", 'tsx', … (gated to comparisons and switch cases).
+.decl label_cand(n: node)
+label_cand(n) :- compare(e), child(e, n, _).
+label_cand(n) :- kind(sc, "switch_case"), field(sc, "value", n).
 .decl label(n: node)
-label(n) :- kind(n, "string"), match("[\"'](?:python|typescript|tsx|javascript|php|blade|sql|vue|rust|ecma)[\"']", n).
+label(n) :- label_cand(n), kind(n, "string"), match("[\"'](?:python|typescript|tsx|javascript|php|blade|sql|vue|rust|ecma)[\"']", n).
 .decl nameish(n: node)
 nameish(n) :- compare(e), child(e, n, _), !kind(n, "string"),
     match("(?s:.*)(?:(?:^|[^A-Za-z0-9_$])(?:language|lang|dialect|family)(?:\\([^)]*\\))?$|[a-z](?:Language|Dialect|Family)(?:(?:For|Of)[A-Z][A-Za-z0-9_]*)?(?:\\([^)]*\\))?$)(?s:.*)", n).

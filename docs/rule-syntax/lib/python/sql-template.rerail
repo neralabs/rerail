@@ -23,8 +23,7 @@
 #include "core.rerail"
 #include "sql/syntax.rerail"
 .decl sqlt_query(s: node)
-sqlt_query(s) :- kind(s, "string"), child(s, i, _), kind(i, "interpolation"), text(s, t),
-    match("(?is)[\\s\\S]*\\b(?:select\\s[\\s\\S]*\\sfrom\\s|delete\\s+from\\s|insert\\s+into\\s[\\s\\S]*\\svalues\\b|update\\s[\\s\\S]*\\sset\\s)[\\s\\S]*", t).
+sqlt_query(s) :- kind(s, "string"), child(s, i, _), kind(i, "interpolation"), match("(?is)[\\s\\S]*\\b(?:select\\s[\\s\\S]*\\sfrom\\s|delete\\s+from\\s|insert\\s+into\\s[\\s\\S]*\\svalues\\b|update\\s[\\s\\S]*\\sset\\s)[\\s\\S]*", s).
 .decl sqlt_root(r: node, s: node)
 sqlt_root(r, s) :- sqlt_query(s), parsed(s, "sql", r).
 .context sql of python roots sqlt_root exports sqlt_table, sqlt_hole

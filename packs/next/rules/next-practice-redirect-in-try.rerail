@@ -170,8 +170,7 @@ nrt_error_swallow(h) :- kind(h, "catch_clause"), field(h, "parameter", p), kind(
     op(bx, "instanceof"), field(bx, "left", l), ref_site(l, p), field(bx, "right", ty), text(ty, "Error"),
     field(i, "consequence", cs), nrt_leaves(cs).
 nrt_error_swallow(h) :- kind(h, "catch_clause"), kind(s, "throw_statement"), within_stop(s, h, fn_scope),
-    nearest(s, i, "if_statement"), within(i, h), field(i, "condition", cnd), text(cnd, ct),
-    match("\\(\\s*!\\s*\\(\\s*[\\w$]+\\s+instanceof\\s+Error\\s*\\)\\s*\\)", ct).
+    nearest(s, i, "if_statement"), within(i, h), field(i, "condition", cnd), match("\\(\\s*!\\s*\\(\\s*[\\w$]+\\s+instanceof\\s+Error\\s*\\)\\s*\\)", cnd).
 // nrt_leaves(cs): statement cs returns, or throws something other than a bare name.
 .decl nrt_leaves(cs: node)
 nrt_leaves(cs) :- kind(cs, "return_statement").

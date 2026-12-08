@@ -22,7 +22,7 @@
     suppress eslint "@typescript-eslint/no-confusing-non-null-assertion"
     suppress oxlint "no-confusing-non-null-assertion"
 // The left side ends in `!` (an assertion, or one ending it), and the next code is not the `)` that closes it.
-no_confusing_non_null_assertion(n, id, m) :- confusing(n, l, o), text(l, x), match("(?s).*!", x),
+no_confusing_non_null_assertion(n, id, m) :- confusing(n, l, o), match("(?s).*!", l),
     next_code(l, u), !match("(?s)\\s*\\).*", u), says(o, id, m).
 layout_at(l) :- confusing(_, l, _).
 

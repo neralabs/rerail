@@ -52,14 +52,14 @@ mi_decl_root("sqlalchemy.orm.decl_api.DeclarativeBase").
 .decl mi_base_factory(q: symbol)
 mi_base_factory("sqlalchemy.orm.declarative_base"). mi_base_factory("sqlalchemy.ext.declarative.declarative_base").
 mi_base_factory("sqlalchemy.orm.decl_api.declarative_base").
-.decl mi_base_at(d: doc, q: symbol) staged
+.decl mi_base_at(d: doc, q: symbol) 
 mi_base_at(d, q) :- class_def(k, q), class_base(k, r), mi_decl_root(r), docof(k, d).
 mi_base_at(d, q) :- al_top_assign(d, x, v), unparen(v, c), kind(c, "call"), field(c, "function", f), sym_of(f, r),
     mi_base_factory(r), doc(d, _, m), q = @dot(m, x).
 // Flask-SQLAlchemy: `db = SQLAlchemy(...)` at module level makes `db.Model` a declarative base.
 mi_base_at(d, q) :- al_top_assign(d, x, v), unparen(v, c), kind(c, "call"), field(c, "function", f), sym_of(f, r),
     prefix("flask_sqlalchemy.", r), suffix(".SQLAlchemy", r), doc(d, _, m), q = @dot(@dot(m, x), "Model").
-.decl mi_base(q: symbol) cross_file staged
+.decl mi_base(q: symbol) no_inline cross_file 
 mi_base(q) :- mi_base_at(_, q).
 .decl mi_abstract(k: node)
 mi_abstract(k) :- al_class_stmt(k, a), field(a, "left", l), text(l, "__abstract__"), field(a, "right", v),

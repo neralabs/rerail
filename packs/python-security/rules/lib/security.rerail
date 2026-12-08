@@ -250,9 +250,8 @@ sec_dep_ann(a) :- sec_ann(a, t), kind(t, "identifier"), text(t, x), look(t, x, s
     sec_dep(e).
 // sec_text_ann(t): annotation text t is a type that can hold client text (a test of the annotation's own text).
 .decl sec_text_ann(a: node)
-sec_text_ann(a) :- text(a, t),
-    match("(typing\\.)?((Optional|Annotated|List|list|Sequence|Union)\\[)*\\s*(str|bytes|Any|dict|Dict|UploadFile|HttpUrl|AnyUrl|AnyHttpUrl|Json|Path|FilePath)\\b.*", t).
-sec_text_ann(a) :- text(a, t), match("(str|bytes|UploadFile|HttpUrl|AnyUrl|AnyHttpUrl)\\s*\\|.*", t).
+sec_text_ann(a) :- kind(a, "type"), match("(typing\\.)?((Optional|Annotated|List|list|Sequence|Union)\\[)*\\s*(str|bytes|Any|dict|Dict|UploadFile|HttpUrl|AnyUrl|AnyHttpUrl|Json|Path|FilePath)\\b.*", a).
+sec_text_ann(a) :- kind(a, "type"), match("(str|bytes|UploadFile|HttpUrl|AnyUrl|AnyHttpUrl)\\s*\\|.*", a).
 // sec_model_base(b): the bases of a pydantic (or SQLModel) model.
 .decl sec_model_base(b: symbol)
 sec_model_base("pydantic.BaseModel"). sec_model_base("pydantic.main.BaseModel"). sec_model_base("sqlmodel.SQLModel").
@@ -512,7 +511,7 @@ sec_step(t, a) :- sec_container(t), child(t, sp, _), kind(sp, "list_splat"),
     child(sp, a, 0).
 sec_step(t, a) :- kind(t, "dictionary"), child(t, p, _), kind(p, "pair"), field(p, "value", a).
 sec_step(t, a) :- kind(t, "dictionary"), child(t, sp, _), kind(sp, "dictionary_splat"), child(sp, a, 0).
-sec_step(t, a) :- (kind(t, "list_comprehension") ; kind(t, "generator_expression") ; kind(t, "set_comprehension")),
+sec_step(t, a) :- kind(t, kk_1), ks_1c2286_1(kk_1),
     field(t, "body", a).
 .decl sec_container(t: node)
 sec_container(t) :- kind(t, "tuple"). sec_container(t) :- kind(t, "list"). sec_container(t) :- kind(t, "set").
@@ -841,8 +840,7 @@ sec_rejects(st) :- kind(st, "expression_statement"), child(st, c, 0), kind(c, "c
 // itself, or under an attribute, subscript, call, conditional or and/or (`url`, `urlparse(url).hostname`).
 .decl sec_reads(a: node, x: symbol)
 sec_reads(a, x) :- sec_reads_site(a), unparen(a, i), kind(i, "identifier"), text(i, x).
-sec_reads(a, x) :- sec_reads_site(a), unparen(a, e), (kind(e, "attribute") ; kind(e, "subscript") ; kind(e, "call") ;
-    kind(e, "conditional_expression") ; kind(e, "boolean_operator")), has(e, i, "identifier"), text(i, x),
+sec_reads(a, x) :- sec_reads_site(a), unparen(a, e), kind(e, kk_2), ks_1c2286_2(kk_2), has(e, i, "identifier"), text(i, x),
     !field(_, "attribute", i).
 .decl sec_reads_site(a: node)
 sec_reads_site(a) :- sec_value_site(a).
@@ -873,7 +871,7 @@ sec_nchk_c("sec", h, x, t) :- sec_checked_c(h, x, t).
 sec_echk_c("sec", e, t) :- sec_checked_expr_c(e, t).
 .decl sec_nchk_any(r: symbol, h: node, x: symbol)
 sec_nchk_any(r, h, x) :- sec_nchk_c(r, h, x, _).
-.decl sec_echk_any(r: symbol, e: node)
+.decl sec_echk_any(r: symbol, e: node) no_inline
 sec_echk_any(r, e) :- sec_echk_c(r, e, _).
 .decl sec_ngate(r: symbol, fl: symbol, h: node, x: symbol, g: symbol)
 sec_ngate(r, fl, h, x, cat("G|n:", cat(r, cat(":", cat(ht, cat(":", cat(x, cat("|", fl)))))))) :-
@@ -1076,3 +1074,9 @@ sec_xadmin_fn(gq) :- sec_admin_q(_, gq).
 sec_xadmin_fn(gq) :- sec_method_q(_, gq, q), sec_xstaff(q).
 .decl sec_xadmin_src(k: symbol) cross_file staged
 sec_xadmin_src(k) :- sec_src_fn(_, k, gq), sec_xadmin_fn(gq).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_1c2286_1(k: symbol)
+ks_1c2286_1("list_comprehension"). ks_1c2286_1("generator_expression"). ks_1c2286_1("set_comprehension").
+.decl ks_1c2286_2(k: symbol)
+ks_1c2286_2("attribute"). ks_1c2286_2("subscript"). ks_1c2286_2("call"). ks_1c2286_2("conditional_expression"). ks_1c2286_2("boolean_operator").

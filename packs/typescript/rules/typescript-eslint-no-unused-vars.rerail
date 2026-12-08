@@ -54,7 +54,7 @@ unused_global(c, x) :- global_item(c, x, v, _), v != "off", !global_read(c, x), 
 
 // ---- variables and their declarations -----------------------------------------------------------------------
 // var(s, x): a variable the rule checks: not a function expression's own name, nor a global the file only uses.
-.decl var(s: node, x: symbol)
+.decl var(s: node, x: symbol) no_inline
 var(s, x) :- variable(s, x, _, k), k != "function-name".
 
 // ---- used ------------------------------------------------------------------------------------------------------

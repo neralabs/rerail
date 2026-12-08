@@ -59,6 +59,10 @@ mrn_returned(n) :- kind(t, "ternary_expression"), (field(t, "consequence", n) ; 
 .decl mrn_kept_true(a: node, x: symbol)
 mrn_kept_true(a, x) :- mrn_candidate(a, x), within(a, g), function_node(g), has(g, d, "variable_declarator"),
     field(d, "name", n), text(n, x), (mrn_set_other(g, x) ; mrn_passed(g, x)).
+.shape within bound a
+.shape mrn_set_other bound g, x
+.shape within bound a
+.shape mrn_passed bound g, x
 .decl mrn_candidate(a: node, x: symbol)
 mrn_candidate(a, x) :- mrn_current_write(a, _, x), field(a, "right", v), kind(v, "false"), mrn_mount_name(a).
 .decl mrn_set_other(g: node, x: symbol)

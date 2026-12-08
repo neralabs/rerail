@@ -39,9 +39,13 @@ tdef_qn_in(n, @dot(q, a)) :- ann_in(n, _), kind(n, "attribute"), field(n, "objec
 .decl tdef_root_in(n: node, r: node)
 tdef_root_in(n, n) :- ann_in(n, _), kind(n, "identifier").
 tdef_root_in(n, r) :- ann_in(n, _), kind(n, "attribute"), field(n, "object", o), tdef_root_in(o, r).
+.decl tdef_last_import_in(r: node, a: node)
+tdef_last_import_in(r, a) :- tdef_look(r, x, s), ann_in(r, h), a = max imp : { binding(s, x, imp, "import"), imp < h }.
 .decl tdef_rebound_in(r: node)
 tdef_rebound_in(r) :- tdef_look(r, x, s), ann_in(r, h), binding(s, x, b, form), form != "import", b < h,
-    count : { binding(s, x, a, "import"), b < a, a < h } = 0.
+    !tdef_last_import_in(r, _).
+tdef_rebound_in(r) :- tdef_look(r, x, s), ann_in(r, h), binding(s, x, b, form), form != "import", b < h,
+    tdef_last_import_in(r, a), a <= b.
 .decl tdef_qual_in(e: node, q: symbol)
 tdef_qual_in(e, q) :- tdef_unparen_in(e, m), tdef_qn_in(m, q), tdef_root_in(m, r), !tdef_rebound_in(r).
 

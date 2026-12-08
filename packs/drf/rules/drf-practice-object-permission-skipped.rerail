@@ -95,7 +95,7 @@ ops_obj_cls(cq) :- drf_qrun(cq), !drf_qmethod_name(cq, "has_object_permission"),
 .decl ops_hop_obj_at(d: doc, cq: symbol)
 ops_hop_obj_at(d, cq) :- method(cq, "has_object_permission", f), param(f, x, 3), field(f, "body", b), within(r, b),
     kind(r, "identifier"), text(r, x), look(r, x, f), docof(f, d).
-.decl ops_hop_obj(cq: symbol) cross_file
+.decl ops_hop_obj(cq: symbol) no_inline cross_file
 ops_hop_obj(cq) :- ops_hop_obj_at(_, cq).
 // ops_safe_open(q): object permission q returns True for every safe request (GET, HEAD, OPTIONS) whatever the row.
 .decl ops_safe_open(q: symbol) cross_file
@@ -111,7 +111,7 @@ ops_safe_cls(cq) :- drf_qrun(cq), !drf_qmethod_name(cq, "has_object_permission")
     !drf_qattr(cq, "perms_map"), !drf_qmethod_name(cq, "get_required_object_permissions").
 .decl ops_hop_safe_at(d: doc, cq: symbol)
 ops_hop_safe_at(d, cq) :- method(cq, "has_object_permission", f), ops_safe_body(f), docof(f, d).
-.decl ops_hop_safe(cq: symbol) cross_file
+.decl ops_hop_safe(cq: symbol) no_inline cross_file
 ops_hop_safe(cq) :- ops_hop_safe_at(_, cq).
 .decl ops_safe_base(cq: symbol, b: symbol) cross_file
 ops_safe_base(cq, b) :- drf_qbase(cq, b).
@@ -125,8 +125,10 @@ ops_safe_stmt(s, rq) :- py_if(s, t, cons), ops_safe_test(t, rq), body_stmt(cons,
     child(r, e, 0), unparen(e, u), kind(u, "true").
 ops_safe_stmt(s, rq) :- kind(s, "return_statement"), child(s, e, 0), unparen(e, u), bool_operand(u, "or", v),
     ops_safe_test(v, rq).
+.decl ops_first_exit(b: node, j: number)
+ops_first_exit(b, j) :- body_stmt(b, s, _), ops_exits(s), j = min k : { body_stmt(b, s2, k), ops_exits(s2) }.
 .decl ops_exit_before(b: node, i: number)
-ops_exit_before(b, i) :- body_stmt(b, _, i), body_stmt(b, s, j), j < i, ops_exits(s).
+ops_exit_before(b, i) :- ops_first_exit(b, j), body_stmt(b, _, i), j < i.
 .decl ops_exits(s: node)
 ops_exits(s) :- kind(s, "return_statement").
 ops_exits(s) :- kind(s, "raise_statement").
@@ -159,11 +161,11 @@ ops_pv_default(v) :- unparen(v, u), kind(u, "binary_operator"), op(u, "+"), (fie
     ops_pv_default(x).
 .decl ops_hperm_at(d: doc, h: symbol, q: symbol)
 ops_hperm_at(d, h, q) :- drf_hv(h, v), ops_pv(v, q), docof(v, d).
-.decl ops_hperm(h: symbol, q: symbol) cross_file
+.decl ops_hperm(h: symbol, q: symbol) no_inline cross_file
 ops_hperm(h, q) :- ops_hperm_at(_, h, q).
 .decl ops_hperm_default_at(d: doc, h: symbol)
 ops_hperm_default_at(d, h) :- drf_hv(h, v), ops_pv_default(v), docof(v, d).
-.decl ops_hperm_default(h: symbol) cross_file
+.decl ops_hperm_default(h: symbol) no_inline cross_file
 ops_hperm_default(h) :- ops_hperm_default_at(_, h).
 drf_cls_ask(q) :- ops_hperm(_, q).
 // ops_gp_perm(v, q): view v's get_permissions() (its own or a base's) has one return, a list or tuple of instances,
@@ -210,7 +212,7 @@ ops_safe_handler(v, fq) :- drf_handler_q(v, fq, x), ops_safe_name(x), !drf_qacti
 ops_safe_handler(v, fq) :- drf_handler_q(v, fq, _), ops_action_safe(fq).
 .decl ops_action_safe_at(d: doc, fq: symbol)
 ops_action_safe_at(d, fq) :- drf_action_def(f, e), ops_safe_call(e, "methods"), qualname(f, fq), docof(f, d).
-.decl ops_action_safe(fq: symbol) cross_file
+.decl ops_action_safe(fq: symbol) no_inline cross_file
 ops_action_safe(fq) :- ops_action_safe_at(_, fq).
 // ops_safe_call(e, key): decorator call e's method list (keyword key, or for @api_view its first argument) is
 // absent, so GET, or names only safe methods.
@@ -227,7 +229,7 @@ ops_safe_call(e, key) :- ops_method_list(e, key, _), !ops_unsafe_call(e, key).
 // ops_action_sets(fq): `@action(permission_classes=...)` on fq, which replaces the view's classes for it.
 .decl ops_action_sets_at(d: doc, fq: symbol)
 ops_action_sets_at(d, fq) :- drf_action_def(f, e), drf_kw(e, "permission_classes", _), qualname(f, fq), docof(f, d).
-.decl ops_action_sets(fq: symbol) cross_file
+.decl ops_action_sets(fq: symbol) no_inline cross_file
 ops_action_sets(fq) :- ops_action_sets_at(_, fq).
 // ops_handler_perm(v, fq, q): handler fq of view v runs permission class q.
 .decl ops_handler_perm(v: symbol, fq: symbol, q: symbol) cross_file
@@ -244,11 +246,11 @@ ops_fn_sets(f) :- kind(f, "function_definition"), decorator(f, d), unparen(d, e)
     field(e, "function", fn), sym_of(fn, "rest_framework.decorators.permission_classes").
 .decl ops_fn_own_perm_at(d: doc, fq: symbol, q: symbol)
 ops_fn_own_perm_at(d, fq, q) :- drf_api_view_fn(f), drf_fn_perm(f, q), qualname(f, fq), docof(f, d).
-.decl ops_fn_own_perm(fq: symbol, q: symbol) cross_file
+.decl ops_fn_own_perm(fq: symbol, q: symbol) no_inline cross_file
 ops_fn_own_perm(fq, q) :- ops_fn_own_perm_at(_, fq, q).
 .decl ops_fn_default_at(d: doc, fq: symbol)
 ops_fn_default_at(d, fq) :- drf_api_view_fn(f), !ops_fn_sets(f), qualname(f, fq), docof(f, d).
-.decl ops_fn_default(fq: symbol) cross_file
+.decl ops_fn_default(fq: symbol) no_inline cross_file
 ops_fn_default(fq) :- ops_fn_default_at(_, fq).
 .decl ops_fn_perm(fq: symbol, q: symbol) cross_file
 ops_fn_perm(fq, q) :- ops_fn_own_perm(fq, q).
@@ -259,7 +261,7 @@ ops_fn_safe_at(d, fq) :- drf_api_view_fn(f), decorator(f, dc), unparen(dc, e), s
     qualname(f, fq), docof(f, d).
 ops_fn_safe_at(d, fq) :- drf_api_view_fn(f), decorator(f, dc), unparen(dc, e), kind(e, "call"), field(e, "function", fn),
     sym_of(fn, "rest_framework.decorators.api_view"), ops_safe_call(e, "http_method_names"), qualname(f, fq), docof(f, d).
-.decl ops_fn_safe(fq: symbol) cross_file
+.decl ops_fn_safe(fq: symbol) no_inline cross_file
 ops_fn_safe(fq) :- ops_fn_safe_at(_, fq).
 .decl ops_fn_obj(fq: symbol) cross_file staged
 ops_fn_obj(fq) :- ops_fn_perm(fq, q), ops_obj(q), !ops_fn_safe(fq).
@@ -271,7 +273,7 @@ ops_fn_obj(fq) :- ops_fn_perm(fq, q), ops_obj(q), !ops_safe_open(q).
 .decl ops_qmgr_at(d: doc, mq: symbol, x: symbol)
 ops_qmgr_at(d, mq, x) :- drf_own_attr(mc, x, v, _), unparen(v, k), kind(k, "call"), field(k, "function", fn),
     ops_mgr_ctor(fn), class_def(mc, mq), docof(mc, d).
-.decl ops_qmgr(mq: symbol, x: symbol) cross_file
+.decl ops_qmgr(mq: symbol, x: symbol) no_inline cross_file
 ops_qmgr(mq, x) :- ops_qmgr_at(_, mq, x).
 .decl ops_mgr_ctor(fn: node)
 ops_mgr_ctor(fn) :- leaf_name(fn, nm), match(".*Manager", nm).
@@ -328,12 +330,12 @@ ops_filtered(o) :- ops_qs(o), unparen(o, u), kind(u, "identifier"), text(u, x), 
 // serializer's Meta.model), or a queryset from a manager the model declares (ops_hqs_root, in the attribute's file).
 .decl ops_hqs_root_at(d: doc, h: symbol, s: symbol, x: symbol)
 ops_hqs_root_at(d, h, s, x) :- drf_hv(h, e), ops_qs_root(e, s, x), docof(e, d).
-.decl ops_hqs_root(h: symbol, s: symbol, x: symbol) cross_file
+.decl ops_hqs_root(h: symbol, s: symbol, x: symbol) no_inline cross_file
 ops_hqs_root(h, s, x) :- ops_hqs_root_at(_, h, s, x).
 .decl ops_view_model(v: symbol, mq: symbol) cross_file staged
 ops_view_model(v, mq) :- drf_view_model_q(v, mq).
 ops_view_model(v, mq) :- drf_view_q(v), drf_attr_q(v, "queryset", h), ops_hqs_root(h, s, x), ops_root_model(s, x, mq).
-.decl ops_has_model(v: symbol) cross_file staged
+.decl ops_has_model(v: symbol) no_inline cross_file staged
 ops_has_model(v) :- ops_view_model(v, _).
 
 // ---- lookups -----------------------------------------------------------------------------------------------------
@@ -405,12 +407,12 @@ ops_qs_user(v) :- drf_method_q(v, _, gq), ops_sets_user_queryset(gq).
 .decl ops_reads_request_user_at(d: doc, gq: symbol)
 ops_reads_request_user_at(d, gq) :- kind(g, "function_definition"), def_name(g, "get_queryset"), within(u, g),
     drf_request_user(u), qualname(g, gq), docof(g, d).
-.decl ops_reads_request_user(gq: symbol) cross_file
+.decl ops_reads_request_user(gq: symbol) no_inline cross_file
 ops_reads_request_user(gq) :- ops_reads_request_user_at(_, gq).
 .decl ops_sets_user_queryset_at(d: doc, gq: symbol)
 ops_sets_user_queryset_at(d, gq) :- kind(a, "assignment"), def_frame(a, g), field(a, "left", l), attr_of(l, s, "queryset"),
     kind(s, "identifier"), text(s, "self"), field(a, "right", r), within(u, r), drf_request_user(u), qualname(g, gq), docof(g, d).
-.decl ops_sets_user_queryset(gq: symbol) cross_file
+.decl ops_sets_user_queryset(gq: symbol) no_inline cross_file
 ops_sets_user_queryset(gq) :- ops_sets_user_queryset_at(_, gq).
 
 // ---- checks ------------------------------------------------------------------------------------------------------
@@ -447,12 +449,12 @@ ops_user_value(v) :- within(u, v), drf_request_user(u).
 // ops_check_q(fq): def fq checks the row itself (ops_check_call). ops_self_call(fq, x): fq calls `self.x(…)`.
 .decl ops_check_q_at(d: doc, fq: symbol)
 ops_check_q_at(d, fq) :- ops_check_call(f), qualname(f, fq), docof(f, d).
-.decl ops_check_q(fq: symbol) cross_file
+.decl ops_check_q(fq: symbol) no_inline cross_file
 ops_check_q(fq) :- ops_check_q_at(_, fq).
 .decl ops_self_call_at(d: doc, fq: symbol, x: symbol)
 ops_self_call_at(d, fq, x) :- kind(k, "call"), def_frame(k, f), field(k, "function", fn), attr_of(fn, s, x),
     kind(s, "identifier"), text(s, "self"), qualname(f, fq), docof(f, d).
-.decl ops_self_call(fq: symbol, x: symbol) cross_file
+.decl ops_self_call(fq: symbol, x: symbol) no_inline cross_file
 ops_self_call(fq, x) :- ops_self_call_at(_, fq, x).
 // ops_checks(v, fq): method fq of view v checks the row: itself, through a method of v it calls, or by calling a
 // detail handler v inherits from DRF's mixins (`self.update()` in partial_update), which calls get_object().

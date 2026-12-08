@@ -116,7 +116,7 @@ module_of(n, q) :- docof(n, d), doc(d, _, q).
 .decl module_path(q: symbol, path: symbol)
 module_path(q, p) :- doc(_, p, q).
 // workspace_module(q): q is a module whose source is in the scanned tree (not a third-party or stdlib module).
-.decl workspace_module(d: doc, q: symbol) staged  // by its document (decision 0729, RR326): read at `_`
+.decl workspace_module(d: doc, q: symbol) no_inline staged  // by its document (decision 0729, RR326): read at `_`
 workspace_module(d, q) :- doc(d, _, q).
 // loads(i, q): executing import i loads workspace module q.
 // Rule 1: the module named. Rule 2: `from pkg import sub` may load the submodule pkg.sub, if it is a module.

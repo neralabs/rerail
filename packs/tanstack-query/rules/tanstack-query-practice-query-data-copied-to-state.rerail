@@ -170,8 +170,7 @@ qdc_val(e, cs, cx, cn) :- kind(e, "member_expression"), field(e, "property", p),
     field(e, "object", o), deparen(o, x), qdc_val(x, cs, cx, cn).
 qdc_val(e, cs, cx, cn) :- kind(e, "binary_expression"), (op(e, "??") ; op(e, "||")), field(e, "left", l),
     deparen(l, x), qdc_val(x, cs, cx, cn).
-qdc_val(e, cs, cx, cn) :- (kind(e, "as_expression") ; kind(e, "non_null_expression") ;
-    kind(e, "satisfies_expression")), child(e, l, 0), deparen(l, x), qdc_val(x, cs, cx, cn).
+qdc_val(e, cs, cx, cn) :- kind(e, kk_1), ks_e09e6f_1(kk_1), child(e, l, 0), deparen(l, x), qdc_val(x, cs, cx, cn).
 qdc_val(e, cs, cx, cn) :- kind(e, "identifier"), ref_site(e, d), kind(d, "variable_declarator"), field(d, "name", n),
     kind(n, "identifier"), field(d, "value", v), deparen(v, x), qdc_val(x, cs, cx, cn).
 
@@ -209,7 +208,7 @@ qdc_effect_cb(cb) :- deps_hook(c, x, _, _), effect_hook(x), deps_cb(c, cb).
 qdc_ask(s) :- qdc_initial(_, s, _, _, _).
 qdc_ask(s) :- qdc_effect_copy(_, s, _, _, _).
 // qdc_copied_sure(s): an effect copies query data into s, whatever other files hold.
-.decl qdc_copied_sure(s: node)
+.decl qdc_copied_sure(s: node) no_inline
 qdc_copied_sure(s) :- qdc_effect_copy(_, s, "", "", "").
 // qdc_copy_alt(s, k, cs, cx, cn): s has no sure copy, and an effect copies into it a value that is query data where
 // the Hook imported as cx from cs returns cn; k is that condition as one value. qdc_copy_req(s, g): g names them all
@@ -272,21 +271,21 @@ qdc_own_hook("default", g) :- kind(e, "export_statement"), field(e, "value", v),
     ref_site(v, s), rc_fn_at(s, g).
 // qdc_def(d, p, t, x, m, cs, cx, cn): Hook x of module t, file d at path p, returns m (qdc_gives), where the Hook it
 // imports as cx from cs returns cn.
-.decl qdc_def(d: doc, p: symbol, t: symbol, x: symbol, m: symbol, cs: symbol, cx: symbol, cn: symbol)
+.decl qdc_def(d: doc, p: symbol, t: symbol, x: symbol, m: symbol, cs: symbol, cx: symbol, cn: symbol) 
 qdc_def(d, p, t, x, m, cs, cx, cn) :- qdc_own_hook(x, g), qdc_gives(g, m, cs, cx, cn), docof(g, d), doc(d, p, _),
     ts_module(d, t).
 // qdc_reexport(d, p, t, x, s, y): module t, file d at path p, exports s's name y as x (`export { y as x } from s`);
 // qdc_star(d, p, t, s): it exports every name of s but its default (`export * from s`).
-.decl qdc_reexport(d: doc, p: symbol, t: symbol, x: symbol, s: symbol, y: symbol)
+.decl qdc_reexport(d: doc, p: symbol, t: symbol, x: symbol, s: symbol, y: symbol) 
 qdc_reexport(d, p, t, x, s, y) :- kind(e, "export_statement"), export_from(e, s, y, x), docof(e, d), doc(d, p, _),
     ts_module(d, t).
-.decl qdc_star(d: doc, p: symbol, t: symbol, s: symbol)
+.decl qdc_star(d: doc, p: symbol, t: symbol, s: symbol) 
 qdc_star(d, p, t, s) :- kind(e, "export_statement"), star_export(e, s), docof(e, d), doc(d, p, _), ts_module(d, t).
 // qdc_import(d, p, s, x): file d at path p calls the Hook it imports as x from s.
-.decl qdc_import(d: doc, p: symbol, s: symbol, x: symbol)
+.decl qdc_import(d: doc, p: symbol, s: symbol, x: symbol) 
 qdc_import(d, p, s, x) :- qdc_import_call(h, s, x), docof(h, d), doc(d, p, _).
 // qdc_spec(d, p, s): file d at path p names specifier s, to resolve.
-.decl qdc_spec(d: doc, p: symbol, s: symbol)
+.decl qdc_spec(d: doc, p: symbol, s: symbol) 
 qdc_spec(d, p, s) :- qdc_import(d, p, s, _).
 qdc_spec(d, p, s) :- qdc_def(d, p, _, _, _, s, _, _), s != "".
 qdc_spec(d, p, s) :- qdc_reexport(d, p, _, _, s, _).
@@ -335,6 +334,11 @@ qdc_unmet(p, n) :- qdc_need_group(p, n, g), !qdc_group_true(p, g).
 
 // The cases, `upstream/tanstack-query-practice/authored/tanstack-query-practice-query-data-copied-to-state/`, read as
 // one repository: each line ending in `// caught` is reported, and no other line.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_e09e6f_1(k: symbol)
+ks_e09e6f_1("as_expression"). ks_e09e6f_1("non_null_expression"). ks_e09e6f_1("satisfies_expression").
+
 .test cases exactly
     .fixture "package.json" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-data-copied-to-state/package.json"
     .fixture "tools/admin-ui/package.json" from "../upstream/tanstack-query-practice/authored/tanstack-query-practice-query-data-copied-to-state/tools/admin-ui/package.json"

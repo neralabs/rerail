@@ -224,7 +224,7 @@ pd_settings_q(q) :- pd_settings_own(_, q).
 pd_base_q(d, q, b) :- class_def(c, q), pd_base(c, b), docof(c, d).
 // pd_ancestor(q, b): class q of the run inherits from b, at any depth: the phase py_names' answer, over symbols
 // (python/scopes' subclass read every file's classes, a node-holding closure).
-.decl pd_ancestor(q: symbol, b: symbol) cross_file staged
+.decl pd_ancestor(q: symbol, b: symbol) no_inline cross_file staged
 pd_ancestor(q, b) :- py_names__ancestor(q, _, b).
 
 // ---- fields ------------------------------------------------------------------------------------------------------
@@ -511,7 +511,7 @@ pd_manifest_name("Pipfile.lock").
 pd_is_manifest(n) :- pd_manifest_name(n).
 pd_is_manifest(n) :- dir_entry(_, n, 0), (glob("requirements*.txt", n) ; glob("requirements*.in", n)).
 // pd_manifest(x, f): f is a manifest file in directory x ("" for the root).
-.decl pd_manifest(x: symbol, f: symbol)
+.decl pd_manifest(x: symbol, f: symbol) staged
 pd_manifest(x, f) :- dir_entry(".", f, 0), pd_is_manifest(f), x = "".
 pd_manifest(x, f) :- pd_walk(x, _), dir_entry(x, n, 0), pd_is_manifest(n), f = cat(x, "/", n).
 // pd_doc_dir(d, x): x is a manifest directory at or above document d ("" for the root of the run).
@@ -542,7 +542,7 @@ pd_manifest_pin(f, i, 1) :- pd_manifest(_, f), file_line(f, i, l), match("^name 
     j = i + 1, file_line(f, j, l2), match("^version = \"1\\..*", l2).
 .decl pd_dir_pin(x: symbol, major: number) cross_file staged
 pd_dir_pin(x, k) :- pd_manifest(x, f), pd_manifest_pin(f, _, k).
-.decl pd_any_pin(k: number) cross_file staged
+.decl pd_any_pin(k: number) no_inline cross_file staged
 pd_any_pin(1) :- pd_dir_pin(_, _).
 // pd_v2_name(x): names only Pydantic 2 exports from the `pydantic` package.
 .decl pd_v2_name(x: symbol)
@@ -554,7 +554,7 @@ pd_v2_code_at(d) :- import_alias(i, _, m, _, _), (m = "pydantic_settings" ; pref
 pd_v2_code_at(d) :- kind(i, "import_from_statement"), module_text(i, m), (m = "pydantic_settings" ;
     prefix("pydantic_settings.", m)), docof(i, d).
 pd_v2_code_at(d) :- kind(n, "identifier"), sym_of(n, q), split_dot(q, "pydantic", x), pd_v2_name(x), docof(n, d).
-.decl pd_v2_code(k: number) cross_file staged
+.decl pd_v2_code(k: number) no_inline cross_file staged
 pd_v2_code(1) :- pd_v2_code_at(_).
 .decl pd_v2_doc(d: doc)
 pd_v2_doc(d) :- doc(d, _, _), pd_dir_pin("", 2), !pd_v1_doc(d).

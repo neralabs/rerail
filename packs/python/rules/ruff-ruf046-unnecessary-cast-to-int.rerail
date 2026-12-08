@@ -103,6 +103,9 @@ paren_pattern(p) :- kind(p, "tuple_pattern"), seq_elem(p, 0, _), !seq_elem(p, 1,
 .decl seq_value(w: node)
 seq_value(w) :- kind(w, k), (k = "expression_list" ; k = "tuple" ; k = "list" ; k = "set").
 .decl seq_elem(p: node, i: number, x: node)  // the i-th element of a tuple or list, pattern or value
-seq_elem(p, i, x) :- kind(p, k), (k = "pattern_list" ; k = "tuple_pattern" ; k = "list_pattern" ; k = "expression_list" ;
-    k = "tuple" ; k = "list" ; k = "set"), child(p, x, j), !kind(x, "comment"), !kind(x, "line_continuation"),
+seq_elem(p, i, x) :- kind(p, k), ks_05270c_1(k), child(p, x, j), !kind(x, "comment"), !kind(x, "line_continuation"),
     i = count : { child(p, y, j2), j2 < j, !kind(y, "comment"), !kind(y, "line_continuation") }.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_05270c_1(k: symbol)
+ks_05270c_1("pattern_list"). ks_05270c_1("tuple_pattern"). ks_05270c_1("list_pattern"). ks_05270c_1("expression_list"). ks_05270c_1("tuple"). ks_05270c_1("list"). ks_05270c_1("set").

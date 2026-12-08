@@ -11,5 +11,5 @@
 //
 // Builds on core only.
 
-.decl php_parse_error(d: number)
+.decl php_parse_error(d: doc)
 php_parse_error(d) :- kind(e, "ERROR"), docof(e, d).

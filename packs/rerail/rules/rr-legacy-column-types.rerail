@@ -13,7 +13,7 @@
 //   .decl file_imp(d: number, m: symbol)     -> .decl file_imp(d: doc, m: symbol)  when d is bound from doc/docof/...
 
 .decl lct_tested(x: node)
-lct_tested(x) :- kind(tb, "test_block"), within(x, tb), (kind(x, "declaration") ; kind(x, "violation_declaration") ; kind(x, "clause")).
+lct_tested(x) :- kind(tb, "test_block"), within(x, tb), kind(x, kk_1), ks_6fded0_1(kk_1).
 
 .decl lct_legacy_place(t: symbol)
 lct_legacy_place("loc").
@@ -74,6 +74,11 @@ DOCUMENT_COLUMN_AS_NUMBER(tn, rel) :- kind(decl, "declaration"), !lct_tested(dec
     field(col, "type", ty), field(ty, "name", tn), text(tn, "number"),
     docof(decl, d), lct_head_has_doc_col(d, rel, i).
 to_doc(tn, _) => replace(tn, `doc`).
+
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_6fded0_1(k: symbol)
+ks_6fded0_1("declaration"). ks_6fded0_1("violation_declaration"). ks_6fded0_1("clause").
 
 .test legacy_place_types_and_number_doc_columns_are_caught exactly
     .fixture "packs/example/rules/old-types.rerail" ```

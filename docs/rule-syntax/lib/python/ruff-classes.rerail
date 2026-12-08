@@ -49,10 +49,10 @@ dc_maker(q, "attrs") :- attrs_maker(q, _).
 attrs_maker("attr.s", "false"). attrs_maker("attr.attrs", "none"). attrs_maker("attr.attributes", "none").
 attrs_maker("attr.define", "none"). attrs_maker("attr.frozen", "none"). attrs_maker("attr.mutable", "none").
 attrs_maker("attrs.define", "none"). attrs_maker("attrs.frozen", "none"). attrs_maker("attrs.mutable", "none").
+.decl first_dec(c: node, e: node)
+first_dec(c, e) :- dc_dec(c, _, _, _), e = min e0 : { dc_dec(c, e0, _, _) }.
 .decl dataclass_of(c: node, k: symbol, e: node)
-dataclass_of(c, k, e) :- dc_dec(c, e, _, k), !later_dec(c, e).
-.decl later_dec(c: node, e: node)
-later_dec(c, e) :- dc_dec(c, e, _, _), dc_dec(c, e0, _, _), e0 < e.
+dataclass_of(c, k, e) :- first_dec(c, e), dc_dec(c, e, _, k).
 // attrs_auto(c, v): auto_attribs, after defaults: "true", "false" or "unknown". Bare `@attr.s` means False and
 // the other bare decorators None; a called one without the keyword means None. `auto_attribs=` is "true" only
 // for a literal True, None for None, "unknown" for a value of unknown truth, and "false" for anything else (even 1).

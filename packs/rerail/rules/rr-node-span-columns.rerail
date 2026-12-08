@@ -92,7 +92,7 @@ made("line_match_group", 4, "match").
 
 // holds_decl(rel, i, k): rel's column i holds a k unambiguously across declarations (no file declares it symbol/number/doc),
 // or is a core built-in producer. Same-file declarations always take precedence via declared(d, rel, i, k).
-.decl declared_other_type(rel: symbol, i: number) staged
+.decl declared_other_type(rel: symbol, i: number) 
 declared_other_type(rel, i) :- declared(_, rel, i, t), t != "node", !span_kind(t).
 
 .decl holds_decl(rel: symbol, i: number, k: symbol) staged

@@ -154,7 +154,7 @@ pkg_ws_rel(dir, root, substr(dir, strlen(root) + 1, strlen(dir) - strlen(root) -
 spec_ts_alias(n) :- node_target(n, x, _), docof(n, d), doc(d, p, _), (suffix(".ts", p) ; suffix(".tsx", p) ; suffix(".cts", p) ;
     suffix(".mts", p)), tsconfig_for(p, dir), tsconfig_path(dir, pat, _), prefix(@replace_all(pat, "[/\\\\*]+$", ""), x).
 
-.decl allow_module(m: symbol)
+.decl allow_module(m: symbol) staged no_inline
 allow_module(m) :- option_item("allowModules", _, m).
 .decl spec_allowed(n: node)
 spec_allowed(n) :- spec_package(n, m), allow_module(m).
@@ -170,7 +170,7 @@ spec_publish_file(n, st, d, f) :- node_target(n, x, st), !builtin_spec(x), !spec
     docof(n, d).
 .decl spec_publish_dep(n: node, style: symbol, d: doc, m: symbol)
 spec_publish_dep(n, st, d, m) :- node_target(n, x, st), !builtin_spec(x), spec_package(n, m), docof(n, d).
-.decl spec_target_in(d: doc, f: symbol)  // document d names file f
+.decl spec_target_in(d: doc, f: symbol) no_inline  // document d names file f
 spec_target_in(d, f) :- spec_publish_file(_, _, d, f).
 .decl pkg_unpublished_file(d: doc, f: symbol) staged
 pkg_unpublished_file(d, f) :- spec_target_in(d, f), pkg_checked_file(d, _), npm_ignored(f).
@@ -183,7 +183,7 @@ pkg_dev_only(d, m) :- pkg_checked_file(d, dir), pkg_dep(dir, "devDependencies", 
 .decl spec_unpublished_says(why: symbol, msg: symbol)
 spec_unpublished_says("file", "npm does not publish this file, so the published package cannot load it.").
 spec_unpublished_says("dev", "This package is only a devDependency, so the published package cannot load it.").
-.decl pkg_runtime_dep(dir: symbol, m: symbol) staged
+.decl pkg_runtime_dep(dir: symbol, m: symbol) no_inline staged
 pkg_runtime_dep(dir, m) :- pkg_dep(dir, f, m), f != "devDependencies".
 // pkg_checked_file(d, dir): a file npm publishes, of package dir that ignorePrivate does not skip.
 .decl pkg_checked_file(d: doc, dir: symbol)

@@ -96,8 +96,7 @@ held_value(h, v) :- (kind(h, "field_definition") ; kind(h, "public_field_definit
 // holder_key(h, k): the key of a method, pair or field. JavaScript's field_definition calls it `property`;
 // TypeScript's public_field_definition and every method form call it `name`.
 .decl holder_key(h: node, k: node)
-holder_key(h, k) :- (kind(h, "method_definition") ; kind(h, "method_signature") ; kind(h, "abstract_method_signature")
-    ; kind(h, "public_field_definition")), field(h, "name", k).
+holder_key(h, k) :- kind(h, kk_1), ks_15e3cc_1(kk_1), field(h, "name", k).
 holder_key(h, k) :- kind(h, "field_definition"), field(h, "property", k).
 holder_key(h, k) :- (kind(h, "pair") ; kind(h, "pair_pattern")), field(h, "key", k).
 // estree_key(h, k): ESTree's `key`, where ESLint reports a member: `[expr]`'s expression, without the brackets.
@@ -225,9 +224,14 @@ fn_id(f, x) :- function_node(f), !kind(f, "method_definition"), field(f, "name",
 .decl fn_head(f: node, at: place)
 fn_head(f, h) :- fn_holder(f, h), !fn_decorated(h, _).
 fn_head(f, d) :- fn_holder(f, h), fn_decorated(h, _), k = min j : { fn_decorated(h, j) }, child(l, h, _), child(l, d, k).
+.decl fn_prev_non_deco(m: node, l: node, p: number)
+fn_prev_non_deco(m, l, p) :- kind(m, "method_definition"), child(l, m, i),
+    p = max k : { child(l, o, k), k < i, !kind(o, "decorator"), !kind(o, "comment") }.
 .decl fn_decorated(m: node, j: number)  // the j-th child of m's list is a decorator of method m
-fn_decorated(m, j) :- kind(m, "method_definition"), child(l, m, i), child(l, d, j), j < i, kind(d, "decorator"),
-    count : { child(l, o, k), j < k, k < i, !kind(o, "decorator"), !kind(o, "comment") } = 0.
+fn_decorated(m, j) :- kind(m, "method_definition"), child(l, m, i), !fn_prev_non_deco(m, l, _),
+    child(l, d, j), j < i, kind(d, "decorator").
+fn_decorated(m, j) :- kind(m, "method_definition"), child(l, m, i), fn_prev_non_deco(m, l, p),
+    child(l, d, j), p < j, j < i, kind(d, "decorator").
 // An arrow is reported at its `=>` token (arrow_op).
 fn_head(f, m) :- kind(f, "arrow_function"), !fn_holder(f, _), arrow_op(f, m).
 fn_head(f, f) :- function_node(f), !kind(f, "arrow_function"), !fn_holder(f, _).
@@ -268,3 +272,7 @@ node_tokens_text_ask(e) :- estree_key(h, e), !static_key(h, _).
 method_call(c, o, x) :- kind(c, "call_expression"), field(c, "function", m), deparen(m, e),
     static_prop(e, b, x), kind(b, "identifier"), text(b, o).
 
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_15e3cc_1(k: symbol)
+ks_15e3cc_1("method_definition"). ks_15e3cc_1("method_signature"). ks_15e3cc_1("abstract_method_signature"). ks_15e3cc_1("public_field_definition").

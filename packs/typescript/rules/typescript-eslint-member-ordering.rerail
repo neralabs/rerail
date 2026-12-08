@@ -69,8 +69,7 @@ scope(m, "instance") :- mem(_, m, _), !mem_op(m, "static"), !mem_op(m, "abstract
 // mem_op(m, o): member m has modifier o (`static`, `abstract` or `?`), for the member kinds that may store one. A
 // class_static_block's `static`, an abstract signature's `abstract` are its kind (the tape keeps none there).
 .decl mem_op(m: node, o: symbol)
-mem_op(m, o) :- mem(_, m, _), kind(m, k), (k = "method_definition" ; k = "public_field_definition" ;
-    k = "method_signature" ; k = "property_signature" ; k = "abstract_method_signature" ; k = "index_signature"),
+mem_op(m, o) :- mem(_, m, _), kind(m, k), ks_3d3858_1(k),
     op(m, o), (o = "static" ; o = "abstract" ; o = "?").
 .decl access(m: node, a: symbol)
 access(m, a) :- mem(_, m, _), child(m, x, _), kind(x, "accessibility_modifier"), text(x, a).
@@ -121,7 +120,7 @@ has_named(m) :- mem(b, m, _), ordered_body(b, k, _), group(m, _, g), named(k, _,
 
 // ---- the configuration -------------------------------------------------------------------------------------------
 // config(c, k): the options for bodies of kind c: its own, else default's, else the built-in order.
-.decl config(c: symbol, k: symbol)
+.decl config(c: symbol, k: symbol) staged
 config(c, c) :- body_kind(c), user(c).
 config(c, "default") :- body_kind(c), !user(c), user("default").
 config(c, "default_order") :- body_kind(c), !user(c), !user("default").
@@ -139,7 +138,7 @@ entry(k, i, v) :- config(_, k), option_item(cat(k, "/memberTypes"), i, v).
 entry("default_order", i, v) :- default_order(i, v).
 entry("default", i, v) :- config(_, "default"), !option_item("default", _, _), !option("default", "never"),
     !option("default/memberTypes", _), default_order(i, v).
-.decl typed_order(k: symbol) staged
+.decl typed_order(k: symbol) no_inline staged
 typed_order(k) :- entry(k, _, _).
 .decl named(k: symbol, i: number, g: symbol)
 named(k, i, g) :- entry(k, i, g), !prefix("[", g).
@@ -260,3 +259,7 @@ sort_key("natural", m, x, k) :- member_label(m, x), natural_key(m, x, k).
 sort_key("natural-case-insensitive", m, x, k) :- member_label(m, x), natural_key(m, @lower(x), k).
 nat_ask(m, x) :- member_label(m, x), sorting(_, "natural").
 nat_ask(m, @lower(x)) :- member_label(m, x), sorting(_, "natural-case-insensitive").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_3d3858_1(k: symbol)
+ks_3d3858_1("method_definition"). ks_3d3858_1("public_field_definition"). ks_3d3858_1("method_signature"). ks_3d3858_1("property_signature"). ks_3d3858_1("abstract_method_signature"). ks_3d3858_1("index_signature").

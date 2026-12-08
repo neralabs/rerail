@@ -65,7 +65,7 @@
 .violation ROOM_COPY(at: node) code "ROOM_COPY" "Bytes that have a home are written into a new room: the data then has two homes (0353)."
 .violation MACRO_UNREAD(at: node) code "MACRO_UNREAD" "This macro writes a collection and reads a block in a body the rule cannot follow: write it as code (0353)."
 
-.decl at_start(n: node, s: number)
+.decl at_start(n: node, s: number) no_inline
 at_start(n, s) :- node(_, n, _, s, _).
 .decl at_end(n: node, e: number)
 at_end(n, e) :- node(_, n, _, _, e).
@@ -120,8 +120,7 @@ ref_call(c) :- method_call(c, "ptr", _), field(c, "function", g), kind(g, "gener
 // ---- what an expression carries, by its structure -----------------------------------------------------------------
 // pass(e, c): e's value is c's, passed on whole (c a child of e).
 .decl pass(e: node, c: node)
-pass(e, c) :- (kind(e, "parenthesized_expression") ; kind(e, "reference_expression") ; kind(e, "type_cast_expression")
-    ; kind(e, "tuple_expression") ; kind(e, "array_expression") ; kind(e, "try_expression")), child(e, c, _),
+pass(e, c) :- kind(e, kk_1), ks_49b29c_1(kk_1), child(e, c, _),
     !kind(c, "type_identifier"), !kind(c, "primitive_type"), !kind(c, "generic_type").
 pass(e, v) :- kind(e, "struct_expression"), field(e, "body", b), child(b, fi, _), field(fi, "value", v).
 pass(e, v) :- kind(e, "struct_expression"), field(e, "body", b), child(b, v, _), kind(v, "shorthand_field_initializer").
@@ -493,6 +492,11 @@ source_tok("nodes"). source_tok("chunk_raw"). source_tok("base_ptr"). source_tok
 source_tok("matching"). source_tok("scan"). source_tok("read_unaligned"). source_tok("from_le_bytes").
 MACRO_UNREAD(at) :- kind(m, "macro_definition"), macro_tok(m, y), adds(y), macro_tok(m, z), source_tok(z),
     field(m, "name", at), !test_node(m).
+
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_49b29c_1(k: symbol)
+ks_49b29c_1("parenthesized_expression"). ks_49b29c_1("reference_expression"). ks_49b29c_1("type_cast_expression"). ks_49b29c_1("tuple_expression"). ks_49b29c_1("array_expression"). ks_49b29c_1("try_expression").
 
 .test copies_kept exactly
     .fixture "native/crates/delta_exec/src/trace.rs" ```

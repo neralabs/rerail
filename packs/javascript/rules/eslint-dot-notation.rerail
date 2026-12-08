@@ -27,7 +27,7 @@
 key(n, i, v, cat("\"", cat(v, "\""))) :- kind(n, "subscript_expression"), field(n, "index", x), deparen(x, i),
     kind(i, "string"), value(i, v).
 key(n, i, v, v) :- kind(n, "subscript_expression"), field(n, "index", x), deparen(x, i),
-    (kind(i, "true") ; kind(i, "false") ; kind(i, "null")), text(i, v).
+    kind(i, kk_1), ks_ab86c0_1(kk_1), text(i, v).
 key(n, i, v, cat("`", cat(v, "`"))) :- kind(n, "subscript_expression"), field(n, "index", x), deparen(x, i),
     kind(i, "template_string"), static_string(i, v).
 // allowed(n): the options keep key n's value in brackets. Keyed by the member expression, and the identifier test
@@ -78,3 +78,7 @@ to_brackets(p, _) :- dotted_member(n, _, p), text(p, x), !commented(n), field(n,
 .decl commented(n: node)  // a comment after n's object: between the brackets, or between the dot and the name
 commented(n) :- (kind(n, "subscript_expression") ; kind(n, "member_expression")), kind(c, "comment"), within(c, n),
     field(n, "object", o), !within(c, o).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_ab86c0_1(k: symbol)
+ks_ab86c0_1("true"). ks_ab86c0_1("false"). ks_ab86c0_1("null").

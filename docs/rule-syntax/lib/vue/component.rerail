@@ -238,9 +238,12 @@ vprop_name(c, x, k) :- vprops_flat(c, t), child(t, m, _), (kind(m, "property_sig
     kind(m, "method_signature")), field(m, "name", k), vkey_static(k, x).
 .decl vprops_flat(c: node, t: node)
 vprops_flat(c, t) :- vprops_call(c), field(c, "type_arguments", ta), child(ta, t, 0).
-vprops_flat(c, u) :- vprops_flat(c, t), (kind(t, "union_type") ; kind(t, "intersection_type") ;
-    kind(t, "parenthesized_type")), child(t, u, _).
+vprops_flat(c, u) :- vprops_flat(c, t), kind(t, kk_1), ks_88e657_1(kk_1), child(t, u, _).
 vprops_flat(c, b) :- vprops_flat(c, t), kind(t, "type_identifier"), ref_site(t, s), vprops_type(s, b).
 .decl vprops_type(s: node, body: node)
 vprops_type(i, b) :- kind(i, "interface_declaration"), vin_script(i), field(i, "body", b).
 vprops_type(i, b) :- kind(i, "type_alias_declaration"), vin_script(i), field(i, "value", b).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_88e657_1(k: symbol)
+ks_88e657_1("union_type"). ks_88e657_1("intersection_type"). ks_88e657_1("parenthesized_type").

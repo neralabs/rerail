@@ -698,10 +698,12 @@ pt_bv(s, x, "wfn", f) :- pt_bv_l_12(_, e, f, s, x), pt_lv(e, "fn", g), pt_lwrap(
 .decl pt_lbv_l_0(d: doc, e: node_path, s: symbol, x: symbol) staged
 pt_lbv_l_0(d, e__t, s__t, x) :- pt_live_def(s, x, f), pt_dec1(f, e), e__t = @node_path(e), pt_scope_tm(s, s__t), docof(e, d).
 pt_lbv(s, x, k, v) :- pt_lbv_l_0(_, e, s, x), pt_lv(e, "fn", g), pt_lret(g, k, v), !pt_lident(g), !pt_lwrap(g, _).
+.decl pt_lret_has(g: symbol) no_inline staged
+pt_lret_has(g) :- pt_lret(g, _, _).
 .decl pt_ldec_known(f: symbol) staged
 pt_ldec_known(f) :- pt_dec1_t(_, f, e), pt_lv(e, "fn", g), pt_lident(g).
 pt_ldec_known(f) :- pt_dec1_t(_, f, e), pt_lv(e, "fn", g), pt_lwrap(g, _).
-pt_ldec_known(f) :- pt_dec1_t(_, f, e), pt_lv(e, "fn", g), pt_lret(g, _, _).
+pt_ldec_known(f) :- pt_dec1_t(_, f, e), pt_lv(e, "fn", g), pt_lret_has(g).
 
 .decl pt_lv(n: node_path, k: symbol, v: symbol) staged
 pt_lv(n, k, v) :- pt_look_t(_, n, x, s), pt_lbv(s, x, k, v).
@@ -954,9 +956,27 @@ pt_iattr(t, c, a) :- pt_iattr_l_0(_, a, o, t), pt_pv(o, "cls", c).
 .decl pt_extb_l_0(d: doc, e: node_path, q: symbol) staged
 pt_extb_l_0(d, e__t, q) :- pt_basex(_, e), pt_qn(e, q), e__t = @node_path(e), docof(e, d).
 pt_extb(e) :- pt_extb_l_0(_, e, q), !pt_xknown(e, q).
+.decl pt_qv_has(w: symbol) no_inline staged
+pt_qv_has(w) :- pt_qv(_, w, _, _).
+pt_qv_has(w) :- pt_qv_g(_, w, _).
+.decl pt_lqv_has(w: symbol) no_inline staged
+pt_lqv_has(w) :- pt_lqv(_, w, _, _).
+.decl pt_lval_has(d: symbol) no_inline staged
+pt_lval_has(d) :- pt_lval(d, _, _).
+.decl pt_pv_has(e: node_path) no_inline staged
+pt_pv_has(e) :- pt_pv(e, _, _).
+.decl pt_lv_has(e: node_path) no_inline staged
+pt_lv_has(e) :- pt_lv(e, _, _).
+.decl pt_llook_has(n: node_path) no_inline staged
+pt_llook_has(n) :- pt_llook(n, _, _).
+.decl pt_lattr_has(n: node_path) no_inline staged
+pt_lattr_has(n) :- pt_lattr(n, _, _).
+.decl pt_awaitf_has(w: node_path) no_inline staged
+pt_awaitf_has(w) :- pt_awaitf(w, _, _).
+.decl pt_tv_has(n: node_path) no_inline staged
+pt_tv_has(n) :- pt_tv(n, _, _).
 .decl pt_xknown(e: node_path, q: symbol) staged
-pt_xknown(e, q) :- pt_extb_l_0(_, e, q), pt_wres(q, w), pt_qv(_, w, _, _).
-pt_xknown(e, q) :- pt_extb_l_0(_, e, q), pt_wres(q, w), pt_qv_g(_, w, _).
+pt_xknown(e, q) :- pt_extb_l_0(_, e, q), pt_wres(q, w), pt_qv_has(w).
 .decl pt_extb_l_1(d: doc, e: node_path) staged
 pt_extb_l_1(d, e__t) :- pt_basex(_, e), pt_builtin_ref(e, _), e__t = @node_path(e), docof(e, d).
 pt_extb(e) :- pt_extb_l_1(_, e).
@@ -1011,11 +1031,10 @@ pt_bopen(s, x) :- pt_bopen_l_1(_, m, q, s, x), pt_wsmod(_, m), !pt_bknown(s, q).
 .decl pt_bknown(s: symbol, q: symbol) staged
 .decl pt_bknown_l_0(d: doc, q: symbol, s: symbol) staged
 pt_bknown_l_0(d, q, s__t) :- pt_ibind(s, _, q), pt_scope_tm(s, s__t), docof(s, d).
-pt_bknown(s, q) :- pt_bknown_l_0(_, q, s), pt_wres(q, w), pt_qv(_, w, _, _).
-pt_bknown(s, q) :- pt_bknown_l_0(_, q, s), pt_wres(q, w), pt_qv_g(_, w, _).
+pt_bknown(s, q) :- pt_bknown_l_0(_, q, s), pt_wres(q, w), pt_qv_has(w).
 // Or a library's value it holds (`_ctx = contextvars.ContextVar(...)`): `lqv`, as P3 keeps no library node.
-pt_bknown(s, q) :- pt_bknown_l_0(_, q, s), pt_wres(q, w), pt_lqv(_, w, _, _).
-pt_bknown(s, q) :- pt_bknown_l_0(_, q, s), pt_lres(q, d), pt_lval(d, _, _).
+pt_bknown(s, q) :- pt_bknown_l_0(_, q, s), pt_wres(q, w), pt_lqv_has(w).
+pt_bknown(s, q) :- pt_bknown_l_0(_, q, s), pt_lres(q, d), pt_lval_has(d).
 .decl pt_bopen_l_2(d: doc, s: symbol, x: symbol) staged
 pt_bopen_l_2(d, s__t, x) :- pt_live_def(s, x, f), pt_opaque_dec(f, _), !pt_dec1(f, _), pt_scope_tm(s, s__t), docof(s, d).
 pt_bopen(s, x) :- pt_bopen_l_2(_, s, x).
@@ -1056,8 +1075,7 @@ pt_vopen(n) :- pt_vopen_l_4(_, n, q, q2), pt_wsmod(_, q), !pt_vknown(n, q2).
 .decl pt_vknown(n: node_path, q: symbol) staged
 .decl pt_vknown_l_0(d: doc, n: node_path, q: symbol) staged
 pt_vknown_l_0(d, n__t, q) :- pt_vpos(n), pt_attr_of(n, _, _), pt_qn(n, q), n__t = @node_path(n), docof(n, d).
-pt_vknown(n, q) :- pt_vknown_l_0(_, n, q), pt_wres(q, w), pt_qv(_, w, _, _).
-pt_vknown(n, q) :- pt_vknown_l_0(_, n, q), pt_wres(q, w), pt_qv_g(_, w, _).
+pt_vknown(n, q) :- pt_vknown_l_0(_, n, q), pt_wres(q, w), pt_qv_has(w).
 .decl pt_vopen_l_5(d: doc, n: node_path, o: node_path) staged
 pt_vopen_l_5(d, n__t, o__t) :- pt_vpos(n), pt_attr_of(n, o, _), n__t = @node_path(n), o__t = @node_path(o), docof(n, d).
 pt_vopen(n) :- pt_vopen_l_5(_, n, o), pt_vopen(o).
@@ -1089,10 +1107,10 @@ pt_vopen_l_11(d, c__t, e__t) :- pt_vpos(c), pt_callee(c, e), c__t = @node_path(c
 pt_vopen(c) :- pt_vopen_l_11(_, c, e), pt_vopen(e).
 .decl pt_vopen_l_12(d: doc, c: node_path, e: node_path) staged
 pt_vopen_l_12(d, c__t, e__t) :- pt_vpos(c), pt_callee(c, e), !pt_bcall(c, _), c__t = @node_path(c), e__t = @node_path(e), docof(c, d).
-pt_vopen(c) :- pt_vopen_l_12(_, c, e), !pt_pv(e, _, _), !pt_pv_g(e, _), !pt_pv(c, "super", _), !pt_lv(e, _, _).
+pt_vopen(c) :- pt_vopen_l_12(_, c, e), !pt_pv_has(e), !pt_pv_g(e, _), !pt_pv(c, "super", _), !pt_lv_has(e).
 // A library call whose value is not declared (no return annotation, a type variable, a special form), or an
 // instance's call with no `__call__`.
-pt_vopen(c) :- pt_vpos_t(_, c), pt_lcfn(c, _, f), !pt_lret(f, _, _), !pt_lself(f), !pt_lgbound(c, _).
+pt_vopen(c) :- pt_vpos_t(_, c), pt_lcfn(c, _, f), !pt_lret_has(f), !pt_lself(f), !pt_lgbound(c, _).
 pt_vopen(c) :- pt_vpos_t(_, c), pt_lcfn(c, _, f), pt_lopenret(f).
 pt_vopen(c) :- pt_vpos_t(_, c), pt_lunfit(c).
 // A library call declared to return a type variable nothing binds at it.
@@ -1109,21 +1127,21 @@ pt_vopen(n) :- pt_vpos_t(_, n), pt_llook(n, c, a), types__attr(c, a, "", k), s =
 pt_vopen_l_13(d, a, n__t, o__t) :- pt_vpos(n), pt_attr_of(n, o, a), n__t = @node_path(n), o__t = @node_path(o), docof(n, d).
 pt_vopen(n) :- pt_vopen_l_13(_, a, n, o), pt_lv(o, "mod", m), types__binds(m, a, d), pt_lopenv(d).
 pt_vopen(c) :- pt_vopen_l_11(_, c, e), pt_lv(e, "inst", t), !pt_lcallf(c, _).
-pt_vopen(c) :- pt_vpos_t(_, c), pt_lcallf(c, f), !pt_lret(f, _, _), !pt_lself(f).
+pt_vopen(c) :- pt_vpos_t(_, c), pt_lcallf(c, f), !pt_lret_has(f), !pt_lself(f).
 pt_vopen(c) :- pt_vopen_l_11(_, c, e), pt_lv(e, "mod", _).
 pt_vopen(c) :- pt_vopen_l_11(_, c, e), pt_lv(e, "none", _).
 // An attribute a library class does not have (set dynamically, or through a base no symbol names), and one of a
 // library function.
-pt_vopen(n) :- pt_vpos_t(_, n), pt_llook(n, _, _), !pt_lattr(n, _, _).
-pt_vopen(n) :- pt_vopen_l_5(_, n, o), pt_lv(o, "mod", _), !pt_lv(n, _, _).
+pt_vopen(n) :- pt_vpos_t(_, n), pt_llook_has(n), !pt_lattr_has(n).
+pt_vopen(n) :- pt_vopen_l_5(_, n, o), pt_lv(o, "mod", _), !pt_lv_has(n).
 pt_vopen(n) :- pt_vopen_l_5(_, n, o), pt_lv(o, "fn", _).
 // A name an import binds to a library's value no symbol gives (an alias, `x = y` in a stub).
-pt_vopen(n) :- pt_vopen_l_3(_, n, q), pt_lres(q, d), !pt_wsown(d), !pt_lv(n, _, _), !pt_pv(n, _, _), !pt_pv_g(n, _).
+pt_vopen(n) :- pt_vopen_l_3(_, n, q), pt_lres(q, d), !pt_wsown(d), !pt_lv_has(n), !pt_pv_has(n), !pt_pv_g(n, _).
 pt_vopen(c) :- pt_vpos_t(_, c), pt_isasync_t(_, f), pt_cfn(c, e, f).
 // `await c`: what the async def c runs returns (as a sync call's value); any other awaited value is open.
 .decl pt_vopen_l_14(d: doc, w: node_path) staged
 pt_vopen_l_14(d, w__t) :- pt_vpos(w), kind(w, "await"), w__t = @node_path(w), docof(w, d).
-pt_vopen(w) :- pt_vopen_l_14(_, w), !pt_awaitf(w, _, _).
+pt_vopen(w) :- pt_vopen_l_14(_, w), !pt_awaitf_has(w).
 pt_vopen(w) :- pt_vpos_t(_, w), pt_callee_t(_, c, e), pt_awaitf(w, c, _), pt_vopen(e).
 .decl pt_vopen_l_15(d: doc, f: symbol, r: node_path) staged
 pt_vopen_l_15(d, f__t, r__t) :- pt_retval(f, r), !pt_retparam(f, _, r), pt_scope_tm(f, f__t), r__t = @node_path(r), docof(r, d).
@@ -1163,7 +1181,7 @@ pt_vopen(c) :- pt_vopen_l_23(_, c), !pt_iafn(c, _), !pt_liawait(c, _).
 pt_vopen(c) :- pt_vpos_t(_, c), pt_vopen_l_15(_, f, r), pt_iafn(c, f), pt_vopen(r), !pt_aclosed(f).
 pt_vopen(c) :- pt_vpos_t(_, c), pt_vopen_l_16(_, f), pt_iafn(c, f), !pt_aclosed(f).
 pt_vopen(c) :- pt_vpos_t(_, c), pt_liawait(c, f), !pt_laret(f), !pt_lself(f).
-pt_vopen(c) :- pt_vpos_t(_, c), pt_lical(c, f), !pt_lret(f, _, _), !pt_lself(f), !pt_lgbound(c, _).
+pt_vopen(c) :- pt_vpos_t(_, c), pt_lical(c, f), !pt_lret_has(f), !pt_lself(f), !pt_lgbound(c, _).
 .decl pt_vopen_l_24(d: doc, a: symbol, c: node_path, o: node_path) staged
 pt_vopen_l_24(d, a, c__t, o__t) :- pt_vpos(c), pt_icall(c, o, a), c__t = @node_path(c), o__t = @node_path(o), docof(c, d).
 pt_vopen(c) :- pt_vopen_l_24(_, a, c, o), pt_pv(o, "inst", k), pt_attr_open(c, k, a).
@@ -1282,7 +1300,7 @@ pt_tv(n, "ext", n) :- pt_tv_l_3(_, n).
 .decl pt_tv_l_4(d: doc, n: node_path) staged
 pt_tv_l_4(d, n__t) :- pt_vpos(n), kind(n, "comparison_operator"), n__t = @node_path(n), docof(n, d).
 pt_tv(n, "ext", n) :- pt_tv_l_4(_, n).
-pt_tv(n, "ext", n) :- pt_vpos_t(_, n), pt_lv(n, _, _).
+pt_tv(n, "ext", n) :- pt_vpos_t(_, n), pt_lv_has(n).
 pt_tv(n, "ext", n) :- pt_vopen_l_5(_, n, o), pt_tv(o, "ext", _).
 pt_tbv(s, x, "ext", p) :- pt_ext_import(s, x, p).
 pt_tbv(s, x, k, v) :- pt_live_asg_t(_, s, x, r), pt_tv(r, k, v).
@@ -1308,7 +1326,7 @@ pt_type_of_all(n, t) :- pt_vpos_t(_, n), pt_dtype_t(_, m, t), pt_tv(n, "decl", m
 // A library's instance, by its class's qualified name (a builtin's bare, as `pt_btype` names one), and a library's
 // None: what a library declares a call returns (`pt_lret`, P2's `rtype`), an attribute holds, and so on. The value
 // stays open (`ext`), as every library value is: the library's declarations are not checked.
-.decl pt_lname(k: symbol, t: symbol) staged
+.decl pt_lname(k: symbol, t: symbol) no_inline staged
 pt_lname(k, t) :- pt_lv(_, "inst", k), t = @replace_all(k, "^builtins\\.", "").
 pt_type_of_all(n, t) :- pt_vpos_t(_, n), pt_lv(n, "inst", k), pt_lname(k, t).
 pt_type_of_all(n, "None") :- pt_vpos_t(_, n), pt_lv(n, "none", _).
@@ -1334,7 +1352,7 @@ pt_meta_open(c) :- pt_meta_open_l_1(_, b, e), pt_anc(c, b), pt_extb(e).
 pt_meta_open(c) :- pt_anc(c, b), pt_base_open(b).
 .decl pt_type_open_all(n: node_path) staged
 pt_type_open_all(n) :- pt_vpos_t(_, n), pt_vopen(n), !pt_ext_mod(n).
-pt_type_open_all(n) :- pt_vpos_t(_, n), !pt_vopen(n), !pt_pv(n, _, _), !pt_pv_g(n, _), !pt_tv(n, _, _), !pt_ext_mod(n).
+pt_type_open_all(n) :- pt_vpos_t(_, n), !pt_vopen(n), !pt_pv_has(n), !pt_pv_g(n, _), !pt_tv_has(n), !pt_ext_mod(n).
 // Functions and `super()` objects are values the relations do not name a class for.
 pt_type_open_all(n) :- pt_vpos_t(_, n), pt_pv(n, k, _), k != "inst", k != "cls", k != "mod", k != "gen".
 pt_type_open_all(n) :- pt_vpos_t(_, n), pt_tv(n, "ext", _), !pt_ext_mod(n).

@@ -73,14 +73,13 @@ perf_only_binding(n, site) :- kind(n, "identifier"), look(n, x, s), scope_node(n
 perf_only_binding(n, site) :- kind(n, "identifier"), look(n, x, s), !scope_node(n, s), binding(s, x, site, _),
     count : { binding(s, x, _, _) } = 1.
 .decl perf_latest_site(n: node, site: node)
-perf_latest_site(n, site) :- kind(n, "identifier"), look(n, x, s), binding(s, x, site, _), site < n,
-    count : { binding(s, x, b, _), b < n, site < b } = 0.
+perf_latest_site(n, site) :- kind(n, "identifier"), look(n, x, s), site = max b : { binding(s, x, b, _), b < n }.
 .decl perf_site_value(site: node, v: node)
 perf_site_value(site, v) :- binding_value(site, v0), !kind(v0, "assignment"), unparen(v0, v).
 perf_site_value(a, v) :- kind(a, "assignment"), perf_chain_right(a, v0), unparen(v0, v).
 perf_site_value(t, v) :- binding(_, _, t, "assign"), kind(t, "identifier"), child(l, t, i), field(a, "left", l),
     kind(a, "assignment"), perf_chain_right(a, r0), unparen(r0, r),
-    (kind(r, "tuple") ; kind(r, "expression_list") ; kind(r, "list")), child(r, v0, i), unparen(v0, v).
+    kind(r, kk_1), ks_8a34aa_1(kk_1), child(r, v0, i), unparen(v0, v).
 // perf_chain_right(a, v): the value at the end of a chained assignment `a = b = v` (tree-sitter nests the
 // second assignment as the first one's right side); for a plain `a = v`, v itself.
 .decl perf_chain_right(a: node, v: node)
@@ -113,8 +112,7 @@ perf_dict_site(site) :- perf_typed_site(site, "dict").
 // ---- reads of the loop target --------------------------------------------------------------------------------
 .decl perf_target_name(t: node, n: node, x: symbol)  // n is a name the target t binds
 perf_target_name(t, t, x) :- kind(t, "identifier"), text(t, x).
-perf_target_name(t, n, x) :- (kind(t, "pattern_list") ; kind(t, "tuple_pattern") ; kind(t, "tuple") ;
-    kind(t, "list_pattern") ; kind(t, "list")), has(t, n, "identifier"), tgt(n), text(n, x).
+perf_target_name(t, n, x) :- kind(t, kk_2), ks_8a34aa_2(kk_2), has(t, n, "identifier"), tgt(n), text(n, x).
 .decl perf_used_after(f: node, t: node)
 perf_used_after(f, t) :- perf_for(f, t, _), perf_target_name(t, n, x), scope_node(n, s), node(_, f, _, _, e),
     look(r, x, s), expr_ctx(r, c), c != "store", node(_, r, _, rs, _), rs >= e,
@@ -122,3 +120,9 @@ perf_used_after(f, t) :- perf_for(f, t, _), perf_target_name(t, n, x), scope_nod
 .decl perf_unused(t: node)
 perf_unused(t) :- kind(t, "identifier"), tgt(t), text(t, x), tscope(t, s), node(_, t, _, ts, _),
     count : { look(r, x, s), expr_ctx(r, "load"), node(_, r, _, rs, _), rs > ts } = 0.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_8a34aa_1(k: symbol)
+ks_8a34aa_1("tuple"). ks_8a34aa_1("expression_list"). ks_8a34aa_1("list").
+.decl ks_8a34aa_2(k: symbol)
+ks_8a34aa_2("pattern_list"). ks_8a34aa_2("tuple_pattern"). ks_8a34aa_2("tuple"). ks_8a34aa_2("list_pattern"). ks_8a34aa_2("list").

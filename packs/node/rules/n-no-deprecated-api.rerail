@@ -37,7 +37,7 @@ base(r, g, "read", "ignoreGlobalItems", g, msg) :- dep(g, "read", _, _), !contai
 // eslintDirective tree's nodes no value, so directive_global holds for no comment (NOTES-node-01). An item's text
 // is its name and its setting:  /*globals GLOBAL*/  /* global root: readonly */;  `GLOBAL: off` declares nothing.
 .decl global_comment(d: doc, x: symbol)
-global_comment(d, x) :- kind(c, "comment"), text(c, t), match("(?s)/\\*\\s*globals?\\s.*", t),
+global_comment(d, x) :- kind(c, "comment"), match("(?s)/\\*\\s*globals?\\s.*", c),
     parsed(c, "eslintDirective", r), child(r, i, _), kind(i, "item"), text(i, s),
     match("(?s)(?<x>[^\\s:]+).*", s), !item_off(i), docof(c, d).
 .decl item_off(i: node)

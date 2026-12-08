@@ -15,7 +15,7 @@ git_content_record(r,id,v,k,h,n) :-
     git_content_key(r,id,v), git_payload_request(r,id,0,0), git_payload_of(r,id,0,0,k,h,n,_,"ok",_).
 .cache git_content_record by git_content_key
 
-.decl git_object(repo: symbol, oid: symbol, kind: symbol, content: symbol)
+.decl git_object(repo: symbol, oid: symbol, kind: symbol, content: symbol) no_inline
 git_object(r,id,k,h) :- git_content_record(r,id,_,k,h,_).
 .decl git_blob_content(repo: symbol, blob: symbol, content: symbol)
 git_blob_content(r,id,h) :- git_object(r,id,"blob",h).

@@ -46,8 +46,7 @@ climb(b, b) :- lone_signature(b, _), type_literal(b).
 climb(b, b) :- mapped_type(b, _).
 climb(b, p) :- climb(b, c), !kind(c, "type_alias_declaration"), child(p, c, _), !annotation(p), !returned(c).
 .decl annotation(a: node)
-annotation(a) :- kind(a, k), (k = "type_annotation" ; k = "opting_type_annotation" ; k = "omitting_type_annotation" ;
-    k = "adding_type_annotation"), child(s, a, _), !mapped_signature(s).
+annotation(a) :- kind(a, k), ks_647c9b_1(k), child(s, a, _), !mapped_signature(s).
 .decl mapped_signature(s: node)
 mapped_signature(s) :- kind(s, "index_signature"), child(s, c, _), kind(c, "mapped_type_clause").
 .decl returned(c: node)
@@ -159,6 +158,11 @@ to_signature(g, _, _) :- record_ref(g, k, v), key_keyword(k), !unpreserved(g), t
 
 // Names are followed as findVariable finds them from the owner's scope: an inner `type Bar` is not the Bar Foo
 // names, and a type parameter Foo is not Foo (unless Foo has a reference: the plugin then compares by name).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_647c9b_1(k: symbol)
+ks_647c9b_1("type_annotation"). ks_647c9b_1("opting_type_annotation"). ks_647c9b_1("omitting_type_annotation"). ks_647c9b_1("adding_type_annotation").
+
 .test names_resolve_from_the_owners_scope exactly
     .fixture "i1.ts" ```
         export type Bar = number;

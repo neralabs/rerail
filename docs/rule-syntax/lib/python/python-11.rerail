@@ -92,8 +92,7 @@ td_arglist(c, a, j) :- td_node(c, _), field(c, "arguments", l), kind(l, "argumen
     !kind(a, "comment").
 td_arglist(c, g, 0) :- td_node(c, _), field(c, "arguments", g), kind(g, "generator_expression").
 .decl td_nonpos(c: node, j: number)  // argument j of c is a keyword, `*xs` or `**kw`
-td_nonpos(c, j) :- td_arglist(c, a, j), (kind(a, "keyword_argument") ; kind(a, "list_splat") ;
-    kind(a, "dictionary_splat")).
+td_nonpos(c, j) :- td_arglist(c, a, j), kind(a, kk_1), ks_456911_1(kk_1).
 .decl td_nonpos_before(c: node, j: number)
 td_nonpos_before(c, j) :- td_arglist(c, _, j), td_nonpos(c, k), k < j.
 .decl td_arg(c: node, i: number, a: node)
@@ -109,3 +108,7 @@ td_onearg(c, a) :- td_arglist(c, a, 0), !td_arglist(c, _, 1).
 // ast's plain_str reads `value`, which has no rows for these trees; `str` has.
 .decl td_str(e: node, v: symbol)
 td_str(e, v) :- td_node(e, _), string_form(e, "str"), !fstring(e), str(e, v).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_456911_1(k: symbol)
+ks_456911_1("keyword_argument"). ks_456911_1("list_splat"). ks_456911_1("dictionary_splat").

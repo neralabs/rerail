@@ -6,7 +6,7 @@
 .scope include "**/*.rerail"
 
 // Four cross-file and staging boundary inefficiencies:
-// RR515: an internal `staged` relation in a policy file read only by other staged/cross_file rules (never by a per-file rule).
+// RR515: an internal `cross_file staged` relation in a policy file read only by other staged/cross_file rules (never by a per-file rule).
 // RR516: an unstaged non-place relation read by both a staged/cross_file rule and a per-file rule (computed twice).
 // RR517: a `cross_file` relation declaring a `doc` column that every reader in the file discards with `_`.
 // RR518: a wide (>=4 column) tagged-union relation populated with >=3 literal tags and `""` padding, filtered by tag literals.
@@ -66,8 +66,8 @@ read_by_per_file(d, r) :- any_atom(c, _, r), clause_head(c, h, _), h != r, docof
 .decl read_by_cross(d: doc, r: symbol)
 read_by_cross(d, r) :- any_atom(c, _, r), clause_head(c, h, _), h != r, docof(c, d), is_cross_or_staged(d, h).
 
-redundant_staged(dc, r) :- has_policy(d), decl_node(d, r, dc), decl_mod(d, r, "staged"),
-    read_by_cross(d, r), !read_by_per_file(d, r).
+redundant_staged(dc, r) :- has_policy(d), decl_node(d, r, dc), decl_mod(d, r, "cross_file"),
+    decl_mod(d, r, "staged"), read_by_cross(d, r), !read_by_per_file(d, r).
 drop_staged(dc, _) :- field(dc, "modifier", m), text(m, "staged") => delete(m).
 
 // ---- RR516: unstaged non-place relation read by both cross/staged and per-file rules ---------------------------
@@ -78,8 +78,11 @@ place_type("node"). place_type("line"). place_type("token"). place_type("match")
 .decl has_place_col(d: doc, r: symbol)
 has_place_col(d, r) :- decl_col(d, r, _, ty), place_type(ty).
 
+.decl has_doc_col(d: doc, r: symbol)
+has_doc_col(d, r) :- decl_col(d, r, _, "doc").
+
 dual_staged_read(dc, r) :- decl_node(d, r, dc), !is_cross_or_staged(d, r), has_rule_body(d, r),
-    !has_place_col(d, r), read_by_cross(d, r), read_by_per_file(d, r).
+    !has_place_col(d, r), !has_doc_col(d, r), read_by_cross(d, r), read_by_per_file(d, r).
 add_staged(dc, _) :- field(dc, "columns", cl) => insert_after(cl, ` staged`).
 
 // ---- RR517: cross_file (non-staged) relation with `doc` column discarded by every reader in the file -----------
@@ -123,7 +126,7 @@ tagged_union_relation(dc, r, i) :- tagged_col_cand(d, r, i, dc), !earlier_tag_co
 .test stage_and_cross_hygiene_cases exactly
     .fixture "hygiene.rerail" ```
         .policy "demo" revision 1
-        .decl only_cross(x: symbol) staged
+        .decl only_cross(x: symbol) cross_file staged
         only_cross(x) :- src(x).
         .decl cf_out(x: symbol) cross_file
         cf_out(x) :- only_cross(x).

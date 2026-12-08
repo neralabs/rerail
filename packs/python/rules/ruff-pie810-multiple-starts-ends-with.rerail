@@ -17,7 +17,7 @@
 .violation PIE810(at: node, m: symbol) code "PIE810"
     "Call `{m}` once with a tuple of all the prefixes or suffixes instead of or-ing several calls."
     suppress ruff "PIE810"
-PIE810(t, m) :- affix_call(t, c, m, x), affix_call(t, d, m, x), c < d.
+PIE810(t, m) :- affix_call(t, _, m, x), n = count : { affix_call(t, c, m, x) }, n >= 2.
 // affix_call(t, c, m, x): operand c of the `or` t is `x.m(arg)`, m startswith or endswith.
 .decl affix_call(t: node, c: node, m: symbol, x: symbol)
 affix_call(t, c, m, x) :- bool_operand(t, "or", c0), unparen(c0, c), kind(c, "call"), field(c, "function", f),

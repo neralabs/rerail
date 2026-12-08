@@ -181,10 +181,13 @@ cv_count(v, m) :- cv_num(v, m).
 // cv_backoff(f, i, d): before retry i (0-based) autoretry waits up to d seconds (retry_backoff * 2 ** i); the walk
 // stops at the last retry, or once d is past every threshold a run can have (100000000 seconds, the bound of the
 // values read). cv_backoff_top(f, d): the longest of them, compared with the run's threshold in the output.
+.decl cv_pow2(i: number, p: number)
+cv_pow2(0, 1).
+cv_pow2(i + 1, p * 2) :- cv_pow2(i, p), i < 40, p <= 100000000.
 .decl cv_backoff(f: node, i: number, d: number)
 cv_backoff(f, 0, k) :- cv_backoff_factor(f, k), cv_max_retries(f, m), m != 0.
-cv_backoff(f, i + 1, d * 2) :- cv_backoff(f, i, d), i < 40, d <= 100000000, cv_max_retries(f, m),
-    (m = -1 ; i + 1 < m).
+cv_backoff(f, i, k * p) :- cv_backoff_factor(f, k), cv_max_retries(f, m), m != 0, cv_pow2(i, p), i > 0,
+    (m = -1 ; i < m), k * (p / 2) <= 100000000.
 .decl cv_backoff_top(f: node, d: number)
 cv_backoff_top(f, d) :- cv_backoff(f, _, _), d = max x : { cv_backoff(f, _, x) }.
 
@@ -272,7 +275,7 @@ cv_vt_value(v) :- cel_setting("visibility_timeout", v, s), cv_live(s).
 .decl cv_vt_open_at(d: doc) staged
 cv_vt_open_at(d) :- cv_vt_value(v), !cv_secs(v, _), docof(v, d).
 cv_vt_open_at(d) :- cel_setting("broker_transport_options", v, s), cv_live(s), !cv_dict(v), docof(s, d).
-.decl cv_vt_open(k: number) cross_file staged
+.decl cv_vt_open(k: number) no_inline cross_file 
 cv_vt_open(1) :- cv_vt_open_at(_).
 // cv_dict(v): a dict literal without `**` spread, or a name (cv_name) every live binding of which is one.
 .decl cv_dict(v: node)
@@ -300,7 +303,7 @@ cv_threshold(3600) :- !cv_rabbit(1), !cv_sqs(1), !cv_vt_open(1), !cv_vt_known(_,
 cv_ct_value(v) :- kind(p, "pair"), field(p, "key", k), str(k, "x-consumer-timeout"), field(p, "value", v), cv_live(p).
 .decl cv_ct_open_at(d: doc) staged
 cv_ct_open_at(d) :- cv_ct_value(v), !cv_secs(v, _), docof(v, d).
-.decl cv_ct_open(k: number) cross_file staged
+.decl cv_ct_open(k: number) no_inline cross_file 
 cv_ct_open(1) :- cv_ct_open_at(_).
 .decl cv_ct_known(d: doc, n: number) staged
 cv_ct_known(d, n) :- cv_ct_value(v), cv_secs(v, n), docof(v, d).
@@ -330,11 +333,11 @@ cv_rabbit_scheme("amqp"). cv_rabbit_scheme("amqps"). cv_rabbit_scheme("pyamqp").
 // of the whole run, read from every file's broker settings: cross_file, with no column.
 .decl cv_rabbit(k: number) cross_file staged
 cv_rabbit(1) :- cv_broker_scheme(_, s), cv_rabbit_scheme(s), !cv_other_broker(1).
-.decl cv_other_broker(k: number) cross_file staged
+.decl cv_other_broker(k: number) cross_file 
 cv_other_broker(1) :- cv_broker_scheme(_, s), !cv_rabbit_scheme(s).
-.decl cv_sqs(k: number) cross_file staged
+.decl cv_sqs(k: number) cross_file 
 cv_sqs(1) :- cv_broker_scheme(_, "sqs"), !cv_not_sqs(1).
-.decl cv_not_sqs(k: number) cross_file staged
+.decl cv_not_sqs(k: number) no_inline cross_file 
 cv_not_sqs(1) :- cv_broker_scheme(_, s), s != "sqs".
 
 // ---- files --------------------------------------------------------------------------------------------------------

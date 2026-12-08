@@ -31,12 +31,12 @@ prefer_params() :- option("prefer", "parameter-property").
 // modifiers(n, m): ESTree's accessibility and readonly of parameter or field n, joined as the option spells them:
 // "private readonly", "readonly", "" (none: `override x` alone).
 .decl modifiers(n: node, m: symbol)
-modifiers(n, m) :- (kind(n, "required_parameter") ; kind(n, "optional_parameter") ; kind(n, "public_field_definition")),
+modifiers(n, m) :- kind(n, kk_1), ks_d1a77a_1(kk_1),
     access(n, a), (op(n, "readonly"), r = "readonly" ; !op(n, "readonly"), r = ""),
     (a = "", m = r ; a != "", r = "", m = a ; a != "", r != "", m = cat(a, cat(" ", r))).
 .decl access(n: node, a: symbol)
 access(n, a) :- child(n, c, _), kind(c, "accessibility_modifier"), text(c, a).
-access(n, "") :- (kind(n, "required_parameter") ; kind(n, "optional_parameter") ; kind(n, "public_field_definition")),
+access(n, "") :- kind(n, kk_1), ks_d1a77a_1(kk_1),
     !has_access(n).
 .decl has_access(n: node)
 has_access(n) :- child(n, c, _), kind(c, "accessibility_modifier").
@@ -89,6 +89,11 @@ same_type(f, q) :- bare_field(b, f, _), name_param(k, q, _), child(b, k, _), fie
 // Tests (decision 0130): the review's counterexamples (review/typescript-03.review.md), against typescript-eslint
 // 8.74.0, each with prefer "parameter-property" (a test sets no options: prefer_params is given instead). `abstract x`
 // and `accessor x` are not recorded fields.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_d1a77a_1(k: symbol)
+ks_d1a77a_1("required_parameter"). ks_d1a77a_1("optional_parameter"). ks_d1a77a_1("public_field_definition").
+
 .test abstract_and_accessor_fields_are_no_class_properties exactly
     .given prefer_params
     prefer_params().

@@ -57,6 +57,8 @@ iter_hidden(r, n) :- iter_root(r, n), lambda_body(n), ast_name(n, _).
 iter_hidden(r, n) :- iter_root(r, l), kind(l, "lambda"), field(l, "parameters", ps), within(n, ps),
     expr_name(r, n, _).
 iter_hidden(r, n) :- iter_root(r, l), lambda_param_name(l, x), expr_name(r, n, x), (earlier(n, l) ; within(n, l)).
+.shape within bound n
+.shape lambda_param_name bound l, x
 .decl lambda_body(e: node)  // e is a lambda's body, parentheses off
 lambda_body(e) :- kind(l, "lambda"), field(l, "body", b), unparen(b, e).
 .decl in_iterable(c: node, n: node)
@@ -68,9 +70,7 @@ lambda_param_name(l, x) :- kind(l, "lambda"), param_named(l, x, k), k != "vararg
 // ---- B023: rebinding in a loop, and closures made in it ------------------------------------------------------------
 .decl assign_name(r: node, x: symbol)
 assign_name(r, x) :- kind(r, "identifier"), text(r, x).
-assign_name(r, x) :- kind(r, k), (k = "list_splat_pattern" ; k = "list_splat" ; k = "parenthesized_expression" ;
-    k = "pattern_list" ; k = "tuple_pattern" ; k = "list_pattern" ; k = "tuple" ; k = "list" ;
-    k = "expression_list"), child(r, c, _), assign_name(c, x).
+assign_name(r, x) :- kind(r, k), ks_3a8922_1(k), child(r, c, _), assign_name(c, x).
 // assign_root(s, r): r is the target of a binding statement or clause s that AssignedNamesVisitor reads.
 .decl assign_root(s: node, r: node)
 assign_root(s, t) :- assign_target(s, t).
@@ -117,3 +117,7 @@ closure_reads(l, g, n, x) :- examined(l, g), closure_body(g, b), expr_name(b, n,
     !param_named(g, x, _), !closure_stores(g, x).
 .decl closure_stores(g: node, x: symbol)
 closure_stores(g, x) :- closure_body(g, b), expr_name(b, n, x), expr_ctx(n, "store").
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_3a8922_1(k: symbol)
+ks_3a8922_1("list_splat_pattern"). ks_3a8922_1("list_splat"). ks_3a8922_1("parenthesized_expression"). ks_3a8922_1("pattern_list"). ks_3a8922_1("tuple_pattern"). ks_3a8922_1("list_pattern"). ks_3a8922_1("tuple"). ks_3a8922_1("list"). ks_3a8922_1("expression_list").

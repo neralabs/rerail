@@ -65,7 +65,7 @@ ps_pickle(e, e) :- unparen(e, u), kind(u, "identifier"), static_value(u, s), ps_
 // ps_pickle_list(e, at): e is a list, tuple or set holding pickle (at is that element), or a module constant of the
 // same file bound to one (at is e).
 .decl ps_pickle_list(e: node, at: node)
-ps_pickle_list(e, at) :- unparen(e, u), (kind(u, "list") ; kind(u, "tuple") ; kind(u, "set")), child(u, x, _),
+ps_pickle_list(e, at) :- unparen(e, u), kind(u, kk_1), ks_0b8288_1(kk_1), child(u, x, _),
     ps_pickle(x, at).
 ps_pickle_list(e, e) :- unparen(e, u), kind(u, "identifier"), text(u, x), look(u, x, m), kind(m, "module"),
     asg(m, x, v, _), ps_pickle_list(v, _).
@@ -83,7 +83,7 @@ ps_live(n) :- docof(n, d), !cel_test_doc(d), !ps_test_settings(d).
 ps_test_settings(d) :- file_name(d, s), (glob("test*.py", s) ; glob("*_test*.py", s)).
 // ps_signed(1): the run calls `<app>.setup_security(...)` outside tests: Celery then sends and accepts only signed
 // ("auth") messages. A fact of the whole run, from each document's own calls (ps_signs): cross_file staged.
-.decl ps_signed(k: number) cross_file staged
+.decl ps_signed(k: number) no_inline cross_file staged
 ps_signed(1) :- ps_signs(_).
 .decl ps_signs(d: doc) staged
 ps_signs(d) :- kind(c, "call"), field(c, "function", f), attr_of(f, _, "setup_security"), docof(c, d), !cel_test_doc(d).
@@ -91,6 +91,11 @@ ps_signs(d) :- kind(c, "call"), field(c, "function", f), attr_of(f, _, "setup_se
 // The cases, `upstream/celery-practice/authored/celery-practice-pickle-serializer/`: `proj/` is one repository, in
 // which each line ending in `# caught` is reported and no other line; `signing/` is a second one that calls
 // app.setup_security() and is silent.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_0b8288_1(k: symbol)
+ks_0b8288_1("list"). ks_0b8288_1("tuple"). ks_0b8288_1("set").
+
 .test cases exactly
     .fixture "proj/__init__.py" from "../upstream/celery-practice/authored/celery-practice-pickle-serializer/proj/__init__.py"
     .fixture "proj/celery.py" from "../upstream/celery-practice/authored/celery-practice-pickle-serializer/proj/celery.py"

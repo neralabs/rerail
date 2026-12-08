@@ -68,8 +68,7 @@ operand_of(c, p) :- estree_parent(c, p), (kind(p, "class_heritage") ; kind(p, "e
 // stmt_head(c): ESLint's check for a statement's start (eslint/eslint#20987): a base whose first token is `{`,
 // `function`, `class` or `async function` would start a block or a declaration, so the whole goes in parentheses.
 .decl stmt_head(c: node)
-stmt_head(c) :- pow(c, b, _), !tight(c), !needs_parens(b), stmt_start(c, _), text(b, t),
-    match("(?s)(\\{|function\\b|class\\b|async\\s+function\\b).*", t).
+stmt_head(c) :- pow(c, b, _), !tight(c), !needs_parens(b), stmt_start(c, _), match("(?s)(\\{|function\\b|class\\b|async\\s+function\\b).*", b).
 .decl whole(c: node)  // the whole `b**x` goes in parentheses
 whole(c) :- tight(c).
 whole(c) :- stmt_head(c).

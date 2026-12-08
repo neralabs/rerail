@@ -40,7 +40,7 @@ node_col(dd, rel, i) :- (kind(d, "declaration") ; kind(d, "violation_declaration
     (t = "node" ; t = "line" ; t = "match" ; t = "token"), docof(d, dd).
 
 // holds_node(rel): some column of rel is one.
-.decl holds_node(rel: symbol) cross_file staged
+.decl holds_node(rel: symbol) no_inline cross_file staged
 holds_node(rel) :- node_col(_, rel, _).
 
 // located_col(rel): some column of rel is a node, or a document key (a `doc` column, or a number named `d`, `doc` or
@@ -59,7 +59,7 @@ located_col_at(dd, rel) :- kind(d, "declaration"), field(d, "name", n), text(n, 
 
 // input_rel(rel): a `.input` directive names rel.
 .decl input_rel(d: doc, rel: symbol) cross_file staged
-input_rel(d, rel) :- kind(io, "io_directive"), text(io, s), match("\\s*\\.input\\b.*", s), child(io, r, _), kind(r, "io_relation"),
+input_rel(d, rel) :- kind(io, "io_directive"), match("\\s*\\.input\\b.*", io), child(io, r, _), kind(r, "io_relation"),
     text(r, rel), docof(io, d).
 
 // nowhere_input(rel): an input none of whose columns places a row (`npm_ignored(path: symbol)`): every reader of it

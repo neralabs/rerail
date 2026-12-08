@@ -43,7 +43,7 @@ checked(d) :- checked(i), (kind(i, "identifier") ; kind(i, "shorthand_property_i
 checked(d) :- checked(a), kind(a, "array"), child(a, e, _), deparen(e, d).
 checked(d) :- checked(o), kind(o, "object"), child(o, p, _), kind(p, "pair"), field(p, "value", v), deparen(v, d).
 checked(m) :- checked(o), kind(o, "object"), child(o, m, _), (kind(m, "method_definition") ; kind(m, "shorthand_property_identifier")).
-checked(m) :- checked(c), (kind(c, "class_declaration") ; kind(c, "class") ; kind(c, "abstract_class_declaration")),
+checked(m) :- checked(c), kind(c, kk_1), ks_10f79e_1(kk_1),
     field(c, "body", b), child(b, m, _), class_member(m), !private_member(m).
 checked(d) :- checked(m), kind(m, "public_field_definition"), field(m, "value", v), deparen(v, d).
 checked(d) :- checked(l), (kind(l, "lexical_declaration") ; kind(l, "variable_declaration")), child(l, d, _),
@@ -72,8 +72,7 @@ module_site(x, s) :- kind(p, "program"), decl_site(p, x, s, f, "value"), f != "i
 // site_node(s, d): the definition's node: the declarator, or the function or class; a destructured name's
 // declarator.
 .decl site_node(s: node, d: node)
-site_node(s, s) :- module_site(_, s), (kind(s, "variable_declarator") ; kind(s, "function_declaration") ;
-    kind(s, "generator_function_declaration") ; kind(s, "class_declaration") ; kind(s, "abstract_class_declaration")).
+site_node(s, s) :- module_site(_, s), kind(s, kk_2), ks_10f79e_2(kk_2).
 site_node(s, d) :- module_site(_, s), !kind(s, "variable_declarator"), nearest(s, d, "variable_declarator").
 .decl in_function(i: node)
 in_function(i) :- kind(i, k), (k = "identifier" ; k = "shorthand_property_identifier"), inside(i, _, function_kind).
@@ -131,3 +130,9 @@ fn_param(f, p, p) :- params_checked(f), field(f, "parameter", p).
 .decl any_typed(a: node)
 any_typed(a) :- !option("allowArgumentsExplicitlyTypedAsAny", "true"), field(a, "type", t), child(t, w, _),
     type_child(w, y), kind(y, "predefined_type"), text(y, "any").  // `a: (any)` too
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_10f79e_1(k: symbol)
+ks_10f79e_1("class_declaration"). ks_10f79e_1("class"). ks_10f79e_1("abstract_class_declaration").
+.decl ks_10f79e_2(k: symbol)
+ks_10f79e_2("variable_declarator"). ks_10f79e_2("function_declaration"). ks_10f79e_2("generator_function_declaration"). ks_10f79e_2("class_declaration"). ks_10f79e_2("abstract_class_declaration").

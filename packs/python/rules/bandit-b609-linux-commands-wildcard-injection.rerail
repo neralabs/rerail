@@ -37,5 +37,8 @@ command_piece(c, s) :- via_shell(c), pos_arg(c, 0, a), literal(a, "str", s).
 command_piece(c, s) :- list_item(c, e), !kind(e, "attribute"), (literal(e, "str", s) ; literal(e, "bytes", s)).
 .decl list_item(c: node, e: node)  // e is an item of the first argument, a list, at any depth of nesting
 list_item(c, e) :- via_shell(c), pos_arg(c, 0, l), kind(l, "list"), child(l, e0, _), unparen(e0, e).
-list_item(c, e) :- list_item(c, l), (kind(l, "list") ; kind(l, "tuple") ; kind(l, "set") ; kind(l, "dictionary") ;
-    kind(l, "pair")), child(l, e0, _), unparen(e0, e).
+list_item(c, e) :- list_item(c, l), kind(l, kk_1), ks_efe040_1(kk_1), child(l, e0, _), unparen(e0, e).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_efe040_1(k: symbol)
+ks_efe040_1("list"). ks_efe040_1("tuple"). ks_efe040_1("set"). ks_efe040_1("dictionary"). ks_efe040_1("pair").

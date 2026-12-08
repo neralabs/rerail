@@ -72,7 +72,7 @@ vrv_method(f, cq, m) :- drf_own_method(c, m, f), (m = "validate" ; prefix("valid
     param(f, _, 1), !param(f, _, 2), docof(f, d), !dj_test_doc(d), class_def(c, cq).
 .decl vrv_qmethod_at(d: doc, cq: symbol, m: symbol)
 vrv_qmethod_at(d, cq, m) :- vrv_method(f, cq, m), docof(f, d).
-.decl vrv_qmethod(cq: symbol, m: symbol) cross_file
+.decl vrv_qmethod(cq: symbol, m: symbol) no_inline cross_file
 vrv_qmethod(cq, m) :- vrv_qmethod_at(_, cq, m).
 // vrv_hook(cq, m, x): m = `validate_<x>(self, value)` is a method of serializer cq, x is a field DRF runs it for and
 // whose validated value is used, and neither cq nor a run base calls it itself.
@@ -88,7 +88,7 @@ vrv_discarded(cq, x) :- vrv_writable_nested_q(cq), drf_declared_q(cq, x, o), h =
 .decl vrv_serializer_call_at(d: doc, h: symbol)
 vrv_serializer_call_at(d, h) :- drf_hv(h, v), unparen(v, k), kind(k, "call"), call_name(k, t), suffix("Serializer", t),
     docof(v, d).
-.decl vrv_serializer_call(h: symbol) cross_file
+.decl vrv_serializer_call(h: symbol) no_inline cross_file
 vrv_serializer_call(h) :- vrv_serializer_call_at(_, h).
 .decl vrv_writable_nested_q(q: symbol) cross_file
 vrv_writable_nested_q(q) :- drf_qbase(q, b), prefix("drf_writable_nested.", b).
@@ -108,7 +108,7 @@ vrv_field_below(cq, x) :- vrv_hook_name(cq, x), drf_anc(s, cq), drf_node_q(s), v
 .decl vrv_self_call_at(d: doc, cq: symbol, m: symbol)
 vrv_self_call_at(d, cq, m) :- kind(k, "call"), field(k, "function", fn), attr_of(fn, o, m), prefix("validate_", m),
     text(o, "self"), nearest(k, c, "class_definition"), class_def(c, cq), docof(k, d).
-.decl vrv_self_call(cq: symbol, m: symbol) cross_file
+.decl vrv_self_call(cq: symbol, m: symbol) no_inline cross_file
 vrv_self_call(cq, m) :- vrv_self_call_at(_, cq, m).
 .decl vrv_self_called(cq: symbol, m: symbol) cross_file
 vrv_self_called(cq, m) :- vrv_qmethod(cq, m), vrv_self_call(cq, m).
@@ -153,7 +153,7 @@ vrv_call_key(s, k) :- vrv_stmt(s), kind(s, "expression_statement"), child(s, c, 
 // vrv_raises(k): some call k names always raises (k1&k2: either).
 .decl vrv_key_at(d: doc, k: symbol)
 vrv_key_at(d, k) :- vrv_open_k(b, k), k != "", docof(b, d).
-.decl vrv_key(k: symbol) cross_file
+.decl vrv_key(k: symbol) no_inline cross_file
 vrv_key(k) :- vrv_key_at(_, k).
 .decl vrv_rest(k: symbol, r: symbol) cross_file
 vrv_rest(k, k) :- vrv_key(k).
@@ -170,7 +170,7 @@ vrv_raises(k) :- vrv_atom(k, a), match("fn\\|(?<q>.+)", a), vrv_raises_always(q)
 // vrv_raises_always(q): def q's body always raises.
 .decl vrv_raises_always_at(d: doc, q: symbol)
 vrv_raises_always_at(d, q) :- kind(g, "function_definition"), field(g, "body", b), always_raises(b), qualname(g, q), docof(g, d).
-.decl vrv_raises_always(q: symbol) cross_file
+.decl vrv_raises_always(q: symbol) no_inline cross_file
 vrv_raises_always(q) :- vrv_raises_always_at(_, q).
 vrv_s_open_k(s, k) :- vrv_stmt(s), kind(s, "if_statement"), field(s, "consequence", b), vrv_open_k(b, k).
 vrv_s_open_k(s, "") :- vrv_stmt(s), kind(s, "if_statement"), !vrv_has_else(s).
