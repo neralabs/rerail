@@ -2,6 +2,7 @@
 // comment Reviewer's bot keeps on the Release pull request, which the export step hands Reviewer's task workflow in
 // result.json (runResult), and the status text it opens with (statusText). Pure: export.mjs reads the run's files and
 // git, and decides with these.
+import semver from "semver";
 import { carriedEntriesMark, HAND_EDIT_NOTE, readWatermark } from "./rules.mjs";
 
 /** The kinds of run that check every entry since the stable release. */
@@ -69,23 +70,41 @@ function entriesNote({ watermark, entriesBehind }, through, checked) {
   return entriesLine({ checked, watermark: at, behind: at === null ? null : behindShown({ entriesBehind, watermark }, through) });
 }
 
+/** `items` as an English list: `a`, `a and b`, `a, b and c`. */
+const listed = (items) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
+
+/**
+ * The note for the stored edits the plan step dropped once `stable` became the stable release (`dropped`, the plan's
+ * `droppedPublished`: `{ path, versions }` each, the versions of the published sections an edit changed), or none. Only
+ * versions are shown, newest first: the plan step read them from the Release commit's headings.
+ */
+export function droppedPublishedNotes(dropped, stable) {
+  const edits = Array.isArray(dropped) ? dropped.filter((entry) => Array.isArray(entry?.versions)) : [];
+  if (edits.length === 0) return [];
+  const versions = [...new Set(edits.flatMap(({ versions }) => versions).filter((version) => typeof version === "string" && semver.valid(version) === version))].sort(semver.rcompare);
+  const count = edits.length === 1 ? "the stored edit" : `the ${edits.length} stored edits`;
+  const sections = versions.length === 0 ? "published sections" : versions.length === 1 ? `${versions[0]}'s section` : `the sections of ${listed(versions)}`;
+  return [`- ${stable} is now the stable release, so ${count} to ${sections} of \`CHANGELOG.md\` ${edits.length === 1 ? "was" : "were"} dropped: those notes are published.`];
+}
+
 /**
  * result.json of a run that keeps an edit set (Reviewer's docs/task.md, "Export command"), from the export folder's
  * `plan` (plan.mjs: `kind`, `watermark`, `stable`, `pull`, `since`, `previousBody`, the status comment it read, and
  * `entriesBehind`), whether the run checked every entry (`entriesComplete`) and every pull request (`prsComplete`:
  * "true", "false", or "" on a run that checks none). `state` records the watermark `recordedWatermark` keeps, npm's
  * stable release, the entries-checked marker (`entriesChecked`; "" with none, which removes it) and the open pull
- * request; `notes`, which hold for this run only, are the entries line and `recordedWatermark`'s notes. The previous
+ * request; `notes`, which hold for this run only, are the entries line, `recordedWatermark`'s notes and the note for
+ * the stored edits the plan step dropped from published sections (droppedPublishedNotes). The previous
  * watermark is the plan's `since` ("": none), the comment's watermark when it is on the way and a local run's
  * RELEASE_PREP_SINCE, which reads no comment; else the comment's, which `recordedWatermark` finds off the way. Throws
  * with `recordedWatermark`'s reason when it records none, so nothing reaches the push job.
  */
 export function runResult({ plan, entriesComplete, prsComplete, isAncestor }) {
-  const { kind, watermark, stable, pull, since = "", previousBody = null } = plan;
+  const { kind, watermark, stable, pull, since = "", previousBody = null, droppedPublished = [] } = plan;
   const recorded = recordedWatermark({ watermark, previous: since || readWatermark(previousBody ?? ""), prsComplete, isAncestor });
   if (recorded.none !== undefined) throw new Error(`release prep: ${recorded.none}; nothing was exported`);
   const checked = entriesChecked({ kind, watermark: recorded.watermark, agentWatermark: watermark, previous: previousBody, stable, isAncestor, complete: entriesComplete });
-  return { state: { through: recorded.watermark, stable, "entries-checked": checked ?? "", pr: String(pull) }, notes: [entriesNote(plan, recorded.watermark, checked), ...recorded.notes] };
+  return { state: { through: recorded.watermark, stable, "entries-checked": checked ?? "", pr: String(pull) }, notes: [entriesNote(plan, recorded.watermark, checked), ...recorded.notes, ...droppedPublishedNotes(droppedPublished, stable)] };
 }
 
 /**

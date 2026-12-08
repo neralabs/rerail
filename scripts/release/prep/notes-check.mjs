@@ -3,11 +3,12 @@
 // the job's trusted copy in place of a shell pipeline: it checks the bullets the run added to CHANGELOG.md and the
 // packs' changelogs (releaseNoteRefusal; a ticket id is named by location only, never quoted), counts the words of the
 // first section's lead (at most LEAD_WORDS), holds context7.json, when the run changed it, to its schema's limits
-// (context7Refusals), names the versions whose sections of CHANGELOG.md below the first the run changed, notes a
-// release candidate already published (publishedChanged), refuses a run that left the copies of one entry reading
-// differently (copiesRefusals, from the plan step's context/copies.json in the run's folder), and lists the files the
-// work tree differs from the Release commit in, for the status's "Changes this run". It reads the work tree, TASK_WORK
-// (the current directory in a local run), and prints JSON; it exits 0 either way, as apply.mjs does.
+// (context7Refusals), refuses a section of CHANGELOG.md, or of a pack changelog the run changed, that holds one `### `
+// heading twice (repeatedHeadingRefusals), names the versions whose sections of CHANGELOG.md below the first the run
+// changed, notes a release candidate already published (publishedChanged), refuses a run that left the copies of one
+// entry reading differently (copiesRefusals, from the plan step's context/copies.json in the run's folder), and lists
+// the files the work tree differs from the Release commit in, for the status's "Changes this run". It reads the work
+// tree, TASK_WORK (the current directory in a local run), and prints JSON; it exits 0 either way, as apply.mjs does.
 //
 //   node scripts/release/prep/notes-check.mjs <release-sha> <out-dir>
 import { execFileSync } from "node:child_process";
@@ -17,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { changelogBullets, pairedBullets } from "./context.mjs";
 import { context7Refusals } from "./context7.mjs";
 import { changelogLead, firstChangelogSection } from "../core.mjs";
-import { releaseNoteRefusal } from "../release-notes.mjs";
+import { releaseNoteRefusal, repeatedHeadingRefusals } from "../release-notes.mjs";
 
 /** The most words a lead may have (the lead agent's limit, .claude/agents/release-prep-lead.md). */
 export const LEAD_WORDS = 110;
@@ -113,10 +114,12 @@ export function copiesRefusals(groups, read) {
 /**
  * The check's result from the run's `diff` of the changelogs, the work tree's CHANGELOG.md (`changelog`) and the
  * Release commit's (`released`), the `changed` paths, the work tree's context7.json (`context7`, its text; null when it
- * has none), checked only when `changed` lists it, and the refusals of the entries whose copies differ (`copies`:
- * copiesRefusals).
+ * has none), checked only when `changed` lists it, the refusals of the entries whose copies differ (`copies`:
+ * copiesRefusals), and the pack changelogs `changed` lists (`packChangelogs`, `{ path, text }` each). A section of
+ * CHANGELOG.md or of one of those that holds a `### ` heading twice is refused (repeatedHeadingRefusals), whichever
+ * edit made it so: a stored edit that added a heading the rebuilt Release commit has since gained included.
  */
-export function notesCheck({ diff, changelog, released = changelog, changed, context7 = null, copies = [] }) {
+export function notesCheck({ diff, changelog, released = changelog, changed, context7 = null, copies = [], packChangelogs = [] }) {
   const words = leadWords(changelog);
   const context7Check = changed.includes("context7.json") ? context7Refusals(context7 ?? "") : [];
   const refusals = [
@@ -124,6 +127,7 @@ export function notesCheck({ diff, changelog, released = changelog, changed, con
     ...(words > LEAD_WORDS ? [`CHANGELOG.md: the lead has ${words} words, over ${LEAD_WORDS}`] : []),
     ...context7Check.map((refusal) => `context7.json: ${refusal}`),
     ...copies,
+    ...[{ path: "CHANGELOG.md", text: changelog }, ...packChangelogs].flatMap(({ path, text }) => repeatedHeadingRefusals(path, text)),
   ];
   return { ok: refusals.length === 0, refusals, lead: { words, limit: LEAD_WORDS }, published: publishedChanged(diff, changelog, released), changed };
 }
@@ -145,6 +149,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const groups = join(out, "context", "copies.json");
   const copies = existsSync(groups) ? copiesRefusals(JSON.parse(readFileSync(groups, "utf8")), read) : ["context/copies.json: missing, so the copies of each entry were not checked"];
   const released = git(["show", `${release}:CHANGELOG.md`]);
-  console.log(JSON.stringify(notesCheck({ diff, changelog: readFileSync(at("CHANGELOG.md"), "utf8"), released, changed, context7: read("context7.json"), copies }), null, 2));
+  const packChangelogs = changed.filter((path) => /^packs\/[^/]+\/CHANGELOG\.md$/u.test(path)).flatMap((path) => {
+    const text = read(path);
+    return text === null ? [] : [{ path, text }];
+  });
+  console.log(JSON.stringify(notesCheck({ diff, changelog: readFileSync(at("CHANGELOG.md"), "utf8"), released, changed, context7: read("context7.json"), copies, packChangelogs }), null, 2));
 }
 /* v8 ignore stop */

@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { rm } from "node:fs/promises";
-import { dirname } from "node:path";
-import { z } from "zod/v4";
 import { stableJsonText } from "../../engine/stable-json.js";
-import { readLedgerFile, writeLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { heldList, readHeldList, type HeldRead } from "../../harness/pending/held-file.js";
+import { CURSOR_TOOL_CALLS, CursorToolCallsSchema, writeRecord, type KeptCall } from "../../runtime/session-records.js";
 import type { HookInput } from "../../harness/hook-adapter.js";
+import { hookName } from "./cursor-transcript.js";
 
 /**
  * The session's open tool calls as their `preToolUse` named them, beside its held steers' file (`<pending>.calls`,
@@ -12,8 +12,11 @@ import type { HookInput } from "../../harness/hook-adapter.js";
  * each call's id under its tool and input. A call leaves it when its result or failure arrives.
  */
 const CALLS_SUFFIX = ".calls";
-const callsSchema = z.array(z.object({ key: z.string(), toolUseId: z.string() }).strict());
-type KeptCall = z.infer<typeof callsSchema>[number];
+/** A damaged calls' file costs its calls: a failure that names no call then ends with the turn, as an unmatched one does. */
+const OPEN_CALLS = heldList(
+  "this Cursor session's open tool calls",
+  "a failure Cursor reports without a call id gets an id of its own, and the call it failed ends with the agent's turn",
+);
 
 /** How many open calls the file keeps: calls whose end never came (interrupted ones) fall out of it. */
 const KEPT_CALLS = 64;
@@ -31,14 +34,10 @@ function callKey(input: HookInput): string | undefined {
   return createHash("sha256").update(tool).update("\0").update(toolInput).digest("hex");
 }
 
-async function readCalls(pending: string): Promise<KeptCall[]> {
-  const text = await readLedgerFile(`${pending}${CALLS_SUFFIX}`, dirname(pending));
-  if (text === undefined) return [];
-  try {
-    return callsSchema.parse(JSON.parse(text));
-  } catch {
-    return [];
-  }
+/** The session's open calls (`readHeldList`, `read` saying how), for the hook `input`; an entry that is not one is passed over. */
+async function readCalls(pending: string, input: HookInput, read?: HeldRead): Promise<KeptCall[]> {
+  const entries = await readHeldList(`${pending}${CALLS_SUFFIX}`, OPEN_CALLS, hookName(input), read);
+  return entries.flatMap(entry => CursorToolCallsSchema.element.safeParse(entry).data ?? []);
 }
 
 /**
@@ -46,14 +45,16 @@ async function readCalls(pending: string): Promise<KeptCall[]> {
  * `tool_use_id` (seen in its cloud agents, for a Read of a missing file), though its `preToolUse` named the call. Such a
  * failure ({@link pairsByMatch}) takes the id of the latest open call it matches by tool and input (`recordToolCall`
  * keeps them), so its result ends that call. A failure that matches none gets an id of its own: its result is recorded,
- * and the call it failed ends with the turn, as an interrupted call does. It only reads the calls' file: a caller that
- * may run beside another such failure of the session holds the session's lock through this and `recordToolCall`, so
- * the two never take the same call.
+ * and the call it failed ends with the turn, as an interrupted call does. It only reads the calls' file, and leaves a
+ * damaged one as it is (`HeldRead.repair`), since a caller whose wait for the session's lock ran out pairs without it:
+ * `recordToolCall`, which the hook runs next under the lock, names a damaged file and removes it. A caller that may run
+ * beside another such failure of the session holds the session's lock through this and `recordToolCall`, so the two
+ * never take the same call.
  */
 export async function withToolUseId(input: HookInput, pending: string): Promise<HookInput> {
   if (!pairsByMatch(input)) return input;
   const key = callKey(input);
-  const call = key === undefined ? undefined : (await readCalls(pending)).findLast(kept => kept.key === key);
+  const call = key === undefined ? undefined : (await readCalls(pending, input, { repair: false })).findLast(kept => kept.key === key);
   return { ...input, tool_use_id: call?.toolUseId ?? unpairedFailureId(input) };
 }
 
@@ -76,14 +77,14 @@ export async function recordToolCall(input: HookInput, pending: string): Promise
   const step = callStep(input);
   if (step === undefined) return;
   const file = `${pending}${CALLS_SUFFIX}`;
-  const calls = await readCalls(pending);
+  const calls = await readCalls(pending, input);
   if (step.opens) {
     const key = callKey(input);
-    if (key !== undefined) await writeLedgerFile(file, dirname(pending), JSON.stringify([...calls, { key, toolUseId: step.toolUseId }].slice(-KEPT_CALLS)));
+    if (key !== undefined) await writeRecord(CURSOR_TOOL_CALLS, file, [...calls, { key, toolUseId: step.toolUseId }].slice(-KEPT_CALLS));
     return;
   }
   const open = calls.filter(call => call.toolUseId !== step.toolUseId);
-  if (open.length !== calls.length) await writeLedgerFile(file, dirname(pending), JSON.stringify(open));
+  if (open.length !== calls.length) await writeRecord(CURSOR_TOOL_CALLS, file, open);
 }
 
 /** The call a hook opens (`preToolUse`) or ends (`postToolUse`, `postToolUseFailure`), by its id; none for any other. */
