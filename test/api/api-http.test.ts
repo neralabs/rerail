@@ -465,11 +465,11 @@ describe("Rerail API over HTTP", () => {
       written = true;
     };
     const statement = Object.getPrototypeOf(database.$client.prepare("SELECT 1")) as Database.Statement;
-    // Commit after the read transaction has taken its snapshot, regardless of which store method issued it.
+    // Commit after SQLite reads the violation data. The database also reads its schema inside a transaction on open.
     function afterRead<T>(read: (...args: unknown[]) => T) {
       return function (this: Database.Statement, ...args: unknown[]): T {
         const result = read.apply(this, args);
-        if (this.database.readonly && this.database.inTransaction) feedback();
+        if (this.database.readonly && /\baudit_violations\b/iu.test(this.source)) feedback();
         return result;
       };
     }
@@ -477,7 +477,9 @@ describe("Rerail API over HTTP", () => {
     const readOne = vi.spyOn(statement, "get").mockImplementation(get);
     const readMany = vi.spyOn(statement, "all").mockImplementation(all);
     try {
-      expect(await getJson(`${url}&outcome=steered`)).toMatchObject({
+      const first = await getJson(`${url}&outcome=steered`);
+      expect(written).toBe(true);
+      expect(first).toMatchObject({
         total: 1, nextCursor: null,
         violations: [{ id: flagged.id, logged: false, delivered: true, declinedReasons: [] }],
       });
@@ -485,8 +487,6 @@ describe("Rerail API over HTTP", () => {
       readMany.mockRestore();
       readOne.mockRestore();
     }
-    // An implementation that reads the answer in one call need not use either statement method.
-    feedback();
     expect(await getJson(`${url}&outcome=declined`)).toMatchObject({
       total: 1, violations: [{ id: flagged.id, declinedReasons: ["Already handled"] }],
     });
