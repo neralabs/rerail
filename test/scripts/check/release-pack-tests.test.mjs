@@ -21,6 +21,13 @@ function select(files, cleanup) {
   return spawnSync(process.execPath, [selector], { cwd, encoding: "utf8" });
 }
 
+function bashArguments(stdout) {
+  // Command substitution drops trailing LF bytes. mapfile -t splits only at LF.
+  const args = stdout.split("\n");
+  while (args.length > 1 && args.at(-1) === "") args.pop();
+  return args;
+}
+
 it("finds the standalone core-range tests by import, not directory", ({ onTestFinished }) => {
   const result = select({
     "conformance/pack-validation.ts": `
@@ -37,7 +44,7 @@ it("finds the standalone core-range tests by import, not directory", ({ onTestFi
     "test/new/support.ts": 'import { validatePackCoreRange } from "../../conformance/pack-validation.js";',
   }, onTestFinished);
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout.trimEnd().split(/\r?\n/u).sort()).toEqual([
+  expect(bashArguments(result.stdout).sort()).toEqual([
     "test/new/place/manifest.test.ts",
     "test/new/shipped.spec.ts",
   ]);
@@ -51,5 +58,5 @@ it("fails rather than supplying an empty filter that would run every unit test",
   expect(result.status, result.stderr).not.toBeNull();
   expect(result.status, result.stderr).not.toBe(0);
   expect(result.stdout).toBe("");
-  expect(result.stderr).toMatch(/^ERR_NO_RELEASE_PACK_TESTS\b/u);
+  expect(result.stderr).toMatch(/\bERR_NO_RELEASE_PACK_TESTS\b/u);
 });

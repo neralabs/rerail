@@ -1,8 +1,8 @@
-import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, globSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
 import { validatePackCoreRange } from "../../../../conformance/pack-validation.js";
-import { fixturesPath } from "../../../support/oracles.js";
+import { fixturesPath, repositoryPath } from "../../../support/oracles.js";
 import { PACKS, packs, TIMEOUT } from "../../support/pack-suite.js";
 
 // Use the ordinary catalog tests' planned-language setup for the exemplar pack.
@@ -18,6 +18,13 @@ const fixturePacks = readdirSync(fixtures, { withFileTypes: true })
   .map(entry => entry.name)
   .filter(id => existsSync(join(fixtures, id, "pack.json")) || existsSync(join(fixtures, id, "package.json")))
   .sort();
+
+it("checks every real pack in the checkout", () => {
+  const root = repositoryPath("packs");
+  expect(resolve(PACKS)).toBe(root);
+  expect(packs).not.toHaveLength(0);
+  expect([...packs].sort()).toEqual(globSync("*/pack.json", { cwd: root }).map(dirname).sort());
+});
 
 it.each(packs)("pack %s supports the core versions it advertises", { timeout: TIMEOUT }, id => {
   expect(validatePackCoreRange(join(PACKS, id))).toEqual([]);
