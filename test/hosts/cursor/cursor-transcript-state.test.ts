@@ -2,6 +2,7 @@
 // does not parse costs the session a second read of its transcript, never a hook, and is named once without its text.
 // node:fs/promises is spied on so the test can make the rename fail.
 import { createHash } from "node:crypto";
+import * as observedFs from "node:fs";
 import {
   close, closeSync, constants, fdatasync, fdatasyncSync, fstatSync, fsync, fsyncSync, open as openCallback, openSync,
   readdirSync, readFileSync, rename as renameCallback, renameSync, statSync, type BigIntStats, type Mode, type OpenMode, type PathLike,
@@ -27,12 +28,12 @@ function isAt(path: string, id: string): boolean {
 }
 
 /** The id of the file open as `fd` and the bytes it holds now, read at its path in `folder`, without assuming its name. */
-function fileSnapshot(fd: number, folder: string): readonly [id: string, text: string] | undefined {
+function fileSnapshot(fd: number, folder: string): readonly [id: string, bytes: Buffer] | undefined {
   const stats = fstatSync(fd, { bigint: true });
   if (!stats.isFile()) return undefined;
   const id = fileId(stats);
   const path = readdirSync(folder).map(name => join(folder, name)).find(each => isAt(each, id));
-  return path === undefined ? undefined : [id, readFileSync(path, "utf8")];
+  return path === undefined ? undefined : [id, readFileSync(path)];
 }
 
 /** Takes the bytes a snapshot read as on the disk, unless its file is at the published path by then. */
@@ -80,8 +81,11 @@ function writesThrough(flags: unknown): boolean {
 }
 
 type OpenDone = (error: NodeJS.ErrnoException | null, fd: number) => void;
+type FinishWrite = (success: boolean) => void;
+type BeginWrite = (fd: unknown) => FinishWrite | undefined;
+type WriteState = { pending: number; failed: boolean };
 
-function watchCallbackOpens(realOpen: typeof openCallback, through: Set<number>): void {
+function watchCallbackOpens(realOpen: typeof openCallback, openedThrough: (fd: number) => void): void {
   vi.mocked(openCallback).mockImplementation((...args:
     | [PathLike, OpenDone]
     | [PathLike, OpenMode | undefined, OpenDone]
@@ -91,7 +95,7 @@ function watchCallbackOpens(realOpen: typeof openCallback, through: Set<number>)
     const [path, flags] = args;
     const done = args.length === 3 ? args[2] : args[3];
     const opened: OpenDone = (error, fd) => {
-      if (error === null && writesThrough(flags)) through.add(fd);
+      if (error === null && writesThrough(flags)) openedThrough(fd);
       done(error, fd);
     };
     if (args.length === 3) realOpen(path, flags, opened);
@@ -99,47 +103,118 @@ function watchCallbackOpens(realOpen: typeof openCallback, through: Set<number>)
   });
 }
 
-/** Credit a write-through descriptor's bytes when it closes. Its completed writes are already on disk. */
+function watchHandleWrites(handle: FileHandle, beginWrite: BeginWrite): void {
+  for (const name of ["write", "writev", "writeFile", "appendFile"] as const) {
+    // Keep Node's overloads. All of them return a promise that settles after the write.
+    const real = handle[name];
+    vi.spyOn(handle, name).mockImplementation(new Proxy(real, {
+      async apply(target, receiver, args: unknown[]) {
+        const finish = beginWrite(handle.fd);
+        let success = false;
+        try {
+          const result: unknown = await Reflect.apply(target, receiver, args);
+          success = true;
+          return result;
+        } finally {
+          finish?.(success);
+        }
+      },
+    }));
+  }
+}
+
+const CALLBACK_WRITES = ["write", "writev", "writeFile", "appendFile"] as const;
+const SYNC_WRITES = ["writeSync", "writevSync", "writeFileSync", "appendFileSync"] as const;
+
+function watchDescriptorWrites(fs: typeof observedFs, beginWrite: BeginWrite): void {
+  for (const name of CALLBACK_WRITES) {
+    vi.spyOn(observedFs, name).mockImplementation(new Proxy(fs[name], {
+      apply(target, receiver, args: unknown[]) {
+        const done = args.at(-1);
+        if (typeof done !== "function") return Reflect.apply(target, receiver, args);
+        const finish = beginWrite(args[0]);
+        if (!finish) return Reflect.apply(target, receiver, args);
+        const completed = (error: unknown, ...values: unknown[]): void => {
+          finish(error == null);
+          Reflect.apply(done, undefined, [error, ...values]);
+        };
+        try {
+          return Reflect.apply(target, receiver, [...args.slice(0, -1), completed]);
+        } catch (error) {
+          finish(false);
+          throw error;
+        }
+      },
+    }));
+  }
+  for (const name of SYNC_WRITES) {
+    vi.spyOn(observedFs, name).mockImplementation(new Proxy(fs[name], {
+      apply(target, receiver, args: unknown[]) {
+        const finish = beginWrite(args[0]);
+        let success = false;
+        try {
+          const result: unknown = Reflect.apply(target, receiver, args);
+          success = true;
+          return result;
+        } finally {
+          finish?.(success);
+        }
+      },
+    }));
+  }
+}
+
+function observeWrites(through: Map<number, WriteState>, folder: string, credit: Credit): BeginWrite {
+  return fd => {
+    if (typeof fd !== "number") return undefined;
+    const state = through.get(fd);
+    if (state === undefined) return undefined;
+    state.pending += 1;
+    return success => {
+      state.pending -= 1;
+      if (!success) state.failed = true;
+      // A snapshot might include bytes from another write that has not completed or that failed.
+      if (state.pending === 0 && !state.failed && through.get(fd) === state) credit(fileSnapshot(fd, folder));
+    };
+  };
+}
+
+/** A write-through descriptor's completed writes are durable even if the descriptor is still open. */
 function watchWriteThroughOpens(
   folder: string,
   credit: Credit,
-  actual: { fs: typeof import("node:fs"); promises: typeof import("node:fs/promises") },
+  actual: { fs: typeof observedFs; promises: typeof import("node:fs/promises") },
 ): void {
-  const through = new Set<number>();
-  watchCallbackOpens(actual.fs.open, through);
-  const closing = (fd: number): (() => void) => {
-    const snapshot = through.delete(fd) ? fileSnapshot(fd, folder) : undefined;
-    return () => credit(snapshot);
-  };
+  const through = new Map<number, WriteState>();
+  const openedThrough = (fd: number): void => { through.set(fd, { pending: 0, failed: false }); };
+  const beginWrite = observeWrites(through, folder, credit);
+  watchCallbackOpens(actual.fs.open, openedThrough);
+  watchDescriptorWrites(actual.fs, beginWrite);
   vi.mocked(open).mockImplementation(async (path, flags, mode) => {
     const handle = await actual.promises.open(path, flags, mode);
-    if (!writesThrough(flags)) return handle;
-    through.add(handle.fd);
-    // A FileHandle's close is a field of each handle, not a method of its prototype.
-    const realClose = handle.close;
-    vi.spyOn(handle, "close").mockImplementation(async () => {
-      const closed = closing(handle.fd);
-      await realClose();
-      closed();
-    });
+    if (writesThrough(flags)) {
+      openedThrough(handle.fd);
+      watchHandleWrites(handle, beginWrite);
+      const realClose = handle.close;
+      vi.spyOn(handle, "close").mockImplementation(() => {
+        through.delete(handle.fd);
+        return realClose();
+      });
+    }
     return handle;
   });
   vi.mocked(openSync).mockImplementation((path, flags, mode) => {
     const fd = actual.fs.openSync(path, flags, mode);
-    if (writesThrough(flags)) through.add(fd);
+    if (writesThrough(flags)) openedThrough(fd);
     return fd;
   });
   vi.mocked(closeSync).mockImplementation(fd => {
-    const closed = closing(fd);
+    through.delete(fd);
     actual.fs.closeSync(fd);
-    closed();
   });
   vi.mocked(close).mockImplementation((fd, done) => {
-    const closed = closing(fd);
-    actual.fs.close(fd, error => {
-      if (!error) closed();
-      done?.(error);
-    });
+    through.delete(fd);
+    actual.fs.close(fd, done);
   });
 }
 
@@ -147,7 +222,7 @@ function watchWriteThroughOpens(
 function watchMarkRenames(
   actual: { fs: typeof import("node:fs"); promises: typeof import("node:fs/promises") },
   published: string,
-  durable: Map<string, string>,
+  durable: Map<string, Buffer>,
 ): void {
   const beforeRename = (from: PathLike, to: PathLike): (() => void) | undefined => {
     if (to !== published) return undefined;
@@ -180,10 +255,10 @@ function watchMarkRenames(
 }
 
 /** The bytes a sync or write-through open put on disk before the file was published, by file id. */
-async function watchDurableBytes(probe: string, folder: string, published: string): Promise<ReadonlyMap<string, string>> {
+async function watchDurableBytes(probe: string, folder: string, published: string): Promise<ReadonlyMap<string, Buffer>> {
   const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
   const promises = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-  const durable = new Map<string, string>();
+  const durable = new Map<string, Buffer>();
   const credit: Credit = snapshot => {
     if (snapshot !== undefined && !isAt(published, snapshot[0])) durable.set(snapshot[0], snapshot[1]);
   };
@@ -202,6 +277,7 @@ const roots: string[] = [];
 afterEach(async () => {
   for (const mocked of [rename, renameCallback, renameSync, open]) vi.mocked(mocked).mockReset();
   for (const mocked of [fsync, fsyncSync, fdatasync, fdatasyncSync, openCallback, openSync, close, closeSync]) vi.mocked(mocked).mockReset();
+  for (const name of [...CALLBACK_WRITES, ...SYNC_WRITES]) vi.mocked(observedFs[name]).mockReset();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map(root => removeFolder(root)));
@@ -216,10 +292,9 @@ describe("Cursor's transcript state", () => {
     const mark = join(folder, `${createHash("sha256").update(session.sessionId).digest("hex")}.json.transcript`);
     const durable = await watchDurableBytes(join(storageRoot, "probe"), folder, mark);
     await ingestCursorTranscript({ hook_event_name: "beforeSubmitPrompt" }, session, { async ingest() { return []; } }, storageRoot);
-    // Whatever call put the file there, the mark's path holds bytes that were on the disk before the file was there.
-    const installed = await readFile(mark, "utf8");
-    expect(durable.get(fileId(statSync(mark, { bigint: true }))), "bytes on the disk before publishing the transcript mark").toBe(installed);
-    expect(JSON.parse(installed)).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: true });
+    const installed = await readFile(mark);
+    expect(durable.get(fileId(statSync(mark, { bigint: true }))), "bytes on the disk before publishing the transcript mark").toEqual(installed);
+    expect(JSON.parse(installed.toString("utf8"))).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: true });
   });
 
   it("leaves no temporary file behind a rename that failed", async () => {
