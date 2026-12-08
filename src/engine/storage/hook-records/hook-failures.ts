@@ -1,12 +1,12 @@
 import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { renameWithRetrySync } from "../engine/file-replace.js";
-import { LOCKS_DIR } from "../engine/native/file-lock.js";
-import { loadNativeBinding, type NativeExclusiveFileLock } from "../engine/native/native.js";
-import { PACKAGE_ROOT } from "../engine/package-root.js";
-import { defaultRerailHome } from "../engine/storage/rerail-home.js";
-import { makeRerailHome } from "../engine/storage/private-files.js";
-import { UNTAKEN_EVENTS_DIR, untakenWaiting, type UntakenPass } from "../engine/storage/untaken-events.js";
+import { renameWithRetrySync } from "../../file-replace.js";
+import { LOCKS_DIR } from "../../native/file-lock.js";
+import { loadNativeBinding, type NativeExclusiveFileLock } from "../../native/native.js";
+import { PACKAGE_ROOT } from "../../package-root.js";
+import { defaultRerailHome } from "../rerail-home.js";
+import { makeRerailHome } from "../private-files.js";
+import { UNTAKEN_EVENTS_DIR, untakenWaiting, type UntakenPass } from "./untaken-events.js";
 
 /**
  * In the Rerail home: one JSON line per hook event Rerail could not record, so `rerail status` can say that hooks run
@@ -41,6 +41,11 @@ export interface HookFailure {
   /** The Rerail version that ran the hook. */
   rerail: string;
   reason: string;
+  /**
+   * The session the event was of, as its coding agent names it; absent where the caller could not tell, and in lines
+   * Rerail 0.2.4 and earlier wrote. The session's status line counts its own (`sessionHookFailures`).
+   */
+  session?: string;
 }
 
 function rerailVersion(): string {
@@ -89,7 +94,7 @@ export function thrownReason(error: unknown): string {
  * be moved aside and has reached `CAP_FAILURE_BYTES` keeps what it holds, and the failure is not written.
  */
 export function recordHookFailure(
-  failure: Pick<HookFailure, "host" | "event" | "reason">,
+  failure: Pick<HookFailure, "host" | "event" | "reason" | "session">,
   context: HookFailureContext = {},
 ): void {
   const env = context.env ?? process.env;
@@ -230,9 +235,9 @@ export function hookFailureLines({ failures, keptSince }: Pick<HookFailureLog, "
 }
 
 /**
- * What `rerail status` says of the events hooks left while the daemon did not read, over the log's period: how many,
- * from and to when they came, that the daemon checked them late and its findings went with its next answers, and how
- * many it could not check. Nothing when it checked none late.
+ * What `rerail status` says of the events hooks left while the daemon did not read or did not run, over the log's
+ * period: how many, from and to when they came, that the daemon checked them late and its findings went with its next
+ * answers, and how many it could not check. Nothing when it checked none late.
  */
 export function lateCheckLines({ lateChecks, keptSince }: Pick<HookFailureLog, "lateChecks" | "keptSince">): string[] {
   if (lateChecks.length === 0) return [];
@@ -241,7 +246,7 @@ export function lateCheckLines({ lateChecks, keptSince }: Pick<HookFailureLog, "
   const failed = passes.reduce((sum, pass) => sum + pass.failed, 0);
   const span = `from ${iso(Math.min(...passes.map(pass => pass.from)))} to ${iso(Math.max(...passes.map(pass => pass.to)))}`;
   const lost = failed === 0 ? "" : `; ${plural(failed, "event", "events")} of them could not be checked and ${failed === 1 ? "was" : "were"} lost`;
-  return [`Hooks: ${plural(events, "hook event", "hook events")} came ${span} while the Rerail daemon was not reading, ${periodOf(keptSince)}; it checked them late, once it read again, and what it found went to the agent with its next answers${lost}.`];
+  return [`Hooks: ${plural(events, "hook event", "hook events")} came ${span} while the Rerail daemon was not reading or not running, ${periodOf(keptSince)}; it checked them late, once it read again, and what it found went to the agent with its next answers${lost}.`];
 }
 
 /**
@@ -280,6 +285,16 @@ export function readHookFailures(home: string, since: number): HookFailureLog {
   return { failures: linesSince(parts, part => part.failures, from), keptSince, lateChecks: linesSince(parts, part => part.lateChecks, from) };
 }
 
+/**
+ * How many events of the session `session` (`HookFailure.session`) its hooks could not record from `since` (epoch ms)
+ * on, in the live log and the part moved aside: what its status line shows until its next recorded event. Read for each
+ * session's line, so a part read before is not parsed again while its file is unchanged (`readPart`).
+ */
+export function sessionHookFailures(home: string, session: string, since: number): number {
+  const { live, movedAside } = readLogParts(home);
+  return linesSince([movedAside, live], part => part.failures, since).filter(failure => failure.session === session).length;
+}
+
 /** The live log and the part moved aside to `.1`, each undefined when it is missing or cannot be read. */
 function readLogParts(home: string): { live: LogPart | undefined; movedAside: LogPart | undefined } {
   const livePath = join(home, HOOK_FAILURES_FILE);
@@ -312,7 +327,13 @@ interface LogPart {
   startedAt: number | undefined;
 }
 
-/** The part of the log at `path`; undefined when it is missing or cannot be read. */
+/** By path, the part last read there, with the file's identity, size and change time it was read at. */
+const readParts = new Map<string, { stamp: string; part: LogPart }>();
+
+/**
+ * The part of the log at `path`; undefined when it is missing or cannot be read. A file with the identity, size and
+ * change time it had at the last read here gives that read's part, parsed once.
+ */
 function readPart(path: string): LogPart | undefined {
   let descriptor: number;
   try {
@@ -321,10 +342,14 @@ function readPart(path: string): LogPart | undefined {
     return undefined;
   }
   let id: string | undefined;
+  let stamp: string;
   let text: string;
   try {
-    const { dev, ino } = fstatSync(descriptor, { bigint: true });
+    const { dev, ino, size, mtimeNs } = fstatSync(descriptor, { bigint: true });
     id = ino === 0n ? undefined : `${dev}:${ino}`;
+    stamp = `${id}:${size}:${mtimeNs}`;
+    const read = readParts.get(path);
+    if (read?.stamp === stamp) return read.part;
     text = readFileSync(descriptor, "utf8");
   } catch {
     return undefined;
@@ -333,6 +358,7 @@ function readPart(path: string): LogPart | undefined {
   }
   const part: LogPart = { id, failures: [], lateChecks: [], startedAt: undefined };
   for (const line of text.split("\n")) addLine(part, parseLine(line));
+  readParts.set(path, { stamp, part });
   return part;
 }
 
@@ -378,7 +404,8 @@ function lateCheckOf(at: unknown, pass: unknown): LateCheck | null {
 /** The failure a parsed line holds, with the optional fields it lacks or holds as other than text filled in; null when it holds none. */
 function failureOf(value: Partial<Record<keyof HookFailure, unknown>>): HookFailure | null {
   if (typeof value.at !== "number" || typeof value.event !== "string" || typeof value.reason !== "string") return null;
-  return { at: value.at, host: textOr(value.host, "unknown"), event: value.event, agent: textOr(value.agent, null), rerail: textOr(value.rerail, "unknown"), reason: value.reason };
+  const failure = { at: value.at, host: textOr(value.host, "unknown"), event: value.event, agent: textOr(value.agent, null), rerail: textOr(value.rerail, "unknown"), reason: value.reason };
+  return typeof value.session === "string" ? { ...failure, session: value.session } : failure;
 }
 
 /** `value` when it is text, else `otherwise`. */

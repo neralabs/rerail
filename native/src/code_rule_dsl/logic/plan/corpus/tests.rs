@@ -2567,6 +2567,41 @@ mixed(n, q) :- kind(n, "identifier"), text(n, x), docof(n, d), mixed_tgt(d, s, t
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Decision 0786: a path a derived relation carries from its own document (`governed(d, f) :- doc(d, f, _), …`, as
+/// `tsx/modules.rerail`'s `by_file` reads `package_for(f, dir)`) keys a setting read by it as the file's own. Read as
+/// any file's, every file's `package_for` rows keyed the entry, and a file added anywhere (one more row) missed every
+/// TypeScript file's entries: 0 of 1,595 from the memo, a check as long as the first run. A column one rule fills from
+/// another path is no own path.
+#[test]
+fn a_path_carried_from_its_own_document_keys_its_settings_as_its_own() {
+    use crate::code_rule_dsl::logic::plan::corpus::memo::{SettingsScope, settings_scopes};
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("settings-carried-path");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rule = dir.join("program.rerail");
+    std::fs::write(&rule, r#"
+.decl governed(d: number, f: symbol)
+governed(d, f) :- doc(d, f, _), suffix(".ts", f).
+.decl by_file(d: number, t: symbol)
+by_file(d, t) :- governed(d, f), package_for(f, dir), package_field(dir, "type", t).
+by_file(d, "module") :- governed(d, f), !package_for(f, _).
+.decl typed(n: node, t: symbol)
+typed(n, t) :- kind(n, "program"), docof(n, d), by_file(d, t).
+.output typed
+.decl elsewhere(d: number, f: symbol)
+elsewhere(d, f) :- doc(d, f, _).
+elsewhere(d, f) :- kind(n, "string"), text(n, f), docof(n, d).
+.decl other(n: node, t: symbol)
+other(n, t) :- kind(n, "program"), docof(n, d), elsewhere(d, f), package_for(f, dir), package_field(dir, "type", t).
+.output other
+"#).unwrap();
+    let v = crate::code_rule_dsl::logic::program_image::Builder::of_program(&crate::code_rule_dsl::logic::rr::parse_file(&rule).unwrap()).unwrap().finish().unwrap().0;
+    let placed = crate::code_rule_dsl::logic::plan::body::Placed::whole(v);
+    let scopes = settings_scopes(&placed, &["typed", "other"].map(str::to_owned).into_iter().collect());
+    assert_eq!(scopes.get("typed"), Some(&SettingsScope::OwnFile), "{scopes:?}");
+    assert_eq!(scopes.get("other"), Some(&SettingsScope::Of(["package_field", "package_for"].map(str::to_owned).into_iter().collect())), "{scopes:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 /// Decision 0710: Python's module privacy (D1xx's `doc_public`, Ruff's `is_private_module`) walks the package's folders
 /// over `file`, a setting, at the file's own path: no engine table. A segment starting with `_` and no dunder makes a
@@ -2896,4 +2931,50 @@ found(l) :- in_ann_tree(c), kind(c, "call"), guest_file(c), line(c, l).
     assert_eq!(native, lines(&["1", "2", "3", "5"]), "every call in a type string, by the reach's whole closure");
     assert_eq!(native, rows);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Decision 0789: a worktree added inside the checkout (`git worktree add .claude/worktrees/…`, as Claude Code adds a
+/// subagent's) leaves the `file` rows a rule reads as they were, so a session's next run reads every file from the
+/// memo, with the same findings.
+#[test]
+fn a_worktree_added_inside_the_checkout_leaves_a_sessions_memo_whole() {
+    let base = crate::code_rule_dsl::fixtures::temp().with_extension("nested-worktree");
+    let _ = std::fs::remove_dir_all(&base);
+    let (src, out) = (base.join("src"), base.join("out"));
+    std::fs::create_dir_all(&src).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").arg("-C").arg(&src).args(args).output().unwrap().status.success(), "git {args:?}");
+    git(&["init", "-q"]);
+    std::fs::write(src.join("marker.txt"), "").unwrap();
+    for i in 0..3 {
+        std::fs::write(src.join(format!("m{i}.py")), format!("shout({i})\n")).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    let rule = base.join("shout.rerail");
+    std::fs::write(
+        &rule,
+        r#".policy "nested-worktree-shout" revision 1
+.description "Calls of shout() in a checkout with a marker file."
+.language python
+.mode steer
+.scope include "**/*.py"
+
+.violation Shout(at: node) "shout() is called here"
+Shout(c) :- kind(c, "call"), field(c, "function", f), text(f, "shout"), file("marker.txt").
+"#,
+    )
+    .unwrap();
+    let program = crate::code_rule_dsl::tools::flatten(&rule).unwrap();
+    let run = || super::run(&program, &src, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let findings = || crate::code_rule_dsl::logic::plan::output::shown(&out, "violation").unwrap();
+    let session = super::session::start(&base.join("session")).unwrap();
+    run();
+    let expected = findings();
+    assert_eq!(expected.len(), 3);
+    assert_eq!(run().memo.0, 3, "an unchanged checkout is read from the memo");
+    git(&["worktree", "add", "-q", ".claude/worktrees/agent-1"]);
+    assert!(src.join(".claude/worktrees/agent-1/m0.py").is_file());
+    assert_eq!((run().memo.0, findings()), (3, expected), "the worktree's files are its own checkout's");
+    drop(session);
+    let _ = std::fs::remove_dir_all(&base);
 }

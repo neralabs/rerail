@@ -8,7 +8,7 @@
  * start of the stand-in that is there runs this machine's Git in its place.
  */
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { accessSync, constants } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -34,8 +34,17 @@ describe("the Git a process keeps, gone under it", () => {
   let earlier = "";
   let machineGit = "";
 
-  /** The program a start names, or this machine's Git in place of a stand-in that is there. */
-  const program = (named: string): string => (named.startsWith(root) && existsSync(named) ? machineGit : named);
+  /** The program a start names, or this machine's Git in place of a stand-in that is there and may be run. */
+  const program = (named: string): string => (named.startsWith(root) && runnable(named) ? machineGit : named);
+
+  function runnable(path: string): boolean {
+    try {
+      accessSync(path, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   async function placeStandIn(folder: string): Promise<string> {
     const standIn = join(folder, GIT);
@@ -169,6 +178,21 @@ describe("the Git a process keeps, gone under it", () => {
     started(spawn);
     await expect(gitHead(repository)).resolves.toBe(head);
     expect(started(spawn)).toEqual([now]);
+  });
+
+  // A Git stand-in a session put first on PATH can lose its execute bit: the start of the Git a daemon kept then fails
+  // with EACCES, not ENOENT, and the daemon looks for Git again as for one that is gone.
+  it("runs a Git call once more with the Git a look finds when the Git kept may no longer be run", async ({ skip }) => {
+    if (process.platform === "win32") skip("Windows has no execute bit");
+    const kept = gitExecutable();
+    const at = folders.findIndex(folder => kept === join(folder, GIT));
+    await chmod(kept, 0o644);
+    const now = await placeStandIn(folders[(at + 1) % folders.length]!);
+    started(spawnSync);
+    const result = runGit(repository, ["rev-parse", "HEAD"]);
+    expect([result.status, result.stdout.trim(), started(spawnSync)]).toEqual([0, head, [kept, now]]);
+    expect(gitExecutable()).toBe(now);
+    await rm(kept);
   });
 
   it("fails a blocking Git call as its start did when its time limit leaves the look no time, and the next call finds Git", async () => {
