@@ -52,6 +52,34 @@ test.describe("History by session", () => {
     await expect(content.getByRole("button", { name: new RegExp(title.replace(".", ""), "u") }).first()).toBeVisible();
   });
 
+  test("a violation does not say its rule was removed before the rule list answers", async ({ page, rerail }) => {
+    const { manifest } = await rerail.scenario("mature");
+    const open = manifest.sessionIds.at(-1);
+    if (open === undefined) throw new Error("Expected an open seeded session");
+    const requested = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    await page.route(url => url.pathname === "/api/repository/rules", async route => {
+      requested.resolve();
+      await reply.promise;
+      await route.continue();
+    });
+    const sessions = page.waitForResponse(r => new URL(r.url()).pathname === "/api/sessions");
+    const ruleId = "typescript-eslint-no-non-null-assertion";
+    const card = page.locator("#content .corr").filter({ has: page.getByText(ruleId, { exact: true }) }).first();
+    try {
+      await page.goto(await rerail.dashboard("mature", { hash: "sessions" }));
+      await requested.promise;
+      await (await sessions).finished();
+      await page.getByRole("button", { name: "Hide menu" }).click();
+      await rowOf(page, open).click();
+      await expect(card).toBeVisible();
+      await expect(card.getByText(/no longer in this repository/u)).toBeHidden();
+    } finally {
+      reply.resolve();
+    }
+    await expect(card.getByRole("button", { name: /non-null/u })).toBeEnabled();
+  });
+
   test("a session outside the first page has no zero count while its violations are unread", async ({ page, rerail }) => {
     const { manifest } = await rerail.scenario("mature");
     const id = manifest.sessionIds[0];
