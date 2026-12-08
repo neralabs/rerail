@@ -6,8 +6,10 @@ import { expect, it } from "vitest";
 import { parse } from "yaml";
 import { removeFolderSync } from "../../support/platform/remove-folder.ts";
 
-const selector = new URL("../../../scripts/check/ci/release-pack-tests.mjs", import.meta.url);
+const selectorPath = "scripts/check/ci/release-pack-tests.mjs";
+const selector = new URL(`../../../${selectorPath}`, import.meta.url);
 const workflow = new URL("../../../.github/workflows/ci.yml", import.meta.url);
+const recordedArgs = "test-arguments";
 
 function checkout(files, cleanup) {
   const cwd = mkdtempSync(join(tmpdir(), "release-pack-tests-"));
@@ -31,19 +33,28 @@ function releaseShell(cwd) {
 
 function runReleaseTests(cwd) {
   const { jobs } = parse(readFileSync(workflow, "utf8"));
-  const step = jobs["release-pack-validation"].steps.find(({ name }) => name === "Pack core-range tests");
+  const step = jobs["release-pack-validation"].steps.find(({ run }) => run?.includes(selectorPath));
+  expect(step, "Release must run the pack test selector").toBeDefined();
 
   // Load the checkout's real selector, including its dependencies, with the fixture repository as its cwd.
-  const script = join(cwd, "scripts/check/ci/release-pack-tests.mjs");
+  const script = join(cwd, selectorPath);
   mkdirSync(dirname(script), { recursive: true });
   writeFileSync(script, `import ${JSON.stringify(selector.href)};\n`);
-  const bin = join(cwd, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "npm"), `#!/bin/bash\nprintf '%s\\0' "$@" >> npm-arguments\n`, { mode: 0o755 });
+  // Let npm parse the command and record only the arguments it forwards to the test script.
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ private: true, scripts: { test: "node record-args.cjs" } }));
+  writeFileSync(join(cwd, "record-args.cjs"), `
+    const { appendFileSync } = require("node:fs");
+    appendFileSync(${JSON.stringify(recordedArgs)}, process.argv.slice(2).map(file => file + "\\0").join(""));
+  `);
 
   return spawnSync(releaseShell(cwd), ["--noprofile", "--norc", "-e", "-o", "pipefail", "-s"], {
     cwd, encoding: "utf8", input: step.run,
-    env: { ...process.env, PATH: [bin, dirname(process.execPath), process.env.PATH].join(delimiter) },
+    env: {
+      ...process.env,
+      PATH: [dirname(process.execPath), process.env.PATH].join(delimiter),
+      npm_config_cache: join(cwd, ".npm"),
+      npm_config_offline: "true",
+    },
   });
 }
 
@@ -64,8 +75,7 @@ it("passes every standalone core-range test selected by import to npm", ({ onTes
   }, onTestFinished);
   const result = runReleaseTests(cwd);
   expect(result.status, result.error?.message ?? result.stderr).toBe(0);
-  const [command, separator, ...files] = readFileSync(join(cwd, "npm-arguments"), "utf8").split("\0").slice(0, -1);
-  expect([command, separator]).toEqual(["test", "--"]);
+  const files = readFileSync(join(cwd, recordedArgs), "utf8").split("\0").slice(0, -1);
   expect(files.sort()).toEqual(["test/new/place/pack manifest.test.ts", "test/new/shipped.spec.ts"]);
 });
 
@@ -75,7 +85,7 @@ it("fails rather than supplying an empty filter that would run every unit test",
     "test/version.test.mjs": 'import { nextCoreVersion } from "../scripts/release/core.mjs";',
   }, onTestFinished);
   const result = runReleaseTests(cwd);
-  expect(existsSync(join(cwd, "npm-arguments"))).toBe(false);
+  expect(existsSync(join(cwd, recordedArgs))).toBe(false);
   expect(result.status, result.error?.message ?? result.stderr).not.toBeNull();
   expect(result.status, result.stderr).not.toBe(0);
   expect(result.stderr).toMatch(/\bERR_NO_RELEASE_PACK_TESTS\b/u);
