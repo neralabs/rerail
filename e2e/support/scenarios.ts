@@ -532,6 +532,8 @@ interface SharedViolation {
   readonly path: string;
   /** How many checks find it; one when absent. */
   readonly checks?: number;
+  /** How long after each check the next one runs; five minutes when absent. */
+  readonly checkEvery?: number;
   /** A steered session that declines the first check's steer, with its reason; none when absent. */
   readonly declined?: { readonly index: number; readonly reason: string };
 }
@@ -541,7 +543,7 @@ function sharedViolationSteps(context: HistoryContext, plans: readonly SessionPl
     const claimants = planned.claimants.map(index => plans.find(plan => plan.index === index)!);
     const at = Math.max(...claimants.map(plan => plan.startedAt)) + 10 * MINUTE;
     return { at, run: () => {
-      for (let check = 0; check < (planned.checks ?? 1); check += 1) recordSharedViolation(context, claimants, planned, at + check * 5 * MINUTE, check);
+      for (let check = 0; check < (planned.checks ?? 1); check += 1) recordSharedViolation(context, claimants, planned, at + check * (planned.checkEvery ?? 5 * MINUTE), check);
     } };
   });
 }
@@ -803,17 +805,17 @@ function plansFor(scenario: ScenarioName, catalog: () => RuleCatalog, now: numbe
         { checkout: DOCS_SITE, recordedAt: dayAt(2, 16), changes: [], ...noSessions },
       ];
     case "shared-violation":
-      // Two sessions with one violation each of their own, and one found in a change both made by two checks, steered to
-      // the newer only, which declined the first steer.
+      // Two sessions with one violation each of their own, and one found in a change both made by two checks a day apart,
+      // steered to the newer only, which declined the first steer.
       return [{
         checkout: STOREFRONT,
         recordedAt: dayAt(1, 9),
         changes: [{ at: dayAt(1, 9), apply: setUpAndStart(["typescript", "javascript"]) }],
-        sessions: sessionPlans(dayAt, "session", [0, 0], [9, 9.5], false),
+        sessions: sessionPlans(dayAt, "session", [1, 1], [9, 9.5], false),
         schedules: [{ ruleId: "typescript-eslint-no-unused-expressions", count: () => 1 }],
         sharedViolations: [{
           claimants: [0, 1], steered: [1], ruleId: "typescript-eslint-no-unused-expressions", path: "src/cart/shared.ts",
-          checks: 2, declined: { index: 1, reason: "The expression is a deliberate side effect." },
+          checks: 2, checkEvery: DAY, declined: { index: 1, reason: "The expression is a deliberate side effect." },
         }],
       }];
     case "merge-assist":

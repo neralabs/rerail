@@ -1511,11 +1511,6 @@ export class SqliteSessionReader {
   }
 
   /**
-   * Steers per rule: steers in range, counted against each rule the delivery
-   * named: the strings of its `ruleIds` list. A delivery that named no rule contributes to nothing, nor does one whose
-   * text is no JSON, which is named once (`readPastDamage`).
-   */
-  /**
    * Steers that reached a coding agent at or after `since`, in the sessions of `repositoryIds` (`steerTotal`): the sum
    * of the sessions' status lines, and events, so they can outnumber the violations they were for.
    */
@@ -1527,6 +1522,11 @@ export class SqliteSessionReader {
     return database.get<{ steers: number }>(sql`SELECT ${steerTotal(inRange ?? sql`1 = 1`)} AS steers`)?.steers ?? 0;
   }
 
+  /**
+   * Steers per rule: steers in range, counted against each rule the delivery
+   * named: the strings of its `ruleIds` list. A delivery that named no rule contributes to nothing, nor does one whose
+   * text is no JSON, which is named once (`readPastDamage`).
+   */
   steersByRule(since: number, repositoryIds: readonly string[] | undefined = undefined): Map<string, number> {
     const database = this.#database.open();
     if (database === undefined) return new Map();

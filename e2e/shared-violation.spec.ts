@@ -52,6 +52,9 @@ test.describe("A violation two sessions share", () => {
     await expect(shared.locator(".hfound")).toHaveText("found 2 times");
     await expect(shared.locator(".hsteers .k")).toHaveText("Steered 2× · declined 1×");
     await expect(shared.locator(".hsteers li .hoc")).toHaveText(["Declined", "Steered"]);
+    // The row is filed under today, its newest finding's day: the steer of the day before says its day.
+    await expect(shared.locator(".hsteers li .when")).toHaveText([/^Yesterday \d\d:\d\d$/u, /^\d\d:\d\d$/u]);
+    await expect(shared.locator(".hsteers li .when").first()).toHaveAttribute("title", /Oct 21, 2026/u);
     await expect(shared.locator(".hsteers li .said")).toHaveText("The expression is a deliberate side effect.");
     // The steer list holds the reason, so it is not said twice.
     await expect(shared.locator(".hsaid")).toBeHidden();

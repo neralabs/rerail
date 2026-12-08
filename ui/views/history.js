@@ -28,6 +28,8 @@ export const needs = ["rules", "packs", "activity", "findings"];
 const MODE_OUTCOME = { log: "logged", steer: "steered", block: "steered" };
 /** A violation's time, 24-hour ("17:35"), as the design reads it. */
 const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+/** A steer's whole time, for its hover. */
+const STAMP = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", hourCycle: "h23" });
 const SVG_NS = "http://www.w3.org/2000/svg";
 /** Phosphor bold glyphs on a 256 grid: the list toggle's lines, the search glass and the picker's caret. */
 const LIST_PATH = "M228,128a12,12,0,0,1-12,12H40a12,12,0,0,1,0-24H216A12,12,0,0,1,228,128ZM40,76H216a12,12,0,0,0,0-24H40a12,12,0,0,0,0,24ZM216,180H40a12,12,0,0,0,0,24H216a12,12,0,0,0,0-24Z";
@@ -190,21 +192,26 @@ function updateOutcome(node, x) {
   setText(mark, label);
   setAttr(mark, "title", tip);
   const steers = x.steers ?? [], summary = steerSummary(steers);
-  updateSteers(node.querySelector(".hsteers"), summary, steers);
+  updateSteers(node.querySelector(".hsteers"), summary, steers, daysAgo(x.at));
   const said = node.querySelector(".hsaid"), says = outcome === "declined" && summary === "";
   setAttr(said, "hidden", !says);
   setText(said.lastChild, says ? x.declinedReasons.join("\n") : "");
 }
 
-/** A violation's steers, oldest first: "10:31 Steered", "10:33 Declined" and the agent's reasons under it. */
-function updateSteers(list, summary, steers) {
+/**
+ * A violation's steers, oldest first: "10:31 Steered", "10:33 Declined" and the agent's reasons under it. The row is
+ * filed under its own day (`day`, days ago), so a steer of another day says its day before its time ("Yesterday 10:31");
+ * each says its whole time on hover.
+ */
+function updateSteers(list, summary, steers, day) {
   setAttr(list, "hidden", summary === "");
   setText(list.firstChild, summary);
   const shown = summary === "" ? [] : steers;
-  setContent(list.lastChild, JSON.stringify(shown), () => shown.map(steer => {
-    const outcome = steerOutcome(steer);
+  setContent(list.lastChild, JSON.stringify([day, shown]), () => shown.map(steer => {
+    const outcome = steerOutcome(steer), steerDay = daysAgo(steer.at), time = CLOCK.format(steer.at);
     return h("li", { "data-outcome": outcome },
-      h("span.when.num", null, CLOCK.format(steer.at)), h("span.hoc", null, ROW_OUTCOME[outcome][0]),
+      h("span.when.num", { title: STAMP.format(steer.at) }, steerDay === day ? time : `${dayLabel(steerDay)} ${time}`),
+      h("span.hoc", null, ROW_OUTCOME[outcome][0]),
       outcome === "declined" ? h("span.said", null, steer.declinedReasons.join("\n")) : null);
   }));
 }
