@@ -15,6 +15,15 @@ name: Package
 # Each native build compiles through the Rust compile cache (.github/actions/rust-compile-cache): it starts from the
 # newest store release-cache.yml saved on main as an artifact for that target, and compiles cold without one. Nothing
 # here saves a store, and the Actions cache is not used.
+#
+# With `reuse-engines` (env-matrix.yml), the three targets ci.yml's build jobs build (`ci_engine`) first look for the
+# engine a ci.yml run on main (or on the dispatching branch) built from the same inputs (.github/actions/engine-artifact):
+# the same command (scripts/build/release-engine.mjs <target>) on the same runner image, with the same pinned toolchain,
+# cargo configuration, napi CLI and cross toolchain, all of which the inputs' hash covers. Only how compiles are reused
+# differs (sccache here, main's restored cargo target there), and neither changes what rustc writes. On a hit the job
+# downloads that engine, builds the tray program and runs every check and smoke below on it; on a miss it builds as
+# without the input. release.yml passes nothing and builds every engine fresh: what it publishes comes from its own
+# run, never from an artifact another workflow uploaded.
 
 on:
   workflow_call:
@@ -24,6 +33,10 @@ on:
         required: false
         default: ""
         type: string
+      reuse-engines:
+        description: Download the engines ci.yml built on main from the same engine inputs for its three targets, instead of building them again
+        type: boolean
+        default: false
     outputs:
       tarball:
         description: File name of core's tarball inside the rerail-package artifact, which holds the engine packages' tarballs and their manifest beside it
@@ -39,8 +52,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # ci.yml's build-macos, build and build-windows build these three targets' engines (`ci_engine`).
           - runner: macos-15
             target: aarch64-apple-darwin
+            ci_engine: true
           - runner: macos-15-intel
             target: x86_64-apple-darwin
           # Linux engines link against the glibc 2.17 sysroot of napi-rs's cross toolchain: built on the runner's
@@ -49,18 +64,20 @@ jobs:
           # (scripts/build/release-engine.mjs).
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            ci_engine: true
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
             windows_runtime_smoke: true
+            ci_engine: true
           # Cross-compiled on x64; no hosted Windows arm64 runner is used, so this engine is checked
           # by import inspection only here (env-matrix.yml runs it on a Windows 11 arm64 VM).
           - runner: windows-2025
             target: aarch64-pc-windows-msvc
             windows_runtime_smoke: false
     runs-on: ${{ matrix.runner }}
-    # The compile cache's store: main's, read from its runs' artifacts.
+    # The compile cache's store and ci.yml's engines: main's, read from its runs' artifacts.
     permissions:
       contents: read
       actions: read
@@ -83,6 +100,14 @@ jobs:
 
       - uses: ./.github/actions/lfs
 
+      # When the caller asks (`reuse-engines`), an engine ci.yml built from the same inputs: then no engine build.
+      - id: engine
+        if: inputs.reuse-engines && matrix.ci_engine
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: ${{ matrix.target }}
+          mode: find
+
       # No npm cache: on a tag, setup-node's cache misses on every runner but macOS arm64, and it saves on a miss.
       - name: Set up Node.js v24
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -90,7 +115,8 @@ jobs:
           node-version: "24"
 
       # rust-toolchain.toml is the single pin: rustup reads it whenever cargo runs in this repository,
-      # so the toolchain installed here must be the same channel.
+      # so the toolchain installed here must be the same channel. The tray program needs it when the engine is
+      # downloaded too.
       - id: rust-toolchain
         name: Read pinned Rust toolchain
         shell: bash
@@ -102,8 +128,10 @@ jobs:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           targets: ${{ matrix.target }}
 
-      # Compiles through sccache, starting from the store release-cache.yml saved on main for this target.
+      # Compiles through sccache, starting from the store release-cache.yml saved on main for this target. The store
+      # holds the engine's objects alone, so a downloaded engine skips it.
       - id: cc
+        if: steps.engine.outputs.hit != 'true'
         uses: ./.github/actions/rust-compile-cache
         with:
           name: release-${{ matrix.target }}
@@ -115,6 +143,7 @@ jobs:
         run: npm run build:ts
 
       - name: Build native engine
+        if: steps.engine.outputs.hit != 'true'
         run: node scripts/build/release-engine.mjs ${{ matrix.target }}
 
       # The tray icon program, which the engine package carries beside the engine. A Linux one is built for musl, a

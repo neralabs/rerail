@@ -7,7 +7,6 @@ import { RULE_SOURCE_KINDS } from "../engine/catalog/repository-model.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 import { withheldViolation, type CodeRuleViolation, type SteerSourceOf } from "../engine/code-rule/code-rule.js";
 import type { SteerRuleSource } from "../engine/code-rule/steer-origin.js";
-import { scrubSecrets } from "../engine/secret-scrub.js";
 import { ConflictNoticeSchema, SteerRuleSchema } from "./event-protocol.js";
 
 /*
@@ -157,23 +156,4 @@ export async function changedFiles(root: string, digests: FileDigests): Promise<
   const entries = Object.entries(digests);
   const now = await Promise.all(entries.map(async ([path]) => await fileDigest(join(root, path))));
   return entries.filter(([, digest], index) => now[index] !== digest).map(([path]) => path);
-}
-
-/**
- * The entry as it is written to disk: each steer's content and each finding's message and fix scrubbed of secrets
- * (`scrubSecrets`), as the ledger stores a delivery; `entry` itself when nothing changes.
- */
-export function owedForDisk(entry: OwedEntry): OwedEntry {
-  const stored: OwedEntry = {
-    type: "owed",
-    steers: entry.steers.map(steer => ({ ...steer, delivery: { ...steer.delivery, content: scrubSecrets(steer.delivery.content) } })),
-    findings: entry.findings.map(finding => ({ ...finding, violation: scrubbedViolation(finding.violation) })),
-  };
-  return JSON.stringify(stored) === JSON.stringify(entry) ? entry : stored;
-}
-
-function scrubbedViolation(violation: OwedViolation): OwedViolation {
-  const message = scrubSecrets(violation.message);
-  if (violation.fix === undefined) return { ...violation, message };
-  return { ...violation, message, fix: { ...violation.fix, text: scrubSecrets(violation.fix.text) } };
 }
