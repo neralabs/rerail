@@ -26,7 +26,7 @@ rerail-reads = { path = "../reads" }
 rerail-ukl-lanes = { path = "../ukl_lanes" }
 
 [build-dependencies]
-cc = "=1.11.3"
+cc = "=1.12.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # The JIT of the CLIF reads, which the Rust reads are held to (`lanes::tests`; the views' in tests_lang).
