@@ -2569,7 +2569,7 @@ fn a_kernel_of_group_operations_is_rust_at_every_width() {
     let body = "    uint32_t v = out[lid];\n    UklScan e = ukl_tg_exclusive_sum(v, lid, lsz, scratch __UKL_ARGS);\n    ukl_tg_barrier();\n    uint32_t s = ukl_tg_sum(v & 1u, lid, lsz, scratch __UKL_ARGS);\n    uint32_t x = ukl_sg_shuffle_xor(v, 1u __UKL_ARGS) + ukl_sg_shuffle_down(v, 1u __UKL_ARGS);\n    uint32_t b = (uint32_t)ukl_sg_ballot(v > 3u __UKL_ARGS);\n    out[lid] = e.exclusive + s + x + b;";
     for w in [4, 8, 16, 32] {
         let rust = group_rust_at("", "SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,\n               LID0,     uint32_t, lid, ,\n               LSZ0,     uint32_t, lsz, ", body, w).unwrap_or_else(|e| panic!("{w} lanes: {e}"));
-        assert!(rust.contains(&format!("pub unsafe fn t_rule_w{w}(")) && rust.contains(&format!("assert!(n == {w}, \"t_rule: a group of one SIMD group ({w} threads)");")), "{w} lanes:\n{rust}");
+        assert!(rust.contains(&format!("pub unsafe fn t_rule_w{w}(")) && rust.contains(&format!("assert!(n == {w}, \"t_rule: a group of one SIMD group ({w} threads)\");")), "{w} lanes:\n{rust}");
         if w < 32 {
             assert!(rust.contains(&format!("&& s < {w} &&")), "{w} lanes: the shuffles' lanes the group's:\n{rust}");
         }
