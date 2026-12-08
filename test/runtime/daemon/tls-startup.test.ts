@@ -176,7 +176,8 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
       }
       return await openFile(file, constants.O_RDONLY | constants.O_NONBLOCK);
     });
-    await expect(readTlsPem([cert, key], undefined, limits)).resolves.toEqual(["certificate text", "key text"]);
+    const result = await readTlsPem([cert, key], undefined, limits).catch((error: unknown) => error);
+    expect(result).toEqual(["certificate text", "key text"]);
   });
 
   it("refuses a file another program's lease holds past the deadline, by name", async () => {
