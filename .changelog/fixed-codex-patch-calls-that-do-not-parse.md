@@ -1,1 +1,0 @@
-Codex hooks read past a damaged file of waiting shell patch calls, and Rerail checks those patches when the turn ends. Rerail names the file in `rerail status` without quoting it and removes it if it can; if it stays damaged, the next hook to read it under the session's lock names it again.

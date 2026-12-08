@@ -1,1 +1,0 @@
-TypeScript, JavaScript and React rules check a repository faster, with the same findings: rules of a pack that read different kinds of files (`.ts` alone, or `.ts` and `.mjs`) now share the work they have in common, and rules no longer search a whole file for what only its `/* eslint */` comments hold.
