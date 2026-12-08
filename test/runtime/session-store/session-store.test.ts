@@ -817,6 +817,9 @@ describe("one database for every repository", () => {
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
     expect(pages).toEqual([["long"], ["ended"], ["short"], ["unheard"]]);
+    // A cursor of the start order an older daemon handed out is refused, not read as a last activity.
+    const startOrderCursor = Buffer.from(JSON.stringify([300, "short"])).toString("base64url");
+    expect(() => reader.sessionPage({ limit: 1, cursor: startOrderCursor })).toThrow("cursor is not a page cursor from this listing");
 
     // `since` keeps the sessions active since then, however long ago they started.
     expect(reader.sessionPage({ since: 400, limit: 50 })).toMatchObject({ sessions: [{ sessionId: "long", startedAt: 100, lastEventAt: 500 }], total: 1 });

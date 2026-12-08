@@ -55,16 +55,18 @@ describe("live or idle, from the list row's lastEventAt", () => {
 
 describe("the list's day groups", () => {
   const DAY = 24 * 60 * MIN;
+  // Local midday, so "today" and the days before it are the same in every timezone the tests run in.
+  const NOON = new Date(2027, 0, 15, 12).getTime();
   afterEach(() => { vi.useRealTimers(); });
 
   it("files a session under the day it was last active, so one started days ago and still running is today's", () => {
-    vi.useFakeTimers({ now: NOW });
+    vi.useFakeTimers({ now: NOON });
     const groups = groupByDay([
       // As a page from before the long-running session's newest event left them: newest start first.
-      row({ sessionId: "yesterday", startedAt: NOW - DAY - 60 * MIN, endedAt: NOW - DAY - 30 * MIN, lastEventAt: NOW - DAY - 30 * MIN }),
-      row({ sessionId: "ended-today", startedAt: NOW - 3 * DAY, endedAt: NOW - 30 * MIN, lastEventAt: null }),
-      row({ sessionId: "running", startedAt: NOW - 5 * DAY, lastEventAt: NOW - 2 * MIN }),
-      row({ sessionId: "untouched", startedAt: NOW - 5 * DAY - 60 * MIN, endedAt: NOW - 5 * DAY, lastEventAt: NOW - 5 * DAY }),
+      row({ sessionId: "yesterday", startedAt: NOON - DAY - 60 * MIN, endedAt: NOON - DAY - 30 * MIN, lastEventAt: NOON - DAY - 30 * MIN }),
+      row({ sessionId: "ended-today", startedAt: NOON - 3 * DAY, endedAt: NOON - 30 * MIN, lastEventAt: null }),
+      row({ sessionId: "running", startedAt: NOON - 5 * DAY, lastEventAt: NOON - 2 * MIN }),
+      row({ sessionId: "untouched", startedAt: NOON - 5 * DAY - 60 * MIN, endedAt: NOON - 5 * DAY, lastEventAt: NOON - 5 * DAY }),
     ]);
     expect(groups.map(g => [g.name, g.rows.map(s => s.sessionId)])).toEqual([
       ["Today", ["running", "ended-today"]],
@@ -73,10 +75,17 @@ describe("the list's day groups", () => {
     ]);
   });
 
+  it("leaves a session with no end recorded under the day of its last event, not today", () => {
+    vi.useFakeTimers({ now: NOON });
+    const silent = row({ sessionId: "silent", startedAt: NOON - 4 * DAY - 60 * MIN, endedAt: null, lastEventAt: NOON - 4 * DAY });
+    expect(openState(silent, NOON)).toBe("stale");
+    expect(groupByDay([silent]).map(g => g.name)).toEqual(["4 days ago"]);
+  });
+
   it("dates a session by its loaded transcript's newest event when the row lags a poll", () => {
-    vi.useFakeTimers({ now: NOW });
-    loadTranscript("s1", NOW - MIN);
-    const groups = groupByDay([row({ sessionId: "s1", startedAt: NOW - 2 * DAY, lastEventAt: NOW - 2 * DAY })]);
+    vi.useFakeTimers({ now: NOON });
+    loadTranscript("s1", NOON - MIN);
+    const groups = groupByDay([row({ sessionId: "s1", startedAt: NOON - 2 * DAY, lastEventAt: NOON - 2 * DAY })]);
     expect(groups.map(g => g.name)).toEqual(["Today"]);
   });
 });

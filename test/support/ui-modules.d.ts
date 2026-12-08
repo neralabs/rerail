@@ -181,7 +181,7 @@ declare module "*/ui/state.js" {
     sessionFindings: PagedList<Violation>;
     activity: Record<string, unknown>;
     activityAll: Record<string, unknown>;
-    activitySessions: { started: number; withViolations: number } | null;
+    activitySessions: { started: number; active?: number; withViolations: number } | null;
     activityAllSessions: { started: number; withViolations: number } | null;
     packs: unknown[];
     attachedPacks: Map<string, string[]>;
