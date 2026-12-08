@@ -1402,6 +1402,17 @@ function checkCoreRange({ directory, options, fail }: Validation, manifest: Pack
   for (const failure of failures) if (failure !== undefined) fail("package", failure);
 }
 
+/** Check the core range using the checked-in manifests and rules, without validating fixtures or licences. */
+export function validatePackCoreRange(directory: string): string[] {
+  const failures: string[] = [];
+  const validation: Validation = {
+    directory, id: basename(directory), options: {}, fail: (_check, text) => failures.push(text),
+  };
+  const manifest = readPackageManifest(validation);
+  if (manifest !== undefined) checkCoreRange(validation, manifest, checkRules(validation));
+  return failures;
+}
+
 /**
  * Check 5 on the rule details. README.md is published; candidates/README.md, which holds the candidates' rule
  * details, is not. A rule's details move to README.md when it ships.
