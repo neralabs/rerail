@@ -16,7 +16,21 @@ import { handleCursorEvent } from "../../../src/hosts/cursor/cursor-hook.js";
 import { ingestCursorTranscript } from "../../../src/hosts/cursor/cursor-transcript.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
-vi.mock("node:fs", { spy: true });
+// Each function of node:fs is a spy over Node's own, and its classes stay Node's: `{ spy: true }` spies on the methods
+// of Node's own WriteStream.prototype, and a stream whose `open` is not Node's waits for it to emit "open", which
+// Node's never does, so a write stream never opens.
+vi.mock("node:fs", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const spied: Record<string, unknown> = { ...actual };
+  for (const [name, value] of Object.entries(actual)) {
+    if (typeof value !== "function" || /^[A-Z]/u.test(name)) continue;
+    // A function's own members, as `realpathSync.native`, stay on its spy.
+    spied[name] = Object.assign(vi.fn(function (this: unknown, ...args: unknown[]): unknown {
+      return Reflect.apply(value, this, args);
+    }), value);
+  }
+  return { ...spied, default: spied };
+});
 vi.mock("node:fs/promises", { spy: true });
 
 const fileId = ({ dev, ino }: BigIntStats): string => `${dev}:${ino}`;
