@@ -1526,8 +1526,17 @@ describe("rerail scrub over each store of a session's records", () => {
 
   /** The words of a refusal besides the path it names: why it refused, which a path in it cannot say. */
   const reasonOf = (refusal: unknown, file: string): string => String(refusal).replaceAll(file, "");
-  /** A refusal that names the store as one the scrub's list does not hold, however it words that. */
-  const unlistedStore = /\b(?:SESSION_RECORD_STORES|unlisted|unregistered|not (?:listed|registered))\b/iu;
+  /**
+   * A refusal that says the store is no member of the scrub's list, however it words that. Naming the list is not
+   * enough: "SESSION_RECORD_STORES is unavailable" speaks of the list, not of the store it refused.
+   */
+  const unlistedStore = new RegExp([
+    String.raw`\b(?:unlisted|unregistered|unknown(?:\s+\w+)?\s+store)\b`,
+    String.raw`\b(?:no|not(?:\s+an?|\s+one)?)\s+(?:\w+\s+)?(?:store|member|one)\s+(?:of|in)\b`,
+    String.raw`\bnot\s+(?:listed|registered|named|held|in\s+SESSION_RECORD_STORES)\b`,
+    String.raw`\b(?:does\s+not|doesn't)\s+(?:list|hold|name|include|contain)\b`,
+    String.raw`\bmissing\s+from\b`,
+  ].join("|"), "iu");
 
   // Each write goes where a session's records go, so a writer that checks only where a file lies takes it.
   it.each(unlisted)("refuses to create or change a file through %s that SESSION_RECORD_STORES does not hold", async (_how, relative, write) => {
@@ -1554,16 +1563,15 @@ describe("rerail scrub over each store of a session's records", () => {
 });
 
 /**
- * Whether a clause of `warning` tells a person to take one of `verbs` on the file: a clause, ended by a stop, a colon, a
- * semicolon, a comma or a bracket, that opens with the act, after "please", "then", "first" or "you" with "must",
- * "should", "can", "need to" or "have to" at most, and names the file as "it" or "this", "the" and at most two words
- * before "file". A clause that reports what was or was not done opens with its subject and tells nobody to act, and a
- * verb joined to it by "or" or "and" ("Rerail could not read or remove the file") stays under that subject.
+ * Whether `warning` tells a person to take one of `verbs` on the file, wherever the act stands in its clause (ended by a
+ * stop, a colon, a semicolon, a comma or a bracket): the verb, then the file as "it" or "this", "the" and at most two
+ * words before "file". An act after "not", "never", "cannot", "unable", "failed" or a word ending in "n't" in its clause
+ * is one the warning reports as not done ("Rerail could not read or remove the file"), not one it tells anybody to take.
  */
 const tellsToAct = (warning: string, verbs: string): boolean => {
-  const lead = String.raw`(?:please|then|first|you\s+(?:must|should|can|need\s+to|have\s+to))\s+`;
-  const act = new RegExp(String.raw`^\s*(?:${lead})?(?:${verbs})\s+(?:it|(?:this|the)(?:\s+\w+){0,2}\s+file)\b`, "iu");
-  return warning.split(/[.;:!?(),]/u).some(clause => act.test(clause));
+  const act = new RegExp(String.raw`\b(?:${verbs})\s+(?:it|(?:this|the)(?:\s+\w+){0,2}\s+file)\b`, "giu");
+  const negated = /\b(?:not|never|cannot|unable|failed|fails)\b|n't\b/iu;
+  return warning.split(/[.;:!?(),]/u).some(clause => [...clause.matchAll(act)].some(found => !negated.test(clause.slice(0, found.index))));
 };
 
 /** What a person does to a file a warning tells them to act on, by the words that name the act. */
@@ -1620,11 +1628,11 @@ describe("rerail scrub over a held-steers file that is no list", () => {
       expect(printed()).toMatch(/\b0 held steer files\b/u);
       const warning = printed().split("\n").find(line => line.includes(file))?.replace(file, "the file") ?? "";
       expect(printed()).not.toContain(token.slice(4));
-      // A person takes each act the warning tells them to take on the file and scrubs again: the advice works when that
-      // scrub finishes. Proven to pass for Rerail's "delete it to remove what it holds", "Remove the damaged file and
-      // run scrub again", "please delete this file and rerun scrub" and "You must remove it and run scrub again"; to
-      // fail for "Rerail was unable to remove it.", "Rerail could not read or remove the file.", "scrub could not remove
-      // the secret" and "scrub cannot delete it", which tell nobody to act, and for "empty the file and rerun scrub" and
+      // A person takes each act the warning tells them to take on the file, every one it offers, and scrubs again: the
+      // advice works when each such scrub finishes. Proven to pass for Rerail's "delete it to remove what it holds",
+      // "Remove the damaged file and run scrub again", "You can safely delete it and rerun scrub" and "You must remove it
+      // and run scrub again"; to fail for "Rerail was unable to remove it.", "Rerail could not read or remove the file."
+      // and "scrub cannot delete it", which tell nobody to act, and for "Delete it or empty it, then rerun scrub" and
       // "empty this file to clear its contents", after which the file is still no JSON.
       const named = fileActs.filter(({ verbs }) => tellsToAct(warning, verbs));
       expect(named.map(({ act }) => act), `the acts on the file in "${warning}"`).not.toEqual([]);
@@ -1935,7 +1943,8 @@ describe("rerail scrub with a reserve-shaped ledger line", () => {
 
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
-      expect(readFileSync(ledger, "utf8").trimEnd()).toBe(sample.trimEnd());
+      // The record may keep spare spaces, but it still ends in its LF: a live append after it starts a line of its own.
+      expect(readFileSync(ledger, "utf8").split("\n").map(line => line.trimEnd())).toEqual([sample.trimEnd(), ""]);
     } finally {
       live.$client.close();
     }

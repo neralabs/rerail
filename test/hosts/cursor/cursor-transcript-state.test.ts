@@ -224,35 +224,40 @@ function observeFlushedPathWrites(credit: Credit): BeginCall {
 }
 
 /**
- * Whether a write stream made with `options` leaves its bytes on the disk once it closes with no error: it syncs its
- * descriptor before closing it (`flush: true`), or each of its writes is on the disk once it completes, as through an
- * `fd` option opened to write through or `flags` that open one so. Given an `fd`, Node ignores `flags`.
+ * When a write stream made with `options` has its bytes on the disk: once it finishes, when each of its writes is on
+ * the disk as it completes, through an `fd` option (a number or a FileHandle) opened to write through or `flags` that
+ * open one so; else once it closes with no error, when it syncs its descriptor before closing it (`flush: true`).
+ * Given an `fd`, Node ignores `flags`.
  */
-function streamsDurably(options: unknown, through: ReadonlyMap<number, WriteState>): boolean {
-  if (flushes(options)) return true;
-  if (typeof options !== "object" || options === null) return false;
+function durableAt(options: unknown, through: ReadonlyMap<number, WriteState>): "finish" | "close" | undefined {
+  if (typeof options !== "object" || options === null) return undefined;
   const fd: unknown = Reflect.get(options, "fd");
-  return typeof fd === "number" ? through.has(fd) : writesThrough(Reflect.get(options, "flags"));
+  const number: unknown = typeof fd === "object" && fd !== null ? Reflect.get(fd, "fd") : fd;
+  const eachThrough = fd === undefined ? writesThrough(Reflect.get(options, "flags")) : typeof number === "number" && through.has(number);
+  if (eachThrough) return "finish";
+  return flushes(options) ? "close" : undefined;
 }
 
 /**
- * The bytes of a durable stream's file (`streamsDurably`) are on the disk once the stream closes with no error. The file
- * is the descriptor's, read when the stream has finished writing and before Node syncs and closes it: given an `fd`
- * option, Node writes there and ignores the path. Node's stream writes through its own `fs`, which no spy here sees. A
- * stream that is not durable leaves its bytes in the cache.
+ * The bytes of a durable stream's file are on the disk when `durableAt` says. The file is the descriptor's, read when
+ * the stream has finished writing and before Node syncs and closes it: given an `fd` option, Node writes there and
+ * ignores the path. Node's stream writes through its own `fs`, which no spy here sees. A stream that is not durable
+ * leaves its bytes in the cache until its descriptor is synced.
  */
 function watchDurableStreams(real: typeof createWriteStream, folder: string, credit: Credit, through: ReadonlyMap<number, WriteState>): void {
   vi.mocked(createWriteStream).mockImplementation((path, options) => {
     const stream = real(path, options);
-    if (streamsDurably(options, through)) {
+    const at = durableAt(options, through);
+    if (at !== undefined) {
       let written: ReturnType<typeof fileSnapshot>;
       stream.once("finish", () => {
         // Node sets `fd` on an open stream; its types do not declare it.
         const fd: unknown = Reflect.get(stream, "fd");
         written = typeof fd === "number" ? fileSnapshot(fd, folder) : undefined;
+        if (at === "finish") credit(written);
       });
       stream.once("close", () => {
-        if (stream.errored === null) credit(written);
+        if (at === "close" && stream.errored === null) credit(written);
       });
     }
     return stream;
@@ -331,14 +336,14 @@ function watchMarkRenames(
   actual: { fs: typeof import("node:fs"); promises: typeof import("node:fs/promises") },
   published: string,
   durable: Map<string, Buffer>,
-  renaming: (id: string) => void,
+  renaming: (id: string, from: PathLike) => void,
 ): void {
   const beforeRename = (from: PathLike, to: PathLike): (() => void) | undefined => {
     if (to !== published) return undefined;
     const stats = statSync(from, { bigint: true, throwIfNoEntry: false });
     if (stats === undefined) return undefined;
     const id = fileId(stats);
-    renaming(id);
+    renaming(id, from);
     const bytes = durable.get(id);
     return () => {
       if (bytes === undefined) durable.delete(id);
@@ -364,22 +369,30 @@ function watchMarkRenames(
   });
 }
 
+/** A file a rename put at the published path: its bytes, and those of them on the disk when it was renamed in. */
+interface Install {
+  readonly bytes: Buffer;
+  readonly durable: Buffer | undefined;
+}
+
 /**
  * What a reader could see at the published path, and what was on the disk first. `durable`: the bytes a sync or
  * write-through open put on disk before the file was published, by file id. `early`: the bytes of each file found at
  * the published path that no rename put there, looked for at each sync, each durable write and each rename to that
- * path, which is where a writer that makes the file there before its rename shows it to readers.
+ * path, which is where a writer that makes the file there before its rename shows it to readers. `installs`: each file
+ * a rename put there, as a reader then saw it, and what of it was on the disk.
  */
 async function watchDurableBytes(
   probe: string,
   folder: string,
   published: string,
-): Promise<{ durable: ReadonlyMap<string, Buffer>; early: readonly Buffer[] }> {
+): Promise<{ durable: ReadonlyMap<string, Buffer>; early: readonly Buffer[]; installs: readonly Install[] }> {
   const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
   const promises = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
   const durable = new Map<string, Buffer>();
   const renamedIn = new Set<string>();
   const early: Buffer[] = [];
+  const installs: Install[] = [];
   const look = (): void => {
     const stats = statSync(published, { bigint: true, throwIfNoEntry: false });
     if (stats !== undefined && !renamedIn.has(fileId(stats))) early.push(readFileSync(published));
@@ -395,11 +408,12 @@ async function watchDurableBytes(
   watchFileSyncs(fs, folder, credit);
   watchHandleSyncs(prototype, folder, credit);
   watchWriteThroughOpens(folder, credit, { fs, promises });
-  watchMarkRenames({ fs, promises }, published, durable, id => {
+  watchMarkRenames({ fs, promises }, published, durable, (id, from) => {
     look();
     renamedIn.add(id);
+    installs.push({ bytes: readFileSync(from), durable: durable.get(id) });
   });
-  return { durable, early };
+  return { durable, early, installs };
 }
 
 const roots: string[] = [];
@@ -419,11 +433,12 @@ describe("Cursor's transcript state", () => {
     const session = { host: "cursor", sessionId: "session-1", cwd: storageRoot } satisfies AdapterSession;
     const folder = join(storageRoot, "cursor-pending");
     const mark = join(folder, `${createHash("sha256").update(session.sessionId).digest("hex")}.json.transcript`);
-    const { durable, early } = await watchDurableBytes(join(storageRoot, "probe"), folder, mark);
+    const { durable, early, installs } = await watchDurableBytes(join(storageRoot, "probe"), folder, mark);
     await ingestCursorTranscript({ hook_event_name: "beforeSubmitPrompt" }, session, { async ingest() { return []; } }, storageRoot);
     const installed = await readFile(mark);
     expect(early.map(bytes => bytes.toString("utf8")), "transcript marks a reader saw before the durable one was renamed in").toEqual([]);
     expect(durable.get(fileId(statSync(mark, { bigint: true }))), "bytes on the disk before publishing the transcript mark").toEqual(installed);
+    expect(installs, "each transcript mark a rename installed, and its bytes on the disk then").toEqual(installs.map(() => ({ bytes: installed, durable: installed })));
     expect(JSON.parse(installed.toString("utf8"))).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: true });
   });
 
