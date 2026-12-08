@@ -51,12 +51,14 @@ rule pack bumps ([docs/pack-format.md](pack-format.md#release)).
 - **Bump:** if anything core ships changed since the last `v<version>` tag, it bumps to the next patch (`0.1.0` →
   `0.1.1`) and writes its `CHANGELOG.md` section.
 - **Core ranges:** a pack it releases that an older core cannot load has its core range raised to leave those cores
-  out, once core is at the release that first loads it. Each released core from 0.1.5 checks the pack's rules itself,
-  with the `validateCodeRule` it exports (`acceptedFloor` in `scripts/release/core.mjs`), so any rule it refuses counts.
-  So does what `core.mjs` maps to the release that first reads it, all that counts for the cores before 0.1.5, since
-  they can't check: a rule held off, a rule in a language or with an ast rule key added since, a rule written in `.rerail` and a
-  rule's `dimensions`. The range leaves out every core before the newer of the two. The description lists each raised
-  range, and the run log names the rules each core refuses.
+  out, once core is at the release that first loads it. Each released core from 0.1.5 loads the pack itself, with the
+  loader `rerail packs update` runs and the `validateCodeRule` it exports (`acceptedFloor` in
+  `scripts/release/core.mjs`), so any rule it refuses counts, a rule written in `.rerail` that reads a library relation
+  it lacks included. So does what `core.mjs` maps to the release that first reads it, all that counts for the cores
+  before 0.1.5: a rule held off, a rule in a language or with an ast rule key added since, a rule written in `.rerail`
+  and a rule's `dimensions`. The range leaves out every core before the newer of the two. The description lists each
+  raised range, and the run log names what each core refuses. The release run checks the packed pack again
+  ([pack-format.md](pack-format.md#release), step 2), since it can pack a later commit.
 - **Merge:** tags the merge commit `v<version>`, which starts `release.yml`. Core and the packs publish to `next`.
 
 <details>
@@ -97,11 +99,27 @@ and the commit subject. Reviewer runs the model under its tool guard and owns th
   on top, release prep pushes nothing and the merge guard fails, until the next rebuild.
 - **Each rebuild starts a run.** Release prep keeps its edits between runs as an edit set: exact text replacements
   against the Release commit. With nothing relevant merged since the last run, a run puts the edit set back on the new
-  Release commit without a model call. Otherwise the model checks only the pull requests merged since the last run,
-  redoes each stored edit whose text a merge changed, and checks the lead again when the stable release (core's
-  `latest`) has moved. A pull request is relevant when it changes what core ships, a pack, a doc, a skill, `README.md`,
+  Release commit without a model call. Otherwise the model checks the pull requests merged since the last run,
+  redoes each stored edit whose text a merge changed, and, in the same run, checks the lead against every entry since
+  the stable release (core's `latest`) and updates it when an upgrader needs to know something it leaves out or says
+  wrongly. A pull request is relevant when it changes what core ships, a pack, a doc, a skill, `README.md`,
   `context7.json` or the release notes. After a Release pull request merges, the next one's first run starts from no
   stored edits, since the merged one's are on `main`, and writes the new section's lead.
+- **A promotion.** While `latest` is behind, the release candidates' sections between it and the new release hold
+  entries since the stable release, and release prep may edit them. Once a promotion moves `latest`, the next run drops
+  every stored edit to a section of `CHANGELOG.md` for the new stable version or an older one, without a model call,
+  since those notes are published; the status comment's notes list what it dropped. That includes a `promote=<version>`
+  lead edit not merged before that version's promotion. Pack changelogs keep their stored edits.
+- **A heading added twice.** A section holds each `### <type>` heading once. A stored edit that added a heading with its
+  bullet, when the section had none, would add a second once the rebuilt Release commit has its own: the run treats
+  that edit as no longer applying, and the model redoes it under the heading that is there. The notes checks refuse a
+  section of `CHANGELOG.md` or of a changed pack changelog that holds a heading twice, and so does CI's
+  `core-changelog-check.mjs` for `CHANGELOG.md`.
+- **Entries by release tag.** A pull request that a release's tag has already shipped, a release candidate's above
+  `latest` included, has its notes in that release's section as that release settled them. Release prep never adds an
+  entry for it to the new release's section, even when no release has one: a fix that shipped in the same release as
+  the change that brought its bug has none on purpose, since no release had the bug. The full pass checks that every
+  pull request in no release yet has an entry; `commits.md`, in the run's context, names the first release of each.
 - **Checks cut short.** When a run leaves a merged pull request not fully checked (its agent ran out of turns, or a
   check is missing), it still pushes and keeps its edits, but the status comment keeps the commit the last run
   checked through. The next run checks those pull requests again, less any that a stable release promoted since has
@@ -152,7 +170,8 @@ It opens with the hand-edit note, then the model's three sections, then what the
   that failed or did not run.
 - **Changes this run:** each file the release-prep commit changes, and why.
 - **Notes:** written by the export step, not by the model. The first says how far the last check of every entry is
-  behind; another, when a pull request was not fully checked, says that the next run checks it again.
+  behind; another, when a pull request was not fully checked, says that the next run checks it again; another, after
+  a promotion, names the published sections whose stored edits the run dropped.
 - **Push:** written by Reviewer's push job: the edits it refused under the task file's path rules, and, when the
   branch was rebuilt during the run, that the edits are not on it yet.
 
@@ -223,8 +242,8 @@ hit is named by location only.
   and the status comment names it.
 - An edit applies wherever its old text occurs exactly once in the file, even mid-line, so review the release-prep
   commit's diff as well as the status comment.
-- The scrub covers internal ticket ids and old product names only. Customer names, internal names and internal URLs are
-  the merger's to check.
+- The scrub covers old product names only. Customer names, internal names and internal URLs are the merger's to check.
+  The scrub does not look for internal ticket ids; the notes check still refuses one in a bullet the run writes.
 
 </details>
 
@@ -294,7 +313,7 @@ each box first:
   one graduated or removed.
 - **Scrub.** No internal name, customer name, internal URL or old product name in the code, the docs, or the commit
   messages and pull request text since the last release. `npm run check` catches only internal ticket IDs and a few
-  stale paths in tracked files, and release prep looks only for internal ticket ids and old product names.
+  stale paths in tracked files, and release prep's scrub looks only for old product names.
 - **npm package pages.** `README.md`, and `keywords` and `repository` in `package.json`, are current for core and
   every pack.
 
@@ -536,10 +555,10 @@ Release notes pitch the release to people who opt into each update; the GitHub R
   change type (`added-`, `changed-`, `deprecated-`, `removed-`, `fixed-`, `security-`;
   [.changelog/README.md](../.changelog/README.md)): one or two plain sentences for the upgrader, at most 60 words.
 - **Lead.** A paragraph at the top of the release's section: what the release gives and why to take it. Release prep
-  writes it on the Release pull request when there is none ([Release pull request](#release-pull-request)), and
-  changes it only when an upgrader from the stable release needs to know something it leaves out or says wrongly. To
-  write it yourself, write it under `## Unreleased` at the top of `CHANGELOG.md` on `main`; release prep keeps it by the
-  same rule, in place of any lead it wrote before.
+  writes it on the Release pull request when there is none ([Release pull request](#release-pull-request)), checks it
+  on every run that calls the model, and changes it only when an upgrader from the stable release needs to know
+  something it leaves out or says wrongly. To write it yourself, write it under `## Unreleased` at the top of
+  `CHANGELOG.md` on `main`; release prep keeps it by the same rule, in place of any lead it wrote before.
 - **Format.** From 0.1.1 the notes follow [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), with the two
   differences `CHANGELOG.md`'s header states: headings read `## <version> (<date>)`, and pending entries wait in
   `.changelog/` rather than under `## Unreleased`. A pack's notes take the same format and types, its lead and rule
@@ -570,7 +589,8 @@ release.
 - a pull request writing an entry into `CHANGELOG.md`'s first section, under `## Unreleased` or the last release's
   dated heading;
 - the Release pull request until the dated section has its lead, which release prep writes. One pull request releases
-  core and packs, so this also holds back the packs' release.
+  core and packs, so this also holds back the packs' release;
+- any pull request whose `CHANGELOG.md` has a section holding one `### <type>` heading twice.
 
 The same job runs the merge guard on the Release pull request ([Release pull request](#release-pull-request)).
 
