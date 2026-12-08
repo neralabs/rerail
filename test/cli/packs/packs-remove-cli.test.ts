@@ -49,8 +49,19 @@ function installValidPack(): void {
   expect(added.stdout).toContain("valid@");
 }
 
+function readPackManifest(): unknown {
+  let text: string;
+  try {
+    text = readFileSync(join(installedPacksPrefix(home), "package.json"), "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return {};
+    throw error;
+  }
+  return JSON.parse(text);
+}
+
 function directDependencies(): object {
-  const manifest: unknown = JSON.parse(readFileSync(join(installedPacksPrefix(home), "package.json"), "utf8"));
+  const manifest = readPackManifest();
   if (typeof manifest !== "object" || manifest === null) throw new Error("Invalid npm package manifest");
   if (!("dependencies" in manifest)) return {};
   if (typeof manifest.dependencies !== "object" || manifest.dependencies === null) throw new Error("Invalid npm dependencies");
@@ -81,7 +92,9 @@ describe("rerail packs remove", () => {
     const result = packs("remove", "valid");
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("No rule packs are installed");
-    expect(packs("list").stdout).not.toContain("valid@");
+    const listed = packs("list");
+    expect(listed.status, listed.stderr).toBe(0);
+    expect(listed.stdout).not.toContain("valid@");
     expect(directDependencies()).not.toHaveProperty([validPackage]);
   });
 
