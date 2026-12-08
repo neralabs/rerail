@@ -234,9 +234,14 @@ local_val(d, x) :- result(f, e), cval(e), fn_name(f, x), docof(f, d), !test_node
 .decl local_ref(d: doc, x: symbol)
 local_ref(d, x) :- result(f, e), cref(e), fn_name(f, x), docof(f, d), !test_node(f), !dup_local(d, x).
 
+.decl passes_ask(e: node)
+passes_ask(v) :- elements(_, v).
+passes_ask(v) :- value_written(_, v).
+passes_ask(w) :- as_given(_, w).
+passes_ask(e) :- gets(q, _, e), self_like(q).
 .decl passes_to(e: node, c: node)  // e's value is c's, through passing structure
-passes_to(e, e) :- kind(e, _).
-passes_to(e, c) :- pass(e, m), passes_to(m, c).
+passes_to(e, e) :- passes_ask(e).
+passes_to(e, c) :- passes_to(e, m), pass(m, c).
 
 // ---- loops that walk rows ----------------------------------------------------------------------------------------
 .decl iter_step(y: symbol)

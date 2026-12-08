@@ -245,9 +245,13 @@ npm01_entry(dir, n, b) :- npm01_pkg(dir), package_field(dir, k, raw), match("fil
 .decl npm01_seq(b: symbol, pre: symbol, lo: number, hi: number, post: symbol)
 npm01_seq(b, pre, to_number(l), to_number(h), post) :- npm01_entry(_, _, b),
     match("(?<pre>[^{]*)\\{(?<l>[0-9]+)\\.\\.(?<h>[0-9]+)\\}(?<post>.*)", b).
+.decl npm01_seq_hi(hi: number)
+npm01_seq_hi(hi) :- npm01_seq(_, _, lo, hi, _), lo <= hi.
+.decl npm01_seq_step(hi: number, i: number)
+npm01_seq_step(hi, lo) :- npm01_seq(_, _, lo, hi, _), lo <= hi.
+npm01_seq_step(hi, i + 1) :- npm01_seq_step(hi, i), npm01_seq_hi(hi), i < hi.
 .decl npm01_seq_at(b: symbol, i: number)
-npm01_seq_at(b, lo) :- npm01_seq(b, _, lo, hi, _), lo <= hi.
-npm01_seq_at(b, i + 1) :- npm01_seq_at(b, i), npm01_seq(b, _, _, hi, _), i < hi.
+npm01_seq_at(b, i) :- npm01_seq(b, _, lo, hi, _), npm01_seq_step(hi, i), i >= lo.
 .decl npm01_has_files(dir: symbol) no_inline
 npm01_has_files(dir) :- npm01_files(dir, _, _, _).
 .decl npm01_files_in(d: doc, dir: symbol, rel: symbol)  // a `files` entry takes rel or a folder above it

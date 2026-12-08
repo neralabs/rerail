@@ -289,21 +289,25 @@ dmj_x_direct(c, desc, o) :- dmj_x_live(c, x, b, how, i), !dmj_x_open(c), dmj_ref
 .decl dmj_x_nested(c: symbol, x: symbol, c2: symbol, o: number) cross_file 
 dmj_x_nested(c, x, c2, o) :- dmj_x_live(c, x, b, how, i), !dmj_x_open(c), dmj_ref_model_q(_, b, x, how, c2, o0), c2 != c,
     o = o0 + i * 1000000000.
+.decl dmj_x_has_direct(c: symbol) no_inline cross_file
+dmj_x_has_direct(c) :- dmj_x_direct(c, _, _).
+.decl dmj_x_nested_edge(c: symbol, c2: symbol) no_inline cross_file
+dmj_x_nested_edge(c, c2) :- dmj_x_nested(c, _, c2, _).
 // dmj_x_bad(c): model c's dump holds a value json rejects, in its own fields or a nested model's.
 .decl dmj_x_bad(c: symbol) cross_file staged
-dmj_x_bad(c) :- dmj_x_direct(c, _, _).
-dmj_x_bad(c) :- dmj_x_nested(c, _, c2, _), dmj_x_bad(c2).
+dmj_x_bad(c) :- dmj_x_has_direct(c).
+dmj_x_bad(c) :- dmj_x_nested_edge(c, c2), dmj_x_bad(c2).
 // dmj_x_witness(c, desc): one field to name, the first: a direct one, else a nested model's (by the nested model's
 // own first direct field when it has one).
 .decl dmj_x_witness(c: symbol, desc: symbol) cross_file staged
 dmj_x_witness(c, desc) :- dmj_x_first(c, desc).
-dmj_x_witness(c, desc) :- dmj_x_bad(c), !dmj_x_direct(c, _, _), o = min p : { dmj_x_nested(c, _, c2, p), dmj_x_bad(c2) },
+dmj_x_witness(c, desc) :- dmj_x_bad(c), !dmj_x_has_direct(c), o = min p : { dmj_x_nested(c, _, c2, p), dmj_x_bad(c2) },
     dmj_x_nested(c, x, c2, o), dmj_x_bad(c2), split_dot(c2, _, y), dmj_x_first(c2, w), desc = cat(x, " (", y, ") -> ", w).
-dmj_x_witness(c, desc) :- dmj_x_bad(c), !dmj_x_direct(c, _, _), o = min p : { dmj_x_nested(c, _, c2, p), dmj_x_bad(c2) },
-    dmj_x_nested(c, x, c2, o), dmj_x_bad(c2), !dmj_x_direct(c2, _, _), split_dot(c2, _, y),
+dmj_x_witness(c, desc) :- dmj_x_bad(c), !dmj_x_has_direct(c), o = min p : { dmj_x_nested(c, _, c2, p), dmj_x_bad(c2) },
+    dmj_x_nested(c, x, c2, o), dmj_x_bad(c2), !dmj_x_has_direct(c2), split_dot(c2, _, y),
     desc = cat(x, " (", y, ", through its nested models)").
 .decl dmj_x_first(c: symbol, desc: symbol) cross_file 
-dmj_x_first(c, desc) :- dmj_x_direct(c, _, _), o = min p : { dmj_x_direct(c, _, p) }, dmj_x_direct(c, desc, o).
+dmj_x_first(c, desc) :- dmj_x_has_direct(c), o = min p : { dmj_x_direct(c, _, p) }, dmj_x_direct(c, desc, o).
 
 // ---- the dump ----------------------------------------------------------------------------------------------------
 // dmj_receiver(o, c): o holds an instance of model c (its qualified name).

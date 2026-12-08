@@ -247,8 +247,10 @@ fwoc_kreach(r, e) :- fwoc_kreach(r, e0), fwoc_key_call(_, e0, p, s, xr), fwoc_re
 .decl fwoc_cite_row(e: symbol, w: symbol, p: symbol, s: symbol, xr: symbol) cross_file
 fwoc_cite_row(e, cat(p, "|", s, "|", xr), p, s, xr) :- fwoc_opt_first(_, p, s, xr, _, _), fwoc_ref_key(p, s, xr, r),
     fwoc_kreach(r, e).
+.decl fwoc_cite_ew(e: symbol, w: symbol) no_inline cross_file
+fwoc_cite_ew(e, w) :- fwoc_cite_row(e, w, _, _, _).
 .decl fwoc_cite_later(e: symbol, w: symbol) cross_file
-fwoc_cite_later(e, w) :- fwoc_cite_row(e, w, _, _, _), fwoc_cite_row(e, w2, _, _, _), w2 < w.
+fwoc_cite_later(e, w) :- fwoc_cite_ew(e, w), fwoc_cite_ew(e, w2), w2 < w.
 .decl fwoc_cite(e: symbol, p: symbol, k: symbol, op: node_path) cross_file
 fwoc_cite(e, p, k, op) :- fwoc_cite_row(e, w, p, s, xr), !fwoc_cite_later(e, w), fwoc_opt_first(_, p, s, xr, k, op).
 .decl fwoc_kreached(e: symbol) no_inline cross_file
@@ -382,8 +384,10 @@ fwoc_fk_local(d, fk) :- fwoc_fk(c, fk), fwoc_local_fed(c), docof(c, d).
 fwoc_fk_checked(fk) :- fwoc_fk_kchk(_, fk, e), fwoc_kreached(e).
 // fwoc_fk_cite(fk, k, op): the cross-file option fetch fk cites, k at node path op: among the definitions that run it,
 // the least by the citing option's path, then by the definition.
+.decl fwoc_cite_ep(e: symbol, p: symbol) no_inline cross_file
+fwoc_cite_ep(e, p) :- fwoc_cite(e, p, _, _).
 .decl fwoc_fk_crow(fk: symbol, w: symbol, e: symbol) cross_file
-fwoc_fk_crow(fk, cat(p, "|", e), e) :- fwoc_fk_entry(_, fk, e), fwoc_cite(e, p, _, _), !fwoc_fk_local(_, fk).
+fwoc_fk_crow(fk, cat(p, "|", e), e) :- fwoc_fk_entry(_, fk, e), fwoc_cite_ep(e, p), !fwoc_fk_local(_, fk).
 .decl fwoc_fk_clater(fk: symbol, w: symbol) cross_file
 fwoc_fk_clater(fk, w) :- fwoc_fk_crow(fk, w, _), fwoc_fk_crow(fk, w2, _), w2 < w.
 .decl fwoc_fk_cite(fk: symbol, k: symbol, op: node_path) cross_file staged

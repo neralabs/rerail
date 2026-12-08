@@ -43,7 +43,7 @@ fn_yields(f) :- kind(y, "yield"), nearest(y, f, "function_definition").
 fn_return(f, r) :- kind(r, "return_statement"), fn_stmt(f, r).
 // fn_stmt(f, s): s is in def f's own walk: not inside a nested def or class body.
 .decl fn_stmt(f: node, s: node)
-fn_stmt(f, s) :- nearest(s, f, walk_stop), kind(f, "function_definition").
+fn_stmt(f, s) :- (kind(s, "return_statement") ; kind(s, "if_statement")), nearest(s, f, walk_stop), kind(f, "function_definition").
 .decl walk_stop(k: symbol)
 walk_stop("function_definition"). walk_stop("class_definition").
 .decl bare_return(r: node)

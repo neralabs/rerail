@@ -56,14 +56,16 @@
 ses_fn("arrow_function"). ses_fn("function_expression"). ses_fn("function_declaration").
 ses_fn("method_definition"). ses_fn("generator_function"). ses_fn("generator_function_declaration").
 
+.decl ses_iter_cb(f: node, g: node)
+ses_iter_cb(f, g) :- kind(k, "call_expression"), callee(k, m), static_prop(m, _, x), ses_iter(x),
+    call_arg(k, a, 0), deparen(a, g), (kind(g, "arrow_function") ; kind(g, "function_expression")),
+    nearest(k, f, ses_fn).
 // ses_runs(g, h): g's body runs while h runs: g is h, or a callback an array method in h calls at once. Asked of the
 // transaction callbacks and of the file's top-level functions (ses_fn_sym), which other files' callbacks may reach.
 .decl ses_runs(g: node, h: node)
 ses_runs(h, h) :- ses_tx_fn(h).
 ses_runs(h, h) :- ses_fn_sym(_, h).
-ses_runs(g, h) :- ses_runs(f, h), kind(k, "call_expression"), nearest(k, f, ses_fn), callee(k, m),
-    static_prop(m, _, x), ses_iter(x), call_arg(k, a, 0), deparen(a, g),
-    (kind(g, "arrow_function") ; kind(g, "function_expression")).
+ses_runs(g, h) :- ses_runs(f, h), ses_iter_cb(f, g).
 .decl ses_iter(x: symbol)
 ses_iter("map"). ses_iter("forEach"). ses_iter("flatMap"). ses_iter("filter"). ses_iter("reduce").
 ses_iter("some"). ses_iter("every"). ses_iter("find").

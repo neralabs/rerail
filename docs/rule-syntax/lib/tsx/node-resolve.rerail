@@ -145,10 +145,12 @@ pkg_ws_pat(root, @replace_all(@replace_all(t, "@\\(([^()]*)\\)", "{${1}}"), "\\|
     match("workspaces/([0-9]+|packages/[0-9]+)", k),
     (prefix("!", raw), n = 1, q = substr(raw, 1, strlen(raw) - 1) ; !prefix("!", raw), n = 0, q = raw), q != "",
     t = @replace_all(@replace_all(q, "^\\./", ""), "/+$", "").
+.decl pkg_ws_root(root: symbol) no_inline staged
+pkg_ws_root(root) :- pkg_ws_pat(root, _, _).
 .decl pkg_ws_rel(dir: symbol, root: symbol, rel: symbol)  // dir's path from root, a package.json above it
-pkg_ws_rel(dir, "", dir) :- pkg_file(_, dir, _), dir != "", pkg_ws_pat("", _, _).
+pkg_ws_rel(dir, "", dir) :- pkg_file(_, dir, _), dir != "", pkg_ws_root("").
 pkg_ws_rel(dir, root, substr(dir, strlen(root) + 1, strlen(dir) - strlen(root) - 1)) :- pkg_file(_, dir, _),
-    pkg_ws_pat(root, _, _), root != "", prefix(cat(root, "/"), dir).
+    pkg_ws_root(root), root != "", prefix(cat(root, "/"), dir).
 
 .decl spec_ts_alias(n: node)
 spec_ts_alias(n) :- node_target(n, x, _), docof(n, d), doc(d, p, _), (suffix(".ts", p) ; suffix(".tsx", p) ; suffix(".cts", p) ;

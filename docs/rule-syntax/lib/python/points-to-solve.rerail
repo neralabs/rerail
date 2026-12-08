@@ -329,7 +329,9 @@ pt_wcall(c, f, g) :- pt_callee_t(_, c, e), pt_pv(e, "wfn", f), pt_decfn(f, g).
 pt_ghcls_l_2(d, g__t, h__t) :- pt_wrap(g, _, b), pt_gann_head(b, h), pt_scope_tm(g, g__t), h__t = @node_path(h), docof(h, d).
 pt_ghcls(c, k) :- pt_ghcls_l_2(_, g, h), pt_wcall(c, _, g), pt_pv(h, "cls", k).
 pt_pv(c, "inst", k) :- pt_ghcls_l_2(_, g, h), pt_wcall(c, _, g), pt_pv(h, "cls", k).
-pt_pv_g(c, c) :- pt_wcall(c, _, _), pt_ghcls(c, _).
+.decl pt_wcall_c(c: node_path) no_inline staged
+pt_wcall_c(c) :- pt_wcall(c, _, _).
+pt_pv_g(c, c) :- pt_wcall_c(c), pt_ghcls(c, _).
 .decl pt_garg_l_2(d: doc, g: symbol, j: number, y: symbol) staged
 pt_garg_l_2(d, g__t, j, y) :- pt_wrap(g, _, b), pt_sarg(b, j, z), kind(z, "identifier"), text(z, y), pt_scope_tm(g, g__t), docof(g, d).
 pt_garg(c, j, x) :- pt_garg_l_2(_, g, j, y), pt_wcall(c, f, g), pt_wbind(f, g, y, x).
@@ -384,13 +386,15 @@ pt_pv_g(c, v) :- pt_pv_l_2(_, e), pt_pv_l_3(_, f, j), pt_posarg_t(_, c, j, a), p
 pt_fgp_l_0(d, f__t, h__t, i, j, y) :- pt_ownvar(f, y), pt_pann(f, x, pt), pt_param(f, x, i), pt_ann(pt, g), pt_gann_head(g, h), pt_sarg(g, j, z),
     kind(z, "identifier"), text(z, y), pt_scope_tm(f, f__t), h__t = @node_path(h), docof(h, d).
 pt_fgp(f, i, ka, w, y) :- pt_fgp_l_0(_, f, h, i, j, y), pt_cparam_t(_, ka, j, w), pt_pv(h, "cls", ka).
+.decl pt_fgp_fi(f: symbol, i: number) no_inline staged
+pt_fgp_fi(f, i) :- pt_fgp(f, i, _, _, _).
 .decl pt_fcall(c: node_path, f: symbol, i: number, a: node_path) staged
 .decl pt_fcall_n_0(d: doc, f: symbol) staged
 pt_fcall_n_0(d, f__t) :- pt_method(f, _), pt_scope_tm(f, f__t), docof(f, d).
-pt_fcall(c, f, i, a) :- pt_posarg_t(_, c, i, a), pt_cfn(c, e, f), pt_fgp(f, i, _, _, _), !pt_fcall_n_0(_, f).
+pt_fcall(c, f, i, a) :- pt_posarg_t(_, c, i, a), pt_cfn(c, e, f), pt_fgp_fi(f, i), !pt_fcall_n_0(_, f).
 .decl pt_fcall_l_0(d: doc, a: node_path, c: node_path, i: number) staged
 pt_fcall_l_0(d, a__t, c__t, i) :- pt_pred(i, j), pt_posarg(c, j, a), a__t = @node_path(a), c__t = @node_path(c), docof(a, d).
-pt_fcall(c, f, i, a) :- pt_pv_l_2(_, e), pt_fcall_n_0(_, f), pt_fcall_l_0(_, a, c, i), pt_cfn(c, e, f), pt_fgp(f, i, _, _, _).
+pt_fcall(c, f, i, a) :- pt_pv_l_2(_, e), pt_fcall_n_0(_, f), pt_fcall_l_0(_, a, c, i), pt_cfn(c, e, f), pt_fgp_fi(f, i).
 .decl pt_fbind(c: node_path, f: symbol, y: symbol, x: node_path) staged
 pt_fbind(c, f, y, x) :- pt_fcall(c, f, i, a), pt_fgp(f, i, ka, w, y), pt_pv_g(a, g), pt_ghcls(g, k), pt_tmap(k, i2, ka, w), pt_garg(g, i2, x).
 pt_fbind(c, f, y, x) :- pt_fcall(c, f, i, a), pt_fgp(f, i, ka, w, y), pt_pv(a, "inst", k), pt_tfix(k, ka, w, x).
@@ -832,9 +836,13 @@ pt_lwbind_l_0(dd, d__t, f__t, hf__t, i2, x__t) :- pt_dec1(f, d), pt_rann(f, t), 
     pt_scope_tm(f, f__t), hf__t = @node_path(hf), x__t = @node_path(x), docof(d, dd).
 pt_lwbind(f, g, kb, j, x) :- pt_lwbind_l_0(_, d, f, hf, i2, x), pt_lv(d, "fn", g), types__wgen(g, ka, i, kb, j), pt_lv(hf, "cls", kf),
     types__tparam(ka, i, w), types__tmap(kf, i2, ka, w).
+.decl pt_lwbind_fg(f: symbol, g: symbol) no_inline staged
+pt_lwbind_fg(f, g) :- pt_lwbind(f, g, _, _, _).
+.decl pt_lwbind_fgkb(f: symbol, g: symbol, kb: symbol) no_inline staged
+pt_lwbind_fgkb(f, g, kb) :- pt_lwbind(f, g, kb, _, _).
 .decl pt_lwgen(c: node_path, f: symbol, g: symbol) staged
-pt_lwgen(c, f, g) :- pt_callee_t(_, c, e), pt_pv(e, "wfn", f), pt_lwbind(f, g, _, _, _).
-pt_lghcls(c, kb) :- pt_lwgen(c, f, g), pt_lwbind(f, g, kb, _, _).
+pt_lwgen(c, f, g) :- pt_callee_t(_, c, e), pt_pv(e, "wfn", f), pt_lwbind_fg(f, g).
+pt_lghcls(c, kb) :- pt_lwgen(c, f, g), pt_lwbind_fgkb(f, g, kb).
 pt_pv_g(c, c) :- pt_lwgen(c, _, _).
 pt_garg(c, j, x) :- pt_lwgen(c, f, g), pt_lwbind(f, g, _, j, x).
 // Implicit calls (`o[i]`, a loop, a `with`) on a library instance.
@@ -927,8 +935,10 @@ pt_lccall(c, k, f) :- pt_lccall_l_0(_, c, e, n, w), pt_lv(e, "cls", k), pt_lctor
 pt_lcbind_l_0(d, a__t, c__t, p) :- pt_pred(p, q), pt_posarg(c, q, a), a__t = @node_path(a), c__t = @node_path(c), docof(c, d).
 pt_lcbind(d, c, n, g, i) :- pt_lcbind_l_0(d, a, c, p), pt_lccall(c, k, f), types__pgen(f, p, h, j, y), types__tparam(k, n, y), pt_pv_g(a, g),
     pt_lghcls(g, k2), types__tparam(h, j, z), types__tmap(k2, i, h, z).
-pt_lghcls(c, k) :- pt_lcbind(_, c, _, _, _), pt_lccall(c, k, _).
-pt_pv_g(c, c) :- pt_lcbind(_, c, _, _, _).
+.decl pt_lcbind_c(c: node_path) no_inline staged
+pt_lcbind_c(c) :- pt_lcbind(_, c, _, _, _).
+pt_lghcls(c, k) :- pt_lcbind_c(c), pt_lccall(c, k, _).
+pt_pv_g(c, c) :- pt_lcbind_c(c).
 pt_garg(c, n, x) :- pt_lcbind(_, c, n, g, i), pt_garg(g, i, x).
 pt_lgarg(c, n, d) :- pt_lcbind(_, c, n, g, i), pt_lgarg(g, i, d).
 // pt_lgpars(c, y, d): as `lgpar`, the receiver's generic value binds y to the library class d.

@@ -113,12 +113,16 @@ ss_work_at(d, hq, i, p, l, what, c1, c2, c3) :- ss_work(o, h, what, c1, c2, c3),
     l = to_string(ln), docof(o, d), doc(d, p, _).
 .decl ss_work_ok(h: symbol, i: number, p: symbol, l: symbol, what: symbol) cross_file 
 ss_work_ok(hq, i, p, l, what) :- ss_work_at(_, hq, i, p, l, what, c1, c2, c3), ss_ok(c1, c2, c3).
+.decl ss_work_hi(h: symbol, i: number) no_inline cross_file
+ss_work_hi(h, i) :- ss_work_ok(h, i, _, _, _).
+.decl ss_work_h(h: symbol) no_inline cross_file
+ss_work_h(h) :- ss_work_hi(h, _).
 .decl ss_hit(g: symbol, h: symbol) cross_file 
-ss_hit(g, h) :- ss_reach(g, h), ss_work_ok(h, _, _, _, _).
+ss_hit(g, h) :- ss_reach(g, h), ss_work_h(h).
 .decl ss_later_hit(g: symbol, h: symbol) cross_file 
 ss_later_hit(g, h) :- ss_hit(g, h), ss_hit(g, h2), h2 < h.
 .decl ss_first(g: symbol, what: symbol, p: symbol, l: symbol) cross_file staged
-ss_first(g, what, p, l) :- ss_hit(g, h), !ss_later_hit(g, h), i = min j : { ss_work_ok(h, j, _, _, _) },
+ss_first(g, what, p, l) :- ss_hit(g, h), !ss_later_hit(g, h), i = min j : { ss_work_hi(h, j) },
     ss_work_ok(h, i, p, l, what).
 
 // ss_prop_site(c, k, p, m): c is `r.p.m(...)` where the type program proves r an instance of class k and the call

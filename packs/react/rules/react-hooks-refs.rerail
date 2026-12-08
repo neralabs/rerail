@@ -462,11 +462,15 @@ may_call_arg(x) :- child(l, x, _), kind(l, "arguments"), child(c, l, _),
 .decl method_of_value(f: node)
 method_of_value(f) :- kind(f, "member_expression"), field(f, "object", o), is_rv(o).
 // fn_handed(x): render code hands on, tests or calls a method of a function that reads refs.
+.decl fn_handed_kind(k: symbol)
+fn_handed_kind("identifier"). fn_handed_kind("array"). fn_handed_kind("object").
+.decl fn_handed_cand(x: node)
+fn_handed_cand(x) :- fn_value(x).
+fn_handed_cand(x) :- kind(x, k), fn_handed_kind(k).
 .decl fn_handed(x: node)
-fn_handed(x) :- may_call_arg(x), at_render(x), (fn_value(x) ; kind(x, "identifier") ; kind(x, "array") ;
-    kind(x, "object")), effect_fn(x).
+fn_handed(x) :- may_call_arg(x), at_render(x), fn_handed_cand(x), effect_fn(x).
 fn_handed(x) :- (fn_value(x) ; kind(x, "identifier")), at_render(x), tested(x), effect_fn(x).
-fn_handed(x) :- (fn_value(x) ; kind(x, "identifier") ; kind(x, "array") ; kind(x, "object")), at_render(x),
+fn_handed(x) :- fn_handed_cand(x), at_render(x),
     field(m, "object", x), kind(m, "member_expression"), !has(m, _, "optional_chain"), field(c, "function", m),
     kind(c, "call_expression"), !rc_hook_ref(m), effect_fn(x).
 .decl tested(x: node)  // a condition, a test of && || ??, or an operand

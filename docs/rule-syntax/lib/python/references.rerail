@@ -638,7 +638,7 @@ rf_walk(q, p2) :- rf_walk(q, p), !rf_binder_x(p), split_dot(p, p2, _).
 rf_hit(q, p, r) :- rf_walk(q, p), rf_binder_x(p), r = substr(q, strlen(p) + 1, strlen(q) - strlen(p) - 1).
 // Compatibility doc-keyed cross-file views (kept for cone-exit parity tests; dead when unused).
 .decl rf_alias_target(d: doc, p: symbol, t: symbol) cross_file
-rf_alias_target(d, p, t) :- rf_member_import(d, p, t), t != p, !rf_module_alias(_, t).
+rf_alias_target(d, p, t) :- rf_member_import(d, p, t), t != p, !rf_module_alias_x(t).
 .decl rf_module_alias(d: doc, t: symbol) cross_file
 rf_module_alias(d, t) :- rf_member_import(d, _, t), rf_module_name(_, t), !rf_any_named(_, t).
 .decl rf_aliased(d: doc, p: symbol) cross_file
@@ -789,7 +789,7 @@ rf_keyword_only(f, p) :- rf_init_arg(f, p, _, _), field(f, "parameters", ps), ch
 // its class's method of the renamed name (W's `Contracts::sibling`). A decorator's name is its expression's last
 // identifier: `@a.b(…)` is b.
 .decl rf_sibling(f: node, q: symbol)
-rf_sibling(f, q) :- rf_sib_match(f, i, owner, nm), !rf_sib_earlier(f, i), references_sibling(i, _, _, re, by),
+rf_sibling(f, q) :- rf_sib_first(f, i), rf_sib_match(f, i, owner, nm), references_sibling(i, _, _, re, by),
     n2 = @rx_replace(nm, re, by), n2 != "", q = @concat(owner, ".", n2).
 // rf_sib_sym(s, q): the same by method f's symbol s, as the cross-file part reads it (decision 0677).
 .decl rf_sib_sym(d: doc, s: symbol, q: symbol)
@@ -797,8 +797,8 @@ rf_sib_sym(d, s, q) :- rf_sibling(f, q), rf_sym(f, s), docof(f, d).
 .decl rf_sib_match(f: node, i: number, owner: symbol, nm: symbol)
 rf_sib_match(f, i, owner, nm) :- references_sibling(i, dre, nre, _, _), rf_dec_name(f, dx), @rx_matches(dx, dre) = 1,
     rf_qn(f, qf), split_dot(qf, owner, nm), @rx_matches(nm, nre) = 1.
-.decl rf_sib_earlier(f: node, i: number)
-rf_sib_earlier(f, i) :- rf_sib_match(f, i, _, _), rf_sib_match(f, j, _, _), j < i.
+.decl rf_sib_first(f: node, i: number)
+rf_sib_first(f, i) :- rf_sib_match(f, _, _, _), i = min j : { rf_sib_match(f, j, _, _) }.
 // rf_dec_name(f, x): method f has a decorator whose name is x.
 .decl rf_dec_name(f: node, x: symbol)
 rf_dec_name(f, x) :- references_given(1), rf_is_function(f), nearest(f, k, rf_dc), kind(k, "class_definition"),

@@ -88,10 +88,12 @@ twin_call(c, i) :- kind(c, "call_expression"), field(c, "function", g), kind(g, 
 .decl twin_path(p: node)
 twin_path(p) :- path_callee(_, p, _), match("(?:crate::)?(?:rerail_delta_twins|[a-z0-9_]*twin)(?:::[a-z0-9_]+)*", p).
 
+.decl op_fn_call(f: node, g: node)
+op_fn_call(f, g) :- kind(f, "function_item"), call_name(c, x, _), within(c, f), kind(g, "function_item"),
+    field(g, "name", n), text(n, x), docof(g, d), docof(f, d).
 .decl op_fn(f: node)
 op_fn(f) :- kind(f, "function_item"), field(f, "parameters", ps), within(t, ps), kind(t, "type_identifier"), text(t, "Ctx").
 op_fn(f) :- kind(f, "function_item"), field(f, "name", n), text(n, x), suffix("_facts", x).
-op_fn(g) :- op_fn(f), call_name(c, x, _), within(c, f), kind(g, "function_item"), field(g, "name", n), text(n, x),
-    docof(g, d), docof(f, d).
+op_fn(g) :- op_fn(f), op_fn_call(f, g).
 .decl in_operation(n: node)
 in_operation(n) :- op_fn(f), within(n, f).

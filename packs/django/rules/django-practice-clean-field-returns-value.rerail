@@ -92,8 +92,10 @@ cfr_s_open(s) :- cfr_stmt(s), cfr_ending_loop(s), field(s, "alternative", a), ki
     field(a, "body", b), cfr_open(b).
 cfr_s_open(s) :- cfr_stmt(s), (kind(s, "while_statement") ; kind(s, "for_statement")), kind(k, "break_statement"),
     nearest(k, s, cfr_loop).
-cfr_s_open(s) :- cfr_stmt(s), kind(s, "match_statement"), within(b, s), kind(b, "block"), child(cc, b, _),
-    kind(cc, "case_clause"), nearest(cc, s, "match_statement"), cfr_open(b).
+.decl cfr_match_case_block(s: node, b: node)
+cfr_match_case_block(s, b) :- kind(s, "match_statement"), child(s, mb, _), kind(mb, "block"),
+    child(mb, cc, _), kind(cc, "case_clause"), child(cc, b, _), kind(b, "block").
+cfr_s_open(s) :- cfr_stmt(s), cfr_match_case_block(s, b), cfr_open(b).
 cfr_s_open(s) :- cfr_stmt(s), kind(s, "match_statement"), !cfr_match_total(s).
 .decl cfr_ending_loop(s: node)
 cfr_ending_loop(s) :- kind(s, "for_statement").

@@ -188,9 +188,8 @@ returns(f, t) :- kind(f, "function_definition"), field(f, "return_type", r), typ
 // ---- 5. type expressions -----------------------------------------------------------------------------------------
 // type_bare(n, m): m is n without its `type` wrapper and parentheses. `x: (int)` gives the identifier.
 .decl type_bare(n: node, m: node)
-type_bare(n, n) :- kind(n, k), k != "type", k != "parenthesized_expression".
-type_bare(n, m) :- kind(n, "type"), child(n, c, 0), type_bare(c, m).
-type_bare(n, m) :- kind(n, "parenthesized_expression"), child(n, c, 0), type_bare(c, m).
+type_bare(n, m) :- kind(n, "type"), child(n, c, 0), unparen(c, m).
+type_bare(n, m) :- unparen(n, m), !kind(n, "type").
 // pos_kind(k): the sig_param kinds that take positional arguments.
 .decl pos_kind(k: symbol)
 pos_kind("posonly"). pos_kind("pos").

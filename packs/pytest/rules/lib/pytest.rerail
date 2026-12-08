@@ -185,9 +185,11 @@ pt_auto_sym(gq) :- pt_autouse(g), pt_def(g, gq).
 .decl pt_level(f: node)
 pt_level(f) :- kind(f, "function_definition"), nearest(f, s, scope), (kind(s, "module") ; kind(s, "class_definition")),
     !pt_in_def_class(s).
+.decl pt_nested_class(c: node, o: node)
+pt_nested_class(c, o) :- kind(c, "class_definition"), nearest(c, o, scope), kind(o, "class_definition").
 .decl pt_in_def_class(c: node)  // class c is defined inside a def: a fake or a helper, not a test class
 pt_in_def_class(c) :- kind(c, "class_definition"), nearest(c, f, scope), kind(f, "function_definition").
-pt_in_def_class(c) :- kind(c, "class_definition"), nearest(c, o, scope), kind(o, "class_definition"), pt_in_def_class(o).
+pt_in_def_class(c) :- pt_nested_class(c, o), pt_in_def_class(o).
 .decl pt_test(f: node)
 pt_test(f) :- pt_level(f), def_name(f, x), prefix("test", x), !pt_fixture(f), docof(f, d), pt_test_doc(d).
 .decl pt_setup_name(x: symbol)

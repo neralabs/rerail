@@ -58,9 +58,11 @@ needs_parens(x) :- pow(_, _, x), precedence(x, p), p < 15.
 tight(c) :- pow(c, _, _), estree_parent(c, p), !paren_wrapped(c), operand_of(c, p).
 .decl paren_wrapped(c: node)
 paren_wrapped(c) :- child(q, c, _), kind(q, "parenthesized_expression").
+.decl tight_op_kind(k: symbol)
+tight_op_kind("unary_expression"). tight_op_kind("await_expression"). tight_op_kind("update_expression").
+tight_op_kind(k) :- ts_expression(k).
 .decl operand_of(c: node, p: node)
-operand_of(c, p) :- estree_parent(c, p), (kind(p, "unary_expression") ; kind(p, "await_expression") ;
-    kind(p, "update_expression") ; kind(p, k), ts_expression(k)).
+operand_of(c, p) :- estree_parent(c, p), kind(p, k), tight_op_kind(k).
 operand_of(c, p) :- estree_parent(c, p), (field(p, "function", c) ; field(p, "constructor", c) ; field(p, "object", c)).
 operand_of(c, p) :- estree_parent(c, p), kind(p, "binary_expression"), op(p, "**"), field(p, "left", c).
 operand_of(c, p) :- estree_parent(c, p), (kind(p, "class_heritage") ; kind(p, "extends_clause")).

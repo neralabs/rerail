@@ -185,8 +185,10 @@ vrv_s_open_k(s, k) :- vrv_stmt(s), vrv_ending_loop(s), field(s, "alternative", a
     field(a, "body", b), vrv_open_k(b, k).
 vrv_s_open_k(s, "") :- vrv_stmt(s), (kind(s, "while_statement") ; kind(s, "for_statement")),
     kind(k, "break_statement"), nearest(k, s, vrv_loop).
-vrv_s_open_k(s, k) :- vrv_stmt(s), kind(s, "match_statement"), within(b, s), kind(b, "block"), child(cc, b, _),
-    kind(cc, "case_clause"), nearest(cc, s, "match_statement"), vrv_open_k(b, k).
+.decl vrv_match_case_block(s: node, b: node)
+vrv_match_case_block(s, b) :- kind(s, "match_statement"), child(s, mb, _), kind(mb, "block"),
+    child(mb, cc, _), kind(cc, "case_clause"), child(cc, b, _), kind(b, "block").
+vrv_s_open_k(s, k) :- vrv_stmt(s), vrv_match_case_block(s, b), vrv_open_k(b, k).
 vrv_s_open_k(s, "") :- vrv_stmt(s), kind(s, "match_statement"), !vrv_match_total(s).
 .decl vrv_ending_loop(s: node)
 vrv_ending_loop(s) :- kind(s, "for_statement").

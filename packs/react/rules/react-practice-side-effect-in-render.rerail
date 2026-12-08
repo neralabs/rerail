@@ -96,10 +96,13 @@ ser_discarded(n) :- ser_effect_call(n), child(u, n, _), kind(u, "unary_expressio
 ser_discarded(n) :- ser_effect_call(n), child(p, n, _), kind(p, "parenthesized_expression"), ser_discarded_expr(p).
 .decl ser_attr_value(j: node)
 ser_attr_value(j) :- child(a, j, _), kind(a, "jsx_attribute").
+.decl ser_discarded_wrap(k: symbol)
+ser_discarded_wrap("binary_expression"). ser_discarded_wrap("ternary_expression").
+ser_discarded_wrap("parenthesized_expression").
 .decl ser_discarded_expr(n: node)
 ser_discarded_expr(n) :- child(p, n, _), (kind(p, "expression_statement") ; kind(p, "jsx_expression")).
-ser_discarded_expr(n) :- child(p, n, _), (kind(p, "binary_expression") ; kind(p, "ternary_expression") ;
-    kind(p, "parenthesized_expression") ; kind(p, "unary_expression"), op(p, "void")), ser_discarded_expr(p).
+ser_discarded_expr(n) :- child(p, n, _), kind(p, k), ser_discarded_wrap(k), ser_discarded_expr(p).
+ser_discarded_expr(n) :- child(p, n, _), kind(p, "unary_expression"), op(p, "void"), ser_discarded_expr(p).
 // The calls worth asking about: those of a callee one of the three kinds names.
 .decl ser_effect_call(c: node)
 ser_effect_call(c) :- kind(c, "call_expression"), field(c, "function", f),

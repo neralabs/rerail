@@ -85,10 +85,14 @@ mi_top(k, "nested") :- class_def(k, _), nearest(k, s, scope), !kind(s, "module")
 mi_anc_at(d, q, b) :- class_def(k, q), class_anc(k, b), docof(k, d), !mi_frozen_doc(d).
 // mi_model(d, q, x): class q of document d, named x, is a mapped class of the application: it names its table, or
 // inherits from one that does (al_model_q), or from a declarative base and is not abstract (mi_base).
+.decl mi_cls_qxa(d: doc, q: symbol, x: symbol, a: symbol) no_inline
+mi_cls_qxa(d, q, x, a) :- mi_cls_at(d, q, x, a, _, _).
+.decl mi_cls_qx(d: doc, q: symbol, x: symbol) no_inline
+mi_cls_qx(d, q, x) :- mi_cls_at(d, q, x, _, _, _).
 .decl mi_cls_anc_at(d: doc, q: symbol, x: symbol, a: symbol, b: symbol)
-mi_cls_anc_at(d, q, x, a, b) :- mi_cls_at(d, q, x, a, _, _), mi_anc_at(d, q, b).
+mi_cls_anc_at(d, q, x, a, b) :- mi_cls_qxa(d, q, x, a), mi_anc_at(d, q, b).
 .decl mi_model(d: doc, q: symbol, x: symbol) staged
-mi_model(d, q, x) :- mi_cls_at(d, q, x, _, _, _), al_model_q(q).
+mi_model(d, q, x) :- mi_cls_qx(d, q, x), al_model_q(q).
 mi_model(d, q, x) :- mi_cls_anc_at(d, q, x, _, b), al_model_q(b).
 mi_model(d, q, x) :- mi_cls_anc_at(d, q, x, "concrete", b), mi_base(b).
 
@@ -163,8 +167,10 @@ mi_obj_at(d, nt, "ident", oq) :- mi_attr_node(n, d, nt, _), field(n, "object", o
     sym_of(o, oq).
 // mi_model_ref(d, nt): the attribute's object itself names a model (`User.Address` would be an attribute of a model,
 // not of a module).
+.decl mi_named_q0(q0: symbol) no_inline cross_file staged
+mi_named_q0(q0) :- mi_named(q0, _, _).
 .decl mi_model_ref(d: doc, nt: symbol)
-mi_model_ref(d, nt) :- mi_obj_at(d, nt, "attr", oq), mi_named(oq, _, _).
+mi_model_ref(d, nt) :- mi_obj_at(d, nt, "attr", oq), mi_named_q0(oq).
 mi_model_ref(d, nt) :- mi_obj_at(d, nt, "ident", oq), mi_model(_, oq, _).
 // mi_attr_use(d, nt, i, q, x): attribute nt (rank i) of migration d reads model q, named x, through a module.
 .decl mi_attr_use(d: doc, nt: symbol, i: number, q: symbol, x: symbol)

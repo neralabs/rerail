@@ -92,7 +92,7 @@ pp_live(n) :- docof(n, d), !pp_test_doc(d).
 // ---- frames ------------------------------------------------------------------------------------------------------
 .decl pp_stop(k: symbol)
 pp_stop("function_definition"). pp_stop("lambda"). pp_stop("class_definition").
-.decl pp_frame(n: node, f: node) no_inline
+.decl pp_frame(n: node, f: node)
 pp_frame(n, f) :- nearest(n, f, pp_stop).
 .decl pp_async_def(f: node)
 pp_async_def(f) :- kind(f, "function_definition"), is_async(f).

@@ -196,8 +196,10 @@ rb_read_ok(p, t, i, e, "function") :- rb_read_pfn(_, p, t, i, e, sq, x), rb_ok_p
 rb_read_ok(p, t, i, e, "middleware") :- rb_read_pmw(_, p, t, i, e, sq, x), rb_ok_pmw(sq, x).
 rb_read_ok(p, t, i, e, "middleware") :- rb_read_state(_, p, t, i, e, a), rb_state(a).
 rb_read_ok(p, t, i, e, "with") :- rb_read_with(_, p, t, i, e, ck, cq), fa_sess_cond(ck, cq, _).
+.decl rb_read_idx(p: symbol, t: symbol, i: number) no_inline cross_file
+rb_read_idx(p, t, i) :- rb_read_ok(p, t, i, _, _).
 .decl rb_first(p: symbol, t: symbol, i: number) cross_file staged
-rb_first(p, t, i) :- rb_read_ok(p, t, _, _, _), i = min j : { rb_read_ok(p, t, j, _, _) }.
+rb_first(p, t, i) :- rb_read_idx(p, t, _), i = min j : { rb_read_idx(p, t, j) }.
 
 // The cases, `upstream/fastapi-practice/authored/fastapi-practice-request-session-in-background-task/`, read as one
 // repository: each line ending in `# caught` is reported, and no other line.

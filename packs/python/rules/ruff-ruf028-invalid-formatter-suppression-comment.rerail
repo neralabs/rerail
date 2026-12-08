@@ -76,6 +76,11 @@ trail_expr(c) :- cand(c, e), !stmt_level(e), !kind(e, "parenthesized_expression"
 // no `,`, bracket or `:` (read from the lines' text: the tape leaves out tokens the grammar implies).
 .decl after(c: node, s: node)
 after(c, s) :- kind(c, "comment"), child(q, c, j), child(q, s, i), j = i + 1, blank_gap(s, c).
+.decl code_line(d: doc, l: number)
+code_line(d, l) :- document_line_by_number(d, l, s), line_text(s, t), !match("[ \t\f\r]*(#.*)?", t).
+.decl next_code_line(d: doc, l: number, l2: number)
+next_code_line(d, l, l2) :- kind(c, "comment"), child(q, c, j), child(q, s, i), j = i + 1, docof(c, d),
+    node_to_end_position(s, p), node_line_number(p, l), l2 = min k : { code_line(d, k), k > l }.
 // blank_gap(s, c): only blanks come between the end of s and comment c, on s's last line and on any line between.
 .decl blank_gap(s: node, c: node)
 blank_gap(s, c) :- kind(c, "comment"), child(q, c, j), child(q, s, i), j = i + 1, docof(c, d),
@@ -84,7 +89,7 @@ blank_gap(s, c) :- kind(c, "comment"), child(q, c, j), child(q, s, i), j = i + 1
     (m = l, node_start_column(c, k2), match("[ \t\f]*", @slice(t, k1, k2)) ;
      m > l, match("[ \t\f\r\\\\]*", @slice(t, k1, strlen(t))), node_start_column(c, k2),
      document_line_by_number(d, m, sc), @indent(sc) >= k2,
-     count : { document_line_by_number(d, l2, s2), l2 > l, l2 < m, line_text(s2, t2), !match("[ \t\f\r]*(#.*)?", t2) } = 0).
+     (!next_code_line(d, l, _) ; next_code_line(d, l, l2), l2 >= m)).
 .decl after_comments(c: node, s: node)
 after_comments(c, s) :- fmt_comment(c, _), after(c, s), !kind(s, "comment").
 after_comments(c, s) :- fmt_comment(c, _), after(c, c0), kind(c0, "comment"), after_any(c0, s).

@@ -42,8 +42,12 @@ c_search(c, r, d, k) :- c_include_dir(c, o, d, k), c_dir_band(k, b), r = b * 100
 
 // c_inc_try(cfg, f, i, rank, path): a path the search looks at, by rank (0: the includer's own
 // directory, or a name from `/`).
+.decl c_inc_name_n(cfg: symbol, f: symbol, i: number, n: symbol) no_inline staged
+c_inc_name_n(c, f, i, n) :- c_inc_name(c, f, i, _, _, n).
+.decl c_inc_name_fk(cfg: symbol, f: symbol, k: symbol) no_inline staged
+c_inc_name_fk(c, f, k) :- c_inc_name(c, f, _, k, _, _).
 .decl c_inc_try(cfg: symbol, f: symbol, i: number, rank: number, path: symbol) staged
-c_inc_try(c, f, i, 0, n) :- c_inc_name(c, f, i, _, _, n), match("/.*", n).
+c_inc_try(c, f, i, 0, n) :- c_inc_name_n(c, f, i, n), match("/.*", n).
 c_inc_try(c, f, i, 0, p) :- c_inc_name(c, f, i, k, "quote", n), k != "include_next", !match("/.*", n),
     match("(?<d>.*)/[^/]*", f), p = cat(d, "/", n).
 c_inc_try(c, f, i, 0, n) :- c_inc_name(c, f, i, k, "quote", n), k != "include_next", !match("/.*", n),
@@ -56,8 +60,8 @@ c_inc_try(c, f, i, r, p) :- c_inc_name(c, f, i, k, _, n), match("(?<fw>[^/]+)/(?
 // Where a directive's search starts: past the includer's own entry for `#include_next`, else at
 // the first (rank 0 is below every entry's).
 .decl c_inc_from(cfg: symbol, f: symbol, kind: symbol, rank: number) staged
-c_inc_from(c, f, k, 0) :- c_inc_name(c, f, _, k, _, _), k != "include_next".
-c_inc_from(c, f, "include_next", r) :- c_inc_name(c, f, _, "include_next", _, _), c_found_at(c, f, r).
+c_inc_from(c, f, k, 0) :- c_inc_name_fk(c, f, k), k != "include_next".
+c_inc_from(c, f, "include_next", r) :- c_inc_name_fk(c, f, "include_next"), c_found_at(c, f, r).
 
 // The search order, below the closure: the entries a header name looks in, by its form (`quote`
 // looks in the `quote` directories too) and whether it has a framework's shape (`A/b.h`: the
@@ -72,10 +76,9 @@ c_order(c, q, 1, r) :- c_search(c, r, _, "framework"), c_inc_form(q).
 .decl c_rank_point(cfg: symbol, rank: number) staged
 c_rank_point(c, 0) :- c_search(c, _, _, _).
 c_rank_point(c, r) :- c_search(c, r, _, _).
-.decl c_order_between(cfg: symbol, form: symbol, w: number, from: number, rank: number) staged
-c_order_between(c, q, w, r0, r) :- c_rank_point(c, r0), c_order(c, q, w, r), c_order(c, q, w, m), r0 < m, m < r.
 .decl c_order_after(cfg: symbol, form: symbol, w: number, from: number, rank: number) staged
-c_order_after(c, q, w, r0, r) :- c_rank_point(c, r0), c_order(c, q, w, r), r > r0, !c_order_between(c, q, w, r0, r).
+c_order_after(c, q, w, r0, r) :- c_rank_point(c, r0), c_inc_form(q), c_inc_fw(w),
+    r = min m : { c_order(c, q, w, m), m > r0 }.
 
 // A relative header name's search: its kind, form, shape and start.
 .decl c_inc_order(cfg: symbol, f: symbol, i: number, kind: symbol, form: symbol, w: number, from: number) staged
@@ -86,8 +89,10 @@ c_inc_order(c, f, i, k, q, 0, r0) :- c_inc_name(c, f, i, k, q, n), !match("/.*",
 // entry's name comes from the path that also gives the directory, so that read asks for nothing
 // (`rr::lower`'s world demand, as `python/modules.rerail`'s `py_listed`). It reads `dir_entry`, the run's relation
 // of no document, so it is the cross part's (decision 0729 rule 3).
+.decl c_inc_try_path(p: symbol) no_inline cross_file
+c_inc_try_path(p) :- c_inc_try(_, _, _, _, p).
 .decl c_inc_listed(d: symbol) cross_file
-c_inc_listed(d) :- c_inc_try(_, _, _, _, p), match("(?<d>.*)/[^/]*", p), dir_entry(d, _, _).
+c_inc_listed(d) :- c_inc_try_path(p), match("(?<d>.*)/[^/]*", p), dir_entry(d, _, _).
 // The paths that are files: a directory's entry.
 .decl c_inc_found(cfg: symbol, f: symbol, i: number, rank: number, path: symbol) staged
 c_inc_found(c, f, i, r, p) :- c_inc_try(c, f, i, r, p), match("(?<dd>.*)/(?<bb>[^/]*)", p), dir_entry(dd, bb, 0).
@@ -103,7 +108,9 @@ c_inc_miss(c, f, i, r) :- c_inc_try(c, f, i, r, p), match("[^/]*", p), !dir_entr
 c_clear(c, f, i, 0) :- c_inc_try(c, f, i, 0, _).
 c_clear(c, f, i, r) :- c_inc_order(c, f, i, _, "angle", w, r0), c_order_after(c, "angle", w, r0, r).
 c_clear(c, f, i, r) :- c_inc_order(c, f, i, "include_next", "quote", w, r0), c_order_after(c, "quote", w, r0, r).
-c_clear(c, f, i, r2) :- c_clear(c, f, i, r), c_inc_miss(c, f, i, r), c_inc_order(c, f, i, _, q, w, _),
+.decl c_inc_order_qw(cfg: symbol, f: symbol, i: number, q: symbol, w: number) no_inline staged
+c_inc_order_qw(c, f, i, q, w) :- c_inc_order(c, f, i, _, q, w, _).
+c_clear(c, f, i, r2) :- c_clear(c, f, i, r), c_inc_miss(c, f, i, r), c_inc_order_qw(c, f, i, q, w),
     c_order_after(c, q, w, r, r2).
 
 // c_resolved(cfg, f, i, rank, path): directive i of f includes path, found at rank.
@@ -115,5 +122,7 @@ c_resolved(c, f, i, r, p) :- c_clear(c, f, i, r), c_inc_found(c, f, i, r, p).
 c_found_at(c, t, 0) :- c_tu(t, c).
 c_found_at(c, p, r) :- c_resolved(c, _, _, r, p).
 // A header no search finds.
+.decl c_inc_found_any(cfg: symbol, f: symbol, i: number) no_inline staged
+c_inc_found_any(c, f, i) :- c_inc_found(c, f, i, _, _).
 .decl c_unresolved(cfg: symbol, f: symbol, i: number, n: symbol)
-c_unresolved(c, f, i, n) :- c_inc_name(c, f, i, _, _, n), !c_inc_found(c, f, i, _, _).
+c_unresolved(c, f, i, n) :- c_inc_name_n(c, f, i, n), !c_inc_found_any(c, f, i).

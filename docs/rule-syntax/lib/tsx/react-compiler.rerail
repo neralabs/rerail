@@ -46,7 +46,7 @@
 rc_fn_kind(k) :- function_kind(k), k != "method_definition".
 .decl rc_fn(f: node)
 rc_fn(f) :- kind(f, k), rc_fn_kind(k).
-.decl rc_own(n: node, g: node) no_inline
+.decl rc_own(n: node, g: node)
 rc_own(n, g) :- nearest(n, g, function_kind).
 
 // rc_name(f, n): getFunctionName. A declaration's id, or what the function is stored to:
@@ -193,10 +193,12 @@ rc_effect_call(c) :- rc_react_call(c, x), effect_hook(x).
 //   JSX prop or hook argument, is in live code
 //     const get = () => Date.now(); return <b>{get}</b>;       live: what <b> does with it is unknown
 //     const load = () => Date.now(); useEffect(() => { load(); });   not: the only reference runs later
+.decl rc_fn_in_render(s: node, g: node, f: node)
+rc_fn_in_render(s, g, f) :- rc_fn_at(s, g), rc_render_fn(_, f), within(g, f).
 .decl rc_live_fn(g: node, f: node)
 rc_live_fn(g, f) :- function_node(g), !rc_fn_at(_, g), !rc_handed(g), !rc_memo_callback(g, _), rc_own(g, h),
     (rc_render_fn(h, f) ; rc_live_fn(h, f)).
-rc_live_fn(g, f) :- rc_fn_at(s, g), within(g, f), ref_site(r, s), !rc_later_ref(r), rc_own(r, h),
+rc_live_fn(g, f) :- rc_fn_in_render(s, g, f), ref_site(r, s), !rc_later_ref(r), rc_own(r, h),
     (rc_render_fn(h, f) ; rc_live_fn(h, f)).
 .decl rc_handed(g: node)  // g is written as a JSX prop's value or a hook's argument
 rc_handed(g) :- rc_fn(g), rc_later_slot(v), deparen(v, g).

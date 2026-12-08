@@ -136,21 +136,58 @@ k_pos_bound(c, k) :- kind(c, "clause"), !in_test(c), field(c, "body", b), kind(q
     op(q, "="), (field(q, "left", v) ; field(q, "right", v)),
     kind(v, "variable"), text(v, k).
 
-// seeded(rel, s): a rule of rel takes its first column from a one-column relation s (`attr_or_comment(x)`), or from
-// every node (`kind(x, _)` or catch-all `kind(x, k)` with only `!=` exclusions).
+// clause_user_demand(c, rel, s, x): clause c already narrows x with a non-kind, non-tree-edge user relation other than rel/s.
+.decl tree_builtin(r: symbol)
+tree_builtin("kind"). tree_builtin("child"). tree_builtin("field"). tree_builtin("next_sibling").
+tree_builtin("prev_sibling"). tree_builtin("within"). tree_builtin("within_stop"). tree_builtin("nearest").
+tree_builtin("nearest_in_field"). tree_builtin("inside"). tree_builtin("has"). tree_builtin("docof").
+tree_builtin("node"). tree_builtin("text"). tree_builtin("op"). tree_builtin("value"). tree_builtin("str").
+.decl clause_user_demand(c: node, rel: symbol, x: symbol)
+clause_user_demand(c, rel, x) :- rel_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, r),
+    r != rel, !tree_builtin(r), atom_var(a, x, _), docof(c, d), !kind_set(d, r).
+
+// Relations implemented as engine `.form` or `.pragma "magic-transform"` are demand-driven by the engine.
+.decl has_form_or_magic(d: doc, rel: symbol)
+has_form_or_magic(d, rel) :- kind(st, "setting"), !in_test(st), child(st, k, 0), text(k, "form"),
+    child(st, r, 1), text(r, rel), docof(st, d).
+has_form_or_magic(d, rel) :- kind(p, "pragma"), !in_test(p), child(p, s1, 0), text(s1, "\"magic-transform\""),
+    child(p, s2, 1), text(s2, raw), match("\"(?<rel>[^\"]+)\"", raw), docof(p, d).
+
+// pure_rec_clause(c, rel): clause c has a top-level recursive atom of rel (not under a disjunction), so c is a
+// step rule rather than a base seed (e.g. `ref_obj(o) :- wrapper(o), child(o, x, 0), ref_obj(x).`).
+.decl atom_in_disj(c: node, a: node)
+atom_in_disj(c, a) :- rel_clause(c, _), field(c, "body", b), kind(dj, "disjunction"), within(dj, b),
+    kind(a, "atom"), within(a, dj).
+.decl pure_rec_clause(c: node, rel: symbol)
+pure_rec_clause(c, rel) :- rel_clause(c, rel), pos_atom(c, a, rel), !atom_in_disj(c, a).
+
+// seeded(rel, s): a base rule of rel takes its first column from a one-column relation s (`attr_or_comment(x)`), or from
+// every node (`kind(x, _)` or catch-all `kind(x, k)` with only `!=` exclusions), without an existing demand relation.
 .decl seeded(d: doc, rel: symbol, s: symbol)
-seeded(d, rel, s) :- rel_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, s), s != rel, atom_var(a, x, 0),
-    !two_columns(a), docof(c, d), kind_set(d, s).
-seeded(d, rel, "kind") :- rel_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, "kind"), atom_var(a, x, 0),
-    field(a, "arguments", al), child(al, w, 1), kind(w, "wildcard"), docof(c, d).
-seeded(d, rel, "kind") :- rel_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, "kind"), atom_var(a, x, 0),
-    atom_var(a, k, 1), !k_pos_bound(c, k), docof(c, d).
-// kind_set(d, s): s is nodes of some kinds, a share of the whole tree: each of its rules in file d gives its node by
-// `kind` alone (`attr_or_comment(n) :- kind(n, k), comment_kind(k).`). A seed derived from anything narrower is a
-// demand already, and a seed defined in another file is not judged.
+seeded(d, rel, s) :- rel_clause(c, rel), !pure_rec_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, s), s != rel,
+    atom_var(a, x, 0), !two_columns(a), docof(c, d), !has_form_or_magic(d, rel), kind_set(d, s),
+    !clause_user_demand(c, rel, x).
+seeded(d, rel, "kind") :- rel_clause(c, rel), !pure_rec_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, "kind"),
+    atom_var(a, x, 0), field(a, "arguments", al), child(al, w, 1), kind(w, "wildcard"), docof(c, d),
+    !has_form_or_magic(d, rel), !clause_user_demand(c, rel, x).
+seeded(d, rel, "kind") :- rel_clause(c, rel), !pure_rec_clause(c, rel), head_var(c, x, 0), pos_atom(c, a, "kind"),
+    atom_var(a, x, 0), atom_var(a, k, 1), !k_pos_bound(c, k), docof(c, d), !has_form_or_magic(d, rel),
+    !clause_user_demand(c, rel, x).
+// kind_set(d, s): s is nodes of some non-rare kinds, a share of the whole tree: each of its rules in file d gives its
+// node by `kind` alone (`attr_or_comment(n) :- kind(n, k), comment_kind(k).`). Root/class-only sets (`module`,
+// `class_definition`) are tiny per file and not a share of the whole tree.
+.decl rare_root_kind(k: symbol)
+rare_root_kind(k) :- rare_kind(k).
+rare_root_kind("module"). rare_root_kind("program"). rare_root_kind("source_file").
+rare_root_kind("document"). rare_root_kind("translation_unit").
+.decl non_rare_kind_set(d: doc, s: symbol)
+non_rare_kind_set(d, s) :- rel_clause(c, s), docof(c, d), head_var(c, x, 0), pos_atom(c, a, "kind"),
+    atom_var(a, x, 0), atom_str(a, k, 1), !rare_root_kind(k).
+non_rare_kind_set(d, s) :- rel_clause(c, s), docof(c, d), head_var(c, x, 0), pos_atom(c, a, "kind"),
+    atom_var(a, x, 0), !atom_str(a, _, 1).
 .decl kind_set(d: doc, s: symbol)
 kind_set(d, s) :- rel_clause(c, s), docof(c, d), head_var(c, x, 0), pos_atom(c, a, "kind"), atom_var(a, x, 0),
-    !not_kind_rule(d, s).
+    non_rare_kind_set(d, s), !not_kind_rule(d, s).
 .decl not_kind_rule(d: doc, s: symbol)  // a rule of s gives its node by another relation too
 not_kind_rule(d, s) :- rel_clause(c, s), docof(c, d), head_var(c, x, 0), pos_atom(c, a, r), r != "kind", atom_var(a, x, _).
 not_kind_rule(d, s) :- rel_clause(c, s), docof(c, d), !head_var(c, _, 0).
@@ -216,6 +253,14 @@ later_step(d, rel, rc) :- rel_clause(rc, rel), pos_atom(rc, _, rel), docof(rc, d
         cls_in_fn(c, f) :- kind(c, "class_definition"), within(c, f), kind(f, "function_definition").
         cls_in_fn_ok(c, f) :- kind(c, "class_definition"), within(c, f), kind(f, "function_definition").
         .shape within bound c
+        .form unwrap_ok tape.unwrap args parenthesized_expression comment
+        unwrap_ok(e, e) :- kind(e, k), k != "parenthesized_expression".
+        unwrap_ok(e, m) :- kind(e, "parenthesized_expression"), child(e, i, _), unwrap_ok(i, m).
+        reads_u(e, m) :- kind(s, "return_statement"), child(s, e, 0), unwrap_ok(e, m).
+        wrap_ok(w) :- kind(w, "parenthesized_expression").
+        ref_ok(o) :- kind(o, "identifier"), text(o, "ref").
+        ref_ok(o) :- wrap_ok(o), child(o, x, 0), ref_ok(x).
+        reads_r(o) :- kind(m, "member_expression"), field(m, "object", o), ref_ok(o).
         ```
     .expect RR302 at "catchall.rerail":2
     .expect RR305 at "catchall.rerail":4

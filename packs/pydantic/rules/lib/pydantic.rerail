@@ -620,6 +620,8 @@ pd_guard_value(m, v) :- pd_guard_probe(m), kind(m, "identifier"), text(m, x), lo
 .decl pd_version_sym(q: symbol)
 pd_version_sym("pydantic.VERSION"). pd_version_sym("pydantic.version.VERSION"). pd_version_sym("pydantic.__version__").
 pd_version_sym("pydantic.version.version_short"). pd_version_sym("pydantic.version.version_info").
+.decl pd_guard_val_node(m: node, w: node)
+pd_guard_val_node(m, w) :- pd_guard_value(m, v), (w = v ; within(w, v)), pd_guard_probe(w).
 // pd_version_read(m): m reads the Pydantic version or probes the v2 API, by what its own file shows.
 .decl pd_version_read(m: node)
 pd_version_read(m) :- pd_guard_probe(m), sym_of(m, q), pd_version_sym(q).
@@ -627,7 +629,7 @@ pd_version_read(m) :- pd_guard_probe(m), kind(m, "call"), call_arg(m, _, _, s), 
 pd_version_read(m) :- pd_guard_probe(m), kind(m, "call"), field(m, "function", f),
     (sym_of(f, "builtins.hasattr") ; sym_of(f, "builtins.getattr")), call_arg(m, 1, "", s), str(s, a),
     match("model_[a-z_]+", a).
-pd_version_read(m) :- pd_guard_value(m, v), (w = v ; within(w, v)), pd_version_read(w).
+pd_version_read(m) :- pd_guard_val_node(m, w), pd_version_read(w).
 pd_version_read(m) :- pd_guard_probe(m), (kind(m, "identifier") ; kind(m, "attribute")), !pd_guard_value(m, _),
     !pd_name_global(m, _), (text(m, x) ; attr_of(m, _, x)), match("(?i)(is_)?pydantic_?(v[0-9].*|version.*)", x).
 // pd_version_dep(m, q, how): m reads q through an import (another module's name, or one outside the run), directly
@@ -637,7 +639,7 @@ pd_version_read(m) :- pd_guard_probe(m), (kind(m, "identifier") ; kind(m, "attri
 pd_version_dep(m, q, how) :- pd_guard_probe(m), !pd_guard_value(m, _), pd_name_global(m, q),
     (text(m, x) ; attr_of(m, _, x)), ((match("(?i)(is_)?pydantic_?(v[0-9].*|version.*)", x), how = "name") ;
     (!match("(?i)(is_)?pydantic_?(v[0-9].*|version.*)", x), how = "value")).
-pd_version_dep(m, q, how) :- pd_guard_value(m, v), (w = v ; within(w, v)), pd_version_dep(w, q, how).
+pd_version_dep(m, q, how) :- pd_guard_val_node(m, w), pd_version_dep(w, q, how).
 .decl pd_version_guarded(n: node)
 pd_version_guarded(n) :- pd_shim_demand(n), within(n, i), pd_guard(i, c), (m = c ; within(m, c)), pd_version_read(m).
 pd_version_guarded(n) :- pd_shim_demand(n), within(n, t), kind(t, "try_statement"), child(t, x, _),

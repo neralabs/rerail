@@ -62,11 +62,19 @@ cmp_lt(c, lo, hi) :- clause_head(c, _, _), field(c, "body", b), kind(q, "compari
 .decl negated_rel(d: doc, r: symbol)
 negated_rel(d, r) :- neg_atom(c, _, r), docof(c, d).
 
+// symbol_col(d, rel, i): column i of rel in file d is declared `symbol`. Comparing symbols with `<` is
+// lexicographic (whereas `min` on symbols compares symbol IDs), so only flag numeric/node argmin self-joins.
+.decl symbol_col(d: doc, rel: symbol, i: number)
+symbol_col(d, rel, i) :- kind(dc, "declaration"), !in_test(dc), field(dc, "name", n), text(n, rel),
+    field(dc, "columns", cl), child(cl, col, i), field(col, "type", ty), field(ty, "name", tn), text(tn, "symbol"),
+    docof(dc, d).
+
 argmin_self_join(c, rel) :- clause_head(c, h, _), docof(c, d), negated_rel(d, h),
     pos_atom(c, a1, rel), pos_atom(c, a2, rel), node(_, a1, _, s1, _), node(_, a2, _, s2, _), s1 < s2,
     rel != "kind", rel != "field", rel != "child", rel != "node",
     atom_var(a1, ki, k), atom_var(a2, ki, k),
     atom_var(a1, vi, r), atom_var(a2, vi, s), vi != ki, r != s,
+    !symbol_col(d, rel, vi),
     head_var(c, k), head_var(c, r), !head_var(c, s),
     cmp_lt(c, s, r).
 
@@ -77,6 +85,7 @@ universal_negation_self_join(na, rel) :- pos_atom(c, a1, rel), neg_atom(c, na, r
     atom_var(a1, ki, k), atom_var(na, ki, k),
     atom_var(a1, vi, v), atom_var(na, vi, v), vi != ki, v != k,
     atom_var(a1, xi, x0), atom_var(na, xi, x), xi != ki, xi != vi, x0 != x,
+    !head_var(c, x0),
     pos_atom(c, sa, srel), sa != a1, srel != rel, atom_var(sa, _, k), atom_var(sa, _, x).
 
 // ---- RR511: duplicate-existence self-join A(k, i, x), A(k, j, x), i < j ---------------------------------------
@@ -112,10 +121,10 @@ range_emptiness_in_pair_loop(ag) :- zero_count_agg(c, ag), cmp_lt(c, a, j),
 
 .test quadratic_self_join_shapes_are_reported exactly
     .fixture "quad.rerail" ```
-        .decl cand(k: node, r: symbol)
-        .decl later(k: node, r: symbol)
+        .decl cand(k: node, r: number)
+        .decl later(k: node, r: number)
         later(k, r) :- cand(k, r), cand(k, s), s < r.
-        .decl best(k: node, r: symbol)
+        .decl best(k: node, r: number)
         best(k, r) :- cand(k, r), !later(k, r).
 
         .decl has_v(k: node, x: node, v: symbol)

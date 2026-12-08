@@ -186,8 +186,10 @@ saqf_helper_names(d, hk, q, w) :- saqf_occ_first(y, hk, q), docof(y, d), w = @no
 .decl saqf_name_before(d: doc, hk: symbol, q0: symbol, q: symbol)
 saqf_name_before(d, hk, q0, q) :- saqf_occ_first(y, hk, q), saqf_occ_first(y0, hk, q0), saqf_before(y0, y), docof(y, d).
 // saqf_helper_first(hk, x, w): the first name in helper hk's own body that denotes an action, x, is at node path w.
+.decl saqf_action_q(q: symbol) no_inline cross_file
+saqf_action_q(q) :- saqf_action(_, q, _, _).
 .decl saqf_helper_hit(hk: symbol, q: symbol) cross_file
-saqf_helper_hit(hk, q) :- saqf_helper_names(_, hk, q, _), saqf_action(_, q, _, _).
+saqf_helper_hit(hk, q) :- saqf_helper_names(_, hk, q, _), saqf_action_q(q).
 .decl saqf_helper_later(hk: symbol, q: symbol) cross_file
 saqf_helper_later(hk, q) :- saqf_helper_hit(hk, q), saqf_helper_hit(hk, q0), saqf_name_before(_, hk, q0, q).
 .decl saqf_helper_first(hk: symbol, x: symbol, w: node_path) cross_file staged

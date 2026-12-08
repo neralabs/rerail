@@ -34,13 +34,15 @@ loop_var(t, x, s) :- binding(s, x, t, "for"), nearest(t, f, target_stmt), kind(f
 shadows(t, x, s, i) :- loop_var(t, x, s), i = max o : { binding(s, x, o, _), o < t }.
 shadows(t, x, s, i) :- loop_var(t, x, s), count : { binding(s, x, o, _), o < t } = 0,
     nearest(s, p, fscope), owner(p, x, q), i = max o : { binding(q, x, o, _) }.
+.decl fscope_parent(p: node, p2: node)
+fscope_parent(p, p2) :- kind(p, k), fscope(k), nearest(p, p2, fscope).
 // owner(p, x, q): q is the first scope from p outwards (classes skipped) that binds x.
 .decl owner(p: node, x: symbol, q: node)
 owner(p, x, p) :- owner_ask(p, x), bound_in(p, x).
-owner(p, x, q) :- owner_ask(p, x), !bound_in(p, x), nearest(p, p2, fscope), owner(p2, x, q).
+owner(p, x, q) :- owner_ask(p, x), !bound_in(p, x), fscope_parent(p, p2), owner(p2, x, q).
 .decl owner_ask(p: node, x: symbol)
 owner_ask(p, x) :- loop_var(_, x, s), nearest(s, p, fscope).
-owner_ask(p2, x) :- owner_ask(p, x), !bound_in(p, x), nearest(p, p2, fscope).
+owner_ask(p2, x) :- owner_ask(p, x), !bound_in(p, x), fscope_parent(p, p2).
 // same_branch(a, b): the innermost if/try/match branch around a and b is the same one, or there is none.
 .decl same_branch(a: node, b: node)
 same_branch(t, i) :- shadows(t, _, _, i), nearest(t, b, branch_block), nearest(i, b, branch_block).

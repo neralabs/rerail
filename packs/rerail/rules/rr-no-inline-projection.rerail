@@ -73,10 +73,15 @@ atom_arity(a, n) :- kind(a, "atom"), field(a, "arguments", al), n = count : { ch
 .decl head_arity(hd: node, n: number)
 head_arity(hd, n) :- kind(hd, "head"), field(hd, "arguments", al), n = count : { child(al, _, _) }.
 
+.decl proj_skip_src(r: symbol)
+proj_skip_src("kind"). proj_skip_src("field"). proj_skip_src("child"). proj_skip_src("text").
+proj_skip_src("nearest"). proj_skip_src("nearest_in_field"). proj_skip_src("within"). proj_skip_src("within_stop").
+proj_skip_src("inside"). proj_skip_src("has").
+
 .decl single_proj_rel(d: doc, r: symbol, dc: node, src: symbol, an: number)
 single_proj_rel(d, r, dc, src, an) :- decl_node(d, r, dc), !decl_mod(d, r, "no_inline"), !is_violation(d, r), !is_output(d, r),
     !multi_clause_rel(d, r), clause_head(c, r, hd), docof(c, d), body_atom_count(c, 1),
-    pos_atom(c, a, src), src != r, src != "kind", src != "field", src != "child", src != "text",
+    pos_atom(c, a, src), src != r, !proj_skip_src(src),
     head_arity(hd, hn), atom_arity(a, an), (an > hn ; has_wild(a)).
 
 .decl reader_clause(d: doc, r: symbol, c: node)
@@ -96,12 +101,18 @@ add_no_inline(dc, _) :- field(dc, "columns", cl) => insert_after(cl, ` no_inline
 wide_rel(d, r) :- decl_mod(d, r, "staged").
 wide_rel(d, r) :- decl_mod(d, r, "cross_file").
 
-.decl wild_count(a: node, n: number)
-wild_count(a, n) :- kind(a, "atom"), field(a, "arguments", al), n = count : { child(al, w, _), kind(w, "wildcard") }.
+.decl decl_doc_col(d: doc, r: symbol, i: number)
+decl_doc_col(d, r, i) :- decl_node(d, r, dc), field(dc, "columns", cl), child(cl, col, i),
+    field(col, "type", ty), field(ty, "name", tn), text(tn, "doc").
+
+// Count wildcards excluding `doc`-typed columns (decision 0729 requires cross-file readers to pass `_` in `doc` columns).
+.decl payload_wild_count(d: doc, r: symbol, a: node, n: number)
+payload_wild_count(d, r, a, n) :- any_atom(c, a, r), docof(c, d), wide_rel(d, r),
+    field(a, "arguments", al), n = count : { child(al, w, i), kind(w, "wildcard"), !decl_doc_col(d, r, i) }.
 
 // Do not flag the projection helper itself (single-atom projection clause).
 wide_wildcard_probe(a, r) :- any_atom(c, a, r), docof(c, d), wide_rel(d, r),
-    wild_count(a, nw), nw >= 2, !single_proj_rel(d, h, _, _, _), clause_head(c, h, _),
+    payload_wild_count(d, r, a, nw), nw >= 2, !single_proj_rel(d, h, _, _, _), clause_head(c, h, _),
     !body_atom_count(c, 1).
 
 // ---- RR508: repeated docof + doc(d, p, _) joined with >=2 staged/cross_file relations on p ---------------------

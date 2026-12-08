@@ -712,8 +712,10 @@ sec_xcret(fl, ct, k) :- sec_site(_, ct, gq), sec_xret(fl, gq, k), !sec_validator
 sec_xown(gq, k) :- sec_xret(_, gq, k), sec_src_in(_, k, gq).
 sec_xown(gq, k) :- sec_xret(_, gq, k), sec_xreach(gq, hq), sec_src_in(_, k, hq).
 // sec_xreach(g, h): g, which returns a tainted value, may call h, directly or not (sec_calls_at).
+.decl sec_ret_gq(g: symbol) no_inline cross_file
+sec_ret_gq(gq) :- sec_ret_at(_, _, gq, _).
 .decl sec_xreach(g: symbol, h: symbol) cross_file staged
-sec_xreach(gq, hq) :- sec_ret_at(_, _, gq, _), sec_calls_at(_, gq, hq).
+sec_xreach(gq, hq) :- sec_ret_gq(gq), sec_calls_at(_, gq, hq).
 sec_xreach(gq, h2) :- sec_xreach(gq, hq), sec_calls_at(_, hq, h2).
 // sec_xcond(c): condition c of a gate `G|c|…` holds: `kw:<q>` a URLconf routes class q (or a subclass) with a text
 // capture; `ty:<q>:<f>` model q's field f is no typed one; `n:<r>:<h>:<x>` no check call of the run that rule r reads
@@ -925,15 +927,44 @@ sec_text_before(b, a, pre) :- kind(b, "binary_operator"), op(b, "+"), field(b, "
     sec_lit_text(l, pre).
 sec_text_before(b, a, "") :- kind(b, "binary_operator"), op(b, "+"), field(b, "left", a0), unparen(a0, a),
     !sec_plus(a).
-sec_text_before(b, a, pre) :- kind(b, "binary_operator"), op(b, "%"), field(b, "left", l), unparen(l, l2),
-    plain_str(l2, v), field(b, "right", r), unparen(r, r2), sec_pct_item(r2, k, a),
-    pre = @rx_replace(v, cat("(?s)^((?:[^%]|%%)*(?:%[^%](?:[^%]|%%)*){", cat(to_string(k), "})%.*$")), "$1").
-sec_text_before(c, a, pre) :- kind(c, "call"), field(c, "function", f), attr_of(f, o, "format"), unparen(o, o2),
-    plain_str(o2, v), posarg(c, k, a),
-    pre = @rx_replace(v, cat("(?s)^((?:[^{]|\\{\\{)*(?:\\{[^}]*\\}(?:[^{]|\\{\\{)*){", cat(to_string(k), "})\\{.*$")), "$1").
-sec_text_before(c, a, pre) :- kind(c, "call"), field(c, "function", f), attr_of(f, o, "format"), unparen(o, o2),
-    plain_str(o2, v), call_arg(c, -1, n, a), contains(cat("{", n), v),
-    pre = @rx_replace(v, cat("(?s)^(.*?)\\{", cat(n, "[}:!].*$")), "$1").
+.decl sec_pct_src(b: node, v: symbol)
+sec_pct_src(b, v) :- kind(b, "binary_operator"), op(b, "%"), field(b, "left", l), unparen(l, l2), plain_str(l2, v).
+.decl sec_pct_step(b: node, k: number, pre: symbol, rest: symbol)
+sec_pct_step(b, 0, pre, rest) :- sec_pct_src(b, v),
+    match("(?s)(?<pre>(?:[^%]|%%)*)(?<rest>%.*)", v).
+sec_pct_step(b, k + 1, cat(pre, head), rest) :- sec_pct_step(b, k, pre, r),
+    match("(?s)(?<head>%[^%](?:[^%]|%%)*)(?<rest>%.*)", r).
+.decl sec_pct_pre(b: node, k: number, pre: symbol) no_inline
+sec_pct_pre(b, k, pre) :- sec_pct_step(b, k, pre, _).
+sec_text_before(b, a, pre) :- sec_pct_src(b, _), field(b, "right", r), unparen(r, r2), sec_pct_item(r2, k, a),
+    sec_pct_pre(b, k, pre).
+sec_text_before(b, a, v) :- sec_pct_src(b, v), field(b, "right", r), unparen(r, r2), sec_pct_item(r2, k, a),
+    !sec_pct_pre(b, k, _).
+
+.decl sec_fmt_src(c: node, v: symbol)
+sec_fmt_src(c, v) :- kind(c, "call"), field(c, "function", f), attr_of(f, o, "format"), unparen(o, o2), plain_str(o2, v).
+.decl sec_fmt_step(c: node, k: number, pre: symbol, rest: symbol)
+sec_fmt_step(c, 0, pre, rest) :- sec_fmt_src(c, v), posarg(c, _, _),
+    match("(?s)(?<pre>(?:[^{]|\\{\\{)*)(?<rest>\\{.*)", v).
+sec_fmt_step(c, k + 1, cat(pre, head), rest) :- sec_fmt_step(c, k, pre, r),
+    match("(?s)(?<head>\\{[^}]*\\}(?:[^{]|\\{\\{)*)(?<rest>\\{.*)", r).
+.decl sec_fmt_pre(c: node, k: number, pre: symbol) no_inline
+sec_fmt_pre(c, k, pre) :- sec_fmt_step(c, k, pre, _).
+sec_text_before(c, a, pre) :- sec_fmt_src(c, _), posarg(c, k, a), sec_fmt_pre(c, k, pre).
+sec_text_before(c, a, v) :- sec_fmt_src(c, v), posarg(c, k, a), !sec_fmt_pre(c, k, _).
+
+.decl sec_fmt_kw_step(c: node, k: number, pre: symbol, rest: symbol)
+sec_fmt_kw_step(c, 0, pre, rest) :- sec_fmt_src(c, v), call_arg(c, -1, _, _),
+    match("(?s)(?<pre>[^{]*)\\{(?<rest>.*)", v).
+sec_fmt_kw_step(c, k + 1, cat(pre, "{", mid), rest) :- sec_fmt_kw_step(c, k, pre, r),
+    match("(?s)(?<mid>[^{]*)\\{(?<rest>.*)", r).
+.decl sec_fmt_kw_hit(c: node, n: symbol, k: number)
+sec_fmt_kw_hit(c, n, k) :- sec_fmt_kw_step(c, k, _, rest), call_arg(c, -1, n, _),
+    (prefix(cat(n, "}"), rest) ; prefix(cat(n, ":"), rest) ; prefix(cat(n, "!"), rest)).
+sec_text_before(c, a, pre) :- sec_fmt_src(c, v), call_arg(c, -1, n, a), contains(cat("{", n), v),
+    k0 = min k : { sec_fmt_kw_hit(c, n, k) }, sec_fmt_kw_step(c, k0, pre, _).
+sec_text_before(c, a, v) :- sec_fmt_src(c, v), call_arg(c, -1, n, a), contains(cat("{", n), v),
+    !sec_fmt_kw_hit(c, n, _).
 .decl sec_text_after(s: node, a: node, post: symbol)
 sec_text_after(s, a, post) :- kind(s, "string"), child(s, i, k), kind(i, "interpolation"), field(i, "expression", a),
     count : { child(s, q, j), j > k, sec_piece_text(q, _) } > 0,

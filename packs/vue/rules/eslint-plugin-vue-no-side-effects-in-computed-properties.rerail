@@ -48,7 +48,7 @@ this_ish(n) :- kind(n, "this").
 this_ish(n) :- kind(n, "identifier"), ref_site(n, d), site_only(d), kind(d, "variable_declarator"),
     field(d, "name", i), kind(i, "identifier"), field(d, "value", v), deparen(v, t), kind(t, "this"),
     child(l, d, _), kind(l, "lexical_declaration"), node_to_first_token(l, k), token_text(k, "const").
-.decl own(n: node, f: node) no_inline
+.decl own(n: node, f: node)
 own(n, f) :- nearest(n, f, vfn_kind).
 // this.$set(…) and Vue.set(…): a call of the member.
 .decl vue_set(n: node, m: node)

@@ -75,9 +75,11 @@ value_of(o, v) :- jsx_prop(o, "value", a), provider(o), child(a, j, 1), kind(j, 
     deparen(e, v).
 value_of(o, w) :- value_of(o, v), (child(v, e, _) ; kind(v, "identifier"), text(v, x), own_decl(o, x, s),
     field(s, "value", e)), deparen(e, w).
+.decl provider_scope(o: node, sc: node)
+provider_scope(o, sc) :- provider(o), nearest(o, h, escope_node), (sc = h ; field(h, "body", sc)).
 .decl own_decl(o: node, x: symbol, s: node)  // x is declared (var, let, const, function) in o's innermost scope
 own_decl(o, x, s) :- value_of(o, v), kind(v, "identifier"), text(v, x), ref_site(v, s), decl_site(sc, x, s, f, _),
-    (f = "var" ; f = "let" ; f = "function"), nearest(o, h, escope_node), (sc = h ; field(h, "body", sc)).
+    (f = "var" ; f = "let" ; f = "function"), provider_scope(o, sc).
 
 // A package that uses the React Compiler (it depends on babel-plugin-react-compiler or react-compiler-runtime, in any
 // kind of dependency) has the context values of the functions the compiler compiles memoized: those are not reported

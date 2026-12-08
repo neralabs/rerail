@@ -481,14 +481,16 @@ rnp_own_gq(v) :- drf_qmethod(v, "get_queryset", _).
 rnp_own(v) :- rnp_own_gq(v).
 rnp_own(v) :- drf_qattr(v, "queryset").
 rnp_own(v) :- drf_qattr(v, "serializer_class").
+.decl rnp_hit_vs(v: symbol, sc: symbol) no_inline cross_file
+rnp_hit_vs(v, sc) :- rnp_hit(v, sc, _, _, _).
 .decl rnp_base_hit(v: symbol, sc: symbol) cross_file
-rnp_base_hit(v, sc) :- rnp_hit(v, sc, _, _, _), drf_anc(v, b), rnp_hit(b, sc, _, _, _).
+rnp_base_hit(v, sc) :- rnp_hit_vs(v, sc), drf_anc(v, b), rnp_hit_vs(b, sc).
 .decl rnp_where(v: symbol, sc: symbol, key: symbol) cross_file staged
-rnp_where(v, sc, cat("gq|", v)) :- rnp_hit(v, sc, _, _, _), rnp_own_gq(v).
-rnp_where(v, sc, cat("qs|", v)) :- rnp_hit(v, sc, _, _, _), !rnp_own_gq(v), drf_qattr(v, "queryset").
-rnp_where(v, sc, cat("sc|", v)) :- rnp_hit(v, sc, _, _, _), !rnp_own_gq(v), !drf_qattr(v, "queryset"),
+rnp_where(v, sc, cat("gq|", v)) :- rnp_hit_vs(v, sc), rnp_own_gq(v).
+rnp_where(v, sc, cat("qs|", v)) :- rnp_hit_vs(v, sc), !rnp_own_gq(v), drf_qattr(v, "queryset").
+rnp_where(v, sc, cat("sc|", v)) :- rnp_hit_vs(v, sc), !rnp_own_gq(v), !drf_qattr(v, "queryset"),
     drf_qattr(v, "serializer_class").
-rnp_where(v, sc, cat("name|", v)) :- rnp_hit(v, sc, _, _, _), !rnp_own(v), !rnp_base_hit(v, sc).
+rnp_where(v, sc, cat("name|", v)) :- rnp_hit_vs(v, sc), !rnp_own(v), !rnp_base_hit(v, sc).
 // rnp_spot(at, key): class v's own get_queryset's name, its own `queryset = …` and `serializer_class = …`
 // statements, its name.
 .decl rnp_spot(at: node, key: symbol)

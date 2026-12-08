@@ -64,10 +64,13 @@ props_param(fn, t) :- field(fn, "parameters", ps), kind(ps, "formal_parameters")
 fd_param(p, t) :- kind(p, "identifier"), text(p, t).
 fd_param(p, t) :- kind(p, "required_parameter"), field(p, "pattern", i), kind(i, "identifier"), text(i, t),
     !field(p, "value", _), !scalar_type(p).
+.decl scalar_type_kind(k: symbol)
+scalar_type_kind("array_type"). scalar_type_kind("tuple_type"). scalar_type_kind("function_type").
+scalar_type_kind("literal_type").
 .decl scalar_type(p: node)
-scalar_type(p) :- field(p, "type", a), kind(a, "type_annotation"), child(a, y, _),
-    (kind(y, "array_type") ; kind(y, "tuple_type") ; kind(y, "function_type") ; kind(y, "literal_type") ;
-     kind(y, "predefined_type"), match("string|number|boolean|symbol|bigint", y)).
+scalar_type(p) :- field(p, "type", a), kind(a, "type_annotation"), child(a, y, _), kind(y, k), scalar_type_kind(k).
+scalar_type(p) :- field(p, "type", a), kind(a, "type_annotation"), child(a, y, _), kind(y, "predefined_type"),
+    match("string|number|boolean|symbol|bigint", y).
 // A second parameter is a forwarded ref: `ref`, `forwardedRef`, `ref: Ref<T>`.
 .decl odd_second(ps: node)
 odd_second(ps) :- second_named(ps, p), !ref_param(p).

@@ -75,11 +75,14 @@ air_dag(c) :- air_call(c, q), split_dot(q, m, x), m != "", (x = "DAG" ; x = "dag
 .decl air_kind_ask(m: symbol, s: symbol) extensible
 .decl air_kind(n: node, m: symbol, s: symbol)
 air_kind(n, m, s) :- air_kind_ask(m, s), (air_call(n, q) ; air_instance(n, q)),
-    match(cat("airflow\\.(providers\\.([^.]+\\.)*)?", cat(m, cat("\\.([^.]+\\.)*[^.]*", s))), q).
+    split_dot(q, mod, cls), suffix(s, cls), moddot = cat(mod, "."),
+    (prefix(cat("airflow.", m, "."), moddot) ;
+     match("airflow\\.providers\\.(?<rest>.*)", moddot),
+     (prefix(cat(m, "."), rest) ; contains(cat(".", m, "."), rest))).
 
 .decl air_value(o: node, r: node)
-air_value(o, r) :- unparen(o, n), ast_name(n, x), expr_ctx(n, "load"), look(n, x, s), binding(s, x, a, "assign"),
-    a < n, asg(s, x, r, a), count : { binding(s, x, b, _), a < b, b < n } = 0.
+air_value(o, r) :- unparen(o, n), ast_name(n, x), expr_ctx(n, "load"), look(n, x, s),
+    a = max b : { binding(s, x, b, _), b < n }, binding(s, x, a, "assign"), asg(s, x, r, a).
 .decl air_instance(o: node, q: symbol)
 air_instance(o, q) :- air_value(o, r), unparen(r, m), call_q(m, q), docof(o, d), seen_module(d, "airflow").
 

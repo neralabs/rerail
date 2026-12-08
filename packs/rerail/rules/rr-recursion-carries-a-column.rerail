@@ -142,10 +142,15 @@ rc_inspects_hop(c, x) :- rc_head(c, _, _), field(c, "body", b), kind(q, "compari
 rc_rel_inspects(d, r, i) :- rc_head(c, r, hd), docof(c, d), rc_arg(hd, i, x), rc_inspects_hop(c, x).
 rc_rel_inspects(d, r, i) :- rc_hop_advance(d, r, i).
 
+// rc_any_atom(c, a, r): any read a of relation r in clause c's body (including inside negations and aggregates).
+.decl rc_any_atom(c: node, a: node, r: symbol)
+rc_any_atom(c, a, r) :- rc_head(c, _, _), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", an), text(an, r).
+
 // rc_ext_reads_col(d, r, i): a non-cycle reader in file d actually binds/reads column i of r (not `_`).
 .decl rc_ext_reads_col(d: doc, r: symbol, i: number)
 rc_ext_reads_col(d, r, i) :- rc_head(c, h, _), docof(c, d), !rc_cycle_edge(d, h, r),
-    rc_atom(c, a, r), field(a, "arguments", al), child(al, arg, i), !kind(arg, "wildcard").
+    rc_any_atom(c, a, r), field(a, "arguments", al), child(al, arg, i), !kind(arg, "wildcard").
 
 .decl rc_earlier_pass(d: doc, r: symbol, i: number, c: node)
 rc_earlier_pass(d, r, i, c) :- rc_pass_col(d, r, i, _, _, c, _), rc_pass_col(d, r, i, _, _, c0, _),

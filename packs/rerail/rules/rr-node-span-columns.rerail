@@ -122,19 +122,25 @@ holds_decl("prev_sibling", 1, "node").
 .decl holds_here(d: doc, rel: symbol, i: number, k: symbol)
 holds_here(d, rel, i, k) :- head_arg(c, rel, i, x, _), var_holds(c, x, k), docof(c, d).
 
+.decl declared_here(d: doc, rel: symbol, i: number) no_inline
+declared_here(d, rel, i) :- declared(d, rel, i, _).
+.decl is_place_col(d: doc, rel: symbol, i: number) no_inline
+is_place_col(d, rel, i) :- declared(d, rel, i, t), (t = "place" ; t = "loc").
+
 // var_holds(c, x, k): clause c's variable x is a k.
 .decl var_holds(c: node, x: symbol, k: symbol)
-var_holds(c, x, k) :- body_arg(c, rel, i, x), holds_decl(rel, i, k), !loc_reader(rel, i).
+var_holds(c, x, k) :- body_arg(c, rel, i, x), made(rel, i, k).
+var_holds(c, x, k) :- body_arg(c, rel, i, x), docof(c, d), !declared_here(d, rel, i), holds_decl(rel, i, k), !loc_reader(rel, i).
 var_holds(c, x, "node") :- body_arg(c, rel, i, x), docof(c, d), declared(d, rel, i, "node"), !loc_reader(rel, i).
 var_holds(c, x, k) :- body_arg(c, rel, i, x), docof(c, d), declared(d, rel, i, k), span_kind(k), !loc_reader(rel, i).
-var_holds(c, x, k) :- body_arg(c, rel, i, x), docof(c, d), holds_here(d, rel, i, k), !loc_reader(rel, i).
+var_holds(c, x, k) :- body_arg(c, rel, i, x), docof(c, d), holds_here(d, rel, i, k), !is_place_col(d, rel, i), !loc_reader(rel, i).
 var_holds(c, x, "match") :- captured(c, x, s), var_holds(c, s, k), (k = "node" ; span_kind(k)).
 var_holds(c, x, k) :- same(c, x, y), var_holds(c, y, k).
 
-// loc_reader(rel, i): a column typed `loc` reads whatever it is given (text, line, col, unset …): it says nothing
+// loc_reader(rel, i): a column typed `loc` or `place` reads whatever it is given (text, line, col, unset …): it says nothing
 // about what its variable holds.
 .decl loc_reader(rel: symbol, i: number) staged
-loc_reader(rel, i) :- declared(_, rel, i, "loc"), !made(rel, i, _).
+loc_reader(rel, i) :- declared(_, rel, i, t), (t = "loc" ; t = "place"), !made(rel, i, _).
 
 .decl span_kind(k: symbol)
 span_kind("line").
@@ -148,8 +154,10 @@ span_kind("match").
     "This column holds nodes in other rules and a line, token, end point or match here: give the column one type, and convert with a function where a rule needs the other"
 .violation place_in_symbol_column(at: node, rel: symbol, i: number, k: symbol) code "RR202"
     "{rel} column {i} is declared symbol, but this variable holds a {k}: convert it with text(...) before putting it into a symbol column"
-mixed_column(v, rel, i, k) :- head_arg(c, rel, i, x, v), var_holds(c, x, k), span_kind(k), holds_decl(rel, i, "node").
-mixed_column(v, rel, i, k) :- head_arg(c, rel, i, x, v), var_holds(c, x, k), span_kind(k), docof(c, d), holds_here(d, rel, i, "node").
+mixed_column(v, rel, i, k) :- head_arg(c, rel, i, x, v), var_holds(c, x, k), span_kind(k), docof(c, d),
+    !is_place_col(d, rel, i), (!declared_here(d, rel, i) ; declared(d, rel, i, "node")), holds_decl(rel, i, "node").
+mixed_column(v, rel, i, k) :- head_arg(c, rel, i, x, v), var_holds(c, x, k), span_kind(k), docof(c, d),
+    !is_place_col(d, rel, i), holds_here(d, rel, i, "node").
 place_in_symbol_column(v, rel, i, k) :- head_arg(c, rel, i, x, v), var_holds(c, x, k), (k = "node" ; span_kind(k)),
     docof(c, d), declared(d, rel, i, "symbol").
 

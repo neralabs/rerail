@@ -66,8 +66,14 @@ read_by_per_file(d, r) :- any_atom(c, _, r), clause_head(c, h, _), h != r, docof
 .decl read_by_cross(d: doc, r: symbol)
 read_by_cross(d, r) :- any_atom(c, _, r), clause_head(c, h, _), h != r, docof(c, d), is_cross_or_staged(d, h).
 
+.decl cross_dep(d: doc, a: symbol, b: symbol)
+cross_dep(d, a, b) :- any_atom(c, _, a), clause_head(c, b, _), a != b, docof(c, d), is_cross_or_staged(d, b).
+.decl reaches_staged_per_file(d: doc, r: symbol)
+reaches_staged_per_file(d, r) :- read_by_per_file(d, r).
+reaches_staged_per_file(d, a) :- cross_dep(d, a, b), decl_mod(d, b, "staged"), reaches_staged_per_file(d, b).
+
 redundant_staged(dc, r) :- has_policy(d), decl_node(d, r, dc), decl_mod(d, r, "cross_file"),
-    decl_mod(d, r, "staged"), read_by_cross(d, r), !read_by_per_file(d, r).
+    decl_mod(d, r, "staged"), read_by_cross(d, r), !reaches_staged_per_file(d, r).
 drop_staged(dc, _) :- field(dc, "modifier", m), text(m, "staged") => delete(m).
 
 // ---- RR516: unstaged non-place relation read by both cross/staged and per-file rules ---------------------------
@@ -118,10 +124,8 @@ tagged_col_cand(d, r, i, dc) :- decl_node(d, r, dc), decl_arity(d, r, ar), ar >=
     head_str_tag(d, r, i, _), n = count : { head_str_tag(d, r, i, _) }, n >= 3,
     head_empty_pad(d, r, j), j != i, reader_filters_tag(d, r, i).
 
-.decl earlier_tag_col(d: doc, r: symbol, i: number)
-earlier_tag_col(d, r, i) :- tagged_col_cand(d, r, i, _), tagged_col_cand(d, r, i0, _), i0 < i.
-
-tagged_union_relation(dc, r, i) :- tagged_col_cand(d, r, i, dc), !earlier_tag_col(d, r, i).
+tagged_union_relation(dc, r, i) :- tagged_col_cand(d, r, i, dc),
+    i = min i0 : { tagged_col_cand(d, r, i0, _) }.
 
 .test stage_and_cross_hygiene_cases exactly
     .fixture "hygiene.rerail" ```

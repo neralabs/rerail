@@ -88,10 +88,16 @@ p0_cand(f, at, n, 1, c) :- p0_from(f, at, n), p0_lib(l), c = cat(l, "/", n).
 p0_cand(f, at, n, 2, c) :- p0_from(f, at, n), !p0_text(f), f != "engine", match("(?<dir>.*)[/\\\\][^/\\\\]*", f), c = cat(dir, "/", n).
 
 // Each candidate's directory is listed, asked by the directory alone (`rr::lower`'s world demand).
+.decl p0_cand_path(c: symbol) no_inline cross_file
+p0_cand_path(c) :- p0_cand(_, _, _, _, c).
 .decl p0_split(c: symbol, dir: symbol, base: symbol) cross_file
-p0_split(c, dir, base) :- p0_cand(_, _, _, _, c), match("(?<dir>.*)/(?<base>[^/]*)", c).
+p0_split(c, dir, base) :- p0_cand_path(c), match("(?<dir>.*)/(?<base>[^/]*)", c).
+.decl p0_split_dir(dir: symbol) no_inline cross_file
+p0_split_dir(dir) :- p0_split(_, dir, _).
+.decl p0_split_path(c: symbol) no_inline cross_file
+p0_split_path(c) :- p0_split(c, _, _).
 .decl p0_listed(dir: symbol) cross_file
-p0_listed(dir) :- p0_split(_, dir, _), dir_entry(dir, _, _).
+p0_listed(dir) :- p0_split_dir(dir), dir_entry(dir, _, _).
 .decl p0_exists(c: symbol) cross_file
 p0_exists(c) :- p0_split(c, dir, base), dir_entry(dir, base, 0).
 
@@ -117,8 +123,10 @@ p0_phase_named(t, p) :- p0_text_phase(t, p).
 p0_phase_lib(l) :- env("rerail.phase_lib", l).
 .decl p0_phase_cand(from: symbol, phase: symbol, path: symbol) cross_file
 p0_phase_cand(f, p, c) :- p0_phase_named(f, p), p0_phase_lib(l), c = cat(l, "/", p, ".rerail").
-p0_split(c, dir, base) :- p0_phase_cand(_, _, c), match("(?<dir>.*)/(?<base>[^/]*)", c).
-load(c, c, "rr") :- p0_phase_cand(_, _, c), p0_exists(c).
+.decl p0_phase_cand_path(c: symbol) no_inline cross_file
+p0_phase_cand_path(c) :- p0_phase_cand(_, _, c).
+p0_split(c, dir, base) :- p0_phase_cand_path(c), match("(?<dir>.*)/(?<base>[^/]*)", c).
+load(c, c, "rr") :- p0_phase_cand_path(c), p0_exists(c).
 .decl p0_phase(from: symbol, phase: symbol, path: symbol) cross_file
 p0_phase(f, p, c) :- p0_phase_cand(f, p, c).
 p0_phase(a, p, c) :- p0_alias(f, a), p0_phase_cand(f, p, c).
@@ -131,7 +139,7 @@ p0_include(a, at, n, c) :- p0_alias(f, a), p0_resolved(f, at, n, c).
 p0_missing(f, at, n) :- p0_from(f, at, n), !p0_found(f, at, n).
 p0_missing(a, at, n) :- p0_alias(f, a), p0_from(f, at, n), !p0_found(f, at, n).
 .decl p0_absent(path: symbol) cross_file
-p0_absent(c) :- p0_split(c, _, _), !p0_exists(c).
+p0_absent(c) :- p0_split_path(c), !p0_exists(c).
 
 // The module plan (decision 0639 §1): which files form each module, its scope, its rank and its key, derived from
 // the include edges between loaded files and each file's digest. A module is lowered once against its scope and kept
@@ -144,8 +152,10 @@ p0_absent(c) :- p0_split(c, _, _), !p0_exists(c).
 p0_canon(c, f) :- loaded(f, c, "rr"), !env("rerail.windows_paths", "1").
 p0_canon(c, f) :- loaded(native, c, "rr"), env("rerail.windows_paths", "1"), f = @replace_all(native, "\\\\", "/").
 // A file's includes, between canonical paths.
+.decl p0_resolved_pair(a: symbol, c: symbol) no_inline cross_file
+p0_resolved_pair(a, c) :- p0_resolved(a, _, _, c).
 .decl p0_includes(a: symbol, b: symbol) cross_file
-p0_includes(a, b) :- p0_resolved(a, _, _, c), p0_canon(c, b), a != b.
+p0_includes(a, b) :- p0_resolved_pair(a, c), p0_canon(c, b), a != b.
 .decl p0_seed_variant(s: symbol, w: symbol) cross_file
 p0_seed_variant(t, "core") :- p0_text(t), !p0_t_shape(t).
 p0_seed_variant(t, "bare") :- p0_text(t), p0_t_shape(t).
@@ -160,7 +170,7 @@ p0_seed_variant(f, "core") :- p0_file(f), p0_core(f).
 .decl p0_seed_reaches(s: symbol, f: symbol) cross_file
 p0_seed_reaches(f, f) :- p0_file(f), loaded(_, f, "rr"), p0_lib(l), d = cat(l, "/"), prefix(d, f).
 p0_seed_reaches(f, f) :- p0_file(f), loaded(_, f, "rr"), p0_phase_lib(l), d = cat(l, "/"), prefix(d, f).
-p0_seed_reaches(s, f) :- p0_seed_variant(s, _), p0_resolved(s, _, _, c), p0_canon(c, f).
+p0_seed_reaches(s, f) :- p0_seed_variant(s, _), p0_resolved_pair(s, c), p0_canon(c, f).
 p0_seed_reaches(s, b) :- p0_seed_reaches(s, a), p0_includes(a, b).
 .decl p0_variant(w: symbol, f: symbol) cross_file
 p0_variant(w, f) :- p0_seed_variant(s, w), p0_seed_reaches(s, f).

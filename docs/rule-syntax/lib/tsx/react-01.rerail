@@ -20,10 +20,12 @@
 // value stored in a local), not a JSX prop, a hook argument or a useMemo callback.
 #include "tsx/react-compiler.rerail"
 
+.decl r01_fn_in_render(s: node, g: node, f: node)
+r01_fn_in_render(s, g, f) :- rc_fn_at(s, g), rc_render_fn(_, f), within(g, f).
 .decl r01_live_fn(g: node, f: node)
 r01_live_fn(g, f) :- function_node(g), !rc_fn_at(_, g), !rc_handed(g), !rc_memo_callback(g, _), !r01_held(g),
     rc_own(g, h), (rc_render_fn(h, f) ; r01_live_fn(h, f)).
-r01_live_fn(g, f) :- rc_fn_at(s, g), within(g, f), ref_site(r, s), !rc_later_ref(r), r01_may_call(r), rc_own(r, h),
+r01_live_fn(g, f) :- r01_fn_in_render(s, g, f), ref_site(r, s), !rc_later_ref(r), r01_may_call(r), rc_own(r, h),
     (rc_render_fn(h, f) ; r01_live_fn(h, f)).
 
 // r01_may_call(r): reference r hands its function to code that may call it.

@@ -37,8 +37,7 @@ arm(c, f, v) :- kind(c, "ternary_expression"), (f = "consequence" ; f = "alterna
 // hex (&#x6b;, lower-case x) reference, leading zeros allowed, as acorn-jsx and TypeScript decode them.
 .decl jsx_re(w: symbol, re: symbol)
 jsx_re("_blank", "(?:_|&#0*95;|&#x0*5[fF];)(?:[Bb]|&#0*66;|&#x0*42;|&#0*98;|&#x0*62;)(?:[Ll]|&#0*76;|&#x0*4[cC];|&#0*108;|&#x0*6[cC];)(?:[Aa]|&#0*65;|&#x0*41;|&#0*97;|&#x0*61;)(?:[Nn]|&#0*78;|&#x0*4[eE];|&#0*110;|&#x0*6[eE];)(?:[Kk]|&#0*75;|&#x0*4[bB];|&#0*107;|&#x0*6[bB];)").
-jsx_re("noreferrer", "(?:[Nn]|&#0*78;|&#x0*4[eE];|&#0*110;|&#x0*6[eE];)(?:[Oo]|&#0*79;|&#x0*4[fF];|&#0*111;|&#x0*6[fF];)(?:[Rr]|&#0*82;|&#x0*52;|&#0*114;|&#x0*72;)(?:[Ee]|&#0*69;|&#x0*45;|&#0*101;|&#x0*65;)(?:[Ff]|&#0*70;|&#x0*46;|&#0*102;|&#x0*66;)(?:[Ee]|&#0*69;|&#x0*45;|&#0*101;|&#x0*65;)(?:[Rr]|&#0*82;|&#x0*52;|&#0*114;|&#x0*72;)(?:[Rr]|&#0*82;|&#x0*52;|&#0*114;|&#x0*72;)(?:[Ee]|&#0*69;|&#x0*45;|&#0*101;|&#x0*65;)(?:[Rr]|&#0*82;|&#x0*52;|&#0*114;|&#x0*72;)").
-jsx_re(" ", "(?: |&#0*32;|&#x0*20;)").
+jsx_re("noreferrer_word", "(?s)(.*(?: |&#0*32;|&#x0*20;))?(?:[Nn]|&#0*78;|&#x0*4[eE];|&#0*110;|&#x0*6[eE];)(?:[Oo]|&#0*79;|&#x0*4[fF];|&#0*111;|&#x0*6[fF];)(?:[Rr]|&#0*82;|&#x0*52;|&#0*114;|&#x0*72;)(?:[Ee]|&#0*69;|&#x0*45;|&#0*101;|&#x0*65;)(?:[Ff]|&#0*70;|&#x0*46;|&#0*102;|&#x0*66;)(?:[Ee]|&#0*69;|&#x0*45;|&#0*101;|&#x0*65;)(?:[Rr]|&#0*82;|&#x0*52;|&#0*114;|&#x0*72;)(?:[Rr]|&#0*82;|&#x0*52;|&#0*114;|&#x0*72;)(?:[Ee]|&#0*69;|&#x0*45;|&#0*101;|&#x0*65;)(?:[Rr]|&#0*82;|&#x0*52;|&#0*114;|&#x0*72;)((?: |&#0*32;|&#x0*20;).*)?").
 // `\w+:` or `//` at the start, \w as JavaScript's (ASCII: [A-Za-z0-9_]; the engine's \w is Unicode).
 jsx_re("link", "(?s)(?:(?:[A-Za-z0-9_]|&#0*(?:4[89]|5[0-7]|6[5-9]|[78][0-9]|90|95|9[7-9]|1[01][0-9]|12[0-2]);|&#x0*(?:3[0-9]|4[1-9a-fA-F]|5[0-9aA]|5[fF]|6[1-9a-fA-F]|7[0-9aA]);)+(?::|&#0*58;|&#x0*3[aA];)|(?:/|&#0*47;|&#x0*2[fF];){2}).*").
 
@@ -65,8 +64,7 @@ secure_rel(o) :- last_prop(o, "rel", r), !rel_unknown(o, r), count : { rel_value
 // prop r, in its own file (decision 0677).
 .decl noreferrer(r: node, s: symbol, j: number)
 noreferrer(r, s, 0) :- rel_value(_, r, s, 0), match("(?s)(.* )?noreferrer( .*)?", @lower(s)).
-noreferrer(r, s, 1) :- rel_value(_, r, s, 1), jsx_re("noreferrer", w), jsx_re(" ", sp),
-    match(cat("(?s)(.*", sp, ")?", w, "(", sp, ".*)?"), s).
+noreferrer(r, s, 1) :- rel_value(_, r, s, 1), jsx_re("noreferrer_word", re), match(re, s).
 .decl rel_value(o: node, r: node, s: symbol, j: number)
 rel_value(o, r, s, 1) :- last_prop(o, "rel", r), child(r, v, 1), jsx_string(v, s).
 rel_value(o, r, s, 0) :- last_prop(o, "rel", r), rel_expr(r, v), kind(v, "string"), str(v, s).

@@ -166,9 +166,12 @@ dj_place(n, p) :- docof(n, d), doc(d, path, _), node_line_number(n, l), p = cat(
 // Only queried by `dj_own_hook` for `save` / `delete` overrides; restricting `x` here avoids compiling a dynamic regex
 // for every unrelated 1-statement function in the corpus.
 .decl dj_bare_super(f: node)
-dj_bare_super(f) :- def_name(f, x), (x = "save" ; x = "delete"), field(f, "body", b), dj_code_len(f, b, 1),
-    body_stmt(b, s, _), !doc_stmt(s, _), text(s, t),
-    match(cat("(?s)(return\\s+)?(super\\([^)]*\\)\\.", x, "\\(.*\\)|[\\w.]+\\.", x, "\\(\\s*self\\b.*\\))"), t).
+dj_bare_super(f) :- def_name(f, "save"), field(f, "body", b), dj_code_len(f, b, 1),
+    body_stmt(b, s, _), !doc_stmt(s, _),
+    match("(?s)(return\\s+)?(super\\([^)]*\\)\\.save\\(.*\\)|[\\w.]+\\.save\\(\\s*self\\b.*\\))", s).
+dj_bare_super(f) :- def_name(f, "delete"), field(f, "body", b), dj_code_len(f, b, 1),
+    body_stmt(b, s, _), !doc_stmt(s, _),
+    match("(?s)(return\\s+)?(super\\([^)]*\\)\\.delete\\(.*\\)|[\\w.]+\\.delete\\(\\s*self\\b.*\\))", s).
 .decl dj_code_len(f: node, b: node, k: number)
 dj_code_len(f, b, k) :- field(f, "body", b), body_len(b, n), docstring(f, _), k = n - 1.
 dj_code_len(f, b, k) :- field(f, "body", b), body_len(b, k), !docstring(f, _).
@@ -209,8 +212,10 @@ model_hook(q, m, k, h) :- py_names__own_class(q, m), dj_anc(q, o), dj_own_hook(_
 model_hook(q, m, "save", h) :- py_names__own_class(q, m), dj_rcv_hook_at(_, q, h).
 .decl receiver_fn(f: symbol, m: symbol, q: symbol) cross_file
 receiver_fn(fq, m, q) :- dj_rcv_pair_at(_, fq, q), py_names__own_def(fq, m).
+.decl receiver_fn_name(f: symbol) no_inline cross_file
+receiver_fn_name(f) :- receiver_fn(f, _, _).
 .decl own_rcv_at(p: symbol, f: symbol) cross_file
-own_rcv_at(p, f) :- dj_own_def(_, p, f), receiver_fn(f, _, _).
+own_rcv_at(p, f) :- dj_own_def(_, p, f), receiver_fn_name(f).
 
 // ---- Django's task classes and forms (0677, the tail) --------------------------------------------------------------
 .decl dj_own_defer(d: doc, o: symbol, x: symbol) staged

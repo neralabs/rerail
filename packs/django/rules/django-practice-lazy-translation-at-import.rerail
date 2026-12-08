@@ -72,7 +72,7 @@ lti_eager("ungettext").
 // lti_frame: code under a def or lambda runs when it is called, except a def's parameter defaults (lti_at_import).
 .decl lti_frame(k: symbol)
 lti_frame("function_definition"). lti_frame("lambda").
-.decl lti_framed(n: node) no_inline
+.decl lti_framed(n: node)
 lti_framed(n) :- nearest(n, _, lti_frame).
 // lti_at_import(n): n runs at import: no def or lambda holds it, or it is a default of a def that runs at import.
 .decl lti_at_import(n: node)

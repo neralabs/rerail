@@ -147,8 +147,10 @@ in_rhs(n, v) :- itself_rhs(v), (n = v ; within(n, v)).
 keeps(n, p) :- in_rhs(n, _), estree_parent(n, p), kind(p, "arguments").
 keeps(n, p) :- in_rhs(n, _), estree_parent(n, p), kind(p, "call_expression"), field(p, "arguments", t),
     kind(t, "template_string").
-keeps(n, p) :- in_rhs(n, _), estree_parent(n, p), kind(p, k), (k = "assignment_expression" ;
-    k = "augmented_assignment_expression" ; k = "yield_expression" ; stmt_kind(k)).
+.decl keeps_kind(k: symbol)
+keeps_kind("assignment_expression"). keeps_kind("augmented_assignment_expression"). keeps_kind("yield_expression").
+keeps_kind(k) :- stmt_kind(k).
+keeps(n, p) :- in_rhs(n, _), estree_parent(n, p), kind(p, k), keeps_kind(k).
 .decl stmt_kind(k: symbol)  // ESTree's *Statement and *Declaration nodes that can hold a function
 stmt_kind("expression_statement"). stmt_kind("return_statement"). stmt_kind("throw_statement").
 stmt_kind("if_statement"). stmt_kind("while_statement"). stmt_kind("do_statement"). stmt_kind("for_statement").

@@ -141,10 +141,11 @@ rst_flow(e, s) :- rst_need(e), kind(e, "parenthesized_expression"), unparen(e, m
 rst_flow(c, cat("r:", g)) :- rst_need(c), kind(c, "call"), call_target(c, g).
 // a local name: its last assignment before the read, or `with … as x` around it
 rst_flow(e, s) :- rst_need(e), latest_assign(e, x, a), rasg(_, x, r, a), rst_flow(r, s).
-rst_flow(e, s) :- rst_need(e), ast_name(e, x), expr_ctx(e, "load"), rst_with(w, x, s), within(e, w),
+.decl rst_in_with(e: node, w: node, x: symbol)
+rst_in_with(e, w, x) :- rst_need(e), ast_name(e, x), expr_ctx(e, "load"), kind(w, "with_statement"), within(e, w),
     scope_node(e, sc), scope_node(w, sc).
 .shape within bound e
-.shape rst_with bound w, x
+rst_flow(e, s) :- rst_in_with(e, w, x), rst_with(w, x, s).
 // a module global, read in a function of its module, or imported from another; a name of an enclosing function,
 // read in a lambda or nested def (a closure)
 rst_flow(e, s) :- rst_need(e), ast_name(e, x), expr_ctx(e, "load"), look(e, x, m), (kind(m, "module") ;

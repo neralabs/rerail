@@ -84,10 +84,14 @@ from_ref(g, c) :- checked(g), rc_own(c, g), kind(c, "call_expression"), call_arg
 // compiler's refDerivedValues, where an instruction with a derived operand derives its result.
 //   const r = ref.current.getBoundingClientRect();  const { a } = stateRef.current;  x = f(ref);  o.k = el;
 //   let v = n; if (keyRef.current) { v = 1; }       v: a phi with an operand from a block a ref controls
+.decl checked_id_site(g: node, n: node, s: node)
+checked_id_site(g, n, s) :- checked(g), kind(n, "identifier"), within(n, g), ref_site(n, s).
+.decl checked_expr_above(g: node, n: node, e: node)
+checked_expr_above(g, n, e) :- checked_id_site(g, n, _), (e = n ; within(n, e)), within(e, g).
 .decl derived(g: node, e: node)
-derived(g, e) :- checked(g), reads_ref(g, n), (e = n ; within(n, e)), within(e, g).
+derived(g, e) :- reads_ref(g, n), checked_expr_above(g, n, e).
 .decl reads_ref(g: node, n: node)
-reads_ref(g, n) :- checked(g), kind(n, "identifier"), within(n, g), ref_site(n, s), (rc_ref_site(s) ; tainted(g, s)).
+reads_ref(g, n) :- checked_id_site(g, n, s), (rc_ref_site(s) ; tainted(g, s)).
 .decl tainted(g: node, s: node)  // binding site s, in g, gets a derived value
 tainted(g, d) :- kind(d, "variable_declarator"), field(d, "value", v), derived(g, v).
 tainted(g, s) :- kind(d, "variable_declarator"), field(d, "value", v), field(d, "name", p), within(s, p), derived(g, v).

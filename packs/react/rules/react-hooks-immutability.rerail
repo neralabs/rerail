@@ -188,8 +188,10 @@ hook_part(m) :- (kind(m, "member_expression") ; kind(m, "subscript_expression"))
     (rc_hook_call(o), !rc_react_call(o, "useRef") ; hook_part(o)).
 // an alias or a part of one: const { a } = props, const t = state.items. A ref is not frozen, nor what it holds:
 // `const el = ref.current; el.style.height = h` changes the element, not a value React gave the component.
-frozen(s, f) :- frozen(s0, f), !rc_ref_site(s0), kind(d, "variable_declarator"), within(d, f), field(d, "value", v0),
-    deparen(v0, v), (kind(v, "identifier"), r = v ; write_root(v, r)), ref_site(r, s0), bound(d, s).
+.decl frozen_alias_edge(f: node, s0: node, s: node)
+frozen_alias_edge(f, s0, s) :- rc_compiled(f), kind(d, "variable_declarator"), within(d, f), field(d, "value", v0),
+    deparen(v0, v), (kind(v, "identifier"), r = v ; write_root(v, r)), ref_site(r, s0), !rc_ref_site(s0), bound(d, s).
+frozen(s, f) :- frozen(s0, f), frozen_alias_edge(f, s0, s).
 // bound(d, s): declarator d binds s: itself for a plain name, else each name in its pattern but a rest, which
 // is a fresh copy: `const { a, ...rest } = props` freezes a, and rest may be changed.
 .decl bound(d: node, s: node)

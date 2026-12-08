@@ -40,8 +40,8 @@ sql_cut(p, i, j) :- kind(p, "insert"), child(p, on, a), kind(on, "keyword_on"),
     child(p, o, i), sql_opener(o), i < a, child(p, c, j), a <= j.
 // sql_after(c, o): opener o is the nearest one among c's earlier siblings, and reaches c.
 .decl sql_after(c: node, o: node)
-sql_after(c, o) :- child(p, c, j), !sql_opener(c), child(p, o, i), sql_opener(o), i < j,
-    count : { child(p, o2, k), sql_opener(o2), i < k, k < j } = 0, !sql_cut(p, i, j).
+sql_after(c, o) :- child(p, c, j), !sql_opener(c),
+    i = max k : { child(p, o2, k), sql_opener(o2), k < j }, child(p, o, i), !sql_cut(p, i, j).
 // sql_in(n, b): the block n is read in, from outside (an opener opens its own).
 .decl sql_in(n: node, b: node)
 sql_in(o, o) :- sql_opener(o), child(_, o, _).

@@ -192,8 +192,10 @@ pvr_s_open(s, ck) :- pvr_stmt(s), pvr_ending_loop(s), field(s, "alternative", a)
     field(a, "body", b), pvr_open(b, ck).
 pvr_s_open(s, "") :- pvr_stmt(s), (kind(s, "while_statement") ; kind(s, "for_statement")), kind(k, "break_statement"),
     nearest(k, s, pvr_loop).
-pvr_s_open(s, ck) :- pvr_stmt(s), kind(s, "match_statement"), within(b, s), kind(b, "block"), child(cc, b, _),
-    kind(cc, "case_clause"), nearest(cc, s, "match_statement"), pvr_open(b, ck).
+.decl pvr_match_case_block(s: node, b: node)
+pvr_match_case_block(s, b) :- kind(s, "match_statement"), child(s, mb, _), kind(mb, "block"),
+    child(mb, cc, _), kind(cc, "case_clause"), child(cc, b, _), kind(b, "block").
+pvr_s_open(s, ck) :- pvr_stmt(s), pvr_match_case_block(s, b), pvr_open(b, ck).
 pvr_s_open(s, "") :- pvr_stmt(s), kind(s, "match_statement"), !pvr_match_total(s).
 .decl pvr_ending_loop(s: node)
 pvr_ending_loop(s) :- kind(s, "for_statement").

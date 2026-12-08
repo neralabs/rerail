@@ -211,10 +211,12 @@ pyc_read(mq) :- modname(_, mq).
 .decl pyc_helper(e: node, g: node)
 pyc_helper(e, g) :- len_call(e, _), callee(e, h), kind(h, "identifier"), pyc_sym(h, q), qualname(g, q),
     kind(g, "function_definition").
+// Precompute function return expressions, list-growth ops, and loop edges outside the len_want recursion.
+.decl pyc_fn_ret(g: node, v: node)
+pyc_fn_ret(g, v) :- kind(r, "return_statement"), nearest(r, g, "function_definition"), child(r, v, 0), !kind(v, "comment").
 // Each of the helper's own returns (not a nested def's) is a reading.
 .decl pyc_hret(g: node, v: node)
-pyc_hret(g, v) :- pyc_helper(_, g), within(r, g), kind(r, "return_statement"), nearest(r, g, "function_definition"),
-    child(r, v, 0), !kind(v, "comment").
+pyc_hret(g, v) :- pyc_helper(_, g), pyc_fn_ret(g, v).
 len_want(v) :- pyc_hret(_, v).
 len_of(e, k) :- pyc_helper(e, g), pyc_hret(g, v), len_of(v, k).
 
@@ -231,17 +233,24 @@ len_val(e, v) :- pyc_local(e, g, x), live_asg(g, x, v), !within(e, v), !kind(v, 
 .decl pyc_bld(g: node, x: symbol, l: node)
 pyc_bld(g, x, l) :- pyc_local(_, g, x), asg(g, x, l, _), kind(l, "list").
 len_want(l) :- pyc_bld(_, _, l).
-.decl pyc_bop(g: node, x: symbol, c: node)
-pyc_bop(g, x, c) :- pyc_bld(g, x, _), within(c, g), kind(c, "call"), callee(c, h), attr_of(h, o, f),
-    (f = "append" ; f = "extend"), kind(o, "identifier"), text(o, x), nearest(c, g, "function_definition").
-pyc_bop(g, x, c) :- pyc_bld(g, x, _), within(c, g), kind(c, "augmented_assignment"), op(c, "+="), field(c, "left", o),
+.decl pyc_fn_bop(g: node, x: symbol, c: node)
+pyc_fn_bop(g, x, c) :- kind(c, "call"), callee(c, h), attr_of(h, o, f), (f = "append" ; f = "extend"),
     kind(o, "identifier"), text(o, x), nearest(c, g, "function_definition").
+pyc_fn_bop(g, x, c) :- kind(c, "augmented_assignment"), op(c, "+="), field(c, "left", o),
+    kind(o, "identifier"), text(o, x), nearest(c, g, "function_definition").
+.decl pyc_bop(g: node, x: symbol, c: node)
+pyc_bop(g, x, c) :- pyc_bld(g, x, _), pyc_fn_bop(g, x, c).
 len_want(a) :- pyc_bop(_, _, c), kind(c, "call"), callee(c, h), attr_of(h, _, "extend"), posarg(c, 0, a).
 len_want(r) :- pyc_bop(_, _, c), kind(c, "augmented_assignment"), field(c, "right", r).
 // pyc_loop(c, f): `for` statement f, inside the building function, encloses growth c.
+.decl pyc_bop_for(g: node, c: node, f: node)
+pyc_bop_for(g, c, f) :- pyc_fn_bop(g, _, c), nearest(c, f, "for_statement"), within(f, g).
+.decl pyc_for_in_fn(g: node, f: node, f2: node)
+pyc_for_in_fn(g, f, f2) :- kind(f, "for_statement"), nearest(f, f2, "for_statement"), kind(g, "function_definition"),
+    within(f2, g).
 .decl pyc_loop(c: node, f: node)
-pyc_loop(c, f) :- pyc_bop(g, _, c), nearest(c, f, "for_statement"), within(f, g).
-pyc_loop(c, f2) :- pyc_loop(c, f), pyc_bop(g, _, c), nearest(f, f2, "for_statement"), within(f2, g).
+pyc_loop(c, f) :- pyc_bop(g, _, c), pyc_bop_for(g, c, f).
+pyc_loop(c, f2) :- pyc_loop(c, f), pyc_bop(g, _, c), pyc_for_in_fn(g, f, f2).
 .decl pyc_inwhile(c: node)
 pyc_inwhile(c) :- pyc_bop(g, _, c), nearest(c, w, "while_statement"), within(w, g).
 len_want(it) :- pyc_loop(_, f), field(f, "right", it).

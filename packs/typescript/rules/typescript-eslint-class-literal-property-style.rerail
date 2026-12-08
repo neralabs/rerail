@@ -31,10 +31,13 @@ class_literal_property_style(k, "preferGetterStyle", "Literals should be exposed
 style("getters") :- option("option", "getters").
 style("fields") :- !option("option", "getters").
 
+.decl literal_kind(k: symbol)
+literal_kind("string"). literal_kind("number"). literal_kind("true"). literal_kind("false").
+literal_kind("null"). literal_kind("regex").
 .decl literal(e: node)
-literal(e) :- deparen(e, x), (kind(x, "string") ; kind(x, "number") ; kind(x, "true") ; kind(x, "false") ;
-    kind(x, "null") ; kind(x, "regex") ; plain_template(x) ; kind(x, "call_expression"), field(x, "arguments", t),
-    plain_template(t)).
+literal(e) :- deparen(e, x), kind(x, k), literal_kind(k).
+literal(e) :- deparen(e, x), plain_template(x).
+literal(e) :- deparen(e, x), kind(x, "call_expression"), field(x, "arguments", t), plain_template(t).
 .decl plain_template(t: node)
 plain_template(t) :- kind(t, "template_string"), !has(t, _, "template_substitution").
 

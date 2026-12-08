@@ -317,12 +317,12 @@ rbd_want(v) :- rbd_want(e), rbd_bare(e, x), (kind(x, "identifier") ; kind(x, "sh
 .decl rbd_site_value(site: node, v: node)
 rbd_site_value(site, v) :- kind(site, "variable_declarator"), field(site, "value", v).
 rbd_site_value(site, v) :- pattern_name(site, _, d), field(d, "value", v).
+.decl rbd_step(e: node, c: node)
+rbd_step(e, c) :- rbd_want(e), rbd_wrap(e), child(e, c, 0).
+rbd_step(e, c2) :- rbd_step(e, c), rbd_wrap(c), child(c, c2, 0).
 .decl rbd_bare(e: node, x: node)
 rbd_bare(e, e) :- rbd_want(e), !rbd_wrap(e).
-rbd_bare(e, x) :- rbd_want(e), rbd_wrap(e), rbd_inner(e, x).
-.decl rbd_inner(w: node, x: node)
-rbd_inner(w, x) :- rbd_wrap(w), child(w, c, 0), !rbd_wrap(c), x = c.
-rbd_inner(w, x) :- rbd_wrap(w), child(w, c, 0), rbd_wrap(c), rbd_inner(c, x).
+rbd_bare(e, x) :- rbd_step(e, x), !rbd_wrap(x).
 .decl rbd_wrap(e: node)
 rbd_wrap(e) :- kind(e, k), (k = "parenthesized_expression" ; k = "as_expression" ; k = "satisfies_expression" ;
     k = "non_null_expression" ; k = "await_expression" ; k = "type_assertion").

@@ -290,9 +290,12 @@ la_vq(n, v) :- la_vn(n, x), la_vis(n, x, _, v, _).
 la_vq(s, v) :- la_vn(n, x), la_vis(n, x, s, v, _).
 .decl la_vn(n: node, x: symbol)
 la_vn(n, x) :- la_vq(n, e), kind(e, "identifier"), text(e, x).
+// Precompute non-recursive block containment for sites so la_vis does not repeat within(n, b) across waves.
+.decl la_site_block(n: node, b: node)
+la_site_block(n, b) :- la_site(n), within(n, b), la_stmt(_, b, _).
 // la_vis(n, x, s, v, how): s comes before n in a walked block that holds n; for the names asked at n (la_vn).
 .decl la_vis(n: node, x: symbol, s: node, v: node, how: symbol)
-la_vis(n, x, s, v, h) :- la_site(n), la_vn(n, x), la_asg(s, x, v, h), la_stmt(_, b, s), within(n, b),
+la_vis(n, x, s, v, h) :- la_site_block(n, b), la_vn(n, x), la_asg(s, x, v, h), la_stmt(_, b, s),
     node(_, s, _, _, e), node(_, n, _, st, _), e <= st.
 // la_rhs(n, x, v): x's value at n: its latest visible plain assignment (local_rhs).
 .decl la_rhs(n: node, x: symbol, v: node)

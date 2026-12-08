@@ -49,9 +49,11 @@ index_use(k, v, i) :- key_value(k, v), kind(v, "call_expression"), field(v, "fun
 // sum_leaf(b, i): identifier i is a leaf of the arithmetic b: "a" + i + "b". && and || are not binary in ESTree.
 .decl plain_binary(b: node)
 plain_binary(b) :- kind(b, "binary_expression"), !op(b, "&&"), !op(b, "||"), !op(b, "??").
+.decl sum_walk(root: node, cur: node)
+sum_walk(v, v) :- key_value(_, v), plain_binary(v).
+sum_walk(root, y) :- sum_walk(root, b), plain_binary(b), (field(b, "left", x) ; field(b, "right", x)), deparen(x, y).
 .decl sum_leaf(b: node, i: node)
-sum_leaf(b, i) :- plain_binary(b), (field(b, "left", x) ; field(b, "right", x)), deparen(x, y),
-    (kind(y, "identifier"), i = y ; plain_binary(y), sum_leaf(y, i)).
+sum_leaf(b, i) :- sum_walk(b, i), kind(i, "identifier").
 // index_name(k, i): i is an identifier named as the index of an iterator call around k; the shorthand
 // `{ key }` of cloneElement(x, { key }) reads the variable key.
 .decl index_name(k: node, i: node)

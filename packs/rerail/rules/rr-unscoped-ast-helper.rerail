@@ -96,13 +96,33 @@ unscoped_broad_helper(hd, r, k) :- broad_helper_clause(d, r, c, hd, k), !self_re
 
 // ---- RR505: nearest(t, a, S) with unbound target t -------------------------------------------------------------
 
+.decl materialized_rel(d: doc, r: symbol)
+materialized_rel(d, r) :- exported_rel(d, r).
+materialized_rel(d, r) :- kind(dc, "declaration"), !in_test(dc), field(dc, "name", n), text(n, r),
+    field(dc, "modifier", m), text(m, "no_inline"), docof(dc, d).
+materialized_rel(d, r) :- self_rec(d, r).
+
 .decl nearest_atom(c: node, nr: node, t: symbol)
 nearest_atom(c, nr, t) :- pos_atom(c, nr, r), (r = "nearest" ; r = "nearest_in_field"), atom_var(nr, 0, t).
 
 .decl target_bound_elsewhere(c: node, nr: node, t: symbol)
 target_bound_elsewhere(c, nr, t) :- nearest_atom(c, nr, t), pos_atom(c, other, _), other != nr, atom_var(other, _, t).
 
-unbound_nearest_target(nr, t) :- nearest_atom(c, nr, t), !target_bound_elsewhere(c, nr, t).
+// anc_bound_other(c, nr): the ancestor argument of nearest(t, a, ...) is bound by another non-nearest atom in c.
+.decl anc_bound_other(c: node, nr: node)
+anc_bound_other(c, nr) :- nearest_atom(c, nr, _), atom_var(nr, 1, a), pos_atom(c, other, ro), other != nr,
+    ro != "nearest", ro != "nearest_in_field", atom_var(other, _, a).
+
+// inlined_head_helper(c, nr, t): clause c is a non-materialized helper where t is head col 0 (or any head col
+// when the ancestor isn't pre-bound, like `same_scope(a, b) :- nearest(a, s, S), nearest(b, s, S).`).
+.decl inlined_head_helper(c: node, nr: node, t: symbol)
+inlined_head_helper(c, nr, t) :- clause_head(c, r, _), docof(c, d), !materialized_rel(d, r),
+    nearest_atom(c, nr, t), head_var(c, 0, t).
+inlined_head_helper(c, nr, t) :- clause_head(c, r, _), docof(c, d), !materialized_rel(d, r),
+    nearest_atom(c, nr, t), head_var(c, _, t), !anc_bound_other(c, nr).
+
+unbound_nearest_target(nr, t) :- nearest_atom(c, nr, t), !target_bound_elsewhere(c, nr, t),
+    !inlined_head_helper(c, nr, t).
 
 .test broad_helper_and_unbound_nearest_are_reported exactly
     .fixture "unscoped.rerail" ```
@@ -114,6 +134,8 @@ unbound_nearest_target(nr, t) :- nearest_atom(c, nr, t), !target_bound_elsewhere
         scan_sub(a, t) :- kind(a, "function_definition"), nearest(t, a, fn_k).
         .decl walk_up(a: node, t: node)
         walk_up(a, t) :- kind(t, "identifier"), nearest(t, a, fn_k).
+        .decl scope_node(n: node, s: node)
+        scope_node(n, s) :- nearest(n, s, scope).
         ```
     .expect RR504 at "unscoped.rerail":2
     .expect RR505 at "unscoped.rerail":6

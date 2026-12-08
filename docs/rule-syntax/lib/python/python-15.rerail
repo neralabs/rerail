@@ -136,7 +136,7 @@ lookup_sees(n, s, site, how) :- lookup_chain(n, x, s), lookup_bind(s, x, site, h
     !lookup_done(n, s), lookup_file(n, p), earlier(site, p), !within(p, site), !lookup_late(p, site).
 // lookup_late(p, t): Ruff binds target t after it evaluates p: the iterable of t's `for` loop, the value of t's walrus.
 .decl lookup_late(p: node, t: node)
-lookup_late(p, t) :- lookup_file(_, p), nearest_in_field(t, f, "for_statement", "left"),
+lookup_late(p, t) :- lookup_file(_, p), lookup_bind(_, _, t, _), nearest_in_field(t, f, "for_statement", "left"),
     field(f, "right", e), (p = e ; within(p, e)).
 lookup_late(p, t) :- lookup_file(_, p), kind(w, "named_expression"), field(w, "name", t), within(p, w).
 
@@ -198,10 +198,12 @@ lookup_two(c) :- lookup_item(c, _, i), lookup_item(c, _, j), i < j.
 lookup_only(c, m) :- lookup_item(c, a, _), lookup_pos(a), !lookup_two(c), unparen(a, m).
 lookup_only(c, g) :- lookup_ccall(c), field(c, "arguments", g), kind(g, "generator_expression").
 .decl lookup_first(c: node, a: node)
-lookup_first(c, m) :- lookup_item(c, a, j), lookup_pos(a), !lookup_earlier_arg(c, j), unparen(a, m).
+lookup_first(c, m) :- lookup_item(c, a, j), lookup_pos(a), lookup_first_idx(c, j), unparen(a, m).
 lookup_first(c, g) :- lookup_ccall(c), field(c, "arguments", g), kind(g, "generator_expression").
-.decl lookup_earlier_arg(c: node, j: number)  // an argument before position j is positional or `*xs`
-lookup_earlier_arg(c, j) :- lookup_item(c, _, j), lookup_item(c, b, i), i < j, (lookup_pos(b) ; kind(b, "list_splat")).
+.decl lookup_pos_or_splat(c: node, i: number)
+lookup_pos_or_splat(c, i) :- lookup_item(c, b, i), (lookup_pos(b) ; kind(b, "list_splat")).
+.decl lookup_first_idx(c: node, j: number)
+lookup_first_idx(c, j) :- lookup_pos_or_splat(c, _), j = min i : { lookup_pos_or_splat(c, i) }.
 .decl lookup_nkw0(c: node)
 lookup_nkw0(c) :- lookup_ccall(c), !lookup_kw(c).
 .decl lookup_kw(c: node)

@@ -45,13 +45,17 @@ ts_ext_rank(".ts", 1). ts_ext_rank(".tsx", 2). ts_ext_rank(".js", 3). ts_ext_ran
 ts_ext_rank(".cts", 6). ts_ext_rank(".mjs", 7). ts_ext_rank(".cjs", 8).
 .decl ts_stem(d: doc, p: symbol, s: symbol, k: number) staged
 ts_stem(d, p, s, k) :- doc(d, p, ""), s = @rx_replace(p, "\\.[cm]?[jt]sx?$", ""), s != p, ts_ext_rank(e, k), p = cat(s, e).
-.decl ts_outranked(s: symbol, k: number) cross_file
-ts_outranked(s, k) :- ts_stem(_, _, s, k), ts_stem(_, _, s, j), j < k.
+.decl ts_stem_rank(s: symbol, k: number) no_inline cross_file
+ts_stem_rank(s, k) :- ts_stem(_, _, s, k).
+.decl ts_min_rank(s: symbol, k: number) cross_file
+ts_min_rank(s, k) :- ts_stem_rank(s, _), k = min j : { ts_stem_rank(s, j) }.
+.decl ts_stem_path(p: symbol) no_inline cross_file
+ts_stem_path(p) :- ts_stem(_, p, _, _).
 .decl module_at(p: symbol, m: symbol) cross_file
 module_at(p, m) :- ts_doc_mod(_, p, m).
-module_at(p, s) :- ts_stem(_, p, s, k), !ts_outranked(s, k).
-module_at(p, p) :- ts_stem(_, p, s, k), ts_outranked(s, k).
-module_at(p, p) :- ts_doc_empty(_, p), !ts_stem(_, p, _, _).
+module_at(p, s) :- ts_stem(_, p, s, k), ts_min_rank(s, k).
+module_at(p, p) :- ts_stem(_, p, s, k), ts_min_rank(s, k0), k > k0.
+module_at(p, p) :- ts_doc_empty(_, p), !ts_stem_path(p).
 
 // spec_in(d, p, s): document d at path p imports or re-exports from specifier s.
 .decl spec_in(d: doc, p: symbol, s: symbol) staged
@@ -79,10 +83,12 @@ resolve_candidate(b, m, r) :- module_at(f, m), ts_ext(ext, r), k = strlen(f) - s
     b = substr(f, 0, k), f = cat(b, ext).
 resolve_candidate(b, m, r) :- module_at(f, m), js_spelled(js, ts, r), k = strlen(f) - strlen(ts), k >= 0,
     stem = substr(f, 0, k), f = cat(stem, ts), b = cat(stem, js).
-.decl resolve_earlier(b: symbol, k: number) cross_file
-resolve_earlier(b, k) :- resolve_candidate(b, _, k), resolve_candidate(b, _, j), j < k.
+.decl resolve_cand_rank(b: symbol, k: number) no_inline cross_file
+resolve_cand_rank(b, k) :- resolve_candidate(b, _, k).
+.decl resolve_min_rank(b: symbol, k: number) cross_file
+resolve_min_rank(b, k) :- resolve_cand_rank(b, _), k = min j : { resolve_cand_rank(b, j) }.
 .decl resolve_base(base: symbol, t: symbol) cross_file
-resolve_base(b, m) :- resolve_candidate(b, m, k), !resolve_earlier(b, k).
+resolve_base(b, m) :- resolve_candidate(b, m, k), resolve_min_rank(b, k).
 
 // package_at(p, s): specifier s in file p names a package (neither relative nor matched by a tsconfig paths pattern).
 .decl package_at(p: symbol, spec: symbol) cross_file

@@ -51,8 +51,8 @@ slot000_ref(o) :- slot000_ref(e), attr_of(e, o, _).
 // a base where the class statement is) is k, or the member of such a class whose last binding in the class's body
 // is k. A name whose binding before it is an import or an assignment is left to its symbol (slot000_enum_ref).
 .decl slot000_class(o: node, k: node)
-slot000_class(o, k) :- slot000_ref(o), look(o, x, s), binding(s, x, k, "class"), k < o,
-    count : { binding(s, x, z, _), z > k, z < o } = 0.
+slot000_class(o, k) :- slot000_ref(o), look(o, x, s), k = max z : { binding(s, x, z, _), z < o },
+    binding(s, x, k, "class").
 slot000_class(o, k) :- slot000_ref(o), attr_of(o, p, a), slot000_class(p, kp), slot000_last(kp, a, k),
     kind(k, "class_definition").
 // slot000_last(k, a, site): site is the last binding of a in class k's body (Ruff's scope keeps the latest).

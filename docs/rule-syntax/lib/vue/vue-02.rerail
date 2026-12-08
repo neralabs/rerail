@@ -47,11 +47,15 @@ vv_param(n, x, a) :- vv_arrow(a), field(a, "parameters", ps), within(n, ps), vv_
 vv_binding(n) :- kind(n, "identifier"), child(p, n, _), kind(p, "formal_parameters").
 vv_binding(n) :- kind(n, "identifier"), field(p, "pattern", n), (kind(p, "required_parameter") ; kind(p, "optional_parameter")).
 vv_binding(n) :- vv_pattern_name(n).
+.decl vv_pat_container(k: symbol)
+vv_pat_container("object_pattern"). vv_pat_container("array_pattern"). vv_pat_container("rest_pattern").
 .decl vv_pattern_name(n: node)
 vv_pattern_name(n) :- (kind(n, "identifier") ; kind(n, "shorthand_property_identifier_pattern")), child(p, n, _),
-    (kind(p, "object_pattern") ; kind(p, "array_pattern") ; kind(p, "rest_pattern") ;
-     kind(p, "pair_pattern"), field(p, "value", n) ;
-     (kind(p, "assignment_pattern") ; kind(p, "object_assignment_pattern")), field(p, "left", n)).
+    kind(p, k), vv_pat_container(k).
+vv_pattern_name(n) :- (kind(n, "identifier") ; kind(n, "shorthand_property_identifier_pattern")), child(p, n, _),
+    kind(p, "pair_pattern"), field(p, "value", n).
+vv_pattern_name(n) :- (kind(n, "identifier") ; kind(n, "shorthand_property_identifier_pattern")), child(p, n, _),
+    (kind(p, "assignment_pattern") ; kind(p, "object_assignment_pattern")), field(p, "left", n).
 .decl vv_destructured(n: node)
 vv_destructured(n) :- vv_param(n, _, _), (kind(n, "shorthand_property_identifier_pattern") ;
     inside(n, _, "pair_pattern") ; inside(n, _, "array_pattern")).

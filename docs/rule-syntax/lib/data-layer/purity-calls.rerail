@@ -54,9 +54,11 @@ pc_root(e, x) :- kind(e, "parenthesized_expression"), unparen(e, m), m != e, pc_
 pc_fnk("function_definition"). pc_fnk("lambda"). pc_fnk("decorator").
 .decl pc_scope(k: symbol)
 pc_scope("function_definition"). pc_scope("class_definition").
+.decl pc_scope_parent(n: node, s: node, x: symbol)
+pc_scope_parent(n, s, x) :- pc_scope(k), kind(n, k), def_name(n, x), nearest(n, s, pc_scope).
 .decl pc_qn(n: node, q: symbol)
 pc_qn(n, x) :- pc_scope(k), kind(n, k), def_name(n, x), !pc_owned(n).
-pc_qn(n, @dot(p, x)) :- pc_scope(k), kind(n, k), def_name(n, x), nearest(n, s, pc_scope), pc_qn(s, p).
+pc_qn(n, @dot(p, x)) :- pc_scope_parent(n, s, x), pc_qn(s, p).
 .decl pc_owned(n: node)
 pc_owned(n) :- nearest(n, _, pc_scope).
 .decl pc_skipped(f: node)  // a def that is a statement of a def's own body

@@ -72,9 +72,12 @@ php_arg_expr(a, e) :- kind(a, "argument"), child(a, e, _), !field(a, "name", e),
 .decl php_arg(c: node, i: number, e: node)
 php_arg(c, i, e) :- php_arg_node(c, i, a), !field(a, "name", _), php_arg_expr(a, e), !kind(e, "variadic_unpacking"),
     !php_spread_before(c, i).
+.decl php_spread_at(c: node, j: number)
+php_spread_at(c, j) :- php_arg_node(c, j, a), php_arg_expr(a, e), kind(e, "variadic_unpacking").
+.decl php_first_spread(c: node, j0: number)
+php_first_spread(c, j0) :- php_spread_at(c, _), j0 = min j : { php_spread_at(c, j) }.
 .decl php_spread_before(c: node, i: number)
-php_spread_before(c, i) :- php_arg_node(c, i, _), php_arg_node(c, j, a), j < i, php_arg_expr(a, e),
-    kind(e, "variadic_unpacking").
+php_spread_before(c, i) :- php_arg_node(c, i, _), php_first_spread(c, j0), j0 < i.
 .decl php_named_arg(c: node, p: symbol, e: node)
 php_named_arg(c, @lower(p), e) :- php_arg_node(c, _, a), field(a, "name", n), text(n, p), php_arg_expr(a, e).
 .decl php_arg_count(c: node, k: number)

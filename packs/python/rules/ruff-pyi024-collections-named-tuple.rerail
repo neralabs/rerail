@@ -33,8 +33,10 @@ ann_nt_ref(e) :- ann_nt_qn(e, "collections.namedtuple").
 .context annotation of python roots ann_tree exports ann_nt_ref
 .from annotation ann_nt_ref as ann_nt_ref_out
 // deleted(e, x): an unconditional `del x` comes between the import and the read e, which then reads nothing.
+.decl last_imp_before(e: node, s: node, x: symbol, a: node)
+last_imp_before(e, s, x, a) :- look(e, x, s), a = max imp : { binding(s, x, imp, "import"), imp < e }.
 .decl deleted(e: node, x: symbol)
-deleted(e, x) :- look(e, x, s), del_site(s, n, st), text(n, x), st < e,
-    count : { binding(s, x, a, "import"), st < a, a < e } = 0.
+deleted(e, x) :- look(e, x, s), del_site(s, n, st), text(n, x), st < e, !last_imp_before(e, s, x, _).
+deleted(e, x) :- look(e, x, s), del_site(s, n, st), text(n, x), st < e, last_imp_before(e, s, x, a), a <= st.
 .decl root_deleted(e: node)  // the name at the root of attribute chain e is deleted
 root_deleted(e) :- chain_root(e, r), ast_name(r, x), deleted(r, x).

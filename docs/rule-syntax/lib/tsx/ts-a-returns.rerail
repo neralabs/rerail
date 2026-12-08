@@ -55,9 +55,10 @@ typed_place(e) :- (fn_value(e) ; kind(e, "object")), estree_parent(e, p),
     kind(p, kk_1), ks_3cea01_1(kk_1).
 typed_place(e) :- (fn_value(e) ; kind(e, "object")), estree_parent(e, s), kind(s, "spread_element"), child(j, s, _),
     kind(j, "jsx_expression"), field(_, "attribute", j).
+.decl typed_place_kind(k: symbol)
+typed_place_kind("variable_declarator"). typed_place_kind("required_parameter"). typed_place_kind("optional_parameter").
 typed_place(e) :- (fn_value(e) ; kind(e, "object")), estree_parent(e, p), field(p, "value", v), deparen(v, e),
-    field(p, "type", _), (kind(p, "variable_declarator") ; property_def(p) ;
-    kind(p, "required_parameter") ; kind(p, "optional_parameter")).
+    field(p, "type", _), (kind(p, k), typed_place_kind(k) ; property_def(p)).
 typed_place(e) :- (fn_value(e) ; kind(e, "object")), call_arg_of(e, c), kind(c, "call_expression").
 
 // valid_expr_return(f): isValidFunctionExpressionReturnType. Typed by its place; with allowExpressions, any
