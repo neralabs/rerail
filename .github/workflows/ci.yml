@@ -721,7 +721,12 @@ jobs:
   # `dump-cli`), since code gated on those features compiles only there. wasi-sdk brings the clang, llvm-ar, wasi-libc
   # and libc++ that native/wasm/env.sh takes from Homebrew on macOS. Gated as rust-windows is, when the change reaches
   # the engine (`rust-engine`). A job of its own with no compile cache: its failure, or a failed download for it, leaves
-  # what rust-clippy saves as it was. Cold, at 4 jobs, the check takes 2.5 to 7 minutes.
+  # what rust-clippy saves as it was. Cold, at 4 jobs, the check takes 2.5 to 7 minutes. A check that passes uploads a
+  # marker named by the hash of the engine's inputs (scripts/check/ci/engine-inputs.mjs), and a run whose inputs a
+  # trusted earlier run passed (main's, or this branch's last push: scripts/check/ci/trusted-artifact.mjs) skips every
+  # step after the lookup: a change that leaves the hash as it was, such as data under packs/ or fixtures/ the engine
+  # does not embed, finishes in seconds. The marker's name also hashes this job's own lines, comments and blank lines
+  # aside (the wasi-sdk, the target and the cargo commands among them), so any change to its steps checks again.
   rust-wasm:
     name: Rust engine (browser build)
     needs: changes
@@ -736,6 +741,10 @@ jobs:
       }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # actions: an earlier run's marker, an artifact of another run.
+    permissions:
+      contents: read
+      actions: read
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_INCREMENTAL: "0"
@@ -746,19 +755,42 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # A push, schedule or dispatch on WARM_REF of a commit in its history, or any earlier run of this pull request's
+      # own branch, in this repository; a lookup that fails is a miss: the job checks.
+      - id: checked
+        name: Find a passed check of these engine inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ env.WARM_REF }}
+          OWN: ${{ github.head_ref || github.ref_name }}
+        run: |
+          block="$(awk '/^  rust-wasm:/ { f = 1; print; next } f && /^  [A-Za-z0-9_-]+:/ { exit } f' \
+            .github/workflows/ci.yml | grep -Ev '^[[:space:]]*(#|$)')" || true
+          if [ -z "$block" ]; then echo "::error::No rust-wasm job in .github/workflows/ci.yml to hash"; exit 1; fi
+          job="$(printf '%s\n' "$block" | sha256sum | cut -c1-16)"
+          name="rust-wasm-checked-$job-$(node scripts/check/ci/engine-inputs.mjs)"
+          read -r _ run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$name" "$REF" "$OWN")" || true
+          if [ -n "$run_id" ]; then echo "$name from run $run_id: skipping the check"
+          else echo "No $name on $REF or $OWN: checking"; fi
+          printf 'name=%s\nfound=%s\n' "$name" "$([ -n "$run_id" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
       # The grammars' parsers, which the build scripts compile for the target, are LFS objects.
-      - uses: ./.github/actions/lfs
+      - if: steps.checked.outputs.found != 'true'
+        uses: ./.github/actions/lfs
 
       - id: rust-toolchain
+        if: steps.checked.outputs.found != 'true'
         name: Read pinned Rust toolchain
         run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
       - name: Install pinned Rust toolchain
+        if: steps.checked.outputs.found != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
 
       - name: Check the engine's browser build (wasm32-wasip1)
+        if: steps.checked.outputs.found != 'true'
         env:
           RUST_CHANNEL: ${{ steps.rust-toolchain.outputs.channel }}
           WASI_SDK: wasi-sdk-34.0-x86_64-linux
@@ -773,6 +805,25 @@ jobs:
           . native/wasm/env.sh
           cargo check -p rerail-engine --lib --target wasm32-wasip1
           cargo check -p rerail-engine --bin rerail-engine --target wasm32-wasip1 --no-default-features --features headless,lang-python
+
+      - name: Record the passed check for later runs
+        if: steps.checked.outputs.found != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/rust-wasm-checked"
+          printf 'wasm32-wasip1 check passed on %s in %s/%s/actions/runs/%s\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" \
+            > "$RUNNER_TEMP/rust-wasm-checked/marker.txt"
+
+      # A week on main, where later pull requests read it; three days elsewhere, for the branch's next pushes.
+      - name: Upload the marker
+        if: steps.checked.outputs.found != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.checked.outputs.name }}
+          path: ${{ runner.temp }}/rust-wasm-checked/marker.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: ${{ github.ref == 'refs/heads/main' && 7 || 3 }}
 
   # The engine's test binaries, compiled once for the legs of the rust job (scripts/check/ci/native-test-legs.mjs): it runs
   # `cargo test --workspace` with that script as cargo's target runner, which records each test binary with the

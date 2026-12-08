@@ -267,6 +267,55 @@ fn a_sessions_run_after_an_edit_finds_what_a_run_with_nothing_kept_finds() {
     assert_eq!((&first["paths"], &after["paths"]), (&json!(["a.py", "b.py"]), &json!(["a.py", "b.py"])), "the files each run listed");
 }
 
+/// Decision 0791: a session's check after a file is restored to the text its first run read finds what a run with
+/// nothing kept finds. Two `.language typescript` policies run as one pack, a run a dialect (`a.ts` into the pack's
+/// folder, `b.js` into the `javascript` one below it), each check into an outputs folder of its own. Restored, `a.ts`
+/// is read from the memo whole and its run makes no row of `rr-host-ts-yell`'s finding relation; the relation is
+/// written with its columns, so the policy's own outputs, which take their columns from that run, hold `b.js`'s
+/// finding whole. Before, they held it as a row of no columns, and reading its `at` panicked.
+#[test]
+fn a_sessions_run_after_a_file_is_restored_finds_what_a_run_with_nothing_kept_finds() {
+    let original = "quiet(1);\n";
+    let root = folder("rr-host-session-restored", &[("a.ts", original), ("b.js", "shout(1);\nyell(2);\n")]);
+    let rules = folder(
+        "rr-host-session-restored-rules",
+        &[
+            ("shout.rerail", &calls_of("rr-host-ts-shout", "typescript", "call_expression", "shout", "no-shout", "eslint \"no-shout\"")),
+            ("yell.rerail", &calls_of("rr-host-ts-yell", "typescript", "call_expression", "yell", "no-yell", "eslint \"no-yell\"")),
+        ],
+    );
+    let policies = [rules.join("shout.rerail"), rules.join("yell.rerail")];
+    let (kept, out) = (root.with_extension("session"), root.with_extension("session-out"));
+    let session = Handle::open(&kept).unwrap();
+    let run = |check: &str| {
+        let out = out.join(check);
+        std::fs::create_dir_all(&out).unwrap();
+        run_in_session(&session, &root, &out, &policies)
+    };
+    let first = run("first");
+    std::fs::write(root.join("a.ts"), format!("{original}quiet(2);\n")).unwrap();
+    let edited = run("edited");
+    std::fs::write(root.join("a.ts"), original).unwrap();
+    let restored = run("restored");
+    let fresh = run_over(&root, &policies);
+    let _ = [&root, &rules, &kept, &out].map(std::fs::remove_dir_all);
+    let found = |result: &Value| -> Vec<(String, String, i64)> {
+        let mut found: Vec<(String, String, i64)> = result["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| (f["policy"].as_str().unwrap().to_owned(), f["path"].as_str().unwrap().to_owned(), f["line"].as_i64().unwrap()))
+            .collect();
+        found.sort();
+        found
+    };
+    let expected = [("rr-host-ts-shout".to_owned(), "b.js".to_owned(), 1), ("rr-host-ts-yell".to_owned(), "b.js".to_owned(), 2)];
+    assert_eq!(found(&first), expected, "{first:#}");
+    assert_eq!(found(&edited), expected, "{edited:#}");
+    assert_eq!(found(&restored), expected, "{restored:#}");
+    assert_eq!(restored["findings"], fresh["findings"]);
+}
+
 /// The span of `needle`'s first place in `text`, as a finding's span gives it (byte and line, 0-based, the column in
 /// bytes).
 fn span_of(text: &str, needle: &str) -> Value {
@@ -1070,6 +1119,18 @@ fn a_run_given_its_files_keeps_to_the_policys_scope() {
     let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
     let paths: Vec<&str> = result["findings"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
     assert_eq!((paths, &result["files"]), (vec!["a.py"], &json!(1)), "{result:#}");
+}
+
+/// A file a run is given that is gone when the run reads it, deleted since it was listed or under a folder replaced
+/// by a file, has left the corpus (decision 0785): no policy fails, and the files still there have their findings.
+#[test]
+fn a_given_file_gone_when_it_is_read_has_left_the_corpus() {
+    let root = folder("rr-host-given-gone", &[("a.ts", "let a = 1;\n")]);
+    let rules = folder("rr-host-given-gone-rules", &[("dialects.rerail", DIALECTS)]);
+    let result = run_given(&root, &[rules.join("dialects.rerail")], &["a.ts", "gone.ts", "a.ts/b.ts"]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let paths: Vec<&str> = result["findings"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+    assert_eq!((&result["failures"], paths), (&json!([]), vec!["a.ts"]), "{result:#}");
 }
 
 /// A run numbers an ECMAScript file's lines as ESLint does: U+2028 ends a line, so a node after one is on the next

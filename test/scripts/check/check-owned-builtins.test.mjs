@@ -179,6 +179,71 @@ describe("check-owned-builtins", () => {
     ])).toEqual([]);
   });
 
+  // Each reader below decoded a file of `<host>-pending/` itself before held-file.ts read them all: Codex's patch calls
+  // (a bare parse that stopped every later hook), Cursor's open calls (a parse in a try that named nothing), the held
+  // steers' parser a function away, and Cursor's transcript mark read with fs.
+  it("flags a hook's parse of a file's text outside held-file.ts, however the text reaches the parse", () => {
+    const ledger = 'import { readLedgerFile } from "../../engine/storage/ledger-paths.js";\n';
+    const problems = ownedBuiltinProblems([
+      { path: "src/hosts/codex/a.ts", text: `${ledger}async function open(path) {\n  const text = await readLedgerFile(path, dirname(path));\n  const parsed = text === undefined ? [] : JSON.parse(text);\n  return parsed;\n}\n` },
+      { path: "src/hosts/cursor/b.ts", text: `${ledger}async function calls(pending) {\n  const text = await readLedgerFile(\`\${pending}.calls\`, dirname(pending));\n  if (text === undefined) return [];\n  try {\n    return schema.parse(JSON.parse(text));\n  } catch {\n    return [];\n  }\n}\n` },
+      { path: "src/harness/c.ts", text: 'import { readLedgerFile as read } from "../engine/storage/ledger-paths.js";\nexport async function held(path) {\n  return list(await read(path, "."));\n}\nfunction list(text) {\n  return JSON.parse(text);\n}\n' },
+      { path: "src/hosts/cursor/d.ts", text: 'import { readFile } from "node:fs/promises";\nlet text;\ntext = await readFile(path, "utf8");\nconst parsed = JSON.parse(text.trim() || "[]");\n' },
+      { path: "src/hosts/e.ts", text: 'import * as fs from "node:fs";\nconst state = JSON.parse(fs.readFileSync(path, "utf8"));\nconst again = JSON.parse(`${await handle.readFile("utf8")}`);\n' },
+    ]);
+    expect(rules(problems)).toEqual([
+      "src/hosts/codex/a.ts:4:held-files", "src/hosts/cursor/b.ts:6:held-files", "src/harness/c.ts:6:held-files",
+      "src/hosts/cursor/d.ts:4:held-files", "src/hosts/e.ts:2:held-files", "src/hosts/e.ts:3:held-files",
+    ]);
+    expect(problems[0].message).toContain(rule("held-files").owner);
+  });
+
+  it("allows held-file.ts, a parse of text no file read gave, a file's lines, the exempt functions and code outside the hooks", () => {
+    const parsesAFile = 'import { readFileSync } from "node:fs";\nfunction NAME(path) {\n  return JSON.parse(readFileSync(path, "utf8"));\n}\n';
+    expect(ownedBuiltinProblems([
+      { path: rule("held-files").owner, text: parsesAFile.replace("NAME", "read") },
+      { path: "src/hosts/a.ts", text: 'import { readFileSync } from "node:fs";\nfunction size(path) {\n  const text = readFileSync(path, "utf8");\n  return text.length;\n}\nfunction hook(text) {\n  return JSON.parse(text);\n}\nconst input = JSON.parse(stdin);\n' },
+      { path: "src/harness/b.ts", text: 'import { readFileSync } from "node:fs";\nconst text = readFileSync(path, "utf8");\nfor (const line of text.split("\\n")) JSON.parse(line);\n' },
+      ...[...rule("held-files").exempt.keys()].map(at => ({ path: at.split("#")[0], text: parsesAFile.replace("NAME", at.split("#")[1]) })),
+      { path: "src/cli/c.ts", text: parsesAFile.replace("NAME", "read") },
+    ])).toEqual([]);
+  });
+
+  // An argument past a function's last parameter has no name to bind, whether the function takes the rest as a list or
+  // is a same-named function of the file with fewer parameters; that list, as any list, is not followed.
+  it("walks a hook's call with more arguments than parameters, and follows no file's text into a rest parameter", () => {
+    expect(ownedBuiltinProblems([
+      { path: "src/hosts/a.ts", text: "function f(...xs) {}\nf(a, b);\n" },
+      { path: "src/hosts/b.ts", text: "function outer() {\n  function f(a, b) {}\n  f(a, b);\n}\nfunction f(a) {}\n" },
+      { path: "src/hosts/c.ts", text: 'import { readFileSync } from "node:fs";\nfunction f(...texts) {\n  return JSON.parse(`${texts}`);\n}\nf(readFileSync(path, "utf8"));\n' },
+    ])).toEqual([]);
+  });
+
+  // Before the stores were listed, the session wrote its watermarks with openLedgerFile and each host's hooks wrote
+  // the files beside their held steers with writeLedgerFile, each raw: a writer of each folder of a session's records,
+  // planted again, however it reaches the two. A write through replaceFile or node:fs is not one the row sees.
+  it("flags a call of writeLedgerFile or openLedgerFile outside session-records.ts, however it reaches the two", () => {
+    const problems = ownedBuiltinProblems([
+      { path: "src/runtime/a.ts", text: 'import * as ledger from "../engine/storage/ledger-paths.js";\nconst file = join(sessionDirectory(root, id), "watermarks.jsonl");\nawait ledger.openLedgerFile(file, O_APPEND);\n' },
+      { path: "src/hosts/codex/b.ts", text: 'import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";\nawait writeLedgerFile(`${pendingPath(root, "codex", id)}.notes`, folder, text);\n' },
+      { path: "src/hosts/cursor/c.ts", text: 'const { writeLedgerFile: write } = await import("../../engine/storage/ledger-paths.js");\nawait write(path, folder, text);\n' },
+      { path: "src/harness/d.ts", text: 'export { openLedgerFile } from "../engine/storage/ledger-paths.js";\n' },
+    ]);
+    expect(rules(problems)).toEqual([
+      "src/runtime/a.ts:3:session-records", "src/hosts/codex/b.ts:1:session-records", "src/hosts/cursor/c.ts:1:session-records", "src/harness/d.ts:1:session-records",
+    ]);
+    expect(problems[0].message).toContain(rule("session-records").owner);
+  });
+
+  it("allows session-records.ts its writes, ledger-paths.ts its own, and every reader of a session's records", () => {
+    expect(ownedBuiltinProblems([
+      { path: rule("session-records").owner, text: 'import { openLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";\nawait writeLedgerFile(path, folder, text);\n' },
+      { path: "src/engine/storage/ledger-paths.ts", text: "export async function writeLedgerFile(path) {\n  return await openLedgerFile(path, 1);\n}\n" },
+      { path: "src/hosts/codex/a.ts", text: 'import { readLedgerFile, readLedgerLines } from "../../engine/storage/ledger-paths.js";\nawait readLedgerFile(path, folder);\n' },
+      { path: "src/b.ts", text: 'import { writeLedgerFile } from "./ledger-paths.js";\n' },
+    ])).toEqual([]);
+  });
+
   it("exits 0 as a process over a repository whose src/ reaches each owned built-in through its owner, reading src/ alone", () => {
     const run = runCheck("check-owned-builtins.mjs", OWNED);
     expect(run.stderr).toBe("");
@@ -186,9 +251,76 @@ describe("check-owned-builtins", () => {
     expect(run.stdout).toContain(": 2 files ");
   });
 
+  it("exits 1 as a process, naming a reader of a held file planted in a host's hooks", () => {
+    const run = runCheck("check-owned-builtins.mjs", {
+      ...OWNED,
+      "src/hosts/cursor/planted.ts": 'import { readLedgerFile } from "../../engine/storage/ledger-paths.js";\nexport async function planted(pending) {\n  const text = await readLedgerFile(`${pending}.planted`, ".");\n  try {\n    return JSON.parse(text ?? "[]");\n  } catch {\n    return [];\n  }\n}\n',
+    });
+    expect(printedPlaces(run.stderr)).toEqual(["src/hosts/cursor/planted.ts:5"]);
+    expect(run.status).toBe(1);
+  });
+
+  it("exits 1 as a process, naming a raw writer of a held-steers folder planted in a host's hooks", () => {
+    const run = runCheck("check-owned-builtins.mjs", {
+      ...OWNED,
+      "src/hosts/cursor/planted.ts": 'import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";\nexport const keep = (pending, note) => writeLedgerFile(`${pending}.note`, ".", note);\n',
+    });
+    expect(printedPlaces(run.stderr)).toEqual(["src/hosts/cursor/planted.ts:1"]);
+    expect(run.status).toBe(1);
+  });
+
   it("exits 1 as a process, naming the file and line of each built-in reached past its owner", () => {
     const run = runCheck("check-owned-builtins.mjs", { ...OWNED, "src/b.ts": 'import { execFile } from "node:child_process";\n' });
     expect(printedPlaces(run.stderr)).toEqual(["src/b.ts:1"]);
     expect(run.status).toBe(1);
+  });
+});
+
+// Every writer of a session's records takes a store session-records.ts makes through listed(), and rerail scrub reads
+// only the stores SESSION_RECORD_STORES names: a store made there and left out of the list goes to disk unscrubbed.
+describe("check-owned-builtins over the stores of a session's records", () => {
+  /** The records module with `lines` after its maker of stores, in the module's own form. */
+  const recordsModule = (...lines) => [
+    "function listed<Store extends object>(store: Store): Store {",
+    "  return store;",
+    "}",
+    ...lines,
+  ].map(line => `${line}\n`).join("");
+  const LEDGER = 'export const SESSION_LEDGER: LineStore = listed({ kind: "lines", folder: "session", file: "events.jsonl" });';
+  const NOTES = 'export const HELD_NOTES: WholeStore = listed({ kind: "whole", folder: "held", file: ".notes" });';
+
+  it("exits 1 as a process, naming a store made through listed() that SESSION_RECORD_STORES leaves out", () => {
+    const run = runCheck("check-owned-builtins.mjs", {
+      ...OWNED,
+      [rule("session-records").owner]: recordsModule(LEDGER, NOTES, "export const SESSION_RECORD_STORES: readonly RecordStore[] = [SESSION_LEDGER];"),
+    });
+    expect(printedPlaces(run.stderr)).toEqual([`${rule("session-records").owner}:5`]);
+    expect(run.stderr).toContain("SESSION_RECORD_STORES does not name");
+    expect(run.status).toBe(1);
+  });
+
+  // The list names stores by their const, so a store made inside another value, or by the maker under another name, is
+  // one the list cannot name.
+  it("exits 1 as a process, naming a store made inside another value and the maker handed on", () => {
+    const run = runCheck("check-owned-builtins.mjs", {
+      ...OWNED,
+      [rule("session-records").owner]: recordsModule(
+        LEDGER,
+        'const PAIR = [listed({ kind: "fixed", folder: "held", file: ".mark", text: "" })];',
+        "export const make = listed;",
+        "export const SESSION_RECORD_STORES: readonly RecordStore[] = [SESSION_LEDGER, PAIR];",
+      ),
+    });
+    expect(printedPlaces(run.stderr)).toEqual([5, 6].map(line => `${rule("session-records").owner}:${line}`));
+    expect(run.status).toBe(1);
+  });
+
+  it("exits 0 as a process over a records module whose list names every store it makes", () => {
+    const run = runCheck("check-owned-builtins.mjs", {
+      ...OWNED,
+      [rule("session-records").owner]: recordsModule(LEDGER, NOTES, "export const SESSION_RECORD_STORES: readonly RecordStore[] = [SESSION_LEDGER, HELD_NOTES];"),
+    });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
   });
 });

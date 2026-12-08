@@ -281,6 +281,26 @@ describe("SQLite audit persistence", () => {
     separate.close();
     store.close();
   });
+
+  it("gives the session's latest audit's one failure, and counts the .rerail rules a budget kept from the checkout apart", async () => {
+    const path = await temporaryDatabase();
+    const store = new SqliteAuditStore(path);
+    const one = store.start({ ...input, sessionId: "one" });
+    store.finish(one, { status: "failed", failures: [{ clauseId: "source", code: "source-incomplete", message: "Source exceeds 1000000 byte policy limit", path: "web/openapi.json", stage: "read" }] });
+    expect(store.latestSummary("one")).toMatchObject({ failureCount: 1, onlyFailure: { path: "web/openapi.json", message: "Source exceeds 1000000 byte policy limit" } });
+    // One failure the list leaves out names nothing the summary can read.
+    const unlisted = store.start({ ...input, sessionId: "unlisted" });
+    store.finish(unlisted, { status: "failed", failures: [], unlistedFailureCount: 1 });
+    expect(store.latestSummary("unlisted")).toMatchObject({ failureCount: 1, onlyFailure: null });
+    const gaps = store.start({ ...input, sessionId: "gaps" });
+    const outOfTime = (ruleId: string) => ({ ruleId, clauseId: "run", code: "budget-exceeded" as const, message: "The .rerail run was stopped", stage: "evaluate" as const });
+    store.finish(gaps, {
+      status: "completed",
+      failures: [outOfTime("a"), outOfTime("b"), { ruleId: "c", clauseId: "Found", code: "budget-exceeded", message: "out of work", path: "a.ts", stage: "evaluate" }],
+    });
+    expect(store.latestSummary("gaps")).toMatchObject({ gapCount: 3, outOfWorkRuleCount: 3, outOfBudgetRuleCount: 2, onlyFailure: null });
+    store.close();
+  });
 });
 
 /** Records `auditId` as `workspaceRoot`'s repository audit, as the audit control does. */

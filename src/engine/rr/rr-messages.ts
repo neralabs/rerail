@@ -11,7 +11,7 @@ export interface RrMemoryReport {
   rssBytes: number;
 }
 
-/** What a checkout's resident session child (`rr-child.ts --session`) is asked over its IPC channel: a run of its session, by id. */
+/** What a repository's resident session child (`rr-child.ts --session`) is asked over its IPC channel: a run of its session, by id. */
 export interface RrSessionRequest {
   id: number;
   run: RrRunRequest;

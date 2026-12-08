@@ -1,14 +1,20 @@
-import { mkdir, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CallEffect } from "../../../src/engine/index.js";
-import { type AdapterDelivery, conflictNote, type RerailEventLoop, sessionStartNote } from "../../../src/engine/index.js";
+import { type AdapterDelivery, codeRuleSchema, conflictNote, HOOK_FAILURES_FILE, NativeCodeRuleEnforcer, type RerailEventLoop, sessionStartNote, SqliteAuditStore } from "../../../src/engine/index.js";
 import { codexCallEffect, codexHookEvents, codexToolName } from "../../../src/hosts/codex/codex-event-adapter.js";
 import { codexHookOutput, handleCodexEvent } from "../../../src/hosts/codex/codex-hook-adapter.js";
 import { runCodexHook } from "../../../src/hosts/codex/codex-hook.js";
-import { bindSteerReceipt, hostShell, offHereLine, withSessionLock, type HookInput, type HookOptions } from "../../../src/harness/index.js";
+import { bindSteerReceipt, hostShell, offHereLine, pendingPath, withSessionLock, type HookInput, type HookOptions } from "../../../src/harness/index.js";
+import { RerailRuntime } from "../../../src/runtime/index.js";
 import { dashboardOrigin, presentedSessionNoteRules } from "../../../src/presentation/index.js";
-import { answering, countingDaemon, hookOptions, scriptedLoop, serveText, temporaryDirectories, sessionDatabaseQuery, eventRows } from "../../support/hook-events.js";
+import { rewrittenAsScrubbed } from "../../support/ledger/scrubbed-record.js";
+import { answering, countingDaemon, hookOptions, scriptedLoop, serveText, temporaryDirectories, sessionDatabaseQuery, eventRows, testEmbedder } from "../../support/hook-events.js";
+import { testCodeRuleCatalog } from "../../support/repository-rules.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
 import { gitRepository } from "../../support/repository-setup.js";
 import { editSteer, steeredRules } from "../../support/steers.js";
@@ -17,6 +23,23 @@ const temporaryDirectory = temporaryDirectories("rerail-codex-hook-");
 afterEach(() => {
   vi.unstubAllEnvs();
 });
+
+/** Words no other place in a case writes: a shell patch call's id, which a parser's message quotes. */
+const PATCH_MARK = ["Vb3Qm8", "Tz5Rk2Lw"].join("");
+
+/** A file of waiting shell patch calls left with no bytes, by a write cut short, by a hand edit, or by a writer of another shape. */
+const damagedPatches: Array<{ damage: string; why: string; damaged: (text: string) => string }> = [
+  { damage: "no bytes", why: "is not valid JSON", damaged: () => "" },
+  { damage: "a write cut short", why: "is not valid JSON", damaged: text => text.slice(0, text.indexOf(PATCH_MARK) + 6) },
+  { damage: "a hand edit", why: "is not valid JSON", damaged: text => text.replace(`"${PATCH_MARK}`, `#${PATCH_MARK}`) },
+  { damage: "an object", why: "is valid JSON but not in the format Rerail writes", damaged: () => JSON.stringify({ [PATCH_MARK]: true }) },
+];
+
+/** The file beside the session's held steers where its hooks keep Codex's shell patch calls waiting for their result. */
+function waitingPatches(storageRoot: string, sessionId: string): string {
+  const held = pendingPath(storageRoot, "codex", sessionId);
+  return join(dirname(held), `${basename(held, ".json")}.patches`);
+}
 
 function delivery(requested: AdapterDelivery["requested"], content: string, ruleIds: readonly string[] = [], rules = steeredRules(ruleIds)): AdapterDelivery {
   return { sessionId: "codex-session", requested, mechanism: "additional-context", content, ruleIds, rules };
@@ -94,6 +117,10 @@ describe("Codex one-shot hook", () => {
     await expect(readFile(databasePath!)).rejects.toMatchObject({ code: "ENOENT" });
     // Only the start says it: every later hook of the session stays silent.
     expect(await runCodexHook({ ...common, hook_event_name: "UserPromptSubmit", turn_id: "t1", prompt: "Refactor auth" }, hookOptions(root))).toEqual({});
+    // A resumed, compacted or forked session starts again without saying it again; a cleared one, or one with no source, says it.
+    for (const source of ["compact", "resume", "fork"]) expect(await runCodexHook({ ...start, source }, hookOptions(root))).toEqual({});
+    expect(await runCodexHook({ ...start, source: "clear" }, hookOptions(root))).toEqual({ systemMessage: offHereLine("codex") });
+    expect(await runCodexHook({ ...common, hook_event_name: "SessionStart" }, hookOptions(root))).toEqual({ systemMessage: offHereLine("codex") });
 
     // Another repository started in the same database leaves this one never started.
     startTestRepository(gitRepository(join(root, "acme-web")), databasePath);
@@ -337,6 +364,25 @@ describe("Codex one-shot hook", () => {
     expect(later.events.map(event => event.kind)).toEqual(["result", "assistant-message", "turn-end"]);
   });
 
+  // `rerail scrub` writes the waiting calls in their store's form: a call's id stays as written, whatever it holds.
+  it("finishes a waiting shell patch whose id holds a token after rerail scrub wrote its file", async () => {
+    const root = await temporaryDirectory();
+    const storageRoot = join(root, "sessions");
+    const common = { session_id: "codex-session", cwd: root, turn_id: "t1" };
+    const patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: api/route.py\n@@\n-a\n+b\n*** End Patch\nPATCH";
+    const id = `patch-${["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("")}`;
+    await handleCodexEvent({ ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: id, tool_input: { command: patch } }, scriptedLoop({}), storageRoot);
+    const file = join(storageRoot, "codex-pending", `${createHash("sha256").update("codex-session").digest("hex")}.patches`);
+
+    const token = `ghp_${randomUUID().replaceAll("-", "")}abcd`;
+    await rewrittenAsScrubbed(file, token);
+
+    expect(await readFile(file, "utf8")).not.toContain(token);
+    const next = scriptedLoop({});
+    await handleCodexEvent({ ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "cat-1", tool_input: { command: "cat api/route.py" } }, next, storageRoot);
+    expect(next.events[0]).toMatchObject({ kind: "result", toolCallId: id, toolName: "apply_patch" });
+  });
+
   // A hook whose events cannot go out leaves the patch waiting for the next, and a hook that leaves its events for a
   // daemon that is not reading takes the session's lock for the patches file, as no lock is held for it.
   it("keeps a shell patch waiting when its result could not go out, and takes the session's lock for it when events are left", async () => {
@@ -388,6 +434,98 @@ describe("Codex one-shot hook", () => {
       expect.objectContaining({ kind: "assistant-message" }),
       expect.objectContaining({ kind: "turn-end" }),
     ]);
+  });
+
+  // A file of waiting shell patch calls that does not parse holds no call the hook can trust: the session's hooks go on
+  // past it, its calls end with the turn, and it is named once in the hook failure log, never by its text.
+  it.each(damagedPatches)("goes on past waiting shell patch calls left as $damage, naming the file once, never its text", async ({ why, damaged }) => {
+    const root = await temporaryDirectory();
+    const options = hookOptions(root);
+    const common = { session_id: "codex-session", cwd: root, turn_id: "t1" };
+    const patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: api/route.py\n@@\n-a\n+b\n*** End Patch\nPATCH";
+    const call = (id: string, command: string) => ({ ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: id, tool_input: { command } });
+    await runCodexHook({ ...common, hook_event_name: "SessionStart", source: "startup" }, options);
+    await runCodexHook(call(PATCH_MARK, patch), options);
+    const patches = waitingPatches(options.storageRoot!, "codex-session");
+    await writeFile(patches, damaged(await readFile(patches, "utf8")));
+
+    expect(await runCodexHook(call("cat-1", "cat api/route.py"), options)).toEqual({});
+    expect(existsSync(patches)).toBe(false);
+    await runCodexHook(call("patch-2", patch), options);
+    expect(await runCodexHook({ ...common, hook_event_name: "Stop", last_assistant_message: "Done." }, options)).toEqual({});
+    expect(eventRows(root, ["call", "result", "turn-end"])).toEqual([
+      [`codex-session:tool-call:${PATCH_MARK}`, "call"],
+      ["codex-session:tool-call:cat-1", "call"],
+      ["codex-session:tool-call:patch-2", "call"],
+      ["codex-session:tool-result:patch-2", "result"],
+      ["codex-session:turn:t1", "turn-end"],
+    ]);
+    const log = await readFile(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE), "utf8");
+    // Each line is parsed before it is matched: JSON writes a Windows path's backslashes twice.
+    const failures = log.split("\n").filter(line => line !== "").map(line => JSON.parse(line) as Record<string, unknown>);
+    const naming = failures.filter(({ reason }) => typeof reason === "string" && reason.includes(patches));
+    expect(naming.map(({ host, event, reason }) => ({ host, event, reason }))).toEqual([{
+      host: "codex",
+      event: "PreToolUse",
+      reason: `Damaged file ${patches} (Codex's shell patch calls waiting for their results) ${why}. Rerail removed it; the calls it held are checked when the agent's turn ends`,
+    }]);
+    expect(log).not.toContain(PATCH_MARK.slice(0, 6));
+  });
+});
+
+// The calls a damaged file of waiting shell patch calls held get no result from a later hook: each counts as running
+// until the agent's turn ends, and the turn's end checks what it wrote, as for any call whose result never comes.
+describe("a Codex shell patch call whose waiting file was damaged", () => {
+  const NEEDLE = codeRuleSchema.parse({
+    format: "rerail.policy/v1", id: "test:needle", revision: 1, mode: "steer", scope: { include: ["**/*.py"], exclude: [] },
+    clauses: [{ id: "needle", violation: { code: "NEEDLE", anchor: "witness.span", message: "No needle" }, forbid: { regex: { pattern: "NEEDLE", source: "file.content" } } }],
+  });
+
+  /** The paths the checkout's completed ai-output audits found the needle in. */
+  function findings(databasePath: string): string[] {
+    const audits = new SqliteAuditStore(databasePath);
+    try {
+      return audits.list({}).audits
+        .filter(audit => audit.scope === "ai-output" && audit.status === "completed")
+        .flatMap(audit => audits.get(audit.auditId)?.violations ?? [])
+        .map(violation => violation.path ?? "")
+        .toSorted();
+    } finally {
+      audits.close();
+    }
+  }
+
+  it("is checked when the agent's turn ends", async () => {
+    const root = await realpath(await temporaryDirectory({ started: false }));
+    const databasePath = join(root, "rerail.sqlite");
+    const storageRoot = join(root, "sessions");
+    await writeFile(join(root, ".gitignore"), "sessions/\nhome/\nrerail.sqlite*\n");
+    await mkdir(join(root, "api"));
+    await writeFile(join(root, "api", "route.py"), "a\n");
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    startTestRepository(root, databasePath);
+    const runtime = new RerailRuntime({
+      storageRoot, databasePath, workspaceRoot: root, autostart: false, embedder: testEmbedder,
+      createAuditor: options => new NativeCodeRuleEnforcer(testCodeRuleCatalog([NEEDLE]), options),
+    });
+    const common = { session_id: "codex-session", cwd: root };
+    const patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: api/route.py\n@@\n-a\n+NEEDLE\n*** End Patch\nPATCH";
+    const call = (id: string, command: string) => ({ ...common, turn_id: "t1", hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: id, tool_input: { command } });
+    try {
+      await handleCodexEvent({ ...common, hook_event_name: "SessionStart", source: "startup" }, runtime, storageRoot);
+      await runtime.codeRulesOpened("codex-session");
+      await handleCodexEvent({ ...common, turn_id: "t0", hook_event_name: "Stop", last_assistant_message: "Ready." }, runtime, storageRoot);
+      await handleCodexEvent(call("patch-1", patch), runtime, storageRoot);
+      // Codex applies the patch itself, and the file of calls waiting for their result is left with no bytes.
+      await writeFile(join(root, "api", "route.py"), "NEEDLE\n");
+      await writeFile(waitingPatches(storageRoot, "codex-session"), "");
+      await handleCodexEvent(call("cat-1", "cat api/route.py"), runtime, storageRoot);
+      expect(findings(databasePath)).toEqual([]);
+      await handleCodexEvent({ ...common, turn_id: "t1", hook_event_name: "Stop", last_assistant_message: "Done." }, runtime, storageRoot);
+    } finally {
+      await runtime.dispose();
+    }
+    expect(findings(databasePath)).toEqual(["api/route.py"]);
   });
 });
 

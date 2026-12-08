@@ -495,10 +495,13 @@ Rerail's files are private to the person's OS user: folders 0700, files 0600 (ex
 - A `.rerail` rule kept on this computer is written out for the engine under `created-rules/` beside the database, 0700 with
   files 0600. Each folder and file an earlier build left there open to others is tightened at the database's next
   writable open, and a file found there with group or other access when it is written again
-  (`src/engine/catalog/rerail-rules/created-rerail-rule.ts`, `src/engine/storage/private-files.ts`).
-- An event a hook left while the daemon ran but did not read (a prompt, a reply or a tool's input, its recognized
-  secrets redacted and a tool's output left out) waits in `untaken-events/` in the home, 0700 with files 0600, until
-  the daemon takes it (`src/engine/storage/untaken-events.ts`). A process that can write there can already read
+  (`src/engine/catalog/rerail-rules/created-rerail-rule.ts`, `src/engine/storage/private-files.ts`). The engine's
+  reading of each, which the daemon takes in place of its own as it takes a pack's kept reading, is kept beside its
+  folder (`<folder>.readings.json`, 0600) and holds only while the rule's files keep the bytes it was read from.
+- An event a hook left while the daemon ran but did not read, or while no daemon ran and the hook started one (a
+  prompt, a reply or a tool's input, its recognized secrets redacted and a tool's output left out), waits in
+  `untaken-events/` in the home, 0700 with files 0600, until the daemon takes it
+  (`src/engine/storage/hook-records/untaken-events.ts`). A process that can write there can already read
   `daemon.json`'s capability and send events itself.
 - Each `.rerail` child's folder (the request, a run's outputs, a session's store: source text and findings) is made
   in `rr/` in the home, 0700, and the child runs with umask `077`, so what it and the engine write there is 0600
@@ -901,8 +904,10 @@ history. Secrets in unknown formats can still be stored, and nothing is encrypte
 
 **Redaction before disk** (`src/engine/secret-scrub.ts`). The scrubber covers these disk writes: stored events (prompts,
 replies, tool inputs and outputs, errors), ledger entries except the text of a conversation rule added to the session,
-held steers (`<host>-pending/*.json`), stored findings and audit errors, work-link URLs, the reasons `rerail feedback`
-keeps, and Rerail's `daemon.log` lines. Rule matching and steers use the original text in memory. It redacts:
+the session's watermarks, held steers (`<host>-pending/*.json`) and the files hooks keep beside them, stored findings
+and audit errors, work-link URLs, the reasons `rerail feedback` keeps, and Rerail's `daemon.log` lines. Each file of a
+session's records is written through its store in `src/runtime/session-records.ts`, which `rerail scrub` reads too.
+Rule matching and steers use the original text in memory. It redacts:
 
 - **Known formats**, as `[redacted:<kind>:<6 hex of sha256>]`: cloud, Git host, chat, payment and AI provider keys
   and tokens, Slack webhook URLs, PEM and PGP private keys, JWTs, URL passwords, and an `Authorization` header's
@@ -966,7 +971,8 @@ keeps, and Rerail's `daemon.log` lines. Rule matching and steers use the origina
   Rerail; the system's own temporary-file cleanup removes them.
 - While a rule child runs, its folder holds unredacted source text and findings, as the content cache does.
 - `<root>/cursor-pending/<sha>.json.transcript` keeps the last assistant reply unredacted, because the runtime replays
-  it as turn-end text for conversation rules. Cursor keeps the same reply in its own transcript file.
+  it as turn-end text for conversation rules. Cursor keeps the same reply in its own transcript file. `rerail scrub`
+  leaves it, and scrubs every other text a hand edit put in that file.
 - A rule in your library is stored as written in `rerail.sqlite`, however you or a coding agent add it:
   `rerail rules add` (which `/rerail-create` runs), `rerail rules import`, the API's `PUT /api/library-rules/{id}` or
   the MCP tool `library_rules_upsert`. A `.rerail` rule is also written as its file in `created-rules/` beside the
@@ -1181,13 +1187,19 @@ should not widen it.
 - Git calls inherit `GIT_*`, and an absolute `PATH` entry outside the repository decides which `git` runs. "The
   repository" is only the nearest one above the process's working folder, so entries in an outer checkout around a
   nested worktree or submodule are not skipped, nor is any repository's when the process started outside it. The
-  daemon finds Git once, from the folder and `PATH` it started with, and keeps it. The daemon alone looks again, from the
-  same folder, `PATH` and repository and by the same checks, only when a start of the Git it kept finds no program
-  there. That call waits for the look only within its time limit and until it is stopped: then it fails as its start
-  did, and the look goes on for the calls after it. A hook or a command never looks again: such a start fails that
-  call, and the next process looks for Git afresh at its first call. The daemon alone also asks whether the home share
-  `HOMEDRIVE` and `HOMEPATH` name is a folder, to put that home's `bin` on `PATH` as Git for Windows' launcher does; a
-  hook's or a command's Git gets both homes' `bin`, the share's first.
+  daemon finds Git once, from the folder and `PATH` it started with, and keeps it. A daemon a coding agent's session
+  launches (a hook's autostart, OMP's and Pi's attach) starts with the `PATH` the person's own last daemon start
+  recorded (`~/.rerail/daemon-path.json`: that start's trusted entries alone, owner-only), not the session's; a start
+  counts as the person's only without a coding agent's variable (`CLAUDECODE`, …) and without the mark a session's
+  launch passes on to the daemon and all it starts (`RERAIL_SESSION_LAUNCH`). Both are no boundary: an agent can unset
+  them, and so record its own `PATH`, as it can run any command the person can. With no record, the session's `PATH`
+  decides. The daemon alone looks again, from the same folder, `PATH` and repository and by the same checks, only when
+  a start of the Git it kept finds no program there it may run (`ENOENT`, `EACCES`). That call waits for the look
+  only within its time limit and until it is stopped: then it fails as its start did, and the look goes on for the
+  calls after it. A hook or a command never looks again: such a start fails that call, and the next process looks for
+  Git afresh at its first call. The daemon alone also asks whether the home share `HOMEDRIVE` and `HOMEPATH` name is a
+  folder, to put that home's `bin` on `PATH` as Git for Windows' launcher does; a hook's or a command's Git gets both
+  homes' `bin`, the share's first.
 - A Git call that reads worktree files reads or lists the repository's config, then runs as a Git process that reads
   the config again: a writer that changes the config, or a file it includes, between the two can have its filter
   driver started, as the person's own `git status` would start it (`src/engine/git.ts`). The person's own Git LFS

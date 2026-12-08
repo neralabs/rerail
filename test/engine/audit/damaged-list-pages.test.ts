@@ -172,11 +172,12 @@ describe("the violation history's cost", () => {
     try {
       expect(statements).toHaveLength(3);
       const { source, params } = statements[0]!;
-      // Each JSON call on a row is one more pass over the audit's whole text: one test of the text, made once for each
-      // audit on the page in a row SQLite makes once, and one read of each row's place.
+      // Each JSON call on a row's text is one more pass over the audit's whole text: one test of the text, made once for
+      // each audit on the page in a row SQLite makes once, and one read of each row's place. The rest build each row's
+      // list of findings from plain columns, and read no text.
       const calls = (probe.prepare(`EXPLAIN ${source}`).all(...params) as Array<{ p4: unknown }>)
         .map(step => String(step.p4)).filter(p4 => /^(json\w*|->>?)\(/u.test(p4));
-      expect(calls.sort()).toEqual(["->(2)", "json_valid(1)"]);
+      expect(calls.sort()).toEqual(["->(2)", "json_array(-1)", "json_group_array(1)", "json_group_array(1)", "json_valid(1)"]);
       const plan = probe.prepare(`EXPLAIN QUERY PLAN ${source}`).all(...params) as Array<{ detail: string }>;
       expect(plan.map(step => step.detail)).toContain("MATERIALIZE held");
     } finally {
