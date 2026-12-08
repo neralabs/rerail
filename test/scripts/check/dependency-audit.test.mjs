@@ -1,11 +1,13 @@
 // scripts/check/ci/dependency-audit.mjs: a pull request's audit fails on the findings its base does not have, and an
 // audit that did not run is never read as no findings.
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { cargoFindings, newFindings, npmFindings } from "../../../scripts/check/ci/dependency-audit.mjs";
+import { linkFolder } from "../../support/platform/links.ts";
 import { removeFolderSync } from "../../support/platform/remove-folder.ts";
 
 /** `cargo-audit audit --json`'s report holding `found`, each `[crate, version, advisory]`. */
@@ -69,24 +71,42 @@ describe("the dependency audit", () => {
   });
 });
 
-// Only the two network tools are replaced. The CLI, Git revisions and lockfiles on disk are real.
-const auditTools = `
+// Redirect the two audit commands to a real child process. Windows cannot start a script by bare name without a shell.
+const auditToolPreload = `
 import childProcess from "node:child_process";
-import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { resolve } from "node:path";
-const spawn = childProcess.spawnSync;
-const report = (file, status = 0) => ({ status, stdout: readFileSync(new URL(file, import.meta.url), "utf8"), stderr: "" });
-childProcess.spawnSync = (command, args, options) => {
-  if (command === "npm") return report("./npm-clean.json");
-  if (command !== "cargo-audit") return spawn(command, args, options);
-  const fileArg = args.indexOf("--file");
-  const lock = readFileSync(resolve(options?.cwd ?? process.cwd(), fileArg === -1 ? "Cargo.lock" : args[fileArg + 1]), "utf8");
-  const found = lock.includes('name = "reported-crate"');
-  if (!args.includes("--json")) return { status: Number(found), stdout: "Scanning Cargo.lock", stderr: "" };
-  return found ? report("./cargo-reported.json", 1) : report("./cargo-clean.json");
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+const fixture = fileURLToPath(new URL("./audit-tool.mjs", import.meta.url));
+const tools = new Set(["npm", "cargo-audit"]);
+const redirect = (run) => (command, ...params) => {
+  if (!tools.has(command)) return run(command, ...params);
+  const [args, ...options] = params;
+  return run(process.execPath, [fixture, command, ...args], ...options);
 };
+for (const method of ["spawn", "spawnSync", "execFile", "execFileSync"]) {
+  const run = childProcess[method];
+  childProcess[method] = redirect(run);
+  if (run[promisify.custom]) childProcess[method][promisify.custom] = redirect(run[promisify.custom]);
+}
 syncBuiltinESMExports();
+`;
+
+const auditTool = `
+import { readFileSync } from "node:fs";
+const [tool, ...args] = process.argv.slice(2);
+
+function lockfile(args) {
+  const split = args.indexOf("--file");
+  if (split !== -1) return args[split + 1];
+  const prefix = "--file=";
+  return args.find(arg => arg.startsWith(prefix))?.slice(prefix.length) ?? "Cargo.lock";
+}
+
+const found = tool === "cargo-audit" && readFileSync(lockfile(args), "utf8").includes('name = "reported-crate"');
+const report = tool === "npm" ? "npm-clean.json" : found ? "cargo-reported.json" : "cargo-clean.json";
+process.stdout.write(args.includes("--json") ? readFileSync(new URL(report, import.meta.url), "utf8") : "Audit summary\\n");
+process.exitCode = Number(found);
 `;
 
 function auditCheckout(run) {
@@ -102,8 +122,10 @@ function auditCheckout(run) {
   try {
     const script = "scripts/check/ci/dependency-audit.mjs";
     git("init", "-q");
-    cpSync(new URL("../../../scripts/", import.meta.url), join(cwd, "scripts"), { recursive: true });
-    write("audit-tools.mjs", auditTools);
+    // Keep relative helpers reachable without copying scripts into every checkout.
+    linkFolder(fileURLToPath(new URL("../../../scripts/", import.meta.url)), join(cwd, "scripts"));
+    write("audit-tool-preload.mjs", auditToolPreload);
+    write("audit-tool.mjs", auditTool);
     write("npm-clean.json", JSON.stringify(npmReport({})));
     write("cargo-clean.json", JSON.stringify(cargoReport()));
     write("cargo-reported.json", JSON.stringify(cargoReport(["reported-crate", "1.0.0", "RUSTSEC-2099-0001"])));
@@ -118,7 +140,8 @@ function auditCheckout(run) {
         git("commit", "-qm", "audit inputs");
         return git("rev-parse", "HEAD");
       },
-      audit: (...refs) => spawnSync(process.execPath, ["--import", "./audit-tools.mjs", script, ...refs], { cwd, encoding: "utf8" }),
+      audit: (...refs) => spawnSync(process.execPath, ["--preserve-symlinks-main", "--import", "./audit-tool-preload.mjs", script, ...refs],
+        { cwd, encoding: "utf8" }),
     });
   } finally {
     removeFolderSync(cwd);
@@ -142,6 +165,15 @@ function expectAudit(result, status, ...expected) {
 }
 
 describe("the dependency audit CLI", () => {
+  it("fails for a report in the root lockfile", () => {
+    auditCheckout(({ reported, commit, audit }) => {
+      reported("Cargo.lock");
+      commit();
+
+      expectAudit(audit(), 1, ["error", "Cargo.lock"]);
+    });
+  });
+
   it("checks a new tracked build lockfile but ignores untracked files", () => {
     auditCheckout(({ reported, commit, audit }) => {
       const lockfile = "native/vendor/new tool/Cargo.lock";
