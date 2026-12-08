@@ -494,6 +494,14 @@ function isReserveLine(text: string): boolean {
 }
 
 /**
+ * A rewritten line as it is written: a record a rewrite brings to the reserve form, which the next pass drops, gets a
+ * space after its opening brace. It reads as the same JSON and is kept, so only `reserveLine` writes that form.
+ */
+function outsideReserveForm(rewritten: string | undefined): string | undefined {
+  return rewritten !== undefined && isReserveLine(rewritten) ? `{ ${rewritten.slice(1)}` : rewritten;
+}
+
+/**
  * Rewrites the complete lines of a file other processes append to through `rewriteLine` (the new line, or undefined
  * to keep it), and never loses or overwrites a line they append meanwhile. Every process that writes the files
  * `rerail scrub` rewrites this way opens them with `O_APPEND` and writes a line per write: the session runtime its
@@ -582,7 +590,7 @@ function rewrittenLines(bytes: Buffer, end: number, rewriteLine: (line: string) 
       reserves += 1;
       continue;
     }
-    const rewritten = rewriteLine(text);
+    const rewritten = outsideReserveForm(rewriteLine(text));
     if (rewritten !== undefined) {
       changed += 1;
       lastChanged = lines.length;
