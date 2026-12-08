@@ -1908,7 +1908,8 @@ jobs:
           download_run_artifact engine-windows native
           rm -rf "$tmp/built"
           download_run_artifact built "$tmp/built"
-          mv "$tmp/built/dist" dist
+          rm -rf dist && mv "$tmp/built/dist" dist
+          find dist -type f -exec touch {} +
           rm -rf "$tmp/built"
 
       # A runner's first Python start reads the interpreter and its standard library cold: about a second here, but

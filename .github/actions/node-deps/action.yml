@@ -82,4 +82,7 @@ runs:
         curl -fsSL --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
           "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
         unzip -q -o "$zip" -d . || 7z x -y -o. "$zip" > /dev/null
+        # Match actions/download-artifact's mtime semantics: zip entries carry the build job's earlier timestamps,
+        # which are older than this job's checkout and fail ensureFresh checks on dist/.
+        if [ -d dist ]; then find dist -type f -exec touch {} +; fi
         echo "Downloaded built (artifact $id) in $((SECONDS - started)) s."
