@@ -1,11 +1,10 @@
-import { dirname } from "node:path";
 import { z } from "zod/v4";
 import {
   answeredFacts, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts, type RerailEventLoop,
 } from "../../engine/adapter-contract.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
-import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";
 import { readHeldFile, type HeldFile, type HeldRead } from "../../harness/pending/held-file.js";
+import { CURSOR_CLOUD_START, writeRecord } from "../../runtime/session-records.js";
 import { pendingPath, persistPending } from "../../harness/hook-adapter.js";
 import { linkedByAnswer, presentedSessionStartNote } from "../../presentation/session-presentation.js";
 import { recordSendsOwnText } from "./cursor-transcript.js";
@@ -58,7 +57,7 @@ async function readCloudStart(pending: string, hook: string, read?: HeldRead): P
 }
 
 async function writeCloudStart(pending: string, start: CloudStart): Promise<void> {
-  await writeLedgerFile(`${pending}${CLOUD_START_SUFFIX}`, dirname(pending), JSON.stringify(start));
+  await writeRecord(CURSOR_CLOUD_START, `${pending}${CLOUD_START_SUFFIX}`, start);
 }
 
 /**

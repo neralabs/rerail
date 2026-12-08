@@ -12,12 +12,12 @@ import { asLateSteer } from "../engine/code-rule/rerail-steer.js";
 import { heldOnWindows, nameTaken, removeWithRetry } from "../engine/file-replace.js";
 import { powershellLiteral, shellWord } from "../engine/command-line.js";
 import { ENTRY_POINTS, REQUIRED_NODE_MAJOR } from "../engine/package-root.js";
-import { scrubSecrets } from "../engine/secret-scrub.js";
-import { makeLedgerFolder, writeLedgerFile } from "../engine/storage/ledger-paths.js";
+import { makeLedgerFolder } from "../engine/storage/ledger-paths.js";
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { launcherRecordedNode } from "./launcher-node.js";
 import { exitWhenParentGone, type ParentWatch } from "./parent-watch.js";
-import { heldList, heldValue, pendingHost, readHeldList } from "./pending/held-file.js";
+import { HELD_STEERS as HELD_STEERS_STORE, writeRecord } from "../runtime/session-records.js";
+import { heldList, pendingHost, readHeldList } from "./pending/held-file.js";
 
 export type HookInput = Record<string, unknown>;
 export type HookOutput = Record<string, unknown>;
@@ -127,22 +127,15 @@ export async function readPending(path: string, event = "unknown"): Promise<Held
     }));
 }
 
-/**
- * Deliveries as a pending file holds them: each one's content scrubbed of secrets (`scrubSecrets`), as the session
- * ledger stores a delivery. The caller keeps the original, so a steer delivered now carries its text whole; one held
- * for a later event goes out as it was written here.
- */
-function pendingForDisk(deliveries: readonly HeldDelivery[]): HeldDelivery[] {
-  return deliveries.map(delivery => {
-    const content = scrubSecrets(delivery.content);
-    return content === delivery.content ? delivery : { ...delivery, content };
-  });
+/** Writes `steers` as the steers held at `path`, in their store's disk form (`HELD_STEERS_STORE`). */
+async function writePending(path: string, steers: readonly HeldDelivery[]): Promise<void> {
+  await writeRecord(HELD_STEERS_STORE, path, steers);
 }
 
 /** Adds `deliveries` to the steers held at `path`; `event` is the hook's, which `readPending` names. */
 export async function persistPending(path: string, deliveries: readonly HeldDelivery[], event = "unknown"): Promise<void> {
   if (deliveries.length === 0) return;
-  await writeLedgerFile(path, dirname(path), JSON.stringify(pendingForDisk([...(await readPending(path, event)), ...deliveries])));
+  await writePending(path, [...(await readPending(path, event)), ...deliveries]);
 }
 
 export async function takePending(path: string): Promise<HeldDelivery[]> {
@@ -156,25 +149,7 @@ export async function replacePending(path: string, deliveries: readonly HeldDeli
     await rm(path, { force: true });
     return;
   }
-  await writeLedgerFile(path, dirname(path), JSON.stringify(pendingForDisk(deliveries)));
-}
-
-/**
- * A pending file's text as `rerail scrub` rewrites it: each entry's `content` scrubbed of secrets, every other part of
- * the file as it was; undefined when nothing changes or the text is not a JSON array.
- */
-export function scrubbedPendingText(text: string): string | undefined {
-  const held = heldValue(text, HELD_STEERS);
-  if (!("value" in held)) return undefined;
-  let changed = false;
-  const scrubbed = held.value.map((entry: unknown) => {
-    if (entry === null || typeof entry !== "object" || !("content" in entry) || typeof entry.content !== "string") return entry;
-    const content = scrubSecrets(entry.content);
-    if (content === entry.content) return entry;
-    changed = true;
-    return { ...entry, content };
-  });
-  return changed ? JSON.stringify(scrubbed) : undefined;
+  await writePending(path, deliveries);
 }
 
 /**

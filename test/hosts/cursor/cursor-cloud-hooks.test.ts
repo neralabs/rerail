@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -12,6 +13,7 @@ import { HOOK_FAILURES_FILE, pendingPath, withSessionLock, type HookInput, type 
 import { answering, scriptedLoop, temporaryDirectories } from "../../support/hook-events.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../../support/native-daemon.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
+import { rewrittenAsScrubbed } from "../../support/ledger/scrubbed-record.js";
 import { steeredRules } from "../../support/steers.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-cursor-cloud-");
@@ -227,6 +229,25 @@ describe("Cursor hooks on a Cursor cloud agent's VM, where Cursor fires no sessi
       event: "preToolUse",
       reason: `Damaged file ${mark} (how far Rerail has read this Cursor session's transcript) is not valid JSON. Rerail rewrote it; the transcript is read again from its first line`,
     }]);
+  });
+
+  // The recorded start in its store's form, as `rerail scrub` writes a file it changes: the note it owes is a text Rerail
+  // wrote, which holds no secret here and stays, so the first postToolUse still gives it, once. Whether the command
+  // leaves a clean file's bytes as they are is the scrub's own case (test/cli/scrub-cli.test.ts).
+  it("still gives the owed note once, with the first postToolUse, after the recorded start took its store's form", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const run = cloudRun("cloud-session", root);
+    await handleCursorEvent(run.call, daemonLoop(), storage, undefined, true);
+    const file = join(storage, "cursor-pending", `${createHash("sha256").update("cloud-session").digest("hex")}.json.cloud-start`);
+
+    await rewrittenAsScrubbed(file);
+
+    const first = await handleCursorEvent(run.result, daemonLoop(), storage, undefined, true);
+    expect(String(first.additional_context)).toContain(note("cloud-session"));
+    await handleCursorEvent(run.stop, daemonLoop(), storage, undefined, true);
+    const second = await handleCursorEvent(run.nextResult, daemonLoop({ result: [steer("cloud-session", "Remove print again.")] }), storage, undefined, true);
+    expect(String(second.additional_context)).not.toContain("Rerail is on in this repo");
   });
 
   it("sends no start and gives no note on a person's machine, where Cursor's own sessionStart does both", async () => {
@@ -516,6 +537,23 @@ describe("Cursor's postToolUseFailure without its call's id, as its cloud agents
     await hook(failure("b.ts"));
 
     expect(resultIds()).toEqual(["t1", "t2"]);
+  });
+
+  // `rerail scrub` writes the open calls in their store's form: each call's digest and id stay as written.
+  it("still ends a call whose id holds a token after rerail scrub wrote the open calls' file", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const storage = join(root, "sessions");
+    const id = `t-${["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("")}`;
+    await handleCursorEvent({ ...read("missing.ts"), hook_event_name: "preToolUse", tool_use_id: id }, daemonLoop(), storage);
+    const file = join(storage, "cursor-pending", `${createHash("sha256").update("failing-session").digest("hex")}.json.calls`);
+
+    await rewrittenAsScrubbed(file);
+
+    const calls = JSON.parse(await readFile(file, "utf8")) as Array<{ toolUseId: unknown }>;
+    expect(calls.map(call => call.toolUseId)).toContain(id);
+    const loop = daemonLoop();
+    await handleCursorEvent(failure("missing.ts"), loop, storage);
+    expect(loop.events.flatMap(event => (event.kind === "result" ? [[event.toolCallId, event.failed]] : []))).toEqual([[id, true]]);
   });
 
   it("gives two failures of the same tool and input the ids of both calls, and never the id of a call that ended", async () => {

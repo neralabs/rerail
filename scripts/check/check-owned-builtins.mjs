@@ -35,13 +35,23 @@
 //                   stopped every later hook of a Codex session, others read damage as nothing and named nothing. The
 //                   lines of a file read one by one (split) are records of another kind, and are not followed. EXEMPT
 //                   names the functions left to decode a file of their own, each with the reason.
+//   session-records writeLedgerFile and openLedgerFile of src/engine/storage/ledger-paths.ts, anywhere in src/: the
+//                   writes into a session's records, which follow no symbolic link below `.rerail`. Each file there
+//                   (the ledger, the watermarks, the held steers and each file hooks keep beside them) is written
+//                   through its store in src/runtime/session-records.ts, in the store's disk form, and `rerail scrub`
+//                   scrubs each store that list names with the same form. Each writer that called these itself chose
+//                   what to scrub alone: the watermarks and four files beside the held steers went to disk raw, and the
+//                   scrub, which kept its own list of files, never read them. In session-records.ts itself, each
+//                   store made through `listed()`, which every writer takes, must be named in SESSION_RECORD_STORES,
+//                   the list the scrub reads (`unlistedStoreProblems`).
 //
 // One walk of each file finds every way to reach a name: an `import` (named, default or namespace), `import x =
 // require(...)`, the module's name as an argument of any call (`require`, `import()`, a `createRequire` result,
 // `module.require`, `process.getBuiltinModule`), then member access, destructuring and aliases of those
 // (`fs.promises.rename`, `const { renameSync } = fs`, `(await import("node:fs/promises")).rename`). Handing a name on
 // is a finding too: `export ... from` the module (named, `*` or `* as`), or a local `export` of a binding that holds
-// it. Type-only imports and `typeof import(...)` load nothing.
+// it. Type-only imports and `typeof import(...)` load nothing. A module of src/ is named by its repository path, which
+// a relative import resolves to from the file that holds it.
 //
 //   node scripts/check/check-owned-builtins.mjs   (npm run check:owned-builtins; part of npm run check)
 import { dirname, posix, resolve } from "node:path";
@@ -68,7 +78,7 @@ export const KEYED = [
 const inSrc = path => path.startsWith("src/");
 const inHookCode = path => path.startsWith("src/hosts/") || path.startsWith("src/harness/");
 
-/** The module of src/ that reads session record files Rerail replaces whole, by its repository path. */
+/** The module of src/ that reads and writes session record files, by its repository path. */
 const LEDGER_PATHS = "src/engine/storage/ledger-paths.ts";
 const keyed = path => KEYED.some(entry => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
 
@@ -118,6 +128,14 @@ export const RULES = [
     options: ["maxRetries"],
     covers: inSrc,
     message: "gives rm maxRetries, which rm repeats at every level of the folder, so a file Windows holds a folder down stalls the removal for minutes; use removeWithRetry from src/engine/file-replace.ts, which counts its own tries",
+  },
+  {
+    id: "session-records",
+    owner: "src/runtime/session-records.ts",
+    modules: [LEDGER_PATHS],
+    names: ["writeLedgerFile", "openLedgerFile"],
+    covers: inSrc,
+    message: "writes a session record file itself; write it through its store in src/runtime/session-records.ts, whose disk form rerail scrub writes back from the same list of stores, adding the store there if it is new",
   },
   {
     id: "held-files",
@@ -484,7 +502,12 @@ class Walk {
 
   /** Whether `node` is a string naming a watched module. */
   namesModule(node) {
-    return ts.isStringLiteralLike(node) && this.modules.has(node.text);
+    return ts.isStringLiteralLike(node) && this.modules.has(this.moduleOf(node));
+  }
+
+  /** The module the string `node` names from this file (`specifierModule`). */
+  moduleOf(node) {
+    return specifierModule(node.text, this.source.fileName);
   }
 
   /** What `node` evaluates to inside a watched module, if the walk can tell. */
@@ -507,7 +530,7 @@ class Walk {
   /** The watched module a call loads by naming it as an argument (`require`, `import()`, `process.getBuiltinModule`). */
   loaded(call) {
     const named = call.arguments.find(argument => this.namesModule(argument));
-    return named === undefined ? undefined : { module: named.text, path: [] };
+    return named === undefined ? undefined : { module: this.moduleOf(named), path: [] };
   }
 
   /** What a variable's value reaches inside a watched module, if it has one the walk can tell. */
@@ -599,7 +622,7 @@ class Walk {
   /** A watched module named as an argument of any call loads it, reported at the statement the call is in. */
   checkLoadingArgument(node) {
     if (!this.namesModule(node) || !isArgument(node)) return;
-    this.reportLoad(ts.findAncestor(node, ts.isStatement) ?? node, node.text);
+    this.reportLoad(ts.findAncestor(node, ts.isStatement) ?? node, this.moduleOf(node));
   }
 
   /** A member read of an owned name: `fs.rename`, `fs["rename"]`, `fs.promises.rename`. */
@@ -676,9 +699,55 @@ export function ownedBuiltinProblems(files, rules = RULES) {
   return problems;
 }
 
+/** The module that makes each store of a session's records, the list of them `rerail scrub` reads, and its maker. */
+const RECORDS_OWNER = RULES.find(rule => rule.id === "session-records").owner;
+const STORE_LIST = "SESSION_RECORD_STORES";
+const STORE_MAKER = "listed";
+const UNLISTED_MESSAGE = `makes a store through ${STORE_MAKER}() that ${STORE_LIST} does not name, so a writer takes the store while rerail scrub never reads its files; make it the whole value of a const and name that const in ${STORE_LIST}`;
+
+/** The names the array that is `STORE_LIST`'s value holds, when `node` declares it. */
+function storeListNames(node) {
+  const isList = ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === STORE_LIST;
+  const array = isList ? node.initializer : undefined;
+  if (array === undefined || !ts.isArrayLiteralExpression(array)) return [];
+  return array.elements.filter(element => ts.isIdentifier(element)).map(element => element.text);
+}
+
+/** The `const` whose whole value is the call of `maker`, an identifier: its name, or undefined. */
+function madeStoreName(maker) {
+  const call = maker.parent;
+  if (!ts.isCallExpression(call) || call.expression !== maker) return undefined;
+  const declaration = call.parent;
+  return ts.isVariableDeclaration(declaration) && declaration.initializer === call && ts.isIdentifier(declaration.name) ? declaration.name.text : undefined;
+}
+
+/** Whether `node` names `STORE_MAKER` where it is used, not where it is declared. */
+const usesMaker = node => ts.isIdentifier(node) && node.text === STORE_MAKER && !(ts.isFunctionDeclaration(node.parent) && node.parent.name === node);
+
+/**
+ * Each use of `STORE_MAKER` in the records module that makes no store `STORE_LIST` names, as `{ path, line, rule,
+ * message }`: a store its call makes that the list leaves out, a call that is not the whole value of a `const`, which
+ * the list cannot name, and the maker handed on rather than called. A store the maker brands is one every writer of a
+ * session's records takes, and `rerail scrub` reads only the stores the list names.
+ */
+export function unlistedStoreProblems(files) {
+  const owner = files.find(file => file.path === RECORDS_OWNER);
+  if (owner === undefined) return [];
+  const source = parseSource(owner.path, owner.text);
+  const listed = new Set();
+  eachNode(source, node => storeListNames(node).forEach(name => listed.add(name)));
+  const problems = [];
+  eachNode(source, node => {
+    if (usesMaker(node) && !listed.has(madeStoreName(node))) {
+      problems.push({ path: owner.path, line: lineOf(source, node), rule: "session-records", message: UNLISTED_MESSAGE });
+    }
+  });
+  return problems;
+}
+
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const files = codeFiles(resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."), "src");
-  const problems = ownedBuiltinProblems(files);
+  const problems = [...ownedBuiltinProblems(files), ...unlistedStoreProblems(files)];
   for (const { path, line, rule, message } of problems) console.error(`${path}:${line}: [${rule}] ${message}`);
   console.log(problems.length === 0
     ? `check-owned-builtins: ${files.length} files reach ${RULES.map(rule => rule.id).join(", ")} only through their owners`

@@ -3,7 +3,8 @@
 The browser view the daemon serves (`rerail manage`, `/rerail-manage`, `rerail daemon start --open`). It is plain
 JavaScript and CSS with no build step and no framework. `npm run build:ui` (`scripts/build/copy-ui.mjs`) copies it
 into `dist/`, and the daemon serves it with client-side routes falling back to `index.html`. It reads only the
-daemon's `/api` operations and `/healthz` (`api.js`).
+daemon's `/api` operations and `/healthz` (`api.js`), after the access routes that connect the browser: the link's
+code, and after a daemon restart the challenge this browser's key signs.
 
 - `index.html` is the frame: the top bar over both columns, the sidebar (`#sidenav`), the content column (`#content`)
   and the sheet (`#panel`). `app.js` renders it and routes clicks to the region's actions.

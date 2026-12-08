@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CallEffect } from "../../../src/engine/index.js";
 import { type AdapterDelivery, codeRuleSchema, conflictNote, NativeCodeRuleEnforcer, type RerailEventLoop, sessionStartNote, SqliteAuditStore } from "../../../src/engine/index.js";
 import { codexCallEffect, codexHookEvents, codexToolName } from "../../../src/hosts/codex/codex-event-adapter.js";
@@ -11,6 +12,7 @@ import { runCodexHook } from "../../../src/hosts/codex/codex-hook.js";
 import { bindSteerReceipt, HOOK_FAILURES_FILE, hostShell, offHereLine, pendingPath, withSessionLock, type HookInput, type HookOptions } from "../../../src/harness/index.js";
 import { RerailRuntime } from "../../../src/runtime/index.js";
 import { dashboardOrigin, presentedSessionNoteRules } from "../../../src/presentation/index.js";
+import { rewrittenAsScrubbed } from "../../support/ledger/scrubbed-record.js";
 import { answering, countingDaemon, hookOptions, scriptedLoop, serveText, temporaryDirectories, sessionDatabaseQuery, eventRows, testEmbedder } from "../../support/hook-events.js";
 import { testCodeRuleCatalog } from "../../support/repository-rules.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
@@ -18,6 +20,9 @@ import { gitRepository } from "../../support/repository-setup.js";
 import { editSteer, steeredRules } from "../../support/steers.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-codex-hook-");
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 /** Words no other place in a case writes: a shell patch call's id, which a parser's message quotes. */
 const PATCH_MARK = ["Vb3Qm8", "Tz5Rk2Lw"].join("");
@@ -132,17 +137,9 @@ describe("Codex one-shot hook", () => {
     expect(await startIn(stopped)).toEqual({});
 
     const home = gitRepository(join(root, "me"));
-    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
-    try {
-      expect(await startIn(home)).toEqual({});
-    } finally {
-      for (const [name, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-    }
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    expect(await startIn(home)).toEqual({});
   });
 
 
@@ -361,6 +358,25 @@ describe("Codex one-shot hook", () => {
     await handleCodexEvent({ ...common, hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "cat-1", tool_input: { command: "cat api/route.py" }, tool_response: "b" }, later, storageRoot);
     await handleCodexEvent({ ...common, hook_event_name: "Stop", last_assistant_message: "Done." }, later, storageRoot);
     expect(later.events.map(event => event.kind)).toEqual(["result", "assistant-message", "turn-end"]);
+  });
+
+  // `rerail scrub` writes the waiting calls in their store's form: a call's id stays as written, whatever it holds.
+  it("finishes a waiting shell patch whose id holds a token after rerail scrub wrote its file", async () => {
+    const root = await temporaryDirectory();
+    const storageRoot = join(root, "sessions");
+    const common = { session_id: "codex-session", cwd: root, turn_id: "t1" };
+    const patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: api/route.py\n@@\n-a\n+b\n*** End Patch\nPATCH";
+    const id = `patch-${["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("")}`;
+    await handleCodexEvent({ ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: id, tool_input: { command: patch } }, scriptedLoop({}), storageRoot);
+    const file = join(storageRoot, "codex-pending", `${createHash("sha256").update("codex-session").digest("hex")}.patches`);
+
+    const token = `ghp_${randomUUID().replaceAll("-", "")}abcd`;
+    await rewrittenAsScrubbed(file, token);
+
+    expect(await readFile(file, "utf8")).not.toContain(token);
+    const next = scriptedLoop({});
+    await handleCodexEvent({ ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "cat-1", tool_input: { command: "cat api/route.py" } }, next, storageRoot);
+    expect(next.events[0]).toMatchObject({ kind: "result", toolCallId: id, toolName: "apply_patch" });
   });
 
   // A hook whose events cannot go out leaves the patch waiting for the next, and a hook that leaves its events for a

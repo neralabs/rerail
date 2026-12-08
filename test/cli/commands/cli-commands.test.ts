@@ -171,4 +171,11 @@ describe("rerail state --never-started", () => {
     expect(rerail(["seed"]).status).toBe(0);
     answers(rerail(["state", "--never-started"]), "not-never-started\n", 0);
   }, 60_000);
+
+  it("refuses --set-up and --never-started together rather than answering one of them", () => {
+    const run = rerail(["state", "--set-up", "--never-started"]);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toMatch(/^rerail: rerail state takes --set-up or --never-started, not both\n/u);
+    expect(run.status).toBe(1);
+  }, 60_000);
 });

@@ -1,8 +1,8 @@
 import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { answeredFacts, hookText, type AdapterDelivery, type RerailEventLoop } from "../../engine/adapter-contract.js";
-import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";
 import { heldList, readHeldList } from "../../harness/pending/held-file.js";
+import { CODEX_PATCH_CALLS, writeRecord } from "../../runtime/session-records.js";
 import { codexHookEvents, shellPatchCall, shellPatchResults } from "./codex-event-adapter.js";
 import {
   deliveryConflicts,
@@ -86,7 +86,7 @@ async function openPatches(path: string, hook: string): Promise<string[]> {
 async function keepPatches(path: string, ids: readonly string[], hook: string): Promise<void> {
   const waiting = [...new Set([...await openPatches(path, hook), ...ids])];
   if (waiting.length === 0) await rm(path, { force: true });
-  else await writeLedgerFile(path, dirname(path), JSON.stringify(waiting));
+  else await writeRecord(CODEX_PATCH_CALLS, path, waiting);
 }
 
 export async function handleCodexEvent(

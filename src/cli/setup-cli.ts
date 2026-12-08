@@ -35,8 +35,8 @@ import {
   autostartOff,
   AutostartOffError,
   autostartOffLine,
-  browserOff,
   DAEMON_ACCESS_TOKEN_FILE,
+  DAEMON_BROWSER_KEYS_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
   daemonServesPackage,
@@ -49,7 +49,7 @@ import {
   lookupDaemon,
   MACHINE_WITHOUT_ENGINE,
   mainInstanceHolderRuns,
-  openDashboard,
+  openDashboardThroughDaemon,
   OtherDaemonKeptError,
   processAlive,
   START_LOCK_DIR,
@@ -58,6 +58,7 @@ import {
   startingDaemonNoticeTo,
   STOP_ANSWERS,
   stopDaemon,
+  type CommandOpening,
   type DaemonLookup,
   type DaemonMachine,
   type DaemonState,
@@ -538,6 +539,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   DAEMON_STATE_FILE,
   DAEMON_PORT_FILE,
   DAEMON_ACCESS_TOKEN_FILE,
+  DAEMON_BROWSER_KEYS_FILE,
   UNTAKEN_EVENTS_DIR,
   LOCKS_DIR,
   START_LOCK_DIR,
@@ -1077,12 +1079,13 @@ export function setupIo(args: readonly string[] = [], asks: boolean = !args.incl
   };
 }
 
-/** Why no browser can open here (E6), or undefined when one can. */
-export function noBrowserReason(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
-  if (browserOff(env)) return "BROWSER is set to none";
-  if (env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) return "this looks like a remote session";
-  if (platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY) return "there is no display here";
-  return undefined;
+/**
+ * Why no browser of the person's can open from here, as far as this process can tell for the daemon too (E6): over SSH
+ * the daemon runs on the remote machine as this does. Whether that machine has a display or an opener, and what
+ * `BROWSER` its opener keeps to, the daemon decides (`openDashboardThroughDaemon`).
+ */
+export function remoteSessionReason(env: NodeJS.ProcessEnv): string | undefined {
+  return env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY ? "this looks like a remote session" : undefined;
 }
 
 /** The dashboard's hash route for each page set-up links to. */
@@ -1336,13 +1339,23 @@ export function setupEnvironment(context: SetupContext, port?: number): SetupEnv
         return linkWithoutDaemon(pageUrl(`http://127.0.0.1:${port ?? DEFAULT_DAEMON_PORT}/`, scope, page), error);
       }
       const url = pageUrl(origin, scope, page);
-      if (!open) return { url, browserOpened: false, linkOnly: true };
-      const reason = noBrowserReason(process.env, process.platform);
-      if (reason !== undefined) return { url, browserOpened: false, noBrowserReason: reason };
-      if (await openDashboard(url) !== "none") return { url, browserOpened: true };
-      return { url, browserOpened: false, noBrowserReason: "no browser could be opened here; to sign in, run `rerail manage` in a terminal of your own" };
+      if (open === "link") return { url, browserOpened: false, linkOnly: true };
+      const remote = remoteSessionReason(process.env);
+      if (remote !== undefined) return { url, browserOpened: false, noBrowserReason: remote };
+      return daemonOpenedLink(url, await openDashboardThroughDaemon(url, context.home));
     },
   };
+}
+
+/**
+ * The link set-up shows once it asked the daemon to open `url`: opened, or why not. The daemon answers where the page
+ * went and never the link it opened, so `url` stays the plain one.
+ */
+function daemonOpenedLink(url: string, { opening, reason }: CommandOpening): DashboardLink {
+  if (opening === "orca-tab" || opening === "system-browser") return { url, browserOpened: true };
+  if (opening === "not-opened") return { url, browserOpened: false, noBrowserReason: "BROWSER is set to none" };
+  if (opening === "none") return { url, browserOpened: false, noBrowserReason: `the Rerail daemon could not open a browser${reason === undefined ? "" : ` (${reason})`}` };
+  return { url, browserOpened: false, noBrowserReason: "the Rerail daemon did not open the dashboard" };
 }
 
 /**

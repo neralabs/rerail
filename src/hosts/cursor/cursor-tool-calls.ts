@@ -1,10 +1,8 @@
 import { createHash } from "node:crypto";
 import { rm } from "node:fs/promises";
-import { dirname } from "node:path";
-import { z } from "zod/v4";
 import { stableJsonText } from "../../engine/stable-json.js";
-import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";
 import { heldList, readHeldList, type HeldRead } from "../../harness/pending/held-file.js";
+import { CURSOR_TOOL_CALLS, CursorToolCallsSchema, writeRecord, type KeptCall } from "../../runtime/session-records.js";
 import type { HookInput } from "../../harness/hook-adapter.js";
 import { hookName } from "./cursor-transcript.js";
 
@@ -14,9 +12,6 @@ import { hookName } from "./cursor-transcript.js";
  * each call's id under its tool and input. A call leaves it when its result or failure arrives.
  */
 const CALLS_SUFFIX = ".calls";
-const keptCallSchema = z.object({ key: z.string(), toolUseId: z.string() }).strict();
-type KeptCall = z.infer<typeof keptCallSchema>;
-
 /** A damaged calls' file costs its calls: a failure that names no call then ends with the turn, as an unmatched one does. */
 const OPEN_CALLS = heldList(
   "this Cursor session's open tool calls",
@@ -42,7 +37,7 @@ function callKey(input: HookInput): string | undefined {
 /** The session's open calls (`readHeldList`, `read` saying how), for the hook `input`; an entry that is not one is passed over. */
 async function readCalls(pending: string, input: HookInput, read?: HeldRead): Promise<KeptCall[]> {
   const entries = await readHeldList(`${pending}${CALLS_SUFFIX}`, OPEN_CALLS, hookName(input), read);
-  return entries.flatMap(entry => keptCallSchema.safeParse(entry).data ?? []);
+  return entries.flatMap(entry => CursorToolCallsSchema.element.safeParse(entry).data ?? []);
 }
 
 /**
@@ -85,11 +80,11 @@ export async function recordToolCall(input: HookInput, pending: string): Promise
   const calls = await readCalls(pending, input);
   if (step.opens) {
     const key = callKey(input);
-    if (key !== undefined) await writeLedgerFile(file, dirname(pending), JSON.stringify([...calls, { key, toolUseId: step.toolUseId }].slice(-KEPT_CALLS)));
+    if (key !== undefined) await writeRecord(CURSOR_TOOL_CALLS, file, [...calls, { key, toolUseId: step.toolUseId }].slice(-KEPT_CALLS));
     return;
   }
   const open = calls.filter(call => call.toolUseId !== step.toolUseId);
-  if (open.length !== calls.length) await writeLedgerFile(file, dirname(pending), JSON.stringify(open));
+  if (open.length !== calls.length) await writeRecord(CURSOR_TOOL_CALLS, file, open);
 }
 
 /** The call a hook opens (`preToolUse`) or ends (`postToolUse`, `postToolUseFailure`), by its id; none for any other. */
