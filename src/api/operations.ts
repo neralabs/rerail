@@ -29,7 +29,7 @@ import { mergeAssistOperations } from "./merge-assist-operations.js";
 import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyScope, repositoryOperations, resolveTarget, within } from "./repository-operations.js";
 import { inactiveField, inactiveOf, targetShape } from "./repository-contracts.js";
 import { VIOLATION_OUTCOMES } from "../engine/audit/audit-store.js";
-import { violationOutcomeFilter } from "../runtime/session-store.js";
+import { violationOutcomeQuery } from "../runtime/session-store.js";
 import { agentRefSchema, presentationDaemonSchema, presentationResponseSchema, sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 
 /** How many of a session's `source-discovery-gap` places `sessions_get` lists: what the dashboard shows of them. */
@@ -844,9 +844,8 @@ export const operations: readonly Operation[] = [
     }).strict(),
     output: z.object({ total: z.number().int().nonnegative(), violations: z.array(violationRecordSchema), nextCursor: nextCursorSchema }),
     handler: (stores, input, caller) => {
-      const outcomeFilter = violationOutcomeFilter(input);
       const page = stores.audits.listViolationHistory({
-        ...(outcomeFilter === undefined ? {} : { outcomeFilter }),
+        ...violationOutcomeQuery(input),
         since: input.since,
         ...(input.limit === undefined ? {} : { limit: input.limit }),
         ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
