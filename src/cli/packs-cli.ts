@@ -45,6 +45,7 @@ import {
   updateChannel,
   updatePacks,
   type DiscoveredPack,
+  type MergedPack,
   type PackDiscovery,
   type PackStore,
   type PackUpdate,
@@ -612,8 +613,8 @@ function addToCheckout(packs: readonly NamedPack[], args: readonly string[], hom
 
 /**
  * `rerail packs add`: installs the packs named, adds them to the repository of the checkout it is run in, or of the one
- * holding a pack's folder (`addToCheckout`), then lists what is installed, warning of each pack Rerail has not reviewed. It fails, after that
- * list, when the database kept it from adding the packs.
+ * holding a pack's folder (`addToCheckout`), then lists what is installed and each retired pack the install took out,
+ * warning of each pack Rerail has not reviewed. It fails, after that list, when the database kept it from adding the packs.
  */
 async function add(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
   if (args.length === 0) throw new Error(`Name a rule pack to add, for example rerail packs add typescript\n\n${usage()}`);
@@ -627,7 +628,7 @@ async function add(args: readonly string[], usage: () => string, store: PackStor
     return rulePackPublisher(pack.packageName) === RERAIL_PUBLISHER && localSource === undefined ? [] : [unreviewedWarning(pack, localSource)];
   });
   const here = addToCheckout(namedPacks(specs, catalog), args, store.home, process.cwd());
-  write([...installedLines(store.home), ...warnings, ...here.lines]);
+  write([...installedLines(store.home), ...mergedPackLines(added.merged), ...warnings, ...here.lines]);
   if (here.problem !== undefined) throw new Error(here.problem);
   return 0;
 }
@@ -669,15 +670,31 @@ function packUpdateNotes(pack: PackUpdate, channel: string): string {
   return notes.length === 0 ? "" : ` (${notes.join("; ")})`;
 }
 
-/** What `rerail packs update` says on stdout: each pack it moved, or that every pack it could check is the newest that fits. */
-function packUpdateLines({ updated, failed, problems }: PackUpdateRun, channel: string, coreVersion: string): string[] {
-  if (updated.length === 0) {
+/**
+ * What `rerail packs update` says on stdout: each pack it moved and each retired pack it took out, or that every pack it
+ * could check is the newest that fits.
+ */
+function packUpdateLines({ updated, failed, merged, problems }: PackUpdateRun, channel: string, coreVersion: string): string[] {
+  if (updated.length === 0 && merged.length === 0) {
     return failed.length === 0 && problems.length === 0 ? [`Your rule packs are the newest versions that fit Rerail ${coreVersion}.`] : [];
   }
   const one = updated.length === 1;
   return [
-    `Updated ${one ? "a rule pack" : `${updated.length} rule packs`}; every repository that adds ${one ? "it" : "one"} runs its new rules:`,
+    ...updated.length === 0 ? [] : [`Updated ${one ? "a rule pack" : `${updated.length} rule packs`}; every repository that adds ${one ? "it" : "one"} runs its new rules:`],
     ...updated.map(pack => `  ${clean(rulePackShortName(pack.packageName))} ${clean(pack.installed)} → ${clean(pack.available)}${packUpdateNotes(pack, channel)}`),
+    ...mergedPackLines(merged),
+  ];
+}
+
+/**
+ * The retired packs `rerail packs update` or `rerail packs add` took out, each with the pack its rules are in now, under the same rule ids, so
+ * a repository's settings and history for them carry over.
+ */
+function mergedPackLines(merged: readonly MergedPack[]): string[] {
+  if (merged.length === 0) return [];
+  return [
+    `Removed ${merged.length === 1 ? "a retired rule pack" : `${merged.length} retired rule packs`}; each one's rules, with their settings, are in the pack named:`,
+    ...merged.map(pack => `  ${clean(rulePackShortName(pack.packageName))} → ${clean(pack.into)}${pack.installed === undefined ? "" : ` (installed ${clean(pack.installed)})`}`),
   ];
 }
 

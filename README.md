@@ -107,7 +107,7 @@ Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equiv
 
 | Pack | Linter-equivalent to |
 | --- | --- |
-| `python` | Ruff v0.16, Bandit v1 |
+| `python` | Ruff v0.16, Bandit v1; also Rerail's own rules for HTTP calls without a timeout, request data run as code and JWTs trusted without verification |
 | `javascript` | ESLint v10, eslint-plugin-unicorn v76 |
 | `typescript` | typescript-eslint v8, @vitest/eslint-plugin v1 |
 | `next` | @next/eslint-plugin-next v16; also Rerail's own App Router rules for swallowed redirects and revalidation paths |
@@ -119,19 +119,16 @@ Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equiv
 | `blade` | Bladestan v0.11, tlint v9, stillat/blade-parser v2 |
 | `php` | PHP_CodeSniffer v4, PHPStan v2, Psalm v6 |
 | `complexity` | none: counts like lizard v1, for cyclomatic complexity above 6 in Python, TypeScript, JavaScript, PHP, Blade, Rust, Vue and Java |
-| `django` | none: Rerail's own rules for Django models, querysets, transactions, views and settings, from the Django docs and maintainers' review advice |
+| `django` | none: Rerail's own rules for Django models, querysets, transactions, views and settings, and Django REST framework serializers, permissions, querysets and pagination, from the Django and DRF docs and maintainers' review advice |
 | `tanstack-query` | none: Rerail's own rules for copied query state, unchecked fetch responses and Server Actions used as query functions |
 | `prisma` | none: Rerail's own rules for client reuse, unchecked request data and side effects in transactions |
 | `postgres-migrations` | none: Rerail's own rules for scans and blocking indexes on existing PostgreSQL tables, and missing lock timeouts |
-| `drf` | none: Rerail's own rules for Django REST framework serializers, permissions, querysets and pagination |
 | `fastapi` | none: Rerail's own rules for FastAPI dependencies, sessions, routes, lifespans and async endpoints |
 | `pydantic` | none: Rerail's own rules for Pydantic 2 models, validators, settings and serialization |
 | `sqlalchemy` | none: Rerail's own rules for SQLAlchemy sessions, transactions and relationship loading |
 | `alembic` | none: Rerail's own rules for Alembic migrations that deploy and roll back cleanly |
 | `celery` | none: Rerail's own rules for Celery tasks dispatched after commit, serializable, retry-safe and registered |
 | `pytest` | none: Rerail's own rules for mocks that patch what the code uses |
-| `python-practice` | none: Rerail's own rules for timeouts on HTTP calls made through a requests Session |
-| `python-security` | none: Rerail's own rules for request data run as code and JWTs trusted without verification |
 
 A ported rule ships only once it passes the conformance check: it is scored against the original tool's own findings on the tool's tests, at the exact release the pack pins, and on real-code samples. Ports that are not ready yet sit in each pack's `candidates/`, scored but never shipped. Each pack is versioned with changesets and released separately from core. See [Rule packs](docs/rule-packs.md), the [pack format](docs/pack-format.md) and [the conformance check](conformance/README.md#the-gate).
 
