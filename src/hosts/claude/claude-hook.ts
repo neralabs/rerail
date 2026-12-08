@@ -10,7 +10,10 @@ import { answerAutostartOff, hookRerailStarted, runHostHook, withDaemonDeadline,
 export { claudeHookOutput, handleClaudeEvent } from "./claude-hook-adapter.js";
 export { serveHook };
 
-const { required: requiredText } = hookText("Claude");
+const { required: requiredText, optional: optionalText } = hookText("Claude");
+
+/** The `source`s of a SessionStart that starts a conversation anew; older Claude Code sends none. */
+const NEW_CONVERSATION_SOURCES: ReadonlySet<string | undefined> = new Set([undefined, "startup", "clear"]);
 
 /**
  * How long a session's end waits for the daemon's answer once its request is written. Claude Code cancels a SessionEnd
@@ -49,8 +52,9 @@ function handingOver(eventLoop: RerailEventLoop, handed: { left: boolean }): Rer
  * replacing one, says so in the line Claude Code shows the person under the session's start (`answerAutostartOff`). A
  * session's end is handed to the daemon (`handingOver`): a hook that stopped waiting for its answer ends once its own
  * is written (`endsOnceWritten`). A hook that runs its own runtime (`HookOptions.embedder`) waits for it. A session that
- * starts where Rerail was never started says in that line that it is off there (`offHereNote`); every later hook stays
- * silent.
+ * starts where Rerail was never started says in that line that it is off there (`offHereNote`), once: a session that
+ * resumes or compacts its conversation starts again (`source` `resume`, `compact`) and stays silent, as does every later
+ * hook.
  */
 export async function runClaudeHook(input: HookInput, options: HookOptions = {}): Promise<HookOutput> {
   if (!supportsClaudeHook(input)) return {};
@@ -59,7 +63,9 @@ export async function runClaudeHook(input: HookInput, options: HookOptions = {})
   const event = requiredText(input, "hook_event_name");
   const startsSession = event === "SessionStart";
   if (!await hookRerailStarted("claude-code", workspace, options.databasePath)) {
-    const note = startsSession ? offHereNote("claude-code", workspace, options.databasePath) : undefined;
+    const note = startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source"))
+      ? offHereNote("claude-code", workspace, options.databasePath)
+      : undefined;
     return note === undefined ? {} : { systemMessage: note };
   }
   const handed = { left: false };
