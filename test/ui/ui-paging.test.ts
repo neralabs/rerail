@@ -198,6 +198,8 @@ describe("Load more on a paged list", () => {
   });
 
   it("refreshes the loaded Steered pages after a decline without hiding an older match", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-08T12:00:00Z"));
     ui.view = "history";
     ui.actRule = "r";
     ui.histOutcome = "steered";

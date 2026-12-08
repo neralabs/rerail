@@ -557,14 +557,25 @@ async function loadFirstPage(name, field, key, owner = null) {
 /** Replace all loaded pages of a chip's results. The first page's ETag cannot vouch for later pages. */
 async function loadFilteredFindings(key, owner) {
   usePageKey("findings", key, owner);
-  const started = generation;
+  const before = data.findings, started = generation;
   const wanted = () => started === generation && data.findings.key === key;
-  if (data.findings.pages > 1) refetch("findings");
+  if (before.pages > 1) refetch("findings");
   const first = await fetchFresh(key, "findings", wanted);
-  if (first === undefined) return false;
-  const rows = [...first.violations];
+  if (!wanted()) return false;
+  if (first === undefined && data.findings === before) {
+    // Even a 304 retires pending continuations. It confirms only the rows of page one.
+    data.findings = { ...before };
+    return false;
+  }
+  // A continuation may have landed while page one was out. On a 304, start again with the confirmed rows.
+  const page = first ?? { violations: before.rows, nextCursor: before.next, total: before.total };
+  return replaceFilteredPages({ key, owner, page, wanted });
+}
+
+async function replaceFilteredPages({ key, owner, page, wanted }) {
+  const rows = [...page.violations];
   const have = new Set(rows.map(ROW_ID.violations));
-  let pages = 1, next = first.nextCursor;
+  let pages = 1, next = page.nextCursor;
   while (next !== null && pages < data.findings.pages) {
     const { body } = await get(pageUrl(key, next));
     if (!wanted()) return false;
@@ -572,7 +583,7 @@ async function loadFilteredFindings(key, owner) {
     next = body.nextCursor;
     pages += 1;
   }
-  data.findings = { key, owner, rows, total: first.total, next, pages };
+  data.findings = { key, owner, rows, total: page.total, next, pages };
   return true;
 }
 

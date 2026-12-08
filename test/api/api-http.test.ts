@@ -430,7 +430,7 @@ describe("Rerail API over HTTP", () => {
 
   it.each([
     { outcome: "steered", id: "sent", delivered: true, declinedReasons: [] },
-    { outcome: "declined", id: "answered", delivered: true, declinedReasons: ["Already handled"] },
+    { outcome: "declined", id: "answered-again", findings: 2, delivered: true, declinedReasons: ["Already handled"] },
   ])("filters a rule's violations to $outcome", async ({ outcome, ...expected }) => {
     const record = (id: string, at: number) => seedAudit({ at, finishedAt: at + 10, violations: [{ ...flagged, id, path: `${id}.ts` }] });
     record("sent", 1_000);
@@ -442,6 +442,8 @@ describe("Rerail API over HTTP", () => {
       reason: "Already handled", rerailVersion: "0", recordedAt: 2_030,
     }).run();
     record("not-sent", 3_000);
+    // The newer finding represents the violation. The earlier steer still decides its outcome.
+    seedAudit({ at: 3_500, mode: "log", violations: [{ ...flagged, id: "answered-again", path: "answered.ts" }] });
     seedAudit({ at: 4_000, mode: "log", violations: [{ ...flagged, id: "logged" }] });
 
     expect(await getJson(`/api/violations?since=0&ruleId=${flagged.ruleId}&outcome=${outcome}&limit=1`)).toMatchObject({
@@ -453,24 +455,38 @@ describe("Rerail API over HTTP", () => {
     seedAudit({ at: 1_000, finishedAt: 1_010, violations: [flagged] });
     sessionStore.append({ sessionId: SESSION.sessionId, kind: "steering-delivered", observedAt: 1_020, payload: { ruleIds: [flagged.ruleId] } });
     const url = `/api/violations?since=0&ruleId=${flagged.ruleId}`;
-    const listHistory = stores.audits.listViolationHistory.bind(stores.audits);
-    const reads = vi.spyOn(stores.audits, "listViolationHistory").mockImplementationOnce((...args) => {
-      const page = listHistory(...args);
-      // Commit through the writer after the real page and count read, before the API reads badge evidence.
+    let written = false;
+    const feedback = () => {
+      if (written) return;
       database.insert(steerFeedback).values({
         id: "during-read", ruleId: flagged.ruleId, sessionId: SESSION.sessionId, repositoryId: "repo",
         reason: "Already handled", rerailVersion: "0", recordedAt: 1_030,
       }).run();
-      return page;
-    });
+      written = true;
+    };
+    const statement = Object.getPrototypeOf(database.$client.prepare("SELECT 1")) as Database.Statement;
+    // Commit after a SQLite data read, regardless of which store method issued it. Skip cache and schema metadata.
+    function afterRead<T>(read: (...args: unknown[]) => T) {
+      return function (this: Database.Statement, ...args: unknown[]): T {
+        const result = read.apply(this, args);
+        if (this.database.readonly && !/^\s*pragma\b/iu.test(this.source)) feedback();
+        return result;
+      };
+    }
+    const get = afterRead(statement.get), all = afterRead(statement.all);
+    const readOne = vi.spyOn(statement, "get").mockImplementation(get);
+    const readMany = vi.spyOn(statement, "all").mockImplementation(all);
     try {
       expect(await getJson(`${url}&outcome=steered`)).toMatchObject({
         total: 1, nextCursor: null,
         violations: [{ id: flagged.id, logged: false, delivered: true, declinedReasons: [] }],
       });
     } finally {
-      reads.mockRestore();
+      readMany.mockRestore();
+      readOne.mockRestore();
     }
+    // An implementation that reads the answer in one call need not use either statement method.
+    feedback();
     expect(await getJson(`${url}&outcome=declined`)).toMatchObject({
       total: 1, violations: [{ id: flagged.id, declinedReasons: ["Already handled"] }],
     });
