@@ -1798,7 +1798,8 @@ export const codeRuleResolvedRuleSchema = z
       if (ids.has(clause.id)) {
         context.addIssue({
           code: "custom", path: ["clauses", index, "id"], message: duplicateClauseIdMessage(clause.id),
-          params: { [duplicateClauseId]: clause.id },
+          // Zod serializes issues into its error message. Keep the install detail out of that message.
+          params: { [duplicateClauseId]: clause.id, toJSON: () => undefined },
         });
       }
       ids.add(clause.id);
