@@ -85,9 +85,8 @@ function noConsolePolicy(pattern = String.raw`console\.log`) {
 function unsupportedFeature(capability: "scope" | "value") {
   const language = LANGUAGE_REGISTRY.find(entry => entry.status === "supported" && entry.capabilities[capability] === "not-supported-yet")?.id;
   if (language === undefined) return undefined;
-  const predicate = capability === "scope" ? "resolves" : "value";
   const matcher = capability === "scope" ? { kind: "identifier", resolves: { unresolved: true } } : { kind: "identifier", value: { eq: 1 } };
-  return { language, predicate, matcher };
+  return { language, matcher };
 }
 
 const unsupported = unsupportedFeature("value") ?? unsupportedFeature("scope");
@@ -102,10 +101,6 @@ function unsupportedRule(id: string, feature: NonNullable<typeof unsupported>) {
       violation: { anchor: "witness.span", code: "SEM", message: "Check this identifier." },
     }],
   };
-}
-
-function unsupportedReason({ language, predicate }: NonNullable<typeof unsupported>, clause = 0): string {
-  return `/clauses/${clause}/forbid/ast/rule/${predicate}: \`${predicate}\` is not supported yet for ${language} policies`;
 }
 
 function relationalRule(id: string) {
@@ -141,11 +136,11 @@ function compilerInactiveReason(document: unknown): string {
   throw new Error("Expected the fixture to use a feature the compiler does not support");
 }
 
-function expectStoredButInactive(text: string, reason: string, ruleId?: string): void {
-  const notices = text.split("\n").filter(line => /stored.*does not run/.test(line));
+function expectStoredButInactive(text: string, ruleId: string, reason: string): void {
+  const notices = text.split(/\r?\n/).filter(line => /stored.*does not run/.test(line));
   expect(notices).toHaveLength(1);
-  if (ruleId !== undefined) expect(notices[0]).toContain(ruleId);
-  expect(notices[0]).toContain(reason);
+  const parts = /(\S+) is stored.*does not run: (.*)$/.exec(notices[0] ?? "");
+  expect(parts?.slice(1)).toEqual([ruleId, reason]);
 }
 
 function writeDraft(root: string, draft: unknown): string {
@@ -307,11 +302,12 @@ describe("rerail rules test", () => {
     const feature = unsupportedFeature(capability);
     if (feature === undefined) return skip(`every language supports or refuses ${capability}`);
     const repo = await repository();
-    const file = writeDraft(repo, { kind: "code", rule: unsupportedRule("local:sem", feature), cases: {
+    const rule = unsupportedRule("local:sem", feature);
+    const file = writeDraft(repo, { kind: "code", rule, cases: {
       caught: [{ path: "example.txt", content: "1" }],
       passed: [{ path: "example.txt", content: "2" }],
     } });
-    const reason = unsupportedReason(feature);
+    const reason = compilerInactiveReason(rule);
 
     const { exit, report } = await testReport(file, repo);
     const text = await run("test", [file, "--repo", repo]);
@@ -1042,12 +1038,12 @@ describe("inactive rules", () => {
       const added = await run("add", [writeDraft(repo, draft), "--repo", repo]);
       expect(added.exit).toBe(0);
       if (action === "add") {
-        expectStoredButInactive(added.stdout, reason);
+        expectStoredButInactive(added.stdout, rule.id, reason);
       } else {
         const shown = await run("show", [rule.id, "--repo", repo]);
         expect(shown.exit).toBe(0);
         expect(JSON.parse(shown.stdout)).toEqual(draft);
-        expectStoredButInactive(shown.stderr, reason);
+        expectStoredButInactive(shown.stderr, rule.id, reason);
       }
     });
   });
@@ -1055,13 +1051,14 @@ describe("inactive rules", () => {
   it("reports that rules add stored a rule with an unsupported feature", async ({ skip }) => {
     if (unsupported === undefined) return skip("no unsupported scope or value feature");
     const repo = await repository();
-    const file = writeDraft(repo, { kind: "code", rule: unsupportedRule("local:sem", unsupported) });
+    const rule = unsupportedRule("local:sem", unsupported);
+    const file = writeDraft(repo, { kind: "code", rule });
 
     const { exit, stdout } = await run("add", [file, "--repo", repo]);
 
     expect(exit).toBe(0);
     expect(stdout).toContain("Added local:sem");
-    expectStoredButInactive(stdout, unsupportedReason(unsupported));
+    expectStoredButInactive(stdout, rule.id, compilerInactiveReason(rule));
   });
 
   it("shows the stored rule's inactive reason without changing the draft on stdout", async ({ skip }) => {
@@ -1075,7 +1072,7 @@ describe("inactive rules", () => {
 
     expect(exit).toBe(0);
     expect(JSON.parse(stdout)).toEqual({ kind: "code", rule });
-    expectStoredButInactive(stderr, unsupportedReason(unsupported));
+    expectStoredButInactive(stderr, rule.id, compilerInactiveReason(rule));
   });
 
   it("shows why a checkout's own stored JSON rule cannot run yet", async ({ skip }) => {
@@ -1086,7 +1083,26 @@ describe("inactive rules", () => {
     const { exit, stderr } = await run("show", [rule.id, "--repo", repo]);
 
     expect(exit).toBe(0);
-    expectStoredButInactive(stderr, unsupportedReason(unsupported));
+    expectStoredButInactive(stderr, rule.id, compilerInactiveReason(rule));
+  });
+
+  it("shows a stored code rule but reports its status is unknown when the engine cannot load", async () => {
+    const repo = await repository();
+    const rule = { ...noConsolePolicy(), id: "local:engine-unavailable" };
+    const draft = { kind: "code", rule };
+    expect((await run("add", [writeDraft(repo, draft), "--repo", repo])).exit).toBe(0);
+
+    const enginePath = process.env.RERAIL_ENGINE_PATH;
+    vi.stubEnv("RERAIL_ENGINE_PATH", join(repo, "not-installed.node"));
+    try {
+      const { exit, stdout, stderr } = await run("show", [rule.id, "--repo", repo]);
+      expect(exit).toBe(0);
+      expect(JSON.parse(stdout)).toEqual(draft);
+      expect(stderr).toMatch(/local:engine-unavailable.*could not tell whether.*runs/i);
+      expect(stderr).not.toMatch(/stored.*does not run/);
+    } finally {
+      vi.stubEnv("RERAIL_ENGINE_PATH", enginePath);
+    }
   });
 
   it("says daemon conversation settings are unknown when no daemon answers", async () => {
@@ -1422,16 +1438,33 @@ describe("rerail rules add", () => {
       expect(rulesNamed(repo, `${id}-copy`)).toEqual([{ id: `${id}-copy`, kind: "library_rule", folder: "api", on: true }]);
     });
 
-    it("reports that rules add stored an inactive edit of an installed pack rule", async ({ skip }) => {
+    it("names the entire ID of an inactive copy when the first copy ID is taken", async ({ skip }) => {
       if (unsupported === undefined) return skip("no unsupported scope or value feature");
       const repo = await repository();
-      setUpWithComplexity(repo);
-      const file = writeDraft(repo, { kind: "code", rule: unsupportedRule(SHIPPED, unsupported) });
+      const home = join(repo, "home");
+      const previousHome = process.env.RERAIL_HOME;
+      vi.stubEnv("RERAIL_HOME", home);
+      try {
+        installJsonPack("complexity", [SHIPPED], home);
+        const firstRepo = await repository();
+        setUpWithComplexity(firstRepo);
+        setUpWithComplexity(repo);
+        const first = await show(firstRepo, SHIPPED);
+        expect((await run("add", [writeDraft(firstRepo, first.draft), "--repo", firstRepo])).exit).toBe(0);
+        const before = rulesOf(repo).library;
+        expect(before).toContain(`${SHIPPED}-copy`);
 
-      const { exit, stdout } = await run("add", [file, "--repo", repo]);
+        const rule = unsupportedRule(SHIPPED, unsupported);
+        const { exit, stdout } = await run("add", [writeDraft(repo, { kind: "code", rule }), "--repo", repo]);
 
-      expect(exit).toBe(0);
-      expectStoredButInactive(stdout, unsupportedReason(unsupported), `${SHIPPED}-copy`);
+        expect(exit).toBe(0);
+        const newIds = rulesOf(repo).library.filter(id => !before.includes(id));
+        const [assignedId] = newIds;
+        if (newIds.length !== 1 || assignedId === undefined) throw new Error(`Expected one new library rule: ${newIds.join(", ")}`);
+        expectStoredButInactive(stdout, assignedId, compilerInactiveReason({ ...rule, id: assignedId }));
+      } finally {
+        vi.stubEnv("RERAIL_HOME", previousHome);
+      }
     });
 
     it("says first why a stored pack rule no longer runs", async () => {
@@ -1445,7 +1478,7 @@ describe("rerail rules add", () => {
         const reason = loadRuleCatalog().notRun.get(SHIPPED);
         if (reason === undefined) throw new Error("The older pack must supply its reason for not running");
         expect(stderr.split("\n")[0]).toMatch(/stored.*does not run/);
-        expectStoredButInactive(stderr, reason);
+        expectStoredButInactive(stderr, SHIPPED, reason);
       } finally {
         installJsonPack("complexity");
       }
@@ -1486,7 +1519,7 @@ describe("rerail rules add", () => {
         const configured = await show(repo, id);
         expect(configured.exit).toBe(0);
         expect(configured.draft.rule.clauses).toMatchObject([{}, { forbid: { ast: { rule: unsupported.matcher } } }]);
-        expectStoredButInactive(configured.stderr, unsupportedReason(unsupported, 1));
+        expectStoredButInactive(configured.stderr, id, compilerInactiveReason(configured.draft.rule));
       } finally {
         uninstallPack(name);
       }

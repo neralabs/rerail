@@ -5,7 +5,7 @@ import { opendir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { resolveModelPath } from "../runtime/session-paths.js";
 import { z } from "zod";
-import { inactiveOf, libraryUpsertBodySchema } from "../api/repository-contracts.js";
+import { libraryUpsertBodySchema } from "../api/repository-contracts.js";
 import { LANGUAGE_NOT_SUPPORTED, type CodeRuleLanguageNotSupported } from "../engine/code-rule/code-rule-language-support.js";
 import { parseArguments } from "../daemon/daemon.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
@@ -34,7 +34,7 @@ import {
   type NativeGitIgnoreMatcher,
 } from "../engine/native/native.js";
 import { nativeGitAccess } from "../engine/native/git-access.js";
-import { bundledCodeRuleDslDirectory, CodeRuleCompileError, EngineUnavailableError } from "../engine/code-rule/code-rule-compile.js";
+import { assertCodeRuleCompiles, bundledCodeRuleDslDirectory, CodeRuleCompileError, EngineUnavailableError } from "../engine/code-rule/code-rule-compile.js";
 import { CODE_RULE_FORMAT, codeRuleSchema, type CodeRule } from "../engine/code-rule/code-rule-schema.js";
 import { ConversationRuleRegistry } from "../engine/catalog/registry.js";
 import { repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
@@ -992,11 +992,19 @@ function inactiveNote(id: string, reason: string): string {
   return `${id} is stored but does not run: ${clean(reason)}`;
 }
 
-/** The inactive reason for a stored code rule, independent of the daemon's conversation setting. */
+/** Report what the compiler says about this code rule. The catalog already has the reason for an older pack. */
 function inactiveNotes(document: RuleDocument, notRun?: string): string[] {
   if (document.kind !== "code") return [];
-  const { inactive } = inactiveOf(document.kind, document.rule, notRun);
-  return inactive === undefined ? [] : [inactiveNote(document.rule.id, inactive.reason)];
+  const { rule } = document;
+  if (notRun !== undefined) return [inactiveNote(rule.id, notRun)];
+  try {
+    assertCodeRuleCompiles(rule);
+    return [];
+  } catch (error) {
+    if (error instanceof CodeRuleCompileError) return [inactiveNote(rule.id, error.diagnostic.reason)];
+    if (error instanceof EngineUnavailableError) return [`${rule.id} is stored. Could not tell whether the engine runs this code rule.`];
+    throw error;
+  }
 }
 
 /** A stored conversation rule's notice, based on the daemon's answer rather than the CLI's flag. */
@@ -1570,10 +1578,9 @@ function ownRuleShown(database: RerailDatabase, own: LibraryRule, repo: string):
 /** The By Rerail rule `id` (`bundled`) as `rules show` prints it for `repo`'s repository. */
 function byRerailShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bundled: RuleDocument, repo: string, id: string): ShownRule {
   const shown = rerailRuleShown(database, ruleCatalog, bundled, repo, id);
-  const notes = [...inactiveNotes(shown.draft, ruleCatalog.notRun.get(id)), ...shown.notes];
-  if (shown.draft.kind === "rerail") return rerailShown(shown.draft.rule, notes);
+  if (shown.draft.kind === "rerail") return rerailShown(shown.draft.rule, shown.notes);
   const draft = withPackTitle(shown.draft, ruleCatalog);
-  return { draft, notes: [...notes, ...untitledNotes(draft)] };
+  return { draft, notes: [...inactiveNotes(draft, ruleCatalog.notRun.get(id)), ...shown.notes, ...untitledNotes(draft)] };
 }
 
 function caseLine(result: RuleDraftCaseResult): string {
