@@ -66,6 +66,9 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   expected-findings helper the ESLint-based generators share (`eslint-expected.mjs`) and the renamer that writes the
   ECMA rename variants (`rename/`), and the writer of each tool's `provenance.json` and `LICENSES.md` the generators
   call last (`provenance.mjs`); a maintainer's sandbox and the bump workflow run it, never pull request CI.
+- `perf/`: the nightly performance runner's infrastructure (benchmark/README.md, "Every night"): the CloudFormation
+  stack `rerail-perf` (`perf-runner.yml`: the dedicated runner, the history bucket, the workflow's role) and the
+  runner's set-up (`runner-setup.sh`, run as root over Session Manager).
 - `release/`: the release. The Release pull request (`.github/workflows/release-pr.yml`): every package's version,
   core's when what it ships changed, and core's tag on merge. The rule packs' release
   (`.github/workflows/release-packs.yml`): which packs to release, the publish gate and packing, tagging each

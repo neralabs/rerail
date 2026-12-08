@@ -159,7 +159,10 @@ export interface RerailDaemonOptions {
   openPage?: (link: string, orcaTabId: string | undefined) => Promise<LinkOpening>;
   /** Directory holding the page. Omit to serve `/api` and `/healthz` alone. */
   uiRoot?: string;
-  /** `uiRoot` is the committed `ui/` source rather than the packaged copy; reported as `ui: "dev"`. */
+  /**
+   * `uiRoot` is the committed `ui/` source rather than the packaged copy; reported as `ui: "dev"`. A checkout's daemon
+   * started so also serves `DEV_CLOSE_UNUSED_RUNTIMES_PATH`; a managed install's never does.
+   */
   dev?: boolean;
   /** Written once the server is listening and removed on close, while it still holds what this daemon wrote. */
   stateFile?: string;
@@ -526,11 +529,20 @@ function addressedBody(body: unknown): body is { workspaceRoot: string } {
   return body !== null && typeof body === "object" && !Array.isArray(body) && "workspaceRoot" in body && typeof body.workspaceRoot === "string";
 }
 
+/**
+ * A dev daemon's (`--dev`, from a checkout) request that closes every checkout runtime no session uses now
+ * (`EngineService.closeUnusedRuntimes`), as the heap watch does before a restart, and answers how many runtimes are
+ * still open: a benchmark (benchmark/perf/worktrees.ts) then reads the memory closed sessions' runtimes held without
+ * waiting out their keep (`kept-runtimes.ts`). It carries the capability every request does; no daemon of a managed
+ * install, nor one started without `--dev`, serves it.
+ */
+export const DEV_CLOSE_UNUSED_RUNTIMES_PATH = "/dev/close-unused-runtimes";
+
 /** What the HTTP app serves. `health` asks the daemon the app ends up behind; `browsers`, a loopback daemon's alone. */
-function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, browsers, nativeToken, sessions, workspaceRoot, uiRoot, health }: {
+function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, browsers, nativeToken, sessions, workspaceRoot, uiRoot, health, closeUnusedRuntimes }: {
   stores: DatabaseApiStores; options: RerailDaemonOptions; publicHosts: ReturnType<typeof publicHostSet>; accessToken: string;
   accessCodes: DashboardAccessCodes; browsers: RememberedBrowsers | undefined; nativeToken: string; sessions: NativeSessionServer;
-  workspaceRoot: string; uiRoot: string | undefined; health: () => ReturnType<RerailDaemon["health"]>;
+  workspaceRoot: string; uiRoot: string | undefined; health: () => ReturnType<RerailDaemon["health"]>; closeUnusedRuntimes: () => Promise<number>;
 }): Hono {
   const mcp = createRerailMcpHandler(stores, operations, { version: options.version, publicHosts });
   const app = new Hono();
@@ -572,6 +584,12 @@ function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, bro
       // After the answer is on its way: closing the server ends this connection too.
       setImmediate(requestShutdown);
       return context.json({ stopping: true }, 202);
+    });
+  }
+  if (options.dev === true && !isMainRerailBuild()) {
+    app.post(DEV_CLOSE_UNUSED_RUNTIMES_PATH, async (context) => {
+      if (context.req.header("origin") !== undefined) return context.json({ error: "dev-origin-forbidden" }, 403);
+      return context.json({ openRuntimes: await closeUnusedRuntimes() });
     });
   }
 
@@ -856,7 +874,13 @@ export class RerailDaemon {
       const sessions = new NativeSessionServer({ workspaceRoot, modelPath, databasePath, worktreeWalks, ...sharedMergeAssist });
       started.nativeServer = sessions;
       const accessCodes = new DashboardAccessCodes();
-      const app = daemonApp({ stores, options, publicHosts, accessToken, accessCodes, browsers, nativeToken, sessions, workspaceRoot, uiRoot, health: () => daemon!.health() });
+      const app = daemonApp({
+        stores, options, publicHosts, accessToken, accessCodes, browsers, nativeToken, sessions, workspaceRoot, uiRoot, health: () => daemon!.health(),
+        closeUnusedRuntimes: async () => {
+          await engineService.closeUnusedRuntimes();
+          return engineService.openRuntimes();
+        },
+      });
       const server = createDaemonServer(options, app);
       started.server = server;
       const remembered = options.portFile === undefined ? undefined : await readRememberedPort(options.portFile);
