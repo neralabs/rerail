@@ -280,8 +280,9 @@ It leaves out prompts, replies, tool data, source code and rule text. Read it be
 Other absolute paths remain, patterns miss some secrets, and steers can quote code.
 
 `/rerail-bug-report` reads the file with your agent, so it reaches the agent's provider
-([above](#your-coding-agents-provider)). To find an existing issue, it searches GitHub with a shipped rule's id or
-error words, never your rule ids, paths or project names. Nothing is filed until you submit the form or ask it to.
+([above](#your-coding-agents-provider)). To find an existing issue, it searches GitHub with a shipped rule's id, error
+words or a few plain words for what went wrong, never your rule ids, paths, project names or a steer's text. Nothing
+is filed or added to an issue until you submit it or ask it to.
 
 </details>
 

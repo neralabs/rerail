@@ -1211,7 +1211,9 @@ git rm --cached -r . && git reset --hard
 
 ## Reporting a problem
 
-Run `/rerail-bug-report` in a coding agent; it works out the kind of problem and what to do.
+Run `/rerail-bug-report` in a coding agent. It first looks for your problem among the issues already reported, and
+when one matches says what it holds, such as a way around it or the version that fixed it, and offers to add to it.
+Otherwise it works out the kind of problem and what to do.
 
 <details>
 <summary>What it does per kind of problem</summary>
