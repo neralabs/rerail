@@ -39,9 +39,9 @@ import { clean, looksForText, noFitScanLines } from "../harness/setup-screens.js
 import {
   addPackSpecs,
   discoverPacks,
-  hasRecordedPack,
   installedPackagesOf,
   npmPackStore,
+  recordedRemovalTargets,
   updateChannel,
   updatePacks,
   type DiscoveredPack,
@@ -86,11 +86,9 @@ function isRemovalTarget(argument: string): boolean {
   return RULE_PACK_ID.test(argument) || RULE_PACK_PACKAGE_NAME.test(argument);
 }
 
-/** Resolve a pack id to every installed holder, or an exact package name to its npm install record. */
+/** A removal target must match at least one pack npm recorded. */
 function packagesToRemove(argument: string, home: string): string[] {
-  const packages = RULE_PACK_PACKAGE_NAME.test(argument)
-    ? hasRecordedPack(argument, home) ? [argument] : []
-    : installedPackagesOf(argument, home);
+  const packages = recordedRemovalTargets(argument, home);
   if (packages.length === 0) {
     throw new Error(`Rule pack ${clean(argument)} is not installed. Run \`rerail packs list\` to see what's installed.`);
   }
