@@ -205,6 +205,8 @@ export async function preparePrivateDirectory(directory: string, uid: number | u
   }
 }
 
+const UNIX_SOCKET_PATH_LIMITS: Partial<Record<NodeJS.Platform, number>> = { linux: 107, android: 107 };
+
 function socketRefusalHeading(tooLong: number, candidates: number, limit: number): string {
   if (tooLong > 0 && tooLong === candidates) {
     return `Rerail's engine socket paths are too long. Use a shorter TMPDIR or RERAIL_HOME (the path limit is ${limit} bytes):`;
@@ -227,7 +229,7 @@ export async function chooseEngineSocketPath(
   let tooLong = 0;
   // The longest Unix socket path in bytes, the terminating NUL aside: `sun_path` holds 108 on Linux, 104 on macOS and
   // the BSDs. A longer path fails to bind, or on some systems binds a truncated name no client finds.
-  const limit = platform === "linux" || platform === "android" ? 107 : 103;
+  const limit = UNIX_SOCKET_PATH_LIMITS[platform] ?? 103;
   for (const candidate of candidates) {
     if (isNamedPipe(candidate)) return candidate;
     const bytes = Buffer.byteLength(candidate);

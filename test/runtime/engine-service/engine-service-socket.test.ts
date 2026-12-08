@@ -47,6 +47,7 @@ describe("engine socket path refusal", () => {
     const heading = refusal instanceof Error ? refusal.message.split("\n")[0] : "";
     expect(heading).toMatch(/^[^:;.]*\bsocket paths?\b[^:;.]*\b(?:too long|exceed\w*)\b/iu);
     expect(heading).toContain(`${limit} bytes`);
+    expect(heading).toMatch(/\bshorter\b/iu);
     expect(heading).not.toMatch(/\b(?:chmod|permissions?|mode|700|owner)\b/iu);
   });
 });
