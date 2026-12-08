@@ -91,12 +91,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run == 'true'
     uses: ./.github/workflows/package.yml
-    # A push that leaves the engine's inputs as they were (a change to src/ or ui/) builds three engines, not six: the
-    # Linux x64, Windows x64 and Apple Silicon ones are those ci.yml built from the same inputs, by the same build
-    # (package.yml, `reuse-engines`). The matrix tests the package, and publishes nothing.
+    # A push that leaves the engine's inputs as they were (a change to src/ or ui/) builds no engine: each of the six
+    # is one an earlier run built from the same inputs, by the same build (package.yml, `reuse-engines`), this
+    # workflow's or, for three targets, ci.yml's. A miss builds and uploads it. The matrix tests the package, and
+    # publishes nothing.
     with:
       reuse-engines: true
-    # package.yml's native builds read main's compile cache store and ci.yml's engines from its runs' artifacts.
+    # package.yml's native builds read main's compile cache store and earlier runs' engines from their artifacts.
     permissions:
       contents: read
       actions: read
