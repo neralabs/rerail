@@ -733,7 +733,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest-16-cores
     timeout-minutes: 30
     # actions: main's compile cache, an artifact of another run.
     permissions:
@@ -824,7 +824,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest-16-cores
     timeout-minutes: 20
     # actions: an earlier run's marker, an artifact of another run.
     permissions:
@@ -907,7 +907,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest-16-cores
     timeout-minutes: 30
     # actions: main's compile cache, an artifact of another run.
     permissions:
@@ -1015,7 +1015,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 20
     permissions:
       contents: read
@@ -1138,7 +1138,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 15
     permissions:
       contents: read
@@ -1270,7 +1270,7 @@ jobs:
           (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 45
     permissions:
       contents: read
@@ -1387,7 +1387,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025, ubuntu-24.04]
+        os: [macos-15, windows-2025-8-cores, ubuntu-24.04-8-cores]
     defaults:
       run:
         shell: bash
@@ -1460,7 +1460,7 @@ jobs:
   build:
     name: Build
     if: github.head_ref != 'changeset-release/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest-16-cores
     timeout-minutes: 30
     # actions: read finds and downloads an earlier engine and main's cargo target.
     permissions:
@@ -1563,7 +1563,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 20
     permissions:
       contents: read
@@ -1626,7 +1626,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: windows-2025
+    runs-on: windows-2025-8-cores
     # A cold release build took 27 minutes on windows-2025 (44363497802, with rerail-logic and rerail-engine split).
     timeout-minutes: 45
     # actions: read finds and downloads an earlier engine and main's cargo target.
@@ -1739,7 +1739,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: windows-2025
+    runs-on: windows-2025-8-cores
     # A cold build of the two crates' tests took 20 to 21 minutes on windows-2025 (44351818975, 44363497802), the tests
     # seconds.
     timeout-minutes: 30
@@ -1841,7 +1841,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: windows-2025
+    runs-on: windows-2025-8-cores
     # A shard took 4 to 9 minutes with the engine downloaded (44363497802). With the packs' rules in .rerail, each
     # pack rule's test case starts an engine child, and a shard took 7 to over 15 minutes (46580278473).
     timeout-minutes: 25
@@ -1937,7 +1937,7 @@ jobs:
     name: Dashboard browser tests
     needs: [build, changes]
     if: needs.changes.outputs.e2e != 'false'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -1971,7 +1971,7 @@ jobs:
     name: Integration tests
     needs: [build, changes]
     if: needs.changes.outputs.integration != 'false'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -2013,7 +2013,7 @@ jobs:
           )
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -2050,19 +2050,19 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest-16-cores
     timeout-minutes: 30
     permissions:
       contents: read
       actions: read
-    # Twelve shards of three workers each (the runner's 16 GB hold three; conformance/languages/shards.ts uses global
-    # LPT bin-packing across packs). The matrix alone says how many there are. A request to a worker gets 10 minutes:
-    # one shard's worker went silent for the job's whole 30 once (run 47399948112, shard 2), and the log said nothing of
-    # which pack and jobs it held.
+    # Six shards of twelve workers each on 16-vCPU / 64 GB runners (conformance/languages/shards.ts scales workers by
+    # CPU and RAM and balances work across packs with global LPT). The matrix alone says how many there are. A request
+    # to a worker gets 10 minutes: one shard's worker went silent for the job's whole 30 once (run 47399948112, shard 2),
+    # and the log said nothing of which pack and jobs it held.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2138,7 +2138,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 30
     permissions:
       contents: read
@@ -2264,7 +2264,7 @@ jobs:
     name: Rule translations against their originals
     needs: [changes, build]
     if: needs.changes.outputs.translations != 'false'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest-16-cores
     timeout-minutes: 60
     # actions: main's compile cache and an earlier run's binary, artifacts of other runs.
     permissions:
