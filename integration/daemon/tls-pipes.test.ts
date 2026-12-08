@@ -11,6 +11,7 @@ import { selfSignedCertificate } from "../../test/support/self-signed-certificat
 
 const run = promisify(execFile);
 const cli = join(process.cwd(), "dist", "cli", "cli.js");
+const TLS_STARTUP_MODULE = pathToFileURL(join(process.cwd(), "dist", "runtime", "daemon", "tls-startup.js")).href;
 /** How long the daemon gives its TLS reads, and a start its daemon, as their messages say it ("within 15s"). */
 const START_TIMEOUT_MS = 15_000;
 /**
@@ -206,7 +207,9 @@ if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
       return send.call(this, notice, ...args);
     };
   } else {
-    process.env.RERAIL_TLS_START_CHANNEL = "1";
+    // The start's marker, by the product's own name for it; only a daemon with no start loads it.
+    const { TLS_START_CHANNEL } = await import(${JSON.stringify(TLS_STARTUP_MODULE)});
+    process.env[TLS_START_CHANNEL] = "1";
     process.connected = true;
     process.send = (notice, ...args) => {
       record(notice);
