@@ -85,6 +85,7 @@ exemption `engine-layout`).
 | `src/engine/code-rule/code-rule-language-registry.generated.ts` | `scripts/generate/languages/registry.ts` | `npm run generate:languages`; `test/engine/code-rule/language-registry.test.ts` fails when it is stale |
 | `src/engine/storage/schema-sql.generated.ts` | `scripts/generate/schema/schema-sql.ts` | `npm run generate:schema`; `test/engine/catalog/rule-store.test.ts` fails when it is stale |
 | `src/presentation/terminal-brand.generated.ts` | `scripts/generate/ui/terminal-brand.mjs` | `node scripts/generate/ui/terminal-brand.mjs <design-source>` |
+| `ui/models/languages.generated.js` | `scripts/generate/languages/registry.ts` | `npm run generate:languages` (with the host's registry module), from `languages/*.json` and the generator's `LANGUAGE_NAMES`; `test/engine/code-rule/language-registry.test.ts` fails when it is stale |
 | `ui/tokens.generated.css` | `scripts/generate/ui/tokens.mjs` | `node scripts/generate/ui/tokens.mjs <design-source>`; `npm run check:ui-tokens` checks what the page references |
 
 ## Documentation

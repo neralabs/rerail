@@ -42,18 +42,17 @@ function build() {
     h("div.crow", null, box),
     h("div.crow", null, filters, h("span.grow"), sortCtl, slot),
     appliedLine);
-  // One menu open at a time; a click outside, or Esc, closes it. Esc closes the open menu and nothing else (a rule's
-  // details stay open), and the keyboard goes back to the menu's name.
+  // One menu open at a time; a click outside, or Esc, closes it. Esc closes the open menu only, and gives the keyboard
+  // back to its name when the keyboard was in it: it is heard before the page's own Esc (capture), which would close
+  // the sheet too.
   document.addEventListener("click", e => { for (const m of menus) if (m.d.open && !m.d.contains(e.target)) m.d.open = false; });
   document.addEventListener("keydown", e => {
-    if (e.key !== "Escape") return;
-    const open = menus.filter(m => m.d.open);
-    if (open.length === 0) return;
-    for (const m of open) m.d.open = false;
-    open[0].d.querySelector("summary")?.focus();
-    e.stopImmediatePropagation();
-    e.preventDefault();
-  }, true);
+    const open = e.key === "Escape" ? menus.find(m => m.d.open && m.d.isConnected) : undefined;
+    if (open === undefined) return;
+    open.d.open = false;
+    if (open.d.contains(document.activeElement)) open.d.querySelector("summary").focus();
+    e.stopPropagation();
+  }, { capture: true });
   built = { root, search, wordX, box, menus, filters, sort, sortCtl, slot, appliedLine };
 }
 
@@ -61,7 +60,8 @@ function build() {
  * A filter's choices as tick boxes: `groups` of `[value, label, count, under?]` under each group's label; a tick
  * names `<key>:<value>`. Only the choices that would leave a rule are offered, and the ticked ones (`offeredChoices`);
  * when none is left the menu says so. A pack under its language is set in (`under`). `foot` is a line at the menu's
- * end. A tick draws the list again: the keyboard stays on the box that was ticked.
+ * end. A tick draws the choices again, with new counts: the keyboard stays on the box that was ticked, so a second can
+ * be ticked.
  */
 function paintChoices(list, key, groups, picked, foot = null) {
   const held = list.contains(document.activeElement) ? document.activeElement.getAttribute("data-f") : null;
@@ -76,7 +76,7 @@ function paintChoices(list, key, groups, picked, foot = null) {
     foot ? h("p.fnone.ffoot", null, foot) : null,
   ]));
   for (const input of list.querySelectorAll("input")) input.checked = picked.has(input.getAttribute("data-f").slice(key.length + 1));
-  if (held && document.activeElement?.getAttribute?.("data-f") !== held) list.querySelector(`[data-f="${CSS.escape(held)}"]`)?.focus();
+  if (held !== null && !list.contains(document.activeElement)) list.querySelector(`[data-f="${CSS.escape(held)}"]`)?.focus();
 }
 
 /** How many of the repository's rules have a risk, as a line: it is why the Risk filter finds few on Search. */

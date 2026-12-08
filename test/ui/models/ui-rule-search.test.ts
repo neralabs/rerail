@@ -109,6 +109,19 @@ describe("what a rule answers to", () => {
     expect(languagesFor({ scope: { include: ["resources/**/*.blade.php"] } })).toEqual(["blade"]);
   });
 
+  it("reads a scope's language as the engine routes a file, for every language the registry has", () => {
+    const of = (include: string[] | undefined, language?: string) => languagesOf(rule("r", "acme", { ...(include ? { include } : {}), ...(language ? { language } : {}) }));
+    expect(of(["**/*.go"])).toEqual(["go"]);
+    expect(of(["src/**/*.cs", "**/*.cpp"])).toEqual(["csharp", "cpp"]);
+    // The longest suffix wins: a Blade view is no PHP file.
+    expect(of(["resources/**/*.blade.php"])).toEqual(["blade"]);
+    expect(of(["**/*.php"])).toEqual(["php"]);
+    // A rule that takes every file counts for the languages its rules run on. A TypeScript rule runs on JavaScript
+    // too, and the two are shown as one language.
+    expect(of(["**/*"], "typescript")).toEqual(["javascript"]);
+    expect(of(undefined, "rust")).toEqual(["rust"]);
+  });
+
   it("counts JavaScript and TypeScript as one language, with one name", () => {
     expect(languagesFor({ scope: { include: ["**/*.ts", "**/*.tsx", "**/*.js"] } })).toEqual(["javascript"]);
     expect(languagesFor({ language: "typescript" })).toEqual(["javascript"]);
@@ -356,8 +369,15 @@ describe("a language's page", () => {
     expect(ids(alsoRules({ id: "python", category: "language" }))).toEqual(["dj:n-plus-one", "api:paginate", "money-as-decimal"]);
     expect(alsoRules({ id: "django", category: "framework" })).toEqual([]);
     open("pack", "python");
+    // "See them" shows as many rules as its line counts: the page's word and ticks stay behind.
+    ui2.query = "bare";
+    tick("risk:correctness");
+    tick("state:steer");
     comeFrom("python");
     open("language", "python");
+    expect([...criteria.risk, ...criteria.tag, ...criteria.state]).toEqual([]);
+    expect(ui2.query).toBe("");
+    expect((languageRules("python") as StoredRule[]).filter(matches).length).toBe(alsoRules({ id: "python", category: "language" }).length + 2);
     expect(ids(tableRows(languageRules("python") as StoredRule[])).filter(id => id.startsWith("group:"))).toEqual(["group:custom", "group:api-rerail", "group:django", "group:python"]);
     // Only for that visit.
     open("overview");

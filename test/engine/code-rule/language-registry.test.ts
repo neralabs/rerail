@@ -9,6 +9,9 @@ import {
   languageRegistryProblems,
   readLanguageRegistry,
   renderLanguageRegistryModule,
+  DASHBOARD_LANGUAGES_MODULE_PATH,
+  dashboardLanguages,
+  renderDashboardLanguagesModule,
   type LanguageEntry,
 } from "../../../scripts/generate/languages/registry.js";
 import { languageFor } from "../../../src/engine/code-rule/code-rule-enforcer.js";
@@ -48,9 +51,21 @@ const problems = (...entries: LanguageEntry[]) => languageRegistryProblems(entri
 const issues = (entry: unknown) => languageEntrySchema.safeParse(entry).error?.issues.map(issue => `${issue.path.join("/")}: ${issue.message}`) ?? [];
 
 describe("the language registry", () => {
+  it("gives the dashboard every language but a guest one, named, with its suffixes and the languages its rules run on", () => {
+    const languages = dashboardLanguages(readLanguageRegistry());
+    const ids = languages.map(language => language.id);
+    expect(ids).not.toContain("python-format");
+    expect(ids).not.toContain("eslint-directive");
+    expect(languages.find(language => language.id === "typescript")).toEqual({ id: "typescript", name: "TypeScript", suffixes: [".ts", ".mts", ".cts", ".tsx"], runsOn: ["typescript", "javascript"] });
+    expect(languages.find(language => language.id === "csharp")?.name).toBe("C#");
+    const unnamed = readLanguageRegistry().map(entry => (entry.id === "go" ? { ...entry, id: "golang" } : entry));
+    expect(() => dashboardLanguages(unnamed)).toThrow(/golang\.json: no name in LANGUAGE_NAMES[\s\S]*names go, which the dashboard does not list/u);
+  });
+
   it("validates, and the host's generated module is current", () => {
     const entries = readLanguageRegistry();
     expect(readFileSync(LANGUAGE_REGISTRY_MODULE_PATH, "utf8")).toBe(renderLanguageRegistryModule(entries));
+    expect(readFileSync(DASHBOARD_LANGUAGES_MODULE_PATH, "utf8")).toBe(renderDashboardLanguagesModule(entries));
     expect(entries.slice(0, 5).map(entry => [entry.id, entry.status])).toEqual([
       ["python", "supported"], ["typescript", "supported"], ["javascript", "supported"], ["php", "supported"], ["blade", "supported"],
     ]);
