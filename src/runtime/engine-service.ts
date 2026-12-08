@@ -205,6 +205,13 @@ export async function preparePrivateDirectory(directory: string, uid: number | u
   }
 }
 
+function socketRefusalHeading(tooLong: number, candidates: number, limit: number): string {
+  if (tooLong > 0 && tooLong === candidates) {
+    return `Rerail's engine socket paths are too long. Use a shorter TMPDIR or RERAIL_HOME (the path limit is ${limit} bytes):`;
+  }
+  return "Rerail found nowhere to put its engine socket, which needs a directory only this user can open (mode 700):";
+}
+
 /**
  * The first of `candidates` that can carry the engine socket: a Windows named pipe as it is, a Unix socket path that
  * fits `sun_path` and whose directory `preparePrivateDirectory` accepts (and has made). Anyone can make a directory at a
@@ -217,6 +224,7 @@ export async function chooseEngineSocketPath(
   platform: NodeJS.Platform = process.platform,
 ): Promise<string> {
   const refused: string[] = [];
+  let tooLong = 0;
   // The longest Unix socket path in bytes, the terminating NUL aside: `sun_path` holds 108 on Linux, 104 on macOS and
   // the BSDs. A longer path fails to bind, or on some systems binds a truncated name no client finds.
   const limit = platform === "linux" || platform === "android" ? 107 : 103;
@@ -224,6 +232,7 @@ export async function chooseEngineSocketPath(
     if (isNamedPipe(candidate)) return candidate;
     const bytes = Buffer.byteLength(candidate);
     if (bytes > limit) {
+      tooLong++;
       refused.push(`${candidate} is ${bytes} bytes, longer than the ${limit} a socket path may be here. Pointing RERAIL_HOME (or TMPDIR) at a shorter folder shortens it.`);
       continue;
     }
@@ -232,7 +241,7 @@ export async function chooseEngineSocketPath(
     if (refusal === undefined) return candidate;
     refused.push(`${directory}: it ${refusal.problem}. ${refusal.remedy}`);
   }
-  throw new Error(`Rerail found nowhere to put its engine socket, which needs a directory only this user can open (mode 700):\n${refused.map(line => `- ${line}`).join("\n")}`);
+  throw new Error(`${socketRefusalHeading(tooLong, candidates.length, limit)}\n${refused.map(line => `- ${line}`).join("\n")}`);
 }
 
 type EngineServiceOptions = Omit<RerailRuntimeOptions, "workspaceRoot"> & {

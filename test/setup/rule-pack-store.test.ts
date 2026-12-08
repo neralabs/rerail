@@ -408,8 +408,8 @@ describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
 
     const result = await addPackSpecs([folder], linkingPackStore(home, {}));
     const problem = "problem" in result ? result.problem : "";
-    const reason = problem.match(/\bduplicate clause id:\s*(["'`])([^"'`\r\n]+)\1([.!?]+)\s+\S/iu);
-    expect(reason?.slice(2)).toEqual([id, "."]);
+    const reason = problem.match(/\bduplicate clause id:\s*(?:(["'`])([^"'`\r\n]+)\1|([\w-]+))([.!?]+)\s+\S/iu);
+    expect([reason?.[2] ?? reason?.[3], reason?.[4]], problem).toEqual([id, "."]);
     expect(installedPackVersion(name, home)).toBeNull();
   });
 

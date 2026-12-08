@@ -16,9 +16,10 @@ import { PACKAGE_ROOT, RERAIL_PACKAGE_NAME } from "../package-root.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../stable-json.js";
 import { CURRENT_LINK, defaultRerailHome } from "../storage/rerail-home.js";
 import { ruleFileSha256, ruleFilesGeneration } from "../rr/rr-rule-reads.js";
-import type { RuleCatalog, SkippedRulePack } from "./repository-model.js";
+import { packInstallReason, type RuleCatalog, type SkippedRulePack } from "./repository-model.js";
 import {
   compareRulePacks,
+  DuplicatePackClauseError,
   packIdOfPackage,
   readRulePack,
   RERAIL_PUBLISHER,
@@ -388,6 +389,10 @@ function skippedPack(path: string, reason: string): SkippedRulePack {
   return { path, packageName: installedAs(path) ?? packageName, version, reason };
 }
 
+function installReasonOf(coreRange: string | undefined, error: unknown): { [packInstallReason]?: string } {
+  return coreRange === undefined && error instanceof DuplicatePackClauseError ? { [packInstallReason]: error.installReason } : {};
+}
+
 /**
  * Changes whenever a pack is added, removed, changes version or package, or any of its rule documents or `pack.json`
  * changes.
@@ -449,7 +454,7 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
       const reason = coreRange ?? (error instanceof Error ? error.message : String(error));
       const entry = coreRange === undefined && error instanceof RulePackBeingReadError ? { ...skippedPack(directory, reason), beingRead: true as const } : skippedPack(directory, reason);
       reserve(directory, entry.packageName);
-      skipped.push({ at, entry });
+      skipped.push({ at, entry: { ...entry, ...installReasonOf(coreRange, error) } });
     }
   });
   const loaded: LoadedRulePack[] = [];

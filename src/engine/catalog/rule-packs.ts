@@ -1,6 +1,7 @@
 import { existsSync, lstatSync } from "node:fs";
 import { basename, extname, join, posix, win32 } from "node:path";
 import { z } from "zod";
+import { duplicateClauseId, duplicateClauseIdMessage } from "../code-rule/code-rule-schema.js";
 import { loadRuleCatalog } from "./rule-catalog.js";
 import {
   entryBudget,
@@ -439,6 +440,29 @@ function packRuleOf(rule: RulePackFile["rules"][number], document: RuleDocument)
   };
 }
 
+/** The install refusal can quote the duplicate ID without rewriting the catalog's existing reason. */
+export class DuplicatePackClauseError extends Error {
+  constructor(message: string, readonly installReason: string) {
+    super(message);
+  }
+}
+
+function duplicateIdOf(issue: z.core.$ZodIssue | undefined): string | undefined {
+  if (issue?.code !== "custom" || issue.params === undefined || !(duplicateClauseId in issue.params)) return undefined;
+  const id: unknown = issue.params[duplicateClauseId];
+  return typeof id === "string" ? id : undefined;
+}
+
+function packDocumentRefusal(prefix: string, issue: z.core.$ZodIssue | undefined): Error {
+  const where = `${prefix} ${issue?.path.join(".") ?? ""}`;
+  const reason = `${where} ${issue?.message ?? "is invalid"}`.replace(/\s+/gu, " ");
+  const id = duplicateIdOf(issue);
+  if (id !== undefined) {
+    return new DuplicatePackClauseError(reason, `${where.replace(/\s+/gu, " ")} ${duplicateClauseIdMessage(JSON.stringify(id))}`);
+  }
+  return new Error(reason);
+}
+
 /**
  * The rule document `source`, read from `documentPath`. One the schema refuses is reported like a refused `pack.json`:
  * the pack, the document and its first issue, in a sentence, where the schema's own error is every issue as JSON.
@@ -448,8 +472,7 @@ function parsePackDocument(id: string, document: string, source: unknown, docume
     return parseRuleDocument(source, documentPath);
   } catch (error) {
     if (!(error instanceof z.ZodError)) throw error;
-    const issue = error.issues[0];
-    throw new Error(`Rule pack ${id}: ${document} ${issue?.path.join(".") ?? ""} ${issue?.message ?? "is invalid"}`.replace(/\s+/gu, " "));
+    throw packDocumentRefusal(`Rule pack ${id}: ${document}`, error.issues[0]);
   }
 }
 

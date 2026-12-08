@@ -220,6 +220,9 @@ export interface LibraryRule {
   readonly changedByAgent: boolean;
 }
 
+/** Install-only wording. The symbol keeps it out of serialized catalog responses. */
+export const packInstallReason = Symbol("packInstallReason");
+
 /** An installed pack the catalog left out, and why. */
 export interface SkippedRulePack {
   /** The pack's directory. */
@@ -228,6 +231,7 @@ export interface SkippedRulePack {
   readonly packageName: string | null;
   readonly version: string | null;
   readonly reason: string;
+  readonly [packInstallReason]?: string;
   /**
    * Set when it is left out only while the daemon reads a `.rerail` rule file of it (`rr-rule-reads.ts`): nothing is
    * wrong with it, and it loads once that read lands.
