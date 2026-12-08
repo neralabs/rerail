@@ -220,15 +220,23 @@ function observeFlushedPathWrites(credit: Credit): BeginCall {
 }
 
 /**
- * A write stream to a path opened with `flush: true` syncs the file before it closes it, so the bytes it leaves are on
- * the disk once it closes with no error. One that closes without `flush` leaves them in the cache.
+ * A write stream made with `flush: true` syncs its descriptor before it closes it, so the bytes of that descriptor's
+ * file are on the disk once the stream closes with no error. The file is the descriptor's, read when the stream has
+ * finished writing and before Node syncs and closes it: given an `fd` option, Node writes there and ignores the path.
+ * One that closes without `flush` leaves them in the cache.
  */
-function watchFlushedStreams(real: typeof createWriteStream, credit: Credit): void {
+function watchFlushedStreams(real: typeof createWriteStream, folder: string, credit: Credit): void {
   vi.mocked(createWriteStream).mockImplementation((path, options) => {
     const stream = real(path, options);
-    if (isPathLike(path) && flushes(options)) {
+    if (flushes(options)) {
+      let written: ReturnType<typeof fileSnapshot>;
+      stream.once("finish", () => {
+        // Node sets `fd` on an open stream; its types do not declare it.
+        const fd: unknown = Reflect.get(stream, "fd");
+        written = typeof fd === "number" ? fileSnapshot(fd, folder) : undefined;
+      });
       stream.once("close", () => {
-        if (stream.errored === null) credit(pathSnapshot(path));
+        if (stream.errored === null) credit(written);
       });
     }
     return stream;
@@ -264,7 +272,7 @@ function watchWriteThroughOpens(
   const beginWrite = observeWrites(through, folder, credit);
   const beginFlushed = observeFlushedPathWrites(credit);
   watchCallbackOpens(actual.fs.open, openedThrough);
-  watchFlushedStreams(actual.fs.createWriteStream, credit);
+  watchFlushedStreams(actual.fs.createWriteStream, folder, credit);
   watchDescriptorWrites(actual.fs, args => beginWrite(args[0]) ?? beginFlushed(args));
   vi.mocked(writeFile).mockImplementation(settledWrites(actual.promises.writeFile, beginFlushed));
   vi.mocked(appendFile).mockImplementation(settledWrites(actual.promises.appendFile, beginFlushed));

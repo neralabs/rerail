@@ -1506,46 +1506,63 @@ describe("rerail scrub over each store of a session's records", () => {
   const heldNotes = join("cursor-pending", `${sessionDigest}.json.notes`);
   const lineNotes = "notes.jsonl";
   const value = { note: "new notes" };
-  const unlisted: Array<[string, string, string, (file: string) => Promise<void>]> = [
-    ["a whole store built by Object.assign from a listed one", heldNotes, notes.file, async file =>
+  const unlisted: Array<[string, string, (file: string) => Promise<void>]> = [
+    ["a whole store built by Object.assign from a listed one", heldNotes, async file =>
       await sessionRecords.writeRecord(Object.assign({}, sessionRecords.HELD_STEERS, { ...notes, form: asGiven }), file, value)],
-    ["a whole store built by a cast", heldNotes, notes.file, async file =>
+    ["a whole store built by a cast", heldNotes, async file =>
       await sessionRecords.writeRecord({ ...notes, kind: "whole", form: asGiven } as typeof sessionRecords.HELD_STEERS, file, value)],
-    ["a line store built by Object.assign from the ledger", join(sessionDigest, lineNotes), lineNotes, async file =>
+    ["a line store built by Object.assign from the ledger", join(sessionDigest, lineNotes), async file =>
       await sessionRecords.appendRecordLine(
         Object.assign({}, sessionRecords.SESSION_LEDGER, { file: lineNotes, noun: "notes file", form: asGiven }), file, value,
         { prefix: "", truncateTo: 0 },
       )],
-    ["a fixed store built by a cast", heldNotes, notes.file, async file =>
+    ["a fixed store built by a cast", heldNotes, async file =>
       await sessionRecords.writeFixedRecord({ ...notes, kind: "fixed", text: "new notes" } as typeof sessionRecords.RECORDS_GITIGNORE, file)],
   ];
 
-  it.each(unlisted)("refuses to create or change a file through %s that SESSION_RECORD_STORES does not hold", async (_how, relative, storeFile, write) => {
-    const file = join(await temporaryRoot(), relative);
-    const attempt = () => write(file).then(() => undefined, (error: unknown) => error);
-    const refusedCreate = await attempt();
-    expect(existsSync(file), "refusal must not create a file").toBe(false);
-    expect(refusedCreate).toBeInstanceOf(Error);
-    expect(String(refusedCreate)).toContain(storeFile);
+  /** The words of a refusal besides the path it names: why it refused, which a path in it cannot say. */
+  const reasonOf = (refusal: unknown, file: string): string => String(refusal).replaceAll(file, "");
+  /** A refusal that names the store as one the scrub's list does not hold, however it words that. */
+  const unlistedStore = /\b(?:SESSION_RECORD_STORES|unlisted|unregistered|not (?:listed|registered))\b/iu;
 
-    mkdirSync(join(file, ".."), { recursive: true });
-    const sentinel = Buffer.from("pre-existing notes\n");
-    writeFileSync(file, sentinel);
-    const refusedOverwrite = await attempt();
-    expect(readFileSync(file), "refusal must not change the existing file").toEqual(sentinel);
-    expect(refusedOverwrite).toBeInstanceOf(Error);
-    expect(String(refusedOverwrite)).toContain(storeFile);
+  // Each write goes where a session's records go, so a writer that checks only where a file lies takes it.
+  it.each(unlisted)("refuses to create or change a file through %s that SESSION_RECORD_STORES does not hold", async (_how, relative, write) => {
+    const { sessions, live } = await scrubFixture();
+    try {
+      const file = join(sessions, relative);
+      const attempt = () => write(file).then(() => undefined, (error: unknown) => error);
+      const refusedCreate = await attempt();
+      expect(existsSync(file), "refusal must not create a file").toBe(false);
+      expect(refusedCreate).toBeInstanceOf(Error);
+      expect(reasonOf(refusedCreate, file)).toMatch(unlistedStore);
+
+      mkdirSync(join(file, ".."), { recursive: true });
+      const sentinel = Buffer.from("pre-existing notes\n");
+      writeFileSync(file, sentinel);
+      const refusedOverwrite = await attempt();
+      expect(readFileSync(file), "refusal must not change the existing file").toEqual(sentinel);
+      expect(refusedOverwrite).toBeInstanceOf(Error);
+      expect(reasonOf(refusedOverwrite, file)).toMatch(unlistedStore);
+    } finally {
+      live.$client.close();
+    }
   });
 });
 
-/** A clause telling a person to take one of `verbs` on a file: never one saying it was not or cannot be taken. */
-const actOnFile = (verbs: string): RegExp =>
-  new RegExp(`(?<!(?:\\bnot|\\bnever|\\bcannot|n't)\\s+)\\b(?:${verbs})\\s+(?:it|this file|the file)\\b`, "iu");
+/**
+ * Whether a clause of `warning` tells a person to take one of `verbs` on the file: a clause that opens with the act,
+ * after "please", "then" or "first" at most, and names the file as "it" or "this", "the" and at most two words before
+ * "file". A clause that reports what was or was not done opens with its subject and tells nobody to act.
+ */
+const tellsToAct = (warning: string, verbs: string): boolean => {
+  const act = new RegExp(`^\\s*(?:(?:please|then|first)\\s+)?(?:${verbs})\\s+(?:it|(?:this|the)(?:\\s+\\w+){0,2}\\s+file)\\b`, "iu");
+  return warning.split(/[.;:!?(),]|\s(?:and|or|then)\s/u).some(clause => act.test(clause));
+};
 
 /** What a person does to a file a warning tells them to act on, by the words that name the act. */
-const fileActs: ReadonlyArray<{ act: string; names: RegExp; take: (file: string) => void }> = [
-  { act: "delete", names: actOnFile("delete|remove|unlink|erase|rm|del"), take: file => rmSync(file) },
-  { act: "empty", names: actOnFile("empty|clear|truncate|blank"), take: file => writeFileSync(file, "") },
+const fileActs: ReadonlyArray<{ act: string; verbs: string; take: (file: string) => void }> = [
+  { act: "delete", verbs: "delete|remove|unlink|erase|rm|del", take: file => rmSync(file) },
+  { act: "empty", verbs: "empty|clear|truncate|blank", take: file => writeFileSync(file, "") },
 ];
 
 // A hook writes held steers as a JSON list, and drops a file holding anything else unread (`readPending`): only a hand
@@ -1596,9 +1613,12 @@ describe("rerail scrub over a held-steers file that is no list", () => {
       expect(printed()).toMatch(/\b0 held steer files\b/u);
       const warning = printed().split("\n").find(line => line.includes(file))?.replace(file, "the file") ?? "";
       expect(printed()).not.toContain(token.slice(4));
-      // A person takes each act on the file the warning names and scrubs again: advice, whatever its words, works when
-      // that scrub finishes. A bare "could not remove the secret" names no act; "empty the file" leaves no JSON.
-      const named = fileActs.filter(({ names }) => names.test(warning));
+      // A person takes each act the warning tells them to take on the file and scrubs again: the advice works when that
+      // scrub finishes. Proven to pass for Rerail's "delete it to remove what it holds", "Remove the damaged file and
+      // run scrub again" and "please delete this file and rerun scrub"; to fail for "Rerail was unable to remove it.",
+      // "scrub could not remove the secret" and "scrub cannot delete it", which tell nobody to act, and for "empty the
+      // file and rerun scrub" and "empty this file to clear its contents", after which the file is still no JSON.
+      const named = fileActs.filter(({ verbs }) => tellsToAct(warning, verbs));
       expect(named.map(({ act }) => act), `the acts on the file in "${warning}"`).not.toEqual([]);
       for (const { act, take } of named) {
         writeFileSync(file, text);
