@@ -1,7 +1,7 @@
 import type { SpawnOptions } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
-import { mkdir, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, realpath, rm, stat } from "node:fs/promises";
 import { Agent as HttpsAgent, request as httpsRequest, type RequestOptions as HttpsRequestOptions } from "node:https";
 import { connect } from "node:net";
 import { homedir } from "node:os";
@@ -11,6 +11,7 @@ import { connect as tlsConnect, type ConnectionOptions } from "node:tls";
 import { setTimeout as sleep } from "node:timers/promises";
 import semver from "semver";
 import { spawn, spawnShown } from "../engine/child-process.js";
+import { replaceFile } from "../engine/file-replace.js";
 import { programOnPath, windowsSystemProgram } from "../engine/system-programs.js";
 import { trustedPathEntries, trustedProgramOnPath } from "../engine/git.js";
 import { loadNativeBinding } from "../engine/native/native.js";
@@ -2196,7 +2197,8 @@ async function recordPersonPath(home: string, options: Pick<DaemonLaunchOptions,
   const file = join(home, DAEMON_PATH_FILE);
   try {
     makeRerailHome(home);
-    await writeFile(file, `${JSON.stringify({ path })}\n`, { mode: 0o600 });
+    // Whole or not at all: a session's start reading it meanwhile finds the last record or this one, never part of one.
+    await replaceFile(file, `${JSON.stringify({ path })}\n`, { mode: 0o600 });
     keepPrivate(file);
   } catch {
     // The start or stop does not depend on the record (above).
