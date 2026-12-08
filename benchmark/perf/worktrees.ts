@@ -380,11 +380,13 @@ async function settledRss(pid: number): Promise<number> {
 async function health(daemon: Daemon): Promise<{ ms: number; pid: number }> {
   const started = performance.now();
   const response = await fetch(`${daemon.origin}/healthz`, { headers: { [DAEMON_ACCESS_HEADER]: daemon.accessToken } });
-  const body = (await response.json()) as { pid: number };
-  const ms = performance.now() - started;
   if (!response.ok) throw new Error(`/healthz answered ${response.status}`);
-  return { ms, pid: body.pid };
+  const { pid } = HealthPid.parse(await response.json());
+  return { ms: performance.now() - started, pid };
 }
+
+/** The pid /healthz names. */
+const HealthPid = z.object({ pid: z.number() });
 
 /** Runs `sample` every `everyMs` until stopped; each run starts a whole interval after the last one's start, never overlapping. */
 function every(everyMs: number, sample: () => Promise<void>): { stop: () => Promise<void> } {

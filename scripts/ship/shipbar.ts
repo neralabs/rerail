@@ -2492,11 +2492,16 @@ function corpusKindsOf(corpus: string): Corpus[] {
   return corpus === "all" ? [...CORPORA] : corpus === "fixtures" || corpus === "real" ? [corpus] : fail(`--corpus ${corpus}: fixtures, real or all`);
 }
 
-/** --slices: some of A, B and C. */
+/** --slices: some of A, B and C, each once. */
 function slicesOf(text: string): Slice[] {
   const slices = text.split(",").map((s) => s.trim());
   for (const s of slices) if (s !== "A" && s !== "B" && s !== "C") fail(`--slices ${text}: some of A, B and C`);
-  return slices as Slice[];
+  return [...new Set(slices)] as Slice[];
+}
+
+/** The slices `slices` leaves out. */
+function missingSlices(slices: readonly Slice[]): Slice[] {
+  return (["A", "B", "C"] as const).filter((s) => !slices.includes(s));
 }
 
 /** An option that counts something: an integer of at least `least`. */
@@ -2515,7 +2520,7 @@ function measureOptions(values: Values, o: CommandOptions, cpus: string): Measur
 function fanoutCommand(values: Values, out: string, o: CommandOptions): void {
   const hosts = values.hosts?.split(",").map((h) => h.trim()).filter((h) => h !== "") ?? [];
   if (hosts.length === 0) fail("fanout: --hosts h1,h2 is required");
-  if (o.slices.length < 3) fail("fanout measures every slice; --slices is for run");
+  if (missingSlices(o.slices).length > 0) fail("fanout measures every slice; --slices is for run");
   const name = values.name ?? `shipbar-${new Date().toISOString().slice(0, 10)}`;
   const candidateDir = resolve(values.candidate);
   void fanoutRun({
@@ -2576,7 +2581,7 @@ function partialNotes(values: Values, mainPacks: readonly string[], packs: reado
   return [
     ...(mainPacks.some((pack) => !packs.includes(pack)) ? [`--packs ${values.packs}: ${packs.length} of main's ${mainPacks.length} packs`] : []),
     ...(corpusKinds.length < CORPORA.length ? [`--corpus ${values.corpus}: slice A and B on ${corpusKinds.join(", ")} only${corpusKinds.includes("real") ? "" : ", no slice C"}`] : []),
-    ...(slicesOf(values.slices).length < 3 ? [`--slices ${values.slices}: the other slices not measured`] : []),
+    ...(missingSlices(slicesOf(values.slices)).length > 0 ? [`--slices ${values.slices}: ${missingSlices(slicesOf(values.slices)).join(", ")} not measured`] : []),
   ];
 }
 

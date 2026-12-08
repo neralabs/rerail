@@ -114,14 +114,14 @@ status is 1 when any worktree count failed; the records of the others are still 
 them. The memory figures are the daemon's and every process below it (the `.rerail` children that run the rules), from
 `ps`; on macOS `ps` leaves out compressed memory, so only Linux's figures compare.
 
-`perf/compare.ts` compares a night's records with the history: each series (slice, suite, workload, metric, machine
-class) of a ref with that ref's earlier records, and of a release with that release's (the packs suite's baseline, the
-drift anchor). The history counts one record per series and UTC day, that day's last, and only the days before.
-Every metric is a cost. A record is `suspect` when its median is more than `--threshold` (10%) above the median of
-the last `--window` (7) days' medians and every one of its samples is above that median (for a median of 0, such as
-`verdicts-missing`, every sample above 0), `confirmed` when the day before was suspect too, and `faster` the other way;
-a series whose findings hash changed is marked. A history line that is not a whole record is skipped with a warning.
-It writes `compare.json`, `compare.md` and `issues.json` (one per confirmed slice and metric of a ref).
+`perf/compare.ts` compares a night's records with the history: main's with main's earlier records, a release's with
+that release's (the packs suite's baseline, the drift anchor), and any other ref's (a manual run's) with main's. The
+history counts one record per series and UTC day, that day's last. Every metric is a cost. A record is `suspect`
+when its median is more than `--threshold` (10%) above the median of the last `--window` (7) days' medians and every
+one of its samples is above that median (for a median of 0, such as `verdicts-missing`, every sample above 0),
+`confirmed` when it is main's or a release's and its record of the UTC day before was suspect too, and `faster` the
+other way; a series whose findings hash changed is marked. A history line that is not a whole record is skipped with
+a warning. It writes `compare.json`, `compare.md` and `issues.json` (one per confirmed slice and metric of main).
 
 ```sh
 node --import tsx benchmark/perf/compare.ts --history <dir of .jsonl> --current <records.jsonl>... --out <dir> \
@@ -130,10 +130,12 @@ node --import tsx benchmark/perf/compare.ts --history <dir of .jsonl> --current 
 
 ### Every night
 
-`.github/workflows/perf-nightly.yml` runs both slices on main every night, and by hand on main or a release tag
-(`workflow_dispatch`, `ref` and `baseline`). The engine slice measures the TypeScript and Rust packs against npm's
-`latest` release. Then a hosted job compares the records with the history (the run's summary), adds main's to it, and
-opens or comments on an issue labelled `performance` for each confirmed regression. It is report-only.
+`.github/workflows/perf-nightly.yml` runs both slices on main every night, and by hand on whatever ref and baseline
+the person who starts it chooses (`workflow_dispatch` from main, with `ref` and `baseline`: the role and the runner
+group trust only main's workflow). The engine slice measures the TypeScript and Rust packs against npm's `latest`
+release by default. Then a hosted job compares the records with the history (the run's summary), adds them to it when
+the run measured main against the default baseline, and opens or comments on an issue labelled `performance` for each
+confirmed regression. It is report-only.
 
 The infrastructure is the CloudFormation stack `rerail-perf` in us-east-2 (`scripts/perf/perf-runner.yml`):
 
@@ -144,14 +146,13 @@ The infrastructure is the CloudFormation stack `rerail-perf` in us-east-2 (`scri
   runner group `rerail-perf`, limited to this repository and to `perf-nightly.yml` on main; GitHub limits a group to
   a workflow only once that workflow is on main, so the group and the runner are made after it lands). It stops itself
   30 minutes after it was last busy; the workflow's `wake` job starts it. Touch `/run/rerail-perf-hold` to keep it up
-  for work by hand. The runner is persistent, so it only runs code that reached main (REVIEW.md, high-risk areas): the
-  `wake` job refuses anything but main or a release tag.
+  for work by hand. No workflow on it may be triggered by a pull request (REVIEW.md, high-risk areas).
   A VM has no CPU frequency governor to fix: the drift anchor (the packs suite's release side) shows a drifting host.
 - **The history**: the bucket `rerail-perf-history-<account>`,
   `rerail/perf/<class>/<yyyy>/<mm>/<yyyy-mm-dd>-<run>-<slice>.jsonl`, one object per night and slice, written
   create-only, versioned.
-- **The GitHub role** `github-actions-rerail-perf`, trusted for main only: list, read and add history objects, and
-  start the runner.
+- **The GitHub role** `github-actions-rerail-perf`, trusted for `perf-nightly.yml` on main only (the token's subject and
+  `job_workflow_ref`): list, read and add history objects, and start the runner.
 - **Repository variables**: `PERF_AWS_ROLE_ARN`, `PERF_AWS_REGION`, `PERF_BUCKET`, `PERF_INSTANCE_ID`,
   `PERF_MACHINE_CLASS` (`aws-c8a.4xlarge-ubuntu24.04`: the series name, never a host name) and `PERF_CPUS` (`8-15`).
 - **The `performance` label**, which the issues carry.

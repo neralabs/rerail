@@ -7,10 +7,11 @@ name: Performance
 #   daemon  one daemon over many worktrees and concurrent sessions (benchmark/perf/worktrees.ts).
 # Both run on the dedicated performance runner (`perf-linux`: the rerail-perf stack's machine,
 # scripts/perf/perf-runner.yml, kept free of other load), so the numbers of one night compare with another's.
-# It stops itself when idle; the wake job starts it. It takes only this workflow's scheduled and manual runs, never a
-# pull request's code, and reads the pack test data with its own read-only role. The records then go to the history in
-# S3 (append-only), are compared with it (benchmark/perf/compare.ts), and a regression two nights in a row opens or
-# updates an issue labelled `performance`. Report-only: nothing here fails a pull request or a release.
+# It stops itself when idle; the wake job starts it. It takes only this workflow's runs, never one a pull request
+# triggers: scheduled runs measure main, and a manual run builds whatever ref and baseline the person who started it
+# chose. It reads the pack test data with its own read-only role. The records then go to the history in S3
+# (append-only; main's alone), are compared with it (benchmark/perf/compare.ts), and a regression two nights in a row
+# opens or updates an issue labelled `performance`. Report-only: nothing here fails a pull request or a release.
 #
 # Repository variables: PERF_AWS_ROLE_ARN (the stack's GitHub role: wakes the runner, reads and appends the history;
 # trusted for main only), PERF_AWS_REGION, PERF_BUCKET, PERF_INSTANCE_ID, PERF_MACHINE_CLASS (the runner's series name:
@@ -22,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: What to measure, main or a release tag (v<version>). Only main's records join the history.
+        description: The branch, tag or commit to measure. Only main's records join the history; another ref's are compared with main's.
         default: main
       baseline:
         description: The packs suite's baseline (release:<version>, a ref); empty for npm's latest release.
@@ -38,8 +39,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # On a hosted runner: refuses anything but main or a release tag before the performance runner sees it, then starts
-  # that runner.
+  # On a hosted runner: starts the performance runner.
   wake:
     name: Wake the runner
     if: github.repository == 'neralabs/rerail'
@@ -49,18 +49,6 @@ jobs:
       contents: read
       id-token: write
     steps:
-      # The performance runner is persistent: it only ever runs code that reached main (REVIEW.md, high-risk areas), so
-      # no branch, and no pull request's code, can leave anything behind for the nights after.
-      - name: Refuse anything but main or a release tag
-        env:
-          REF: ${{ inputs.ref || github.ref_name }}
-        run: |
-          if [ "$REF" = main ]; then exit 0; fi
-          [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
-            || { echo "::error::$REF is neither main nor a release tag (v<version>)"; exit 1; }
-          git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$REF" > /dev/null \
-            || { echo "::error::$GITHUB_REPOSITORY has no tag $REF"; exit 1; }
-
       - name: Assume the performance role
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
@@ -168,8 +156,8 @@ jobs:
     env:
       BUCKET: ${{ vars.PERF_BUCKET }}
       MACHINE_CLASS: ${{ vars.PERF_MACHINE_CLASS }}
-      # Only main's scheduled and manual runs of main join the history; any other ref is compared with it and kept out.
-      JOINS_HISTORY: ${{ (inputs.ref || github.ref_name) == 'main' && github.ref_name == 'main' }}
+      # Only runs of main against the default baseline join the history; any other is compared with it and kept out.
+      JOINS_HISTORY: ${{ (inputs.ref || github.ref_name) == 'main' && github.ref_name == 'main' && (inputs.baseline || '') == '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

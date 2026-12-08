@@ -586,12 +586,15 @@ describe("Rerail daemon", () => {
     expect(await sendJson(daemon, "/", "POST")).toMatchObject({ status: 405, body: { error: "method-not-allowed" } });
   });
 
-  it("closes unused runtimes on request only in a --dev daemon, and only for a caller holding the capability", async () => {
+  it("closes unused runtimes on request only in a --dev daemon, and only for a caller holding the capability and sending no Origin", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const production = await start();
     expect(await sendJson(production, DEV_CLOSE_UNUSED_RUNTIMES_PATH, "POST")).toEqual({ status: 405, body: { error: "method-not-allowed" } });
     const dev = await start({ dev: true, databasePath: join(root, "dev.sqlite") });
     expect((await globalThis.fetch(new URL(DEV_CLOSE_UNUSED_RUNTIMES_PATH, dev.url), { method: "POST" })).ok).toBe(false);
+    // A page holding the capability (the dashboard's own origin) is refused: only a process outside a browser closes runtimes.
+    const fromPage = await fetch(new URL(DEV_CLOSE_UNUSED_RUNTIMES_PATH, dev.url), { method: "POST", headers: { origin: new URL(dev.url).origin } });
+    expect({ status: fromPage.status, body: await fromPage.json() }).toEqual({ status: 403, body: { error: "dev-origin-forbidden" } });
     expect(await sendJson(dev, DEV_CLOSE_UNUSED_RUNTIMES_PATH, "POST")).toEqual({ status: 200, body: { openRuntimes: 0 } });
   });
 

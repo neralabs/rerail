@@ -204,9 +204,9 @@ function editsSuite(o: Options, platform: Platform, context: Context): PerfRecor
   const workload = `${o.pack}-cpython9`;
   const env = inheritedEnv();
   const records: PerfRecord[] = [];
-  const loads: number[] = [];
-
   for (const mode of ["oneshot", "session"] as const) {
+    // This mode's loads only: a spike during the oneshot runs is not the session records' load.
+    const loads: number[] = [];
     const samples: StepSamples = new Map(STEPS.map((s) => [s, { wall: [], cpu: [], rss: [], findings: new Set<string>() }]));
     const processRss: number[] = [];
     for (let rep = 0; rep < o.repeats; rep += 1) {
@@ -385,8 +385,10 @@ function sqlSuite(o: Options, context: Context): PerfRecord[] {
   if (groups.size === 0) throw new Error(`--sql-only ${o.sqlOnly}: no case ran`);
   const records: PerfRecord[] = [];
   for (const [workload, group] of groups) {
-    const outputs = group.map((r) => (r.outputs === undefined ? null : findingsHash(Object.entries(r.outputs).map(([k, v]) => `${k} ${v}`))));
-    const fields = { suite: "sql", workload, load, findings: outputs[0] ?? null };
+    const outputs = new Set(group.map((r) => (r.outputs === undefined ? null : findingsHash(Object.entries(r.outputs).map(([k, v]) => `${k} ${v}`)))));
+    // Runs that wrote different outputs did different work: their timings are no one series.
+    if (outputs.size > 1) throw new Error(`${workload}: the runs' outputs differ (${outputs.size} distinct)`);
+    const fields = { suite: "sql", workload, load, findings: [...outputs][0] ?? null };
     records.push(record(context, { ...fields, metric: "wall", unit: "ms", samples: group.map((r) => r.wall_s * 1000) }));
     records.push(record(context, { ...fields, metric: "cpu", unit: "ms", samples: group.map((r) => r.cpu_s * 1000) }));
   }

@@ -5,17 +5,19 @@
 //   node --import tsx benchmark/perf/compare.ts --history <dir> --current <records.jsonl>... --out <dir>
 //       [--window 7] [--min-history 3] [--threshold 10] [--repository owner/name] [--fail-on none|confirmed]
 //
-// A series is (slice, suite, workload, metric, machine class) and what was measured: a ref (main) is compared with that
-// ref's earlier records, a release with that release's (the packs suite's baseline side, measured every night: the
-// drift anchor). The history counts one record per series and UTC day, the day's last, and only days before the
-// record's own, so a second run on one day is neither "the night before" nor two nights of the window. Every metric is
-// a cost, lower is better. A record is:
+// A series is (slice, suite, workload, metric, machine class) and what was measured. Main's records are compared with
+// main's earlier ones, and a release's with that release's (the packs suite's baseline side, measured every night: the
+// drift anchor). Any other ref, a manual run's, is compared with main's series, since only main's records join the
+// history. The history counts one record per series and UTC day, the day's last; main's and a release's records are
+// compared with the days before their own, another ref's with main's records before it. Every metric is a cost, lower
+// is better. A record is:
 //
 //   suspect     its median is more than --threshold percent above the median of its window's medians (the last
 //               --window earlier days), and every one of its samples is above that median (a lone slow sample, or
 //               an earlier slow night in the window, does not decide it); for a window median of 0 (a count such as
 //               verdicts-missing), every sample above 0;
-//   confirmed   suspect, and the day before it was suspect against its own window too: two nights in a row;
+//   confirmed   main's or a release's record, suspect, and its series' record of the UTC day before was suspect
+//               against its own window too: two nights in a row, never two slow nights with a gap between;
 //   faster      the same, the other way (one night is enough: it is reported, never alerted);
 //   new         fewer than --min-history earlier days.
 //
@@ -77,6 +79,15 @@ const day = (r: PerfRecord): string => r.started_at.slice(0, 10);
 const seriesKey = (r: PerfRecord): string => [r.slice, r.suite, r.workload, r.metric, r.machine.class].join(" · ");
 const subjectKey = (r: PerfRecord): string => (r.subject.kind === "release" ? `release ${r.subject.version}` : `ref ${r.subject.ref ?? "(detached)"}`);
 
+/** The ref whose records make the history: the workflow adds only main's. */
+const HISTORY_REF = "main";
+/** Whether `r` is judged against its own series: a release's, or main's. */
+const ownSeries = (r: PerfRecord): boolean => r.subject.kind === "release" || r.subject.ref === HISTORY_REF;
+/** The history series `r` is judged against: its own, or main's for any other ref. */
+const historyKey = (r: PerfRecord): string => `${seriesKey(r)} || ${ownSeries(r) ? subjectKey(r) : `ref ${HISTORY_REF}`}`;
+/** The UTC day before `d` (YYYY-MM-DD). */
+const dayBefore = (d: string): string => new Date(Date.parse(`${d}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+
 /** Whether `r` is slower (or faster) than the records in `earlier` (oldest first), and by how much. */
 function judge(r: PerfRecord, earlier: readonly PerfRecord[], o: { window: number; minHistory: number; threshold: number }): { status: Exclude<Status, "confirmed">; window: PerfRecord[]; ratio: number | null } {
   const window = earlier.slice(-o.window);
@@ -94,7 +105,9 @@ function judge(r: PerfRecord, earlier: readonly PerfRecord[], o: { window: numbe
 function compare(history: readonly PerfRecord[], current: readonly PerfRecord[], o: { window: number; minHistory: number; threshold: number }): SeriesResult[] {
   const groups = new Map<string, Map<string, PerfRecord>>();
   for (const r of history) {
-    const key = `${seriesKey(r)} || ${subjectKey(r)}`;
+    // Only main's and the releases' records make series; another ref's, should one be there, is no history.
+    if (!ownSeries(r)) continue;
+    const key = historyKey(r);
     const days = groups.get(key) ?? new Map<string, PerfRecord>();
     const kept = days.get(day(r));
     if (kept === undefined || kept.started_at < r.started_at) days.set(day(r), r);
@@ -102,16 +115,18 @@ function compare(history: readonly PerfRecord[], current: readonly PerfRecord[],
   }
   return current.map((r): SeriesResult => {
     // One record per earlier day, oldest first; the history may hold tonight's records already (synced after upload).
-    const earlier = [...(groups.get(`${seriesKey(r)} || ${subjectKey(r)}`)?.values() ?? [])]
-      .filter((h) => day(h) < day(r))
+    // Another ref's run is compared with main's records before it, that day's included.
+    const earlier = [...(groups.get(historyKey(r))?.values() ?? [])]
+      .filter((h) => (ownSeries(r) ? day(h) < day(r) : h.started_at < r.started_at))
       .sort((a, b) => a.started_at.localeCompare(b.started_at));
     const tonight = judge(r, earlier, o);
     const previous = earlier.at(-1) ?? null;
     const before = previous === null ? null : judge(previous, earlier.slice(0, -1), o);
-    const status: Status = tonight.status === "suspect" && before?.status === "suspect" ? "confirmed" : tonight.status;
+    const nightBefore = previous !== null && day(previous) === dayBefore(day(r));
+    const status: Status = ownSeries(r) && nightBefore && tonight.status === "suspect" && before?.status === "suspect" ? "confirmed" : tonight.status;
     return {
       key: seriesKey(r),
-      subject: subjectKey(r),
+      subject: ownSeries(r) ? subjectKey(r) : `${subjectKey(r)}, against ${HISTORY_REF}`,
       status,
       current: { median: r.median, commit: r.subject.commit, started_at: r.started_at },
       window: tonight.window.length === 0 ? null : { medians: tonight.window.map((w) => w.median), median: median(tonight.window.map((w) => w.median)), from: tonight.window[0]!.started_at, to: tonight.window.at(-1)!.started_at },
