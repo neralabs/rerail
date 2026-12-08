@@ -65,36 +65,54 @@ const endpoint = args.find((arg) => arg.startsWith("repos/"));
 const flag = args.includes("--allow-escape-sequences");
 const mode = process.env.LOG_MODE;
 const fail = (message) => { console.error(message); process.exit(1); };
+const job = (id, name, conclusion = "success") => ({ id, name, status: "completed", conclusion });
+if (args.some((arg) => arg === "--jq" || arg.startsWith("--jq=") || arg.startsWith("-q"))) {
+  fail("the fixture supplies raw API responses, not jq projections");
+}
+const linux = job(7, "Unit tests (1/1)");
+const firstPage = [linux, job(8, "Unit tests (2/2)", "failure"),
+  ...Array.from({ length: 28 }, (_, i) => job(100 + i, "Other job " + i))];
+const windows = job(9, "Unit tests (Windows, 1/1)");
+function jobsResponse(pages) {
+  const total_count = pages.reduce((sum, jobs) => sum + jobs.length, 0);
+  const selected = args.includes("--paginate") ? pages : pages.slice(0, 1);
+  const responses = selected.map((jobs) => ({ total_count, jobs }));
+  if (args.includes("--slurp")) console.log(JSON.stringify(responses));
+  else for (const page of responses) console.log(JSON.stringify(page));
+}
 if (endpoint.endsWith("/logs")) {
   if (mode === "current" && !flag) fail("the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway");
   if (mode === "older" && flag) fail("unknown flag: --allow-escape-sequences");
   if (mode === "unavailable" && flag) fail("gh: HTTP 403");
-  process.stdout.write(readFileSync("colour.log"));
+  if (endpoint.endsWith("/7/logs")) process.stdout.write(readFileSync("colour.log"));
+  else if (endpoint.endsWith("/9/logs")) process.stdout.write(readFileSync("windows.log"));
+  else fail("no log in this fixture for " + endpoint);
 } else {
   if (flag) fail("the escape flag belongs on job logs, not JSON");
   if (endpoint.includes("/actions/workflows/")) console.log(JSON.stringify({ workflow_runs: [{ id: 42 }] }));
-  else if (endpoint.endsWith("/actions/runs/42/jobs")) {
-    const page = { total_count: 1, jobs: [{ id: 7, name: "Unit tests (1/1)", conclusion: "success" }] };
-    // gh projects jobs only on request. Without a projection it returns pages.
-    if (args.includes("--jq")) for (const job of page.jobs) console.log(JSON.stringify(job));
-    else console.log(JSON.stringify(args.includes("--slurp") ? [page] : page));
-  } else fail("unexpected API endpoint: " + endpoint);
+  else if (endpoint.endsWith("/actions/runs/42/jobs")) jobsResponse([[linux]]);
+  else if (endpoint.endsWith("/actions/runs/43/jobs")) jobsResponse([firstPage, [windows]]);
+  else fail("unexpected API endpoint: " + endpoint);
 }
 `;
 
 function generatorCheckout(root) {
-  const dir = dirname(GENERATOR);
-  cpSync(new URL(`../../${dir}/`, import.meta.url), join(root, dir), { recursive: true });
+  cpSync(new URL("../../scripts/", import.meta.url), join(root, "scripts"), { recursive: true });
   mkdirSync(dirname(join(root, GENERATED)), { recursive: true });
   writeFileSync(join(root, TEST_PATH), "");
   if (process.platform === "win32") copyFileSync(process.execPath, join(root, "gh.exe"));
   else symlinkSync(process.execPath, join(root, "gh"));
   writeFileSync(join(root, "api"), GH_API);
   writeFileSync(join(root, "colour.log"), actionsLog(LOG_LINES.map((line) => `\u001b[32m${line}\u001b[0m`)));
+  writeFileSync(join(root, "windows.log"), actionsLog([
+    "##[group]Run npm test -- --shard=1/1",
+    ` ✓ ${TEST_PATH} (1 test) 450ms`,
+    "   Duration 0.45s",
+  ]));
 }
 
-function runGenerator(root, mode) {
-  return spawnSync(process.execPath, [GENERATOR], {
+function runGenerator(root, mode, ...args) {
+  return spawnSync(process.execPath, [GENERATOR, ...args], {
     cwd: root, encoding: "utf8", env: { PATH: root, SystemRoot: process.env.SystemRoot, LOG_MODE: mode },
   });
 }
@@ -118,6 +136,15 @@ describe("unit-test-times", () => {
       expect(UNIT_TEST_TIMES.linux.files[TEST_PATH]).toBe(250);
       // The extra step took 100 ms at 250 ms of file time per 500 ms of suite time.
       expect(UNIT_TEST_TIMES.linux.firstShardExtraMs).toBe(50);
+    }));
+
+  it("writes successful unit job timings from every jobs page", () =>
+    withGeneratorCheckout((root) => {
+      const result = runGenerator(root, "current", "43");
+      expect(result.status, result.stderr).toBe(0);
+      const { UNIT_TEST_TIMES } = createRequire(import.meta.url)(join(root, GENERATED));
+      expect(UNIT_TEST_TIMES.linux?.files[TEST_PATH]).toBe(250);
+      expect(UNIT_TEST_TIMES.win32?.files[TEST_PATH]).toBe(450);
     }));
 
   it("reports a job log API error instead of retrying it without the escape flag", () =>

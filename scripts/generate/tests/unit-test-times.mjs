@@ -149,10 +149,14 @@ function jobLog(id) {
   }
 }
 
-/** A run's jobs, a page of the API's default size at a time: it has answered a page of 100 with a server error. */
+/** Select successful unit jobs from all API pages. Keep the default page size: pages of 100 have failed. */
 function runJobs(run) {
-  const lines = gh(["--paginate", `repos/{owner}/{repo}/actions/runs/${run}/jobs`, "--jq", ".jobs[] | tojson"]);
-  return lines.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  const pages = JSON.parse(gh(["--paginate", "--slurp", `repos/{owner}/{repo}/actions/runs/${run}/jobs`]));
+  return pages.flatMap((page) => page.jobs).flatMap(({ id, name, conclusion }) => {
+    if (conclusion !== "success") return [];
+    const unit = unitJob(name);
+    return unit === undefined ? [] : [{ id, name, unit }];
+  });
 }
 
 function latestRuns(count) {
@@ -186,12 +190,9 @@ function readUnitJob(job, unit, check) {
 
 /** The successful unit test jobs of a run, each with its platform, shard and parsed log. */
 function unitJobs(run, check) {
-  const jobs = runJobs(run).filter((job) => job.conclusion === "success");
+  const jobs = runJobs(run);
   if (check) requireFullRun(run, jobs.map((job) => job.name));
-  return jobs.flatMap((job) => {
-    const unit = unitJob(job.name);
-    return unit === undefined ? [] : [readUnitJob(job, unit, check)];
-  });
+  return jobs.map((job) => readUnitJob(job, job.unit, check));
 }
 
 async function checkTimes(times, runs, jobCount) {
