@@ -149,9 +149,27 @@ function jobLog(id) {
   }
 }
 
+/** gh --paginate can put JSON objects next to each other without a separator. Skip strings when counting braces. */
+function jobsPages(output) {
+  const pages = [];
+  let start = 0;
+  let depth = 0;
+  for (const { 0: token, index } of output.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/gsu)) {
+    if (token === "{") depth++;
+    if (token !== "}") continue;
+    depth--;
+    if (depth !== 0) continue;
+    const end = index + 1;
+    pages.push(JSON.parse(output.slice(start, end)));
+    start = end;
+  }
+  if (output.slice(start).trim() !== "") throw new SyntaxError("incomplete JSON in GitHub jobs listing");
+  return pages;
+}
+
 /** Select successful unit jobs from all API pages. Keep the default page size: pages of 100 have failed. */
 function runJobs(run) {
-  const pages = JSON.parse(gh(["--paginate", "--slurp", `repos/{owner}/{repo}/actions/runs/${run}/jobs`]));
+  const pages = jobsPages(gh(["--paginate", `repos/{owner}/{repo}/actions/runs/${run}/jobs`]));
   return pages.flatMap((page) => page.jobs).flatMap(({ id, name, conclusion }) => {
     if (conclusion !== "success") return [];
     const unit = unitJob(name);

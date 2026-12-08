@@ -73,7 +73,7 @@ const jqIndex = args.findIndex((arg) => /^(?:--jq|-q)(?:=|$)/u.test(arg));
 const jq = jqIndex === -1 ? undefined : args[jqIndex].split("=")[1] ?? args[jqIndex + 1];
 const linux = job(7, "Unit tests (1/1)");
 const firstPage = [linux, job(8, "Unit tests (2/2)", "failure"),
-  ...Array.from({ length: 28 }, (_, i) => job(100 + i, 'Other job "}{ ' + i))];
+  ...Array.from({ length: 28 }, (_, i) => job(100 + i, 'Other job "}{ { ' + i))];
 const windows = job(9, "Unit tests (Windows, 1/1)");
 function jobsResponse(pages) {
   const total_count = pages.reduce((sum, jobs) => sum + jobs.length, 0);
@@ -84,7 +84,9 @@ function jobsResponse(pages) {
     for (const record of selected.flat()) console.log(JSON.stringify(record));
   } else if (slurp) {
     console.log(JSON.stringify(responses));
-  } else if (jq === undefined || jq === ".") {
+  } else if (jq === ".") {
+    for (const page of responses) console.log(JSON.stringify(page));
+  } else if (jq === undefined) {
     for (const page of responses) process.stdout.write(JSON.stringify(page));
   } else {
     fail("jq expression not modeled by this fixture: " + jq);
