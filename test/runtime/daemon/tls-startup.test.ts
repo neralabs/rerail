@@ -4,11 +4,22 @@ import { mkdir, mkdtemp, open, writeFile, type FileHandle } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { START_TIMEOUT_MS } from "../../../src/runtime/daemon/daemon-waits.js";
 import { readTlsPem, TLS_SETTLED_NOTICE, type TlsInput, type TlsReadBounds, type TlsStartupNotice } from "../../../src/runtime/daemon/tls-startup.js";
+
+let observedClose: { fd: number; done: () => void } | undefined;
+vi.mock("node:fs", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, close(fd: number, callback: (error: NodeJS.ErrnoException | null) => void) {
+    actual.close(fd, error => {
+      callback(error);
+      if (observedClose?.fd === fd && error === null) observedClose.done();
+    });
+  } };
+});
 
 type PromiseTimers = typeof import("node:timers/promises");
 const leaseClock = vi.hoisted(() => ({ active: false }));
@@ -73,6 +84,7 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
 
   afterEach(async () => {
     leaseClock.active = false;
+    observedClose = undefined;
     vi.useRealTimers();
     await writer?.close();
     writer = undefined;
@@ -92,39 +104,69 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
   // A successful blocking write of this size needs the reader to drain more than the initial read and the FIFO buffer.
   const pipeBody = "x".repeat(2 * 1024 * 1024);
 
-  function readingPipe(anchor: FileHandle, waitMs: number) {
+  function readingPipe(anchor: FileHandle, waitMs: number, onPeerOpen?: (fd: number) => void) {
     const opened = Promise.withResolvers<void>();
     const limits = bounds(waitMs, async file => {
       const fd = await openFile(file, constants.O_RDONLY | constants.O_NONBLOCK);
-      if (file === pipe) {
-        await anchor.close();
-        opened.resolve();
+      if (file !== pipe) {
+        onPeerOpen?.(fd);
+        return fd;
       }
+      await anchor.close();
+      opened.resolve();
       return fd;
     });
     return { limits, opened: opened.promise };
   }
 
-  it("refuses a stalled writer at the deadline, names the input, and closes its FIFO reader", async () => {
+  async function timedKeyRead(anchor: FileHandle, feed: FileHandle) {
+    const closed = Promise.withResolvers<void>();
+    const { limits, opened } = readingPipe(anchor, START_TIMEOUT_MS, fd => { observedClose = { fd, done: closed.resolve }; });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const expectedUntil = Date.now() + START_TIMEOUT_MS;
+    const notices: TlsStartupNotice[] = [];
+    const read = readTlsPem([cert, { file: pipe, kind: PRIVATE_KEY }], notice => notices.push(notice), limits);
+    // The key write proves the FIFO is draining. The certificate's close proves its separate worker finished.
+    const active = opened.then(() => feed.writeFile(pipeBody)).then(() => closed.promise);
+    const result = read.catch((error: unknown) => error);
+    const ready = await Promise.race([active.then(() => true), result.then(() => false)]);
+    expect(ready).toBe(true);
+    expect(notices).toEqual([{ tls: "reading", until: expectedUntil }]);
+    return { limits, read, until: expectedUntil };
+  }
+
+  async function anotherWriter(): Promise<unknown> {
+    return await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK).then(async fd => {
+      await fd.close();
+      return "reader still open";
+    }, (error: unknown) => error);
+  }
+
+  it("reads a writer that finishes one tick before the advertised deadline", async () => {
     await using anchor = await open(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
     await using feed = await open(pipe, constants.O_WRONLY);
-    const { limits, opened } = readingPipe(anchor, 300);
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    const failure = readTlsPem([cert, { file: pipe, kind: PRIVATE_KEY }], undefined, limits).catch((error: unknown) => error);
-    await Promise.race([opened, failure]);
-    await feed.writeFile(pipeBody);
-    await vi.advanceTimersByTimeAsync(300);
+    const { read, until } = await timedKeyRead(anchor, feed);
+    await vi.advanceTimersByTimeAsync(until - Date.now() - 1);
+    expect(await anotherWriter()).toBe("reader still open");
+    const suffix = "last key bytes";
+    await feed.writeFile(suffix);
+    await feed.close();
+    const received = await within(2_000, read);
+    expect(received).toEqual(["certificate text", expect.any(String)]);
+    expect(Array.isArray(received) && received[1] === pipeBody + suffix).toBe(true);
+  });
+
+  it("refuses a stalled writer at the advertised deadline, names the input, and closes its FIFO reader", async () => {
+    await using anchor = await open(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
+    await using feed = await open(pipe, constants.O_WRONLY);
+    const { limits, read, until } = await timedKeyRead(anchor, feed);
+    await vi.advanceTimersByTimeAsync(until - Date.now() - 1);
+    expect(await anotherWriter()).toBe("reader still open");
+    await vi.advanceTimersByTimeAsync(1);
     vi.useRealTimers();
-    expectFacts(await failure, [`TLS private key ${pipe}`, "within 0.3s", "writer has not finished"]);
+    expectFacts(await within(2_000, read), [`TLS private key ${pipe}`, "writer has not finished"]);
     expect(limits.end).not.toHaveBeenCalled();
-    // Only this writer remains. A second nonblocking writer must get ENXIO once the daemon closes the reader.
-    await vi.waitFor(async () => {
-      const reopened = await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK).then(async fd => {
-        await fd.close();
-        return "reader still open";
-      }, (error: unknown) => error);
-      expect(reopened).toMatchObject({ code: "ENXIO" });
-    });
+    await vi.waitFor(async () => expect(await anotherWriter()).toMatchObject({ code: "ENXIO" }));
   });
 
   it("returns the FIFO suffix beyond the first read and says its reads settled", async () => {
@@ -189,14 +231,4 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     expectFacts(failure, [`TLS certificate ${cert.file}`, "within 0.3s", "another program holds it"]);
     expect(limits.end).not.toHaveBeenCalled();
   });
-
-  it("ends the child and names its pending certificate open at the deadline", async () => {
-    const child = fileURLToPath(new URL("./support/tls-startup-process.ts", import.meta.url));
-    const run = promisify(execFile)(process.execPath, ["--import", "tsx", child, cert.file, key.file], { timeout: 10_000 });
-    const failure = await run.then(() => undefined, (error: unknown) => error);
-    expect(failure).toMatchObject({ killed: false, stderr: expect.stringContaining(cert.file) });
-    // The fixture uses 64 if the reader did not end it, or 65 if the read simply rejected.
-    expect(failure).not.toMatchObject({ code: 64 });
-    expect(failure).not.toMatchObject({ code: 65 });
-  }, 12_000);
 });

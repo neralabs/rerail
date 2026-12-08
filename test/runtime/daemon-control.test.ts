@@ -509,11 +509,29 @@ describe("Rerail daemon control", () => {
     expect(signal).not.toHaveBeenCalled();
   });
 
-  it("stops waiting for a TLS daemon that stays alive past the deadline it gave, and leaves it running", async () => {
+  // The grace is private. Read it to place the child exit, not to assert a particular duration.
+  function tlsExitGrace(): number {
+    const source = readFileSync(new URL("../../src/runtime/daemon-control.ts", import.meta.url), "utf8");
+    const literal = /\bconst\s+TLS_REFUSAL_EXIT_MS\s*=\s*([\d_]+)\s*;/u.exec(source)?.[1];
+    if (literal === undefined) throw new Error("Cannot read the launcher's TLS exit grace");
+    return Number(literal.replaceAll("_", ""));
+  }
+
+  it("reports a TLS daemon's exit during its exit grace", async () => {
     const readingMs = 500;
     const { child, result, signal } = await launchReadingTls(join(home, "cert.fifo"), false, readingMs);
-    await vi.advanceTimersByTimeAsync(readingMs + 3_000);
-    // An exit after the advertised deadline and grace must not be the answer the launcher gives.
+    await vi.advanceTimersByTimeAsync(readingMs + Math.floor(tlsExitGrace() / 2));
+    child.emit("exit", 1, null);
+    await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
+    expect(await result).toMatchObject({ message: expect.stringContaining("exited with code 1") });
+    expect(signal).not.toHaveBeenCalled();
+  });
+
+  it("stops waiting after the TLS exit grace and leaves the live daemon running", async () => {
+    const readingMs = 500;
+    const { child, result, signal } = await launchReadingTls(join(home, "cert.fifo"), false, readingMs);
+    await vi.advanceTimersByTimeAsync(readingMs + tlsExitGrace() + 2 * ORDINARY_START_MS);
+    // A later exit is not the answer the launcher gives.
     child.emit("exit", 1, null);
     await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
     expect(await result).toBeInstanceOf(DaemonStillStartingError);
