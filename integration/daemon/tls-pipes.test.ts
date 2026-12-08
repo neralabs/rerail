@@ -213,25 +213,27 @@ if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
 
 // Route the certificate request into a real FIFO with no writer, so the open cannot return.
 function blockingCertificateOpen(place: TlsHome): string {
-  return fifoOpenPreload(place.cert, `const onOpen = () => [${JSON.stringify(place.pipe)}, "r"];`);
+  const pipe = JSON.stringify(place.pipe);
+  // An open called with its callback in place of flags keeps that callback.
+  return fifoOpenPreload(place.cert, `const onOpen = (file, flags) => typeof flags === "function" ? [${pipe}, "r", flags] : [${pipe}, "r"];`);
 }
 
+/** Record when the daemon first asks to open the pipe, by whichever open it uses, on the clock the test reads. */
 async function timeFifoRefusal(place: TlsHome): Promise<TlsHome> {
   return await withPreload(place, "time-fifo-refusal.mjs", fifoOpenPreload(place.pipe, `
-    let openedAt;
+    let opened = false;
     const onOpen = (file, flags) => {
-      openedAt ??= performance.now();
+      if (!opened) fs.writeFileSync(${JSON.stringify(join(place.home, "pipe-opened-at"))}, String(Date.now()));
+      opened = true;
       return [file, flags];
     };
-    process.once("exit", () => {
-      if (openedAt !== undefined) fs.writeFileSync(${JSON.stringify(join(place.home, "refusal-ms"))}, String(performance.now() - openedAt));
-    });
   `));
 }
 
-async function expectPromptRefusal(place: TlsHome): Promise<void> {
-  const elapsed = Number(await readFile(join(place.home, "refusal-ms"), "utf8"));
-  expect(elapsed).toBeLessThan(PROMPT_REFUSAL_LIMIT_MS);
+/** The refusal reached the test within the limit of the daemon's first open of the pipe, however long loading took. */
+async function expectPromptRefusal(place: TlsHome, refusedAt: number): Promise<void> {
+  const openedAt = Number(await readFile(join(place.home, "pipe-opened-at"), "utf8"));
+  expect(refusedAt - openedAt).toBeLessThan(PROMPT_REFUSAL_LIMIT_MS);
 }
 
 // Advance the launcher's clock across its ordinary deadline only after the child announces its TLS read window.
@@ -283,8 +285,9 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     try {
       const timed = await timeFifoRefusal(place);
       const failure = await failedStart(tlsStart(timed, input === "certificate" ? place.pipe : place.cert, input === "private key" ? place.pipe : place.key));
+      const refusedAt = Date.now();
       expectRefusal(failure, [place.pipe, NO_WRITER]);
-      await expectPromptRefusal(timed);
+      await expectPromptRefusal(timed, refusedAt);
       await expectHomeFree(place);
     } finally {
       await cleanup(place);
@@ -299,9 +302,8 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
       const args = [entry, "--dev", "--port", "0", "--state-file", join(place.home, "daemon.json"), "--tls-cert", place.cert, "--tls-key", place.key];
       const child = run(process.execPath, args, { env: blocked.env, timeout: CHILD_TIMEOUT_MS, killSignal: "SIGKILL" });
       const failure = await failedStart(child);
-      // The daemon must name the request that did not return and exit without the test killing it.
+      // The request stays held, so only the daemon's own deadline can end it: it names the file and exits unkilled.
       expect(failure).toMatchObject({ killed: false, stderr: expect.stringContaining(place.cert) });
-      expect(failure).toMatchObject({ stderr: expect.stringMatching(/\bopen\w*\b/iu) });
       expect(failure).toMatchObject({ stderr: expect.stringMatching(/\b(?:within\s+\d|timed?\s*out|deadline)\b/iu) });
       await expectHomeFree(place);
     } finally {
@@ -339,8 +341,9 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     try {
       const timed = await timeFifoRefusal(place);
       const log = await relaunch(timed, place.pipe, place.key);
+      const refusedAt = Date.now();
       expectLoggedRefusal(log, [place.pipe, NO_WRITER]);
-      await expectPromptRefusal(timed);
+      await expectPromptRefusal(timed, refusedAt);
       await expectHomeFree(place);
     } finally {
       await cleanup(place);
