@@ -1806,6 +1806,70 @@ describe("rerail scrub over a value stored as another type than its column's", (
   });
 });
 
+describe("rerail scrub with a reserve-shaped ledger line", () => {
+  describe.each(["alone", "beside another record"])("%s", position => {
+    it.each([
+      ["with other keys", (note: string) => sampleLine(note).replace(/^\{/u, '{"rerail-scrub-reserve":"   ",').trimEnd()],
+      ["with free text in the reserve value", (note: string) => JSON.stringify({ "rerail-scrub-reserve": note })],
+    ])("keeps and scrubs a record %s", async (_shape, makeLine) => {
+      const { ledger, token, live } = await scrubFixture();
+      try {
+        const note = `GITHUB_TOKEN=${token} was in a note`;
+        const next = position === "alone" ? [] : [sampleLine(`GITHUB_TOKEN=${token}`).trimEnd()];
+        const lines = [makeLine(note), ...next];
+        writeFileSync(ledger, `${lines.join("\n")}\n`);
+
+        expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+        const after = readFileSync(ledger, "utf8");
+        expect(after.includes(token), "the ledger still contains the synthetic token").toBe(false);
+        expect(after.trimEnd().split("\n").map(line => JSON.parse(line) as unknown)).toEqual(
+          lines.map(line => JSON.parse(redacted(line, token)) as unknown),
+        );
+        expect(await runScrubCommand([], () => "usage")).toBe(0);
+        expect(readFileSync(ledger, "utf8")).toBe(after);
+      } finally {
+        live.$client.close();
+      }
+    });
+  });
+
+  it.each([
+    ["with a non-breaking space in its value", JSON.stringify({ "rerail-scrub-reserve": ` ${String.fromCodePoint(0xa0)} ` })],
+    ["with trailing whitespace after the object", '{"rerail-scrub-reserve":"   "} '],
+    ["with a different key the same length", '{"rerail-scrub-reverse":"   "}'],
+  ])("keeps a record %s when it rewrites its neighbour", async (_shape, line) => {
+    const { ledger, token, live } = await scrubFixture();
+    try {
+      const sample = sampleLine(`GITHUB_TOKEN=${token}`);
+      writeFileSync(ledger, `${line}\n${sample}`);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const after = readFileSync(ledger, "utf8");
+      expect(after.trimEnd().split("\n").map(row => JSON.parse(row) as unknown)).toEqual([
+        JSON.parse(line), JSON.parse(redacted(sample, token)),
+      ]);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("drops exact reserve padding next to a clean record", async () => {
+    const { ledger, live } = await scrubFixture();
+    try {
+      const sample = sampleLine("keep this note");
+      writeFileSync(ledger, `${sample}{"rerail-scrub-reserve":"   "}\n`);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(readFileSync(ledger, "utf8").trimEnd()).toBe(sample.trimEnd());
+    } finally {
+      live.$client.close();
+    }
+  });
+});
+
 describe("rewriting a file other processes append to", () => {
   async function appendedFile(text: string): Promise<string> {
     const path = join(await temporaryRoot(), "appended.log");
