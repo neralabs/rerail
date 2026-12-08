@@ -68,6 +68,21 @@ const SELECTED = [
     skip: ["code_rule_dsl::logic::rr::", "code_rule_dsl::logic::convert::"],
   },
   { id: "sql", name: "tests, SQL executor and slice", filters: ["code_rule_dsl::sql_executor::", "code_rule_dsl::slice::"], skip: [] },
+  // Each pack's split checked for declared crossings, 44 tests of one to four minutes: about 40 of the last leg's 47
+  // test-minutes on 4 cores (CI run 47399948112), its last 10 minutes running them alone, and a slower runner passed
+  // the job's 20 (47391395147). The Python packs' and the others' share them about evenly.
+  {
+    id: "pack-splits-python",
+    name: "tests, Python packs' splits",
+    filters: ["code_rule_dsl::tools::pack_split_tests::the_python"],
+    skip: [],
+  },
+  {
+    id: "pack-splits",
+    name: "tests, other packs' splits",
+    filters: ["code_rule_dsl::tools::pack_split_tests::"],
+    skip: ["code_rule_dsl::tools::pack_split_tests::the_python"],
+  },
   // The rr parser's corpus checks: 4.3 and 1.5 of the last leg's 10 minutes (CI run 44383070532), two tests 2.6 and 2.2.
   { id: "parsers", name: "tests, rr parser corpora", filters: [], skip: [], binaries: ["rerail_parser_tests", "rerail_rr_parser"] },
 ];

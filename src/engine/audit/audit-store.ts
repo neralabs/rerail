@@ -9,7 +9,7 @@ import { holdsTable } from "../storage/table-probe.js";
 import { violationIdentity } from "../storage/audit-history.js";
 import { isStoredItem, ITEMS, nameOnce, storedList, type StoredItem, type StoredListLog } from "../storage/stored-list.js";
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
-import { scrubSecrets, scrubValue } from "../secret-scrub.js";
+import { scrubValueBut } from "../secret-scrub.js";
 import {
   blindFilePaths,
   type AuditAttribution,
@@ -47,29 +47,31 @@ import {
 } from "../storage/schema.js";
 
 /**
- * Violations as the database keeps them: each one's message, captured variables and fix text scrubbed of secrets
- * (`scrubSecrets`). What identifies a violation across audits (`violationKeySql`: clause, path, span, code) is kept
- * as it is, so history counts it as before. Steers render the live violations, never these.
+ * The values that identify a violation across audits (`violationKeySql`: clause, path, span, code), and its id, rule
+ * and mode: `storedViolations` keeps them as they are, so history counts it as before, and so does a session ledger in
+ * a finding a closed session owes, which the session reads back.
+ */
+export const VIOLATION_IDENTITY: ReadonlySet<keyof CodeRuleViolation> = new Set(
+  ["id", "ruleId", "clauseId", "code", "mode", "path", "span"] satisfies Array<keyof CodeRuleViolation>,
+);
+/** The values that say which rule, clause, file and stage a failure is of, and why a file was blind. */
+const FAILURE_IDENTITY: ReadonlySet<keyof AuditFailure> = new Set(
+  ["ruleId", "clauseId", "code", "path", "stage", "blind"] satisfies Array<keyof AuditFailure>,
+);
+
+/**
+ * Violations as the database keeps them: every string of each one scrubbed of secrets (`scrubValueBut`), under whatever
+ * key, the message, captured variables and fix text among them, but what identifies it (`VIOLATION_IDENTITY`). The
+ * scrub reads an item as a damaged file or a hand edit left it, so a text under a key it renamed or added is scrubbed
+ * as the message is. Steers render the live violations, never these.
  */
 export function storedViolations(violations: readonly CodeRuleViolation[]): CodeRuleViolation[] {
-  return violations.map(violation => {
-    const message = scrubSecrets(violation.message);
-    const variables = scrubValue(violation.variables);
-    const fixText = violation.fix === undefined ? undefined : scrubSecrets(violation.fix.text);
-    if (message === violation.message && variables === violation.variables && fixText === violation.fix?.text) return violation;
-    return {
-      ...violation, message, variables,
-      ...(violation.fix === undefined || fixText === undefined ? {} : { fix: { ...violation.fix, text: fixText } }),
-    };
-  });
+  return violations.map(violation => scrubValueBut(violation, VIOLATION_IDENTITY));
 }
 
-/** Failures as the database keeps them: each message scrubbed of secrets (`scrubSecrets`). */
+/** Failures as the database keeps them: every string of each one scrubbed of secrets but its `FAILURE_IDENTITY`. */
 export function storedFailures(failures: readonly AuditFailure[]): AuditFailure[] {
-  return failures.map(failure => {
-    const message = scrubSecrets(failure.message);
-    return message === failure.message ? failure : { ...failure, message };
-  });
+  return failures.map(failure => scrubValueBut(failure, FAILURE_IDENTITY));
 }
 
 /**

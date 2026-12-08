@@ -1,0 +1,1 @@
+`rerail setup` run outside a repository, such as from the home folder, no longer says nothing is on when Rerail is already on in a repo: its install line and its "Skip for now" summary name that repo, or how many repos.

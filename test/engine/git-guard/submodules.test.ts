@@ -90,6 +90,14 @@ async function gitsStarted<T>(root: string, call: () => T | Promise<T>): Promise
 const AUDIT_DIFF = ["diff", "--name-only", "--no-renames", "--relative", "--ignore-submodules=none", "--diff-filter=ACMRTUXB", "-z", "--"];
 const SCAN_DIFF = ["diff", "--name-only", "--no-renames", "--relative", "--diff-filter=ACMRTUXB", "-z", "HEAD", "--"];
 
+/**
+ * The limit of a call whose answer is compared with Git's own or checked for a listing, not timed: on a loaded Windows
+ * runner these diffs ran past the 10 s default (CI runs 47383420790, 47349189809), and the answer was a timeout's, not a
+ * listing. Each test that passes it, itself or through {@link rerail} or {@link afterSubmoduleListing}, has a timeout
+ * above its calls' limits together, so a slow call fails as itself, not as the test's.
+ */
+const UNTIMED = { timeout: 30_000 };
+
 /** A state made as asked, with nothing to undo. */
 const MADE: Unopenable = { held: true, giveBack: () => undefined };
 
@@ -133,7 +141,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     await mkdir(trace);
     vi.stubEnv("GIT_TRACE2_EVENT", trace);
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
 
     vi.stubEnv("GIT_TRACE2_EVENT", undefined);
     // Each Git process writes its events to a file of its own; Git notes each process it starts as `child_start`.
@@ -141,7 +149,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     const started = events.map(line => JSON.parse(line) as { event: string; argv?: string[] }).filter(event => event.event === "child_start");
     expect(started.filter(event => event.argv?.includes("status"))).toEqual([]);
     expect(answers.map(answer => listed(answer.stdout))).toEqual([["sub"], ["sub"]]);
-  }, 60_000);
+  }, 90_000);
 
   it("in a checked-out submodule whose own config names a filter program for a file rewritten at the same size", async () => {
     const root = await folder();
@@ -153,7 +161,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     git(join(work, "sub"), "config", "filter.inner.clean", recording(marker));
     await writeFile(join(work, "sub", "inner.txt"), "two\n");
 
-    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF);
+    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED);
 
     expect(runs(marker)).toBe(0);
     expect([audit.status, listed(audit.stdout)]).toEqual([0, ["sub"]]);
@@ -176,11 +184,11 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
 
     expect(runs(marker)).toBe(0);
     expect(answers.map(answer => [answer.status, listed(answer.stdout)])).toEqual([[0, ["sub"]], [0, ["sub"]]]);
-  }, 60_000);
+  }, 90_000);
 
   it("and answer as Git does when the environment names the checkout's index, as a Git hook's environment does", async () => {
     const root = await folder();
@@ -192,11 +200,11 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     // Git clears GIT_INDEX_FILE for the status it runs in a submodule, which then reads the submodule's own index.
     vi.stubEnv("GIT_INDEX_FILE", join(work, ".git", "index"));
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
 
     expect(answers.map(answer => listed(answer.stdout))).toEqual([listed(git(work, ...AUDIT_DIFF)), listed(git(work, ...SCAN_DIFF))]);
     expect(answers.map(answer => listed(answer.stdout))).toEqual([["top.txt"], ["top.txt"]]);
-  }, 60_000);
+  }, 90_000);
 
   it("and ask a checkout whose index records no submodule nothing more than that, from its top or a folder in it", async () => {
     const root = await folder();
@@ -216,7 +224,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     for (const [at, [cwd, args]] of calls.entries()) {
       await mkdir(traces[at]!);
       vi.stubEnv("GIT_TRACE2_EVENT", traces[at]!);
-      answers.push(await runGitWithoutBlocking(cwd, args));
+      answers.push(await runGitWithoutBlocking(cwd, args, UNTIMED));
     }
 
     vi.stubEnv("GIT_TRACE2_EVENT", undefined);
@@ -224,7 +232,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     // config files and the index file in process, and starts no Git to list the config or the index's submodules.
     expect(traces.map(trace => readdirSync(trace).length)).toEqual([1, 1, 1]);
     expect(answers.map(answer => answer.stdout)).toEqual(calls.map(([cwd, args]) => git(cwd, ...args)));
-  }, 60_000);
+  }, 150_000);
 
   it.each([
     ["defines no driver and has no worktree config: the call alone, as before the guard", () => undefined, [1, 1]],
@@ -237,14 +245,14 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     change(join(work, ".git"));
     await writeFile(join(work, "top.txt"), "changed\n");
     // Asked once first: each process asks Git's version once, at its first call that reads worktree files.
-    runGit(work, ["ls-files", "-z", "--modified"]);
+    runGit(work, ["ls-files", "-z", "--modified"], UNTIMED);
 
-    const blocking = await gitsStarted(root, () => runGit(work, ["ls-files", "-z", "--modified"]));
+    const blocking = await gitsStarted(root, () => runGit(work, ["ls-files", "-z", "--modified"], UNTIMED));
     const walk = await gitsStarted(root, async () => await gitModifiedOrUntrackedPaths(work));
 
     expect([blocking.started, walk.started]).toEqual(gits);
     expect([blocking.answer, walk.answer]).toEqual([{ ...blocking.answer, status: 0, stdout: "top.txt\0" }, ["top.txt"]]);
-  }, 60_000);
+  }, 120_000);
 
   // Windows has no pipe in a folder. Git waits on each pipe to the call's time limit, and Rerail's reads before it wait on none.
   it.skipIf(process.platform === "win32").each(["HEAD", "commondir"])("and end at the call's time limit, holding no thread, where the checkout's Git folder holds a pipe as its %s", async name => {
@@ -279,10 +287,10 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     await writeFile(join(work, "top.txt"), "changed\n");
     runGit(work, ["ls-files", "-z", "--modified"]);
 
-    const audit = await gitsStarted(root, async () => await runGitWithoutBlocking(work, AUDIT_DIFF));
+    const audit = await gitsStarted(root, async () => await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED));
 
     expect([audit.started, audit.answer.stdout]).toEqual([2, git(work, ...AUDIT_DIFF)]);
-  }, 60_000);
+  }, 90_000);
 
   it("and read the index of a linked worktree, not its main worktree's, to tell whether it records a submodule", async () => {
     const root = await folder();
@@ -294,11 +302,11 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     git(linked, "commit", "--quiet", "-m", "submodule");
     await writeFile(join(linked, "sub", "inner.txt"), "two\n");
 
-    const answers = [await runGitWithoutBlocking(linked, AUDIT_DIFF), await runGitWithoutBlocking(linked, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(linked, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(linked, SCAN_DIFF, UNTIMED)];
 
     expect(answers.map(answer => answer.stdout)).toEqual([git(linked, ...AUDIT_DIFF), git(linked, ...SCAN_DIFF)]);
     expect(listed(answers[0]!.stdout)).toEqual(["sub"]);
-  }, 60_000);
+  }, 90_000);
 
   it("and add no submodule to a diff of two commits, of a range or of a merge base, which reads no worktree", async () => {
     const root = await folder();
@@ -307,23 +315,23 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     const forms = [["HEAD~1", "HEAD"], ["HEAD~1..HEAD"], ["HEAD~1...HEAD"], ["HEAD^!"], ["--merge-base", "HEAD~1", "HEAD"], ["HEAD~1"]];
     const diffs = forms.map(revisions => ["diff", "--name-only", "-z", ...revisions, "--"]);
 
-    const answers = await Promise.all(diffs.map(async args => await runGitWithoutBlocking(work, args)));
+    const answers = await Promise.all(diffs.map(async args => await runGitWithoutBlocking(work, args, UNTIMED)));
 
     expect(answers.map(answer => answer.stdout)).toEqual(diffs.map(args => git(work, ...args)));
     // Only the diff of one commit against the worktree lists the submodule whose worktree changed.
     expect(answers.map(answer => listed(answer.stdout))).toEqual([...forms.slice(0, -1).map(() => ["top.txt"]), ["sub", "top.txt"]]);
-  }, 60_000);
+  }, 210_000);
 
   it("and add no submodule to a diff whose filter leaves changed entries out, as Git's own adds none", async () => {
     const root = await folder();
     const work = await changedSubmodule(root);
     const diffs = ["--diff-filter=D", "--diff-filter=m"].map(filter => ["diff", "--name-only", "-z", filter, "--"]);
 
-    const answers = await Promise.all(diffs.map(async args => await runGitWithoutBlocking(work, args)));
+    const answers = await Promise.all(diffs.map(async args => await runGitWithoutBlocking(work, args, UNTIMED)));
 
     expect(answers.map(answer => [answer.status, answer.stdout])).toEqual(diffs.map(args => [0, git(work, ...args)]));
     expect(answers.map(answer => answer.stdout)).toEqual(["", ""]);
-  }, 60_000);
+  }, 90_000);
 
   it("and list a submodule whose status prints past what Rerail reads of it, as Git lists it", async () => {
     const root = await folder();
@@ -333,21 +341,21 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     git(work, "commit", "--quiet", "-m", "submodule");
     // About 330 KB of status entries, past the 64 KiB Rerail reads of a submodule's status and the pipe's buffer.
     for (let at = 0; at < 3000; at += 1) writeFileSync(join(work, "sub", `untracked-${String(at).padStart(4, "0")}-${"x".repeat(90)}.txt`), "");
-    await runGitWithoutBlocking(work, SCAN_DIFF);
+    await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED);
     const trace = join(root, "trace");
     await mkdir(trace);
     vi.stubEnv("GIT_TRACE2_EVENT", trace);
 
-    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF);
+    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED);
 
     vi.stubEnv("GIT_TRACE2_EVENT", undefined);
-    const scan = await runGitWithoutBlocking(work, SCAN_DIFF);
+    const scan = await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED);
     expect([audit, scan].map(answer => [answer.status, answer.stdout])).toEqual([[0, git(work, ...AUDIT_DIFF)], [0, git(work, ...SCAN_DIFF)]]);
     expect([audit, scan].map(answer => listed(answer.stdout))).toEqual([["sub"], []]);
     // Rerail ended the submodule's status once it had read past that: no event of its Git says it exited with 0.
     const statuses = readdirSync(trace).map(name => readFileSync(join(trace, name), "utf8")).filter(events => events.includes("\"status\",\"--porcelain=2\""));
     expect([statuses.length, statuses.some(events => /"event":"exit".*"code":0[,}]/u.test(events))]).toEqual([1, false]);
-  }, 60_000);
+  }, 120_000);
 
   // Windows has no folder its owner cannot open, and the superuser opens every folder.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("and leave out a submodule whose status lists nothing and warns past what Rerail reads of its output, as Git leaves it out", async () => {
@@ -361,7 +369,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     } finally {
       for (const path of shut) chmodSync(path, 0o755);
     }
-  }, 60_000);
+  }, 90_000);
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("and fail a diff where a submodule's status warns past the most the guard reads, as a question past its cap fails", async () => {
     const root = await folder();
@@ -406,11 +414,11 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     unlinkSync(join(work, "sub", ".git"));
     await writeFile(join(work, "sub", ".git"), `gitdir: ${join(store, "modules", "sub").replaceAll("\\", "/")}\n`);
 
-    const answers = [await runGitWithoutBlocking(store, AUDIT_DIFF), await runGitWithoutBlocking(store, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(store, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(store, SCAN_DIFF, UNTIMED)];
 
     expect(answers.map(answer => answer.stdout)).toEqual([git(store, ...AUDIT_DIFF), git(store, ...SCAN_DIFF)]);
     expect(listed(answers[0]!.stdout)).toEqual(["sub"]);
-  }, 60_000);
+  }, 90_000);
 
   it("and read the index the environment names, as a Git hook's environment names one, to tell whether it records a submodule", async () => {
     const root = await folder();
@@ -422,11 +430,11 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     git(work, "submodule", "add", "--quiet", source, "sub");
     await writeFile(join(work, "sub", "inner.txt"), "two\n");
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
 
     expect(answers.map(answer => answer.stdout)).toEqual([git(work, ...AUDIT_DIFF), git(work, ...SCAN_DIFF)]);
     expect(answers.map(answer => listed(answer.stdout))).toEqual([["sub"], [".gitmodules", "sub"]]);
-  }, 60_000);
+  }, 90_000);
 
   it("and ask a clean checked-out submodule whose index records no submodule only its config and its status", async () => {
     const root = await folder();
@@ -440,7 +448,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     await mkdir(trace);
     vi.stubEnv("GIT_TRACE2_EVENT", trace);
 
-    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF);
+    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED);
 
     vi.stubEnv("GIT_TRACE2_EVENT", undefined);
     // The checkout's diff, its index's submodules, its top folder and its config listing (the audit's diff names
@@ -448,7 +456,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     // starts it: Rerail reads its config and its index in process, and lists neither.
     expect(readdirSync(trace)).toHaveLength(5);
     expect(audit.stdout).toBe(git(work, ...AUDIT_DIFF));
-  }, 60_000);
+  }, 90_000);
 
   it("and ask the submodules inside a submodule whose split index keeps them in its shared file", async () => {
     const root = await folder();
@@ -464,11 +472,11 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     git(join(work, "sub"), "update-index", "--split-index");
     await writeFile(join(work, "sub", "leaf", "leaf.txt"), "changed\n");
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
 
     expect(answers.map(answer => listed(answer.stdout))).toEqual([["sub"], ["sub"]]);
     expect(answers.map(answer => answer.stdout)).toEqual([git(work, ...AUDIT_DIFF), git(work, ...SCAN_DIFF)]);
-  }, 60_000);
+  }, 90_000);
 
   it("and start one Git for a call that reads no worktree file, and fail one that prints past its limit as Git's start does", async () => {
     const root = await folder();
@@ -517,13 +525,13 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     const { work, gitfile } = await submoduleGitfile(root);
     made(gitfile);
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
     const gits = [gitStderr(work, AUDIT_DIFF), gitStderr(work, SCAN_DIFF)];
 
     expect(answers.map(answer => answer.stderr)).toEqual([`fatal: ${said}\n`, `fatal: ${said}\n`]);
     expect(gits.map(stderr => [`fatal: ${said}\n`, `fatal: ${later}\n`].includes(stderr ?? ""))).toEqual([true, true]);
     expect(answers.map(answer => [answer.status === 0, answer.stdout])).toEqual([[false, ""], [false, ""]]);
-  }, 60_000);
+  }, 90_000);
 
   it.skipIf(process.platform === "win32")("and take a submodule whose `.git` is a pipe for one not checked out, as Git's own diff takes it", async () => {
     const root = await folder();
@@ -535,10 +543,10 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     execFileSync("mkfifo", [join(work, "sub", ".git")]);
     await writeFile(join(work, "top.txt"), "changed\n");
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
 
     expect(answers.map(answer => [answer.status, answer.stdout])).toEqual([[0, git(work, ...AUDIT_DIFF)], [0, git(work, ...SCAN_DIFF)]]);
-  }, 60_000);
+  }, 90_000);
 
   it("and read a submodule's `.git` file of 100 KiB as Git reads it", async () => {
     const root = await folder();
@@ -547,11 +555,11 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     await writeFile(gitfile, named.padEnd(100 * 1024, "\n"));
     await writeFile(join(work, "sub", "inner.txt"), "two\n");
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
 
     expect(answers.map(answer => [answer.status === 0, answer.stdout])).toEqual([gitAnswer(work, AUDIT_DIFF), gitAnswer(work, SCAN_DIFF)]);
     expect(answers.map(answer => answer.status === 0)).toEqual([true, true]);
-  }, 60_000);
+  }, 90_000);
 
   // Each row: what the `.git` file is, its text from the line that named the Git folder, and Git's message.
   it.each<[string, (named: string) => string, string]>([
@@ -563,12 +571,12 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     const { work, gitfile, named } = await submoduleGitfile(root);
     await writeFile(gitfile, text(named));
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
     const gits = [gitStderr(work, AUDIT_DIFF), gitStderr(work, SCAN_DIFF)];
 
     expect([...gits, ...answers.map(answer => answer.stderr)]).toEqual(Array.from({ length: 4 }, () => `fatal: ${said}\n`));
     expect(answers.map(answer => [answer.status === 0, answer.stdout])).toEqual([[false, ""], [false, ""]]);
-  }, 60_000);
+  }, 90_000);
 
   // Git's diff opens a submodule's `.git` to find its commit before it asks the submodule, so Rerail's own diff fails
   // there first, with Git's message.
@@ -579,7 +587,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     const denied = unopenable(gitfile);
     try {
       if (!denied.held) context.skip();
-      const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+      const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
       const gits = [gitStderr(work, AUDIT_DIFF), gitStderr(work, SCAN_DIFF)];
 
       expect(answers.map(answer => answer.status === 0 ? undefined : answer.stderr)).toEqual(gits);
@@ -587,7 +595,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     } finally {
       denied.giveBack();
     }
-  }, 60_000);
+  }, 90_000);
 
   // A scan from a folder: before 2.56, Git's diff against a commit reads the rules of, and looks into, the submodule
   // outside that folder too, and prints none of it; from 2.56 it skips it, and the audit's diff, of the worktree with the
@@ -613,12 +621,12 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     made(work);
     const dir = join(work, "dir");
 
-    const answers = [await runGitWithoutBlocking(dir, AUDIT_DIFF), await runGitWithoutBlocking(dir, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(dir, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(dir, SCAN_DIFF, UNTIMED)];
     const gits = [gitAnswer(dir, AUDIT_DIFF), gitAnswer(dir, SCAN_DIFF)];
 
     expect(answers.map(answer => [answer.status === 0, answer.stdout])).toEqual(gits);
     expect(gits.map(([ok]) => ok)).toEqual([true, !(failsBefore256 && looksOutsideFolder(git(work, "version")))]);
-  }, 60_000);
+  }, 90_000);
 
   // A known difference: Rerail decides on no marked submodule outside the folder, so it answers where a Git before 2.56
   // reads the rules of one whose commit changed and fails. A change that closes it turns this case.
@@ -636,7 +644,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     writeFileSync(join(work, ".gitmodules"), "[submodule\n");
     const dir = join(work, "dir");
 
-    const answer = await runGitWithoutBlocking(dir, SCAN_DIFF);
+    const answer = await runGitWithoutBlocking(dir, SCAN_DIFF, UNTIMED);
 
     expect([answer.status === 0, answer.stdout]).toEqual([true, ""]);
     expect(gitAnswer(dir, SCAN_DIFF)).toEqual([!looksOutsideFolder(git(work, "version")), ""]);
@@ -644,7 +652,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
 
   // Git's diff looks into no submodule marked assume-unchanged or skip-worktree, so it opens no `.git` of one.
   it.for(["assume-unchanged", "skip-worktree"].flatMap(mark => MARKED_STATES.map(([what, made]) => [mark, what, made] as const)))(
-    "and answer as Git's own diff for a submodule marked %s %s", { timeout: 60_000 }, async ([mark, _what, made], context) => {
+    "and answer as Git's own diff for a submodule marked %s %s", { timeout: 90_000 }, async ([mark, _what, made], context) => {
       const root = await folder();
       const { work, gitfile, named } = await submoduleGitfile(root);
       await writeFile(gitfile, `${named}\n`);
@@ -653,7 +661,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
       try {
         if (!state.held) context.skip();
         git(work, "update-index", `--${mark}`, "sub");
-        const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+        const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
 
         expect(answers.map(answer => [answer.status, answer.stdout])).toEqual([[0, git(work, ...AUDIT_DIFF)], [0, git(work, ...SCAN_DIFF)]]);
       } finally {
@@ -679,7 +687,7 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     git(work, "add", "sub");
     await writeFile(join(sub, "leaf", "a.txt"), "changed\n");
 
-    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF);
+    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED);
 
     expect([audit.status, audit.stdout]).toEqual([0, git(work, ...AUDIT_DIFF)]);
   }, 60_000);
@@ -755,11 +763,11 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     git(work, "commit", "--quiet", "-m", "submodule");
     git(join(work, "sub", "leaf"), "commit", "--quiet", "--allow-empty", "-m", "moved");
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
 
     expect(answers.map(answer => answer.stdout)).toEqual([git(work, ...AUDIT_DIFF), git(work, ...SCAN_DIFF)]);
     expect(answers.map(answer => listed(answer.stdout))).toEqual([["sub"], ["sub"]]);
-  }, 60_000);
+  }, 90_000);
 
   it("in a checked-out submodule or one inside it, and list them as Git does", async () => {
     const root = await folder();
@@ -776,11 +784,11 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     git(join(work, "sub", "leaf"), "config", "filter.inner.clean", recording(marker));
     await writeFile(join(work, "sub", "leaf", "leaf.txt"), "two\n");
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
 
     expect(runs(marker)).toBe(0);
     expect(answers.map(answer => [answer.status, listed(answer.stdout)])).toEqual([[0, ["sub"]], [0, ["sub"]]]);
-  }, 60_000);
+  }, 90_000);
 
   it("in a Git folder a writer of the worktree alone placed for a registered submodule that was not checked out", async () => {
     const root = await folder();
@@ -788,14 +796,14 @@ describe("Rerail's diffs start no program a submodule's config names", () => {
     const { work, gitfile } = await placedSubmodule(root, marker);
     await writeFile(gitfile, "gitdir: ../placed\n");
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
     const rerailRuns = runs(marker);
 
     expect(rerailRuns).toBe(0);
     // Git's own diff, which runs the placed folder's driver, lists the submodule all the same.
     expect(answers.map(answer => listed(answer.stdout))).toEqual([listed(git(work, ...AUDIT_DIFF)), listed(git(work, ...SCAN_DIFF))]);
     expect(answers.map(answer => listed(answer.stdout))).toEqual([["sub"], ["sub"]]);
-  }, 60_000);
+  }, 90_000);
 
   it("while that writer makes the Git folder appear and vanish as Rerail reads", async () => {
     const root = await folder();
@@ -848,7 +856,7 @@ async function afterSubmoduleListing(root: string, work: string, command: string
   vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH ?? ""}`);
   vi.resetModules();
   const fresh = await import("../../../src/engine/git.js");
-  return await fresh.runGitWithoutBlocking(work, AUDIT_DIFF);
+  return await fresh.runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED);
 }
 
 /**
@@ -1045,21 +1053,24 @@ describe("Rerail's diffs list the submodules Git's own diff lists", () => {
     const work = inEachState(root);
     await configure(work, root);
 
-    const rerail = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF), await runGitWithoutBlocking(join(work, "deep"), AUDIT_DIFF)];
+    const rerail = [
+      await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED),
+      await runGitWithoutBlocking(join(work, "deep"), AUDIT_DIFF, UNTIMED),
+    ];
     const own = [git(work, ...AUDIT_DIFF), git(work, ...SCAN_DIFF), git(join(work, "deep"), ...AUDIT_DIFF)];
 
     expect(rerail.map(answer => answer.status)).toEqual([0, 0, 0]);
     expect(rerail.map(answer => answer.stdout)).toEqual(own);
-  }, 120_000);
+  }, 150_000);
 
   it("in the defaults, which list a submodule with untracked files for the audit, and not for the scan", async () => {
     const root = await folder();
     const work = inEachState(root);
 
-    expect(listed((await runGitWithoutBlocking(work, AUDIT_DIFF)).stdout)).toEqual([
+    expect(listed((await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED)).stdout)).toEqual([
       "deep/moved", "deleted", "modified", "moved", "nested-modified", "nested-untracked", "staged", "untracked",
     ]);
-    expect(listed((await runGitWithoutBlocking(work, SCAN_DIFF)).stdout)).toEqual(["deep/moved", "deleted", "modified", "moved", "nested-modified", "staged"]);
+    expect(listed((await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)).stdout)).toEqual(["deep/moved", "deleted", "modified", "moved", "nested-modified", "staged"]);
   }, 120_000);
 });
 
@@ -1098,9 +1109,9 @@ function own(cwd: string, args: readonly string[]): [boolean, string] {
   }
 }
 
-/** Whether Rerail's call `args` in `cwd` answered, and its stdout. */
+/** Whether Rerail's call `args` in `cwd`, under {@link UNTIMED}, answered, and its stdout. */
 async function rerail(cwd: string, args: readonly string[]): Promise<[boolean, string]> {
-  const answer = await runGitWithoutBlocking(cwd, args);
+  const answer = await runGitWithoutBlocking(cwd, args, UNTIMED);
   return [answer.status === 0 && answer.error === undefined, answer.stdout];
 }
 
@@ -1184,7 +1195,7 @@ describe("Rerail's diffs answer as Git's own for each Git folder a submodule's `
     const work = await made(await changedSubmodule(root), root);
 
     expect([await rerail(work, AUDIT_DIFF), await rerail(work, SCAN_DIFF)]).toEqual([own(work, AUDIT_DIFF), own(work, SCAN_DIFF)]);
-  }, 60_000);
+  }, 90_000);
 
   it.each(NO_ENTRY)("one whose config file %s, which defines no driver, and list it when it changed, as Git does", async (_name, made) => {
     const root = await folder();
@@ -1197,7 +1208,7 @@ describe("Rerail's diffs answer as Git's own for each Git folder a submodule's `
     expect(changed).toEqual([[true, "sub\0top.txt\0"], [true, "sub\0top.txt\0"]]);
     expect(clean).toEqual([own(work, AUDIT_DIFF), own(work, SCAN_DIFF)]);
     expect(clean).toEqual([[true, "top.txt\0"], [true, "top.txt\0"]]);
-  }, 60_000);
+  }, 150_000);
 
   it.skipIf(process.platform === "win32")("one whose HEAD is a symbolic link into refs/, as Git once wrote it, to a branch not made yet", async () => {
     const root = await folder();
@@ -1210,7 +1221,7 @@ describe("Rerail's diffs answer as Git's own for each Git folder a submodule's `
 
     expect(answers).toEqual([own(work, AUDIT_DIFF), own(work, SCAN_DIFF)]);
     expect(answers.map(([answered]) => answered)).toEqual([true, true]);
-  }, 60_000);
+  }, 90_000);
 
   it("one whose config file sets a driver for the changed file, its header split from its key by blank lines", async () => {
     const root = await folder();
@@ -1227,7 +1238,7 @@ describe("Rerail's diffs answer as Git's own for each Git folder a submodule's `
 
     expect(runs(marker)).toBe(0);
     expect(answers).toEqual([[true, "sub\0"], [true, "sub\0"]]);
-  }, 60_000);
+  }, 90_000);
 
   it("one in a linked worktree of the submodule's own repository, whose repository's config is empty and whose Git folder holds a `config` Git does not read", async () => {
     const root = await folder();
@@ -1244,7 +1255,7 @@ describe("Rerail's diffs answer as Git's own for each Git folder a submodule's `
 
     expect(answers).toEqual([own(work, AUDIT_DIFF), own(work, SCAN_DIFF)]);
     expect(answers).toEqual([[true, "top.txt\0"], [true, "top.txt\0"]]);
-  }, 60_000);
+  }, 90_000);
 
   it.skipIf(process.platform === "win32")("one whose HEAD is a symbolic link outside refs/, which Git does not take, and start no Git in it", async () => {
     const root = await folder();
@@ -1265,7 +1276,7 @@ describe("Rerail's diffs answer as Git's own for each Git folder a submodule's `
       .filter(event => event.event === "start" && event.argv?.some(arg => arg.endsWith(`${sep}sub`) || arg.endsWith("/sub")) === true);
     expect(answers).toEqual([own(work, AUDIT_DIFF), own(work, SCAN_DIFF)]);
     expect([answers.map(([answered]) => answered), inSub]).toEqual([[false, false], []]);
-  }, 60_000);
+  }, 90_000);
 
   it("one holding a submodule whose ignore rule Git refuses, which fails Git's own diff", async () => {
     const root = await folder();
@@ -1283,7 +1294,7 @@ describe("Rerail's diffs answer as Git's own for each Git folder a submodule's `
 
     expect(answers).toEqual([own(work, AUDIT_DIFF), own(work, SCAN_DIFF)]);
     expect(answers.map(([answered]) => answered)).toEqual([false, false]);
-  }, 60_000);
+  }, 90_000);
 
   it("one of a submodule inside a submodule, whose config file is empty", async () => {
     const root = await folder();
@@ -1302,7 +1313,7 @@ describe("Rerail's diffs answer as Git's own for each Git folder a submodule's `
 
     expect(answers).toEqual([own(work, AUDIT_DIFF), own(work, SCAN_DIFF)]);
     expect(answers).toEqual([[true, "sub\0"], [true, "sub\0"]]);
-  }, 60_000);
+  }, 90_000);
 
   it("one holding a submodule of its own, whose config file is gone, and leave it out when nothing in it changed", async () => {
     const root = await folder();
@@ -1321,7 +1332,7 @@ describe("Rerail's diffs answer as Git's own for each Git folder a submodule's `
 
     expect(answers).toEqual([own(work, AUDIT_DIFF), own(work, SCAN_DIFF)]);
     expect(answers).toEqual([[true, ""], [true, ""]]);
-  }, 60_000);
+  }, 90_000);
 });
 
 /**
@@ -1365,7 +1376,7 @@ describe("Rerail's diffs read the index Git's own diff reads", () => {
     const answers = [await rerail(cwd, AUDIT_DIFF), await rerail(cwd, SCAN_DIFF)];
 
     expect(answers).toEqual([own(cwd, AUDIT_DIFF), own(cwd, SCAN_DIFF)]);
-  }, 60_000);
+  }, 90_000);
 });
 
 /** What a call made in a Rerail loaded afresh started: each Git's file, arguments and time limit, and the call's result. */
