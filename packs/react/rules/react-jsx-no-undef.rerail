@@ -24,11 +24,16 @@
 undefined_tag(n, x) :- react_open(_, o), field(o, "name", t), tag_root(t, n), text(n, x), x != "this",
     !declared_at(n, x),
     (kind(t, "member_expression") ; !dom_open(o)).
-// tag_root(t, n): the name to look up: the tag itself, or the leftmost identifier of <A.B.C>.
+// tag_root(t, n): the name to look up: the tag itself, or the leftmost identifier of <A.B.C>. Only the names in tags
+// (tag_part), so a file without JSX looks nothing up.
 .decl tag_root(t: node, n: node)
-tag_root(t, t) :- kind(t, "identifier").
-tag_root(t, n) :- kind(t, "member_expression"), field(t, "object", o), (kind(o, "identifier"), n = o ;
+tag_root(t, t) :- tag_part(t), kind(t, "identifier").
+tag_root(t, n) :- tag_part(t), kind(t, "member_expression"), field(t, "object", o), (kind(o, "identifier"), n = o ;
     kind(o, "member_expression"), tag_root(o, n)).
+// tag_part(t): a JSX tag's name, or an object inside it: <A.B.C> gives A.B.C and A.B.
+.decl tag_part(t: node)
+tag_part(t) :- jsx_open(_, o), field(o, "name", t).
+tag_part(o) :- tag_part(t), kind(t, "member_expression"), field(t, "object", o).
 // declared_at(n, x): some scope around n declares x (names.rerail's decl_site: variables, functions, classes,
 // parameters, imports, catch and loop bindings, a function or class expression's own name; types and interfaces
 // too, since ESLint's scope manager for TypeScript knows them), or the first scopes do (first_var). JSX tag names
@@ -83,13 +88,16 @@ own_block(b) :- field(s, "body", b), kind(s, k), (function_kind(k) ; k = "class_
     k = "module").
 .decl named_fx(f: node, x: symbol)
 named_fx(f, x) :- kind(f, k), (k = "function_expression" ; k = "generator_function"), field(f, "name", n), text(n, x).
-// first_scope(d, s): the module's first child scope; first_child(s, c): the first scope directly inside s.
+// first_scope(d, s): the module's first child scope; first_child(s, c): the first scope directly inside s. Only in a
+// file with a JSX tag (tag_doc): first_var is read for a tag's name, in the tag's file.
+.decl tag_doc(d: number)
+tag_doc(d) :- tag_part(t), docof(t, d).
 .decl top_scope(d: number, s: node)
-top_scope(d, s) :- escope(s), !scope_up(s, _), docof(s, d).
+top_scope(d, s) :- tag_doc(d), escope(s), docof(s, d), !scope_up(s, _).
 .decl scope_up(c: node, s: node)  // s is the scope c is directly in
-scope_up(c, s) :- escope(c), nearest(c, s, escope).
+scope_up(c, s) :- escope(c), docof(c, d), tag_doc(d), nearest(c, s, escope).
 .decl first_scope(d: number, s: node)
-first_scope(d, s) :- doc(d, _, _), a = min b : { top_scope(d, t), node(d, t, _, b, _) }, top_scope(d, s),
+first_scope(d, s) :- tag_doc(d), a = min b : { top_scope(d, t), node(d, t, _, b, _) }, top_scope(d, s),
     node(d, s, _, a, _).
 .decl first_child(s: node, c: node)
 first_child(s, c) :- first_scope(_, s), a = min b : { scope_up(t, s), node(_, t, _, b, _) }, scope_up(c, s),

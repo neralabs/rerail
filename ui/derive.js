@@ -46,13 +46,15 @@ export const UNKNOWN_PACK_ORIGIN = "From a rule pack";
 
 /**
  * The files of the worktree at `checkoutPath` in its `.rerail/rules` that were left out (`GET /api/rule-packs?checkout=`
- * `skipped`), each by its name in the folder (the folder's own name when the whole folder was), with why.
+ * `skipped`), each by its name in the folder (the folder's own name when the whole folder was), with why. A file left
+ * out only while Rerail reads it (`beingRead`) is not: nothing is wrong with it, and it loads once read.
  */
 export function worktreeLeftOut(skipped, checkoutPath) {
   if (checkoutPath === undefined || checkoutPath === null) return [];
   const slashed = path => path.replaceAll("\\", "/");
   const folder = `${slashed(checkoutPath).replace(/\/$/u, "")}/.rerail/rules`;
-  return skipped.flatMap(({ path, reason }) => {
+  return skipped.flatMap(({ path, reason, beingRead }) => {
+    if (beingRead === true) return [];
     const at = slashed(path);
     if (at === folder) return [{ file: ".rerail/rules", reason }];
     return at.startsWith(`${folder}/`) ? [{ file: at.slice(folder.length + 1), reason }] : [];
