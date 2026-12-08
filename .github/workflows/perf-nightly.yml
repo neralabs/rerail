@@ -23,7 +23,9 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: The branch, tag or commit to measure. Only main's records join the history; another ref's are compared with main's.
+        description: >-
+          The branch, tag or commit to measure; it must include benchmark/perf/ (no release up to v0.2.4 does: measure
+          one of those as the baseline instead). Only main's records join the history; another ref's are compared with main's.
         default: main
       baseline:
         description: The packs suite's baseline (release:<version>, a ref); empty for npm's latest release.
@@ -39,7 +41,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # On a hosted runner: starts the performance runner.
+  # On a hosted runner: refuses a ref the harness can't measure, then starts the performance runner.
   wake:
     name: Wake the runner
     if: github.repository == 'neralabs/rerail'
@@ -49,6 +51,20 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # The measure job runs the slices from the checked-out ref, so a ref from before them (every release up to
+      # v0.2.4) would fail there with nothing recorded: refuse it before the runner wakes.
+      - name: Check the ref carries the harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref || github.ref }}
+        run: |
+          for file in benchmark/perf/engine.ts benchmark/perf/worktrees.ts; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=$REF" --silent 2> /dev/null || {
+              echo "::error::$REF has no $file: it predates the performance harness. Measure main or a ref that includes it; to measure an older release, run main with baseline=release:<version>."
+              exit 1
+            }
+          done
+
       - name: Assume the performance role
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:

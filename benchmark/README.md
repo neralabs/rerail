@@ -137,6 +137,10 @@ release by default. Then a hosted job compares the records with the history (the
 the run measured main against the default baseline, and opens or comments on an issue labelled `performance` for each
 confirmed regression. It is report-only.
 
+The slices run from the measured ref's own checkout, so the ref must include `benchmark/perf/`: no release up to v0.2.4
+does. The `wake` job refuses such a ref before the runner starts. An older release is measured as the packs suite's
+baseline instead: run main with `baseline=release:<version>`.
+
 The infrastructure is the CloudFormation stack `rerail-perf` in us-east-2 (`scripts/perf/perf-runner.yml`):
 
 - **The runner**: an EC2 `c8a.4xlarge` (16 cores, one vCPU per core, so pinned runs have no busy sibling thread) with
