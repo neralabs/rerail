@@ -465,11 +465,11 @@ describe("Rerail API over HTTP", () => {
       written = true;
     };
     const statement = Object.getPrototypeOf(database.$client.prepare("SELECT 1")) as Database.Statement;
-    // Commit after a SQLite data read, regardless of which store method issued it. Skip cache and schema metadata.
+    // Commit after the read transaction has taken its snapshot, regardless of which store method issued it.
     function afterRead<T>(read: (...args: unknown[]) => T) {
       return function (this: Database.Statement, ...args: unknown[]): T {
         const result = read.apply(this, args);
-        if (this.database.readonly && !/^\s*pragma\b/iu.test(this.source)) feedback();
+        if (this.database.readonly && this.database.inTransaction) feedback();
         return result;
       };
     }
