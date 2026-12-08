@@ -1,0 +1,1 @@
+`rerail` on its own now says to run `rerail setup` inside one of your repositories, and that `rerail help` lists every command, instead of printing the whole usage. `rerail packs recommend` run in your home folder, or given `--repo ~`, now refuses and reads nothing, instead of suggesting packs for other tools' caches there.

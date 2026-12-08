@@ -519,7 +519,8 @@ Whoever merges the Release pull request checks the same of the release as a whol
 
 If a coding agent builds your pull request, check it against the
 [pull request rubric](docs/pull-request-rubric/README.md) before you ask for review: it adds what the maintainers'
-reviews of agent-built pull requests asked for most often. It is a draft under the maintainers' review, and where it
+reviews of agent-built pull requests asked for most often, including a description of at most 800 words that tells
+what happened to a person and shows it before and after. It is a draft under the maintainers' review, and where it
 and this guide differ, this guide stands.
 
 ### Keeping private context out
@@ -560,6 +561,11 @@ Leave out secrets and code you cannot share; a smaller reproduction is better th
 
 Open an issue with the problem you have, the solution you would like, the alternatives you considered, and your
 context: the coding agent, the language and the kind of repository.
+
+A coding agent that files an issue with `gh issue create` skips the forms, so it writes the same parts itself: for a
+bug, what the person did, what happened and what they expected; for a feature, what they were trying to do and what
+got in the way. In either case it adds what that costs them and how often, in plain words someone who does not read
+code can follow. Code, logs and the agent's own diagnosis go below that, in a folded `<details>` section.
 
 ## Large changes
 
