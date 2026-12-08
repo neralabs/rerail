@@ -1,1 +1,0 @@
-In the dashboard, a violation found in a change with edits from more than one session now counts in each of those sessions, marked Shared, with buttons that open each one. Each violation shows the checkout or worktree it was found in, and cards that never reached the agent read Rerail found.

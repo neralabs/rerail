@@ -1,1 +1,0 @@
-`rerail scrub` redacts secrets under any key in stored audit findings, session ledgers, watermarks, held steers and nearby hook files, including renamed or added keys. It keeps paths and ids readers use, conversation rules and the Cursor transcript mark's last reply. Removing a repeated field inside a stored finding's span can change its history key.

@@ -6,8 +6,6 @@
  */
 export { bindSteerReceipt, type HookInput, type HookOptions, type HookOutput, hookRerailStarted, serveHook } from "./hook-host.js";
 export { olderNodeStep, pendingPath, withPendingFileLock, withSessionLock } from "./hook-adapter.js";
-export { launcherRecordedNode } from "./launcher-node.js";
-export { HOOK_FAILURES_FILE, hookFailureLines } from "./hook-failures.js";
 export { offHereLine } from "./off-here-line.js";
 export { offHereNote } from "./off-here.js";
 export { createNativeSession, NativeSessionClient } from "./native-session-client.js";

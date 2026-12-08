@@ -1,6 +1,6 @@
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { LAUNCHER_DIR } from "../engine/storage/rerail-home.js";
+import { LAUNCHER_DIR } from "../storage/rerail-home.js";
 
 /** The line of `<home>/bin/rerail` naming the node set-up recorded (`shLauncher`): `NODE='<path>'`, each `'` as `'\''`. */
 const SH_NODE = /^NODE='(.*)'$/mu;

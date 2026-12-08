@@ -421,16 +421,16 @@ An agent that can't be re-registered is named with the reason, the rest are refr
 
 ```sh
 rerail daemon start            # background daemon on the port it last ran on, else http://127.0.0.1:4737/ (a free port when those are held), opens nothing
-rerail daemon start --open     # same, then opens the browser view, unless BROWSER=none or output is not a terminal
+rerail daemon start --open     # same, then opens the browser view, unless BROWSER=none
 rerail daemon start --host 0.0.0.0 --allow-remote --public-host rerail.example --tls-cert cert.pem --tls-key key.pem   # bind off loopback over https (see below)
 rerail daemon start --workspace-root <dir>   # serve, and look for Git, as if started in <dir> rather than the current folder; a coding agent's session that starts the daemon passes its own folder this way
 rerail start                   # start Rerail in this checkout and the checkouts inside it (--repository: every checkout); in a repository that is not set up, first runs set-up's questions there
 rerail stop [<host> [<session-id>]]   # stop Rerail in this checkout and the checkouts inside it (--repository: every checkout); the shared daemon keeps running for other checkouts and coding agents, and the reply names rerail daemon stop. A coding agent's host sets the reply's command sigil, and its session (rerail stop codex: CODEX_THREAD_ID) makes the reply name the rules that steered it. In a Git checkout Rerail was never started in, it records the checkout as stopped, so the session-start note saying Rerail is off there goes quiet, and says Rerail stays off and how to start it; outside Git and in your home folder there is nothing to stop and nothing is recorded
-rerail state                   # prints started, stopped, or not-set-up for this checkout; --set-up prints set-up or not-set-up; --never-started prints never-started where nobody ever started, stopped or set up Rerail in this Git checkout (the session-start note's check), else not-never-started, also where the database cannot be read
+rerail state                   # prints started, stopped, or not-set-up for this checkout; --set-up prints set-up or not-set-up; --never-started prints never-started where nobody ever started, stopped or set up Rerail in this Git checkout (the session-start note's check), else not-never-started, also where Git or the database cannot be read; both flags at once is a usage error
 rerail status                  # whether Rerail is on here (or that a coding agent's session recorded this checkout by its remote alone, so no rule runs until you run rerail start here in a terminal of your own), then the daemon, its engine and its model (Model: ok, or the problem and file, e.g. checksum mismatch (model.safetensors)), and the port it tried first when another process held it; while Rerail is on in a repo, the connected coding agents Rerail has recorded no session of yet, each with the step that makes it run Rerail (it reads Rerail's own records, not the agents' settings); exit 3 when the daemon is not running, 4 when it does not answer, 5 when its engine or model is not ok
 rerail manage [--print]        # prints the dashboard's Overview URL and opens it; --print only prints, and so does BROWSER=none; piped, it prints the plain URL and the daemon opens the page
 rerail session [<host> <session-id>] [--open]   # this session's status line and page URL; --open opens it, unless BROWSER=none
-rerail daemon stop             # shut the daemon down for every checkout and coding agent; a graceful stop (SIGTERM, or on Windows a request over its API), which goes on running the events the daemon took in, answers each one that ends, and cuts off a coding agent's request that stops arriving partway once it has sent nothing for a second or two; forced termination after 10 s, and an error if the process outlives that by 5 s. A coding agent's session in a checkout where Rerail is started starts it again with its next event, unless RERAIL_AUTOSTART=0
+rerail daemon stop             # shut the daemon down for every checkout and coding agent; a graceful stop (SIGTERM, or on Windows a request over its API), which goes on running the events the daemon took in, answers each one that ends, and cuts off a coding agent's request that stops arriving partway once it has sent nothing for a second or two; forced termination after 10 s, and an error if the process outlives that by 5 s. Run in your own terminal, it records your PATH for the daemon a session starts next, as rerail daemon start does. The sessions the daemon held end their records; one still running in a checkout where Rerail is started opens again at its next hook, which leaves its event for the daemon it starts (that daemon checks it as it starts), unless RERAIL_AUTOSTART=0; the stop says so
 ```
 
 <details>
@@ -498,7 +498,7 @@ Every operation is both an HTTP route under `/api` and an MCP tool of the same n
 | --- | --- | --- |
 | `repositories_list` | `GET /api/repositories` | Known repositories: key, name, aliases, set up, started, checkout count. A repository whose stored aliases are not a JSON array (a damaged file or a hand edit) lists with none, and one whose array holds an item that is not a string lists without that item; `daemon.log` names it once. |
 | `repository_context_get` | `GET /api/repository?repository=&checkout=` | A repository's clones and checkouts (own and effective state), and the caller's checkout and folder. |
-| `repository_rules_get` | `GET /api/repository/rules?repository=&checkout=` | Rules per attachment folder with on, mode, suppressions, config, what decided each, `addedAt`, and `updatedAt` and `copiedFromRuleId` for your rules; unresolvable ones marked unavailable. |
+| `repository_rules_get` | `GET /api/repository/rules?repository=&checkout=` | Rules per attachment folder with on, mode, suppressions, config, what decided each, `addedAt`, and `updatedAt` and `copiedFromRuleId` for your rules; unresolvable ones marked unavailable (`missing`, `conflicts-with-library`, or `being-read`: your `.rerail` rule while Rerail reads its file, which runs once read). |
 | `repository_settings_set` | `PUT /api/repository/settings` | On/off, mode, `suppressions` per repository or checkout (`owner`) and folder; By Rerail code rule `config` (whole repository). Null clears; an omitted value is kept. Stored options that are no JSON object (a damaged file or a hand edit) stay as stored until a change names `config`, and the answer gives them as `config: null`; the rule's `configError` in `repository_rules_get` says why. |
 | `repository_follow_gitignore_set` | `PUT /api/repository/follow-gitignore` | Follow `.gitignore` (default on): ignored files aren't audited (shell writes, direct edits, repository audits); tracked files are. A tool edit it leaves unchecked, and a change that makes Git's ignore rules ignore more, are recorded on the session (`sessions_get` `gaps`; [what is and isn't](in-session-surfaces.md#files-git-ignores)). New sessions only; summary field `followGitignore`. Agents may only turn it on, before set-up. |
 | `repository_attachments_set` | `PUT /api/repository/attachments` | Add or remove packs, By Rerail rules and library rules per folder, with optional settings. The first addition (or `configure: true`) sets the repository up. |
@@ -508,12 +508,12 @@ Every operation is both an HTTP route under `/api` and an MCP tool of the same n
 | `repository_reset` | `POST /api/repository/reset` | Clear history like `rerail reset`. Ended sessions go; running ones keep recording; rules and settings stay. People only. |
 | `checkouts_accept` | `POST /api/checkouts/accept` | `{ checkout }`: accept a recorded checkout into the repository it is recorded under, as `rerail start` there in a terminal outside a coding agent's session does. A checkout a coding agent's session recorded into a repository Rerail already knew, by its remote alone or by a clone id no accepted checkout's Git lists it under, runs none of that repository's rules and places no coding agent there until it is accepted ([what a coding agent may change](#targets-and-what-a-coding-agent-may-change)). People only; `409 checkout-not-accepted` when the folder now holds another clone than the one recorded there. |
 | `rules_activity` | `GET /api/rules/activity?since=&repository=` | Per rule since a time: `violations`, the rule broken at one place in one checkout, once however many audits or sessions found it ([decision 0793](final-shape/decisions/0793-what-one-violation-is.md)), so the length of the rule's `violations_list` less its unattributed rows (`loggedViolations`, those every audit recorded on Log; `deliveredViolations`, those a steer reached the agent for, and `declinedDeliveredViolations`, the declined ones among them), sessions, last sighting, `audits`, `rerails` (steers delivered); `unattributedViolations`, the violations of changes no agent claimed that no agent's audit in range found too, counted apart from every other figure, each once as `violations` counts them; removed rules with violations as `removed: true`. `sessions: { started, withViolations, steers }`, `steers` the steers that reached a coding agent, as the sessions' status lines count them. A steer whose stored record is no JSON (a damaged file or a hand edit) is not counted, and `daemon.log` names its session and event once; one whose `ruleIds` is no list counts for no rule. |
-| `rule_packs_list` | `GET /api/rule-packs?checkout=` | Packs with npm package, publisher (`rerail`, or a third party's scope or package name) and rules (kind, title, group, mode, on/off, examples, and `dimensions` where the pack gives them: [rule dimensions](rule-dimensions.md)). With a checkout (MCP: the caller's), also its `.rerail/rules` as pack and publisher `worktree`, skipped files in `skipped`. Read-only. |
+| `rule_packs_list` | `GET /api/rule-packs?checkout=` | Packs with npm package, publisher (`rerail`, or a third party's scope or package name) and rules (kind, title, group, mode, on/off, examples, and `dimensions` where the pack gives them: [rule dimensions](rule-dimensions.md)). With a checkout (MCP: the caller's), also its `.rerail/rules` as pack and publisher `worktree`, skipped files in `skipped`. A pack or file skipped only while the daemon reads a `.rerail` rule file of it has `beingRead: true`: nothing is wrong with it, and it loads once read. Read-only. |
 | `rule_packs_recommend` | `GET /api/rule-packs/recommendations?repository=&checkout=` | Packs fitting a checkout: rule count, reason, folder. Local; changes nothing. |
 | `rule_packs_published` | `GET /api/rule-packs/published?repository=&checkout=` | The packs `rerail packs recommend` offers, installed or not: version, rule count, installed version, and reason and folder where it fits the checkout. A person's read asks npm when no list is held or it is a day old; an agent's gets what is held. Installs nothing. |
 | `coding_agents_list` | `GET /api/coding-agents` | Per coding agent: `found`, `connected`, `problem`, and whether its tools can read Rerail's data (`rerailData`: `access` is `kept-out`, `file-tools` or `open`, with `why`, and `fix`: what a person can do to keep the rest of its tools out, or null). Dry run; shown in Settings and `rerail status`. |
 | `rerail_rules_list` | `GET /api/rerail-rules?kind=` | By Rerail rules with their pack. |
-| `library_rules_list` | `GET /api/library-rules?kind=` | The custom rules kept on this computer (the library), and `quarantined`: those stored that fail validation, or whose stored document is no JSON (a damaged file or a hand edit), which run nowhere; `daemon.log` names such a document once. A coding agent sees only those its own repository adds and those no repository adds. |
+| `library_rules_list` | `GET /api/library-rules?kind=` | The custom rules kept on this computer (the library), and `quarantined`: those stored that fail validation, or whose stored document is no JSON (a damaged file or a hand edit), which run nowhere; `daemon.log` names such a document once. One with `code: being-read` is a `.rerail` rule Rerail is still reading, not a broken one: it runs once that read is done, and no check fails for it. A coding agent sees only those its own repository adds and those no repository adds. |
 | `library_rules_get` | `GET /api/library-rules/{id}` | One custom rule kept on this computer. Another repository's rule is `404 rule-not-found` for a coding agent. |
 | `library_rules_upsert` | `PUT /api/library-rules/{id}` | Create or replace your rule (`attach: true` adds it to the target); a By Rerail id stores an edited copy. |
 | `library_rules_remove` | `DELETE /api/library-rules/{id}` | Delete your rule, its attachments and settings. |
@@ -530,7 +530,7 @@ Every operation is both an HTTP route under `/api` and an MCP tool of the same n
 | `audit_requests_list` | `GET /api/sessions/{sessionId}/audit-requests` | Internal testing; experimental. `{ auditRequests }` with their `auditIds`. A request whose stored paths or audit ids are not a JSON array of strings (a damaged file or a hand edit) is left out, and `daemon.log` names it once; queued, it fails rather than run. |
 | `audits_list` | `GET /api/audits?auditId=&sessionId=&status=&scope=&mode=&origin=` | `{ audits, total }` with `violations` and failures; `mode` is run mode, `origin` is `ongoing` or `scan`. An audit whose stored rule provenance, rule revisions, paths, violations or failures are not a JSON array of their items (a damaged file or a hand edit) lists with that list empty and one more failure for each that says so, and `daemon.log` names it. `attribution` is `writer`, `tie`, `unattributed`, or null for an audit from before; `claimants` the agents (`{ sessionId, agentId? }`) its change is attributed to; `logReason` why a Log audit told no one (`rule`, `approval`, `unattributed`, `rewind`). `sessionId` is null for an audit no session owns (an unattributed change, a tie, or before attribution a change in another worktree), which names the repository in `repositoryId`. |
 | `violations_list` | `GET /api/violations?since=&ruleId=&sessionId=&attribution=&limit=&cursor=&repository=` | Violations newest first, each once ([decision 0793](final-shape/decisions/0793-what-one-violation-is.md)), shown by its newest finding (an agent's audit's before an unattributed one's), with `ruleId`, `clauseId`, session (null for one of an audit no session owns), `host`, `auditId`, `checkout` (the checkout or worktree its audit checked, which `path` is relative to), `findings` (how many audits found it) and `firstAt`, `steers` (each audit that steered it: when, whether a steer reached an agent, and the reasons of notes that declined it), `logged` (the agent was never told: every audit or rule was in Log mode), `delivered` (a steer of its rule reached an agent after one of its audits finished: a receipt naming the rule in the ledger of its session, or of a session that claimed its tie; with `sessionId`, of that session alone, as its row counts them), and the audit's `attribution`, `logReason` and `claimants` (each with its session's `host`, null when the session is not recorded; with `repository`, that repository's sessions alone, whose receipts and notes alone mark it, and `claimantsElsewhere` how many sessions of other repositories it leaves out); `total`, `nextCursor`. `sessionId` lists the session's own audits and the ties it is a claimant of. A violation whose audit's stored `violations_json` holds no JSON object for it (a damaged file or a hand edit) is left out of its page, which then holds fewer than `limit`; `total` still counts it, and `daemon.log` names the audit once. |
-| `presentation_get` | `GET /api/presentation?repository=&host=&sessionId=&onDemand=&spelling=` | The presentation preference that applies, optionally with that session's status ([Hiding the footer](in-session-surfaces.md#hiding-the-footer)). On Windows, `spelling` is the folder as its host spelt it, read only for a start or stop Rerail 0.1.4 saved under it. |
+| `presentation_get` | `GET /api/presentation?repository=&host=&sessionId=&onDemand=&spelling=` | The presentation preference that applies, optionally with that session's status ([Hiding the footer](in-session-surfaces.md#hiding-the-footer)) and `hookFailures`: how many of the session's events its hooks could not hand to Rerail (the hook failure log) since its newest recorded event, absent when none. On Windows, `spelling` is the folder as its host spelt it, read only for a start or stop Rerail 0.1.4 saved under it. |
 | `presentation_preferences_list` | `GET /api/presentation-preferences` | The stored presentation preferences. A coding agent sees the database's defaults and those of folders in its own repository. |
 | `presentation_preferences_upsert` | `PUT /api/presentation-preferences` | Set `compact` or `silent` for a repository and coding agent; people only. |
 | `presentation_preferences_remove` | `DELETE /api/presentation-preferences?repository=&host=` | Remove an override, so the next default applies; people only. |
@@ -850,7 +850,8 @@ Delivery is not an audit: it has no acceptance callback, acknowledgement persist
 
 A pack's rules written in `.rerail` ([pack format](pack-format.md#rules-written-in-rerail)) run through a separate
 engine path: the engine reads the checkout's files from disk and runs the rules over all of them, in a process of its
-own that each checkout keeps while a session works in it.
+own that each repository keeps while a session works in one of its checkouts, and that all its checkouts (the main
+one and each worktree) share.
 
 | When | What runs | Recorded as |
 | --- | --- | --- |
@@ -872,30 +873,72 @@ own that each checkout keeps while a session works in it.
   together. A check that ends later steers at the session's next boundary, as a late steer does. Findings of a rule
   in `log` mode are recorded only.
 - **The first run.** A checkout's rules wait to open for the session's first run, and the check that measures it, for
-  at most 5 seconds; on a larger checkout it goes on after they open, and edits made meanwhile are checked once it
-  ends, their steers late. After a change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated)
+  at most 5 seconds, and only where no other `.rerail` run is going on or waiting (another worktree's, an audit's);
+  that wait runs beside the checkout's first Git read rather than after it. On a larger checkout, or behind another
+  run, the first run goes on after the rules open, and edits made meanwhile are checked once it ends, their steers
+  late. After a change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated)
   the session runs the new rules in the background, and the user prompt that read them waits for that run and its
   measuring check for at most 5 seconds, so the next edit is checked warm; the first check of them reports no finding
   in another file as the edit's. One run at a time per checkout: writes made while one goes on share the next.
 - **Where a check is not made.** A file whose text on disk is not what the session wrote (another writer changed
   it) waits for a run over the whole checkout, once it has had no write for 10 seconds or the agent's turn ends; so
-  do every write's files when the checkout's session is lost (stopped at a budget, its process ended, a run of it
-  failed, or ended by the sessions' shared memory budget), for as long as a session works in the checkout. Such a
-  run's findings steer at the session's next boundary. A session lost to a failed run starts again at the session's
-  next tool call, whether or not the rules changed, once for the same rules until one of its runs completes; one the
-  memory budget ended starts again at a tool call where what it held fits.
+  do every write's files when the checkout's session is lost (its process ended, a run of it failed, or ended by the
+  sessions' shared memory budget where what it held does not fit again), for as long as a session works in the
+  checkout. Such a run's findings steer at the session's next boundary. A session lost to a failed run starts again at
+  the session's next tool call, whether or not the rules changed, once for the same rules until one of its runs
+  completes. One the memory budget ended starts again at its next check's turn, or at a tool call, where the most it
+  ever held fits, once for the same rules until they change.
+- **Rules too large for the checkout.** A session's run stopped at its deadline or its memory loses the session for
+  those rules until they change or the daemon starts again: each later check of them there ends at once as not
+  checked, a `budget-exceeded` coverage gap of each rule that says which budget its run passed and how to raise it, and
+  no run over the whole checkout is made for them either, since it would read the checkout cold with them too. Where
+  that was the session's first run, every other checkout of the same repository (each worktree) skips its first run
+  of those rules the same way, saying which checkout's run passed the budget; `daemon.log` says so once. The stop ends
+  the repository's process for its other checkouts too, as a run that failed in it does: each starts another at its
+  next check, which reads that checkout cold.
+- **Worktrees of one repository.** Every checkout of a repository (those sharing its Git folder: the main checkout and
+  its worktrees, such as the ones Claude Code makes for subagents) runs in one process, each run naming its checkout.
+  The engine keeps what it read of each file by the file's path in its checkout and its content, so a new worktree's
+  first run evaluates only what differs from the checkouts run before: on a 1,769-file TypeScript repository the
+  TypeScript pack's first run of a new worktree took 1.5 seconds there, against 113 in a process of its own, with the
+  same findings. Each checkout's checks still go by its own runs: an edit's check compares with that checkout's last
+  run, and writes in two checkouts are two runs. A clone of its own is another repository, with a process of its own.
+- **A checkout removed.** A check or run of a checkout whose folder is gone by its turn in the queue below (a coding
+  agent's worktree removed once its work was done, as Claude Code removes a finished subagent's) starts no process
+  and fails none of its rules: its audit ends `interrupted`, with one failure saying the checkout was removed, and
+  the checkout stops using its repository's session process, which ends where no other checkout uses it. A run the
+  removal cut short ends the same way. A removed checkout's place in an idle process goes when the queue next starts a
+  turn, and the process with it where it was the last.
+- **What a session holds.** Between checks a repository's session process keeps, for each rule program it ran (a pack's
+  rules run as several programs), each file's rows (512 MB at most; past that, the programs a check runs first stay,
+  and a program no check has run lately goes first) and the cross-file relations it derived, in memory of their own.
+  So it holds about what one program's run needs plus what it keeps, not every pack's run at once, and a check after
+  an edit reads and evaluates only the files the edit changed.
+- **Worktrees inside the checkout.** The list of the checkout's files that rules read (whether an import's target
+  exists, which `package.json` a file belongs to) leaves out every folder below it that is a checkout of its own: one
+  holding a `.git` entry, such as a subagent's worktree Claude Code adds under `.claude/worktrees/`, a clone or a
+  submodule. Adding or removing one changes nothing the next check reads, so that check still evaluates only what
+  changed. Rerail 0.2.4 listed their files too, and re-evaluated every file after each such change.
 - **Budgets.** The session's first run, and its first run of rules it has not run before, may take the `.rerail`
   runner's default deadline, a run after a write 5 minutes, and a run over the whole checkout after edits 5 minutes. A
   session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since
   no agent waits for it.
   `RERAIL_RR_DEADLINE_MS` replaces all of them. The daemon's `.rerail` children share half the machine: every run
-  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time, and
-  their memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the machine's by default, which also bounds each child
-  on its own; past it, the session no check used for longest and none is using now is ended). Each child's engine has
-  `RERAIL_RR_THREADS` threads, half the cores by default. `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period. A run stopped at
-  a budget gives each of its rules a `budget-exceeded` failure that names the setting to raise; the other rules'
-  results stand. `RERAIL_RR_STORE=checkout` keeps the engine's on-disk store of the checkout between runs over the
-  whole checkout: faster on a small project, slower and heavier on a large one.
+  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time.
+  A session's check after a completed run of its rules goes before every run that reads a checkout cold (a first run,
+  a run over the whole checkout after edits, a scan's run), so a ready checkout's check waits only for the turn going
+  on. No run waits in the queue longer than its own deadline: one whose turn has not come by then starts no process
+  and records each of its rules as not checked, saying how long it waited behind how many runs, so every check's audit
+  ends within its wait and its deadline. The children's memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the
+  machine's by default, which also bounds each child on its own; past it, the session no check used for longest and
+  none is using or waiting for now is ended, and one a check waits for only once every other is). Each child's engine
+  has `RERAIL_RR_THREADS` threads, half the cores by default. `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period.
+  A run stopped at a budget gives each of its rules a `budget-exceeded` failure that names the setting to raise, a
+  coverage gap that fails no audit by itself, and the status line counts such rules (`N rules over budget in this
+  checkout`); the other rules' results stand. Each stop, each session ended for memory and each run that waited past
+  its deadline is written once to `daemon.log`, with the checkout and the figures. `RERAIL_RR_STORE=checkout` keeps the
+  engine's on-disk store of the checkout between runs over the whole checkout: faster on a small project, slower and
+  heavier on a large one.
 - **Reading the rules.** Rerail reads what a pack's `.rerail` rules say when it loads the pack, on every core
   (`RERAIL_RR_THREADS` replaces that), and waits at most 60 seconds for that; the runs' deadline does not change it,
   `RERAIL_RR_DESCRIBE_DEADLINE_MS` does. It keeps what it read, so only the first load of a pack version takes that
@@ -955,7 +998,7 @@ OMP and Pi expose these natively, with slash-completion descriptions; Claude Cod
 - **`/rerail-stop`**: the shared daemon keeps running; the reply names `rerail daemon stop`, run in a terminal.
 - **`/rerail-uninstall`**: offers both removals, keeping a backup or deleting everything, the second with its `--dry-run` output. OMP and Pi ask via a native selector, then confirm a full deletion after showing that output; Claude Code doesn't pre-approve either removal.
 - **`/rerail-show-me`**: `rerail show-me` adds rule `local:rerail-show-me`, scoped to `rerail-show-me.js`. The agent writes that file breaking the rule, is steered, and fixes it. `rerail show-me --cleanup` removes both (a concurrent demo elsewhere keeps the rule). It needs Rerail on and set up, never starts or sets up Rerail, and touches only what it wrote. The steer stays in History.
-- **`/rerail-bug-report`**: following `skills/rerail-bug-report`, the agent reads `rerail support-bundle` output (allowlisted, scrubbed diagnostics). It fixes your rule via `/rerail-create`'s Tune. Otherwise it checks the bundle with you and offers a filled-in issue, or files it if asked. Nothing is sent without you ([what the bundle holds](troubleshooting.md#reporting-a-problem)). Claude Code pre-approves the bundle's fixed invocations, `rerail update check` and `rerail rules test`; `--output`, `rerail rules add` and filing ask first.
+- **`/rerail-bug-report`**: following `skills/rerail-bug-report`, the agent first searches the issues on neralabs/rerail, open and closed, and when one matches says what it holds and offers to add to it. If none does, it reads `rerail support-bundle` output (allowlisted, scrubbed diagnostics). It fixes your rule via `/rerail-create`'s Tune. Otherwise it checks the bundle with you and offers a filled-in issue, or files it if asked. Nothing is sent without you ([what the bundle holds](troubleshooting.md#reporting-a-problem)). Claude Code pre-approves the bundle's fixed invocations, `rerail version`, `rerail update check` and `rerail rules test`; `--output`, `rerail rules add`, filing and commenting ask first.
 
 </details>
 

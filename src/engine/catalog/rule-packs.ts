@@ -42,6 +42,7 @@ import {
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
 import type { RuleKind } from "../storage/schema.js";
 import type { RrDescription } from "../rr/rr-runner.js";
+import { isBeingRead } from "../rr/rr-rule-reads.js";
 import { RULE_MODES, type RuleMode } from "./rule-mode.js";
 
 export type { RulePackMatch, RulePackSignal } from "./rule-pack-matcher.js";
@@ -476,10 +477,20 @@ export function listedDocumentPaths(rule: Pick<RulePackFile["rules"][number], "d
 const withoutQuotedSource = (error: string): string => error.replace(/, got .*? near "(?:[^"\\]|\\.)*"/gsu, "");
 
 /**
+ * A pack left out only while the daemon reads one of its `.rerail` documents off its thread (`isBeingRead`): nothing
+ * is wrong with it, and it loads once that read lands.
+ */
+export class RulePackBeingReadError extends Error {}
+
+/**
  * The engine's reading `described` of `document`, one of the `.rerail` documents `rule` lists: one the engine refuses,
- * or that does what a pack's `.rerail` rule cannot do yet (`unsupportedRerailRule`), fails the pack.
+ * or that does what a pack's `.rerail` rule cannot do yet (`unsupportedRerailRule`), fails the pack. One still being
+ * read leaves the pack out for that read ({@link RulePackBeingReadError}).
  */
 function describedDocument(id: string, rule: RulePackFile["rules"][number], document: string, described: RrDescription | undefined): RerailDescription {
+  if (described !== undefined && isBeingRead(described)) {
+    throw new RulePackBeingReadError(`Rule pack ${id} lists ${rule.id}, whose document ${document} Rerail is still reading; the pack loads once that read is done`);
+  }
   if (described === undefined || !described.ok) {
     throw new Error(`Rule pack ${id} lists ${rule.id}, whose document ${document} the engine refuses: ${described === undefined ? "it was not read" : withoutQuotedSource(described.error)}`);
   }
