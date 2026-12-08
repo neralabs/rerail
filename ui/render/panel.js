@@ -147,6 +147,12 @@ function renderNotRunning(stored) {
       h("p", null, reason)))));
 }
 
+function packOriginRow(pack) {
+  // A third party's pack names its publisher beside it: Rerail has not reviewed it.
+  if (pack) return ["Rule pack", packOriginName(pack)];
+  return packsAnswer() === null ? null : ["Origin", `${UNKNOWN_PACK_ORIGIN}, added on its own`];
+}
+
 /**
  * Where the rule comes from and when it was added here and last edited. A pack's rule names its pack. A custom rule
  * says where it lives, in the repo's own folder or on this computer, never who made it: Rerail cannot know that. A rule
@@ -155,9 +161,7 @@ function renderNotRunning(stored) {
 function renderSource(stored, id) {
   const pack = attachedPackOf(stored) ?? packOfRule(stored);
   const where = !isCustomRule(stored) ? null : isRepoRule(stored) ? IN_REPO : ON_COMPUTER;
-  // A third party's pack names its publisher beside it: Rerail has not reviewed it.
-  const from = pack ? ["Rule pack", packOriginName(pack)]
-    : packsAnswer() === null ? null : ["Origin", `${UNKNOWN_PACK_ORIGIN}, added on its own`];
+  const from = packOriginRow(pack);
   const source = where === null ? from : ["Where it lives", where === IN_REPO ? [IN_REPO, ", in ", h("span.mono", null, ".rerail/rules")] : where];
   setContent(p.source, JSON.stringify([id, where, from, editRowsKey(stored)]), () => kv([
     ...(source === null ? [] : [source]),
@@ -214,14 +218,17 @@ function violationRow(x, said) {
     h("span.when", null, `${capitalize(whenLabel(x.at))} · ${clock(x.at)}`));
 }
 
+function recentEmpty(slot, all, measured) {
+  if (slot === null || (measured && all === null)) return h("p.muted", { role: "status" }, "Loading history…");
+  return h("p.muted", null, all ? "Nothing in this range." : measured ? "None yet." : "Not counted in this release.");
+}
+
 function renderRecent(stored, id) {
   const slot = ruleFindingsPage(id), all = allFires(id), measured = isMeasured(id);
   const top = slot?.rows.slice(0, RECENT_SHOWN) ?? [], total = slot?.total ?? null;
   const said = agentSees(stored, id);
   setContent(p.recent, `${id}|${top.map(x => `${x.auditId}:${x.id}`).join(",")}|${total}|${all}|${measured}|${ui.range}|${said}`, () => {
-    if (slot === null || (measured && top.length === 0 && all === null)) return h("p.muted", { role: "status" }, "Loading history…");
-    if (top.length === 0) return h("p.muted", null, all ? "Nothing in this range."
-      : measured ? "None yet." : "Not counted in this release.");
+    if (top.length === 0) return recentEmpty(slot, all, measured);
     return [h("div.ract", null, top.map(x => violationRow(x, said))),
       h("button.btn.sm.ghost.link", { "data-act": "actrule", "data-i": id, style: "margin-top:6px" },
         total > RECENT_SHOWN ? `See all ${fmt(total)} in History` : "See it in History")];

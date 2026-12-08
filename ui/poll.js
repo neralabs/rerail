@@ -541,10 +541,10 @@ const ROW_ID = { violations: r => `${r.auditId}:${r.id}`, sessions: r => r.sessi
  * fresh page reaches them: when more rows arrived than a page holds, the rows between the fresh page and the kept
  * ones could never be loaded, so the list starts over from the fresh page and its own cursor.
  */
-async function loadFirstPage(name, field, key, { owner = null, window = null } = {}) {
-  if (data[name].key !== key || (window !== null && !sameActivityRange(data[name].window, window))) {
+async function loadFirstPage(name, field, key, owner = null) {
+  if (data[name].key !== key) {
     etags.delete(name);
-    data[name] = { ...pagedList(key, owner), window };
+    data[name] = pagedList(key, owner);
   }
   const body = await fetchFresh(key, name, () => data[name].key === key);
   if (body === undefined) return false;
@@ -561,6 +561,15 @@ async function loadFirstPage(name, field, key, { owner = null, window = null } =
   const fresh = new Set(rows.map(id));
   data[name] = { ...current, rows: rows.concat(current.rows.filter(r => !fresh.has(id(r)))), total: body.total };
   return true;
+}
+
+/** A findings page belongs to its range as well as its URL. Two ranges can start at the same time. */
+function loadWindowFirstPage(name, key, owner, window) {
+  if (data[name].key !== key || !sameActivityRange(data[name].window, window)) {
+    etags.delete(name);
+    data[name] = { ...pagedList(key, owner), window };
+  }
+  return loadFirstPage(name, "violations", key, owner);
 }
 
 /**
@@ -595,7 +604,7 @@ export const loadMoreSessions = () => loadNextPage("sessions", "sessions");
  */
 export async function loadSessionFindings(id) {
   const changed = await loadFirstPage("sessionFindings", "violations",
-    `/api/violations?since=0&sessionId=${encodeURIComponent(id)}&limit=${SESSION_FINDINGS_PAGE}${repositoryFilter()}`, { owner: id });
+    `/api/violations?since=0&sessionId=${encodeURIComponent(id)}&limit=${SESSION_FINDINGS_PAGE}${repositoryFilter()}`, id);
   const slot = data.sessionFindings;
   if (slot.owner === id && slot.pages > 0) patchSessionRow({ sessionId: id, violationCount: slot.total });
   return changed;
@@ -797,15 +806,15 @@ const NEEDS = {
   findings: window => {
     const ruleId = findingsRuleId();
     const only = ui.histAttribution === null ? "" : `&attribution=${encodeURIComponent(ui.histAttribution)}`;
-    return ruleId === null ? [] : loadFirstPage("findings", "violations",
+    return ruleId === null ? [] : loadWindowFirstPage("findings",
       `/api/violations?since=${window.since}&ruleId=${encodeURIComponent(ruleId)}${only}&limit=${FINDINGS_PAGE}${repositoryFilter()}`,
-      { owner: findingsOwner(ruleId), window });
+      findingsOwner(ruleId), window);
   },
   ruleFindings: window => {
     const ruleId = panelRuleId();
-    return ruleId === null ? [] : loadFirstPage("ruleFindings", "violations",
+    return ruleId === null ? [] : loadWindowFirstPage("ruleFindings",
       `/api/violations?since=${window.since}&ruleId=${encodeURIComponent(ruleId)}&limit=${RULE_FINDINGS_PAGE}${repositoryFilter()}`,
-      { owner: ruleId, window });
+      ruleId, window);
   },
   sessions: () => loadFirstPage("sessions", "sessions", `/api/sessions?limit=${SESSIONS_PAGE}${repositoryFilter()}`),
   selectedSession: () => (ui.selectedSession ? [loadSession(ui.selectedSession), loadSessionFindings(ui.selectedSession)] : []),

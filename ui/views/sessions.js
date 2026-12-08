@@ -203,13 +203,17 @@ function currentSession() {
   return rows.find(s => s.sessionId === id) ?? (id === null ? null : data.sessionDetail.get(id)?.head) ?? rows[0] ?? null;
 }
 
+function renderSessionAvailability(slot, sess) {
+  const waiting = slot === null || (sess === null && ui.selectedSession !== null);
+  setAttr(v.empty, "hidden", sess !== null || waiting);
+  setAttr(v.loading, "hidden", sess !== null || !waiting);
+}
+
 export function render(root) {
   if (v === null) build();
   if (v.root.parentNode !== root) root.replaceChildren(v.root);
   const slot = sessionsPage(), sess = currentSession();
-  const waiting = slot === null || (sess === null && ui.selectedSession !== null);
-  setAttr(v.empty, "hidden", sess !== null || waiting);
-  setAttr(v.loading, "hidden", sess !== null || !waiting);
+  renderSessionAvailability(slot, sess);
   setAttr(v.sess, "hidden", sess === null);
   setAttr(v.ltrow, "hidden", sess === null);
   setAttr(v.lead, "hidden", sess === null);
@@ -266,28 +270,38 @@ function groupItems(g, forceOpen) {
   return items;
 }
 
-function renderList(slot, sess) {
+function sessionListState(slot, query) {
   const all = slot?.rows ?? [];
-  const q = ui.sessQuery.trim().toLowerCase();
-  const { visible, pending } = searchSessions(all, q);
+  const { visible, pending } = searchSessions(all, query);
   const total = slot === null ? null : Math.max(slot.total, all.length);
+  return { all, visible, total, shown: pending ? null : visible.length };
+}
+
+function renderList(slot, sess) {
+  const q = ui.sessQuery.trim().toLowerCase();
+  const { all, visible, total, shown } = sessionListState(slot, q);
   // Filters and search run over the loaded pages; the total says how many more Load more can bring.
   const narrowed = ui.sessFilter !== "all" || q !== "";
-  renderListControls(pending ? null : visible.length, total, narrowed);
+  renderListControls(shown, total, narrowed);
   revealSelectedDay(sess);
   // A chip or a search opens every day group, so what it matches shows instead of hiding in a folded day.
   const items = groupByDay(visible).flatMap(g => groupItems(g, narrowed));
   syncChildren(v.list, items, i => i.key, createListItem, updateListItem);
-  setAttr(v.listEmpty, "hidden", total === null || pending || items.length > 0);
+  setAttr(v.listEmpty, "hidden", total === null || shown === null || items.length > 0);
   renderLoadMore(all.length, total);
   renderPicker(visible, sess);
   if (listHidden) renderHeadPicker(all, sess);
 }
 
+function sessionCountText(shown, total, narrowed) {
+  if (total === null) return "Loading sessions…";
+  if (shown === null) return "Searching sessions…";
+  return narrowed ? `${fmt(shown)} of ${fmt(total)} sessions, newest first.` : `${fmt(total)} ${plural(total, "session")}, newest first.`;
+}
+
 /** The lead's count, the search box (left alone while the person types in it) and which chip is pressed. */
 function renderListControls(shown, total, narrowed) {
-  setText(v.lead, total === null ? "Loading sessions…" : shown === null ? "Searching sessions…"
-    : narrowed ? `${fmt(shown)} of ${fmt(total)} sessions, newest first.` : `${fmt(total)} ${plural(total, "session")}, newest first.`);
+  setText(v.lead, sessionCountText(shown, total, narrowed));
   if (v.search.value !== ui.sessQuery && document.activeElement !== v.search) v.search.value = ui.sessQuery;
   for (const c of v.chips.children) setAttr(c, "aria-pressed", String(c.dataset.i === ui.sessFilter));
 }

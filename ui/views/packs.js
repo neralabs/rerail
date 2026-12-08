@@ -95,9 +95,13 @@ function publishedItem(pack) {
 /** A pack of the catalog: one only published on npm, or one installed. */
 const catalogItem = pack => (pack.published ? publishedItem(pack) : installedItem(pack));
 
+function installedPackState(pack, asking) {
+  return asking || rulesAnswer() === null ? { status: null, action: null } : catalogState(pack);
+}
+
 function installedItem(pack) {
   const asking = ui.removeAsk === pack.id;
-  const { status, action } = asking || rulesAnswer() === null ? { status: null, action: null } : catalogState(pack);
+  const { status, action } = installedPackState(pack, asking);
   const question = asking ? h("div.rmline", null, removePackControl(pack)) : null;
   if (ui.catView === "cards") return catalogCard(pack, status, action, question);
   return h("div.prow2", { "data-act": "viewpack", "data-i": pack.id, role: "button", tabindex: "0" },
@@ -198,10 +202,14 @@ function reviewBanner(repo, picked) {
     h("p", null, `Nothing is on yet. ${n === 0 ? "Add any you want" : "Switch off any you don’t want"}, then start Rerail from your coding agent session.`)));
 }
 
+function reviewLoading(repo) {
+  if (data.recommendations === null) return `Reading ${repo}…`;
+  return packsAnswer() === null || rulesAnswer() === null ? "Loading rule packs…" : null;
+}
+
 function review() {
   const repo = repoName() || "this repo";
-  const loading = data.recommendations === null ? `Reading ${repo}…`
-    : packsAnswer() === null || rulesAnswer() === null ? "Loading rule packs…" : null;
+  const loading = reviewLoading(repo);
   if (loading !== null) return h("div.catalog.rv", null, h("div.list", null, h("div.empty", { role: "status" }, h("p", null, loading))));
   const packs = catalogPacks(listed(), "all");
   const reasons = new Map(data.recommendations.map(r => [r.packId, r.reason ?? ""]));
