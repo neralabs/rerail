@@ -169,6 +169,11 @@ jobs:
           npm run check:ui-tokens
           npm run check:reference
 
+      # The unit tests of journeys/ (the inventories and the coverage check). The journeys themselves, `*.journey.ts`,
+      # run in the release workflow.
+      - name: Unit-test the release journeys' support
+        run: npm run test:journeys:unit
+
   # Known vulnerabilities in the dependencies the package ships (scripts/check/ci/dependency-audit.mjs): npm's advisories
   # for the root package's production dependencies, moderate and up, and RustSec's for the engine's crates. Both read
   # the lockfiles alone and install nothing from them; cargo-audit is a prebuilt binary run directly, so rustup never
