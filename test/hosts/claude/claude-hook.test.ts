@@ -907,6 +907,11 @@ describe("Claude Code one-shot hook", () => {
     await expect(readFile(databasePath!)).rejects.toMatchObject({ code: "ENOENT" });
     // Only the start says it: every later hook of the session stays silent.
     expect(await runClaudeHook({ ...common, hook_event_name: "UserPromptSubmit", prompt_id: "p1", prompt: "Refactor auth" }, hookOptions(root))).toEqual({});
+    // A resumed or compacted session starts again without saying it again; a cleared one, or one with no source, says it.
+    expect(await runClaudeHook({ ...start, source: "compact" }, hookOptions(root))).toEqual({});
+    expect(await runClaudeHook({ ...start, source: "resume" }, hookOptions(root))).toEqual({});
+    expect(await runClaudeHook({ ...start, source: "clear" }, hookOptions(root))).toEqual({ systemMessage: "Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note" });
+    expect(await runClaudeHook({ ...common, hook_event_name: "SessionStart" }, hookOptions(root))).toEqual({ systemMessage: "Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note" });
 
     // A repository the person stopped stays silent at its start too.
     startTestRepository(repository, databasePath);

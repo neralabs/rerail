@@ -117,6 +117,10 @@ describe("Codex one-shot hook", () => {
     await expect(readFile(databasePath!)).rejects.toMatchObject({ code: "ENOENT" });
     // Only the start says it: every later hook of the session stays silent.
     expect(await runCodexHook({ ...common, hook_event_name: "UserPromptSubmit", turn_id: "t1", prompt: "Refactor auth" }, hookOptions(root))).toEqual({});
+    // A resumed, compacted or forked session starts again without saying it again; a cleared one, or one with no source, says it.
+    for (const source of ["compact", "resume", "fork"]) expect(await runCodexHook({ ...start, source }, hookOptions(root))).toEqual({});
+    expect(await runCodexHook({ ...start, source: "clear" }, hookOptions(root))).toEqual({ systemMessage: offHereLine("codex") });
+    expect(await runCodexHook({ ...common, hook_event_name: "SessionStart" }, hookOptions(root))).toEqual({ systemMessage: offHereLine("codex") });
 
     // Another repository started in the same database leaves this one never started.
     startTestRepository(gitRepository(join(root, "acme-web")), databasePath);

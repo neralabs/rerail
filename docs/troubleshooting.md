@@ -1028,7 +1028,7 @@ operating system crash can take more than the last 5 s of history ([Rerail datab
 ### Containers: the dashboard does not open from the host
 
 The daemon listens on the container's loopback only, so a published port (`-p 4737:4737`) gets an empty reply. Set-up
-says `Couldn’t open your browser. Copy the link instead.`
+says `△ Couldn’t open your browser. Run rerail manage in a terminal to open it.`
 
 Use your editor's port forwarding (VS Code devcontainers forward loopback ports), which keeps the daemon on loopback.
 Otherwise, listen on every interface and publish the port on the host's loopback only:
@@ -1037,6 +1037,10 @@ Otherwise, listen on every interface and publish the port on the host's loopback
 rerail daemon stop && rerail daemon start --host 0.0.0.0 --allow-remote --insecure-http   # in the container
 docker run -p 127.0.0.1:4737:4737 …                                                       # on the host
 ```
+
+The URL set-up prints carries no access code, so it connects only a browser the daemon remembers, and no browser on
+the host is one yet. Once the port reaches the host, run `rerail manage` at a terminal in the container. No browser
+opens there, so it prints a link with a one-time code: open it in the host's browser within 5 minutes.
 
 <details>
 <summary>Security of this set-up</summary>
