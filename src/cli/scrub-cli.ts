@@ -30,12 +30,8 @@ const BATCH_ROWS = 500;
 const REWRITE_ATTEMPTS = 5;
 /** How long `rewriteAppendedFile` waits for a line being appended to end before it reads the file again. */
 const MID_LINE_WAIT_MS = 50;
-/**
- * Opens the line `rewriteAppendedFile` appends to reserve room, padded with spaces to the size it needs. A session
- * ledger reader skips it (it is JSON, and no ledger entry); `rewriteAppendedFile` drops it, and one a crashed run left.
- */
-const RESERVE_LINE_START = '{"rerail-scrub-reserve":"';
-const RESERVE_LINE_END = '"}\n';
+/** Only this form reserves room. Other lines go through the file's scrubber. */
+const RESERVE_LINE = { start: '{"rerail-scrub-reserve":"', fill: " ", end: '"}' } as const;
 /** The hosts whose hooks hold steers between hooks (`<storageRoot>/<host>-pending`). */
 const PENDING_HOSTS = Object.keys({ "claude-code": true, codex: true, cursor: true } satisfies Record<HookHost, true>) as HookHost[];
 /** Written once the hint to run `rerail scrub` was shown (or had nothing to scrub), so it is shown once. */
@@ -484,7 +480,17 @@ async function writeAt(handle: FileHandle, bytes: Buffer, position: number): Pro
 }
 
 function reserveLine(bytes: number): string {
-  return `${RESERVE_LINE_START}${" ".repeat(Math.max(0, bytes - RESERVE_LINE_START.length - RESERVE_LINE_END.length))}${RESERVE_LINE_END}`;
+  const { start, fill, end } = RESERVE_LINE;
+  const spaces = Math.max(0, bytes - start.length - end.length - 1);
+  return `${start}${fill.repeat(spaces)}${end}\n`;
+}
+
+function isReserveLine(text: string): boolean {
+  const { start, fill, end } = RESERVE_LINE;
+  if (!text.startsWith(start)) return false;
+  let suffix = start.length;
+  while (text[suffix] === fill) suffix += 1;
+  return text.slice(suffix) === end;
 }
 
 /**
@@ -572,7 +578,7 @@ function rewrittenLines(bytes: Buffer, end: number, rewriteLine: (line: string) 
     const line = bytes.subarray(start, stop);
     start = stop + 1;
     const text = line.toString("utf8");
-    if (text.startsWith(RESERVE_LINE_START)) {
+    if (isReserveLine(text)) {
       reserves += 1;
       continue;
     }
