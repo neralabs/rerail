@@ -65,39 +65,106 @@ export function parseShard(text: string): Shard {
 /** What the parent knows of a job, to share jobs out: everything but running it. */
 export type JobOutline = Pick<Job, "source" | "weight" | "group">;
 
-/** Runs of jobs each shard takes of each source, dealt in turn, so work clustered in a source spreads over the shards. */
-const STRIPES = 4;
+/**
+ * Target slices per shard for a non-empty language `group` when that group dominates a source block: keeps duplicate
+ * language compilation small while preventing a single large language group from overloading one shard.
+ */
+const GROUP_SLICES_PER_SHARD = 4;
+
+interface JobSlice {
+  pack: number;
+  block: number;
+  indices: number[];
+  weight: number;
+}
 
 /**
- * The jobs of `shard`: in each run of consecutive jobs of one source, its jobs grouped by `group` (groups in order of
- * first appearance, jobs in order within them), cut into `count × STRIPES` stripes of about equal weight (a job going to
- * the stripe its weight's midpoint falls in), dealt to the shards in turn. A shard so runs few groups, and compiles
- * little for them.
+ * Splits each pack's jobs into contiguous `source` blocks, grouped by `group` (groups in order of first appearance,
+ * jobs in order within them), and assigns every job to one of `shard.count` shards by global longest-processing-time
+ * (LPT) bin-packing across all packs:
+ * - ungrouped jobs (`group === ""`: samples and `.rerail` fixture batches) are scheduled individually;
+ * - grouped jobs (JSON fixture units with custom `languageOptions`) stay together when their group fits within a slice
+ *   target, or split into contiguous chunks of about that target so duplicate language compilation stays low.
+ * Returns, per pack and source block, the job indices assigned to `shard` in grouped order (`oneLanguage: true`).
  */
-export function shardJobs(jobs: readonly JobOutline[], shard: Shard): number[][] {
-  const blocks: number[][] = [];
-  for (const [index, job] of jobs.entries()) {
-    if (index === 0 || jobs[index - 1]!.source !== job.source) blocks.push([]);
-    blocks.at(-1)!.push(index);
-  }
-  const stripes = shard.count * STRIPES;
-  return blocks.map(block => {
-    const groups = new Map<string, number[]>();
-    for (const index of block) {
-      const group = groups.get(jobs[index]!.group);
-      if (group === undefined) groups.set(jobs[index]!.group, [index]);
-      else group.push(index);
+export function shardPackJobs(packs: readonly (readonly JobOutline[])[], shard: Shard): number[][][] {
+  const packBlocks = packs.map(jobs => {
+    const blocks: number[][] = [];
+    for (const [index, job] of jobs.entries()) {
+      if (index === 0 || jobs[index - 1]!.source !== job.source) blocks.push([]);
+      blocks.at(-1)!.push(index);
     }
-    const grouped = [...groups.values()].flat();
-    const total = grouped.reduce((sum, index) => sum + jobs[index]!.weight, 0);
-    let before = 0;
-    return grouped.filter(index => {
-      const weight = jobs[index]!.weight;
-      const stripe = total === 0 ? 0 : Math.min(stripes - 1, Math.floor(((before + weight / 2) / total) * stripes));
-      before += weight;
-      return stripe % shard.count === shard.index - 1;
+    return blocks.map(block => {
+      const groups = new Map<string, number[]>();
+      for (const index of block) {
+        const group = groups.get(jobs[index]!.group);
+        if (group === undefined) groups.set(jobs[index]!.group, [index]);
+        else group.push(index);
+      }
+      return { groups, grouped: [...groups.values()].flat() };
     });
   });
+
+  const slices: JobSlice[] = [];
+  for (const [pack, blocks] of packBlocks.entries()) {
+    const jobs = packs[pack]!;
+    for (const [block, { groups, grouped }] of blocks.entries()) {
+      const blockTotal = grouped.reduce((sum, index) => sum + jobs[index]!.weight, 0);
+      const sliceTarget = Math.max(1, blockTotal / (shard.count * GROUP_SLICES_PER_SHARD));
+      for (const [groupName, indices] of groups) {
+        if (groupName === "") {
+          for (const index of indices) {
+            slices.push({ pack, block, indices: [index], weight: jobs[index]!.weight });
+          }
+          continue;
+        }
+        let current: number[] = [];
+        let weight = 0;
+        for (const index of indices) {
+          const itemWeight = jobs[index]!.weight;
+          if (current.length > 0 && weight + itemWeight > sliceTarget) {
+            slices.push({ pack, block, indices: current, weight });
+            current = [];
+            weight = 0;
+          }
+          current.push(index);
+          weight += itemWeight;
+        }
+        if (current.length > 0) slices.push({ pack, block, indices: current, weight });
+      }
+    }
+  }
+
+  slices.sort((a, b) => b.weight - a.weight || a.pack - b.pack || a.block - b.block || a.indices[0]! - b.indices[0]!);
+
+  const loads = Array.from({ length: shard.count }, () => 0);
+  const counts = Array.from({ length: shard.count }, () => 0);
+  const owned = packs.map((_, pack) => packBlocks[pack]!.map(() => new Set<number>()));
+  const targetShard = shard.index - 1;
+  for (const slice of slices) {
+    let best = 0;
+    for (let s = 1; s < shard.count; s += 1) {
+      if (loads[s]! < loads[best]! || (loads[s] === loads[best] && counts[s]! < counts[best]!)) best = s;
+    }
+    loads[best]! += slice.weight;
+    counts[best]! += slice.indices.length;
+    if (best === targetShard) {
+      const set = owned[slice.pack]![slice.block]!;
+      for (const index of slice.indices) set.add(index);
+    }
+  }
+
+  return packBlocks.map((blocks, pack) =>
+    blocks.map(({ grouped }, block) => {
+      const set = owned[pack]![block]!;
+      return grouped.filter(index => set.has(index));
+    }),
+  );
+}
+
+/** The jobs of `shard` for a single pack (`shardPackJobs([jobs], shard)[0]`). */
+export function shardJobs(jobs: readonly JobOutline[], shard: Shard): number[][] {
+  return shardPackJobs([jobs], shard)[0]!;
 }
 
 interface ResultsFile {
@@ -320,34 +387,75 @@ function unexpected(response: WorkerResponse): Error {
   return new Error(`a conformance worker answered ${response.kind}, not what it was asked`);
 }
 
+/** One evaluation chunk scheduled onto a worker within a shard. */
+export interface EvalChunk {
+  pack: number;
+  jobs: number[];
+  weight: number;
+}
+
 /**
- * Runs `shard` of every pack's jobs on `pool` and writes their results under `directory`, a pack's as soon as its plan
- * says what its jobs are; resolves to how many jobs it ran. Each source's share goes out in chunks of a quarter of a
- * worker's share or so, the sources' chunks taken in turn.
+ * Cuts each pack's assigned blocks into contiguous chunks of ~`blockWeight / (4 * poolSize)` (preserving language
+ * group adjacency within each chunk) and orders chunks heaviest-first across all packs so slow chunks start first.
+ */
+export function orderEvaluationChunks(
+  packs: readonly (readonly JobOutline[])[],
+  assignments: readonly (readonly (readonly number[])[])[],
+  poolSize: number,
+): EvalChunk[] {
+  const chunks: EvalChunk[] = [];
+  for (const [pack, blocks] of assignments.entries()) {
+    const jobs = packs[pack]!;
+    for (const block of blocks) {
+      if (block.length === 0) continue;
+      const target = block.reduce((sum, index) => sum + jobs[index]!.weight, 0) / (4 * poolSize);
+      let current: number[] = [];
+      let weight = 0;
+      for (const index of block) {
+        if (current.length > 0 && weight >= target) {
+          chunks.push({ pack, jobs: current, weight });
+          current = [];
+          weight = 0;
+        }
+        current.push(index);
+        weight += jobs[index]!.weight;
+      }
+      if (current.length > 0) chunks.push({ pack, jobs: current, weight });
+    }
+  }
+  return chunks.sort((a, b) => b.weight - a.weight || a.pack - b.pack || a.jobs[0]! - b.jobs[0]!);
+}
+
+/**
+ * Runs `shard` of every pack's jobs on `pool` and writes their results under `directory`; resolves to how many jobs it
+ * ran. All packs are planned first (the pool already prioritizes `jobs` requests ahead of `evaluate`), assigned globally
+ * across shards via `shardPackJobs`, and dispatched heaviest-chunk-first across the pool's workers.
  */
 export async function evaluateShard(pool: WorkerPool, directories: readonly string[], options: PlanOptions, shard: Shard, directory: string): Promise<number> {
+  const plans = await Promise.all(
+    directories.map(async packDirectory => ({
+      packDirectory,
+      ...(await pool.jobs(packDirectory, options)),
+    })),
+  );
+  const assignments = shardPackJobs(plans.map(plan => plan.jobs), shard);
+  const ordered = orderEvaluationChunks(plans.map(plan => plan.jobs), assignments, pool.size);
+
+  const byPack = plans.map(() => [] as { jobs: number[]; results: Promise<JobResult[]> }[]);
+  for (const chunk of ordered) {
+    const plan = plans[chunk.pack]!;
+    const results = pool.evaluate(plan.packDirectory, options, plan.compiles, chunk.jobs);
+    results.catch(() => undefined);
+    byPack[chunk.pack]!.push({ jobs: chunk.jobs, results });
+  }
+
   const counts = await Promise.all(
-    directories.map(async packDirectory => {
-      const { jobs, compiles } = await pool.jobs(packDirectory, options);
-      const sources = shardJobs(jobs, shard).map(block => {
-        const target = block.reduce((sum, index) => sum + jobs[index]!.weight, 0) / (4 * pool.size);
-        const chunks: number[][] = [];
-        let weight = Infinity;
-        for (const index of block) {
-          if (weight >= target) {
-            chunks.push([]);
-            weight = 0;
-          }
-          chunks.at(-1)!.push(index);
-          weight += jobs[index]!.weight;
-        }
-        return chunks;
-      });
-      const turns = Math.max(0, ...sources.map(chunks => chunks.length));
-      const chunks = Array.from({ length: turns }, (_, turn) => sources.flatMap(chunksOf => (turn < chunksOf.length ? [chunksOf[turn]!] : []))).flat();
-      const evaluated = await Promise.all(chunks.map(chunk => pool.evaluate(packDirectory, options, compiles, chunk)));
-      writeResults(directory, loadPack(packDirectory).pack.pack, shard, jobs.length, chunks.flat(), evaluated.flat());
-      return chunks.flat().length;
+    plans.map(async (plan, packIndex) => {
+      const entries = byPack[packIndex]!;
+      const evaluated = await Promise.all(entries.map(entry => entry.results));
+      const jobIndices = entries.flatMap(entry => entry.jobs);
+      writeResults(directory, loadPack(plan.packDirectory).pack.pack, shard, plan.jobs.length, jobIndices, evaluated.flat());
+      return jobIndices.length;
     }),
   );
   return counts.reduce((sum, count) => sum + count, 0);

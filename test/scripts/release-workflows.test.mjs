@@ -230,7 +230,7 @@ describe("release-packs.yml", () => {
     expect(validate.needs).toEqual(["plan", "test-data", "engine"]);
     expect(validate.steps.find((step) => step.name === "Download the native engine").with).toEqual({ name: "native-engine", path: "native" });
     expect(engine.steps.find((step) => step.name === "Upload the native engine").with.name).toBe("native-engine");
-    for (const [id, job] of Object.entries(jobs)) expect(JSON.stringify(job).includes("build:native"), id).toBe(id === "engine");
+    for (const [id, job] of Object.entries(jobs)) expect(JSON.stringify(job).includes("release-engine.mjs"), id).toBe(id === "engine");
     const run = validate.steps.find((step) => String(step.run ?? "").includes("packs-pack.ts"));
     expect(run.env.PACK).toBe("${{ matrix.pack }}");
     expect(validate.steps.find((step) => step.name === "Upload the pack tarball").with.name).toBe("packed-${{ matrix.pack }}");

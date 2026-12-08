@@ -29,11 +29,19 @@ inputs:
     default: ""
   fetch:
     description: >-
-      "true": the fetching job. Download the archives from S3 under the read role (the job needs `id-token: write`) and
-      upload them as this run's artifact. "false": the consuming job. Download the artifact a job of the same workflow
-      run uploaded with "true", verify and extract it; a missing artifact fails, and the job needs no `id-token`.
+      "true": the fetching job. Download and verify the archives from S3 under the read role (without extracting them to
+      disk; the job needs `id-token: write`) and upload them as this run's artifact. "false": the consuming job.
+      Download the artifact a fetching job uploaded (from this run, or from `run-id` when set), verify and extract it;
+      a missing artifact fails, and the job needs no `id-token`.
     required: false
     default: "true"
+  run-id:
+    description: >-
+      Optional workflow run id holding the artifact to download when `fetch` is "false" (e.g. a trusted run on main).
+      Empty downloads from the current workflow run via `actions/download-artifact`. When set, downloads via bounded
+      `curl --max-time 300` against the GitHub REST API (the calling job needs `actions: read`).
+    required: false
+    default: ""
 
 outputs:
   archives:
@@ -72,13 +80,39 @@ runs:
         '
 
     # The paths are checkout-relative under .rerail/pack-data/archives/, so the artifact extracts at the checkout's root
-    # on either OS. A missing artifact fails the step: the fetching job of this run must have uploaded it.
+    # on either OS. A missing artifact fails the step: the fetching job must have uploaded it.
     - name: Download the archives a fetching job uploaded
-      if: inputs.fetch != 'true'
+      if: inputs.fetch != 'true' && inputs.run-id == ''
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: ${{ steps.entry.outputs.key }}
         path: .
+
+    # Cross-run reuse (when `run-id` names a trusted run on main): bounded to 5 minutes like `rust-compile-cache`,
+    # `cargo-target` and `engine-artifact`. Every archive is still verified against the committed locks by `pull` below.
+    - name: Download the archives from a trusted run
+      if: inputs.fetch != 'true' && inputs.run-id != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        KEY: ${{ steps.entry.outputs.key }}
+        RUN_ID: ${{ inputs.run-id }}
+      run: |
+        set -euo pipefail
+        id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100&name=$KEY" \
+          | node -e 'const { artifacts = [] } = JSON.parse(require("node:fs").readFileSync(0, "utf8")); const hit = artifacts.find((a) => !a.expired && a.name === process.env.KEY); if (hit) console.log(hit.id);')"
+        if [ -z "$id" ]; then
+          echo "::error::pack-test-data: unexpired artifact $KEY not found in run $RUN_ID"
+          exit 1
+        fi
+        zip="$RUNNER_TEMP/pack-test-data-$KEY.zip"
+        trap 'rm -f "$zip"' EXIT
+        # curl sends the token to the API alone, not to the storage host the API redirects to.
+        started=$SECONDS
+        curl -fsSL --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
+          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+        unzip -q -o "$zip" -d . || 7z x -y -o. "$zip" > /dev/null
+        echo "Downloaded $KEY (artifact $id from run $RUN_ID) in $((SECONDS - started)) s."
 
     # The role reads the bucket; it is assumed with the job's OIDC token, so no AWS secret is stored here. The
     # credentials are this step's outputs, not exported, so only the pull step below holds them.
@@ -94,13 +128,15 @@ runs:
 
     # Consuming: every archive was downloaded into the archive directory and verifies against its lock, so the pull
     # reads no S3 (and has no credentials to). Fetching: the pull downloads each archive from S3 (or reads the copy an
-    # earlier pull of this job downloaded) and verifies it before anything is extracted.
+    # earlier pull of this job downloaded) and verifies it in memory without extracting tens of thousands of files to
+    # disk (`--no-extract`), since the fetching job only stages and uploads the raw `.tar.zst` archives.
     - id: pull
       name: Verify and extract the archives (fetching, from S3)
       shell: bash
       env:
         PACK: ${{ inputs.pack }}
         TOOL: ${{ inputs.tool }}
+        FETCH: ${{ inputs.fetch }}
         AWS_ACCESS_KEY_ID: ${{ steps.credentials.outputs.aws-access-key-id }}
         AWS_SECRET_ACCESS_KEY: ${{ steps.credentials.outputs.aws-secret-access-key }}
         AWS_SESSION_TOKEN: ${{ steps.credentials.outputs.aws-session-token }}
@@ -110,6 +146,7 @@ runs:
         args=()
         if [ -n "$PACK" ]; then args+=(--pack "$PACK"); fi
         if [ -n "$TOOL" ]; then args+=(--tool "$TOOL"); fi
+        if [ "$FETCH" = true ]; then args+=(--no-extract); fi
         node scripts/s3/pack-fixtures.mjs pull "${args[@]}"
 
     # Only this call's archives, at their checkout-relative paths, so each artifact holds what its name says even when
@@ -139,6 +176,6 @@ runs:
         include-hidden-files: true
         if-no-files-found: error
         overwrite: true
-        retention-days: 4
+        retention-days: ${{ github.ref == 'refs/heads/main' && 14 || 4 }}
         # The archives are zstd already.
         compression-level: 0

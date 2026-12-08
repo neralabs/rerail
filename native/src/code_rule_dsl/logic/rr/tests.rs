@@ -3314,16 +3314,15 @@ fn files_with_tests() -> Vec<PathBuf> {
     files
 }
 
-/// Every test a rule file carries passes (`rerail-engine test-rr` over `docs/rule-syntax/`).
-#[test]
-fn rule_files_pass_their_own_tests() {
-    // Every `.test` block of every rule file, one after another: 586 s of the default 600 on CI (run 46947964836),
-    // and each rule test added grows it. It has a CI leg of its own (rule-file-tests), inside the job's 20 minutes.
+/// Shard `shard` of `shards` of every rule file's `.test` blocks (`rerail-engine test-rr` over `docs/rule-syntax/` and
+/// the translated packs). Sharding lets the runner's cores execute the 290+ rule files' tests in parallel instead of on
+/// one core (was 9–11 min on a 4-vCPU CI runner).
+fn rule_files_pass_their_own_tests_shard(shard: usize, shards: usize) {
     crate::test_watchdog::allow(std::time::Duration::from_secs(900));
-    let work = crate::code_rule_dsl::prefilter::tests::temp().with_extension("rr-tests");
+    let work = crate::code_rule_dsl::prefilter::tests::temp().with_extension(format!("rr-tests-{shard}"));
     let mut failed = Vec::new();
     let mut ran = 0;
-    for (k, file) in files_with_tests().iter().enumerate() {
+    for (k, file) in files_with_tests().iter().enumerate().filter(|(k, _)| k % shards == shard) {
         for (j, test) in super::testing::tests(file).unwrap().iter().enumerate() {
             ran += 1;
             match super::testing::run(file, test, &work.join(format!("{k}-{j}"))) {
@@ -3334,8 +3333,26 @@ fn rule_files_pass_their_own_tests() {
         }
     }
     let _ = std::fs::remove_dir_all(&work);
-    assert!(ran >= 6, "{ran} tests");
+    assert!(ran >= 1, "shard {shard}/{shards} ran {ran} tests");
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+macro_rules! rule_file_test_shards {
+    ($n:expr, $($name:ident: $k:expr),* $(,)?) => {
+        $(#[test] fn $name() { rule_files_pass_their_own_tests_shard($k, $n); })*
+    };
+}
+
+rule_file_test_shards! {
+    8,
+    rule_files_pass_their_own_tests_0: 0,
+    rule_files_pass_their_own_tests_1: 1,
+    rule_files_pass_their_own_tests_2: 2,
+    rule_files_pass_their_own_tests_3: 3,
+    rule_files_pass_their_own_tests_4: 4,
+    rule_files_pass_their_own_tests_5: 5,
+    rule_files_pass_their_own_tests_6: 6,
+    rule_files_pass_their_own_tests_7: 7,
 }
 
 /// A test is no part of its file's program (decision 0130): the program, and so every key made of it, is the one the

@@ -119,6 +119,32 @@ runs:
         rm -f "$RUNNER_TEMP/sccache.zip"
         touch "$DIR.since"
 
+    # tikv-jemalloc-sys runs configure (adding -g3) and make (201 C compiles + 201 uncacheable -MM calls), missing
+    # sccache on Linux every run (~2.5 min and ~44 MB of cache churn). Reuse the prebuilt libjemalloc_pic.a from
+    # main's trusted store via JEMALLOC_OVERRIDE whenever the lockfile entry, features, profile and compiler match.
+    - name: Reuse prebuilt jemalloc when available
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        REF: ${{ inputs.ref }}
+        NAME: ${{ inputs.name }}
+        DIR: ${{ steps.env.outputs.dir }}
+      run: |
+        if [ ! -f Cargo.lock ] || [ ! -f native/Cargo.toml ]; then exit 0; fi
+        jemalloc_key="$({
+          printf '%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$NAME" "${CARGO_PROFILE_DEV_DEBUG:-}" "${CARGO_PROFILE_RELEASE_DEBUG:-}"
+          cc --version 2>/dev/null | head -n 1 || true
+          awk '/^name = "tikv-jemalloc/{p=1} p{print} /^$/{p=0}' Cargo.lock
+          grep -E 'tikv-jemalloc' native/Cargo.toml || true
+          if [ -f package-lock.json ]; then grep -A5 '"node_modules/@napi-rs/cross-toolchain"' package-lock.json || true; fi
+        } | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}')"
+        echo "RERAIL_JEMALLOC_CACHE_KEY=$jemalloc_key" >> "$GITHUB_ENV"
+        prebuilt="$DIR/jemalloc/$jemalloc_key/libjemalloc_pic.a"
+        if [ -f "$prebuilt" ]; then
+          echo "JEMALLOC_OVERRIDE=$prebuilt" >> "$GITHUB_ENV"
+          echo "Using prebuilt jemalloc from $REF's store ($jemalloc_key)."
+        fi
+
     # The server starts here, after the restore and outside every build. On Windows, a server a compile under
     # `node scripts/build/release-engine.mjs` started was in the job object napi's Node.js puts cargo in, which ends
     # every process in it when napi exits: the server was gone before any later step read its statistics

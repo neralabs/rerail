@@ -60,7 +60,7 @@ export const SETUP = ["test/support/setup-rerail-home.ts", "test/support/tempora
 export const WINDOWS_EXTRA = ["integration/claude-hook-rules.test.ts"];
 
 /** The shards each unit job runs when it runs every test file (ci.yml's matrices before selection). */
-export const SHARDS = { linux: 3, windows: 5 };
+export const SHARDS = { linux: 8, windows: 12 };
 
 /** The platform whose recorded times each unit job's shards are counted by, as the times file names it. */
 const PLATFORMS = { linux: "linux", windows: "win32" };
