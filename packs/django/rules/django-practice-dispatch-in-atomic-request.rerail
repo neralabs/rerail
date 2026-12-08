@@ -52,14 +52,14 @@ dar_true(v) :- kind(v, "identifier"), text(v, x), nearest(v, f, fdef), sig_param
 
 // dar_view(f): def f is a sync view that ATOMIC_REQUESTS wraps; dar_live(f): f runs inside one, by calls. Both by the
 // def's symbol (decision 0677), as `call_target` names it; dar_call is each file's own calls.
-.decl dar_view(d: doc, f: symbol) 
+.decl dar_view(d: doc, f: symbol) staged
 dar_view(d, fq) :- dar_view_fn(d, fq, q), !dar_non_atomic_wrapped(_, q).
 dar_view(d, fq) :- dj_view_class(k), kind(f, "function_definition"), nearest(f, k, scope), !is_async(f),
     !dar_non_atomic(k), !dar_non_atomic_member(k), docof(f, d), !dj_test_doc(d), pt_scope_tm(f, fq).
 .decl dar_live(d: doc, f: symbol) staged
 dar_live(d, fq) :- dar_on(), dar_view(d, fq).
 dar_live(d, gq) :- dar_live(_, fq), dar_call(d, fq, gq).
-.decl dar_call(d: doc, f: symbol, g: symbol) 
+.decl dar_call(d: doc, f: symbol, g: symbol) staged
 dar_call(d, fq, gq) :- owner(c, f), call_target(c, gq), !dar_after_commit(c), pt_scope_tm(f, fq), docof(c, d).
 // dar_middleware(f): f is the inner def of a function-style middleware, `def m(get_response): def middleware(request)`.
 // Django wraps only the resolved view in the request's transaction (BaseHandler.make_view_atomic).
@@ -78,7 +78,7 @@ dar_non_atomic(o) :- decorator(o, e), (n = e ; within(n, e)), dar_non_atomic_ref
 dar_non_atomic_member(k) :- kind(k, "class_definition"), field(k, "body", b), within(n, b), dar_non_atomic_ref(n).
 // dar_non_atomic_wrapped(q): some file wraps the def named q by call, `path("x/", non_atomic_requests(views.f))`,
 // by the name the call's argument resolves to (decision 0677).
-.decl dar_non_atomic_wrapped(d: doc, q: symbol) 
+.decl dar_non_atomic_wrapped(d: doc, q: symbol) staged
 dar_non_atomic_wrapped(d, q) :- kind(c, "call"), field(c, "function", n), dar_non_atomic_ref(n), posarg(c, 0, a),
     sym_of(a, q), docof(c, d).
 // dar_view_fn(fq, q): def f, symbol fq, is a sync function view, and q its own name ("" if it has none): each file's,
@@ -88,7 +88,7 @@ dar_view_def(f) :- param(f, "request", 0), nearest(f, s, scope), !kind(s, "class
     !dar_middleware(f), !dar_non_atomic(f), docof(f, d), !dj_test_doc(d).
 .decl dar_named(f: node)
 dar_named(f) :- qualname(f, _).
-.decl dar_view_fn(d: doc, fq: symbol, q: symbol) 
+.decl dar_view_fn(d: doc, fq: symbol, q: symbol) staged
 dar_view_fn(d, fq, q) :- dar_view_def(f), pt_scope_tm(f, fq), qualname(f, q), docof(f, d).
 dar_view_fn(d, fq, "") :- dar_view_def(f), pt_scope_tm(f, fq), !dar_named(f), docof(f, d).
 // dar_on_commit(oc): oc is `transaction.on_commit(...)`, or `.on_commit(...)` on a connection

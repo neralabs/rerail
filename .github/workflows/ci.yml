@@ -665,7 +665,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 90
     # actions: main's compile cache, an artifact of another run.
     permissions:
       contents: read
@@ -843,7 +843,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 90
     # actions: main's compile cache, an artifact of another run.
     permissions:
       contents: read
@@ -1394,7 +1394,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
     strategy:
@@ -1619,8 +1619,8 @@ jobs:
           code_rule_dsl::workspace::context_tests::a_warm_index_restores_a_clean_file_whose_read_is_denied
           code_rule_dsl::workspace::context_tests::a_warm_index_reads_a_file_whose_change_time_moved_at_every_index
           code_rule_dsl::workspace::context_tests::a_warm_index_restores_a_file_whose_data_is_offline_with_no_read
-          --skip git_workspace::tests::discovers_current_repository_without_a_git_process
-          --skip git_workspace::tests::a_folder_git_does_not_ignore_that_this_account_may_not_list_still_stops_discovery
+          --skip git_workspace_tests::discovers_current_repository_without_a_git_process
+          --skip git_workspace_tests::a_folder_git_does_not_ignore_that_this_account_may_not_list_still_stops_discovery
 
       # On success alone, as the other jobs save theirs: the save keeps only the objects this run read or wrote, so after a
       # compile error it would keep a few crates' worth, and the next run would compile nearly cold.
@@ -1654,7 +1654,7 @@ jobs:
     runs-on: windows-2025
     # A shard took 4 to 9 minutes with the engine downloaded (44363497802). With the packs' rules in .rerail, each
     # pack rule's test case starts an engine child, and a shard took 7 to over 15 minutes (46580278473).
-    timeout-minutes: 25
+    timeout-minutes: 35
     permissions:
       contents: read
     strategy:

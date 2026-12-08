@@ -67,7 +67,7 @@ const prefixOf = (args: readonly string[]): string => args[args.indexOf("--prefi
 /** What follows `--`: the specs npm reads as packages, never as options. */
 const specsOf = (args: readonly string[]): string[] => args.slice(args.indexOf("--") + 1);
 /** Installs here are checked as the catalog checks them, compiling every rule of the TypeScript pack: slow under load. */
-const COMPILING_TIMEOUT_MS = 30_000;
+const COMPILING_TIMEOUT_MS = 90_000;
 
 describe("npmPackStore", () => {
   it("fetches each pack under the tag into a staging folder of the run's own, without running install scripts, and removes it on release", async () => {

@@ -245,6 +245,8 @@ class BackgroundFuzzerTest(unittest.TestCase):
                     break
             t0 = time.monotonic()
             proc.stdin.close()
+            # Python 3.12's Popen.communicate() flushes self.stdin unless cleared after closing.
+            proc.stdin = None
             out, err = proc.communicate(timeout=5.0)
             self.assertEqual(proc.returncode, 0, msg=err)
             self.assertLess(time.monotonic() - t0, 2.0)

@@ -97,13 +97,9 @@ arg_of(c, x, v) :- ann_call_q(c, q), param_slot(q, x, i), !call_kwarg(c, x, _), 
 // ann_tree(r): r is the root of the parsed tree of a string Ruff reads as a type (core's string_annotation:
 // `x: "T"`, `cast("T", y)`, a TypeVar's bound), or of a string nested in one (`x: "list['T']"`). Ruff checks
 // the code in them as any other: RUF060, RUF061, RUF063 report there, at the string's line.
-.decl py04_ann_root(t: node)
-py04_ann_root(r) :- str_node(s), parsed(s, "annotation", r).
-.decl py04_ann_edge(t: node, r: node)
-py04_ann_edge(t, r) :- py04_ann_root(t), within(s, t), str_node(s), parsed(s, "annotation", r).
 .decl py04_ann_tree(r: node)
 py04_ann_tree(r) :- string_annotation(s), parsed(s, "annotation", r).
-py04_ann_tree(r) :- py04_ann_tree(t), py04_ann_edge(t, r).
+py04_ann_tree(r) :- py04_ann_tree(t), within(s, t), str_node(s), parsed(s, "annotation", r).
 .decl in_ann_tree(e: node)
 in_ann_tree(e) :- py04_ann_tree(e).
 in_ann_tree(e) :- py04_ann_tree(t), within(e, t).
