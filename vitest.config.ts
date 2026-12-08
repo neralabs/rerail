@@ -57,10 +57,11 @@ export default defineConfig({
     // every run starts the longest files first.
     sequence: { sequencer: TimeBalancedSequencer },
     // Not vitest suites: upstream tools' copied tests are fixture data for the expected findings, real-code samples
-    // extracted under .rerail/ include upstream projects' test files, ensure-sqlite's, the transducer design's and the
-    // SQL profiling tests run under `node --test` (`npm run test:scripts`, `npm run test:profiling`), and nested
-    // worktrees under .worktrees/ are other checkouts with their own builds. `npm test` scans with `--dir test`, against
-    // which a pattern that starts with `test/` matches nothing: each pattern here starts with `**/` or a folder outside test/.
+    // extracted under .rerail/ include upstream projects' test files, ensure-sqlite's, the journeys' pass record's,
+    // the transducer design's and the SQL profiling tests run under `node --test` (`npm run test:scripts`,
+    // `npm run test:profiling`), and nested worktrees under .worktrees/ are other checkouts with their own builds.
+    // `npm test` scans with `--dir test`, against which a pattern that starts with `test/` matches nothing: each pattern
+    // here starts with `**/` or a folder outside test/.
     exclude: [
       "**/node_modules/**",
       "**/dist/**",
@@ -69,11 +70,14 @@ export default defineConfig({
       "packs/*/upstream/**",
       "packs/*/candidates/**",
       "**/scripts/ensure-sqlite.test.mjs",
+      "**/scripts/journeys-record.test.mjs",
       "**/scripts/sql-profile.test.mjs",
       "**/scripts/sql-profile/**",
       "**/scripts/sql-execution-budget.test.mjs",
       ...(process.env.RERAIL_RELATIONAL_TESTS === "1" ? [] : psAddonExclusions),
       ".worktrees/**",
+      // The release journeys run through vitest.journeys.config.ts; their unit tests (`*.test.ts`) stay collected.
+      "journeys/**/*.journey.ts",
       "**/docs/transducer-design.test.mjs",
     ],
   },
