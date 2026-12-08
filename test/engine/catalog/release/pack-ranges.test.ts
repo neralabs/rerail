@@ -1,8 +1,10 @@
-import { existsSync, globSync, readdirSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, globSync, mkdtempSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
 import { validatePackCoreRange } from "../../../../conformance/pack-validation.js";
 import { fixturesPath, repositoryPath } from "../../../support/oracles.js";
+import { removeFolderSync } from "../../../support/platform/remove-folder.js";
 import { PACKS, packs, TIMEOUT } from "../../support/pack-suite.js";
 
 const fixtures = fixturesPath("packs");
@@ -32,6 +34,17 @@ it("rejects the exemplar pack with the production core", { timeout: TIMEOUT }, (
 
 it.each(fixturePacks.filter(id => id !== exemplar))("fixture pack %s supports the core versions it advertises", { timeout: TIMEOUT }, id => {
   expect(validatePackCoreRange(join(fixtures, id))).toEqual([]);
+});
+
+it("fixture pack rr-curly rejects a stale peer range", { timeout: TIMEOUT }, ({ onTestFinished }) => {
+  const root = mkdtempSync(join(tmpdir(), "release-pack-range-"));
+  onTestFinished(() => removeFolderSync(root));
+  const source = join(fixtures, "rr-curly");
+  const pack = join(root, "rr-curly");
+  cpSync(source, pack, { recursive: true });
+  copyFileSync(join(source, "package.stale.json"), join(pack, "package.json"));
+
+  expect(validatePackCoreRange(pack)).toContainEqual(expect.stringContaining("admits Rerail older than 0.2.3"));
 });
 
 it("fixture pack exemplar supports the core versions it advertises", { timeout: TIMEOUT }, async () => {

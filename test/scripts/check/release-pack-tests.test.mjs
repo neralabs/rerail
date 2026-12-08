@@ -1,14 +1,15 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { delimiter, dirname, join } from "node:path";
 import { expect, it } from "vitest";
+import { parse } from "yaml";
 import { removeFolderSync } from "../../support/platform/remove-folder.ts";
 
-const selector = fileURLToPath(new URL("../../../scripts/check/ci/release-pack-tests.mjs", import.meta.url));
+const selector = new URL("../../../scripts/check/ci/release-pack-tests.mjs", import.meta.url);
+const workflow = new URL("../../../.github/workflows/ci.yml", import.meta.url);
 
-function select(files, cleanup) {
+function checkout(files, cleanup) {
   const cwd = mkdtempSync(join(tmpdir(), "release-pack-tests-"));
   cleanup(() => removeFolderSync(cwd));
   execFileSync("git", ["init", "--quiet"], { cwd });
@@ -18,24 +19,42 @@ function select(files, cleanup) {
     writeFileSync(path, text);
   }
   execFileSync("git", ["add", "--", "."], { cwd });
-  return spawnSync(process.execPath, [selector], { cwd, encoding: "utf8" });
+  return cwd;
 }
 
-function bashArguments(stdout) {
-  // Command substitution drops trailing LF bytes. mapfile -t splits only at LF.
-  const args = stdout.split("\n");
-  while (args.length > 1 && args.at(-1) === "") args.pop();
-  return args;
+function releaseShell(cwd) {
+  if (process.platform !== "win32") return "bash";
+  // Git for Windows keeps Bash in bin/ and Git's helper programs in <build>/libexec/git-core/.
+  const execPath = execFileSync("git", ["--exec-path"], { cwd, encoding: "utf8" }).trim();
+  return join(execPath, "..", "..", "..", "bin", "bash.exe");
 }
 
-it("finds the standalone core-range tests by import, not directory", ({ onTestFinished }) => {
-  const result = select({
+function runReleaseTests(cwd) {
+  const { jobs } = parse(readFileSync(workflow, "utf8"));
+  const step = jobs["release-pack-validation"].steps.find(({ name }) => name === "Pack core-range tests");
+
+  // Load the checkout's real selector, including its dependencies, with the fixture repository as its cwd.
+  const script = join(cwd, "scripts/check/ci/release-pack-tests.mjs");
+  mkdirSync(dirname(script), { recursive: true });
+  writeFileSync(script, `import ${JSON.stringify(selector.href)};\n`);
+  const bin = join(cwd, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "npm"), `#!/bin/bash\nprintf '%s\\0' "$@" >> npm-arguments\n`, { mode: 0o755 });
+
+  return spawnSync(releaseShell(cwd), ["--noprofile", "--norc", "-e", "-o", "pipefail", "-s"], {
+    cwd, encoding: "utf8", input: step.run,
+    env: { ...process.env, PATH: [bin, dirname(process.execPath), process.env.PATH].join(delimiter) },
+  });
+}
+
+it("passes every standalone core-range test selected by import to npm", ({ onTestFinished }) => {
+  const cwd = checkout({
     "conformance/pack-validation.ts": `
       export function validatePackCoreRange() {}
       export function validatePack() {}
     `,
     "test/new/pack-validation.ts": "export function validatePackCoreRange() {}",
-    "test/new/place/manifest.test.ts": 'import { validatePackCoreRange as validate } from "../../../conformance/pack-validation.js";',
+    "test/new/place/pack manifest.test.ts": 'import { validatePackCoreRange as validate } from "../../../conformance/pack-validation.js";',
     "test/new/shipped.spec.ts": 'import { validatePackCoreRange } from "../../conformance/pack-validation.ts";',
     "test/engine/catalog/packs-rerail/licences.test.ts": 'import { validatePack } from "../../../../conformance/pack-validation.js";',
     "test/new/same-name.test.ts": 'import { validatePackCoreRange } from "./pack-validation.js";',
@@ -43,20 +62,21 @@ it("finds the standalone core-range tests by import, not directory", ({ onTestFi
     "test/new/types.test.ts": 'import type { validatePackCoreRange } from "../../conformance/pack-validation.js";',
     "test/new/support.ts": 'import { validatePackCoreRange } from "../../conformance/pack-validation.js";',
   }, onTestFinished);
-  expect(result.status, result.stderr).toBe(0);
-  expect(bashArguments(result.stdout).sort()).toEqual([
-    "test/new/place/manifest.test.ts",
-    "test/new/shipped.spec.ts",
-  ]);
+  const result = runReleaseTests(cwd);
+  expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+  const [command, separator, ...files] = readFileSync(join(cwd, "npm-arguments"), "utf8").split("\0").slice(0, -1);
+  expect([command, separator]).toEqual(["test", "--"]);
+  expect(files.sort()).toEqual(["test/new/place/pack manifest.test.ts", "test/new/shipped.spec.ts"]);
 });
 
 it("fails rather than supplying an empty filter that would run every unit test", ({ onTestFinished }) => {
-  const result = select({
+  const cwd = checkout({
     "scripts/release/core.mjs": "export function nextCoreVersion() {}",
     "test/version.test.mjs": 'import { nextCoreVersion } from "../scripts/release/core.mjs";',
   }, onTestFinished);
-  expect(result.status, result.stderr).not.toBeNull();
+  const result = runReleaseTests(cwd);
+  expect(existsSync(join(cwd, "npm-arguments"))).toBe(false);
+  expect(result.status, result.error?.message ?? result.stderr).not.toBeNull();
   expect(result.status, result.stderr).not.toBe(0);
-  expect(result.stdout).toBe("");
   expect(result.stderr).toMatch(/\bERR_NO_RELEASE_PACK_TESTS\b/u);
 });
