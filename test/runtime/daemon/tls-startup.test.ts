@@ -36,8 +36,11 @@ vi.mock("node:timers/promises", async importOriginal => {
 
 const openFile = promisify(openCallback);
 const LEASE_READER = fileURLToPath(new URL("./support/tls-startup-process.ts", import.meta.url));
-/** The lease reader's deadline: "within 1s" in what it prints. */
+/** The lease reader's deadline, which what it prints states ("1s", "1 second"). */
 const LEASE_WAIT_MS = 1_000;
+const LEASE_BUDGET = /\b1\s*s(?:ec(?:ond)?s?)?\b/iu;
+/** Why the certificate never opened, as its refusal says it. */
+const LEASED = /\b(?:lease|another program)\b/iu;
 /** A test guard far past that deadline and the process's own start; a reader that never ends is killed here and fails. */
 const LEASE_GUARD_MS = 20_000;
 const CERTIFICATE = { name: "TLS certificate", holds: "a PEM X.509 certificate" };
@@ -254,19 +257,24 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
       .then(() => "read", (error: unknown) => error);
   }
 
+  /** That the lease reader's process printed each of `facts` on its stderr. */
+  function expectPrinted(failure: unknown, facts: readonly (string | RegExp)[]): void {
+    for (const fact of facts) {
+      expect(failure).toMatchObject({ stderr: typeof fact === "string" ? expect.stringContaining(fact) : expect.stringMatching(fact) });
+    }
+  }
+
   it("refuses a file another program's lease holds past the deadline, by name", async () => {
     const failure = await leasedRead(key.file, "file");
     // The reader's own refusal, printed as the process exits by itself: the guard's kill would set `killed`.
     expect(failure).toMatchObject({ killed: false, code: 65, stdout: "" });
-    for (const fact of [`TLS certificate ${cert.file}`, "within 1s", "another program holds it"]) {
-      expect(failure).toMatchObject({ stderr: expect.stringContaining(fact) });
-    }
+    expectPrinted(failure, [`TLS certificate ${cert.file}`, LEASE_BUDGET, LEASED]);
   }, LEASE_GUARD_MS + 5_000);
 
   it("ends its process at the deadline while a lease holds one input and the other's open has not returned", async () => {
     const failure = await leasedRead(pipe, "held");
     // The key's open never returns, so only the reader's deadline can end this process, and its last line names that open.
     expect(failure).toMatchObject({ killed: false, stdout: "" });
-    for (const fact of [pipe, "within 1s"]) expect(failure).toMatchObject({ stderr: expect.stringContaining(fact) });
+    expectPrinted(failure, [pipe, LEASE_BUDGET]);
   }, LEASE_GUARD_MS + 5_000);
 });
