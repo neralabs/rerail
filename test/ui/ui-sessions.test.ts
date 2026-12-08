@@ -106,8 +106,14 @@ describe("rowWhen: a list row's start and end", () => {
   });
 
   it("names the year only for a session from another year than now's, whatever the clock says", () => {
-    expect(rowWhen(row({ startedAt: NOON - DAY, endedAt: NOON - DAY + MIN }), NOON).started).not.toContain("2027");
-    expect(rowWhen(row({ startedAt: NOON - 30 * DAY, endedAt: NOON - 30 * DAY + MIN }), NOON).started).toContain("2026");
+    // The clock reads a third year, so a year taken from it rather than from now shows on both rows.
+    vi.useFakeTimers({ now: new Date(2030, 5, 1).getTime() });
+    try {
+      expect(rowWhen(row({ startedAt: NOON - DAY, endedAt: NOON - DAY + MIN }), NOON).started).not.toContain("2027");
+      expect(rowWhen(row({ startedAt: NOON - 30 * DAY, endedAt: NOON - 30 * DAY + MIN }), NOON).started).toContain("2026");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads In progress while open and live, and No end recorded once silent", () => {
