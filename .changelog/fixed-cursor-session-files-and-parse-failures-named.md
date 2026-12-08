@@ -1,0 +1,1 @@
+Rerail names and repairs damaged Cursor tool-call and cloud-start files without quoting them in `rerail status`; if repair fails, the file stays and the next hook to read it under the session's lock names it again. Hook failures from JSON parse errors report the error kind without quoting the input.
