@@ -906,7 +906,10 @@ describe("a repository's resident .rerail session, shared by its checkouts", () 
     report(1, 7);
     expect(children.map(child => child.closed())).toEqual([true, false]);
     expect([a!.lost, b!.lost]).toEqual([expect.stringMatching(/passed their memory budget together/u), expect.stringMatching(/passed their memory budget together/u)]);
-    expect(told()).toEqual([expect.stringMatching(new RegExp(`the session was ended for memory: .*; it served ${main}, ${worktree}\\n$`, "u"))]);
+    const lines = told();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/the session was ended for memory: /u);
+    expect(lines[0]!.endsWith(`; it served ${main}, ${worktree}\n`)).toBe(true);
     report(1, 2);
     expect([a!.startsAgain, b!.startsAgain]).toEqual([true, true]);
     a!.warm(RULES);
