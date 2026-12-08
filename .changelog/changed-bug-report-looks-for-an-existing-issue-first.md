@@ -1,1 +1,0 @@
-`/rerail-bug-report` now looks for your problem among the issues already reported before it writes a support bundle and works out what went wrong. When one matches, it says what that issue holds, such as a way around it or the version that fixed it, and offers to add what you have to it.

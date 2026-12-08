@@ -1,1 +1,0 @@
-A new worktree's `.rerail` checks (a Claude Code subagent's, say) no longer wait minutes for a whole-checkout first run. All checkouts of a repository now share one checking process, which reuses what it already read of the files they share: on a large TypeScript repository a new worktree's first run takes seconds, with the same findings.

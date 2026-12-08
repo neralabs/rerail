@@ -1,1 +1,0 @@
-Set-up and `rerail status` now tell Codex app users where to trust Rerail's hooks: Settings > Hooks. The Codex app runs no hook you have not trusted and asks nothing about it in the chat, so its sessions went unrecorded while Rerail pointed only to the Codex CLI's `/hooks`.
