@@ -95,6 +95,10 @@ syncBuiltinESMExports();
 const auditTool = `
 import { readFileSync } from "node:fs";
 const [tool, ...args] = process.argv.slice(2);
+if (!args.includes("audit")) {
+  process.stderr.write("Expected the audit subcommand\\n");
+  process.exit(2);
+}
 
 function lockfile(args) {
   const split = args.indexOf("--file");
@@ -140,8 +144,10 @@ function auditCheckout(run) {
         git("commit", "-qm", "audit inputs");
         return git("rev-parse", "HEAD");
       },
-      audit: (...refs) => spawnSync(process.execPath, ["--preserve-symlinks-main", "--import", "./audit-tool-preload.mjs", script, ...refs],
-        { cwd, encoding: "utf8" }),
+      // Let the CLI and its helpers resolve their own paths inside this checkout.
+      audit: (...refs) => spawnSync(process.execPath, [
+        "--preserve-symlinks", "--preserve-symlinks-main", "--import", "./audit-tool-preload.mjs", script, ...refs,
+      ], { cwd, encoding: "utf8" }),
     });
   } finally {
     removeFolderSync(cwd);
