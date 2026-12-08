@@ -937,6 +937,7 @@ fn a_carried_deferred_request_has_the_next_request_report_its_paths_whole() {
             let mut task = WorkspaceApplyTask {
                 state: Arc::clone(&workspace.state),
                 closed: Arc::clone(&workspace.closed),
+                shared: Arc::clone(&workspace.shared),
                 request_json: request.to_string(),
                 request_buffer: None,
                 request_direct: None,

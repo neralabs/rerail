@@ -147,8 +147,9 @@ pub fn aslr_hint(total_len: usize, align: usize) -> *mut libc::c_void {
                 }
                 #[cfg(target_os = "linux")]
                 {
-                    // SAFETY: writes up to 8 random bytes from kernel CSPRNG.
-                    unsafe { libc::getrandom(buf.as_mut_ptr().cast(), buf.len(), 0) == 8 }
+                    // SAFETY: invokes Linux `getrandom(2)` via `syscall(2)` rather than the glibc 2.25 wrapper so
+                    // cross-linked Linux builds resolve cleanly against the glibc 2.17 sysroot (check-linux-engine.mjs).
+                    unsafe { libc::syscall(libc::SYS_getrandom, buf.as_mut_ptr(), buf.len(), 0 as libc::c_uint) == 8 }
                 }
                 #[cfg(not(any(
                     target_vendor = "apple",

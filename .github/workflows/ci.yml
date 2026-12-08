@@ -665,7 +665,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     # actions: main's compile cache, an artifact of another run.
     permissions:
       contents: read
@@ -843,7 +843,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     # actions: main's compile cache, an artifact of another run.
     permissions:
       contents: read
@@ -1291,7 +1291,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.release-pr != 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     # actions: read finds and downloads an earlier engine and main's cargo target.
     permissions:
       actions: read
@@ -1456,7 +1456,7 @@ jobs:
       }}
     runs-on: windows-2025
     # A cold release build took 27 minutes on windows-2025 (44363497802, with rerail-logic and rerail-engine split).
-    timeout-minutes: 45
+    timeout-minutes: 60
     # actions: read finds and downloads an earlier engine and main's cargo target.
     permissions:
       actions: read
@@ -1570,7 +1570,7 @@ jobs:
     runs-on: windows-2025
     # A cold build of the two crates' tests took 20 to 21 minutes on windows-2025 (44351818975, 44363497802), the tests
     # seconds.
-    timeout-minutes: 30
+    timeout-minutes: 50
     # actions: read finds and downloads main's compile cache.
     permissions:
       actions: read
@@ -2231,7 +2231,7 @@ jobs:
       }}
     runs-on: macos-15
     # A cold release build took 20 minutes on macos-15 (44363497802, with rerail-logic and rerail-engine split).
-    timeout-minutes: 35
+    timeout-minutes: 50
     # actions: read finds and downloads an earlier engine and main's cargo target.
     permissions:
       actions: read
