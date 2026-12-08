@@ -98,13 +98,13 @@ describe("rerail packs remove", () => {
     expect(directDependencies()).not.toHaveProperty([validPackage]);
   });
 
-  it("removes a pack by id when its npm record survives its files", () => {
-    installValidPack();
-    removeFolderSync(join(installedPacksPrefix(home), "node_modules", validPackage));
-    expect(directDependencies()).toHaveProperty([validPackage]);
+  it("removes a third-party pack by id when only its npm record remains", () => {
+    const folder = thirdPartyPack(join(home, "sources"), alternatePackage, "valid");
+    removeFolderSync(installPackDirectory(folder, alternatePackage, home));
+    expect(Object.keys(directDependencies())).toEqual([alternatePackage]);
     const result = packs("remove", "valid");
     expect.soft(result.status, result.stderr).toBe(0);
-    expect(directDependencies()).not.toHaveProperty([validPackage]);
+    expect(directDependencies()).not.toHaveProperty([alternatePackage]);
   });
 
   it("removes every recorded holder of an id even when only one has files", () => {
