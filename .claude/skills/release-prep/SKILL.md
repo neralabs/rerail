@@ -270,6 +270,11 @@ counts as none: build the status afresh.
   up, with nothing of your own added: no "so ...", no conclusion about what an entry now covers. For each version in the
   last notes check's `published`, the `CHANGELOG.md` line says the run changes that version's published notes ("changes
   0.2.2's published notes"). Say when an entry or doc a PR author wrote was corrected, retyped, shortened, merged or
-  deleted. With none, write `- Nothing.`
+  deleted. The lead is the one exception to copying. A `fixed` lead finding's evidence is copied as above. When the
+  lead finding is `ok` and the previous `CHANGELOG.md` line says what a run did to the lead (it wrote or rewrote it, or
+  the section had none), replace that part with "`<version>`'s lead is the one an earlier run wrote, unchanged since:
+  <what it covers>", taken from that part, with no word count. Each rebuild from `main` drops a lead only this pull
+  request sets, and each run puts the same lead back, so the line stays the same on every run that keeps the lead.
+  Never copy an `ok` lead finding's evidence into it: it names the run's pull requests. With none, write `- Nothing.`
 
 Then stop. Say in two lines what changed and what needs a person.
