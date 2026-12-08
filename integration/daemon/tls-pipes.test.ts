@@ -14,9 +14,9 @@ const cli = join(process.cwd(), "dist", "cli", "cli.js");
 /** How long the daemon gives its TLS reads, and a start its daemon, as their messages say it ("within 15s"). */
 const START_TIMEOUT_MS = 15_000;
 /**
- * How much of its own announced read deadline a daemon that refuses on open has left when it exits: one that waits out
- * the deadline has none left. Both times are the daemon's, so only a daemon held for half its budget between announcing
- * its reads and exiting could fail a prompt refusal; a slow test worker or launcher cannot.
+ * How much of its read deadline a daemon that refuses on open has left when it exits: one that waits out the deadline
+ * has none left. Both times are the daemon's, so only a daemon held for half its budget before it exits could fail a
+ * prompt refusal; a slow test worker or launcher cannot.
  */
 const PROMPT_REFUSAL_MARGIN_MS = START_TIMEOUT_MS / 2;
 /** A test guard, not part of the startup contract: allow for loading the CLI and the daemon. */
@@ -179,7 +179,7 @@ if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
 }
 `;
 
-// Record, as this daemon exits, the read deadline it announced to its start and the time it exits, both by its own clock.
+// Record, as this daemon exits, the read deadline it announced to a start, if any, its own start and its exit, by its clock.
 const RECORD_REFUSAL_TIME = `
 import { writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -191,7 +191,8 @@ if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
     return send.call(this, notice, ...args);
   };
   process.once("exit", () => {
-    writeFileSync(join(process.env.RERAIL_HOME, "refusal-time.json"), JSON.stringify({ until, exitedAt: Date.now() }));
+    const times = { until, startedAt: performance.timeOrigin, exitedAt: Date.now() };
+    writeFileSync(join(process.env.RERAIL_HOME, "refusal-time.json"), JSON.stringify(times));
   });
 }
 `;
@@ -201,11 +202,14 @@ async function timeRefusal(fixture: TlsHome): Promise<TlsHome> {
   return await withPreload(fixture, "record-refusal-time.mjs", RECORD_REFUSAL_TIME);
 }
 
-/** The daemon exited with at least the stated margin of the read deadline it announced still to run. */
+/**
+ * The daemon exited with at least the stated margin of its read deadline still to run: the deadline it announced to its
+ * start, or, where no start listens (a relaunch), the read budget counted from the daemon's own process start.
+ */
 async function expectPromptRefusal(place: TlsHome): Promise<void> {
-  const { until, exitedAt }: { until: unknown; exitedAt: number } = JSON.parse(await readFile(join(place.home, "refusal-time.json"), "utf8"));
-  expect(until).toEqual(expect.any(Number));
-  expect(Number(until) - exitedAt).toBeGreaterThanOrEqual(PROMPT_REFUSAL_MARGIN_MS);
+  const times: { until: number | null; startedAt: number; exitedAt: number } = JSON.parse(await readFile(join(place.home, "refusal-time.json"), "utf8"));
+  const deadline = times.until ?? times.startedAt + START_TIMEOUT_MS;
+  expect(deadline - times.exitedAt).toBeGreaterThanOrEqual(PROMPT_REFUSAL_MARGIN_MS);
 }
 
 // Hold the daemon's open of one TLS input, named in any form fs accepts (a string, a Buffer, a file URL, relative or not).

@@ -106,8 +106,10 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     const failure = await within(2_000, readTlsPem([{ file: pipe, kind: CERTIFICATE }, key], start.report, limits));
     expectFacts(failure, [`TLS certificate ${pipe}`, "pipe with no writer"]);
     // The start keeps waiting, up to the deadline the reads gave, for the exit that follows the refusal.
-    expect(start.deadline()).toBeGreaterThanOrEqual(began + limits.waitMs);
-    expect(start.deadline()).toBeLessThanOrEqual(Date.now() + limits.waitMs);
+    const deadline = start.deadline();
+    expect(deadline).toEqual(expect.any(Number));
+    expect(deadline).toBeGreaterThanOrEqual(began + limits.waitMs);
+    expect(deadline).toBeLessThanOrEqual(Date.now() + limits.waitMs);
     expect(limits.end).not.toHaveBeenCalled();
   });
 
