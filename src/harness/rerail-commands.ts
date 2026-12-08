@@ -115,7 +115,8 @@ export function createRuleInstructions({ cli, packageRoot, request, shell }: Cre
     "```",
     "",
     "Test every draft before showing it. A rule the person asked for: read it back with \"Add this rule?\", and run `rules add` only after they say yes. A rule from Suggest: run `rules add` once it passes.",
-    "An added rule runs at once, in the mode it is set to. The person changes its mode, turns it off or removes it on its page in the dashboard.",
+    "If rules test reports inactive, no tests ran. Explain why and use supported features before offering the rule. If rules add says the rule does not run, tell the person why.",
+    "A supported rule runs at once, in its chosen mode. The person changes its mode, turns it off or removes it on its page in the dashboard.",
     "Never add a rule the person has not confirmed, except Suggest's tested rules. The rule belongs to this repo only: never offer \"every repo\". Never write instruction files.",
   ].join("\n");
 }

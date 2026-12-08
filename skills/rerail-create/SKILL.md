@@ -161,6 +161,9 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 
    It runs the file's tests, then the rule over the repository (a JSON draft: its cases, then the same repo pass). Then
    apply the gates in [references/rule-quality.md](references/rule-quality.md#gates):
+   - If a JSON draft's report has `inactive`, no cases or repository pass ran. Explain `inactive.reason` to the person
+     and change the rule to use supported features before offering it. A rule kept by `rules add` can still be inactive;
+     `rules add` and `rules show` say why.
    - Every test in `tests` passes, and the tests you wrote are among them: a test in `testsNotRun` did not run and proves
      nothing (a JSON draft: every one of `cases` comes out right; one marked not checked, `notChecked`, is not right).
    - Read every match in `repository.matches`, and decide whether each is a real violation. A match with no `line` is the

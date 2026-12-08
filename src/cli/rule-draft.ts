@@ -5,7 +5,8 @@ import { opendir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { resolveModelPath } from "../runtime/session-paths.js";
 import { z } from "zod";
-import { libraryUpsertBodySchema } from "../api/repository-contracts.js";
+import { inactiveOf, libraryUpsertBodySchema } from "../api/repository-contracts.js";
+import { languageNotSupportedOf, type CodeRuleLanguageNotSupported } from "../engine/code-rule/code-rule-language-support.js";
 import { parseArguments } from "../daemon/daemon.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
@@ -150,6 +151,8 @@ export interface RuleDraftReport {
   ok: boolean;
   valid: boolean;
   error?: string;
+  /** The engine does not support the draft's language or a feature it uses. No tests or repository pass ran. */
+  inactive?: CodeRuleLanguageNotSupported;
   /**
    * Why `rules add` would refuse the draft as it is, in the words it gives. Checked for a code rule: absent where
    * `rules add` would add it, and where Rerail cannot tell.
@@ -205,6 +208,13 @@ export class RuleDraftError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "RuleDraftError";
+  }
+}
+
+/** The engine refused to run an otherwise storable code rule. */
+class UnsupportedRuleDraftError extends RuleDraftError {
+  constructor(message: string, readonly inactive: CodeRuleLanguageNotSupported) {
+    super(message);
   }
 }
 
@@ -330,7 +340,10 @@ function compileCodeRule(rule: CodeRule): { binding: NativeBinding; compiled: Na
   try {
     return { binding, compiled: binding.CodeRuleDslRuntime.compile(sourceText, "json", capabilities) };
   } catch (error) {
-    throw new RuleDraftError(new CodeRuleCompileError(rule.id, errorMessage(error)).message);
+    const compileError = new CodeRuleCompileError(rule.id, errorMessage(error));
+    const inactive = languageNotSupportedOf(compileError.reason);
+    if (inactive !== undefined) throw new UnsupportedRuleDraftError(compileError.message, inactive);
+    throw new RuleDraftError(compileError.message);
   }
 }
 
@@ -804,6 +817,9 @@ export async function testRuleDraftFile(file: string, repo: string): Promise<Rul
   try {
     return await testRuleDraft(refuseExperimentsOff(readRuleDraft(file, { bareRule: true })), repo);
   } catch (error) {
+    if (error instanceof UnsupportedRuleDraftError) {
+      return { ok: false, valid: true, inactive: error.inactive, cases: [], repository: null };
+    }
     if (!(error instanceof RuleDraftError)) throw error;
     return { ok: false, valid: false, error: error.message, cases: [], repository: null };
   }
@@ -967,8 +983,14 @@ export interface AddedRule {
   setUp: boolean;
   /** The mode the rule's content sets; `block` steers until block enforcement lands. */
   mode: RuleMode;
-  /** What else the person should know: for a `.rerail` rule, that its `.test` blocks could not run, and why. */
+  /** Why the rule or any of its tests could not run, when relevant. */
   notes: readonly string[];
+}
+
+/** One terminal line for the same inactive state the dashboard shows. */
+function inactiveNotes(document: RuleDocument, notRun?: string): string[] {
+  const { inactive } = inactiveOf(document.kind, document.rule, notRun);
+  return inactive === undefined ? [] : [`${document.rule.id} is stored but does not run: ${clean(inactive.reason)}`];
 }
 
 function libraryWriteError(error: unknown, ruleId: string): RuleDraftError {
@@ -1022,7 +1044,7 @@ function addRerailRuleCopy(
   }
   const ruleId = copied.rule.document.rule.id;
   const name = repositoryName(checkout.checkoutPath);
-  return { ruleId, repositoryName: name, folders: copied.folders, copiedFromRuleId: sourceId, setUp: false, mode: copied.rule.document.rule.mode, notes: [] };
+  return { ruleId, repositoryName: name, folders: copied.folders, copiedFromRuleId: sourceId, setUp: false, mode: copied.rule.document.rule.mode, notes: inactiveNotes(copied.rule.document) };
 }
 
 /** An edit `rules add` stores as your rule `id`: a draft's rule, or a `.rerail` rule file. */
@@ -1155,7 +1177,7 @@ function addLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, chec
   if (refusal !== undefined) throw new RuleDraftError(refusal);
   const stored = storedEdit(database, ruleCatalog, edit, changedByAgent);
   const { folders, setUp } = attachLibraryRule(database, checkout, edit.id, edit.folder);
-  return { ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders, copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes: [] };
+  return { ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders, copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes: inactiveNotes(stored.document) };
 }
 
 /** `edit` stored as your rule, or the {@link RuleDraftError} that says why it is refused. */
@@ -1458,7 +1480,7 @@ function worktreeRuleShown(installed: RuleCatalog, repo: string, id: string): Sh
   }
   return {
     draft: document,
-    notes: [`${id} is this repository's own rule, in ${WORKTREE_RULES_FOLDER} (pack ${WORKTREE_PACK_ID}): change it by editing its file there.`],
+    notes: [...inactiveNotes(document), `${id} is this repository's own rule, in ${WORKTREE_RULES_FOLDER} (pack ${WORKTREE_PACK_ID}): change it by editing its file there.`],
   };
 }
 
@@ -1528,15 +1550,13 @@ function ownRuleShown(database: RerailDatabase, own: LibraryRule, repo: string):
   const checkout = readableCheckout(database, repo);
   const note = ownRuleNote(database, own, repositoryName(checkout?.checkoutPath ?? repo), checkout?.repositoryKey);
   if (own.document.kind === "rerail") return rerailShown(own.document.rule, [note]);
-  return { draft: own.document, notes: [note, ...untitledNotes(own.document)] };
+  return { draft: own.document, notes: [...inactiveNotes(own.document), note, ...untitledNotes(own.document)] };
 }
 
 /** The By Rerail rule `id` (`bundled`) as `rules show` prints it for `repo`'s repository. */
 function byRerailShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bundled: RuleDocument, repo: string, id: string): ShownRule {
   const shown = rerailRuleShown(database, ruleCatalog, bundled, repo, id);
-  // The reason names the pack as its pack.json does, which a third party writes: no control characters reach the terminal.
-  const notRun = ruleCatalog.notRun.get(id);
-  const notes = [...notRun === undefined ? [] : [`${id} does not run, whether it is on or off. ${clean(notRun)}`], ...shown.notes];
+  const notes = [...inactiveNotes(bundled, ruleCatalog.notRun.get(id)), ...shown.notes];
   if (shown.draft.kind === "rerail") return rerailShown(shown.draft.rule, notes);
   const draft = withPackTitle(shown.draft, ruleCatalog);
   return { draft, notes: [...notes, ...untitledNotes(draft)] };
@@ -1653,6 +1673,7 @@ function verdictLine(report: RuleDraftReport): string {
 
 export function formatRuleDraftReport(report: RuleDraftReport): string {
   if (!report.valid) return `● The rule is not valid: ${report.error ?? "unknown error"}`;
+  if (report.inactive !== undefined) return `● The rule is valid, but no tests ran: ${clean(report.inactive.reason)}`;
   return [
     "● The rule is valid.",
     ...report.cases.map(caseLine),
@@ -1712,6 +1733,9 @@ function ruleDraftHelp(): string {
     "added where the original is, and the original is turned off there. A .rerail rule file is added the",
     "same way, under its .policy id: it needs a .description, its .test blocks must pass, and the files it includes",
     "from beside it are stored with it.",
+    "",
+    "If Rerail stores a rule but cannot run it, rules add and rules show give the reason. If a JSON code rule uses",
+    "an unsupported language or language feature, rules test says why no tests ran and exits 1.",
     "",
     "A draft is one JSON file:",
     "  {",

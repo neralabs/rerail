@@ -1,0 +1,1 @@
+`rerail rules add` and `rerail rules show` explain why a stored rule does not run. `rerail rules test` reports an unsupported code rule as untested, rather than invalid, and still exits 1 when it cannot run the tests.
