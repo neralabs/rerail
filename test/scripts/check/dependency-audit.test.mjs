@@ -1,7 +1,12 @@
 // scripts/check/ci/dependency-audit.mjs: a pull request's audit fails on the findings its base does not have, and an
 // audit that did not run is never read as no findings.
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { cargoFindings, newFindings, npmFindings } from "../../../scripts/check/ci/dependency-audit.mjs";
+import { removeFolderSync } from "../../support/platform/remove-folder.ts";
 
 /** `cargo-audit audit --json`'s report holding `found`, each `[crate, version, advisory]`. */
 const cargoReport = (...found) => ({
@@ -61,5 +66,99 @@ describe("the dependency audit", () => {
   it("refuses a report that says the audit did not run, which would otherwise read as no findings", () => {
     expect(() => npmFindings({ error: { code: "ENOAUDIT", summary: "audit endpoint returned an error" } })).toThrow(/npm audit did not run: audit endpoint returned an error/u);
     expect(() => cargoFindings({ database: {} })).toThrow(/cargo-audit did not run/u);
+  });
+});
+
+// Only the two network tools are replaced. The CLI, Git revisions and lockfiles on disk are real.
+const auditTools = `
+import childProcess from "node:child_process";
+import { readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const spawn = childProcess.spawnSync;
+childProcess.spawnSync = (command, args, options) => {
+  if (command === "npm") return { status: 0, stdout: '{"vulnerabilities":{}}' };
+  if (command !== "cargo-audit") return spawn(command, args, options);
+  const lock = readFileSync(args[args.indexOf("--file") + 1], "utf8");
+  const list = lock.includes('name = "reported-crate"') ? [{
+    advisory: { id: "RUSTSEC-2099-0001" }, package: { name: "reported-crate", version: "1.0.0" },
+  }] : [];
+  return { status: list.length ? 1 : 0, stdout: JSON.stringify({ vulnerabilities: { list } }) };
+};
+syncBuiltinESMExports();
+`;
+
+function auditCheckout(run) {
+  const cwd = mkdtempSync(join(tmpdir(), "rerail-dependency-audit-"));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=Audit test", "-c", "user.email=test@example.invalid",
+    "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${join(cwd, "no-hooks")}`, ...args], { cwd, encoding: "utf8" }).trim();
+  const write = (file, text) => {
+    mkdirSync(join(cwd, dirname(file)), { recursive: true });
+    writeFileSync(join(cwd, file), text);
+  };
+  try {
+    const script = "scripts/check/ci/dependency-audit.mjs";
+    git("init", "-q");
+    write(script, "");
+    copyFileSync(new URL(`../../../${script}`, import.meta.url), join(cwd, script));
+    write("audit-tools.mjs", auditTools);
+    write("package.json", "{}");
+    write("package-lock.json", "{}");
+    write("Cargo.lock", "version = 4\n");
+    run({
+      write,
+      reported: (path) => write(path, 'version = 4\n[[package]]\nname = "reported-crate"\nversion = "1.0.0"\n'),
+      commit: () => {
+        git("add", "-A");
+        git("commit", "-qm", "audit inputs");
+        return git("rev-parse", "HEAD");
+      },
+      audit: (...refs) => spawnSync(process.execPath, ["--import", "./audit-tools.mjs", script, ...refs], { cwd, encoding: "utf8" }),
+    });
+  } finally {
+    removeFolderSync(cwd);
+  }
+}
+
+describe("the dependency audit CLI", () => {
+  it("fails on a reported crate in a new build lockfile but skips vendor, fixtures and untracked files", () => {
+    auditCheckout(({ reported, commit, audit }) => {
+      reported("fixtures-tools/new tool/Cargo.lock");
+      reported("native/vendor/upstream/Cargo.lock");
+      reported("fixtures/example/Cargo.lock");
+      commit();
+      reported("untracked/Cargo.lock");
+
+      const result = audit();
+      expect(result.status, result.stderr || result.stdout).toBe(1);
+      expect(result.stdout).toMatch(/::error::[^\n]*fixtures-tools\/new tool\/Cargo\.lock[^\n]*RUSTSEC-2099-0001/u);
+      expect(result.stdout).not.toMatch(/native\/vendor\/|fixtures\/example\/|untracked\//u);
+    });
+  });
+
+  it("warns without failing an unrelated pull request when the tool lockfile has the same report at base", () => {
+    auditCheckout(({ reported, write, commit, audit }) => {
+      reported("tools/local/Cargo.lock");
+      const base = commit();
+      write("README.md", "An unrelated edit\n");
+      commit();
+
+      const result = audit(base);
+      expect(result.status, result.stderr || result.stdout).toBe(0);
+      expect(result.stdout).toMatch(/::warning::[^\n]*tools\/local\/Cargo\.lock[^\n]*RUSTSEC-2099-0001/u);
+    });
+  });
+
+  it("fails when a new build lockfile adds a report already present in another lockfile", () => {
+    auditCheckout(({ reported, commit, audit }) => {
+      reported("tools/old/Cargo.lock");
+      const base = commit();
+      reported("tools/new/Cargo.lock");
+      commit();
+
+      const result = audit(base);
+      expect(result.status, result.stderr || result.stdout).toBe(1);
+      expect(result.stdout).toMatch(/::error::[^\n]*tools\/new\/Cargo\.lock[^\n]*RUSTSEC-2099-0001/u);
+      expect(result.stdout).toMatch(/::warning::[^\n]*tools\/old\/Cargo\.lock[^\n]*RUSTSEC-2099-0001/u);
+    });
   });
 });
