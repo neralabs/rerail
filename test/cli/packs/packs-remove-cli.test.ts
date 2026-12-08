@@ -1,12 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { installedPacksPrefix } from "../../../src/engine/index.js";
+import { installPackDirectory, thirdPartyPack } from "../../support/installed-packs.js";
 import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const cli = repositoryPath("dist", "cli", "cli.js");
+const validPackage = "@neralabs/rerail-pack-valid";
+const alternatePackage = "@acme/rerail-pack-valid";
 let home: string;
 
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), "rerail-packs-remove-")); });
@@ -45,17 +49,25 @@ function installValidPack(): void {
   expect(added.stdout).toContain("valid@");
 }
 
+function directDependencies(): object {
+  const manifest: unknown = JSON.parse(readFileSync(join(installedPacksPrefix(home), "package.json"), "utf8"));
+  if (typeof manifest !== "object" || manifest === null) throw new Error("Invalid npm package manifest");
+  if (!("dependencies" in manifest)) return {};
+  if (typeof manifest.dependencies !== "object" || manifest.dependencies === null) throw new Error("Invalid npm dependencies");
+  return manifest.dependencies;
+}
+
 describe("rerail packs remove", () => {
   it("reports a missing pack id with a failing exit and a way to list installed packs", () => {
     expectMissing(packs("remove", "typscript"), "typscript");
   });
 
-  it.each(["typscript", "@acme/rerail-pack-valid"])("keeps installed packs when a request also names missing %s", target => {
+  it.each(["typscript", alternatePackage])("keeps installed packs when a request also names missing %s", target => {
     installValidPack();
     expectMissing(packs("remove", "valid", target), target);
     const listed = packs("list");
     expect(listed.status, listed.stderr).toBe(0);
-    expect(listed.stdout).toContain("valid@");
+    expect(listed.stdout.split(/\r?\n/u).some(line => line.trimStart().startsWith("valid@"))).toBe(true);
   });
 
   it("still refuses an argument that is neither a pack id nor a package name", () => {
@@ -70,5 +82,27 @@ describe("rerail packs remove", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("No rule packs are installed");
     expect(packs("list").stdout).not.toContain("valid@");
+    expect(directDependencies()).not.toHaveProperty([validPackage]);
+  });
+
+  it("removes a pack by id when its npm record survives its files", () => {
+    installValidPack();
+    removeFolderSync(join(installedPacksPrefix(home), "node_modules", validPackage));
+    expect(directDependencies()).toHaveProperty([validPackage]);
+    const result = packs("remove", "valid");
+    expect.soft(result.status, result.stderr).toBe(0);
+    expect(directDependencies()).not.toHaveProperty([validPackage]);
+  });
+
+  it("removes every recorded holder of an id even when only one has files", () => {
+    installValidPack();
+    const folder = thirdPartyPack(join(home, "sources"), alternatePackage, "valid");
+    removeFolderSync(installPackDirectory(folder, alternatePackage, home));
+    expect(directDependencies()).toHaveProperty([alternatePackage]);
+    const result = packs("remove", "valid");
+    expect(result.status, result.stderr).toBe(0);
+    expect.soft(directDependencies()).not.toHaveProperty([validPackage]);
+    expect.soft(directDependencies()).not.toHaveProperty([alternatePackage]);
+    expect(result.stdout).toContain("No rule packs are installed");
   });
 });
