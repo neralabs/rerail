@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import * as observedFs from "node:fs";
 import {
-  close, closeSync, constants, fdatasync, fdatasyncSync, fstatSync, fsync, fsyncSync, open as openCallback, openSync,
+  close, closeSync, constants, createWriteStream, fdatasync, fdatasyncSync, fstatSync, fsync, fsyncSync, open as openCallback, openSync,
   readdirSync, readFileSync, rename as renameCallback, renameSync, statSync, type BigIntStats, type Mode, type OpenMode, type PathLike,
 } from "node:fs";
 import { appendFile, type FileHandle, mkdir, mkdtemp, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -205,6 +205,22 @@ function observeFlushedPathWrites(credit: Credit): BeginCall {
   };
 }
 
+/**
+ * A write stream to a path opened with `flush: true` syncs the file before it closes it, so the bytes it leaves are on
+ * the disk once it closes with no error. One that closes without `flush` leaves them in the cache.
+ */
+function watchFlushedStreams(real: typeof createWriteStream, credit: Credit): void {
+  vi.mocked(createWriteStream).mockImplementation((path, options) => {
+    const stream = real(path, options);
+    if (isPathLike(path) && flushes(options)) {
+      stream.once("close", () => {
+        if (stream.errored === null) credit(pathSnapshot(path));
+      });
+    }
+    return stream;
+  });
+}
+
 /** `real`, a promise write, with `beginWrite` told of each call and whether it succeeded. */
 function settledWrites<A extends unknown[]>(real: (...args: A) => Promise<void>, beginWrite: BeginCall): (...args: A) => Promise<void> {
   return async (...args) => {
@@ -221,7 +237,8 @@ function settledWrites<A extends unknown[]>(real: (...args: A) => Promise<void>,
 
 /**
  * A write-through descriptor's completed writes are durable even if the descriptor is still open, and so are those of a
- * completed write to a path that flushes (`observeFlushedPathWrites`).
+ * completed write to a path that flushes (`observeFlushedPathWrites`) and of a flushing stream closed with no error
+ * (`watchFlushedStreams`).
  */
 function watchWriteThroughOpens(
   folder: string,
@@ -233,6 +250,7 @@ function watchWriteThroughOpens(
   const beginWrite = observeWrites(through, folder, credit);
   const beginFlushed = observeFlushedPathWrites(credit);
   watchCallbackOpens(actual.fs.open, openedThrough);
+  watchFlushedStreams(actual.fs.createWriteStream, credit);
   watchDescriptorWrites(actual.fs, args => beginWrite(args[0]) ?? beginFlushed(args));
   vi.mocked(writeFile).mockImplementation(settledWrites(actual.promises.writeFile, beginFlushed));
   vi.mocked(appendFile).mockImplementation(settledWrites(actual.promises.appendFile, beginFlushed));
@@ -322,7 +340,7 @@ async function watchDurableBytes(probe: string, folder: string, published: strin
 const roots: string[] = [];
 afterEach(async () => {
   for (const mocked of [rename, renameCallback, renameSync, open, writeFile, appendFile]) vi.mocked(mocked).mockReset();
-  for (const mocked of [fsync, fsyncSync, fdatasync, fdatasyncSync, openCallback, openSync, close, closeSync]) vi.mocked(mocked).mockReset();
+  for (const mocked of [fsync, fsyncSync, fdatasync, fdatasyncSync, openCallback, openSync, close, closeSync, createWriteStream]) vi.mocked(mocked).mockReset();
   for (const name of [...CALLBACK_WRITES, ...SYNC_WRITES]) vi.mocked(observedFs[name]).mockReset();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();

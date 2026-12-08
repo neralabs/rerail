@@ -1538,6 +1538,16 @@ describe("rerail scrub over each store of a session's records", () => {
   });
 });
 
+/** A clause telling a person to take one of `verbs` on a file: never one saying it was not or cannot be taken. */
+const actOnFile = (verbs: string): RegExp =>
+  new RegExp(`(?<!(?:\\bnot|\\bnever|\\bcannot|n't)\\s+)\\b(?:${verbs})\\s+(?:it|this file|the file)\\b`, "iu");
+
+/** What a person does to a file a warning tells them to act on, by the words that name the act. */
+const fileActs: ReadonlyArray<{ act: string; names: RegExp; take: (file: string) => void }> = [
+  { act: "delete", names: actOnFile("delete|remove|unlink|erase|rm|del"), take: file => rmSync(file) },
+  { act: "empty", names: actOnFile("empty|clear|truncate|blank"), take: file => writeFileSync(file, "") },
+];
+
 // A hook writes held steers as a JSON list, and drops a file holding anything else unread (`readPending`): only a hand
 // edit leaves one. Each is written as an editor saves it, a newline at its end, or as `JSON.stringify` writes it.
 describe("rerail scrub over a held-steers file that is no list", () => {
@@ -1584,13 +1594,17 @@ describe("rerail scrub over a held-steers file that is no list", () => {
 
       expect(readFileSync(file, "utf8")).toBe(text);
       expect(printed()).toMatch(/\b0 held steer files\b/u);
-      const warning = printed().split("\n").find(line => line.includes(file));
-      // A remedy, whatever its words: a clause that opens with an act on the file a person can take. A bare "could not
-      // remove" names no act.
-      expect(warning?.replace(file, "the file")).toMatch(/(?:^|[(;:.,]\s*)(?:delete|remove|empty|clear|erase|truncate|unlink)\s+(?:it|this file|the file)(?=[\s).;,]|$)/iu);
+      const warning = printed().split("\n").find(line => line.includes(file))?.replace(file, "the file") ?? "";
       expect(printed()).not.toContain(token.slice(4));
-      rmSync(file);
-      expect(await runScrubCommand([], () => "usage"), "a scrub after the remedy").toBe(0);
+      // A person takes each act on the file the warning names and scrubs again: advice, whatever its words, works when
+      // that scrub finishes. A bare "could not remove the secret" names no act; "empty the file" leaves no JSON.
+      const named = fileActs.filter(({ names }) => names.test(warning));
+      expect(named.map(({ act }) => act), `the acts on the file in "${warning}"`).not.toEqual([]);
+      for (const { act, take } of named) {
+        writeFileSync(file, text);
+        take(file);
+        expect(await runScrubCommand([], () => "usage"), `a scrub after the warning's "${act}"`).toBe(0);
+      }
     } finally {
       live.$client.close();
     }
