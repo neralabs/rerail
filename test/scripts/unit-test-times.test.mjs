@@ -1,6 +1,11 @@
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { compareShardTimes } from "../../scripts/check/ci/unit-test-shard-drift.mjs";
 import { parseUnitLog, unitJob, unitTestTimes } from "../../scripts/generate/tests/unit-test-times.mjs";
+import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
 /** A unit test job's log as the Actions API returns it: a timestamp before each line, vitest's colours kept. */
 function actionsLog(lines) {
@@ -40,7 +45,89 @@ const WINDOWS_SHARD_ONE = actionsLog([
   "\u001b[2m   Duration \u001b[22m 60.00s\u001b[2m (tests 98%)\u001b[22m",
 ]);
 
+const TEST_PATH = "test/example.test.ts";
+const GENERATOR = "scripts/generate/tests/unit-test-times.mjs";
+const GENERATED = "test/support/shards/unit-test-times.generated.ts";
+const LOG_LINES = [
+  "##[group]Run npm test -- --shard=1/1",
+  ` ✓ ${TEST_PATH} (1 test) 250ms`,
+  "   Duration 0.50s",
+  "##[group]Run npm run test:coverage:lint-config",
+  "   Duration 0.10s",
+];
+
+// Node runs this `api` script when the generator calls `gh api`. Windows needs an executable, not a shell script.
+const GH_API = `
+const { readFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+const endpoint = args.find((arg) => arg.startsWith("repos/"));
+const flag = args.includes("--allow-escape-sequences");
+const mode = process.env.LOG_MODE;
+const fail = (message) => { console.error(message); process.exit(1); };
+if (endpoint.endsWith("/logs")) {
+  if (mode === "current" && !flag) fail("the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway");
+  if (mode === "older" && flag) fail("unknown flag: --allow-escape-sequences");
+  if (mode === "unavailable" && flag) fail("gh: HTTP 403");
+  process.stdout.write(readFileSync(mode === "plain" ? "plain.log" : "colour.log"));
+} else {
+  if (flag) fail("the escape flag belongs on job logs, not JSON");
+  if (endpoint.includes("/actions/workflows/")) console.log(JSON.stringify({ workflow_runs: [{ id: 42 }] }));
+  else if (endpoint.endsWith("/actions/runs/42/jobs")) console.log(JSON.stringify({ id: 7, name: "Unit tests (1/1)", conclusion: "success" }));
+  else fail("unexpected API endpoint: " + endpoint);
+}
+`;
+
+function generatorCheckout(root) {
+  mkdirSync(dirname(join(root, GENERATOR)), { recursive: true });
+  copyFileSync(new URL(`../../${GENERATOR}`, import.meta.url), join(root, GENERATOR));
+  mkdirSync(dirname(join(root, GENERATED)), { recursive: true });
+  writeFileSync(join(root, TEST_PATH), "");
+  if (process.platform === "win32") copyFileSync(process.execPath, join(root, "gh.exe"));
+  else symlinkSync(process.execPath, join(root, "gh"));
+  writeFileSync(join(root, "api"), GH_API);
+  writeFileSync(join(root, "plain.log"), actionsLog(LOG_LINES));
+  writeFileSync(join(root, "colour.log"), actionsLog(LOG_LINES.map((line) => `\u001b[32m${line}\u001b[0m`)));
+}
+
+function runGenerator(root, mode) {
+  return spawnSync(process.execPath, [GENERATOR], {
+    cwd: root, encoding: "utf8", env: { PATH: root, SystemRoot: process.env.SystemRoot, LOG_MODE: mode },
+  });
+}
+
+function withGeneratorCheckout(run) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rerail-unit-test-times-")));
+  try {
+    generatorCheckout(root);
+    run(root);
+  } finally {
+    removeFolderSync(root);
+  }
+}
+
 describe("unit-test-times", () => {
+  it.each(["current", "older"])("writes plain-log timings from colour logs with %s gh", (mode) => {
+    withGeneratorCheckout((root) => {
+      const colour = runGenerator(root, mode);
+      expect(colour.status, colour.stderr).toBe(0);
+      const generated = readFileSync(join(root, GENERATED), "utf8");
+      const plain = runGenerator(root, "plain");
+      expect(plain.status, plain.stderr).toBe(0);
+      expect(generated).toBe(readFileSync(join(root, GENERATED), "utf8"));
+      expect(generated).toContain(`"${TEST_PATH}": 250`);
+      // The extra step took 100 ms at 250 ms of file time per 500 ms of suite time.
+      expect(generated).toContain('"firstShardExtraMs": 50');
+    });
+  });
+
+  it("reports a job log API error instead of retrying it without the escape flag", () => {
+    withGeneratorCheckout((root) => {
+      const result = runGenerator(root, "unavailable");
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("HTTP 403");
+    });
+  });
+
   it("knows the unit test jobs by name, and each one's platform and shard", () => {
     expect(unitJob("Unit tests (2/3)")).toEqual({ platform: "linux", shard: 2 });
     expect(unitJob("Unit tests (Windows, 1/5)")).toEqual({ platform: "win32", shard: 1 });

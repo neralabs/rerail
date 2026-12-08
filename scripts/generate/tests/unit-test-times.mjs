@@ -133,16 +133,30 @@ export function unitTestTimes(jobs, exists) {
   );
 }
 
-const gh = (...args) => execFileSync("gh", ["api", ...args], { cwd: ROOT, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+const gh = (args, options) => execFileSync("gh", ["api", ...args], {
+  cwd: ROOT, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, ...options,
+});
+
+/** Job logs contain terminal colours. Keep them in the captured output for the parser, not on the terminal. */
+function jobLog(id) {
+  const path = `repos/{owner}/{repo}/actions/jobs/${id}/logs`;
+  try {
+    return gh([path, "--allow-escape-sequences"], { stdio: "pipe" });
+  } catch (error) {
+    // Older versions of gh accept colour logs but don't know the flag. Other errors must still fail the read.
+    if (!/^unknown flag: --allow-escape-sequences\r?$/mu.test(error.stderr ?? "")) throw error;
+    return gh([path]);
+  }
+}
 
 /** A run's jobs, a page of the API's default size at a time: it has answered a page of 100 with a server error. */
 function runJobs(run) {
-  const lines = gh("--paginate", `repos/{owner}/{repo}/actions/runs/${run}/jobs`, "--jq", ".jobs[] | tojson");
+  const lines = gh(["--paginate", `repos/{owner}/{repo}/actions/runs/${run}/jobs`, "--jq", ".jobs[] | tojson"]);
   return lines.split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
 
 function latestRuns(count) {
-  const runs = JSON.parse(gh(`repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=${count}`));
+  const runs = JSON.parse(gh([`repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=${count}`]));
   return runs.workflow_runs.map((run) => String(run.id));
 }
 
@@ -163,7 +177,7 @@ function requireFullRun(run, names) {
 }
 
 function readUnitJob(job, unit, check) {
-  const log = parseUnitLog(gh(`repos/{owner}/{repo}/actions/jobs/${job.id}/logs`));
+  const log = parseUnitLog(jobLog(job.id));
   if (check && (log.files.size === 0 || log.suiteMs <= 0)) {
     throw new Error(`no sharded suite timings in job ${job.id} (${job.name})`);
   }
