@@ -1036,10 +1036,15 @@ describe("derived audit history", () => {
     try {
       openSessions(path);
       writeHistory(path, client, 11);
-      // The file as the build before the step left it: no checkout column, nor the indexes on it.
+      // The file as the build before the step left it: no checkout column, nor the index on it, and its triggers, which
+      // carry no checkout and which this build's DDL would keep had the step not dropped them.
       for (const { name } of current as Array<{ name: string }>) client.exec(`DROP TRIGGER \`${name}\``);
       client.exec(`DROP INDEX audit_violations_place;
         ALTER TABLE audit_violations DROP COLUMN workspace_root; ALTER TABLE audit_violations_staging DROP COLUMN workspace_root`);
+      for (const { sql } of current as Array<{ sql: string }>) {
+        client.exec(sql.replaceAll(/,\s*(?:NEW\.|kept\.|staged\.)?workspace_root/gu, "").replaceAll(" AND staged.workspace_root IS audit_violations.workspace_root", ""));
+      }
+      expect(triggers()).not.toEqual(current);
       client.prepare("DELETE FROM schema_migrations WHERE id = 'audit-violations-checkout'").run();
       // Some places were found in more than one checkout: the case the copied checkout keeps apart.
       expect(client.prepare(`SELECT count(*) FROM (SELECT 1 FROM audit_violations JOIN audits USING (audit_id)

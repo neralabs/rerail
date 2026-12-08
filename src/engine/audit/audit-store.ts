@@ -1164,11 +1164,11 @@ function historyContinuing(cursor: string | undefined): SQL {
 /**
  * The index the page walks findings newest first by, so it stops at its last violation: by rule for a rule's, by time
  * for the whole history, where the owner test is one of two indexes and would read every finding before sorting.
- * A session's history is short; the planner reads it by session.
+ * A session's history is short, with a rule or not; the planner reads it by session.
  */
 function historyWalk(query: ViolationHistoryQuery): SQL {
-  if (query.ruleId?.trim()) return sql.raw("INDEXED BY audit_violations_rule_started");
-  return query.sessionId?.trim() ? sql`` : sql.raw("INDEXED BY audit_violations_started");
+  if (query.sessionId?.trim()) return sql``;
+  return sql.raw(query.ruleId?.trim() ? "INDEXED BY audit_violations_rule_started" : "INDEXED BY audit_violations_started");
 }
 
 /**
