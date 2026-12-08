@@ -273,7 +273,7 @@ declare module "*/ui/settings-writes.js" {
   /** The page's rule setting writes; `toast`, `invalidate` and `owner` (given the one pack a change is to) are the page's. */
   export function settingWrites(page: { toast: (message: string) => void; invalidate: () => void; owner: (packId?: string) => "repository" | "checkout" }): {
     setEnabled(ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<void>;
-    setMode(ids: readonly string[], mode: "steer" | "log", label: string, failed?: string): Promise<void>;
+    setMode(ids: readonly string[], mode: "steer" | "log", label: string, failed?: string | ((error: unknown, saved: number) => string)): Promise<void>;
     setPackEnabled(packId: string, enabled: boolean, label: string, failed?: string): Promise<void>;
     setCustomEnabled(packId: string | undefined, ids: readonly string[], enabled: boolean, labelOf: (switched: number) => string, failed?: string): Promise<void>;
   };
@@ -410,6 +410,10 @@ declare module "*/ui/render/rule-sheet-model.js" {
   export const ASK: ReadonlyArray<[AskIntent, string]>;
   export const ASK_OPEN: Partial<Record<AskIntent, boolean>>;
   export interface AskRule { id: string; title: string; scope: string; mode: string }
+  /** The toast once a rule's mode changed from `from` to `to` (the chips' labels). */
+  export function modeSetText(from: string, to: string): string;
+  /** The toast when a change to mode `to` did not save, given the error and how many of its writes saved before it. */
+  export function modeFailedText(to: string, error: unknown, saved: number): string;
   export function askPrompt(rule: AskRule, intent: AskIntent): string;
   export function agentSeesPrompt(id: string, text: string): string;
   export const LOG_NOTE: string;
