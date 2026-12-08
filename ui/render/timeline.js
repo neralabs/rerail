@@ -1,7 +1,7 @@
 import { h, setAttr, setText, setClass, chevron, syncChildren } from "../dom.js";
 import { fmt, plural, ago, clockSeconds, shortPath, truncate } from "../format.js";
 import { violationOutcome } from "../derive.js";
-import { ui, titleOf, packRuleOf } from "../state.js";
+import { ui, titleOf, packRuleOf, rulesAnswer } from "../state.js";
 import { openState, lastEventAt, droppedEvents, lostEvents, uncheckedBoundaries, codeRulesPendingBoundaries, ignoredEdits, ignoreRuleChanges, discoveryGaps, discoveryGapsMore, discoveryGapPlaces, outputText, describeInput, callToolLabel } from "../sessions-model.js";
 
 /** Every event with "Show all events", else only those that carry a shown violation. */
@@ -227,7 +227,8 @@ function whereText(f) {
  */
 function updateTitle(title, rule, ruleId) {
   if (rule === null) {
-    setText(title, `${packRuleOf(ruleId)?.rule.title ?? ruleId} (no longer in this repository)`);
+    const name = packRuleOf(ruleId)?.rule.title ?? ruleId;
+    setText(title, rulesAnswer() === null ? name : `${name} (no longer in this repository)`);
     for (const name of ["data-act", "data-i", "title"]) setAttr(title, name, null);
     setAttr(title, "disabled", true);
     return;
