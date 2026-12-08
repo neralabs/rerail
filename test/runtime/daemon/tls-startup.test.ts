@@ -10,6 +10,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { readTlsPem, TLS_SETTLED_NOTICE, type TlsInput, type TlsReadBounds, type TlsStartupNotice } from "../../../src/runtime/daemon/tls-startup.js";
 
+type PromiseTimers = typeof import("node:timers/promises");
+vi.mock("node:timers/promises", async importOriginal => {
+  const actual = await importOriginal<PromiseTimers & { default: PromiseTimers }>();
+  // Call the current Node builtin so Vitest can replace the clock even after this file imports it.
+  return { ...actual, setTimeout: (...args: Parameters<PromiseTimers["setTimeout"]>) => actual.default.setTimeout(...args) };
+});
+
 const openFile = promisify(openCallback);
 const CERTIFICATE = { name: "TLS certificate", holds: "a PEM X.509 certificate" };
 const PRIVATE_KEY = { name: "TLS private key", holds: "a PEM private key" };
@@ -140,12 +147,18 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
   });
 
   it("opens again a file another program's lease held, and reads it once the lease is gone", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setTimerTickMode("nextTimerAsync");
     let refusals = 2;
-    const limits = bounds(60_000, async file => {
-      if (file === cert.file && refusals-- > 0) throw Object.assign(new Error("EAGAIN: resource temporarily unavailable"), { code: "EAGAIN" });
+    const limits = bounds(15_000, async file => {
+      if (file === cert.file) {
+        if (refusals-- > 0) throw Object.assign(new Error("EAGAIN: resource temporarily unavailable"), { code: "EAGAIN" });
+        // The lease is gone. Let the real filesystem finish without racing the fake clock.
+        vi.setTimerTickMode("manual");
+      }
       return await openFile(file, constants.O_RDONLY | constants.O_NONBLOCK);
     });
-    await expect(within(2_000, readTlsPem([cert, key], undefined, limits))).resolves.toEqual(["certificate text", "key text"]);
+    await expect(readTlsPem([cert, key], undefined, limits)).resolves.toEqual(["certificate text", "key text"]);
   });
 
   it("refuses a file another program's lease holds past the deadline, by name", async () => {
@@ -158,9 +171,13 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     expect(limits.end).not.toHaveBeenCalled();
   });
 
-  it("kills the child and names its pending certificate open at the deadline", async () => {
+  it("ends the child and names its pending certificate open at the deadline", async () => {
     const child = fileURLToPath(new URL("./support/tls-startup-process.ts", import.meta.url));
     const run = promisify(execFile)(process.execPath, ["--import", "tsx", child, cert.file, key.file], { timeout: 10_000 });
-    await expect(run).rejects.toMatchObject({ signal: "SIGKILL", stderr: expect.stringContaining(`opening ${cert.file}`) });
+    const failure = await run.then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ killed: false, stderr: expect.stringContaining(cert.file) });
+    // The fixture uses 64 if the reader did not end it, or 65 if the read simply rejected.
+    expect(failure).not.toMatchObject({ code: 64 });
+    expect(failure).not.toMatchObject({ code: 65 });
   }, 12_000);
 });

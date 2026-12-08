@@ -72,7 +72,7 @@ import {
 import { LOCKS_DIR, processStartedAt, trustedProgramOnPath } from "../../src/engine/index.js";
 import { enginePipeName, fallbackPipe, isEnginePipe, pipeNameOf, pipeServer, type PipeServerAnswer } from "../../src/runtime/daemon/engine-pipe.js";
 import { HOOK_DAEMON_WAIT_MS } from "../../src/runtime/daemon/daemon-waits.js";
-import { TLS_SETTLED_NOTICE, tlsReadingNotice, type TlsStartupNotice } from "../../src/runtime/daemon/tls-startup.js";
+import { TLS_SETTLED_NOTICE, tlsReadingNotice } from "../../src/runtime/daemon/tls-startup.js";
 import { engineCapabilityProof, type EngineProofAnswer } from "../../src/runtime/daemon/engine-proof.js";
 import { ingestEngineEvent } from "../../src/runtime/engine-service.js";
 import { DEAD_PID, olderDaemon, until } from "../support/processes/daemon-home.js";
@@ -91,11 +91,23 @@ vi.mock("../../src/runtime/daemon/daemon-waits.js", async importOriginal => {
   return { ...actual, get START_TIMEOUT_MS() { return waits.startMs ?? actual.START_TIMEOUT_MS; } };
 });
 
-let tlsPoll: (() => Promise<void>) | undefined;
+let tlsStateFile: string | undefined;
+type PromiseTimers = typeof import("node:timers/promises");
 vi.mock("node:timers/promises", async importOriginal => {
-  const actual = await importOriginal<typeof import("node:timers/promises")>();
-  return { ...actual, setTimeout: (ms?: number, value?: unknown, options?: Parameters<typeof actual.setTimeout>[2]) =>
-    tlsPoll && value === undefined && options === undefined ? tlsPoll() : actual.setTimeout(ms, value, options) };
+  const actual = await importOriginal<PromiseTimers & { default: PromiseTimers }>();
+  const real = actual.setTimeout;
+  // Vite captures the named export. Read the current builtin while the TLS cases use Vitest's clock.
+  return { ...actual, setTimeout: (...args: Parameters<PromiseTimers["setTimeout"]>) =>
+    (tlsStateFile === undefined ? real : actual.default.setTimeout)(...args) };
+});
+
+vi.mock("node:fs/promises", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, async readFile(file: Parameters<typeof actual.readFile>[0], options?: Parameters<typeof actual.readFile>[1]) {
+    // The fake clock must not race disk I/O for the child's (unpublished) ready record.
+    if (tlsStateFile !== undefined && file === tlsStateFile && options === "utf8") return readFileSync(file, "utf8");
+    return await actual.readFile(file, options ?? null);
+  } };
 });
 
 const originalRerailHome = process.env.RERAIL_HOME;
@@ -160,7 +172,7 @@ describe("Rerail daemon control", () => {
 
   afterEach(async () => {
     waits.startMs = undefined;
-    tlsPoll = undefined;
+    tlsStateFile = undefined;
     vi.useRealTimers();
     if (originalRerailHome === undefined) delete process.env.RERAIL_HOME;
     else process.env.RERAIL_HOME = originalRerailHome;
@@ -439,31 +451,13 @@ describe("Rerail daemon control", () => {
 
   const noSqliteRepair = async (root: string): Promise<{ prefix: string; rebuilt: boolean }> => ({ prefix: root, rebuilt: false });
 
-  /** Pause each launcher poll until the test delivers an event or advances the clock. */
-  function stepTlsPolls() {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    let next = Promise.withResolvers<() => void>();
-    tlsPoll = () => {
-      const poll = Promise.withResolvers<void>();
-      next.resolve(poll.resolve);
-      return poll.promise;
-    };
-    return async (finished: Promise<unknown>, act: () => void): Promise<boolean> => {
-      const resume = await Promise.race([next.promise, finished.then(() => undefined)]);
-      if (resume === undefined) return false;
-      next = Promise.withResolvers<() => void>();
-      try {
-        act();
-      } finally {
-        resume();
-      }
-      return true;
-    };
-  }
+  const ORDINARY_START_MS = 100;
 
-  function launchReadingTls(certFile: string, recorded: boolean, notices: readonly TlsStartupNotice[]) {
-    waits.startMs = 100;
-    const step = stepTlsPolls();
+  async function launchReadingTls(certFile: string, recorded: boolean, readingMs: number) {
+    waits.startMs = ORDINARY_START_MS;
+    tlsStateFile = join(home, DAEMON_STATE_FILE);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const reading = Promise.withResolvers<void>();
     const signal = vi.fn();
     const child = Object.assign(new EventEmitter(), { pid: 4242, unref() {}, kill: signal });
     let holdsHome = false;
@@ -471,7 +465,10 @@ describe("Rerail daemon control", () => {
       if (recorded) writeFileSync(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: child.pid, starting: true }));
       holdsHome = recorded;
       // The launcher installs its listeners synchronously after spawn returns.
-      queueMicrotask(() => notices.forEach(notice => child.emit("message", notice)));
+      queueMicrotask(() => {
+        child.emit("message", tlsReadingNotice(Date.now() + readingMs));
+        reading.resolve();
+      });
       return child;
     };
     const kill: DaemonMachine["kill"] = (_pid, asked) => {
@@ -482,44 +479,41 @@ describe("Rerail daemon control", () => {
     const control = { home, packageRoot: "/nowhere/rerail", ensureSqlite: noSqliteRepair };
     const startup = startDaemon(control, { dev: true, tls: { certFile, keyFile: join(home, "key.pem") } }, machine);
     const result = startup.then(() => "started", (error: unknown) => error);
-    return { child, result, signal, atPoll: (act: () => void) => step(result, act) };
+    await Promise.race([reading.promise, result.then(error => { throw error; })]);
+    return { child, result, signal };
   }
 
   it.each([true, false])("waits for the TLS deadline its daemon gave, past the start's, and reports its exit (holder recorded: %s)", async recorded => {
     const cert = join(home, "cert.fifo");
-    const until = Date.now() + 15_000;
-    const { child, result, signal, atPoll } = launchReadingTls(cert, recorded, [tlsReadingNotice(until)]);
-    expect(await atPoll(() => vi.setSystemTime(until - 100))).toBe(true);
-    // The ordinary wait has expired. Deliver the exit only if the launcher is still waiting.
-    const reported = await atPoll(() => {
-      appendFileSync(join(home, DAEMON_LOG_FILE), `The TLS certificate ${cert} was refused\n`);
-      child.emit("exit", null, "SIGKILL");
-    });
-    expect(reported).toBe(true);
+    const { child, result, signal } = await launchReadingTls(cert, recorded, 15_000);
+    await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
+    appendFileSync(join(home, DAEMON_LOG_FILE), `The TLS certificate ${cert} was refused\n`);
+    child.emit("exit", null, "SIGKILL");
+    await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
     expect(await result).toMatchObject({ message: expect.stringContaining("SIGKILL") });
     expect(await result).toMatchObject({ message: expect.stringContaining(cert) });
     expect(signal).not.toHaveBeenCalled();
   });
 
   it("stops waiting for a TLS daemon that stays alive past the deadline it gave, and leaves it running", async () => {
-    const until = Date.now() + 500;
-    const { child, result, signal, atPoll } = launchReadingTls(join(home, "cert.fifo"), false, [tlsReadingNotice(until)]);
-    expect(await atPoll(() => vi.setSystemTime(until - 100))).toBe(true);
-    expect(await atPoll(() => vi.setSystemTime(until + 3_000))).toBe(true);
-    const waiting = await atPoll(() => child.emit("exit", 1, null));
-    expect(waiting).toBe(false);
+    const readingMs = 500;
+    const { child, result, signal } = await launchReadingTls(join(home, "cert.fifo"), false, readingMs);
+    await vi.advanceTimersByTimeAsync(readingMs + 3_000);
+    // An exit after the advertised deadline and grace must not be the answer the launcher gives.
+    child.emit("exit", 1, null);
+    await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
     expect(await result).toBeInstanceOf(DaemonStillStartingError);
     expect(await result).toMatchObject({ pid: child.pid });
     expect(signal).not.toHaveBeenCalled();
   });
 
   it("does not wait for a TLS deadline once the daemon said its reads settled", async () => {
-    const until = Date.now() + 15_000;
-    const { child, result, signal, atPoll } = launchReadingTls(join(home, "cert.pem"), false, [tlsReadingNotice(until)]);
-    expect(await atPoll(() => vi.setSystemTime(until - 100))).toBe(true);
-    expect(await atPoll(() => child.emit("message", TLS_SETTLED_NOTICE))).toBe(true);
-    const waiting = await atPoll(() => child.emit("exit", 1, null));
-    expect(waiting).toBe(false);
+    const { child, result, signal } = await launchReadingTls(join(home, "cert.pem"), false, 15_000);
+    await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
+    child.emit("message", TLS_SETTLED_NOTICE);
+    await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
+    child.emit("exit", 1, null);
+    await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
     expect(await result).toBeInstanceOf(DaemonStillStartingError);
     expect(await result).toMatchObject({ pid: child.pid });
     expect(signal).not.toHaveBeenCalled();
