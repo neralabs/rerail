@@ -98,16 +98,11 @@ settle, item `stale <n>: not reached`.
    report it as `needs-you`, never `ok`, naming the package. Its first publish is by hand
    (`docs/publishing-a-new-pack.md`), and once its first tag exists the Release commit writes its notes against that
    tag: say whether its changesets in the PR's diff have text, as with none its notes will hold only a rule count.
-6. **`scrub`.** Look for an internal ticket id (the `TICKET` pattern in `scripts/check/check-internal-refs.mjs`) and
-   the old product name "Tempo" in the PR's added lines, its commit message (the top of its diff file) and its title
-   and body (`prs/<n>.json`). A line that names "Tempo" as the example of a name to keep out is not a hit. Fix hits in
-   files you may edit. Report every other hit by location only: commit hash, or PR number and field, or file and line.
-   Never quote the matched text, in any field.
-7. **`lead-impact`.** Read the current lead, the paragraph under `CHANGELOG.md`'s first heading. Evidence `upgrader:
-   <one line>` only when the lead must change for this PR, by the lead agent's rule: it leaves out a change at the level
-   of the release's theme, says something this PR made false, or lacks a step to take before updating. That line starts
-   the lead agent. Otherwise status `ok`, evidence `none: <why the lead holds>`: never `upgrader:` with "the lead needs
-   no new fact".
+6. **`scrub`.** Look for the old product name "Tempo" in the PR's added lines, its commit message (the top of its
+   diff file) and its title and body (`prs/<n>.json`). Internal ticket ids are not part of this check: leave them. A
+   line that names "Tempo" as the example of a name to keep out is not a hit. Fix hits in files you may edit. Report
+   every other hit by location only: commit hash, or PR number and field, or file and line. Never quote the matched
+   text, in any field.
 
 **Stale edits.** For each stale edit file the prompt names: an earlier run's edit whose `old` text no longer occurs
 exactly once, likely because one of your PRs changed the text around it. Read it and the file. If what it changed is
@@ -120,11 +115,11 @@ Only these paths: `CHANGELOG.md`, `packs/*/CHANGELOG.md`, `README.md`, `docs/**/
 `context7.json`, `packs/*/README.md`, `skills/**/*.md`, `plugins/*/skills/**/*.md`, and `keywords` or `repository` in a
 `package.json`. Never add a file to `.changelog/` or `.changeset/`: the Release commit already moved their entries into
 the changelogs, and the next release would publish a new one again. Never change a section's lead paragraph: the lead
-agent owns it; say what it needs in `lead-impact`. A bullet with copies (`also in ...` in the baseline's list or the
-overlap file) is one bullet the Release commit wrote into each of those changelogs: write every edit to it once per
-copy, the same `old` and `new` with each copy's path. Anything else that is wrong (code, CLI help text, a test) is a
-`needs-you` finding naming the file and what is wrong. A fix to a shipped skill or README that changes what an upgrader
-sees adds its own bullet under `### Fixed`, unless the PR's entry already says it.
+agent owns it, and checks it against your PRs' entries after you answer. A bullet with copies (`also in ...` in the
+baseline's list or the overlap file) is one bullet the Release commit wrote into each of those changelogs: write every
+edit to it once per copy, the same `old` and `new` with each copy's path. Anything else that is wrong (code, CLI help
+text, a test) is a `needs-you` finding naming the file and what is wrong. A fix to a shipped skill or README that
+changes what an upgrader sees adds its own bullet under `### Fixed`, unless the PR's entry already says it.
 
 ## What you can use
 

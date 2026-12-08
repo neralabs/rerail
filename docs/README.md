@@ -3,6 +3,8 @@
 ## Using Rerail
 Install Rerail, write rules, and see what it does in a session.
 
+- [getting-started.md](getting-started.md): where to start, why Rerail works, and how to find, write, test and tune
+  your first rules
 - [installation.md](installation.md): requirements, what set-up asks and changes, updating, starting, stopping,
   removal, and what Rerail runs on
 - [how-setup-works.md](how-setup-works.md): each set-up step and what it writes, the managed-installation layout, the

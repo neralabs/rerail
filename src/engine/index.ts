@@ -42,6 +42,7 @@ export { WORKTREE_PACK_ID, WORKTREE_PUBLISHER, WORKTREE_RULES_FOLDER, worktreeRu
 export { RULE_PACK_LIST } from "./catalog/pack-list.generated.js";
 export { ConversationRuleRegistry } from "./catalog/registry.js";
 export { repositoryIdentityLocation, resolveCloneId } from "./catalog/repository-identity.js";
+export { isHomeFolder } from "./catalog/checkout-control.js";
 export { parseXml, xmlChildren, type XmlElement } from "./catalog/lint-config/formats/xml-format.js";
 export {
   type RuleCatalog,

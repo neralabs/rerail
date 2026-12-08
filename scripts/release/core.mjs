@@ -4,8 +4,8 @@
 // CHANGELOG.md's section for it from the entries pending in .changelog/, by change type, below the lead written under
 // the unreleased heading. Each released core version is marked by the git tag `v<version>`, which release.yml publishes.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import semver from "semver";
 import { enginePackageFor, hasEnginePackages } from "./engine/release.mjs";
@@ -463,14 +463,20 @@ export function isOpenRange(range) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Which released core versions accept a pack's rules, checked by those cores themselves: each core release from 0.1.5
-// exports `validateCodeRule` from `@neralabs/rerail/rules`, the check its own catalog makes before it loads a rule. A
-// core that refuses one rule of a pack leaves the whole pack out, so the Release pull request (release-version.mjs)
-// raises a released pack's core range to the oldest release from which every release accepts all its rules, and the
-// maps above still judge the cores before 0.1.5, which can't check. Each core is installed into a folder of its own
-// ($RERAIL_RELEASE_CORES, else ~/.cache/rerail-release-cores) and runs in a process of its own, so two releases'
-// native engines never load into one process. In CI that happens in release-pr.yml's core-refusals job, which holds no
-// write token and keeps no cache: a core's code never runs beside the release app's token.
+// Which released core versions load a pack, checked by those cores themselves. Each core release from 0.1.5 exports
+// `validateCodeRule` from `@neralabs/rerail/rules`, the check its own catalog makes before it loads a JSON code rule,
+// and has `readRulePack`, the loader `rerail packs add` and `rerail packs update` run on an installed pack, which reads
+// every rule pack.json lists, a rule written in `.rerail` included. It is at PACK_LOADER in every release to 0.2.3, and
+// the acceptance test keeps it there; a release without it there stops the check, and one whose loader returns another
+// shape refuses every pack, so neither lets a pack through. A core that refuses one rule of a pack leaves the whole
+// pack out, so the Release pull request (release-version.mjs) raises a released pack's core range to the oldest release
+// from which every release loads it, and the maps above still judge the cores before 0.1.5. The release run then loads
+// each packed pack on every published core its range admits before tagging it (packedPackRefusals), since what it packs
+// can be a later commit than the one the Release pull request checked. Each core is installed into a folder of its own
+// ($RERAIL_RELEASE_CORES, else ~/.cache/rerail-release-cores) and runs in a process of its own, so two releases' native
+// engines never load into one process. In CI that happens in jobs that hold no write token (release-pr.yml's
+// core-refusals, release-packs.yml's validate): a core's code never runs beside a token that can push or publish, though
+// in validate it could reach the run's artifact token (release-packs.yml says so at the load step).
 
 /** The first core release that exports `validateCodeRule` from `@neralabs/rerail/rules`. */
 export const FIRST_CHECKING_CORE = "0.1.5";
@@ -485,8 +491,8 @@ export function releasedCoreVersions(published) {
 }
 
 /**
- * The oldest of `versions` (released cores, oldest first) from which every one accepts every rule, as
- * `refusedBy(version)` (the ids of the rules that release refuses) says: `{ floor, refusals }`, `refusals` naming what
+ * The oldest of `versions` (released cores, oldest first) from which every one loads the pack, as
+ * `refusedBy(version)` (what that release refuses of it, coreRefusals) says: `{ floor, refusals }`, `refusals` naming what
  * each older release refuses. No floor when the oldest accepts all: the cores before it are the maps' to judge. When
  * the newest refuses, the floor is `coreVersion`, the core this release brings, if it is newer, else the next patch
  * past every release, which no released core meets.
@@ -560,43 +566,148 @@ function installedCore(version) {
   return folder;
 }
 
-/** Run in a released core's own folder: reads `{ pack: { rule id: document } }` on stdin, prints each pack's refused rule ids. */
+/**
+ * Where a released core's `readRulePack(directory)` is, in its own folder: not an export of the package, so it is
+ * imported by path, as every release from 0.1.0 builds it (test/scripts/release-core-acceptance.test.mjs keeps it there).
+ */
+export const PACK_LOADER = "node_modules/@neralabs/rerail/dist/engine/catalog/rule-packs.js";
+
+/**
+ * Run in a released core's own folder: reads `{ pack: { directory, listed, rules: { rule id: document } } }` on stdin,
+ * prints what it refuses of each pack: the ids of the JSON code rules `validateCodeRule` refuses, then, when the pack
+ * loader refuses the pack or loads fewer rules than pack.json lists, a sentence saying so (`the pack: …`).
+ */
 const CHECK = `
+import { pathToFileURL } from "node:url";
 import { validateCodeRule } from "@neralabs/rerail/rules";
+const { readRulePack } = await import(pathToFileURL(${JSON.stringify(PACK_LOADER)}).href);
 // Decoded as one stream, so a character split across two chunks arrives whole.
 process.stdin.setEncoding("utf8");
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
 const refused = {};
-for (const [pack, rules] of Object.entries(JSON.parse(input))) {
-  refused[pack] = Object.entries(rules).filter(([, document]) => !validateCodeRule(document).ok).map(([id]) => id).sort();
+for (const [pack, { directory, listed, rules }] of Object.entries(JSON.parse(input))) {
+  const refusals = Object.entries(rules).filter(([, document]) => !validateCodeRule(document).ok).map(([id]) => id).sort();
+  try {
+    const loaded = readRulePack(directory).pack.rules.length;
+    if (loaded !== listed) refusals.push("the pack: it loads " + loaded + " of the " + listed + " rules pack.json lists");
+  } catch (error) {
+    refusals.push("the pack: " + (error instanceof Error ? error.message : String(error)));
+  }
+  refused[pack] = refusals;
 }
 process.stdout.write(JSON.stringify(refused));
 `;
 
-/** Each pack's rule documents (packRuleDocuments) for the `packs` (`{ id, private }`, as listPacks gives them) that publish. */
-export function publishedPackDocuments(packs, root) {
-  return Object.fromEntries(packs.filter((pack) => !pack.private).map((pack) => [pack.id, packRuleDocuments(join(root, "packs", pack.id))]));
+/**
+ * What a core is handed to check the pack in `directory`: the folder its loader reads, how many rules pack.json lists
+ * (so a load that drops one counts as a refusal, not a pass), and its JSON code rules (packRuleDocuments).
+ */
+export function packToCheck(directory) {
+  const packJson = join(directory, "pack.json");
+  const listed = existsSync(packJson) ? (JSON.parse(readFileSync(packJson, "utf8")).rules?.length ?? 0) : 0;
+  return { directory, listed, rules: packRuleDocuments(directory) };
 }
 
+/** What a core is handed (packToCheck) for each of the `packs` (`{ id, private }`, as listPacks gives them) that publish. */
+export function publishedPacksToCheck(packs, root) {
+  return Object.fromEntries(packs.filter((pack) => !pack.private).map((pack) => [pack.id, packToCheck(join(root, "packs", pack.id))]));
+}
+
+/** Core's versions on npm, as `npm view` lists them. */
+const publishedCoreVersions = () => [JSON.parse(execFileSync("npm", ["view", CORE_NAME, "versions", "--json"], { encoding: "utf8" }))].flat();
+
 /**
- * What each core version npm has from 0.1.5 refuses of `documents` (`{ pack: { rule id: document } }`): `{ version:
- * { pack: [rule id] } }`. It installs and runs every one of those cores, so it belongs in a job holding no write token
+ * What each core version npm has from 0.1.5 refuses of `packs` (`{ pack: packToCheck(…) }`): `{ version: { pack:
+ * [refusal] } }`. It installs and runs every one of those cores, so it belongs in a job holding no write token
  * (release-pr.yml's core-refusals), which hands only this result on.
  */
-export function releasedCoreRefusals(documents) {
-  const published = JSON.parse(execFileSync("npm", ["view", CORE_NAME, "versions", "--json"], { encoding: "utf8" }));
-  return Object.fromEntries(releasedCoreVersions([published].flat()).map((version) => [version, coreRefusals(version, documents)]));
+export function releasedCoreRefusals(packs) {
+  return Object.fromEntries(releasedCoreVersions(publishedCoreVersions()).map((version) => [version, coreRefusals(version, packs)]));
 }
 
 /**
- * The rules core `version` refuses, for each pack in `documents` (`{ pack: { rule id: document } }`): `{ pack: [rule
- * id] }`. Installs the core the first time. Throws when it can't be installed or run, so no range is left unchecked.
+ * What core `version` refuses of each pack in `packs` (`{ pack: packToCheck(…) }`): `{ pack: [refusal] }`, as CHECK
+ * says. Installs the core the first time. Throws when it can't be installed or run, so no range is left unchecked.
  */
-export function coreRefusals(version, documents) {
+export function coreRefusals(version, packs) {
   const folder = installedCore(version);
-  const output = execFileSync(process.execPath, ["--input-type=module", "--eval", CHECK], { cwd: folder, input: JSON.stringify(documents), encoding: "utf8", maxBuffer: 1 << 28 });
+  const output = execFileSync(process.execPath, ["--input-type=module", "--eval", CHECK], { cwd: folder, input: JSON.stringify(packs), encoding: "utf8", maxBuffer: 1 << 28 });
   return JSON.parse(output);
+}
+
+/** The published core versions (releasedCoreVersions of npm's list, `published`) that core range `range` admits. */
+export function admittedCores(range, published) {
+  return releasedCoreVersions(published).filter((version) => semver.satisfies(version, range, { includePrerelease: true }));
+}
+
+/**
+ * Why a pack with core range `range` can't be published from this commit although no published core refuses it, or
+ * null. The oldest core the range admits, its floor, may not be on npm yet: the Release pull request raises a range to
+ * the core it releases, and the packs publish beside that core, from the same commit. Then no published core can load
+ * the pack, and the run's own validation stands for that core only when this commit is the one it releases: core's
+ * version here (`coreVersion`) is the floor, and the floor's tag is not yet made or is on this commit (`commit`;
+ * `tagCommitOf(version)` gives the commit a version's tag is on, or undefined). Otherwise the pack could rely on what
+ * this commit has and that core lacks.
+ */
+export function unpublishedFloorRefusal(range, published, { coreVersion, commit, tagCommitOf }) {
+  const lowest = semver.minVersion(range, { includePrerelease: true });
+  if (lowest === null) return `its core range ${range} admits no core`;
+  const floor = `${lowest.major}.${lowest.minor}.${lowest.patch}`;
+  if (published.some((version) => /^\d+\.\d+\.\d+$/u.test(version) && semver.gte(version, floor))) return null;
+  if (floor !== coreVersion) return `its core range ${range} admits core ${floor}, which is not on npm, and this commit holds core ${coreVersion}, so no core ${floor} can be checked to load it`;
+  const tagCommit = tagCommitOf(floor);
+  if (tagCommit !== undefined && tagCommit !== commit) return `core ${floor} is tagged at ${tagCommit}, not this commit, and is not on npm yet, so nothing checks that it loads the pack: run again once core ${floor} is published`;
+  return null;
+}
+
+/** The commit core's release tag for `version` is on, or undefined when there is none, read from `origin`. */
+function coreTagCommit(version) {
+  const tag = `refs/tags/${coreTag(version)}`;
+  const lines = execFileSync("git", ["ls-remote", "origin", tag, `${tag}^{}`], { encoding: "utf8" }).trim().split("\n").filter(Boolean);
+  // An annotated tag lists its object, then the commit it points to under ^{}.
+  const peeled = lines.find((line) => line.endsWith("^{}")) ?? lines[0];
+  return peeled?.split("\t")[0];
+}
+
+/**
+ * Why the pack tarballs in `folder` (packs-pack.ts's, with their manifest.json) can't be published: for each, every
+ * published core its core range admits must load it as packed (coreRefusals), and when the range's floor is not on
+ * npm yet, this commit must be the one that releases it (unpublishedFloorRefusal). `commit` is this checkout's commit,
+ * `coreVersion` its core's version; `published` (npm's list of core's versions) and `tagCommitOf` (unpublishedFloorRefusal)
+ * are read from npm and `origin` unless given. Returns the failures, each naming its pack; none when every pack may be
+ * published.
+ */
+export function packedPackRefusals(folder, { commit, coreVersion, published = publishedCoreVersions(), tagCommitOf = coreTagCommit }) {
+  const entries = JSON.parse(readFileSync(join(folder, "manifest.json"), "utf8"));
+  return entries.flatMap((entry) => packedRefusals(folder, entry, { published, commit, coreVersion, tagCommitOf }));
+}
+
+/** Why the tarball of manifest entry `entry` in `folder` can't be published (packedPackRefusals), each naming the pack. */
+function packedRefusals(folder, entry, context) {
+  const unpacked = mkdtempSync(join(tmpdir(), `rerail-packed-${entry.id}-`));
+  try {
+    // The archive on standard input, unpacked in the working folder: GNU tar on Windows reads a drive letter's colon
+    // as a remote host, and fails on an absolute path given to -C.
+    execFileSync("tar", ["-xzf", "-"], { cwd: unpacked, input: readFileSync(join(folder, entry.file)) });
+    return unpackedRefusals(join(unpacked, "package"), entry, context);
+  } finally {
+    rmSync(unpacked, { recursive: true, force: true });
+  }
+}
+
+/** Why the pack unpacked at `directory` from manifest entry `entry` can't be published (packedRefusals). */
+function unpackedRefusals(directory, { id, name, version }, context) {
+  const range = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).peerDependencies?.[CORE_NAME];
+  const pack = `${name}@${version}`;
+  if (range === undefined) return [`${pack}: its package.json has no core range`];
+  const failures = admittedCores(range, context.published).flatMap((core) => {
+    const refusals = coreRefusals(core, { [id]: packToCheck(directory) })[id] ?? [];
+    if (refusals.length === 0) console.log(`${pack}: core ${core} loads it`);
+    return refusals.length === 0 ? [] : [`${pack}: core ${core}, which its core range ${range} admits, refuses ${refusals.join("; ")}`];
+  });
+  const unpublished = unpublishedFloorRefusal(range, context.published, context);
+  return unpublished === null ? failures : [...failures, `${pack}: ${unpublished}`];
 }
 
 /** The core range that leaves out every core older than `floor`: what the Release pull request writes. */

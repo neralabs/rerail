@@ -81,6 +81,11 @@ pub struct Request {
     pub defer_global: bool,
     #[serde(default)]
     pub quiet: bool,
+    /// A deferred request that is one part of a larger apply: the paths it replaces are carried
+    /// to the next request that does not defer (`WorkspaceState::carried_replaced`), whose delta
+    /// then reports them with their global findings, which this request leaves out.
+    #[serde(default)]
+    pub carry_replaced: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -92,6 +97,8 @@ struct BufferRequest {
     defer_global: bool,
     #[serde(default)]
     quiet: bool,
+    #[serde(default)]
+    carry_replaced: bool,
 }
 
 #[derive(Deserialize)]
@@ -157,6 +164,7 @@ pub fn decode_buffer_request(buffer: &[u8]) -> Result<Request> {
         removed: metadata.removed,
         defer_global: metadata.defer_global,
         quiet: metadata.quiet,
+        carry_replaced: metadata.carry_replaced,
     })
 }
 

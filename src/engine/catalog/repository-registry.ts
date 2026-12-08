@@ -1080,6 +1080,20 @@ export function checkoutStatus(db: Reader, checkout: CheckoutContext | undefined
 }
 
 /**
+ * Whether anyone ever set up `checkout`'s repository or turned Rerail on or off where it would run: the checkout, a
+ * containing checkout of its repository, or the repository has an on/off of its own, or the repository a set-up.
+ * False for a checkout Rerail knows no repository of, and where every one of those is still null: nobody started
+ * Rerail there, nor stopped it on purpose.
+ */
+export function startEverRecorded(db: Reader, checkout: CheckoutContext | undefined): boolean {
+  if (checkout === undefined) return false;
+  const repository = db.select({ started: repositories.started, configuredAt: repositories.configuredAt })
+    .from(repositories).where(eq(repositories.repositoryKey, checkout.repositoryKey)).get();
+  if (repository?.started != null || repository?.configuredAt != null) return true;
+  return ownStarted(db, checkout) !== null || parentCheckouts(db, checkout).some(row => row.started !== null);
+}
+
+/**
  * Whether `checkout` is recorded at its path for its repository, and whether a person accepted it there:
  * `unaccepted` where a recording no person asked for filed it there by its remote or a clone id file alone
  * ({@link checkouts}' `accepted`), which Rerail checks nothing in until a person runs `rerail start` there; `unrecorded`
@@ -1229,6 +1243,17 @@ export function listRepositories(db: Reader & Pick<RerailDatabase, "$client">, l
     .map(row => listedRow(row, db.$client.name, log))
     .map(repository => ({ ...recordOf(repository), checkouts: byRepository.get(repository.repositoryKey) ?? [] }))
     .sort((left, right) => left.displayName.localeCompare(right.displayName) || left.repositoryKey.localeCompare(right.repositoryKey));
+}
+
+/**
+ * Names of the set-up repositories Rerail is on in, as a whole or in one of their checkouts, ordered by name, leaving
+ * out `except`: what set-up names when it says where Rerail is on, so a run outside a repository never claims nothing is.
+ */
+export function startedRepositoryNames(db: Reader & Pick<RerailDatabase, "$client">, except?: RepositoryKey): string[] {
+  return listRepositories(db)
+    .filter(known => known.repositoryKey !== except && known.configuredAt !== null
+      && (known.started || known.checkouts.some(checkout => checkout.started === true)))
+    .map(known => known.displayName);
 }
 
 /**

@@ -328,6 +328,8 @@ export interface NativePackageFactsReader {
 /**
  * A workspace request. A file without a `package` that the engine reads manifests for gets the nearest `package.json`
  * among the workspace's files (a `{ path: ".../package.json", language: "json", source }` entry, sent in any request).
+ * `carryReplaced`, with `deferGlobal`, has the engine report this request's paths, global findings included, in the
+ * answer of the next request that does not defer.
  */
 export function encodeCodeRuleWorkspaceRequest(request: {
   revision: number;
@@ -335,29 +337,35 @@ export function encodeCodeRuleWorkspaceRequest(request: {
   removed: readonly string[];
   deferGlobal?: boolean;
   quiet?: boolean;
+  carryReplaced?: boolean;
 }): Buffer {
-  const sources = request.files.map((file) => Buffer.from(file.source, "utf8"));
+  // Each source is encoded once, straight into the request: no per-source Buffer, no concatenation.
+  const sourceBytes = request.files.map((file) => Buffer.byteLength(file.source, "utf8"));
   const metadata = Buffer.from(
     JSON.stringify({
       revision: request.revision,
       files: request.files.map((file, index) => ({
         path: file.path,
         language: file.language,
-        sourceBytes: sources[index]!.byteLength,
+        sourceBytes: sourceBytes[index]!,
         ...(file.module === undefined ? {} : { module: file.module }),
         ...(file.package === undefined ? {} : { package: file.package }),
       })),
       removed: request.removed,
       deferGlobal: request.deferGlobal ?? false,
       quiet: request.quiet ?? false,
+      carryReplaced: request.carryReplaced ?? false,
     }),
     "utf8",
   );
-  const header = Buffer.allocUnsafe(12);
-  header.write("RERAILB1", 0, "ascii");
-  header.writeUInt32LE(metadata.byteLength, 8);
-  const length = 12 + metadata.byteLength + sources.reduce((sum, source) => sum + source.byteLength, 0);
-  return Buffer.concat([header, metadata, ...sources], length);
+  const length = 12 + metadata.byteLength + sourceBytes.reduce((sum, bytes) => sum + bytes, 0);
+  const encoded = Buffer.allocUnsafe(length);
+  encoded.write("RERAILB1", 0, "ascii");
+  encoded.writeUInt32LE(metadata.byteLength, 8);
+  let offset = 12 + metadata.copy(encoded, 12);
+  for (const [index, file] of request.files.entries()) offset += encoded.write(file.source, offset, sourceBytes[index]!, "utf8");
+  if (offset !== length) throw new Error("workspace request sources did not encode to their measured length");
+  return encoded;
 }
 
 export type NativeCodeRuleDslWorkspaceConstructor = new () => NativeCodeRuleDslWorkspace;

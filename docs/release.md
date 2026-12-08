@@ -54,12 +54,14 @@ rule pack bumps ([docs/pack-format.md](pack-format.md#release)).
 - **Bump:** if anything core ships changed since the last `v<version>` tag, it bumps to the next patch (`0.1.0` →
   `0.1.1`) and writes its `CHANGELOG.md` section.
 - **Core ranges:** a pack it releases that an older core cannot load has its core range raised to leave those cores
-  out, once core is at the release that first loads it. Each released core from 0.1.5 checks the pack's rules itself,
-  with the `validateCodeRule` it exports (`acceptedFloor` in `scripts/release/core.mjs`), so any rule it refuses counts.
-  So does what `core.mjs` maps to the release that first reads it, all that counts for the cores before 0.1.5, since
-  they can't check: a rule held off, a rule in a language or with an ast rule key added since, a rule written in `.rerail` and a
-  rule's `dimensions`. The range leaves out every core before the newer of the two. The description lists each raised
-  range, and the run log names the rules each core refuses.
+  out, once core is at the release that first loads it. Each released core from 0.1.5 loads the pack itself, with the
+  loader `rerail packs update` runs and the `validateCodeRule` it exports (`acceptedFloor` in
+  `scripts/release/core.mjs`), so any rule it refuses counts, a rule written in `.rerail` that reads a library relation
+  it lacks included. So does what `core.mjs` maps to the release that first reads it, all that counts for the cores
+  before 0.1.5: a rule held off, a rule in a language or with an ast rule key added since, a rule written in `.rerail`
+  and a rule's `dimensions`. The range leaves out every core before the newer of the two. The description lists each
+  raised range, and the run log names what each core refuses. The release run checks the packed pack again
+  ([pack-format.md](pack-format.md#release), step 2), since it can pack a later commit.
 - **Merge:** tags the merge commit `v<version>`, which starts `release.yml`. Core and the packs publish to `next`.
 
 <details>
@@ -100,9 +102,10 @@ and the commit subject. Reviewer runs the model under its tool guard and owns th
   on top, release prep pushes nothing and the merge guard fails, until the next rebuild.
 - **Each rebuild starts a run.** Release prep keeps its edits between runs as an edit set: exact text replacements
   against the Release commit. With nothing relevant merged since the last run, a run puts the edit set back on the new
-  Release commit without a model call. Otherwise the model checks only the pull requests merged since the last run,
-  redoes each stored edit whose text a merge changed, and checks the lead again when the stable release (core's
-  `latest`) has moved. A pull request is relevant when it changes what core ships, a pack, a doc, a skill, `README.md`,
+  Release commit without a model call. Otherwise the model checks the pull requests merged since the last run,
+  redoes each stored edit whose text a merge changed, and, in the same run, checks the lead against every entry since
+  the stable release (core's `latest`) and updates it when an upgrader needs to know something it leaves out or says
+  wrongly. A pull request is relevant when it changes what core ships, a pack, a doc, a skill, `README.md`,
   `context7.json` or the release notes. After a Release pull request merges, the next one's first run starts from no
   stored edits, since the merged one's are on `main`, and writes the new section's lead.
 - **Checks cut short.** When a run leaves a merged pull request not fully checked (its agent ran out of turns, or a
@@ -226,8 +229,8 @@ hit is named by location only.
   and the status comment names it.
 - An edit applies wherever its old text occurs exactly once in the file, even mid-line, so review the release-prep
   commit's diff as well as the status comment.
-- The scrub covers internal ticket ids and old product names only. Customer names, internal names and internal URLs are
-  the merger's to check.
+- The scrub covers old product names only. Customer names, internal names and internal URLs are the merger's to check.
+  The scrub does not look for internal ticket ids; the notes check still refuses one in a bullet the run writes.
 
 </details>
 
@@ -297,7 +300,7 @@ each box first:
   one graduated or removed.
 - **Scrub.** No internal name, customer name, internal URL or old product name in the code, the docs, or the commit
   messages and pull request text since the last release. `npm run check` catches only internal ticket IDs and a few
-  stale paths in tracked files, and release prep looks only for internal ticket ids and old product names.
+  stale paths in tracked files, and release prep's scrub looks only for old product names.
 - **npm package pages.** `README.md`, and `keywords` and `repository` in `package.json`, are current for core and
   every pack.
 
@@ -539,10 +542,10 @@ Release notes pitch the release to people who opt into each update; the GitHub R
   change type (`added-`, `changed-`, `deprecated-`, `removed-`, `fixed-`, `security-`;
   [.changelog/README.md](../.changelog/README.md)): one or two plain sentences for the upgrader, at most 60 words.
 - **Lead.** A paragraph at the top of the release's section: what the release gives and why to take it. Release prep
-  writes it on the Release pull request when there is none ([Release pull request](#release-pull-request)), and
-  changes it only when an upgrader from the stable release needs to know something it leaves out or says wrongly. To
-  write it yourself, write it under `## Unreleased` at the top of `CHANGELOG.md` on `main`; release prep keeps it by the
-  same rule, in place of any lead it wrote before.
+  writes it on the Release pull request when there is none ([Release pull request](#release-pull-request)), checks it
+  on every run that calls the model, and changes it only when an upgrader from the stable release needs to know
+  something it leaves out or says wrongly. To write it yourself, write it under `## Unreleased` at the top of
+  `CHANGELOG.md` on `main`; release prep keeps it by the same rule, in place of any lead it wrote before.
 - **Format.** From 0.1.1 the notes follow [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), with the two
   differences `CHANGELOG.md`'s header states: headings read `## <version> (<date>)`, and pending entries wait in
   `.changelog/` rather than under `## Unreleased`. A pack's notes take the same format and types, its lead and rule

@@ -14,6 +14,11 @@ const daemonRun = vi.hoisted(() => ({
   found: undefined as undefined | DaemonLookup | Error,
   replace: undefined as undefined | ((control: { packageRoot: string }, options: DaemonLaunchOptions) => Promise<{ started: boolean; daemon: { state: DaemonState; health: DaemonHealth } }>),
 }));
+/** Every page set-up asked the daemon to open, with the home it named, and what the daemon answers. */
+const daemonOpen = vi.hoisted(() => ({
+  asked: [] as Array<{ page: string; home: string }>,
+  answer: { opening: "system-browser" } as { opening: "system-browser" | "none" | "unanswered"; reason?: string },
+}));
 vi.mock("../../src/runtime/daemon-control.js", async () => {
   const actual = await vi.importActual<typeof import("../../src/runtime/daemon-control.js")>("../../src/runtime/daemon-control.js");
   return {
@@ -40,6 +45,10 @@ vi.mock("../../src/runtime/daemon-control.js", async () => {
       const state = { ...found.state, pid: found.state.pid + 1, port, url: `http://127.0.0.1:${port}/`, packageRoot: args[0].packageRoot };
       // Set-up reads the started daemon's state alone and passes its health on unread.
       return { started: true, daemon: { state, health: found.status === "running" ? found.health : undefined } };
+    },
+    openDashboardThroughDaemon: async (page: string, home: string) => {
+      daemonOpen.asked.push({ page, home });
+      return daemonOpen.answer;
     },
   };
 });
@@ -1350,10 +1359,39 @@ describe("the daemon set-up links the dashboard to", () => {
     daemonStop.lookup = foundDaemon(await realpath(packageRoot), older);
     daemonStop.beforeStopped = async () => undefined;
     daemonStop.starts = [];
-    const link = await setupEnvironment(context, port).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", false, "active");
+    const link = await setupEnvironment(context, port).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", "link", "active");
     expect(daemonStop.machines).toHaveLength(starts.length);
     expect(daemonStop.starts).toEqual(starts);
     expect(link).toMatchObject({ url: expect.stringMatching(new RegExp(`^http://127\\.0\\.0\\.1:${port ?? 4737}/.*#rules$`, "u")), linkOnly: true });
+  });
+
+  // Set-up's output can be a coding agent's to read, and its environment the agent's: the daemon opens the page with a
+  // code it mints and hands its own opener, and set-up shows the plain link, opened or not. Whether a display or an
+  // opener is there is the daemon's to say, not this process's environment; over SSH the daemon is remote too.
+  it("has the daemon open the page, shows the link without a code, and asks nothing over SSH", async () => {
+    const { context, packageRoot } = await fixture();
+    vi.stubEnv("RERAIL_AUTOSTART", "1");
+    for (const [name, value] of Object.entries({ BROWSER: "", DISPLAY: "", WAYLAND_DISPLAY: "", SSH_CONNECTION: "", SSH_CLIENT: "", SSH_TTY: "" })) vi.stubEnv(name, value);
+    daemonStop.lookup = foundDaemon(await realpath(packageRoot), false);
+    daemonStop.beforeStopped = async () => undefined;
+    daemonStop.starts = [];
+    daemonOpen.asked = [];
+    const scope = { repositoryKey: "repo", checkoutPath: null };
+    const plain = expect.stringMatching(/^http:\/\/127\.0\.0\.1:4737\/(?:(?!rerail-access)[^#])*#rules$/u);
+    const open = async () => await setupEnvironment(context).dashboard(scope, "rules", "open", "active");
+
+    daemonOpen.answer = { opening: "system-browser" };
+    expect(await open()).toEqual({ url: plain, browserOpened: true });
+    daemonOpen.answer = { opening: "none", reason: "no opener could start" };
+    expect(await open()).toEqual({ url: plain, browserOpened: false, noBrowserReason: "the Rerail daemon could not open a browser (no opener could start)" });
+    daemonOpen.answer = { opening: "unanswered" };
+    expect(await open()).toEqual({ url: plain, browserOpened: false, noBrowserReason: "the Rerail daemon did not open the dashboard" });
+    expect(daemonOpen.asked).toEqual(Array.from({ length: 3 }, () => ({ page: plain, home: context.home })));
+
+    vi.stubEnv("SSH_CONNECTION", "10.0.0.1 22 10.0.0.2 22");
+    expect(await open()).toEqual({ url: plain, browserOpened: false, noBrowserReason: "this looks like a remote session" });
+    expect(daemonOpen.asked).toHaveLength(3);
+    expect(daemonStop.starts).toEqual([]);
   });
 
   // `rerail start` in a repository set up before keeps the daemon that answers, one of another package too, which a
@@ -1369,7 +1407,7 @@ describe("the daemon set-up links the dashboard to", () => {
     daemonStop.lookup = foundDaemon("/nowhere/rerail", older);
     daemonStop.beforeStopped = async () => undefined;
     daemonStop.starts = [];
-    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", false, daemon);
+    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", "link", daemon);
     expect(daemonStop.machines).toHaveLength(starts.length);
     expect(daemonStop.starts).toEqual(starts);
     expect(link).toMatchObject({ url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:4737\/.*#rules$/u), linkOnly: true });
@@ -1391,7 +1429,7 @@ describe("the daemon set-up links the dashboard to", () => {
     daemonStop.lookup = older === undefined ? undefined : foundDaemon("/nowhere/rerail", older);
     daemonStop.beforeStopped = async () => undefined;
     daemonStop.starts = [];
-    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", false, daemon);
+    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", "link", daemon);
     expect(daemonStop.starts).toEqual([]);
     expect(link.notRunning).toBe(line);
   });
@@ -1403,7 +1441,7 @@ describe("the daemon set-up links the dashboard to", () => {
     vi.stubEnv("RERAIL_AUTOSTART", "0");
     daemonRun.found = { status: "unresponsive", state: foundDaemon("/nowhere/rerail", false).state };
     daemonStop.starts = [];
-    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", false, "running");
+    const link = await setupEnvironment(context).dashboard({ repositoryKey: "repo", checkoutPath: null }, "rules", "link", "running");
     expect(daemonStop.starts).toEqual([]);
     expect(link).toEqual({
       url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:4737\/.*#rules$/u),

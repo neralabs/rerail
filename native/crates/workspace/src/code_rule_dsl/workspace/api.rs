@@ -1650,6 +1650,7 @@ impl WorkspaceApplyTask {
         let _busy_deadline = OperationDeadline::enter();
         let deferred = request.defer_global;
         let quiet = request.quiet;
+        let carry_replaced = request.carry_replaced;
         let mut replaced = request
             .files
             .iter()
@@ -1964,6 +1965,13 @@ impl WorkspaceApplyTask {
                     &mut replaced,
                 )?;
             }
+        }
+        // A deferred part of a larger apply left its paths' global findings out of its delta: the
+        // request that does not defer replaces those paths too, and reports them whole.
+        if !deferred {
+            replaced.append(&mut state.carried_replaced);
+        } else if carry_replaced {
+            state.carried_replaced.extend(replaced.iter().cloned());
         }
         check_closed(&self.closed)?;
         if quiet {

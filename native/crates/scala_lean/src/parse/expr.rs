@@ -196,9 +196,9 @@ impl P<'_> {
                     if !self.tok().nl && (self.is_word(w::UNDERSCORE) || matches!(self.peek(), T::LParen | T::LBracket | T::LBrace)) {
                         return self.refuse();
                     }
-                    let r = self.suffixes(m, n)?;
+                    let n = self.suffixes(m, n)?;
                     self.t.unmark(m);
-                    return Ok(r);
+                    return Ok(n);
                 }
                 _ => {}
             }

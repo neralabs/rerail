@@ -66,11 +66,8 @@ left, and for a stale edit file you did not settle, item `stale <n>: not reached
    what the upgrader sees, or `needs-you`. A rewrite keeps every fact (each case, number and condition) and reads as
    plain sentences: never join sentences with a semicolon or ", and" to meet the count. When a bullet cannot be
    shortened without losing a fact, leave it and report `needs-you`.
-7. **`scrub`.** No internal ticket id (the `TICKET` pattern in `scripts/check/check-internal-refs.mjs`) and no old
-   product name ("Tempo") in the entry. Report a hit by file and line, never quoted.
-8. **`lead-impact`.** Evidence `upgrader: <one line>` only when your fix means the lead in `CHANGELOG.md` must change:
-   it leaves out a change at the level of the release's theme, says something now false, or lacks a step to take
-   before updating. That line starts the lead agent. Otherwise status `ok`, evidence `none: <why the lead holds>`.
+7. **`scrub`.** No old product name ("Tempo") in the entry. Report a hit by file and line, never quoted. A ticket id
+   in an entry is a `wording` finding, above.
 
 **Stale edits.** For each stale edit file the prompt names: an earlier run's edit to your entry's changelog whose
 `old` text no longer occurs exactly once. Read it and the file. If what it changed is still needed, redo it against

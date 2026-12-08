@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants, type Stats } from "node:fs";
+import { type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { z } from "zod/v4";
@@ -23,11 +23,11 @@ import { RerailHostRuntime, type HostRuntimePort, type HostRuntimeSessionState }
 import { autostartDaemon } from "./daemon-control.js";
 import { CallEffectSchema, InactiveSessionError } from "./event-protocol.js";
 import {
-  changedFiles, fileDigest, LedgerDeliverySchema, owedFinding, owedForDisk, OwedEntrySchema, restoredFinding,
+  changedFiles, fileDigest, LedgerDeliverySchema, owedFinding, OwedEntrySchema, restoredFinding,
   type FileDigests, type OwedEntry, type OwedSteer,
 } from "./owed-ledger.js";
 import {
-  BOUNDARY_DISCOVERY_WAIT_MS, CodeRuleBridge, ledgerPreimage, UNSEEN_START, type HeldCall, type Preimage, type RewoundEdit,
+  BOUNDARY_DISCOVERY_WAIT_MS, CodeRuleBridge, UNSEEN_START, type HeldCall, type Preimage, type RewoundEdit,
   type SessionWalkResume, checkAtResult, type SourceObservationCache,
 } from "../engine/code-rule/code-rule-bridge.js";
 import type { SessionOwner, UnheldSteer } from "../engine/code-rule/attribution/checkout-reader.js";
@@ -49,11 +49,11 @@ import { CheckoutOwners } from "../engine/catalog/checkout-owner.js";
 import { checkoutRealpath, physicalPath } from "../engine/catalog/checkout-control.js";
 import { CheckoutCodeRuleRouter } from "../engine/code-rule/checkout-code-rule-router.js";
 import { defaultRerailDatabasePath, failWhileWriteLocked } from "../engine/storage/database.js";
-import { makeLedgerFolder, openLedgerFile, readLedgerFile, readLedgerLines, writeLedgerFile } from "../engine/storage/ledger-paths.js";
+import { makeLedgerFolder, readLedgerFile, readLedgerLines } from "../engine/storage/ledger-paths.js";
 import { keepFolderPrivate } from "../engine/storage/private-files.js";
 import { openRecordWriter, type RecordWriter } from "../engine/storage/record-writes.js";
 import { callNamesSecretPath, WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
-import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
+import { scrubValue } from "../engine/secret-scrub.js";
 import { AutomaticRecordingRefused, mergeAssistEnabled, recordCheckout } from "../engine/catalog/repository-registry.js";
 import { placeCheckout, placeReached } from "../engine/catalog/checkouts/checkout-placement.js";
 import { GitReads } from "../engine/git.js";
@@ -76,6 +76,7 @@ import { steerOrigin, steerTitle } from "../engine/code-rule/steer-origin.js";
 import { checkoutPathBoundary } from "../engine/path-boundary.js";
 import { SqliteSessionStore, type RuleCoverage, type SessionAttribution } from "./session-store.js";
 import { isDefaultStorageRoot, sessionDirectory } from "./session-paths.js";
+import { appendRecordLine, RECORDS_GITIGNORE, SESSION_LEDGER, WATERMARKS, writeFixedRecord, type JsonlAppendState } from "./session-records.js";
 import type {
   ContentItem,
   ContentSnapshot,
@@ -669,7 +670,7 @@ const LedgerEntrySchema = z.union([
   OwedEntrySchema,
 ]);
 
-type LedgerEntry =
+export type LedgerEntry =
   | { type: "event"; eventId: string; kind?: string; observedAt?: number }
   | { type: "hud-tracking-start" }
   | { type: "sample"; item: ContentItem }
@@ -691,62 +692,17 @@ export function compactValidated<T>(value: unknown): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-/**
- * A ledger entry as it is written to disk: a sample's text, a delivery's content and a code-rule call's command are
- * scrubbed of secrets (`scrubSecrets`), and a code-rule call's preimages take their ledger form (`ledgerPreimage`). The
- * session keeps the original in memory, so matching and steers see it. Other entries are written as they are; `entry`
- * itself when nothing changed.
- */
-function ledgerEntryForDisk(entry: LedgerEntry): LedgerEntry {
-  if (entry.type === "sample") {
-    const text = scrubSecrets(entry.item.text);
-    return text === entry.item.text ? entry : { ...entry, item: { ...entry.item, text } };
-  }
-  if (entry.type === "delivery") {
-    const content = scrubSecrets(entry.delivery.content);
-    return content === entry.delivery.content ? entry : { ...entry, delivery: { ...entry.delivery, content } };
-  }
-  if (entry.type === "policy-call") return withLedgerPreimages(withScrubbedCommand(entry));
-  return entry;
-}
-
-/** A code-rule call with its command scrubbed of secrets (`scrubSecrets`); `entry` itself when that changed nothing. */
-function withScrubbedCommand(entry: RestoredCall): RestoredCall {
-  const { effect } = entry;
-  if (effect?.kind !== "command") return entry;
-  const command = scrubSecrets(effect.command);
-  return command === effect.command ? entry : { ...entry, effect: { ...effect, command } };
-}
-
-/** A code-rule call with its preimages in their ledger form (`ledgerPreimage`); `entry` itself when that changed nothing. */
-function withLedgerPreimages(entry: RestoredCall): RestoredCall {
-  const { preimages } = entry;
-  if (preimages === undefined) return entry;
-  const stored = Object.entries(preimages).map(([path, preimage]) => [path, ledgerPreimage(preimage)] as const);
-  return stored.every(([path, preimage]) => preimage === preimages[path]) ? entry : { ...entry, preimages: Object.fromEntries(stored) };
-}
-
-/** A ledger entry as it is written to disk: `ledgerEntryForDisk`, or what a closed session owes in `owedForDisk`'s form. */
-function storedLedgerEntry(entry: LedgerEntry): LedgerEntry {
-  return entry.type === "owed" ? owedForDisk(entry) : ledgerEntryForDisk(entry);
+/** Appends `entry` to the session ledger at `path` in the ledger's disk form (`SESSION_LEDGER`). */
+async function appendLedgerEntry(path: string, entry: LedgerEntry, state: JsonlAppendState): Promise<void> {
+  await appendRecordLine(SESSION_LEDGER, path, entry, state);
 }
 
 /**
- * One line of an existing session ledger as `rerail scrub` rewrites it: an entry this build reads, in its disk form
- * (`storedLedgerEntry`); undefined when the line stays as it is (unchanged, or not an entry this build knows).
+ * Appends a snapshot of the session's watermarks, `value`, to `watermarks.jsonl` at `path`, in its store's disk form
+ * (`WATERMARKS`).
  */
-export function scrubbedLedgerLine(line: string): string | undefined {
-  let value: unknown;
-  try {
-    value = JSON.parse(line);
-  } catch {
-    return undefined;
-  }
-  const parsed = LedgerEntrySchema.safeParse(value);
-  if (!parsed.success) return undefined;
-  const entry = compactValidated<LedgerEntry>(parsed.data);
-  const stored = storedLedgerEntry(entry);
-  return stored === entry ? undefined : JSON.stringify(stored);
+async function appendJsonLine(path: string, value: unknown, state: JsonlAppendState): Promise<void> {
+  await appendRecordLine(WATERMARKS, path, value, state);
 }
 
 /**
@@ -775,11 +731,6 @@ class MutableContentSource implements ContentSource {
   async read(): Promise<ContentSnapshot> {
     return { id: `${this.id}@${this.#revision}`, items: [...this.#items.values()] };
   }
-}
-
-interface JsonlAppendState {
-  prefix: "" | "\n";
-  truncateTo: number | null;
 }
 
 /** A line of `watermarks.jsonl`: every assignment as of one revision. */
@@ -1184,7 +1135,7 @@ async function writeOwed(suspension: SessionSuspension, steer: UnheldSteer): Pro
       .map((delivery): OwedSteer => ({ delivery, scope, digests }))
       .filter(added => !kept.some(other => JSON.stringify([other.delivery, other.scope]) === JSON.stringify([added.delivery, added.scope])));
     if (added.length === 0) return;
-    await appendJsonLine(ledgerPath, owedForDisk({ type: "owed", steers: [...kept, ...added], findings: owed?.findings ?? [] }), appendState);
+    await appendLedgerEntry(ledgerPath, { type: "owed", steers: [...kept, ...added], findings: owed?.findings ?? [] }, appendState);
   } catch (error) {
     process.stderr.write(`rerail: could not keep a steer for session ${descriptor.sessionId}: ${error instanceof Error ? error.message : String(error)}\n`);
   }
@@ -1354,34 +1305,6 @@ async function readLines(path: string, take: (value: unknown) => void): Promise<
 }
 
 /**
- * Appends one line through a descriptor that follows no symlink, in a folder checked as `makeLedgerFolder` checks it,
- * first cutting off a last line a write left unfinished (`truncateTo`) through a descriptor of its own: on Windows one
- * opened to append may only append, and its truncate fails with EPERM.
- */
-async function appendJsonLine(path: string, value: unknown, state: JsonlAppendState): Promise<void> {
-  await makeLedgerFolder(dirname(path));
-  if (state.truncateTo !== null) await truncateLedgerFile(path, state.truncateTo);
-  const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
-  try {
-    await handle.appendFile(`${state.prefix}${JSON.stringify(value)}\n`, "utf8");
-  } finally {
-    await handle.close();
-  }
-  state.prefix = "";
-  state.truncateTo = null;
-}
-
-/** Cuts the session record file at `path` to its first `bytes` bytes, through a descriptor that follows no symlink. */
-async function truncateLedgerFile(path: string, bytes: number): Promise<void> {
-  const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_CREAT);
-  try {
-    await handle.truncate(bytes);
-  } finally {
-    await handle.close();
-  }
-}
-
-/**
  * What the session store keeps of `event`: scrubbed of secrets (`scrubValue`), and a result whose call named a
  * secret-like path (`withheld`) without its output. The live event, which rules match, keeps them.
  */
@@ -1408,7 +1331,7 @@ function withheldOutput(output: unknown): Withheld & { bytes?: number } {
   };
 }
 
-const SESSION_RECORDS_GITIGNORE = "# Created by Rerail: session records stay out of Git.\n*\n";
+const SESSION_RECORDS_GITIGNORE = RECORDS_GITIGNORE.text;
 
 /**
  * Session records hold what the person typed, and the storage root defaults to `<checkout>/.rerail/sessions`. A
@@ -1431,7 +1354,7 @@ async function ignoreInGit(storageRoot: string): Promise<void> {
   const path = join(storageRoot, ".gitignore");
   if (keptAsFound(await foundGitignore(path, storageRoot))) return;
   try {
-    await writeLedgerFile(path, storageRoot, SESSION_RECORDS_GITIGNORE, 0o644);
+    await writeFixedRecord(RECORDS_GITIGNORE, path);
   } catch (error) {
     if (!newFileRefused(error) || !leftToAnother(await foundGitignore(path, storageRoot))) throw error;
     process.stderr.write(`rerail: left ${path} to the account that may add files to ${storageRoot}: this account may not, and that account's Rerail writes it\n`);
@@ -1890,7 +1813,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     try {
       const { entries, appendState } = await readSessionLedger(path, { sampleText: false });
       if (restoredOwed(entries).recorded === 0) return;
-      await appendJsonLine(path, { type: "owed", steers: [], findings: [] } satisfies OwedEntry, appendState);
+      await appendLedgerEntry(path, { type: "owed", steers: [], findings: [] } satisfies OwedEntry, appendState);
     } catch (error) {
       process.stderr.write(`rerail: could not drop what session ${sessionId} owed its agent: ${error instanceof Error ? error.message : String(error)}\n`);
     }
@@ -3362,7 +3285,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // With no DB, ledger, or native replay history, this is the session's first observed Rerail participation.
     const completeTracking = unrecorded && lines === 0 && (this.#nativeSession?.turn ?? 0) === 0;
     if (!entries.some(entry => entry.type === "hud-tracking-start")) {
-      await appendJsonLine(path, { type: "hud-tracking-start" }, appendState);
+      await appendLedgerEntry(path, { type: "hud-tracking-start" }, appendState);
     }
     return { directory, path, entries, appendState, completeTracking };
   }
@@ -4432,6 +4355,6 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   async #append(state: RuntimeSessionState, entry: LedgerEntry): Promise<void> {
-    await appendJsonLine(state.ledgerPath, storedLedgerEntry(entry), state.ledgerAppendState);
+    await appendLedgerEntry(state.ledgerPath, entry, state.ledgerAppendState);
   }
 }

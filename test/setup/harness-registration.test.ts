@@ -1993,7 +1993,7 @@ describe("Codex hooks.json", () => {
 
   it("asks to trust the hook only when registration changes Codex's hooks", async () => {
     const { home, root, nodePath } = await fixture();
-    const trust = expect.stringContaining("run /hooks to trust the rerail hook");
+    const trust = expect.stringContaining("trust the rerail hooks in the Codex app's Settings > Hooks");
     expect((await registerHarnesses({ root, home, nodePath, harnesses: ["codex"] })).notes).toContainEqual(trust);
     await removeFolder(join(home, ".codex", "skills", "rerail-show-me"));
     const again = await registerHarnesses({ root, home, nodePath, harnesses: ["codex"] });
