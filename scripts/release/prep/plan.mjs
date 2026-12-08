@@ -569,28 +569,39 @@ function writeOverlap(context, plan, commits, changelogs) {
   writeFileSync(join(context, "unmatched.md"), unmatched);
 }
 
-/** Writes context/prs/<n>.json for pull request `number`, as `gh pr view` reads it (prContext). */
-function writePullContext(context, number) {
-  const pr = prContext(gh(["pr", "view", String(number), "--json", "number,title,body,files,mergeCommit"]));
-  writeFileSync(join(context, "prs", `${number}.json`), `${JSON.stringify(pr, null, 2)}\n`);
+const PULL_FIELDS = "number,title,body,files,mergeCommit";
+
+/** Writes context/prs/<n>.json for `pull`, as `gh pr view --json PULL_FIELDS` reads it (prContext). */
+function writePullContext(context, pull) {
+  writeFileSync(join(context, "prs", `${pull.number}.json`), `${JSON.stringify(prContext(pull), null, 2)}\n`);
+}
+
+/**
+ * Pull request `number`, which the previous status names under Needs you, as `gh pr view --json PULL_FIELDS` reads
+ * it; null, with a warning, when the number is an issue's, which gh refuses as no pull request. Any other failure of
+ * gh (auth, network, rate limit) throws with gh's error, as the plan step's other reads do.
+ */
+function namedPull(number) {
+  try {
+    return JSON.parse(execFileSync("gh", ["pr", "view", String(number), "--json", PULL_FIELDS], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: READ_LIMIT }));
+  } catch (error) {
+    if (!/Could not resolve to a PullRequest/u.test(String(error.stderr ?? ""))) throw error;
+    console.warn(`#${number}, named under the previous Needs you, is not a pull request: no context/prs/${number}.json`);
+    return null;
+  }
 }
 
 /**
  * Writes context/prs/<n>.json for each pull request the run checks, `checked`, and for each other one the previous
  * status at `previousStatusPath` names under Needs you (needsYouPulls), so the model can tell a hit someone has since
- * edited out. A Needs you line may name an issue, not a pull request: `gh pr view` refuses it, and that one is left
- * without a file, which the skill reads as the line still holding.
+ * edited out. A number there that is an issue's gets no file (namedPull), which the skill reads as the line still
+ * holding.
  */
 function writePullContexts(context, checked, previousStatusPath) {
-  for (const number of checked) writePullContext(context, number);
+  for (const number of checked) writePullContext(context, gh(["pr", "view", String(number), "--json", PULL_FIELDS]));
   const previousStatus = existsSync(previousStatusPath) ? readFileSync(previousStatusPath, "utf8") : "";
-  for (const number of needsYouPulls(previousStatus).filter((named) => !checked.has(named))) {
-    try {
-      writePullContext(context, number);
-    } catch {
-      continue;
-    }
-  }
+  const named = needsYouPulls(previousStatus).filter((number) => !checked.has(number)).map(namedPull);
+  for (const pull of named.filter((found) => found !== null)) writePullContext(context, pull);
 }
 
 /**

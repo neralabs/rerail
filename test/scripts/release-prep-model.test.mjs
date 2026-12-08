@@ -86,6 +86,10 @@ describe("needsYouPulls", () => {
   it("reads a Needs you section that ends the status", () => {
     expect(needsYouPulls("## Needs you\n\n- PR #7, field body: a hit.\n")).toEqual([7]);
   });
+  it("reads a heading with trailing white space or a CRLF line end, as export.mjs's heading match does", () => {
+    expect(needsYouPulls("## Needs you \t\n\n- PR #8, field title: a hit.\n")).toEqual([8]);
+    expect(needsYouPulls("## Needs you\r\n\r\n- PR #9, field body: a hit.\r\n")).toEqual([9]);
+  });
   it("names none when there is no such section or it names none", () => {
     expect(needsYouPulls("")).toEqual([]);
     expect(needsYouPulls("## Needs you\n\n- Nothing from the run's checks.\n\n## Changes this run\n\n- #9\n")).toEqual([]);

@@ -167,8 +167,9 @@ It opens with the hand-edit note, then the model's three sections, then what the
 - **Checklist status:** one line per checklist box: done, with what was checked and the evidence, or left, with what
   is left. Scrub is never done ([Before merging](#before-merging)).
 - **Needs you:** what release prep could not fix or decide: a finding for a person, a stored edit it dropped, a check
-  that failed or did not run. A line about a pull request's title or body goes at the next run after someone edits it
-  out: each run reads again every pull request this section names.
+  that failed or did not run. A line about a pull request's title or body goes at the next run that calls the model
+  after someone edits it out: such a run reads again every pull request this section names. A run with nothing
+  relevant merged makes no model call and keeps the line.
 - **Changes this run:** each file the release-prep commit changes, and why.
 - **Notes:** written by the export step, not by the model. The first says how far the last check of every entry is
   behind; another, when a pull request was not fully checked, says that the next run checks it again; another, after

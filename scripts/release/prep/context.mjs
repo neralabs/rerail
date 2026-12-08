@@ -72,10 +72,10 @@ export const prContext = ({ number, title, body, files, mergeCommit }) => ({ num
 /**
  * The pull requests the previous status `status` names under `## Needs you` (`#<n>`), in order, once each. A scrub hit
  * in a pull request's title or body stays there until someone edits it, which merges nothing and so starts no check of
- * that pull request: the plan step reads each of these again, so the model drops a line whose hit is gone.
+ * that pull request: the plan step of a model run reads each of these again, so the model drops a line whose hit is gone.
  */
 export function needsYouPulls(status) {
-  const section = /^## Needs you\n([\s\S]*?)(?=^## |(?![\s\S]))/mu.exec(status)?.[1] ?? "";
+  const section = /^## Needs you[ \t]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/mu.exec(status)?.[1] ?? "";
   return [...new Set([...section.matchAll(/#(\d+)\b/gu)].map((match) => Number(match[1])))];
 }
 
