@@ -603,7 +603,9 @@ describe("MCP callers and the agent guard", () => {
     } finally {
       await client.close();
     }
-  });
+    // The client compiles the output schema of every tool `tools/list` declares (about 640 KB), and sessions_get loads
+    // the rule catalog, whose `.rerail` rules a child process reads: under 1 s alone, 5.6 s in a loaded CI shard.
+  }, 20_000);
 
   it("shows an agent a stored call that names a web URL without looking its host and path up on another machine", async () => {
     const command = "curl -s https://net/192.0.2.1/api/v1 | jq .";

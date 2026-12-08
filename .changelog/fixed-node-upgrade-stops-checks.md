@@ -1,0 +1,1 @@
+After `brew upgrade` removed the Node version the daemon was running on, every `.rerail` check failed with `spawn … ENOENT` until the daemon restarted. Checks now start on the Node the upgrade left in its place; where no Node 24 or newer is left, the check says so and what to run.

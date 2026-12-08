@@ -20,12 +20,12 @@ import {
   type UntakenEvent,
   type UntakenHandler,
   type UntakenPass,
-} from "../../../src/engine/storage/untaken-events.js";
-import { removeFolder, removeFolderSync } from "../../support/platform/remove-folder.js";
+} from "../../../../src/engine/storage/hook-records/untaken-events.js";
+import { removeFolder, removeFolderSync } from "../../../support/platform/remove-folder.js";
 
 /** By path, what runs just before the taker opens an event's file: a file put under its name after it was looked at. */
 const beforeOpen = vi.hoisted(() => new Map<string, () => void>());
-vi.mock("../../../src/engine/no-follow.js", async importOriginal => {
+vi.mock("../../../../src/engine/no-follow.js", async importOriginal => {
   const actual = await importOriginal<{ openNoFollowSync: (path: string, ...flags: number[]) => number }>();
   return {
     ...actual,
@@ -116,6 +116,25 @@ describe("the home's untaken events", () => {
       ]);
       expect(await eventFiles(rerailHome)).toEqual([]);
       expect(untakenFor(rerailHome, 41, folder)).toBe(false);
+    } finally {
+      taker.close();
+    }
+  });
+
+  // The first hook after `rerail daemon stop` leaves its event for no daemon (pid 0), then starts one.
+  it("left while no daemon ran, are taken by the one that starts after them in the order they came, and count for no running daemon", async () => {
+    const rerailHome = await home();
+    await leaveUntaken(rerailHome, 0, "after the stop", 1_000);
+    await leaveUntaken(rerailHome, 0, "while it started", 2_000);
+    await leaveUntaken(rerailHome, 41, "once it ran", 3_000);
+    const handler = keeper();
+    const taker = untakenEventTaker(rerailHome, handler);
+    try {
+      const folder = taker.watch(() => undefined)!;
+      expect(untakenWaiting(rerailHome, 41)).toEqual({ events: 1, since: 3_000 });
+      await taker.taken();
+      expect(handler.events.map(event => event.body)).toEqual(["after the stop", "while it started", "once it ran"]);
+      expect(untakenFor(rerailHome, 0, folder)).toBe(false);
     } finally {
       taker.close();
     }

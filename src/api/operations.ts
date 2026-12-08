@@ -13,6 +13,8 @@ import { internalTesting } from "../engine/internal-testing.js";
 import { agentTranscriptPayload } from "../engine/transcript-boundary.js";
 import { CHECKOUT_PATH_RESOLUTIONS, checkoutPathBoundary, sensitiveByName, type CheckoutPathBoundary } from "../engine/path-boundary.js";
 import { audits, presentationPreferences, PRESENTATION_HOSTS, events, provenanceClaims, sessions, workLinks } from "../engine/storage/schema.js";
+import { sessionHookFailures } from "../engine/storage/hook-records/hook-failures.js";
+import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import {
   auditControlsSchema,
   auditSettingsPatchSchema,
@@ -388,6 +390,18 @@ function sessionResponse(stores: RerailApiStores, caller: ApiCaller, sessionId: 
   return session === undefined ? null
     : { session, hud: stores.reader.hud(sessionId), audit: stores.audits.latestSummary(sessionId) ?? null };
 }
+
+/**
+ * How many of the session's events its coding agent's hooks could not hand to Rerail after its newest recorded event,
+ * from the hook failure log in the Rerail home (`sessionHookFailures`): every one the log holds for a session with no
+ * event recorded, whose id is its own. A session whose every hook fails, as when the daemon's Git refused every ask, so
+ * shows that on its status line rather than the last footer it drew.
+ */
+function hookFailuresSinceRecorded(stores: RerailApiStores, sessionId: string): number {
+  const newest = stores.reader.events(sessionId, { before: Number.MAX_SAFE_INTEGER, limit: 1 }).at(0)?.observedAt;
+  return sessionHookFailures(defaultRerailHome(), sessionId, newest === undefined ? 0 : newest + 1);
+}
+
 const sessionId = z.object({ sessionId: z.string().min(1) });
 
 /**
@@ -714,8 +728,9 @@ export const operations: readonly Operation[] = [
       const unaccepted = checkout !== undefined && repositoryState === "not-set-up" && checkoutAcceptance(stores.database(), checkout) === "unaccepted" ? { accepted: false as const } : {};
       if (input.sessionId === undefined) return { presence, repositoryState, scope, ...unaccepted };
       const daemon = presentationDaemonSchema.parse(stores.health());
-      if (presence === "silent" && !input.onDemand) session = null;
-      return { presence, repositoryState, scope, ...unaccepted, context: { daemon, session } };
+      if (presence === "silent" && !input.onDemand) return { presence, repositoryState, scope, ...unaccepted, context: { daemon, session: null } };
+      const hookFailures = hookFailuresSinceRecorded(stores, input.sessionId);
+      return { presence, repositoryState, scope, ...unaccepted, context: { daemon, session, ...(hookFailures === 0 ? {} : { hookFailures }) } };
     },
   })),
   defineOperation({
