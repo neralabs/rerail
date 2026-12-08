@@ -7,6 +7,7 @@ import type * as FsPromises from "node:fs/promises";
 import { chmod, link, mkdir, mkdtemp, opendir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { setImmediate as queueHostTurn } from "node:timers";
+import { setImmediate as hostTurn } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -2670,6 +2671,32 @@ describe("mechanical code rule regressions", () => {
       expect(reports).toEqual([`rerail: repository reuse is disabled: ${reason}\n`]);
     } finally {
       stderr.mockRestore();
+      binding.mockRestore();
+      await enforcer.close();
+    }
+  });
+
+  it("starts the checkout's .rerail open beside the storage attach, and opens once both have ended", async () => {
+    const { enforcer } = await fixture();
+    const { promise: attached, resolve: attach } = Promise.withResolvers<{ attached: boolean; discoveryMilliseconds: number; publicationMilliseconds: number }>();
+    const { promise: rerailOpened, resolve: endRerailOpen } = Promise.withResolvers<void>();
+    const open = vi.spyOn(CheckoutRerailRuns.prototype, "open").mockReturnValue(rerailOpened);
+    const binding = nativeWorkspaces(Object.assign(pagingWorkspace((cursor) => openPage(cursor, 1)), { enableStorageAsync: () => attached }));
+    let opened = false;
+    try {
+      const opening = enforcer.openWorkspace("rerail-beside-storage").then(() => {
+        opened = true;
+      });
+      await hostTurn();
+      // The attach has not ended: the `.rerail` open began anyway.
+      expect([open.mock.calls.length, opened]).toEqual([1, false]);
+      attach({ attached: true, discoveryMilliseconds: 0, publicationMilliseconds: 0 });
+      await hostTurn();
+      expect(opened).toBe(false);
+      endRerailOpen();
+      await opening;
+      expect(opened).toBe(true);
+    } finally {
       binding.mockRestore();
       await enforcer.close();
     }

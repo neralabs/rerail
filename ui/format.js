@@ -80,29 +80,70 @@ export const shortSessionId = (id, host) => {
   return `${HOST_PREFIX[host] ?? "session"}-${tail}`;
 };
 
-/** A tie's agent, for its open-session button: its session, and a subagent's id where one made the claim. */
+/** A shared violation's agent, for its open-session button: its session, and a subagent's id where one made the claim. */
 const claimantOwner = c => ({
   session: c.sessionId,
-  label: c.agentId === undefined ? shortSessionId(c.sessionId) : `${shortSessionId(c.sessionId)} · ${c.agentId.slice(0, 8)}`,
+  label: c.agentId === undefined ? shortSessionId(c.sessionId, c.host) : `${shortSessionId(c.sessionId, c.host)} · ${c.agentId.slice(0, 8)}`,
   title: "Open this session",
 });
 
 /**
- * Who a violation is credited to, for its open-session button: its session; no session for an unattributed change
- * (no agent claimed it, so no one was steered); a tie's agents (`claimants`, each its own button), each of whom was
- * steered; or, from before attribution, the repository, whose own audit recorded a change in another worktree that no
- * session made. `session` null: nothing to open.
+ * What a shared violation (attribution `tie`) is, naming its agents (`claimants`): edits from more than one agent were in
+ * the change it was found in, so it counts in each one's session and once in the rule's figures. Whether its
+ * steer reached an agent is its outcome, not this.
+ */
+export function sharedTitle(x) {
+  const names = (x.claimants ?? []).map(c => claimantOwner(c).label);
+  // Sessions of other repositories that shared it (`claimantsElsewhere`) are theirs to show: named by how many only.
+  const elsewhere = x.claimantsElsewhere ?? 0;
+  if (elsewhere === 0) return `Shared: edits from ${listed(names)} were in this change, so it counts in each one’s session and once in the rule’s figures.`;
+  const others = elsewhere === 1 ? "a session of another repository" : `${elsewhere} sessions of other repositories`;
+  const here = names.length === 0 ? "in none of this repository’s sessions," : `in this repository’s ${plural(names.length, "session")}`;
+  return `Shared: edits from ${listed([...names, others])} were in this change. Here it counts ${here} and once in the rule’s figures.`;
+}
+
+/** "a", "a and b", "a, b and c"; "more than one agent" for none. */
+function listed(names) {
+  if (names.length === 0) return "more than one agent";
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+/**
+ * What a session's shared count is (`sharedViolations`): violations found in a change another session's edits were in too,
+ * which count in each such session, so sessions' counts can add up to more than the repository's.
+ */
+export const SHARED_COUNT_TITLE = "Found in a change that another session’s edits were in too: they count in that session as well, and once in the repository’s totals.";
+
+/** Why an unattributed violation was told to no one: no coding agent's edit explains its change. */
+export const UNATTRIBUTED_TITLE = "No coding agent’s edit explains this change (a person, a script or git may have made it), so no agent was told. It is counted apart from the rule’s figures.";
+
+/**
+ * Who a violation is credited to, for its open-session button: its session; no session for an unattributed violation
+ * (no agent made its change, so no one was steered); a shared violation's agents (`claimants`, each its own button, the session
+ * named by its coding agent where the record gives `host`); or, from before attribution, the repository, whose own
+ * audit recorded a change in another worktree that no session made. `session` null: nothing to open.
  */
 export function violationOwner(x) {
   if (x.attribution === "unattributed") {
-    return { session: null, label: "No session · unattributed", title: "No agent claimed this change, so no one was steered. It stays out of the rule’s figures.", claimants: [] };
+    return { session: null, label: "No session · unattributed", title: UNATTRIBUTED_TITLE, claimants: [] };
   }
   if (x.attribution === "tie") {
-    return { session: null, label: "Tie", title: "More than one agent may have made this change; each was steered", claimants: (x.claimants ?? []).map(claimantOwner) };
+    return { session: null, label: "Shared", title: sharedTitle(x), claimants: (x.claimants ?? []).map(claimantOwner) };
   }
   return x.sessionId === null
     ? { session: null, label: "No session", title: "Found in another worktree; no session made this change", claimants: [] }
     : { session: x.sessionId, label: shortSessionId(x.sessionId, x.host), title: "Open this session", claimants: [] };
+}
+
+/**
+ * The checkout or worktree a violation's check ran in (`checkout`), named by its folder, with its full path to hover:
+ * two checkouts of a repository can hold the same file at the same line. Null for a check that is not recorded.
+ */
+export function checkoutOf(x) {
+  const path = x.checkout;
+  if (!path) return null;
+  const name = path.replace(/[\\/]+$/u, "").split(/[\\/]/u).pop() || path;
+  return { name, label: `in ${name}`, title: `Checked in ${path}` };
 }
 
 export const HOST_NAME = { "claude-code": "Claude Code", codex: "Codex", cursor: "Cursor", omp: "OMP", pi: "Pi" };

@@ -15,8 +15,9 @@ vi.mock("../../src/runtime/daemon-control.js", async () => {
 });
 
 import {
-  HOOK_FAILURES_FILE, hookFailureLines, lateCheckLines, readHookFailures, recordHookFailure, recordLateCheck, untakenWaitingLines, type HookFailure, type HookFailureLog,
-} from "../../src/harness/hook-failures.js";
+  HOOK_FAILURES_FILE, hookFailureLines, lateCheckLines, readHookFailures, recordHookFailure, recordLateCheck, sessionHookFailures, untakenWaitingLines,
+  type HookFailure, type HookFailureLog,
+} from "../../src/engine/index.js";
 import { pendingPath, persistPending, withSessionLock } from "../../src/harness/hook-adapter.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { startTestRepository } from "../support/started-repository.js";
@@ -112,6 +113,25 @@ describe("the hook failure log", () => {
     expect(readHookFailures(rerailHome, 2_000).failures).toEqual([
       expect.objectContaining({ at: 5_000, host: "claude-code", event: "MessageDisplay", agent: "claude-code_2-1-311_harness", reason: "new" }),
     ]);
+  });
+
+  // A session's status line counts its own failures since its newest recorded event (`presentation_get`'s `hookFailures`).
+  it("counts a session's own failures from a given time, in both parts of the log, and none Rerail 0.2.4 logged without a session", async () => {
+    const rerailHome = await home();
+    recordHookFailure({ host: "claude-code", event: "PostToolUse", reason: "before", session: "s" }, { home: rerailHome, now: 1_000, env: {} });
+    recordHookFailure({ host: "claude-code", event: "PostToolUse", reason: "moved aside", session: "s" }, { home: rerailHome, now: 3_000, env: {} });
+    renameSync(join(rerailHome, HOOK_FAILURES_FILE), join(rerailHome, `${HOOK_FAILURES_FILE}.1`));
+    recordHookFailure({ host: "claude-code", event: "PostToolUse", reason: "live", session: "s" }, { home: rerailHome, now: 4_000, env: {} });
+    recordHookFailure({ host: "claude-code", event: "PostToolUse", reason: "another session's", session: "t" }, { home: rerailHome, now: 4_000, env: {} });
+    recordHookFailure({ host: "claude-code", event: "PostToolUse", reason: "no session named" }, { home: rerailHome, now: 4_000, env: {} });
+    expect(sessionHookFailures(rerailHome, "s", 2_000)).toBe(2);
+    expect(sessionHookFailures(rerailHome, "t", 0)).toBe(1);
+    expect(readHookFailures(rerailHome, 3_500).failures.map(({ reason, session }) => [reason, session])).toEqual([
+      ["live", "s"], ["another session's", "t"], ["no session named", undefined],
+    ]);
+    // A failure appended since is read: the part read before is not kept past its file's change.
+    recordHookFailure({ host: "claude-code", event: "PostToolUse", reason: "later", session: "s" }, { home: rerailHome, now: 5_000, env: {} });
+    expect(sessionHookFailures(rerailHome, "s", 2_000)).toBe(3);
   });
 
   it("reads past lines that hold no failure, and fills in the fields a failure's line lacks or does not hold as text", async () => {
@@ -325,7 +345,7 @@ fs.statSync = (path, ...rest) => {
 };
 syncBuiltinESMExports();
 // Imported once the wrap is in place, so the module's own statSync is the wrapped one: a static import would load first.
-const { recordHookFailure } = await import(${JSON.stringify(sourceModule("src/harness/hook-failures.ts"))});
+const { recordHookFailure } = await import(${JSON.stringify(sourceModule("src/engine/storage/hook-records/hook-failures.ts"))});
 recordHookFailure({ host: "claude-code", event: "PostToolUse", reason: "kept" }, { home: ${JSON.stringify(rerailHome)}, now: 5, env: {} });
 `;
     const child = tracked(spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", program], {
@@ -357,7 +377,7 @@ fs.openSync = (path, ...rest) => {
 };
 syncBuiltinESMExports();
 // Imported once the wrap is in place, so the module's own openSync is the wrapped one: a static import would load first.
-const { readHookFailures } = await import(${JSON.stringify(sourceModule("src/harness/hook-failures.ts"))});
+const { readHookFailures } = await import(${JSON.stringify(sourceModule("src/engine/storage/hook-records/hook-failures.ts"))});
 fs.writeSync(1, JSON.stringify(readHookFailures(${JSON.stringify(rerailHome)}, 0).failures.map(entry => entry.at)));
 `;
     const child = tracked(spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", program], {
@@ -402,7 +422,7 @@ interface HookProcess {
 
 /** A process that records hook failures each time it is told to, as a hook process does, with `env` over this one's. */
 async function startHookProcess(env: NodeJS.ProcessEnv = {}): Promise<HookProcess> {
-  const program = `import { recordHookFailure } from ${JSON.stringify(sourceModule("src/harness/hook-failures.ts"))};
+  const program = `import { recordHookFailure } from ${JSON.stringify(sourceModule("src/engine/storage/hook-records/hook-failures.ts"))};
 process.on("message", ({ home, at, times, reasonBytes }) => {
   const reason = "the daemon did not answer" + "x".repeat(reasonBytes);
   for (let index = 0; index < times; index += 1) recordHookFailure({ host: "claude-code", event: "PostToolUse", reason }, { home, now: at, env: {} });
@@ -452,19 +472,50 @@ async function stopHookProcesses(hooks: readonly HookProcess[]): Promise<void> {
 }
 
 describe("a hook that cannot record its event", () => {
-  it("logs the event as lost and starts a daemon in the background when none is running", async () => {
+  /** A home whose daemon is not running, as after `rerail daemon stop`, in a person's session, where hooks may start one. */
+  async function stoppedHome(): Promise<string> {
     const rerailHome = await home();
     vi.stubEnv("RERAIL_HOME", rerailHome);
     vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
-    // A person's session, where hooks may start a daemon; the test run turns that off everywhere else.
+    // The test run turns autostart off everywhere else.
     vi.stubEnv("RERAIL_AUTOSTART", "1");
-    const handle = vi.fn(async () => ({}));
-    expect(await runHostHook("claude-code", rerailHome, "s", false, { storageRoot: join(rerailHome, "sessions") }, handle, "PostToolUse")).toEqual({});
-    expect(handle).not.toHaveBeenCalled();
+    return rerailHome;
+  }
+
+  const prompt = (eventId: string) => ({ kind: "user-prompt" as const, eventId, sessionId: "s", text: eventId });
+
+  /** A hook's handler that hands `prompt(eventId)` to its event loop, as an adapter does. */
+  const handing = (eventId: string) => async (runtime: { ingest: (event: ReturnType<typeof prompt>) => Promise<unknown> }) => ({ answered: await runtime.ingest(prompt(eventId)) });
+
+  // The first hook after `rerail daemon stop` lost its event: the daemon it started never checked it.
+  it("leaves its event for the daemon it starts in the background when none is running, and logs nothing lost", async () => {
+    const rerailHome = await stoppedHome();
+    const options = { storageRoot: join(rerailHome, "sessions"), arrivedAt: 1_000 };
+    expect(await runHostHook("claude-code", rerailHome, "s", false, options, handing("after the stop"), "PostToolUse")).toEqual({ answered: [] });
     expect(autostart.calls).toBe(1);
-    expect(readHookFailures(rerailHome, 0).failures).toEqual([
-      expect.objectContaining({ host: "claude-code", event: "PostToolUse", reason: "no Rerail daemon answered, so this event was not recorded" }),
-    ]);
+    const left = readdirSync(join(rerailHome, UNTAKEN_EVENTS_DIR)).filter(name => name.endsWith(".json"));
+    // Left for no daemon's pid: the one that starts next takes every event the folder holds.
+    expect(left.map(name => name.split("-")[1])).toEqual(["0"]);
+    expect(left.map(name => parseEngineRequest(JSON.parse(readFileSync(join(rerailHome, UNTAKEN_EVENTS_DIR, name), "utf8"))).event.eventId)).toEqual(["after the stop"]);
+    expect(readHookFailures(rerailHome, 0).failures).toEqual([]);
+    // No hook takes it for an event a running daemon left untaken.
+    expect(await daemonLeftEventUntaken()).toBeUndefined();
+  });
+
+  it("loses its event, and says why and of which session, when it cannot leave it for the daemon it starts", async () => {
+    const rerailHome = await stoppedHome();
+    mkdirSync(join(rerailHome, UNTAKEN_EVENTS_DIR));
+    for (let count = 0; count < UNTAKEN_MOST_EVENTS; count += 1) {
+      writeFileSync(join(rerailHome, UNTAKEN_EVENTS_DIR, `${String(1_000 + count).padStart(13, "0")}-0-1-${count}-2.json`), "{}");
+    }
+    const options = { storageRoot: join(rerailHome, "sessions"), arrivedAt: 9_000 };
+    expect(await runHostHook("claude-code", rerailHome, "s", false, options, handing("past the bound"), "PostToolUse")).toEqual({ answered: [] });
+    expect(autostart.calls).toBe(1);
+    expect(readHookFailures(rerailHome, 0).failures).toEqual([expect.objectContaining({
+      event: "PostToolUse",
+      session: "s",
+      reason: `no Rerail daemon was running, and ${UNTAKEN_MOST_EVENTS} events already wait for it, the most Rerail keeps, so this event was not recorded`,
+    })]);
   });
 
   it.each([
@@ -534,7 +585,7 @@ describe("a hook that cannot record its event", () => {
     const options = { storageRoot: join(rerailHome, "sessions"), databasePath: join(rerailHome, "rerail.sqlite"), embedder: { fingerprint: () => ({ modelId: "t", revision: "1", dimensions: 2, weightsSha256: "t", tokenizerSha256: "t", kernelFormatVersion: 1 }), embed: async (texts: readonly string[]) => texts.map(() => new Float32Array([1, 0])) } };
     await expect(runHostHook("claude-code", rerailHome, "s", false, options, async () => { throw new Error("Claude hook omitted index"); }, "MessageDisplay"))
       .rejects.toThrow("Claude hook omitted index");
-    expect(readHookFailures(rerailHome, 0).failures).toEqual([expect.objectContaining({ event: "MessageDisplay", reason: "Claude hook omitted index" })]);
+    expect(readHookFailures(rerailHome, 0).failures).toEqual([expect.objectContaining({ event: "MessageDisplay", reason: "Claude hook omitted index", session: "s" })]);
   });
 });
 
@@ -957,7 +1008,7 @@ describe("a hook beside a daemon that runs but does not read", () => {
     // A late check is no failure: the line that counts events Rerail could not record says nothing of it.
     expect(hookFailureLines(log, null)).toEqual([]);
     expect(lateCheckLines(log)).toEqual([
-      "Hooks: 5 hook events came from 2026-11-17T12:00:00.000Z to 2026-11-17T13:05:00.000Z while the Rerail daemon was not reading, in the last 24 hours; it checked them late, once it read again, and what it found went to the agent with its next answers; 1 event of them could not be checked and was lost.",
+      "Hooks: 5 hook events came from 2026-11-17T12:00:00.000Z to 2026-11-17T13:05:00.000Z while the Rerail daemon was not reading or not running, in the last 24 hours; it checked them late, once it read again, and what it found went to the agent with its next answers; 1 event of them could not be checked and was lost.",
     ]);
   });
 

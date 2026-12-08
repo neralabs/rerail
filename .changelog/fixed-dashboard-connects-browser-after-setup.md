@@ -1,1 +1,0 @@
-A browser Rerail opened the dashboard in stays connected when the Rerail daemon restarts, as before 0.2.4, so set-up's Manage link opens the rules again. Set-up opens the dashboard when it starts Rerail, also when a coding agent runs it, and no one-time link reaches the agent's output.

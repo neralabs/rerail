@@ -424,7 +424,7 @@ describe("rules written in .rerail, against a daemon of this build", () => {
       .toEqual([{ ruleId: DJANGO_RULE, path: "shop/likes.py", line: 5 }]);
   }, 240_000);
 
-  it("records a session and a run killed past their deadline as their rules' failure, and leaves no runner", async () => {
+  it("records a session and a run killed past their deadline as their rules' coverage gaps, and leaves no runner", async () => {
     await stopDaemon();
     await startDaemon({ RERAIL_RR_DEADLINE_MS: "1" });
     try {
@@ -437,7 +437,8 @@ describe("rules written in .rerail, against a daemon of this build", () => {
       expect(contextOf(answer)).not.toContain(`[${COMPLEXITY_RULE}]`);
       await session.endTurn();
       const audit = await rerailAuditOf("app/slow.py", "rr-sample-assert", "rr-deadline-session");
-      expect(audit.status).toBe("failed");
+      // A budget stop is a coverage gap: the audit completes, each rule listing why it could not finish (0781, 5).
+      expect(audit.status).toBe("completed");
       expect(audit.failures).toEqual(expect.arrayContaining([
         expect.objectContaining({ ruleId: "rr-sample-assert", code: "budget-exceeded", message: expect.stringContaining("RERAIL_RR_DEADLINE_MS") }),
         expect.objectContaining({ ruleId: COMPLEXITY_RULE, code: "budget-exceeded" }),

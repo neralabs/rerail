@@ -6,7 +6,7 @@
  * rule created by you a Delete in a footer at the end. A rule pack's contents render here too (`pack-panel.js`).
  */
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
-import { fmt, whenLabel, clock, violationOwner } from "../format.js";
+import { checkoutOf, fmt, whenLabel, clock, violationOwner } from "../format.js";
 import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
 import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, dimensionsOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
@@ -199,20 +199,23 @@ function agentSeesEdit(stored, message) {
       h("button.btn.sm.solid", { "data-act": "promptcopy" }, icon("copy"), "Copy prompt"))));
 }
 
-/** The violation's session button; for a tie, one per agent it steered. */
+/** The violation's session button; for a shared violation, one per agent whose edits were in it. */
 function ownerButton(owner) {
   const button = o => h("button.open", { "data-act": "session", "data-i": o.session, title: o.title, disabled: o.session === null }, o.label);
   return owner.claimants.length === 0 ? button(owner) : h("span.owners", { title: owner.title }, owner.claimants.map(button));
 }
 
-/** One violation: what the agent was told (when it differs from the rule's text), the file and its folder, when, and its session. */
+/**
+ * One violation: what the agent was told (when it differs from the rule's text), the file and its folder, the
+ * checkout or worktree its check ran in, when, and its session.
+ */
 function violationRow(x, said) {
-  const { file, dir } = splitPath(x.path);
+  const { file, dir } = splitPath(x.path), checkout = checkoutOf(x);
   return h("div.rrow", null,
     x.message && x.message !== said ? h("span.m", null, x.message) : null,
     file ? h("span.file.mono", { title: x.path }, file) : h("span.file.muted", null, "No path recorded"),
     ownerButton(violationOwner(x)),
-    h("span.dir.mono", { title: dir }, dir),
+    h("span.dir", null, h("span.mono", { title: dir }, dir), checkout === null ? null : h("span.ck", { title: checkout.title }, checkout.label)),
     h("span.when", null, `${capitalize(whenLabel(x.at))} · ${clock(x.at)}`));
 }
 

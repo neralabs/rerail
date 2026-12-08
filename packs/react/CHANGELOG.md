@@ -4,6 +4,17 @@ Every notable change to this rule pack, latest first. Each release says how many
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 a version's minor follows the Rerail line it needs (0.2.x needs Rerail 0.2 or newer), and a patch can add, change or remove rules, so read the notes before you update.
 
+## 0.2.2 (2026-12-08)
+
+51 rules, 32 of them on by default.
+
+### Fixed
+
+- `react-hooks-set-state-in-effect` no longer takes minutes on large checkouts. It compared every call with every earlier `if` in every function, React or not; it now does that only in the effects it checks. It reports the same.
+- `react-jsx-no-undef` no longer looks up every name of every file. It searched the scopes around each identifier, JSX or not; it now looks up only the names in JSX tags, and works out a file's first scopes only where it has a tag. It reports the same.
+- `react-practice-fresh-dependency` now reads argument and parameter lists only in files that list a React Hook's dependencies, so files without React cost it nearly nothing. It reports the same.
+- `react-practice-selector-returns-new-collection` now reads object and array literals only in files that call a store Hook, so files without one cost it nearly nothing. It reports the same.
+
 ## 0.2.1 (2026-12-04)
 
 51 rules, 32 of them on by default.
