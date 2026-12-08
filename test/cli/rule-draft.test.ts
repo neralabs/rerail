@@ -1404,7 +1404,7 @@ describe("rerail rules add", () => {
       const rule = unsupportedRule(id, unsupported);
       const structural = { kind: "identifier" };
       const [clause] = rule.clauses;
-      writeFileSync(join(directory, "rules", "assert-used.json"), JSON.stringify({ ...rule, clauses: [
+      writeFileSync(join(directory, "rules", `${id}.json`), JSON.stringify({ ...rule, clauses: [
         { id: "options", define: { options: { matcher: { type: "string", default: "structural" } } } },
         { ...clause, forbid: { ast: { language: unsupported.language, rule: {
           $option: "matcher", cases: { semantic: unsupported.matcher }, default: structural,
