@@ -1325,13 +1325,19 @@ export class SqliteAuditReader implements AuditReader {
   readonly #database: LazyReadonlyRerailDatabase;
   readonly #repositoryId: Repository;
   readonly #log: AuditSource["log"];
+  readonly #ownsConnection: boolean;
 
-  /** `log`: where the line that names an audit whose stored lists do not read goes (`sayUnreadable`). */
-  constructor(path: string, { repositoryId, log = process.stderr }: { repositoryId?: string | readonly string[]; log?: AuditSource["log"] } = {}) {
+  /** `log` reports unreadable audits. If given a shared `connection`, its owner closes it. */
+  constructor(path: string, { repositoryId, log = process.stderr, connection }: {
+    repositoryId?: string | readonly string[];
+    log?: AuditSource["log"];
+    connection?: LazyReadonlyRerailDatabase;
+  } = {}) {
     this.path = path;
     this.#repositoryId = repositoryId;
     this.#log = log;
-    this.#database = new LazyReadonlyRerailDatabase(path);
+    this.#database = connection ?? new LazyReadonlyRerailDatabase(path);
+    this.#ownsConnection = connection === undefined;
   }
 
   get(auditId: string): AuditRecord | undefined {
@@ -1408,6 +1414,6 @@ export class SqliteAuditReader implements AuditReader {
   }
 
   close(): void {
-    this.#database.close();
+    if (this.#ownsConnection) this.#database.close();
   }
 }

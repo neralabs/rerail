@@ -5,7 +5,7 @@ import { data, pagedList, setScope, ui, type Violation } from "../../ui/state.js
 import { currentNeeds } from "../../ui/views/index.js";
 
 /** How the test daemon answers one GET: the body, a `Response` (another status), or a promise of either. */
-type Answer = (url: URL) => unknown;
+type Answer = (url: URL, request?: RequestInit) => unknown;
 
 let requested: URL[] = [];
 let answer: Answer = () => ({});
@@ -19,10 +19,10 @@ beforeEach(() => {
   requested = [];
   answer = () => ({});
   vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
-  vi.stubGlobal("fetch", async (input: URL) => {
+  vi.stubGlobal("fetch", async (input: URL, request?: RequestInit) => {
     const url = new URL(input);
     requested.push(url);
-    const answered = await answer(url);
+    const answered = await answer(url, request);
     return answered instanceof Response ? answered : new Response(JSON.stringify(answered), { status: 200 });
   });
   setScope({ repository: "A" });
@@ -201,13 +201,19 @@ describe("Load more on a paged list", () => {
     ui.view = "history";
     ui.actRule = "r";
     ui.histOutcome = "steered";
-    let matches = [1, 2, 3, 4, 5];
-    answer = url => {
+    let matches = [1, 2, 3, 4, 5, 6];
+    answer = (url, request) => {
       if (url.pathname !== "/api/violations") return emptyDaemon(url);
       const cursor = url.searchParams.get("cursor");
       const remaining = cursor === null ? matches : matches.filter(id => id > Number(cursor));
       const page = remaining.slice(0, 2);
-      return { violations: page.map(n => ({ ...violation(n), delivered: true })), total: matches.length, nextCursor: remaining.length > 2 ? String(page.at(-1)) : null };
+      const etag = `"${page.join("-")}-${matches.length}"`;
+      const headers = { ETag: etag };
+      if (new Headers(request?.headers).get("If-None-Match") === etag) return new Response(null, { status: 304, headers });
+      return Response.json({
+        violations: page.map(n => ({ ...violation(n), delivered: true })), total: matches.length,
+        nextCursor: remaining.length > 2 ? String(page.at(-1)) : null,
+      }, { headers });
     };
     await refresh();
     await loadMoreFindings();
@@ -215,11 +221,20 @@ describe("Load more on a paged list", () => {
     expect(data.findings.next).not.toBeNull();
 
     // The agent declines the newest steer. The first page still overlaps the loaded rows.
-    matches = [2, 3, 4, 5];
+    matches = [2, 3, 4, 5, 6];
     await refresh();
 
     expect(ids(data.findings.rows)).toEqual(["v2", "v3", "v4", "v5"]);
-    expect(data.findings.total).toBe(4);
+    expect(data.findings.total).toBe(5);
+
+    // A later steer is declined and a receipt arrives for v7. Page one and its total are unchanged.
+    matches = [2, 3, 5, 6, 7];
+    await refresh();
+
+    expect(ids(data.findings.rows)).toEqual(["v2", "v3", "v5", "v6"]);
+    await loadMoreFindings();
+    expect(ids(data.findings.rows)).toEqual(["v2", "v3", "v5", "v6", "v7"]);
+    expect(data.findings.next).toBeNull();
   });
 
   it("appends the next cursor page without duplicates, and a first-page refresh keeps the loaded tail and its cursor", async () => {

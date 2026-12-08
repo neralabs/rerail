@@ -1190,13 +1190,18 @@ export class SqliteSessionReader {
   readonly #database: LazyReadonlyRerailDatabase;
   readonly #repositoryIds: string | readonly string[] | undefined;
   readonly #log: StoredListLog;
+  readonly #ownsConnection: boolean;
 
-  /** `log`: where the line that names an event whose stored text does not read goes (`sayLeftOut`). */
-  constructor(path: string, { repositoryId, log = process.stderr }: RepositoryScope & { log?: StoredListLog } = {}) {
+  /** `log` reports unreadable events. If given a shared `connection`, its owner closes it. */
+  constructor(path: string, { repositoryId, log = process.stderr, connection }: RepositoryScope & {
+    log?: StoredListLog;
+    connection?: LazyReadonlyRerailDatabase;
+  } = {}) {
     this.path = path;
     this.#repositoryIds = repositoryId;
     this.#log = log;
-    this.#database = new LazyReadonlyRerailDatabase(path);
+    this.#database = connection ?? new LazyReadonlyRerailDatabase(path);
+    this.#ownsConnection = connection === undefined;
   }
 
   sessions(repositoryIds: readonly string[] | undefined = undefined): readonly StoredSessionSummary[] {
@@ -1475,7 +1480,7 @@ export class SqliteSessionReader {
   }
 
   close(): void {
-    this.#database.close();
+    if (this.#ownsConnection) this.#database.close();
   }
 }
 

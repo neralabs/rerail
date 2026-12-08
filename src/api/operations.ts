@@ -844,35 +844,39 @@ export const operations: readonly Operation[] = [
     }).strict(),
     output: z.object({ total: z.number().int().nonnegative(), violations: z.array(violationRecordSchema), nextCursor: nextCursorSchema }),
     handler: (stores, input, caller) => {
-      const page = stores.audits.listViolationHistory({
-        ...violationOutcomeQuery(input),
-        since: input.since,
-        ...(input.limit === undefined ? {} : { limit: input.limit }),
-        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-        ...(input.ruleId === undefined ? {} : { ruleId: input.ruleId }),
-        ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
-        ...(input.attribution === undefined ? {} : { attribution: input.attribution }),
-      }, historyScope(stores, caller, input.repository));
+      const repositories = historyScope(stores, caller, input.repository);
       const view = violationView(caller);
-      const auditIds = [...new Set(page.violations.map(v => v.auditId))];
-      const roots = stores.audits.workspaceRoots(auditIds);
-      const claimants = stores.audits.claimants(auditIds);
-      const sessionIds = [...new Set(page.violations.flatMap(v => v.sessionId ?? []))];
-      const reasons = declineReasonsBySteer(stores.reader.placedDeclineNotes(sessionIds));
-      const delivered = new Set(stores.reader.deliveredSteers(sessionIds).map(steer => steerKey(steer.auditId, steer.ruleId)));
-      return {
-        total: page.total,
-        violations: page.violations.map(({ violation: found, sessionId, auditId, at, host, logged, attribution, logReason }) => {
-          const { id, ruleId, clauseId, code, mode, message, path, span, fix } = view(found, roots.get(auditId));
-          const declinedReasons = logged ? [] : reasons.get(steerKey(auditId, ruleId)) ?? [];
-          const sent = !logged && delivered.has(steerKey(auditId, ruleId));
-          return {
-            id, ruleId, clauseId, code, mode, message, path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId, at, host, logged,
-            delivered: sent, declinedReasons, attribution, logReason, claimants: claimants.get(auditId) ?? [],
-          };
-        }),
-        nextCursor: page.nextCursor,
-      };
+      // A receipt or decline recorded between queries must not give a filtered row a badge from a different outcome.
+      return stores.withHistorySnapshot(() => {
+        const page = stores.audits.listViolationHistory({
+          ...violationOutcomeQuery(input),
+          since: input.since,
+          ...(input.limit === undefined ? {} : { limit: input.limit }),
+          ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+          ...(input.ruleId === undefined ? {} : { ruleId: input.ruleId }),
+          ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+          ...(input.attribution === undefined ? {} : { attribution: input.attribution }),
+        }, repositories);
+        const auditIds = [...new Set(page.violations.map(v => v.auditId))];
+        const roots = stores.audits.workspaceRoots(auditIds);
+        const claimants = stores.audits.claimants(auditIds);
+        const sessionIds = [...new Set(page.violations.flatMap(v => v.sessionId ?? []))];
+        const reasons = declineReasonsBySteer(stores.reader.placedDeclineNotes(sessionIds));
+        const delivered = new Set(stores.reader.deliveredSteers(sessionIds).map(steer => steerKey(steer.auditId, steer.ruleId)));
+        return {
+          total: page.total,
+          violations: page.violations.map(({ violation: found, sessionId, auditId, at, host, logged, attribution, logReason }) => {
+            const { id, ruleId, clauseId, code, mode, message, path, span, fix } = view(found, roots.get(auditId));
+            const declinedReasons = logged ? [] : reasons.get(steerKey(auditId, ruleId)) ?? [];
+            const sent = !logged && delivered.has(steerKey(auditId, ruleId));
+            return {
+              id, ruleId, clauseId, code, mode, message, path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId, at, host, logged,
+              delivered: sent, declinedReasons, attribution, logReason, claimants: claimants.get(auditId) ?? [],
+            };
+          }),
+          nextCursor: page.nextCursor,
+        };
+      });
     },
   }),
   defineOperation({
