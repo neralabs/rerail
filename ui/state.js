@@ -3,7 +3,7 @@
  * `sheet.js`, the frame and each view's own actions) write `ui` and optimistic `data`, and `poll.js` writes fetches.
  * Rules are keyed by id so a poll can patch the row that changed and nothing else.
  */
-import { CUSTOM_RULES, isFromPack, isLog, isRunning, isWorktreePack, packOriginName, riskLabel, ruleTitle, rulePrefix, scopeText } from "./derive.js";
+import { CUSTOM_RULES, isFromPack, isLog, isRunning, isWorktreePack, packOriginName, riskLabel, ruleTitle, rulePrefix, scopeText, violationsOf } from "./derive.js";
 import { startOfDay } from "./format.js";
 
 /**
@@ -245,15 +245,15 @@ export const rangeLabel = () => RANGE_LABEL[ui.range] ?? "since install";
 const RANGE_CAPTION = { 0: "today", 7: "last 7 days", 30: "last 30 days" };
 export const rangeCaption = () => RANGE_CAPTION[ui.range] ?? "since install";
 
-const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
+const NONE = { measured: true, violations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
 export const activityOf = id => rangeActivity()[id] ?? NONE;
 export const activityAllOf = id => data.activityAll[id] ?? NONE;
 export const isMeasured = id => activityOf(id).measured !== false;
-/** The number a row shows: distinct violations in range (Q20b). Cosine rules read 0 (Q22a). */
-export const fires = id => (isMeasured(id) ? activityOf(id).distinctViolations : 0);
-export const allFires = id => answer(activityAllAnswered(), activityAllOf(id).measured === false ? 0 : activityAllOf(id).distinctViolations);
+/** The number a row shows: the rule's violations in range (`violationsOf`; Q20b). Cosine rules read 0 (Q22a). */
+export const fires = id => (isMeasured(id) ? violationsOf(activityOf(id)) : 0);
+export const allFires = id => answer(activityAllAnswered(), activityAllOf(id).measured === false ? 0 : violationsOf(activityAllOf(id)));
 /** Whether any audit since install evaluated or flagged the rule: what makes a zero mean "clean" rather than "never run". */
-export const isAudited = id => isMeasured(id) && (activityAllOf(id).audits > 0 || activityAllOf(id).distinctViolations > 0);
+export const isAudited = id => isMeasured(id) && (activityAllOf(id).audits > 0 || violationsOf(activityAllOf(id)) > 0);
 export const rerails = id => activityOf(id).rerails;
 
 export const rulesArray = () => [...data.rules.values()];

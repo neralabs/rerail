@@ -23,6 +23,7 @@ import {
   RerailDaemon,
   relaunchArguments,
   type RerailDaemonOptions,
+  DEV_CLOSE_UNUSED_RUNTIMES_PATH,
 } from "../../src/daemon/daemon.js";
 import { NativeSessionServer } from "../../src/daemon/native-session-server.js";
 import {
@@ -371,7 +372,7 @@ describe("Rerail daemon", () => {
       body: {
         sessions: [{
           sessionId: "s1", host: "claude-code", cwd: "/workspace", repositoryId: "test-repository", startedAt: 1_000, endedAt: 2_000,
-          eventCount: 3, violationCount: 0, steeredViolations: 0, deliveredViolations: 0, declinedViolations: 0, declinedDeliveredViolations: 0, lastEventAt: 1_003, dispatchedBy: null,
+          eventCount: 3, violationCount: 0, steers: 0, steeredViolations: 0, deliveredViolations: 0, declinedViolations: 0, declinedDeliveredViolations: 0, sharedViolations: 0, lastEventAt: 1_003, dispatchedBy: null,
         }],
         total: 1,
         nextCursor: null,
@@ -583,6 +584,18 @@ describe("Rerail daemon", () => {
     expect(await getJson(daemon, "/api/nope")).toEqual({ status: 404, body: { error: "not-found" } });
     expect(await sendJson(daemon, "/api/sessions", "POST")).toMatchObject({ status: 404 });
     expect(await sendJson(daemon, "/", "POST")).toMatchObject({ status: 405, body: { error: "method-not-allowed" } });
+  });
+
+  it("closes unused runtimes on request only in a --dev daemon, and only for a caller holding the capability and sending no Origin", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const production = await start();
+    expect(await sendJson(production, DEV_CLOSE_UNUSED_RUNTIMES_PATH, "POST")).toEqual({ status: 405, body: { error: "method-not-allowed" } });
+    const dev = await start({ dev: true, databasePath: join(root, "dev.sqlite") });
+    expect((await globalThis.fetch(new URL(DEV_CLOSE_UNUSED_RUNTIMES_PATH, dev.url), { method: "POST" })).ok).toBe(false);
+    // A page holding the capability (the dashboard's own origin) is refused: only a process outside a browser closes runtimes.
+    const fromPage = await fetch(new URL(DEV_CLOSE_UNUSED_RUNTIMES_PATH, dev.url), { method: "POST", headers: { origin: new URL(dev.url).origin } });
+    expect({ status: fromPage.status, body: await fromPage.json() }).toEqual({ status: 403, body: { error: "dev-origin-forbidden" } });
+    expect(await sendJson(dev, DEV_CLOSE_UNUSED_RUNTIMES_PATH, "POST")).toEqual({ status: 200, body: { openRuntimes: 0 } });
   });
 
   it("writes and reads rules created by you and work links over HTTP with kind-specific validation", async () => {

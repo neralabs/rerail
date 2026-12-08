@@ -3,14 +3,15 @@
  * chosen rule's violations, newest first by day, a page at a time. `?rule=<id>` (a rule's "See all", a steer link)
  * chooses the rule; without one the top rule shows. Every violation is logged, and each counts in one outcome: Log only
  * (recorded on Log, the coding agent not told), Steered (a steer of it reached the agent), Not sent (on Steer, and no
- * steer of it reached the agent), or Declined (a steer the agent declined with `rerail feedback`). The All · Log only · Steered · Declined chips (`?outcome=`, the Violations steered tile opens
- * Steered) rank the list by one outcome's count; each row shows its outcome, and a declined one the agent's reasons.
+ * steer of it reached the agent), or Declined (a steer of it the agent declined with `rerail feedback`). The All · Log only · Steered · Declined chips (`?outcome=`) rank the list
+ * by one outcome's count. Each row is one violation (decision 0793), however many checks found it ("found 3 times"); it
+ * shows its outcome, its steers when it had more than one, and the agent's reasons under a declined one.
  * Violations no agent claimed (unattributed) are in no outcome: the summary shows how many beside the rule's figures,
- * a link to those alone (`?attribution=unattributed`), and their rows read No session · unattributed. A tie's row
- * names each agent it steered.
+ * a link to those alone (`?attribution=unattributed`), and their rows read No session · unattributed. A shared violation's
+ * row names each agent whose edits were in it. Each row names the checkout or worktree its check ran in.
  */
 import { h, setAttr, setText, setContent, syncChildren, icon } from "../dom.js";
-import { fmt, plural, dayLabel, daysAgo, violationOwner, whenLabel } from "../format.js";
+import { checkoutOf, fmt, plural, dayLabel, daysAgo, violationOwner, whenLabel, UNATTRIBUTED_TITLE } from "../format.js";
 import { data, ui, ALL_TIME, activityAnswered, activityAllAnswered, rangeActivity, rangeLabel, allFires, activityAllOf, findingsPage, rulesAnswer, packsAnswer } from "../state.js";
 import { MODE_LABEL, ruleMode, messageText, violationOutcome } from "../derive.js";
 import { loadMoreFindings, refreshNow } from "../poll.js";
@@ -18,6 +19,7 @@ import { invalidate, loadMore } from "../shell.js";
 import { rangeControl, syncRange } from "../render/range.js";
 import {
   OUTCOME_CHIPS, outcomesOf, rankedRules, filterRanked, historyRuleId, historyTitle, historyOrigin, historyEmpty, unattributedOf, findingsOwner,
+  foundLabel, steerOutcome, steerSummary,
 } from "../history-model.js";
 
 export const needs = ["rules", "packs", "activity", "findings"];
@@ -26,6 +28,8 @@ export const needs = ["rules", "packs", "activity", "findings"];
 const MODE_OUTCOME = { log: "logged", steer: "steered", block: "steered" };
 /** A violation's time, 24-hour ("17:35"), as the design reads it. */
 const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+/** A steer's whole time, for its hover. */
+const STAMP = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", hourCycle: "h23" });
 const SVG_NS = "http://www.w3.org/2000/svg";
 /** Phosphor bold glyphs on a 256 grid: the list toggle's lines, the search glass and the picker's caret. */
 const LIST_PATH = "M228,128a12,12,0,0,1-12,12H40a12,12,0,0,1,0-24H216A12,12,0,0,1,228,128ZM40,76H216a12,12,0,0,0,0-24H40a12,12,0,0,0,0,24ZM216,180H40a12,12,0,0,0,0,24H216a12,12,0,0,0,0-24Z";
@@ -155,9 +159,10 @@ function createViolation(item) {
   if (item.day !== undefined) return h("div.day", null, item.day);
   return h("div.ev.hr", null,
     h("span.when.num"),
-    h("div.what", null, h("div.wl", null, h("span.loc.mono"), h("span.hoc")), h("small.diff", { hidden: true }),
+    h("div.what", null, h("div.wl", null, h("span.loc.mono"), h("span.ck"), h("span.hoc"), h("span.hfound")), h("small.diff", { hidden: true }),
+      h("div.hsteers", { hidden: true }, h("span.k"), h("ol.v")),
       h("div.hsaid", { hidden: true }, h("span.k", null, "Agent said"), h("span.v")),
-      h("div.hclaim", { hidden: true }, h("span", null, "Steered each of"), h("span.v"))),
+      h("div.hclaim", { hidden: true }, h("span", null, "Shared by"), h("span.v"))),
     h("button.open", { "data-act": "session", title: "Open this session" }));
 }
 
@@ -167,7 +172,7 @@ const ROW_OUTCOME = {
   steered: ["Steered", "Logged and sent to the coding agent."],
   unsent: ["Not sent", "Logged on Steer, but no steer of it reached a coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it, or the repository's own check found it, with no session and no agent to tell."],
   declined: ["Declined", "Sent to the coding agent, which didn’t follow it and recorded why with rerail feedback."],
-  unattributed: ["Unattributed", "Logged. No agent claimed this change, so no one was told, and it isn’t in the rule’s figures."],
+  unattributed: ["Unattributed", `Logged. ${UNATTRIBUTED_TITLE}`],
 };
 
 /**
@@ -177,16 +182,40 @@ const ROW_OUTCOME = {
 const rowOutcome = x => (x.attribution === "unattributed" ? "unattributed"
   : !x.logged && (x.declinedReasons?.length ?? 0) > 0 ? "declined" : violationOutcome(x));
 
-/** The row's outcome (its dot and label, and a declined row's tint), and under a declined one the agent's reasons. */
+/**
+ * The row's outcome (its dot and label, and a declined row's tint), and under it the violation's steers when it had
+ * more than one, each with its time and the agent's reasons under a declined one; else under a declined row the
+ * agent's reasons. A violation is Declined if any of its steers was (decision 0793).
+ */
 function updateOutcome(node, x) {
   const outcome = rowOutcome(x), [label, tip] = ROW_OUTCOME[outcome];
   node.dataset.outcome = outcome;
   const mark = node.querySelector(".hoc");
   setText(mark, label);
   setAttr(mark, "title", tip);
-  const said = node.querySelector(".hsaid");
-  setAttr(said, "hidden", outcome !== "declined");
-  setText(said.lastChild, outcome === "declined" ? x.declinedReasons.join("\n") : "");
+  const steers = x.steers ?? [], summary = steerSummary(steers);
+  updateSteers(node.querySelector(".hsteers"), summary, steers, daysAgo(x.at));
+  const said = node.querySelector(".hsaid"), says = outcome === "declined" && summary === "";
+  setAttr(said, "hidden", !says);
+  setText(said.lastChild, says ? x.declinedReasons.join("\n") : "");
+}
+
+/**
+ * A violation's steers, oldest first: "10:31 Steered", "10:33 Declined" and the agent's reasons under it. The row is
+ * filed under its own day (`day`, days ago), so a steer of another day says its day before its time ("Yesterday 10:31");
+ * each says its whole time on hover.
+ */
+function updateSteers(list, summary, steers, day) {
+  setAttr(list, "hidden", summary === "");
+  setText(list.firstChild, summary);
+  const shown = summary === "" ? [] : steers;
+  setContent(list.lastChild, JSON.stringify([day, shown]), () => shown.map(steer => {
+    const outcome = steerOutcome(steer), steerDay = daysAgo(steer.at), time = CLOCK.format(steer.at);
+    return h("li", { "data-outcome": outcome },
+      h("span.when.num", { title: STAMP.format(steer.at) }, steerDay === day ? time : `${dayLabel(steerDay)} ${time}`),
+      h("span.hoc", null, ROW_OUTCOME[outcome][0]),
+      outcome === "declined" ? h("span.said", null, steer.declinedReasons.join("\n")) : null);
+  }));
 }
 
 /** One violation: when (24-hour), where, its session; its message only where it differs from what the header says. */
@@ -195,15 +224,22 @@ function updateViolation(node, item, told) {
   const x = item.x;
   setText(node.querySelector(".when"), CLOCK.format(x.at));
   updateOutcome(node, x);
+  const found = node.querySelector(".hfound");
+  setText(found, foundLabel(x.findings));
+  setAttr(found, "title", (x.findings ?? 1) > 1 ? `Checked again and still there: first found ${whenLabel(x.firstAt)}. Each check adds no violation.` : null);
   const loc = node.querySelector(".loc");
   const where = locationOf(x);
   setText(loc, where || "No path recorded");
   loc.classList.toggle("muted", where === "");
+  const checkout = checkoutOf(x), ck = node.querySelector(".ck");
+  setText(ck, checkout?.label ?? "");
+  setAttr(ck, "title", checkout?.title ?? null);
   const diff = node.querySelector(".diff");
   const differs = Boolean(x.message) && x.message !== told;
   setAttr(diff, "hidden", !differs);
   setText(diff, differs ? x.message : "");
-  const open = node.querySelector(".open");
+  // The row's own button, not a shared violation's agent buttons under its location.
+  const open = node.querySelector(":scope > .open");
   const owner = violationOwner(x);
   setAttr(open, "data-i", owner.session);
   setAttr(open, "disabled", owner.session === null);
@@ -212,7 +248,7 @@ function updateViolation(node, item, told) {
   updateClaimants(node.querySelector(".hclaim"), owner.claimants);
 }
 
-/** Under a tie, a button for each agent it steered, each opening that agent's session. */
+/** Under a shared violation, a button for each agent whose edits were in it, each opening that agent's session. */
 function updateClaimants(claim, claimants) {
   setAttr(claim, "hidden", claimants.length === 0);
   setContent(claim.lastChild, JSON.stringify(claimants), () => claimants.map(c =>

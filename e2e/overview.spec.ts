@@ -8,14 +8,16 @@ const topRows = (page: Page) => content(page).locator(".ovtop .row");
 const recentRows = (page: Page) => content(page).locator(".ovrecent .sesrow");
 
 /**
- * The mature scenario's figures per range, as GET /api/rules/activity measures them at SEED_NOW (e2e harness). Steered
- * leaves out the open session's declined steer, which every range holds.
+ * The mature scenario's figures per range, as GET /api/rules/activity measures them at SEED_NOW (e2e harness): the
+ * steers that reached an agent (events, as the status lines count them) and the violations they were for, the open
+ * session's declined one included. One steer covers every violation of its rule one check found, so a range can hold
+ * fewer steers than steered violations (decision 0793).
  */
 const MATURE = [
-  { days: 0, steered: 13, total: 21, sessions: 4 },
-  { days: 7, steered: 30, total: 53, sessions: 12 },
-  { days: 30, steered: 41, total: 97, sessions: 27 },
-  { days: 9999, steered: 44, total: 106, sessions: 30 },
+  { days: 0, steers: 13, violations: 14, sessions: 4 },
+  { days: 7, steers: 29, violations: 31, sessions: 12 },
+  { days: 30, steers: 38, violations: 42, sessions: 27 },
+  { days: 9999, steers: 41, violations: 45, sessions: 30 },
 ];
 
 const sinceOf = (days: number) => (days === 0 ? Date.UTC(2026, 9, 22) : days === 9999 ? 0 : SEED_NOW - days * DAY);
@@ -41,13 +43,13 @@ async function redrawRange(page: Page, days: number) {
 }
 
 test.describe("mature", () => {
-  test("tiles follow the range: steered of all violations, sessions with violations", async ({ page, rerail }) => {
+  test("tiles follow the range: steers for the violations they were for, sessions with violations", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature"));
 
-    for (const { days, steered, total, sessions } of MATURE) {
+    for (const { days, steers, violations, sessions } of MATURE) {
       await rangeButton(page, days).click();
       await expect(rangeButton(page, days)).toHaveAttribute("aria-pressed", "true");
-      await expect(tileValue(page, "steered")).toHaveText(`${steered} of ${total}`);
+      await expect(tileValue(page, "steered")).toHaveText(`${steers} for ${violations} violations`);
       // Every mature session logs a violation.
       await expect(tileValue(page, "sessions")).toHaveText(`${sessions} of ${sessions}`);
     }
@@ -56,13 +58,12 @@ test.describe("mature", () => {
 
   test("tiles land on the list that produced their number", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature"));
-    await expect(tileValue(page, "steered")).toHaveText("30 of 53");
+    await expect(tileValue(page, "steered")).toHaveText("29 for 31 violations");
 
-    // Violations steered: History by rule with Steered chosen, whose rules add up to the tile's figure.
+    // Steers: History by rule, every violation, each row with its steers.
     await content(page).locator('[data-tile="steered"]').click();
-    await expect(page).toHaveURL(/#history\?outcome=steered$/u);
-    await expect(content(page).locator('.hchips [aria-pressed="true"]')).toHaveText("Steered");
-    await expect.poll(async () => (await content(page).locator(".hrow .c b").allTextContents()).reduce((sum, n) => sum + Number(n), 0)).toBe(30);
+    await expect(page).toHaveURL(/#history$/u);
+    await expect(content(page).locator('.hchips [aria-pressed="true"]')).toHaveText("All");
     await page.goto(await rerail.dashboard("mature"));
     await content(page).locator('[data-tile="sessions"]').click();
     await expect(page).toHaveURL(/#sessions\?filter=violations$/u);
@@ -84,9 +85,9 @@ test.describe("mature", () => {
   test("Most violations logged ranks the range's rules and opens a rule's sheet", async ({ page, rerail }) => {
     const url = await rerail.dashboard("mature");
     const { manifest } = await rerail.scenario("mature");
-    const activity = await api<{ rules: Record<string, { distinctViolations: number }> }>(rerail, url,
+    const activity = await api<{ rules: Record<string, { violations: number }> }>(rerail, url,
       `/api/rules/activity?since=${sinceOf(7)}&repository=${encodeURIComponent(manifest.primary.repositoryKey)}`);
-    const counts = Object.values(activity.rules).map(a => a.distinctViolations).filter(n => n > 0).sort((a, b) => b - a);
+    const counts = Object.values(activity.rules).map(a => a.violations).filter(n => n > 0).sort((a, b) => b - a);
 
     await page.goto(url);
     await expect(topRows(page)).toHaveCount(Math.min(10, counts.length));
@@ -216,7 +217,7 @@ test("Overview waits for activity after Settings before showing a welcome or cou
     await route.continue();
   });
 
-  const tiles = ["Violations steered", "Sessions with violations logged", "Rules with violations logged"]
+  const tiles = ["Steers", "Sessions with violations logged", "Rules with violations logged"]
     .map(name => content(page).getByRole("button", { name }));
   try {
     await page.goto(await rerail.dashboard("mature", { hash: "settings" }));
@@ -234,9 +235,10 @@ test("Overview waits for activity after Settings before showing a welcome or cou
     hold.resolve();
   }
 
-  for (const tile of tiles) {
-    await expect(tile).toBeEnabled();
-    await expect(tile).toContainText(/[1-9][\d,]* of [\d,]+/u);
+  for (const tile of tiles) await expect(tile).toBeEnabled();
+  await expect(tileValue(page, "steered")).toHaveText("29 for 31 violations");
+  for (const key of ["sessions", "fired"]) {
+    await expect(tileValue(page, key)).toHaveText(/[1-9][\d,]* of [\d,]+/u);
   }
   await expect(content(page).getByRole("heading", { name: "Most violations logged" })).toBeVisible();
   await expect(content(page).getByRole("heading", { name: "Recent sessions" })).toBeVisible();
@@ -254,9 +256,9 @@ test("Overview lists wait for the selected range before showing counts", async (
   const recent = content(page).getByRole("heading", { name: "Recent sessions" });
   const url = await rerail.dashboard("mature");
   const { manifest } = await rerail.scenario("mature");
-  const activity = await api<{ rules: Record<string, { distinctViolations: number }> }>(rerail, url,
+  const activity = await api<{ rules: Record<string, { violations: number }> }>(rerail, url,
     `/api/rules/activity?since=${sinceOf(30)}&repository=${encodeURIComponent(manifest.primary.repositoryKey)}`);
-  const counts = Object.values(activity.rules).map(a => a.distinctViolations).filter(n => n > 0).sort((a, b) => b - a);
+  const counts = Object.values(activity.rules).map(a => a.violations).filter(n => n > 0).sort((a, b) => b - a);
 
   try {
     await page.goto(url);
@@ -289,17 +291,17 @@ test("the rolling range remains usable when its next window is still out", async
     await route.continue();
   });
 
-  const steered = content(page).getByRole("button", { name: "Violations steered" });
+  const steered = content(page).getByRole("button", { name: "Steers" });
   try {
     await page.goto(await rerail.dashboard("mature"));
-    await expect(steered).toContainText("30 of 53", { useInnerText: true });
+    await expect(steered).toContainText("29 for 31 violations", { useInnerText: true });
     await steered.focus();
     await page.clock.setFixedTime(SEED_NOW + 10 * MINUTE);
     await redrawRange(page, 7);
     await requested.promise;
     await expect(steered).toBeEnabled();
     await expect(steered).toBeFocused();
-    await expect(steered).toContainText("30 of 53", { useInnerText: true });
+    await expect(steered).toContainText("29 for 31 violations", { useInnerText: true });
     await expect(content(page).getByRole("heading", { name: "Most violations logged" })).toBeVisible();
     await expect(content(page).getByRole("button", { name: "View all 12" })).toBeVisible();
   } finally {
@@ -317,11 +319,11 @@ test("Today waits for the new day's activity at midnight", async ({ page, rerail
     await route.continue();
   });
 
-  const steered = content(page).getByRole("button", { name: "Violations steered" });
+  const steered = content(page).getByRole("button", { name: "Steers" });
   try {
     await page.goto(await rerail.dashboard("mature"));
     await rangeButton(page, 0).click();
-    await expect(steered).toContainText("13 of 21", { useInnerText: true });
+    await expect(steered).toContainText("13 for 14 violations", { useInnerText: true });
     await page.clock.setFixedTime(midnight);
     await redrawRange(page, 0);
     await requested.promise;
@@ -344,7 +346,7 @@ test("Recent sessions waits for its selected range even after the ranking answer
     await route.continue();
   });
 
-  const steered = content(page).getByRole("button", { name: "Violations steered" });
+  const steered = content(page).getByRole("button", { name: "Steers" });
   const recent = content(page).getByRole("heading", { name: "Recent sessions" });
   try {
     await page.goto(await rerail.dashboard("mature"));
@@ -355,7 +357,7 @@ test("Recent sessions waits for its selected range even after the ranking answer
     await expect.poll(async () => {
       await redrawRange(page, 30);
       return steered.innerText();
-    }).toContain("41 of 97");
+    }).toContain("38 for 42 violations");
     await expect(topRows(page).first()).toBeVisible();
     await expect(recentRows(page).filter({ visible: true })).toHaveCount(0);
     await expect(content(page).getByRole("button", { name: /^View all [\d,]+$/u })).toHaveCount(0);
@@ -406,7 +408,7 @@ test("activity tiles wait for the selected range when its reply follows an older
     });
   }
 
-  const steered = content(page).getByRole("button", { name: "Violations steered" });
+  const steered = content(page).getByRole("button", { name: "Steers" });
   const sessions = content(page).getByRole("button", { name: "Sessions with violations logged" });
   const fired = content(page).getByRole("button", { name: "Rules with violations logged" });
   const thirtyDays = content(page).getByRole("button", { name: "30 days", exact: true });
@@ -431,11 +433,11 @@ test("activity tiles wait for the selected range when its reply follows an older
   }
 
   await expect(steered).toBeEnabled();
-  await expect(steered).toContainText("41 of 97", { useInnerText: true });
+  await expect(steered).toContainText("38 for 42 violations", { useInnerText: true });
   await expect(sessions).toContainText("27 of 27", { useInnerText: true });
 });
 
-type ActivityReply = { rules: Record<string, { distinctViolations: number }> };
+type ActivityReply = { rules: Record<string, { violations: number }> };
 
 const statCards = (page: Page, period: RegExp) => page.locator("#panel .pstats > div").filter({ has: page.getByText(period) });
 const loggedCard = (page: Page, period: RegExp) => statCards(page, period).filter({ has: page.getByText(/\blogged\b/iu) });
@@ -477,7 +479,7 @@ test("Custom rules and a rule's sheet wait for the selected range before countin
     await expect(share).toBeHidden();
     await expect(rows.locator(".count b").filter({ hasText: /\p{Decimal_Number}/u })).toHaveCount(0);
     ids = await rows.evaluateAll(list => list.map(row => row.getAttribute("data-i") ?? ""));
-    const figures = ids.map(id => ({ id, month: month.rules[id]?.distinctViolations ?? 0, all: all.rules[id]?.distinctViolations ?? 0 }))
+    const figures = ids.map(id => ({ id, month: month.rules[id]?.violations ?? 0, all: all.rules[id]?.violations ?? 0 }))
       .find(rule => rule.month > 0 && rule.all > 1);
     if (figures === undefined) throw new Error("Expected a custom rule with recent violations and more than one since install");
     target = figures;
@@ -491,7 +493,7 @@ test("Custom rules and a rule's sheet wait for the selected range before countin
 
   await expect(loggedCard(page, range).locator(".num")).toHaveText(target.month.toLocaleString("en-US"));
   await expect(loggedCard(page, sinceInstall)).toContainText(countText(target.all), { useInnerText: true });
-  const logged = ids.reduce((sum, id) => sum + (month.rules[id]?.distinctViolations ?? 0), 0);
+  const logged = ids.reduce((sum, id) => sum + (month.rules[id]?.violations ?? 0), 0);
   await expect(share).toHaveText(new RegExp(`^${logged} of [\\d,]+ `, "u"));
   await expect(share).toHaveAttribute("title", /in the last 30 days/u);
 });
@@ -507,7 +509,7 @@ test("a known rule opened from Settings waits for its since-install figure", asy
   const url = await rerail.dashboard("mature", { hash: "settings" });
   const id = "storefront-no-raw-fetch";
   const all = await activityAt(rerail, url, "0");
-  const expected = all.rules[id]?.distinctViolations ?? 0;
+  const expected = all.rules[id]?.violations ?? 0;
   expect(expected).toBeGreaterThan(1);
   const panel = page.locator("#panel");
   try {
@@ -591,7 +593,7 @@ test("Has violations waits for activity before reporting the rules shown", async
   const row = rules.locator('.row[data-i="eslint-no-console"]');
   try {
     await page.goto(await rerail.dashboard("mature"));
-    await expect(tileValue(page, "steered")).toHaveText("30 of 53");
+    await expect(tileValue(page, "steered")).toHaveText("29 for 31 violations");
     await rangeButton(page, 30).click();
     await requested.promise;
     await page.locator('#sidenav [data-i="pack/javascript"]').click();
@@ -614,19 +616,19 @@ test("Has violations waits for activity before reporting the rules shown", async
 
 test("a failed poll keeps the tiles' figures and links", async ({ page, rerail }) => {
   const destinations = [
-    { key: "steered", label: "Violations steered", hash: "#history?outcome=steered", heading: "History by rule" },
+    { key: "steered", label: "Steers", hash: "#history", heading: "History by rule" },
     { key: "sessions", label: "Sessions with violations logged", hash: "#sessions?filter=violations", heading: "History by session" },
     { key: "fired", label: "Rules with violations logged", hash: "#history", heading: "History by rule" },
     { key: "on", label: "Rules on", hash: "#created", heading: "Custom rules" },
   ];
   const status = page.locator("#statusText");
   await page.goto(await rerail.dashboard("mature"));
-  await expect(tileValue(page, "steered")).toHaveText("30 of 53");
+  await expect(tileValue(page, "steered")).toHaveText("29 for 31 violations");
   await expect(tileValue(page, "sessions")).toHaveText("12 of 12");
   await expect(status).toHaveText("Live");
   const tiles = await Promise.all(destinations.map(async destination => {
     const value = tileValue(page, destination.key);
-    await expect(value).toHaveText(/[1-9][\d,]* of [1-9][\d,]*/u);
+    await expect(value).toHaveText(destination.key === "steered" ? "29 for 31 violations" : /[1-9][\d,]* of [1-9][\d,]*/u);
     return { ...destination, figure: await value.innerText() };
   }));
 
@@ -646,7 +648,7 @@ test("a failed poll keeps the tiles' figures and links", async ({ page, rerail }
 
 test("redrawing Overview does not undo a History link", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("mature"));
-  await expect(content(page).getByRole("button", { name: "Violations steered" })).toBeEnabled();
+  await expect(content(page).getByRole("button", { name: "Steers" })).toBeEnabled();
   const sinceInstall = content(page).getByRole("button", { name: "Since install", exact: true });
 
   // The range click queues a render before the browser dispatches hashchange.

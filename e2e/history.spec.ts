@@ -41,10 +41,10 @@ test.describe("History by rule over a mature repository", () => {
     const { origin, manifest } = await rerail.scenario("mature");
     const api = new URL("/api/rules/activity", origin);
     api.search = new URLSearchParams({ since, repository: manifest.primary.repositoryKey }).toString();
-    type Activity = { measured?: boolean; distinctViolations: number; unattributedViolations?: number };
+    type Activity = { measured?: boolean; violations: number; unattributedViolations?: number };
     const { rules } = await (await rerail.get(api.href)).json() as { rules: Record<string, Activity> };
     const listed = Object.values(rules)
-      .filter(a => a.measured !== false && (a.distinctViolations > 0 || (a.unattributedViolations ?? 0) > 0)).length;
+      .filter(a => a.measured !== false && (a.violations > 0 || (a.unattributedViolations ?? 0) > 0)).length;
     const lead = content(page).locator(".ghead.hh > p");
     try {
       await page.goto(await rerail.dashboard("mature", { hash: "history?rule=eslint-eqeqeq" }));
