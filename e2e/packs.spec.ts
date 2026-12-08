@@ -46,22 +46,28 @@ test("the catalog waits for installed packs before counting them", async ({ page
     await reply.promise;
     await route.continue();
   });
-  await page.route(url => url.pathname === "/api/rule-packs/published", route => route.fulfill({
-    json: { packs: [{
+  const publish = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/rule-packs/published", async route => {
+    await publish.promise;
+    await route.fulfill({ json: { packs: [{
       id: "example-framework", name: "Example Framework", category: "framework", covers: "Example framework rules.",
       publisher: "rerail", packageName: "@neralabs/rerail-pack-example-framework", version: "1.0.0", ruleCount: 2,
-    }] },
-  }));
+    }] } });
+  });
   const content = page.locator("#content");
   const added = content.getByText(/^[\d,]+ of [\d,]+ added$/u).filter({ visible: true });
   try {
+    const rules = page.waitForResponse(response => response.ok()
+      && new URL(response.url()).pathname === "/api/repository/rules");
     await page.goto(await rerail.dashboard("mature", { hash: "packs" }));
     await requested.promise;
-    // The rule list and the published catalog have reached the screen. Only installed packs are held.
-    await expect(page.locator("#sidenav").getByRole("button", { name: /^Custom rules\b/u })).toBeVisible();
+    expect(await (await rules).finished()).toBeNull();
+    // Render the published reply after rules have answered, with installed packs still held.
+    publish.resolve();
     await expect(content.getByText("Example Framework", { exact: true })).toBeVisible();
     await expect(added).toHaveCount(0);
   } finally {
+    publish.resolve();
     reply.resolve();
   }
   await expect(added).toHaveText(/^3 of [1-9]\d* added$/u);
