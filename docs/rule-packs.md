@@ -57,6 +57,7 @@ Packs that port a linter are [linter-equivalent](#linter-equivalent) to it.
 | TanStack Query | framework | none: Rerail's own rules | 3 (3) | a `@tanstack/react-query`, `@tanstack/query-core` or other `@tanstack/*-query` dependency |
 | Prisma | framework | none: Rerail's own rules | 3 (3) | an `@prisma/client` or `prisma` dependency, or a `schema.prisma` |
 | Postgres migrations | framework | none: Rerail's own rules | 4 (4) | SQL migration files: `**/migrations/**/*.sql`, `**/drizzle/**/*.sql` |
+| Rerail | repository | none: Rerail's own rules | 80 (80) | repositories with `.rerail` rule files or `packs/*/pack.json` |
 
 - **A project's own pack** is a `repository` pack you install from its folder with `rerail packs add <folder>`. It counts as a third party's pack.
 - **Starting values** are a pack's `mode` and `on`: what its rules start with in a repository that adds it. Repository or checkout settings override them.
