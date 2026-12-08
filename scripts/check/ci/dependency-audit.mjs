@@ -19,10 +19,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const CARGO_LOCK_EXEMPT = [
-  "native/vendor/", // Upstream lockfiles copied with path dependencies that resolve through the root lockfile.
-  "fixtures/", // Test inputs, not lockfiles that resolve a Rerail build.
-];
+// Check tracked lockfiles even under fixtures/, where maintainers build generators.
+// List data-only copies by exact path so a new workspace is checked without a list edit.
+const CARGO_LOCK_EXEMPT = new Set([
+  "native/vendor/ast-grep-core-0.51.0/Cargo.lock", // Copied from upstream; the path patch resolves through the root lockfile.
+  "native/vendor/tree-sitter-0.27.1/Cargo.lock", // Copied from upstream; the path patch resolves through the root lockfile.
+]);
 const NPM_INPUTS = ["package.json", "package-lock.json"];
 
 /** npm's severities the audit fails on (`--audit-level=moderate`). */
@@ -83,7 +85,7 @@ function gitOutput(root, args) {
 function cargoLockfiles(root, revision) {
   return gitOutput(root, ["ls-tree", "-rz", "--name-only", revision]).split("\0").filter(file =>
     (file === "Cargo.lock" || file.endsWith("/Cargo.lock"))
-    && !CARGO_LOCK_EXEMPT.some(dir => file.startsWith(dir)),
+    && !CARGO_LOCK_EXEMPT.has(file),
   );
 }
 

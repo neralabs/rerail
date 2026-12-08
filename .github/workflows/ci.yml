@@ -170,9 +170,9 @@ jobs:
           npm run check:reference
 
   # scripts/check/ci/dependency-audit.mjs checks root production npm dependencies at moderate and up, plus tracked
-  # Cargo.lock files outside its vendor and fixture exemptions. It installs neither the dependencies nor the Rust
-  # toolchain. A report already in the same lockfile at the base warns on pull requests and fails on main.
-  # Dependabot's dispatched runs also compare with main. Other manual runs fail on every finding.
+  # Cargo.lock files, including fixture generators. Only unused upstream copies are exempt. It installs neither
+  # the dependencies nor the Rust toolchain. A report already in the same lockfile at the base warns on pull requests
+  # and fails on main. Dependabot's dispatched runs also compare with main. Other manual runs fail on every finding.
   audit:
     name: Dependency audit
     runs-on: ubuntu-24.04

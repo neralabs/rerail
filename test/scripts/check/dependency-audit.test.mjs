@@ -76,14 +76,15 @@ import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { resolve } from "node:path";
 const spawn = childProcess.spawnSync;
-const report = (file, status = 0) => ({ status, stdout: readFileSync(new URL(file, import.meta.url), "utf8") });
+const report = (file, status = 0) => ({ status, stdout: readFileSync(new URL(file, import.meta.url), "utf8"), stderr: "" });
 childProcess.spawnSync = (command, args, options) => {
   if (command === "npm") return report("./npm-clean.json");
   if (command !== "cargo-audit") return spawn(command, args, options);
-  const lock = readFileSync(resolve(options?.cwd ?? process.cwd(), args[args.indexOf("--file") + 1]), "utf8");
-  if (lock.includes('name = "reported-crate"')) return report("./cargo-reported.json", 1);
-  if (lock.includes('name = "base-only-crate"')) return report("./cargo-base-only.json", 1);
-  return report("./cargo-clean.json");
+  const fileArg = args.indexOf("--file");
+  const lock = readFileSync(resolve(options?.cwd ?? process.cwd(), fileArg === -1 ? "Cargo.lock" : args[fileArg + 1]), "utf8");
+  const found = lock.includes('name = "reported-crate"');
+  if (!args.includes("--json")) return { status: Number(found), stdout: "Scanning Cargo.lock", stderr: "" };
+  return found ? report("./cargo-reported.json", 1) : report("./cargo-clean.json");
 };
 syncBuiltinESMExports();
 `;
@@ -92,27 +93,28 @@ function auditCheckout(run) {
   const cwd = mkdtempSync(join(tmpdir(), "rerail-dependency-audit-"));
   const git = (...args) => execFileSync("git", ["-c", "user.name=Audit test", "-c", "user.email=test@example.invalid",
     "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${join(cwd, "no-hooks")}`, ...args], { cwd, encoding: "utf8" }).trim();
+  const inputs = new Set();
   const write = (file, text) => {
     mkdirSync(join(cwd, dirname(file)), { recursive: true });
     writeFileSync(join(cwd, file), text);
+    inputs.add(file);
   };
   try {
     const script = "scripts/check/ci/dependency-audit.mjs";
     git("init", "-q");
-    cpSync(new URL("../../../scripts/check/ci/", import.meta.url), join(cwd, dirname(script)), { recursive: true });
+    cpSync(new URL("../../../scripts/", import.meta.url), join(cwd, "scripts"), { recursive: true });
     write("audit-tools.mjs", auditTools);
     write("npm-clean.json", JSON.stringify(npmReport({})));
     write("cargo-clean.json", JSON.stringify(cargoReport()));
     write("cargo-reported.json", JSON.stringify(cargoReport(["reported-crate", "1.0.0", "RUSTSEC-2099-0001"])));
-    write("cargo-base-only.json", JSON.stringify(cargoReport(["base-only-crate", "1.0.0", "RUSTSEC-2099-0002"])));
     write("package.json", "{}");
     write("package-lock.json", "{}");
     write("Cargo.lock", "version = 4\n");
     run({
       write,
-      reported: (path, crate = "reported-crate") => write(path, `version = 4\n[[package]]\nname = "${crate}"\nversion = "1.0.0"\n`),
+      reported: (path) => write(path, 'version = 4\n[[package]]\nname = "reported-crate"\nversion = "1.0.0"\n'),
       commit: () => {
-        git("add", "-A");
+        git("add", "-f", "--", ...inputs);
         git("commit", "-qm", "audit inputs");
         return git("rev-parse", "HEAD");
       },
@@ -123,39 +125,46 @@ function auditCheckout(run) {
   }
 }
 
-const annotations = (stdout) => (stdout.match(/^::(?:error|warning)(?:::| )[^\r\n]*/gmu) ?? []).join("\n");
+function annotationMatches(match, severity, file) {
+  const [, level, props = "", message] = match;
+  const messagePath = new RegExp(`(?:^|[\\s"])${RegExp.escape(file)}(?=[:\\s"]|$)`, "u");
+  const hasFile = props.split(",").includes(`file=${file}`) || messagePath.test(message);
+  return level === severity && hasFile && /\bRUSTSEC-2099-0001\b/u.test(message);
+}
+
+function expectAudit(result, status, ...expected) {
+  expect(result.status, result.stderr || result.stdout).toBe(status);
+  const annotations = [...result.stdout.matchAll(/^::(error|warning)(?: ([^\r\n]*?))?::([^\r\n]*)$/gmu)];
+  expect(annotations).toHaveLength(expected.length);
+  for (const [severity, file] of expected) {
+    expect(annotations.some(match => annotationMatches(match, severity, file)), result.stdout).toBe(true);
+  }
+}
 
 describe("the dependency audit CLI", () => {
-  it("fails on a reported crate in a new build lockfile but skips vendor, fixtures and untracked files", () => {
+  it("checks a new tracked build lockfile but ignores untracked files", () => {
     auditCheckout(({ reported, commit, audit }) => {
-      reported("fixtures-tools/new tool/Cargo.lock");
-      reported("native/vendor/upstream/Cargo.lock");
-      reported("fixtures/example/Cargo.lock");
+      const lockfile = "native/vendor/new tool/Cargo.lock";
+      reported(lockfile);
       commit();
       reported("untracked/Cargo.lock");
 
-      const result = audit();
-      expect(result.status, result.stderr || result.stdout).toBe(1);
-      expect(result.stdout).toMatch(/::error::[^\n]*fixtures-tools\/new tool\/Cargo\.lock[^\n]*RUSTSEC-2099-0001/u);
-      expect(annotations(result.stdout)).not.toMatch(/native\/vendor\/|fixtures\/example\/|untracked\//u);
+      expectAudit(audit(), 1, ["error", lockfile]);
     });
   });
 
-  it("checks a build tool under fixtures but skips an inert upstream lockfile", () => {
+  it("checks a build tool under fixtures but skips inert upstream lockfiles", () => {
     auditCheckout(({ reported, write, commit, audit }) => {
       const tool = "fixtures/tools/generator";
       const lockfile = `${tool}/Cargo.lock`;
-      const inert = "native/vendor/ast-grep-core-0.51.0/Cargo.lock";
       write(`${tool}/Cargo.toml`, '[package]\nname = "generator"\nversion = "0.1.0"\n[workspace]\n');
       write(`${tool}/src/main.rs`, "fn main() {}\n");
       reported(lockfile);
-      reported(inert);
+      reported("native/vendor/ast-grep-core-0.51.0/Cargo.lock");
+      reported("native/vendor/tree-sitter-0.27.1/Cargo.lock");
       commit();
 
-      const result = audit();
-      expect(result.status, result.stderr || result.stdout).toBe(1);
-      expect(annotations(result.stdout)).toContain(lockfile);
-      expect(annotations(result.stdout)).not.toContain(inert);
+      expectAudit(audit(), 1, ["error", lockfile]);
     });
   });
 
@@ -166,24 +175,31 @@ describe("the dependency audit CLI", () => {
       write("README.md", "An unrelated edit\n");
       commit();
 
-      const result = audit(base);
-      expect(result.status, result.stderr || result.stdout).toBe(0);
-      expect(result.stdout).toMatch(/::warning::[^\n]*tools\/local\/Cargo\.lock[^\n]*RUSTSEC-2099-0001/u);
+      expectAudit(audit(base), 0, ["warning", "tools/local/Cargo.lock"]);
     });
   });
 
-  it("fails for a report added to an existing build lockfile, not for a report only at base", () => {
-    auditCheckout(({ reported, commit, audit }) => {
+  it("fails for a report added to an existing build lockfile", () => {
+    auditCheckout(({ reported, write, commit, audit }) => {
       const lockfile = "tools/local/Cargo.lock";
-      reported(lockfile, "base-only-crate");
+      write(lockfile, "version = 4\n");
       const base = commit();
       reported(lockfile);
       commit();
 
-      const result = audit(base);
-      expect(result.status, result.stderr || result.stdout).toBe(1);
-      expect(result.stdout).toMatch(/::error::[^\n]*tools\/local\/Cargo\.lock[^\n]*RUSTSEC-2099-0001/u);
-      expect(annotations(result.stdout)).not.toContain("RUSTSEC-2099-0002");
+      expectAudit(audit(base), 1, ["error", lockfile]);
+    });
+  });
+
+  it("passes when a pull request only removes a report from an existing build lockfile", () => {
+    auditCheckout(({ reported, write, commit, audit }) => {
+      const lockfile = "tools/local/Cargo.lock";
+      reported(lockfile);
+      const base = commit();
+      write(lockfile, "version = 4\n");
+      commit();
+
+      expectAudit(audit(base), 0);
     });
   });
 
@@ -194,10 +210,7 @@ describe("the dependency audit CLI", () => {
       reported("tools/new/Cargo.lock");
       commit();
 
-      const result = audit(base);
-      expect(result.status, result.stderr || result.stdout).toBe(1);
-      expect(result.stdout).toMatch(/::error::[^\n]*tools\/new\/Cargo\.lock[^\n]*RUSTSEC-2099-0001/u);
-      expect(result.stdout).toMatch(/::warning::[^\n]*tools\/old\/Cargo\.lock[^\n]*RUSTSEC-2099-0001/u);
+      expectAudit(audit(base), 1, ["error", "tools/new/Cargo.lock"], ["warning", "tools/old/Cargo.lock"]);
     });
   });
 });
