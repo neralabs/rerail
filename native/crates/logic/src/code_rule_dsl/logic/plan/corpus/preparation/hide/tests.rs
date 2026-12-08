@@ -291,14 +291,15 @@
     /// million nodes).
     #[test]
     fn a_copy_for_a_guest_climbs_from_the_guests_nodes_alone() {
-        use crate::code_rule_dsl::facts::vtab::syntax::{ANNOTATION_KEYS, GUEST_KEYS};
+        use crate::code_rule_dsl::facts::vtab::syntax::GUEST_KEYS;
+        use crate::code_rule_dsl::logic::plan::corpus::hiding::BOUND;
         let v = hidden(
             concat!(
                 ".decl parsed(s: node, g: symbol, r: node)\n.decl e(a: node, b: node)\n.input parsed, e\n",
                 ".decl up(n: node, p: node)\nup(n, p) :- e(n, p).\nup(n, q) :- up(n, p), e(p, q).\n",
                 ".decl out(n: node)\n.output out\nout(n) :- parsed(_, \"eslintDirective\", r), up(n, r).\n",
             ),
-            ANNOTATION_KEYS,
+            BOUND,
         );
         let guests = format!(">= {GUEST_KEYS}");
         let copy = rules_of(&v, "rr_in_eslintDirective_1_up");
