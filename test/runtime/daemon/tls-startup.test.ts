@@ -11,10 +11,26 @@ import { removeFolder } from "../../support/platform/remove-folder.js";
 import { readTlsPem, TLS_SETTLED_NOTICE, type TlsInput, type TlsReadBounds, type TlsStartupNotice } from "../../../src/runtime/daemon/tls-startup.js";
 
 type PromiseTimers = typeof import("node:timers/promises");
+const leaseClock = vi.hoisted(() => ({ active: false }));
+
+/** Put the retry delay on the same clock as the reader's deadline. */
+function leaseDelay(ms?: number, value?: unknown, options?: Parameters<PromiseTimers["setTimeout"]>[2]): Promise<unknown> {
+  const signal = options?.signal;
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason); return; }
+    const abort = () => { clearTimeout(timer); reject(signal?.reason); };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve(value);
+    }, ms);
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
 vi.mock("node:timers/promises", async importOriginal => {
-  const actual = await importOriginal<PromiseTimers & { default: PromiseTimers }>();
-  // Call the current Node builtin so Vitest can replace the clock even after this file imports it.
-  return { ...actual, setTimeout: (...args: Parameters<PromiseTimers["setTimeout"]>) => actual.default.setTimeout(...args) };
+  const actual = await importOriginal<PromiseTimers>();
+  return { ...actual, setTimeout: (...args: Parameters<PromiseTimers["setTimeout"]>) =>
+    (leaseClock.active ? leaseDelay : actual.setTimeout)(...args) };
 });
 
 const openFile = promisify(openCallback);
@@ -56,6 +72,7 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
   });
 
   afterEach(async () => {
+    leaseClock.active = false;
     vi.useRealTimers();
     await writer?.close();
     writer = undefined;
@@ -147,6 +164,7 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
   });
 
   it("opens again a file another program's lease held, and reads it once the lease is gone", async () => {
+    leaseClock.active = true;
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     vi.setTimerTickMode("nextTimerAsync");
     let refusals = 2;
