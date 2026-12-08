@@ -1855,6 +1855,25 @@ describe("rerail scrub with a reserve-shaped ledger line", () => {
     }
   });
 
+  it("keeps a repeated-key record across two scrubs when its last value looks like reserve padding", async () => {
+    const { ledger, token, live } = await scrubFixture();
+    try {
+      // Rewrite the neighbour too, so the spare spaces go there instead of protecting the first line.
+      writeFileSync(ledger, `{"rerail-scrub-reserve":"key ${token}","rerail-scrub-reserve":" "}\n{"note":"old","note":"keep"}\n`);
+      const records = [{ "rerail-scrub-reserve": " " }, { note: "keep" }];
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      const afterFirst = readFileSync(ledger, "utf8");
+      expect(afterFirst).not.toContain(token);
+      expect(afterFirst.trimEnd().split("\n").map(row => JSON.parse(row) as unknown)).toEqual(records);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(readFileSync(ledger, "utf8"), "the second scrub keeps both repaired records").toBe(afterFirst);
+    } finally {
+      live.$client.close();
+    }
+  });
+
   it("drops exact reserve padding next to a clean record", async () => {
     const { ledger, live } = await scrubFixture();
     try {
