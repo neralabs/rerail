@@ -24,6 +24,7 @@ beforeEach(() => {
 
 afterEach(() => {
   data.rules = new Map();
+  data.rulesAnswered = false;
   data.activity = {};
   data.activityAll = {};
   data.activityWindow = null;
@@ -45,6 +46,7 @@ describe("History's rule list", () => {
 
   it("leaves out a rule that is not measured, and keeps one no longer here under its id", () => {
     data.rules = new Map([["a", storedRule("a", "Alpha")]]);
+    data.rulesAnswered = true;
     data.activity = { a: fired(3, { measured: false }), gone: fired(1) };
 
     expect(rankedRules()).toEqual([{ id: "gone", title: "gone", origin: "No longer in this repo", count: 1, declined: 0, unattributed: 0 }]);

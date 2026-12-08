@@ -176,6 +176,7 @@ declare module "*/ui/state.js" {
   export type Violation = { id: string; auditId: string; ruleId: string; sessionId: string; mode?: string; at: number; host?: string | null };
   export const data: {
     rules: Map<string, unknown>;
+    rulesAnswered: boolean;
     findings: PagedList<Violation>;
     ruleFindings: PagedList<Violation>;
     sessions: PagedList<{ sessionId: string; startedAt: number; violationCount: number; eventCount?: number; [k: string]: unknown }>;

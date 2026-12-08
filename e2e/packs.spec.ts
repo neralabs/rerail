@@ -128,6 +128,36 @@ test("catalog groups wait for published packs before ruling out a recommendation
   await expect(content.getByText("Uses React", { exact: true })).toBeVisible();
 });
 
+test("Custom rules waits for pack origins before offering to switch all its rules", async ({ page, rerail }) => {
+  const url = await rerail.dashboard("mature", { hash: "created" });
+  const [stored] = await packRulesAt(rerail, url, "typescript");
+  if (stored === undefined) throw new Error("Expected a TypeScript rule in the seeded repo");
+  const packs = await installedPacks(rerail, url);
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(address => address.pathname === "/api/rule-packs", async route => {
+    requested.resolve();
+    await reply.promise;
+    // These rules belong to the checkout, so Custom rules includes them when their origin is known.
+    await route.fulfill({ json: { packs: packs.map(pack => pack.id === "typescript" ? { ...pack, publisher: "worktree" } : pack) } });
+  });
+  const rules = page.waitForResponse(r => new URL(r.url()).pathname === "/api/repository/rules");
+  const content = page.locator("#content");
+  const enabledSwitch = content.getByLabel(/^Turn all \d+ custom rules/u).and(content.locator(":enabled"));
+  try {
+    await page.goto(url);
+    await requested.promise;
+    await (await rules).finished();
+    // Redraw with the rule list in hand while pack origins remain unread.
+    await page.getByRole("button", { name: "Hide menu" }).click();
+    await expect(enabledSwitch).toBeHidden();
+  } finally {
+    reply.resolve();
+  }
+  await expect(content.getByText(stored.rule.id, { exact: true })).toBeVisible();
+  await expect(enabledSwitch).toBeVisible();
+});
+
 test.describe("rule pack pages and the catalog over mature", () => {
   // One seeded daemon per worker: the writes of one test are the next one's starting point.
   test.describe.configure({ mode: "serial" });
