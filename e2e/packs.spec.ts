@@ -63,20 +63,26 @@ test("the setup review waits for installed packs before ruling out a match", asy
     await route.continue();
   });
   const url = await rerail.dashboard("stopped", { hash: "packs?review=1" });
-  const picks = await suggestedPackIds(rerail, url);
-  expect(picks.size).toBeGreaterThan(0);
+  const [picks, installed] = await Promise.all([suggestedPackIds(rerail, url), installedPacks(rerail, url)]);
+  const suggested = installed.filter(pack => picks.has(pack.id));
+  expect(suggested.length).toBeGreaterThan(0);
   const catalog = page.locator("#content");
+  const status = catalog.getByRole("status");
+  const switches = catalog.getByRole("switch");
+  const recommendations = page.waitForResponse(response => response.ok()
+    && new URL(response.url()).pathname === "/api/rule-packs/recommendations");
   try {
     await page.goto(url);
     await requested.promise;
-    const settledRecommendations = catalog.getByText(/^(?:Loading rule packs…|No rule pack matches)/u);
-    await expect(settledRecommendations).toBeVisible();
-    await expect(catalog.getByText(/^No rule pack matches/u)).toBeHidden();
+    expect(await (await recommendations).finished()).toBeNull();
+    await expect(status).toBeVisible();
+    await expect(catalog.getByRole("heading", { name: "Rule packs" })).toBeHidden();
+    await expect(switches).toHaveCount(0);
   } finally {
     reply.resolve();
   }
-  await expect(catalog.getByText(/^[1-9]\d* rule packs? suggested for/u)).toBeVisible();
-  await expect(catalog.getByRole("switch").first()).toBeVisible();
+  await expect(switches).toHaveCount(suggested.length);
+  for (const pack of suggested) await expect(catalog.getByRole("switch", { name: `${pack.name} in ` })).toBeVisible();
 });
 
 test("a pack sheet waits for attachments before offering to add an attached pack", async ({ page, rerail }) => {
@@ -306,10 +312,12 @@ test.describe("rule pack pages and the catalog over mature", () => {
       await route.fulfill({ json: answer });
     });
     const content = page.locator("#content");
+    const status = content.getByRole("status");
     try {
       await page.goto(url);
-      await expect(content.getByText(/Reading the other rule packs/u)).toBeVisible();
       await expect(content.getByRole("button", { name: "Add pack" }).first()).toBeVisible();
+      await expect(status).toBeVisible();
+      await expect(content.locator(".pcard.pub")).toHaveCount(0);
       await expect(content.getByText(/^\d+ of \d+ added$/u)).toBeHidden();
     } finally {
       reply.resolve();
@@ -329,8 +337,8 @@ test.describe("rule pack pages and the catalog over mature", () => {
 
     answer = { repositoryKey: "unused", checkoutPath: "/unused", readAt: null, unread: "could not reach the npm registry (ENOTFOUND)", packs: [] };
     await page.reload();
-    await expect(content.getByText("Couldn’t read the other rule packs published on npm. Could not reach the npm registry (ENOTFOUND).", { exact: true })).toBeVisible();
-    await expect(page.locator("#content .pcard.pub")).toHaveCount(0);
+    await expect(status.filter({ hasText: /\bENOTFOUND\b/u })).toBeVisible();
+    await expect(content.locator(".pcard.pub")).toHaveCount(0);
 
     // A read that failed is tried again on the next visit.
     answer = read;
@@ -396,23 +404,35 @@ test("multi-repo: switching repository while the published packs are read asks a
     id: "django", name: "Django", category: "framework", covers: "Django rules.", publisher: "rerail", packageName: "@neralabs/rerail-pack-django",
     installedVersion: null, version: "0.2.0", ruleCount: 25,
   };
-  // The first repository's read stays out, as a first read of npm does, until the test ends.
-  let release = (): void => undefined;
-  const held = new Promise<void>(resolve => { release = resolve; });
+  const requested = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
   await page.route("**/api/rule-packs/published?**", async route => {
     const repository = new URL(route.request().url()).searchParams.get("repository");
-    if (repository !== billing.repositoryKey) await held;
+    if (repository !== billing.repositoryKey) {
+      requested.resolve();
+      await held.promise;
+    }
     await route.fulfill({ json: { repositoryKey: repository, checkoutPath: "/unused", readAt: 1, packs: [django] } }).catch(() => undefined);
   });
-  await page.goto(await rerail.dashboard("multi-repo", { hash: "packs" }));
-  await expect(page.locator("#content").getByText("Reading the other rule packs published on npm…", { exact: true })).toBeVisible();
+  const catalog = page.locator("#content");
+  const status = catalog.getByRole("status");
+  const djangoCard = catalog.locator(".pcard.pub").filter({ has: page.getByText("Django", { exact: true }) });
+  try {
+    await page.goto(await rerail.dashboard("multi-repo", { hash: "packs" }));
+    await requested.promise;
+    await expect(catalog.getByRole("button", { name: "Add pack" }).first()).toBeVisible();
+    await expect(status).toBeVisible();
+    await expect(djangoCard).toBeHidden();
+    await expect(catalog.getByRole("heading", { name: /^Rule packs/u }).first()).not.toContainText(/\d+ of \d+ added/u);
 
-  const pill = page.locator("#repopick .repopill");
-  await expect(pill).toHaveText(manifest.primary.displayName);
-  await pill.click();
-  await page.locator(`#repolayer .repomenu [role="option"][data-i="${billing.repositoryKey}"]`).click();
-  await page.locator('#sidenav [data-i="packs"]').click();
-  await expect(page.locator("#content .pcard.pub").filter({ has: page.locator("b", { hasText: /^Django$/u }) })).toBeVisible();
-  await expect(page.locator("#content .pubnote")).toHaveCount(0);
-  release();
+    const pill = page.locator("#repopick .repopill");
+    await expect(pill).toHaveText(manifest.primary.displayName);
+    await pill.click();
+    await page.locator(`#repolayer .repomenu [role="option"][data-i="${billing.repositoryKey}"]`).click();
+    await page.locator('#sidenav [data-i="packs"]').click();
+    await expect(djangoCard).toBeVisible();
+    await expect(status).toBeHidden();
+  } finally {
+    held.resolve();
+  }
 });

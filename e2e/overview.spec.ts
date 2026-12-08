@@ -185,27 +185,26 @@ test("Rules on waits for the whole first Overview read, including Recent session
   });
 
   const on = content(page).getByRole("button", { name: "Rules on" });
-  const custom = page.locator("#sidenav").getByRole("button", { name: /Custom rules/u });
   const dashboard = await rerail.dashboard("mature");
   try {
+    const answers = ["/api/repository/rules", "/api/rule-packs"].map(path => page.waitForResponse(response =>
+      response.ok() && new URL(response.url()).pathname === path));
     const activity = page.waitForResponse(response => {
       const url = new URL(response.url());
       return response.ok() && url.pathname === "/api/rules/activity" && url.searchParams.get("since") === String(sinceOf(7));
     });
-    const [response] = await Promise.all([activity, page.goto(dashboard), requested.promise]);
-    expect(await response.finished()).toBeNull();
-    // Redraw until the sidebar shows the rule source, with Recent sessions still held.
-    await expect.poll(async () => {
-      await redrawRange(page, 7);
-      return custom.isVisible();
-    }).toBe(true);
+    const [responses] = await Promise.all([Promise.all([...answers, activity]), page.goto(dashboard), requested.promise]);
+    for (const response of responses) expect(await response.finished()).toBeNull();
+    await redrawRange(page, 7);
     await expect(on).toBeDisabled();
+    await expect(on).not.toContainText(/\p{Decimal_Number}/u, { useInnerText: true });
   } finally {
     recent.resolve();
   }
   await expect(on).toBeEnabled();
   await on.click();
   await expect(page).toHaveURL(/#created$/u);
+  await expect(content(page).getByRole("heading", { name: "Custom rules" })).toBeVisible();
 });
 
 test("Overview waits for activity after Settings before showing a welcome or counts", async ({ page, rerail }) => {
@@ -432,6 +431,18 @@ test("activity tiles wait for the selected range when its reply follows an older
   await expect(sessions).toContainText("27 of 27", { useInnerText: true });
 });
 
+type ActivityReply = { rules: Record<string, { distinctViolations: number }> };
+
+const statCards = (page: Page, period: RegExp) => page.locator("#panel .pstats > div").filter({ has: page.getByText(period) });
+const loggedCard = (page: Page, period: RegExp) => statCards(page, period).filter({ has: page.getByText(/\blogged\b/iu) });
+const sinceInstall = /\bsince install\b/iu;
+const countText = (count: number) => new RegExp(`(?<![\\d,])${count.toLocaleString("en-US")}(?![\\d,])`, "u");
+
+async function activityAt(rerail: RerailScenarios, dashboard: string, since: string) {
+  const query = new URLSearchParams({ since, repository: new URL(dashboard).searchParams.get("repository") ?? "" });
+  return await api<ActivityReply>(rerail, dashboard, `/api/rules/activity?${query}`);
+}
+
 test("Custom rules and a rule's sheet wait for the selected range before counting violations", async ({ page, rerail }) => {
   const since = String(sinceOf(30));
   const requested = Promise.withResolvers<void>();
@@ -442,17 +453,15 @@ test("Custom rules and a rule's sheet wait for the selected range before countin
     await route.continue();
   });
   const url = await rerail.dashboard("mature");
-  const { manifest } = await rerail.scenario("mature");
-  const month = await api<{ rules: Record<string, { distinctViolations: number }> }>(rerail, url,
-    `/api/rules/activity?since=${since}&repository=${encodeURIComponent(manifest.primary.repositoryKey)}`);
+  const [month, all] = await Promise.all([activityAt(rerail, url, since), activityAt(rerail, url, "0")]);
 
   const on = content(page).getByRole("button", { name: "Rules on" });
   const rows = content(page).locator(".ppage .row");
   const share = content(page).locator(".ppage .shr");
-  const stats = page.locator("#panel .pstats");
-  const sinceInstall = /\b[1-9][\d,]*\s+logged\s+since install/u;
+  const range = /\blast 30 days\b/iu;
+  const rangeCards = statCards(page, range);
   let ids: string[] = [];
-  let target: string | undefined;
+  let target: { id: string; month: number; all: number };
   try {
     await page.goto(url);
     await expect(on).toBeEnabled();
@@ -464,18 +473,20 @@ test("Custom rules and a rule's sheet wait for the selected range before countin
     await expect(share).toBeHidden();
     await expect(rows.locator(".count b").filter({ hasText: /\p{Decimal_Number}/u })).toHaveCount(0);
     ids = await rows.evaluateAll(list => list.map(row => row.getAttribute("data-i") ?? ""));
-    target = ids.find(id => (month.rules[id]?.distinctViolations ?? 0) > 0);
-    if (target === undefined) throw new Error("Expected a custom rule with violations in the last 30 days");
-    await content(page).locator(`.ppage .row[data-i="${target}"] .t`).click();
-    await expect(stats).toContainText(sinceInstall, { useInnerText: true });
-    await expect(stats).toContainText(/Loading|–/u, { useInnerText: true });
-    await expect(stats).not.toContainText(/\b[\d,]+\s+declined\b|\b[\d,]+\s+logged\b(?!\s+since install)/u, { useInnerText: true });
+    const figures = ids.map(id => ({ id, month: month.rules[id]?.distinctViolations ?? 0, all: all.rules[id]?.distinctViolations ?? 0 }))
+      .find(rule => rule.month > 0 && rule.all > 1);
+    if (figures === undefined) throw new Error("Expected a custom rule with recent violations and more than one since install");
+    target = figures;
+    await content(page).locator(`.ppage .row[data-i="${target.id}"] .t`).click();
+    await expect(loggedCard(page, sinceInstall)).toContainText(countText(target.all), { useInnerText: true });
+    await expect(rangeCards).toHaveCount(2);
+    await expect(rangeCards.locator(".num").filter({ hasText: /\p{Decimal_Number}/u })).toHaveCount(0);
   } finally {
     reply.resolve();
   }
 
-  const figure = month.rules[target ?? ""]?.distinctViolations;
-  await expect(stats).toContainText(new RegExp(`\\b${figure}\\s+logged\\s+last 30 days`, "u"), { useInnerText: true });
+  await expect(loggedCard(page, range).locator(".num")).toHaveText(target.month.toLocaleString("en-US"));
+  await expect(loggedCard(page, sinceInstall)).toContainText(countText(target.all), { useInnerText: true });
   const logged = ids.reduce((sum, id) => sum + (month.rules[id]?.distinctViolations ?? 0), 0);
   await expect(share).toHaveText(new RegExp(`^${logged} of [\\d,]+ `, "u"));
   await expect(share).toHaveAttribute("title", /in the last 30 days/u);
@@ -489,19 +500,26 @@ test("a known rule opened from Settings waits for its since-install figure", asy
     await reply.promise;
     await route.continue();
   });
+  const url = await rerail.dashboard("mature", { hash: "settings" });
+  const id = "storefront-no-raw-fetch";
+  const all = await activityAt(rerail, url, "0");
+  const expected = all.rules[id]?.distinctViolations ?? 0;
+  expect(expected).toBeGreaterThan(1);
   const panel = page.locator("#panel");
   try {
-    await page.goto(await rerail.dashboard("mature", { hash: "settings" }));
+    await page.goto(url);
     await expect(page.locator("#statusText")).toHaveText("Live");
     await page.locator("#sidenav").getByRole("button", { name: /Custom rules/u }).click();
     await requested.promise;
-    await content(page).locator('.row[data-i="storefront-no-raw-fetch"] .t').click();
+    await content(page).locator(`.row[data-i="${id}"] .t`).click();
     await expect(panel.getByRole("heading", { name: "Recent history" })).toBeVisible();
-    await expect(panel.getByText("No violations logged yet.")).toBeHidden();
+    await expect(loggedCard(page, sinceInstall)).toBeVisible();
+    await expect(loggedCard(page, sinceInstall)).not.toContainText(/\p{Decimal_Number}/u, { useInnerText: true });
+    await expect(panel.locator(".pstats-none")).toBeHidden();
   } finally {
     reply.resolve();
   }
-  await expect(panel.getByText(/^\s*[1-9][\d,]*\s*logged\s*since install\s*$/u)).toBeVisible();
+  await expect(loggedCard(page, sinceInstall)).toContainText(countText(expected), { useInnerText: true });
 });
 
 test("a rule row does not say it never ran while the all-time read is pending", async ({ page, rerail }) => {
