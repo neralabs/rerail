@@ -222,15 +222,14 @@ function moveTo(route) {
 }
 
 /**
- * Show `route` (`routes.js`; `view` set): another view closes the sheet and polls for the new view's data now; leaving
- * the catalog forgets the packs it removed. The view's `enter(route)` runs when it is entered, and again when the
- * route carries a History rule or chip, a session, a Merge Assist conflict, or a Settings section. A conflict link polls now on Merge
- * Assist's page too: the page brings the conflict into view only from a status read after the link.
+ * Another view closes the sheet and polls now. Within a view, a dashboard action applies a selection it carries.
+ * An address change also applies a bare route: leaving out a filter can ask the view to reset it.
+ * A conflict link polls even within Merge Assist because the conflict needs a fresh status read.
  */
-export function go(route) {
+export function go(route, enterSameView = CARRIED.some(key => route[key] !== undefined)) {
   const moved = leavesView(route);
   if (moved) moveTo(route);
-  if (moved || CARRIED.some(key => route[key] !== undefined)) enterWhenReady(route);
+  if (moved || enterSameView) enterWhenReady(route);
   invalidate();
   if (moved || route.conflict !== undefined) refreshNow();
 }
@@ -318,7 +317,7 @@ function checkPendingRule() {
 }
 
 function applyRoute(route) {
-  if (route.view !== null) go(route);
+  if (route.view !== null) go(route, true);
   applyRule(route);
 }
 
