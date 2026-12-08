@@ -1114,7 +1114,8 @@ fn csv_command(args: &[String]) -> Result<String, String> {
 /// # a comment, and blank lines, are skipped
 /// ```
 ///
-/// Each engine command prints one line to stderr: its CPU (user + sys) and the process's footprint, now and at most.
+/// Each engine command prints one line to stderr: its CPU (user + sys), its wall time, and the process's footprint,
+/// now and at most.
 #[cfg(not(target_family = "wasm"))]
 fn repeat_command(script: &str) -> Result<String, String> {
     #[cfg(unix)]
@@ -1159,22 +1160,40 @@ fn repeat_command(script: &str) -> Result<String, String> {
             _ => {
                 let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
                 let (u0, s0) = cpu();
+                let started = std::time::Instant::now();
                 let result = cli_in(&args, &mut kept);
+                let wall = started.elapsed().as_secs_f64();
                 let (u1, s1) = cpu();
-                eprintln!(
-                    "repeat line {n}: {:.2} s CPU ({:.2} user + {:.2} sys); footprint {} MB, at most {} MB; {}",
-                    (u1 - u0) + (s1 - s0),
-                    u1 - u0,
-                    s1 - s0,
-                    crate::code_rule_dsl::prof::footprint_mb(),
-                    crate::code_rule_dsl::prof::max_footprint_mb(),
-                    if result.is_ok() { "ok" } else { "failed" }
-                );
+                let footprint = (crate::code_rule_dsl::prof::footprint_mb(), crate::code_rule_dsl::prof::max_footprint_mb());
+                eprintln!("{}", repeat_line(n, (u1 - u0, s1 - s0), wall, footprint, result.is_ok()));
                 out.push_str(&result.map_err(|e| format!("line {n}: {e}"))?);
             }
         }
     }
     Ok(out)
+}
+
+/// The line `repeat` prints for each engine command. benchmark/perf/engine.ts reads it (`SESSION_LINE`), so its shape
+/// is pinned by `repeat_line_tests`.
+#[cfg(not(target_family = "wasm"))]
+fn repeat_line(n: usize, (user, sys): (f64, f64), wall: f64, (footprint_mb, max_footprint_mb): (usize, usize), ok: bool) -> String {
+    format!(
+        "repeat line {n}: {:.2} s CPU ({user:.2} user + {sys:.2} sys), {wall:.3} s wall; footprint {footprint_mb} MB, at most {max_footprint_mb} MB; {}",
+        user + sys,
+        if ok { "ok" } else { "failed" }
+    )
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod repeat_line_tests {
+    #[test]
+    fn the_line_keeps_the_shape_the_benchmark_reads() {
+        assert_eq!(
+            super::repeat_line(3, (1.5, 0.25), 2.0, (310, 512), true),
+            "repeat line 3: 1.75 s CPU (1.50 user + 0.25 sys), 2.000 s wall; footprint 310 MB, at most 512 MB; ok"
+        );
+        assert!(super::repeat_line(1, (0.0, 0.0), 0.0, (0, 0), false).ends_with("; failed"));
+    }
 }
 
 #[cfg(target_family = "wasm")]
