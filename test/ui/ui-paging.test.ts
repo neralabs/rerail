@@ -12,6 +12,7 @@ let answer: Answer = () => ({});
 
 const violation = (n: number, sessionId = "s1", at = 1_000 - n): Violation => ({ id: `v${n}`, auditId: `a${n}`, ruleId: "r", sessionId, at, mode: "steer" });
 const ids = (rows: readonly Violation[]) => rows.map(row => row.id);
+const delivered = (n: number, declinedReasons: string[] = []) => ({ ...violation(n), logged: false, delivered: true, declinedReasons });
 const event = (sequence: number) => ({ sequence, sessionId: "s1", eventId: `e${sequence}`, kind: "assistant-message", observedAt: 10_000 + sequence, payload: { text: "…" } });
 const session = { sessionId: "s1", host: "claude-code", cwd: "/w", repositoryId: "A", startedAt: 1, endedAt: null, eventCount: 510, violationCount: 0 };
 
@@ -334,6 +335,93 @@ describe("Load more on a paged list", () => {
     await refresh();
     expect([ids(data.findings.rows), data.findings.next]).toEqual([["v1"], null]);
   });
+});
+
+describe("paging after an interrupted poll", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-08T12:00:00Z"));
+    vi.stubGlobal("document", { hidden: true });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  /** Hold one read open while health fails, then let its buffered answer drain after the retry. */
+  function interruptedPoll(matches: (url: URL) => boolean) {
+    const normal = answer;
+    const asked = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<unknown>();
+    return {
+      async fail() {
+        answer = url => {
+          if (url.pathname === "/healthz") return asked.promise.then(() => new Response("{}", { status: 500 }));
+          if (!matches(url)) return normal(url);
+          asked.resolve();
+          return late.promise;
+        };
+        await refresh();
+        expect(data.disconnected).toBe(true);
+      },
+      async finish(body: unknown) {
+        late.resolve(body);
+        // The response is in memory. Drain its fetch and body promise jobs before inspecting the list.
+        await new Promise<void>(resolve => setImmediate(resolve));
+      },
+    };
+  }
+
+  it("does not restore a declined row when an interrupted Steered poll answers after its retry", async () => {
+    ui.view = "history";
+    ui.actRule = "r";
+    ui.histOutcome = "steered";
+    const first = { violations: [delivered(1)], total: 2, nextCursor: "next" };
+    const last = (id: number) => ({ violations: [delivered(id)], total: 2, nextCursor: null });
+    const cursorPage = (url: URL) => url.pathname === "/api/violations" && url.searchParams.get("cursor") === "next";
+    let tail = last(2);
+    answer = url => url.pathname !== "/api/violations" ? emptyDaemon(url) : cursorPage(url) ? tail : first;
+    await refresh();
+    await loadMoreFindings();
+    expect(ids(data.findings.rows)).toEqual(["v1", "v2"]);
+
+    const old = interruptedPoll(cursorPage);
+    await old.fail();
+    tail = last(3);
+    answer = url => url.pathname !== "/api/violations" ? emptyDaemon(url) : cursorPage(url) ? tail : first;
+    await refresh();
+    expect(data.disconnected).toBe(false);
+    expect(ids(data.findings.rows)).toEqual(["v1", "v3"]);
+
+    await old.finish(last(2));
+    expect(ids(data.findings.rows)).toEqual(["v1", "v3"]);
+  });
+
+  it.each(["findings", "ruleFindings", "sessionFindings", "sessions"] as const)(
+    "keeps the newer first page of %s when an interrupted poll answers last", async slot => {
+      ui.view = "history";
+      ui.actRule = "r";
+      ui.panel = { kind: "rule", id: "r" };
+      ui.selectedSession = "s1";
+      setNeeds(() => [slot === "sessionFindings" ? "selectedSession" : slot]);
+      const sessions = slot === "sessions";
+      const pagePath = sessions ? "/api/sessions" : "/api/violations";
+      const page = (n: number) => sessions
+        ? { sessions: [{ ...session, startedAt: n }], total: 1, nextCursor: null }
+        : { violations: [violation(n)], total: 1, nextCursor: null };
+      const read = () => data[slot].rows.map(row => "id" in row ? row.id : row.startedAt);
+
+      answer = url => url.pathname === pagePath ? page(1) : emptyDaemon(url);
+      await refresh();
+      const old = interruptedPoll(url => url.pathname === pagePath);
+      await old.fail();
+      answer = url => url.pathname === pagePath ? page(3) : emptyDaemon(url);
+      await refresh();
+      expect(data.disconnected).toBe(false);
+      expect(read()).toEqual([sessions ? 3 : "v3"]);
+
+      await old.finish(page(2));
+      expect(read()).toEqual([sessions ? 3 : "v3"]);
+    },
+  );
 });
 
 describe("the selected session's violations", () => {
