@@ -1025,6 +1025,51 @@ describe("derived audit history", () => {
     }
   }, UPGRADE_CASE_MS);
 
+  // A file from before `audit-violations-checkout` holds no checkout on its derived violations: the step copies each
+  // from its audit, so the same place in two checkouts stays two violations, and the triggers carry it from then on.
+  it("gives each violation a file already holds its audit's checkout when it is upgraded, then keeps it current", async () => {
+    const path = await temporaryDatabase();
+    const previous = openRerailDatabase(path);
+    const client = previous.$client;
+    const triggers = () => client.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all();
+    const current = triggers();
+    try {
+      openSessions(path);
+      writeHistory(path, client, 11);
+      // The file as the build before the step left it: no checkout column, nor the indexes on it.
+      for (const { name } of current as Array<{ name: string }>) client.exec(`DROP TRIGGER \`${name}\``);
+      client.exec(`DROP INDEX audit_violations_place;
+        ALTER TABLE audit_violations DROP COLUMN workspace_root; ALTER TABLE audit_violations_staging DROP COLUMN workspace_root`);
+      client.prepare("DELETE FROM schema_migrations WHERE id = 'audit-violations-checkout'").run();
+      // Some places were found in more than one checkout: the case the copied checkout keeps apart.
+      expect(client.prepare(`SELECT count(*) FROM (SELECT 1 FROM audit_violations JOIN audits USING (audit_id)
+        GROUP BY rule_id, violation_key HAVING count(DISTINCT audits.workspace_root) > 1)`).pluck().get()).toBeGreaterThan(0);
+    } finally {
+      client.close();
+    }
+
+    const { database } = openSaying(path);
+    try {
+      const unlike = database.$client.prepare(`SELECT count(*) AS n FROM audit_violations JOIN audits USING (audit_id)
+        WHERE audit_violations.workspace_root IS NOT audits.workspace_root`);
+      expect(unlike.get()).toEqual({ n: 0 });
+      expect(database.$client.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all()).toEqual(current);
+      expectMatchesOracle(path, database.$client);
+      const store = new SqliteAuditStore(path);
+      try {
+        for (const workspaceRoot of ["/w", "/w2"]) audited(store, { sessionId: "s1", mode: "steer", workspaceRoot }, [flagged("rule-a", "upgraded.ts")]);
+      } finally {
+        store.close();
+      }
+      expect(database.$client.prepare("SELECT workspace_root FROM audit_violations WHERE violation_key LIKE '%upgraded.ts%' ORDER BY workspace_root")
+        .pluck().all()).toEqual(["/w", "/w2"]);
+      expect(unlike.get()).toEqual({ n: 0 });
+      expectMatchesOracle(path, database.$client);
+    } finally {
+      database.$client.close();
+    }
+  }, UPGRADE_CASE_MS);
+
   // A power cut or another program's write can leave an audit's stored list cut short (the CHECK on its violations
   // refuses that on a write; none holds its rule revisions), or with an item that is no object (no CHECK reads the
   // items): the backfill leaves out what of that audit does not read, names a list it left out, and the file opens.

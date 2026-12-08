@@ -600,6 +600,8 @@ export const auditViolations = sqliteTable(
     logged: integer("logged", { mode: "boolean" }).notNull(),
     repositoryId: text("repository_id"),
     attribution: text("attribution").$type<AuditAttribution>(),
+    /** The audit's `workspace_root`: the checkout a violation is in, part of what one violation is (decision 0793). */
+    workspaceRoot: text("workspace_root"),
   },
   table => [
     primaryKey({ columns: [table.auditId, table.ordinal] }),
@@ -614,9 +616,11 @@ export const auditViolations = sqliteTable(
     index("audit_violations_key_logged").on(table.sessionId, table.ruleId, table.violationKey, table.startedAt).where(sql`${table.logged} = 1`),
     // The same maxima for a repository's own audits, whose rows share the null session.
     index("audit_violations_repository_key").on(table.repositoryId, table.ruleId, table.violationKey, table.startedAt).where(sql`${table.sessionId} IS NULL`),
-    // The unattributed violations a rule's activity counts apart, which the rollup leaves out.
-    index("audit_violations_unattributed").on(table.repositoryId, table.ruleId, table.violationKey, table.startedAt)
-      .where(sql`${table.attribution} = 'unattributed'`),
+    // A violation's findings, whatever their owner: one index probe by its rule, checkout and key (decision 0793). It
+    // holds the owner and attribution too, so the history's total, its tests of which finding a violation is shown by,
+    // and a rule's unattributed violations, which the rollup leaves out, read the index alone.
+    index("audit_violations_place").on(table.ruleId, table.workspaceRoot, table.violationKey, table.startedAt, table.sessionId,
+      table.repositoryId, table.attribution),
   ],
 );
 
@@ -694,6 +698,7 @@ export const auditViolationsStaging = sqliteTable(
     logged: integer("logged", { mode: "boolean" }).notNull(),
     repositoryId: text("repository_id"),
     attribution: text("attribution").$type<AuditAttribution>(),
+    workspaceRoot: text("workspace_root"),
   },
   table => [primaryKey({ columns: [table.auditId, table.ordinal] })],
 );

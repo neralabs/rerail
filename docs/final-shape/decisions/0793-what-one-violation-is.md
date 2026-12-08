@@ -23,7 +23,7 @@ This record fixes what one violation is, so every count is built on the same ide
    violation is still there, it is still one. That holds for the agent's own checks and for checks of changes no
    agent explains (git sync, a script, a person).
 3. **Reporting it to more sessions does not add another one.** A violation reported to sessions A, B and C is one
-   violation in the rule's figures. Each of those sessions counts it once in its own figures.
+   violation in the rule's figures.
 4. **`rerail scan` stays apart from the engine's regular checking.** A rule's and a session's figures count only the
    regular checks (`origin = 'ongoing'`); a scan's findings stay on the scan.
 5. **The place is the finding's span: editing near a violation can count it again.** The identity is the rule, the
@@ -32,16 +32,19 @@ This record fixes what one violation is, so every count is built on the same ide
    a new one.
 
    Why the span: a line-free identity (rule, checkout, path, clause, code) would count two breaks of a rule in one
-   file as one violation, and the span is already part of the key every finding is stored with, so counting by it
-   needs no new key or migration. The cost is that an edit above an unfixed violation counts it again.
+   file as one violation. The cost is that an edit above an unfixed violation counts it again.
 
 ## How the code follows
 
-- `violationIdentity` (`src/engine/storage/audit-history.ts`) is the identity: the rule, the audit's
-  `workspace_root` and the finding's `violation_key` (path, clause, code and span).
+- `violationIdentity` (`src/engine/storage/audit-history.ts`) is the identity: the rule, the checkout and the
+  finding's `violation_key` (path, clause, code and span). Each finding stores its audit's `workspace_root` as its
+  checkout: the history triggers copy it, and the `audit-violations-checkout` migration step filled it for the findings
+  recorded before.
 - `ruleActivity` (`src/engine/audit/audit-store.ts`) counts a rule's violations, Log only violations and unattributed
   violations as distinct identities. The session counts in `src/runtime/session-store.ts` (a session's violations,
   steered, shared, delivered and declined violations, and the per-rule delivered and declined counts) do the same.
+- A session's own figures count each violation once too: one reported to sessions A, B and C counts once in each of
+  their figures.
 - The violation history lists one row per identity, with each of its findings.
 - Steers are events, not violations: a session's steers and a rule's rerails count each steer delivered, and one
   violation steered twice is one violation with two steers.

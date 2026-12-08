@@ -188,15 +188,14 @@ const LAST_STEER_SENT = sql`(
  */
 const TIED = sql`(
   SELECT tied.rowid AS seq, tied.audit_id AS auditId, tied.rule_id AS ruleId, tied.started_at AS startedAt, tied.logged AS logged,
-    tied.repository_id AS repositoryId, ${violationIdentity("tied", "audit")} AS violation
+    tied.repository_id AS repositoryId, ${violationIdentity("tied")} AS violation
   FROM ${ruleViolationRollup} shared
   CROSS JOIN ${auditViolations} tied ON tied.repository_id = shared.repository_id AND tied.rule_id = shared.rule_id
     AND tied.violation_key = shared.violation_key
-  CROSS JOIN ${audits} audit ON audit.audit_id = tied.audit_id
   WHERE shared.session_id IS NULL AND tied.session_id IS NULL AND tied.attribution IS NOT 'unattributed'
   UNION ALL
-  SELECT tied.rowid, tied.audit_id, tied.rule_id, tied.started_at, tied.logged, tied.repository_id, ${violationIdentity("tied", "audit")}
-  FROM ${auditViolations} tied CROSS JOIN ${audits} audit ON audit.audit_id = tied.audit_id
+  SELECT tied.rowid, tied.audit_id, tied.rule_id, tied.started_at, tied.logged, tied.repository_id, ${violationIdentity("tied")}
+  FROM ${auditViolations} tied
   WHERE tied.rule_id IS NULL AND tied.session_id IS NULL AND tied.attribution IS NOT 'unattributed'
 ) tied`;
 
@@ -228,8 +227,8 @@ const counted = (violation: "steered" | "violation", scope: Scope) => (scope ===
  * counts once however many findings of it the session holds.
  */
 const sessionFindings = (session: SQL, scope: Scope) => sql`(
-  SELECT ${violationIdentity("own", "audit")} AS violation, own.logged AS logged, 0 AS shared
-  FROM ${auditViolations} own CROSS JOIN ${audits} audit ON audit.audit_id = own.audit_id
+  SELECT ${violationIdentity("own")} AS violation, own.logged AS logged, 0 AS shared
+  FROM ${auditViolations} own
   WHERE own.session_id = ${session}
   UNION ALL
   SELECT tied.violation, tied.logged, EXISTS (
@@ -298,10 +297,9 @@ const declinedSteersOf = (session: SQL) => sql`SELECT ${DECLINED_AUDIT} AS audit
  * `counted` says.
  */
 const violationsOfSteerSet = (steers: SQL, scope: Scope) => sql`(
-  SELECT ${violationIdentity("steered", "audit")} AS violation
+  SELECT ${violationIdentity("steered")} AS violation
   FROM (${steers}) steer
   CROSS JOIN ${auditViolations} steered ON steered.audit_id = steer.auditId AND steered.rule_id = steer.ruleId
-  CROSS JOIN ${audits} audit ON audit.audit_id = steered.audit_id
   WHERE steered.logged = 0 AND ${counted("steered", scope)})`;
 
 /**
@@ -333,7 +331,6 @@ const declinedSteers = (notes: SQL) => sql`
 const violationsOfSteers = (steers: string, since: number, scope: Scope) => sql`
   ${sql.raw(steers)} steer
   CROSS JOIN ${auditViolations} violation ON violation.audit_id = steer.auditId AND violation.rule_id = steer.ruleId
-  CROSS JOIN ${audits} audit ON audit.audit_id = violation.audit_id
   WHERE violation.logged = 0 AND +violation.started_at >= ${since} AND ${counted("violation", scope)}`;
 
 /**
@@ -1422,10 +1419,10 @@ export class SqliteSessionReader {
       WITH delivered_steers AS (${deliveredAudits(receipts, valid)}),
       ${declinedSteers(scoped(sql`note.session_id`))},
       declined_violations AS MATERIALIZED (
-        SELECT DISTINCT ${violationIdentity("violation", "audit")} AS violation FROM ${violationsOfSteers("declined_steers", since, scope)}
+        SELECT DISTINCT ${violationIdentity("violation")} AS violation FROM ${violationsOfSteers("declined_steers", since, scope)}
       )
       SELECT ruleId, count(*) AS delivered, sum(violation IN (SELECT violation FROM declined_violations)) AS alsoDeclined FROM (
-        SELECT DISTINCT violation.rule_id AS ruleId, ${violationIdentity("violation", "audit")} AS violation
+        SELECT DISTINCT violation.rule_id AS ruleId, ${violationIdentity("violation")} AS violation
         FROM ${violationsOfSteers("delivered_steers", since, scope)}
       ) GROUP BY ruleId
     `));
@@ -1444,7 +1441,7 @@ export class SqliteSessionReader {
     const scoped = (column: SQL) => (scope === undefined ? sql`1 = 1` : sql`${column} IN (${sessionsOfRepository(scope)})`);
     const rows = database.all<{ ruleId: string; declined: number }>(sql`
       WITH ${declinedSteers(scoped(sql`note.session_id`))}
-      SELECT violation.rule_id AS ruleId, count(DISTINCT ${violationIdentity("violation", "audit")}) AS declined
+      SELECT violation.rule_id AS ruleId, count(DISTINCT ${violationIdentity("violation")}) AS declined
       FROM ${violationsOfSteers("declined_steers", since, scope)}
       GROUP BY violation.rule_id
     `);
