@@ -86,13 +86,22 @@ runs:
         ID: ${{ steps.find.outputs.id }}
         RUN_ID: ${{ steps.find.outputs.run-id }}
       run: |
-        in="$RUNNER_TEMP/engine-artifact-in"
-        zip="$RUNNER_TEMP/engine-artifact.zip"
+        # Normalize backslashes on Windows Git Bash so globs and unzip paths stay POSIX.
+        tmp="${RUNNER_TEMP//\\//}"
+        in="$tmp/engine-artifact-in"
+        zip="$tmp/engine-artifact.zip"
         rm -rf "$in" && mkdir -p "$in"
         has_files() {
           case "$KIND" in
-            addon) [ -f "$in/index.js" ] && [ -f "$in/index.d.ts" ] && compgen -G "$in/*.node" > /dev/null ;;
-            binary) [ -f "$in/rerail-engine" ] ;;
+            addon)
+              [ -f "$in/index.js" ] && [ -f "$in/index.d.ts" ] || return 1
+              local nodes=()
+              shopt -s nullglob
+              nodes=("$in"/*.node)
+              shopt -u nullglob
+              (( ${#nodes[@]} > 0 ))
+              ;;
+            binary) [ -f "$in/rerail-engine" ] || [ -f "$in/rerail-engine.exe" ] ;;
             *) return 1 ;;
           esac
         }

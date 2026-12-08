@@ -6,7 +6,9 @@ description: >-
 
 inputs:
   built:
-    description: Download the `built` artifact (dist/ and the native engine) from the build job.
+    description: >-
+      Download the `built` artifact (dist/ and the native engine) from the build job via a bounded REST download
+      (calling job needs `actions: read`).
     default: "false"
   npm-cache:
     description: >-
@@ -57,8 +59,27 @@ runs:
         path: ${{ steps.npm-cache.outputs.path }}
         key: ${{ steps.npm-cache.outputs.key }}
 
+    # Bounded download via the REST API (5 min cap, as engine-artifact and pack-test-data): actions/download-artifact v8
+    # intermittently hangs for 180 s after completing downloads when many shards pull the same artifact concurrently.
     - name: Download the built package
       if: inputs.built == 'true'
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        name: built
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        id="$(curl -fsSL --max-time 60 -H "Authorization: Bearer $GH_TOKEN" \
+          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100&name=built" \
+          | node -e 'const { artifacts = [] } = JSON.parse(require("node:fs").readFileSync(0, "utf8")); const hit = artifacts.find((a) => !a.expired && a.name === "built"); if (hit) console.log(hit.id);')"
+        if [ -z "$id" ]; then
+          echo "::error::node-deps: unexpired artifact built not found in run $GITHUB_RUN_ID"
+          exit 1
+        fi
+        tmp="${RUNNER_TEMP//\\//}"
+        zip="$tmp/built-artifact.zip"
+        trap 'rm -f "$zip"' EXIT
+        started=$SECONDS
+        curl -fsSL --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
+          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+        unzip -q -o "$zip" -d . || 7z x -y -o. "$zip" > /dev/null
+        echo "Downloaded built (artifact $id) in $((SECONDS - started)) s."

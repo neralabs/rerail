@@ -99,13 +99,15 @@ runs:
         RUN_ID: ${{ inputs.run-id }}
       run: |
         set -euo pipefail
-        id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100&name=$KEY" \
+        id="$(curl -fsSL --max-time 60 -H "Authorization: Bearer $GH_TOKEN" \
+          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100&name=$KEY" \
           | node -e 'const { artifacts = [] } = JSON.parse(require("node:fs").readFileSync(0, "utf8")); const hit = artifacts.find((a) => !a.expired && a.name === process.env.KEY); if (hit) console.log(hit.id);')"
         if [ -z "$id" ]; then
           echo "::error::pack-test-data: unexpired artifact $KEY not found in run $RUN_ID"
           exit 1
         fi
-        zip="$RUNNER_TEMP/pack-test-data-$KEY.zip"
+        tmp="${RUNNER_TEMP//\\//}"
+        zip="$tmp/pack-test-data-$KEY.zip"
         trap 'rm -f "$zip"' EXIT
         # curl sends the token to the API alone, not to the storage host the API redirects to.
         started=$SECONDS
@@ -159,7 +161,8 @@ runs:
         PATHS: ${{ steps.entry.outputs.paths }}
       run: |
         set -euo pipefail
-        stage="$RUNNER_TEMP/pack-test-data/$KEY"
+        tmp="${RUNNER_TEMP//\\//}"
+        stage="$tmp/pack-test-data/$KEY"
         rm -rf "$stage"
         while IFS= read -r path; do
           [ -n "$path" ] || continue
