@@ -33,6 +33,8 @@ beforeEach(() => {
   ui.panel = null;
   ui.selectedSession = null;
   ui.actRule = null;
+  ui.histOutcome = "all";
+  ui.histAttribution = null;
   setNeeds(currentNeeds);
 });
 
@@ -170,6 +172,25 @@ describe("a poll", () => {
 });
 
 describe("Load more on a paged list", () => {
+  it("requests the selected outcome on both pages of a rule's History", async () => {
+    ui.view = "history";
+    ui.actRule = "r";
+    ui.histOutcome = "declined";
+    answer = url => {
+      if (url.pathname !== "/api/violations") return emptyDaemon(url);
+      return url.searchParams.has("cursor")
+        ? { violations: [violation(2)], total: 2, nextCursor: null }
+        : { violations: [violation(1)], total: 2, nextCursor: "c2" };
+    };
+
+    await refresh();
+    await loadMoreFindings();
+
+    const queries = requested.filter(url => url.pathname === "/api/violations").map(({ searchParams }) =>
+      [searchParams.get("ruleId"), searchParams.get("outcome"), searchParams.get("cursor")]);
+    expect(queries).toEqual([["r", "declined", null], ["r", "declined", "c2"]]);
+  });
+
   it("appends the next cursor page without duplicates, and a first-page refresh keeps the loaded tail and its cursor", async () => {
     ui.view = "history";
     ui.actRule = "r";

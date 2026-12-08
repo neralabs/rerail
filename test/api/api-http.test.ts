@@ -362,6 +362,49 @@ describe("Rerail API over HTTP", () => {
     expect((await getJson<{ total: number }>("/api/violations?since=2000")).total).toBe(2);
   });
 
+  it("filters Log only before paging a rule's violations", async () => {
+    const logged = Array.from({ length: 51 }, (_, i) => ({
+      ...flagged, id: `log-${i}`, path: `web/src/log-${i}.ts`, mode: "log" as const,
+    }));
+    seedAudit({ at: 1_000, violations: logged });
+    seedAudit({ at: 2_000, violations: [flagged, { ...logged[0]!, ruleId: "other-rule" }] });
+    const url = `/api/violations?since=0&ruleId=${flagged.ruleId}&outcome=logged&limit=50`;
+
+    const first = await getJson<{ total: number; violations: Array<{ id: string; logged: boolean }>; nextCursor: string }>(url);
+    expect(first.total).toBe(51);
+    expect(first.violations.map(({ id, logged }) => [id, logged])).toEqual(logged.slice(0, 50).map(row => [row.id, true]));
+    expect(first.nextCursor).toEqual(expect.any(String));
+    expect(await getJson(`${url}&cursor=${encodeURIComponent(first.nextCursor)}`)).toMatchObject({
+      total: 51, violations: [{ id: "log-50", logged: true }], nextCursor: null,
+    });
+  });
+
+  it.each([
+    { outcome: "steered", id: "sent", delivered: true, declinedReasons: [] },
+    { outcome: "declined", id: "answered", delivered: true, declinedReasons: ["Already handled"] },
+  ])("filters a rule's violations to $outcome", async ({ outcome, ...expected }) => {
+    const record = (id: string, at: number) => seedAudit({ at, finishedAt: at + 10, violations: [{ ...flagged, id, path: `${id}.ts` }] });
+    record("sent", 1_000);
+    sessionStore.append({ sessionId: SESSION.sessionId, kind: "steering-delivered", observedAt: 1_020, payload: { ruleIds: [flagged.ruleId] } });
+    record("answered", 2_000);
+    sessionStore.append({ sessionId: SESSION.sessionId, kind: "steering-delivered", observedAt: 2_020, payload: { ruleIds: [flagged.ruleId] } });
+    database.insert(steerFeedback).values({
+      id: "answer", ruleId: flagged.ruleId, sessionId: SESSION.sessionId, repositoryId: "repo",
+      reason: "Already handled", rerailVersion: "0", recordedAt: 2_030,
+    }).run();
+    record("not-sent", 3_000);
+    seedAudit({ at: 4_000, mode: "log", violations: [{ ...flagged, id: "logged" }] });
+
+    expect(await getJson(`/api/violations?since=0&ruleId=${flagged.ruleId}&outcome=${outcome}&limit=1`)).toMatchObject({
+      total: 1, violations: [expected], nextCursor: null,
+    });
+  });
+
+  it("refuses an unknown violation outcome", async () => {
+    const response = await app.request("/api/violations?since=0&outcome=unknown");
+    expect(response.status).toBe(400);
+  });
+
   it("counts a session's gaps over its whole transcript, however many events follow them", async () => {
     const dropped = { id: "gap-1", count: 7, kinds: { call: 7 }, firstEventId: null, lastEventId: null, firstDroppedAt: 1, lastDroppedAt: 2 };
     sessionStore.recordDroppedEvents(SESSION, dropped);
