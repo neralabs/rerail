@@ -3,7 +3,7 @@ import { expect, test } from "./dashboard-test.js";
 
 /**
  * `shared-violation`: two sessions, each with one violation of its own, and one found in a change both made
- * (attribution `tie`) whose steer reached the newer session only.
+ * (attribution `tie`) by two checks, whose steers reached the newer session only, which declined the first.
  */
 const RULE = "typescript-eslint-no-unused-expressions";
 const content = (page: Page) => page.locator("#content");
@@ -40,6 +40,21 @@ test.describe("A violation two sessions share", () => {
     await expect(agents).toHaveCount(2);
     await expect(agents).not.toContainText(["Shared"]);
     await expect.poll(() => agents.evaluateAll(buttons => buttons.map(button => button.getAttribute("data-i")))).toEqual(manifest.sessionIds);
+  });
+
+  // Decision 0793: two checks of one place are one violation; its two steers are events, listed on its row.
+  test("History by rule lists the violation two checks found once, with each steer and the reason under the declined one", async ({ page, rerail }) => {
+    await page.goto(await rerail.dashboard("shared-violation", { hash: `history?rule=${RULE}` }));
+
+    const shared = content(page).locator(".hist .ev").filter({ hasText: sharedPath });
+    await expect(shared).toHaveCount(1);
+    await expect(shared).toHaveAttribute("data-outcome", "declined");
+    await expect(shared.locator(".hfound")).toHaveText("found 2 times");
+    await expect(shared.locator(".hsteers .k")).toHaveText("Steered 2× · declined 1×");
+    await expect(shared.locator(".hsteers li .hoc")).toHaveText(["Declined", "Steered"]);
+    await expect(shared.locator(".hsteers li .said")).toHaveText("The expression is a deliberate side effect.");
+    // The steer list holds the reason, so it is not said twice.
+    await expect(shared.locator(".hsaid")).toBeHidden();
   });
 
   test("the session its steer never reached reads Not sent and Rerail found, with Shared by and a shared count", async ({ page, rerail }) => {

@@ -360,6 +360,10 @@ declare module "*/ui/history-model.js" {
   export function outcomesOf(id: string): Record<Outcome, number>;
   export function inRange(id: string, outcome?: Outcome): number;
   export function unattributedOf(id: string): number;
+  export interface Steer { delivered?: boolean; declinedReasons?: readonly string[] }
+  export function steerOutcome(steer: Steer): "declined" | "steered" | "unsent";
+  export function steerSummary(steers: readonly Steer[]): string;
+  export function foundLabel(findings: number | undefined): string;
   export function findingsOwner(id: string): string;
   export function historyRuleId(ranked?: RankedRule[]): string | null;
   export function historyTitle(id: string): string;

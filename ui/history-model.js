@@ -3,6 +3,7 @@
  * when there is nothing to list. `poll.js` reads `historyRuleId` to fetch that rule's violations in range.
  */
 import { data, ui, sinceFor, titleOf, attachedPackOf, packOfRule } from "./state.js";
+import { fmt } from "./format.js";
 import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes, violationsOf } from "./derive.js";
 
 /**
@@ -107,3 +108,28 @@ export function historyEmpty(ranked = rankedRules("all")) {
   const sessions = sessionsSinceInstall()?.started ?? 0;
   return sessions === 0 ? { kind: "noSessions" } : { kind: "noViolations", sessions };
 }
+
+/**
+ * How one steer of a violation went: Declined (a note answered it), Steered (it reached the agent), else Not sent.
+ * @param {{ delivered?: boolean, declinedReasons?: readonly string[] }} steer
+ * @returns {"declined" | "steered" | "unsent"}
+ */
+export const steerOutcome = steer => ((steer.declinedReasons?.length ?? 0) > 0 ? "declined" : steer.delivered === false ? "unsent" : "steered");
+
+/**
+ * A violation's steers as its History row sums them (decision 0793: one violation, found again, can be steered more
+ * than once): "Steered 2× · declined 1×". A declined steer reached the agent, so it counts as steered too. Empty for a
+ * violation steered at most once, whose outcome and the agent's reasons say it all.
+ * @param {ReadonlyArray<{ delivered?: boolean, declinedReasons?: readonly string[] }>} steers
+ */
+export function steerSummary(steers) {
+  if (steers.length < 2) return "";
+  const count = outcome => steers.filter(steer => steerOutcome(steer) === outcome).length;
+  const declined = count("declined"), unsent = count("unsent"), reached = steers.length - unsent;
+  const parts = [[reached, "steered"], [declined, "declined"], [unsent, "not sent"]].filter(([n]) => n > 0).map(([n, word]) => `${word} ${n}×`);
+  const text = parts.join(" · ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** "found 3 times" for a violation more than one check found, else empty: a check again adds no violation (decision 0793). */
+export const foundLabel = findings => ((findings ?? 1) > 1 ? `found ${fmt(findings)} times` : "");

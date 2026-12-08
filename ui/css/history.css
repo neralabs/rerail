@@ -158,6 +158,19 @@ body[data-panel="open"] .hist > aside{display:none}
 .hsaid[hidden]{display:none}
 .hsaid .k{font-size:11px;font-weight:500;text-transform:uppercase;letter-spacing:.05em;color:var(--danger-foreground)}
 .hsaid .v{font-size:13px;line-height:1.45;color:var(--foreground);overflow-wrap:anywhere;white-space:pre-line}
+/* How many checks found the violation, beside its outcome. */
+.hist .ev .hfound{font-size:12px;color:var(--muted-foreground);white-space:nowrap}
+/* A violation steered more than once: "Steered 2× · declined 1×", then each steer's time and outcome, and the agent's
+ * reasons under a declined one. */
+.hist .ev .hsteers{display:flex;flex-direction:column;gap:4px;margin-top:6px;font-size:12px;color:var(--muted-foreground)}
+.hist .ev .hsteers[hidden]{display:none}
+.hist .ev .hsteers .k{font-weight:500;color:var(--foreground)}
+.hist .ev .hsteers ol{display:flex;flex-direction:column;gap:2px;margin:0;padding:0;list-style:none}
+.hist .ev .hsteers li{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px}
+.hist .ev .hsteers li[data-outcome="steered"] .hoc::before{background:var(--steer-fg);opacity:1}
+.hist .ev .hsteers li[data-outcome="declined"] .hoc{color:var(--danger-foreground)}
+.hist .ev .hsteers li[data-outcome="declined"] .hoc::before{background:var(--danger-foreground);opacity:1}
+.hist .ev .hsteers .said{flex-basis:100%;padding-left:10px;border-left:2px solid var(--danger-foreground);color:var(--foreground);overflow-wrap:anywhere;white-space:pre-line}
 /* A tie's agents, each a link to its session, under where the change is. */
 .hist .ev .hclaim{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin-top:4px;font-size:12px;color:var(--muted-foreground)}
 .hist .ev .hclaim[hidden]{display:none}
