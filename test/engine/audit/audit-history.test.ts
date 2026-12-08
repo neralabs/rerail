@@ -111,29 +111,33 @@ const sessionsOf = (rows: readonly HistoryRow[], repositories: readonly string[]
     : row.claimedBy!.filter(id => repositories === undefined || repositories.includes(SESSIONS.find(([session]) => session === id)![1])))));
 
 /**
- * Each audit's record of a rule broken at a place is a violation, Log only when that audit did not tell the agent of it
- * (#1426): `sightings` holds one for each audit, rule and key, as `audit_violations` does. A rule's sessions are its
- * violations' sessions and the claimants of its ties. Unattributed audits count for nothing but
- * `unattributedViolations`, each audit's record one.
+ * A violation is a rule broken at one place in one file in one checkout (decision 0793): `findings` holds one row for
+ * each audit, rule and key, as `audit_violations` does, and a violation is each (rule, checkout, key) of them, Log only
+ * when every finding of it in range was. A rule's sessions are its findings' sessions and the claimants of its ties.
+ * Unattributed findings count for nothing but `unattributedViolations`, each violation once, and none an agent's audit
+ * found in range.
  */
 function oracleActivity(client: Database.Database, since: number, repositories?: readonly string[]): Map<string, RuleActivityTotals> {
   const rows = client.prepare(`
-    WITH in_range AS (SELECT audit_id, session_id, started_at, mode, violations_json, rule_revisions_json, attribution FROM audits audit
-      WHERE started_at >= ? AND origin = 'ongoing' AND ${scopeSql(repositories)}),
-    sightings AS (
-      SELECT json_extract(violation.value, '$.ruleId') AS ruleId, ${KEY("violation.value")} AS violationKey, audit.audit_id AS auditId, audit.session_id AS sessionId,
-        audit.started_at AS startedAt, audit.attribution AS attribution, max(${LOGGED}) AS logged
+    WITH in_range AS (SELECT audit_id, session_id, started_at, mode, violations_json, rule_revisions_json, attribution, workspace_root
+      FROM audits audit WHERE started_at >= ? AND origin = 'ongoing' AND ${scopeSql(repositories)}),
+    findings AS (
+      SELECT json_extract(violation.value, '$.ruleId') AS ruleId, audit.workspace_root || char(30) || ${KEY("violation.value")} AS place,
+        audit.audit_id AS auditId, audit.session_id AS sessionId, audit.started_at AS startedAt, audit.attribution AS attribution,
+        max(${LOGGED}) AS logged
       FROM in_range audit, json_each(audit.violations_json) violation
       GROUP BY audit.audit_id, json_extract(violation.value, '$.ruleId'), ${KEY("violation.value")}),
-    counted AS (SELECT * FROM sightings WHERE attribution IS NOT 'unattributed'),
-    violations AS (SELECT ruleId, count(*) AS violations, sum(logged) AS loggedViolations FROM counted GROUP BY ruleId),
+    counted AS (SELECT * FROM findings WHERE attribution IS NOT 'unattributed'),
+    violations AS (SELECT ruleId, count(*) AS violations, sum(logged) AS loggedViolations FROM (
+      SELECT ruleId, min(logged) AS logged FROM counted GROUP BY ruleId, place) GROUP BY ruleId),
     reach AS (SELECT ruleId, count(DISTINCT sessionId) AS sessions, max(startedAt) AS lastSeenAt FROM (
       SELECT ruleId, sessionId, startedAt FROM counted
       UNION ALL
       SELECT counted.ruleId, claimant.session_id, NULL FROM counted JOIN audit_claimants claimant ON claimant.audit_id = counted.auditId
       WHERE counted.sessionId IS NULL AND ${sessionScopeSql(repositories, "claimant.session_id")}) GROUP BY ruleId),
-    unattributed AS (
-      SELECT ruleId, count(*) AS unattributedViolations FROM sightings WHERE attribution = 'unattributed' GROUP BY ruleId),
+    unattributed AS (SELECT ruleId, count(*) AS unattributedViolations FROM (
+      SELECT ruleId, place FROM findings WHERE attribution = 'unattributed' AND ruleId IS NOT NULL
+      EXCEPT SELECT ruleId, place FROM counted) GROUP BY ruleId),
     audited AS (
       SELECT json_extract(revision.value, '$.ruleId') AS ruleId, count(DISTINCT audit.audit_id) AS audits
       FROM in_range audit, json_each(audit.rule_revisions_json) revision WHERE audit.attribution IS NOT 'unattributed' GROUP BY ruleId),
@@ -157,15 +161,19 @@ interface HistoryRow {
   payload: string;
   logged: boolean;
   attribution: string | null;
-  /** The sessions of the audit's claimants (`audit_claimants`); the oracle's alone. */
+  /** The oracle's alone: the sessions of the audit's claimants (`audit_claimants`), the violation and the finding's place. */
   claimedBy?: string[];
+  violation?: string;
+  ordinal?: number;
 }
 
-function oracleHistory(client: Database.Database, since: number, repositories?: readonly string[]): HistoryRow[] {
+/** Every finding in range: one for each audit, rule and key, the first copy's, as `audit_violations` keeps them. */
+function oracleFindings(client: Database.Database, since: number, repositories?: readonly string[]): HistoryRow[] {
   return (client.prepare(`
-    SELECT payload, auditId, sessionId, at, ruleId, logged, attribution, claimedBy FROM (
+    SELECT payload, auditId, sessionId, at, ruleId, logged, attribution, claimedBy, violation, ordinal FROM (
       SELECT violation.value AS payload, audit.audit_id AS auditId, audit.session_id AS sessionId, audit.started_at AS at,
-        json_extract(violation.value, '$.ruleId') AS ruleId, audit.attribution AS attribution,
+        json_extract(violation.value, '$.ruleId') AS ruleId, audit.attribution AS attribution, violation.key AS ordinal,
+        coalesce(json_extract(violation.value, '$.ruleId'), '') || char(30) || audit.workspace_root || char(30) || ${KEY("violation.value")} AS violation,
         (SELECT json_group_array(claimant.session_id) FROM audit_claimants claimant WHERE claimant.audit_id = audit.audit_id) AS claimedBy,
         row_number() OVER copies AS copy,
         max(${LOGGED}) OVER copies AS logged
@@ -178,7 +186,18 @@ function oracleHistory(client: Database.Database, since: number, repositories?: 
     .map(row => ({ ...row, logged: row.logged === 1, claimedBy: JSON.parse(row.claimedBy) as string[] }));
 }
 
-/** The oracle's rows a session's history holds: its own audits', and those of the ties it is a claimant of. */
+/**
+ * Each violation of `findings`, once: shown by its newest finding an agent's audit made, else its newest, and Log only
+ * when every finding of it was.
+ */
+function oracleViolations(findings: readonly HistoryRow[]): HistoryRow[] {
+  const shownFirst = (a: HistoryRow, b: HistoryRow) => Number(a.attribution === "unattributed") - Number(b.attribution === "unattributed")
+    || b.at - a.at || (a.auditId < b.auditId ? 1 : a.auditId > b.auditId ? -1 : 0) || a.ordinal! - b.ordinal!;
+  const byViolation = Map.groupBy(findings, finding => finding.violation!);
+  return [...byViolation.values()].map(group => ({ ...[...group].sort(shownFirst)[0]!, logged: group.every(finding => finding.logged) }));
+}
+
+/** The oracle's findings a session's history holds: its own audits', and those of the ties it is a claimant of. */
 const historyOf = (rows: readonly HistoryRow[], sessionId: string): HistoryRow[] =>
   rows.filter(row => row.sessionId === sessionId || (row.sessionId === null && row.claimedBy!.includes(sessionId)));
 
@@ -284,7 +303,8 @@ function writeHistory(path: string, client: Database.Database, seed: number, { s
       }
       const repository = !sessionsOnly && next() < 0.3 ? CHECKOUTS[Math.floor(next() * CHECKOUTS.length)]![0] : undefined;
       const auditId = store.start({
-        sessionId, ...(repository === undefined ? { workspaceRoot: "/w" } : { owner: "repository", workspaceRoot: repository }),
+        // A session's audits check its checkout or a worktree of it: the same place in each is two violations.
+        sessionId, ...(repository === undefined ? { workspaceRoot: next() < 0.3 ? "/w2" : "/w" } : { owner: "repository", workspaceRoot: repository }),
         scope: "repository", mode: auditMode(next), origin: next() < 0.2 ? "scan" : "ongoing",
         revision: 1, catalogRevision: null, ruleRevisions: revisions(next), paths: [], ruleProvenance: [],
         ...attributionOf(next, repository !== undefined),
@@ -321,21 +341,22 @@ function expectMatchesOracle(path: string, client: Database.Database): void {
     for (const repositories of [undefined, [REPOSITORY_A], [REPOSITORY_B], []] as const) {
       for (const since of [0, 2_500, 9_000, 20_000]) {
         expect(store.ruleActivity(since, repositories), `activity since ${since} in ${repositories}`).toEqual(oracleActivity(client, since, repositories));
-        const expected = oracleHistory(client, since, repositories);
+        const findings = oracleFindings(client, since, repositories);
+        const expected = oracleViolations(findings);
         const { rows, totals } = pagedHistory(store, { since }, repositories);
         expect([...totals]).toEqual([expected.length]);
         expect(rows.map(rowKey).sort()).toEqual(expected.map(rowKey).sort());
         expect(new Set(rows.map(rowKey)).size).toBe(rows.length);
         expect(rows.map(row => row.at)).toEqual(rows.map(row => row.at).sort((a, b) => b - a));
         // A tie's violations count for each session that claimed it; the repository's own, for none.
-        expect(store.sessionsWithViolations(since, repositories)).toBe(sessionsOf(expected, repositories).size);
+        expect(store.sessionsWithViolations(since, repositories)).toBe(sessionsOf(findings, repositories).size);
         for (const ruleId of ["rule-a", "rule-d"]) {
           expect(pagedHistory(store, { since, ruleId }, repositories).rows.map(rowKey).sort())
-            .toEqual(expected.filter(row => row.ruleId === ruleId).map(rowKey).sort());
+            .toEqual(oracleViolations(findings.filter(row => row.ruleId === ruleId)).map(rowKey).sort());
         }
         for (const sessionId of ["s1", "s2"]) {
           expect(pagedHistory(store, { since, sessionId }, repositories).rows.map(rowKey).sort(), `history of ${sessionId}`)
-            .toEqual(historyOf(expected, sessionId).map(rowKey).sort());
+            .toEqual(oracleViolations(historyOf(findings, sessionId)).map(rowKey).sort());
         }
         for (const attribution of ["tie", "unattributed"] as const) {
           const { rows: attributed, totals: attributedTotals } = pagedHistory(store, { since, attribution }, repositories);
@@ -480,10 +501,10 @@ describe("derived audit history", () => {
     return auditId;
   }
 
-  // #1031, #1426: one session was steered for a line, and another session's audit recorded the same line in Log mode.
-  // They are two violations, each with its own audit's outcome: the steered one never reads as Log only, and the
-  // rule's figure is the length of its list.
-  it("counts a violation steered in one session and one logged at the same place in another apart, each by its own audit", async () => {
+  // #1031, #1426, decision 0793: one session was steered for a line, and another session's audit recorded the same
+  // line in Log mode. That is one violation, found twice: it was steered, so it never reads as Log only, and checking
+  // it again adds none. The same line in another checkout, or another line, is another violation.
+  it("counts a place one session was steered for and another logged as one violation, and another checkout's or line's apart", async () => {
     const path = await temporaryDatabase();
     const database = openRerailDatabase(path);
     const store = new SqliteAuditStore(path);
@@ -492,20 +513,79 @@ describe("derived audit history", () => {
       openSessions(path);
       audited(store, { sessionId: "s1", mode: "steer" }, [flagged("rule-a", "a.ts")]);
       audited(store, { sessionId: "s2", mode: "log" }, [flagged("rule-a", "a.ts")]);
-      expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 2, loggedViolations: 1, sessions: 2 });
+      expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 1, loggedViolations: 0, sessions: 2 });
       expect(store.ruleActivity(0)).toEqual(oracleActivity(database.$client, 0));
-      expect(store.listViolationHistory({ since: 0, ruleId: "rule-a" }).total).toBe(2);
+      expect(store.listViolationHistory({ since: 0, ruleId: "rule-a" })).toMatchObject({ total: 1, violations: [{ logged: false }] });
 
-      // The same line again in the same session is a violation again: the agent broke the rule there twice.
+      // The same line checked again in the same session is the same violation; the history row holds every finding.
       audited(store, { sessionId: "s1", mode: "steer" }, [flagged("rule-a", "a.ts")]);
-      audited(store, { sessionId: "s2", mode: "log" }, [flagged("rule-a", "b.ts")]);
-      expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 4, loggedViolations: 2 });
-      expect(store.listViolationHistory({ since: 0, ruleId: "rule-a" }).total).toBe(4);
+      expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 1, loggedViolations: 0 });
+      expect(store.listViolationHistory({ since: 0, ruleId: "rule-a" }).violations[0]?.findings).toHaveLength(3);
 
-      // s1 declines its latest steer: that audit's violation is declined, and it was never Log only.
+      // Another line, logged only, and the same line in another checkout are two more.
+      audited(store, { sessionId: "s2", mode: "log" }, [flagged("rule-a", "b.ts")]);
+      audited(store, { sessionId: "s2", mode: "log", workspaceRoot: "/w2" }, [flagged("rule-a", "a.ts")]);
+      expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 3, loggedViolations: 2 });
+      expect(store.listViolationHistory({ since: 0, ruleId: "rule-a" }).total).toBe(3);
+
+      // s1 declines its latest steer: the violation it was steered for is declined, and it was never Log only.
       database.$client.prepare(`INSERT INTO steer_feedback (id, rule_id, session_id, repository_id, reason, rerail_version, recorded_at)
         VALUES ('note', 'rule-a', 's1', ?, 'not this time', '0', ?)`).run(REPOSITORY_A, Date.now() + 1_000);
       expect(reader.declinedByRule(0)).toEqual(new Map([["rule-a", 1]]));
+      expectMatchesOracle(path, database.$client);
+    } finally {
+      reader.close();
+      store.close();
+      database.$client.close();
+    }
+  });
+
+  // Decision 0793's examples: checks again, more sessions and more checks with no agent add no violation; another
+  // checkout, another span or another rule is another one.
+  it("counts one violation per rule, place and checkout, however many checks and sessions find it", async () => {
+    const path = await temporaryDatabase();
+    const database = openRerailDatabase(path);
+    const store = new SqliteAuditStore(path);
+    const reader = new SqliteSessionReader(path);
+    try {
+      openSessions(path);
+      const sessions = new SqliteSessionStore(path);
+      try {
+        sessions.openSession({ host: "codex", sessionId: "s4", cwd: "/w" }, 1, REPOSITORY_A);
+      } finally {
+        sessions.close();
+      }
+      const at = (line: number): CodeRuleViolation => ({
+        ...flagged("rule-a", "foo.bar.ts"), span: { startByte: line * 10, endByte: line * 10 + 5, startLine: line, startColumn: 1, endLine: line, endColumn: 6 },
+      });
+      // One agent's checks at 10:31, 10:32 and 10:33 find the same place.
+      for (let check = 0; check < 3; check += 1) audited(store, { sessionId: "s1", mode: "steer" }, [at(1)]);
+      expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 1, sessions: 1 });
+      // Sessions s2 and s4 find it too: still one in the rule's figures, and one in each session's row.
+      audited(store, { sessionId: "s2", mode: "steer" }, [at(1)]);
+      audited(store, { sessionId: "s4", mode: "steer" }, [at(1)]);
+      expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 1, sessions: 3 });
+      const rows = reader.sessionPage({ limit: 10 }).sessions;
+      for (const sessionId of ["s1", "s2", "s4"]) {
+        expect(rows.find(row => row.sessionId === sessionId), sessionId).toMatchObject({ violationCount: 1, steeredViolations: 1 });
+      }
+      // The history lists it once, with each of its five findings.
+      const history = store.listViolationHistory({ since: 0, ruleId: "rule-a" });
+      expect([history.total, history.violations[0]?.findings.length]).toEqual([1, 5]);
+
+      // The same place in another checkout, and the rule broken at another span of the file, are two more.
+      audited(store, { sessionId: "s1", mode: "steer", workspaceRoot: "/w2" }, [at(1)]);
+      audited(store, { sessionId: "s1", mode: "steer" }, [at(2)]);
+      expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 3 });
+
+      // Checks no agent made, three times over one place, are one unattributed violation.
+      for (let check = 0; check < 3; check += 1) {
+        audited(store, {
+          sessionId: "s1", mode: "log", workspaceRoot: "/wa", attribution: "unattributed", logReason: "unattributed", claimants: [{ sessionId: "s1" }],
+        }, [at(7)]);
+      }
+      expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 3, unattributedViolations: 1 });
+      expect(store.ruleActivity(0)).toEqual(oracleActivity(database.$client, 0));
       expectMatchesOracle(path, database.$client);
     } finally {
       reader.close();
@@ -696,7 +776,8 @@ describe("derived audit history", () => {
       // folder's removal finds no file held on Windows.
       const store = new SqliteAuditStore(path, database);
       try {
-        expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 1, loggedViolations: 0, audits: 1, unattributedViolations: 2 });
+        // The walked a.ts is the place the session's own audit found in that checkout, so only d.ts is unattributed.
+        expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 1, loggedViolations: 0, audits: 1, unattributedViolations: 1 });
         opened.prepare("DELETE FROM audits WHERE audit_id = 'damaged'").run();
         expectMatchesOracle(path, opened);
       } finally {
@@ -760,8 +841,8 @@ describe("derived audit history", () => {
         GROUP BY session_id, repository_id, rule_id, violation_key ORDER BY session_id, rule_id, violation_key`).all());
       const store = new SqliteAuditStore(path, database);
       try {
-        // The session's own three: a.ts steered, a.ts again by its own audit in Log mode, and e.ts steered.
-        expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 3, loggedViolations: 1, unattributedViolations: 2 });
+        // The session's own two: a.ts, steered and then found again by its own audit in Log mode, and e.ts steered.
+        expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 2, loggedViolations: 0, unattributedViolations: 2 });
         expectMatchesOracle(path, opened);
       } finally {
         store.close();

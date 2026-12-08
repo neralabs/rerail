@@ -15,7 +15,7 @@ import { rangeControl, syncRange } from "../render/range.js";
 import { loggedTip } from "../render/rules.js";
 import { dismissRuleChanges, ruleChangesKey, ruleChangesNotice } from "../render/rule-changes.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
-import { bannerFor, firstOpenState, liveState, overviewBody, removedRuleTally, removedRulesNote, rulesOnSource, steeredTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
+import { bannerFor, firstOpenState, liveState, overviewBody, removedRuleTally, removedRulesNote, rulesOnSource, steerTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
 
 export const needs = ["rules", "packs", "activity", "recentSessions"];
 
@@ -167,7 +167,7 @@ function renderChanges(root) {
 
 /** Each tile lands on the list that produced its number; Rules on opens the first rule pack (`rulesOnHash`). */
 const TILES = [
-  { key: "steered", label: "Violations steered", title: "Open History by rule, steered only" },
+  { key: "steered", label: "Steers", title: "Open History by rule" },
   { key: "sessions", label: "Sessions with violations logged", title: "Open History by session, with violations" },
   { key: "fired", label: "Rules with violations logged", title: "Open History by rule" },
   { key: "on", label: "Rules on", title: "Open your rule packs" },
@@ -176,11 +176,11 @@ const TILES = [
 const tile = spec => h("button.tile", { "data-act": "nav", "data-tile": spec.key, title: spec.title },
   h("div.k", null, spec.label), h("div.v.num", null, h("span.big"), h("small")), h("div.s"));
 
-/** A figure, " of <of>" beside it when there is something to count against, and the line under it. */
-function setTile(el, hash, big, of, line) {
+/** A figure, " of <of>" beside it when there is something to count against (or `beside`'s words), and the line under it. */
+function setTile(el, hash, big, of, line, beside = of > 0 ? ` of ${fmt(of)}` : "") {
   setAttr(el, "data-i", hash);
   setText(el.querySelector(".big"), fmt(big));
-  setText(el.querySelector("small"), of > 0 ? ` of ${fmt(of)}` : "");
+  setText(el.querySelector("small"), beside);
   setText(el.querySelector(".s"), line);
 }
 
@@ -194,12 +194,18 @@ function rulesOnHash({ packs, mine }) {
 /** Before any session the range says nothing, so the activity tiles say there has been none yet. */
 const NO_SESSIONS = "no sessions yet";
 
+/** "7 for 3 violations": steers are events, as the status line counts them; their violations count once each (decision 0793). */
+function renderSteers(tile, label, ruleCount, sessionsEver) {
+  const { steers, violations } = steerTally(data.activity, data.activitySessions);
+  const empty = ruleCount === 0 ? "nothing to steer yet" : sessionsEver === 0 ? NO_SESSIONS : `none ${label}`;
+  setTile(tile, "history", steers, 0, steers > 0 ? label : empty, violations > 0 ? ` for ${fmt(violations)} ${plural(violations, "violation")}` : "");
+}
+
 function renderTiles(tiles, sources, ruleCount, sessionsEver) {
   const label = rangeLabel();
   const rules = rulesArray();
   const on = rules.filter(isRunning).length;
-  const { steered, total } = steeredTally(data.activity);
-  setTile(tiles[0], "history?outcome=steered", steered, total, total > 0 ? label : ruleCount === 0 ? "nothing to steer yet" : sessionsEver === 0 ? NO_SESSIONS : `none ${label}`);
+  renderSteers(tiles[0], label, ruleCount, sessionsEver);
 
   const started = data.activitySessions?.started ?? 0;
   setTile(tiles[1], "sessions?filter=violations", started > 0 ? data.activitySessions.withViolations : 0, started,

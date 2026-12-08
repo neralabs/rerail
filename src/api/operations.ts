@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { SECRET_FILE_FINDING_MESSAGE, withheldViolation, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
 import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
-import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
+import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery, ViolationFinding, ViolationHistoryEntry, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
 import { checkoutAcceptance, placedCheckout } from "../engine/catalog/repository-registry.js";
 import { RERAIL_HOSTS, type AgentRef } from "../engine/adapter-contract.js";
@@ -430,17 +430,17 @@ const nextCursorSchema = z.string().nullable().describe("Pass as `cursor` for th
  */
 const ruleActivitySchema = z.object({
   measured: z.boolean(),
-  violations: z.number().int().nonnegative().describe("Violations of the rule in range: one for each audit that recorded the rule broken at a place, as a session's `violationCount` and `violations_list` count them, so it is the length of the rule's list less its unattributed rows. Unattributed audits' are left out (unattributedViolations)."),
+  violations: z.number().int().nonnegative().describe("Violations of the rule in range: the rule broken at one place (path, clause, code and span) in one checkout, once however many audits or sessions found it, as `violations_list` lists them, so it is the length of the rule's list less its unattributed rows. Unattributed audits' are left out (unattributedViolations)."),
   sessions: z.number().int().nonnegative(),
   lastSeenAt: z.number().int().nullable(),
   audits: z.number().int().nonnegative().describe("Distinct audits in range that compiled this rule, so a zero violation count over a positive number of audits is evidence rather than silence. Unattributed audits are left out."),
-  loggedViolations: z.number().int().nonnegative().describe("Of violations, those recorded in Log mode at the time (whatever the rule's mode is now): the coding agent was not told."),
+  loggedViolations: z.number().int().nonnegative().describe("Of violations, those every audit in range recorded in Log mode at the time (whatever the rule's mode is now): the coding agent was never told."),
   declinedViolations: z.number().int().nonnegative().describe("Of violations, those of a steer the coding agent declined with `rerail feedback`. A steer with no note is not known to be followed: an agent can decline without recording why. A declined violation was recorded on Steer, so it is never in loggedViolations: Log only is loggedViolations, Declined these, and the rest were on Steer."),
   declinedLoggedViolations: z.number().int().nonnegative().describe("Of declinedViolations, those also in loggedViolations: none, as a declined violation was recorded on Steer."),
   deliveredViolations: z.number().int().nonnegative().describe("Of violations, those a steer reached the coding agent for (a receipt in its session's ledger names the rule and came at or after their audit finished); such a violation was recorded on Steer, so it is never in loggedViolations. Steered is these less declinedDeliveredViolations; the rest of those not in loggedViolations or declinedViolations were not sent."),
   declinedDeliveredViolations: z.number().int().nonnegative().describe("Of deliveredViolations, those also in declinedViolations. A note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one."),
-  unattributedViolations: z.number().int().nonnegative().describe("Violations in range from unattributed audits: changes no agent claimed, which steered no one. One for each audit that recorded the rule broken at a place, as violations counts them, so it is the length of the rule's list with attribution unattributed. Not part of violations or any figure above."),
-  rerails: z.number().int().nonnegative(),
+  unattributedViolations: z.number().int().nonnegative().describe("Violations in range from unattributed audits: changes no agent claimed, which steered no one. Each once, as violations counts them, and none an agent's audit in range found too, so it is the length of the rule's list with attribution unattributed. Not part of violations or any figure above."),
+  rerails: z.number().int().nonnegative().describe("Steers of the rule delivered in range: events, not violations, so one violation steered at three edits is three."),
   ...inactiveField,
   removed: z.literal(true).optional().describe("Set on a rule no longer among the rules reported (taken out of the repository, or no longer installed or in the library) that has violations in range: listed for its history, with nothing to turn off."),
 }).strict();
@@ -537,6 +537,43 @@ function steeredSessions(violations: ReadonlyArray<{ sessionId: string | null; a
   return [...new Set(violations.flatMap(v => (v.sessionId !== null ? [v.sessionId] : (claimants.get(v.auditId) ?? []).map(c => c.sessionId))))];
 }
 
+/** Which steers of `sessionIds` reached their agent, and the reasons their notes declined each with, by `steerKey`. */
+function steerMarks(stores: RerailApiStores, sessionIds: readonly string[]) {
+  const reasons = declineReasonsBySteer(stores.reader.placedDeclineNotes(sessionIds));
+  const delivered = new Set(stores.reader.deliveredSteers(sessionIds).map(steer => steerKey(steer.auditId, steer.ruleId)));
+  return { reasons, delivered };
+}
+
+/**
+ * Each finding of a violation recorded on Steer (`findings`, oldest first), as `violations_list` lists its steers:
+ * whether a steer of it reached the agent (`steers.delivered`), and the reasons the agent declined it with.
+ */
+function steersOf(findings: readonly ViolationFinding[], ruleId: string, steers: ReturnType<typeof steerMarks>) {
+  return findings.filter(finding => !finding.logged).map(({ auditId, at }) => ({
+    auditId, at, delivered: steers.delivered.has(steerKey(auditId, ruleId)), declinedReasons: steers.reasons.get(steerKey(auditId, ruleId)) ?? [],
+  }));
+}
+
+/** A `violations_list` record of one violation (`ViolationHistoryEntry`), with what its steers and claimants say. */
+function violationRecord(context: {
+  view: ReturnType<typeof violationView>;
+  roots: ReadonlyMap<string, string>;
+  steers: ReturnType<typeof steerMarks>;
+  claimantsOf: (auditId: string) => Array<AgentRef & { host: string | null }>;
+  elsewhere: (auditId: string) => number;
+}) {
+  return ({ violation: found, sessionId, auditId, at, host, logged, findings, attribution, logReason }: ViolationHistoryEntry) => {
+    const { id, ruleId, clauseId, code, mode, message, path, span, fix } = context.view(found, context.roots.get(auditId));
+    const steers = steersOf(findings, ruleId, context.steers);
+    return {
+      id, ruleId, clauseId, code, mode, message, path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId,
+      checkout: context.roots.get(auditId) ?? null, at, firstAt: findings[0]?.at ?? at, findings: findings.length, host, logged,
+      delivered: steers.some(steer => steer.delivered), declinedReasons: steers.flatMap(steer => steer.declinedReasons), steers,
+      attribution, logReason, claimants: context.claimantsOf(auditId), claimantsElsewhere: context.elsewhere(auditId),
+    };
+  };
+}
+
 const violationRecordSchema = z.object({
   id: z.string(),
   ruleId: z.string(),
@@ -550,11 +587,19 @@ const violationRecordSchema = z.object({
   sessionId: z.string().nullable().describe("The session whose work the violation is in; null for one of an audit no session owns: an unattributed change, a tie (its sessions are in claimants), or a change in another worktree recorded before Rerail attributed changes."),
   auditId: z.string(),
   checkout: z.string().nullable().describe("The folder the audit that reported the violation checked, a checkout or worktree of its repository, which `path` is relative to; null when its audit is not recorded."),
-  at: z.number().int().describe("Start time of the audit that reported the violation."),
+  at: z.number().int().describe("Start time of the audit of the finding shown: the newest finding an agent's audit made, else the newest."),
+  firstAt: z.number().int().describe("Start time of the audit of the violation's oldest finding in range."),
+  findings: z.number().int().positive().describe("How many audits in range found the violation (its findings): checking it again adds a finding, never another violation."),
   host: z.string().nullable().describe("The coding agent of the violation's session; null when the session is not recorded, or there is none."),
-  logged: z.boolean().describe("Rerail recorded the violation without telling the coding agent: the audit ran in Log mode, or the rule was in Log mode then. `mode` is the rule's mode alone."),
-  delivered: z.boolean().describe("A steer of this violation's rule reached the coding agent after its audit finished: the session's ledger holds a receipt naming the rule, recorded at or after the audit's finish. A receipt keeps no audit, so it counts for every audit of the rule that had finished, one whose steer a newer edit of its file dropped included. For a tie, a receipt of any session that claimed it counts, or only the listed session's when the list is of one session. False for a logged violation; for one with no such receipt: Rerail dropped its steer (a newer edit of its file, or the session's end) or has yet to send it; and for an unattributed one or one of a change in another worktree recorded before attribution, which had no coding agent to steer."),
-  declinedReasons: z.array(z.string()).describe("The reasons the coding agent recorded with `rerail feedback` for declining the steer of this violation's audit and rule, oldest first; empty when no note declined it, and always for a logged violation."),
+  logged: z.boolean().describe("Rerail recorded every finding of the violation without telling the coding agent: each audit ran in Log mode, or the rule was in Log mode then. `mode` is the rule's mode alone."),
+  delivered: z.boolean().describe("A steer of the violation reached the coding agent: of one of its `steers`. A steer of a finding reached it when a steer of its rule reached the agent after its audit finished: the session's ledger holds a receipt naming the rule, recorded at or after the audit's finish. A receipt keeps no audit, so it counts for every audit of the rule that had finished, one whose steer a newer edit of its file dropped included. For a tie, a receipt of any session that claimed it counts, or only the listed session's when the list is of one session. False for a logged violation; for one with no such receipt: Rerail dropped its steer (a newer edit of its file, or the session's end) or has yet to send it; and for an unattributed one or one of a change in another worktree recorded before attribution, which had no coding agent to steer."),
+  declinedReasons: z.array(z.string()).describe("The reasons the coding agent recorded with `rerail feedback` for declining any steer of the violation (its `steers`), oldest first; empty when no note declined one, and always for a logged violation."),
+  steers: z.array(z.object({
+    auditId: z.string(),
+    at: z.number().int().describe("Start time of the finding's audit."),
+    delivered: z.boolean().describe("A steer of this finding reached the coding agent, as `delivered` says."),
+    declinedReasons: z.array(z.string()).describe("The reasons the agent declined this finding's steer with, oldest first."),
+  }).strict()).describe("Each finding of the violation recorded on Steer, oldest first: one steer of it, whether it reached the agent, and what the agent declined it with."),
   attribution: attributionField,
   logReason: logReasonField,
   claimants: z.array(agentRefSchema.extend({
@@ -677,7 +722,7 @@ export const operations: readonly Operation[] = [
     id: "rules_activity",
     method: "GET",
     path: "/api/rules/activity",
-    summary: "Report what each rule actually caught since a given time: violations (one for each audit that recorded the rule broken at a place), sessions, last sighting, how many audits evaluated it, and how many steering deliveries it drove. Violations of changes no agent claimed are counted apart, in `unattributedViolations`. A rule taken out of the repository is listed, with `removed: true`, while it has violations in range. Use it to find rules worth disabling or rules that never fire.",
+    summary: "Report what each rule actually caught since a given time: violations (the rule broken at one place in one checkout, once however many audits found it), sessions, last sighting, how many audits evaluated it, and how many steering deliveries it drove. Violations of changes no agent claimed are counted apart, in `unattributedViolations`. A rule taken out of the repository is listed, with `removed: true`, while it has violations in range. Use it to find rules worth disabling or rules that never fire.",
     query: z.object({ since: sinceParameter, ...repositoryFilter }).strict(),
     output: z.object({
       since: z.number().int().nonnegative(),
@@ -685,6 +730,7 @@ export const operations: readonly Operation[] = [
       sessions: z.object({
         started: z.number().int().nonnegative().describe("Sessions that started at or after `since`."),
         withViolations: z.number().int().nonnegative().describe("Distinct sessions with a violation reported at or after `since`, in any mode."),
+        steers: z.number().int().nonnegative().describe("Steers that reached a coding agent at or after `since`, as the sessions' status lines count them: events, not violations, so one violation steered at three edits is three."),
       }),
     }),
     handler: (stores, input, caller) => {
@@ -704,7 +750,11 @@ export const operations: readonly Operation[] = [
       return {
         since: input.since,
         rules,
-        sessions: { started: stores.reader.sessionCount(input.since, ids), withViolations: stores.audits.sessionsWithViolations(input.since, ids) },
+        sessions: {
+          started: stores.reader.sessionCount(input.since, ids),
+          withViolations: stores.audits.sessionsWithViolations(input.since, ids),
+          steers: stores.reader.steerCount(input.since, ids),
+        },
       };
     },
   }),
@@ -897,29 +947,22 @@ export const operations: readonly Operation[] = [
     handler: (stores, input, caller) => {
       const scope = historyScope(stores, caller, input.repository);
       const page = stores.audits.listViolationHistory(violationHistoryQuery(input), scope);
-      const view = violationView(caller);
-      const auditIds = [...new Set(page.violations.map(v => v.auditId))];
-      const roots = stores.audits.workspaceRoots(auditIds);
+      const findings = page.violations.flatMap(entry => entry.findings);
+      const shown = [...new Set(page.violations.map(entry => entry.auditId))];
       const { hostOf, inScope } = scopedSessions(stores, scope);
-      const { claimants, elsewhere } = scopedClaimants(stores, auditIds, inScope);
+      const { claimants, elsewhere } = scopedClaimants(stores, [...new Set(findings.map(finding => finding.auditId))], inScope);
       // A session of another repository marks nothing here either, when the read names it.
-      const sessionIds = input.sessionId !== undefined && !inScope(input.sessionId) ? [] : steeredSessions(page.violations, claimants, input.sessionId);
-      const reasons = declineReasonsBySteer(stores.reader.placedDeclineNotes(sessionIds));
-      const delivered = new Set(stores.reader.deliveredSteers(sessionIds).map(steer => steerKey(steer.auditId, steer.ruleId)));
+      const sessionIds = input.sessionId !== undefined && !inScope(input.sessionId) ? [] : steeredSessions(findings, claimants, input.sessionId);
+      const record = violationRecord({
+        view: violationView(caller),
+        roots: stores.audits.workspaceRoots(shown),
+        steers: steerMarks(stores, sessionIds),
+        claimantsOf: auditId => (claimants.get(auditId) ?? []).map(claimant => ({ ...claimant, host: hostOf(claimant.sessionId) })),
+        elsewhere,
+      });
       return {
         total: page.total,
-        violations: page.violations.map(({ violation: found, sessionId, auditId, at, host, logged, attribution, logReason }) => {
-          const { id, ruleId, clauseId, code, mode, message, path, span, fix } = view(found, roots.get(auditId));
-          const declinedReasons = logged ? [] : reasons.get(steerKey(auditId, ruleId)) ?? [];
-          const sent = !logged && delivered.has(steerKey(auditId, ruleId));
-          return {
-            id, ruleId, clauseId, code, mode, message, path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId,
-            checkout: roots.get(auditId) ?? null, at, host, logged,
-            delivered: sent, declinedReasons, attribution, logReason,
-            claimants: (claimants.get(auditId) ?? []).map(claimant => ({ ...claimant, host: hostOf(claimant.sessionId) })),
-            claimantsElsewhere: elsewhere(auditId),
-          };
-        }),
+        violations: page.violations.map(record),
         nextCursor: page.nextCursor,
       };
     },
@@ -937,10 +980,11 @@ export const operations: readonly Operation[] = [
     }).strict(),
     output: z.object({
       sessions: z.array(sessionSummarySchema.extend({
-        violationCount: z.number().int().nonnegative().describe("Violations in the session's history, as `violations_list` with its `sessionId` counts them."),
-        steeredViolations: z.number().int().nonnegative().describe("Of violationCount, those no audit recorded in Log mode (steered, or blocked)."),
+        violationCount: z.number().int().nonnegative().describe("Violations in the session's history, as `violations_list` with its `sessionId` counts them: a rule broken at one place in one file in one checkout is one, however many of the session's audits found it."),
+        steers: z.number().int().nonnegative().describe("Steers that reached the session's coding agent, as its status line counts them: one for each rule a steer named. Steers are events, so one unfixed violation steered at three edits is three, and steers can outnumber violations."),
+        steeredViolations: z.number().int().nonnegative().describe("Of violationCount, those an audit recorded on Steer (steered, or blocked)."),
         deliveredViolations: z.number().int().nonnegative().describe("Of steeredViolations, those a steer reached the coding agent for, as `violations_list` marks them `delivered`: the rest were dropped or are yet to be sent."),
-        declinedViolations: z.number().int().nonnegative().describe("Of steeredViolations, those of a steer the coding agent declined, as `sessions_get` counts them in `declined`."),
+        declinedViolations: z.number().int().nonnegative().describe("Of steeredViolations, those the coding agent declined a steer of, as `sessions_get` counts them in `declined`."),
         declinedDeliveredViolations: z.number().int().nonnegative().describe("Of declinedViolations, those also in deliveredViolations. A note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one."),
         sharedViolations: z.number().int().nonnegative().describe("Of violationCount, the shared ones: found in a change another session's edits were in too (attribution tie), they count in each such session, so sessions' counts can add up to more than the repository's, which counts them once."),
         lastEventAt: z.number().int().nullable().describe("Epoch milliseconds the session's newest event was observed; null when it has none."),

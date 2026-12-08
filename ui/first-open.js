@@ -60,28 +60,30 @@ export function overviewBody({ ruleCount, sessionsEver, topCount }) {
 }
 
 /**
- * Violations steered X of Y (a design decision of #196): Y every violation in range (`violationsOf`), X those a steer
- * reached the coding agent for (`deliveredViolations`; from an older daemon, those recorded in Steer mode), less those
- * whose steer the coding agent declined: the tile opens History by rule's Steered chip (`violationOutcomes`), which
- * counts a declined violation under Declined only. Unattributed violations are in neither. `rerails` counts steers, and
- * one steer can speak for several violations of its rule, so it is not used. Unmeasured rules (conversation rules,
+ * Steers, for N violations (decision 0793): the steers that reached a coding agent in range, as the sessions' status
+ * lines count them (`sessions.steers`; from an older daemon, the rules' `rerails`), and the violations they were for,
+ * those a steer reached the agent for, declined ones included (`deliveredViolations`; from an older daemon, those
+ * recorded on Steer). Steers are events, not violations: one violation steered at three edits is three steers, so the
+ * steers can outnumber their violations. Unattributed violations steered no one. Unmeasured rules (conversation rules,
  * inactive code rules) record none.
- * @param {Record<string, { measured?: boolean, violations?: number, distinctViolations?: number, loggedViolations?: number, declinedViolations?: number, declinedLoggedViolations?: number, deliveredViolations?: number, declinedDeliveredViolations?: number }>} activity
- * @returns {{ steered: number, total: number }}
+ * @param {Record<string, { measured?: boolean, rerails?: number, violations?: number, distinctViolations?: number, loggedViolations?: number, declinedViolations?: number, declinedLoggedViolations?: number, deliveredViolations?: number, declinedDeliveredViolations?: number }>} activity
+ * @param {{ steers?: number } | null | undefined} sessions
+ * @returns {{ steers: number, violations: number }}
  */
-export function steeredTally(activity) {
-  let steered = 0, total = 0;
+export function steerTally(activity, sessions) {
+  let rerails = 0, violations = 0;
   for (const a of Object.values(activity)) {
     if (a.measured === false) continue;
-    total += violationsOf(a);
-    steered += violationOutcomes(a).steered;
+    rerails += a.rerails ?? 0;
+    const { all, logged } = violationOutcomes(a);
+    violations += Math.min(a.deliveredViolations ?? all - logged, all - logged);
   }
-  return { steered, total };
+  return { steers: sessions?.steers ?? rerails, violations };
 }
 
 /**
- * The violations in range of rules no longer in the repository (`has` says which rules are in it): Violations steered
- * counts them, and Most violations logged, which lists the repository's rules, cannot (#1426).
+ * The violations in range of rules no longer in the repository (`has` says which rules are in it): History by rule
+ * lists them, and Most violations logged, which lists the repository's rules, cannot (#1426).
  * @param {Record<string, { measured?: boolean, violations?: number, distinctViolations?: number }>} activity
  * @param {(id: string) => boolean} has
  * @returns {{ rules: number, violations: number }}
@@ -97,8 +99,8 @@ export function removedRuleTally(activity, has) {
 }
 
 /**
- * What Most violations logged says of the violations it leaves out (`removedRuleTally`), so its counts and Violations
- * steered's total are not read as disagreeing; empty when it leaves none out. History by rule lists those rules.
+ * What Most violations logged says of the violations it leaves out (`removedRuleTally`), so its counts and History by
+ * rule's are not read as disagreeing; empty when it leaves none out. History by rule lists those rules.
  * @param {{ rules: number, violations: number }} tally
  */
 export function removedRulesNote({ rules, violations }) {

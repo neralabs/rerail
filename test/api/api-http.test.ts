@@ -159,9 +159,9 @@ describe("Rerail API over HTTP", () => {
     expect(await response.json()).toEqual({ error: "duplicate-key", message: "request body: duplicate key `id` at /rule/clauses/0" });
   });
 
-  // #1426: a violation is one audit's record of the rule broken at a place. The same place recorded again is the rule
-  // broken again, as the session's row, its steers and the rule's list count it.
-  it("counts a violation for each audit in range that records the rule broken, the same place again included", async () => {
+  // Decision 0793: a violation is a rule broken at one place in one file in one checkout. Checking the place again adds
+  // a finding of it, never another violation.
+  it("counts a place two audits in range found once, and another place apart", async () => {
     addLibraryRules();
     const [codeRule, otherCodeRule] = [MOCK_CODE_RULES[0]!, MOCK_CODE_RULES[1]!];
     const conversationRule = MOCK_CONVERSATION_RULES[0]!;
@@ -173,7 +173,7 @@ describe("Rerail API over HTTP", () => {
 
     expect(body.since).toBe(1000);
     // Evaluated by the two runs in range; the run at 500 is before the range and counts for nothing.
-    expect(body.rules[codeRule.id]).toEqual({ measured: true, violations: 2, sessions: 1, lastSeenAt: 3_000, audits: 2, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, deliveredViolations: 0, declinedDeliveredViolations: 0, unattributedViolations: 0, rerails: 0 });
+    expect(body.rules[codeRule.id]).toEqual({ measured: true, violations: 1, sessions: 1, lastSeenAt: 3_000, audits: 2, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, deliveredViolations: 0, declinedDeliveredViolations: 0, unattributedViolations: 0, rerails: 0 });
     // Compiled into a run but never flagged: a zero backed by evidence rather than by silence.
     expect(body.rules[otherCodeRule.id]).toMatchObject({ measured: true, violations: 0, audits: 1, lastSeenAt: null });
     // Conversation rules never write an audit, so there is nothing to report either way.
@@ -191,7 +191,7 @@ describe("Rerail API over HTTP", () => {
     expect(body.rules[codeRule.id]).toMatchObject({ violations: 2, loggedViolations: 1 });
   });
 
-  it("separates violations by path, span, and session, and excludes audits before the range", async () => {
+  it("separates violations by path and span, counts a place two sessions found once, and excludes audits before the range", async () => {
     addLibraryRules();
     const codeRule = MOCK_CODE_RULES[0]!;
     seedAudit({ at: 500, violations: [{ ...flagged, path: "web/src/old.ts" }] });
@@ -202,9 +202,9 @@ describe("Rerail API over HTTP", () => {
     const body = await getJson<{ rules: Record<string, Record<string, unknown>> }>("/api/rules/activity?since=1000");
 
     // Violations alone do not make a run an evaluation of the rule; only the compiled rule set does.
-    expect(body.rules[codeRule.id]).toMatchObject({ violations: 3, sessions: 2, lastSeenAt: 2_500, audits: 0 });
+    expect(body.rules[codeRule.id]).toMatchObject({ violations: 2, sessions: 2, lastSeenAt: 2_500, audits: 0 });
     expect((await getJson<{ rules: Record<string, Record<string, unknown>> }>("/api/rules/activity?since=0"))
-      .rules[codeRule.id]).toMatchObject({ violations: 4, lastSeenAt: 2_500 });
+      .rules[codeRule.id]).toMatchObject({ violations: 3, lastSeenAt: 2_500 });
   });
 
   it("attributes steers to the rules each steer named", async () => {
@@ -249,15 +249,16 @@ describe("Rerail API over HTTP", () => {
     ]);
     const { rules } = await getJson<{ rules: Record<string, object> }>("/api/rules/activity?since=0");
     expect(rules[flagged.ruleId]).toMatchObject({ violations: 4, loggedViolations: 0, deliveredViolations: 2, rerails: 2 });
-    const { sessions } = await getJson<{ sessions: Array<{ sessionId: string; steeredViolations: number; deliveredViolations: number }> }>("/api/sessions");
+    const { sessions } = await getJson<{ sessions: Array<{ sessionId: string; steeredViolations: number; deliveredViolations: number; steers: number }> }>("/api/sessions");
     const counts = (sessionId: string) => sessions.find(row => row.sessionId === sessionId);
-    expect(counts("session-ended")).toMatchObject({ steeredViolations: 1, deliveredViolations: 0 });
-    expect(counts("session-told")).toMatchObject({ steeredViolations: 3, deliveredViolations: 2 });
-    // A later audit in Log mode records the delivered violation's place again, and another place: two more violations,
-    // both Log only. The delivered one stays delivered, and is never Log only (#1031).
+    // A session's steers are its receipts' rules, as its status line counts them, whichever violations they carried.
+    expect(counts("session-ended")).toMatchObject({ steeredViolations: 1, deliveredViolations: 0, steers: 1 });
+    expect(counts("session-told")).toMatchObject({ steeredViolations: 3, deliveredViolations: 2, steers: 2 });
+    // A later audit in Log mode finds the delivered violation again, which adds none, and another place, one more
+    // violation, Log only. The delivered one stays delivered, and is never Log only (#1031).
     seedAudit({ sessionId: "session-told", at: 1_700, finishedAt: 1_800, violations: [at("kept"), at("quiet")], mode: "log" });
     expect((await getJson<{ rules: Record<string, object> }>("/api/rules/activity?since=0")).rules[flagged.ruleId])
-      .toMatchObject({ violations: 6, loggedViolations: 2, deliveredViolations: 2 });
+      .toMatchObject({ violations: 5, loggedViolations: 1, deliveredViolations: 2 });
   });
 
   it("counts the declined violations among the delivered ones, and not one whose steer was not delivered", async () => {
@@ -300,7 +301,7 @@ describe("Rerail API over HTTP", () => {
   // as two IN lists of one count, one list finds the violations through `audit_violations_audit_key` and the other
   // tests each violation found; that one reads the row's session, so SQLite read it again for every violation, and a
   // session with 8,201 delivered violations held the page, and the daemon, for 11 s. A step with a second list under
-  // it is that test.
+  // it is that test; the counts now read each set of steers as a FROM clause, with no list to read again.
   it("reads a page row's declined and delivered steers once each, not once for each violation they find", async () => {
     addLibraryRules();
     seedAudit({ at: 1_100, finishedAt: 1_200, violations: [{ ...flagged, mode: "steer" }] });
@@ -322,7 +323,6 @@ describe("Rerail API over HTTP", () => {
     const { source, params } = pages[0]!;
     const plan = database.$client.prepare(`EXPLAIN QUERY PLAN ${source}`).all(...params) as Array<{ parent: number; detail: string }>;
     const lists = plan.filter(step => step.detail.includes("LIST SUBQUERY")).map(step => step.parent);
-    expect(lists.length).toBeGreaterThan(0);
     expect(lists.filter((parent, index) => lists.indexOf(parent) !== index)).toEqual([]);
   });
 
@@ -378,29 +378,33 @@ describe("Rerail API over HTTP", () => {
     expect((await getJson<{ rules: Record<string, Record<string, unknown>> }>("/api/rules/activity?since=1000")).rules[flagged.ruleId]).not.toHaveProperty("removed");
   });
 
-  it("lists violations newest first, paged, and filtered by rule", async () => {
+  it("lists violations newest first, each once with its findings, paged, and filtered by rule", async () => {
     const other = { ...flagged, id: "violation-other", ruleId: MOCK_CODE_RULES[1]!.id, path: "web/src/z.ts" };
-    seedAudit({ at: 1_000, violations: [flagged] });
-    // The same violation twice in one run is one row; across runs it is history.
+    const third = { ...flagged, id: "violation-third", path: "web/src/w.ts" };
+    const oldest = seedAudit({ at: 1_000, violations: [flagged, third] });
+    // The same violation twice in one run is one finding; found again by a later run, it is one violation found twice.
     const newest = seedAudit({ at: 4_000, violations: [flagged, { ...flagged, id: "violation-copy" }, other] });
 
     const page = await getJson<{ total: number; violations: Array<Record<string, unknown>>; nextCursor: string | null }>("/api/violations?since=0&limit=2");
     expect(page.total).toBe(3);
     expect(page.violations.map(violation => violation.at)).toEqual([4_000, 4_000]);
-    expect(page.violations[0]).toMatchObject({
+    const shown = page.violations.find(violation => violation.ruleId === flagged.ruleId);
+    expect(shown).toMatchObject({
       id: flagged.id, ruleId: flagged.ruleId, clauseId: flagged.clauseId, code: flagged.code, mode: "block",
-      path: "web/src/x.ts", span: flagged.span, sessionId: SESSION.sessionId, auditId: newest, at: 4_000, host: SESSION.host,
-      logged: false,
+      path: "web/src/x.ts", span: flagged.span, sessionId: SESSION.sessionId, auditId: newest, at: 4_000, firstAt: 1_000, findings: 2,
+      host: SESSION.host, logged: false,
+      steers: [{ auditId: oldest, at: 1_000, delivered: false, declinedReasons: [] }, { auditId: newest, at: 4_000, delivered: false, declinedReasons: [] }],
     });
     // The last page says so, and still reports how many violations exist.
     expect(await getJson(`/api/violations?since=0&limit=2&cursor=${encodeURIComponent(page.nextCursor!)}`))
-      .toMatchObject({ total: 3, violations: [{ at: 1_000 }], nextCursor: null });
+      .toMatchObject({ total: 3, violations: [{ at: 1_000, path: "web/src/w.ts", findings: 1 }], nextCursor: null });
     expect((await app.request("/api/violations?since=0&cursor=not-a-cursor")).status).toBe(400);
     const filtered = await getJson<{ total: number; violations: Array<{ ruleId: string }> }>(`/api/violations?since=0&ruleId=${other.ruleId}`);
     expect(filtered).toMatchObject({ total: 1, violations: [{ ruleId: other.ruleId }] });
     expect((await getJson<{ total: number }>(`/api/violations?since=0&sessionId=${SESSION.sessionId}`)).total).toBe(3);
     expect((await getJson<{ total: number }>("/api/violations?since=0&sessionId=another-session")).total).toBe(0);
-    expect((await getJson<{ total: number }>("/api/violations?since=2000")).total).toBe(2);
+    // In a range that holds one finding of a violation, it is found once.
+    expect(await getJson("/api/violations?since=2000")).toMatchObject({ total: 2, violations: [{ firstAt: 4_000, findings: 1 }, { findings: 1 }] });
   });
 
   it("counts a session's gaps over its whole transcript, however many events follow them", async () => {
@@ -491,14 +495,14 @@ describe("Rerail API over HTTP", () => {
     const logged = { ...flagged, id: "violation-logged", path: "web/src/y.ts", mode: "log" as const };
     const steered = { ...flagged, id: "violation-steered", path: "web/src/z.ts", mode: "steer" as const };
     seedAudit({ sessionId: "session-mixed", at: 2_100, violations: [flagged, logged, steered] });
-    // Another audit reporting it again adds one more, as `violationCount` counts it.
+    // Another audit finding it again adds a finding, not a violation (decision 0793).
     seedAudit({ sessionId: "session-mixed", at: 2_200, violations: [steered] });
 
     const { sessions } = await getJson<{ sessions: Array<{ sessionId: string; violationCount: number; steeredViolations: number; lastEventAt: number | null }> }>(
       "/api/sessions",
     );
     const row = (sessionId: string) => sessions.find(session => session.sessionId === sessionId);
-    expect(row("session-mixed")).toMatchObject({ violationCount: 4, steeredViolations: 3, lastEventAt: 2_020 });
+    expect(row("session-mixed")).toMatchObject({ violationCount: 3, steeredViolations: 2, lastEventAt: 2_020 });
     expect(row("session-quiet")).toMatchObject({ violationCount: 0, steeredViolations: 0, lastEventAt: null });
   });
 
@@ -536,7 +540,8 @@ describe("Rerail API over HTTP", () => {
     });
     const { sessions } = await getJson<{ sessions: Array<{ sessionId: string; steeredViolations: number; declinedViolations: number }> }>("/api/sessions");
     const row = (sessionId: string) => sessions.find(session => session.sessionId === sessionId);
-    expect(row("session-declined")).toMatchObject({ steeredViolations: 2, declinedViolations: 1 });
+    // The place steered again after the note is the one violation it declined.
+    expect(row("session-declined")).toMatchObject({ steeredViolations: 1, declinedViolations: 1 });
     expect(row("session-other")).toMatchObject({ steeredViolations: 1, declinedViolations: 0 });
     expect((await getJson<{ declined: unknown }>("/api/sessions/session-other")).declined).toEqual({ violations: 0, notes: [] });
   });
@@ -577,9 +582,11 @@ describe("Rerail API over HTTP", () => {
 
     const { declined } = await getJson<{ declined: { notes: Array<{ auditId: string | null }> } }>("/api/sessions/session-answered");
     expect(declined.notes.map(note => note.auditId)).toEqual([answered]);
-    const { violations } = await getJson<{ violations: Array<{ auditId: string; declinedReasons: string[] }> }>(
+    // Every check found the one place: one violation, whose answered steer alone carries the note.
+    const { violations } = await getJson<{ violations: Array<{ steers: Array<{ auditId: string; declinedReasons: string[] }> }> }>(
       "/api/violations?since=0&sessionId=session-answered");
-    expect(violations.filter(row => row.declinedReasons.length > 0).map(row => row.auditId)).toEqual([answered]);
+    expect(violations).toHaveLength(1);
+    expect(violations[0]!.steers.filter(steer => steer.declinedReasons.length > 0).map(steer => steer.auditId)).toEqual([answered]);
   });
 
   it("counts a rule's declined violations apart from its steered and log-only ones, and gives each violation of a declined steer its reasons", async () => {
@@ -588,7 +595,7 @@ describe("Rerail API over HTTP", () => {
     const [a, b, c, d, e, f] = [at("a", "web/src/a.ts"), at("b", "web/src/b.ts"), at("c", "web/src/c.ts", "log"), at("d", "web/src/d.ts"), at("e", "web/src/e.ts"), at("f", "web/src/f.ts")];
     const early = seedAudit({ at: 500, violations: [f] });
     const declinedAudit = seedAudit({ at: 2_100, violations: [a, b, c, d] });
-    // The same place recorded in Log mode later in range: a violation of its own, Log only. The declined one stays declined.
+    // The same place found in Log mode later in range: the same violation, which stays declined.
     const loggedAudit = seedAudit({ at: 2_300, mode: "log", violations: [d] });
     const steeredAudit = seedAudit({ at: 2_400, violations: [e] });
     const note = (id: string, recordedAt: number) => ({
@@ -600,25 +607,25 @@ describe("Rerail API over HTTP", () => {
 
     const activity = async (since: number) =>
       (await getJson<{ rules: Record<string, Record<string, unknown>> }>(`/api/rules/activity?since=${since}`)).rules[flagged.ruleId];
-    // Declined a, b and d, Log only c and the later Log record of d's place, steered e: each violation in one outcome.
-    // The declined d is not Log only though a later audit logged its place (#1031).
-    expect(await activity(1_000)).toMatchObject({ violations: 6, loggedViolations: 2, declinedViolations: 3, declinedLoggedViolations: 0 });
-    expect(await activity(0)).toMatchObject({ violations: 7, loggedViolations: 2, declinedViolations: 4, declinedLoggedViolations: 0 });
-    // After the declined audit: its violations are out of range, and what is left is the Log record of d's place and e.
+    // Declined a, b and d, Log only c, steered e: each violation in one outcome. The declined d is not Log only though a
+    // later audit logged its place (#1031).
+    expect(await activity(1_000)).toMatchObject({ violations: 5, loggedViolations: 1, declinedViolations: 3, declinedLoggedViolations: 0 });
+    expect(await activity(0)).toMatchObject({ violations: 6, loggedViolations: 1, declinedViolations: 4, declinedLoggedViolations: 0 });
+    // After the declined audit: its findings are out of range, and what is left is d, found on Log alone there, and e.
     expect(await activity(2_200)).toMatchObject({ violations: 2, loggedViolations: 1, declinedViolations: 0, declinedLoggedViolations: 0 });
     expect((await getJson<{ rules: Record<string, Record<string, unknown>> }>("/api/rules/activity?since=1000")).rules[MOCK_CODE_RULES[1]!.id])
       .toMatchObject({ declinedViolations: 0, declinedLoggedViolations: 0 });
 
     const { violations } = await getJson<{ violations: Array<{ id: string; auditId: string; declinedReasons: string[] }> }>(
       `/api/violations?since=0&ruleId=${encodeURIComponent(flagged.ruleId)}`);
+    // d is shown by its newest finding, the Log one, and keeps its declined steer's reasons.
     expect(violations.map(({ id, auditId, declinedReasons }) => ({ id, auditId, declinedReasons }))).toEqual([
       { id: "e", auditId: steeredAudit, declinedReasons: [] },
-      { id: "d", auditId: loggedAudit, declinedReasons: [] },
+      { id: "d", auditId: loggedAudit, declinedReasons: ["reason declined", "reason again"] },
       { id: "a", auditId: declinedAudit, declinedReasons: ["reason declined", "reason again"] },
       { id: "b", auditId: declinedAudit, declinedReasons: ["reason declined", "reason again"] },
       // Recorded in Log mode in the declined audit: no steer to decline.
       { id: "c", auditId: declinedAudit, declinedReasons: [] },
-      { id: "d", auditId: declinedAudit, declinedReasons: ["reason declined", "reason again"] },
       { id: "f", auditId: early, declinedReasons: ["reason early"] },
     ]);
   });
@@ -631,15 +638,14 @@ describe("Rerail API over HTTP", () => {
 
     const { sessions } = await getJson<{ sessions: Array<{ sessionId: string; violationCount: number; steeredViolations: number }> }>("/api/sessions");
     expect(sessions.find(session => session.sessionId === "session-log-audit"))
-      .toMatchObject({ violationCount: 3, steeredViolations: 1 });
+      .toMatchObject({ violationCount: 2, steeredViolations: 1 });
     const { violations } = await getJson<{ violations: Array<{ id: string; at: number; mode: string; logged: boolean }> }>(
       "/api/violations?since=0&sessionId=session-log-audit",
     );
-    // `mode` stays the rule's; `logged` says the agent was not told.
+    // `mode` stays the rule's; `logged` says the agent was told of no finding of it.
     expect(violations.map(({ id, at, mode, logged }) => ({ id, at, mode, logged }))).toEqual([
       { id: "violation-steered", at: 2_200, mode: "steer", logged: false },
       { id: flagged.id, at: 2_100, mode: "block", logged: true },
-      { id: "violation-steered", at: 2_100, mode: "steer", logged: true },
     ]);
   });
 
@@ -719,7 +725,8 @@ describe("Rerail API over HTTP", () => {
     sessionStore.openSession({ ...SESSION, sessionId: "by-alias" }, 1_200, "clone:adopted");
     sessionStore.openSession({ ...SESSION, sessionId: "elsewhere" }, 1_300, "remote:github.com/acme/other");
     seedAudit({ sessionId: "by-clone-id", at: 1_500, violations: [flagged] });
-    seedAudit({ sessionId: "elsewhere", at: 1_600, violations: [{ ...flagged, id: "violation-elsewhere" }] });
+    // The same file in the other repository's checkout: a violation of its own.
+    seedAudit({ sessionId: "elsewhere", workspaceRoot: "/code/other", at: 1_600, violations: [{ ...flagged, id: "violation-elsewhere" }] });
 
     const query = `repository=${encodeURIComponent(WEB)}`;
     expect((await getJson<{ sessions: Array<{ sessionId: string }> }>(`/api/sessions?${query}`)).sessions.map(session => session.sessionId))

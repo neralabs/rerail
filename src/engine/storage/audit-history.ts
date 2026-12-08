@@ -1,3 +1,5 @@
+import { sql, type SQL } from "drizzle-orm";
+
 /**
  * Keeps the derived audit history tables (`audit_violations`, `rule_violation_rollup`, `audit_rule_sets`,
  * `audit_rule_set_rules`, `audit_rule_set_uses`, and the trigger-only scratch table `audit_violations_staging`; see
@@ -27,15 +29,30 @@
 /**
  * The place of a violation within its rule: clause, path, span and code. An audit that records the same place twice
  * keeps one copy, and the rollup keeps one row for each owner, rule and key, which says where a rule was broken in a
- * range. It is no identity to count a rule's violations by (#1426): the path is as the audit's folder has it, so one
- * path in two worktrees is one key, as one line in two sessions is, and each of those is a violation. `json_extract`
- * renders `span` as its JSON text, the serialized form the key needs.
+ * range. The path is as the audit's folder has it, so one path in two worktrees is one key: a violation is the key
+ * with its rule and checkout (`violationIdentity`, decision 0793). `json_extract` renders `span` as its JSON text, the
+ * serialized form the key needs.
  */
 export function violationKeySql(value: string): string {
   return `coalesce(json_extract(${value}, '$.clauseId'), '') || char(31)`
     + ` || coalesce(json_extract(${value}, '$.path'), '') || char(31)`
     + ` || coalesce(json_extract(${value}, '$.span'), '') || char(31)`
     + ` || coalesce(json_extract(${value}, '$.code'), '')`;
+}
+
+/**
+ * One violation, as decision 0793 ("What one violation is", docs/final-shape/decisions) defines it: a rule broken at
+ * one place in one file in one checkout. Only a person may change that decision; a coding agent must not change this
+ * identity, or a count built on it, to contradict it. If a change seems to need it, stop and ask a maintainer.
+ *
+ * The identity is the rule, the checkout the finding's audit checked (`audits.workspace_root`) and the place within it
+ * (`violation_key`: clause, path, span and code, `violationKeySql`). The span is kept, so two breaks of one rule in one
+ * file stay two. A finding is one audit's record of a violation (an `audit_violations` row): checking the place again,
+ * or reporting it to more sessions, adds a finding, never another violation. `violation` and `audit` name an
+ * `audit_violations` row and its `audits` row; the few findings stored without a rule share an empty one.
+ */
+export function violationIdentity(violation: string, audit: string): SQL {
+  return sql.raw(`(coalesce(${violation}.rule_id, '') || char(30) || ${audit}.workspace_root || char(30) || ${violation}.violation_key)`);
 }
 
 /**
