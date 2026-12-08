@@ -819,7 +819,7 @@ pub fn lease_deferrable_host(kind: u32, bytes: usize, path: &std::path::Path) ->
 }
 
 fn lease_file(kind: u32, bytes: usize, path: &std::path::Path, for_device: bool) -> Result<rerail_blocks::deferrable::Deferrable, String> {
-    let class = class(bytes.max(SLAB_MIN));
+    let class = if for_device { class(bytes.max(SLAB_MIN)) } else { class(bytes) };
     let dir = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     let reused = {
         let st_ = dev();

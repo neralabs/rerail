@@ -177,7 +177,8 @@ pub fn ran_with_a_git_setup(module: &str, name: &str) -> bool {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.contains("1 passed"),
-        "{test} in a process with a Git setup:\n{stdout}\n{}",
+        "{test} in a process with a Git setup (status {:?}):\n{stdout}\n{}",
+        output.status,
         String::from_utf8_lossy(&output.stderr)
     );
     true

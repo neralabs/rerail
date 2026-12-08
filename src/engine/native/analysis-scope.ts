@@ -1,4 +1,4 @@
-import { dirname, join, sep, toNamespacedPath } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { and, eq, lte, sql } from "drizzle-orm";
@@ -333,7 +333,7 @@ function acknowledgeRoutes(databasePath: string, routes: StoreRoute[], id: strin
 }
 
 function discoverReleaseRoute(databasePath: string, directory: string, store: string, home: string): StoreRoute[] {
-  const identity = loadNativeBinding().owningDirectoryAnalysisStore(store, toNamespacedPath(directory), home, true);
+  const identity = loadNativeBinding().owningDirectoryAnalysisStore(store, directory, home, true);
   if (identity == null) return [];
   const generation = registerDirectoryAnalysisStore(databasePath, directory, store, identity);
   return generation === undefined ? [] : [{ directory, path: store, identity }];
@@ -343,7 +343,7 @@ function deliverRelease(database: RerailDatabase, root: string, store: string, i
   let failure: unknown;
   for (const identity of new Set(routes.map(route => route.identity))) {
     try {
-      loadNativeBinding().deleteAnalysisScope(store, toNamespacedPath(root), true, id, identity || undefined, true);
+      loadNativeBinding().deleteAnalysisScope(store, root, true, id, identity || undefined, true);
       acknowledgeRoutes(database.$client.name, routes.filter(route => route.identity === identity), id);
       database.run(sql`DELETE FROM release_journal.analysis_journal_target
         WHERE release_id=${id} AND path=${store} AND identity=${identity ?? ""}`);

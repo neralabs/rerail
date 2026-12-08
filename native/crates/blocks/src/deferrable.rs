@@ -119,6 +119,8 @@ impl Deferrable {
     ) -> io::Result<Deferrable> {
         let len = len.max(crate::block::PAGE).div_ceil(crate::block::PAGE) * crate::block::PAGE;
         let f = crate::mapped::open_write(path, true, fresh)?;
+        #[cfg(windows)]
+        let _ = crate::windows::sparse(&f);
         f.set_len(len as u64)?;
         let vm = crate::mem::map_file_guarded(&f, len, true, crate::mem::VmOptions::for_file(len, true))?;
         // SAFETY: the mapping outlives the wrap, which it holds and lets go at the seal, before it is unmapped.

@@ -760,7 +760,7 @@
     },
     {
       "id": "rerail-no-address-as-integer",
-      "document": "rules/rerail-no-address-as-integer.json",
+      "document": "rules/rerail-no-address-as-integer.rerail",
       "title": "Never turn a pointer or a device address into an integer, nor make a type Pod unchecked",
       "group": "Native engine",
       "dimensions": {

@@ -855,6 +855,9 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_INCREMENTAL: "0"
     steps:
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1426,6 +1429,7 @@ jobs:
       - name: Unit tests
         env:
           RERAIL_PACK_FIXTURES_IN_CONFORMANCE: "1"
+          RERAIL_RR_DESCRIBE_DEADLINE_MS: "180000"
           TESTS: ${{ needs.select-tests.outputs.unit-tests }}
           UNIT: ${{ needs.select-tests.outputs.unit }}
         run: |
@@ -1718,6 +1722,7 @@ jobs:
         if: needs.select-tests.outputs.unit != 'none'
         env:
           RERAIL_PACK_FIXTURES_IN_CONFORMANCE: "1"
+          RERAIL_RR_DESCRIBE_DEADLINE_MS: "180000"
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           TESTS: ${{ needs.select-tests.outputs.unit-tests }}

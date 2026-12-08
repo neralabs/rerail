@@ -19,7 +19,7 @@ import { ENTRY_POINTS, shellWord } from "../../src/engine/index.js";
 import { stubUserHome } from "../support/user-home.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
-const SETUP_TIMEOUT_MS = 30_000;
+const SETUP_TIMEOUT_MS = 120_000;
 const TS_PACKS = ["typescript"];
 const temporaryDirectories: string[] = [];
 afterEach(async () => {

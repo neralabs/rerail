@@ -1497,9 +1497,14 @@ pub fn write(dir: &Path, image: &[u8]) -> std::io::Result<()> {
     }
     // The blocks below as they are in the file, then the image's.
     let (head, tail) = rerail_blocks::block::frame(rerail_blocks::block::kind::OUTPUTS, image.len());
-    let mut bytes: Vec<&[u8]> = below.first().map(|b| b.buf.bytes()).into_iter().collect();
-    bytes.extend([&head[..], image, &tail[..]]);
-    put(dir, &bytes)
+    let new = {
+        let mut bytes: Vec<&[u8]> = below.first().map(|b| b.buf.bytes()).into_iter().collect();
+        bytes.extend([&head[..], image, &tail[..]]);
+        stage(dir, &bytes)?
+    };
+    // Drop the mapping of the previous output file before renaming over it (Windows refuses to replace a mapped file).
+    drop(below);
+    install(&new, &dir.join(FILE))
 }
 
 /// `dir`'s output file made of the images `parts` (a base, then overlays), each framed as a block, whole or not at
@@ -1507,11 +1512,12 @@ pub fn write(dir: &Path, image: &[u8]) -> std::io::Result<()> {
 pub fn replace(dir: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
     let frames: Vec<(Vec<u8>, Vec<u8>)> = parts.iter().map(|p| rerail_blocks::block::frame(rerail_blocks::block::kind::OUTPUTS, p.len())).collect();
     let bytes: Vec<&[u8]> = parts.iter().zip(&frames).flat_map(|(p, (head, tail))| [&head[..], p, &tail[..]]).collect();
-    put(dir, &bytes)
+    let new = stage(dir, &bytes)?;
+    install(&new, &dir.join(FILE))
 }
 
-/// `dir`'s output file made of `bytes`, as they are.
-fn put(dir: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
+/// Writes `parts` into a fresh temporary file beside `dir`'s output file and marks it frozen.
+fn stage(dir: &Path, parts: &[&[u8]]) -> std::io::Result<std::path::PathBuf> {
     use std::io::Write;
     static WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1526,12 +1532,42 @@ fn put(dir: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
         }
         rerail_blocks::mapped::mark_frozen(&f)?;
         drop(f);
-        std::fs::rename(&new, dir.join(FILE))
+        Ok(())
     })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&new);
+    if let Err(err) = written {
+        remove_temp(&new);
+        return Err(err);
     }
-    written
+    Ok(new)
+}
+
+/// Renames the staged output file `new` onto `dest`, removing `new` on error.
+fn install(new: &Path, dest: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    clear_readonly(dest);
+    let renamed = std::fs::rename(new, dest);
+    if renamed.is_err() {
+        remove_temp(new);
+    }
+    renamed
+}
+
+#[cfg(windows)]
+fn clear_readonly(path: &Path) {
+    if let Ok(m) = std::fs::symlink_metadata(path)
+        && m.is_file()
+        && m.permissions().readonly()
+    {
+        let mut perms = m.permissions();
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+fn remove_temp(path: &Path) {
+    #[cfg(windows)]
+    clear_readonly(path);
+    let _ = std::fs::remove_file(path);
 }
 
 /// Relation `rel` of the stack in `dir`, read where it is: absent (`NotFound`) where `dir` holds no stack or the stack

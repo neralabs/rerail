@@ -1085,7 +1085,6 @@ pub fn owning_directory_analysis_store(
         .map_err(|error| Error::from_reason(error.to_string()))
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
 #[napi]
 pub fn retire_upkeep_under(directory: String) {
     let path = Path::new(&directory);

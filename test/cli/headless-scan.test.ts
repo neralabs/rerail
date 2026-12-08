@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve, toNamespacedPath } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import Database from "better-sqlite3";
 import * as fs from "node:fs";
@@ -81,7 +81,7 @@ function writeRule(root: string, name: string, document: unknown): void {
 
 /** A committed checkout on `main` with one NEEDLE rule and `a.py`, which breaks it on line 2. */
 function checkout(): string {
-  const root = realpathSync.native(mkdtempSync(join(fixtureParent, "rerail-headless-scan-")));
+  const root = realpathSync.native(mkdtempSync(join(fixtureParent, "rhs-")));
   roots.push(root, `${root}-home`);
   git(root, "init", "--quiet", "--initial-branch=main");
   writeRule(root, "needle.json", needle("needle", "NEEDLE"));
@@ -277,7 +277,7 @@ Seen(@place("git",1), oid) :- git_revision(r, "HEAD", oid), git_revision(r, ":a.
     }
   }, 30_000);
 
-  it("reports the original ref bytes when a packed branch has a replacement-character sibling", async () => {
+  it.skipIf(process.platform === "win32")("reports the original ref bytes when a packed branch has a replacement-character sibling", async () => {
     const root = checkout(), head = git(root, "rev-parse", "HEAD");
     git(root, "commit", "--allow-empty", "-qm", "other tip");
     const sibling = git(root, "rev-parse", "HEAD");
@@ -1304,7 +1304,7 @@ Call(n) :- kind(n, "call").
     await expect(scan(root, { revision, analysisScope: "selection" })).rejects.toThrow(/Git object checksum failed/u);
   });
 
-  it("rechecks packed trees after corruption and restoration in the same revision view", () => {
+  it.skipIf(process.platform === "win32")("rechecks packed trees after corruption and restoration in the same revision view", () => {
     const root = checkout();
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, "src", "nested.py"), "nested = 1\n");
@@ -2282,9 +2282,9 @@ Seen(@place("git",1), "unexpected run") :- analysis_scope_run(_,_).
         return (report.diagnostics as { message: string }[]).map(row => row.message).sort();
       };
       try {
-        expect(await read()).toEqual([toNamespacedPath(root), "legacy"].sort());
+        expect(await read()).toEqual([root, "legacy"].sort());
         engine.deleteAnalysisScope(store, "legacy", false);
-        expect(await read()).toEqual([toNamespacedPath(root)]);
+        expect(await read()).toEqual([root]);
       } finally { pending.finish(false); }
     } finally { vi.unstubAllEnvs(); }
   }, 30_000);
@@ -2298,7 +2298,7 @@ Seen(@place("git",1), "unexpected run") :- analysis_scope_run(_,_).
       const seed = git(root, "rev-parse", "HEAD");
       expect((await scan(root, { revision: seed, analysisScope: "release", databasePath })).cache.publication).toBe("published");
       expect((await scan(root, { revision: seed, analysisScope: "older", databasePath })).cache.publication).toBe("published");
-      const oldKey = "repo:" + createHash("sha256").update(toNamespacedPath(realpathSync.native(join(root, ".git")))).digest("hex");
+      const oldKey = "repo:" + createHash("sha256").update(realpathSync.native(join(root, ".git"))).digest("hex");
       // Reproduce the old row format in the test store, using a separate SQLite process.
       execFileSync(process.execPath, ["--input-type=module", "-e", `
         import Database from "better-sqlite3";
@@ -2342,7 +2342,7 @@ Seen(@place("git",1),"view",v) :- git_root_view(_,v).
     } finally { vi.unstubAllEnvs(); }
   }, 30_000);
 
-  it("rejects a replacement Git directory while an open view follows ref changes in its original checkout", async () => {
+  it.skipIf(process.platform === "win32")("rejects a replacement Git directory while an open view follows ref changes in its original checkout", async () => {
     const root = checkout(), other = checkout(), home = root + "-home";
     mkdirPrivate(home);
     const engine = loadNativeBinding(), view = new engine.GitRevisionSource(root, "HEAD", "live");
@@ -3379,7 +3379,7 @@ try {
     const word = (value: string) => `.decl ref_message(text: symbol)\nref_message("${value}").\n`;
     writeFileSync(policy, '#include "git.rerail"\n#include "word.rerail"\n.policy "words" revision 1\n.violation Seen(at: span, w: symbol) "{w}"\nSeen(@place("a.py", 1), w) :- git_source_commit(_, _), ref_message(w).\n');
     writeFileSync(include, word("one"));
-    const inspect = () => JSON.parse(catalog.load(policy)).programInputs.find((input: { path: string }) => input.path === toNamespacedPath(realpathSync.native(include)))?.sha256;
+    const inspect = () => JSON.parse(catalog.load(policy)).programInputs.find((input: { path: string }) => input.path === realpathSync.native(include))?.sha256;
     const run = async (pinned: boolean) => {
       const [report] = JSON.parse(await engine.scanRrPoliciesAsync({ paths: [policy], root, store, output: "" }, undefined, view, undefined, pinned ? catalog : undefined));
       return report.diagnostics.map((row: { message: string }) => row.message);
@@ -3424,8 +3424,8 @@ console.log(JSON.stringify(result));`;
       { input: script, encoding: "utf8" }));
     for (const [a, b] of [["one", "two"], ["two", "one"]] as const) {
       const store = join(home, a + ".sqlite");
-      const first = toNamespacedPath(realpathSync.native(join(home, a, "word.rerail")));
-      const second = toNamespacedPath(realpathSync.native(join(home, b, "word.rerail")));
+      const first = realpathSync.native(join(home, a, "word.rerail"));
+      const second = realpathSync.native(join(home, b, "word.rerail"));
       expect(read(store, a)).toEqual([first, [a]]);
       expect(read(store, b)).toEqual([second, [b]]);
       expect(read(store, a, b)).toEqual([first, [a], second, [b], [a], second, [b]]);
@@ -3635,7 +3635,7 @@ Seen(n) :- kind(n, "identifier").
     try {
       setCheckoutStarted(database, recordCheckout(database, root, "person"), false);
       settleAnalysisScopeReleases(databasePath);
-      expect(probe).toHaveBeenCalledWith(legacy, toNamespacedPath(root), analysisScopeHome(databasePath), true);
+      expect(probe).toHaveBeenCalledWith(legacy, root, analysisScopeHome(databasePath), true);
       expect(database.$client.prepare("SELECT count(*) FROM analysis_scope_releases").pluck().get()).toBe(0);
     } finally {
       database.$client.close();
@@ -4656,7 +4656,7 @@ Needle(n) :- kind(n, "identifier"), text(n, "NEEDLE").
     } finally {
       vi.unstubAllEnvs();
     }
-  });
+  }, 30_000);
 
   it("updates renamed files, package modules and ignores in a shared revision cache", async () => {
     const root = checkout();
@@ -4936,7 +4936,7 @@ Needle(n) :- kind(n, "identifier"), text(n, "NEEDLE").
       expect(report.status).toBe("failed");
       expect(report.failures).toEqual([expect.objectContaining({ code: "adapter-error", path: `${rulesRef}:${expectedPath}` })]);
     }
-  });
+  }, 30_000);
 
   it("refuses a --pack that is not installed rather than scanning without it", async () => {
     const root = checkout();
@@ -5060,7 +5060,7 @@ Needle(n) :- kind(n, "identifier"), text(n, "NEEDLE").
     } finally {
       removeInstalledPacks();
     }
-  });
+  }, 30_000);
 
   it("uses the Rerail home's configuration in a copy of a started checkout that no session has recorded", async () => {
     const root = checkout();

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { sep, toNamespacedPath } from "node:path";
+import { sep } from "node:path";
 import { storedPath } from "../catalog/checkout-control.js";
 import { openRerailDatabase, openSqliteDatabase, type RerailDatabase } from "../storage/database.js";
 import { attachReleaseJournal, recoverReleaseJournal, releaseCutoff } from "./analysis-release-journal.js";
@@ -144,7 +144,7 @@ export function resumeAnalysisStore(database: string, store: string, identity: s
     const releases = db.prepare(`SELECT directory,release_id FROM release_journal.analysis_retired_release WHERE identity=?
       ORDER BY CAST(release_id AS INTEGER),release_id`).all(identity) as { directory: string; release_id: string }[];
     for (const { directory, release_id } of releases) {
-      loadNativeBinding().deleteAnalysisScope(path, toNamespacedPath(directory), true, release_id, identity, true);
+      loadNativeBinding().deleteAnalysisScope(path, directory, true, release_id, identity, true);
       const cutoff = releaseCutoff(release_id);
       if (cutoff !== undefined) for (const owner of owners) {
         if (under(owner.directory, directory)) owner.first_generation = Math.max(owner.first_generation, cutoff + 1);
