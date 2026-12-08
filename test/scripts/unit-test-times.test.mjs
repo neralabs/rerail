@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -68,24 +69,27 @@ if (endpoint.endsWith("/logs")) {
   if (mode === "current" && !flag) fail("the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway");
   if (mode === "older" && flag) fail("unknown flag: --allow-escape-sequences");
   if (mode === "unavailable" && flag) fail("gh: HTTP 403");
-  process.stdout.write(readFileSync(mode === "plain" ? "plain.log" : "colour.log"));
+  process.stdout.write(readFileSync("colour.log"));
 } else {
   if (flag) fail("the escape flag belongs on job logs, not JSON");
   if (endpoint.includes("/actions/workflows/")) console.log(JSON.stringify({ workflow_runs: [{ id: 42 }] }));
-  else if (endpoint.endsWith("/actions/runs/42/jobs")) console.log(JSON.stringify({ id: 7, name: "Unit tests (1/1)", conclusion: "success" }));
-  else fail("unexpected API endpoint: " + endpoint);
+  else if (endpoint.endsWith("/actions/runs/42/jobs")) {
+    const page = { total_count: 1, jobs: [{ id: 7, name: "Unit tests (1/1)", conclusion: "success" }] };
+    // gh projects jobs only on request. Without a projection it returns pages.
+    if (args.includes("--jq")) for (const job of page.jobs) console.log(JSON.stringify(job));
+    else console.log(JSON.stringify(args.includes("--slurp") ? [page] : page));
+  } else fail("unexpected API endpoint: " + endpoint);
 }
 `;
 
 function generatorCheckout(root) {
-  mkdirSync(dirname(join(root, GENERATOR)), { recursive: true });
-  copyFileSync(new URL(`../../${GENERATOR}`, import.meta.url), join(root, GENERATOR));
+  const dir = dirname(GENERATOR);
+  cpSync(new URL(`../../${dir}/`, import.meta.url), join(root, dir), { recursive: true });
   mkdirSync(dirname(join(root, GENERATED)), { recursive: true });
   writeFileSync(join(root, TEST_PATH), "");
   if (process.platform === "win32") copyFileSync(process.execPath, join(root, "gh.exe"));
   else symlinkSync(process.execPath, join(root, "gh"));
   writeFileSync(join(root, "api"), GH_API);
-  writeFileSync(join(root, "plain.log"), actionsLog(LOG_LINES));
   writeFileSync(join(root, "colour.log"), actionsLog(LOG_LINES.map((line) => `\u001b[32m${line}\u001b[0m`)));
 }
 
@@ -106,27 +110,22 @@ function withGeneratorCheckout(run) {
 }
 
 describe("unit-test-times", () => {
-  it.each(["current", "older"])("writes plain-log timings from colour logs with %s gh", (mode) => {
+  it.each(["current", "older"])("writes the measured timings from colour logs with %s gh", (mode) =>
     withGeneratorCheckout((root) => {
-      const colour = runGenerator(root, mode);
-      expect(colour.status, colour.stderr).toBe(0);
-      const generated = readFileSync(join(root, GENERATED), "utf8");
-      const plain = runGenerator(root, "plain");
-      expect(plain.status, plain.stderr).toBe(0);
-      expect(generated).toBe(readFileSync(join(root, GENERATED), "utf8"));
-      expect(generated).toContain(`"${TEST_PATH}": 250`);
+      const result = runGenerator(root, mode);
+      expect(result.status, result.stderr).toBe(0);
+      const { UNIT_TEST_TIMES } = createRequire(import.meta.url)(join(root, GENERATED));
+      expect(UNIT_TEST_TIMES.linux.files[TEST_PATH]).toBe(250);
       // The extra step took 100 ms at 250 ms of file time per 500 ms of suite time.
-      expect(generated).toContain('"firstShardExtraMs": 50');
-    });
-  });
+      expect(UNIT_TEST_TIMES.linux.firstShardExtraMs).toBe(50);
+    }));
 
-  it("reports a job log API error instead of retrying it without the escape flag", () => {
+  it("reports a job log API error instead of retrying it without the escape flag", () =>
     withGeneratorCheckout((root) => {
       const result = runGenerator(root, "unavailable");
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("HTTP 403");
-    });
-  });
+    }));
 
   it("knows the unit test jobs by name, and each one's platform and shard", () => {
     expect(unitJob("Unit tests (2/3)")).toEqual({ platform: "linux", shard: 2 });
