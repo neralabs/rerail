@@ -45,7 +45,8 @@ left, and for a stale edit file you did not settle, item `stale <n>: not reached
 2. **`shipped-before`.** For a fix: find the commit that brought the bug: Grep `context/diffs/` for the lines the fix
    changed or removed, as added lines (`^\+` and their text). When a commit since stable added them, `commits.md` names
    the first release that has it: "In no release yet" means no release had the bug, so remove the bullet; a release
-   candidate above `stable` means keep it. When none did, look for them in the stable tree: there, `stable` had the bug.
+   candidate above `stable` means keep it, unless that is also the first release that has the fix: then both shipped
+   together, no release had the bug, and the bullet goes. When none did, look for them in the stable tree: there, `stable` had the bug.
    For a change or removal: did the old behaviour ship in `v<stable>` or a release candidate above it? If none did, the
    entry describes a change nobody saw: remove it or fold it into the entry that brought the feature. Never remove an
    entry, or say no release had it, because a name (a helper, a flag) is absent from the stable tree: that needs the
@@ -70,8 +71,11 @@ left, and for a stale edit file you did not settle, item `stale <n>: not reached
    in an entry is a `wording` finding, above.
 
 **Stale edits.** For each stale edit file the prompt names: an earlier run's edit to your entry's changelog whose
-`old` text no longer occurs exactly once. Read it and the file. If what it changed is still needed, redo it against
-the file as it is now; else drop it. One finding each, item `stale <n>`: `fixed` when your edits redo it, `needs-you`
+`old` text no longer occurs exactly once, or that would give its section a second `### ` heading (it added a heading
+the section has now): then redo it with its bullet under the heading the section has, never a second one. Read it and
+the file. If what it changed is still needed, redo it against the file as it is now; else drop it. Its bullet is
+checked as any entry is: a bullet for a pull request a release's tag already shipped, with its bug from the same
+release, goes (`shipped-before`). One finding each, item `stale <n>`: `fixed` when your edits redo it, `needs-you`
 with evidence `dropped: <why>` when it should go.
 
 ## What you may change

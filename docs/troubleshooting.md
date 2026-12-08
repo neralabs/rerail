@@ -744,9 +744,9 @@ event, hooks may have failed before the time it leads with, and the line says `a
 
 Where Rerail reads a Cursor session's prompts and replies from Cursor's transcript, it keeps how far it has read in a
 file of its own beside the session's held steers. When a hand edit or a system crash just after Rerail wrote that file
-leaves it unreadable, the reason is `<path>, where Rerail keeps how far it read this Cursor session's transcript, is no
-JSON` (or `is not what Rerail writes there`). The hook still records its event: Rerail starts that file again from the
-transcript's first line, and the daemon records only the lines it did not have. The line is written once. That file
+leaves it unreadable, the reason is `Damaged file <path> (how far Rerail has read this Cursor session's transcript) is
+not valid JSON. Rerail rewrote it; the transcript is read again from its first line`. The hook still records its event,
+and the daemon records only the lines it did not have. The line is written once. That file
 also says whether the session sends its own prompts and replies, as the Cursor IDE and cloud agents do: such a session
 has its prompts and replies recorded a second time until its next prompt. Rerail flushes that file to the disk before
 it puts it in place, so a crash leaves the old file or the new one, whole.
@@ -779,10 +779,38 @@ read from the transcript stay unread until the next hook the daemon answers, whi
 A steer that cannot reach the agent at the hook that found it, such as one found at the person's prompt in Claude
 Code or at a turn's end Rerail does not continue, waits in a file of `<host>-pending/` under the checkout's
 `.rerail/sessions/` for the session's next hook that can carry it. When a hand edit or a system crash just after
-Rerail wrote that file leaves it unreadable, the line's reason is `<path>, where Rerail holds steers for the coding
-agent's next turn, is no JSON` (or `is not the list Rerail writes there`) `: the steers it held are dropped`. The hook
+Rerail wrote that file leaves it unreadable, the line's reason is `Damaged file <path> (steers held for the coding
+agent's next turn) is not valid JSON. Rerail removed it; the steers it held are lost`. The hook
 still records its event, gives the agent its own steers and holds the next ones in a new file, so the line is written
 once. The steers the damaged file held are lost, since Rerail keeps them nowhere else.
+
+Codex sends no `PostToolUse` for a shell call that is a patch Codex applies itself, so Rerail keeps that call in a
+file beside the session's held steers until the session's next hook sends its result. When that file is left
+unreadable the same way, the line's reason is `Damaged file <path> (Codex's shell patch calls waiting for their
+results) is not valid JSON. Rerail removed it; the calls it held are checked when the agent's turn ends`. The hook
+still records its event, so the line is written once; the next such call starts a new file. Rerail checks the calls the damaged file held when the agent's
+turn ends, as it checks any call whose result never comes, instead of at the session's next hook.
+
+Cursor's hooks keep two more files there: the session's open tool calls, so that a `postToolUseFailure` Cursor sends
+without its call's id ends the call it failed, and, on a Cursor cloud agent's VM, that the session's start was sent
+and the note it still owes the agent. A damaged calls file gives the reason `Damaged file <path> (this Cursor session's
+open tool calls) is not valid JSON. Rerail removed it; a failure Cursor reports without a call id gets an id of its
+own, and the call it failed ends with the agent's turn`. A damaged start file gives `Damaged file <path> (the record
+that this Cursor cloud agent's session start was sent) is not valid JSON. Rerail rewrote it; the start counts as sent,
+and any note still owed to the agent is not given`: it is written again as a start that owes nothing, so the start is
+never sent twice. Each line names
+the hook that put the file right and is written once: a hook that holds no session lock, as one that leaves its event
+for a daemon that is not reading, reads such a file and leaves it for the next hook that holds the lock.
+
+A file among these that parses but does not hold what Rerail writes there says `is valid JSON but not in the format
+Rerail writes` in place of `is not valid JSON`. Any of these files Rerail cannot remove or write again, as when another
+program holds it open on Windows, stays, and reading it does not fail the hook: its line says `Rerail could not remove
+it (<error>), so the next hook reports it again` (or `could not rewrite it`), and the next hook that holds the
+session's lock and reads the file names it again.
+
+A hook that throws a `SyntaxError`, as `JSON.parse` does on text that does not parse, gives the reason `SyntaxError:
+Rerail could not parse a text it read (the parser's message is omitted because it quotes that text)`: the parser's own
+message quotes the characters around the damage, which can be a prompt's or a file's.
 
 With `RERAIL_AUTOSTART=0` (or `false`) hooks and OMP and Pi sessions start no daemon, and a hook that finds none logs
 nothing, since that is what you asked for. A session that starts with no daemon running says so as it starts: Claude
@@ -1000,7 +1028,7 @@ operating system crash can take more than the last 5 s of history ([Rerail datab
 ### Containers: the dashboard does not open from the host
 
 The daemon listens on the container's loopback only, so a published port (`-p 4737:4737`) gets an empty reply. Set-up
-says `Couldn’t open your browser. Copy the link instead.`
+says `△ Couldn’t open your browser. Run rerail manage in a terminal to open it.`
 
 Use your editor's port forwarding (VS Code devcontainers forward loopback ports), which keeps the daemon on loopback.
 Otherwise, listen on every interface and publish the port on the host's loopback only:
@@ -1009,6 +1037,10 @@ Otherwise, listen on every interface and publish the port on the host's loopback
 rerail daemon stop && rerail daemon start --host 0.0.0.0 --allow-remote --insecure-http   # in the container
 docker run -p 127.0.0.1:4737:4737 …                                                       # on the host
 ```
+
+The URL set-up prints carries no access code, so it connects only a browser the daemon remembers, and no browser on
+the host is one yet. Once the port reaches the host, run `rerail manage` at a terminal in the container. No browser
+opens there, so it prints a link with a one-time code: open it in the host's browser within 5 minutes.
 
 <details>
 <summary>Security of this set-up</summary>

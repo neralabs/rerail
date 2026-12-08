@@ -108,6 +108,21 @@ and the commit subject. Reviewer runs the model under its tool guard and owns th
   wrongly. A pull request is relevant when it changes what core ships, a pack, a doc, a skill, `README.md`,
   `context7.json` or the release notes. After a Release pull request merges, the next one's first run starts from no
   stored edits, since the merged one's are on `main`, and writes the new section's lead.
+- **A promotion.** While `latest` is behind, the release candidates' sections between it and the new release hold
+  entries since the stable release, and release prep may edit them. Once a promotion moves `latest`, the next run drops
+  every stored edit to a section of `CHANGELOG.md` for the new stable version or an older one, without a model call,
+  since those notes are published; the status comment's notes list what it dropped. That includes a `promote=<version>`
+  lead edit not merged before that version's promotion. Pack changelogs keep their stored edits.
+- **A heading added twice.** A section holds each `### <type>` heading once. A stored edit that added a heading with its
+  bullet, when the section had none, would add a second once the rebuilt Release commit has its own: the run treats
+  that edit as no longer applying, and the model redoes it under the heading that is there. The notes checks refuse a
+  section of `CHANGELOG.md` or of a changed pack changelog that holds a heading twice, and so does CI's
+  `core-changelog-check.mjs` for `CHANGELOG.md`.
+- **Entries by release tag.** A pull request that a release's tag has already shipped, a release candidate's above
+  `latest` included, has its notes in that release's section as that release settled them. Release prep never adds an
+  entry for it to the new release's section, even when no release has one: a fix that shipped in the same release as
+  the change that brought its bug has none on purpose, since no release had the bug. The full pass checks that every
+  pull request in no release yet has an entry; `commits.md`, in the run's context, names the first release of each.
 - **Checks cut short.** When a run leaves a merged pull request not fully checked (its agent ran out of turns, or a
   check is missing), it still pushes and keeps its edits, but the status comment keeps the commit the last run
   checked through. The next run checks those pull requests again, less any that a stable release promoted since has
@@ -158,7 +173,8 @@ It opens with the hand-edit note, then the model's three sections, then what the
   that failed or did not run.
 - **Changes this run:** each file the release-prep commit changes, and why.
 - **Notes:** written by the export step, not by the model. The first says how far the last check of every entry is
-  behind; another, when a pull request was not fully checked, says that the next run checks it again.
+  behind; another, when a pull request was not fully checked, says that the next run checks it again; another, after
+  a promotion, names the published sections whose stored edits the run dropped.
 - **Push:** written by Reviewer's push job: the edits it refused under the task file's path rules, and, when the
   branch was rebuilt during the run, that the edits are not on it yet.
 
@@ -576,7 +592,8 @@ release.
 - a pull request writing an entry into `CHANGELOG.md`'s first section, under `## Unreleased` or the last release's
   dated heading;
 - the Release pull request until the dated section has its lead, which release prep writes. One pull request releases
-  core and packs, so this also holds back the packs' release.
+  core and packs, so this also holds back the packs' release;
+- any pull request whose `CHANGELOG.md` has a section holding one `### <type>` heading twice.
 
 The same job runs the merge guard on the Release pull request ([Release pull request](#release-pull-request)).
 

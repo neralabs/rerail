@@ -1,5 +1,5 @@
 import { inArray, sql, type SQL } from "drizzle-orm";
-import { blob, check, index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { blob, check, index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex, type SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { ADAPTER_CAPABILITIES, type RerailHost, type SteerStrategy } from "../adapter-contract.js";
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
 import {
@@ -625,6 +625,8 @@ export const auditViolations = sqliteTable(
     logged: integer("logged", { mode: "boolean" }).notNull(),
     repositoryId: text("repository_id"),
     attribution: text("attribution").$type<AuditAttribution>(),
+    /** The audit's `workspace_root`: the checkout a violation is in, part of what one violation is (decision 0793). */
+    workspaceRoot: text("workspace_root"),
   },
   table => [
     primaryKey({ columns: [table.auditId, table.ordinal] }),
@@ -639,9 +641,11 @@ export const auditViolations = sqliteTable(
     index("audit_violations_key_logged").on(table.sessionId, table.ruleId, table.violationKey, table.startedAt).where(sql`${table.logged} = 1`),
     // The same maxima for a repository's own audits, whose rows share the null session.
     index("audit_violations_repository_key").on(table.repositoryId, table.ruleId, table.violationKey, table.startedAt).where(sql`${table.sessionId} IS NULL`),
-    // The unattributed violations a rule's activity counts apart, which the rollup leaves out.
-    index("audit_violations_unattributed").on(table.repositoryId, table.ruleId, table.violationKey, table.startedAt)
-      .where(sql`${table.attribution} = 'unattributed'`),
+    // A violation's findings, whatever their owner: one index probe by its rule, checkout and key (decision 0793). It
+    // holds the owner and attribution too, so the history's total, its tests of which finding a violation is shown by,
+    // and a rule's unattributed violations, which the rollup leaves out, read the index alone.
+    index("audit_violations_place").on(table.ruleId, table.workspaceRoot, table.violationKey, table.startedAt, table.sessionId,
+      table.repositoryId, table.attribution),
   ],
 );
 
@@ -719,6 +723,7 @@ export const auditViolationsStaging = sqliteTable(
     logged: integer("logged", { mode: "boolean" }).notNull(),
     repositoryId: text("repository_id"),
     attribution: text("attribution").$type<AuditAttribution>(),
+    workspaceRoot: text("workspace_root"),
   },
   table => [primaryKey({ columns: [table.auditId, table.ordinal] })],
 );
@@ -811,6 +816,23 @@ export const schemaMigrations = sqliteTable("schema_migrations", {
   id: text("id").primaryKey(),
   appliedAt: integer("applied_at").notNull(),
 });
+
+/**
+ * Whether a row with an owning session (`session`) and repository (`repository`) is the repository's own, one no
+ * session owns (the audit of an unattributed or shared violation, and the history derived from it), and that
+ * repository is one of `repositoryIds`. The repository-scoped readers of the audit history (`scopedOwner` in `audit-store.ts`, and
+ * `violationsOfSteers` in `session-store.ts`) share it, so a repository's delivered and declined figures count its
+ * own rows exactly as its violations do. An empty list matches nothing.
+ */
+export function ownedByRepository(session: SQL | SQLiteColumn, repository: SQL | SQLiteColumn, repositoryIds: string | readonly string[]): SQL {
+  return sql`(${session} IS NULL AND ${inRepositories(repository, repositoryIds)})`;
+}
+
+/** Whether `repository` is one of `repositoryIds`; an empty list matches nothing. */
+export function inRepositories(repository: SQL | SQLiteColumn, repositoryIds: string | readonly string[]): SQL {
+  const ids = typeof repositoryIds === "string" ? [repositoryIds] : [...repositoryIds];
+  return ids.length === 0 ? sql`0` : sql`${repository} IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`;
+}
 
 /**
  * The ids of the sessions recorded under any of `repositoryIds` (a repository key, its aliases and the

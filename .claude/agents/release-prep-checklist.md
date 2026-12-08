@@ -14,9 +14,10 @@ never change the work tree, and never stage, commit or push.
 
 The prompt names the run's baseline file, your two answer files and your item's text, as `context/checklist.md`
 words it (or "Skills and slash commands" when that list has no such item yet).
-For Release notes and Scrub it also names your range: lines of the run's `shipping-prs.md`, one pull request merged
-since stable each, with its number, commit, title and the paths it ships (core paths, `pack <id>`, or "ships
-nothing"), or, for Scrub only, "tracked files". Read the baseline first: `stable` (npm's `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks
+For Release notes and Scrub it also names your range: lines of one of the run's context files, one pull request
+merged since stable each, with its number, commit, title and the paths it ships (core paths, `pack <id>`, or "ships
+nothing"), or, for Scrub only, "tracked files". Release notes ranges come from `unreleased-prs.md`, the pull requests
+no release has yet; Scrub ranges from `shipping-prs.md`, every one since stable. Read the baseline first: `stable` (npm's `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks
 through), the version released and the entries since stable. The work tree is the Release commit (`main` at
 `watermark`, with the version bump and the assembled notes) with the run's edits so far. `.changelog/` and
 `.changeset/` are empty: their entries are bullets in `CHANGELOG.md` and `packs/*/CHANGELOG.md` now. "Since stable"
@@ -27,10 +28,16 @@ means the commits `context/commits.md` lists; each squash merge's subject ends i
 Check only your item. Do what its text asks; for the items known today:
 
 - **Release notes.** Complete for your range: each pull request in it that ships something has an entry since
-  stable that says its change, or is covered by one; repository-internal maintenance needs none. Read each one's
+  stable that says its change, or is covered by one; repository-internal maintenance needs none. Your range holds
+  only pull requests no release has yet: one a release's tag has already shipped, a release candidate's above `stable`
+  included, has its notes in that release's section as that release settled them, and never gets an entry in the
+  first section, even with none anywhere (a fix that shipped with the change that brought its bug has none on
+  purpose). Before you write an entry, check in `context/commits.md` that the pull request's commit is "In no release
+  yet"; when it names a release, write no entry and report `ok`, naming that release. Read each one's
   diff (`context/diffs/<sha>.diff`, the paths it ships) and compare with the baseline's entries. Each entry's
   accuracy and the lead are other agents' work. A missing core entry you can write from the diff is a new bullet under
-  its `### <Type>` heading in `CHANGELOG.md`'s first section. A pack change whose pack has no new section on this
+  its `### <Type>` heading in `CHANGELOG.md`'s first section, under the heading the section has when it has one: a
+  section holds each heading once, and the notes check refuses a second. A pack change whose pack has no new section on this
   branch needs a changeset through a pull request to `main`: report it as `needs-you`.
 - **`context7.json`.** Every folder, excluded folder and excluded file it names exists (Glob). Every rule names only
   commands, flags, slash commands and behaviour that exist at `watermark` (`src/cli/`, `src/harness/rerail-commands.ts`,
@@ -89,7 +96,7 @@ What history, GitHub and npm's registry would tell you, the plan step wrote to t
 Throughout this file, `context/<file>` is that folder's file. It holds `commits.md` (each commit on `main` since stable,
 newest first, with the first release that has it, whether it merged since the last run, and its files),
 `diffs/<sha>.diff` (each one's message and diff against its first parent), `prs/<n>.json` (a pull request's title, body,
-files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json` (what npm's registry has for core and each pack)
+files and merge commit), `shipping-prs.md`, `unreleased-prs.md`, `checklist.md`, `npm.json` (what npm's registry has for core and each pack)
 and `release-changes.md`. The stable tree is the repository at `v<stable>`; with none, say the comparison could not be
 made.
 

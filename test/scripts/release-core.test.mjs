@@ -382,6 +382,19 @@ describe("release notes: the lead, the entries, and what a note may say", () => 
     it("passes a new entry with a type", () => {
       expect(check({}, { "added-new.md": "A new entry.\n" }).status).toBe(0);
     });
+
+    it("refuses a section that holds one change type's heading twice, as a stored edit reapplied on a rebuilt Release commit leaves it", () => {
+      const changelog = join(root, "CHANGELOG.md");
+      const before = readFileSync(changelog, "utf8");
+      try {
+        writeFileSync(changelog, "# Changelog\n\n## 0.1.1 (2026-10-28)\n\nA lead.\n\n### Changed\n\n- One.\n\n### Changed\n\n- Two.\n\n## 0.1.0 (2026-10-27)\n\nA lead.\n");
+        const result = check({}, {});
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain("the 0.1.1 (2026-10-28) section has `### Changed` 2 times (lines 7, 11)");
+      } finally {
+        writeFileSync(changelog, before);
+      }
+    });
   });
 
   // The ticket id is spelled in pieces: check-internal-refs.mjs refuses it written out in any tracked file.

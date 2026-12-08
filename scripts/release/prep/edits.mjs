@@ -6,10 +6,13 @@
 // lead the edit was made against: a lead written on main since (docs/release.md, "Release notes") makes it stale, so
 // the lead agent decides again rather than the stored lead replacing it. An older set's `{ lead }`, with no `was`, is
 // stale too. deriveEdits turns the agent's final tree into edits, applyEdits applies them to a fresh Release commit,
-// skipping and reporting each stale one, and runDigest names a set with the status that came with it in the status
-// comment. Pure: callers pass file readers.
+// skipping and reporting each stale one, publishedEdits drops the edits to sections a newly promoted stable release
+// published, and runDigest names a set with the status that came with it in the status comment. Pure: callers pass
+// file readers.
 import { createHash } from "node:crypto";
+import semver from "semver";
 import { changelogLead, firstChangelogSection } from "../core.mjs";
+import { repeatedHeadings } from "../release-notes.mjs";
 
 /** The file the lead edit sets the lead of. */
 const CHANGELOG = "CHANGELOG.md";
@@ -78,28 +81,115 @@ function changedOnly(files, read) {
   return files;
 }
 
+/** A changelog release prep edits: CHANGELOG.md or a pack's. */
+const CHANGELOG_PATH = /^(?:packs\/[^/]+\/)?CHANGELOG\.md$/u;
+
+/**
+ * Whether an edit that turns the changelog at `path` from `before` into `after` (null: none) leaves a section holding a
+ * `### ` heading more times than `before` did (repeatedHeadings): a stored edit that added a heading with its bullet,
+ * when the section had none, does so once the rebuilt Release commit has that heading of its own. Never for another
+ * file.
+ */
+export function addsRepeatedHeading(path, before, after) {
+  if (!CHANGELOG_PATH.test(path) || after === null) return false;
+  const key = ({ section, heading }) => `${section}\n${heading}`;
+  const held = new Map(repeatedHeadings(before ?? "").map((repeat) => [key(repeat), repeat.lines.length]));
+  return repeatedHeadings(after).some((repeat) => repeat.lines.length > (held.get(key(repeat)) ?? 1));
+}
+
 /**
  * Applies `edits` in order, each to the content the edits before it left, to the files `read(path)` returns (null for
  * none). An edit that does not apply is stale: an `old` occurring other than exactly once, a `create` of a file that
  * exists, an edit or `delete` of one that does not, a lead with no CHANGELOG.md section or whose section's lead is not
- * its `was` (none counting as no match), or an edit of no known shape.
+ * its `was` (none counting as no match), an edit of no known shape, or one `rejects(path, before, after)` refuses (the
+ * plan step's: addsRepeatedHeading), its file's content before and after it.
  * Returns `files`, each file whose content ends other than `read` gives (null: deleted), and the `applied` and `stale`
  * edits.
  */
-export function applyEdits(read, edits) {
+export function applyEdits(read, edits, rejects = () => false) {
   const files = new Map();
   const [applied, stale] = [[], []];
   const current = (path) => (files.has(path) ? files.get(path) : read(path));
   for (const edit of edits) {
     const path = editPath(edit);
     const content = path === undefined ? STALE : applyEdit(current(path), edit);
-    if (content === STALE) stale.push(edit);
+    if (content === STALE || rejects(path, current(path), content)) stale.push(edit);
     else {
       files.set(path, content);
       applied.push(edit);
     }
   }
   return { files: changedOnly(files, read), applied, stale };
+}
+
+/** Each `## ` heading of a changelog's `text`: its `index` in `text` and the `version` it names (its first word). */
+const sectionHeadings = (text) => [...text.matchAll(/^## (\S*)/gmu)].map((match) => ({ index: match.index, version: match[1] }));
+
+/** The version of the section of `headings` (sectionHeadings) that holds the character at `index`, or null above the first. */
+const sectionAt = (headings, index) => headings.findLast((heading) => heading.index <= index)?.version ?? null;
+
+/**
+ * How many characters of `a` its whole lines in common with `b` take up, first at the start (`start`) and then at the
+ * end without overlapping them (`end`). Whole lines, not characters: an added `### ` block shares the `##` of the `## `
+ * heading it is anchored on, and a character count would place it inside that heading's section.
+ */
+function commonEnds(a, b) {
+  const [x, y] = [linesOf(a), linesOf(b)];
+  const head = commonLength(x, y);
+  const tail = commonLength(x.slice(head).reverse(), y.slice(head).reverse());
+  const length = (lines) => lines.reduce((sum, line) => sum + line.length, 0);
+  return { start: length(x.slice(0, head)), end: length(x.slice(x.length - tail)) };
+}
+
+/**
+ * The versions of the sections of `text` that the replacement `edit` changes where its `old` sits at `at`: those that
+ * hold a character it replaces, or, for a pure insertion, the one that holds the character it follows (text inserted
+ * right above a `## ` heading ends the section before it).
+ */
+function sectionsChanged(text, edit, at) {
+  const headings = sectionHeadings(text);
+  const { start, end } = commonEnds(edit.old, edit.new);
+  const [from, to] = [at + start, at + edit.old.length - end];
+  if (from >= to) return [sectionAt(headings, from - 1)];
+  return [...new Set([sectionAt(headings, from), ...headings.filter(({ index }) => index > from && index < to).map(({ version }) => version)])];
+}
+
+/** Whether a section named `version` (sectionHeadings) is the `stable` release's or an older one's: `Unreleased` and the like are not. */
+const publishedBy = (version, stable) => version !== null && semver.valid(version) !== null && semver.lte(version, stable);
+
+/** Each index `part` occurs at in `text`, overlapping occurrences included. */
+function occurrences(text, part) {
+  const found = [];
+  for (let at = text.indexOf(part); at !== -1; at = text.indexOf(part, at + 1)) found.push(at);
+  return found;
+}
+
+/**
+ * The previous run's `edits` once the stable release moved to `stable`, split into those the plan step applies (`kept`,
+ * in order) and those it drops (`dropped`: `{ edit, versions }` each, the published sections it changes): an edit of
+ * CHANGELOG.md that, wherever its `old` occurs in the text the kept edits before it leave of `read("CHANGELOG.md")`,
+ * changes a section of `stable` or an older release (sectionsChanged). Those notes are the stable release's now: an
+ * edit made while they were still release candidates above the old stable no longer belongs in the Release pull
+ * request. Every other edit is kept: one whose `old` occurs nowhere goes stale as before, a `{ lead }` sets the first
+ * section's, and an edit of any other file changes no release's notes.
+ */
+export function publishedEdits(read, edits, stable) {
+  let text = read(CHANGELOG);
+  const [kept, dropped] = [[], []];
+  for (const edit of edits) {
+    const at = editPath(edit) === CHANGELOG && text !== null && isReplacement(edit) ? occurrences(text, edit.old) : [];
+    const changed = at.map((index) => sectionsChanged(text, edit, index).filter((version) => publishedBy(version, stable)));
+    if (at.length > 0 && changed.every((versions) => versions.length > 0)) {
+      dropped.push({ edit, versions: [...new Set(changed.flat())] });
+      continue;
+    }
+    kept.push(edit);
+    if (editPath(edit) === CHANGELOG) {
+      const content = applyEdit(text, edit);
+      if (content !== STALE) text = content;
+    }
+  }
+  return { kept, dropped };
 }
 
 /**
