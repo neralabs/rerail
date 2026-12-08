@@ -1,7 +1,7 @@
 // scripts/check/ci/dependency-audit.mjs: a pull request's audit fails on the findings its base does not have, and an
 // audit that did not run is never read as no findings.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -93,7 +93,7 @@ syncBuiltinESMExports();
 `;
 
 const auditTool = `
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 const [tool, ...args] = process.argv.slice(2);
 if (!args.includes("audit")) {
   process.stderr.write("Expected the audit subcommand\\n");
@@ -107,6 +107,9 @@ function lockfile(args) {
   return args.find(arg => arg.startsWith(prefix))?.slice(prefix.length) ?? "Cargo.lock";
 }
 
+if (tool === "cargo-audit") {
+  appendFileSync(new URL("cargo-fetch.log", import.meta.url), args.includes("--no-fetch") ? "no-fetch\\n" : "fetch\\n");
+}
 const found = tool === "cargo-audit" && readFileSync(lockfile(args), "utf8").includes('name = "reported-crate"');
 const report = tool === "npm" ? "npm-clean.json" : found ? "cargo-reported.json" : "cargo-clean.json";
 process.stdout.write(args.includes("--json") ? readFileSync(new URL(report, import.meta.url), "utf8") : "Audit summary\\n");
@@ -144,10 +147,20 @@ function auditCheckout(run) {
         git("commit", "-qm", "audit inputs");
         return git("rev-parse", "HEAD");
       },
-      // Let the CLI and its helpers resolve their own paths inside this checkout.
-      audit: (...refs) => spawnSync(process.execPath, [
-        "--preserve-symlinks", "--preserve-symlinks-main", "--import", "./audit-tool-preload.mjs", script, ...refs,
-      ], { cwd, encoding: "utf8" }),
+      remove: (file) => {
+        git("rm", "--", file);
+        inputs.delete(file);
+      },
+      audit: (...refs) => {
+        const fetchLog = join(cwd, "cargo-fetch.log");
+        writeFileSync(fetchLog, "");
+        // Let the CLI and its helpers resolve their own paths inside this checkout.
+        const result = spawnSync(process.execPath, [
+          "--preserve-symlinks", "--preserve-symlinks-main", "--import", "./audit-tool-preload.mjs", script, ...refs,
+        ], { cwd, encoding: "utf8" });
+        const cargoFetches = readFileSync(fetchLog, "utf8").split("\n").filter(Boolean);
+        return { ...result, cargoFetches };
+      },
     });
   } finally {
     removeFolderSync(cwd);
@@ -187,7 +200,9 @@ describe("the dependency audit CLI", () => {
       commit();
       reported("untracked/Cargo.lock");
 
-      expectAudit(audit(), 1, ["error", lockfile]);
+      const result = audit();
+      expectAudit(result, 1, ["error", lockfile]);
+      expect(result.cargoFetches).toEqual(["fetch", "no-fetch"]);
     });
   });
 
@@ -213,7 +228,21 @@ describe("the dependency audit CLI", () => {
       write("README.md", "An unrelated edit\n");
       commit();
 
-      expectAudit(audit(base), 0, ["warning", "tools/local/Cargo.lock"]);
+      const result = audit(base);
+      expectAudit(result, 0, ["warning", "tools/local/Cargo.lock"]);
+      expect(result.cargoFetches).toEqual(["fetch", "no-fetch", "no-fetch", "no-fetch"]);
+    });
+  });
+
+  it("fetches the advisory database at the base when HEAD has no Cargo lockfiles", () => {
+    auditCheckout(({ remove, commit, audit }) => {
+      const base = commit();
+      remove("Cargo.lock");
+      commit();
+
+      const result = audit(base);
+      expectAudit(result, 0);
+      expect(result.cargoFetches).toEqual(["fetch"]);
     });
   });
 
