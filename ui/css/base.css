@@ -206,7 +206,7 @@ button.repopill:hover,.repopill[aria-expanded="true"]{background:var(--subtle);c
 details.sn-fold{margin:0;border:0;border-radius:0}
 details.sn-fold > summary .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 details.sn-fold > summary .n{flex:none;font-size:11.5px;line-height:20px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;white-space:nowrap}
-details.sn-fold > summary{gap:9px;padding:6px 10px;border-radius:var(--radius-lg);font-size:13.5px;font-weight:400;line-height:20px;color:var(--foreground);user-select:none}
+details.sn-fold > summary{gap:6px;padding:6px 10px;border-radius:var(--radius-lg);font-size:13.5px;font-weight:400;line-height:20px;color:var(--foreground);user-select:none}
 details.sn-fold > summary:hover{background:var(--subtle)}
 details.sn-fold > summary::before{flex:none;margin:0 7px}
 /* A long pack name wraps to a second line; its icon and on-count stay on the first. */
