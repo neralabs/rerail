@@ -234,7 +234,7 @@ describe("the dependency audit CLI", () => {
     });
   });
 
-  it("fetches the advisory database at the base when HEAD has no Cargo lockfiles", () => {
+  it("fetches the RustSec database at the base when HEAD has no Cargo lockfiles", () => {
     auditCheckout(({ remove, commit, audit }) => {
       const base = commit();
       remove("Cargo.lock");
