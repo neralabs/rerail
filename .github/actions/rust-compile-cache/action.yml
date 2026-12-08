@@ -8,7 +8,8 @@ description: >-
   compiles cold; it never fails for want of it. The Actions cache is not used. cc-rs wraps its C and C++ compiler
   in RUSTC_WRAPPER when that is sccache, so CC and CXX stay as they are. Use it after the Rust toolchain's set-up and
   before the first cargo or napi command; the job needs `actions: read` to find main's store. Its post-job step prints
-  the hit statistics.
+  the hit statistics. On Windows it sets LINK to `-Brepro`, so a proc macro links to the same bytes in every build and
+  the crates using it hit.
 
   Upstream sccache caches what rustc does not link: libraries (rlib, staticlib) and C objects. A crate rustc links
   (the engine's cdylib with its thin LTO, proc macros, build scripts, test harnesses, binaries) compiles every time,
@@ -56,6 +57,17 @@ runs:
 
     # The server would stop after 10 idle minutes and lose the job's statistics (a long link or test run is idle for
     # sccache), so it never stops.
+    #
+    # On Windows, link.exe writes the time of the link into every DLL it makes unless it is given `/Brepro`, which it
+    # reads from LINK before its command line. sccache keys a crate on the bytes of every `--extern` it is given, a
+    # proc macro's DLL among them, and a proc macro is linked anew in every build: every crate that uses one directly
+    # (each crate with napi-derive) missed in every Windows build. In release-cache.yml's run 47994137238, Windows x64
+    # (job 147233236566, 19 minutes) spent 45 to 85 s on each of rerail-rr, rerail-transducer and rerail-logic before
+    # the next crate started, where Linux x64 (job 147233236218, 4 minutes) started all of them within 2 s; the lean
+    # parsers, which use no proc macro, went by within a second on both. Its Windows store grew from 500 MB to 691 MB,
+    # its Linux one by 38 MB. It is spelled `-Brepro`, which link.exe takes as it takes `/Brepro`: Git Bash, which runs
+    # cargo in ci.yml's Windows jobs, rewrites an environment value starting with `/` into a Windows path, and link.exe
+    # then read `C:\Program Files\Git\Brepro` and failed (LNK1181, job 147572366264).
     - id: env
       name: Route compiles through sccache
       shell: bash
@@ -71,6 +83,7 @@ runs:
           echo "SCCACHE_CACHE_SIZE=$SIZE"
           echo "SCCACHE_IDLE_TIMEOUT=0"
           echo "CARGO_INCREMENTAL=0"
+          if [ "$RUNNER_OS" = Windows ]; then echo "LINK=-Brepro"; fi
         } >> "$GITHUB_ENV"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
         echo "artifact=rust-compile-cache-$RUNNER_OS-$RUNNER_ARCH-$NAME" >> "$GITHUB_OUTPUT"
@@ -105,3 +118,15 @@ runs:
         fi
         rm -f "$RUNNER_TEMP/sccache.zip"
         touch "$DIR.since"
+
+    # The server starts here, after the restore and outside every build. On Windows, a server a compile under
+    # `node scripts/build/release-engine.mjs` started was in the job object napi's Node.js puts cargo in, which ends
+    # every process in it when napi exits: the server was gone before any later step read its statistics
+    # (`Compile requests 0`, after a new server's 2 s start, in job 147233236566's save step and in package.yml's job
+    # 147531614915), and the objects it had not finished writing were lost. ci.yml's Windows tests, whose cargo no
+    # Node.js starts, kept theirs (90.87 % hits, job 145365184961). The server started here serves every later step; one
+    # that does not start leaves the first compile to start its own, as before.
+    - name: Start the sccache server
+      shell: bash
+      run: |
+        sccache --start-server || echo "::warning::rust-compile-cache: the sccache server did not start here; the first compile starts one."

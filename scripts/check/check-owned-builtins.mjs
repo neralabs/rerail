@@ -26,6 +26,15 @@
 //                   (a spread, a variable), anywhere in src/; any other rm is free. That rm repeats the retries at every
 //                   level of the folder, each try at a folder removing its contents with a full set again: a file
 //                   Windows held one folder down kept a removal trying for minutes rather than 5.5 s.
+//   held-files      A `JSON.parse` of a file's text in the code a hook runs (src/hosts/, src/harness/), the text read
+//                   by node:fs's readFile or readFileSync, a FileHandle's readFile or readLedgerFile, and followed
+//                   through variables, `??`, `||`, `+`, templates, trims and slices, and the parameters of the file's
+//                   own functions. Every file a host's hooks keep for a session between its events (`<host>-pending/`)
+//                   is read by src/harness/pending/held-file.ts, which names a damaged one once, never by its text,
+//                   and puts it right. Each reader that decoded such a file itself picked its own way: one threw and
+//                   stopped every later hook of a Codex session, others read damage as nothing and named nothing. The
+//                   lines of a file read one by one (split) are records of another kind, and are not followed. EXEMPT
+//                   names the functions left to decode a file of their own, each with the reason.
 //   session-records writeLedgerFile and openLedgerFile of src/engine/storage/ledger-paths.ts, anywhere in src/: the
 //                   writes into a session's records, which follow no symbolic link below `.rerail`. Each file there
 //                   (the ledger, the watermarks, the held steers and each file hooks keep beside them) is written
@@ -67,6 +76,7 @@ export const KEYED = [
 ];
 
 const inSrc = path => path.startsWith("src/");
+const inHookCode = path => path.startsWith("src/hosts/") || path.startsWith("src/harness/");
 
 /** The module of src/ that reads and writes session record files, by its repository path. */
 const LEDGER_PATHS = "src/engine/storage/ledger-paths.ts";
@@ -126,6 +136,19 @@ export const RULES = [
     names: ["writeLedgerFile", "openLedgerFile"],
     covers: inSrc,
     message: "writes a session record file itself; write it through its store in src/runtime/session-records.ts, whose disk form rerail scrub writes back from the same list of stores, adding the store there if it is new",
+  },
+  {
+    id: "held-files",
+    owner: "src/harness/pending/held-file.ts",
+    modules: [...FS, LEDGER_PATHS],
+    names: ["readFile", "readFileSync", "readLedgerFile"],
+    decodes: true,
+    covers: inHookCode,
+    exempt: new Map([
+      ["src/harness/hook-failures.ts#rerailVersion", "reads Rerail's own package.json for the version a failure names, a file no hook writes"],
+      ["src/harness/hook-adapter.ts#foundLock", "reads the holder a session's lock file names, in <host>-locks/: a file a hook makes empty and fills, so text that does not parse is a holder not yet written, not damage"],
+    ]),
+    message: "parses a file's text itself; a file a hook keeps for its session (`<host>-pending/`) is read with readHeldFile or readHeldList from src/harness/pending/held-file.ts, which names a damaged one once, never by its text, and puts it right",
   },
 ].map(rule => ({ ...rule, names: rule.names?.map(name => name.split(".")) }));
 
@@ -271,6 +294,163 @@ const WRAPPERS = new Set([
   ts.SyntaxKind.TypeAssertionExpression,
 ]);
 
+/** The nodes that hold their own names: a function's parameters and the variables and functions of its body. */
+const SCOPES = new Set([
+  ts.SyntaxKind.SourceFile,
+  ts.SyntaxKind.FunctionDeclaration,
+  ts.SyntaxKind.FunctionExpression,
+  ts.SyntaxKind.ArrowFunction,
+  ts.SyntaxKind.MethodDeclaration,
+  ts.SyntaxKind.Constructor,
+  ts.SyntaxKind.GetAccessor,
+  ts.SyntaxKind.SetAccessor,
+]);
+
+/** The operators whose value holds an operand's text: `a ?? b`, `a || b`, `a + b`. */
+const TEXT_JOINS = new Set([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.PlusToken]);
+
+/** The string methods whose value holds the text they are called on. */
+const TEXT_METHODS = new Set(["trim", "trimStart", "trimEnd", "slice", "substring", "replace", "replaceAll", "toString"]);
+
+const isJsonParse = call => ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "parse"
+  && ts.isIdentifier(call.expression.expression) && call.expression.expression.text === "JSON";
+
+/** Adds each name a binding pattern binds to `names`. */
+function addBound(name, names) {
+  if (ts.isIdentifier(name)) names.add(name.text);
+  else for (const element of name.elements) if (!ts.isOmittedExpression(element)) addBound(element.name, names);
+}
+
+/** The names `scope` declares itself: its parameters, and the variables and functions of its body outside inner functions. */
+function declaredNames(scope) {
+  const names = new Set();
+  for (const parameter of scope.parameters ?? []) addBound(parameter.name, names);
+  const visit = (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name !== undefined) names.add(node.name.text);
+    if (ts.isVariableDeclaration(node)) addBound(node.name, names);
+    if (!SCOPES.has(node.kind)) ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(scope, visit);
+  return names;
+}
+
+/** A variable whose value is a function written there: `const f = () => ...`, `const f = function () {...}`. */
+const isFunctionVariable = node => ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined
+  && SCOPES.has(node.initializer.kind);
+
+/** The name `node` gives the function it declares: a function's or method's own, or the variable's it is the value of. */
+function ownName(node) {
+  if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.name !== undefined) return node.name.getText();
+  return isFunctionVariable(node) ? node.name.text : undefined;
+}
+
+/** The name of the function `node` is in, for an EXEMPT key; "" at a file's top level. */
+function functionName(node) {
+  for (let at = node.parent; at !== undefined; at = at.parent) {
+    const name = ownName(at);
+    if (name !== undefined) return name;
+  }
+  return "";
+}
+
+/** How {@link FileTexts#isFileText} reads a node of each kind but the wrappers, which it reads through. */
+const TEXT_OF = new Map([
+  [ts.SyntaxKind.Identifier, (texts, node) => texts.keys.has(texts.keyOf(node))],
+  [ts.SyntaxKind.CallExpression, (texts, node) => texts.isRead(node) || texts.isTextMethod(node)],
+  [ts.SyntaxKind.BinaryExpression, (texts, node) => TEXT_JOINS.has(node.operatorToken.kind) && texts.eitherIsFileText(node.left, node.right)],
+  [ts.SyntaxKind.ConditionalExpression, (texts, node) => texts.eitherIsFileText(node.whenTrue, node.whenFalse)],
+  [ts.SyntaxKind.TemplateExpression, (texts, node) => node.templateSpans.some(span => texts.isFileText(span.expression))],
+]);
+
+/**
+ * Which values of one file hold the text a file read returned, for the rules that refuse decoding it (`decodes`): a
+ * name is tracked in the function that declares it, so two functions' `text` are two names.
+ */
+class FileTexts {
+  constructor(walk, rules) {
+    this.walk = walk;
+    this.rules = rules;
+    /** @type {Map<ts.Node, Set<string>>} */
+    this.scopes = new Map();
+    /** @type {Set<string>} each tracked name as `<scope position>:<name>` */
+    this.keys = new Set();
+    /** @type {Map<string, ts.SignatureDeclaration>} the file's functions by name, whose parameters an argument reaches */
+    this.functions = new Map();
+  }
+
+  /** Finds every name holding a file's text, repeating until it finds no more: a use can come above its binding. */
+  bind() {
+    eachNode(this.walk.source, node => this.noteFunction(node));
+    for (let size = -1; size !== this.keys.size;) {
+      size = this.keys.size;
+      eachNode(this.walk.source, node => this.bindNode(node));
+    }
+  }
+
+  noteFunction(node) {
+    if (ts.isFunctionDeclaration(node) && node.name !== undefined) this.functions.set(node.name.text, node);
+    if (isFunctionVariable(node)) this.functions.set(node.name.text, node.initializer);
+  }
+
+  /** A variable given a file's text, an assignment of one, or a call of the file's own function handing one on. */
+  bindNode(node) {
+    if (ts.isVariableDeclaration(node)) this.bindValue(node.name, node.initializer);
+    else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) this.bindValue(node.left, node.right);
+    else if (ts.isCallExpression(node)) this.bindArguments(node);
+  }
+
+  /** `name` holding `value`; an argument past a function's last parameter has no name. */
+  bindValue(name, value) {
+    if (name === undefined || value === undefined) return;
+    if (ts.isIdentifier(name) && this.isFileText(value)) this.keys.add(this.keyOf(name));
+  }
+
+  /** Binds each argument to its parameter. A rest parameter holds a list of arguments, and no list is followed, `[text]` included. */
+  bindArguments(call) {
+    const target = ts.isIdentifier(call.expression) ? this.functions.get(call.expression.text) : undefined;
+    if (target === undefined) return;
+    call.arguments.forEach((argument, index) => {
+      const parameter = target.parameters[index];
+      if (parameter?.dotDotDotToken === undefined) this.bindValue(parameter?.name, argument);
+    });
+  }
+
+  /** A name as tracked: the position of the function (or file) that declares it, and the name. */
+  keyOf(name) {
+    for (let at = name.parent; at !== undefined; at = at.parent) {
+      if (SCOPES.has(at.kind) && this.namesOf(at).has(name.text)) return `${at.pos}:${name.text}`;
+    }
+    return `:${name.text}`;
+  }
+
+  namesOf(scope) {
+    if (!this.scopes.has(scope)) this.scopes.set(scope, declaredNames(scope));
+    return this.scopes.get(scope);
+  }
+
+  /** Whether `node` evaluates to text a file read returned, or text that holds it. */
+  isFileText(node) {
+    if (WRAPPERS.has(node.kind)) return this.isFileText(node.expression);
+    return TEXT_OF.get(node.kind)?.(this, node) ?? false;
+  }
+
+  eitherIsFileText(one, other) {
+    return this.isFileText(one) || this.isFileText(other);
+  }
+
+  /** A call that reads a file whole: a FileHandle's readFile, or a read name of a rule's module. */
+  isRead(call) {
+    if (ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "readFile") return true;
+    const reach = this.walk.resolve(call.expression);
+    return reach !== undefined && this.rules.some(rule => reaches(rule, reach));
+  }
+
+  isTextMethod(call) {
+    const callee = call.expression;
+    return ts.isPropertyAccessExpression(callee) && TEXT_METHODS.has(callee.name.text) && this.isFileText(callee.expression);
+  }
+}
+
 /** The checks {@link Walk#check} runs at a node of each kind, by method name, in this order. */
 const CHECKS = new Map([
   [ts.SyntaxKind.ImportDeclaration, ["checkBindings", "checkLoad"]],
@@ -284,7 +464,7 @@ const CHECKS = new Map([
   [ts.SyntaxKind.ExportSpecifier, ["checkLocalExport"]],
   [ts.SyntaxKind.ExportAssignment, ["checkExportAssignment"]],
   [ts.SyntaxKind.VariableStatement, ["checkExportedVariables"]],
-  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkOptions"]],
+  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkOptions", "checkDecode"]],
 ]);
 
 /** A file's walk: what each local name reaches inside a watched module, and every finding. */
@@ -292,8 +472,11 @@ class Walk {
   constructor(source, rules) {
     this.source = source;
     /** The rules on reaching a module or a name; {@link optionRules} are on the options a call of a name passes. */
-    this.rules = rules.filter(rule => rule.options === undefined);
+    this.rules = rules.filter(rule => rule.options === undefined && rule.decodes === undefined);
     this.optionRules = rules.filter(rule => rule.options !== undefined);
+    /** The rules on decoding a file's text ({@link FileTexts}). */
+    this.decodeRules = rules.filter(rule => rule.decodes === true);
+    this.texts = new FileTexts(this, this.decodeRules);
     this.modules = new Set(rules.flatMap(rule => rule.modules));
     /** @type {Map<string, { module: string, path: string[] }>} */
     this.bindings = new Map();
@@ -366,6 +549,7 @@ class Walk {
       size = this.bindings.size;
       eachNode(this.source, node => this.bindDeclaration(node, ignore));
     }
+    if (this.decodeRules.length > 0) this.texts.bind();
   }
 
   /** Binds what an import, `import = require` or variable declaration names, calling `seen` with each binding. */
@@ -472,6 +656,19 @@ class Walk {
     for (const rule of this.optionRules) {
       if (reaches(rule, reach) && optionsSet(call.arguments[1], rule.options)) this.report(call, rule);
     }
+  }
+
+  /** A `JSON.parse` of a file's text, outside the functions a decoding rule exempts. */
+  checkDecode(call) {
+    if (!this.parsesFileText(call)) return;
+    const at = `${this.source.fileName}#${functionName(call)}`;
+    for (const rule of this.decodeRules) if (rule.exempt?.has(at) !== true) this.report(call, rule);
+  }
+
+  /** Whether `call` is a `JSON.parse` of a file's text, in a file a rule on decoding covers. */
+  parsesFileText(call) {
+    const [text] = call.arguments;
+    return this.decodeRules.length > 0 && isJsonParse(call) && text !== undefined && this.texts.isFileText(text);
   }
 
   /** A call that names its program without a folder, reported as program-path under each rule with `programPath`. */
