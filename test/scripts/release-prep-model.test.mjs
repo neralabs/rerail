@@ -13,9 +13,10 @@ import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits } from "../../scripts/release/prep/edits.mjs";
 import { entriesComplete, exportFolders, exportInputs, listedEntries, modelFileText, overlapBullets, prsComplete, readExportPlan, staleLines, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
-import { capped, changelogBullets, commitList, copyGroups, entriesTotal, entryHistory, entryList, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
+import { capped, changelogBullets, commitList, copyGroups, entriesTotal, entryHistory, entryList, firstParentCommits, noteKey, overlapContext, prContext, shippingLines, unreleasedLines } from "../../scripts/release/prep/context.mjs";
 import { readChangelogEntries, releaseChangelog } from "../../scripts/release/core.mjs";
 import { releasedPackChangelog } from "../../scripts/release/pack-changelog.mjs";
+import { repeatedHeadings } from "../../scripts/release/release-notes.mjs";
 import { changesetNotes, readChangesets } from "../../scripts/release/packs.mjs";
 import { copiesRefusals, LEAD_WORDS, leadWords, notesCheck, notesRefusals, publishedChanged } from "../../scripts/release/prep/notes-check.mjs";
 
@@ -37,6 +38,19 @@ describe("shippingLines", () => {
     const files = [...Array.from({ length: 7 }, (_, index) => `src/f${index}.ts`), "packs/php/a.json", "packs/php/b.json"];
     const [line] = shippingLines([{ sha: "eeeeeeeeee", subject: "Big (#9)", files }]);
     expect(line).toBe("- #9 eeeeeeeeee Big: src/f0.ts, src/f1.ts, src/f2.ts, src/f3.ts, src/f4.ts, 2 more core paths, pack php");
+  });
+});
+
+describe("unreleasedLines", () => {
+  it("lists only the pull requests no release tag has yet: a fix that shipped in a release candidate with the change that brought its bug is not owed an entry in the next release", () => {
+    const commits = [
+      { sha: "aaaaaaaaaa", subject: "Rules: a new flag (#1418)", files: ["src/cli/a.ts"], tag: "" },
+      { sha: "db3c8b57ae", subject: "Sessions: a held ask whose client is gone leaves nothing behind in the daemon (#1276)", files: ["src/daemon/daemon.ts"], tag: "v0.2.3" },
+      { sha: "018144abe3", subject: "Sessions: an idle OMP or Pi session asks the daemon nothing until it has a steer (#1235)", files: ["src/daemon/daemon.ts"], tag: "v0.2.3" },
+    ];
+    expect(unreleasedLines(commits)).toEqual(["- #1418 aaaaaaaaaa Rules: a new flag: src/cli/a.ts"]);
+    expect(shippingLines(commits)).toHaveLength(3);
+    expect(unreleasedLines(commits.slice(1))).toEqual([]);
   });
 });
 
@@ -412,6 +426,27 @@ describe("notesCheck", () => {
     expect(notesCheck({ diff: "", changelog: lead, changed: [], context7 })).toMatchObject({ ok: true, refusals: [] });
     expect(notesCheck({ diff: "", changelog: lead, changed: ["context7.json"], context7: null }).refusals).toEqual(["context7.json: is not a JSON object"]);
     expect(notesCheck({ diff: "", changelog: lead, changed: ["context7.json"], context7: JSON.stringify({ description: "Rerail checks code.", rules: ["Fine."] }) })).toMatchObject({ ok: true });
+  });
+  it("refuses a section of CHANGELOG.md or of a changed pack changelog that holds one heading twice, wherever the run made it", () => {
+    // 0.2.5's second `### Changed`: a stored edit added the heading with its bullet when the section had none, and the
+    // rebuilt Release commit gained one since. The diff adds no bullet the run wrote that a release note may not say.
+    const twice = "# Changelog\n\n## 0.2.5 (2026-12-08)\n\n0.2.5 fixes things.\n\n### Changed\n\n- A.\n\n### Changed\n\n- B.\n\n## 0.2.4 (2026-12-04)\n\n### Changed\n\n- C.\n";
+    expect(notesCheck({ diff: "", changelog: twice, changed: ["CHANGELOG.md"] })).toMatchObject({
+      ok: false,
+      refusals: ["CHANGELOG.md: the 0.2.5 (2026-12-08) section has `### Changed` 2 times (lines 7, 11): keep one, with every bullet of that type under it"],
+    });
+    const pack = { path: "packs/php/CHANGELOG.md", text: "# @neralabs/php\n\n## 0.3.0\n\n### Fixed\n\n- a\n\n### Fixed\n\n- b\n" };
+    expect(notesCheck({ diff: "", changelog: changelog("0.2.3 fixes things."), changed: [pack.path], packChangelogs: [pack] }).refusals).toEqual([
+      "packs/php/CHANGELOG.md: the 0.3.0 section has `### Fixed` 2 times (lines 5, 9): keep one, with every bullet of that type under it",
+    ]);
+  });
+});
+
+describe("repeatedHeadings", () => {
+  it("names each `### ` heading a `## ` section holds more than once, with the line of each copy; the same heading in two sections is no repeat", () => {
+    const text = "# Changelog\n\n### Intro\n\n### Intro\n\n## 0.2.5 (2026-12-08)\n\n### Fixed\n\n- a\n\n### Changed\n\n### Fixed\n\n### Fixed \n\n## 0.2.4 (2026-12-04)\n\n### Changed\n";
+    expect(repeatedHeadings(text)).toEqual([{ section: "0.2.5 (2026-12-08)", heading: "### Fixed", lines: [9, 15, 17] }]);
+    expect(repeatedHeadings("# Changelog\n\n## 0.1.0\n\n### Added\n\n### Fixed\n")).toEqual([]);
   });
 });
 
@@ -913,6 +948,13 @@ describe("release-prep subagents", () => {
     for (const name of ["release-prep-pr.md", "release-prep-entry.md", "release-prep-checklist.md"]) {
       expect(readFileSync(join(agents, name), "utf8"), name).not.toContain("`TICKET` pattern");
     }
+  });
+
+  it("reports a lead the run kept as an earlier run's, not as written again, with no word count", () => {
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
+    expect(skill).toContain("lead finding is `ok` and the previous `CHANGELOG.md` line says what a run did to the lead");
+    expect(skill).toContain("\"`<version>`'s lead is the one an earlier run wrote, unchanged since:");
+    expect(skill).toContain("Never copy an `ok` lead finding's evidence into it");
   });
 
   it("starts the lead on every run, with no lead-impact check in another agent to trigger it", () => {

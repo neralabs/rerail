@@ -26,7 +26,9 @@ ripgrep regular expression, with no look-ahead or look-behind.
    `<folder>/plan.json` does not exist, write nothing and stop with: "No plan. For a local run, see 'Run
    release prep locally' in docs/release.md."
 2. Read `plan.json`: `kind`, `since`, `watermark`, `release`, `prs`, `stable`, `stale`, `refusedPrevious` (the
-   previous run's edits the plan step dropped, each with its path and reason), and `paths`: `workspace` (the work
+   previous run's edits the plan step dropped, each with its path and reason), `droppedPublished` (the previous run's
+   edits to sections of `CHANGELOG.md` the stable release, newly promoted, or an older one published, which the plan
+   step dropped, each with those sections' versions), and `paths`: `workspace` (the work
    tree, where you are), `out` (the run's folder), `stable` (the repository at the stable release's tag; empty when the
    plan step made none) and `trusted` (where the three scripts run from).
    Unless `kind` is `incremental`, `entries` or `full`, write nothing and stop, naming the kind: a `reproduce`,
@@ -62,6 +64,10 @@ The context the plan step wrote, in `<out>/context/`:
   opening words. A bullet the Release commit wrote into several changelogs (one changeset for several packs) is one
   entry, `also in` its other copies; `overlap/<n>.md` lists it once the same way.
 - `shipping-prs.md`: each pull request merged since the stable release and what it ships.
+- `unreleased-prs.md`: the lines of `shipping-prs.md` whose pull requests no release has yet (`commits.md` says "In no
+  release yet"), the ones whose entries belong in the release being prepared; "None." when there are none. A pull
+  request a release's tag has shipped, a release candidate's above `stable` included, has its notes in that release's
+  section as that release settled them.
 - `checklist.md`: the items of the Release pull request's "Before merging" checklist.
 - `npm.json`: for core and each pack, what npm's registry has (`dist-tags`, `keywords`, `repository`, `readme`), null when it
   has none.
@@ -115,14 +121,20 @@ the model it runs on, and a model on the call would replace it with an alias the
   no docs or checklist agent.
 - **Full pass** (`kind` is `full`): one `release-prep-docs`, `docs`, for the Documentation item; one
   `release-prep-checklist` per other checklist item, with its text, named `checklist-<label as a file-name slug>`,
-  except Release notes and Scrub, which take one agent per range of pull requests. Cut
-  `<out>/context/shipping-prs.md` into ranges of about 25 lines. For each range, start one Release notes agent and one
-  Scrub agent, naming that file and the range's first and last line (`checklist-release-notes-<first>-<last>`,
-  `checklist-scrub-<first>-<last>`). Start one more Scrub agent, `checklist-scrub-tracked-files`, its range "tracked
+  except Release notes and Scrub, which take one agent per range of pull requests. Release notes covers only the pull
+  requests no release has yet: cut `<out>/context/unreleased-prs.md` into ranges of about 25 lines and start one
+  Release notes agent per range, naming that file and the range's first and last line
+  (`checklist-release-notes-<first>-<last>`); when it says "None.", start none, and write
+  `<out>/findings/checklist-release-notes-none.json` with one `ok` finding, item `Release notes`, evidence "no pull
+  request since the stable release is in no release yet (context/unreleased-prs.md)". Scrub covers every pull request
+  since the stable release: cut `<out>/context/shipping-prs.md` the same way and start one Scrub agent per range
+  (`checklist-scrub-<first>-<last>`). Start one more Scrub agent, `checklist-scrub-tracked-files`, its range "tracked
   files", for the tracked files and the work tree's changelogs.
 - **Stale edits** (an incremental or entries run only: a full pass starts from the Release commit, with no previous
   edits): write each edit in `stale` to `<out>/stale/<n>.json` (`n` from 1) and name that file in the prompt of one
-  agent, which redoes the edit or says why to drop it:
+  agent, which redoes the edit or says why to drop it. An edit to a changelog may be stale though its `old` still
+  occurs once: the plan step held it back because it would give its section a second `### ` heading (a heading it added
+  that the rebuilt Release commit now has):
   - `{ "lead": ... }`: the lead agent runs (step 5); it needs no file.
   - An edit to `CHANGELOG.md` or a `packs/*/CHANGELOG.md`: start one `release-prep-entry`, `entry-stale-<n>`, with the
     file as its only item.
@@ -200,22 +212,24 @@ node <trusted>/scripts/release/core-changelog-check.mjs <watermark> <workspace>
 node <trusted>/scripts/release/prep/notes-check.mjs <release> <out>
 ```
 
-The first fails while the first section has no lead, or when the lead names a ticket, pull request or commit. The second
-prints `{ "ok", "refusals", "lead", "published", "changed" }`: each bullet the run wrote that a release note may not
-say, by file and line, a lead over `lead.limit` words, a changed `context7.json` outside its schema's limits, and an
-entry whose copies (`also in`) no longer read the same; `published`, the version of each dated section of `CHANGELOG.md`
-below the first that the run changed, whose notes are already published; and `changed`, the files the work tree differs
-from the Release commit in. Send a failure back once to the agent whose edit wrote that text (for a lead over the limit,
-the lead agent, with the count; for `context7.json`, each agent whose edits file names it: Grep `context7.json` in
-`<out>/edits/`; for an entry's copies, the entry agent whose batch holds that entry, or with none, each agent whose
-edits file names one of its files, telling it to make every copy read the same), naming `<out>/edits/<name>-check.json`
-for its new edits; apply them as in step 4, as `<name>-check`, and run the checks again. When the failure stays, revert
-that agent's sets, newest first (`undo/<name>-check.json`, `undo/<name>-retry.json`, then `undo/<name>.json`, each that
-exists), each with `node <trusted>/scripts/release/prep/apply.mjs <out>/undo/<file>` and no second argument. Write each
-of its `fixed` findings again, same item, as `needs-you` to `<out>/findings/<name>-not-applied.json` and put the failure
-under "Needs you"; when a revert is stale, say the text could not be reverted. A check that cannot run is not a pass:
-say under "Needs you" that it did not run, and why. Never quote a scrub hit from check output: say the file "names an
-internal ticket id".
+The first fails while the first section has no lead, when the lead names a ticket, pull request or commit, or when a
+section of `CHANGELOG.md` holds one `### ` heading twice. The second prints `{ "ok", "refusals", "lead", "published",
+"changed" }`: each bullet the run wrote that a release note may not say, by file and line, a lead over `lead.limit`
+words, a changed `context7.json` outside its schema's limits, an entry whose copies (`also in`) no longer read the same,
+and a section of `CHANGELOG.md` or of a changed pack changelog that holds one `### ` heading twice; `published`, the
+version of each dated section of `CHANGELOG.md` below the first that the run changed, whose notes are already published;
+and `changed`, the files the work tree differs from the Release commit in. Send a failure back once to the agent whose
+edit wrote that text (for a lead over the limit, the lead agent, with the count; for `context7.json`, each agent whose
+edits file names it: Grep `context7.json` in `<out>/edits/`; for an entry's copies, the entry agent whose batch holds
+that entry, or with none, each agent whose edits file names one of its files, telling it to make every copy read the
+same; for a heading held twice, each agent whose edits file adds that heading: Grep it in `<out>/edits/`, telling it to
+put its bullets under the one the section has), naming `<out>/edits/<name>-check.json` for its new edits; apply them as
+in step 4, as `<name>-check`, and run the checks again. When the failure stays, revert that agent's sets, newest first
+(`undo/<name>-check.json`, `undo/<name>-retry.json`, then `undo/<name>.json`, each that exists), each with `node
+<trusted>/scripts/release/prep/apply.mjs <out>/undo/<file>` and no second argument. Write each of its `fixed` findings
+again, same item, as `needs-you` to `<out>/findings/<name>-not-applied.json` and put the failure under "Needs you"; when
+a revert is stale, say the text could not be reverted. A check that cannot run is not a pass: say under "Needs you" that
+it did not run, and why. Never quote a scrub hit from check output: say the file "names an internal ticket id".
 
 ## 7. Status
 
@@ -245,7 +259,9 @@ counts as none: build the status afresh.
   stale edit dropped, every entry of `refusedPrevious` (its path and reason), every set still stale or refused after its
   second try, every refused path, and every check that failed or did not run. Keep a previous line that still holds;
   remove one this run fixed, and every previous scrub line that reports an internal ticket id in pull request text or
-  a commit message: the scrub no longer looks for them. A notes check failure that a bullet the run wrote names an
+  a commit message: the scrub no longer looks for them. With `droppedPublished` not empty, remove every previous line,
+  here and in the other sections, about the run's edits to the published notes of a version it names: the plan step
+  dropped those edits, and the export step's notes say so. A notes check failure that a bullet the run wrote names an
   internal ticket id is a failed check, not a scrub line: it stays while it holds. A scrub hit outside the editable
   files is named by location only: commit hash, PR number and field, or file and line. With none, write
   `- Nothing from the run's checks.`
@@ -254,6 +270,11 @@ counts as none: build the status afresh.
   up, with nothing of your own added: no "so ...", no conclusion about what an entry now covers. For each version in the
   last notes check's `published`, the `CHANGELOG.md` line says the run changes that version's published notes ("changes
   0.2.2's published notes"). Say when an entry or doc a PR author wrote was corrected, retyped, shortened, merged or
-  deleted. With none, write `- Nothing.`
+  deleted. The lead is the one exception to copying. A `fixed` lead finding's evidence is copied as above. When the
+  lead finding is `ok` and the previous `CHANGELOG.md` line says what a run did to the lead (it wrote or rewrote it, or
+  the section had none), replace that part with "`<version>`'s lead is the one an earlier run wrote, unchanged since:
+  <what it covers>", taken from that part, with no word count. Each rebuild from `main` drops a lead only this pull
+  request sets, and each run puts the same lead back, so the line stays the same on every run that keeps the lead.
+  Never copy an `ok` lead finding's evidence into it: it names the run's pull requests. With none, write `- Nothing.`
 
 Then stop. Say in two lines what changed and what needs a person.
