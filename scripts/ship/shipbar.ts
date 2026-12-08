@@ -2706,14 +2706,18 @@ function runCommand(values: Values, base: SettingsBase, selected: PackSelection,
   for (const pack of packs) measurePack(settings, lock, pack, o, engine);
 }
 
-/** One pack's slices (--slices): A (and B's empty rule set beside it) and B per corpus, then C on its real-code files. */
+/** One pack's slices (--slices): A and B per corpus, with the empty rule set both read, then C on its real-code files. */
 function measurePack(settings: Settings, lock: CorporaLock, pack: string, o: CommandOptions, engine: string | undefined): void {
   const rr = o.candidates.includes("rr") ? packRrRules(settings, pack) : undefined;
   for (const corpus of o.corpusKinds) measurePackCorpus(settings, lock, pack, corpus, o.candidates, o.slices, rr, engine);
   if (o.slices.includes("C") && o.corpusKinds.includes("real")) for (const file of pickOneFiles(settings, pack)) measureOneFile(settings, pack, file, o.candidates, rr);
 }
 
-/** Slice A (confirmed where over the bar, its workload counted once) and B of a pack on one corpus, where it has that corpus. */
+/**
+ * Slice A (confirmed where over the bar, its workload counted once) and B of a pack on one corpus, where it has that
+ * corpus. The empty rule set (fixed.jsonl) runs with either: A's report reads it for its start-up, net figures and the
+ * phase that moved, and B's fixed cost is it.
+ */
 function measurePackCorpus(settings: Settings, lock: CorporaLock, pack: string, corpus: Corpus, candidates: readonly Candidate[], slices: readonly Slice[], rr: RrRules | undefined, engine: string | undefined): void {
   const fixtures = lock.fixtures[pack];
   if (corpus === "fixtures" && fixtures !== undefined && "absent" in fixtures) return;
@@ -2723,12 +2727,10 @@ function measurePackCorpus(settings: Settings, lock: CorporaLock, pack: string, 
   if (slices.includes("A")) {
     cachedWorkload(settings.out, relative(settings.corpora, dir), dir, engine ?? engineBinary(settings.candidate.dir));
     measureCell(settings, cell, dir, pack, repetitions(settings.runs), sides, rr);
-    confirmCell(settings, cell, dir, pack, candidates, rr);
   }
-  if (slices.includes("B")) {
-    measureFixed(settings, pack, corpus, sides, repetitions(settings.runs));
-    measureOneRule(settings, pack, corpus, candidates, rr);
-  }
+  if (slices.includes("A") || slices.includes("B")) measureFixed(settings, pack, corpus, sides, repetitions(settings.runs));
+  if (slices.includes("A")) confirmCell(settings, cell, dir, pack, candidates, rr);
+  if (slices.includes("B")) measureOneRule(settings, pack, corpus, candidates, rr);
 }
 
 /** The report of the runs under --out (a directory with waits and no pack runs reports the waits alone); the exit status 0 only when every gated candidate passes. */

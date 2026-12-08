@@ -11,55 +11,62 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
+import { z } from "zod";
+
 import type { MachineInfo } from "../../scripts/ship/platform.js";
 import { median, spread } from "../../scripts/ship/verdict.js";
 
 export const SCHEMA = "rerail-perf/v1";
 
 /** engine: one process over one repository. daemon: one daemon over worktrees and sessions. */
-export type Slice = "engine" | "daemon";
-export type Unit = "ms" | "mb" | "bytes" | "count";
+const SliceSchema = z.enum(["engine", "daemon"]);
+export type Slice = z.infer<typeof SliceSchema>;
+const UnitSchema = z.enum(["ms", "mb", "bytes", "count"]);
+export type Unit = z.infer<typeof UnitSchema>;
 
-/** What was measured: a commit of main or another ref, or a published release. */
-export interface Subject {
-  kind: "ref" | "release";
-  commit: string;
-  ref: string | null;
-  /** The release's version, for kind release. */
-  version: string | null;
-}
+/** What was measured: a commit of main or another ref, or a published release (`version`, for kind release). */
+const SubjectSchema = z.object({
+  kind: z.enum(["ref", "release"]),
+  commit: z.string(),
+  ref: z.string().nullable(),
+  version: z.string().nullable(),
+});
+export type Subject = z.infer<typeof SubjectSchema>;
 
-export interface Machine {
-  /** The series key: RERAIL_PERF_MACHINE_CLASS, else derived from the model. Series compare only within a class. */
-  class: string;
-  cpu_model: string | null;
-  logical_cpus: number;
-  kernel: string;
-  os: string | null;
-}
+/** `class`, the series key: RERAIL_PERF_MACHINE_CLASS, else derived from the model. Series compare only within a class. */
+const MachineSchema = z.object({
+  class: z.string(),
+  cpu_model: z.string().nullable(),
+  logical_cpus: z.number(),
+  kernel: z.string(),
+  os: z.string().nullable(),
+});
+export type Machine = z.infer<typeof MachineSchema>;
 
-export interface PerfRecord {
-  schema: typeof SCHEMA;
-  slice: Slice;
-  suite: string;
-  workload: string;
-  metric: string;
-  unit: Unit;
-  /** Every measured sample, in run order. */
-  samples: number[];
-  median: number;
-  /** (max - min) / median, in percent (scripts/ship/verdict.ts spread). */
-  spread_pct: number;
-  subject: Subject;
-  machine: Machine;
-  /** The highest one-minute load average at any sample's start; null where the platform keeps none. */
-  load: number | null;
-  /** A hash of the workload's findings, the same for the same work done; null where the workload has none. */
-  findings: string | null;
-  started_at: string;
-  /** The CI run that made it (GITHUB_RUN_ID), null for a local run. */
-  run_id: string | null;
-}
+/**
+ * One record. `samples`: every measured sample, in run order. `spread_pct`: (max - min) / median, in percent
+ * (scripts/ship/verdict.ts spread). `load`: the highest one-minute load average at any sample's start, null where the
+ * platform keeps none. `findings`: a hash of the workload's findings, the same for the same work done, null where the
+ * workload has none. `run_id`: the CI run that made it (GITHUB_RUN_ID), null for a local run.
+ */
+export const PerfRecordSchema = z.object({
+  schema: z.literal(SCHEMA),
+  slice: SliceSchema,
+  suite: z.string(),
+  workload: z.string(),
+  metric: z.string(),
+  unit: UnitSchema,
+  samples: z.array(z.number().finite()).min(1),
+  median: z.number().finite(),
+  spread_pct: z.number(),
+  subject: SubjectSchema,
+  machine: MachineSchema,
+  load: z.number().nullable(),
+  findings: z.string().nullable(),
+  started_at: z.string(),
+  run_id: z.string().nullable(),
+});
+export type PerfRecord = z.infer<typeof PerfRecordSchema>;
 
 export interface Context {
   slice: Slice;

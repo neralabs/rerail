@@ -14,6 +14,10 @@ Parameters:
     Type: String
     Default: "repo:neralabs@212055697/rerail@1407757730:ref:refs/heads/main"
     Description: The OIDC subject the role trusts. The repository uses immutable subjects (owner and repository ids); main only.
+  GitHubWorkflow:
+    Type: String
+    Default: "neralabs/rerail/.github/workflows/perf-nightly.yml@refs/heads/main"
+    Description: The one workflow the role trusts (the token's job_workflow_ref), on main.
   ImageId:
     Type: AWS::EC2::Image::Id
     Default: ami-05ae021d2a6f8d5a2
@@ -72,6 +76,15 @@ Resources:
             Condition:
               Bool:
                 aws:SecureTransport: "false"
+          # Create-only: a write to the history must say If-None-Match: *, so S3 refuses to replace a night's object.
+          - Sid: DenyHistoryOverwrite
+            Effect: Deny
+            Principal: "*"
+            Action: s3:PutObject
+            Resource: !Sub "${HistoryBucket.Arn}/rerail/perf/*"
+            Condition:
+              "Null":
+                s3:if-none-match: "true"
 
   RunnerSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -162,7 +175,9 @@ Resources:
     Metadata:
       com.aws.cloudformation.Context:
         why: The perf-nightly workflow on main wakes the runner and reads and appends the history.
-        must: Trust main's OIDC subject only; no delete or overwrite of history objects beyond PutObject.
+        must: >-
+          Trust only perf-nightly.yml on main (subject and job_workflow_ref). History objects are added, never
+          replaced: the bucket policy refuses a PutObject without If-None-Match.
     Properties:
       RoleName: !Sub "github-actions-${AWS::StackName}"
       MaxSessionDuration: 3600
@@ -177,6 +192,7 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
                 token.actions.githubusercontent.com:sub: !Ref GitHubSubject
+                token.actions.githubusercontent.com:job_workflow_ref: !Ref GitHubWorkflow
       Policies:
         - PolicyName: perf-history-and-wake
           PolicyDocument:

@@ -2,18 +2,19 @@
 # Sets up the performance runner (perf-runner.yml's instance) as root, over Session Manager. Idempotent: run it again
 # after changing it.
 #
-#   runner-setup.sh [<GitHub runner registration token>]
+#   [RUNNER_TOKEN=<GitHub runner registration token>] runner-setup.sh
 #
 # - What the runners need (benchmark/README.md, "Every night"): GNU time, taskset, a systemd user manager for the
 #   runner's user (shipbar caps each run in a `systemd-run --user` scope), Node 24, rustup (rust-toolchain.toml picks
 #   the toolchain), git-lfs, zstd, python3, the AWS CLI, and the C toolchain the engine's grammars compile with.
 # - Nothing else runs: the background package timers are off, so they never land in a measurement.
-# - With a token: the GitHub Actions runner, label perf-linux, in the organisation's rerail-perf runner group, as a
-#   service of the `runner` user with that user's systemd manager reachable.
+# - With RUNNER_TOKEN: the GitHub Actions runner, label perf-linux, in the organisation's rerail-perf runner group, as
+#   a service of the `runner` user with that user's systemd manager reachable. Linger stays on: shipbar's
+#   `systemd-run --user` needs the user manager while a job runs. The token never goes on a command line.
 # - The machine stops itself once idle (rerail-perf-idle): 30 minutes after boot, the last job, or the last
 #   /run/rerail-perf-hold (touch it to keep the machine up for work by hand; it is gone at the next boot).
 set -euo pipefail
-token=${1:-}
+token=${RUNNER_TOKEN:-}
 export DEBIAN_FRONTEND=noninteractive
 
 apt-get update -q
@@ -79,7 +80,8 @@ if [ ! -x "$dir/config.sh" ]; then
   as_runner "mkdir -p $dir && cd $dir && curl -fsSL https://github.com/actions/runner/releases/download/v$version/actions-runner-linux-x64-$version.tar.gz | tar xz"
 fi
 if [ ! -f "$dir/.runner" ]; then
-  as_runner "cd $dir && ./config.sh --unattended --replace --url https://github.com/neralabs --token '$token' --name rerail-perf-runner --labels perf-linux --runnergroup rerail-perf --work _work"
+  # The token goes on stdin and into config.sh's environment (ACTIONS_RUNNER_INPUT_TOKEN), never on a command line.
+  printf '%s' "$token" | as_runner "cd $dir && ACTIONS_RUNNER_INPUT_TOKEN=\"\$(cat)\" ./config.sh --unattended --replace --url https://github.com/neralabs --name rerail-perf-runner --labels perf-linux --runnergroup rerail-perf --work _work"
 fi
 (cd "$dir" && ./svc.sh install runner >/dev/null 2>&1 || true)
 service=$(cat "$dir/.service")

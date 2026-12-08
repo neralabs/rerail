@@ -59,6 +59,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { zstdDecompressSync } from "node:zlib";
 
+import { z } from "zod";
+
 import { openPlatform } from "../../scripts/ship/platform.js";
 import { DEV_CLOSE_UNUSED_RUNTIMES_PATH } from "../../src/daemon/index.js";
 import { DAEMON_ACCESS_HEADER } from "../../src/runtime/index.js";
@@ -266,6 +268,7 @@ async function startDaemon(launch: Launch, env: Record<string, string>, root: st
   });
   closeSync(log);
   const daemon: Daemon = { child, pid: child.pid!, origin: "", accessToken: "", kernelSocketPath: "", stateFile, exited: null };
+  liveDaemons.add(daemon);
   child.once("exit", (code, signal) => {
     daemon.exited = signal ?? `exit ${String(code)}`;
   });
@@ -303,14 +306,27 @@ function killGroup(pid: number, signal: NodeJS.Signals): void {
   }
 }
 
-/** SIGTERM to the daemon's process group (its clean shutdown), SIGKILL after its wait; and any daemon its state names. */
-async function stopDaemon(daemon: Daemon): Promise<void> {
-  let recorded: number | undefined;
+/** Every daemon started and not yet stopped: killNow ends them on any way out of this process, so none outlives it. */
+const liveDaemons = new Set<Daemon>();
+
+/** The pid daemon.json names. */
+const DaemonStatePid = z.object({ pid: z.number().optional() });
+
+/** SIGKILL to the daemon's process group and to any daemon its state names (its memory ceiling's relaunch). Synchronous. */
+function killNow(daemon: Daemon): void {
+  killGroup(daemon.pid, "SIGKILL");
   try {
-    recorded = (JSON.parse(readFileSync(daemon.stateFile, "utf8")) as { pid?: number }).pid;
+    const recorded = DaemonStatePid.parse(JSON.parse(readFileSync(daemon.stateFile, "utf8"))).pid;
+    // A daemon its memory ceiling relaunched runs in a process group of its own.
+    if (recorded !== undefined && recorded !== daemon.pid) killGroup(recorded, "SIGKILL");
   } catch {
-    // No state: nothing else to stop.
+    // No state, or none naming a pid: nothing else to stop.
   }
+  liveDaemons.delete(daemon);
+}
+
+/** SIGTERM to the daemon's process group (its clean shutdown), then SIGKILL to it and any daemon its state names. */
+async function stopDaemon(daemon: Daemon): Promise<void> {
   if (daemon.child.exitCode === null && daemon.child.signalCode === null) {
     const exited = once(daemon.child, "exit");
     killGroup(daemon.pid, "SIGTERM");
@@ -318,9 +334,7 @@ async function stopDaemon(daemon: Daemon): Promise<void> {
     await exited;
     clearTimeout(timer);
   }
-  killGroup(daemon.pid, "SIGKILL");
-  // A daemon its memory ceiling relaunched runs in a process group of its own.
-  if (recorded !== undefined && recorded !== daemon.pid) killGroup(recorded, "SIGKILL");
+  killNow(daemon);
 }
 
 /**
@@ -874,11 +888,23 @@ async function main(): Promise<void> {
   const recordsPath = join(o.out, "records.jsonl");
   rmSync(recordsPath, { force: true });
   const keep = (records: PerfRecord[]): void => appendRecords(recordsPath, records);
+  // Every daemon is killed synchronously first, on a signal, an uncaught error or any exit: a step timeout may follow
+  // its SIGTERM with SIGKILL before an awaited stop ends, and a daemon left running would weigh on every later run.
+  const killAll = (): void => {
+    for (const daemon of [...liveDaemons]) killNow(daemon);
+  };
+  process.on("exit", killAll);
   const interrupted = (signal: NodeJS.Signals): void => {
+    killAll();
     void Promise.allSettled([...cleanups].map((cleanup) => cleanup())).then(() => process.exit(signal === "SIGINT" ? 130 : 143));
   };
   process.once("SIGINT", interrupted);
   process.once("SIGTERM", interrupted);
+  process.once("uncaughtException", (error) => {
+    killAll();
+    console.error(error);
+    process.exit(1);
+  });
   const failed: string[] = [];
   const findings = new Map<number, string | null>();
   for (const n of o.worktrees) {

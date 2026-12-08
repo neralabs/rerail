@@ -189,6 +189,7 @@ function runFindings(o: Options, outDir: string, workDir: string): string {
 /** Per step: its samples, and its findings in every repetition. */
 type StepSamples = Map<Step, { wall: number[]; cpu: number[]; rss: number[]; findings: Set<string> }>;
 
+// The line `rerail-engine repeat` prints per command (native/src/code_rule_dsl/tools.rs repeat_line, pinned by its test).
 const SESSION_LINE = /^repeat line \d+: ([\d.]+) s CPU \([^)]*\), ([\d.]+) s wall; footprint (\d+) MB, at most \d+ MB; (ok|failed)$/;
 
 function editsSuite(o: Options, platform: Platform, context: Context): PerfRecord[] {

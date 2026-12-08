@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: The branch or tag of this repository to measure. Only main's records join the history.
+        description: What to measure, main or a release tag (v<version>). Only main's records join the history.
         default: main
       baseline:
         description: The packs suite's baseline (release:<version>, a ref); empty for npm's latest release.
@@ -31,13 +31,15 @@ on:
 permissions:
   contents: read
 
-# One measurement at a time: two would share the runner and measure each other.
+# The single perf-linux runner takes one job at a time, so measurements never overlap. A group per event keeps a manual
+# run from replacing a scheduled run that waits (GitHub keeps one pending run per group).
 concurrency:
-  group: perf
+  group: perf-${{ github.event_name }}
   cancel-in-progress: false
 
 jobs:
-  # On a hosted runner: refuses a pull request's ref before the performance runner sees it, then starts that runner.
+  # On a hosted runner: refuses anything but main or a release tag before the performance runner sees it, then starts
+  # that runner.
   wake:
     name: Wake the runner
     if: github.repository == 'neralabs/rerail'
@@ -47,16 +49,17 @@ jobs:
       contents: read
       id-token: write
     steps:
-      # The performance runner never runs a pull request's code (REVIEW.md, high-risk areas): a branch or tag only.
-      - name: Refuse a pull request's ref
+      # The performance runner is persistent: it only ever runs code that reached main (REVIEW.md, high-risk areas), so
+      # no branch, and no pull request's code, can leave anything behind for the nights after.
+      - name: Refuse anything but main or a release tag
         env:
-          REF: ${{ inputs.ref || github.ref }}
+          REF: ${{ inputs.ref || github.ref_name }}
         run: |
-          case "$REF" in
-            refs/pull/*|pull/*) echo "::error::$REF is a pull request's ref; measure a branch or tag of this repository"; exit 1 ;;
-          esac
-          git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$REF" "refs/heads/$REF" "refs/tags/$REF" > /dev/null \
-            || { echo "::error::$REF is no branch or tag of $GITHUB_REPOSITORY"; exit 1; }
+          if [ "$REF" = main ]; then exit 0; fi
+          [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+            || { echo "::error::$REF is neither main nor a release tag (v<version>)"; exit 1; }
+          git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$REF" > /dev/null \
+            || { echo "::error::$GITHUB_REPOSITORY has no tag $REF"; exit 1; }
 
       - name: Assume the performance role
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
@@ -224,7 +227,7 @@ jobs:
             title="$(jq -r .title <<<"$issue")"
             body="$(jq -r .body <<<"$issue")"$'\n\n'"Run: $RUN_URL"
             number="$(gh issue list --state open --label performance --search "in:title \"$title\"" --json number,title \
-              --jq "map(select(.title == \"$title\"))[0].number // empty")"
+              | jq -r --arg t "$title" 'map(select(.title == $t))[0].number // empty')"
             if [ -n "$number" ]; then gh issue comment "$number" --body "$body"
             else gh issue create --title "$title" --label performance --body "$body"; fi
           done

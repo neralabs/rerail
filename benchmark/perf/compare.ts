@@ -7,14 +7,20 @@
 //
 // A series is (slice, suite, workload, metric, machine class) and what was measured: a ref (main) is compared with that
 // ref's earlier records, a release with that release's (the packs suite's baseline side, measured every night: the
-// drift anchor). Every metric is a cost, lower is better. A record is:
+// drift anchor). The history counts one record per series and UTC day, the day's last, and only days before the
+// record's own, so a second run on one day is neither "the night before" nor two nights of the window. Every metric is
+// a cost, lower is better. A record is:
 //
 //   suspect     its median is more than --threshold percent above the median of its window's medians (the last
-//               --window earlier records), and every one of its samples is above that median (a lone slow sample, or
-//               an earlier slow night in the window, does not decide it);
-//   confirmed   suspect, and the record before it was suspect against its own window too: two nights in a row;
+//               --window earlier days), and every one of its samples is above that median (a lone slow sample, or
+//               an earlier slow night in the window, does not decide it); for a window median of 0 (a count such as
+//               verdicts-missing), every sample above 0;
+//   confirmed   suspect, and the day before it was suspect against its own window too: two nights in a row;
 //   faster      the same, the other way (one night is enough: it is reported, never alerted);
-//   new         fewer than --min-history earlier records.
+//   new         fewer than --min-history earlier days.
+//
+// A line of the history that is not a whole rerail-perf/v1 record is skipped with a warning naming it, so one bad
+// object never stops the comparison.
 //
 // A series whose findings hash changed since the record before is marked: its work changed, so its cost may have too.
 // A suspect release series means the machine drifted, and the night's ref figures are not to be trusted on their own.
@@ -27,7 +33,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { median } from "../../scripts/ship/verdict.js";
-import { type PerfRecord, SCHEMA } from "./record.js";
+import { type PerfRecord, PerfRecordSchema } from "./record.js";
 
 type Status = "confirmed" | "suspect" | "faster" | "steady" | "new";
 
@@ -45,17 +51,28 @@ interface SeriesResult {
   unit: PerfRecord["unit"];
 }
 
-/** Every record in the JSONL files under `path` (a file or a directory, recursively). */
+/** Every record in the JSONL files under `path` (a file or a directory, recursively); a line that is none is warned of and skipped. */
 function readRecords(path: string): PerfRecord[] {
   if (!existsSync(path)) throw new Error(`${path} does not exist`);
   if (statSync(path).isDirectory()) return readdirSync(path).flatMap((name) => readRecords(join(path, name)));
   if (!path.endsWith(".jsonl")) return [];
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .map((line) => JSON.parse(line) as PerfRecord)
-    .filter((r) => r.schema === SCHEMA);
+  const records: PerfRecord[] = [];
+  readFileSync(path, "utf8").split("\n").forEach((line, i) => {
+    if (line.trim() === "") return;
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      value = undefined;
+    }
+    const parsed = PerfRecordSchema.safeParse(value);
+    if (parsed.success) records.push(parsed.data);
+    else console.warn(`compare: ${path}:${i + 1} is no rerail-perf/v1 record; skipped`);
+  });
+  return records;
 }
+
+const day = (r: PerfRecord): string => r.started_at.slice(0, 10);
 
 const seriesKey = (r: PerfRecord): string => [r.slice, r.suite, r.workload, r.metric, r.machine.class].join(" · ");
 const subjectKey = (r: PerfRecord): string => (r.subject.kind === "release" ? `release ${r.subject.version}` : `ref ${r.subject.ref ?? "(detached)"}`);
@@ -66,8 +83,8 @@ function judge(r: PerfRecord, earlier: readonly PerfRecord[], o: { window: numbe
   if (window.length < o.minHistory) return { status: "new", window, ratio: null };
   const medians = window.map((w) => w.median);
   const typical = median(medians);
-  const ratio = typical === 0 ? null : r.median / typical;
-  if (ratio === null) return { status: "steady", window, ratio };
+  if (typical === 0) return { status: Math.min(...r.samples) > 0 ? "suspect" : "steady", window, ratio: null };
+  const ratio = r.median / typical;
   const bar = 1 + o.threshold / 100;
   if (ratio > bar && Math.min(...r.samples) > typical) return { status: "suspect", window, ratio };
   if (ratio < 1 / bar && Math.max(...r.samples) < typical) return { status: "faster", window, ratio };
@@ -75,15 +92,19 @@ function judge(r: PerfRecord, earlier: readonly PerfRecord[], o: { window: numbe
 }
 
 function compare(history: readonly PerfRecord[], current: readonly PerfRecord[], o: { window: number; minHistory: number; threshold: number }): SeriesResult[] {
-  const groups = new Map<string, PerfRecord[]>();
+  const groups = new Map<string, Map<string, PerfRecord>>();
   for (const r of history) {
     const key = `${seriesKey(r)} || ${subjectKey(r)}`;
-    groups.set(key, [...(groups.get(key) ?? []), r]);
+    const days = groups.get(key) ?? new Map<string, PerfRecord>();
+    const kept = days.get(day(r));
+    if (kept === undefined || kept.started_at < r.started_at) days.set(day(r), r);
+    groups.set(key, days);
   }
-  for (const records of groups.values()) records.sort((a, b) => a.started_at.localeCompare(b.started_at));
   return current.map((r): SeriesResult => {
-    // The history may hold tonight's records already (synced after upload): only the ones before tonight's count.
-    const earlier = (groups.get(`${seriesKey(r)} || ${subjectKey(r)}`) ?? []).filter((h) => h.started_at < r.started_at);
+    // One record per earlier day, oldest first; the history may hold tonight's records already (synced after upload).
+    const earlier = [...(groups.get(`${seriesKey(r)} || ${subjectKey(r)}`)?.values() ?? [])]
+      .filter((h) => day(h) < day(r))
+      .sort((a, b) => a.started_at.localeCompare(b.started_at));
     const tonight = judge(r, earlier, o);
     const previous = earlier.at(-1) ?? null;
     const before = previous === null ? null : judge(previous, earlier.slice(0, -1), o);
@@ -115,7 +136,7 @@ function table(results: readonly SeriesResult[], repository: string | null): str
   return [
     "| Series | Subject | Tonight | Window median | Change | Commits | Work changed |",
     "|---|---|---:|---:|---:|---|---|",
-    ...results.map((r) => `| ${r.key} | ${r.subject} | ${r.current.median} ${r.unit} | ${r.window === null ? "–" : `${r.window.median} ${r.unit}`} | ${percent(r.ratio)} | ${rangeLink(r, repository)} | ${r.findings_changed ? "yes" : "no"} |`),
+    ...results.map((r) => `| ${r.key} | ${r.subject} | ${r.current.median} ${r.unit} | ${r.window === null ? "–" : `${r.window.median} ${r.unit}`} | ${r.window?.median === 0 && r.current.median > 0 ? "from 0" : percent(r.ratio)} | ${rangeLink(r, repository)} | ${r.findings_changed ? "yes" : "no"} |`),
   ];
 }
 
