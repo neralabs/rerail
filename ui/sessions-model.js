@@ -4,7 +4,7 @@
  * classified into a verb and a side-effect level. Pure functions over event records.
  */
 import { HOST_NAME, truncate } from "./format.js";
-import { data } from "./state.js";
+import { data, sessionFindingsPage } from "./state.js";
 
 export const STALE_MIN = 30;
 
@@ -245,10 +245,7 @@ export function sessionDeclinedTotal(s) {
 }
 
 /** Every violation logged in the session, once the first page of them is in; `null` before. */
-export function sessionViolationTotal(sessionId) {
-  const slot = data.sessionFindings;
-  return slot.owner === sessionId && slot.pages > 0 ? slot.total : null;
-}
+export const sessionViolationTotal = sessionId => sessionFindingsPage(sessionId)?.total ?? null;
 
 /**
  * A finding goes under the latest tool call made before its audit started. The daemon records no event for a finding,

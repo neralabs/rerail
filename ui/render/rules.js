@@ -6,7 +6,7 @@ import { h, setAttr, setText, setClass, syncChildren } from "../dom.js";
 import { fmt, plural, whenLabel } from "../format.js";
 import { INTERNAL_TESTING, isFromPack, isInternalTesting, isLog, isRunning, notRunningReason, ON_COMPUTER, riskLabel, violationOutcomes } from "../derive.js";
 import {
-  isMeasured, isAudited, fires, allFires, activityAnswered, activityOf, activityAllOf, rangeLabel, titleOf, panelRuleId, dimensionsOf, rulesArray,
+  isMeasured, isAudited, fires, allFires, activityAnswered, activityAllAnswered, activityOf, activityAllOf, rangeLabel, titleOf, panelRuleId, dimensionsOf, rulesArray,
 } from "../state.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "./enforcement.js";
 import { editedCopiesIn } from "./rule-changes.js";
@@ -54,6 +54,7 @@ function countContent(stored) {
   if (!activityAnswered()) return { text: "–", zero: true, tip: "Loading…" };
   const f = fires(id);
   if (f) return { text: fmt(f), zero: false, tip: loggedTip(stored, f) };
+  if (!activityAllAnswered()) return { text: "–", zero: true, tip: "Loading…" };
   if (isAudited(id)) return { text: "0", zero: true, tip: `None logged ${rangeLabel()}` };
   return { text: "–", zero: true, tip: "Not run yet." };
 }

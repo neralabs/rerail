@@ -62,18 +62,20 @@ test("the setup review waits for installed packs before ruling out a match", asy
     await reply.promise;
     await route.continue();
   });
-  const url = await rerail.dashboard("not-set-up", { hash: "packs?review=1" });
+  const url = await rerail.dashboard("stopped", { hash: "packs?review=1" });
   const picks = await suggestedPackIds(rerail, url);
   expect(picks.size).toBeGreaterThan(0);
   const catalog = page.locator("#content");
   try {
     await page.goto(url);
     await requested.promise;
-    await expect(catalog.getByText("Loading rule packs…", { exact: true })).toBeVisible();
+    const settledRecommendations = catalog.getByText(/^(?:Loading rule packs…|No rule pack matches)/u);
+    await expect(settledRecommendations).toBeVisible();
     await expect(catalog.getByText(/^No rule pack matches/u)).toBeHidden();
   } finally {
     reply.resolve();
   }
+  await expect(catalog.getByText(/^[1-9]\d* rule packs? suggested for/u)).toBeVisible();
   await expect(catalog.getByRole("switch").first()).toBeVisible();
 });
 

@@ -6,7 +6,7 @@
  */
 import { h, setAttr, setText, setClass, chevron, searchIcon, syncChildren } from "../dom.js";
 import { fmt, plural, ago, clock, stamp, dayLabel, daysAgo, shortSessionId, startOfDay, truncate } from "../format.js";
-import { data, ui, repoName, titleOf as ruleTitle, packRuleOf } from "../state.js";
+import { data, ui, repoName, sessionsPage, sessionFindingsPage, titleOf as ruleTitle, packRuleOf } from "../state.js";
 import { ensureTitle, loadSession, loadSessionFindings, loadMoreSessions, loadEarlier } from "../poll.js";
 import { sessionTurns, sessionCorrections, sessionViolationTotal, sessionDeclinedTotal, loadedFrom, placeCorrections, resumeCommand, openState, lastEventAt, violationCounts } from "../sessions-model.js";
 import { copyText, invalidate, loadMore, renderNow, toast } from "../shell.js";
@@ -143,7 +143,8 @@ function build() {
         el.resumeBox),
       h("div.tfilter", null, el.ruleCtl, h("label.tall", null, el.showAll, " Show all events")),
       el.scroll)));
-  el.root = h("div", null, h("div.ghead.hhead", null, h("h2", null, "History by session"), el.lead), el.ltrow, el.empty, el.sess);
+  el.loading = h("p.muted", { role: "status", hidden: true }, "Loading sessions…");
+  el.root = h("div", null, h("div.ghead.hhead", null, h("h2", null, "History by session"), el.lead), el.ltrow, el.loading, el.empty, el.sess);
   v = el;
 }
 
@@ -205,15 +206,16 @@ function currentSession() {
 export function render(root) {
   if (v === null) build();
   if (v.root.parentNode !== root) root.replaceChildren(v.root);
-  const all = data.sessions.rows;
-  const sess = currentSession();
-  setAttr(v.empty, "hidden", sess !== null);
+  const slot = sessionsPage(), sess = currentSession();
+  const waiting = slot === null || (sess === null && ui.selectedSession !== null);
+  setAttr(v.empty, "hidden", sess !== null || waiting);
+  setAttr(v.loading, "hidden", sess !== null || !waiting);
   setAttr(v.sess, "hidden", sess === null);
   setAttr(v.ltrow, "hidden", sess === null);
   setAttr(v.lead, "hidden", sess === null);
   if (sess === null) return;
   renderListToggle();
-  renderList(all, sess);
+  renderList(slot, sess);
   renderHeader(sess);
   renderTranscript(sess);
 }
@@ -246,10 +248,11 @@ function groupItems(g, forceOpen) {
   return items;
 }
 
-function renderList(all, sess) {
+function renderList(slot, sess) {
+  const all = slot?.rows ?? [];
   const q = ui.sessQuery.trim().toLowerCase();
   const visible = all.filter(s => passesFilter(s) && matchesQuery(s, q));
-  const total = Math.max(data.sessions.total, all.length);
+  const total = slot === null ? null : Math.max(slot.total, all.length);
   // Filters and search run over the loaded pages; the total says how many more Load more can bring.
   const narrowed = ui.sessFilter !== "all" || q !== "";
   renderListControls(visible.length, total, narrowed);
@@ -257,7 +260,7 @@ function renderList(all, sess) {
   // A chip or a search opens every day group, so what it matches shows instead of hiding in a folded day.
   const items = groupByDay(visible).flatMap(g => groupItems(g, narrowed));
   syncChildren(v.list, items, i => i.key, createListItem, updateListItem);
-  setAttr(v.listEmpty, "hidden", items.length > 0);
+  setAttr(v.listEmpty, "hidden", slot === null || items.length > 0);
   renderLoadMore(all.length, total);
   renderPicker(visible, sess);
   if (listHidden) renderHeadPicker(all, sess);
@@ -265,7 +268,8 @@ function renderList(all, sess) {
 
 /** The lead's count, the search box (left alone while the person types in it) and which chip is pressed. */
 function renderListControls(shown, total, narrowed) {
-  setText(v.lead, narrowed ? `${fmt(shown)} of ${fmt(total)} sessions, newest first.` : `${fmt(total)} ${plural(total, "session")}, newest first.`);
+  setText(v.lead, total === null ? "Loading sessions…"
+    : narrowed ? `${fmt(shown)} of ${fmt(total)} sessions, newest first.` : `${fmt(total)} ${plural(total, "session")}, newest first.`);
   if (v.search.value !== ui.sessQuery && document.activeElement !== v.search) v.search.value = ui.sessQuery;
   for (const c of v.chips.children) setAttr(c, "aria-pressed", String(c.dataset.i === ui.sessFilter));
 }
@@ -279,7 +283,7 @@ function revealSelectedDay(sess) {
 
 /** Load more, while the daemon has more pages, with how many of the sessions are loaded. */
 function renderLoadMore(loaded, total) {
-  const more = data.sessions.next !== null;
+  const more = total !== null && data.sessions.next !== null;
   setAttr(v.more, "hidden", !more);
   if (more) setText(v.more.firstChild, `Load more · ${fmt(loaded)} of ${fmt(total)} loaded`);
 }
@@ -343,8 +347,12 @@ function renderWhen(sess) {
 function renderStats(sess) {
   setCount(v.events, sess.eventCount, "events");
   // The violation count sits here; the controls row below is only the rule filter and Show all events.
-  const violations = sessionViolationTotal(sess.sessionId) ?? sess.violationCount ?? 0;
-  setCount(v.violations, violations, plural(violations, "violation"));
+  const violations = sessionViolationTotal(sess.sessionId) ?? sess.violationCount ?? null;
+  if (violations === null) {
+    setAttr(v.violations, "hidden", true);
+  } else {
+    setCount(v.violations, violations, plural(violations, "violation"));
+  }
   // A deep-linked session past the loaded list has no list row, so no steered count to show.
   setCount(v.steered, violationCounts(sess).steered, "steered", true);
   setCount(v.declined, sessionDeclinedTotal(sess), "declined", true);
@@ -412,11 +420,11 @@ function renderTranscript(sess) {
   const total = sessionViolationTotal(sess.sessionId);
   // Placed over every rule, so a card lands where it would unfiltered; the timeline shows only the chosen rule's.
   const turns = placeCorrections(sessionTurns(events), cs);
-  renderRuleFilter(cs);
+  if (total === null) setAttr(v.ruleCtl, "hidden", true);
+  else renderRuleFilter(cs);
   if (v.showAll.checked !== ui.showAll) v.showAll.checked = ui.showAll;
-  const slot = data.sessionFindings;
   const loaded = detail?.loaded === true;
-  const violations = slot.owner === sess.sessionId ? slot.rows.length : 0;
+  const violations = sessionFindingsPage(sess.sessionId)?.rows.length ?? 0;
   renderTimeline(v.tl, v.rail, sess, turns, cs, {
     loaded,
     total,

@@ -11,7 +11,7 @@
  */
 import { h, setAttr, setText, setContent, syncChildren, icon } from "../dom.js";
 import { fmt, plural, dayLabel, daysAgo, violationOwner, whenLabel } from "../format.js";
-import { data, ui, ALL_TIME, activityAnswered, rangeActivity, rangeLabel, rangeSessions, allFires, activityAllOf } from "../state.js";
+import { data, ui, ALL_TIME, activityAnswered, activityAllAnswered, rangeActivity, rangeLabel, allFires, activityAllOf, findingsPage, rulesAnswer, packsAnswer } from "../state.js";
 import { MODE_LABEL, ruleMode, messageText, violationOutcome } from "../derive.js";
 import { loadMoreFindings, refreshNow } from "../poll.js";
 import { invalidate, loadMore } from "../shell.js";
@@ -103,7 +103,8 @@ function renderList(a, ranked, id) {
   if (a.search.value !== query) a.search.value = query;
   const shown = filterRanked(ranked, query);
   syncChildren(a.rows, shown, r => r.id, createListRow, (node, r) => updateListRow(node, r, id));
-  setAttr(a.noMatch, "hidden", !activityAnswered() || shown.length > 0);
+  const searchReady = query.trim() === "" || (rulesAnswer() !== null && packsAnswer() !== null);
+  setAttr(a.noMatch, "hidden", !activityAnswered() || !searchReady || shown.length > 0);
 }
 
 /** The rule's heading: its title, or with the list hidden a picker over every listed rule (and the shown one). */
@@ -123,7 +124,7 @@ function renderHeading(a, ranked, id) {
 
 /** What the coding agent is told on the rule's violations: the newest loaded one's message, else the rule's own. */
 function toldOf(id) {
-  const newest = data.findings.owner === findingsOwner(id) ? data.findings.rows[0]?.message : undefined;
+  const newest = findingsPage(findingsOwner(id))?.rows[0]?.message;
   const stored = data.rules.get(id);
   return newest ?? (stored ? messageText(stored) : "");
 }
@@ -135,9 +136,10 @@ function renderMeta(a, id, told) {
   const mode = stored ? ruleMode(stored) : null;
   setAttr(a.open, "hidden", !stored);
   setAttr(a.open.firstChild, "data-i", id);
-  setContent(a.meta, JSON.stringify([id, stored?.enabled, origin]), () => [
-    h("span", null, origin), h("span.mono", null, id),
-    stored ? h("span", null, stored.enabled ? "On" : "Off") : h("span", null, "Deleted rule"),
+  const status = stored ? (stored.enabled ? "On" : "Off") : rulesAnswer() === null ? "" : "Deleted rule";
+  setContent(a.meta, JSON.stringify([id, status, origin]), () => [
+    origin ? h("span", null, origin) : null, h("span.mono", null, id),
+    status ? h("span", null, status) : null,
   ]);
   setAttr(a.kvs, "hidden", mode === null && told === "");
   setContent(a.kvs, JSON.stringify([mode, told]), () => [
@@ -217,13 +219,11 @@ function updateClaimants(claim, claimants) {
     h("button.open", { "data-act": "session", "data-i": c.session, title: c.title }, c.label)));
 }
 
-/** The shown rule's loaded violations, by day; empty while its first page is still to come. */
-function violationItems(id) {
-  const slot = data.findings;
-  if (slot.owner !== findingsOwner(id)) return [];
+/** The shown rule's loaded violations, by day. */
+function violationItems(rows) {
   const items = [];
   let lastDay = null;
-  for (const x of slot.rows) {
+  for (const x of rows) {
     const day = dayLabel(daysAgo(x.at));
     if (day !== lastDay) { items.push({ key: `day:${day}`, day }); lastDay = day; }
     items.push({ key: `${x.auditId}:${x.id}`, x });
@@ -232,11 +232,11 @@ function violationItems(id) {
 }
 
 /** A rule with nothing in the range: what it logged before, or that it never has. */
-function renderNothing(nothing, id) {
-  const earlier = allFires(id), [body, acts] = nothing.querySelectorAll("p");
-  setText(nothing.querySelector("h3"), earlier === 0 ? "No violations logged yet." : "Nothing in this range.");
-  setAttr(body, "hidden", earlier === 0);
-  setAttr(acts, "hidden", earlier === 0);
+function renderNothing(nothing, id, earlier) {
+  const [body, acts] = nothing.querySelectorAll("p");
+  setText(nothing.querySelector("h3"), earlier === null ? "Loading history…" : earlier === 0 ? "No violations logged yet." : "Nothing in this range.");
+  setAttr(body, "hidden", !(earlier > 0));
+  setAttr(acts, "hidden", !(earlier > 0));
   if (earlier > 0) setText(body, `${fmt(earlier)} ${plural(earlier, "violation")} before that, last logged ${whenLabel(activityAllOf(id).lastSeenAt)}.`);
 }
 
@@ -246,9 +246,9 @@ function renderSummary(line, id) {
   const activity = rangeActivity()[id];
   const sessions = activity === undefined || activity.measured === false ? 0 : activity.sessions;
   const part = (n, text, cls = "span") => (n > 0 ? h(cls, null, `${fmt(n)} ${text}`) : null);
-  setContent(line.firstChild, JSON.stringify([counts, label, sessions]), () => [
+  setContent(line.firstChild, JSON.stringify([counts, label, sessions]), () => counts === null ? null : [
     h("span", null, h("b", null, fmt(counts.all)), ` ${plural(counts.all, "violation")} ${label}`),
-    part(counts.logged, "log only"), part(counts.steered, "steered"), part(counts.unsent ?? 0, "not sent"),
+    part(counts.logged, "log only"), part(counts.steered, "steered"), part(counts.unsent, "not sent"),
     part(counts.declined, "declined", "span.dc"),
     part(sessions, plural(sessions, "session")),
   ]);
@@ -269,15 +269,14 @@ function renderUnattributed(link, n) {
 }
 
 function renderViolations(a, id, told) {
-  const slot = data.findings, loaded = slot.owner === findingsOwner(id) && slot.pages > 0;
+  const slot = findingsPage(findingsOwner(id));
+  const rows = slot?.rows ?? [], earlier = activityAnswered() && slot !== null ? allFires(id) : null;
   renderSummary(a.summaryLine, id);
-  const none = loaded && slot.rows.length === 0;
-  setAttr(a.nothing, "hidden", !none);
-  // A chosen rule's figures wait for the selected range's reply rather than read zero.
-  setAttr(a.summaryLine.firstChild, "hidden", none || !activityAnswered());
-  if (none) renderNothing(a.nothing, id);
-  syncChildren(a.violations, violationItems(id), i => i.key, createViolation, (node, item) => updateViolation(node, item, told));
-  renderMore(a.more, loaded ? slot : null);
+  setAttr(a.nothing, "hidden", rows.length > 0);
+  setAttr(a.summaryLine.firstChild, "hidden", (slot !== null && rows.length === 0) || !activityAnswered());
+  if (rows.length === 0) renderNothing(a.nothing, id, earlier);
+  syncChildren(a.violations, violationItems(rows), i => i.key, createViolation, (node, item) => updateViolation(node, item, told));
+  renderMore(a.more, slot);
 }
 
 /** "Load more · N left" while the loaded violations (`slot`, null before its first page) have a page after them. */
@@ -321,11 +320,11 @@ function renderUnmatched(a, show) {
   setText(a.unmatched.querySelector("p"), why);
 }
 
-/** Until the activity answers are in (the selected range's, and since install's for the empty states), nothing is known to be empty. */
-const activityKnown = () => rangeSessions() !== null && data.activityAllSessions !== null;
+/** History's empty page uses both activity replies and the rules list to explain why there is nothing. */
+const emptyKnown = () => activityAnswered() && activityAllAnswered() && rulesAnswer() !== null;
 
 function renderEmptyState(a, empty, showBody) {
-  const shown = !showBody && empty !== null && activityKnown();
+  const shown = !showBody && empty !== null && emptyKnown();
   setAttr(a.empty, "hidden", !shown);
   if (!shown) return;
   const [title, text] = EMPTY_TEXT[empty.kind];

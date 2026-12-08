@@ -8,7 +8,7 @@
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
 import { fmt, whenLabel, clock, violationOwner } from "../format.js";
 import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
-import { data, ui, activityAnswered, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
+import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindingsPage, titleOf, packOfRule, attachedPackOf, packsAnswer, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
 import { enforcementTag, modeChoice, updateEnforcementTag, updateModeChoice } from "./enforcement.js";
@@ -29,7 +29,7 @@ const capitalize = s => (s ? s[0].toUpperCase() + s.slice(1) : s);
 const repoLabel = () => repoName() || "this repo";
 
 /** What the coding agent is told on a violation: the newest violation's message, else the rule's own. */
-const agentSees = (stored, id) => ruleFindings(id)[0]?.message ?? messageText(stored);
+const agentSees = (stored, id) => ruleFindingsPage(id)?.rows[0]?.message ?? messageText(stored);
 
 /* ---------- rule ---------- */
 
@@ -115,7 +115,8 @@ function statCards(id) {
   if (!isMeasured(id)) return Array.from({ length: 3 }, () => ["–", "not counted yet"]);
   const when = rangeCaption();
   // The range's two cards wait for its reply rather than read zero.
-  const [logged, declined] = activityAnswered() ? [fmt(fires(id)), fmt(outcomesOf(id).declined)] : ["–", "–"];
+  const counts = outcomesOf(id);
+  const [logged, declined] = counts === null ? ["–", "–"] : [fmt(fires(id)), fmt(counts.declined)];
   const all = allFires(id);
   return [[logged, when], [declined, when], [all === null ? "–" : fmt(all), "since install"]];
 }
@@ -155,9 +156,11 @@ function renderSource(stored, id) {
   const pack = attachedPackOf(stored) ?? packOfRule(stored);
   const where = !isCustomRule(stored) ? null : isRepoRule(stored) ? IN_REPO : ON_COMPUTER;
   // A third party's pack names its publisher beside it: Rerail has not reviewed it.
-  const from = where !== null ? null : pack ? ["Rule pack", packOriginName(pack)] : ["Origin", `${UNKNOWN_PACK_ORIGIN}, added on its own`];
+  const from = pack ? ["Rule pack", packOriginName(pack)]
+    : packsAnswer() === null ? null : ["Origin", `${UNKNOWN_PACK_ORIGIN}, added on its own`];
+  const source = where === null ? from : ["Where it lives", where === IN_REPO ? [IN_REPO, ", in ", h("span.mono", null, ".rerail/rules")] : where];
   setContent(p.source, JSON.stringify([id, where, from, editRowsKey(stored)]), () => kv([
-    from ?? ["Where it lives", where === IN_REPO ? [IN_REPO, ", in ", h("span.mono", null, ".rerail/rules")] : where],
+    ...(source === null ? [] : [source]),
     ["Rule id", id, "mono"],
     ...editRows(stored, fmtDay),
   ]));
@@ -212,12 +215,13 @@ function violationRow(x, said) {
 }
 
 function renderRecent(stored, id) {
-  const top = ruleFindings(id).slice(0, RECENT_SHOWN), all = allFires(id), total = ruleFindingsTotal(id);
+  const slot = ruleFindingsPage(id), all = allFires(id), measured = isMeasured(id);
+  const top = slot?.rows.slice(0, RECENT_SHOWN) ?? [], total = slot?.total ?? null;
   const said = agentSees(stored, id);
-  setContent(p.recent, `${id}|${top.map(x => `${x.auditId}:${x.id}`).join(",")}|${total}|${all}|${ui.range}|${said}`, () => {
-    // A measured rule that never logged one already says so above the description.
+  setContent(p.recent, `${id}|${top.map(x => `${x.auditId}:${x.id}`).join(",")}|${total}|${all}|${measured}|${ui.range}|${said}`, () => {
+    if (slot === null || (measured && top.length === 0 && all === null)) return h("p.muted", { role: "status" }, "Loading history…");
     if (top.length === 0) return h("p.muted", null, all ? "Nothing in this range."
-      : isMeasured(id) ? "None yet." : "Not counted in this release.");
+      : measured ? "None yet." : "Not counted in this release.");
     return [h("div.ract", null, top.map(x => violationRow(x, said))),
       h("button.btn.sm.ghost.link", { "data-act": "actrule", "data-i": id, style: "margin-top:6px" },
         total > RECENT_SHOWN ? `See all ${fmt(total)} in History` : "See it in History")];

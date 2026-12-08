@@ -205,6 +205,7 @@ async function loadRepositories() {
   const body = await fetchFresh("/api/repositories", "repositories");
   if (body === undefined) return false;
   data.repositories = body.repositories;
+  data.repositoriesAnswered = true;
   return true;
 }
 
@@ -238,6 +239,7 @@ async function loadRules() {
   // A rule the toast's Undo put back keeps the date it was first added.
   data.rules = keepRestoredDates(toStoredRules(body.rules), scopeTarget().repository ?? "", sentAt);
   data.attachedPacks = attachedPacksOf(body.rules, body.unavailable);
+  data.rulesAnswered = true;
   return true;
 }
 
@@ -248,6 +250,7 @@ async function loadPacks() {
   if (body === undefined) return false;
   data.packs = body.packs;
   data.packsSkipped = body.skipped;
+  data.packsAnswered = true;
   return true;
 }
 
@@ -538,10 +541,10 @@ const ROW_ID = { violations: r => `${r.auditId}:${r.id}`, sessions: r => r.sessi
  * fresh page reaches them: when more rows arrived than a page holds, the rows between the fresh page and the kept
  * ones could never be loaded, so the list starts over from the fresh page and its own cursor.
  */
-async function loadFirstPage(name, field, key, owner = null) {
-  if (data[name].key !== key) {
+async function loadFirstPage(name, field, key, { owner = null, window = null } = {}) {
+  if (data[name].key !== key || (window !== null && !sameActivityRange(data[name].window, window))) {
     etags.delete(name);
-    data[name] = pagedList(key, owner);
+    data[name] = { ...pagedList(key, owner), window };
   }
   const body = await fetchFresh(key, name, () => data[name].key === key);
   if (body === undefined) return false;
@@ -592,7 +595,7 @@ export const loadMoreSessions = () => loadNextPage("sessions", "sessions");
  */
 export async function loadSessionFindings(id) {
   const changed = await loadFirstPage("sessionFindings", "violations",
-    `/api/violations?since=0&sessionId=${encodeURIComponent(id)}&limit=${SESSION_FINDINGS_PAGE}${repositoryFilter()}`, id);
+    `/api/violations?since=0&sessionId=${encodeURIComponent(id)}&limit=${SESSION_FINDINGS_PAGE}${repositoryFilter()}`, { owner: id });
   const slot = data.sessionFindings;
   if (slot.owner === id && slot.pages > 0) patchSessionRow({ sessionId: id, violationCount: slot.total });
   return changed;
@@ -791,16 +794,18 @@ const NEEDS = {
   packs: () => loadPacks(),
   activity: window => [loadActivity(window, "activity"), window.since === 0 ? false : loadActivity({ since: 0 }, "activityAll")],
   recentSessions: loadRecentSessions,
-  findings: ({ since }) => {
+  findings: window => {
     const ruleId = findingsRuleId();
     const only = ui.histAttribution === null ? "" : `&attribution=${encodeURIComponent(ui.histAttribution)}`;
     return ruleId === null ? [] : loadFirstPage("findings", "violations",
-      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}&limit=${FINDINGS_PAGE}${repositoryFilter()}`, findingsOwner(ruleId));
+      `/api/violations?since=${window.since}&ruleId=${encodeURIComponent(ruleId)}${only}&limit=${FINDINGS_PAGE}${repositoryFilter()}`,
+      { owner: findingsOwner(ruleId), window });
   },
-  ruleFindings: ({ since }) => {
+  ruleFindings: window => {
     const ruleId = panelRuleId();
     return ruleId === null ? [] : loadFirstPage("ruleFindings", "violations",
-      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}&limit=${RULE_FINDINGS_PAGE}${repositoryFilter()}`, ruleId);
+      `/api/violations?since=${window.since}&ruleId=${encodeURIComponent(ruleId)}&limit=${RULE_FINDINGS_PAGE}${repositoryFilter()}`,
+      { owner: ruleId, window });
   },
   sessions: () => loadFirstPage("sessions", "sessions", `/api/sessions?limit=${SESSIONS_PAGE}${repositoryFilter()}`),
   selectedSession: () => (ui.selectedSession ? [loadSession(ui.selectedSession), loadSessionFindings(ui.selectedSession)] : []),
@@ -1205,7 +1210,8 @@ export function changeScope(scope) {
   ui.mergeSwitching = false;
   ui.mergeScanning = false;
   Object.assign(data, {
-    repository: null, checkout: null, rules: new Map(), attachedPacks: new Map(), activity: {}, activityAll: {},
+    repository: null, checkout: null, rules: new Map(), attachedPacks: new Map(), rulesAnswered: false,
+    packs: [], packsSkipped: [], packsAnswered: false, activity: {}, activityAll: {},
     activityWindow: null, activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
     sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, everLoaded: false, missing: false,
     mergeAssist: null, mergeAssistError: null, behindSince: 0,

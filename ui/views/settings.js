@@ -9,7 +9,7 @@
 import { h, setContent, icon } from "../dom.js";
 import { andList, failed, fmt, plural } from "../format.js";
 import { madeButUnconfirmed, send } from "../api.js";
-import { data, ui, repoName } from "../state.js";
+import { data, ui, repoName, repositoriesAnswer } from "../state.js";
 import { captureScope, changeScope, inScope, loadAgents, loadPresence, loadFollowGitignore, saveFollowGitignore } from "../poll.js";
 import { applyTheme, invalidate, toast } from "../shell.js";
 import { loadRepoRuleCounts } from "../repo-rule-counts.js";
@@ -86,10 +86,12 @@ function repoRow(repo) {
   return row([name, h("span.n", null, tag ?? "…")], sub, right, { "data-repo": repo.repositoryKey });
 }
 
-function repos() {
+function repos(list) {
+  const rows = list?.length ? list.map(repoRow) : h("div.empty", null,
+    h("p", null, list === null ? "Loading repos…" : "Rerail has not seen a repo yet."));
   return h("section", null,
     h("div.ghead", null, h("h2", null, "Repos"), h("p", null, "Rerail is installed once on this computer. Each repo has its own rules; switch a repo off to stop Rerail in all its checkouts and worktrees. Its rules and history are kept.")),
-    h("div.list", null, data.repositories.length ? data.repositories.map(repoRow) : h("div.empty", null, h("p", null, "Rerail has not seen a repo yet."))));
+    h("div.list", null, rows));
 }
 
 /**
@@ -188,10 +190,10 @@ function refreshCounts() {
 
 export function render(root) {
   refreshCounts();
-  const counts = data.repositories.map(repoCounts);
+  const list = repositoriesAnswer(), counts = list?.map(repoCounts);
   const sig = JSON.stringify([ui.theme, data.presence, ui.scope, data.followGitignore, data.health?.installedAt, data.health?.version, data.health?.update, data.health?.database.path,
-    data.repositories, data.repository?.repositoryKey, data.repository?.name, counts, data.agents, data.agentsError, clearAsk, clearing]);
-  setContent(root, sig, () => h("div.settings", null, general(), repos(), agents(), about(), uninstall()));
+    list, data.repository?.repositoryKey, data.repository?.name, counts, data.agents, data.agentsError, clearAsk, clearing]);
+  setContent(root, sig, () => h("div.settings", null, general(), repos(list), agents(), about(), uninstall()));
   if (scrollToAbout) scrollToAboutSection();
 }
 

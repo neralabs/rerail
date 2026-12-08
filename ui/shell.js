@@ -8,7 +8,7 @@ import { h, icon } from "./dom.js";
 import { failed } from "./format.js";
 import { settingWrites } from "./settings-writes.js";
 import { attachmentWrites } from "./attachments.js";
-import { data, ui, panelRuleId, readScope, setScope, repoName, packById, packRuleOf, isAttached, sessionsPage } from "./state.js";
+import { data, ui, panelRuleId, readScope, setScope, repoName, packById, packRuleOf, isAttached, sessionsPage, repositoriesAnswer, rulesAnswer, packsAnswer } from "./state.js";
 import { isWorktreePack } from "./derive.js";
 import { refreshNow, changeScope } from "./poll.js";
 import { bootRoute, parseRoute, repositoryUrl, urlFor } from "./routes.js";
@@ -295,11 +295,20 @@ function checkRule(id) {
 
 /** A route's rule link: its sheet, checked against the rules once they are in; a route without one closes a rule sheet. */
 function applyRule(route) {
-  if (route.rule !== undefined) {
-    openRule(route.rule);
-    pendingRule = data.loaded ? null : route.rule;
-    if (data.loaded) checkRule(route.rule);
+  pendingRule = route.rule ?? null;
+  if (pendingRule !== null) {
+    openRule(pendingRule);
+    checkPendingRule();
   } else if (panelRuleId() !== null) closePanel();
+}
+
+function checkPendingRule() {
+  const rules = rulesAnswer();
+  if (pendingRule === null || rules === null) return;
+  if (!rules.has(pendingRule) && packsAnswer() === null) return;
+  const id = pendingRule;
+  pendingRule = null;
+  if (panelRuleId() === id) checkRule(id);
 }
 
 function applyRoute(route) {
@@ -334,10 +343,11 @@ function onPopState() {
  * view and rule link are kept. `true` when it switched (its poll is on its way).
  */
 function adoptOnlyRepository() {
-  if (ui.scope !== null || !data.loaded || data.repositories.length !== 1) return false;
+  const repositories = repositoriesAnswer();
+  if (ui.scope !== null || repositories?.length !== 1) return false;
   const url = new URL(location.href);
   // Unlike picking a different repository, adoption fills in the scope without changing the link.
-  url.searchParams.set("repository", data.repositories[0].repositoryKey);
+  url.searchParams.set("repository", repositories[0].repositoryKey);
   history.replaceState(null, "", url.href);
   const route = bootRoute(url.search, url.hash);
   changeScope(readScope(url.search));
@@ -348,7 +358,7 @@ function adoptOnlyRepository() {
 
 /** The deep links waiting on the first lists: a rule link is checked, a session link entered; else the view's `afterPoll`. */
 function applyPendingLinks() {
-  if (pendingRule !== null && data.loaded) { const id = pendingRule; pendingRule = null; checkRule(id); }
+  checkPendingRule();
   if (pendingSession === null) {
     if (data.loaded) hooks.afterPoll();
   } else if (sessionsPage() !== null) {
@@ -359,7 +369,7 @@ function applyPendingLinks() {
 /** After each poll: the only repository is adopted; deep links apply once the first lists are in; then the view's `afterPoll`. */
 export function afterPoll() {
   invalidate();
-  if (adoptOnlyRepository() || ui.scope === null || data.missing || data.accessRequired) return;
+  if (data.accessRequired || data.missing || adoptOnlyRepository() || ui.scope === null) return;
   applyPendingLinks();
 }
 

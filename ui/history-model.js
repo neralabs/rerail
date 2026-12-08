@@ -2,7 +2,7 @@
  * History by rule: which rules it lists (under its All · Log only · Steered · Declined chips), which one it shows, and what it says
  * when there is nothing to list. `poll.js` reads `findingsRuleId` to fetch that rule's violations in range.
  */
-import { activityAnswered, data, ui, rangeActivity, sinceFor, titleOf, attachedPackOf, packOfRule } from "./state.js";
+import { data, ui, rangeActivity, selectedActivity, sinceFor, titleOf, attachedPackOf, packOfRule, rulesAnswer, packsAnswer } from "./state.js";
 import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes } from "./derive.js";
 
 /**
@@ -12,11 +12,14 @@ import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violatio
 export const OUTCOME_CHIPS = [["all", "All"], ["logged", "Log only"], ["steered", "Steered"], ["declined", "Declined"]];
 
 /**
- * Rule `id`'s distinct violations in the range by outcome (`violationOutcomes`; "logged" is Log only). Zeros for a
- * rule the range has no activity for, or one not measured.
- * @returns {{ all: number, logged: number, steered: number, unsent: number, declined: number }}
+ * Rule `id`'s distinct violations in the range by outcome (`violationOutcomes`; "logged" is Log only). Null until
+ * the range answers, then zeros for a rule with no activity or one not measured.
+ * @returns {{ all: number, logged: number, steered: number, unsent: number, declined: number } | null}
  */
-export const outcomesOf = id => outcomesIn(rangeActivity()[id]);
+export const outcomesOf = id => {
+  const activity = selectedActivity();
+  return activity === null ? null : outcomesIn(activity[id]);
+};
 
 /** One activity entry's outcomes (`outcomesOf`), zeros for none or one not measured. */
 function outcomesIn(a) {
@@ -27,7 +30,10 @@ function outcomesIn(a) {
  * Rule `id`'s violations in the range from changes no agent claimed: in none of its outcomes, shown beside them.
  * Null until the range answers; zero for a rule not measured or an answer from before attribution.
  */
-export const unattributedOf = id => (activityAnswered() ? unattributedIn(rangeActivity()[id]) : null);
+export const unattributedOf = id => {
+  const activity = selectedActivity();
+  return activity === null ? null : unattributedIn(activity[id]);
+};
 
 function unattributedIn(a) {
   return a === undefined || a.measured === false ? 0 : a.unattributedViolations ?? 0;
@@ -45,10 +51,11 @@ export const historyTitle = id => {
 /** Where a rule comes from, as its list row and heading read: its rule pack (with a third party's publisher), else Custom rules. */
 export function historyOrigin(id) {
   const stored = data.rules.get(id);
-  if (!stored) return "No longer in this repo";
+  if (!stored) return rulesAnswer() === null ? "" : "No longer in this repo";
   if (!isFromPack(stored)) return CUSTOM_RULES;
   const pack = attachedPackOf(stored) ?? packOfRule(stored);
-  return pack === undefined ? UNKNOWN_PACK_ORIGIN : packOriginName(pack);
+  if (pack !== undefined) return packOriginName(pack);
+  return packsAnswer() === null ? "" : UNKNOWN_PACK_ORIGIN;
 }
 
 /** The listed rules the search box lets through: `query` (trimmed, any case) in the title, the id or the pack. */

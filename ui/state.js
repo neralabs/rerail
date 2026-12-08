@@ -30,6 +30,10 @@ export function setScope(scope) {
 export const pagedList = (key = null, owner = null) => ({ key, owner, rows: [], total: 0, next: null, pages: 0 });
 
 export const data = {
+  /** These reads keep their collections usable by writers even before their first reply. */
+  repositoriesAnswered: false,
+  rulesAnswered: false,
+  packsAnswered: false,
   /** The scoped repository (`repository_context_get`): name, key, set up, started; `null` until loaded. */
   repository: null,
   /** The scoped checkout as the daemon resolved it (`{checkoutPath, folder, state}`), or `null`. */
@@ -220,8 +224,17 @@ export const rangeSessions = () => answer(activityAnswered(), data.activitySessi
 export const rangeRecentSessions = () => answer(sameActivityRange(data.recentSessions?.window, activityWindow()), data.recentSessions);
 export const activityAllAnswered = () => data.activityAllSessions !== null;
 
-/** The scoped Sessions list, including an answered list with no rows. Scope changes clear its pages. */
-export const sessionsPage = () => answer(data.sessions.pages > 0, data.sessions);
+export const repositoriesAnswer = () => answer(data.repositoriesAnswered, data.repositories);
+export const rulesAnswer = () => answer(data.rulesAnswered, data.rules);
+export const packsAnswer = () => answer(data.packsAnswered, data.packs);
+
+/** Scope changes clear these pages; changing the range does not let the old page answer for the new one. */
+const pageAnswer = (slot, ready = true) => answer(ready && slot.pages > 0, slot);
+export const sessionsPage = () => pageAnswer(data.sessions);
+export const sessionFindingsPage = id => pageAnswer(data.sessionFindings, data.sessionFindings.owner === id);
+const rangePage = (slot, owner) => pageAnswer(slot, slot.owner === owner && sameActivityRange(slot.window, activityWindow()));
+export const findingsPage = owner => rangePage(data.findings, owner);
+export const ruleFindingsPage = id => rangePage(data.ruleFindings, id);
 
 const RANGE_LABEL = { 0: "today", 7: "in the last 7 days", 30: "in the last 30 days" };
 export const rangeLabel = () => RANGE_LABEL[ui.range] ?? "since install";
@@ -389,11 +402,6 @@ export const runningCount = () => [...data.rules.values()].filter(isRunning).len
 
 /** Every violation of the repository's rules in range: what a pack page's share of violations is of. */
 export const totalFires = () => rulesArray().reduce((sum, r) => sum + fires(r.rule.id), 0);
-
-/** The open rule panel's violations in range, newest first, from the pages loaded for it. */
-export const ruleFindings = id => (data.ruleFindings.owner === id ? data.ruleFindings.rows : []);
-/** Every violation of the rule in range, once its first page is in; 0 before. */
-export const ruleFindingsTotal = id => (data.ruleFindings.owner === id ? data.ruleFindings.total : 0);
 
 /** The rule a panel shows, when the panel shows one. */
 export const panelRuleId = () => (ui.panel?.kind === "rule" ? ui.panel.id : null);
