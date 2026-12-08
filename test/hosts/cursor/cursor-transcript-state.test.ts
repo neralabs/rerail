@@ -7,7 +7,7 @@ import {
   close, closeSync, constants, fdatasync, fdatasyncSync, fstatSync, fsync, fsyncSync, open as openCallback, openSync,
   readdirSync, readFileSync, rename as renameCallback, renameSync, statSync, type BigIntStats, type Mode, type OpenMode, type PathLike,
 } from "node:fs";
-import { type FileHandle, mkdir, mkdtemp, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { appendFile, type FileHandle, mkdir, mkdtemp, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -126,13 +126,13 @@ function watchHandleWrites(handle: FileHandle, beginWrite: BeginWrite): void {
 const CALLBACK_WRITES = ["write", "writev", "writeFile", "appendFile"] as const;
 const SYNC_WRITES = ["writeSync", "writevSync", "writeFileSync", "appendFileSync"] as const;
 
-function watchDescriptorWrites(fs: typeof observedFs, beginWrite: BeginWrite): void {
+function watchDescriptorWrites(fs: typeof observedFs, beginWrite: (args: readonly unknown[]) => FinishWrite | undefined): void {
   for (const name of CALLBACK_WRITES) {
     vi.spyOn(observedFs, name).mockImplementation(new Proxy(fs[name], {
       apply(target, receiver, args: unknown[]) {
         const done = args.at(-1);
         if (typeof done !== "function") return Reflect.apply(target, receiver, args);
-        const finish = beginWrite(args[0]);
+        const finish = beginWrite(args);
         if (!finish) return Reflect.apply(target, receiver, args);
         const completed = (error: unknown, ...values: unknown[]): void => {
           finish(error == null);
@@ -150,7 +150,7 @@ function watchDescriptorWrites(fs: typeof observedFs, beginWrite: BeginWrite): v
   for (const name of SYNC_WRITES) {
     vi.spyOn(observedFs, name).mockImplementation(new Proxy(fs[name], {
       apply(target, receiver, args: unknown[]) {
-        const finish = beginWrite(args[0]);
+        const finish = beginWrite(args);
         let success = false;
         try {
           const result: unknown = Reflect.apply(target, receiver, args);
@@ -179,7 +179,50 @@ function observeWrites(through: Map<number, WriteState>, folder: string, credit:
   };
 }
 
-/** A write-through descriptor's completed writes are durable even if the descriptor is still open. */
+type BeginCall = (args: readonly unknown[]) => FinishWrite | undefined;
+
+const isPathLike = (value: unknown): value is PathLike => typeof value === "string" || value instanceof URL || Buffer.isBuffer(value);
+
+/** Whether `options`, as `writeFile` and `appendFile` take them, have the call sync the file before it completes. */
+const flushes = (options: unknown): boolean => typeof options === "object" && options !== null && "flush" in options && options.flush === true;
+
+/** The id of the file at `path` and the bytes it holds now; undefined when no file is there. */
+function pathSnapshot(path: PathLike): ReturnType<typeof fileSnapshot> {
+  const stats = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return stats?.isFile() === true ? [fileId(stats), readFileSync(path)] : undefined;
+}
+
+/**
+ * A `writeFile` or `appendFile` to a path with `flush: true` syncs the file before it completes, so the bytes it leaves
+ * are on the disk once it succeeds, as a synced descriptor's are, whether it takes a callback, returns or settles.
+ */
+function observeFlushedPathWrites(credit: Credit): BeginCall {
+  return ([path, , options]) => {
+    if (!isPathLike(path) || !flushes(options)) return undefined;
+    return success => {
+      if (success) credit(pathSnapshot(path));
+    };
+  };
+}
+
+/** `real`, a promise write, with `beginWrite` told of each call and whether it succeeded. */
+function settledWrites<A extends unknown[]>(real: (...args: A) => Promise<void>, beginWrite: BeginCall): (...args: A) => Promise<void> {
+  return async (...args) => {
+    const finish = beginWrite(args);
+    let success = false;
+    try {
+      await real(...args);
+      success = true;
+    } finally {
+      finish?.(success);
+    }
+  };
+}
+
+/**
+ * A write-through descriptor's completed writes are durable even if the descriptor is still open, and so are those of a
+ * completed write to a path that flushes (`observeFlushedPathWrites`).
+ */
 function watchWriteThroughOpens(
   folder: string,
   credit: Credit,
@@ -188,8 +231,11 @@ function watchWriteThroughOpens(
   const through = new Map<number, WriteState>();
   const openedThrough = (fd: number): void => { through.set(fd, { pending: 0, failed: false }); };
   const beginWrite = observeWrites(through, folder, credit);
+  const beginFlushed = observeFlushedPathWrites(credit);
   watchCallbackOpens(actual.fs.open, openedThrough);
-  watchDescriptorWrites(actual.fs, beginWrite);
+  watchDescriptorWrites(actual.fs, args => beginWrite(args[0]) ?? beginFlushed(args));
+  vi.mocked(writeFile).mockImplementation(settledWrites(actual.promises.writeFile, beginFlushed));
+  vi.mocked(appendFile).mockImplementation(settledWrites(actual.promises.appendFile, beginFlushed));
   vi.mocked(open).mockImplementation(async (path, flags, mode) => {
     const handle = await actual.promises.open(path, flags, mode);
     if (writesThrough(flags)) {
@@ -275,7 +321,7 @@ async function watchDurableBytes(probe: string, folder: string, published: strin
 
 const roots: string[] = [];
 afterEach(async () => {
-  for (const mocked of [rename, renameCallback, renameSync, open]) vi.mocked(mocked).mockReset();
+  for (const mocked of [rename, renameCallback, renameSync, open, writeFile, appendFile]) vi.mocked(mocked).mockReset();
   for (const mocked of [fsync, fsyncSync, fdatasync, fdatasyncSync, openCallback, openSync, close, closeSync]) vi.mocked(mocked).mockReset();
   for (const name of [...CALLBACK_WRITES, ...SYNC_WRITES]) vi.mocked(observedFs[name]).mockReset();
   vi.restoreAllMocks();
