@@ -522,10 +522,34 @@ export async function writeMergeAssist(scope, method, path, body) {
 const ROW_ID = { violations: r => `${r.auditId}:${r.id}`, sessions: r => r.sessionId };
 const pageUrl = (key, cursor) => `${key}&cursor=${encodeURIComponent(cursor)}`;
 
+/** One request order per shown list. A failed poll can leave a page read running beyond its retry. */
+const pageReads = new Map();
+
 function usePageKey(name, key, owner) {
   if (data[name].key === key) return;
   etags.delete(name);
+  pageReads.delete(name);
   data[name] = pagedList(key, owner);
+}
+
+function startPageRead(name, key, owner) {
+  usePageKey(name, key, owner);
+  if (!pageReads.has(name)) pageReads.set(name, { asked: 0, held: 0 });
+  const order = pageReads.get(name), asked = ++order.asked, started = generation;
+  const wanted = () => started === generation && data[name].key === key && pageReads.get(name) === order && asked > order.held;
+  return {
+    wanted,
+    take({ status, etag }) {
+      if (!wanted()) return false;
+      order.held = asked;
+      if (status !== 304 && etag !== undefined) etags.set(name, etag);
+      return true;
+    },
+  };
+}
+
+function acceptedPage(read, response) {
+  return read.take(response) ? response.body : undefined;
 }
 
 /**
@@ -536,8 +560,8 @@ function usePageKey(name, key, owner) {
  * ones could never be loaded, so the list starts over from the fresh page and its own cursor.
  */
 async function loadFirstPage(name, field, key, owner = null) {
-  usePageKey(name, key, owner);
-  const body = await fetchFresh(key, name, () => data[name].key === key);
+  const read = startPageRead(name, key, owner);
+  const body = acceptedPage(read, await get(key, { etag: etags.get(name) }));
   if (body === undefined) return false;
   const current = data[name], rows = body[field];
   const id = ROW_ID[field];
@@ -556,33 +580,33 @@ async function loadFirstPage(name, field, key, owner = null) {
 
 /** Replace all loaded pages of a chip's results. The first page's ETag cannot vouch for later pages. */
 async function loadFilteredFindings(key, owner) {
-  usePageKey("findings", key, owner);
-  const before = data.findings, started = generation;
-  const wanted = () => started === generation && data.findings.key === key;
-  if (before.pages > 1) refetch("findings");
-  const first = await fetchFresh(key, "findings", wanted);
-  if (!wanted()) return false;
-  if (first === undefined && data.findings === before) {
+  const read = startPageRead("findings", key, owner);
+  const before = data.findings;
+  const first = await get(key, { etag: before.pages > 1 ? undefined : etags.get("findings") });
+  if (!read.wanted()) return false;
+  if (first.body === undefined && data.findings === before) {
     // Even a 304 retires pending continuations. It confirms only the rows of page one.
+    read.take(first);
     data.findings = { ...before };
     return false;
   }
   // A continuation may have landed while page one was out. On a 304, start again with the confirmed rows.
-  const page = first ?? { violations: before.rows, nextCursor: before.next, total: before.total };
-  return replaceFilteredPages({ key, owner, page, wanted });
+  const page = first.body ?? { violations: before.rows, nextCursor: before.next, total: before.total };
+  return replaceFilteredPages({ key, owner, page, read, first });
 }
 
-async function replaceFilteredPages({ key, owner, page, wanted }) {
+async function replaceFilteredPages({ key, owner, page, read, first }) {
   const rows = [...page.violations];
   const have = new Set(rows.map(ROW_ID.violations));
   let pages = 1, next = page.nextCursor;
   while (next !== null && pages < data.findings.pages) {
     const { body } = await get(pageUrl(key, next));
-    if (!wanted()) return false;
+    if (!read.wanted()) return false;
     appendFindings(rows, have, body.violations);
     next = body.nextCursor;
     pages += 1;
   }
+  if (!read.take(first)) return false;
   data.findings = { key, owner, rows, total: page.total, next, pages };
   return true;
 }

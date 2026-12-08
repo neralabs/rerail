@@ -464,18 +464,13 @@ describe("Rerail API over HTTP", () => {
       }).run();
       written = true;
     };
-    const statement = Object.getPrototypeOf(database.$client.prepare("SELECT 1")) as Database.Statement;
-    // Commit after SQLite reads the violation data. The database also reads its schema inside a transaction on open.
-    function afterRead<T>(read: (...args: unknown[]) => T) {
-      return function (this: Database.Statement, ...args: unknown[]): T {
-        const result = read.apply(this, args);
-        if (this.database.readonly && /\baudit_violations\b/iu.test(this.source)) feedback();
-        return result;
-      };
-    }
-    const get = afterRead(statement.get), all = afterRead(statement.all);
-    const readOne = vi.spyOn(statement, "get").mockImplementation(get);
-    const readMany = vi.spyOn(statement, "all").mockImplementation(all);
+    const readPage = stores.audits.listViolationHistory.bind(stores.audits);
+    const history = vi.spyOn(stores.audits, "listViolationHistory").mockImplementation((query, repositories) => {
+      const page = readPage(query, repositories);
+      // After the requested rule's filtered page was read, before the route reads its badge evidence.
+      if (query.ruleId === flagged.ruleId && query.outcomeFilter !== undefined) feedback();
+      return page;
+    });
     try {
       const first = await getJson(`${url}&outcome=steered`);
       expect(written).toBe(true);
@@ -484,8 +479,7 @@ describe("Rerail API over HTTP", () => {
         violations: [{ id: flagged.id, logged: false, delivered: true, declinedReasons: [] }],
       });
     } finally {
-      readMany.mockRestore();
-      readOne.mockRestore();
+      history.mockRestore();
     }
     expect(await getJson(`${url}&outcome=declined`)).toMatchObject({
       total: 1, violations: [{ id: flagged.id, declinedReasons: ["Already handled"] }],
