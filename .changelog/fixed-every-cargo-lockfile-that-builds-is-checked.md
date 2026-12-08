@@ -1,1 +1,1 @@
-Bitlex, rrlab, the matrix workload extractor and the SQL profiling tools build with a corrected JSON library.
+Bitlex, rrlab, Tape16, the matrix workload extractor and the SQL profiling tools build with a corrected JSON library. Tape16 uses the engine's signing and compression libraries, and statbench builds with a corrected SQLite library.
