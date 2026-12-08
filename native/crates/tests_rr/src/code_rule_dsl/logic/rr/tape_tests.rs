@@ -834,7 +834,8 @@ fn a_policy_beside_one_that_reads_annotations_finds_what_it_finds_alone() {
 
 /// A batch's policies of a language of several dialects (`.language typescript`) run as one pack a dialect, as a
 /// policy alone runs once a dialect (`tools::run_program`): each policy's findings are its run alone's, from every
-/// dialect, and a policy whose scope gives other dialects runs in a pack of its own. Before, such policies ran alone.
+/// dialect. A policy whose scope gives fewer dialects joins the pack too, in the runs of its dialects alone (decision
+/// 0788): before, it ran in a pack of its own, and the libraries both included were derived twice over the same files.
 #[test]
 fn a_batchs_policies_of_several_dialects_run_as_one_pack_a_dialect() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("rrdialectpack");
@@ -878,10 +879,45 @@ fn a_batchs_policies_of_several_dialects_run_as_one_pack_a_dialect() {
     assert_eq!(found(&alone[0]), [e("let", "a"), e("let", "b"), e("let", "c")]);
     assert_eq!(found(&alone[1]), [e("js", "b")]);
     assert_eq!(found(&alone[2]), [e("call", "f"), e("call", "g"), e("call", "h")]);
-    // `lets` and `calls` read the three dialects, one pack each; `js` reads JavaScript alone.
-    assert_eq!(together, [2, 1, 2], "{batch:#}");
+    // One pack: `lets` and `calls` in the three dialects' runs, `js` in JavaScript's alone.
+    assert_eq!(together, [3, 3, 3], "{batch:#}");
     assert_eq!(written.len(), 3, "{written:?}");
     assert!(written.iter().all(|w| w.contains("\"call\"")), "{written:?}");
+}
+
+/// Policies whose library files declare one relation are never one pack, and each still runs in a pack (decision
+/// 0788). `tsx/typescript-04` and `tsx/react-class` both declare `member_named`: a pack holding both was refused
+/// ("declared by two library files of the run") and each of its policies ran alone, as policies of the typescript and
+/// react packs did once they grouped across dialects. Here two policies include each file: two packs of two, each
+/// policy's findings its run alone's.
+#[test]
+fn policies_whose_libraries_declare_one_relation_run_in_two_packs() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("rrlibclash");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.ts"), "f(1);\nlet a = 2;\n").unwrap();
+    let policy = |name: &str, include: &str, body: &str| {
+        let path = dir.join(format!("{name}.rerail"));
+        std::fs::write(&path, format!(".policy \"t:{name}\" revision 1\n.language typescript\n#include \"tsx/{include}.rerail\"\n{body}\n")).unwrap();
+        path
+    };
+    let calls = ".violation Call(at: node) code \"call\" \"a call\"\nCall(c) :- kind(c, \"call_expression\").";
+    let lets = ".violation Let(at: node) code \"let\" \"a declarator\"\nLet(d) :- kind(d, \"variable_declarator\").";
+    let paths = [policy("ts-calls", "typescript-04", calls), policy("react-calls", "react-class", calls), policy("ts-lets", "typescript-04", lets), policy("react-lets", "react-class", lets)];
+    let run = |paths: &[std::path::PathBuf], out: &str| crate::code_rule_dsl::tools::run_policies(paths, &dir, &dir.join(out), &serde_json::Value::Null).unwrap();
+    let batch = run(&paths, "out");
+    let alone: Vec<serde_json::Value> = paths.iter().enumerate().map(|(k, p)| run(std::slice::from_ref(p), &format!("alone{k}"))).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    let found = |report: &serde_json::Value| -> Vec<(String, String)> {
+        let mut found: Vec<(String, String)> = report["diagnostics"].as_array().unwrap().iter().map(|d| (d["policy"].as_str().unwrap_or("").to_owned(), d["code"].as_str().unwrap_or("").to_owned())).collect();
+        found.sort();
+        found
+    };
+    let mut each: Vec<(String, String)> = alone.iter().flat_map(found).collect();
+    each.sort();
+    assert_eq!(found(&batch), each, "{batch:#}");
+    assert_eq!(each.len(), 4, "{each:?}");
+    let together: Vec<u64> = batch["runs"].as_array().unwrap().iter().map(|r| r["together"].as_u64().unwrap_or(0)).collect();
+    assert_eq!(together, [2, 2, 2, 2], "{batch:#}");
 }
 
 /// A policy that reads `within(n, a)` finds in a pack, in either order, what it finds alone. A pack's programs are

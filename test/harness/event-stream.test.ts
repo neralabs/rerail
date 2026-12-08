@@ -34,7 +34,7 @@ import type { AdapterDelivery, AdapterEvent, RerailEventLoop } from "../../src/e
 import { editSteer } from "../support/steers.js";
 import { encodeRerailEventResult, InactiveSessionError, RERAIL_EVENT_PROTOCOL_PREFACE } from "../../src/runtime/index.js";
 import { runRerailEventStream, serveRerailEventStream } from "../../src/harness/event-stream.js";
-import { HOOK_FAILURES_FILE, readHookFailures } from "../../src/harness/hook-failures.js";
+import { HOOK_FAILURES_FILE, readHookFailures } from "../../src/engine/index.js";
 import { testEngineEndpoint } from "../support/platform/engine-endpoint.js";
 import { startTestRepository } from "../support/started-repository.js";
 import { countingDaemon } from "../support/hook-events.js";

@@ -216,9 +216,11 @@ wrapper_call(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, 
 detected(c) :- react_component(c) ; fn_component(_, c).
 .decl comp_fn(f: node)  // a function that is a component, as a node set for nearest
 comp_fn(f) :- fn_component(f, _).
+// The climb starts from the nodes inside a function component, not from every node: a file with no component
+// function derives none of it (decision 0787).
 .decl parent_component(n: node, c: node)
 parent_component(n, k) :- comp_owner(n, k).
-parent_component(n, c) :- !comp_owner(n, _), nearest(n, f, comp_fn), fn_component(f, c), node(_, n, _, _, _).
+parent_component(n, c) :- fn_component(f, c), within(n, f), nearest(n, f, comp_fn), !comp_owner(n, _).
 
 // Kind tables factored from disjunctions (RR514).
 .decl ks_9b1739_1(k: symbol)

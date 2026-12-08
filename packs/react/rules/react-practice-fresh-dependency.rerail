@@ -126,9 +126,14 @@ third_named(p) :- counted(p), child(p, c, _), !kind(c, "comment"),
     count : { child(p, o, _), !kind(o, "comment"), precedes(o, c) } = 2.
 .decl named_before(c: node)
 named_before(c) :- counted(p), child(p, c, _), precedes(o, c), !kind(o, "comment").
-.decl counted(p: node)  // where the rule counts: wrappers, parameter and argument lists
+.decl counted(p: node)  // where the rule counts: wrappers, parameter and argument lists, in a file listing dependencies
 counted(p) :- kind(p, k), (k = "parenthesized_expression" ; k = "as_expression" ; k = "satisfies_expression" ;
-    k = "non_null_expression" ; k = "formal_parameters" ; k = "arguments").
+    k = "non_null_expression" ; k = "formal_parameters" ; k = "arguments"), docof(p, d), dep_doc(d).
+// dep_doc(d): document d lists a dependency of a React Hook. Every count above is read for a dependency of its own
+// file, so the counts are made only there: over every list of every file they cost seconds a checkout without React
+// could not use.
+.decl dep_doc(d: doc)
+dep_doc(d) :- dep(x, _, _, _), docof(x, d).
 
 // The verb for the Hook: an effect reruns, useMemo recomputes, useCallback returns a new function.
 .decl verb(h: symbol, v: symbol)

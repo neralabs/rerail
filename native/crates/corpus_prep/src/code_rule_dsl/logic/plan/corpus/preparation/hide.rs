@@ -138,6 +138,23 @@ fn guests_only(rule: &W, maybe: impl Iterator<Item = Slot>, prog: &dyn ProgramFi
     clone
 }
 
+/// `copy`, a rule of a relation's copy for guests (`rr_in_<grammar>_<column>_<relation>`), over the guests' nodes alone
+/// at its seeded node columns `seeded` (declared by `decl`, its original's): each floored at the first guest document
+/// (`@doc(v) >= GUEST_KEYS`, emitted by `write_rule` via `guest_floors`). The copy is read with a guest's node there,
+/// so a host's row is never read, yet without the bound it was made: a library's climb (`rr_up<k>`) copied for the
+/// `eslintDirective` guests of `tsx/names.rerail` climbed from each of the host's nodes, 5.8 s of a vitest rule's 25 s
+/// (decision 0788). A document column is left as it is: an annotation's node is in its host file's document (`docof`).
+fn guests_seeded<'a>(copy: &mut W, seeded: impl Iterator<Item = &'a usize>, decl: Option<&[(String, String)]>) {
+    for &c in seeded {
+        let node = decl.and_then(|d| d.get(c)).is_some_and(|(_, ty)| ty == "node" || ty == "place");
+        if let (true, Some(S::Var(v))) = (node, copy.head_args.get(c))
+            && !copy.guest_floors.contains(v)
+        {
+            copy.guest_floors.push(*v);
+        }
+    }
+}
+
 /// Whether `rule` reads `v` in a column declared a node or place (else a document's key, a location's other column).
 fn node_variable(rule: &W, v: Slot, prog: &dyn ProgramFields) -> bool {
     let col_is_node = |rel: &str, c: usize| prog.columns_of(rel).and_then(|d| d.get(c).map(|(_, ty)| ty == "node" || ty == "place")).unwrap_or(false);
@@ -482,6 +499,7 @@ impl ProgramPass for Hide {
                                     seed.insert(*x, Fact { scoped: true, grammar: Some(g.clone()), definite: true, direct });
                                 }
                             }
+                            guests_seeded(&mut copy, cols.keys(), prog.columns_of(orig.as_str()).as_deref());
                             copies.push((copy, seed, false));
                         }
                         if let Some(d) = prog.columns_of(orig.as_str()) {

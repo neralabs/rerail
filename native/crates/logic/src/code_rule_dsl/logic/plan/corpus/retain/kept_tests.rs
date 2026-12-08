@@ -307,6 +307,27 @@ fn a_relation_past_the_retain_budget_is_written_to_the_frames_and_let_go() {
     assert!(next.parts().1.is_empty(), "and then let go");
 }
 
+/// A relation a session keeps lies apart from the run's blocks (decision 0786), its statistics with it. Kept in them,
+/// one row of it kept a whole block and every relation the run made in it: a session over the four TypeScript-tree
+/// packs held a block of each of its 163 programs, 2.7 GB where the largest pack's own run peaks at 1.6 GB.
+#[test]
+fn a_kept_relation_lies_apart_from_the_runs_blocks_with_its_statistics() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ContentStore::open(&dir.path().join("facts.sqlite")).unwrap();
+    let (prog, now, _) = fixture(&store, 1);
+    let cut = cut(None, KEY, &pl(&prog), &st(&prog), &now).unwrap();
+    let derived = component::InRel::flat(&(0..4).map(|i| rerail_blocks::vector![100 + i]).collect::<Vec<_>>(), vec![b'i']);
+    assert!(!derived.lies_apart(), "a run's relation lies in a block it shares");
+    let at = Arc::as_ptr(&derived) as *const u8 as usize;
+    let measured = HashMap::from([(("result0".to_owned(), at), (vec![("c0".to_owned(), 4, 4, 100, 103)], Vec::new(), BTreeSet::new()))]);
+    let next = after(None, KEY, now, &cut, vec![("result0".to_owned(), 1, Arc::clone(&derived))], &BTreeMap::new(), &[], measured, HashMap::new(), Default::default(), usize::MAX, false);
+    let kept = &next.rels["result0"].rel;
+    assert!(kept.lies_apart(), "kept in a block of its own");
+    let rows = kept.source(vec!["c0".into()]);
+    assert_eq!((0..rows.len()).map(|r| rows.value(r, 0)).collect::<Vec<_>>(), [100, 101, 102, 103]);
+    assert!(next.measured("result0", kept).is_some(), "its statistics follow it");
+}
+
 /// Smoking gun 9 (t34, 2026-11-13), red until fixed. A kept relation's statistics are a part of its frame under its
 /// rows' digest (decision 0120 §3), admitted with its rows by `load`. Rows read where the walk reaches them (`admit`,
 /// decision 0117 step 4) took the rows and their levels, not the statistics, so every `__old` the edit planned with

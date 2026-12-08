@@ -1926,7 +1926,8 @@ describe("an audit whose other stored lists do not read", () => {
     const latestId = latest.list({ limit: 1 }).audits[0]!.auditId;
     latest.close();
     const healthy = { workspaceRoot: "/home/dev/app", scope: "touched-files", mode: "steer", status: "completed", violationCount: 1,
-      failureCount: 1, unlistedFailureCount: 0, blindFileCount: 0, gapCount: 0, outOfWorkRuleCount: 0, fileWorkStoppedRuleCount: 0 };
+      failureCount: 1, unlistedFailureCount: 0, blindFileCount: 0, gapCount: 0, outOfWorkRuleCount: 0, fileWorkStoppedRuleCount: 0,
+      outOfBudgetRuleCount: 0, onlyFailure: null };
     if (list === "ruleProvenance") damageAuditRow(path, latestId, text);
     else damageList(path, latestId, list, text);
     const stderr = spyOnStderr();

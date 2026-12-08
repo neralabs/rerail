@@ -1036,41 +1036,38 @@ fn dump_split(path: &std::path::Path, split: &crate::code_rule_dsl::typing::file
 
 /// The prepared programs kept in the process, by program key, given to `f`: a few of each, one per store whose atoms
 /// it holds (`interned`), so a process serving two stores (a session's and another run's) does not prepare again on
-/// each switch. A test's are its own thread's: tests run side by side, and one filling the cache clears it
-/// (`PREPARED_KEPT`) under another that expects its program kept (`prepared::tests`).
-pub fn with_prepared<R>(f: impl FnOnce(&mut HashMap<[u8; 32], Vec<Arc<Prepared>>>) -> R) -> R {
+/// each switch. A test's are its own thread's: tests run side by side, and one filling the cache (`PROGRAMS_KEPT`)
+/// would leave no room for another's program (`prepared::tests`).
+pub fn with_prepared<R>(f: impl FnOnce(&mut session::ProgramsKept<Vec<Arc<Prepared>>>) -> R) -> R {
     #[cfg(not(any(test, feature = "test-hooks")))]
     {
         #[derive(Default)]
-        struct PreparedCorpora(std::sync::Mutex<HashMap<[u8; 32], Vec<Arc<Prepared>>>>);
+        struct PreparedCorpora(std::sync::Mutex<session::ProgramsKept<Vec<Arc<Prepared>>>>);
         f(&mut crate::code_rule_dsl::logic::profile::shared::<PreparedCorpora>().0.lock().expect("the prepared programs"))
     }
     #[cfg(any(test, feature = "test-hooks"))]
     {
         thread_local! {
-            static PREPARED: std::cell::RefCell<HashMap<[u8; 32], Vec<Arc<Prepared>>>> = std::cell::RefCell::default();
+            static PREPARED: std::cell::RefCell<session::ProgramsKept<Vec<Arc<Prepared>>>> = std::cell::RefCell::new(session::ProgramsKept::new(PROGRAMS_KEPT));
         }
         PREPARED.with(|kept| f(&mut kept.borrow_mut()))
     }
 }
 
 /// How many programs the process keeps combined, prepared and planned (`combine_version`, `keep_prepared`,
-/// `choices::keep`): every program a resident session's check runs (decision 0727), its phases' and its constants' runs
-/// among them, so that a check after an edit combines, prepares and plans none again.
-pub(in crate::code_rule_dsl) const PROGRAMS_KEPT: usize = 128;
+/// `choices::keep`): decision 0786 (`ProgramsKept`).
+pub(in crate::code_rule_dsl) use rerail_logic_core::code_rule_dsl::logic::programs_kept::PROGRAMS_KEPT;
 /// And a few stores' of each.
 const PREPARED_STORES: usize = 4;
 
 /// Keeps `p`, prepared under `key`, first among that key's.
 fn keep_prepared(key: [u8; 32], p: Arc<Prepared>) {
     with_prepared(|kept| {
-        if !kept.contains_key(&key) && kept.len() >= PROGRAMS_KEPT {
-            kept.clear();
-        }
-        let all = kept.entry(key).or_default();
+        let mut all = kept.used(&key).map(std::mem::take).unwrap_or_default();
         all.retain(|q| q.interned != p.interned);
         all.insert(0, p);
         all.truncate(PREPARED_STORES);
+        kept.keep(key, all);
     });
 }
 
@@ -2895,7 +2892,7 @@ fn run_observed_within(
     // prepared.
     let ahead = phases::Ahead::take(&prepared_key, holds);
     let ahead_from: Option<&'static str> = ahead.as_ref().map(|(_, from)| *from);
-    let kept = ahead.map(|(p, _)| p).or_else(|| with_prepared(|kept| kept.get(&prepared_key).and_then(|all| all.iter().find(|p| holds(p)).cloned())));
+    let kept = ahead.map(|(p, _)| p).or_else(|| with_prepared(|kept| kept.used(&prepared_key).and_then(|all| all.iter().find(|p| holds(p)).cloned())));
     // Kept across processes in the persistent store, under the programs' text (decision 0073); T's run keeps it in
     // memory only.
     // `Some(None)`: kept, under a source the store does not hold yet, which the store's writer stores with the
@@ -3056,7 +3053,7 @@ fn run_observed_within(
     // in the store as a prepared one is.
     let (kept, from) = match kept {
         Some(p) => (Some(p), from),
-        None => match with_prepared(|kept| kept.get(&prepared_key).and_then(|all| all.first().cloned())).and_then(|p| prepared::moved(store, &p, dialect)) {
+        None => match with_prepared(|kept| kept.used(&prepared_key).and_then(|all| all.first().cloned())).and_then(|p| prepared::moved(store, &p, dialect)) {
             Some(p) => {
                 let p = Arc::new(p);
                 keep_durably(&p);
@@ -5152,6 +5149,9 @@ fn run_observed_within(
                             Ok(source) => std::sync::Arc::new(source),
                             // A text file that is not UTF-8 (an image, an archive) is no document: its wave finds it so.
                             Err(e) if e.kind() == std::io::ErrorKind::InvalidData && text_document(root, path, label) => return Ok(None),
+                            // A file gone since the run listed it (or under a folder now a file) has left the corpus
+                            // (decision 0785): its wave finds it so.
+                            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
                             Err(e) => return Err(Error::Plan(format!("{path}: {e}"))),
                         };
                         crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, source.len() as u64);
@@ -5186,6 +5186,9 @@ fn run_observed_within(
                             Ok(text) => text,
                             // A text file that is not UTF-8 (an image, an archive) is no document: its wave finds it so.
                             Err(e) if e.kind() == std::io::ErrorKind::InvalidData && text_document(root, path, label) => return Ok(None),
+                            // A file gone since the run listed it (or under a folder now a file) has left the corpus
+                            // (decision 0785): its wave finds it so.
+                            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
                             Err(e) => return Err(Error::Plan(format!("{path}: {e}"))),
                         };
                         let len = text.len() as u64;
@@ -6325,6 +6328,9 @@ fn run_observed_within(
                         Ok(text) => text,
                         // A text file that is not UTF-8 (an image, an archive) is no document.
                         Err(e) if e.kind() == std::io::ErrorKind::InvalidData && text_document(root, path, label) => return Ok((None, None)),
+                        // A file gone since the run listed it (or under a folder now a file) has left the corpus
+                        // (decision 0785).
+                        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok((None, None)),
                         Err(e) => return Err(Error::Plan(format!("{path}: {e}"))),
                     };
                     crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, text.len() as u64);
@@ -10530,6 +10536,9 @@ fn run_observed_within(
             let source = match crate::git_workspace::snapshot::read_to_string(root.join(&h.path)) {
                 Ok(source) => source,
                 Err(e) if e.kind() == std::io::ErrorKind::InvalidData && text_document(root, &h.path, label) => return Ok(Vec::new()),
+                // A file gone since the run listed it (or under a folder now a file) has left the corpus
+                // (decision 0785).
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(Vec::new()),
                 Err(e) => return Err(Error::Plan(format!("{}: {e}", h.path))),
             };
             let frame = tapes_of.get(&h.path);
@@ -12949,9 +12958,16 @@ fn run_observed_within(
         rows.insert(rel.clone(), *count);
     }
     // An output with no rows is written empty: a run whose files all came from the memo replays only the lines
-    // there are.
+    // there are. One no part holds is written of the columns an evaluated run types it with (`decoded_outputs`: its
+    // domains', decision 0791), so a reader that takes an output's columns from one run's image and its rows from
+    // another's (a pack member's findings, `tools::run_pack`) reads each row whole. The findings form of `finding` is
+    // not one: an evaluated run writes it as `finding_at`.
     for rel in head_outputs.iter().filter(|r| !block_captured.contains_key(*r)) {
-        outputs.entry(rel.clone()).or_default();
+        let parts = outputs.entry(rel.clone()).or_default();
+        let findings_form = rel == "finding" && head.columns_of(rel).is_none_or(|cols| cols.len() == 2 && cols[1].1 == "node");
+        if parts.is_empty() && !findings_form && let Some(domains) = lowered.domains.get(rel) {
+            parts.push(Arc::new(output::Rows::new(domains.iter().map(|d| d.column()).collect())));
+        }
         node_columns.entry(rel.clone()).or_default();
     }
     // A stage's probes (decision 0709) are kept in the files' memo entries, not written out.

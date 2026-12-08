@@ -81,6 +81,7 @@ pub struct Bound {
 }
 
 pub use super::phases::{Check, batch_begins, check, session_phase_exports as phase_exports};
+pub use rerail_logic_core::code_rule_dsl::logic::programs_kept::ProgramsKept;
 
 /// The session this caller's runs are runs of, in the run's context: a job's nested runs are runs of its caller's
 /// session (decision 0192), as they were when the session was the process's.

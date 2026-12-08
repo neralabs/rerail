@@ -198,11 +198,19 @@ pub(crate) fn tree(root: &Path, docs: &[String], rows: &mut Rows, files: &mut dy
 
 /// The tree under `root`: its `file` rows, and the `package.json` and project configuration of each folder that has
 /// one (by folder, their paths), with `package_for` and `tsconfig_for` of documents `docs`. No file is read.
+///
+/// A folder below the root that holds a `.git` entry is a checkout of its own (a worktree, a clone, a submodule's)
+/// and is not entered (decision 0789), as Git's listing of the corpus does not enter it: a worktree added inside the
+/// checkout (`.claude/worktrees/…`) leaves these rows as they were. Files Git ignores stay, as an import may name one.
 fn walk(root: &Path, docs: &[String], rows: &mut Rows) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     let mut packages: BTreeMap<String, String> = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        for entry in sorted_entries(&dir) {
+        let entries = sorted_entries(&dir);
+        if dir != root && entries.iter().any(|entry| entry.file_name() == ".git") {
+            continue;
+        }
+        for entry in entries {
             tree_entry(root, &entry, &mut stack, &mut packages, rows);
         }
     }
@@ -866,5 +874,38 @@ pub mod tests {
         let disk = Disk::new(root, &mut plain);
         let base = compiler_options(&disk, "node_modules/@org/cfg/strict.json", 0).unwrap();
         assert_eq!(base.get("baseUrl"), Some(&Value::String("node_modules/@org/cfg/lib".to_owned())));
+    }
+
+    /// Decision 0789: the walk does not enter a folder below the root that holds a `.git` entry (a worktree's `.git`
+    /// file, a clone's `.git` folder), so adding one inside the checkout leaves the rows as they were; the root's own
+    /// `.git` does not stop it.
+    #[test]
+    fn the_tree_skips_nested_checkouts() {
+        let root = std::env::temp_dir().join(format!("rerail-repo-nested-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |files: &[(&str, &str)]| {
+            for (p, t) in files {
+                let p = root.join(p);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, t).unwrap();
+            }
+        };
+        write(&[(".git/HEAD", "ref: refs/heads/main\n"), ("package.json", r#"{"name": "app"}"#), ("src/a.ts", ""), (".claude/settings.json", "{}")]);
+        let walked = || {
+            let mut rows = Rows::default();
+            tree(&root, &["src/a.ts".to_owned()], &mut rows, &mut Plain);
+            rows
+        };
+        let before = walked();
+        assert_eq!(before.file, [".claude/settings.json", "package.json", "src/a.ts"]);
+        write(&[
+            (".claude/worktrees/agent-1/.git", "gitdir: ../../../.git/worktrees/agent-1\n"),
+            (".claude/worktrees/agent-1/package.json", r#"{"name": "app"}"#),
+            (".claude/worktrees/agent-1/src/a.ts", ""),
+            ("vendor-clone/.git/HEAD", "ref: refs/heads/main\n"),
+            ("vendor-clone/package.json", r#"{"name": "lib"}"#),
+        ]);
+        assert_eq!(walked(), before);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

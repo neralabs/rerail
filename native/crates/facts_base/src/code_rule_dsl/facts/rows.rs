@@ -1953,6 +1953,47 @@ impl Part {
         unreachable!("a new block of {} bytes holds a relation of {need}", 2 * need + MARGIN)
     }
 
+    /// A copy of `from`'s rows in a block of its own, reserved anonymously: given back as soon as the copy goes,
+    /// whatever else the run put in `from`'s block (decision 0786). The block is reserved twice the rows' bytes and
+    /// more as their chunks' alignment needs; pages never written are never resident.
+    fn apart(from: &Part) -> Part {
+        let (k, rows) = (from.rel().rows.ncols as usize, from.len());
+        let spec = spec(k);
+        let mut bytes = 2 * (rows as usize * k * 8) + (k + 1) * (size_of::<rerail_blocks::rows::ColDir>() + (64 << 10));
+        loop {
+            let facts = Arc::new(Facts::new(Block::anon(kind::FACTS, bytes), from.life));
+            let made = Relation::try_create(&facts.block, &spec, None).filter(|rel| rel.rows.try_reserve(&facts.block, u64::from(rows)));
+            if let Some(rel) = made {
+                let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
+                let rel = std::ptr::from_ref(rel);
+                let mut part = Part {
+                    held: Arc::new(Held {
+                        facts,
+                        life: from.life,
+                        rel,
+                        cols,
+                        lent: std::sync::atomic::AtomicU32::new(0),
+                        free_at: std::sync::atomic::AtomicU32::new(u32::MAX),
+                        base: None,
+                        absorbed: 0,
+                        aliased: None,
+                        ix_room: 0,
+                        made_in: made_in(),
+                        keys_one: Mutex::default(),
+                        keys_one_by: Mutex::default(),
+                        keys_held: Mutex::default(),
+                    }),
+                    cap: u32::MAX,
+                    skip: 0,
+                    end: u32::MAX,
+                };
+                part.copy_from(from, 0, rows);
+                return part;
+            }
+            bytes *= 2;
+        }
+    }
+
     /// A device run's own relation of `k` columns and `rows` rows (decision 0325 step 5), every row the device's to
     /// write (claimed now: `len` is `rows`, and the device writes them all before any reader looks). `Err` when the
     /// device's budget refuses its block.
@@ -3187,6 +3228,24 @@ impl Rows {
             from += n;
         }
         Rows { segs, from, tail: None, k, hint: 0, life, ..Rows::default() }
+    }
+
+    /// Whether every part lies in a block of its own (`!facts.shared`, decision 0786).
+    pub fn lies_apart(&self) -> bool {
+        self.segs.iter().all(|(_, p)| !p.facts.shared) && self.tail.as_ref().is_none_or(|t| !t.facts.shared)
+    }
+
+    /// These rows with each part that lies in a shared block copied into a block of its own (`Part::apart`), ids as
+    /// they were (an empty tail dropped): a relation a session keeps past its run holds none of the run's blocks, which
+    /// hold every other relation the run made too (decision 0786). `None` when they already lie apart.
+    pub fn apart(&self) -> Option<Rows> {
+        if self.lies_apart() {
+            return None;
+        }
+        let moved = |p: &Part| if !p.facts.shared { p.clone() } else { Part::apart(p) };
+        let segs = self.segs.iter().map(|(at, p)| (*at, moved(p))).collect();
+        let tail = self.tail.as_ref().filter(|t| t.len() > 0).map(moved);
+        Some(Rows { segs, from: self.from, tail, k: self.k, hint: self.hint, life: self.life, gathered: self.gathered, narrow: self.narrow, ..Rows::default() })
     }
 
     /// The rows as one relation in one block, ids from 0: the one part, a chain of continuations, or its parts read
@@ -4892,5 +4951,32 @@ mod tests {
             drop(reading);
             assert!(facts.block.free_bytes() > free, "given back after");
         });
+    }
+
+    /// Rows a session keeps past its run lie apart (decision 0786): copied by id into blocks of their own, so none of
+    /// the run's blocks, which hold every other relation the run made, is kept with them. A relation started from them
+    /// shares them; kept in turn, only the rows it added are copied, and a merge of rows apart lies apart.
+    #[test]
+    fn kept_rows_lie_apart_from_the_run_s_blocks() {
+        let k = 2;
+        let run = Rows::frozen(k, (0..20).collect(), 10).shared(10);
+        let mut grown = run;
+        grown.extend_from_slice(&[7, 8]);
+        let closed = grown.freeze(11);
+        let kept = closed.apart().expect("rows in the run's block");
+        for ((_, p), (_, was)) in kept.segs.iter().zip(&closed.segs) {
+            assert!(!p.facts.shared, "a kept segment in a block of its own");
+            assert!(!Arc::ptr_eq(&p.facts, &was.facts), "none in the run's block");
+        }
+        assert_eq!(kept.to_vec(0, 11, k), closed.to_vec(0, 11, k));
+        assert!(kept.apart().is_none(), "kept apart once");
+        let mut next = kept.shared(11);
+        next.extend_from_slice(&[9, 10]);
+        let next = next.freeze(12);
+        let again = next.apart().expect("the rows it added lie in a run's block");
+        assert!(again.shares(&kept), "the kept segments are not copied again");
+        assert_eq!(*again.row(11, k), [9, 10]);
+        assert_eq!(*again.row(3, k), [6, 7]);
+        assert!(!again.in_block().expect("rows").facts.shared, "their block lies apart");
     }
 }

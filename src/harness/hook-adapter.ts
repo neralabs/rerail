@@ -14,7 +14,7 @@ import { powershellLiteral, shellWord } from "../engine/command-line.js";
 import { ENTRY_POINTS, REQUIRED_NODE_MAJOR } from "../engine/package-root.js";
 import { makeLedgerFolder } from "../engine/storage/ledger-paths.js";
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
-import { launcherRecordedNode } from "./launcher-node.js";
+import { launcherRecordedNode } from "../engine/node/launcher-node.js";
 import { exitWhenParentGone, type ParentWatch } from "./parent-watch.js";
 import { HELD_STEERS as HELD_STEERS_STORE, writeRecord } from "../runtime/session-records.js";
 import { heldList, pendingHost, readHeldList } from "./pending/held-file.js";

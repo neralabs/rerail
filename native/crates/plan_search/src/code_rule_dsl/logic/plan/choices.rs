@@ -103,16 +103,19 @@ pub fn holds(kept: f64, now: f64) -> bool {
     now <= kept.max(1.0) * GROWTH
 }
 
-/// The choices kept by key, the caller's (decision 0442: the shared object's).
-#[derive(Default)]
-pub struct KeptChoices(pub Mutex<HashMap<[u8; 32], Chosen>>);
+/// The choices kept by key, the caller's (decision 0442: the shared object's): at most `PROGRAMS_KEPT` programs'
+/// (`ProgramsKept`, decision 0786).
+pub struct KeptChoices(pub Mutex<rerail_logic_core::code_rule_dsl::logic::programs_kept::ProgramsKept<Chosen>>);
+
+impl Default for KeptChoices {
+    fn default() -> Self {
+        Self(Mutex::new(rerail_logic_core::code_rule_dsl::logic::programs_kept::ProgramsKept::default()))
+    }
+}
 
 pub fn kept() -> std::sync::Arc<KeptChoices> {
     crate::code_rule_dsl::logic::profile::shared::<KeptChoices>()
 }
-
-/// At most this many programs' choices are kept in the process.
-const KEPT_PROGRAMS: usize = 128;
 
 /// The durable side of the corpus run, while it holds `Durable`: the tape cache's store and the prepared program's
 /// key, which names the source the entries live under. With the entries, by path, and the texts of the programs they
@@ -215,7 +218,7 @@ pub fn lookup(key: &[u8; 32], nodes: f64) -> Option<Chosen> {
     // write holds is in memory already. A chunk's are its view's (Q314).
     let held = match super::chunk_choices() {
         Some(c) => c.own.lock().iter().rev().find(|(k, _)| k == key).map(|(_, c)| c.clone()).or_else(|| c.at.get(key).cloned()),
-        None => kept().0.lock().expect("the kept choices").get(key).cloned(),
+        None => kept().0.lock().expect("the kept choices").used(key).cloned(),
     };
     if let Some(c) = held {
         return holds(c.nodes, nodes).then_some(c);
@@ -246,7 +249,7 @@ pub(super) struct ChunkChoices {
 
 /// The process's choices now, for a chunk to begin from.
 pub(super) fn snapshot() -> Arc<HashMap<[u8; 32], Chosen>> {
-    Arc::new(kept().0.lock().expect("the kept choices").clone())
+    Arc::new(kept().0.lock().expect("the kept choices").iter().map(|(k, v)| (*k, v.clone())).collect())
 }
 
 pub(super) fn chunk_choices(at: &Arc<HashMap<[u8; 32], Chosen>>) -> Arc<ChunkChoices> {
@@ -331,12 +334,7 @@ fn queued(prepared: &[u8; 32], key: &[u8; 32]) -> crate::content_store::write_ba
 }
 
 pub fn keep(key: [u8; 32], chosen: Chosen) {
-    let held = kept();
-    let mut kept = held.0.lock().expect("the kept choices");
-    if kept.len() >= KEPT_PROGRAMS && !kept.contains_key(&key) {
-        kept.clear();
-    }
-    kept.insert(key, chosen);
+    kept().0.lock().expect("the kept choices").keep(key, chosen);
 }
 
 pub fn hex(bytes: &[u8]) -> String {

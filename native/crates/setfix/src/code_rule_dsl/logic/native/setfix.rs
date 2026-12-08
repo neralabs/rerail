@@ -10047,6 +10047,52 @@ impl InRel {
     pub fn source(self: &Arc<Self>, names: Vec<String>) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
         Derived::source(Arc::clone(self), Some(names))
     }
+    /// This relation, its rows in blocks of their own (`Rows::apart`) where some lie in the blocks the run shared
+    /// among its relations: a session keeps it past its run, and one row of it in a run's block would keep that whole
+    /// block and every dead relation in it (decision 0786). Its indexes and statistics come with it; its count tables,
+    /// made again when asked, do not. Itself when its rows already lie apart (or it has none: a view).
+    pub fn kept_apart(self: &Arc<Self>) -> Arc<InRel> {
+        let Some(rows) = self.rows.apart() else { return Arc::clone(self) };
+        Arc::new(InRel {
+            k: self.k,
+            n: self.n,
+            rows,
+            view: None,
+            base: self.base,
+            types: self.types.clone(),
+            syms: self.syms.clone(),
+            stored: self.stored,
+            idx: Mutex::new(self.idx.lock().map(|m| m.clone()).unwrap_or_default()),
+            chains: self.chains.clone(),
+            sorted: self.sorted.clone(),
+            sketches: self.sketches.clone(),
+            serves: self.serves.clone(),
+            dead: self.dead.clone(),
+            ndead: self.ndead,
+            summaries: Default::default(),
+            measured: self.measured.clone(),
+            ranges: self.ranges.clone(),
+            counted: Mutex::new(self.counted.lock().map(|m| m.clone()).unwrap_or_default()),
+            tables: Default::default(),
+            bitmaps: Default::default(),
+            histograms: Default::default(),
+            ahead: Default::default(),
+            name: self.name.clone(),
+            from: self.from.clone(),
+            uid: Default::default(),
+            level: self.level.clone(),
+            stats: self.stats.clone(),
+            record: self.record.clone(),
+            viewed: self.viewed,
+            keyed: self.keyed.clone(),
+            vers: Default::default(),
+        })
+    }
+    /// Whether its rows lie in blocks of their own (`kept_apart`).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn lies_apart(&self) -> bool {
+        self.rows.lies_apart()
+    }
     /// Its rows' bytes and their levels' (decision 0090, 4 bytes a row); its indexes not counted.
     pub fn bytes(&self) -> usize {
         self.rows.bytes() + self.level.len() * 4

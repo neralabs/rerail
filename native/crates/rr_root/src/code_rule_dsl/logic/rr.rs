@@ -3359,12 +3359,15 @@ pub fn adds_to_closed(src: &str) -> Result<bool, Error> {
 }
 
 /// What a batch reads of a policy's text before its run (`tools::policy_groups`): its header (`text_header`), its
-/// guest requests (`guest_asks`), and whether its own clauses add to a library's closed relation (`adds_to_closed`).
+/// guest requests (`guest_asks`), whether its own clauses add to a library's closed relation (`adds_to_closed`), and
+/// each library file it includes with the relations that file declares, `core.rerail`'s left out: a pack holds its
+/// libraries once, and refuses two files that declare one relation (decision 0788).
 #[derive(Clone)]
 pub struct Grouping {
     pub header: std::sync::Arc<super::program_image::Version>,
     pub asks: GuestAsks,
     pub alone: bool,
+    pub libraries: Vec<(PathBuf, BTreeSet<String>)>,
 }
 
 /// Per-session cache of policy `Grouping`s, bound by `session::Handle::bind` (decision 0728).
@@ -3394,11 +3397,14 @@ pub fn grouping(src: &str) -> Result<Grouping, Error> {
     {
         return Ok(kept);
     }
-    let files: Vec<LibraryFile> = match read_text(src)?.0 {
+    let text = read_text(src)?;
+    let files: Vec<LibraryFile> = match &text.0 {
         Read::Plain(_) => Vec::new(),
         Read::Modular { files, .. } => files.iter().map(|(path, digest, _)| LibraryFile { path: path.clone(), sha256: Some(*digest) }).collect(),
     };
-    let grouping = Grouping { header: text_header(src)?, asks: guest_asks(src)?, alone: adds_to_closed(src)? };
+    let core = core_names();
+    let libraries = text.modules().map_or_else(Vec::new, |m| m.files.into_iter().map(|(path, _, names)| (path, names.into_iter().filter(|n| !core.contains(n)).collect())).collect());
+    let grouping = Grouping { header: text_header(src)?, asks: guest_asks(src)?, alone: adds_to_closed(src)?, libraries };
     if let Some(cache) = &cache {
         cache.lock().insert(key, (files, grouping.clone()));
     }

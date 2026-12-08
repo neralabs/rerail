@@ -545,23 +545,26 @@ pub struct Combined {
 
 /// The combined programs kept by their texts' digest, the caller's (decision 0442: the shared object's): a function
 /// of the texts alone (`rr::parse` reads no file), so a session or a test that runs one program over many roots
-/// parses and hides it once.
-#[derive(Default)]
-pub struct CombinedPrograms(std::sync::Mutex<HashMap<[u8; 32], Combined>>);
+/// parses and hides it once. Bounded by `ProgramsKept` (decision 0786).
+pub struct CombinedPrograms(std::sync::Mutex<rerail_logic_core::code_rule_dsl::logic::programs_kept::ProgramsKept<Combined>>);
+
+impl Default for CombinedPrograms {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new(rerail_logic_core::code_rule_dsl::logic::programs_kept::ProgramsKept::default()))
+    }
+}
 
 pub fn combined_kept() -> std::sync::Arc<CombinedPrograms> {
     crate::code_rule_dsl::logic::profile::shared::<CombinedPrograms>()
 }
 
-/// `edit` of the program `key` kept for the process (`combined_kept`). A few programs at a time are kept.
+/// `edit` of the program `key` kept for the process (`combined_kept`).
 pub fn keep_combined(key: [u8; 32], edit: impl FnOnce(&mut Combined)) {
-    const KEPT: usize = 128;
     let held = combined_kept();
     let mut kept = held.0.lock().expect("the combined programs");
-    if kept.len() >= KEPT && !kept.contains_key(&key) {
-        kept.clear();
-    }
-    edit(kept.entry(key).or_default());
+    let mut entry = kept.used(&key).map(std::mem::take).unwrap_or_default();
+    edit(&mut entry);
+    kept.keep(key, entry);
 }
 
 /// `combine`, the texts' include graphs' digests given (`Texts::graphs`), each program given the rows `extra` adds
@@ -576,7 +579,7 @@ pub fn combine_version(programs: &[&str], masked: &[&str], graphs: &[Option<[u8;
 /// [`combine_version`], reusing each text's parse in `parsed` where its read made one (`Texts::files`).
 pub fn combine_version_parsed(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32]>], parsed: &[crate::code_rule_dsl::logic::settings::Parsed], extra: &added::Added, read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>) -> Result<(Arc<crate::code_rule_dsl::logic::program_image::Version>, [u8; 32])> {
     let key = texts_digest(masked, graphs, extra, read.is_some() && programs.len() == 1);
-    if let Some(v) = combined_kept().0.lock().expect("the combined programs").get(&key).and_then(|k| k.version.clone()) {
+    if let Some(v) = combined_kept().0.lock().expect("the combined programs").used(&key).and_then(|k| k.version.clone()) {
         crate::code_rule_dsl::prof::count("corpus.combined_reused", 1);
         return Ok((v, key));
     }

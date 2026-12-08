@@ -181,8 +181,11 @@ function packRuleOf(document: RuleDocument, group: string): RulePackRule {
 /** Whether `file` is written in `.rerail`. */
 const isRerailFile = (file: RuleFile): boolean => file.name.endsWith(RERAIL_DOCUMENT_EXTENSION);
 
-/** A rule file's document as read, with its document as written for a JSON code rule; or why it is left out. */
-type ReadFile = { readonly document: RuleDocument; readonly source: unknown } | { readonly problem: string };
+/**
+ * A rule file's document as read, with its document as written for a JSON code rule; or why it is left out, and
+ * whether only while the daemon reads it (`beingRead`).
+ */
+type ReadFile = { readonly document: RuleDocument; readonly source: unknown } | { readonly problem: string; readonly beingRead?: boolean };
 
 /**
  * The rule file `file`: a JSON rule document, or a `.rerail` rule as the engine read it (`described`, by path), with
@@ -195,7 +198,7 @@ function readRuleFile(file: RuleFile, described: ReadonlyMap<string, RrDescripti
       return { document: parseRuleDocument(source, file.path), source };
     }
     const read = createdRerailRuleOf(described.get(file.path)!, readRuleFileText(file.path));
-    return read.ok ? { document: { kind: "rerail", rule: read.rule }, source: undefined } : { problem: read.reason };
+    return read.ok ? { document: { kind: "rerail", rule: read.rule }, source: undefined } : { problem: read.reason, beingRead: read.beingRead === true };
   } catch (error) {
     return { problem: documentProblem(error) };
   }
@@ -255,7 +258,7 @@ function readDocuments(
   installed: RuleCatalog,
   files: readonly RuleFile[],
   described: ReadonlyMap<string, RrDescription>,
-  leaveOut: (path: string, reason: string) => void,
+  leaveOut: (path: string, reason: string, beingRead: boolean) => void,
 ): { documents: RuleDocument[]; sources: Map<string, unknown> } {
   const documents: RuleDocument[] = [];
   const sources = new Map<string, unknown>();
@@ -267,7 +270,7 @@ function readDocuments(
     const problem = readProblem(read, installed, fileOf, compile);
     if (problem === ENGINE_UNAVAILABLE) compile = false;
     else if (problem !== undefined) {
-      leaveOut(file.path, problem);
+      leaveOut(file.path, problem, "problem" in read && read.beingRead === true);
       continue;
     }
     const { document, source } = read as Extract<ReadFile, { document: RuleDocument }>;
@@ -318,8 +321,8 @@ const WORKTREE_IDENTITY: FolderPackIdentity = {
  */
 function readFolderPack(installed: RuleCatalog, directory: string, files: readonly RuleFile[], describe: RerailDescriber, identity: FolderPackIdentity): { loaded: LoadedRulePack | undefined; skipped: SkippedRulePack[] } {
   const skipped: SkippedRulePack[] = [];
-  const leaveOut = (path: string, reason: string): void => {
-    skipped.push({ path, packageName: null, version: null, reason });
+  const leaveOut = (path: string, reason: string, beingRead = false): void => {
+    skipped.push({ path, packageName: null, version: null, reason, ...(beingRead ? { beingRead: true } : {}) });
   };
   if (files.length === 0) return { loaded: undefined, skipped };
   const holder = installed.packs.get(identity.id);

@@ -47,6 +47,7 @@ pub mod code_rule_dsl {
         pub mod derived;
         pub mod join_size;
         pub mod liveness;
+        pub mod programs_kept;
         pub mod reach_form;
         pub mod sql;
         pub mod version_trace;

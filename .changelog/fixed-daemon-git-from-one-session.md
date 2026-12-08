@@ -1,0 +1,1 @@
+A daemon one coding agent's hook started ran that session's Git for every session, so a Git stand-in a tool puts first on its workers' `PATH` failed every hook in the repository. A daemon a session starts now gets the `PATH` of your own last daemon start, and finds Git again when the one it kept cannot run.

@@ -929,8 +929,11 @@
 //                                              node_modules, dist, build, .next, .turbo, coverage, target and
 //                                              vendor (src/engine/code-rule/ignored-directories.ts). Hidden
 //                                              ones (.github) are read. In a Git work tree, the corpus (and an
-//                                              .artifact's inputs) also leaves out what Git ignores. A site
-//                                              directory (one holding a *.dist-info) skips no folder.
+//                                              .artifact's inputs) also leaves out what Git ignores. file() keeps
+//                                              those, and enters no nested checkout (a folder below the root
+//                                              holding a .git entry: a worktree, clone or submodule), which Git's
+//                                              listing leaves out too. A site directory (one holding a
+//                                              *.dist-info) skips no folder.
 // .references {"siblingLinks": […], "constructorFields": {…}, "scope": {…}}
 //                                              the reference graph's links, as the policy's `references` gives
 //                                              them, over the files of `scope` (default: every file): facts

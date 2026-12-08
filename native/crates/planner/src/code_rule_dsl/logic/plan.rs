@@ -11906,14 +11906,7 @@ fn decoded_outputs_within(
         let col_types: Vec<u8> = if findings_form {
             vec![output::col::TEXT, output::col::TEXT, output::col::INT]
         } else if lowered.is_some() {
-            domains
-                .iter()
-                .map(|d| match d {
-                    lower::Domain::Node => output::col::NODE,
-                    lower::Domain::Name | lower::Domain::Kind | lower::Domain::Field | lower::Domain::Path => output::col::TEXT,
-                    _ => output::col::INT,
-                })
-                .collect()
+            domains.iter().map(|d| d.column()).collect()
         } else {
             declared
                 .as_ref()

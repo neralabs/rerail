@@ -755,11 +755,50 @@ pub fn settings_scopes(local: &crate::code_rule_dsl::logic::plan::body::Placed, 
             Keyed::Whole => Some(Reach { all: true, ..Reach::default() }),
         }
     };
-    // A rule's own paths (its document's, `doc(d, p, _)`), and the folders its own file's rows name: read at its own
-    // path (`package_for(p, dir)`), or carried in a column of a derived relation made from them (`named`).
+    // Rule `rule`'s paths that are its own document's: `doc(d, p, _)`'s, and those a relation carries in a column
+    // filled from one (`owned`, with `owned`'s columns so far).
+    let own_paths = |rule: &crate::code_rule_dsl::logic::program_image::RuleRef<'_>, owned: &HashMap<String, BTreeSet<usize>>| -> HashSet<crate::code_rule_dsl::logic::program_image::Slot> {
+        rule.body()
+            .filter_map(|l| l.atom())
+            .filter(|a| !a.neg())
+            .flat_map(|a| {
+                let name = v.rel_name(a.rel());
+                let cols: Vec<usize> = if name == "doc" { vec![1] } else { owned.get(name).map(|c| c.iter().copied().collect()).unwrap_or_default() };
+                cols.into_iter().filter_map(move |c| a.args().nth(c)?.var())
+            })
+            .collect()
+    };
+    // The columns each derived relation carries its own document's path in, to their fixed point as `named`'s
+    // (decision 0786): a column every rule of it fills from its own path (`governed(d, f) :- doc(d, f, _), …`), so a
+    // setting read by that column (`package_for(f, dir)` beside `governed(d, f)`) is its own file's row, not every
+    // file's (a file added anywhere added a `package_for` row, and every file's entry missed).
+    let owned: HashMap<String, BTreeSet<usize>> = {
+        let mut owned: HashMap<String, BTreeSet<usize>> = HashMap::new();
+        for rule in v.rules() {
+            owned.entry(v.rel_name(rule.head().rel()).to_owned()).or_insert_with(|| (0..rule.head().args().count()).collect());
+        }
+        loop {
+            let mut kept: HashMap<String, BTreeSet<usize>> = HashMap::new();
+            for rule in v.rules() {
+                let own = own_paths(&rule, &owned);
+                let cols: BTreeSet<usize> = rule.head().args().enumerate().filter(|(_, t)| t.var().is_some_and(|x| own.contains(&x))).map(|(j, _)| j).collect();
+                let head = v.rel_name(rule.head().rel()).to_owned();
+                let both = kept.get(&head).map_or(cols.clone(), |had| had.intersection(&cols).copied().collect());
+                kept.insert(head, both);
+            }
+            if kept == owned {
+                owned.retain(|_, cols| !cols.is_empty());
+                break owned;
+            }
+            owned = kept;
+        }
+    };
+    // A rule's own paths (its document's, `doc(d, p, _)`, or carried in `owned`), and the folders its own file's rows
+    // name: read at its own path (`package_for(p, dir)`), or carried in a column of a derived relation made from them
+    // (`named`).
     let anchors = |rule: &crate::code_rule_dsl::logic::program_image::RuleRef<'_>, named: &HashMap<String, BTreeSet<usize>>| {
         let atoms: Vec<_> = rule.body().filter_map(|l| l.atom()).filter(|a| !a.neg()).collect();
-        let own: HashSet<_> = atoms.iter().filter(|a| v.rel_name(a.rel()) == "doc").filter_map(|a| a.args().nth(1).and_then(|t| t.var())).collect();
+        let own = own_paths(rule, &owned);
         let mut folders: HashSet<_> = atoms
             .iter()
             .filter_map(|a| match key(a) {

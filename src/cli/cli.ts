@@ -63,6 +63,7 @@ import {
   upgradingWords,
   HOOK_EVENTS_KEPT,
   STOP_ANSWERS,
+  recordPersonPathAtStop,
   stopDaemon,
   keepAutostartClaim,
   DAEMON_LOG_FILE,
@@ -101,7 +102,7 @@ import {
 import { checkNodeVersion } from "../setup/node-version.js";
 import { codingAgentHome, codingAgentStates, managedInstall, registrationRoot, type CodingAgentState, type ManagedInstall } from "../setup/coding-agents.js";
 import { missingClaudeHookScripts } from "../setup/registered-hooks.js";
-import { HOOK_FAILURE_WINDOW_MS, hookFailureLines, lateCheckLines, readHookFailures, untakenWaitingLines } from "../harness/hook-failures.js";
+import { HOOK_FAILURE_WINDOW_MS, hookFailureLines, lateCheckLines, readHookFailures, untakenWaitingLines } from "../engine/storage/hook-records/hook-failures.js";
 import { hostsWithSessions, lastObservedEventAt } from "../runtime/session-store.js";
 import { modelStatusLine } from "../engine/native/model-status.js";
 import { andList, SETUP_FLAGS } from "../harness/setup-screens.js";
@@ -816,6 +817,7 @@ async function runDaemonVerb(args: readonly string[], home: string): Promise<num
   const [verb, ...rest] = args;
   if (verb === "start") return await runDaemonStartCommand(rest, home);
   if (verb === "stop" && rest.length === 0) {
+    await recordPersonPathAtStop(home);
     process.stdout.write(STOP_ANSWERS[await stopDaemon(home)]);
     return 0;
   }

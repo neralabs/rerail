@@ -12,7 +12,8 @@ import { CheckoutCodeRuleRouter } from "../../../src/engine/code-rule/checkout-c
 import { CodeRuleBridge } from "../../../src/engine/code-rule/code-rule-bridge.js";
 import { NativeCodeRuleEnforcer } from "../../../src/engine/code-rule/code-rule-enforcer.js";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
-import { CheckoutCatalogs, CheckoutCodeRuleCatalog, startingCheckout } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { CheckoutCatalogs, CheckoutCodeRuleCatalog, type RerailRuleEntry, startingCheckout } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { SqliteAuditReader } from "../../../src/engine/audit/audit-store.js";
 import { SqliteAuditControlStore } from "../../../src/engine/audit/audit-control.js";
 import type { AuditRecorder, AuditInput, AuditResult } from "../../../src/engine/audit/audit.js";
@@ -781,6 +782,59 @@ describe("CheckoutCodeRuleRouter and linked worktrees", () => {
     const view = auditor.walkView();
     expect([view.acceptsPath("README.md"), view.acceptsPath(walked(session, worktree, "README.md")), view.acceptsPath(walked(session, worktree, "api/x.py"))]).toEqual([false, true, true]);
     expect(opened).toHaveBeenCalledTimes(2);
+  });
+
+  // A subagent's first edit in its new worktree, answered while the session's evaluator opened (`unwatchedCall`), is left
+  // to the walk of the session's worktrees, which asks about the file while another lane, at the same rules, answers for
+  // the worktree. Only a `.rerail` rule takes the file.
+  it("checks a worktree's file only a .rerail rule takes, which a walk found while another lane answered for the worktree", async () => {
+    const { databasePath, session, worktree } = await repositoryWithWorktree(nested);
+    const rule: RerailRuleEntry = {
+      id: "rr-tests", placement: [{ folder: "", mode: "steer" }], files: [], config: null,
+      documents: [{ path: join(session, "rr-tests.rerail"), scope: { include: ["test/**/*.test.ts"], exclude: [], text: [] }, language: "typescript" }],
+      provenance: { ruleId: "rr-tests", revision: 1, payloadHash: "hash", source: { kind: "pack", id: "rr", packId: "rr" }, repositoryKey: "repository", checkoutPath: session, placement: [] },
+    };
+    const snapshot = CheckoutCodeRuleCatalog.prototype.snapshot;
+    const withRule = vi.spyOn(CheckoutCodeRuleCatalog.prototype, "snapshot").mockImplementation(function (this: CheckoutCodeRuleCatalog) {
+      return { ...snapshot.call(this), rerailRules: [rule] };
+    });
+    const gathered: string[] = [];
+    const gather = vi.spyOn(CheckoutRerailRuns.prototype, "gather").mockImplementation(edits => {
+      gathered.push(...edits.map(edit => edit.path));
+      return undefined;
+    });
+    cleanups.push(async () => {
+      withRule.mockRestore();
+      gather.mockRestore();
+    });
+    await mkdir(join(worktree, "test"), { recursive: true });
+    const written = join(worktree, "test", "a.test.ts");
+    const { recorder } = recordingAudits();
+    const auditor = router(session, databasePath, recorder);
+    const opening = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const openWorkspace = auditor.openWorkspace.bind(auditor);
+    vi.spyOn(auditor, "openWorkspace").mockImplementation(async sessionId => {
+      entered.resolve();
+      await opening.promise;
+      await openWorkspace(sessionId);
+    });
+    const bridge = new CodeRuleBridge(session, auditor);
+    cleanups.push(() => bridge.close());
+
+    const open = bridge.openWorkspace("worktree-rerail-only");
+    await entered.promise;
+    const input = { file_path: written, content: "export const a = 1;\n" };
+    await bridge.unwatchedCall("first", { effect: effectOf("Write", input), input, cwd: worktree, agentId: "agent-x" });
+    await writeFile(written, input.content);
+    await bridge.unwatchedResult("first");
+    opening.resolve();
+    await open;
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    await bridge.settle();
+
+    expect(gathered).toEqual(["test/a.test.ts"]);
   });
 
   it("holds one Git ignore matcher for a worktree whether a walk's question or an edit reached it first", async () => {

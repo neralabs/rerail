@@ -123,12 +123,14 @@ ctrl_edge(g, c, t) :- checked(g), rc_own(c, g), kind(s, "if_statement"), rc_own(
 .decl ref_controlled(g: node, c: node)
 ref_controlled(g, c) :- ctrl_edge(g, c, t), derived(g, t).
 // branch_after(g, c, e): c sits in a branch, or in a lazy `&&`/`||`, of g's own code that starts at or after
-// byte e, the end of an `if` of g. Over base relations only, so its negation stays out of derived's recursion (two
-// `count … = 0` there lowered to another program when printed and read again).
+// byte e, the end of an `if` of g. Over base relations and `checked` only, so its negation stays out of derived's
+// recursion (two `count … = 0` there lowered to another program when printed and read again). Only for a checked
+// g, the one ref_controlled asks about: over every function its rows are each call by each `if` by each branch,
+// which made the rule cost minutes over a large checkout without React.
 .decl branch_after(g: node, c: node, e: number)
-branch_after(g, c, e) :- rc_own(c, g), kind(s, "if_statement"), rc_own(s, g), node(_, s, _, _, e),
+branch_after(g, c, e) :- checked(g), rc_own(c, g), kind(s, "if_statement"), rc_own(s, g), node(_, s, _, _, e),
     inside(c, b, rc_branch_kind), rc_own(b, g), node(_, b, _, j, _), e <= j.
-branch_after(g, c, e) :- rc_own(c, g), kind(s, "if_statement"), rc_own(s, g), node(_, s, _, _, e),
+branch_after(g, c, e) :- checked(g), rc_own(c, g), kind(s, "if_statement"), rc_own(s, g), node(_, s, _, _, e),
     inside(c, b, "binary_expression"), rc_lazy(b), rc_own(b, g), node(_, b, _, j, _), e <= j.
 .decl return_kind(k: symbol)  // a throw is no exit to the compiler's post-dominators
 return_kind("return_statement").

@@ -212,6 +212,11 @@ repository, or where it is added already, and run as it is set at once. Its `.po
 - **Where it is kept.** The library holds its text; Rerail writes it out under `created-rules/` beside the database
   for the `.rerail` runner, one folder for each version, and never removes one. A file there edited or removed by
   hand fails the rule's runs until Rerail reads the rule again (the daemon's next start, or a change to the rule).
+  The engine's reading of the rule is kept beside its folder (`<folder>.readings.json`, for each engine build), so the
+  daemon runs the rule as soon as `rules add` returns. A daemon of another engine build reads the rule first, which
+  takes a second or two: meanwhile the rule is listed as being read (code `being-read` in `quarantined` of
+  `GET /api/library-rules`, reason `being-read` in `unavailable` of `GET /api/repository/rules`), and no check fails
+  for it.
 - **Rules dump.** `rerail rules export` writes it as the library stores it (`"written": "rerail"`), and `rerail
   rules import` reads it back the same way. A Rerail older than this one refuses such a dump.
 

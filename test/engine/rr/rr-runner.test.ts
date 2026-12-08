@@ -258,6 +258,13 @@ describe("runRerailPolicies", () => {
     expect(two.status === "completed" && two.findings.map(finding => [finding.path, finding.line])).toEqual([["two.py", 2]]);
   });
 
+  it("runs on when a file it is given is gone when read, deleted since the listing or under a folder now a file, and fails no rule", async () => {
+    const { root, rule } = checkout({ "a.py": "shout(1)\n" });
+    const outcome = await runRerailPolicies({ root, policies: [rule], inputFiles: ["a.py", "gone.py", "a.py/b.py"] });
+    if (outcome.status !== "completed") throw new Error(`the run did not complete: ${JSON.stringify(outcome)}`);
+    expect({ failures: outcome.failures, paths: outcome.findings.map(finding => finding.path) }).toEqual({ failures: [], paths: ["a.py"] });
+  });
+
   it("kills a run past its deadline, RERAIL_RR_DEADLINE_MS winning over the caller's", async () => {
     process.env.RERAIL_RR_DEADLINE_MS = "1";
     const { root, rule } = checkout({ "a.py": "shout(1)\n" });

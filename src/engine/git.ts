@@ -30,10 +30,11 @@ export interface GitSearch {
  * Rerail runs in" is the nearest folder with a `.git` above the current one, or above the folder {@link searchGitFrom}
  * named (the daemon runs in the Rerail home and names the repository it serves): an entry inside an outer checkout
  * (around a nested worktree or submodule), or any repository when Rerail runs from outside it, is not skipped. The Git
- * found first is kept for the process. The fixed locations come after `PATH`: the system ones, then the per-user installs
- * whose path only the person's account decides (Git for Windows installed for one user, scoop's Git, Linuxbrew's, a
- * Nix profile's), built from the account's home, never from the environment: `LOCALAPPDATA` can be set by a
- * repository as easily as PATH.
+ * found first is kept for the process; the daemon's, which serves every session, is looked for on the person's `PATH`,
+ * not on that of the session whose hook launched it (`daemonEnvironment` in daemon-control.ts). The fixed locations
+ * come after `PATH`: the system ones, then the per-user installs whose path only the person's account decides (Git for
+ * Windows installed for one user, scoop's Git, Linuxbrew's, a Nix profile's), built from the account's home, never
+ * from the environment: `LOCALAPPDATA` can be set by a repository as easily as PATH.
  */
 export function gitCandidates(search: GitSearch = currentSearch(), probe: GitPathProbe = machine): string[] {
   return [...candidateOrder(search, gitTrust(search, probe))];
@@ -773,9 +774,10 @@ class HomeShare {
 
 /**
  * The Git a process runs: looked for at the first ask and kept, and looked for again only when starting it found no
- * program at its path ({@link afterMissing}), by the first look's own inputs. A daemon outlives an upgrade of Git, and
- * Git for Windows 2.56 removed the `mingw64\bin\git.exe` that a daemon started on 2.55 runs (it moved to `ucrt64\bin`):
- * every Git call it made then failed until it restarted.
+ * program it may run at its path ({@link afterMissing}), by the first look's own inputs. A daemon outlives an upgrade of
+ * Git, and Git for Windows 2.56 removed the `mingw64\bin\git.exe` that a daemon started on 2.55 runs (it moved to
+ * `ucrt64\bin`): every Git call it made then failed until it restarted. A Git stand-in a coding agent's session put
+ * first on `PATH` goes with the folder the session deletes, or loses its execute bit, in the same way.
  */
 export class ProcessGit {
   readonly #decide: () => GitLook;
@@ -836,16 +838,16 @@ export class ProcessGit {
   }
 
   /**
-   * The Git to start once more after a start of `failed`, the Git kept, found no program there (`ENOENT`): Git looked
-   * for again by the look the first ask made, with the folder, `PATH` and repository it read then ({@link gitLook}),
-   * and kept from then on. The look reads the disk off this thread, so a folder that does not answer delays the starts
-   * waiting for it and no other work. A start that failed on a Git another start has already replaced gets that one
-   * without a look, and every start that failed on the Git kept waits for the same look. Undefined when the look finds
-   * no Git, or `failed` again: that start's failure stands and the Git kept stays, so the next start that fails looks
-   * again, and no call starts the same missing program twice. With `limits`, the start waits for the look no longer
-   * than its time limit and only until its signal is aborted: past either it gets undefined, while the look goes on and
-   * keeps what it finds for the starts after it. Undefined with no look in a process that does not live on
-   * ({@link livesOn}).
+   * The Git to start once more after a start of `failed`, the Git kept, found no program there it may run (`ENOENT`,
+   * `EACCES`): Git looked for again by the look the first ask made, with the folder, `PATH` and repository it read then
+   * ({@link gitLook}), and kept from then on. The look reads the disk off this thread, so a folder that does not answer
+   * delays the starts waiting for it and no other work. A start that failed on a Git another start has already
+   * replaced gets that one without a look, and every start that failed on the Git kept waits for the same look.
+   * Undefined when the look finds no Git, or `failed` again: that start's failure stands and the Git kept stays, so the
+   * next start that fails looks again, and no call starts the same missing program twice. With `limits`, the start
+   * waits for the look no longer than its time limit and only until its signal is aborted: past either it gets
+   * undefined, while the look goes on and keeps what it finds for the starts after it. Undefined with no look in a
+   * process that does not live on ({@link livesOn}).
    */
   async afterMissing(failed: string, limits?: ReadLimits): Promise<string | undefined> {
     const kept = this.#kept;
@@ -936,9 +938,13 @@ export function prepareDaemonGit(folder: string): void {
   gitLivesOn();
 }
 
-/** Whether a Git start failed because no program was at the path it named: Node's `ENOENT` from the start itself. */
+/**
+ * Whether a Git start failed because the path it named holds no program this process may run: Node's `ENOENT` (none
+ * there, or a script whose interpreter is gone) or `EACCES` (no execute bit, or a folder on the way it may not search)
+ * from the start itself.
+ */
 function programMissing(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
+  return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "EACCES");
 }
 
 /**
@@ -1476,7 +1482,7 @@ async function startedWithin<T>(executable: string, limits: ReadLimits, start: (
  * Starts a Git with `start` and gives back its process, or the error the start threw. Node tells of a start that failed
  * with ENOENT, EACCES, EAGAIN, EMFILE or ENFILE through the process's `error` event, and throws any other: on Windows
  * EFTYPE for a git.exe that is not a program, such as one an installer is still writing, which a look for Git can find.
- * A call it ends so answers as one whose Git could not start, and only ENOENT looks for Git again.
+ * A call it ends so answers as one whose Git could not start, and only ENOENT and EACCES look for Git again.
  */
 function startOrError<T extends GitProcess>(start: () => T): T | Error {
   try {

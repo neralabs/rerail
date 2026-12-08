@@ -73,9 +73,13 @@ snc_react_object(o) :- kind(o, "identifier"), ref_site(o, sp), (kind(sp, "import
     import_binding(sp, _, "react", _).
 
 // A new collection: an object or array literal, or a call that builds one; through parentheses, as, satisfies, !.
+// Only in a file that calls a store Hook (snc_doc): a selector is read for such a call of its own file, and over every
+// literal of every file the collections cost seconds a checkout without one could not use.
 .decl snc_collection(e: node)
-snc_collection(e) :- kind(e, "object") ; kind(e, "array") ; snc_new_array(e).
+snc_collection(e) :- (kind(e, "object") ; kind(e, "array") ; snc_new_array(e)), docof(e, d), snc_doc(d).
 snc_collection(w) :- rp_inner(w, e), snc_collection(e).
+.decl snc_doc(d: doc)
+snc_doc(d) :- snc_callee(f), docof(f, d).
 .decl snc_new_array(c: node)
 snc_new_array(c) :- snc_method(c, x, _), (x = "map" ; x = "filter" ; x = "flatMap").
 snc_new_array(c) :- snc_method(c, x, o), (x = "slice" ; x = "concat"), (kind(o, "array") ; snc_new_array(o)).

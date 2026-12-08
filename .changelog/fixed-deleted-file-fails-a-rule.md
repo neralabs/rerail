@@ -1,0 +1,1 @@
+A `.rerail` check no longer fails a rule with "No such file or directory" when a file is deleted while the check runs, as coding agents and build tools often do. The deleted file is left out of the check, and the other rules no longer run again from the start.

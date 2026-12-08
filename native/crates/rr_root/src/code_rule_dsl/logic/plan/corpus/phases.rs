@@ -909,6 +909,7 @@ impl PhaseExportsInner {
     fn begin(&mut self) {
         if self.checking == 0 {
             self.checks += 1;
+            rerail_logic_core::code_rule_dsl::logic::programs_kept::check_begins();
         }
     }
 }

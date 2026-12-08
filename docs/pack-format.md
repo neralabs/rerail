@@ -109,7 +109,7 @@ packs/<id>/
   rule that reads a library relation or an engine feature newer than that says so here, one that offers fixes,
   names a linter's comments, reads tool calls or has `parts` needs at least 0.2.3 (`RERAIL_RULE_FEATURES_SINCE`;
   check 5 holds the pack to it), and `rerail.core` must be at least as new as the highest `.engine` version declared by
-  any `.rerail` rule in the pack (0.3.0 from Rerail 0.3.0 on; decision 0788). Core never reads the field: it is a floor for the core range, as the releases above
+  any `.rerail` rule in the pack (0.3.0 from Rerail 0.3.0 on; decision 0794). Core never reads the field: it is a floor for the core range, as the releases above
   are, so once core is at that release the pack validation fails a range that admits an older core, and the Release
   pull request raises it. Until then the range stays, so a checkout's own core still loads the pack.
 - **`files`**: the pack and its licence records. Validation material never reaches npm.

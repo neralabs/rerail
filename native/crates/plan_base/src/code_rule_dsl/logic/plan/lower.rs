@@ -36,6 +36,15 @@ impl Domain {
     fn symbolic(self) -> bool {
         matches!(self, Domain::Kind | Domain::Field | Domain::Name)
     }
+    /// How an output's column of this domain is typed (`output::col`): a node; a text (a name, a kind, a field, or a
+    /// node path); else an integer.
+    pub fn column(self) -> u8 {
+        match self {
+            Domain::Node => super::output::col::NODE,
+            Domain::Name | Domain::Kind | Domain::Field | Domain::Path => super::output::col::TEXT,
+            Domain::Int => super::output::col::INT,
+        }
+    }
     /// Whether a variable of this domain may not also be one of `other`: two symbolic domains, or a path and a
     /// name, a kind, a field or a node. A path is a number (`.type node_path <: number`): an integer's variable that
     /// is also a path is a path (`rule_var_domains`), so its column's atom is mapped as one.

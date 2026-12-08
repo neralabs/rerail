@@ -283,3 +283,28 @@
             .unwrap_or_else(|| panic!("expected specialized walk rule in {copy_rules:#?}"));
         assert!(!copy_walk.contains(&format!("< {BOUND}")), "specialized copy must NOT inherit host ceiling: {copy_walk}");
     }
+
+    /// A copy for a guest holds the guest's rows alone (decision 0788): its readers read it with a guest's node at the
+    /// seeded column, so each of its rules is bounded to the guests' nodes there (`@doc(v) >= GUEST_KEYS`), and the
+    /// original is left as it was. Unbounded, a library's climb copied for tsx/names.rerail's `eslintDirective` guests
+    /// climbed from every node of the host (`rr_in_eslintDirective_1_rr_up23`, 5.8 s of a vitest rule's 25 s over 1.6
+    /// million nodes).
+    #[test]
+    fn a_copy_for_a_guest_climbs_from_the_guests_nodes_alone() {
+        use crate::code_rule_dsl::facts::vtab::syntax::{ANNOTATION_KEYS, GUEST_KEYS};
+        let v = hidden(
+            concat!(
+                ".decl parsed(s: node, g: symbol, r: node)\n.decl e(a: node, b: node)\n.input parsed, e\n",
+                ".decl up(n: node, p: node)\nup(n, p) :- e(n, p).\nup(n, q) :- up(n, p), e(p, q).\n",
+                ".decl out(n: node)\n.output out\nout(n) :- parsed(_, \"eslintDirective\", r), up(n, r).\n",
+            ),
+            ANNOTATION_KEYS,
+        );
+        let guests = format!(">= {GUEST_KEYS}");
+        let copy = rules_of(&v, "rr_in_eslintDirective_1_up");
+        assert_eq!(copy.len(), 2, "{}", v.show());
+        assert!(copy[0].starts_with("rr_in_eslintDirective_1_up($n, $p)") && copy[0].contains(&format!("@doc($p) {guests}")), "{copy:#?}");
+        assert!(copy[1].starts_with("rr_in_eslintDirective_1_up($n, $q)") && copy[1].contains(&format!("@doc($q) {guests}")), "{copy:#?}");
+        let original = rules_of(&v, "up");
+        assert!(!original.is_empty() && original.iter().all(|r| !r.contains(&guests)), "{original:#?}");
+    }
