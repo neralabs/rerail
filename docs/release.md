@@ -108,8 +108,8 @@ and the commit subject. Reviewer runs the model under its tool guard and owns th
 - **A promotion.** While `latest` is behind, the release candidates' sections between it and the new release hold
   entries since the stable release, and release prep may edit them. Once a promotion moves `latest`, the next run drops
   every stored edit to a section of `CHANGELOG.md` for the new stable version or an older one, without a model call,
-  since those notes are published; the status comment's notes list what it dropped. Pack changelogs keep their stored
-  edits.
+  since those notes are published; the status comment's notes list what it dropped. That includes a `promote=<version>`
+  lead edit not merged before that version's promotion. Pack changelogs keep their stored edits.
 - **A heading added twice.** A section holds each `### <type>` heading once. A stored edit that added a heading with its
   bullet, when the section had none, would add a second once the rebuilt Release commit has its own: the run treats
   that edit as no longer applying, and the model redoes it under the heading that is there. The notes checks refuse a

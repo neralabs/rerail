@@ -132,7 +132,9 @@ the model it runs on, and a model on the call would replace it with an alias the
   files", for the tracked files and the work tree's changelogs.
 - **Stale edits** (an incremental or entries run only: a full pass starts from the Release commit, with no previous
   edits): write each edit in `stale` to `<out>/stale/<n>.json` (`n` from 1) and name that file in the prompt of one
-  agent, which redoes the edit or says why to drop it:
+  agent, which redoes the edit or says why to drop it. An edit to a changelog may be stale though its `old` still
+  occurs once: the plan step held it back because it would give its section a second `### ` heading (a heading it added
+  that the rebuilt Release commit now has):
   - `{ "lead": ... }`: the lead agent runs (step 5); it needs no file.
   - An edit to `CHANGELOG.md` or a `packs/*/CHANGELOG.md`: start one `release-prep-entry`, `entry-stale-<n>`, with the
     file as its only item.
@@ -210,22 +212,24 @@ node <trusted>/scripts/release/core-changelog-check.mjs <watermark> <workspace>
 node <trusted>/scripts/release/prep/notes-check.mjs <release> <out>
 ```
 
-The first fails while the first section has no lead, or when the lead names a ticket, pull request or commit. The second
-prints `{ "ok", "refusals", "lead", "published", "changed" }`: each bullet the run wrote that a release note may not
-say, by file and line, a lead over `lead.limit` words, a changed `context7.json` outside its schema's limits, and an
-entry whose copies (`also in`) no longer read the same; `published`, the version of each dated section of `CHANGELOG.md`
-below the first that the run changed, whose notes are already published; and `changed`, the files the work tree differs
-from the Release commit in. Send a failure back once to the agent whose edit wrote that text (for a lead over the limit,
-the lead agent, with the count; for `context7.json`, each agent whose edits file names it: Grep `context7.json` in
-`<out>/edits/`; for an entry's copies, the entry agent whose batch holds that entry, or with none, each agent whose
-edits file names one of its files, telling it to make every copy read the same), naming `<out>/edits/<name>-check.json`
-for its new edits; apply them as in step 4, as `<name>-check`, and run the checks again. When the failure stays, revert
-that agent's sets, newest first (`undo/<name>-check.json`, `undo/<name>-retry.json`, then `undo/<name>.json`, each that
-exists), each with `node <trusted>/scripts/release/prep/apply.mjs <out>/undo/<file>` and no second argument. Write each
-of its `fixed` findings again, same item, as `needs-you` to `<out>/findings/<name>-not-applied.json` and put the failure
-under "Needs you"; when a revert is stale, say the text could not be reverted. A check that cannot run is not a pass:
-say under "Needs you" that it did not run, and why. Never quote a scrub hit from check output: say the file "names an
-internal ticket id".
+The first fails while the first section has no lead, when the lead names a ticket, pull request or commit, or when a
+section of `CHANGELOG.md` holds one `### ` heading twice. The second prints `{ "ok", "refusals", "lead", "published",
+"changed" }`: each bullet the run wrote that a release note may not say, by file and line, a lead over `lead.limit`
+words, a changed `context7.json` outside its schema's limits, an entry whose copies (`also in`) no longer read the same,
+and a section of `CHANGELOG.md` or of a changed pack changelog that holds one `### ` heading twice; `published`, the
+version of each dated section of `CHANGELOG.md` below the first that the run changed, whose notes are already published;
+and `changed`, the files the work tree differs from the Release commit in. Send a failure back once to the agent whose
+edit wrote that text (for a lead over the limit, the lead agent, with the count; for `context7.json`, each agent whose
+edits file names it: Grep `context7.json` in `<out>/edits/`; for an entry's copies, the entry agent whose batch holds
+that entry, or with none, each agent whose edits file names one of its files, telling it to make every copy read the
+same; for a heading held twice, each agent whose edits file adds that heading: Grep it in `<out>/edits/`, telling it to
+put its bullets under the one the section has), naming `<out>/edits/<name>-check.json` for its new edits; apply them as
+in step 4, as `<name>-check`, and run the checks again. When the failure stays, revert that agent's sets, newest first
+(`undo/<name>-check.json`, `undo/<name>-retry.json`, then `undo/<name>.json`, each that exists), each with `node
+<trusted>/scripts/release/prep/apply.mjs <out>/undo/<file>` and no second argument. Write each of its `fixed` findings
+again, same item, as `needs-you` to `<out>/findings/<name>-not-applied.json` and put the failure under "Needs you"; when
+a revert is stale, say the text could not be reverted. A check that cannot run is not a pass: say under "Needs you" that
+it did not run, and why. Never quote a scrub hit from check output: say the file "names an internal ticket id".
 
 ## 7. Status
 

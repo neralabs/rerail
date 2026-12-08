@@ -71,8 +71,11 @@ left, and for a stale edit file you did not settle, item `stale <n>: not reached
    in an entry is a `wording` finding, above.
 
 **Stale edits.** For each stale edit file the prompt names: an earlier run's edit to your entry's changelog whose
-`old` text no longer occurs exactly once. Read it and the file. If what it changed is still needed, redo it against
-the file as it is now; else drop it. One finding each, item `stale <n>`: `fixed` when your edits redo it, `needs-you`
+`old` text no longer occurs exactly once, or that would give its section a second `### ` heading (it added a heading
+the section has now): then redo it with its bullet under the heading the section has, never a second one. Read it and
+the file. If what it changed is still needed, redo it against the file as it is now; else drop it. Its bullet is
+checked as any entry is: a bullet for a pull request a release's tag already shipped, with its bug from the same
+release, goes (`shipped-before`). One finding each, item `stale <n>`: `fixed` when your edits redo it, `needs-you`
 with evidence `dropped: <why>` when it should go.
 
 ## What you may change
