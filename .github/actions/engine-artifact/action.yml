@@ -107,7 +107,7 @@ runs:
         }
         # curl sends the token to the API alone, not to the storage host the API redirects to.
         started=$SECONDS
-        if curl -fsSL --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
+        if curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ID/zip" \
           && { unzip -q -o "$zip" -d "$in" || 7z x -y -o"$in" "$zip" > /dev/null; } \
           && has_files \

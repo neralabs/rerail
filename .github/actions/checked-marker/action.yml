@@ -1,11 +1,11 @@
 name: Checked marker
 description: >-
   Lets a CI job skip its work when a trusted earlier run (scripts/check/ci/trusted-artifact.mjs: a push, schedule or
-  dispatch on `ref` of a commit in its history, or an earlier run of this pull request's own branch, in this
-  repository) already passed on the exact same inputs. `find` hashes every input the job reads and the job's own YAML
-  block(s) in `.github/workflows/ci.yml` (scripts/check/ci/job-inputs.mjs) and looks for an unexpired passed marker;
-  any lookup failure is a miss so the job runs. `upload`, after the job passes, uploads the marker under `name` for
-  later runs (7 days on main, 3 days elsewhere). The job needs `actions: read` for `find`.
+  dispatch on `ref` of a commit in its history, or a re-run of the exact same commit in `.github/workflows/ci.yml` on
+  `pull_request`, in this repository) already passed on the exact same inputs. `find` hashes every input the job reads
+  and the job's own YAML block(s) in `.github/workflows/ci.yml` (scripts/check/ci/job-inputs.mjs) and looks for an
+  unexpired passed marker; any lookup failure is a miss so the job runs. `upload`, after the job passes, uploads the
+  marker under `name` for later runs (7 days on main, 3 days elsewhere). The job needs `actions: read` for `find`.
 
 inputs:
   job:
@@ -54,7 +54,8 @@ runs:
         GH_TOKEN: ${{ github.token }}
         JOB: ${{ inputs.job }}
         REF: ${{ inputs.ref }}
-        OWN: ${{ github.head_ref || github.ref_name }}
+        OWN: ${{ github.event_name == 'pull_request' && github.head_ref || '' }}
+        OWN_SHA: ${{ github.event.pull_request.head.sha || '' }}
         VARIANT: ${{ inputs.variant }}
         SCOPE: ${{ inputs.scope }}
       run: |
@@ -69,24 +70,30 @@ runs:
         info="$(node scripts/check/ci/job-inputs.mjs "${args[@]}")"
         universal="$(node -e 'console.log(JSON.parse(process.argv[1]).universal)' "$info")"
         scoped="$(node -e 'console.log(JSON.parse(process.argv[1]).scoped)' "$info")"
-        read -r _ run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$universal" "$REF" "$OWN")" || true
+        # Restrict own-branch markers to re-runs of the exact same PR head commit in ci.yml so an earlier push or
+        # throwaway workflow can never pre-seed a pass marker for a later push.
+        trust_args=()
+        if [ -n "$OWN" ] && [ -n "$OWN_SHA" ]; then
+          trust_args+=("$OWN" --own-sha "$OWN_SHA" --own-event pull_request --own-workflow .github/workflows/ci.yml)
+        fi
+        read -r _ run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$universal" "$REF" "${trust_args[@]}")" || true
         if [ -n "$run_id" ]; then
           echo "$universal from run $run_id: skipping"
           printf 'found=true\nname=%s\n' "$universal" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         if [ -n "$scoped" ]; then
-          read -r _ run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$scoped" "$REF" "$OWN")" || true
+          read -r _ run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$scoped" "$REF" "${trust_args[@]}")" || true
           if [ -n "$run_id" ]; then
             echo "$scoped from run $run_id: skipping"
             printf 'found=true\nname=%s\n' "$scoped" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "No $universal or $scoped on $REF or $OWN: running"
+          echo "No $universal or $scoped on $REF${OWN:+ or $OWN@$OWN_SHA}: running"
           printf 'found=false\nname=%s\n' "$scoped" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        echo "No $universal on $REF or $OWN: running"
+        echo "No $universal on $REF${OWN:+ or $OWN@$OWN_SHA}: running"
         printf 'found=false\nname=%s\n' "$universal" >> "$GITHUB_OUTPUT"
 
     - name: Record the passed check for later runs

@@ -28,6 +28,7 @@ export const COMMON_FILES = [
   "Cargo.toml",
   "rust-toolchain.toml",
   ".gitattributes",
+  "scripts/check/check-rustfmt.mjs",
   "scripts/check/ci/job-inputs.mjs",
   "scripts/check/ci/engine-inputs.mjs",
   "scripts/check/ci/rust-selection.mjs",
@@ -229,13 +230,26 @@ export function extractJobBlock(workflowText, jobName) {
   return stripped.join("\n");
 }
 
-/** Synthetic hash entries for one or more job blocks in `.github/workflows/ci.yml`. */
-function jobBlockEntries(root, jobNames) {
+/** Local composite action roots (`.github/actions/<name>/`) referenced via `uses:` in `blockText`. */
+export function localActionDirs(blockText) {
+  const dirs = new Set();
+  for (const [, dir] of blockText.matchAll(/\buses:\s*['"]?\.\/(\.github\/actions\/[A-Za-z0-9._-]+)/gu)) {
+    dirs.add(`${dir}/`);
+  }
+  return [...dirs].sort();
+}
+
+/** Synthetic hash entries and referenced local action dirs for one or more job blocks in `.github/workflows/ci.yml`. */
+function jobBlockInfo(root, jobNames) {
   const workflowText = readFileSync(`${root}/${WORKFLOW}`, "utf8");
-  return jobNames.map((name) => {
-    const digest = createHash("sha256").update(extractJobBlock(workflowText, name)).digest("hex");
+  const actionDirs = new Set();
+  const entries = jobNames.map((name) => {
+    const block = extractJobBlock(workflowText, name);
+    for (const dir of localActionDirs(block)) actionDirs.add(dir);
+    const digest = createHash("sha256").update(block).digest("hex");
     return `${digest} ${WORKFLOW}#${name}`;
   });
+  return { entries, actionDirs: [...actionDirs].sort() };
 }
 
 /** Shared base set of paths for any job: COMMON_FILES (when tracked) and `.cargo/`. */
@@ -360,7 +374,9 @@ export function jobInputs(root, job) {
   if (spec === undefined) throw new Error(`Unknown job ${job}; expected one of ${Object.keys(JOBS).join(", ")}`);
   const blobs = trackedBlobs(root);
   const { paths, extra } = spec.collect(root, blobs);
-  return formatEntries(blobs, paths, [...extra, ...jobBlockEntries(root, spec.jobs)]);
+  const { entries, actionDirs } = jobBlockInfo(root, spec.jobs);
+  addPrefixes(blobs, paths, actionDirs);
+  return formatEntries(blobs, paths, [...extra, ...entries]);
 }
 
 /** The sha256 hex digest of `job`'s inputs in `root`. */

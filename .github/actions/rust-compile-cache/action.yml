@@ -121,9 +121,10 @@ runs:
 
     # tikv-jemalloc-sys runs configure (adding -g3) and make (201 C compiles + 201 uncacheable -MM calls), missing
     # sccache on Linux every run (~2.5 min and ~44 MB of cache churn). Reuse the prebuilt libjemalloc_pic.a from
-    # main's trusted store via JEMALLOC_OVERRIDE whenever the lockfile entry, features, profile and compiler match.
+    # main's trusted store via JEMALLOC_OVERRIDE for CI/test builds whenever lockfile, profiles, cargo env, features,
+    # target and compiler match. Release stores (`release-*`) always compile jemalloc from source.
     - name: Reuse prebuilt jemalloc when available
-      if: runner.os != 'Windows'
+      if: runner.os != 'Windows' && !startsWith(inputs.name, 'release-')
       shell: bash
       env:
         REF: ${{ inputs.ref }}
@@ -132,10 +133,13 @@ runs:
       run: |
         if [ ! -f Cargo.lock ] || [ ! -f native/Cargo.toml ]; then exit 0; fi
         jemalloc_key="$({
-          printf '%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$NAME" "${CARGO_PROFILE_DEV_DEBUG:-}" "${CARGO_PROFILE_RELEASE_DEBUG:-}"
+          printf '%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$NAME" "${CARGO_BUILD_TARGET:-}" "${CARGO_PROFILE_DEV_DEBUG:-}" "${CARGO_PROFILE_RELEASE_DEBUG:-}"
+          env | grep -E '^(JEMALLOC_SYS_|CFLAGS=|CC=)' | sort || true
           cc --version 2>/dev/null | head -n 1 || true
+          if [ -f Cargo.toml ]; then cat Cargo.toml; fi
+          if [ -f .cargo/config.toml ]; then cat .cargo/config.toml; fi
           awk '/^name = "tikv-jemalloc/{p=1} p{print} /^$/{p=0}' Cargo.lock
-          grep -E 'tikv-jemalloc' native/Cargo.toml || true
+          grep -h -E 'tikv-jemalloc|jemalloc' native/Cargo.toml native/crates/*/Cargo.toml 2>/dev/null | sort || true
           if [ -f package-lock.json ]; then grep -A5 '"node_modules/@napi-rs/cross-toolchain"' package-lock.json || true; fi
         } | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}')"
         echo "RERAIL_JEMALLOC_CACHE_KEY=$jemalloc_key" >> "$GITHUB_ENV"

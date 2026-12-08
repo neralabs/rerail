@@ -27,8 +27,20 @@ const ownRepository = (run) => run.head_repository?.id === run.repository?.id;
 /** Whether `run` is `ref`'s own: a push, schedule or dispatch on it. */
 const onRef = (run, ref) => run.head_branch === ref && BRANCH_EVENTS.has(run.event);
 
-/** Whether `run` is one of the running pull request's own earlier runs (`own` is its branch, `ref` the base's). */
-const onOwn = (run, { ref, own }) => own !== undefined && own !== "" && own !== ref && run.head_branch === own;
+/**
+ * Whether `run` is one of the running pull request's own earlier runs (`own` is its branch, `ref` the base's).
+ * Optional `ownSha`, `ownEvent`, and `ownWorkflow` narrow own-branch trust (e.g. checked-marker allows own-branch
+ * reuse only for re-runs of the same commit on `pull_request` in `.github/workflows/ci.yml`, preventing an earlier
+ * push or throwaway workflow from pre-seeding a pass marker for a later push).
+ */
+const onOwn = (run, { ref, own, ownSha, ownEvent, ownWorkflow }) =>
+  own !== undefined &&
+  own !== "" &&
+  own !== ref &&
+  run.head_branch === own &&
+  (ownSha === undefined || ownSha === "" || run.head_sha === ownSha) &&
+  (ownEvent === undefined || ownEvent === "" || run.event === ownEvent) &&
+  (ownWorkflow === undefined || ownWorkflow === "" || run.path === ownWorkflow);
 
 /**
  * Whether a build on `branches` (`{ ref, own }`) may start from what `run` uploaded, by the run alone: a run on `ref`
@@ -119,9 +131,18 @@ function gh(path) {
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [name, ref, own] = process.argv.slice(2);
+  const positional = [];
+  const opts = {};
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--own-sha") opts.ownSha = args[++i] ?? "";
+    else if (args[i] === "--own-event") opts.ownEvent = args[++i] ?? "";
+    else if (args[i] === "--own-workflow") opts.ownWorkflow = args[++i] ?? "";
+    else positional.push(args[i]);
+  }
+  const [name, ref, own] = positional;
   try {
-    const found = findArtifact(gh, name, { ref, own });
+    const found = findArtifact(gh, name, { ref, own, ...opts });
     if (found !== undefined) console.log(`${found.artifact} ${found.run}`);
   } catch (error) {
     console.error(`trusted-artifact: ${error.message}`);

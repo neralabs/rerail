@@ -3338,13 +3338,20 @@ fn rule_files_pass_their_own_tests_shard(shard: usize, shards: usize) {
 }
 
 macro_rules! rule_file_test_shards {
-    ($n:expr, $($name:ident: $k:expr),* $(,)?) => {
-        $(#[test] fn $name() { rule_files_pass_their_own_tests_shard($k, $n); })*
+    ($($name:ident: $k:expr),* $(,)?) => {
+        const RULE_FILE_TEST_SHARDS: usize = [$(stringify!($name)),*].len();
+        const _: () = {
+            let mut seen = [false; RULE_FILE_TEST_SHARDS];
+            $(
+                assert!($k < RULE_FILE_TEST_SHARDS && !seen[$k], "shard indices must cover 0..N uniquely");
+                seen[$k] = true;
+            )*
+        };
+        $(#[test] fn $name() { rule_files_pass_their_own_tests_shard($k, RULE_FILE_TEST_SHARDS); })*
     };
 }
 
 rule_file_test_shards! {
-    8,
     rule_files_pass_their_own_tests_0: 0,
     rule_files_pass_their_own_tests_1: 1,
     rule_files_pass_their_own_tests_2: 2,

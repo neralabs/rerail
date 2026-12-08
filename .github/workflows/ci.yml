@@ -1822,7 +1822,7 @@ jobs:
           dir: ${{ steps.compile-cache.outputs.dir }}
 
   # The unit suite on Windows, the one job that runs it there: paths, shells, process starts and file locks behave
-  # differently on Windows, and every other test job runs on Linux or macOS. Five shards where Linux has three: the
+  # differently on Windows, and every other test job runs on Linux or macOS. Twelve shards where Linux has eight: the
   # suite runs more than twice as slowly here. The shards split the files by how long each takes on Windows in CI, as
   # the unit job's do; with vitest's split by a hash of each path the slowest of the five held nearly twice the
   # fastest's test time. The count is the matrix's alone: the name and `--shard` read it as `strategy.job-total`. Gated
@@ -1889,7 +1889,7 @@ jobs:
           download_run_artifact() {
             local name="$1" dest="$2"
             local id zip started
-            id="$(curl -fsSL --max-time 60 -H "Authorization: Bearer $GH_TOKEN" \
+            id="$(curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 -H "Authorization: Bearer $GH_TOKEN" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100&name=$name" \
               | node -e 'const { artifacts = [] } = JSON.parse(require("node:fs").readFileSync(0, "utf8")); const hit = artifacts.find((a) => !a.expired && a.name === process.argv[1]); if (hit) console.log(hit.id);' "$name")"
             if [ -z "$id" ]; then
@@ -1898,7 +1898,7 @@ jobs:
             fi
             zip="$tmp/artifact-$name.zip"
             started=$SECONDS
-            curl -fsSL --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
+            curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
             mkdir -p "$dest"
             unzip -q -o "$zip" -d "$dest" || 7z x -y -o"$dest" "$zip" > /dev/null
@@ -1936,7 +1936,9 @@ jobs:
         run: |
           read -ra tests <<< "$TESTS"
           some=(); if [ "$UNIT" = some ]; then some=(--passWithNoTests); fi
-          node_modules/.bin/vitest run --dir test "${some[@]}" --shard=${{ matrix.shard }}/${{ strategy.job-total }} "${tests[@]}"
+          # Cap fork workers at 4 on 8-core Windows so concurrent tsx/git/python subprocesses do not starve past
+          # per-test timeouts under Windows Defender and NTFS lock contention.
+          node_modules/.bin/vitest run --dir test --maxWorkers=4 "${some[@]}" --shard=${{ matrix.shard }}/${{ strategy.job-total }} "${tests[@]}"
 
       # The integration job runs on Linux only. This file replays a Claude Code session through the built hook as
       # Claude Code runs it on Windows (dist/harness/hook-launcher.js), against a daemon of this build, including a

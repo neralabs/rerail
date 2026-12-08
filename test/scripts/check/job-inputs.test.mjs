@@ -43,15 +43,20 @@ jobs:
     # comment ignored
     runs-on: ubuntu-24.04
     steps:
+      - uses: ./.github/actions/rust-compile-cache
       - run: npm run check:native
+      - uses: ./.github/actions/rust-compile-cache/save
   rust-wasm:
     runs-on: ubuntu-24.04
     steps:
+      - uses: ./.github/actions/rust-compile-cache
       - run: cargo check --target wasm32-wasip1
   rust-tests-build:
     runs-on: ubuntu-24.04
     steps:
+      - uses: ./.github/actions/rust-compile-cache
       - run: node scripts/check/ci/native-test-legs.mjs build
+      - uses: ./.github/actions/rust-compile-cache/save
   rust:
     runs-on: ubuntu-24.04
     steps:
@@ -71,6 +76,7 @@ jobs:
   rust-windows:
     runs-on: windows-2025
     steps:
+      - uses: ./.github/actions/rust-compile-cache
       - run: cargo test -p rerail-engine --lib
 `;
 
@@ -91,6 +97,8 @@ const BASE_FILES = {
   ".github/actions/checked-marker/action.yml": "name: Checked marker\n",
   ".github/actions/lfs/action.yml": "name: LFS\n",
   ".github/actions/pack-test-data/action.yml": "name: Pack test data\n",
+  ".github/actions/rust-compile-cache/action.yml": "name: Rust compile cache\n",
+  ".github/actions/rust-compile-cache/save/action.yml": "name: Save compile cache\n",
   "package.json": JSON.stringify({
     name: "rerail",
     version: "0.2.4",
@@ -375,6 +383,19 @@ describe("per-job soundness and precision", () => {
     ).toBe(base);
   });
 
+  it("tracks local actions referenced by job blocks (rust-compile-cache) and imported check-rustfmt.mjs across jobs", () => {
+    for (const job of ["rust-tests", "rust-clippy", "rust-windows"]) {
+      const base = hashOf(job);
+      expect(hashOf(job, { ".github/actions/rust-compile-cache/action.yml": "name: Changed\n" })).not.toBe(base);
+      expect(hashOf(job, { ".github/actions/rust-compile-cache/save/action.yml": "name: Changed save\n" })).not.toBe(base);
+    }
+    // Jobs that do not use rust-compile-cache ignore edits to it, while every job tracks check-rustfmt.mjs.
+    expect(hashOf("rust-macos", { ".github/actions/rust-compile-cache/action.yml": "name: Changed\n" })).toBe(hashOf("rust-macos"));
+    for (const job of Object.keys(JOBS)) {
+      expect(hashOf(job, { "scripts/check/check-rustfmt.mjs": "// edited\n" })).not.toBe(hashOf(job));
+    }
+  });
+
   it("rust-tests detects a deleted file listed nowhere else", () => {
     const root = repository();
     const before = jobInputsHash(root, "rust-tests");
@@ -398,6 +419,8 @@ describe("on this repository", () => {
     const windows = listPaths("rust-windows");
     expect(windows.has("docs/rule-syntax/lib/bootstrap.rerail")).toBe(true);
     expect(windows.has("docs/rule-syntax/lib/core.rerail")).toBe(true);
+    expect(windows.has(".github/actions/rust-compile-cache/action.yml")).toBe(true);
+    expect(windows.has(".github/actions/rust-compile-cache/save/action.yml")).toBe(true);
     expect([...windows].some((p) => p.startsWith("fixtures/"))).toBe(true);
     expect(windows.has("tray/Cargo.toml")).toBe(false);
 
@@ -408,6 +431,8 @@ describe("on this repository", () => {
     expect(clippy.has("scripts/check/check-rustfmt/files.txt")).toBe(true);
     expect(clippy.has("scripts/profiling/reachability/src/code_rule_dsl.rs")).toBe(true);
     expect(clippy.has("package.json#scripts.check:native")).toBe(true);
+    expect(clippy.has(".github/actions/rust-compile-cache/action.yml")).toBe(true);
+    expect(clippy.has(".github/actions/rust-compile-cache/save/action.yml")).toBe(true);
 
     const macos = listPaths("rust-macos");
     expect(macos.has("native/crates/tree_watch/Cargo.toml")).toBe(true);
@@ -429,6 +454,8 @@ describe("on this repository", () => {
     expect(tests.has("scripts/check/ci/native-test-legs.mjs")).toBe(true);
     expect(tests.has("scripts/check/ci/path-free-builds.mjs")).toBe(true);
     expect(tests.has("packs/python/upstream/ruff/test-data.lock")).toBe(true);
+    expect(tests.has(".github/actions/rust-compile-cache/action.yml")).toBe(true);
+    expect(tests.has(".github/actions/rust-compile-cache/save/action.yml")).toBe(true);
     expect(tests.has(".github/workflows/ci.yml#rust-tests-build")).toBe(true);
     expect(tests.has(".github/workflows/ci.yml#rust")).toBe(true);
     expect(tests.has(".github/workflows/ci.yml#rust-tests-passed")).toBe(true);

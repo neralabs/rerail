@@ -166,13 +166,20 @@ fn reference_edge_is_ws_reference_graph_on_the_fixtures_shard(shard: usize, shar
 }
 
 macro_rules! reference_fixture_shards {
-    ($n:expr, $($name:ident: $k:expr),* $(,)?) => {
-        $(#[test] fn $name() { reference_edge_is_ws_reference_graph_on_the_fixtures_shard($k, $n); })*
+    ($($name:ident: $k:expr),* $(,)?) => {
+        const REFERENCE_FIXTURE_SHARDS: usize = [$(stringify!($name)),*].len();
+        const _: () = {
+            let mut seen = [false; REFERENCE_FIXTURE_SHARDS];
+            $(
+                assert!($k < REFERENCE_FIXTURE_SHARDS && !seen[$k], "shard indices must cover 0..N uniquely");
+                seen[$k] = true;
+            )*
+        };
+        $(#[test] fn $name() { reference_edge_is_ws_reference_graph_on_the_fixtures_shard($k, REFERENCE_FIXTURE_SHARDS); })*
     };
 }
 
 reference_fixture_shards! {
-    4,
     reference_edge_is_ws_reference_graph_on_the_fixtures_0: 0,
     reference_edge_is_ws_reference_graph_on_the_fixtures_1: 1,
     reference_edge_is_ws_reference_graph_on_the_fixtures_2: 2,

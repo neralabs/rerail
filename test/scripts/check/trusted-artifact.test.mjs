@@ -8,11 +8,12 @@ const REPOSITORY = 1;
 const FORK = 2;
 
 /** A workflow run as the REST API returns it. */
-const run = (id, { branch = "main", event = "push", head = REPOSITORY, sha = "on-main" } = {}) => ({
+const run = (id, { branch = "main", event = "push", head = REPOSITORY, sha = "on-main", path = ".github/workflows/ci.yml" } = {}) => ({
   id,
   event,
   head_branch: branch,
   head_sha: sha,
+  path,
   repository: { id: REPOSITORY },
   head_repository: { id: head },
 });
@@ -79,6 +80,17 @@ describe("trusted", () => {
 
   it("gives a run on main no more trust when its own branch is main", () => {
     expect(trusted(run(1, { event: "pull_request" }), { ref: "main", own: "main" })).toBe(false);
+  });
+
+  it("restricts own-branch trust to matching sha, event and workflow when narrowed", () => {
+    const narrowed = { ref: "main", own: "feature", ownSha: "head-b", ownEvent: "pull_request", ownWorkflow: ".github/workflows/ci.yml" };
+    // Exact re-run of the same PR head commit in ci.yml qualifies; earlier pushes or other workflows do not.
+    expect(trusted(run(1, { branch: "feature", event: "pull_request", sha: "head-b", path: ".github/workflows/ci.yml" }), narrowed)).toBe(true);
+    expect(trusted(run(2, { branch: "feature", event: "pull_request", sha: "head-a", path: ".github/workflows/ci.yml" }), narrowed)).toBe(false);
+    expect(trusted(run(3, { branch: "feature", event: "push", sha: "head-b", path: ".github/workflows/ci.yml" }), narrowed)).toBe(false);
+    expect(trusted(run(4, { branch: "feature", event: "pull_request", sha: "head-b", path: ".github/workflows/other.yml" }), narrowed)).toBe(false);
+    // Main pushes still qualify regardless of own-branch filters.
+    expect(trusted(run(5, { branch: "main", event: "push", sha: "on-main", path: ".github/workflows/ci.yml" }), narrowed)).toBe(true);
   });
 });
 
