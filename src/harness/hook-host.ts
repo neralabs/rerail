@@ -26,7 +26,7 @@ import {
   type HookDaemon,
 } from "../runtime/daemon-control.js";
 import { HOOK_DAEMON_WAIT_MS, WAITED_START_FAILED_FILE, WAITED_START_RETRY_MS } from "../runtime/daemon/daemon-waits.js";
-import { recordHookFailure } from "./hook-failures.js";
+import { recordHookFailure, thrownReason } from "./hook-failures.js";
 import {
   bindSteerReceipt,
   withSessionLock,
@@ -212,7 +212,7 @@ export async function runHostHook(
     return await runHostHookOnce(host, workspace, sessionId, startsSession, options, handle, event);
   } catch (error) {
     // The coding agent keeps a hook's stderr out of the session; the failure log is where `rerail status` finds it.
-    if (!autostartTurnedOff(error)) recordHookFailure({ host, event, reason: error instanceof Error ? error.message : String(error) });
+    if (!autostartTurnedOff(error)) recordHookFailure({ host, event, reason: thrownReason(error) });
     throw error;
   }
 }

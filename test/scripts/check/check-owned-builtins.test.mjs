@@ -277,6 +277,46 @@ describe("check-owned-builtins", () => {
     ])).toEqual([]);
   });
 
+  // Each reader below decoded a file of `<host>-pending/` itself before held-file.ts read them all: Codex's patch calls
+  // (a bare parse that stopped every later hook), Cursor's open calls (a parse in a try that named nothing), the held
+  // steers' parser a function away, and Cursor's transcript mark read with fs.
+  it("flags a hook's parse of a file's text outside held-file.ts, however the text reaches the parse", () => {
+    const ledger = 'import { readLedgerFile } from "../../engine/storage/ledger-paths.js";\n';
+    const problems = ownedBuiltinProblems([
+      { path: "src/hosts/codex/a.ts", text: `${ledger}async function open(path) {\n  const text = await readLedgerFile(path, dirname(path));\n  const parsed = text === undefined ? [] : JSON.parse(text);\n  return parsed;\n}\n` },
+      { path: "src/hosts/cursor/b.ts", text: `${ledger}async function calls(pending) {\n  const text = await readLedgerFile(\`\${pending}.calls\`, dirname(pending));\n  if (text === undefined) return [];\n  try {\n    return schema.parse(JSON.parse(text));\n  } catch {\n    return [];\n  }\n}\n` },
+      { path: "src/harness/c.ts", text: 'import { readLedgerFile as read } from "../engine/storage/ledger-paths.js";\nexport async function held(path) {\n  return list(await read(path, "."));\n}\nfunction list(text) {\n  return JSON.parse(text);\n}\n' },
+      { path: "src/hosts/cursor/d.ts", text: 'import { readFile } from "node:fs/promises";\nlet text;\ntext = await readFile(path, "utf8");\nconst parsed = JSON.parse(text.trim() || "[]");\n' },
+      { path: "src/hosts/e.ts", text: 'import * as fs from "node:fs";\nconst state = JSON.parse(fs.readFileSync(path, "utf8"));\nconst again = JSON.parse(`${await handle.readFile("utf8")}`);\n' },
+    ]);
+    expect(rules(problems)).toEqual([
+      "src/hosts/codex/a.ts:4:held-files", "src/hosts/cursor/b.ts:6:held-files", "src/harness/c.ts:6:held-files",
+      "src/hosts/cursor/d.ts:4:held-files", "src/hosts/e.ts:2:held-files", "src/hosts/e.ts:3:held-files",
+    ]);
+    expect(problems[0].message).toContain(rule("held-files").owner);
+  });
+
+  it("allows held-file.ts, a parse of text no file read gave, a file's lines, the exempt functions and code outside the hooks", () => {
+    const parsesAFile = 'import { readFileSync } from "node:fs";\nfunction NAME(path) {\n  return JSON.parse(readFileSync(path, "utf8"));\n}\n';
+    expect(ownedBuiltinProblems([
+      { path: rule("held-files").owner, text: parsesAFile.replace("NAME", "read") },
+      { path: "src/hosts/a.ts", text: 'import { readFileSync } from "node:fs";\nfunction size(path) {\n  const text = readFileSync(path, "utf8");\n  return text.length;\n}\nfunction hook(text) {\n  return JSON.parse(text);\n}\nconst input = JSON.parse(stdin);\n' },
+      { path: "src/harness/b.ts", text: 'import { readFileSync } from "node:fs";\nconst text = readFileSync(path, "utf8");\nfor (const line of text.split("\\n")) JSON.parse(line);\n' },
+      ...[...rule("held-files").exempt.keys()].map(at => ({ path: at.split("#")[0], text: parsesAFile.replace("NAME", at.split("#")[1]) })),
+      { path: "src/cli/c.ts", text: parsesAFile.replace("NAME", "read") },
+    ])).toEqual([]);
+  });
+
+  // An argument past a function's last parameter has no name to bind, whether the function takes the rest as a list or
+  // is a same-named function of the file with fewer parameters; that list, as any list, is not followed.
+  it("walks a hook's call with more arguments than parameters, and follows no file's text into a rest parameter", () => {
+    expect(ownedBuiltinProblems([
+      { path: "src/hosts/a.ts", text: "function f(...xs) {}\nf(a, b);\n" },
+      { path: "src/hosts/b.ts", text: "function outer() {\n  function f(a, b) {}\n  f(a, b);\n}\nfunction f(a) {}\n" },
+      { path: "src/hosts/c.ts", text: 'import { readFileSync } from "node:fs";\nfunction f(...texts) {\n  return JSON.parse(`${texts}`);\n}\nf(readFileSync(path, "utf8"));\n' },
+    ])).toEqual([]);
+  });
+
   // Before the stores were listed, the session wrote its watermarks with openLedgerFile and each host's hooks wrote
   // the files beside their held steers with writeLedgerFile, each raw: a writer of each folder of a session's records,
   // planted again, however it reaches the two. A write through replaceFile or node:fs is not one the row sees.
@@ -307,6 +347,15 @@ describe("check-owned-builtins", () => {
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);
     expect(run.stdout).toContain(": 2 files ");
+  });
+
+  it("exits 1 as a process, naming a reader of a held file planted in a host's hooks", () => {
+    const run = runCheck("check-owned-builtins.mjs", {
+      ...OWNED,
+      "src/hosts/cursor/planted.ts": 'import { readLedgerFile } from "../../engine/storage/ledger-paths.js";\nexport async function planted(pending) {\n  const text = await readLedgerFile(`${pending}.planted`, ".");\n  try {\n    return JSON.parse(text ?? "[]");\n  } catch {\n    return [];\n  }\n}\n',
+    });
+    expect(printedPlaces(run.stderr)).toEqual(["src/hosts/cursor/planted.ts:5"]);
+    expect(run.status).toBe(1);
   });
 
   it("exits 1 as a process, naming a raw writer of a held-steers folder planted in a host's hooks", () => {
