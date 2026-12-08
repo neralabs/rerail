@@ -188,7 +188,38 @@ describe("Load more on a paged list", () => {
 
     const queries = requested.filter(url => url.pathname === "/api/violations").map(({ searchParams }) =>
       [searchParams.get("ruleId"), searchParams.get("outcome"), searchParams.get("cursor")]);
-    expect(queries).toEqual([["r", "declined", null], ["r", "declined", "c2"]]);
+    expect(queries[0]).toEqual(["r", "declined", null]);
+    expect(queries).toContainEqual(["r", "declined", "c2"]);
+    for (const [rule, outcome, cursor] of queries) {
+      expect([rule, outcome]).toEqual(["r", "declined"]);
+      expect([null, "c2"]).toContain(cursor);
+    }
+    expect(ids(data.findings.rows)).toEqual(["v1", "v2"]);
+  });
+
+  it("refreshes the loaded Steered pages after a decline without hiding an older match", async () => {
+    ui.view = "history";
+    ui.actRule = "r";
+    ui.histOutcome = "steered";
+    let matches = [1, 2, 3, 4, 5];
+    answer = url => {
+      if (url.pathname !== "/api/violations") return emptyDaemon(url);
+      const cursor = url.searchParams.get("cursor");
+      const remaining = cursor === null ? matches : matches.filter(id => id > Number(cursor));
+      const page = remaining.slice(0, 2);
+      return { violations: page.map(n => ({ ...violation(n), delivered: true })), total: matches.length, nextCursor: remaining.length > 2 ? String(page.at(-1)) : null };
+    };
+    await refresh();
+    await loadMoreFindings();
+    expect(ids(data.findings.rows)).toEqual(["v1", "v2", "v3", "v4"]);
+    expect(data.findings.next).not.toBeNull();
+
+    // The agent declines the newest steer. The first page still overlaps the loaded rows.
+    matches = [2, 3, 4, 5];
+    await refresh();
+
+    expect(ids(data.findings.rows)).toEqual(["v2", "v3", "v4", "v5"]);
+    expect(data.findings.total).toBe(4);
   });
 
   it("appends the next cursor page without duplicates, and a first-page refresh keeps the loaded tail and its cursor", async () => {

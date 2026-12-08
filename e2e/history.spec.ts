@@ -100,9 +100,10 @@ test.describe("History by rule over a mature repository", () => {
     await chips.filter({ hasText: "Steered" }).click();
     await rule.click();
     await expect(page).toHaveURL(/#history\?outcome=steered&rule=typescript-eslint-no-non-null-assertion$/u);
-    await expect(violationRows(page).first().locator(".hoc")).toHaveText("Steered");
-    await expect(violationRows(page).locator(".hoc").filter({ hasNotText: /^Steered$/u })).toHaveCount(0);
-    await expect(content(page).locator(".hsum .tsum")).toContainText(/\d+ steered violations?/u);
+    // This fixture has five delivered sightings without a decline in the default range.
+    await expect(violationRows(page)).toHaveCount(5);
+    await expect(violationRows(page).locator(".hoc").filter({ hasText: /^Steered$/u })).toHaveCount(5);
+    await expect(content(page).locator(".hsum .tsum")).toContainText(/\b5 steered violations\b/u);
 
     await chips.filter({ hasText: "All" }).click();
     await rule.click();

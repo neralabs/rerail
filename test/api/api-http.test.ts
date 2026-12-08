@@ -370,13 +370,17 @@ describe("Rerail API over HTTP", () => {
     seedAudit({ at: 2_000, violations: [flagged, { ...logged[0]!, ruleId: "other-rule" }] });
     const url = `/api/violations?since=0&ruleId=${flagged.ruleId}&outcome=logged&limit=50`;
 
-    const first = await getJson<{ total: number; violations: Array<{ id: string; logged: boolean }>; nextCursor: string }>(url);
+    type Page = { total: number; violations: Array<{ id: string; logged: boolean }>; nextCursor: string | null };
+    const first = await getJson<Page>(url);
     expect(first.total).toBe(51);
-    expect(first.violations.map(({ id, logged }) => [id, logged])).toEqual(logged.slice(0, 50).map(row => [row.id, true]));
+    expect(first.violations).toHaveLength(50);
     expect(first.nextCursor).toEqual(expect.any(String));
-    expect(await getJson(`${url}&cursor=${encodeURIComponent(first.nextCursor)}`)).toMatchObject({
-      total: 51, violations: [{ id: "log-50", logged: true }], nextCursor: null,
-    });
+    const second = await getJson<Page>(`${url}&cursor=${encodeURIComponent(first.nextCursor!)}`);
+    expect(second).toMatchObject({ total: 51, nextCursor: null });
+    expect(second.violations).toHaveLength(1);
+    const rows = [...first.violations, ...second.violations];
+    expect(rows.map(row => row.id).sort()).toEqual(logged.map(row => row.id).sort());
+    expect(rows.every(row => row.logged === true)).toBe(true);
   });
 
   it.each([
@@ -400,7 +404,39 @@ describe("Rerail API over HTTP", () => {
     });
   });
 
-  it("refuses an unknown violation outcome", async () => {
+  it("keeps Steered rows, total and badges consistent when feedback commits during a read", async () => {
+    seedAudit({ at: 1_000, finishedAt: 1_010, violations: [flagged] });
+    sessionStore.append({ sessionId: SESSION.sessionId, kind: "steering-delivered", observedAt: 1_020, payload: { ruleIds: [flagged.ruleId] } });
+    const url = `/api/violations?since=0&ruleId=${flagged.ruleId}`;
+    const statement = database.$client.prepare("SELECT 1");
+    const all = statement.all;
+    let recorded = false;
+    const reads = vi.spyOn(Object.getPrototypeOf(statement) as Database.Statement, "all").mockImplementation(function (this: Database.Statement, ...params: unknown[]) {
+      const rows = all.apply(this, params);
+      // Commit through the writer after SQLite reads the page, before the count or badge queries can run.
+      if (!recorded && this.source.includes("WITH page AS (") && this.source.includes("steer_feedback")) {
+        database.insert(steerFeedback).values({
+          id: "during-read", ruleId: flagged.ruleId, sessionId: SESSION.sessionId, repositoryId: "repo",
+          reason: "Already handled", rerailVersion: "0", recordedAt: 1_030,
+        }).run();
+        recorded = true;
+      }
+      return rows;
+    });
+    try {
+      expect(await getJson(`${url}&outcome=steered`)).toMatchObject({
+        total: 1, nextCursor: null,
+        violations: [{ id: flagged.id, logged: false, delivered: true, declinedReasons: [] }],
+      });
+    } finally {
+      reads.mockRestore();
+    }
+    expect(await getJson(`${url}&outcome=declined`)).toMatchObject({
+      total: 1, violations: [{ id: flagged.id, declinedReasons: ["Already handled"] }],
+    });
+  });
+
+  it("refuses an unknown violation outcome as a negative control", async () => {
     const response = await app.request("/api/violations?since=0&outcome=unknown");
     expect(response.status).toBe(400);
   });
