@@ -26,7 +26,9 @@ ripgrep regular expression, with no look-ahead or look-behind.
    `<folder>/plan.json` does not exist, write nothing and stop with: "No plan. For a local run, see 'Run
    release prep locally' in docs/release.md."
 2. Read `plan.json`: `kind`, `since`, `watermark`, `release`, `prs`, `stable`, `stale`, `refusedPrevious` (the
-   previous run's edits the plan step dropped, each with its path and reason), and `paths`: `workspace` (the work
+   previous run's edits the plan step dropped, each with its path and reason), `droppedPublished` (the previous run's
+   edits to sections of `CHANGELOG.md` the stable release, newly promoted, or an older one published, which the plan
+   step dropped, each with those sections' versions), and `paths`: `workspace` (the work
    tree, where you are), `out` (the run's folder), `stable` (the repository at the stable release's tag; empty when the
    plan step made none) and `trusted` (where the three scripts run from).
    Unless `kind` is `incremental`, `entries` or `full`, write nothing and stop, naming the kind: a `reproduce`,
@@ -62,6 +64,10 @@ The context the plan step wrote, in `<out>/context/`:
   opening words. A bullet the Release commit wrote into several changelogs (one changeset for several packs) is one
   entry, `also in` its other copies; `overlap/<n>.md` lists it once the same way.
 - `shipping-prs.md`: each pull request merged since the stable release and what it ships.
+- `unreleased-prs.md`: the lines of `shipping-prs.md` whose pull requests no release has yet (`commits.md` says "In no
+  release yet"), the ones whose entries belong in the release being prepared; "None." when there are none. A pull
+  request a release's tag has shipped, a release candidate's above `stable` included, has its notes in that release's
+  section as that release settled them.
 - `checklist.md`: the items of the Release pull request's "Before merging" checklist.
 - `npm.json`: for core and each pack, what npm's registry has (`dist-tags`, `keywords`, `repository`, `readme`), null when it
   has none.
@@ -115,10 +121,14 @@ the model it runs on, and a model on the call would replace it with an alias the
   no docs or checklist agent.
 - **Full pass** (`kind` is `full`): one `release-prep-docs`, `docs`, for the Documentation item; one
   `release-prep-checklist` per other checklist item, with its text, named `checklist-<label as a file-name slug>`,
-  except Release notes and Scrub, which take one agent per range of pull requests. Cut
-  `<out>/context/shipping-prs.md` into ranges of about 25 lines. For each range, start one Release notes agent and one
-  Scrub agent, naming that file and the range's first and last line (`checklist-release-notes-<first>-<last>`,
-  `checklist-scrub-<first>-<last>`). Start one more Scrub agent, `checklist-scrub-tracked-files`, its range "tracked
+  except Release notes and Scrub, which take one agent per range of pull requests. Release notes covers only the pull
+  requests no release has yet: cut `<out>/context/unreleased-prs.md` into ranges of about 25 lines and start one
+  Release notes agent per range, naming that file and the range's first and last line
+  (`checklist-release-notes-<first>-<last>`); when it says "None.", start none, and write
+  `<out>/findings/checklist-release-notes-none.json` with one `ok` finding, item `Release notes`, evidence "no pull
+  request since the stable release is in no release yet (context/unreleased-prs.md)". Scrub covers every pull request
+  since the stable release: cut `<out>/context/shipping-prs.md` the same way and start one Scrub agent per range
+  (`checklist-scrub-<first>-<last>`). Start one more Scrub agent, `checklist-scrub-tracked-files`, its range "tracked
   files", for the tracked files and the work tree's changelogs.
 - **Stale edits** (an incremental or entries run only: a full pass starts from the Release commit, with no previous
   edits): write each edit in `stale` to `<out>/stale/<n>.json` (`n` from 1) and name that file in the prompt of one
@@ -245,7 +255,9 @@ counts as none: build the status afresh.
   stale edit dropped, every entry of `refusedPrevious` (its path and reason), every set still stale or refused after its
   second try, every refused path, and every check that failed or did not run. Keep a previous line that still holds;
   remove one this run fixed, and every previous scrub line that reports an internal ticket id in pull request text or
-  a commit message: the scrub no longer looks for them. A notes check failure that a bullet the run wrote names an
+  a commit message: the scrub no longer looks for them. With `droppedPublished` not empty, remove every previous line,
+  here and in the other sections, about the run's edits to the published notes of a version it names: the plan step
+  dropped those edits, and the export step's notes say so. A notes check failure that a bullet the run wrote names an
   internal ticket id is a failed check, not a scrub line: it stays while it holds. A scrub hit outside the editable
   files is named by location only: commit hash, PR number and field, or file and line. With none, write
   `- Nothing from the run's checks.`

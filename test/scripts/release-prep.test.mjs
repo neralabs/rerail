@@ -13,11 +13,11 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
 import { applySet } from "../../scripts/release/prep/apply.mjs";
-import { applyEdits, deriveEdits, knownEdit, pushSet, runDigest } from "../../scripts/release/prep/edits.mjs";
-import { behindShown, entriesChecked, entriesLine, recordedWatermark, runResult, statusText } from "../../scripts/release/prep/state.mjs";
+import { addsRepeatedHeading, applyEdits, deriveEdits, knownEdit, publishedEdits, pushSet, runDigest } from "../../scripts/release/prep/edits.mjs";
+import { behindShown, droppedPublishedNotes, entriesChecked, entriesLine, recordedWatermark, runResult, statusText } from "../../scripts/release/prep/state.mjs";
 import { editablePath, readTaskFile, releasePrepTask } from "../../scripts/release/prep/task-file.mjs";
 import { SHIPPED_FROM_NOT_SHIPPED } from "../../scripts/release/core-paths.mjs";
-import { dispatchAsks, entriesBehind, linkOnTheWay, localOrigin, localSince, npmViewResult, planRun, previousRefusals, previousRun, releasePull, runFolders, runStart, taskPlan } from "../../scripts/release/prep/plan.mjs";
+import { dispatchAsks, entriesBehind, linkOnTheWay, localOrigin, localSince, npmViewResult, planRun, previousOnStable, previousRefusals, previousRun, releasePull, runFolders, runStart, taskPlan } from "../../scripts/release/prep/plan.mjs";
 import { prsComplete } from "../../scripts/release/prep/export.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
@@ -986,6 +986,12 @@ describe("runResult", () => {
     expect(kept.notes).toEqual(["- Every entry was last checked through 1111111111; run `gh workflow run release-prep.yml -f entries=true` before merging.", "- Some pull requests merged since 2222222222 were not fully checked; the next run checks them again."]);
   });
 
+  it("adds a note for the stored edits the plan step dropped from published sections, after the others", () => {
+    const dropped = result({ stable: "0.2.4", droppedPublished: [{ path: "CHANGELOG.md", versions: ["0.2.3"] }] }, { prsComplete: "false" });
+    expect(dropped.notes).toHaveLength(3);
+    expect(dropped.notes[2]).toBe("- 0.2.4 is now the stable release, so the stored edit to 0.2.3's section of `CHANGELOG.md` was dropped: those notes are published.");
+  });
+
   it("keeps a local run's RELEASE_PREP_SINCE watermark (plan.json's since) when a pull request was not fully checked and no comment was read", () => {
     const local = result({ previousBody: null, since: p }, { prsComplete: "false" });
     expect(local.state.through).toBe(p);
@@ -1584,5 +1590,107 @@ describe("applySet", () => {
     expect([undone.stale, undone.refused]).toEqual([[], []]);
     expect(undone.files.get("CHANGELOG.md")).toBe(tree["CHANGELOG.md"].replace("- two", "- Two, retold"));
     expect([undone.files.get("docs/new.md"), undone.files.get("docs/a.md")]).toEqual([null, "alpha\n"]);
+  });
+});
+
+describe("a promotion and the stored edits", () => {
+  // The Release pull request for 0.2.5 rolls in the release candidates 0.2.4, 0.2.3 and 0.2.2 while npm's `latest` is
+  // 0.2.1: their sections hold entries since the stable release, which release prep may edit. Promoting 0.2.4 makes
+  // them the stable release's published notes.
+  const released = [
+    "# Changelog\n\nIntro.\n",
+    "## 0.2.5 (2026-12-08)\n\n0.2.5 lead.\n\n### Fixed\n\n- Five.\n",
+    "## 0.2.4 (2026-12-04)\n\n### Fixed\n\n- Four, long.\n",
+    "## 0.2.3 (2026-12-02)\n\n### Fixed\n\n- Three, long.\n",
+    "## 0.2.2 (2026-11-25)\n\n### Fixed\n\n- Two, long.\n",
+    "## 0.2.1 (2026-11-24)\n\n- One.\n",
+  ].join("\n");
+  const edited = released.replace("- Five.\n", "- Five.\n- Six.\n").replace("Four, long", "Four").replace("Three, long", "Three").replace("Two, long", "Two");
+  const read = reader({ "CHANGELOG.md": released, "docs/a.md": "a\n" });
+  // As a run stores them: derived from its work tree, with a lead and an edit of another file.
+  const stored = [...deriveEdits(read, reader({ "CHANGELOG.md": edited }), ["CHANGELOG.md"]), { lead: "New lead.", was: "0.2.5 lead." }, { path: "docs/a.md", old: "a\n", new: "b\n" }];
+  const [six, four, three, two, lead, docs] = stored;
+
+  it("keeps every stored edit while the stable release is the one the status comment's stable mark records", () => {
+    expect(previousOnStable(read, stored, { lastSeen: "0.2.1", stable: "0.2.1" })).toEqual({ kept: stored, dropped: [] });
+  });
+
+  it("drops the edits to the new stable release's section and older ones, keeps the open release's, the lead and other files", () => {
+    expect([six, four, three, two].map(({ old }) => old)).toEqual(["- Five.\n", "- Four, long.\n", "- Three, long.\n", "- Two, long.\n"]);
+    const { kept, dropped } = previousOnStable(read, stored, { lastSeen: "0.2.1", stable: "0.2.4" });
+    expect(kept).toEqual([six, lead, docs]);
+    expect(dropped).toEqual([{ edit: four, versions: ["0.2.4"] }, { edit: three, versions: ["0.2.3"] }, { edit: two, versions: ["0.2.2"] }]);
+    expect(applyEdits(read, kept).files.get("CHANGELOG.md")).toBe(released.replace("- Five.\n", "- Five.\n- Six.\n").replace("0.2.5 lead.", "New lead."));
+  });
+
+  it("keeps the edits to a release candidate still above the new stable release", () => {
+    const { kept, dropped } = previousOnStable(read, stored, { lastSeen: "0.2.1", stable: "0.2.2" });
+    expect(kept).toEqual([six, four, three, lead, docs]);
+    expect(dropped).toEqual([{ edit: two, versions: ["0.2.2"] }]);
+  });
+
+  it("drops them too when the status comment records no stable release, and does nothing to a set with none", () => {
+    expect(previousOnStable(read, stored, { lastSeen: null, stable: "0.2.4" }).dropped.map(({ versions }) => versions)).toEqual([["0.2.4"], ["0.2.3"], ["0.2.2"]]);
+    expect(previousOnStable(read, [], { lastSeen: "0.2.1", stable: "0.2.4" })).toEqual({ kept: [], dropped: [] });
+  });
+
+  it("places an edit by the text it changes, not its context: a bullet added at the end of a section above a published one's heading is kept", () => {
+    const appended = { path: "CHANGELOG.md", old: "\n## 0.2.4 (2026-12-04)\n", new: "- Seven.\n\n## 0.2.4 (2026-12-04)\n" };
+    const reworded = { path: "CHANGELOG.md", old: "- Five.\n\n## 0.2.4 (2026-12-04)\n", new: "- Five!\n\n## 0.2.4 (2026-12-04)\n" };
+    const below = { path: "CHANGELOG.md", old: "- Four, long.\n\n## 0.2.3", new: "- Four, long.\n- Eight.\n\n## 0.2.3" };
+    const across = { path: "CHANGELOG.md", old: "- Five.\n\n## 0.2.4 (2026-12-04)\n\n### Fixed", new: "- Five.\n\n### Fixed" };
+    const alone = (edit) => publishedEdits(read, [edit], "0.2.4");
+    for (const edit of [appended, reworded]) expect(alone(edit)).toEqual({ kept: [edit], dropped: [] });
+    for (const edit of [below, across]) expect(alone(edit)).toEqual({ kept: [], dropped: [{ edit, versions: ["0.2.4"] }] });
+    // Removing a heading changes both sections it divides: each one published is named.
+    const merged = { path: "CHANGELOG.md", old: "- Four, long.\n\n## 0.2.3 (2026-12-02)\n\n### Fixed\n\n", new: "" };
+    expect(publishedEdits(read, [merged], "0.2.4").dropped).toEqual([{ edit: merged, versions: ["0.2.4", "0.2.3"] }]);
+  });
+
+  it("finds each edit where the kept edits before it leave its text, and keeps one whose text is nowhere, to go stale", () => {
+    const moved = { path: "CHANGELOG.md", old: "- Three, long.\n", new: "- Three, long.\n\n## 0.2.6 (2026-12-09)\n\n- Six.\n" };
+    const after = { path: "CHANGELOG.md", old: "- Six.\n", new: "- Six!\n" };
+    const absent = { path: "CHANGELOG.md", old: "- Nowhere.\n", new: "- Somewhere.\n" };
+    // 0.2.3's section is published at 0.2.3, so `moved` is dropped and `after` finds no `- Six.` to place.
+    expect(publishedEdits(read, [moved, after, absent], "0.2.3")).toEqual({ kept: [after, absent], dropped: [{ edit: moved, versions: ["0.2.3"] }] });
+    // At 0.2.2 `moved` is kept, and the `- Six.` it adds sits in the new 0.2.6 section, which nothing published.
+    expect(publishedEdits(read, [moved, after], "0.2.2")).toEqual({ kept: [moved, after], dropped: [] });
+  });
+
+  it("names the dropped edits in the export step's notes, newest version first, and nothing when none was dropped", () => {
+    const dropped = [{ path: "CHANGELOG.md", versions: ["0.2.3"] }, { path: "CHANGELOG.md", versions: ["0.2.2"] }, { path: "CHANGELOG.md", versions: ["0.2.3"] }];
+    expect(droppedPublishedNotes(dropped, "0.2.4")).toEqual(["- 0.2.4 is now the stable release, so the 3 stored edits to the sections of 0.2.3 and 0.2.2 of `CHANGELOG.md` were dropped: those notes are published."]);
+    expect(droppedPublishedNotes([{ path: "CHANGELOG.md", versions: ["0.2.4"] }], "0.2.4")).toEqual(["- 0.2.4 is now the stable release, so the stored edit to 0.2.4's section of `CHANGELOG.md` was dropped: those notes are published."]);
+    expect(droppedPublishedNotes([], "0.2.4")).toEqual([]);
+    expect(droppedPublishedNotes(undefined, "0.2.4")).toEqual([]);
+    expect(droppedPublishedNotes([{ path: "CHANGELOG.md", versions: ["<b>"] }], "0.2.4")).toEqual(["- 0.2.4 is now the stable release, so the stored edit to published sections of `CHANGELOG.md` was dropped: those notes are published."]);
+  });
+});
+
+describe("a stored edit that repeats a heading", () => {
+  // The full pass found no `### Changed` in 0.2.5's section and added one with its bullet; the Release commit rebuilt
+  // since has a `### Changed` of its own, and the stored edit still applies.
+  const rebuilt = "# Changelog\n\n## 0.2.5 (2026-12-08)\n\n### Changed\n\n- Theirs.\n\n### Fixed\n\n- Fix.\n";
+  const stored = { path: "CHANGELOG.md", old: "## 0.2.5 (2026-12-08)\n\n", new: "## 0.2.5 (2026-12-08)\n\n### Changed\n\n- Ours.\n\n" };
+
+  it("is stale in the plan step, so the model redoes it, and the rest of the set still applies", () => {
+    const other = { path: "CHANGELOG.md", old: "- Fix.\n", new: "- Fixed.\n" };
+    const { files, applied, stale } = applyEdits(reader({ "CHANGELOG.md": rebuilt }), [stored, other], addsRepeatedHeading);
+    expect(stale).toEqual([stored]);
+    expect(applied).toEqual([other]);
+    expect(files.get("CHANGELOG.md")).toBe(rebuilt.replace("- Fix.", "- Fixed."));
+    // Without the check the edit applies, and the section holds `### Changed` twice.
+    expect(applyEdits(reader({ "CHANGELOG.md": rebuilt }), [stored]).stale).toEqual([]);
+  });
+
+  it("applies while the section has no such heading, and leaves alone a heading the Release commit already repeats and other files", () => {
+    const bare = "# Changelog\n\n## 0.2.5 (2026-12-08)\n\n### Fixed\n\n- Fix.\n";
+    expect(applyEdits(reader({ "CHANGELOG.md": bare }), [stored], addsRepeatedHeading).stale).toEqual([]);
+    const twice = `${rebuilt}\n### Changed\n\n- Again.\n`;
+    expect(addsRepeatedHeading("CHANGELOG.md", twice, twice.replace("- Again.", "- Once more."))).toBe(false);
+    expect(addsRepeatedHeading("CHANGELOG.md", twice, `${twice}\n### Changed\n`)).toBe(true);
+    expect(addsRepeatedHeading("packs/php/CHANGELOG.md", "## 0.3.0\n\n### Fixed\n", "## 0.3.0\n\n### Fixed\n\n### Fixed\n")).toBe(true);
+    expect(addsRepeatedHeading("docs/a.md", "## A\n\n### B\n", "## A\n\n### B\n\n### B\n")).toBe(false);
+    expect(addsRepeatedHeading("CHANGELOG.md", rebuilt, null)).toBe(false);
   });
 });

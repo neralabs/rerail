@@ -45,7 +45,8 @@ left, and for a stale edit file you did not settle, item `stale <n>: not reached
 2. **`shipped-before`.** For a fix: find the commit that brought the bug: Grep `context/diffs/` for the lines the fix
    changed or removed, as added lines (`^\+` and their text). When a commit since stable added them, `commits.md` names
    the first release that has it: "In no release yet" means no release had the bug, so remove the bullet; a release
-   candidate above `stable` means keep it. When none did, look for them in the stable tree: there, `stable` had the bug.
+   candidate above `stable` means keep it, unless that is also the first release that has the fix: then both shipped
+   together, no release had the bug, and the bullet goes. When none did, look for them in the stable tree: there, `stable` had the bug.
    For a change or removal: did the old behaviour ship in `v<stable>` or a release candidate above it? If none did, the
    entry describes a change nobody saw: remove it or fold it into the entry that brought the feature. Never remove an
    entry, or say no release had it, because a name (a helper, a flag) is absent from the stable tree: that needs the
