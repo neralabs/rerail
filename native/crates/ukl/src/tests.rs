@@ -311,7 +311,7 @@ fn a_target_runs_its_own_and_its_compatible_targets_code() {
 /// `ukl/backend.h`'s for msg.h alone: a fence elsewhere would order nothing on WebGPU, so none compiles anywhere.
 #[test]
 fn only_msg_h_names_the_device_fence() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../..");
     let mut found = Vec::new();
     let mut dirs = vec![root.clone()];
     while let Some(d) = dirs.pop() {

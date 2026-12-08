@@ -1222,7 +1222,7 @@ fn serial_walk(tier2: &str) -> String {
 /// them from the grammar, tier 1 from the lexer's statements (`bitlex_lex_rust`, stage 1) and tier 2 from the tree
 /// rules in one loop (`bitlex_rust::tier2_loop`), never from tier 2's native IR (decision 0551).
 fn json_rust() -> (String, String) {
-    let source = std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../json_parser/json-simdjson.bitlex")).expect("reads");
+    let source = std::fs::read_to_string(std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../json_parser/json-simdjson.bitlex")).expect("reads");
     let stmts = ::bitlex::syntax::parse(&source).expect("parses");
     let ids = rerail_cpu_stream::ladder::Ids::default();
     let kind = |n: &str| Some(ids.of(n));
@@ -1253,7 +1253,7 @@ fn json_rust_is_current() {
     let tier1_ukl = rerail_bitlex::bitlex_lex_rust::ukl::tier1(&tier1, "json_t1_").unwrap_or_else(|e| panic!("{e}"));
     let tier2_ukl = rerail_bitlex::bitlex_lex_rust::ukl::tier2(&tier2, "json_t2_").unwrap_or_else(|e| panic!("{e}"));
     for (file, rust) in [("tier1.rs", tier1), ("tier2.rs", tier2), ("tier1.uglykl", tier1_ukl), ("tier2.uglykl", tier2_ukl)] {
-        let path = format!("{}/../json_aot/src/{file}", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}/../json_aot/src/{file}", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         if std::env::var_os("RERAIL_BLESS").is_some() {
             std::fs::write(&path, &rust).expect("writes");
         }
@@ -1354,7 +1354,7 @@ fn json_rusts_tapes_are_the_jits() {
 /// tables, the 2-and-3 test, the ASCII skip and the open-sequence test, and none of the UTF-8 classes' masks.
 #[test]
 fn json_utf8_is_simdjsons_lookup() {
-    let source = std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../json_parser/json-simdjson.bitlex")).expect("reads");
+    let source = std::fs::read_to_string(std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../json_parser/json-simdjson.bitlex")).expect("reads");
     let stmts = ::bitlex::syntax::parse(&source).expect("parses");
     let l = rerail_bitlex::bitlex_pair_lookup::lookup(&stmts, Some(&[0xef, 0xbb, 0xbf])).unwrap_or_else(|e| panic!("not the lookup form: {e}"));
     let whys: Vec<&str> = l.covers.iter().map(|(_, w)| w.as_str()).collect();

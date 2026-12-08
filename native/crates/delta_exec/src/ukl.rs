@@ -1093,7 +1093,7 @@ fn chains_negrec_case(dir: &mut Directory) -> Case {
 
 /// Reads a data-layer datalog candidate from the staged `publish/` overlay when present, else the pulled pack test data.
 pub(crate) fn data_layer_datalog(name: &str) -> String {
-    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/data-layer/upstream/lint");
+    let base = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../../packs/data-layer/upstream/lint");
     let rel = format!("authored/packs/data-layer/candidates/datalog/{name}.rerail");
     let staged = base.join("publish").join(&rel);
     let path = if staged.is_file() { staged } else { base.join(&rel) };

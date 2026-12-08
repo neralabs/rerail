@@ -3,15 +3,21 @@
 
 use crate::wgsl;
 
-const EXPLORER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/explorer");
+fn explorer() -> String {
+    format!("{}/examples/explorer", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+}
 /// Kernels made for this printer's tests: constructs the explorer's kernels have not.
-const KERNELS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/wgsl_kernels");
+fn kernels() -> String {
+    format!("{}/src/wgsl_kernels", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+}
 /// The engine's kernels of `rerail-ukl-aot`'s tests: 64-bit values, byte windows, early exits.
-const AOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_aot/kernels");
+fn aot() -> String {
+    format!("{}/../ukl_aot/kernels", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+}
 
 /// The kernel at `examples/explorer/NAME.uglykl` as WGSL, validated by naga.
 fn written(name: &str) -> wgsl::Kernel {
-    written_at(&format!("{EXPLORER}/{name}.uglykl"))
+    written_at(&format!("{}/{name}.uglykl", explorer()))
 }
 
 /// The kernel at `path` as WGSL, validated by naga.
@@ -292,7 +298,7 @@ fn ballot_compact(@builtin(subgroup_invocation_id) lane: u32, @builtin(global_in
 /// without the stores through it.
 #[test]
 fn bytes_as_wgsl() {
-    assert_eq!(written_at(&format!("{KERNELS}/bytes.uglykl")).wgsl, r#"struct BytesArgs {
+    assert_eq!(written_at(&format!("{}/bytes.uglykl", kernels())).wgsl, r#"struct BytesArgs {
     n: u32,
     shift: u32,
 }
@@ -339,7 +345,7 @@ fn bytes(@builtin(global_invocation_id) global_id: vec3u) {
 /// and the operations WGSL has not as functions written once a kernel uses them.
 #[test]
 fn wide64_as_wgsl() {
-    assert_eq!(written_at(&format!("{KERNELS}/wide64.uglykl")).wgsl, r#"struct WideArgs {
+    assert_eq!(written_at(&format!("{}/wide64.uglykl", kernels())).wgsl, r#"struct WideArgs {
     n: u32,
     pad: u32,
     k: vec2u,
@@ -523,7 +529,7 @@ fn wide64(@builtin(global_invocation_id) global_id: vec3u) {
 /// pointer's byte as an integer), and a `?:` whose arm loops written as an `if`.
 #[test]
 fn ukl_aot_wide_as_wgsl() {
-    assert_eq!(written_at(&format!("{AOT}/wide.uglykl")).wgsl, r#"struct WideArgs {
+    assert_eq!(written_at(&format!("{}/wide.uglykl", aot())).wgsl, r#"struct WideArgs {
     n: u32,
     pad: u32,
     k: vec2u,
@@ -741,7 +747,7 @@ fn wide_lanes(@builtin(global_invocation_id) global_id: vec3u) {
 /// `rerail-ukl-aot`'s kernel of early exits: structures of structures, copies for a null pointer, bytes stored.
 #[test]
 fn ukl_aot_exits_as_wgsl() {
-    assert_eq!(written_at(&format!("{AOT}/exits.uglykl")).wgsl, r#"struct ExitsArgs {
+    assert_eq!(written_at(&format!("{}/exits.uglykl", aot())).wgsl, r#"struct ExitsArgs {
     n: u32,
     m: u32,
     pad1: u32,
@@ -893,7 +899,7 @@ fn exits_lanes(@builtin(global_invocation_id) global_id: vec3u, @builtin(local_i
 /// the value that its functions' copies name directly; C's strong compare-and-swap, a function of its row.
 #[test]
 fn queue_as_wgsl() {
-    assert_eq!(written_at(&format!("{KERNELS}/queue.uglykl")).wgsl, r#"struct UklWorkQueue {
+    assert_eq!(written_at(&format!("{}/queue.uglykl", kernels())).wgsl, r#"struct UklWorkQueue {
     slots: u32,
     control: u32,
     capacity: u32,
@@ -1006,7 +1012,7 @@ fn queue(@builtin(global_invocation_id) global_id: vec3u) {
 /// no barrier; the same source lowers and vectorizes for the CPU (fenced words).
 #[test]
 fn handoff_as_wgsl() {
-    let path = format!("{KERNELS}/handoff.uglykl");
+    let path = format!("{}/handoff.uglykl", kernels());
     assert_eq!(written_at(&path).wgsl, r#"struct UklMsg {
     w: u32,
 }
@@ -1097,7 +1103,7 @@ fn handoff(@builtin(local_invocation_id) local_id: vec3u, @builtin(workgroup_id)
 /// For a browser, a kernel that uses subgroups asks for them by name, and is otherwise the same text.
 #[test]
 fn a_browsers_wgsl_enables_subgroups() {
-    let path = format!("{EXPLORER}/simd_scan.uglykl");
+    let path = format!("{}/simd_scan.uglykl", explorer());
     let text = std::fs::read_to_string(&path).expect("the kernel's source");
     let k = wgsl::kernels(&wgsl::preprocess(32).file(path.as_str(), text), &path, wgsl::Options { browser: true }).expect("written");
     assert_eq!(k[0].wgsl, format!("enable subgroups;\n{}", written("simd_scan").wgsl));
@@ -1113,10 +1119,10 @@ fn print_wgsl() {
         // A name is an explorer kernel's, or a path (one with a `/`) of any program.
         let path = if name.contains('/') {
             name.to_string()
-        } else if std::path::Path::new(&format!("{KERNELS}/{name}.uglykl")).exists() {
-            format!("{KERNELS}/{name}.uglykl")
+        } else if std::path::Path::new(&format!("{}/{name}.uglykl", kernels())).exists() {
+            format!("{}/{name}.uglykl", kernels())
         } else {
-            format!("{EXPLORER}/{name}.uglykl")
+            format!("{}/{name}.uglykl", explorer())
         };
         // Files joined by `+` are one program, as the engine joins pp's (`rerail-metal`'s `pp_arena::source`).
         let path = path.split('+').map(String::from).collect::<Vec<_>>();
@@ -1165,7 +1171,7 @@ fn follow_as_wgsl() {
 #[ignore]
 fn handoff_as_metal() {
     let Ok(dir) = std::env::var("HANDOFF_OUT") else { return };
-    let path = format!("{KERNELS}/handoff.uglykl");
+    let path = format!("{}/handoff.uglykl", kernels());
     let text = std::fs::read_to_string(&path).unwrap();
     let target = rerail_ukl::Target::named("apple10").unwrap();
     std::fs::write(format!("{dir}/handoff_metal.metal"), rerail_ukl::metal_source(&target, "handoff.uglykl", &text).unwrap()).unwrap();
@@ -1192,7 +1198,7 @@ fn handoff_as_metal() {
 /// plain data is not shared within a dispatch, `<ukl/reads/tape_f16z.h>`).
 #[test]
 fn invocation_as_wgsl() {
-    assert_eq!(written_at(&format!("{KERNELS}/invocation.uglykl")).wgsl, r#"@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+    assert_eq!(written_at(&format!("{}/invocation.uglykl", kernels())).wgsl, r#"@group(0) @binding(0) var<storage, read_write> out: array<u32>;
 
 var<private> invocation_: u32;
 
@@ -1216,16 +1222,16 @@ fn invocation(@builtin(global_invocation_id) global_id: vec3u, @builtin(num_work
 /// no fence, wait for nothing, and mark the entries they fill with the invocation.
 #[test]
 fn the_rolling_cache_is_wgsl() {
-    let turn = written_at(&format!("{KERNELS}/cache_turn.uglykl")).wgsl;
+    let turn = written_at(&format!("{}/cache_turn.uglykl", kernels())).wgsl;
     assert!(turn.contains("storageBarrier();") && turn.contains("fn clif_tc_turn("), "{turn}");
     for name in ["cache_block", "verdict"] {
-        let k = written_at(&format!("{KERNELS}/{name}.uglykl")).wgsl;
+        let k = written_at(&format!("{}/{name}.uglykl", kernels())).wgsl;
         assert!(!k.contains("Barrier"), "{name} orders by a barrier:\n{k}");
         assert!(k.contains("var<private> invocation"), "{name} marks no entry with its invocation:\n{k}");
         assert!(!k.contains("if (false)") && !k.contains("{\n        }"), "{name} keeps a dead arm:\n{k}");
     }
     // The 16z lookup's own form: one look, no turns of a wait (`CLIF_T_C_SPIN`).
-    let block = written_at(&format!("{KERNELS}/cache_block.uglykl")).wgsl;
+    let block = written_at(&format!("{}/cache_block.uglykl", kernels())).wgsl;
     assert!(!block.contains("65536u"), "{block}");
 }
 
@@ -1233,7 +1239,7 @@ fn the_rolling_cache_is_wgsl() {
 /// WGSL that naga takes, with no barrier: each hand-off keyed on the launch, none ordered within one.
 #[test]
 fn the_lattice_is_wgsl() {
-    let k = written_at(concat!(env!("CARGO_MANIFEST_DIR"), "/../device_metal/src/code_rule_dsl/transducer/packed/lattice.uglykl")).wgsl;
+    let k = written_at(&format!("{}/../device_metal/src/code_rule_dsl/transducer/packed/lattice.uglykl", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))).wgsl;
     assert!(!k.contains("Barrier"), "the lattice orders by a barrier:\n{k}");
     assert!(k.contains("atomicMax("), "{k}");
 }

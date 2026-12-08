@@ -341,7 +341,7 @@ mod token_local_tests;
 #[cfg(test)]
 #[test]
 fn the_shipped_answers_answer_the_grammar() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("rr.answers");
+    let path = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("rr.answers");
     rerail_bitlex::answers::check_shipped(&path, ANSWERS, |known| Ok(compile_known(GRAMMAR, bitlex_compile::Shape::Rules, rerail_cpu_block::native_cpu_block::BACK as u16, known)?.1));
 }
 
@@ -365,7 +365,7 @@ pub mod tests {
         bitlex_compile::NO_WALK_LEMMAS.set(false);
         let without = without.expect("the grammar compiles without the walk lemmas").0;
         assert!(with.program.words.len() <= without.program.words.len(), "the walk lemmas make tier 2 larger: {} words, {} without", with.program.words.len(), without.program.words.len());
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+        let dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("samples");
         let mut texts: Vec<String> = std::fs::read_dir(&dir).expect("the samples").map(|e| std::fs::read_to_string(e.expect("a sample").path()).expect("a sample's text")).collect();
         texts.sort();
         for t in [

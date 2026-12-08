@@ -117,7 +117,7 @@ mod tests {
         .map(|(n, s)| (n.to_owned(), s.to_owned()))
         .collect();
         // The generated class crates (`jc_*`), read where they lie.
-        let jc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../jc");
+        let jc = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../jc");
         let mut classes = 0;
         for e in std::fs::read_dir(&jc).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("jc_")) {
             let src = std::fs::read_to_string(e.path().join("src/lib.rs")).unwrap();
@@ -378,7 +378,7 @@ mod tests {
     /// form's to `jp_emit`'s; and setfix implements none of the chain's open traits (`Step`, `Source`, `Rest`).
     #[test]
     fn class_code_calls_nothing_of_setfix() {
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let crates = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("..");
         let mut dirs: Vec<std::path::PathBuf> = ["join_site", "join_chunk", "jp_chain", "jp_rowprog", "jp_scan", "jp_emit", "jp_keyed", "jp_agg", "jp_text", "jp_nodes", "jp_part"].iter().map(|c| crates.join(c)).collect();
         for e in std::fs::read_dir(crates.join("jc")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("jc_")) {
             dirs.push(e.path());

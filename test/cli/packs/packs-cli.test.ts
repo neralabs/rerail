@@ -30,7 +30,7 @@ vi.mock("../../../src/engine/git.js", async () => {
 
 // A test that reads every installed pack cold reads the python pack's rules, which the product allows 60 s (decision
 // 0724 §7, rr-budgets.ts): on a slow runner such a read alone passes 30 s, so the test's own limit sits above it.
-const COLD_PACK_READ_MS = 180_000;
+const COLD_PACK_READ_MS = process.platform === "win32" ? 300_000 : 180_000;
 
 const homes: string[] = [];
 afterEach(() => {

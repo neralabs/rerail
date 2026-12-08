@@ -3,7 +3,7 @@
 //! the_librarys_generic_rust` does. Below rerail-ukl-rust: writing them builds nothing that runs them.
 
 fn main() {
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+    let root = format!("{}/..", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let libs = rerail_ukl_vec::lib_rs::libraries();
     for (lib, at) in [(&libs.ukl, "ukl_lanes/src/lib_ukl.rs"), (&libs.reads, "reads/src/lanes.rs")] {
         let path = format!("{root}/{at}");

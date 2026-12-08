@@ -134,7 +134,7 @@ fn the_as_split_masks_are_the_interpreters() {
 fn rust_is_current() {
     let (tier1, tier2) = crate::tiers_rust(crate::GRAMMAR).unwrap_or_else(|e| panic!("the parser as Rust: {e}"));
     for (file, rust) in [("tier1.rs", tier1), ("tier2.rs", tier2)] {
-        let path = format!("{}/../kotlin_aot/src/{file}", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}/../kotlin_aot/src/{file}", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         if std::env::var_os("RERAIL_BLESS").is_some() {
             std::fs::write(&path, &rust).expect("writes");
         }
@@ -2136,7 +2136,7 @@ fn fingerprint(c: &crate::Compiled) -> u64 {
 /// them again, from a cold compile's and the Rust's compile's from those).
 #[test]
 fn the_shipped_answers_answer_the_grammar() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("kotlin.answers");
+    let path = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("kotlin.answers");
     rerail_bitlex::answers::check_shipped(&path, crate::ANSWERS, |known| {
         let c = crate::compile_timed(GRAMMAR, known.clone(), &mut |_, _| {})?;
         let mut given = known;

@@ -264,7 +264,7 @@ mod tests {
     /// on must NEVER depend on `rerail-setfix`.
     #[test]
     fn class_exec_never_reaches_rerail_setfix() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         let mut seen = BTreeSet::new();
         let mut queue = VecDeque::new();
         queue.push_back(root.canonicalize().expect("manifest dir"));

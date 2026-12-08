@@ -455,7 +455,7 @@ fn the_dead_code_programs_cones_hold_scopes_as_one_module() {
     }
     // The reference graph alone, under `internal_dead_code`'s policy (`bare_graph`'s program): the program whose cones
     // these are, scopes, names and references.
-    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/code_rule_dsl/logic/programs/data_layer/internal_dead_code.rerail");
+    let program = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../src/code_rule_dsl/logic/programs/data_layer/internal_dead_code.rerail");
     let idc = std::fs::read_to_string(&program).unwrap_or_else(|e| panic!("{}: {e}", program.display()));
     let policy = idc.lines().find(|l| l.starts_with(".policy")).expect("internal_dead_code's .policy line");
     let text = format!("{policy}\n#include \"python/references.rerail\"\n.output reference_edge, reference_open\n");
@@ -494,7 +494,7 @@ fn a_cone_capture_holds_the_runs_exits_and_texts() {
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, text).unwrap();
     }
-    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/code_rule_dsl/logic/programs/data_layer/internal_dead_code.rerail");
+    let program = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../src/code_rule_dsl/logic/programs/data_layer/internal_dead_code.rerail");
     let idc = std::fs::read_to_string(&program).unwrap_or_else(|e| panic!("{}: {e}", program.display()));
     let policy = idc.lines().find(|l| l.starts_with(".policy")).expect("internal_dead_code's .policy line");
     let text = format!("{policy}\n#include \"python/references.rerail\"\n.output reference_edge, reference_open\n");
@@ -744,7 +744,7 @@ def top():
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, text).unwrap();
     }
-    let idc = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/code_rule_dsl/logic/programs/data_layer/internal_dead_code.rerail")).unwrap();
+    let idc = std::fs::read_to_string(std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../src/code_rule_dsl/logic/programs/data_layer/internal_dead_code.rerail")).unwrap();
     let policy = idc.lines().find(|l| l.starts_with(".policy")).unwrap();
     let exits: &[(&str, &[&str])] = &[
         ("nameref", &["node", "symbol"]),

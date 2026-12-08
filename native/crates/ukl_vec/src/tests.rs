@@ -2039,7 +2039,7 @@ fn the_nearest_kernels_rust_is_the_checked_in_one() {
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
     let k = super::vector::vectorize(&p, p.kernel("nearest_jump").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
     let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()));
-    let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_aot/src/nearest_jump_w8.rs");
+    let at = &format!("{}/../ukl_aot/src/nearest_jump_w8.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     if std::env::var_os("UKL_RS_WRITE").is_some() {
         std::fs::write(at, &rust).unwrap();
     }
@@ -2099,7 +2099,7 @@ fn exits_rust() -> String {
 #[test]
 fn the_exits_kernels_rust_is_the_checked_in_one() {
     let rust = exits_rust();
-    let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_aot/src/exits_lanes_w8.rs");
+    let at = &format!("{}/../ukl_aot/src/exits_lanes_w8.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     if std::env::var_os("UKL_RS_WRITE").is_some() {
         std::fs::write(at, &rust).unwrap();
     }
@@ -2117,7 +2117,7 @@ fn the_wide_kernels_rust_is_the_checked_in_one() {
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
     let k = super::vector::vectorize(&p, p.kernel("wide_lanes").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
     let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()));
-    let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_aot/src/wide_lanes_w8.rs");
+    let at = &format!("{}/../ukl_aot/src/wide_lanes_w8.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     if std::env::var_os("UKL_RS_WRITE").is_some() {
         std::fs::write(at, &rust).unwrap();
     }
@@ -2128,7 +2128,7 @@ fn the_wide_kernels_rust_is_the_checked_in_one() {
 #[test]
 fn the_mix_kernels_rust_is_the_checked_in_one() {
     let rust = mix_rust();
-    let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_aot/src/mix_lanes_w8.rs");
+    let at = &format!("{}/../ukl_aot/src/mix_lanes_w8.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     if std::env::var_os("UKL_RS_WRITE").is_some() {
         std::fs::write(at, &rust).unwrap();
     }
@@ -2187,7 +2187,7 @@ fn the_f16_parent_kernels_rust_is_the_checked_in_one() {
     for s in ["f", "p"] {
         assert!(rust.contains(&format!("unsafe fn b0_parent_group_{s}0(")) && rust.contains(&format!("unsafe fn b0_parent_group_{s}1(")) && !rust.contains(&format!("unsafe fn b0_parent_group_{s}2(")), "not two regions:\n{rust}");
     }
-    let at = format!("{}/../ukl_aot/src/parent_group_w8.rs", env!("CARGO_MANIFEST_DIR"));
+    let at = format!("{}/../ukl_aot/src/parent_group_w8.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     if std::env::var_os("UKL_RS_WRITE").is_some() {
         std::fs::write(&at, &rust).unwrap();
     }
@@ -2201,7 +2201,7 @@ fn the_f16_parent_kernels_rust_is_the_checked_in_one() {
 fn the_f16_parent_two_launches_rust_is_the_checked_in_one() {
     for kernel in ["parent_step", "parent_link"] {
         let rust = f16_parent_rust(kernel).unwrap_or_else(|e| panic!("{}", e.0));
-        let at = format!("{}/../ukl_aot/src/{kernel}_w8.rs", env!("CARGO_MANIFEST_DIR"));
+        let at = format!("{}/../ukl_aot/src/{kernel}_w8.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         if std::env::var_os("UKL_RS_WRITE").is_some() {
             std::fs::write(&at, &rust).unwrap();
         }
@@ -2243,7 +2243,7 @@ fn the_label_parents_kernels_rust_on_other_targets_is_the_checked_in_one() {
     ] {
         let rust = super::rs::kernel_for(&p, &k, w, t).unwrap_or_else(|e| panic!("{file}: {}", e.0));
         assert!(rust.contains(&format!("use {}::*;", t.prelude_module(w).unwrap())), "{file}: not the library's prelude");
-        let at = format!("{}/../ukl_rust/src/{file}.rs", env!("CARGO_MANIFEST_DIR"));
+        let at = format!("{}/../ukl_rust/src/{file}.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         if std::env::var_os("UKL_RS_WRITE").is_some() {
             std::fs::write(&at, &rust).unwrap();
         }
@@ -2259,7 +2259,7 @@ fn the_label_parents_kernels_rust_on_other_targets_is_the_checked_in_one() {
     ] {
         let rust = super::rs::kernel_for(&p, &kl, w, t).unwrap_or_else(|e| panic!("{file}: {}", e.0));
         assert!(rust.contains(&format!("use {}::*;", t.prelude_module(w).unwrap())), "{file}: not the library's prelude");
-        let at = format!("{}/../ukl_rust/src/{file}.rs", env!("CARGO_MANIFEST_DIR"));
+        let at = format!("{}/../ukl_rust/src/{file}.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         if std::env::var_os("UKL_RS_WRITE").is_some() {
             std::fs::write(&at, &rust).unwrap();
         }
@@ -2272,7 +2272,7 @@ fn the_label_parents_kernels_rust_on_other_targets_is_the_checked_in_one() {
 #[test]
 fn the_f16_parent_back_kernels_rust_is_the_checked_in_one() {
     let rust = f16_parent_rust("parent_back").unwrap_or_else(|e| panic!("{}", e.0));
-    let at = format!("{}/../ukl_aot/src/parent_back_w8.rs", env!("CARGO_MANIFEST_DIR"));
+    let at = format!("{}/../ukl_aot/src/parent_back_w8.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     if std::env::var_os("UKL_RS_WRITE").is_some() {
         std::fs::write(&at, &rust).unwrap();
     }
@@ -2343,7 +2343,7 @@ fn the_label_parents_kernels_rust_is_the_checked_in_one() {
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
     let k = super::vector::vectorize(&p, p.kernel("label_parents").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
     let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()));
-    let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_rust/src/label_parents_w8.rs");
+    let at = &format!("{}/../ukl_rust/src/label_parents_w8.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     if std::env::var_os("UKL_RS_WRITE").is_some() {
         std::fs::write(at, &rust).unwrap();
     }
@@ -2353,7 +2353,7 @@ fn the_label_parents_kernels_rust_is_the_checked_in_one() {
     // defines alone (`rerail_ukl_rust::kernels`), and the engine's test checks its label source has it. Its line
     // alone: the file holds the join program's digests too, which the engine's test keeps.
     let line = format!("pub const LABEL_PASSES_16: u64 = {:#018x};", crate::delta_digest(&label_passes_text()));
-    let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_rust/src/sources.rs");
+    let at = &format!("{}/../ukl_rust/src/sources.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let kept = std::fs::read_to_string(at).unwrap();
     let old = kept.lines().find(|l| l.starts_with("pub const LABEL_PASSES_16: u64 = ")).unwrap_or_else(|| panic!("{at}: no LABEL_PASSES_16"));
     if std::env::var_os("UKL_RS_WRITE").is_some() {
@@ -2372,7 +2372,7 @@ fn the_label_leaves_kernels_rust_is_the_checked_in_one() {
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
     let k = super::vector::vectorize(&p, p.kernel("label_leaves").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
     let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()));
-    let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_rust/src/label_leaves_w8.rs");
+    let at = &format!("{}/../ukl_rust/src/label_leaves_w8.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     if std::env::var_os("UKL_RS_WRITE").is_some() {
         std::fs::write(at, &rust).unwrap();
     }
@@ -2412,7 +2412,7 @@ fn the_kernels_rust_at_32_lanes_is_the_checked_in_one() {
         let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
         let k = super::vector::vectorize(&p, p.kernel(kernel).unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
         let rust = super::rs::kernel(&p, &k, 32).unwrap_or_else(|e| panic!("{kernel}: {}\n{}", e.0, super::k::View::new(&k.tape).listing()));
-        let at = format!("{}/../ukl_aot/src/{kernel}_w32.rs", env!("CARGO_MANIFEST_DIR"));
+        let at = format!("{}/../ukl_aot/src/{kernel}_w32.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         if std::env::var_os("UKL_RS_WRITE").is_some() {
             std::fs::write(&at, &rust).unwrap();
         }
@@ -2569,7 +2569,7 @@ fn a_kernel_of_group_operations_is_rust_at_every_width() {
     let body = "    uint32_t v = out[lid];\n    UklScan e = ukl_tg_exclusive_sum(v, lid, lsz, scratch __UKL_ARGS);\n    ukl_tg_barrier();\n    uint32_t s = ukl_tg_sum(v & 1u, lid, lsz, scratch __UKL_ARGS);\n    uint32_t x = ukl_sg_shuffle_xor(v, 1u __UKL_ARGS) + ukl_sg_shuffle_down(v, 1u __UKL_ARGS);\n    uint32_t b = (uint32_t)ukl_sg_ballot(v > 3u __UKL_ARGS);\n    out[lid] = e.exclusive + s + x + b;";
     for w in [4, 8, 16, 32] {
         let rust = group_rust_at("", "SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,\n               LID0,     uint32_t, lid, ,\n               LSZ0,     uint32_t, lsz, ", body, w).unwrap_or_else(|e| panic!("{w} lanes: {e}"));
-        assert!(rust.contains(&format!("pub unsafe fn t_rule_w{w}(")) && rust.contains(&format!("assert!(n == {w}, \"t_rule: a group of one SIMD group ({w} threads)\");")), "{w} lanes:\n{rust}");
+        assert!(rust.contains(&format!("pub unsafe fn t_rule_w{w}(")) && rust.contains(&format!("assert!(n == {w}, \"t_rule: a group of one SIMD group ({w} threads)");")), "{w} lanes:\n{rust}");
         if w < 32 {
             assert!(rust.contains(&format!("&& s < {w} &&")), "{w} lanes: the shuffles' lanes the group's:\n{rust}");
         }
@@ -2638,7 +2638,7 @@ fn results_through_pointer_parameters_are_rust_of_a_group() {
 fn the_librarys_generic_rust_is_the_checked_in_one() {
     let libs = super::lib_rs::libraries();
     let (ukl, reads) = (&libs.ukl, &libs.reads);
-    for (lib, at) in [(ukl, concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_lanes/src/lib_ukl.rs")), (reads, concat!(env!("CARGO_MANIFEST_DIR"), "/../reads/src/lanes.rs"))] {
+    for (lib, at) in [(ukl, &format!("{}/../ukl_lanes/src/lib_ukl.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))), (reads, &format!("{}/../reads/src/lanes.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")))] {
         if std::env::var_os("UKL_RS_WRITE").is_some() {
             std::fs::write(at, &lib.text).unwrap();
         }
@@ -2680,7 +2680,7 @@ fn the_preludes_are_the_checked_in_ones() {
     use super::rs::Target;
     for (t, w) in [Target::Neon, Target::Avx2, Target::Avx512, Target::Wasm, Target::Sve2, Target::Scalar].into_iter().flat_map(|t| t.widths().iter().map(move |&w| (t, w))) {
         let text = super::rs::prelude(t, w);
-        let at = format!("{}/../ukl_lanes/src/{}", env!("CARGO_MANIFEST_DIR"), t.prelude_file(w));
+        let at = format!("{}/../ukl_lanes/src/{}", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"), t.prelude_file(w));
         if std::env::var_os("UKL_RS_WRITE").is_some() {
             std::fs::write(&at, &text).unwrap();
         }
@@ -2789,7 +2789,7 @@ fn the_slots_kernels_rust_is_the_checked_in_one() {
     for name in ["slots_ret", "slots_chain", "slots_each"] {
         let k = super::vector::vectorize(&p, p.kernel(name).unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
         let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()));
-        let at = format!("{}/../ukl_aot/src/{name}_w8.rs", env!("CARGO_MANIFEST_DIR"));
+        let at = format!("{}/../ukl_aot/src/{name}_w8.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         if std::env::var_os("UKL_RS_WRITE").is_some() {
             std::fs::write(&at, &rust).unwrap();
         }

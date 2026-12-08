@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 const CAPABILITIES: &str = include_str!("../../../../../src/code_rule_dsl/capabilities.json");
 
 fn repository(path: &str) -> String {
-    format!("{}/../../../{path}", env!("CARGO_MANIFEST_DIR"))
+    format!("{}/../../../{path}", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
 }
 
 fn read(path: &str) -> Value {

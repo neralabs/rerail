@@ -50,7 +50,7 @@ pub struct Allowed {
 /// Where the language's grammar is: its `grammar.json`, and its `node-types.json` if shipped (else generated
 /// from the grammar with the generator the build uses, tree-sitter-generate 0.27.1).
 fn sources(tag: u8) -> Option<(PathBuf, Option<PathBuf>)> {
-    let native = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let native = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../..");
     let registry = || -> Option<PathBuf> {
         let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")))?;
         std::fs::read_dir(home.join("registry/src")).ok()?.flatten().map(|e| e.path()).find(|p| p.join("tree-sitter-rust-0.24.2").exists())

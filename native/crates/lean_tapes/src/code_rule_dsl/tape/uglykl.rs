@@ -195,7 +195,7 @@ mod tests {
     /// falls back to tree-sitter's. A refusal names the kernel and the expansion's text where it stopped.
     #[test]
     fn every_kernel_in_the_tree_reads_with_the_lean_parser() {
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+        let root = &format!("{}/../../..", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         let mut kernels = Vec::new();
         let mut dirs = vec![std::path::PathBuf::from(root)];
         while let Some(d) = dirs.pop() {

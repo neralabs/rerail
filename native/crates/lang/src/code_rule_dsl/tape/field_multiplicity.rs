@@ -169,7 +169,7 @@ mod tests {
     /// attribute's `object`). The vendored grammar's, as the build reads it.
     #[test]
     fn pythons_repeated_fields_are_those_a_node_holds_twice() {
-        let json = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../grammars/tree-sitter-python/src/grammar.json");
+        let json = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../grammars/tree-sitter-python/src/grammar.json");
         let fields = super::repeated(&std::fs::read_to_string(&json).unwrap()).expect("Python's rules are understood");
         for f in ["alternative", "subscript", "name", "argument"] {
             assert!(fields.iter().any(|x| x == f), "{f} repeats: {fields:?}");

@@ -1533,7 +1533,7 @@ fn the_library_reads_a_nearest_members_child_as_one_literal() {
         }
         out
     }
-    let lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docs/rule-syntax/lib");
+    let lib = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../../docs/rule-syntax/lib");
     let mut files = Vec::new();
     let mut dirs = vec![lib.clone()];
     while let Some(d) = dirs.pop() {

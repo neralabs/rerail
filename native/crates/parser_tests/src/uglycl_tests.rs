@@ -32,7 +32,7 @@ fn uglycl_rust_of(grammar: &str) -> (String, String) {
 fn uglycl_rust_is_current() {
     let (tier1, tier2) = uglycl_rust();
     for (file, rust) in [("tier1.rs", tier1), ("tier2.rs", tier2)] {
-        let path = format!("{}/../uglycl/src/{file}", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}/../uglycl/src/{file}", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         if std::env::var_os("RERAIL_BLESS").is_some() {
             std::fs::write(&path, &rust).expect("writes");
         }

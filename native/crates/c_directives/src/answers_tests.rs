@@ -5,7 +5,7 @@ use rerail_bitlex::answers::check_shipped;
 use std::path::PathBuf;
 
 fn path(p: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(p)
+    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join(p)
 }
 
 #[test]

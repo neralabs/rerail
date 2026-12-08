@@ -339,7 +339,7 @@ fn the_source_is_opencl_c_1_2() {
 /// The passes' prelude held in the UKL library (`<ukl/pp.h>`) is `prelude_ukl`'s, its slots `SLOTS`'.
 #[test]
 fn the_passes_prelude_is_this() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl/lib/ukl/pp.h");
+    let path = &format!("{}/../ukl/lib/ukl/pp.h", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let made = prelude_ukl();
     if std::env::var_os("RERAIL_WRITE_READS").is_some() {
         std::fs::write(path, &made).unwrap();

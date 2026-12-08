@@ -219,7 +219,7 @@ UKL_DEFINE_KERNEL(delta_exec_tests, desc_probe, ROBUFFER, uint8_t, t, "[table]",
 /// parent read on a format 17 tape read past its bytes (`k0_is_statement`).
 #[test]
 fn the_delta_programs_read_tapes_in_any_format() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("..");
     let dirs = [root.join("delta_exec/ukl"), root.join("ukl/lib/ukl/delta")];
     let mut seen = 0;
     for d in dirs {
@@ -677,7 +677,7 @@ fn the_cpu_programs_rust_is_the_checked_in_one() {
         (Target::Avx512, "delta_avx512", 16),
         (Target::Wasm, "delta_wasm", 8),
     ] {
-        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_rust/src")).join(module);
+        let dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../ukl_rust/src").join(module);
         let programs = rerail_delta_exec::ukl::cpu_programs(group);
         for (_, text) in &programs {
             assert_eq!(rerail_ukl_vec::delta_digest(text), rerail_ukl_rust::digest(text, &[]), "the digest the files name a program by is the one its device finds it by");

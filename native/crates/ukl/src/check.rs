@@ -18,12 +18,30 @@ pub const BACKENDS: [Backend; 8] = [
     Backend::Vec,
 ];
 
-/// This crate's directory, where its carried headers lie on disk.
-const HERE: &str = env!("CARGO_MANIFEST_DIR");
+/// This crate's directory, where its carried headers lie on disk. Found at runtime so the build stays path-free
+/// (decision 0224), including when called from another crate's test binary (such as `rerail-delta-device`).
+fn here() -> String {
+    for start in [
+        std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from),
+        std::env::current_exe().ok(),
+        std::env::current_dir().ok(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for dir in start.ancestors() {
+            let ukl = dir.join("native/crates/ukl");
+            if ukl.join("Cargo.toml").is_file() {
+                return ukl.to_string_lossy().into_owned();
+            }
+        }
+    }
+    std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
+}
 
 /// `forest/src`, where MLDB's tree is.
 pub fn forest() -> String {
-    format!("{HERE}/../../../forest/src")
+    format!("{}/../../../forest/src", here())
 }
 
 /// The tokens of preprocessed text, its `#` lines (line markers, pragmas) left out.
@@ -56,8 +74,9 @@ pub fn clang(backend: Backend, main: &str) -> Option<String> {
     } else {
         c.args(["-x", "c++", "-std=gnu++20", "-undef", "-nostdinc", "-E", "-P", "-w"]);
     }
-    c.arg(format!("-I{f}")).arg(format!("-I{HERE}/mldb/builtin/{}/ukl", backend.dir())).arg(format!("-I{HERE}/mldb/block/ukl"));
-    c.arg(format!("-I{HERE}/lib")).arg(format!("-I{HERE}"));
+    let here = here();
+    c.arg(format!("-I{f}")).arg(format!("-I{here}/mldb/builtin/{}/ukl", backend.dir())).arg(format!("-I{here}/mldb/block/ukl"));
+    c.arg(format!("-I{here}/lib")).arg(format!("-I{here}"));
     let mut metal_stub: Option<std::path::PathBuf> = None;
     if matches!(backend, Backend::Metal { .. }) {
         let dir = std::env::temp_dir().join(format!("rerail-ukl-metal-own-{}", std::process::id()));

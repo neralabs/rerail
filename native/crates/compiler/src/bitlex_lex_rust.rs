@@ -2445,7 +2445,7 @@ impl Gen<'_> {
                 if padded {
                     // The source padded: each block of the file loaded where it is (`PADDING` past its end).
                     if most == 0 {
-                        let _ = writeln!(out, "            let b: &[u8; 64] = src[{0}..{0} + 64].try_into().expect(\"a padded block\");\n            let v = s::load(b);", off("q"));
+                        let _ = writeln!(out, "            let b: &[u8; 64] = src[{0}..{0} + 64].try_into().expect(\"a padded block");\n            let v = s::load(b);", off("q"));
                     } else {
                         let _ = writeln!(out, "            const NONE: [u8; 64] = [0u8; 64];\n            let b: &[u8; 64] = if q < nw {{ src[64 * q..64 * q + 64].try_into().expect(\"a padded block\") }} else {{ &NONE }};\n            let v = s::load(b);");
                     }
@@ -2677,7 +2677,7 @@ impl Gen<'_> {
         };
         let load = |out: &mut String| {
             out.push_str("    for q in from.saturating_sub(1)..to {\n        // The block before the chunk: the words of the bytes alone it leaves the chunk's first block.\n        let warm = q < from;\n");
-            let _ = writeln!(out, "        let b: &[u8; 64] = src[{off}..{off} + 64].try_into().expect(\"a padded block\");\n        let v = s::load(b);");
+            let _ = writeln!(out, "        let b: &[u8; 64] = src[{off}..{off} + 64].try_into().expect(\"a padded block");\n        let v = s::load(b);");
             for p in 0..pairs.len() {
                 let _ = writeln!(out, "        let c{p} = s::classify(v, &LO_{p}, &HI_{p});");
             }
@@ -2798,7 +2798,7 @@ impl Gen<'_> {
         // The block before the chunk, apart from the loop (as `stage1` has no such block): the words of the bytes alone it
         // leaves the chunk's first block, and the byte-pair check's.
         let block = |out: &mut String, pad: &str| {
-            let _ = writeln!(out, "{pad}let b: &[u8; 64] = src[{off}..{off} + 64].try_into().expect(\"a padded block\");\n{pad}let v = s::load(b);");
+            let _ = writeln!(out, "{pad}let b: &[u8; 64] = src[{off}..{off} + 64].try_into().expect(\"a padded block");\n{pad}let v = s::load(b);");
             for p in 0..pairs.len() {
                 let _ = writeln!(out, "{pad}let c{p} = s::classify(v, &LO_{p}, &HI_{p});");
             }
@@ -2929,7 +2929,7 @@ impl Gen<'_> {
         };
         let wload = |out: &mut String, pad: &str, q: &str| {
             let o = if self.prefix.is_some() { format!("off + BYTES * {q}") } else { format!("BYTES * {q}") };
-            let _ = writeln!(out, "{pad}let b: &[u8; BYTES] = src[{o}..{o} + BYTES].try_into().expect(\"a padded block\");\n{pad}let v = s::load(b);");
+            let _ = writeln!(out, "{pad}let b: &[u8; BYTES] = src[{o}..{o} + BYTES].try_into().expect(\"a padded block");\n{pad}let v = s::load(b);");
             for p in 0..pairs.len() {
                 let _ = writeln!(out, "{pad}let c{p} = s::classify(v, &LO_{p}, &HI_{p});");
             }
@@ -3089,7 +3089,7 @@ impl Gen<'_> {
         wload(&mut out, "        ", "qb");
         if let Some(l) = &self.lookup {
             let o = if self.prefix.is_some() { "off + BYTES * qb" } else { "BYTES * qb" };
-            let _ = writeln!(out, "        // The byte-pair check of the lane's block, the block before it read where it lies (none before the file's\n        // first): no block held from step to step.\n        let mut prev_input = s::splat(0);\n        if qb > 0 {{\n            let pb: &[u8; BYTES] = src[{o} - BYTES..{o}].try_into().expect(\"a padded block\");\n            prev_input = s::load(pb);\n        }}\n        let prev_incomplete = s::gt_bits(prev_input, max_value);\n        if live && qb + 1 == nw {{\n            open = s::nonzero(s::gt_bits(v, max_value)) != 0;\n        }}\n        if live {{");
+            let _ = writeln!(out, "        // The byte-pair check of the lane's block, the block before it read where it lies (none before the file's\n        // first): no block held from step to step.\n        let mut prev_input = s::splat(0);\n        if qb > 0 {{\n            let pb: &[u8; BYTES] = src[{o} - BYTES..{o}].try_into().expect(\"a padded block");\n            prev_input = s::load(pb);\n        }}\n        let prev_incomplete = s::gt_bits(prev_input, max_value);\n        if live && qb + 1 == nw {{\n            open = s::nonzero(s::gt_bits(v, max_value)) != 0;\n        }}\n        if live {{");
             for x in lookup_code(l).lines() {
                 let t = x.trim();
                 if t == "prev_input = v;" || t == "prev_incomplete = s::gt_bits(v, max_value);" {
@@ -3183,7 +3183,7 @@ impl Gen<'_> {
         };
         let _ = writeln!(
             out,
-            "/// The order a pass runs its chunks in: a permutation of `0..n`, asked once each time a pass runs them. Each chunk is\n/// on its own, so any order gives the same answer (`in_order`; the tests' random ones).\npub type Order<'a> = &'a dyn Fn(usize) -> Vec<usize>;\n\n/// The chunks in order.\npub fn in_order(n: usize) -> Vec<usize> {{\n    (0..n).collect()\n}}\n\n/// `f` of each of `n` chunks, run in `order`'s order: each chunk's result in its place.\nfn each<T>(n: usize, order: Order<'_>, mut f: impl FnMut(usize) -> T) -> Vec<T> {{\n    let mut out: Vec<Option<T>> = (0..n).map(|_| None).collect();\n    for c in order(n) {{\n        assert!(out[c].is_none(), \"a chunk run twice\");\n        out[c] = Some(f(c));\n    }}\n    out.into_iter().map(|x| x.expect(\"every chunk run\")).collect()\n}}\n\n/// Hillis and Steele's inclusive scan of `xs` by `op` (`op(a, b)`, `a` the earlier), each round's chunks in `order`'s\n/// order, the two buffers apart.\nfn scan<T: Clone>(xs: Vec<T>, order: Order<'_>, op: impl Fn(&T, &T) -> T) -> Vec<T> {{\n    let mut acc = xs;\n    let mut d = 1;\n    while d < acc.len() {{\n        let next = each(acc.len(), order, |c| if c < d {{ acc[c].clone() }} else {{ op(&acc[c - d], &acc[c]) }});\n        acc = next;\n        d *= 2;\n    }}\n    acc\n}}\n\n/// The records of `buf[..n]` from the middle: its blocks in chunks of `blocks`, each chunk's end and counts from every\n/// entry (pass 1), each chunk's one entry and its first places by a prefix sum of those, then each chunk's records\n/// from its entry (pass 2). Each pass's chunks are each on their own. The records are `lex`'s.\npub fn lex_chunked(buf: &[u8], n: usize, blocks: usize) -> Lexed {{\n    lex_typed(buf, n, blocks).lexed\n}}\n\n/// The records of `buf[..n]`, and each type's (`TYPES`): each a record's number, in order.\npub struct Typed {{\n    pub lexed: Lexed,\n    pub types: Vec<Vec<u32>>,\n}}\n\n/// `lex_chunked`'s records, and the records of each type apart (`lex_typed_in`, the chunks in order).\npub fn lex_typed(buf: &[u8], n: usize, blocks: usize) -> Typed {{\n    lex_typed_in(buf, n, blocks, &in_order)\n}}\n\n/// `lex_chunked`'s records, and the records of each type apart: L1 (`lex_count`) each chunk's end and its records',\n/// each type's and its newlines' counts from every entry, and their prefix sum (`sum_merge`); L2 (`Counted::write`)\n/// each written at its place (decision 0726). Every pass's chunks, and each round of its scans, in `order`'s order.\npub fn lex_typed_in(buf: &[u8], n: usize, blocks: usize, order: Order<'_>) -> Typed {{\n    lex_count(buf, n, blocks, order).write(None, order)\n}}\n\n/// L1 of `buf[..n]` (`lex_typed_in`): each chunk's entry, and its first places in the records, in each type's and among\n/// the newlines (the tape's line index, decision 0612), from the prefix sum of the chunks' sums.\npub struct Counted<'b> {{\n    buf: &'b [u8],\n    n: usize,\n    blocks: usize,\n    ends: Vec<[Carries; LANES]>,\n    entries: Vec<Carries>,\n    firsts: Vec<[usize; TYPES + 2]>,\n}}\n\n/// L1 of `buf[..n]`, its blocks in chunks of `blocks`: each chunk's sum from every entry, and their prefix sum.\npub fn lex_count<'b>(buf: &'b [u8], n: usize, blocks: usize, order: Order<'_>) -> Counted<'b> {{\n    assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b\"        \"), \"the source padded with spaces\");\n    let blocks = blocks.max(1);\n    let off = {off_of};\n    let nw = (n - off).div_ceil(64);\n    let chunks = nw.div_ceil(blocks);\n    // Each chunk's sum: from every entry, its end and its counts.\n    let sums: Vec<([Carries; LANES], Vec<Rec>)> = each(chunks, order, |c| {{\n        let mut cnt = [0usize; LANES * SUM_K];\n        let ends = stage1_sum_best(buf, n, c * blocks, c * blocks + blocks, &mut cnt);\n        let mut r: Vec<Rec> = ends.iter().map(|&e| lane_of(e) as Rec).collect();\n        r.extend(cnt.iter().map(|&x| x as Rec));\n        (ends, r)\n    }});\n    let (ends, recs): (Vec<[Carries; LANES]>, Vec<Vec<Rec>>) = sums.into_iter().unzip();\n    // Their prefix sum: each chunk's from the file's start, its entry and its first places the start lane's.\n    let pre = scan(recs, order, |a, b| {{\n        let mut o = vec![0; SUM_W];\n        // SAFETY: `o` has `SUM_W` words, apart from `a` and `b`.\n        unsafe {{ sum_merge(a, b, o.as_mut_ptr()) }};\n        o\n    }});\n    let start = lane_of(Carries::default());\n    let entries: Vec<Carries> = each(chunks, order, |c| if c == 0 {{ Carries::default() }} else {{ lane_carries(pre[c - 1][start] as usize) }});\n    let firsts: Vec<[usize; TYPES + 2]> = each(chunks + 1, order, |c| if c == 0 {{ [0; TYPES + 2] }} else {{ core::array::from_fn(|k| pre[c - 1][LANES + start * SUM_K + k] as usize) }});\n    Counted {{ buf, n, blocks, ends, entries, firsts }}\n}}\n\nimpl Counted<'_> {{\n    /// The source's newlines: the line index's `m`.\n    pub fn newlines(&self) -> usize {{\n        self.firsts[self.ends.len()][TYPES + 1]\n    }}\n\n    /// L3: each chunk's records, each type's, and where `lines` its newlines into the line index (begun there, its\n    /// samples and head after), each at its place.\n    pub fn write(&self, lines: Option<&mut rerail_tape_format::Vector<u8>>, order: Order<'_>) -> Typed {{\n        let Counted {{ buf, n, blocks, ref ends, ref entries, ref firsts }} = *self;\n        let chunks = ends.len();\n        let total = firsts[chunks];\n        let mut starts: Vec<u32> = Vec::with_capacity(total[0] + 3);\n        let mut types: Vec<Vec<u32>> = (0..TYPES).map(|t| Vec::with_capacity(total[t + 1])).collect();\n        let ptrs: [*mut u32; TYPES] = core::array::from_fn(|t| types[t].as_mut_ptr());\n        let si = starts.as_mut_ptr();\n        let sink = lines.map(|out| {{\n            let s = rerail_tape_format::newlines::LineSink::begin(out, n as u64, total[TYPES + 1] as u64);\n            (s, out as *mut rerail_tape_format::Vector<u8>)\n        }});\n        let (lw, shape) = sink.as_ref().map_or((core::ptr::null_mut(), [0; 4]), |s| s.0.words());\n        let refusals = each(chunks, order, |c| {{\n            let mut at = firsts[c];\n            let (r, end) = stage1_from_best(buf, n, c * blocks, c * blocks + blocks, entries[c], &mut at, si, ptrs, true, lw, shape);\n            debug_assert_eq!(end, ends[c][lane_of(entries[c])], \"pass 2 ends where pass 1 did\");\n            debug_assert_eq!(at, firsts[c + 1], \"pass 2 writes what it counted\");\n            r\n        }});\n        if let Some((s, out)) = sink {{\n            // SAFETY: the index's room, which nothing moved since `begin`.\n            s.finish(unsafe {{ &mut *out }}, blocks, order);\n        }}\n        let refused = refusals.iter().any(|&r| r);\n        // SAFETY: every place below the totals written, each once.\n        unsafe {{\n            starts.set_len(total[0]);\n            for (t, v) in types.iter_mut().enumerate() {{\n                v.set_len(total[t + 1]);\n            }}\n        }}\n        starts.extend([n as u32, n as u32, 0]);\n        Typed {{ lexed: Lexed {{ starts, count: total[0], len: n, refused }}, types }}\n    }}\n}}\n"
+            "/// The order a pass runs its chunks in: a permutation of `0..n`, asked once each time a pass runs them. Each chunk is\n/// on its own, so any order gives the same answer (`in_order`; the tests' random ones).\npub type Order<'a> = &'a dyn Fn(usize) -> Vec<usize>;\n\n/// The chunks in order.\npub fn in_order(n: usize) -> Vec<usize> {{\n    (0..n).collect()\n}}\n\n/// `f` of each of `n` chunks, run in `order`'s order: each chunk's result in its place.\nfn each<T>(n: usize, order: Order<'_>, mut f: impl FnMut(usize) -> T) -> Vec<T> {{\n    let mut out: Vec<Option<T>> = (0..n).map(|_| None).collect();\n    for c in order(n) {{\n        assert!(out[c].is_none(), \"a chunk run twice");\n        out[c] = Some(f(c));\n    }}\n    out.into_iter().map(|x| x.expect(\"every chunk run\")).collect()\n}}\n\n/// Hillis and Steele's inclusive scan of `xs` by `op` (`op(a, b)`, `a` the earlier), each round's chunks in `order`'s\n/// order, the two buffers apart.\nfn scan<T: Clone>(xs: Vec<T>, order: Order<'_>, op: impl Fn(&T, &T) -> T) -> Vec<T> {{\n    let mut acc = xs;\n    let mut d = 1;\n    while d < acc.len() {{\n        let next = each(acc.len(), order, |c| if c < d {{ acc[c].clone() }} else {{ op(&acc[c - d], &acc[c]) }});\n        acc = next;\n        d *= 2;\n    }}\n    acc\n}}\n\n/// The records of `buf[..n]` from the middle: its blocks in chunks of `blocks`, each chunk's end and counts from every\n/// entry (pass 1), each chunk's one entry and its first places by a prefix sum of those, then each chunk's records\n/// from its entry (pass 2). Each pass's chunks are each on their own. The records are `lex`'s.\npub fn lex_chunked(buf: &[u8], n: usize, blocks: usize) -> Lexed {{\n    lex_typed(buf, n, blocks).lexed\n}}\n\n/// The records of `buf[..n]`, and each type's (`TYPES`): each a record's number, in order.\npub struct Typed {{\n    pub lexed: Lexed,\n    pub types: Vec<Vec<u32>>,\n}}\n\n/// `lex_chunked`'s records, and the records of each type apart (`lex_typed_in`, the chunks in order).\npub fn lex_typed(buf: &[u8], n: usize, blocks: usize) -> Typed {{\n    lex_typed_in(buf, n, blocks, &in_order)\n}}\n\n/// `lex_chunked`'s records, and the records of each type apart: L1 (`lex_count`) each chunk's end and its records',\n/// each type's and its newlines' counts from every entry, and their prefix sum (`sum_merge`); L2 (`Counted::write`)\n/// each written at its place (decision 0726). Every pass's chunks, and each round of its scans, in `order`'s order.\npub fn lex_typed_in(buf: &[u8], n: usize, blocks: usize, order: Order<'_>) -> Typed {{\n    lex_count(buf, n, blocks, order).write(None, order)\n}}\n\n/// L1 of `buf[..n]` (`lex_typed_in`): each chunk's entry, and its first places in the records, in each type's and among\n/// the newlines (the tape's line index, decision 0612), from the prefix sum of the chunks' sums.\npub struct Counted<'b> {{\n    buf: &'b [u8],\n    n: usize,\n    blocks: usize,\n    ends: Vec<[Carries; LANES]>,\n    entries: Vec<Carries>,\n    firsts: Vec<[usize; TYPES + 2]>,\n}}\n\n/// L1 of `buf[..n]`, its blocks in chunks of `blocks`: each chunk's sum from every entry, and their prefix sum.\npub fn lex_count<'b>(buf: &'b [u8], n: usize, blocks: usize, order: Order<'_>) -> Counted<'b> {{\n    assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b\"        \"), \"the source padded with spaces");\n    let blocks = blocks.max(1);\n    let off = {off_of};\n    let nw = (n - off).div_ceil(64);\n    let chunks = nw.div_ceil(blocks);\n    // Each chunk's sum: from every entry, its end and its counts.\n    let sums: Vec<([Carries; LANES], Vec<Rec>)> = each(chunks, order, |c| {{\n        let mut cnt = [0usize; LANES * SUM_K];\n        let ends = stage1_sum_best(buf, n, c * blocks, c * blocks + blocks, &mut cnt);\n        let mut r: Vec<Rec> = ends.iter().map(|&e| lane_of(e) as Rec).collect();\n        r.extend(cnt.iter().map(|&x| x as Rec));\n        (ends, r)\n    }});\n    let (ends, recs): (Vec<[Carries; LANES]>, Vec<Vec<Rec>>) = sums.into_iter().unzip();\n    // Their prefix sum: each chunk's from the file's start, its entry and its first places the start lane's.\n    let pre = scan(recs, order, |a, b| {{\n        let mut o = vec![0; SUM_W];\n        // SAFETY: `o` has `SUM_W` words, apart from `a` and `b`.\n        unsafe {{ sum_merge(a, b, o.as_mut_ptr()) }};\n        o\n    }});\n    let start = lane_of(Carries::default());\n    let entries: Vec<Carries> = each(chunks, order, |c| if c == 0 {{ Carries::default() }} else {{ lane_carries(pre[c - 1][start] as usize) }});\n    let firsts: Vec<[usize; TYPES + 2]> = each(chunks + 1, order, |c| if c == 0 {{ [0; TYPES + 2] }} else {{ core::array::from_fn(|k| pre[c - 1][LANES + start * SUM_K + k] as usize) }});\n    Counted {{ buf, n, blocks, ends, entries, firsts }}\n}}\n\nimpl Counted<'_> {{\n    /// The source's newlines: the line index's `m`.\n    pub fn newlines(&self) -> usize {{\n        self.firsts[self.ends.len()][TYPES + 1]\n    }}\n\n    /// L3: each chunk's records, each type's, and where `lines` its newlines into the line index (begun there, its\n    /// samples and head after), each at its place.\n    pub fn write(&self, lines: Option<&mut rerail_tape_format::Vector<u8>>, order: Order<'_>) -> Typed {{\n        let Counted {{ buf, n, blocks, ref ends, ref entries, ref firsts }} = *self;\n        let chunks = ends.len();\n        let total = firsts[chunks];\n        let mut starts: Vec<u32> = Vec::with_capacity(total[0] + 3);\n        let mut types: Vec<Vec<u32>> = (0..TYPES).map(|t| Vec::with_capacity(total[t + 1])).collect();\n        let ptrs: [*mut u32; TYPES] = core::array::from_fn(|t| types[t].as_mut_ptr());\n        let si = starts.as_mut_ptr();\n        let sink = lines.map(|out| {{\n            let s = rerail_tape_format::newlines::LineSink::begin(out, n as u64, total[TYPES + 1] as u64);\n            (s, out as *mut rerail_tape_format::Vector<u8>)\n        }});\n        let (lw, shape) = sink.as_ref().map_or((core::ptr::null_mut(), [0; 4]), |s| s.0.words());\n        let refusals = each(chunks, order, |c| {{\n            let mut at = firsts[c];\n            let (r, end) = stage1_from_best(buf, n, c * blocks, c * blocks + blocks, entries[c], &mut at, si, ptrs, true, lw, shape);\n            debug_assert_eq!(end, ends[c][lane_of(entries[c])], \"pass 2 ends where pass 1 did");\n            debug_assert_eq!(at, firsts[c + 1], \"pass 2 writes what it counted");\n            r\n        }});\n        if let Some((s, out)) = sink {{\n            // SAFETY: the index's room, which nothing moved since `begin`.\n            s.finish(unsafe {{ &mut *out }}, blocks, order);\n        }}\n        let refused = refusals.iter().any(|&r| r);\n        // SAFETY: every place below the totals written, each once.\n        unsafe {{\n            starts.set_len(total[0]);\n            for (t, v) in types.iter_mut().enumerate() {{\n                v.set_len(total[t + 1]);\n            }}\n        }}\n        starts.extend([n as u32, n as u32, 0]);\n        Typed {{ lexed: Lexed {{ starts, count: total[0], len: n, refused }}, types }}\n    }}\n}}\n"
         );
         out
     }
@@ -4568,7 +4568,7 @@ impl Gen<'_> {
                         && !done.contains(row)
                     {
                         done.push(*row);
-                        c.1 = format!("{{ let f = {}; #[cfg(feature = \"test-hooks\")] assert_eq!(f, bit(&{fv}, l), \"assume in {kind}: `{}` at the token's last byte {{l}}\"); f }}", c.1, self.brief(e));
+                        c.1 = format!("{{ let f = {}; #[cfg(feature = \"test-hooks\")] assert_eq!(f, bit(&{fv}, l), \"assume in {kind}: `{}` at the token's last byte {{l}}"); f }}", c.1, self.brief(e));
                     }
                 }
             }
@@ -4634,7 +4634,7 @@ impl Gen<'_> {
                     let proved = self.x.assumed.iter().filter(|a| a.0.as_deref() == Some(kind.as_str())).all(|a| a.3);
                     self.fills[i].rows[k].2 = match (proved, self.val(&x)) {
                         // One line: the unread masks' lines are dropped whole.
-                        (false, Ok(v)) => format!("{{ let x = {}; #[cfg(feature = \"test-hooks\")] assert_eq!(x, bit(&{v}, l), \"assume in {kind}: `{}` at the token's last byte {{l}}\"); x }}", xl.code(), self.brief(&x)),
+                        (false, Ok(v)) => format!("{{ let x = {}; #[cfg(feature = \"test-hooks\")] assert_eq!(x, bit(&{v}, l), \"assume in {kind}: `{}` at the token's last byte {{l}}"); x }}", xl.code(), self.brief(&x)),
                         _ => xl.code(),
                     };
                 }
@@ -6751,7 +6751,7 @@ impl Gen<'_> {
             let proved = self.x.assumed.iter().filter(|a| a.0.as_deref() == Some(kind)).all(|a| a.3);
             if !proved {
                 let ev = self.val(e)?;
-                return Ok(Some(format!("{{ let t = {t};\n                #[cfg(feature = \"test-hooks\")]\n                assert_eq!(t, any_in(&{ev}, s + 1, l), \"assume in {kind}: an escape over the token's bytes after its first, by byte {{l}}\");\n                t }}")));
+                return Ok(Some(format!("{{ let t = {t};\n                #[cfg(feature = \"test-hooks\")]\n                assert_eq!(t, any_in(&{ev}, s + 1, l), \"assume in {kind}: an escape over the token's bytes after its first, by byte {{l}}");\n                t }}")));
             }
             return Ok(Some(t));
         }
@@ -8006,7 +8006,7 @@ impl Gen<'_> {
             let kept: Vec<&str> = self.nodes.iter().filter(|n| n.kept).map(|n| n.name.as_str()).collect();
             let _ = write!(
                 out,
-                "/// The records of `buf[..n]`, its `PADDING` bytes after it spaces.\npub fn lex(buf: &[u8], n: usize) -> Lexed {{\n    assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b\"        \"), \"the source padded with spaces\");\n    // Stage 1: the records, and whether an escape holds.\n    let Stage1 {{ {}starts, count, refused }} = stage1_best(buf, n);\n    Lexed {{ starts, count, len: n, refused }}\n}}\n",
+                "/// The records of `buf[..n]`, its `PADDING` bytes after it spaces.\npub fn lex(buf: &[u8], n: usize) -> Lexed {{\n    assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b\"        \"), \"the source padded with spaces");\n    // Stage 1: the records, and whether an escape holds.\n    let Stage1 {{ {}starts, count, refused }} = stage1_best(buf, n);\n    Lexed {{ starts, count, len: n, refused }}\n}}\n",
                 kept.iter().map(|k| format!("{k}, ")).collect::<String>()
             );
             out.push_str(&used_helpers(&out));
@@ -8822,7 +8822,7 @@ impl Gen<'_> {
                 checked.push(name.clone());
                 let Some(at) = self.at_start(e)? else { continue };
                 let m = self.val(&Expr::Name(name.clone()))?;
-                let _ = write!(check, "\n            // `assume … at starts {name} = {}`, not proved: a test build checks it.\n            #[cfg(feature = \"test-hooks\")]\n            assert_eq!(bit(&{m}, s), {at}, \"assume {name} at byte {{s}}\");", self.brief(e));
+                let _ = write!(check, "\n            // `assume … at starts {name} = {}`, not proved: a test build checks it.\n            #[cfg(feature = \"test-hooks\")]\n            assert_eq!(bit(&{m}, s), {at}, \"assume {name} at byte {{s}}");", self.brief(e));
             }
             if !check.is_empty() {
                 st = format!("{{{check}\n            {st}\n        }}");
@@ -8932,7 +8932,7 @@ impl Gen<'_> {
                                     Some((e, _)) => format!("bit(&{}, s) || bit(&{}, s)", self.val(&Expr::Name(format!("o_{}", r.kind)))?, self.val(&Expr::Name(e.clone()))?),
                                     None => format!("bit(&{}, s)", self.val(&Expr::Name(format!("o_{}", r.kind)))?),
                                 };
-                                format!("{{\n                #[cfg(feature = \"test-hooks\")]\n                assert_eq!({at}, {walk}, \"region `{}` opens at byte {{s}}\");\n                {at}\n            }}", r.kind)
+                                format!("{{\n                #[cfg(feature = \"test-hooks\")]\n                assert_eq!({at}, {walk}, \"region `{}` opens at byte {{s}}");\n                {at}\n            }}", r.kind)
                             }
                         };
                         let none = match &r.empty {
@@ -9131,7 +9131,7 @@ impl Gen<'_> {
                 }
                 let v = self.val(&Expr::Name(m.clone()))?;
                 let to = if region_row { "l - 1" } else { "l" };
-                let _ = write!(hits, "            // `assume … at ends {m}`, not proved: a test build checks it.\n            #[cfg(feature = \"test-hooks\")]\n            assert!(!any_in(&{v}, at, {to}), \"assume {m} at ends, by byte {{l}}\");\n");
+                let _ = write!(hits, "            // `assume … at ends {m}`, not proved: a test build checks it.\n            #[cfg(feature = \"test-hooks\")]\n            assert!(!any_in(&{v}, at, {to}), \"assume {m} at ends, by byte {{l}}");\n");
             }
             // The fills the loop keeps, at this token's last byte.
             for (i, f) in self.fills.iter().enumerate() {
@@ -9186,7 +9186,7 @@ impl Gen<'_> {
                             let r = self.row_val(&simplify_all(rest), rule)?;
                             let _ = write!(hits, "            // {why}: at the token's first byte\n            if bit(&{r}, s) {{\n                refused = true;\n                break;\n            }}\n");
                         } else if let Some(t) = test {
-                            let _ = write!(hits, "            // {why}: at no byte of this token (it holds at another's start), not proved: a test build checks it.\n            #[cfg(feature = \"test-hooks\")]\n            assert!(!({t}), \"escape at a token not its start's: {}\");\n", why.replace('"', "'").replace('\\', ""));
+                            let _ = write!(hits, "            // {why}: at no byte of this token (it holds at another's start), not proved: a test build checks it.\n            #[cfg(feature = \"test-hooks\")]\n            assert!(!({t}), \"escape at a token not its start's: {}");\n", why.replace('"', "'").replace('\\', ""));
                         }
                         continue;
                     }
@@ -9210,12 +9210,12 @@ impl Gen<'_> {
                                 k => format!("l >= {} && ", -k),
                             };
                             if w != *v && !proved {
-                                let _ = write!(hits, "            // {why}, as `{kind}`'s assumptions read it: not proved, a test build checks it.\n            #[cfg(feature = \"test-hooks\")]\n            assert!(!({guard}true) || ({v}[({byte}) / 64] >> (({byte}) % 64) & 1 == 1) == bit(&{w}, {byte}), \"assume in {kind}: {} at byte {{l}}\");\n", why.replace('"', "'").replace('\\', ""));
+                                let _ = write!(hits, "            // {why}, as `{kind}`'s assumptions read it: not proved, a test build checks it.\n            #[cfg(feature = \"test-hooks\")]\n            assert!(!({guard}true) || ({v}[({byte}) / 64] >> (({byte}) % 64) & 1 == 1) == bit(&{w}, {byte}), \"assume in {kind}: {} at byte {{l}}");\n", why.replace('"', "'").replace('\\', ""));
                             }
                             let at = format!("{guard}bit(&{w}, {byte})");
                             let _ = write!(hits, "            // {why}: at the token's end, where it may hold\n            if {at} {{\n                refused = true;\n                break;\n            }}\n");
                         } else if let Some(t) = test {
-                            let _ = write!(hits, "            // {why}: at no byte of this token (it holds at a run's end), not proved: a test build checks it.\n            #[cfg(feature = \"test-hooks\")]\n            assert!(!({t}), \"escape at a token not its anchor's: {}\");\n", why.replace('"', "'").replace('\\', ""));
+                            let _ = write!(hits, "            // {why}: at no byte of this token (it holds at a run's end), not proved: a test build checks it.\n            #[cfg(feature = \"test-hooks\")]\n            assert!(!({t}), \"escape at a token not its anchor's: {}");\n", why.replace('"', "'").replace('\\', ""));
                         }
                         continue;
                     }
@@ -9894,7 +9894,7 @@ impl Gen<'_> {
                 }
             }
             for (lw, walk) in pairs {
-                let _ = writeln!(checks, "        assert!(lw_{lw} == {walk}, \"the loop's `{lw}` is the walk's\");");
+                let _ = writeln!(checks, "        assert!(lw_{lw} == {walk}, \"the loop's `{lw}` is the walk's");");
             }
             let _ = write!(span_after, "    #[cfg(feature = \"test-hooks\")]\n    if !refused {{\n{checks}    }}\n");
         }
@@ -10530,7 +10530,7 @@ fn template_at(src: &[u8], n: usize, c: usize, two: bool) -> bool {{
         } else {
         let _ = write!(
             out,
-            "    // The tokens: from the first byte `skip` does not hold, the token whose start holds there, to its last byte by its rule.\n    // Room for a record a byte, as the lean lexer's: each token's first byte is after the last's, so the writes need no check.\n    let mut recs: Vec<Rec> = Vec::with_capacity(n + 1);\n    let out = recs.as_mut_ptr();\n    // The comments, apart from the tokens, as the lean lexer's `comments`.\n    let mut extras: Vec<Rec> = Vec::new();\n    let mut len = 0usize;\n    let mut at = 0usize;\n    // The gap's start, since the grammar token before and since the record before; the grammar token before's word; the marks its tests carry to the next grammar token.\n    let (mut from, mut from_record, mut before, mut pending) = (0usize, 0usize, 0u32, 0u32);\n{plain_decl}{fw_decl}{scan_decl}    // The blocks of 64 bytes, and in each the bytes `skip` does not hold from the last token's end on: each a token's first byte (the lean lexer's `lex_blocks`).\n    let mut b = at / 64;\n{stage}{loop_head}        let base = b * 64;\n{block_starts} & (!0u64 << at.saturating_sub(base));\n        while firsts != 0 {{\n        let s = base + firsts.trailing_zeros() as usize;\n        if s >= n {{\n            break 'tokens;\n        }}\n{open_code}        let mut hits = 0u32;\n        let (l, kind, extra, mut marks, word): (usize, u32, bool, u32, u32) = {branches};\n        // The token marks: tier 2 tests the rest of each.\n{token_code}        if extra {{\n            // An extra keeps the marks of its own gap; its tests' hits go to the next grammar token.\n{own}            pending |= hits & 0xffff | hits >> 16;\n        }} else {{\n            let tested = pending | hits;\n{gap_code}            from = s + 1;\n            before = word;\n            pending = hits >> 16;\n        }}\n        from_record = s + 1;\n{acc_after}        let rec = Rec {{ start: s as u32, last: l as u32, code: kind | word << 8 | marks << 16 }};\n        if extra {{\n            extras.push(rec);\n        }} else {{\n            debug_assert!(len < n && l >= s, \"a token a byte at most\");\n            // SAFETY: `len < n`, the room reserved: a record's first byte is after the record before's last.\n            unsafe {{ out.add(len).write(rec) }};\n            len += 1;\n        }}\n        at = l + 1;\n        if at >= base + 64 {{\n            b = at / 64;\n            continue 'tokens;\n        }}\n        firsts &= !0u64 << (at - base);\n        }}\n        b += 1;\n    }}\n{pass_end}{unplaced_code}    let _ = (from, from_record, before, pending);\n{span_after}    // SAFETY: `len` records written.\n    unsafe {{ recs.set_len(len) }};\n    Lexed {{\n        recs,\n        extras,\n{masks_init}        refused,\n    }}\n}}\n",
+            "    // The tokens: from the first byte `skip` does not hold, the token whose start holds there, to its last byte by its rule.\n    // Room for a record a byte, as the lean lexer's: each token's first byte is after the last's, so the writes need no check.\n    let mut recs: Vec<Rec> = Vec::with_capacity(n + 1);\n    let out = recs.as_mut_ptr();\n    // The comments, apart from the tokens, as the lean lexer's `comments`.\n    let mut extras: Vec<Rec> = Vec::new();\n    let mut len = 0usize;\n    let mut at = 0usize;\n    // The gap's start, since the grammar token before and since the record before; the grammar token before's word; the marks its tests carry to the next grammar token.\n    let (mut from, mut from_record, mut before, mut pending) = (0usize, 0usize, 0u32, 0u32);\n{plain_decl}{fw_decl}{scan_decl}    // The blocks of 64 bytes, and in each the bytes `skip` does not hold from the last token's end on: each a token's first byte (the lean lexer's `lex_blocks`).\n    let mut b = at / 64;\n{stage}{loop_head}        let base = b * 64;\n{block_starts} & (!0u64 << at.saturating_sub(base));\n        while firsts != 0 {{\n        let s = base + firsts.trailing_zeros() as usize;\n        if s >= n {{\n            break 'tokens;\n        }}\n{open_code}        let mut hits = 0u32;\n        let (l, kind, extra, mut marks, word): (usize, u32, bool, u32, u32) = {branches};\n        // The token marks: tier 2 tests the rest of each.\n{token_code}        if extra {{\n            // An extra keeps the marks of its own gap; its tests' hits go to the next grammar token.\n{own}            pending |= hits & 0xffff | hits >> 16;\n        }} else {{\n            let tested = pending | hits;\n{gap_code}            from = s + 1;\n            before = word;\n            pending = hits >> 16;\n        }}\n        from_record = s + 1;\n{acc_after}        let rec = Rec {{ start: s as u32, last: l as u32, code: kind | word << 8 | marks << 16 }};\n        if extra {{\n            extras.push(rec);\n        }} else {{\n            debug_assert!(len < n && l >= s, \"a token a byte at most");\n            // SAFETY: `len < n`, the room reserved: a record's first byte is after the record before's last.\n            unsafe {{ out.add(len).write(rec) }};\n            len += 1;\n        }}\n        at = l + 1;\n        if at >= base + 64 {{\n            b = at / 64;\n            continue 'tokens;\n        }}\n        firsts &= !0u64 << (at - base);\n        }}\n        b += 1;\n    }}\n{pass_end}{unplaced_code}    let _ = (from, from_record, before, pending);\n{span_after}    // SAFETY: `len` records written.\n    unsafe {{ recs.set_len(len) }};\n    Lexed {{\n        recs,\n        extras,\n{masks_init}        refused,\n    }}\n}}\n",
             own = own_code,
             plain_decl = plain_decl_text,
             stage = if fused { walk.as_str() } else { "" },
@@ -10638,7 +10638,7 @@ fn template_at(src: &[u8], n: usize, c: usize, two: bool) -> bool {{
             }
         }
         if fused {
-            out.push_str("\nrerail_simd8::kernel! {\n    fn lex_best(src: &[u8], n: usize) -> Lexed = lex_on, on lex_on_best;\n}\n\n/// The spaces after a file `lex` reads, as simdjson's `SIMDJSON_PADDING`: each block of it is loaded where it is.\npub const PADDING: usize = 64;\n\n/// The records of `buf[..n]`, its `PADDING` bytes after it spaces.\npub fn lex(buf: &[u8], n: usize) -> Lexed {\n    assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b\"        \"), \"the source padded with spaces\");\n    lex_best(buf, n)\n}\n");
+            out.push_str("\nrerail_simd8::kernel! {\n    fn lex_best(src: &[u8], n: usize) -> Lexed = lex_on, on lex_on_best;\n}\n\n/// The spaces after a file `lex` reads, as simdjson's `SIMDJSON_PADDING`: each block of it is loaded where it is.\npub const PADDING: usize = 64;\n\n/// The records of `buf[..n]`, its `PADDING` bytes after it spaces.\npub fn lex(buf: &[u8], n: usize) -> Lexed {\n    assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b\"        \"), \"the source padded with spaces");\n    lex_best(buf, n)\n}\n");
         }
         if let Some((p, _, code, _)) = &from_bytes {
             out.push_str(code);
@@ -10656,7 +10656,7 @@ fn template_at(src: &[u8], n: usize, c: usize, two: bool) -> bool {{
                 let test = [format!("s::to_bitmask({joined})")];
                 // Its own loads only where the block's classes are not made (`Bytes::block_words`).
                 if out.contains(&format!("w_{f}")) {
-                    let _ = write!(out, "\n/// `{f}`'s pairs' first bytes in the block at `base`, as the lean lexer's `pair`: where a pair's two bytes are. A token\n/// never starts at a pair's second byte, so at a token's start this is the grammar's mask of pairs (read left to right).\n#[inline(always)]\nunsafe fn w_{f}(src: &[u8], base: usize) -> u64 {{\n    // The block and the one a byte on: in the padded source.\n    let at: &[u8; 64] = src[base..base + 64].try_into().expect(\"the padded source\");\n    let on: &[u8; 64] = src[base + 1..base + 65].try_into().expect(\"the padded source\");\n    // SAFETY: the caller's.\n    unsafe {{\n        let (v, w) = (s::load(at), s::load(on));\n        {}\n    }}\n}}\n", test.join("\n            | "));
+                    let _ = write!(out, "\n/// `{f}`'s pairs' first bytes in the block at `base`, as the lean lexer's `pair`: where a pair's two bytes are. A token\n/// never starts at a pair's second byte, so at a token's start this is the grammar's mask of pairs (read left to right).\n#[inline(always)]\nunsafe fn w_{f}(src: &[u8], base: usize) -> u64 {{\n    // The block and the one a byte on: in the padded source.\n    let at: &[u8; 64] = src[base..base + 64].try_into().expect(\"the padded source");\n    let on: &[u8; 64] = src[base + 1..base + 65].try_into().expect(\"the padded source");\n    // SAFETY: the caller's.\n    unsafe {{\n        let (v, w) = (s::load(at), s::load(on));\n        {}\n    }}\n}}\n", test.join("\n            | "));
                 }
                 // The function the mask replaces, where nothing calls it.
                 if !out.contains(&format!("{f}(src, s)"))
@@ -12212,7 +12212,7 @@ fn lean_loop(space: &str, kw: &str, wfn: &str, kp: &str, open: &str, branches: &
                     let (_, kind1, word1) = TOKEN[usize::from(src[s]) | p << 8/*PAIR_ALT p*/];
                     (s + p, kind1, u32::from(word1))
                 }};
-                debug_assert!(len < n, \"a token a byte at most\");
+                debug_assert!(len < n, \"a token a byte at most");
                 // SAFETY: `len < n`, the room reserved: a record's first byte is after the record before's last.
                 unsafe {{ out.add(len).write(Rec {{ start: s as u32, last: l as u32, code: u32::from(kind1) | word << 8 }}) }};
                 len += 1;
@@ -12233,7 +12233,7 @@ fn lean_loop(space: &str, kw: &str, wfn: &str, kp: &str, open: &str, branches: &
             if extra {{
                 extras.push(rec);
             }} else {{
-                debug_assert!(len < n && l >= s, \"a token a byte at most\");
+                debug_assert!(len < n && l >= s, \"a token a byte at most");
                 // SAFETY: as the run's.
                 unsafe {{ out.add(len).write(rec) }};
                 len += 1;
@@ -13267,7 +13267,7 @@ mod tests {
     /// file (`refused_equal`): without the error, not.
     #[test]
     fn records_are_structural_start_where_an_error_refuses_the_rest() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../json_parser/json-simdjson.bitlex");
+        let path = &format!("{}/../json_parser/json-simdjson.bitlex", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         let source = std::fs::read_to_string(path).expect("reads");
         let stmts = ::bitlex::syntax::parse(&source).expect("parses");
         let starts = |stmts: &[Stmt]| stmts.iter().filter_map(|s| match s {
@@ -13285,7 +13285,7 @@ mod tests {
     /// error, not.
     #[test]
     fn json_refuses_a_string_open_at_the_end() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../json_parser/json-simdjson.bitlex");
+        let path = &format!("{}/../json_parser/json-simdjson.bitlex", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         let stmts = ::bitlex::syntax::parse(&std::fs::read_to_string(path).expect("reads")).expect("parses");
         assert!(refuses_open_at_end(&stmts, "str"));
         let without: Vec<Stmt> = stmts.into_iter().filter(|s| !matches!(s, Stmt::Error(why, _) if why == "a string open at the end of the file")).collect();
@@ -13299,7 +13299,7 @@ mod tests {
     /// tree), so tier 2's refusal is the grammar's.
     #[test]
     fn a_scalars_dirty_end_is_tier_2s() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../json_parser/json-simdjson.bitlex");
+        let path = &format!("{}/../json_parser/json-simdjson.bitlex", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         let stmts = ::bitlex::syntax::parse(&std::fs::read_to_string(path).expect("reads")).expect("parses");
         let covered = run_end_covers(&stmts);
         assert_eq!(covered.len(), 1);
@@ -13335,10 +13335,10 @@ mod tests {
     #[test]
     fn a_walk_the_product_reads_is_not_gated() {
         let body = "    let mut t4 = vec![0u64; nw];\n    {\n        t4[0] = 1;\n    }\n";
-        let checked_only = "        #[cfg(feature = \"test-hooks\")]\n        assert_eq!(bit(&t4, s), true, \"assume at byte {s}\");\n";
+        let checked_only = "        #[cfg(feature = \"test-hooks\")]\n        assert_eq!(bit(&t4, s), true, \"assume at byte {s}");\n";
         let gated = gate_walk(body, checked_only, &[]);
         assert!(gated.contains("#[cfg(feature = \"test-hooks\")]\n    let t4 = {"), "a walk only checks read is a test build's:\n{gated}");
-        let inline = "                    xl_3 = { let x = true; #[cfg(feature = \"test-hooks\")] assert_eq!(x, bit(&t4, l), \"at {l}\"); x };\n";
+        let inline = "                    xl_3 = { let x = true; #[cfg(feature = \"test-hooks\")] assert_eq!(x, bit(&t4, l), \"at {l}"); x };\n";
         assert_ne!(gate_walk(body, &format!("{checked_only}{inline}"), &[]), body, "an inline check's read is a test build's");
         let block = "        #[cfg(feature = \"test-hooks\")]\n        if !refused {\n            assert!(bit(&t4, 3));\n        }\n";
         assert_ne!(gate_walk(body, &format!("{checked_only}{block}"), &[]), body, "a gated block's read is a test build's");
@@ -13358,7 +13358,7 @@ mod tests {
     /// JSON's records and errors hold at no space whatever the carried masks hold; a class holding the space does.
     #[test]
     fn outputs_false_at_the_padding() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../json_parser/json-simdjson.bitlex");
+        let path = &format!("{}/../json_parser/json-simdjson.bitlex", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         let stmts = ::bitlex::syntax::parse(&std::fs::read_to_string(path).expect("reads")).expect("parses");
         let name = |n: &str| Expr::Name(n.to_owned());
         assert!(false_at(&name("structural_start"), b' ', &stmts));

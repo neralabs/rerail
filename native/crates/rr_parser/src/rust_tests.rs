@@ -13,7 +13,7 @@ fn rust_is_current() {
     let tier2 = c.rust.clone().unwrap_or_else(|e| panic!("tier 2 as calls: {e}"));
     let tier2_loop = c.rust_loop.clone().unwrap_or_else(|e| panic!("tier 2 as one loop: {e}"));
     for (file, rust) in [("tier1.rs", tier1), ("tier2.rs", tier2), ("tier2_loop.rs", tier2_loop)] {
-        let path = format!("{}/../rr_aot/src/{file}", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}/../rr_aot/src/{file}", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         if std::env::var_os("RERAIL_BLESS").is_some() {
             std::fs::write(&path, &rust).expect("writes");
         }
@@ -131,7 +131,7 @@ fn tape_differs(c: &Compiled, text: &str) -> Option<String> {
 /// The marks no record of tier 1's holds (`tier1::UNRECORDED`, decision 0623): those tier 2 asks of the bytes or of the
 /// tokens, by their bits.
 fn tier2_asked_marks() -> u32 {
-    let tier1 = std::fs::read_to_string(format!("{}/../rr_aot/src/tier1.rs", env!("CARGO_MANIFEST_DIR"))).expect("reads");
+    let tier1 = std::fs::read_to_string(format!("{}/../rr_aot/src/tier1.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))).expect("reads");
     let Some(at) = tier1.find("pub const UNRECORDED: u32 = 0x") else { return 0 };
     let rest = &tier1[at + 30..];
     u32::from_str_radix(&rest[..rest.find(';').expect("the constant's end")], 16).expect("the bits")
@@ -142,7 +142,7 @@ fn tier2_asked_marks() -> u32 {
 /// 1 as Rust tests them in the token loop and records them. Each bit is the one tier 1 as Rust gives the mark.
 fn tier2_checked_marks() -> u32 {
     let stmts = ::bitlex::syntax::parse(crate::GRAMMAR).expect("parses");
-    let tier1 = std::fs::read_to_string(format!("{}/../rr_aot/src/tier1.rs", env!("CARGO_MANIFEST_DIR"))).expect("reads");
+    let tier1 = std::fs::read_to_string(format!("{}/../rr_aot/src/tier1.rs", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))).expect("reads");
     let mut out = 0;
     for s in &stmts {
         let ::bitlex::syntax::Stmt::Tree { body, .. } = s else { continue };

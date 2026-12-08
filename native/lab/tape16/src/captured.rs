@@ -62,7 +62,7 @@ pub fn store_tape_dictionary(tag: u8) -> Option<Vec<u8>> {
         10 => "sql",
         _ => return None,
     };
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dictionaries");
+    let dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../dictionaries");
     std::fs::read(dir.join(format!("{name}-tape.zdict"))).ok()
 }
 
@@ -76,7 +76,7 @@ pub fn store_source_dictionary(tag: u8) -> Option<Vec<u8>> {
         9 => "rust",
         _ => return None,
     };
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dictionaries");
+    let dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../dictionaries");
     std::fs::read(dir.join(format!("{name}-source.zdict"))).ok()
 }
 

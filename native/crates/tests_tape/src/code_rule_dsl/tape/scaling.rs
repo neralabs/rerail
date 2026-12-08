@@ -256,7 +256,7 @@ fn editor_snapshots() {
         "logical_cpus":std::thread::available_parallelism().ok().map(|n| n.get()),
         "load_1m":load.split_whitespace().next().and_then(|v|v.parse::<f64>().ok())})
     );
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../..");
     let seeds = fs::read_to_string(root.join("scripts/dev/parser_fuzz/seeds.jsonl")).unwrap();
     let seeds: Vec<serde_json::Value> = seeds
         .lines()

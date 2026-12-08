@@ -472,7 +472,7 @@ fn rust_is_current() {
     let grammar = std::env::var("RERAIL_PYTHON_GRAMMAR").map_or_else(|_| GRAMMAR.to_owned(), |p| std::fs::read_to_string(p).expect("the grammar file"));
     let (tier1, tier2) = crate::tiers_rust(&grammar).unwrap_or_else(|e| panic!("the parser as Rust: {e}"));
     for (file, rust) in [("tier1.rs", tier1), ("tier2.rs", tier2)] {
-        let path = format!("{}/../python_aot/src/{file}", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}/../python_aot/src/{file}", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         if std::env::var_os("RERAIL_BLESS").is_some() {
             std::fs::write(&path, &rust).expect("writes");
         }
@@ -575,7 +575,7 @@ fn aot_text(text: &str) -> Result<String, u32> {
 /// them again, from a cold compile's).
 #[test]
 fn the_shipped_answers_answer_the_grammar() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("python.answers");
+    let path = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("python.answers");
     rerail_bitlex::answers::check_shipped(&path, crate::ANSWERS, |known| {
         let c = crate::compile_timed(GRAMMAR, known.clone(), &mut |_, _| {})?;
         let mut given = known;

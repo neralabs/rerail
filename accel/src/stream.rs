@@ -364,7 +364,10 @@ impl<'s> Stream<'s, '_> {
         loop {
             let seen = self.ended();
             if let Some(r) = h.slot.lock().unwrap_or_else(|p| p.into_inner()).take() {
-                return r.map_err(|_| format!("host stream {}: a job panicked", st.name));
+                return r.map_err(|e| {
+                    let msg = e.downcast_ref::<&str>().copied().or_else(|| e.downcast_ref::<String>().map(String::as_str)).unwrap_or("unknown payload");
+                    format!("host stream {}: a job panicked: {msg}", st.name)
+                });
             }
             if let Some(j) = st.claim(Some(h.id), false) {
                 st.run(j, true);

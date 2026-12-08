@@ -6,7 +6,7 @@ use crate::op::Runner;
 /// The checked-in layout header is the one the twins' constants give.
 #[test]
 fn the_layout_header_is_the_twins() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl/lib/ukl/delta/layout.h");
+    let path = &format!("{}/../ukl/lib/ukl/delta/layout.h", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let want = super::layout_h();
     if std::env::var_os("RERAIL_WRITE_LAYOUT").is_some() {
         std::fs::write(path, &want).unwrap();

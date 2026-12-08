@@ -873,7 +873,7 @@ function listed(
       if (!gitdir) continue;
       // These versions of Git write an absolute path to the linked checkout's .git file.
       if (!isAbsolute(gitdir)) return undefined;
-      worktrees.push(basename(gitdir) === ".git" ? dirname(gitdir) : gitdir);
+      worktrees.push(resolve(basename(gitdir) === ".git" ? dirname(gitdir) : gitdir));
     }
     return { commonDirectory, worktrees, contents };
   }
@@ -885,7 +885,7 @@ function listed(
     if (end < 0) return undefined;
     if (stdout.subarray(start, start + prefix.length).equals(prefix)) {
       const path = stdout.subarray(start + prefix.length, end);
-      if (isUtf8(path)) worktrees.push(path.toString("utf8"));
+      if (isUtf8(path)) worktrees.push(resolve(path.toString("utf8")));
     }
     start = end + 1;
   }

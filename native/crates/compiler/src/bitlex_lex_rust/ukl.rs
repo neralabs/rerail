@@ -3025,7 +3025,7 @@ UKL_DEFINE_KERNEL(tier2, {p}zfin,
 #[cfg(test)]
 #[test]
 fn json_tier1_ukl_is_this_printers() {
-    let dir = format!("{}/../json_aot/src", env!("CARGO_MANIFEST_DIR"));
+    let dir = format!("{}/../json_aot/src", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let rust = std::fs::read_to_string(format!("{dir}/tier1.rs")).unwrap();
     let ukl = tier1(&rust, "json_t1_").unwrap_or_else(|e| panic!("{e}"));
     let path = format!("{dir}/tier1.uglykl");

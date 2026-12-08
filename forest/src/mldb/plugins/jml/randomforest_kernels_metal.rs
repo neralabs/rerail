@@ -200,7 +200,7 @@ mod tests {
             (Target::Avx512, "forest_avx512", 16u32, AOT_KERNELS),
             (Target::Scalar, "forest_scalar", 1u32, SCALAR_PREDICT_KERNELS),
         ] {
-            let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../native/crates/ukl_rust/src")).join(module);
+            let dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../native/crates/ukl_rust/src").join(module);
             let text = ukl_cpu_text(w);
             assert_eq!(
                 rerail_ukl_vec::delta_digest(&text),
@@ -238,7 +238,7 @@ mod tests {
         }
         // 512-bit Streaming SVE2 (w=16) AOT C kernels for Apple M4/M5 (`forest_sme2`).
         {
-            let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../native/crates/ukl_rust/src/forest_sme2"));
+            let dir = &std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../native/crates/ukl_rust/src/forest_sme2");
             let text = ukl_cpu_text(16);
             assert_eq!(rerail_ukl_vec::delta_digest(&text), rerail_ukl_rust::digest(&text, &[]));
             let files = rerail_ukl_vec::sme2_c::forest_sme2_files("/<forest>/randomforest_kernels_ukl.h", &text, AOT_KERNELS)

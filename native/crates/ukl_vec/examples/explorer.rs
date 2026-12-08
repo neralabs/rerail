@@ -26,7 +26,7 @@ use std::fmt::Write as _;
 
 fn main() {
     let out = std::env::args().nth(1).unwrap_or_else(|| "explorer.json".into());
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/explorer");
+    let dir = &format!("{}/examples/explorer", std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "uglykl")).collect();
     paths.sort();
     let mut json = String::from("[");

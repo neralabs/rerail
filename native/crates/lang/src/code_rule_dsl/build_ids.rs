@@ -135,7 +135,7 @@ fn sources_stamp() -> u64 {
             }
         }
     }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../..");
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for part in ["native/src", "native/crates", "native/build.rs", "native/Cargo.toml", "accel", "gpu", "languages", "docs/rule-syntax", "Cargo.lock"] {
         let path = root.join(part);
