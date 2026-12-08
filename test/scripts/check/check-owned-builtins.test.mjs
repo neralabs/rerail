@@ -266,7 +266,7 @@ describe("check-owned-builtins", () => {
       { path: "src/a.ts", text: 'import type { ChildProcess } from "node:child_process";\nimport { type Stats } from "node:fs";\n' },
       { path: "src/b.ts", text: 'type Starter = typeof import("node:child_process").spawn;\nexport type { ChildProcess } from "node:child_process";\n' },
       { path: "src/c.ts", text: 'import { linkNewFileSync, replaceFile } from "./engine/file-replace.js";\nawait replaceFile("a", "b", { mode: 0o600 });\n' },
-      { path: "src/harness/hook-failures.ts", text: 'import { renameWithRetrySync } from "../engine/file-replace.js";\nrenameWithRetrySync("a", "b");\n' },
+      { path: "src/engine/storage/hook-records/hook-failures.ts", text: 'import { renameWithRetrySync } from "../../file-replace.js";\nrenameWithRetrySync("a", "b");\n' },
       { path: "src/d.ts", text: 'import * as fs from "node:fs";\nconst map = { rename: () => 1 };\nmap.rename();\nfs.readFileSync("x");\nconst { readFileSync } = fs;\n' },
       { path: "src/e.ts", text: 'import { promises, constants } from "node:fs";\nconst p = promises;\nexport { readFileSync } from "node:fs";\nexport const mode = constants.O_RDONLY;\n' },
       { path: "src/f.ts", text: 'const CODE_MODULES = new Set(["vm", "child_process"]);\n' },

@@ -53,7 +53,7 @@ describe("a change no session made", () => {
     await s.personWrites(join(s.main, "src", "person.py"), BREAKS);
     await a.turnEnd();
     await a.next();
-    expect(s.activity()).toMatchObject({ distinctViolations: 1, loggedViolations: 0, sessions: 1, unattributedViolations: 1 });
+    expect(s.activity()).toMatchObject({ violations: 1, loggedViolations: 0, sessions: 1, unattributedViolations: 1 });
     expect(s.history().map(entry => [entry.violation.path, entry.sessionId, entry.attribution]).sort()).toEqual([
       ["src/own.py", "a", "writer"],
       ["src/person.py", null, "unattributed"],
@@ -147,7 +147,9 @@ describe("a change no session made", () => {
 
 describe("the rule's figures", () => {
   // #1031: one line of one file, steered in one checkout and logged in another, is one violation, and steered.
-  after("figures")("count a violation the agent was steered for as steered, though another audit logged the same line", { timeout: 30_000 }, async () => {
+  // #1426: `src/same.py` in the main checkout and in a worktree are two files. The violation key holds the path as each
+  // audit's folder has it, so the two share a key, and they are still two violations: one steered, one Log only.
+  after("figures")("count the same line in two checkouts as two violations, the steered one never as Log only", { timeout: 30_000 }, async () => {
     const s = await opened();
     const violation: CodeRuleViolation = {
       id: "sha256:same", ruleId: RULE, clauseId: "print", code: "P", mode: "steer", message: "No print", path: "src/same.py",
@@ -162,7 +164,8 @@ describe("the rule's figures", () => {
         });
         store.finish(auditId, { status: "completed", violations: [violation], failures: [] });
       }
-      expect(store.ruleActivity(0).get(RULE)).toMatchObject({ distinctViolations: 1, loggedViolations: 0 });
+      expect(store.ruleActivity(0).get(RULE)).toMatchObject({ violations: 2, loggedViolations: 1 });
+      expect(store.listViolationHistory({ since: 0, ruleId: RULE }).total).toBe(2);
     } finally {
       store.close();
     }

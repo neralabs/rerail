@@ -20,7 +20,7 @@ import { reportedUpdateChannel, startUpdateChecks, updateCheckApplies } from "..
 import { publishedPackReader } from "../setup/published-packs.js";
 import { isNewerRelease } from "../setup/updater.js";
 import { checkNodeVersion } from "../setup/node-version.js";
-import { recordLateCheck } from "../harness/hook-failures.js";
+import { recordLateCheck } from "../engine/storage/hook-records/hook-failures.js";
 import { stampLines } from "./daemon-log.js";
 
 // The daemon's stdout and stderr are `daemon.log`: what Rerail logs there is scrubbed of secrets, then each line starts

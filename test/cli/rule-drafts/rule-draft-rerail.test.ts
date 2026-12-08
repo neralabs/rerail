@@ -149,6 +149,28 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     expect((await run("show", ["local-no-print", "--repo", repo])).stdout).toBe(printRule("local-no-print", { description: "Log, never print." }));
   });
 
+  it("is the daemon's once it returns: a daemon has its reading, with no read of its own to wait for", async () => {
+    const repo = repository({ "app/a.py": "print(1)\n" });
+    setUpTestRepository(repo);
+    const file = join(repo, "no-print.rerail");
+    writeFileSync(file, printRule("local-no-print"));
+    expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
+
+    // The daemon, as it starts: a process with no reading of its own, which reads rule files off its thread. Its modules
+    // are imported afresh (`vi.resetModules`), as that state is theirs.
+    vi.resetModules();
+    const daemon = await import("../../../src/engine/index.js");
+    daemon.readRuleFilesInBackground();
+    const catalogs = new daemon.CheckoutCatalogs(defaultRerailDatabasePath());
+    try {
+      const catalog = catalogs.catalog(repo);
+      expect(catalog.snapshot().rerailRules.map(rule => rule.id)).toEqual(["local-no-print"]);
+      expect(catalog.quarantined()).toEqual([]);
+    } finally {
+      catalogs.close();
+    }
+  });
+
   it("places it for the .rerail runner as it is set, which runs it from its file", async () => {
     const repo = repository({ "app/a.py": "x = 1\nprint(x)\n" });
     setUpTestRepository(repo);

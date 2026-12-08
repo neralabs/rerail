@@ -176,6 +176,32 @@ describe("installed session presentation", () => {
     expect((await read()).text).toBe("R E R A I L ● 3 rules · audit failed (3 failures)");
   });
 
+  it("names a failed audit's one failure by its file and reason, and the .rerail rules a budget kept from the checkout apart", async () => {
+    response.context!.session!.hud.steeringCount = 0;
+    const audit = { workspaceRoot: cwd, scope: "touched-files", mode: "steer", violationCount: 0, unlistedFailureCount: 0, blindFileCount: 0, fileWorkStoppedRuleCount: 0 } as const;
+    const failed = { ...audit, status: "failed", failureCount: 1, gapCount: 0, outOfWorkRuleCount: 0 } as const;
+    response.context!.session!.audit = { ...failed, onlyFailure: { path: "web/openapi.json", message: "Source exceeds 1000000 byte policy limit" } };
+    expect((await read()).text).toBe("R E R A I L ● 3 rules · audit failed: web/openapi.json: Source exceeds 1000000 byte policy limit");
+    // A reason that names no file, its first line cut short.
+    response.context!.session!.audit = { ...failed, onlyFailure: { path: null, message: `The .rerail run failed: ${"x".repeat(200)}\nmore` } };
+    expect((await read()).text).toBe(`R E R A I L ● 3 rules · audit failed: ${`The .rerail run failed: ${"x".repeat(200)}`.slice(0, 119)}…`);
+    // 99 pack rules whose run over the checkout passed its deadline, beside one rule out of its own work on a file.
+    response.context!.session!.audit = { ...audit, status: "completed", failureCount: 100, gapCount: 100, outOfWorkRuleCount: 100, outOfBudgetRuleCount: 99, onlyFailure: null };
+    expect((await read()).text).toBe("R E R A I L ● 3 rules · 99 rules over budget in this checkout · 1 rule ran out of work");
+  });
+
+  it("says last how many of the session's hook events Rerail never got, starting or not", async () => {
+    response.context!.hookFailures = 174;
+    expect((await read()).text).toBe("R E R A I L ● 3 rules · steered 2× · 174 hook events not recorded");
+    response.context!.hookFailures = 1;
+    expect((await read()).text).toBe("R E R A I L ● 3 rules · steered 2× · 1 hook event not recorded");
+    response.context!.hookFailures = 0;
+    expect((await read()).text).toBe("R E R A I L ● 3 rules · steered 2×");
+    response.context!.session = null;
+    response.context!.hookFailures = 2;
+    expect(await read()).toMatchObject({ status: "starting", text: "R E R A I L ● starting · 2 hook events not recorded" });
+  });
+
   // #642: a session's edits are audited in whichever worktree of the repository they land in, each under its own root.
   it("reads the session's latest audit wherever it ran, another worktree or one since removed", async () => {
     response.context!.session!.hud.steeringCount = 0;

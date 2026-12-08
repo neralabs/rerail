@@ -839,7 +839,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * say, a path Git ignores is refused while the lane follows `.gitignore`. `look`: a walk's questions (`ignoresPath`).
    */
   acceptsPath(path: string, look?: GitIgnoreLook): boolean {
-    return (this.#readsPath(path) || (this.#rerailRuns()?.takes(path) ?? false)) && !this.ignoresPath(path, false, look);
+    return this.readsPath(path) && !this.ignoresPath(path, false, look);
   }
 
   /**
@@ -868,12 +868,15 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     return (this.#replacement ?? this.#workspace)?.version;
   }
 
-  /** `acceptsPath` apart from Git's ignore rules: what another checkout at `rulesVersion` reads (the router asks it). */
+  /**
+   * `acceptsPath` apart from Git's ignore rules: what another checkout at `rulesVersion` reads (the router asks it). A
+   * file only a `.rerail` rule takes counts too, so a worktree another lane answers for hands such an edit on.
+   */
   readsPath(path: string): boolean {
-    return this.#readsPath(path);
+    return this.#readsPath(path) || (this.#rerailRuns()?.takes(path) ?? false);
   }
 
-  /** `acceptsPath` apart from Git's ignore rules. */
+  /** What the native workspace's code rules read: `readsPath` apart from the `.rerail` rules. */
   #readsPath(path: string): boolean {
     const language = languageFor(path);
     const workspace = (this.#replacement ?? this.#workspace)?.workspace;
@@ -1028,6 +1031,12 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       throw new Error("Executable policy enforcer cannot be reopened");
     this.#sessionId = sessionId;
     this.#reportQuarantined();
+    // The checkout's `.rerail` session makes its first run of the rules now, beside the storage attach, which it does
+    // not read: the rules open once both have ended, the run after a few seconds at most and only while the pool can
+    // start it at once, going on in the background (decisions 0727, 0792).
+    const rerailOpened = this.#rerailRuns()?.open();
+    // Its failure, if any, is this open's, thrown below once the storage attach has ended, as before it.
+    void rerailOpened?.catch(() => undefined);
     let prepared: PreparedWorkspace | undefined;
     try {
       prepared = this.#prepareWorkspace();
@@ -1046,9 +1055,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
         [failure("catalog", "adapter-error", errorMessage(error), undefined, "evaluate")],
       );
     }
-    // The checkout's `.rerail` session makes its first run of the rules now; the rules open once it has ended, or after
-    // a few seconds, the run going on in the background (decision 0727).
-    await this.#rerailRuns()?.open();
+    await rerailOpened;
   }
 
   updateSettings(settings: Required<AuditSettings>): void {
@@ -1400,7 +1407,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * Rules the catalog skipped because their rows fail validation are adapter errors: kept in every response while
    * they last, and recorded as one failed run each time the catalog loads a different set of them. A rule kept
    * inactive with a code is no failure: `language-not-supported` evaluates nothing until the engine reads its language,
-   * and `reads-left-out-token` until its pack's next version.
+   * `reads-left-out-token` until its pack's next version, and `being-read` until the daemon's read of its `.rerail`
+   * file lands.
    */
   #reportQuarantined(): void {
     const quarantined = this.#catalog.quarantined().filter(entry => entry.code === undefined);

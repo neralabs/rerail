@@ -32,7 +32,7 @@ import { formatDuration, NO_PROGRESS, type Progress, type StallWarning } from ".
 import { ensureSqlite, type SqliteRepairResult } from "../runtime/sqlite-repair.js";
 import { CURRENT_LINK, defaultRerailHome, LAUNCHER_DIR, UPDATE_STATE_FILE, VERSIONS_DIR } from "../engine/storage/rerail-home.js";
 import { ENTRY_POINTS, RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
-import { pinnedNodePath } from "./node-path.js";
+import { pinnedNodePath } from "../engine/node/node-path.js";
 
 export const DEFAULT_UPDATE_CHANNEL = "latest";
 
