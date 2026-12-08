@@ -5,8 +5,7 @@
 // step after the suite (the coverage gate, the hook integration test); its time is kept as `firstShardExtraMs`, scaled
 // to test-file time by how many files that shard's suite ran side by side. Files no longer in the checkout are left
 // out. Needs the GitHub CLI, signed in. With no run ids it reads the latest successful CI runs on main.
-//   node scripts/generate/tests/unit-test-times.mjs [<run id>...]           # write the table locally
-//   node scripts/generate/tests/unit-test-times.mjs --check [<run id>...]   # report drift without writing
+//   node scripts/generate/tests/unit-test-times.mjs [<run id>...]
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -173,7 +172,7 @@ function runJobs(run) {
   return pages.flatMap((page) => page.jobs).flatMap(({ id, name, conclusion }) => {
     if (conclusion !== "success") return [];
     const unit = unitJob(name);
-    return unit === undefined ? [] : [{ id, name, unit }];
+    return unit === undefined ? [] : [{ id, unit }];
   });
 }
 
@@ -182,43 +181,9 @@ function latestRuns(count) {
   return runs.workflow_runs.map((run) => String(run.id));
 }
 
-/** A full set of shard numbers, using the run's matrix size even if CI's current size has changed. */
-function fullMatrix(shards) {
-  if (shards.length === 0) return false;
-  const total = Number(shards[0][3]);
-  return shards.length === total && new Set(shards.map((match) => Number(match[2]))).size === total
-    && shards.every((match) => Number(match[3]) === total && Number(match[2]) >= 1 && Number(match[2]) <= total);
-}
-
-function requireFullRun(run, names) {
-  const matches = names.map((name) => UNIT_JOB.exec(name)).filter(Boolean);
-  if (!fullMatrix(matches.filter((match) => match[1] === undefined))
-    || !fullMatrix(matches.filter((match) => match[1] === "Windows"))) {
-    throw new Error(`run ${run} needs all successful Linux and Windows unit shards to check drift`);
-  }
-}
-
-function readUnitJob(job, unit, check) {
-  const log = parseUnitLog(jobLog(job.id));
-  if (check && (log.files.size === 0 || log.suiteMs <= 0)) {
-    throw new Error(`no sharded suite timings in job ${job.id} (${job.name})`);
-  }
-  return { ...unit, log };
-}
-
 /** The successful unit test jobs of a run, each with its platform, shard and parsed log. */
-function unitJobs(run, check) {
-  const jobs = runJobs(run);
-  if (check) requireFullRun(run, jobs.map((job) => job.name));
-  return jobs.map((job) => readUnitJob(job, job.unit, check));
-}
-
-async function checkTimes(times, runs, jobCount) {
-  const { reportShardDrift } = await import("../../check/ci/unit-test-shard-drift.mjs");
-  console.log(`Checked unit test times from ${jobCount} jobs of runs ${runs.join(", ")}`);
-  if (!reportShardDrift(ROOT, times)) return;
-  console.error(`Regenerate: node scripts/generate/tests/unit-test-times.mjs ${runs.join(" ")}`);
-  process.exitCode = 1;
+function unitJobs(run) {
+  return runJobs(run).map(({ id, unit }) => ({ ...unit, log: parseUnitLog(jobLog(id)) }));
 }
 
 function writeTimes(times, runs, jobCount) {
@@ -227,15 +192,13 @@ function writeTimes(times, runs, jobCount) {
   console.log(`wrote ${OUTPUT} from ${jobCount} jobs of runs ${runs.join(", ")}: ${counts.join(", ")}`);
 }
 
-async function main(args) {
-  const check = args[0] === "--check";
-  const ids = check ? args.slice(1) : args;
-  if (ids.some((id) => !/^\d+$/u.test(id))) throw new Error("expected numeric CI run IDs after optional --check");
+function main(ids) {
+  if (ids.some((id) => !/^\d+$/u.test(id))) throw new Error("expected numeric CI run IDs");
   const runs = ids.length === 0 ? latestRuns(DEFAULT_RUNS) : ids;
-  const jobs = runs.flatMap((run) => unitJobs(run, check));
+  const jobs = runs.flatMap(unitJobs);
   if (jobs.length === 0) throw new Error("no successful unit test jobs in the selected CI runs");
   const times = unitTestTimes(jobs, (path) => existsSync(join(ROOT, path)));
-  await (check ? checkTimes : writeTimes)(times, runs, jobs.length);
+  writeTimes(times, runs, jobs.length);
 }
 
 /** The times file's text: a module of the times, saying which runs they come from. */
@@ -251,4 +214,4 @@ function timesModule(times, runs) {
   ].join("\n");
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) await main(process.argv.slice(2));
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2));

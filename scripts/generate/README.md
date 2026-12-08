@@ -173,14 +173,4 @@ table against the original. They need Python 3 and nothing else unless the row n
 
 | Generated file | Generator | Command |
 |---|---|---|
-| `test/support/shards/unit-test-times.generated.ts` | `scripts/generate/tests/unit-test-times.mjs` | `node scripts/generate/tests/unit-test-times.mjs [<run id>...]`, with the GitHub CLI signed in: each unit test file's median time in CI's unit test jobs, per platform, which `test/support/shards/time-balanced-sequencer.ts` splits CI's shards by and `scripts/check/ci/test-selection.mjs` counts a selection's shards by. With no run ids it reads main's five latest successful CI runs. Rerun it using the command printed by the drift check below |
-
-The **Unit test shard drift** workflow runs daily on main, separately from required pull request checks. It reads the
-latest successful main CI runs, including all Linux and Windows unit shards, without changing the table. To run the
-same check after `npm ci`, use `node scripts/generate/tests/unit-test-times.mjs --check [<run id>...]`.
-
-The check assigns the current unit files twice, using the committed weights and then the fresh medians. It scores
-both splits with the fresh file times and the same first-shard extra. Files without a measurement still get placed
-using the existing fallback but add no time to the score. The check fails when refreshing would reduce either
-platform's slowest shard by more than 5% of an even split. Comparing the two splits leaves room for small timing
-shifts and avoids asking for a refresh when a long test cannot be split between shards.
+| `test/support/shards/unit-test-times.generated.ts` | `scripts/generate/tests/unit-test-times.mjs` | `node scripts/generate/tests/unit-test-times.mjs [<run id>...]`, with the GitHub CLI signed in: each unit test file's median time in CI's unit test jobs, per platform, which `test/support/shards/time-balanced-sequencer.ts` splits CI's shards by and `scripts/check/ci/test-selection.mjs` counts a selection's shards by. With no run ids it reads main's five latest successful CI runs. Rerun it when the shards' times in CI drift apart; stale times make the shards less even, and can give a selection fewer shards than its time needs, never fewer than its share of the files |

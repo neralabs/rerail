@@ -4,7 +4,6 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { compareShardTimes } from "../../scripts/check/ci/unit-test-shard-drift.mjs";
 import { parseUnitLog, unitJob, unitTestTimes } from "../../scripts/generate/tests/unit-test-times.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
@@ -181,30 +180,6 @@ describe("unit-test-times", () => {
     expect(Object.fromEntries(log.files)).toEqual({ "test/engine/a.test.ts": 353000 });
     expect(log.suiteMs).toBe(300000);
     expect(log.extraMs).toBe(60000);
-  });
-
-  it.each([
-    { evenMs: 100, atBound: [50, 50, 45, 55], aboveBound: [50, 50, 44, 56] },
-    { evenMs: 1000, atBound: [500, 500, 450, 550], aboveBound: [500, 500, 449, 551] },
-  ])("reports drift above five percent of a $evenMs ms even split, but not at the bound", ({ atBound, aboveBound }) => {
-    const files = ["a.test.ts", "b.test.ts", "c.test.ts", "d.test.ts"];
-    const times = (weights) => ({
-      files: Object.fromEntries(files.map((file, i) => [file, weights[i]])),
-      firstShardExtraMs: 0,
-    });
-    const committed = times([9, 8, 7, 6]);
-    // Refreshing makes the shards even. The savings are 5 or 6 ms, then 50 or 51 ms.
-    expect(compareShardTimes(files, 2, committed, times(atBound)).overBudget).toBe(false);
-    expect(compareShardTimes(files, 2, committed, times(aboveBound)).overBudget).toBe(true);
-  });
-
-  it("counts a newly measured slow file even when the committed table does not list it", () => {
-    const committed = { firstShardExtraMs: 0, files: { "a.test.ts": 100, "b.test.ts": 90, "c.test.ts": 80 } };
-    const measured = { ...committed, files: { ...committed.files, "new.test.ts": 400 } };
-    const check = compareShardTimes(Object.keys(measured.files), 2, committed, measured);
-    // The real split places the unlisted file with b at the median weight. Its measured load swamps that shard.
-    expect(check.improvementMs).toBe(90);
-    expect(check.overBudget).toBe(true);
   });
 
   it("refuses a platform whose jobs give no test file's time, rather than writing it with none", () => {
