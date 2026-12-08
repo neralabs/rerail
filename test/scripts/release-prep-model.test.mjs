@@ -915,6 +915,13 @@ describe("release-prep subagents", () => {
     }
   });
 
+  it("reports a lead the run kept as an earlier run's, not as written again, with no word count", () => {
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
+    expect(skill).toContain("lead finding is `ok` and the previous `CHANGELOG.md` line says what a run did to the lead");
+    expect(skill).toContain("\"`<version>`'s lead is the one an earlier run wrote, unchanged since:");
+    expect(skill).toContain("Never copy an `ok` lead finding's evidence into it");
+  });
+
   it("starts the lead on every run, with no lead-impact check in another agent to trigger it", () => {
     const files = { "SKILL.md": join(agents, "..", "skills", "release-prep", "SKILL.md") };
     for (const name of ["release-prep-pr.md", "release-prep-entry.md", "release-prep-lead.md"]) files[name] = join(agents, name);
