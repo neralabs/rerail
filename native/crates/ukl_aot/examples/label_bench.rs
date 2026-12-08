@@ -55,6 +55,7 @@ fn parents_kernel() -> (&'static str, rerail_ukl_rust::Kernel) {
     }
 }
 
+#[allow(dead_code)]
 fn leaves_kernel() -> (&'static str, rerail_ukl_rust::Kernel) {
     #[cfg(target_arch = "aarch64")]
     {

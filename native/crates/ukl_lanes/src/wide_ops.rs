@@ -5,7 +5,7 @@
 //! Covers roadmap items **P4** (SME2 512-bit Streaming SVE2 non-GEMM ops), **P5** (hardware
 //! 16×16 `u32` & 64×64 `u8` transpose + AoS↔SoA), **P6** (hardware 16-entry and 128-entry ASCII
 //! LUT classification), and **P8** (Apple AMX 512-bit vector ALU & 16×16 parallel prefix scan).
-#![allow(clippy::missing_safety_doc)]
+#![allow(clippy::missing_safety_doc, clippy::needless_range_loop)]
 
 use crate::matrix::{Backend, backend};
 

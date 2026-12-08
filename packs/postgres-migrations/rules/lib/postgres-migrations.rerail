@@ -120,8 +120,12 @@ pgm_base() :- git_rev("base", _).
 .decl pgm_applied(d: doc) cross_file staged
 pgm_applied(d) :- pgm_mig_path(d, _, _, p), git_rev("base", b), @git_has(b, p) = 1.
 pgm_applied(d) :- pgm_mig(d, _, _), !pgm_base(), pgm_newer(d).
+// pgm_git_ok(d): migration d runs in a readable Git repository; staged alongside pgm_applied so an unreadable Git repo
+// or --base leaves pgm_pending empty instead of reading an empty pgm_applied from the prior stage.
+.decl pgm_git_ok(d: doc) cross_file staged
+pgm_git_ok(d) :- pgm_mig(d, _, _), git_rev("head", _).
 .decl pgm_pending(d: doc)
-pgm_pending(d) :- pgm_mig(d, _, _), !pgm_applied(d), !pgm_other_db(d).
+pgm_pending(d) :- pgm_mig(d, _, _), !pgm_applied(d), !pgm_other_db(d), pgm_git_ok(d).
 
 // ---- database and runner --------------------------------------------------------------------------------------------
 .decl pgm_other_db(d: doc)

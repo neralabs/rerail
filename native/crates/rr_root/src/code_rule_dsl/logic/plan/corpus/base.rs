@@ -27,11 +27,13 @@ pub fn run_handed(programs: &[&str], read: Option<&Arc<crate::code_rule_dsl::log
     run_handed_parsed(programs, &[], read, sources, root, t_facts, out, modes, binding, chunk_nodes, typing, options, image, phase)
 }
 
-/// `run_handed`, each text's parse in `parsed` where its read made one (`settings::program_texts_parsed`).
+/// `run_handed`, each text's parse in `parsed` where its read made one (`settings::program_texts_parsed`), under the
+/// run's own dialect frame (`run_in_lane`, decision 0337) so nested runs (`constants::derive`, `phase0`, fact images)
+/// never overwrite an outer run's dialect-excluded text list.
 #[allow(clippy::too_many_arguments)]
 pub fn run_handed_parsed(programs: &[&str], parsed: &[crate::code_rule_dsl::logic::settings::Parsed], read: Option<&Arc<crate::code_rule_dsl::logic::program_image::Version>>, sources: Option<&texts::Sources>, root: &Path, t_facts: Option<&Path>, out: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value, image: Option<&mut Vec<u8>>, phase: FactPhase<'_>) -> Result<Report> {
     let runner = RUNNER.get().unwrap_or_else(|missing| panic!("{missing}: no program registered the corpus runner"));
-    runner.run_handed(programs, parsed, read, sources, root, t_facts, out, modes, binding, chunk_nodes, typing, options, image, phase)
+    run_in_lane(options, || runner.run_handed(programs, parsed, read, sources, root, t_facts, out, modes, binding, chunk_nodes, typing, options, image, phase))
 }
 
 /// The switches that change the combined program (`combine_tail`, with the `.rerail` lowering its `rr::parse` runs): its
@@ -1661,7 +1663,7 @@ pub fn bound(v: &crate::code_rule_dsl::logic::program_image::Version) -> std::re
     // (`dir_entry`, `file_line`, …, and `loaded`) are answered by the runner (`world`).
     let world = |rel: &str| rel == world::LOADED || crate::code_rule_dsl::logic::rr::WORLD.iter().any(|(r, _)| *r == rel);
     let given = |rel: &str| GIVEN.contains(&rel) || git::INPUTS.contains(&rel) || analysis_history::is_input(rel)
-        || matches!(rel, "env" | "source_grammar_suffix" | "source_grammar_registry" | "source_tape_version")
+        || matches!(rel, "env" | "git_rev" | "source_grammar_suffix" | "source_grammar_registry" | "source_tape_version")
         || crate::code_rule_dsl::logic::rr::lower::TOOL_CALLS.contains(&rel)
         || world(rel) || NOT_MADE.iter().any(|(r, _)| *r == rel);
     // core.rerail's literal parts are made in core.rerail's shape only (`syntax::core_rr`): a program that declares its base
@@ -2511,7 +2513,7 @@ pub fn run_with_parsed(
 ) -> Result<Report> {
     // The run's options as it is first given them: a `toolCalls` option not of its shape is an error here (`added`).
     added::check_tool_calls(options).map_err(Error::Plan)?;
-    run_in_lane(options, || run_handed_parsed(programs, parsed, None, None, root, t_facts, out, modes, binding, chunk_nodes, typing, options, None, Default::default()))
+    run_handed_parsed(programs, parsed, None, None, root, t_facts, out, modes, binding, chunk_nodes, typing, options, None, Default::default())
 }
 
 pub fn install_git_inventory() {
@@ -2580,7 +2582,7 @@ pub fn run_read_handing(
 ) -> Result<Report> {
     added::check_tool_calls(options).map_err(Error::Plan)?;
     let key = read_key(read)?;
-    run_in_lane(options, || run_handed(&[key.as_str()], Some(read), sources, root, None, out, modes, binding, chunk_nodes, typing, options, image, phase))
+    run_handed(&[key.as_str()], Some(read), sources, root, None, out, modes, binding, chunk_nodes, typing, options, image, phase)
 }
 
 pub fn run_fact_image(source: &str, root: &Path, options: &serde_json::Value) -> Result<Vec<u8>> {

@@ -8,7 +8,7 @@
 //!   falling back to `avx512bw` widen + `vpmulld`
 //! - `b1`: hardware `vpopcntq` (`avx512vpopcntdq`, 512 bits AND+popcnt in 2 instructions),
 //!   falling back to 512-bit `vpshufb` nibble popcnt.
-#![allow(clippy::missing_safety_doc)]
+#![allow(clippy::missing_safety_doc, clippy::needless_range_loop)]
 
 extern crate std;
 

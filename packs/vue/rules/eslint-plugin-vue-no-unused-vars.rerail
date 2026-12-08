@@ -150,3 +150,16 @@ tag_use(e, x) :- tvar(e, x, _, _), has(e, c, vel_kind), vel_name(c, x).
     .expect "vue/no-unused-vars" at "h01-holes.vue":3
     .expect "vue/no-unused-vars" at "h01-holes.vue":5
 .end
+
+// Vue 3.4 same-name shorthand (`:key`, `:aria-label`) reads the matching template variable.
+.test same_name_shorthand_reads_its_variable exactly
+    .fixture "s34-shorthand.vue" ```
+        <template>
+          <ul>
+            <li v-for="key in xs" :key />
+            <li v-for="ariaLabel in xs" :aria-label />
+            <li v-for="item in xs"><Comp :item /></li>
+          </ul>
+        </template>
+        ```
+.end
