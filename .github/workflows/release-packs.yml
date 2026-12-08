@@ -286,7 +286,8 @@ jobs:
           retention-days: 3
 
   # The publish gate, one job per pack the plan names, side by side: the whole pack validation of that pack against the
-  # engine job's native engine and every pack's test data (both this run's artifacts), then its tarball. Not fail-fast:
+  # engine job's native engine and every pack's test data (both this run's artifacts), then its tarball, which every
+  # published core its core range admits must load. Not fail-fast:
   # one pack's failure cancels none of the others, so a run shows every pack that fails, and re-running the failed
   # jobs validates only those. The pack job needs all of them, so any failure still blocks the tags and the publish.
   # It restores caches, so it holds no OIDC token. Python's, the largest, validates in about 6 minutes.
@@ -342,6 +343,27 @@ jobs:
           path: ${{ runner.temp }}/rule-packs
           if-no-files-found: error
           overwrite: true
+
+      # The tarball, loaded by each published core its core range admits with the loader `rerail packs update` runs
+      # (packedPackRefusals in core.mjs): the Release pull request raised the range for the commit it was opened on, and
+      # this can be a later one whose rules such a core refuses. A floor not on npm yet passes only on the commit that
+      # releases that core. Only a release runs it, a push or the Release pull request's dry run: another pull request
+      # holds packs whose range the next Release pull request has yet to raise. After the upload, so the tarball is packed
+      # before a released core runs; a failure still stops the tag and publish jobs. The released cores' code runs in
+      # this job and could reach its artifact token, so it is trusted as Rerail's own npm releases are.
+      - name: Load ${{ matrix.pack }} with each published core its range admits
+        if: github.event_name == 'push' || github.head_ref == 'changeset-release/main'
+        env:
+          RERAIL_RELEASE_CORES: ${{ runner.temp }}/release-cores
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { packedPackRefusals } from "./scripts/release/core.mjs";
+            const coreVersion = JSON.parse(readFileSync("package.json", "utf8")).version;
+            const failures = packedPackRefusals(process.argv[1], { commit: process.env.GITHUB_SHA, coreVersion });
+            for (const failure of failures) console.log(`::error::${failure}`);
+            if (failures.length > 0) process.exit(1);
+          ' "$RUNNER_TEMP/rule-packs"
 
   # Once every validate job has passed, gathers the tarballs of the packs the plan named into the one artifact the tag
   # and publish jobs read (collectTarballs in packs.mjs), failing unless each is there. It reads only those packs'
