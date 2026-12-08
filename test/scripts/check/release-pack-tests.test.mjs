@@ -31,9 +31,19 @@ function releaseShell(cwd) {
   return join(execPath, "..", "..", "..", "bin", "bash.exe");
 }
 
+function runsSelector({ run = "", env = {} }) {
+  if (run.includes(selectorPath)) return true;
+  // A selector path in env identifies the step only if its command references that variable.
+  for (const [, braced, bare] of run.matchAll(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/gu)) {
+    if (String(env[braced ?? bare]).includes(selectorPath)) return true;
+  }
+  return false;
+}
+
 function runReleaseTests(cwd) {
   const { jobs } = parse(readFileSync(workflow, "utf8"));
-  const step = jobs["release-pack-validation"].steps.find(({ run }) => run?.includes(selectorPath));
+  const steps = jobs["release-pack-validation"].steps;
+  const step = steps.find(({ id }) => id === "pack-core-range-tests") ?? steps.find(runsSelector);
   expect(step, "Release must run the pack test selector").toBeDefined();
 
   // Load the checkout's real selector, including its dependencies, with the fixture repository as its cwd.
@@ -54,6 +64,7 @@ function runReleaseTests(cwd) {
       PATH: [dirname(process.execPath), process.env.PATH].join(delimiter),
       npm_config_cache: join(cwd, ".npm"),
       npm_config_offline: "true",
+      ...step.env,
     },
   });
 }

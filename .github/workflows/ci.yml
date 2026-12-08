@@ -1386,6 +1386,7 @@ jobs:
           mode: upload
 
       - name: Pack core-range tests
+        id: pack-core-range-tests
         shell: bash
         run: |
           selected=$(node scripts/check/ci/release-pack-tests.mjs)
