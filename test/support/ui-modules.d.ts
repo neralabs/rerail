@@ -66,6 +66,8 @@ declare module "*/ui/sessions-model.js" {
   export interface SessionRow { sessionId: string; startedAt: number; endedAt: number | null; lastEventAt?: number | null; violationCount?: number; steers?: number; steeredViolations?: number; deliveredViolations?: number; declinedViolations?: number; declinedDeliveredViolations?: number; sharedViolations?: number }
   export function lastEventAt(s: SessionRow): number;
   export function openState(s: SessionRow, now?: number): "live" | "stale" | null;
+  export function sessionEnd(s: SessionRow): number;
+  export function rowWhen(s: SessionRow, now?: number): { started: string; ended: string };
   export function violationCounts(s: SessionRow): { logged: number; steered: number; declined: number };
 }
 
@@ -251,6 +253,10 @@ declare module "*/ui/api.js" {
 }
 
 declare module "*/ui/format.js" {
+  /** "9:02 AM": a list row's end on its start's day. */
+  export function shortClock(t: number): string;
+  /** "Dec 3, 9:02 AM", with the year only when it is not this year's. */
+  export function shortStamp(t: number): string;
   /** A failure toast: what did not happen, then the error as a sentence, or a `NotOnDisk` error's words alone. */
   export function failed(what: string, error: unknown): string;
   /** Who a violation is credited to: its session, which its button opens; no session (`session` null) for an unattributed violation, a shared violation or the repository; a shared violation's agents in `claimants`. */

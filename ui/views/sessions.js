@@ -8,7 +8,7 @@ import { h, setAttr, setText, setClass, chevron, searchIcon, syncChildren } from
 import { fmt, plural, ago, clock, stamp, daysAgo, shortSessionId, startOfDay, truncate, SHARED_COUNT_TITLE } from "../format.js";
 import { data, ui, repoName, titleOf as ruleTitle, packRuleOf } from "../state.js";
 import { ensureTitle, loadSession, loadSessionFindings, loadMoreSessions, loadEarlier } from "../poll.js";
-import { sessionTurns, sessionCorrections, sessionViolationTotal, sessionDeclinedTotal, loadedFrom, placeCorrections, resumeCommand, openState, lastEventAt, violationCounts, dayKey, groupByDay } from "../sessions-model.js";
+import { sessionTurns, sessionCorrections, sessionViolationTotal, sessionDeclinedTotal, loadedFrom, placeCorrections, resumeCommand, openState, lastEventAt, violationCounts, dayKey, groupByDay, rowWhen, sessionEnd } from "../sessions-model.js";
 import { copyText, invalidate, loadMore, renderNow, toast } from "../shell.js";
 import { renderTimeline, jumpTo, placeTicks } from "../render/timeline.js";
 
@@ -149,7 +149,8 @@ function createListItem(item) {
   }
   const s = item.s;
   return h("button.srow", { "data-act": "ssel", "data-i": s.sessionId, "aria-current": "false" },
-    h("span.l", null, h("span.t"), h("span.m", null, h("span.state"), h("span.vc", null, h("span.st"), h("span.dc"), h("span.sh", { title: SHARED_COUNT_TITLE })))),
+    h("span.l", null, h("span.t"), h("span.when", null, h("span.wi", null, h("span.started"), h("span.end", null, h("span.state")))),
+      h("span.m", null, h("span.vc", null, h("span.st"), h("span.dc"), h("span.sh", { title: SHARED_COUNT_TITLE })))),
     h("span.c.num", null, h("b")));
 }
 
@@ -170,10 +171,14 @@ function updateListItem(node, item) {
   const t = node.querySelector(".t");
   setText(t, title); setAttr(t, "title", title);
   const st = openState(s), state = node.querySelector(".state");
-  setAttr(state, "class", `state ${st ?? ""}`);
-  setText(state, rowState(st, s));
-  setAttr(state, "title", "Last event");
-  // The meta line reads "<state>  N steers · N declined"; the count column is the violations alone. Steers are events
+  // "Started Dec 3, 2:02 PM · Ended 2:47 PM", "· ● In progress" or "· No end recorded"; the hover adds the year and
+  // the last event of a session still open.
+  const when = rowWhen(s);
+  setText(node.querySelector(".started"), when.started);
+  setAttr(state, "class", `state ${st ?? "ended"}`);
+  setText(state, when.ended);
+  setAttr(node.querySelector(".when"), "title", `Started ${stamp(s.startedAt)} · ${st === null ? `Ended ${stamp(sessionEnd(s))}` : `last event ${stamp(lastEventAt(s))}`}`);
+  // The meta line reads "N steers · N declined"; the count column is the violations alone. Steers are events
   // (decision 0793), so one violation steered at three edits is three; an older daemon's row says how many it steered.
   const c = node.querySelector(".c"), { logged, steered, declined } = violationCounts(s);
   setClass(c, "zero", logged === 0);
@@ -182,6 +187,7 @@ function updateListItem(node, item) {
   setText(node.querySelector(".m .dc"), declined === 0 ? "" : `${fmt(declined)} declined`);
   const shared = s.sharedViolations ?? 0;
   setText(node.querySelector(".m .sh"), shared === 0 ? "" : `${fmt(shared)} shared`);
+  setAttr(node.querySelector(".m"), "hidden", node.querySelector(".m").textContent === "");
   const ofDeclined = declined === 0 ? "" : `, ${fmt(declined)} of them declined by the coding agent`;
   const ofShared = shared === 0 ? "" : `, ${fmt(shared)} shared with another session`;
   const bySteers = s.steers === undefined ? "" : ` by ${fmt(s.steers)} ${plural(s.steers, "steer")}`;
@@ -192,12 +198,6 @@ function updateListItem(node, item) {
 function steersLabel(s, logged, steered) {
   if (s.steers !== undefined) return s.steers === 0 ? "" : `${fmt(s.steers)} ${plural(s.steers, "steer")}`;
   return logged === 0 ? "" : `${fmt(steered)} steered`;
-}
-
-function rowState(st, s) {
-  if (st === "live") return `in progress · ${ago(lastEventAt(s))}`;
-  if (st === "stale") return `no end recorded · ${ago(lastEventAt(s))}`;
-  return ago(lastEventAt(s));
 }
 
 /**

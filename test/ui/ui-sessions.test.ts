@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { violationOutcome } from "../../ui/derive.js";
 import { cardOutcome, coverageGaps, outcomeBadge, placesHeading } from "../../ui/render/timeline.js";
-import { discoveryGapPlaces, groupByDay, lastEventAt, openState, sessionCorrections, sessionDeclinedTotal, STALE_MIN, violationCounts, type SessionRow } from "../../ui/sessions-model.js";
+import { shortClock, shortStamp } from "../../ui/format.js";
+import { discoveryGapPlaces, groupByDay, lastEventAt, openState, rowWhen, sessionCorrections, sessionDeclinedTotal, STALE_MIN, violationCounts, type SessionRow } from "../../ui/sessions-model.js";
 import { data, pagedList } from "../../ui/state.js";
 
 const MIN = 60_000;
@@ -87,6 +88,36 @@ describe("the list's day groups", () => {
     loadTranscript("s1", NOON - MIN);
     const groups = groupByDay([row({ sessionId: "s1", startedAt: NOON - 2 * DAY, lastEventAt: NOON - 2 * DAY })]);
     expect(groups.map(g => g.name)).toEqual(["Today"]);
+  });
+});
+
+describe("rowWhen: a list row's start and end", () => {
+  const NOON = new Date(2027, 0, 15, 12).getTime(), DAY = 24 * 60 * MIN;
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("gives the end as a time alone when it is on the start's day", () => {
+    vi.useFakeTimers({ now: NOON });
+    const s = row({ startedAt: NOON - 3 * DAY, endedAt: NOON - 3 * DAY + 41 * MIN });
+    expect(rowWhen(s, NOON)).toEqual({ started: `Started ${shortStamp(s.startedAt)}`, ended: `Ended ${shortClock(s.endedAt!)}` });
+  });
+
+  it("gives the end its own date when the session ran past midnight", () => {
+    vi.useFakeTimers({ now: NOON });
+    const s = row({ startedAt: NOON - 2 * DAY, endedAt: NOON - DAY - 3 * 60 * MIN });
+    expect(rowWhen(s, NOON).ended).toBe(`Ended ${shortStamp(s.endedAt!)}`);
+    expect(shortStamp(s.endedAt!)).not.toBe(shortClock(s.endedAt!));
+  });
+
+  it("names the year only for a session from another year", () => {
+    vi.useFakeTimers({ now: NOON });
+    expect(rowWhen(row({ startedAt: NOON - DAY, endedAt: NOON - DAY + MIN }), NOON).started).not.toContain("2027");
+    expect(rowWhen(row({ startedAt: NOON - 30 * DAY, endedAt: NOON - 30 * DAY + MIN }), NOON).started).toContain("2026");
+  });
+
+  it("reads In progress while open and live, and No end recorded once silent", () => {
+    vi.useFakeTimers({ now: NOON });
+    expect(rowWhen(row({ startedAt: NOON - 5 * DAY, lastEventAt: NOON - 2 * MIN }), NOON).ended).toBe("In progress");
+    expect(rowWhen(row({ startedAt: NOON - 5 * DAY, lastEventAt: NOON - 4 * DAY }), NOON).ended).toBe("No end recorded");
   });
 });
 

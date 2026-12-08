@@ -3,7 +3,7 @@
  * the design shows: turns of prompt + reply, each with its tool calls paired to results and
  * classified into a verb and a side-effect level. Pure functions over event records.
  */
-import { HOST_NAME, dayLabel, daysAgo, truncate } from "./format.js";
+import { HOST_NAME, dayLabel, daysAgo, shortClock, shortStamp, startOfDay, truncate } from "./format.js";
 import { data } from "./state.js";
 
 export const STALE_MIN = 30;
@@ -391,6 +391,20 @@ export function openState(s, now = Date.now()) {
   if (!isOpen(s)) return null;
   const idleMin = (now - lastEventAt(s)) / 60_000;
   return idleMin <= STALE_MIN ? "live" : "stale";
+}
+
+/** An ended session's end; a row from an older daemon may carry no endedAt, so its last event stands in. */
+export const sessionEnd = s => s.endedAt ?? lastEventAt(s);
+
+/**
+ * A list row's start and end, read together: "Started Dec 6, 10:02 AM" then "Ended 11:43 AM" (the time alone on its
+ * start's day), "Ended Dec 8, 9:15 AM", "In progress" or "No end recorded".
+ */
+export function rowWhen(s, now = Date.now()) {
+  const st = openState(s, now), end = sessionEnd(s);
+  const ended = st === "live" ? "In progress" : st === "stale" ? "No end recorded"
+    : `Ended ${startOfDay(end) === startOfDay(s.startedAt) ? shortClock(end) : shortStamp(end)}`;
+  return { started: `Started ${shortStamp(s.startedAt)}`, ended };
 }
 
 export const describeInput = input => truncate(JSON.stringify(input ?? null, null, 2) ?? "", 4000);
