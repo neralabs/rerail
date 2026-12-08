@@ -1806,6 +1806,11 @@ function placesText(added: AddedRule): string {
   return added.folders.map(folder => placeText(added.repositoryName, folder)).join(", ");
 }
 
+async function shownConversationNotes(shown: ShownRule, id: string, repo: string): Promise<string[]> {
+  return "draft" in shown && shown.draft.kind === "conversation"
+    ? conversationRuleNotes(id, await readDaemonExperiments(repo)) : [];
+}
+
 async function runShow(id: string, repo: string, stdout: CommandOutput, stderr: CommandOutput): Promise<number> {
   let shown: ShownRule;
   try {
@@ -1817,8 +1822,7 @@ async function runShow(id: string, repo: string, stdout: CommandOutput, stderr: 
   }
   // The draft alone on stdout, so it can be saved as a file; what the person should know goes to stderr.
   stdout.write("draft" in shown ? `${JSON.stringify(shown.draft, null, 2)}\n` : shown.source);
-  const conversation = "draft" in shown && shown.draft.kind === "conversation"
-    ? conversationRuleNotes(id, await readDaemonExperiments(repo)) : [];
+  const conversation = await shownConversationNotes(shown, id, repo);
   for (const note of [...conversation, ...shown.notes]) stderr.write(`● ${note}\n`);
   return 0;
 }

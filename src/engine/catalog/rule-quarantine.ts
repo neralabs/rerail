@@ -10,7 +10,13 @@ export function storedDocumentDigest(kind: RuleKind, rule: unknown): string {
   return ruleDocumentDigest({ kind, rule } as Parameters<typeof ruleDocumentDigest>[0]);
 }
 
-export type StoredCodeRuleRead = { ok: true; rule: CodeRule } | { ok: false; reason: string };
+type RefusedStoredCodeRule = { ok: false; reason: string };
+export type StoredCodeRuleRead = { ok: true; rule: CodeRule } | RefusedStoredCodeRule;
+
+function invalidCompileRead(error: unknown): RefusedStoredCodeRule | undefined {
+  return error instanceof CodeRuleCompileError && error.diagnostic.code === "invalid-rule"
+    ? { ok: false, reason: error.diagnostic.reason } : undefined;
+}
 
 /**
  * Validate a stored code-rule body as a write validates it: the current schema, then the engine compile. Other
@@ -28,7 +34,8 @@ export function readStoredCodeRule(stored: unknown): StoredCodeRuleRead {
     assertCodeRuleCompiles(parsed.data);
   } catch (error) {
     // The compile throws only CodeRuleCompileError or, without the engine, EngineUnavailableError.
-    if (error instanceof CodeRuleCompileError && error.code === "invalid-rule") return { ok: false, reason: error.reason };
+    const refused = invalidCompileRead(error);
+    if (refused !== undefined) return refused;
   }
   return { ok: true, rule: parsed.data };
 }
