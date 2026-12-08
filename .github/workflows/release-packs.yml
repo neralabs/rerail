@@ -7,7 +7,8 @@ name: Release packs
 # The "Release" pull request (each pack's version and CHANGELOG.md, from its changesets, beside core's bump) is
 # opened by release-pr.yml; merging it is the release. On a push to main this workflow releases:
 #   Every pack whose package.json version has no `<name>@<version>` git tag is validated (the whole pack
-#   validation of test/engine/catalog/packs.test.ts and packs-rerail/), packed, checked to hold only what
+#   validation of test/engine/catalog/packs.test.ts and packs-rerail/, with check 4's fixture scoring on a pool of
+#   worker processes), packed, checked to hold only what
 #   its `files` allows, and tagged. The release never waits on npm: the tag comes first, then the version's GitHub
 #   Release and its publish under `next` with trusted publishing, side by side. Nothing a push publishes reaches
 #   `latest` until a person approves it: the request-promotion job starts a run of this workflow that promotes exactly

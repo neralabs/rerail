@@ -13,8 +13,10 @@ import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { dimensionsRangeFailure, heldOffRangeFailure, languageRangeFailure, packedFileFailures, rerailRangeFailure, ruleKeyRangeFailure, statedCoreRangeFailure, textFailures, validatePack, type PackCheckName, type PackValidation } from "../../../conformance/pack-validation.js";
+import { dimensionsRangeFailure, heldOffRangeFailure, languageRangeFailure, packedFileFailures, rerailRangeFailure, ruleKeyRangeFailure, scorePortFixtures, statedCoreRangeFailure, textFailures, validatePack, type PackCheckName, type PackValidation } from "../../../conformance/pack-validation.js";
 import { gatedToolPacks, readGatesManifest } from "../../../conformance/languages/manifest.js";
+import { runPack } from "../../../conformance/languages/runner.js";
+import type { PlanOptions } from "../../../conformance/languages/shards.js";
 import { coreFloor, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, raisedCoreRange, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys } from "../../../scripts/release/core.mjs";
 import { compareDeterministicStrings } from "../../../src/engine/stable-json.js";
 import { fixturesPath } from "../../support/oracles.js";
@@ -272,6 +274,36 @@ describe("validatePack", () => {
     expect(failing(validation)).toEqual({});
     expect(validation.pass).toBe(true);
     expect(validation.rules).toEqual([]);
+  });
+
+  // The release's publish gate validates with `fixtures: false` and scores the fixtures apart with scorePortFixtures
+  // (scripts/release/packs-pack.ts).
+  describe("scorePortFixtures", () => {
+    const noDivergences = (directory: string): void => writeFileSync(join(directory, "divergences.json"), "[]\n");
+    const unexplained = 'assert-used (fixtures): 1 unexplained FP, first {"path":"asserts.py","line":5,"column":5}';
+
+    it("scores check 4's fixtures with check 4's options, every port supported yet, no samples", async () => {
+      const asked: PlanOptions[] = [];
+      const failures = await scorePortFixtures(join(FIXTURES, "valid"), (loaded, options) => {
+        asked.push(options);
+        return runPack(loaded, options);
+      });
+      expect(failures).toEqual([]);
+      expect(asked).toEqual([{ rules: ["assert-used"], fixtures: true, samples: false, date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u) }]);
+    });
+
+    it("reports the scoring failure check 4 reports, which validatePack without fixtures leaves out", async () => {
+      const directory = changed("valid", noDivergences);
+      expect(await scorePortFixtures(directory, runPack)).toEqual([unexplained]);
+      expect(failing(await validatePack(directory))).toEqual({ ports: [unexplained] });
+      expect(failing(await validatePack(directory, { fixtures: false }))).toEqual({});
+    });
+
+    it("scores nothing for a pack with no conformance.json", async () => {
+      const score = vi.fn(runPack);
+      expect(await scorePortFixtures(changed("valid", directory => rmSync(join(directory, "conformance.json"))), score)).toEqual([]);
+      expect(score).not.toHaveBeenCalled();
+    });
   });
 
   const cases: [string, (directory: string) => void, Partial<Record<PackCheckName, string[]>>][] = [

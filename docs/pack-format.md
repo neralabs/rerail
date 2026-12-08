@@ -807,7 +807,10 @@ conformance check (`npm run test:conformance`), not here.
 - **CI:** unit tests set `RERAIL_PACK_FIXTURES_IN_CONFORMANCE=1`, which passes `fixtures: false`, so check 4 skips the
   scoring. The conformance job scores the same fixtures with the same runner and fails on the same failures, so CI
   scores them once.
-- **Publish:** the pack publish gate scores them in check 4, as `npm test` does.
+- **Publish:** the pack publish gate (`scripts/release/packs-pack.ts`) runs the pack tests with `fixtures: false` too,
+  and scores the fixtures apart with check 4's options and failures (`scorePortFixtures`), on the conformance check's
+  pool of worker processes, one per core and per 5 GiB of memory. In the tests, check 4 scores one job at a time under
+  one test's 600-second limit, which Python's fixtures came to fill. `npm test` scores them in check 4.
 
 </details>
 
@@ -1081,7 +1084,8 @@ Core's `v*` release (`release.yml`) is separate.
 The publish gate is:
 
 - the pack's whole validation (`test/engine/catalog/packs.test.ts`, or `packs-rerail/` for a pack with rules
-  written in `.rerail`; every check and rule), so a check added to the contract gates publishing with no workflow change;
+  written in `.rerail`; every check and rule, check 4's fixture scoring on a pool of worker processes), so a check added
+  to the contract gates publishing with no workflow change;
 - `npm pack`, and a check that the tarball holds only `package.json` and what `files` publishes, never validation
   material whatever `files` says (`packedFileFailures` in `conformance/pack-validation.ts`);
 - the tarball loaded by every published core its core range admits, with the loader `rerail packs update` runs
