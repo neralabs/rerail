@@ -405,7 +405,7 @@ test("multi-repo: switching repository while the published packs are read asks a
     await route.fulfill({ json: { repositoryKey: repository, checkoutPath: "/unused", readAt: 1, packs: [django] } }).catch(() => undefined);
   });
   await page.goto(await rerail.dashboard("multi-repo", { hash: "packs" }));
-  await expect(page.locator("#content .pubnote")).toHaveText("Reading the other rule packs published on npm…");
+  await expect(page.locator("#content").getByText("Reading the other rule packs published on npm…", { exact: true })).toBeVisible();
 
   const pill = page.locator("#repopick .repopill");
   await expect(pill).toHaveText(manifest.primary.displayName);

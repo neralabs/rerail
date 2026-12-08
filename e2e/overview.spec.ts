@@ -684,6 +684,13 @@ test("stopped: the banner starts Rerail, and it stays started", async ({ page, r
   await page.reload();
   await expect(content(page).locator(".rollup")).toBeVisible();
   await expect(content(page).locator(".welcome.warn")).toHaveCount(0);
+
+  // Restore the stopped repository for other tests in this worker.
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const repoSwitch = content(page).getByRole("switch", { name: /^Rerail in /u });
+  await expect(repoSwitch).toBeChecked();
+  await repoSwitch.click();
+  await expect(repoSwitch).not.toBeChecked();
 });
 
 test("not-set-up: its one button opens Add rule packs, where adding the suggested packs sets the repo up", async ({ page, rerail }) => {
