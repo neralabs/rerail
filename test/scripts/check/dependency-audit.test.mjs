@@ -141,6 +141,24 @@ describe("the dependency audit CLI", () => {
     });
   });
 
+  it("checks a build tool under fixtures but skips an inert upstream lockfile", () => {
+    auditCheckout(({ reported, write, commit, audit }) => {
+      const tool = "fixtures/tools/generator";
+      const lockfile = `${tool}/Cargo.lock`;
+      const inert = "native/vendor/ast-grep-core-0.51.0/Cargo.lock";
+      write(`${tool}/Cargo.toml`, '[package]\nname = "generator"\nversion = "0.1.0"\n[workspace]\n');
+      write(`${tool}/src/main.rs`, "fn main() {}\n");
+      reported(lockfile);
+      reported(inert);
+      commit();
+
+      const result = audit();
+      expect(result.status, result.stderr || result.stdout).toBe(1);
+      expect(annotations(result.stdout)).toContain(lockfile);
+      expect(annotations(result.stdout)).not.toContain(inert);
+    });
+  });
+
   it("warns without failing an unrelated pull request when the tool lockfile has the same report at base", () => {
     auditCheckout(({ reported, write, commit, audit }) => {
       reported("tools/local/Cargo.lock");
