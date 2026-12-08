@@ -9,6 +9,7 @@ import {
   daemonAccessHeaders,
   daemonFetch,
   sessionDaemonAutostartOff,
+  sessionLaunchEnvironment,
   startDaemonForPackage,
   type RunningDaemon,
 } from "../runtime/daemon-control.js";
@@ -224,13 +225,14 @@ async function activateReplacement<Context>(
 
 /**
  * The daemon a session attaches to: this package's, started where none runs on any free port, and in place of another
- * package's, on the port that one had when it can be had ({@link startDaemonForPackage}). Under `RERAIL_AUTOSTART=0` it
- * is only looked up, as a hook's session start looks it up, and none started or replaced: the attach then fails with
- * the error the extension answers with the hooks' line (`autostartOffLine`).
+ * package's, on the port that one had when it can be had ({@link startDaemonForPackage}), as a launch of the session's
+ * ({@link sessionLaunchEnvironment}). Under `RERAIL_AUTOSTART=0` it is only looked up, as a hook's session start looks
+ * it up, and none started or replaced: the attach then fails with the error the extension answers with the hooks' line
+ * (`autostartOffLine`).
  */
 async function attachedDaemon(cwd: string): Promise<RunningDaemon> {
   if (autostartOff()) return await sessionDaemonAutostartOff();
-  return (await startDaemonForPackage({ home: defaultRerailHome(), packageRoot: PACKAGE_ROOT }, { dev: false, port: 0, cwd })).daemon;
+  return (await startDaemonForPackage({ home: defaultRerailHome(), packageRoot: PACKAGE_ROOT }, { dev: false, port: 0, cwd, env: sessionLaunchEnvironment() })).daemon;
 }
 
 type StreamedOrExplicitOperation = "initialize" | "ingest" | "cosine" | "semantic" | "poll" | "yield" | "close";

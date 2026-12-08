@@ -218,14 +218,19 @@ describe("release.yml", () => {
     expect(guard).toBeLessThan(runs(steps, "npm dist-tag add"));
   });
 
-  it("builds every engine fresh: package.yml reuses ci.yml's engines only when its caller asks, and release.yml never does", () => {
+  it("builds every engine fresh: package.yml reuses and uploads engines only when its caller asks, and release.yml never does", () => {
     const pkg = workflow("package.yml");
     const input = pkg.on.workflow_call.inputs["reuse-engines"];
     expect(input).toMatchObject({ type: "boolean", default: false });
-    // The steps that download an engine are what reuse it: each one runs only when the caller asked.
-    const lookups = Object.values(pkg.jobs).flatMap((job) => job.steps ?? []).filter((step) => step.uses === "./.github/actions/engine-artifact");
-    expect(lookups.length).toBeGreaterThan(0);
-    for (const step of lookups) expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines && /u);
+    // The steps that download an engine and upload one built on a miss are what reuse it: each one runs only when the
+    // caller asked.
+    const steps = Object.values(pkg.jobs).flatMap((job) => job.steps ?? []).filter((step) => step.uses === "./.github/actions/engine-artifact");
+    expect(steps.map((step) => step.with.mode).sort()).toEqual(["find", "upload"]);
+    // Exactly the input, or the input and more: `||` would run the step for a caller that did not ask.
+    for (const step of steps) {
+      expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines(\s*&&\s|$)/u);
+      expect(String(step.if ?? ""), step.name ?? step.id).not.toContain("||");
+    }
     const calls = Object.entries(jobs).filter(([, job]) => job.uses === "./.github/workflows/package.yml");
     expect(calls.length).toBeGreaterThan(0);
     // Only an absent input or a literal false: an expression could turn true on some run.

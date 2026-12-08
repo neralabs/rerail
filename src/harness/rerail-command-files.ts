@@ -206,10 +206,10 @@ const COMMAND_BODIES: Record<RerailCommandName, BodyBuilder> = {
     allowed: [`${cli} show-me --json`, `${cli} show-me --cleanup`],
   }),
   // `--output` writes any path and `rules add` changes a rule, so both are left out; reading and editing the bundle, and
-  // filing an issue, go through the agent's own permissions.
+  // filing or commenting on an issue, go through the agent's own permissions.
   "rerail-bug-report": (agent, { cli, packageRoot, shell }) => ({
     text: bugReportInstructions({ cli, packageRoot, request: typedWords(agent, "rerail-bug-report"), shell }),
-    allowed: [`${cli} support-bundle --json`, `${cli} support-bundle --json --session *`, `${cli} update check`, `${cli} rules test *`],
+    allowed: [`${cli} support-bundle --json`, `${cli} support-bundle --json --session *`, `${cli} update check`, `${cli} version`, `${cli} rules test *`],
   }),
 };
 

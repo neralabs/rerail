@@ -1,1 +1,0 @@
-`rerail stop`, `/rerail-stop` and `$rerail-stop` in a Git repository where Rerail was never started now record it as stopped and say Rerail stays off there, so coding agents stop noting that Rerail is off in it. `rerail start` still starts it. Outside Git and in your home folder there is still nothing to stop.

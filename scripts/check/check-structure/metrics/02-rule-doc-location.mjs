@@ -28,7 +28,6 @@ const RULE_SET_DIRS = ["rules", "candidates", "probes", "policies"];
 /** Exemption `kept-records`: a directory (ending in `/`) or file, and why its rule documents stay where they are. */
 const KEPT_RECORDS = new Map([
   ["docs/rule-syntax/packs/python-main/source/", "main's 537 Python rules as the workbench translated them: the source of each `.rerail` rule beside it, never loaded as a rule set"],
-  ["docs/rule-syntax/nested-routers.json", "the source rule of the workbench's nested-routers drafts beside it (nested-routers.b1.rerail, .b2.rerail)"],
 ]);
 
 function isKeptRecord(path) {

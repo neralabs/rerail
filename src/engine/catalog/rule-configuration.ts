@@ -28,6 +28,7 @@ import { readLibraryRow, storedLibraryRows, type StoredLibraryRow } from "./rule
 import { outsideSecretPaths, runningLibraryRule } from "./agent-rule-scope.js";
 import { stderrRowLog, storedObject, type StoredRowLog } from "./rule-quarantine.js";
 import type { CodeRuleDslValue } from "../code-rule/code-rule.js";
+import { BEING_READ_CODE } from "../code-rule/code-rule-compile.js";
 import type { RuleMode } from "./rule-mode.js";
 import type { RulePackRule } from "./rule-packs.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
@@ -213,12 +214,18 @@ interface ConfigurationRows {
   readonly library: readonly LibraryEntry[];
 }
 
-/** A library rule row as the configuration reads it: what the signature hashes, and the rule, none where it is quarantined. */
-type LibraryEntry = Pick<LibraryRow, "ruleId" | "revision" | "payloadHash" | "changedByAgent"> & { readonly rule: LibraryRule | undefined };
+/**
+ * A library rule row as the configuration reads it: what the signature hashes, and the rule, none where it is
+ * quarantined; `beingRead` where it is only while the daemon reads its `.rerail` file.
+ */
+type LibraryEntry = Pick<LibraryRow, "ruleId" | "revision" | "payloadHash" | "changedByAgent"> & { readonly rule: LibraryRule | undefined; readonly beingRead: boolean };
 
 function libraryEntry(row: StoredLibraryRow, named: StoredRowLog): LibraryEntry {
   const read = readLibraryRow(row, named.file, named);
-  return { ruleId: row.ruleId, revision: row.revision, payloadHash: row.payloadHash, changedByAgent: row.changedByAgent, rule: read.ok ? read.rule : undefined };
+  return {
+    ruleId: row.ruleId, revision: row.revision, payloadHash: row.payloadHash, changedByAgent: row.changedByAgent,
+    rule: read.ok ? read.rule : undefined, beingRead: !read.ok && read.quarantined.code === BEING_READ_CODE,
+  };
 }
 
 /**
@@ -498,7 +505,10 @@ class ConfigurationResolver {
           .filter(rule => this.#libraryIds.has(rule.id))
           .map(rule => ({ sourceKind: "rerail_rule", sourceId: rule.id, folder: row.folder, reason: "conflicts-with-library" }));
       }
-      if (row.sourceKind === "library_rule") return this.#library.has(row.sourceId) ? [] : [{ ...reference, reason: "missing" }];
+      if (row.sourceKind === "library_rule") {
+        if (this.#library.has(row.sourceId)) return [];
+        return [{ ...reference, reason: rows.library.some(entry => entry.ruleId === row.sourceId && entry.beingRead) ? "being-read" : "missing" }];
+      }
       if (this.#libraryIds.has(row.sourceId)) return [{ ...reference, reason: "conflicts-with-library" }];
       return ruleCatalog.documents.has(row.sourceId) ? [] : [{ ...reference, reason: "missing" }];
     });

@@ -11,6 +11,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { PACKAGE_ROOT } from "../engine/package-root.js";
 import { spawn } from "../engine/child-process.js";
+import { nodeForChildren } from "../engine/node/node-path.js";
 import { replaceFile } from "../engine/file-replace.js";
 import { prepareDaemonGit } from "../engine/git.js";
 import { stopAskingSubmodules } from "../engine/catalog/checkouts/declared-submodules.js";
@@ -27,7 +28,7 @@ import { startRemoteSink, type RemoteSinkLoop } from "../runtime/remote-outbox.j
 import { chooseEngineSocketPath, engineWorktreeWalks, startEngineService, type EngineService } from "../runtime/engine-service.js";
 import { engineIdentity, enginePipeName, fallbackPipe } from "../runtime/daemon/engine-pipe.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
-import type { UntakenPass } from "../engine/storage/untaken-events.js";
+import type { UntakenPass } from "../engine/storage/hook-records/untaken-events.js";
 import { createMergeAssistService, type MergeAssistRuntime } from "../runtime/merge-assist/service.js";
 import { NativeSessionServer } from "./native-session-server.js";
 import { startCheckoutPruning, type CheckoutPruning } from "./checkout-pruning.js";
@@ -159,7 +160,10 @@ export interface RerailDaemonOptions {
   openPage?: (link: string, orcaTabId: string | undefined) => Promise<LinkOpening>;
   /** Directory holding the page. Omit to serve `/api` and `/healthz` alone. */
   uiRoot?: string;
-  /** `uiRoot` is the committed `ui/` source rather than the packaged copy; reported as `ui: "dev"`. */
+  /**
+   * `uiRoot` is the committed `ui/` source rather than the packaged copy; reported as `ui: "dev"`. A checkout's daemon
+   * started so also serves `DEV_CLOSE_UNUSED_RUNTIMES_PATH`; a managed install's never does.
+   */
   dev?: boolean;
   /** Written once the server is listening and removed on close, while it still holds what this daemon wrote. */
   stateFile?: string;
@@ -526,11 +530,20 @@ function addressedBody(body: unknown): body is { workspaceRoot: string } {
   return body !== null && typeof body === "object" && !Array.isArray(body) && "workspaceRoot" in body && typeof body.workspaceRoot === "string";
 }
 
+/**
+ * A dev daemon's (`--dev`, from a checkout) request that closes every checkout runtime no session uses now
+ * (`EngineService.closeUnusedRuntimes`), as the heap watch does before a restart, and answers how many runtimes are
+ * still open: a benchmark (benchmark/perf/worktrees.ts) then reads the memory closed sessions' runtimes held without
+ * waiting out their keep (`kept-runtimes.ts`). It carries the capability every request does; no daemon of a managed
+ * install, nor one started without `--dev`, serves it.
+ */
+export const DEV_CLOSE_UNUSED_RUNTIMES_PATH = "/dev/close-unused-runtimes";
+
 /** What the HTTP app serves. `health` asks the daemon the app ends up behind; `browsers`, a loopback daemon's alone. */
-function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, browsers, nativeToken, sessions, workspaceRoot, uiRoot, health }: {
+function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, browsers, nativeToken, sessions, workspaceRoot, uiRoot, health, closeUnusedRuntimes }: {
   stores: DatabaseApiStores; options: RerailDaemonOptions; publicHosts: ReturnType<typeof publicHostSet>; accessToken: string;
   accessCodes: DashboardAccessCodes; browsers: RememberedBrowsers | undefined; nativeToken: string; sessions: NativeSessionServer;
-  workspaceRoot: string; uiRoot: string | undefined; health: () => ReturnType<RerailDaemon["health"]>;
+  workspaceRoot: string; uiRoot: string | undefined; health: () => ReturnType<RerailDaemon["health"]>; closeUnusedRuntimes: () => Promise<number>;
 }): Hono {
   const mcp = createRerailMcpHandler(stores, operations, { version: options.version, publicHosts });
   const app = new Hono();
@@ -572,6 +585,12 @@ function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, bro
       // After the answer is on its way: closing the server ends this connection too.
       setImmediate(requestShutdown);
       return context.json({ stopping: true }, 202);
+    });
+  }
+  if (options.dev === true && !isMainRerailBuild()) {
+    app.post(DEV_CLOSE_UNUSED_RUNTIMES_PATH, async (context) => {
+      if (context.req.header("origin") !== undefined) return context.json({ error: "dev-origin-forbidden" }, 403);
+      return context.json({ openRuntimes: await closeUnusedRuntimes() });
     });
   }
 
@@ -856,7 +875,13 @@ export class RerailDaemon {
       const sessions = new NativeSessionServer({ workspaceRoot, modelPath, databasePath, worktreeWalks, ...sharedMergeAssist });
       started.nativeServer = sessions;
       const accessCodes = new DashboardAccessCodes();
-      const app = daemonApp({ stores, options, publicHosts, accessToken, accessCodes, browsers, nativeToken, sessions, workspaceRoot, uiRoot, health: () => daemon!.health() });
+      const app = daemonApp({
+        stores, options, publicHosts, accessToken, accessCodes, browsers, nativeToken, sessions, workspaceRoot, uiRoot, health: () => daemon!.health(),
+        closeUnusedRuntimes: async () => {
+          await engineService.closeUnusedRuntimes();
+          return engineService.openRuntimes();
+        },
+      });
       const server = createDaemonServer(options, app);
       started.server = server;
       const remembered = options.portFile === undefined ? undefined : await readRememberedPort(options.portFile);
@@ -1544,10 +1569,12 @@ const CHILD_OPEN = `const fs = require('node:fs'); fs.writeSync(${CHILD_PIPE_FD}
  * acknowledged, and the daemon's own open does not wait.
  */
 async function openedInChild(files: readonly string[]): Promise<ChildOpen> {
+  const found = nodeForChildren();
+  if ("missing" in found) return unstarted(`could not start: ${found.missing}`);
   let child: ReturnType<typeof spawn>;
   try {
     // Its stdin, stdout and stderr go nowhere; the pipe at index `CHILD_PIPE_FD` is what it says.
-    child = spawn(process.execPath, ["-e", CHILD_OPEN, ...files], { stdio: ["ignore", "ignore", "ignore", "pipe"] });
+    child = spawn(found.node, ["-e", CHILD_OPEN, ...files], { stdio: ["ignore", "ignore", "ignore", "pipe"] });
   } catch (error) {
     return unstarted(`could not start: ${errorText(error)}`);
   }
@@ -1863,7 +1890,7 @@ function reportStart(daemon: RerailDaemon, leftovers: LeftoverChildFolders): voi
 /**
  * Says in daemon.log which rule packs the daemon runs, and which it left out. Their rule files are read off the
  * daemon's thread (`withRuleFilesRead`), so it says so once those it has not read before are read, and the daemon
- * answers meanwhile.
+ * answers meanwhile. A pack whose files are still being read then is said to be so, not left out: it loads once read.
  */
 async function reportRulePacks(): Promise<void> {
   const catalog = await withRuleFilesRead(() => loadRuleCatalog());
@@ -1871,7 +1898,8 @@ async function reportRulePacks(): Promise<void> {
   process.stdout.write(`rule packs: ${packs.length === 0 ? "none installed" : packs.join(", ")}\n`);
   // A pack left out is otherwise only visible to someone who asks (`rerail packs list`, `GET /api/rule-packs`).
   for (const skipped of catalog.skipped) {
-    process.stdout.write(`rule pack left out: ${skipped.packageName ?? skipped.path}${skipped.version === null ? "" : `@${skipped.version}`}: ${skipped.reason}\n`);
+    const pack = `${skipped.packageName ?? skipped.path}${skipped.version === null ? "" : `@${skipped.version}`}`;
+    process.stdout.write(skipped.beingRead === true ? `rule pack still being read: ${pack}; it loads once that read is done\n` : `rule pack left out: ${pack}: ${skipped.reason}\n`);
   }
 }
 

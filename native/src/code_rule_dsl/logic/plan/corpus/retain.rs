@@ -486,11 +486,24 @@ pub(in crate::code_rule_dsl) fn after(
         }
         rels.insert(rel, k);
     }
+    // Kept apart from the run's blocks (decision 0786): a relation kept in them would keep the whole of each, every
+    // relation this run made there with it, so a session held each program's blocks from its first run on. A
+    // relation's statistics follow it to its new address.
+    let address = |rel: &Arc<InRel>| Arc::as_ptr(rel) as *const u8 as usize;
+    let mut moved: HashMap<usize, usize> = HashMap::new();
+    for k in rels.values_mut() {
+        let apart = k.rel.kept_apart();
+        if !Arc::ptr_eq(&apart, &k.rel) {
+            moved.insert(address(&k.rel), address(&apart));
+            k.rel = apart;
+        }
+    }
+    let at = |was: usize| moved.get(&was).copied().unwrap_or(was);
     let input_srcs = sources.iter().filter(|(_, s)| !s.columns().is_empty()).map(|(rel, s)| (rel.clone(), Arc::clone(s))).collect();
     // Statistics of the relations still kept, as they are.
-    let alive: std::collections::HashSet<usize> = rels.values().chain(past.values()).map(|k| Arc::as_ptr(&k.rel) as *const u8 as usize).collect();
-    let measured = measured.into_iter().filter(|((_, at), _)| alive.contains(at)).collect();
-    let patched = patched.into_iter().filter(|(_, p)| alive.contains(&p.at)).collect();
+    let alive: std::collections::HashSet<usize> = rels.values().chain(past.values()).map(|k| address(&k.rel)).collect();
+    let measured = measured.into_iter().map(|((name, was), m)| ((name, at(was)), m)).filter(|((_, now), _)| alive.contains(now)).collect();
+    let patched = patched.into_iter().map(|(name, p)| (name, Patched { at: at(p.at), ..p })).filter(|(_, p)| alive.contains(&p.at)).collect();
     Retained { key, inputs, rels, input_srcs, measured, input_stats, input_docs, docs, patched, frames: None, past, ..Default::default() }
 }
 

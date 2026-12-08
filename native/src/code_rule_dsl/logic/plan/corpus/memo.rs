@@ -226,7 +226,8 @@ pub enum SettingsScope {
 /// path, a variable its head drops) is of every file's rows of the settings that key stands for, and a memoised
 /// relation still keyed by one reads every file's of all.
 pub fn settings_scopes(local: &crate::code_rule_dsl::logic::plan::body::Placed, rels: &BTreeSet<String>) -> BTreeMap<String, SettingsScope> {
-    let scopes = Scopes { v: &local.v, fields: crate::code_rule_dsl::logic::plan::fields::Fields::of(local) };
+    let mut scopes = Scopes { v: &local.v, fields: crate::code_rule_dsl::logic::plan::fields::Fields::of(local), owned: HashMap::new() };
+    scopes.owned = scopes.owned();
     let named = scopes.named();
     let reach = scopes.reach(&named);
     rels.iter().filter_map(|rel| Some((rel.clone(), reach.get(rel.as_str())?.scope()))).collect()
@@ -256,16 +257,19 @@ impl Reach {
     }
 }
 
-/// A rule's own paths (its document's, `doc(d, p, _)`), and the folders or targets its own file's rows name.
+/// A rule's own paths (its document's, `doc(d, p, _)`, or carried in a column of a relation made from it), and the
+/// folders or targets its own file's rows name.
 struct Anchors {
     own: HashSet<crate::code_rule_dsl::logic::program_image::Slot>,
     folders: HashSet<crate::code_rule_dsl::logic::program_image::Slot>,
 }
 
-/// `settings_scopes`' program, and each relation's placement as its `.decl` gives it (decision 0710).
+/// `settings_scopes`' program, each relation's placement as its `.decl` gives it (decision 0710), and the columns each
+/// derived relation carries its own document's path in (`owned`).
 struct Scopes<'v> {
     v: &'v crate::code_rule_dsl::logic::program_image::Version,
     fields: Option<crate::code_rule_dsl::logic::plan::fields::Fields<'v>>,
+    owned: HashMap<String, BTreeSet<usize>>,
 }
 
 type RuleRef<'r> = crate::code_rule_dsl::logic::program_image::RuleRef<'r>;
@@ -296,13 +300,54 @@ impl Scopes<'_> {
         }
     }
 
-    /// Rule `rule`'s anchors: the folders or targets are read at its own path (`package_for(p, dir)`,
-    /// `tsx_names__target_at(p, s, t)`), or carried in a column of a derived relation made from them (`named`:
-    /// `target(d, s, t)` from `tsx_names__target_at` at its own path).
+    /// Rule `rule`'s paths that are its own document's: `doc(d, p, _)`'s, and those a relation carries in a column
+    /// filled from one (`owned`, with `owned`'s columns so far).
+    fn own_paths(&self, rule: &RuleRef<'_>, owned: &HashMap<String, BTreeSet<usize>>) -> HashSet<crate::code_rule_dsl::logic::program_image::Slot> {
+        let v = self.v;
+        let atoms = rule.body().filter_map(|l| l.atom()).filter(|a| !a.neg());
+        atoms
+            .flat_map(|a| {
+                let name = v.rel_name(a.rel());
+                let cols: Vec<usize> = if name == "doc" { vec![1] } else { owned.get(name).map(|c| c.iter().copied().collect()).unwrap_or_default() };
+                cols.into_iter().filter_map(move |c| a.args().nth(c)?.var())
+            })
+            .collect()
+    }
+
+    /// The columns each derived relation carries its own document's path in, to their fixed point as `named`'s
+    /// (decision 0786): a column every rule of it fills from its own path (`governed(d, f) :- doc(d, f, _), …`), so a
+    /// setting read by that column (`package_for(f, dir)` beside `governed(d, f)`) is its own file's row, not every
+    /// file's (a file added anywhere added a `package_for` row, and every file's entry missed).
+    fn owned(&self) -> HashMap<String, BTreeSet<usize>> {
+        let v = self.v;
+        let mut owned: HashMap<String, BTreeSet<usize>> = HashMap::new();
+        for rule in v.rules() {
+            owned.entry(v.rel_name(rule.head().rel()).to_owned()).or_insert_with(|| (0..rule.head().args().count()).collect());
+        }
+        loop {
+            let mut kept: HashMap<String, BTreeSet<usize>> = HashMap::new();
+            for rule in v.rules() {
+                let own = self.own_paths(&rule, &owned);
+                let cols: BTreeSet<usize> = rule.head().args().enumerate().filter(|(_, t)| t.var().is_some_and(|x| own.contains(&x))).map(|(j, _)| j).collect();
+                let head = v.rel_name(rule.head().rel()).to_owned();
+                let both = kept.get(&head).map_or(cols.clone(), |had| had.intersection(&cols).copied().collect());
+                kept.insert(head, both);
+            }
+            if kept == owned {
+                owned.retain(|_, cols| !cols.is_empty());
+                return owned;
+            }
+            owned = kept;
+        }
+    }
+
+    /// Rule `rule`'s anchors: its own paths (`own_paths`), and the folders or targets read at one of them
+    /// (`package_for(p, dir)`, `tsx_names__target_at(p, s, t)`) or carried in a column of a derived relation made from
+    /// them (`named`: `target(d, s, t)` from `tsx_names__target_at` at its own path).
     fn anchors(&self, rule: &RuleRef<'_>, named: &HashMap<String, BTreeSet<usize>>) -> Anchors {
         let v = self.v;
         let atoms: Vec<_> = rule.body().filter_map(|l| l.atom()).filter(|a| !a.neg()).collect();
-        let own: HashSet<_> = atoms.iter().filter(|a| v.rel_name(a.rel()) == "doc").filter_map(|a| a.args().nth(1).and_then(|t| t.var())).collect();
+        let own = self.own_paths(rule, &self.owned);
         let at_own_path = |a: &&crate::code_rule_dsl::logic::program_image::AtomRef<'_>| a.args().next().and_then(|t| t.var()).is_some_and(|p| own.contains(&p));
         let hopped = atoms.iter().filter(at_own_path).filter_map(|a| self.hop(v.rel_name(a.rel())).and_then(|c| a.args().nth(c)?.var()));
         let carried = atoms.iter().filter_map(|a| named.get(v.rel_name(a.rel())).map(|cols| (a, cols))).flat_map(|(a, cols)| cols.iter().filter_map(|&c| a.args().nth(c)?.var()));
@@ -1240,8 +1285,104 @@ pub(super) enum Memo<'a> {
     Held(&'a Held),
 }
 
-/// A session's memo: each entry under its content's digest, its path and the file-local program's digest.
-pub(super) type Held = std::sync::Mutex<std::collections::HashMap<([u8; 32], String, [u8; 32]), Entry>>;
+/// A session's memo (decision 0786): each entry under the file-local program's digest, its content's digest and its
+/// path, held while its program's entries fit the memo's byte budget (`held_budget`). Its entries are a cache, kept
+/// by program: a check reads every program's in turn, so where they do not all fit, those of the programs the check
+/// ran first stay and the others' are not held, rather than each program's taking the place of one the next check
+/// reads before it (a check would then find none). A program no check has run since this one began goes first.
+pub(super) struct Held {
+    budget: usize,
+    /// The checks begun in the session (`check_begins`): a program read in this one is in use.
+    checks: std::sync::atomic::AtomicU64,
+    programs: std::sync::Mutex<HashMap<[u8; 32], HeldProgram>>,
+}
+
+/// One program's held entries, by content and path; each file's contents held, oldest first; their bytes; and the
+/// check that last read or wrote them.
+#[derive(Default)]
+struct HeldProgram {
+    entries: HashMap<([u8; 32], String), (std::sync::Arc<Entry>, usize)>,
+    contents: HashMap<String, Vec<[u8; 32]>>,
+    bytes: usize,
+    used: u64,
+}
+
+impl Default for Held {
+    fn default() -> Held {
+        Held::with_budget(held_budget())
+    }
+}
+
+/// The bytes a session's memo holds at most: 512 MB of the default 1 GB budget, scaled with it (decision 0126). The four
+/// TypeScript-tree packs' entries (99 rules, 163 programs) over a 441-file folder held 136 MB of the heap.
+fn held_budget() -> usize {
+    rerail_accel::budget::share(512 << 20)
+}
+
+/// An entry's bytes as held, about: its rows and lines, and its keys and maps around them.
+fn held_bytes(path: &str, entry: &Entry) -> usize {
+    const AROUND: usize = 256;
+    const A_RELATION: usize = 96;
+    AROUND + path.len() + entry.bytes() + (entry.rows.len() + entry.outputs.len()) * A_RELATION
+}
+
+impl Held {
+    /// A memo holding at most `budget` bytes.
+    pub(super) fn with_budget(budget: usize) -> Held {
+        Held { budget, checks: Default::default(), programs: Default::default() }
+    }
+
+    /// A check of the session begins: what it reads of a program puts that program in use.
+    pub(super) fn check_begins(&self) {
+        self.checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn now(&self) -> u64 {
+        self.checks.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The entry of content `digest` at `path` under `program`, its program put in use.
+    pub(super) fn get(&self, digest: &[u8; 32], path: &str, program: &[u8; 32]) -> Option<std::sync::Arc<Entry>> {
+        let mut programs = self.programs.lock().expect("the session memo");
+        let held = programs.get_mut(program)?;
+        held.used = self.now();
+        held.entries.get(&(*digest, path.to_owned())).map(|(entry, _)| std::sync::Arc::clone(entry))
+    }
+
+    /// Holds `entry` (content `digest` at `path`, under `program`), its program put in use; of the file's earlier
+    /// contents under it, the newest `MEMO_CONTENTS` stay. Past the budget, the programs no check read since this one
+    /// began are let go, those used longest ago first; where that does not make room, the entry is not held.
+    pub(super) fn remember(&self, digest: [u8; 32], path: &str, program: &[u8; 32], entry: Entry) {
+        let now = self.now();
+        let bytes = held_bytes(path, &entry);
+        let mut programs = self.programs.lock().expect("the session memo");
+        let held = programs.entry(*program).or_default();
+        held.used = now;
+        if let Some((_, was)) = held.entries.remove(&(digest, path.to_owned())) {
+            held.bytes -= was;
+        }
+        let contents = held.contents.entry(path.to_owned()).or_default();
+        contents.retain(|d| *d != digest);
+        let gone: Vec<[u8; 32]> = contents.drain(..contents.len().saturating_sub(MEMO_CONTENTS - 1)).collect();
+        for d in gone {
+            if let Some((_, was)) = held.entries.remove(&(d, path.to_owned())) {
+                held.bytes -= was;
+            }
+        }
+        let mut total: usize = programs.values().map(|p| p.bytes).sum();
+        while total + bytes > self.budget {
+            let Some(oldest) = programs.iter().filter(|(_, p)| p.used < now).min_by_key(|(_, p)| p.used).map(|(k, _)| *k) else { break };
+            total -= programs.remove(&oldest).map_or(0, |p| p.bytes);
+        }
+        if total + bytes > self.budget {
+            return;
+        }
+        let held = programs.entry(*program).or_default();
+        held.contents.entry(path.to_owned()).or_default().push(digest);
+        held.entries.insert((digest, path.to_owned()), (std::sync::Arc::new(entry), bytes));
+        held.bytes += bytes;
+    }
+}
 
 /// A file's content as the memo knows it: its stored source; a content the store does not hold yet, by its digest
 /// (its source is written by the store's writer, behind the run, with its tape: decision 0104); or (held) its digest.
@@ -1275,14 +1416,6 @@ impl Content {
         }
     }
 }
-
-/// The most entries a session holds: past it, the memo starts again empty (its entries are a cache). An entry is one
-/// file under one program, and a pack's batch runs a program per group of its rules (decision 0168), so a session holds
-/// programs times files: the Python pack's 317 rules run as 109 programs, over a 155-file project about 17,000 entries.
-/// At 4,096 every run of that session cleared the memo before its last program and parsed every file again (decision
-/// 0727: an unchanged run took as long as the first). A session's memory is bounded where it lives: the product's
-/// resident session child is stopped at its memory budget.
-const HELD_ENTRIES: usize = 1 << 16;
 
 impl Memo<'_> {
     /// `text` as the memo knows it.
@@ -1353,16 +1486,13 @@ impl Memo<'_> {
                 }
                 Ok(out)
             }
-            Memo::Held(held) => {
-                let held = held.lock().expect("the session memo");
-                Ok(docs
-                    .iter()
-                    .map(|(c, p)| match c {
-                        Content::Held(digest) => held.get(&(*digest, (*p).to_owned(), program.id)).map(|e| Found::Held(std::sync::Arc::new(e.clone()))),
-                        Content::Stored(_) | Content::Unstored(_) => None,
-                    })
-                    .collect())
-            }
+            Memo::Held(held) => Ok(docs
+                .iter()
+                .map(|(c, p)| match c {
+                    Content::Held(digest) => held.get(digest, p, &program.id).map(Found::Held),
+                    Content::Stored(_) | Content::Unstored(_) => None,
+                })
+                .collect()),
         }
     }
 
@@ -1384,9 +1514,7 @@ impl Memo<'_> {
                     None => Ok(None),
                 },
             },
-            (Memo::Held(held), Content::Held(digest)) => {
-                Ok(held.lock().expect("the session memo").get(&(digest, path.to_owned(), program.id)).filter(|e| e.key == key).cloned())
-            }
+            (Memo::Held(held), Content::Held(digest)) => Ok(held.get(&digest, path, &program.id).filter(|e| e.key == key).map(|e| Entry::clone(&e))),
             _ => Ok(None),
         }
     }
@@ -1404,9 +1532,11 @@ impl Memo<'_> {
         let entries: Vec<(Content, String, i64, Entry)> = entries.into_iter().map(|(c, p, k, e, _, _)| (c, p, k, e)).collect();
         match self {
             Memo::Stored(store) => remember_all(store, program, entries),
-            Memo::Held(_) => {
-                for (content, path, key, entry) in &entries {
-                    self.remember(*content, path, *key, program, entry)?;
+            Memo::Held(held) => {
+                for (content, path, key, entry) in entries {
+                    if let Content::Held(digest) = content {
+                        held.remember(digest, &path, &program.id, Entry { key, ..entry });
+                    }
                 }
                 Ok(())
             }
@@ -1417,11 +1547,7 @@ impl Memo<'_> {
         match (self, content) {
             (Memo::Stored(store), c @ (Content::Stored(_) | Content::Unstored(_))) => remember_all(store, program, vec![(c, path.to_owned(), key, entry.clone())]),
             (Memo::Held(held), Content::Held(digest)) => {
-                let mut held = held.lock().expect("the session memo");
-                if held.len() >= HELD_ENTRIES {
-                    held.clear();
-                }
-                held.insert((digest, path.to_owned(), program.id), Entry { key, ..entry.clone() });
+                held.remember(digest, path, &program.id, Entry { key, ..entry.clone() });
                 Ok(())
             }
             _ => Ok(()),
@@ -1546,5 +1672,73 @@ pub mod tests {
         assert!(keys.iter().all(|&k| (1..1 << 30).contains(&k)));
         assert_eq!(document_of(keys[0] << 32 | 9), keys[0]);
         assert_eq!(document_of(keys[1]), keys[1]);
+    }
+
+    /// An entry of `values` values of one relation.
+    fn sized(values: usize) -> Entry {
+        let mut entry = Entry { key: 1, ..Entry::default() };
+        entry.rows.insert("r".into(), (1, vec![0; values]));
+        entry
+    }
+
+    /// A digest naming `n`.
+    fn digest(n: u32) -> [u8; 32] {
+        let mut d = [0; 32];
+        d[..4].copy_from_slice(&n.to_le_bytes());
+        d
+    }
+
+    /// A session's memo holds every entry its budget fits, however many (decision 0786). At 65,536 entries it was
+    /// emptied: a check of the four TypeScript-tree packs over a 1,600-file checkout (163 programs) emptied it twice,
+    /// and the check after an edit found no entry of the programs it ran first.
+    #[test]
+    fn a_session_memo_holds_what_its_budget_fits_however_many_entries() {
+        let held = Held::with_budget(1 << 30);
+        held.check_begins();
+        let programs: Vec<[u8; 32]> = (0..40u8).map(|p| [p; 32]).collect();
+        for program in &programs {
+            for file in 0..2_000 {
+                held.remember(digest(file), &format!("f{file}.ts"), program, sized(4));
+            }
+        }
+        held.check_begins();
+        assert!(programs.iter().all(|program| held.get(&digest(0), "f0.ts", program).is_some()), "the first file of every program held");
+    }
+
+    /// Past its budget, a session's memo keeps the programs its checks read first, rather than each new one in place of
+    /// one the next check reads before it; a program no check has read since the latest began makes room first.
+    #[test]
+    fn past_its_budget_a_memo_keeps_the_programs_its_checks_read_first() {
+        let held = Held::with_budget(3 * held_bytes("a.ts", &sized(1000)));
+        let (a, b, c) = ([1; 32], [2; 32], [3; 32]);
+        held.check_begins();
+        for program in [&a, &b] {
+            for file in ["a.ts", "b.ts"] {
+                held.remember([0; 32], file, program, sized(1000));
+            }
+        }
+        let has = |file: &str, program: &[u8; 32]| held.get(&[0; 32], file, program).is_some();
+        assert!(has("a.ts", &a) && has("b.ts", &a) && has("a.ts", &b), "what fits is held");
+        assert!(!has("b.ts", &b), "past the budget, with every program held read in this check, the new entry is not held");
+        held.check_begins();
+        assert!(has("a.ts", &a));
+        held.check_begins();
+        held.remember([0; 32], "a.ts", &c, sized(1000));
+        assert!(has("a.ts", &c), "a program no check read lately made room");
+        assert!(!has("a.ts", &b), "the one read longest ago went");
+        assert!(has("a.ts", &a) && has("b.ts", &a), "the one read since stayed");
+    }
+
+    /// A file's contents under a program are held to the newest `MEMO_CONTENTS`: each edit added an entry per program,
+    /// none let go before the memo was emptied whole.
+    #[test]
+    fn a_memo_holds_a_files_newest_contents() {
+        let held = Held::with_budget(1 << 30);
+        held.check_begins();
+        for content in 0..10 {
+            held.remember(digest(content), "a.ts", &[1; 32], sized(1));
+        }
+        let kept: Vec<u32> = (0..10).filter(|content| held.get(&digest(*content), "a.ts", &[1; 32]).is_some()).collect();
+        assert_eq!(kept, (10 - MEMO_CONTENTS as u32..10).collect::<Vec<_>>());
     }
 }
