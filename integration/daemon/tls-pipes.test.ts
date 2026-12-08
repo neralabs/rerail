@@ -110,10 +110,12 @@ function expectRefusal(failure: unknown, facts: readonly (string | RegExp)[]): v
 }
 
 const NO_WRITER = /\b(?:no\s+|without\s+(?:a\s+)?)writer\b/iu;
+/** The read budget a deadline refusal states, in seconds ("15s", "15 seconds"). */
+const READ_BUDGET = new RegExp(`\\b${START_TIMEOUT_MS / 1_000}\\s*s(?:ec(?:ond)?s?)?\\b`, "iu");
 const STALLED = [
   /\bwriter\b/iu,
   /\b(?:silent|stall\w*|unfinished|(?:not|never) (?:finish\w*|clos\w*|complet\w*))\b/iu,
-  new RegExp(`\\b${START_TIMEOUT_MS / 1_000}\\s*s(?:ec(?:ond)?s?)?\\b`, "iu"),
+  READ_BUDGET,
 ];
 
 /** A start of the home's daemon with the PEM files serves https: no earlier daemon holds the home. */
@@ -304,7 +306,7 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
       const failure = await failedStart(child);
       // The request stays held, so only the daemon's own deadline can end it: it names the file and exits unkilled.
       expect(failure).toMatchObject({ killed: false, stderr: expect.stringContaining(place.cert) });
-      expect(failure).toMatchObject({ stderr: expect.stringMatching(/\b(?:within\s+\d|timed?\s*out|deadline)\b/iu) });
+      expect(failure).toMatchObject({ stderr: expect.stringMatching(READ_BUDGET) });
       await expectHomeFree(place);
     } finally {
       await cleanup(place);
