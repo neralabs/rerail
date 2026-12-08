@@ -1,0 +1,1 @@
+For API and MCP callers, `rules_activity` reports `violations` in place of `distinctViolations`: a rule broken at one place in one checkout counts once, however many checks or sessions found it. It and `sessions_list` add `steers`; `sessions_list` adds `sharedViolations`. `violations_list` lists each violation once, with `checkout`, `findings` and its `steers`.

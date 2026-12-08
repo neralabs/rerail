@@ -13,7 +13,7 @@ import { operations } from "../../src/api/operations.js";
 import { DatabaseApiStores } from "../../src/api/stores.js";
 import {
   type AgentRef, type AuditAttribution, audits, checkouts, type CodeRuleViolation, type LogReason, openRerailDatabase, provenanceClaims, type RerailDatabase,
-  repositories, sessions, SqliteAuditStore,
+  repositories, sessions, SqliteAuditStore, steerFeedback,
 } from "../../src/engine/index.js";
 import { SqliteSessionStore } from "../../src/runtime/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -60,7 +60,7 @@ describe("attribution over the API", () => {
     await removeFolder(root);
   });
 
-  function seedAudit(audit: { at: number; path: string; attribution: AuditAttribution; claimants?: AgentRef[]; logReason?: LogReason }): string {
+  function seedAudit(audit: { at: number; finishedAt?: number; path: string; attribution: AuditAttribution; claimants?: AgentRef[]; logReason?: LogReason }): string {
     const auditId = auditStore.start({
       sessionId: WRITER.sessionId,
       workspaceRoot: root,
@@ -75,7 +75,8 @@ describe("attribution over the API", () => {
       ...(audit.logReason === undefined ? {} : { logReason: audit.logReason }),
     });
     auditStore.finish(auditId, { status: "completed", violations: [violation(audit.path)], failures: [] });
-    database.update(audits).set({ startedAt: audit.at }).where(eq(audits.auditId, auditId)).run();
+    database.update(audits).set({ startedAt: audit.at, ...(audit.finishedAt === undefined ? {} : { finishedAt: audit.finishedAt }) })
+      .where(eq(audits.auditId, auditId)).run();
     return auditId;
   }
 
@@ -122,7 +123,10 @@ describe("attribution over the API", () => {
       { auditId: ids.tie, sessionId: null, attribution: "tie", logReason: null, logged: false },
       { auditId: ids.writer, sessionId: WRITER.sessionId, attribution: "writer", logReason: null, logged: false },
     ]);
-    expect(all.violations[1]!.claimants).toEqual([{ sessionId: WRITER.sessionId }, { sessionId: OTHER.sessionId, agentId: "sub-1" }]);
+    // Each agent of the tie with its session's coding agent, which names it in the dashboard.
+    expect(all.violations[1]!.claimants).toEqual([
+      { sessionId: WRITER.sessionId, host: "codex" }, { sessionId: OTHER.sessionId, agentId: "sub-1", host: "claude-code" },
+    ]);
 
     const unattributed = await getJson<{ violations: Row[]; total: number }>("/api/violations?since=0&attribution=unattributed");
     expect([unattributed.total, unattributed.violations.map(row => row.auditId)]).toEqual([1, [ids.unattributed]]);
@@ -140,7 +144,121 @@ describe("attribution over the API", () => {
     const { rules } = await getJson<{ rules: Record<string, Record<string, unknown>> }>("/api/rules/activity?since=1000");
 
     // The rule is in no repository's rules here, so it lists as removed while it has violations in range.
-    expect(rules[RULE]).toMatchObject({ distinctViolations: 2, loggedViolations: 0, unattributedViolations: 1, audits: 2, removed: true });
+    expect(rules[RULE]).toMatchObject({ violations: 2, loggedViolations: 0, unattributedViolations: 1, audits: 2, removed: true });
+  });
+
+  it("counts a tie's violations in each session that claimed it, its steer where it reached each, and once in its rule's figures", async () => {
+    // The writer's own violation, a shared one with the other session's subagent, and a tie of the other session's two
+    // agents alone, which that session claims twice.
+    const own = seedAudit({ at: 2_000, finishedAt: 2_050, path: "src/a.ts", attribution: "writer" });
+    const shared = seedAudit({ at: 2_100, finishedAt: 2_150, path: "src/b.ts", attribution: "tie", claimants: [{ sessionId: WRITER.sessionId }, { sessionId: OTHER.sessionId, agentId: "sub-1" }] });
+    const subagents = seedAudit({ at: 2_200, finishedAt: 2_250, path: "src/c.ts", attribution: "tie", claimants: [{ sessionId: OTHER.sessionId }, { sessionId: OTHER.sessionId, agentId: "sub-1" }] });
+    // The writer's steer went out before the shared violation's audit finished; the other session's after both its
+    // audits did, and its agent declined it: the note answers the latest of them.
+    sessionStore.append({ sessionId: WRITER.sessionId, kind: "steering-delivered", observedAt: 2_120, payload: { ruleIds: [RULE] } });
+    sessionStore.append({ sessionId: OTHER.sessionId, kind: "steering-delivered", observedAt: 2_300, payload: { ruleIds: [RULE] } });
+    database.insert(steerFeedback).values({ id: "note", ruleId: RULE, sessionId: OTHER.sessionId, repositoryId: "repo", reason: "kept on purpose", rerailVersion: "0", recordedAt: 2_310 }).run();
+
+    type Counts = { sessionId: string; violationCount: number; steeredViolations: number; deliveredViolations: number; declinedViolations: number; declinedDeliveredViolations: number; sharedViolations: number };
+    const { sessions: rows } = await getJson<{ sessions: Counts[] }>("/api/sessions");
+    const row = (sessionId: string) => rows.find(candidate => candidate.sessionId === sessionId);
+    // Each session shares the one violation with the other; the other session's two agents' tie is its own.
+    expect(row(WRITER.sessionId)).toMatchObject({ violationCount: 2, steeredViolations: 2, deliveredViolations: 1, declinedViolations: 0, sharedViolations: 1 });
+    expect(row(OTHER.sessionId)).toMatchObject({ violationCount: 2, steeredViolations: 2, deliveredViolations: 2, declinedViolations: 1, declinedDeliveredViolations: 1, sharedViolations: 1 });
+
+    // A session's row counts what its list holds, and marks what reached its own agent.
+    type Listed = { violations: Array<{ auditId: string; delivered: boolean; declinedReasons: string[] }>; total: number };
+    const listed = async (sessionId: string) => {
+      const body = await getJson<Listed>(`/api/violations?since=0&sessionId=${sessionId}`);
+      return [body.total, body.violations.map(({ auditId, delivered, declinedReasons }) => ({ auditId, delivered, declinedReasons }))];
+    };
+    expect(await listed(WRITER.sessionId)).toEqual([2, [
+      { auditId: shared, delivered: false, declinedReasons: [] }, { auditId: own, delivered: true, declinedReasons: [] },
+    ]]);
+    expect(await listed(OTHER.sessionId)).toEqual([2, [
+      { auditId: subagents, delivered: true, declinedReasons: ["kept on purpose"] }, { auditId: shared, delivered: true, declinedReasons: [] },
+    ]]);
+    expect((await getJson<{ declined: { violations: number } }>(`/api/sessions/${OTHER.sessionId}`)).declined.violations).toBe(1);
+
+    // The rule counts each violation once, as delivered when a steer of it reached any agent that claimed it, and both
+    // sessions as reached; no session reads more steers than violations.
+    const activity = await getJson<{ rules: Record<string, Record<string, unknown>>; sessions: { withViolations: number } }>("/api/rules/activity?since=0");
+    expect(activity.rules[RULE]).toMatchObject({ violations: 3, loggedViolations: 0, deliveredViolations: 3, declinedViolations: 1, sessions: 2, rerails: 2 });
+    expect(activity.sessions.withViolations).toBe(2);
+    for (const counted of rows) expect(counted.deliveredViolations).toBeLessThanOrEqual(counted.violationCount);
+  });
+
+  // A session of another repository can claim a check this one recorded: its agent edited this repository's checkout
+  // too. In one repository's figures, both the check and the session are that repository's.
+  it("counts a violation two repositories' sessions shared only in the repository that recorded it, and for its sessions alone", async () => {
+    const elsewhere = join(root, "elsewhere");
+    database.insert(repositories).values({ repositoryKey: "other", displayName: "other", configuredAt: null, started: null, createdAt: 1, updatedAt: 1 }).run();
+    database.insert(checkouts).values({ checkoutPath: elsewhere, repositoryKey: "other", cloneId: "other-clone", started: null, createdAt: 1, lastSeenAt: 1, accepted: true }).run();
+    const here = { host: "codex" as const, sessionId: "here", cwd: root };
+    const there = { host: "claude-code" as const, sessionId: "there", cwd: elsewhere };
+    sessionStore.openSession(here, 1_000, "repo");
+    sessionStore.openSession(there, 1_000, "other");
+    // The other repository's session's own violation, then a shared one both sessions' agents made here; its steer
+    // reached the other session after both audits finished, and its agent declined it: the note answers the shared one.
+    const own = auditStore.start({
+      sessionId: there.sessionId, workspaceRoot: elsewhere, scope: "touched-files", mode: "steer", revision: 1, catalogRevision: null,
+      ruleRevisions: [{ ruleId: RULE, revision: 1 }], paths: ["src/own.ts"], attribution: "writer", claimants: [{ sessionId: there.sessionId }],
+    });
+    auditStore.finish(own, { status: "completed", violations: [violation("src/own.ts")], failures: [] });
+    database.update(audits).set({ startedAt: 2_000, finishedAt: 2_050 }).where(eq(audits.auditId, own)).run();
+    const shared = seedAudit({ at: 2_100, finishedAt: 2_150, path: "src/b.ts", attribution: "tie", claimants: [{ sessionId: here.sessionId }, { sessionId: there.sessionId }] });
+    sessionStore.append({ sessionId: there.sessionId, kind: "steering-delivered", observedAt: 2_300, payload: { ruleIds: [RULE] } });
+    database.insert(steerFeedback).values({ id: "note", ruleId: RULE, sessionId: there.sessionId, repositoryId: "other", reason: "kept on purpose", rerailVersion: "0", recordedAt: 2_310 }).run();
+
+    type Row = { auditId: string; logged: boolean; delivered: boolean; declinedReasons: string[]; attribution: string; claimants: Array<{ sessionId: string }>; claimantsElsewhere: number };
+    type Counts = { sessionId: string; violationCount: number; steeredViolations: number; deliveredViolations: number; declinedViolations: number; sharedViolations: number };
+    const counts = (rows: readonly Row[]) => ({
+      violations: rows.length,
+      steered: rows.filter(row => !row.logged).length,
+      delivered: rows.filter(row => !row.logged && row.delivered).length,
+      declined: rows.filter(row => !row.logged && row.declinedReasons.length > 0).length,
+      shared: rows.filter(row => row.attribution === "tie").length,
+    });
+    const figures = async (scope: string) => {
+      const query = scope === "" ? "since=0" : `since=0&repository=${scope}`;
+      const { sessions } = await getJson<{ sessions: Counts[] }>(`/api/sessions?${query}`);
+      const lists: Record<string, ReturnType<typeof counts>> = {};
+      for (const row of sessions) {
+        const { violations } = await getJson<{ violations: Row[] }>(`/api/violations?${query}&sessionId=${row.sessionId}`);
+        lists[row.sessionId] = counts(violations);
+        // Every session's row counts what its list holds.
+        expect({ violations: row.violationCount, steered: row.steeredViolations, delivered: row.deliveredViolations, declined: row.declinedViolations, shared: row.sharedViolations }, `${row.sessionId} in ${scope}`)
+          .toEqual(lists[row.sessionId]);
+        const detail = await getJson<{ declined: { violations: number } }>(`/api/sessions/${row.sessionId}${scope === "" ? "" : `?repository=${scope}`}`);
+        expect(detail.declined.violations, `${row.sessionId}'s header in ${scope}`).toBe(row.declinedViolations);
+      }
+      // The rule's figures count what its list holds, and its sessions are the ones its rows name.
+      const rule = (await getJson<{ rules: Record<string, { violations: number; deliveredViolations: number; declinedViolations: number; sessions: number }> }>(`/api/rules/activity?${query}`)).rules[RULE]!;
+      const { violations: rows } = await getJson<{ violations: Row[] }>(`/api/violations?${query}&ruleId=${encodeURIComponent(RULE)}`);
+      const named = new Set(rows.flatMap(row => row.claimants.map(claimant => claimant.sessionId)));
+      expect({ violations: rule.violations, delivered: rule.deliveredViolations, declined: rule.declinedViolations, sessions: rule.sessions }, `the rule in ${scope}`)
+        .toEqual({ ...(({ violations, delivered, declined }) => ({ violations, delivered, declined }))(counts(rows)), sessions: named.size });
+      return { lists, rows };
+    };
+
+    // Here: the shared violation, for this repository's session alone, which no steer of reached.
+    const repo = await figures("repo");
+    expect(repo.lists).toEqual({ here: { violations: 1, steered: 1, delivered: 0, declined: 0, shared: 1 } });
+    expect(repo.rows.map(row => [row.auditId, row.claimants.map(claimant => claimant.sessionId), row.claimantsElsewhere])).toEqual([[shared, ["here"], 1]]);
+    // The other repository's session, named in this repository's history, marks nothing here either.
+    const named = await getJson<{ violations: Row[] }>(`/api/violations?since=0&repository=repo&sessionId=${there.sessionId}`);
+    expect(named.violations.map(row => [row.auditId, row.delivered, row.declinedReasons])).toEqual([[shared, false, []]]);
+    // There: the other session's own violation alone, delivered.
+    const other = await figures("other");
+    expect(other.lists).toEqual({ there: { violations: 1, steered: 1, delivered: 1, declined: 0, shared: 0 } });
+    expect(other.rows.map(row => row.auditId)).toEqual([own]);
+    // Every repository: the shared violation in both sessions, delivered and declined in the one its steer reached.
+    const every = await figures("");
+    // The file's other sessions, which have none, list too.
+    expect({ here: every.lists.here, there: every.lists.there }).toEqual({
+      here: { violations: 1, steered: 1, delivered: 0, declined: 0, shared: 1 },
+      there: { violations: 2, steered: 2, delivered: 2, declined: 1, shared: 1 },
+    });
   });
 
   it("lists a rule whose only violations in range are unattributed, for its history", async () => {
@@ -148,7 +266,7 @@ describe("attribution over the API", () => {
 
     const { rules } = await getJson<{ rules: Record<string, Record<string, unknown>> }>("/api/rules/activity?since=1000");
 
-    expect(rules[RULE]).toMatchObject({ distinctViolations: 0, unattributedViolations: 1, removed: true });
+    expect(rules[RULE]).toMatchObject({ violations: 0, unattributedViolations: 1, removed: true });
   });
 
   it("records a program's claims on files for an agent, each path once, from now on", async () => {
