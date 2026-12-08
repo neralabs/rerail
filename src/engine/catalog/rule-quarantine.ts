@@ -1,5 +1,4 @@
 import { assertCodeRuleCompiles, CodeRuleCompileError, type InactiveCodeRule } from "../code-rule/code-rule-compile.js";
-import { languageNotSupportedOf } from "../code-rule/code-rule-language-support.js";
 import { codeRuleSchema, type CodeRule } from "../code-rule/code-rule-schema.js";
 import { RULE_KINDS, type RuleKind } from "../storage/schema.js";
 import { storedValue, type StoredListLog } from "../storage/stored-list.js";
@@ -29,7 +28,7 @@ export function readStoredCodeRule(stored: unknown): StoredCodeRuleRead {
     assertCodeRuleCompiles(parsed.data);
   } catch (error) {
     // The compile throws only CodeRuleCompileError or, without the engine, EngineUnavailableError.
-    if (error instanceof CodeRuleCompileError && languageNotSupportedOf(error.reason) === undefined) return { ok: false, reason: error.reason };
+    if (error instanceof CodeRuleCompileError && error.code === "invalid-rule") return { ok: false, reason: error.reason };
   }
   return { ok: true, rule: parsed.data };
 }

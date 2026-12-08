@@ -420,7 +420,10 @@ interface VerifiedDaemon {
 }
 
 /** `/healthz` answers with the daemon's own identity, so a stale locator cannot borrow another listener. */
-const healthSchema = presentationDaemonSchema.extend({ status: z.literal("ok") });
+const healthSchema = presentationDaemonSchema.extend({
+  status: z.literal("ok"),
+  experiments: z.array(z.string()).optional().catch(undefined),
+});
 
 /** The footer in a repository where Rerail is not started, or was stopped. */
 const NOT_ON_HERE = "not on here";
@@ -502,23 +505,44 @@ async function verifyDaemon(cwd: string): Promise<VerifiedDaemon | string> {
   return isFooterDaemonOrigin(origin, state) ? { workspace, state, origin } : "daemon unavailable";
 }
 
+type VerifiedHealth = { daemon: VerifiedDaemon; health: z.infer<typeof healthSchema> } | { reason: string };
+
+async function verifiedHealth(cwd: string): Promise<VerifiedHealth> {
+  if (typeof cwd !== "string" || !isAbsolute(cwd)) return { reason: "daemon unavailable" };
+  try {
+    const daemon = await verifyDaemon(cwd);
+    if (typeof daemon === "string") return { reason: daemon };
+    const health = await liveHealth(daemon);
+    return health === undefined ? { reason: "daemon unavailable" } : { daemon, health };
+  } catch {
+    return { reason: "unavailable" };
+  }
+}
+
+/** The experiments the live daemon reports. Undefined when it does not give a usable answer. */
+export async function readDaemonExperiments(cwd: string): Promise<readonly string[] | undefined> {
+  const found = await verifiedHealth(cwd);
+  return "health" in found ? found.health.experiments : undefined;
+}
+
+/** The rules page and enabled experiments, from the same health read. */
+export async function readRulesDashboardDetails({ cwd }: RulesDashboardRequest): Promise<{
+  dashboard: RulesDashboard; experiments: readonly string[] | undefined;
+}> {
+  const found = await verifiedHealth(cwd);
+  if ("reason" in found) return { dashboard: { url: null, reason: found.reason }, experiments: undefined };
+  const { daemon, health } = found;
+  const url = rulesDashboardUrl(daemon.origin, await dashboardScope(daemon));
+  return { dashboard: { url, reason: null }, experiments: health.experiments };
+}
+
 /**
  * The rules page of the live daemon serving `cwd`'s checkout, or the reason there is none, scoped to the
  * repository and checkout `cwd` is in when the daemon knows them (else the page opens on its repository picker).
- * Probes before answering: a URL a caller is about to open must point at something running. Passive: never
- * starts a daemon and never records the checkout.
+ * Passive: never starts a daemon and never records the checkout.
  */
-export async function readRulesDashboard({ cwd }: RulesDashboardRequest): Promise<RulesDashboard> {
-  if (typeof cwd !== "string" || !isAbsolute(cwd)) return { url: null, reason: "daemon unavailable" };
-  try {
-    const daemon = await verifyDaemon(cwd);
-    if (typeof daemon === "string") return { url: null, reason: daemon };
-    const health = await liveHealth(daemon);
-    if (health === undefined) return { url: null, reason: "daemon unavailable" };
-    return { url: rulesDashboardUrl(daemon.origin, await dashboardScope(daemon)), reason: null };
-  } catch {
-    return { url: null, reason: "unavailable" };
-  }
+export async function readRulesDashboard(request: RulesDashboardRequest): Promise<RulesDashboard> {
+  return (await readRulesDashboardDetails(request)).dashboard;
 }
 
 /**

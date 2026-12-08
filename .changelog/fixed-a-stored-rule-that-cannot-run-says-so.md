@@ -1,1 +1,1 @@
-`rerail rules add` and `rerail rules show` explain why a stored rule does not run. `rerail rules test` reports an unsupported code rule as untested, rather than invalid, and still exits 1 when it cannot run the tests.
+`rerail rules add` and `rerail rules show` report known reasons a stored rule cannot run. For a conversation rule, they say when they could not check the daemon's setting. `rerail rules test` reports an unsupported code rule as untested, rather than invalid, and exits 1.
