@@ -1,1 +1,1 @@
-The dashboard finds a rule across rule packs. Search rules, beside Overview in the menu, searches the custom rules, the repo's custom packs and every rule pack added. It groups its results by where each rule lives, and each result has the rule's own switch.
+The dashboard finds a rule across rule packs. Search rules, beside Overview in the menu, lists every rule in the repo under where it lives: the custom rules, the repo's custom packs and every rule pack added. A word or a filter narrows the list, and each rule has its own switch.
