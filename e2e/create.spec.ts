@@ -44,6 +44,36 @@ for (const scenario of ["mature", "packs-no-session", "no-packs"] satisfies Scen
   });
 }
 
+test("Create does not offer an attached pack while attachments are unread", async ({ page, rerail }) => {
+  const { manifest } = await rerail.scenario("mature");
+  const url = await rerail.dashboard("mature", { hash: "create" });
+  const picks = await unaddedRecommendations(rerail, url, []);
+  const attached = picks.find(id => manifest.primary.packIds.includes(id));
+  if (attached === undefined) throw new Error("Expected a recommended pack already attached");
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/repository/rules", async route => {
+    await reply.promise;
+    await route.continue();
+  });
+  const reads = ["/api/rule-packs", "/api/rule-packs/recommendations"].map(path => page.waitForResponse(r => new URL(r.url()).pathname === path));
+  const content = page.locator("#content");
+  const add = content.locator(`[data-act="addpack"][data-i="${attached}"]`);
+  try {
+    await page.goto(url);
+    await Promise.all(reads.map(async read => (await read).finished()));
+    await page.getByRole("button", { name: "Hide menu" }).click();
+    await expect(page.getByRole("button", { name: "Show menu" })).toBeVisible();
+    await expect(content.getByRole("heading", { name: "Create a rule" })).toBeVisible();
+    await expect(add).toBeHidden();
+  } finally {
+    reply.resolve();
+  }
+  await expect(page.getByRole("button", { name: "Show menu" })).toBeVisible();
+  await page.getByRole("button", { name: "Show menu" }).click();
+  await expect(page.locator("#sidenav").getByRole("button", { name: /TypeScript/u })).toBeVisible();
+  await expect(add).toBeHidden();
+});
+
 test("the create command copies to the clipboard, and its Copy reads Copied for a moment", async ({ page, rerail }) => {
   const url = await rerail.dashboard("mature", { hash: "create" });
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(url).origin });

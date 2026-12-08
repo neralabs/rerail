@@ -33,6 +33,25 @@ test.describe("History by session", () => {
     await expect(page.locator("#content .srow").first()).toBeVisible();
   });
 
+  test("session search waits for titles before ruling out a match", async ({ page, rerail }) => {
+    const title = "Add a discount code field to the cart.";
+    const reply = Promise.withResolvers<void>();
+    await page.route(url => url.pathname.endsWith("/events") && url.searchParams.get("limit") === "60", async route => {
+      await reply.promise;
+      await route.continue();
+    });
+    const content = page.locator("#content");
+    try {
+      await page.goto(await rerail.dashboard("mature", { hash: "sessions" }));
+      await page.getByRole("searchbox", { name: "Search sessions" }).fill(title);
+      await expect(content.getByText("No sessions match.", { exact: true })).toBeHidden();
+      await expect(content.getByText(/^0 of \d+ sessions/u)).toBeHidden();
+    } finally {
+      reply.resolve();
+    }
+    await expect(content.getByRole("button", { name: new RegExp(title.replace(".", ""), "u") }).first()).toBeVisible();
+  });
+
   test("a session outside the first page has no zero count while its violations are unread", async ({ page, rerail }) => {
     const { manifest } = await rerail.scenario("mature");
     const id = manifest.sessionIds[0];

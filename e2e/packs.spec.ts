@@ -79,6 +79,55 @@ test("the setup review waits for installed packs before ruling out a match", asy
   await expect(catalog.getByRole("switch").first()).toBeVisible();
 });
 
+test("a pack sheet waits for attachments before offering to add an attached pack", async ({ page, rerail }) => {
+  const url = await rerail.dashboard("mature", { hash: "packs" });
+  expect((await packRulesAt(rerail, url, "typescript")).length).toBeGreaterThan(0);
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/repository/rules", async route => {
+    await reply.promise;
+    await route.continue();
+  });
+  const installed = page.waitForResponse(r => new URL(r.url()).pathname === "/api/rule-packs");
+  const sheet = page.locator("#panel");
+  try {
+    await page.goto(url);
+    await (await installed).finished();
+    await page.getByRole("button", { name: "Hide menu" }).click();
+    await page.locator("#content").getByText("TypeScript", { exact: true }).click();
+    await expect(sheet.getByRole("heading", { name: "TypeScript", exact: true })).toBeVisible();
+    await expect(sheet.getByRole("button", { name: "Add pack" })).toBeHidden();
+  } finally {
+    reply.resolve();
+  }
+  await expect(sheet.getByRole("button", { name: "Remove pack" })).toBeVisible();
+});
+
+test("catalog groups wait for published packs before ruling out a recommendation", async ({ page, rerail }) => {
+  const url = await rerail.dashboard("mature", { hash: "packs" });
+  const reply = Promise.withResolvers<void>();
+  await page.route("**/api/rule-packs/recommendations?**", route => route.fulfill({
+    json: { recommendations: [{ packId: "typescript", reason: "Uses TypeScript" }] },
+  }));
+  await page.route("**/api/rule-packs/published?**", async route => {
+    await reply.promise;
+    await route.fulfill({ json: { packs: [{
+      id: "react", name: "React", category: "framework", covers: "React rules.", publisher: "rerail",
+      packageName: "@neralabs/rerail-pack-react", version: "0.1.12", ruleCount: 32, reason: "Uses React",
+    }] } });
+  });
+  const content = page.locator("#content");
+  try {
+    await page.goto(url);
+    await expect(content.getByText("Uses TypeScript", { exact: true })).toBeVisible();
+    await content.getByRole("button", { name: "Framework", exact: true }).click();
+    await expect(content.getByText("None of these is suggested for this kind of pack.", { exact: true })).toBeHidden();
+  } finally {
+    reply.resolve();
+  }
+  await expect(content.getByRole("heading", { name: /Suggested for/u })).toBeVisible();
+  await expect(content.getByText("Uses React", { exact: true })).toBeVisible();
+});
+
 test.describe("rule pack pages and the catalog over mature", () => {
   // One seeded daemon per worker: the writes of one test are the next one's starting point.
   test.describe.configure({ mode: "serial" });
@@ -250,7 +299,7 @@ test.describe("rule pack pages and the catalog over mature", () => {
 
     answer = { repositoryKey: "unused", checkoutPath: "/unused", readAt: null, unread: "could not reach the npm registry (ENOTFOUND)", packs: [] };
     await page.reload();
-    await expect(page.locator("#content .pubnote")).toHaveText("Couldn’t read the other rule packs published on npm. Could not reach the npm registry (ENOTFOUND).");
+    await expect(content.getByText("Couldn’t read the other rule packs published on npm. Could not reach the npm registry (ENOTFOUND).", { exact: true })).toBeVisible();
     await expect(page.locator("#content .pcard.pub")).toHaveCount(0);
 
     // A read that failed is tried again on the next visit.
