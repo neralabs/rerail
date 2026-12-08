@@ -128,6 +128,11 @@ interface Waiting {
   timer: NodeJS.Timeout | undefined;
   /** Set once its turn has come: its run goes on, and its wait is over. */
   started: boolean;
+  /**
+   * Set at its turn: whether its run reads the checkout cold, with no completed run of its rules on the child it runs
+   * on. A check queued after such a run reads cold all the same where that child was ended while it waited.
+   */
+  cold: boolean | undefined;
 }
 
 /** Why no session runs here, and, where its rules passed a budget, what a check of them records (`overBudgetMessage`). */
@@ -388,7 +393,7 @@ export class CheckoutRrSession implements RepositoryRrUser {
     }
     const { promise: done, resolve: settle, reject } = Promise.withResolvers<RrSessionCheck>();
     const waitMs = turnWaitMs(this.#last?.rules === this.#asked ? CHECK_DEADLINE_MS : undefined);
-    const waiting: Waiting = { rules, askedAt: performance.now(), waitMs, done, settle, controller: new AbortController(), timer: undefined, started: false };
+    const waiting: Waiting = { rules, askedAt: performance.now(), waitMs, done, settle, controller: new AbortController(), timer: undefined, started: false, cold: undefined };
     waiting.timer = setTimeout(() => this.#waitedOut(waiting), waitMs);
     waiting.timer.unref();
     this.#waiting = waiting;
@@ -435,9 +440,10 @@ export class CheckoutRrSession implements RepositoryRrUser {
     if (outcome.status === "left") return { outcome: this.#stoppedWaiting(), before };
     if (outcome.status !== "completed") return { outcome, before };
     this.#last = { findings: outcome.findings, failures: outcome.failures, paths: new Set(outcome.paths ?? []), startedAt, rules };
-    this.#lastWallMs = before === undefined ? Infinity : outcome.wallMs;
+    const cold = waiting.cold ?? before === undefined;
+    this.#lastWallMs = cold ? Infinity : outcome.wallMs;
     this.#startedAgainFor = undefined;
-    if (before === undefined) this.#measure(waiting.rules);
+    if (cold) this.#measure(waiting.rules);
     return { outcome, before };
   }
 
@@ -486,7 +492,8 @@ export class CheckoutRrSession implements RepositoryRrUser {
 
   /**
    * `waiting`'s run in the session, once the pool's turn comes: a check after a completed run of its rules (`before`)
-   * goes before the runs that read a checkout cold. Left where `waiting` stops waiting before its turn.
+   * goes before the runs that read a checkout cold. Left where `waiting` stops waiting before its turn. A check whose
+   * child was ended while it waited keeps its place, and its turn runs it cold (`#turn`).
    */
   async #run(waiting: Waiting, before: LastRun | undefined): Promise<RrCheckOutcome | LeftRunEnd> {
     this.#queued = waiting.controller;
@@ -500,8 +507,10 @@ export class CheckoutRrSession implements RepositoryRrUser {
   /**
    * `waiting`'s run, its turn come; the session starts then on the first, or starts again where it was lost for a
    * reason a start lifts (`Retry`) and what it held fits; else the check runs nothing. A run with no run of its rules
-   * `before` it reads the whole checkout cold for them (however much the repository's session kept of the files other
-   * checkouts share with it): it takes a scan's deadline; a run after one an edit's. A checkout removed by then
+   * before it on the child it runs on (`before` is no longer the checkout's last run where that child was ended while
+   * it waited) reads the whole checkout cold for them (however much the repository's session kept of the files other
+   * checkouts share with it): it is a first run, skipped where another checkout's passed a budget, takes a scan's
+   * deadline, and a kill of it is a first run's; a run after one takes an edit's. A checkout removed by then
    * (`checkoutRemoved`) starts no child, and stops using the repository's session: the run fails with nothing read.
    */
   async #turn(waiting: Waiting, before: LastRun | undefined): Promise<RrCheckOutcome> {
@@ -516,12 +525,14 @@ export class CheckoutRrSession implements RepositoryRrUser {
       if (!this.#startsAgainFor(rules)) return { status: "unrun", overBudget: false, message: this.lost };
       this.#startAgain(rules);
     }
-    const skipped = before === undefined ? this.#skippedFirstRun(waiting.rules, rules) : undefined;
+    const cold = before === undefined || this.#last !== before;
+    waiting.cold = cold;
+    const skipped = cold ? this.#skippedFirstRun(waiting.rules, rules) : undefined;
     if (skipped !== undefined) return skipped;
     const session = this.#opened();
     const repository = this.#repository;
     if (session === undefined || repository === undefined) return { status: "failed", message: this.lost! };
-    const deadlineMs = rrBudgets(before === undefined ? undefined : CHECK_DEADLINE_MS).deadlineMs;
+    const deadlineMs = rrBudgets(cold ? undefined : CHECK_DEADLINE_MS).deadlineMs;
     repository.used();
     this.#running = true;
     let outcome: RrRunOutcome;
@@ -532,7 +543,7 @@ export class CheckoutRrSession implements RepositoryRrUser {
     }
     // Within the turn, so the run the pool starts next, another checkout's on the same child included, already knows
     // the child was ended and these rules passed a budget.
-    if (outcome.status === "killed" && outcome.reason !== "aborted") this.#overBudget(session, repository, waiting.rules, rules, outcome.reason, outcome, before === undefined);
+    if (outcome.status === "killed" && outcome.reason !== "aborted") this.#overBudget(session, repository, waiting.rules, rules, outcome.reason, outcome, cold);
     if (outcome.status === "failed") this.#runFailed(session, repository, outcome.message, rules);
     return outcome;
   }

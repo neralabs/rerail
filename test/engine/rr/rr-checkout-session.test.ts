@@ -963,4 +963,27 @@ describe("a repository's resident .rerail session, shared by its checkouts", () 
     await completeAll(children);
     expect([a!.lost, b!.lost, children.length]).toEqual([undefined, undefined, 2]);
   });
+
+  it("runs a check queued after its checkout's warm run cold where the child was ended while it waited: a first run's deadline, and a kill of it a first run's", async () => {
+    const { main, worktree } = repositoryWithWorktree();
+    const { checkouts: [a, b], children } = sharing([main, worktree]);
+    a!.warm(RULES);
+    b!.warm(RULES);
+    await completeAll(children);
+    // The worktree's check holds the pool's turn; the main checkout's, queued behind it, was asked after a warm run.
+    const failing = b!.check(RULES);
+    await settle();
+    const queued = a!.check(RULES);
+    await settle();
+    children[0]!.runs.at(-1)!.end({ status: "failed", message: "the engine panicked" });
+    expect((await failing).outcome.status).toBe("failed");
+    await settle();
+    // Its turn starts another child, which has read nothing of the main checkout.
+    expect(children).toHaveLength(2);
+    expect(children[1]!.runs.map(run => [run.root, run.deadlineMs])).toEqual([[main, 10 * 60_000]]);
+    children[1]!.lose("the .rerail session process was stopped (deadline)");
+    children[1]!.runs[0]!.end({ status: "killed", reason: "deadline", wallMs: 600_000, peakRssBytes: 2, budgets: { ...BUDGETS, deadlineMs: 600_000 } });
+    expect((await queued).outcome.status).toBe("killed");
+    expect(a!.lost).toBe("the .rerail session's first run passed its deadline of 600000 ms");
+  });
 });

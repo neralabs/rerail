@@ -45,7 +45,9 @@ under the `file` and `package*` rows entering the nested worktrees; 0789 removes
    The checkout whose run passed a budget is lost for those rules alone (0781 §3), and a first run that did is still
    kept for the repository, so the others skip theirs; a check that did is not, the others' next run being a first
    run of a child that holds nothing yet. A child that exited on its own stays lost for the checkouts that ran on it;
-   a checkout that had not starts a new one.
+   a checkout that had not starts a new one. A check queued after its checkout's warm run, whose child was ended while
+   it waited, keeps its place in the pool's queue, but its turn runs it as the first run it is: skipped where another
+   checkout's first run passed a budget, with a scan's deadline, and a kill of it is a first run's.
 
 Rejected: copying a warm checkout's session store to a new worktree (the store is not the warm state: `Handle::open`
 starts memo, retained strata and plans empty, so the copy reads cold); sharing a memo between separate children (an
