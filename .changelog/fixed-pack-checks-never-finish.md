@@ -1,0 +1,1 @@
+Pack rule checks no longer stay running for half an hour, or fail every rule with deadlines they never reached. A checkout's own checks go before other worktrees' first runs, every check ends in bounded time, and rules too large for a repository are skipped there, saying why, shown as `N rules over budget in this checkout`.

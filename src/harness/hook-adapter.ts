@@ -12,12 +12,12 @@ import { asLateSteer } from "../engine/code-rule/rerail-steer.js";
 import { heldOnWindows, nameTaken, removeWithRetry } from "../engine/file-replace.js";
 import { powershellLiteral, shellWord } from "../engine/command-line.js";
 import { ENTRY_POINTS, REQUIRED_NODE_MAJOR } from "../engine/package-root.js";
-import { makeLedgerFolder, readLedgerFile } from "../engine/storage/ledger-paths.js";
+import { makeLedgerFolder } from "../engine/storage/ledger-paths.js";
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
-import { launcherRecordedNode } from "./launcher-node.js";
+import { launcherRecordedNode } from "../engine/node/launcher-node.js";
 import { exitWhenParentGone, type ParentWatch } from "./parent-watch.js";
-import { recordHookFailure } from "./hook-failures.js";
-import { HELD_STEERS, writeRecord } from "../runtime/session-records.js";
+import { HELD_STEERS as HELD_STEERS_STORE, writeRecord } from "../runtime/session-records.js";
+import { heldList, pendingHost, readHeldList } from "./pending/held-file.js";
 
 export type HookInput = Record<string, unknown>;
 export type HookOutput = Record<string, unknown>;
@@ -82,11 +82,6 @@ export function pendingPath(storageRoot: string, host: HookHost, sessionId: stri
   return sessionFile(storageRoot, host, "pending", sessionId, "json");
 }
 
-/** The host a held-steers file's folder names (`<host>-pending`, `pendingPath`); undefined in any other folder. */
-function pendingHost(pendingFile: string): string | undefined {
-  return /^(.+)-pending$/.exec(basename(dirname(pendingFile)))?.[1];
-}
-
 function errno(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
@@ -112,22 +107,15 @@ function isHeldDeliveryShape(value: unknown): value is HeldDeliveryShape {
     && (delivery.agentId === undefined || (typeof delivery.agentId === "string" && delivery.agentId !== ""));
 }
 
+/** The session's held steers: nothing else keeps them, so a damaged file's steers are dropped. */
+const HELD_STEERS = heldList("steers held for the coding agent's next turn", "the steers it held are lost");
+
 /**
- * The steers held at `path`; a symlink on the way to it under `.rerail` is refused (`readLedgerFile`). A steer held
- * at `Stop` is `late`; the 0.1.2 hook marked one `shown`, which a session updated mid-turn still holds. A file that
- * does not parse, or holds no list, as a hand edit or a system crash right after its write can leave it, holds no
- * steer the hook can trust: it reads as holding none, so the hook goes on, and is named for the hook `event`
- * (`recordHeldSteersDropped`). Every caller writes or removes the file next, so no later hook meets it.
+ * The steers held at `path` (`readHeldList`). A steer held at `Stop` is `late`; the 0.1.2 hook marked one `shown`,
+ * which a session updated mid-turn still holds. A file that does not parse holds none, and is named for the hook `event`.
  */
 export async function readPending(path: string, event = "unknown"): Promise<HeldDelivery[]> {
-  const text = await readLedgerFile(path, dirname(path));
-  if (text === undefined) return [];
-  const parsed = heldList(text);
-  if (typeof parsed === "string") {
-    recordHeldSteersDropped(path, parsed, event);
-    return [];
-  }
-  return parsed
+  return (await readHeldList(path, HELD_STEERS, event))
     .filter(isHeldDeliveryShape)
     .map(({ late, shown, conflict, ...delivery }) => ({
       ...delivery,
@@ -139,30 +127,9 @@ export async function readPending(path: string, event = "unknown"): Promise<Held
     }));
 }
 
-/** The list a held-steers file's `text` holds, or why it holds none, in fixed words. */
-function heldList(text: string): unknown[] | string {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text) as unknown;
-  } catch {
-    return "is no JSON";
-  }
-  return Array.isArray(parsed) ? parsed : "is not the list Rerail writes there";
-}
-
-/**
- * Names the held-steers file at `path` whose text holds no list (`why`) in the hook failure log, which `rerail status`
- * prints, for the hook `event`, by its path and fixed words, never its text: the parser's message quotes the characters
- * around the damage, a steer's text among them. Nothing else holds those steers, so they are dropped.
- */
-function recordHeldSteersDropped(path: string, why: string, event: string): void {
-  const reason = `${path}, where Rerail holds steers for the coding agent's next turn, ${why}: the steers it held are dropped`;
-  recordHookFailure({ host: pendingHost(path) ?? "unknown", event, reason });
-}
-
-/** Writes `steers` as the steers held at `path`, in their store's disk form (`HELD_STEERS`). */
+/** Writes `steers` as the steers held at `path`, in their store's disk form (`HELD_STEERS_STORE`). */
 async function writePending(path: string, steers: readonly HeldDelivery[]): Promise<void> {
-  await writeRecord(HELD_STEERS, path, steers);
+  await writeRecord(HELD_STEERS_STORE, path, steers);
 }
 
 /** Adds `deliveries` to the steers held at `path`; `event` is the hook's, which `readPending` names. */
