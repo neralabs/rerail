@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { type FileHandle, mkdtemp, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1585,8 +1585,12 @@ describe("rerail scrub over a held-steers file that is no list", () => {
       expect(readFileSync(file, "utf8")).toBe(text);
       expect(printed()).toMatch(/\b0 held steer files\b/u);
       const warning = printed().split("\n").find(line => line.includes(file));
-      expect(warning?.replace(file, "")).toMatch(/\b(?:delete|remove|unlink)\b/iu);
+      // A remedy, whatever its words: a clause that opens with an act on the file a person can take. A bare "could not
+      // remove" names no act.
+      expect(warning?.replace(file, "the file")).toMatch(/(?:^|[(;:.,]\s*)(?:delete|remove|empty|clear|erase|truncate|unlink)\s+(?:it|this file|the file)(?=[\s).;,]|$)/iu);
       expect(printed()).not.toContain(token.slice(4));
+      rmSync(file);
+      expect(await runScrubCommand([], () => "usage"), "a scrub after the remedy").toBe(0);
     } finally {
       live.$client.close();
     }
@@ -1846,21 +1850,28 @@ describe("rerail scrub with a reserve-shaped ledger line", () => {
 
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
+      // The stored bytes, not the parsed rows: one space or one character is all that tells such a record from padding.
       const after = readFileSync(ledger, "utf8");
-      expect(after.trimEnd().split("\n").map(row => JSON.parse(row) as unknown)).toEqual([
-        JSON.parse(line), JSON.parse(redacted(sample, token)),
-      ]);
+      const [first, second] = after.split("\n");
+      expect(first, "the record as it was stored").toBe(line);
+      expect(JSON.parse(second!)).toEqual(JSON.parse(redacted(sample, token)));
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(readFileSync(ledger, "utf8"), "the next scrub keeps the record").toBe(after);
     } finally {
       live.$client.close();
     }
   });
 
-  it("keeps a repeated-key record across two scrubs when its last value looks like reserve padding", async () => {
+  it.each([
+    ["a space", " "],
+    ["empty", ""],
+  ])("keeps a repeated-key record across two scrubs when its last value is %s, as in reserve padding", async (_value, fill) => {
     const { ledger, token, live } = await scrubFixture();
     try {
       // Rewrite the neighbour too, so the spare spaces go there instead of protecting the first line.
-      writeFileSync(ledger, `{"rerail-scrub-reserve":"key ${token}","rerail-scrub-reserve":" "}\n{"note":"old","note":"keep"}\n`);
-      const records = [{ "rerail-scrub-reserve": " " }, { note: "keep" }];
+      const repeated = `{"rerail-scrub-reserve":"key ${token}","rerail-scrub-reserve":${JSON.stringify(fill)}}`;
+      writeFileSync(ledger, `${repeated}\n{"note":"old","note":"keep"}\n`);
+      const records = [{ "rerail-scrub-reserve": fill }, { note: "keep" }];
 
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       const afterFirst = readFileSync(ledger, "utf8");
