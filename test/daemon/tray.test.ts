@@ -83,8 +83,9 @@ describe("trayGate", () => {
     expect(trayGate(facts({ platform: "win32", architecture: "x64", trayPath: "C:\\rerail\\rerail-tray.exe" })).start).toBe(true);
   });
 
-  it("RERAIL_TRAY=0 turns it off", () => {
+  it("RERAIL_TRAY=0 or false turns it off", () => {
     expect(trayGate(facts({ env: { RERAIL_TRAY: "0" } }))).toEqual({ start: false });
+    expect(trayGate(facts({ env: { RERAIL_TRAY: "false" } }))).toEqual({ start: false });
     expect(trayGate(facts({ mainBuild: false, env: { RERAIL_TRAY: "0" } }))).toEqual({ start: false });
     // A missing binary is not looked for while it is off.
     expect(trayGate(facts({ env: { RERAIL_TRAY: "0" }, trayPath: undefined }))).toEqual({ start: false });

@@ -1,7 +1,7 @@
 # tray
 
 `rerail-tray`: the system tray icon the daemon starts as a child process while it runs. It is a separate program, not
-linked into the engine addon. The daemon starts it on a desktop unless `RERAIL_TRAY=0`; a development checkout's daemon
+linked into the engine addon. The daemon starts it on a desktop unless `RERAIL_TRAY=0` or `false`; a development checkout's daemon
 starts it only with `RERAIL_TRAY=1` ([reference](../docs/reference.md#daemon-state)).
 
 The daemon writes the menu's state to the tray's stdin as JSON lines, and the tray writes clicks back on stdout as JSON

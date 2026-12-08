@@ -39,10 +39,10 @@ export type TrayGateFacts = {
 };
 
 /**
- * Whether the daemon puts up a tray icon. Every gate must hold: no `RERAIL_TRAY=0`, a main build or `RERAIL_TRAY=1`, no
- * `CI`, a loopback daemon, no SSH, on Linux a display and a session bus, and the binary. Tests, CI and a daemon reached
- * over SSH never put an icon up. A failed gate is silent, but for a missing binary on a system that should have one,
- * whose `log` line the daemon writes once.
+ * Whether the daemon puts up a tray icon. Every gate must hold: no `RERAIL_TRAY=0` or `false`, a main build or
+ * `RERAIL_TRAY=1`, no `CI`, a loopback daemon, no SSH, on Linux a display and a session bus, and the binary. Tests, CI
+ * and a daemon reached over SSH never put an icon up. A failed gate is silent, but for a missing binary on a system that
+ * should have one, whose `log` line the daemon writes once.
  */
 export function trayGate(facts: TrayGateFacts): { start: true; trayPath: string } | { start: false; log?: string } {
   const { platform, architecture, trayPath } = facts;
@@ -55,12 +55,12 @@ export function trayGate(facts: TrayGateFacts): { start: true; trayPath: string 
 }
 
 /**
- * Whether this daemon should have an icon: a main build unless `RERAIL_TRAY=0` turns it off, or a development
- * checkout's daemon asked for one with `RERAIL_TRAY=1`, so the daemons of a developer's worktrees put up none of their
- * own; never under CI or for a remote host.
+ * Whether this daemon should have an icon: a main build unless `RERAIL_TRAY=0` or `false` turns it off, or a
+ * development checkout's daemon asked for one with `RERAIL_TRAY=1`, so the daemons of a developer's worktrees put up
+ * none of their own; never under CI or for a remote host.
  */
 function trayWanted({ env, mainBuild, loopback }: TrayGateFacts): boolean {
-  if (env.RERAIL_TRAY === "0") return false;
+  if (env.RERAIL_TRAY === "0" || env.RERAIL_TRAY === "false") return false;
   return (mainBuild || env.RERAIL_TRAY === "1") && env.CI === undefined && loopback;
 }
 
