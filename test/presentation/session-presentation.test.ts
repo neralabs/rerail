@@ -85,7 +85,7 @@ describe("session-start note rules", () => {
 });
 
 describe("installed session presentation", () => {
-  it("renders exact-session counters and three separate navigation links", async () => {
+  it("renders exact-session counters, the mark linked to the session and both counts to the dashboard", async () => {
     const result = await read();
     expect(result).toMatchObject({ status: "on", text: "R E R A I L ● 3 rules · steered 2×", counts: { rules: 3, steered: 2 } });
     expect(requested).toHaveLength(1);
@@ -96,7 +96,8 @@ describe("installed session presentation", () => {
     expect(session.searchParams.get("sessionId")).toBe("session /?&one");
     expect(session.searchParams.get("host")).toBe("claude-code");
     expect(session.hash).toBe("#sessions");
-    expect(result.parts[2]!.url).toBe(session.href);
+    // The steer count opens the dashboard, as the rule count does, not this session's timeline (#1518).
+    expect(result.parts[2]!.url).toBe(result.parts[1]!.url);
     // Without a scope from the daemon the rules link opens the repository picker; with one it opens that repository.
     expect(new URL(result.parts[1]!.url!).hash).toBe("#rules");
     expect(new URL(result.parts[1]!.url!).search).toBe("");
@@ -105,6 +106,7 @@ describe("installed session presentation", () => {
     const rules = new URL(scopedResult.parts[1]!.url!);
     expect(Object.fromEntries(rules.searchParams)).toEqual({ repository: "remote:github.com/acme/app", checkout: cwd });
     expect(rules.hash).toBe("#rules");
+    expect(scopedResult.parts[2]!.url).toBe(rules.href);
     // The session page needs the scope too: without it the page opens the repository picker, not the session.
     const scopedSession = new URL(scopedResult.parts[0]!.url!);
     expect(Object.fromEntries(scopedSession.searchParams)).toEqual({
