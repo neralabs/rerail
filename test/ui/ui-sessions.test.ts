@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { violationOutcome } from "../../ui/derive.js";
 import { cardOutcome, coverageGaps, outcomeBadge, placesHeading } from "../../ui/render/timeline.js";
-import { discoveryGapPlaces, lastEventAt, openState, sessionCorrections, sessionDeclinedTotal, STALE_MIN, violationCounts, type SessionRow } from "../../ui/sessions-model.js";
+import { discoveryGapPlaces, groupByDay, lastEventAt, openState, sessionCorrections, sessionDeclinedTotal, STALE_MIN, violationCounts, type SessionRow } from "../../ui/sessions-model.js";
 import { data, pagedList } from "../../ui/state.js";
 
 const MIN = 60_000;
@@ -50,6 +50,34 @@ describe("live or idle, from the list row's lastEventAt", () => {
 
   it("has no live state once the session ended, however recent its last event", () => {
     expect(openState(row({ endedAt: NOW - MIN, lastEventAt: NOW - MIN }), NOW)).toBeNull();
+  });
+});
+
+describe("the list's day groups", () => {
+  const DAY = 24 * 60 * MIN;
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("files a session under the day it was last active, so one started days ago and still running is today's", () => {
+    vi.useFakeTimers({ now: NOW });
+    const groups = groupByDay([
+      // As a page from before the long-running session's newest event left them: newest start first.
+      row({ sessionId: "yesterday", startedAt: NOW - DAY - 60 * MIN, endedAt: NOW - DAY - 30 * MIN, lastEventAt: NOW - DAY - 30 * MIN }),
+      row({ sessionId: "ended-today", startedAt: NOW - 3 * DAY, endedAt: NOW - 30 * MIN, lastEventAt: null }),
+      row({ sessionId: "running", startedAt: NOW - 5 * DAY, lastEventAt: NOW - 2 * MIN }),
+      row({ sessionId: "untouched", startedAt: NOW - 5 * DAY - 60 * MIN, endedAt: NOW - 5 * DAY, lastEventAt: NOW - 5 * DAY }),
+    ]);
+    expect(groups.map(g => [g.name, g.rows.map(s => s.sessionId)])).toEqual([
+      ["Today", ["running", "ended-today"]],
+      ["Yesterday", ["yesterday"]],
+      ["5 days ago", ["untouched"]],
+    ]);
+  });
+
+  it("dates a session by its loaded transcript's newest event when the row lags a poll", () => {
+    vi.useFakeTimers({ now: NOW });
+    loadTranscript("s1", NOW - MIN);
+    const groups = groupByDay([row({ sessionId: "s1", startedAt: NOW - 2 * DAY, lastEventAt: NOW - 2 * DAY })]);
+    expect(groups.map(g => g.name)).toEqual(["Today"]);
   });
 });
 

@@ -61,6 +61,8 @@ declare module "*/ui/sessions-model.js" {
   export function sessionDeclinedTotal(s: SessionRow): number;
   export function loadedFrom(sessionId: string): number;
   export const STALE_MIN: number;
+  export function dayKey(daysAgo: number): string;
+  export function groupByDay<T extends SessionRow>(sessions: readonly T[]): Array<{ key: string; name: string; rows: T[] }>;
   export interface SessionRow { sessionId: string; startedAt: number; endedAt: number | null; lastEventAt?: number | null; violationCount?: number; steeredViolations?: number; deliveredViolations?: number; declinedViolations?: number; declinedDeliveredViolations?: number }
   export function lastEventAt(s: SessionRow): number;
   export function openState(s: SessionRow, now?: number): "live" | "stale" | null;

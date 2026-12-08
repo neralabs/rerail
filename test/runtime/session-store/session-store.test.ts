@@ -792,6 +792,41 @@ describe("one database for every repository", () => {
       ]);
   });
 
+  it("pages and counts sessions by last activity, so one started long ago and still running is among today's", async () => {
+    await temporaryDirectory();
+    const path = defaultRerailDatabasePath();
+    const store = closeAfterTest(new SqliteSessionStore(path, { repositoryId: "alpha" }));
+    // Started first, active last: five days of work, the newest event today.
+    store.openSession({ host: "omp", sessionId: "long", cwd: "/w" }, 100);
+    store.append({ sessionId: "long", eventId: "a", kind: "user-prompt", observedAt: 105, payload: {} });
+    store.openSession({ host: "omp", sessionId: "short", cwd: "/w" }, 300);
+    store.append({ sessionId: "short", eventId: "a", kind: "user-prompt", observedAt: 310, payload: {} });
+    store.closeSession("short", 320);
+    // Ended with no event: its end is when it was last active.
+    store.openSession({ host: "omp", sessionId: "ended", cwd: "/w" }, 200);
+    store.closeSession("ended", 330);
+    store.openSession({ host: "omp", sessionId: "unheard", cwd: "/w" }, 250);
+    store.append({ sessionId: "long", eventId: "b", kind: "turn-end", observedAt: 500, payload: {} });
+    const reader = closeAfterTest(new SqliteSessionReader(path));
+
+    const pages: string[][] = [];
+    let cursor: string | undefined;
+    do {
+      const page = reader.sessionPage({ limit: 1, ...(cursor === undefined ? {} : { cursor }) });
+      pages.push(page.sessions.map(session => session.sessionId));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    expect(pages).toEqual([["long"], ["ended"], ["short"], ["unheard"]]);
+
+    // `since` keeps the sessions active since then, however long ago they started.
+    expect(reader.sessionPage({ since: 400, limit: 50 })).toMatchObject({ sessions: [{ sessionId: "long", startedAt: 100, lastEventAt: 500 }], total: 1 });
+    // A session's newest event dates it before its end, as the dashboard's row does: `short` was last active at 310.
+    expect(reader.sessionPage({ since: 311, limit: 50 }).sessions.map(session => session.sessionId)).toEqual(["long", "ended"]);
+    expect(reader.sessionPage({ since: 310, limit: 50 }).sessions.map(session => session.sessionId)).toEqual(["long", "ended", "short"]);
+    expect(reader.activeSessionCount(310)).toBe(3);
+    expect(reader.sessionCount(310)).toBe(0);
+  });
+
   it("records the agent that started a session, keeps it when a later open does not tell it, and pages it", async () => {
     await temporaryDirectory();
     const path = defaultRerailDatabasePath();

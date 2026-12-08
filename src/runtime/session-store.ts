@@ -301,7 +301,7 @@ const declinedDeliveredViolationCount = (session: SQL) => sql`(
   WHERE overlap.logged = 0)`;
 
 export interface SessionPageQuery {
-  /** Only sessions started at or after this instant. */
+  /** Only sessions active at or after this instant (`lastActiveAt`). */
   since?: number;
   limit: number;
   /** The previous page's `nextCursor`; the first page without one. */
@@ -325,14 +325,14 @@ export interface SessionPageRow extends StoredSessionSummary {
 }
 
 export interface SessionPage {
-  /** Newest first. */
+  /** Most recently active first (`lastActiveAt`). */
   sessions: SessionPageRow[];
   /** Every session the query matches, on every page. */
   total: number;
   nextCursor: string | null;
 }
 
-/** A session's place in newest-first order: start descending, then id ascending. */
+/** A session's place in the page order: last activity descending, then id ascending. */
 const sessionCursorSchema = z.tuple([z.number().int(), z.string()]);
 
 export interface SessionHud {
@@ -398,20 +398,31 @@ function repositoryFilter(repositoryIds: string | readonly string[] | undefined)
   return ids.length === 0 ? sql`0` : inArray(sessions.repositoryId, ids);
 }
 
-/** The sessions after a page's cursor in newest-first order; every session without one. Refuses a malformed cursor. */
+/**
+ * When a session was last active: its newest event's `observed_at`, else its end, else its start, as the dashboard's
+ * `lastEventAt` reads a row. A session started days ago and still running is active today, so a page lists it with
+ * today's sessions; its start alone would file it under the day it began. One seek of the (session, sequence) index.
+ */
+const lastActiveAt = sql`coalesce((SELECT ${events.observedAt} FROM ${events} WHERE ${events.sessionId} = ${sessions.sessionId}
+  ORDER BY ${events.sequence} DESC LIMIT 1), ${sessions.endedAt}, ${sessions.startedAt})`;
+
+/** `lastActiveAt` of a page row, from the columns the page read it from. */
+const rowLastActiveAt = (row: SessionPageRow) => row.lastEventAt ?? row.endedAt ?? row.startedAt;
+
+/** The sessions after a page's cursor in the page order; every session without one. Refuses a malformed cursor. */
 function sessionsAfter(cursor: string | undefined): SQL | undefined {
   if (cursor === undefined) return undefined;
-  const [startedAt, sessionId] = decodeCursor(cursor, sessionCursorSchema);
-  return sql`(${sessions.startedAt} < ${startedAt} OR (${sessions.startedAt} = ${startedAt} AND ${sessions.sessionId} > ${sessionId}))`;
+  const [activeAt, sessionId] = decodeCursor(cursor, sessionCursorSchema);
+  return sql`(${lastActiveAt} < ${activeAt} OR (${lastActiveAt} = ${activeAt} AND ${sessions.sessionId} > ${sessionId}))`;
 }
 
-/** The sessions a page query matches: started at or after `since`, in the repositories given. */
+/** The sessions a page query matches: active at or after `since`, in the repositories given. */
 function sessionsMatching(since: number | undefined, repositoryIds: string | readonly string[] | undefined): SQL | undefined {
-  return and(since === undefined ? undefined : gte(sessions.startedAt, since), repositoryFilter(repositoryIds));
+  return and(since === undefined ? undefined : sql`${lastActiveAt} >= ${since}`, repositoryFilter(repositoryIds));
 }
 
 /**
- * Up to `limit` sessions matching `where`, newest first, each with its history counts. The page is chosen first and
+ * Up to `limit` sessions matching `where`, most recently active first, each with its history counts. The page is chosen first and
  * counted after: sorting every session with its counts attached would count them all.
  */
 function sessionPageRows(database: RerailDatabase, where: SQL | undefined, limit: number): SessionPageRow[] {
@@ -433,19 +444,19 @@ function sessionPageRows(database: RerailDatabase, where: SQL | undefined, limit
           ${declinedViolationCount(sql`page.session_id`)} AS declinedViolations,
           ${declinedDeliveredViolationCount(sql`page.session_id`)} AS declinedDeliveredViolations
         FROM (
-          SELECT * FROM ${sessions}
+          SELECT *, ${lastActiveAt} AS last_active_at FROM ${sessions}
           WHERE ${where ?? sql`1 = 1`}
-          ORDER BY ${sessions.startedAt} DESC, ${sessions.sessionId}
+          ORDER BY last_active_at DESC, ${sessions.sessionId}
           LIMIT ${limit}
         ) page
-        ORDER BY page.started_at DESC, page.session_id
+        ORDER BY page.last_active_at DESC, page.session_id
       `).map(({ dispatchedBySessionId, dispatchedByAgentId, ...row }) => ({ ...row, dispatchedBy: dispatchedRef(dispatchedBySessionId, dispatchedByAgentId) }));
 }
 
 /** The cursor to the page after `rows`, read with one row past `limit`; null when that row is not there. */
 function nextSessionCursor(rows: readonly SessionPageRow[], limit: number): string | null {
   const last = rows[limit - 1];
-  return rows.length > limit && last !== undefined ? encodeCursor([last.startedAt, last.sessionId]) : null;
+  return rows.length > limit && last !== undefined ? encodeCursor([rowLastActiveAt(last), last.sessionId]) : null;
 }
 
 function listSessions(
@@ -1420,6 +1431,14 @@ export class SqliteSessionReader {
     if (database === undefined) return 0;
     return database.select({ total: count() }).from(sessions)
       .where(and(gte(sessions.startedAt, since), repositoryFilter(repositoryIds ?? this.#repositoryIds))).get()?.total ?? 0;
+  }
+
+  /** How many sessions were active at or after `since` (`lastActiveAt`), however long ago they started. */
+  activeSessionCount(since: number, repositoryIds: readonly string[] | undefined = undefined): number {
+    const database = this.#database.open();
+    if (database === undefined) return 0;
+    return database.select({ total: count() }).from(sessions)
+      .where(sessionsMatching(since, repositoryIds ?? this.#repositoryIds)).get()?.total ?? 0;
   }
 
   /**

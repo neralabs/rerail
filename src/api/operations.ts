@@ -630,6 +630,7 @@ export const operations: readonly Operation[] = [
       rules: z.record(z.string(), ruleActivitySchema),
       sessions: z.object({
         started: z.number().int().nonnegative().describe("Sessions that started at or after `since`."),
+        active: z.number().int().nonnegative().describe("Sessions active at or after `since`: an event, else the end, else the start, at or after it. A session started before `since` and still running counts, as it does in `withViolations`."),
         withViolations: z.number().int().nonnegative().describe("Distinct sessions with a violation reported at or after `since`, in any mode."),
       }),
     }),
@@ -650,7 +651,11 @@ export const operations: readonly Operation[] = [
       return {
         since: input.since,
         rules,
-        sessions: { started: stores.reader.sessionCount(input.since, ids), withViolations: stores.audits.sessionsWithViolations(input.since, ids) },
+        sessions: {
+          started: stores.reader.sessionCount(input.since, ids),
+          active: stores.reader.activeSessionCount(input.since, ids),
+          withViolations: stores.audits.sessionsWithViolations(input.since, ids),
+        },
       };
     },
   }),
@@ -875,9 +880,9 @@ export const operations: readonly Operation[] = [
     id: "sessions_list",
     method: "GET",
     path: "/api/sessions",
-    summary: "List recorded harness sessions newest first, a page at a time, with their event and violation counts, optionally only those started since a given time.",
+    summary: "List recorded harness sessions most recently active first (by their newest event, else their end, else their start), a page at a time, with their event and violation counts, optionally only those active since a given time.",
     query: z.object({
-      since: sinceParameter.optional().describe("Epoch milliseconds; only sessions started at or after this instant."),
+      since: sinceParameter.optional().describe("Epoch milliseconds; only sessions active at or after this instant: their newest event, else their end, else their start. A session started earlier and still running is included."),
       limit: pageLimitParameter,
       cursor: cursorParameter,
       ...repositoryFilter,

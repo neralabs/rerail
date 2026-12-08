@@ -1,0 +1,1 @@
+History by session files each session under the day it was last active, most recent first, so a session started days ago and still running shows under Today with the violations it logged today. The Overview's sessions tile and Recent sessions include it in range too.

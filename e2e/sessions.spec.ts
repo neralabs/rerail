@@ -24,7 +24,7 @@ test.describe("History by session", () => {
     await expect(row.locator(".state")).toHaveClass(/\blive\b/);
     await expect(page.locator('#content .shead .state[data-state="live"]')).toBeVisible();
     // The lead counts the sessions the daemon reports.
-    await expect(page.locator("#content .hhead p")).toContainText(`${manifest.sessionIds.length} sessions, newest first.`);
+    await expect(page.locator("#content .hhead p")).toContainText(`${manifest.sessionIds.length} sessions, most recently active first.`);
     // Every row with violations logged says on its meta line how many of them were steered; the row shows no event
     // count or session id.
     const withViolations = page.locator("#content .srow").filter({ has: page.locator(".c:not(.zero)") });

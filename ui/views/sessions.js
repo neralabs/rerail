@@ -1,14 +1,14 @@
 /**
  * History, by session (`#sessions`, `?sessionId=<id>&host=<agent>` selects one): the repository's coding agent
- * sessions by day (All · With violations · Declined steers, `?filter=`), and the selected one's
+ * sessions by the day each was last active (All · With violations · Declined steers, `?filter=`), and the selected one's
  * transcript with the violations Rerail logged and steered in it and the steers the coding agent declined with its
  * reasons, filtered to one rule from its dropdown in either Show all events state.
  */
 import { h, setAttr, setText, setClass, chevron, searchIcon, syncChildren } from "../dom.js";
-import { fmt, plural, ago, clock, stamp, dayLabel, daysAgo, shortSessionId, startOfDay, truncate } from "../format.js";
+import { fmt, plural, ago, clock, stamp, daysAgo, shortSessionId, startOfDay, truncate } from "../format.js";
 import { data, ui, repoName, titleOf as ruleTitle, packRuleOf } from "../state.js";
 import { ensureTitle, loadSession, loadSessionFindings, loadMoreSessions, loadEarlier } from "../poll.js";
-import { sessionTurns, sessionCorrections, sessionViolationTotal, sessionDeclinedTotal, loadedFrom, placeCorrections, resumeCommand, openState, lastEventAt, violationCounts } from "../sessions-model.js";
+import { sessionTurns, sessionCorrections, sessionViolationTotal, sessionDeclinedTotal, loadedFrom, placeCorrections, resumeCommand, openState, lastEventAt, violationCounts, dayKey, groupByDay } from "../sessions-model.js";
 import { copyText, invalidate, loadMore, renderNow, toast } from "../shell.js";
 import { renderTimeline, jumpTo, placeTicks } from "../render/timeline.js";
 
@@ -83,11 +83,6 @@ let revealed = null;
 /** The session list is shown by default; hiding it lasts for the visit. */
 let listHidden = false;
 
-function dayKey(d) {
-  if (d < 7) return `d${d}`;
-  if (d < 30) return `w${Math.floor(d / 7)}`;
-  return "older";
-}
 const titleOf = id => data.titles.get(id) ?? "Untitled session";
 
 function build() {
@@ -226,18 +221,6 @@ function passesFilter(s) {
 
 const matchesQuery = (s, q) => !q || titleOf(s.sessionId).toLowerCase().includes(q) || shortSessionId(s.sessionId, s.host).includes(q) || s.sessionId.includes(q);
 
-/** Consecutive runs of sessions (already newest first) that started on the same day bucket. */
-function groupByDay(sessions) {
-  const groups = [];
-  for (const s of sessions) {
-    const d = daysAgo(s.startedAt), key = dayKey(d);
-    let g = groups.at(-1);
-    if (!g || g.key !== key) { g = { key, name: dayLabel(d), rows: [] }; groups.push(g); }
-    g.rows.push(s);
-  }
-  return groups;
-}
-
 /** The list items one day group contributes: its header, then (when open) its loaded rows. */
 function groupItems(g, forceOpen) {
   const open = forceOpen || ui.openDays.has(g.key);
@@ -265,7 +248,7 @@ function renderList(all, sess) {
 
 /** The lead's count, the search box (left alone while the person types in it) and which chip is pressed. */
 function renderListControls(shown, total, narrowed) {
-  setText(v.lead, narrowed ? `${fmt(shown)} of ${fmt(total)} sessions, newest first.` : `${fmt(total)} ${plural(total, "session")}, newest first.`);
+  setText(v.lead, `${narrowed ? `${fmt(shown)} of ${fmt(total)} sessions` : `${fmt(total)} ${plural(total, "session")}`}, most recently active first.`);
   if (v.search.value !== ui.sessQuery && document.activeElement !== v.search) v.search.value = ui.sessQuery;
   for (const c of v.chips.children) setAttr(c, "aria-pressed", String(c.dataset.i === ui.sessFilter));
 }
@@ -274,7 +257,7 @@ function renderListControls(shown, total, narrowed) {
 function revealSelectedDay(sess) {
   if (sess.sessionId === revealed) return;
   revealed = sess.sessionId;
-  ui.openDays.add(dayKey(daysAgo(sess.startedAt)));
+  ui.openDays.add(dayKey(daysAgo(lastEventAt(sess))));
 }
 
 /** Load more, while the daemon has more pages, with how many of the sessions are loaded. */
