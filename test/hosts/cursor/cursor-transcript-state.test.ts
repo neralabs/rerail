@@ -85,21 +85,25 @@ function watchHandleSyncs(prototype: Pick<FileHandle, "sync" | "datasync">, fold
   }
 }
 
-// Windows has neither flag: there a write-through open is asked for by a string flag with `s`.
+// Windows has neither constant. There libuv reads two bits of its own as FILE_FLAG_WRITE_THROUGH: UV_FS_O_DSYNC
+// (0x04000000) and UV_FS_O_SYNC (0x08000000). A string flag with `s` asks for a write-through open on every system.
 const { O_SYNC = 0, O_DSYNC = 0 } = constants as Partial<typeof constants>;
+const WRITE_THROUGH = process.platform === "win32" ? 0x0400_0000 | 0x0800_0000 : O_SYNC | O_DSYNC;
 
 /** Whether `flags`, as `open` takes them, open a file each write to which is on the disk once it completes. */
 function writesThrough(flags: unknown): boolean {
   if (typeof flags === "string") return flags.includes("s");
-  return typeof flags === "number" && (flags & (O_SYNC | O_DSYNC)) !== 0;
+  return typeof flags === "number" && (flags & WRITE_THROUGH) !== 0;
 }
 
 type OpenDone = (error: NodeJS.ErrnoException | null, fd: number) => void;
 type FinishWrite = (success: boolean) => void;
 type BeginWrite = (fd: unknown) => FinishWrite | undefined;
 type WriteState = { pending: number; failed: boolean };
+/** Records that `fd` was opened with `flags`: whether each write through it is on the disk once it completes. */
+type Opened = (fd: number, flags: unknown) => void;
 
-function watchCallbackOpens(realOpen: typeof openCallback, openedThrough: (fd: number) => void): void {
+function watchCallbackOpens(realOpen: typeof openCallback, opened: Opened): void {
   vi.mocked(openCallback).mockImplementation((...args:
     | [PathLike, OpenDone]
     | [PathLike, OpenMode | undefined, OpenDone]
@@ -108,12 +112,12 @@ function watchCallbackOpens(realOpen: typeof openCallback, openedThrough: (fd: n
     if (args.length === 2) return realOpen(...args);
     const [path, flags] = args;
     const done = args.length === 3 ? args[2] : args[3];
-    const opened: OpenDone = (error, fd) => {
-      if (error === null && writesThrough(flags)) openedThrough(fd);
+    const settled: OpenDone = (error, fd) => {
+      if (error === null) opened(fd, flags);
       done(error, fd);
     };
-    if (args.length === 3) realOpen(path, flags, opened);
-    else realOpen(path, flags, args[2], opened);
+    if (args.length === 3) realOpen(path, flags, settled);
+    else realOpen(path, flags, args[2], settled);
   });
 }
 
@@ -220,15 +224,27 @@ function observeFlushedPathWrites(credit: Credit): BeginCall {
 }
 
 /**
- * A write stream made with `flush: true` syncs its descriptor before it closes it, so the bytes of that descriptor's
- * file are on the disk once the stream closes with no error. The file is the descriptor's, read when the stream has
- * finished writing and before Node syncs and closes it: given an `fd` option, Node writes there and ignores the path.
- * One that closes without `flush` leaves them in the cache.
+ * Whether a write stream made with `options` leaves its bytes on the disk once it closes with no error: it syncs its
+ * descriptor before closing it (`flush: true`), or each of its writes is on the disk once it completes, as through an
+ * `fd` option opened to write through or `flags` that open one so. Given an `fd`, Node ignores `flags`.
  */
-function watchFlushedStreams(real: typeof createWriteStream, folder: string, credit: Credit): void {
+function streamsDurably(options: unknown, through: ReadonlyMap<number, WriteState>): boolean {
+  if (flushes(options)) return true;
+  if (typeof options !== "object" || options === null) return false;
+  const fd: unknown = Reflect.get(options, "fd");
+  return typeof fd === "number" ? through.has(fd) : writesThrough(Reflect.get(options, "flags"));
+}
+
+/**
+ * The bytes of a durable stream's file (`streamsDurably`) are on the disk once the stream closes with no error. The file
+ * is the descriptor's, read when the stream has finished writing and before Node syncs and closes it: given an `fd`
+ * option, Node writes there and ignores the path. Node's stream writes through its own `fs`, which no spy here sees. A
+ * stream that is not durable leaves its bytes in the cache.
+ */
+function watchDurableStreams(real: typeof createWriteStream, folder: string, credit: Credit, through: ReadonlyMap<number, WriteState>): void {
   vi.mocked(createWriteStream).mockImplementation((path, options) => {
     const stream = real(path, options);
-    if (flushes(options)) {
+    if (streamsDurably(options, through)) {
       let written: ReturnType<typeof fileSnapshot>;
       stream.once("finish", () => {
         // Node sets `fd` on an open stream; its types do not declare it.
@@ -259,8 +275,8 @@ function settledWrites<A extends unknown[]>(real: (...args: A) => Promise<void>,
 
 /**
  * A write-through descriptor's completed writes are durable even if the descriptor is still open, and so are those of a
- * completed write to a path that flushes (`observeFlushedPathWrites`) and of a flushing stream closed with no error
- * (`watchFlushedStreams`).
+ * completed write to a path that flushes (`observeFlushedPathWrites`) and of a durable stream closed with no error
+ * (`watchDurableStreams`). A descriptor number opened again without writing through loses its mark.
  */
 function watchWriteThroughOpens(
   folder: string,
@@ -268,18 +284,21 @@ function watchWriteThroughOpens(
   actual: { fs: typeof observedFs; promises: typeof import("node:fs/promises") },
 ): void {
   const through = new Map<number, WriteState>();
-  const openedThrough = (fd: number): void => { through.set(fd, { pending: 0, failed: false }); };
+  const opened: Opened = (fd, flags) => {
+    if (writesThrough(flags)) through.set(fd, { pending: 0, failed: false });
+    else through.delete(fd);
+  };
   const beginWrite = observeWrites(through, folder, credit);
   const beginFlushed = observeFlushedPathWrites(credit);
-  watchCallbackOpens(actual.fs.open, openedThrough);
-  watchFlushedStreams(actual.fs.createWriteStream, folder, credit);
+  watchCallbackOpens(actual.fs.open, opened);
+  watchDurableStreams(actual.fs.createWriteStream, folder, credit, through);
   watchDescriptorWrites(actual.fs, args => beginWrite(args[0]) ?? beginFlushed(args));
   vi.mocked(writeFile).mockImplementation(settledWrites(actual.promises.writeFile, beginFlushed));
   vi.mocked(appendFile).mockImplementation(settledWrites(actual.promises.appendFile, beginFlushed));
   vi.mocked(open).mockImplementation(async (path, flags, mode) => {
     const handle = await actual.promises.open(path, flags, mode);
+    opened(handle.fd, flags);
     if (writesThrough(flags)) {
-      openedThrough(handle.fd);
       watchHandleWrites(handle, beginWrite);
       const realClose = handle.close;
       vi.spyOn(handle, "close").mockImplementation(() => {
@@ -291,7 +310,7 @@ function watchWriteThroughOpens(
   });
   vi.mocked(openSync).mockImplementation((path, flags, mode) => {
     const fd = actual.fs.openSync(path, flags, mode);
-    if (writesThrough(flags)) openedThrough(fd);
+    opened(fd, flags);
     return fd;
   });
   vi.mocked(closeSync).mockImplementation(fd => {
@@ -304,17 +323,22 @@ function watchWriteThroughOpens(
   });
 }
 
-/** A sync that completes while a rename is in flight did not make publication safe. */
+/**
+ * A sync that completes while a rename is in flight did not make publication safe. `renaming` is told the id of each
+ * file a rename is about to put at the published path.
+ */
 function watchMarkRenames(
   actual: { fs: typeof import("node:fs"); promises: typeof import("node:fs/promises") },
   published: string,
   durable: Map<string, Buffer>,
+  renaming: (id: string) => void,
 ): void {
   const beforeRename = (from: PathLike, to: PathLike): (() => void) | undefined => {
     if (to !== published) return undefined;
     const stats = statSync(from, { bigint: true, throwIfNoEntry: false });
     if (stats === undefined) return undefined;
     const id = fileId(stats);
+    renaming(id);
     const bytes = durable.get(id);
     return () => {
       if (bytes === undefined) durable.delete(id);
@@ -340,12 +364,28 @@ function watchMarkRenames(
   });
 }
 
-/** The bytes a sync or write-through open put on disk before the file was published, by file id. */
-async function watchDurableBytes(probe: string, folder: string, published: string): Promise<ReadonlyMap<string, Buffer>> {
+/**
+ * What a reader could see at the published path, and what was on the disk first. `durable`: the bytes a sync or
+ * write-through open put on disk before the file was published, by file id. `early`: the bytes of each file found at
+ * the published path that no rename put there, looked for at each sync, each durable write and each rename to that
+ * path, which is where a writer that makes the file there before its rename shows it to readers.
+ */
+async function watchDurableBytes(
+  probe: string,
+  folder: string,
+  published: string,
+): Promise<{ durable: ReadonlyMap<string, Buffer>; early: readonly Buffer[] }> {
   const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
   const promises = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
   const durable = new Map<string, Buffer>();
+  const renamedIn = new Set<string>();
+  const early: Buffer[] = [];
+  const look = (): void => {
+    const stats = statSync(published, { bigint: true, throwIfNoEntry: false });
+    if (stats !== undefined && !renamedIn.has(fileId(stats))) early.push(readFileSync(published));
+  };
   const credit: Credit = snapshot => {
+    look();
     if (snapshot !== undefined && !isAt(published, snapshot[0])) durable.set(snapshot[0], snapshot[1]);
   };
   const handle = await open(probe, "w");
@@ -355,8 +395,11 @@ async function watchDurableBytes(probe: string, folder: string, published: strin
   watchFileSyncs(fs, folder, credit);
   watchHandleSyncs(prototype, folder, credit);
   watchWriteThroughOpens(folder, credit, { fs, promises });
-  watchMarkRenames({ fs, promises }, published, durable);
-  return durable;
+  watchMarkRenames({ fs, promises }, published, durable, id => {
+    look();
+    renamedIn.add(id);
+  });
+  return { durable, early };
 }
 
 const roots: string[] = [];
@@ -376,9 +419,10 @@ describe("Cursor's transcript state", () => {
     const session = { host: "cursor", sessionId: "session-1", cwd: storageRoot } satisfies AdapterSession;
     const folder = join(storageRoot, "cursor-pending");
     const mark = join(folder, `${createHash("sha256").update(session.sessionId).digest("hex")}.json.transcript`);
-    const durable = await watchDurableBytes(join(storageRoot, "probe"), folder, mark);
+    const { durable, early } = await watchDurableBytes(join(storageRoot, "probe"), folder, mark);
     await ingestCursorTranscript({ hook_event_name: "beforeSubmitPrompt" }, session, { async ingest() { return []; } }, storageRoot);
     const installed = await readFile(mark);
+    expect(early.map(bytes => bytes.toString("utf8")), "transcript marks a reader saw before the durable one was renamed in").toEqual([]);
     expect(durable.get(fileId(statSync(mark, { bigint: true }))), "bytes on the disk before publishing the transcript mark").toEqual(installed);
     expect(JSON.parse(installed.toString("utf8"))).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: true });
   });

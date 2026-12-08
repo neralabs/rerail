@@ -1499,8 +1499,10 @@ describe("rerail scrub over each store of a session's records", () => {
   });
 
   // tsc refuses a store made as a fresh literal or a spread, but one built by a cast or by Object.assign from a listed
-  // store passes it, and the command reads only the files of the stores SESSION_RECORD_STORES holds. Each store here
-  // writes its value as given, so a file written through it would keep the token after the command.
+  // store passes it, and the command reads only the files of the stores SESSION_RECORD_STORES holds. Each store but the
+  // last writes its value as given, so a file written through it would keep the token after the command. The last is
+  // the ledger copied whole, its name and form included, at a session's own ledger path: only the store's identity
+  // tells it from the listed ledger, so a writer that checks names or paths takes it.
   const asGiven = (value: unknown): unknown => value;
   const notes = { folder: "held" as const, file: ".json.notes", noun: "notes file" };
   const heldNotes = join("cursor-pending", `${sessionDigest}.json.notes`);
@@ -1518,6 +1520,8 @@ describe("rerail scrub over each store of a session's records", () => {
       )],
     ["a fixed store built by a cast", heldNotes, async file =>
       await sessionRecords.writeFixedRecord({ ...notes, kind: "fixed", text: "new notes" } as typeof sessionRecords.RECORDS_GITIGNORE, file)],
+    ["a copy of the ledger at the ledger's own name", legacyRecords.ledger, async file =>
+      await sessionRecords.appendRecordLine(Object.assign({}, sessionRecords.SESSION_LEDGER), file, value, { prefix: "", truncateTo: 0 })],
   ];
 
   /** The words of a refusal besides the path it names: why it refused, which a path in it cannot say. */
@@ -1550,13 +1554,16 @@ describe("rerail scrub over each store of a session's records", () => {
 });
 
 /**
- * Whether a clause of `warning` tells a person to take one of `verbs` on the file: a clause that opens with the act,
- * after "please", "then" or "first" at most, and names the file as "it" or "this", "the" and at most two words before
- * "file". A clause that reports what was or was not done opens with its subject and tells nobody to act.
+ * Whether a clause of `warning` tells a person to take one of `verbs` on the file: a clause, ended by a stop, a colon, a
+ * semicolon, a comma or a bracket, that opens with the act, after "please", "then", "first" or "you" with "must",
+ * "should", "can", "need to" or "have to" at most, and names the file as "it" or "this", "the" and at most two words
+ * before "file". A clause that reports what was or was not done opens with its subject and tells nobody to act, and a
+ * verb joined to it by "or" or "and" ("Rerail could not read or remove the file") stays under that subject.
  */
 const tellsToAct = (warning: string, verbs: string): boolean => {
-  const act = new RegExp(`^\\s*(?:(?:please|then|first)\\s+)?(?:${verbs})\\s+(?:it|(?:this|the)(?:\\s+\\w+){0,2}\\s+file)\\b`, "iu");
-  return warning.split(/[.;:!?(),]|\s(?:and|or|then)\s/u).some(clause => act.test(clause));
+  const lead = String.raw`(?:please|then|first|you\s+(?:must|should|can|need\s+to|have\s+to))\s+`;
+  const act = new RegExp(String.raw`^\s*(?:${lead})?(?:${verbs})\s+(?:it|(?:this|the)(?:\s+\w+){0,2}\s+file)\b`, "iu");
+  return warning.split(/[.;:!?(),]/u).some(clause => act.test(clause));
 };
 
 /** What a person does to a file a warning tells them to act on, by the words that name the act. */
@@ -1615,9 +1622,10 @@ describe("rerail scrub over a held-steers file that is no list", () => {
       expect(printed()).not.toContain(token.slice(4));
       // A person takes each act the warning tells them to take on the file and scrubs again: the advice works when that
       // scrub finishes. Proven to pass for Rerail's "delete it to remove what it holds", "Remove the damaged file and
-      // run scrub again" and "please delete this file and rerun scrub"; to fail for "Rerail was unable to remove it.",
-      // "scrub could not remove the secret" and "scrub cannot delete it", which tell nobody to act, and for "empty the
-      // file and rerun scrub" and "empty this file to clear its contents", after which the file is still no JSON.
+      // run scrub again", "please delete this file and rerun scrub" and "You must remove it and run scrub again"; to
+      // fail for "Rerail was unable to remove it.", "Rerail could not read or remove the file.", "scrub could not remove
+      // the secret" and "scrub cannot delete it", which tell nobody to act, and for "empty the file and rerun scrub" and
+      // "empty this file to clear its contents", after which the file is still no JSON.
       const named = fileActs.filter(({ verbs }) => tellsToAct(warning, verbs));
       expect(named.map(({ act }) => act), `the acts on the file in "${warning}"`).not.toEqual([]);
       for (const { act, take } of named) {
