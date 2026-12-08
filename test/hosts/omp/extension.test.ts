@@ -571,20 +571,31 @@ describe("OMP conversation-rules extension", () => {
       expect(notes).toHaveLength(1);
     });
 
-    it("says nothing in a repository the person stopped Rerail in", async () => {
+    it("says nothing in a repository the person stopped Rerail in, and checks only once per session", async () => {
       const harness = await createHarness({ started: false, git: true });
       startTestRepository(harness.context.cwd);
       stopTestRepository(harness.context.cwd);
       const notes = install(harness);
       await startSession(harness);
       expect(notes).toEqual([]);
+
+      // The answer holds for the session: OMP initialising it again (on Bun, a CLI run each time) does not ask again.
+      vi.mocked(offHereNote).mockClear();
+      await harness.handlers.get("session_start")?.({ type: "session_start" }, harness.context);
+      await harness.handlers.get("session_tree")?.({ type: "session_tree" }, harness.context);
+      await settleIo();
+      expect(offHereNote).not.toHaveBeenCalled();
     });
 
-    it("says nothing in a folder outside Git", async () => {
+    it("says nothing in a folder outside Git, and checks only once per session", async () => {
       const harness = await createHarness({ started: false });
       const notes = install(harness);
       await startSession(harness);
       expect(notes).toEqual([]);
+      vi.mocked(offHereNote).mockClear();
+      await harness.handlers.get("session_start")?.({ type: "session_start" }, harness.context);
+      await settleIo();
+      expect(offHereNote).not.toHaveBeenCalled();
     });
 
     it("says nothing where Rerail is started, and attaches as before", async () => {

@@ -18,9 +18,14 @@ export function rerailNeverStartedHere(workspace: string, databasePath?: string)
 
 /**
  * What a session that starts in `workspace` tells the person about Rerail being off there (`offHereLine`), only where
- * Rerail was never started (`rerailNeverStartedHere`); undefined anywhere else, and where the database cannot be read,
- * so a doubt leaves the person told nothing.
+ * Rerail was never started (`rerailNeverStartedHere`); undefined anywhere else. It never throws: every host's session
+ * start calls it before anything else, where a failure would put an error in a session Rerail does not even run in, so
+ * a doubt (Git that cannot be asked, a database that cannot be read) leaves the person told nothing.
  */
 export function offHereNote(host: RerailHost, workspace: string, databasePath?: string): string | undefined {
-  return rerailNeverStartedHere(workspace, databasePath) ? offHereLine(host) : undefined;
+  try {
+    return rerailNeverStartedHere(workspace, databasePath) ? offHereLine(host) : undefined;
+  } catch {
+    return undefined;
+  }
 }

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RerailHost } from "../../src/engine/index.js";
 import { offHereLine } from "../../src/harness/off-here-line.js";
 import { offHereNote } from "../../src/harness/off-here.js";
@@ -10,6 +10,9 @@ import { gitRepository } from "../support/repository-setup.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-off-here-");
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 const hosts: ReadonlyArray<{ host: RerailHost; line: string }> = [
   { host: "claude-code", line: "Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note" },
@@ -70,17 +73,9 @@ describe.each(hosts)("the note a $host session shows where Rerail is off", ({ ho
   it("is not shown in the home folder, even where it is a Git repository", async () => {
     const { root, databasePath } = await scratch();
     const home = gitRepository(join(root, "me"));
-    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
-    try {
-      expect(offHereNote(host, home, databasePath)).toBeUndefined();
-    } finally {
-      for (const [name, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-    }
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    expect(offHereNote(host, home, databasePath)).toBeUndefined();
   });
 
   it("is not shown where the database cannot be read", async () => {
