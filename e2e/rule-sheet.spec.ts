@@ -93,7 +93,7 @@ test("the sheet's Steer · Log only choice saves the rule's mode across a reload
 
   await choice("log").click();
   await expect(tag).toHaveText("Log only");
-  await expect(page.locator("#toast")).toHaveText("Changed from Steer to Log only");
+  await expect(page.locator("#toast")).toHaveText("Changed from Steer to Log");
   await page.reload();
   await expect(tag).toHaveText("Log only");
   await expect(choice("log")).toHaveAttribute("aria-pressed", "true");
@@ -101,7 +101,7 @@ test("the sheet's Steer · Log only choice saves the rule's mode across a reload
   // Put it back, once saved: the scenario is shared with the worker's later tests.
   await choice("steer").click();
   await expect(tag).toHaveText("Steer");
-  await expect(page.locator("#toast")).toHaveText("Changed from Log only to Steer");
+  await expect(page.locator("#toast")).toHaveText("Changed from Log to Steer");
 
   // A Block rule shows Steer pressed, and pressing it keeps Block.
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${BLOCK_LIBRARY_RULE}` }));

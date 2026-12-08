@@ -7,9 +7,10 @@ import { modeLabel, scopeText } from "../derive.js";
 import { copyText, invalidate, renderNow, writes } from "../shell.js";
 import { removeRule } from "../rule-remove.js";
 import { askPrompt, agentSeesPrompt, modeFailedText, modeSetText } from "./rule-sheet-model.js";
-import { MODE_CHOICES, shownMode } from "./enforcement.js";
+import { shownMode } from "./enforcement.js";
 
-const modeName = mode => MODE_CHOICES.find(([value]) => value === mode)?.[1];
+/** A mode's name in its toasts: Steer or Log, though its chip reads Log only. */
+const modeName = mode => ({ steer: "Steer", log: "Log" })[mode];
 
 /**
  * Set the open rule's mode, at every folder it is added at. Choosing the chip already pressed changes nothing: a rule

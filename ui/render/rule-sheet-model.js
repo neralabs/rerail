@@ -72,11 +72,11 @@ export function splitPath(path) {
   return i === -1 ? { file: path, dir: "" } : { file: path.slice(i + 1), dir: path.slice(0, i) };
 }
 
-/** The toast once a rule's mode changed from `from` to `to` (the chips' labels): one line, without the rule's title. */
+/** The toast once a rule's mode changed from `from` to `to` (Steer or Log): one line, without the rule's title. */
 export const modeSetText = (from, to) => `Changed from ${from} to ${to}`;
 
 /**
- * The toast when a change to mode `to` (its chip's label) did not save, given the `error` that stopped it and how many
+ * The toast when a change to mode `to` (its name, Steer or Log) did not save, given the `error` that stopped it and how many
  * of its writes (one per folder the rule is added at) `saved` before it: one line, in plain words rather than the
  * request and its answer. Each begins "Couldn’t", so the toast stays until dismissed.
  */

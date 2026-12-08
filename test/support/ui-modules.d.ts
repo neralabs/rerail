@@ -410,7 +410,7 @@ declare module "*/ui/render/rule-sheet-model.js" {
   export const ASK: ReadonlyArray<[AskIntent, string]>;
   export const ASK_OPEN: Partial<Record<AskIntent, boolean>>;
   export interface AskRule { id: string; title: string; scope: string; mode: string }
-  /** The toast once a rule's mode changed from `from` to `to` (the chips' labels). */
+  /** The toast once a rule's mode changed from `from` to `to` (the modes' names, Steer or Log). */
   export function modeSetText(from: string, to: string): string;
   /** The toast when a change to mode `to` did not save, given the error and how many of its writes saved before it. */
   export function modeFailedText(to: string, error: unknown, saved: number): string;
