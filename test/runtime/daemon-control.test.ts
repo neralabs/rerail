@@ -93,12 +93,26 @@ vi.mock("../../src/runtime/daemon/daemon-waits.js", async importOriginal => {
 
 let tlsStateFile: string | undefined;
 type PromiseTimers = typeof import("node:timers/promises");
+type TimeoutOptions = Parameters<PromiseTimers["setTimeout"]>[2];
+
+/** Put promise delays on the same fake clock as Date, even when Vitest leaves the builtin timer real. */
+function clockDelay(ms?: number, value?: unknown, { signal }: TimeoutOptions = {}): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason); return; }
+    const abort = () => { clearTimeout(timer); reject(signal?.reason); };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve(value);
+    }, ms);
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
 vi.mock("node:timers/promises", async importOriginal => {
-  const actual = await importOriginal<PromiseTimers & { default: PromiseTimers }>();
+  const actual = await importOriginal<PromiseTimers>();
   const real = actual.setTimeout;
-  // Vite captures the named export. Read the current builtin while the TLS cases use Vitest's clock.
   return { ...actual, setTimeout: (...args: Parameters<PromiseTimers["setTimeout"]>) =>
-    (tlsStateFile === undefined ? real : actual.default.setTimeout)(...args) };
+    (tlsStateFile === undefined ? real : clockDelay)(...args) };
 });
 
 vi.mock("node:fs/promises", async importOriginal => {
