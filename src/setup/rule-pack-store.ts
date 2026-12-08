@@ -624,6 +624,11 @@ function recordedSpecs(home: string): Map<string, string> {
   }
 }
 
+/** Whether npm recorded a direct install of `packageName`, even if its files are now missing. */
+export function hasRecordedPack(packageName: string, home: string): boolean {
+  return recordedSpecs(home).has(packageName);
+}
+
 /**
  * Every pack package in `home`'s prefix, recorded or only on disk (a dependency npm hoisted there, which never loads),
  * with its spec and version, so putting the prefix back also takes out what an install brought along.
