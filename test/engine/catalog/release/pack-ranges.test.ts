@@ -1,12 +1,23 @@
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { validatePackCoreRange } from "../../../../conformance/pack-validation.js";
 import { fixturesPath } from "../../../support/oracles.js";
 import { PACKS, packs, TIMEOUT } from "../../support/pack-suite.js";
 
+// Use the ordinary catalog tests' planned-language setup for the exemplar pack.
+vi.mock("../../../../src/engine/code-rule/code-rule-language-registry.generated.js", async () =>
+  (await import("../../support/exemplar-registry.js")).exemplarRegistryModule());
+vi.mock("../../../../src/engine/native/native.js", async importOriginal =>
+  (await import("../../support/exemplar-engine.js")).nativeRefusingExemplar(await importOriginal()));
+
 const fixtures = fixturesPath("packs");
-// These fixture packs validate with the real language registry. Exemplar uses a test-only language.
-const fixturePacks = ["empty", "eslint-port", "rr-parts", "rr-sample", "rr-tool-calls", "valid"];
+// A loose conformance sample has neither manifest. A pack missing one still needs to be checked.
+const fixturePacks = readdirSync(fixtures, { withFileTypes: true })
+  .filter(entry => entry.isDirectory())
+  .map(entry => entry.name)
+  .filter(id => existsSync(join(fixtures, id, "pack.json")) || existsSync(join(fixtures, id, "package.json")))
+  .sort();
 
 it.each(packs)("pack %s supports the core versions it advertises", { timeout: TIMEOUT }, id => {
   expect(validatePackCoreRange(join(PACKS, id))).toEqual([]);
