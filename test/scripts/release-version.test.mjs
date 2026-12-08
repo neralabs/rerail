@@ -106,6 +106,29 @@ describe.runIf(NPM_RUNS)("release-version.mjs, the pull request's description", 
     expect(body).toContain("Merging this pull request releases these packages to npm under `next`, where they wait to be promoted to `latest`");
     expect(body).not.toContain("under `latest`");
   });
+
+  it("says main has no lead for core's notes and that release prep writes it on top, not that the branch has none", () => {
+    const repo = repository();
+    writePack(repo, "any", ["any-one"]);
+    repo.write("package-lock.json", `${JSON.stringify({ name: "core", version: "1.0.0", lockfileVersion: 3, packages: { "": { name: "core", version: "1.0.0" } } }, null, 2)}\n`);
+    for (const path of ["plugins/claude/.claude-plugin/plugin.json", "plugins/codex/plugin.json", "plugins/cursor/.cursor-plugin/plugin.json"]) repo.write(path, '{\n  "version": "1.0.0"\n}\n');
+    for (const agent of ["claude", "codex", "cursor"]) {
+      repo.write(`plugins/${agent}/skills/install/SKILL.md`, "npm install -g @neralabs/rerail@1.0.0\n");
+      repo.write(`plugins/${agent}/README.md`, "`@neralabs/rerail@1.0.0`\n");
+    }
+    repo.write("CHANGELOG.md", "# Changelog\n\n## 1.0.0 (2026-01-01)\n\nThe first release.\n");
+    repo.write("src/a.ts", "export const a = 1;\n");
+    commit(repo, "core 1.0.0");
+    repo.git("tag", "v1.0.0");
+    repo.write("src/a.ts", "export const a = 2;\n");
+    repo.write(".changelog/fixed-a.md", "`a` is two.\n");
+    commit(repo, "a fix");
+    releaseVersion(repo);
+    const body = readFileSync(join(repo.root, "body.md"), "utf8");
+    expect(body).toContain("| `@neralabs/rerail` | 1.0.0 → 1.0.1 |");
+    expect(body).toContain("> `main` has no lead for 1.0.1's notes, so the notes below open with an entry. The release-prep workflow writes the lead in its commit on top of this branch");
+    expect(body).not.toContain("have no lead yet");
+  });
 });
 
 describe.runIf(NPM_RUNS)("release-version.mjs, each released pack's rules", () => {

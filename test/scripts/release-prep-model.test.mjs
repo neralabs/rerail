@@ -13,7 +13,7 @@ import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits } from "../../scripts/release/prep/edits.mjs";
 import { entriesComplete, exportFolders, exportInputs, listedEntries, modelFileText, overlapBullets, prsComplete, readExportPlan, staleLines, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
-import { capped, changelogBullets, commitList, copyGroups, entriesTotal, entryHistory, entryList, firstParentCommits, noteKey, overlapContext, prContext, shippingLines, unreleasedLines } from "../../scripts/release/prep/context.mjs";
+import { capped, changelogBullets, commitList, copyGroups, entriesTotal, entryHistory, entryList, firstParentCommits, needsYouPulls, noteKey, overlapContext, prContext, shippingLines, unreleasedLines } from "../../scripts/release/prep/context.mjs";
 import { readChangelogEntries, releaseChangelog } from "../../scripts/release/core.mjs";
 import { releasedPackChangelog } from "../../scripts/release/pack-changelog.mjs";
 import { repeatedHeadings } from "../../scripts/release/release-notes.mjs";
@@ -70,6 +70,25 @@ describe("prContext", () => {
   it("keeps what an agent reads of a pull request: its title, body, files and merge commit", () => {
     const view = { number: 12, title: "T", body: "B", files: [{ path: "a.md", additions: 1, deletions: 0 }], mergeCommit: { oid: "f".repeat(40) }, extra: 1 };
     expect(prContext(view)).toEqual({ number: 12, title: "T", body: "B", files: ["a.md"], mergeCommit: "f".repeat(40) });
+  });
+});
+
+describe("needsYouPulls", () => {
+  const status = [
+    "## Checklist status", "", "- **Release notes.** done: #12 and #13 checked.", "",
+    "## Needs you", "", "- PR #1472, field body: contains an old product name. Edit it on GitHub.", "- PR #1359, field title: the same.", "- #1472's commit message, too.", "",
+    "## Changes this run", "", "- `CHANGELOG.md`: as #14 says.",
+  ].join("\n");
+
+  it("names each pull request a Needs you line names, once, and none from the other sections", () => {
+    expect(needsYouPulls(status)).toEqual([1472, 1359]);
+  });
+  it("reads a Needs you section that ends the status", () => {
+    expect(needsYouPulls("## Needs you\n\n- PR #7, field body: a hit.\n")).toEqual([7]);
+  });
+  it("names none when there is no such section or it names none", () => {
+    expect(needsYouPulls("")).toEqual([]);
+    expect(needsYouPulls("## Needs you\n\n- Nothing from the run's checks.\n\n## Changes this run\n\n- #9\n")).toEqual([]);
   });
 });
 

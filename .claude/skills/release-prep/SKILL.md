@@ -263,11 +263,15 @@ counts as none: build the status afresh.
   here and in the other sections, about the run's edits to the published notes of a version it names: the plan step
   dropped those edits, and the export step's notes say so. A notes check failure that a bullet the run wrote names an
   internal ticket id is a failed check, not a scrub line: it stays while it holds. A scrub hit outside the editable
-  files is named by location only: commit hash, PR number and field, or file and line. With none, write
-  `- Nothing from the run's checks.`
+  files is named by location only: commit hash, PR number and field, or file and line. A previous line about a pull
+  request's title or body holds only while `context/prs/<n>.json`, which the plan step reads again for every pull
+  request the previous Needs you names, still has the hit in that field: remove it when the field no longer has one,
+  since someone edited it, and keep it when that file is missing. With none, write `- Nothing from the run's checks.`
 - **Changes this run:** one line per path in the last notes check's `changed`, ``- `<path>`: <what changed and why>``.
   What changed is the evidence of the `fixed` findings whose edits changed that path, copied, not paraphrased or summed
-  up, with nothing of your own added: no "so ...", no conclusion about what an entry now covers. For each version in the
+  up, with nothing of your own added: no "so ...", no conclusion about what an entry now covers. Leave out its line
+  numbers ("on line 427"): an edit is put back by its text after every rebuild, where merges move its line, so a line
+  kept from an earlier run would name the wrong one. For each version in the
   last notes check's `published`, the `CHANGELOG.md` line says the run changes that version's published notes ("changes
   0.2.2's published notes"). Say when an entry or doc a PR author wrote was corrected, retyped, shortened, merged or
   deleted. The lead is the one exception to copying. A `fixed` lead finding's evidence is copied as above. When the

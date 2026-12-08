@@ -69,6 +69,16 @@ export function commitList(commits) {
 /** What an agent reads of a pull request, from `gh pr view --json number,title,body,files,mergeCommit`. */
 export const prContext = ({ number, title, body, files, mergeCommit }) => ({ number, title, body, files: (files ?? []).map(({ path }) => path), mergeCommit: mergeCommit?.oid ?? "" });
 
+/**
+ * The pull requests the previous status `status` names under `## Needs you` (`#<n>`), in order, once each. A scrub hit
+ * in a pull request's title or body stays there until someone edits it, which merges nothing and so starts no check of
+ * that pull request: the plan step reads each of these again, so the model drops a line whose hit is gone.
+ */
+export function needsYouPulls(status) {
+  const section = /^## Needs you\n([\s\S]*?)(?=^## |(?![\s\S]))/mu.exec(status)?.[1] ?? "";
+  return [...new Set([...section.matchAll(/#(\d+)\b/gu)].map((match) => Number(match[1])))];
+}
+
 /** `text` cut to `limit` characters, saying how many were cut. */
 export const capped = (text, limit) => (text.length <= limit ? text : `${text.slice(0, limit)}\n[cut: ${text.length - limit} more characters]\n`);
 

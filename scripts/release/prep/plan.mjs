@@ -23,9 +23,10 @@
 // shipping-prs.md's pull requests that no release tag has yet, whose entries the Release notes check holds complete:
 // unreleasedLines), diffs/<sha>.diff for each of
 // those commits, prs/<n>.json for the pull requests the run checks (every one since stable on a full pass or an
-// entries run), overlap/<n>.md for each pull request in `prs`, found by its commit on main's first parent (the entries
-// since stable whose pull requests changed a file it changed later, no Markdown or lockfile, docs and tests only when
-// they ship, which it may have made false) and unmatched.md (the bullets since stable tied to no pull request),
+// entries run) and for those the previous status names under Needs you, read again (needsYouPulls), overlap/<n>.md
+// for each pull request in `prs`, found by its commit on main's first parent (the entries since stable whose pull
+// requests changed a file it changed later, no Markdown or lockfile, docs and tests only when they ship, which it may
+// have made false) and unmatched.md (the bullets since stable tied to no pull request),
 // entries.md (the entries since stable, numbered: entryList, which the baseline copies), copies.json (the entries with
 // copies, which the notes check holds the same: copyGroups), checklist.md, npm.json (core's and each pack's
 // dist-tags, keywords, repository and readme; null for a package npm says it does not have, while any other npm
@@ -82,7 +83,7 @@ import { headCommits, mergedSince, npmStable, openReleasePull, statusComments } 
 import { carriedEntriesMark, planKind, prepPathRefusal, readDigest, readEntriesMark, readPullMark, readStableMark, readWatermark, relevantPullRequests, shown } from "./rules.mjs";
 import { releasePrepTask } from "./task-file.mjs";
 import { BEFORE_MERGING } from "./before-merging.mjs";
-import { capped, commitList, copyGroups, entryList, firstParentCommits, overlapContext, prContext, shippingLines, unreleasedLines } from "./context.mjs";
+import { capped, commitList, copyGroups, entryList, firstParentCommits, needsYouPulls, overlapContext, prContext, shippingLines, unreleasedLines } from "./context.mjs";
 
 /**
  * The previous run's `{ edits, status }` from the text of the two files the workflow downloaded (null: none), when the
@@ -568,8 +569,33 @@ function writeOverlap(context, plan, commits, changelogs) {
   writeFileSync(join(context, "unmatched.md"), unmatched);
 }
 
+/** Writes context/prs/<n>.json for pull request `number`, as `gh pr view` reads it (prContext). */
+function writePullContext(context, number) {
+  const pr = prContext(gh(["pr", "view", String(number), "--json", "number,title,body,files,mergeCommit"]));
+  writeFileSync(join(context, "prs", `${number}.json`), `${JSON.stringify(pr, null, 2)}\n`);
+}
+
 /**
- * Writes <out-dir>/context/ for a model run (plan.mjs's header), the folders the skill writes into, and the stable
+ * Writes context/prs/<n>.json for each pull request the run checks, `checked`, and for each other one the previous
+ * status at `previousStatusPath` names under Needs you (needsYouPulls), so the model can tell a hit someone has since
+ * edited out. A Needs you line may name an issue, not a pull request: `gh pr view` refuses it, and that one is left
+ * without a file, which the skill reads as the line still holding.
+ */
+function writePullContexts(context, checked, previousStatusPath) {
+  for (const number of checked) writePullContext(context, number);
+  const previousStatus = existsSync(previousStatusPath) ? readFileSync(previousStatusPath, "utf8") : "";
+  for (const number of needsYouPulls(previousStatus).filter((named) => !checked.has(named))) {
+    try {
+      writePullContext(context, number);
+    } catch {
+      continue;
+    }
+  }
+}
+
+/**
+ * Writes <out-dir>/context/ for a model run (plan.mjs's header), with prs/<n>.json also for each pull request the
+ * previous status names under Needs you (needsYouPulls), the folders the skill writes into, and the stable
  * release's tree at `stableTree` when one is named; returns how many entries since the stable release the work tree
  * holds (entriesTotal: the lines of context/entries.md, entryList), plan.json's `entriesTotal`.
  */
@@ -577,10 +603,7 @@ function writeContext(outDir, plan, stableTree) {
   const context = join(outDir, "context");
   for (const folder of [join(context, "diffs"), join(context, "prs"), join(context, "overlap"), ...["findings", "edits", "undo", "stale"].map((name) => join(outDir, name))]) mkdirSync(folder, { recursive: true });
   const { commits, lines: shipping } = writeHistory(context, plan);
-  for (const number of new Set([...(ENTRY_PASSES.has(plan.kind) ? shippingNumbers(shipping) : []), ...plan.prs])) {
-    const pr = prContext(gh(["pr", "view", String(number), "--json", "number,title,body,files,mergeCommit"]));
-    writeFileSync(join(context, "prs", `${number}.json`), `${JSON.stringify(pr, null, 2)}\n`);
-  }
+  writePullContexts(context, new Set([...(ENTRY_PASSES.has(plan.kind) ? shippingNumbers(shipping) : []), ...plan.prs]), join(outDir, "previous-status.md"));
   writeFileSync(join(context, "checklist.md"), `# The Release pull request's "Before merging" checklist\n\n${BEFORE_MERGING.map((item) => `- ${item}`).join("\n")}\n`);
   const npm = Object.fromEntries(packageNames().map((name) => [name, npmView(name)]));
   writeFileSync(join(context, "npm.json"), `${JSON.stringify(npm, null, 2)}\n`);

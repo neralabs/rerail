@@ -340,7 +340,9 @@ if (rows.length === 0) {
     if (!core.notes) {
       lines.push("", "> [!WARNING]", `> No changelog entry is pending in \`.changelog/\` and \`CHANGELOG.md\` has no unreleased notes, so ${core.version}'s says it has no changelog entries. To add notes, add entries in \`.changelog/\` on \`main\`: this pull request picks them up.`);
     } else if (changelogLead(changelogSection(readText("CHANGELOG.md"), core.version)) === "") {
-      lines.push("", "> [!WARNING]", `> ${core.version}'s notes open with an entry and have no lead yet: CI fails this pull request until the release-prep workflow writes one in its commit on top, or until one is written at the top of \`## Unreleased\` on \`main\` (docs/release.md, "Release notes").`);
+      // This description is written from main, before release prep's commit lands on top with the lead, and is not
+      // rewritten then: it says what is true either way, not that the branch has no lead.
+      lines.push("", "> [!NOTE]", `> \`main\` has no lead for ${core.version}'s notes, so the notes below open with an entry. The release-prep workflow writes the lead in its commit on top of this branch, which these notes do not show: see \`CHANGELOG.md\` in this pull request. CI fails this pull request until that commit is on top, or until a lead is written at the top of \`## Unreleased\` on \`main\` (docs/release.md, "Release notes").`);
     }
   }
   if (coreRanges.raised.length > 0) {

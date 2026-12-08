@@ -40,7 +40,11 @@ settle, item `stale <n>: not reached`.
    `NOT_SHIPPED`, plus `docs/rule-syntax/lib/`) or change what a published pack publishes (`.changeset/README.md`; a
    pack with `"private": true` takes none)? Then it needs one entry; a change to neither needs none, and neither does
    repository-internal maintenance. Find its bullet among the entries since stable. For the entry it has or needs:
-   - True for someone upgrading from `stable`: did the old behaviour ship in `v<stable>` (the stable tree)?
+   - True for someone upgrading from `stable`: did the old behaviour ship in `v<stable>` (the stable tree)? Each claim
+     holds against the code that does it, not the PR's description: what it says Rerail reads, refuses, counts or
+     leaves alone. And complete: for an API or MCP operation, CLI output or a file Rerail writes that the PR changed,
+     the entry names every field, flag or value renamed, removed, or kept under its name with a new meaning (a count
+     that now counts something else); compare the stable tree's schema, query or output with the work tree's.
    - A fix for something no release had: find the commit that brought the bug: Grep `context/diffs/` for the lines the
      fix changed or removed, as added lines. When a commit since stable added them, `commits.md` names the first release
      that has it: "In no release yet" means no release had it, so remove the bullet; a release candidate above `stable`

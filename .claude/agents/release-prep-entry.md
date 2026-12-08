@@ -41,7 +41,12 @@ left, and for a stale edit file you did not settle, item `stale <n>: not reached
 
 1. **`true-for-upgrader`.** Every claim holds for someone upgrading from `stable` to the code at `watermark`. Check
    the work tree, and the stable tree for what the entry says used to happen. A later PR that changed the
-   same code may have made it false.
+   same code may have made it false. Read each claim against the code that does it, not the PR's description: what
+   the entry says Rerail reads or does not read, refuses, counts or leaves alone. The entry is also complete for an
+   upgrader who calls the API or MCP, reads CLI output or a file Rerail writes: compare the stable tree's schema,
+   query or output with the work tree's for what the PR changed, and name every field, flag or value renamed,
+   removed, or kept under its name with a new meaning (a count that now counts something else). One left out is
+   `fixed` when it fits in the word limit, else `needs-you`.
 2. **`shipped-before`.** For a fix: find the commit that brought the bug: Grep `context/diffs/` for the lines the fix
    changed or removed, as added lines (`^\+` and their text). When a commit since stable added them, `commits.md` names
    the first release that has it: "In no release yet" means no release had the bug, so remove the bullet; a release
