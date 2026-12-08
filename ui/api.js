@@ -324,6 +324,12 @@ function writeRefused(method, path, status, text) {
  */
 export const madeButUnconfirmed = error => error?.name === "NotOnDisk";
 
+/**
+ * What a write throws when it never reached the daemon (fetch's own failure, no answer at all): an `Unreachable` Error
+ * with fetch's words, so a toast can tell it from a bug in the page, which throws the same TypeError.
+ */
+const unreachable = error => Object.assign(new Error(error?.message ?? String(error), { cause: error }), { name: "Unreachable" });
+
 /** `signal`, when given, aborts the request: `send` then rejects with the signal's reason. */
 export async function send(method, path, body, { signal } = {}) {
   if (accessAdopting !== undefined) await accessAdopting;
@@ -333,6 +339,8 @@ export async function send(method, path, body, { signal } = {}) {
     headers: { ...accessHeaders(), "content-type": "application/json" },
     body: JSON.stringify(body),
     signal,
+  }).catch(error => {
+    throw signal?.aborted ? error : unreachable(error);
   }));
   const etag = response.headers.get("etag") ?? undefined;
   const text = await response.text();

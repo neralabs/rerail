@@ -3,7 +3,6 @@
  * dates with the year, which rules the sheet can delete and what deleting one does, and the toasts of a mode change.
  * Pure functions only.
  */
-import { madeButUnconfirmed } from "../api.js";
 import { failed } from "../format.js";
 
 /** The prompt box's chips: the sheet's own section names; the box title carries the verb. */
@@ -83,12 +82,11 @@ export const modeSetText = (from, to) => `Changed from ${from} to ${to}`;
  */
 export function modeFailedText(to, error, saved) {
   const what = `Couldn’t change to ${to}`;
-  // The daemon made the change but could not confirm it on the disk: its own words say so.
-  if (madeButUnconfirmed(error)) return failed(what, error);
+  // The daemon made the change but could not confirm it on the disk (`madeButUnconfirmed`): `failed` gives its words.
+  if (error?.name === "NotOnDisk") return failed(what, error);
   if (saved > 0) return `Couldn’t change every folder to ${to}. Try again.`;
   switch (error?.name) {
-    // What fetch throws when nothing answers at the daemon's address.
-    case "TypeError": return `${what}. Can’t reach Rerail; check that it’s running.`;
+    case "Unreachable": return `${what}. Can’t reach Rerail; check that it’s running.`;
     case "WriteTimeout": return `${what}. Rerail didn’t respond. Try again.`;
     // The daemon's or the page's own words, which say why and what to do.
     case "DatabaseBusy":

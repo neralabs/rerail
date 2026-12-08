@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { send } from "../../ui/api.js";
 import { failed } from "../../ui/format.js";
+import { modeFailedText } from "../../ui/render/rule-sheet-model.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -37,5 +38,39 @@ describe("a failure toast", () => {
     const error: unknown = await send("PUT", "/api/repository/settings", { mode: "log" }).then(() => undefined, (refusal: unknown) => refusal);
     expect(failed("Couldn’t save", error))
       .toBe("Couldn’t save. The change was not made: another process held the database's write lock; try it again once that has finished.");
+  });
+});
+
+describe("a mode change's failure toast, from what send throws", () => {
+  const sent = async () => send("PUT", "/api/repository/settings", { mode: "log" }).then(() => undefined, (refusal: unknown) => refusal);
+
+  it("says Rerail can't be reached when the request never got an answer, keeping fetch's words for other toasts", async () => {
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
+    vi.stubGlobal("fetch", async () => { throw new TypeError("Failed to fetch"); });
+    const error = await sent();
+    expect(modeFailedText("Log only", error, 0)).toBe("Couldn’t change to Log only. Can’t reach Rerail; check that it’s running.");
+    expect(failed("Couldn’t save", error)).toBe("Couldn’t save. Failed to fetch.");
+  });
+
+  it("keeps an aborted request's reason, as the write timeout needs", async () => {
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
+    const reason = Object.assign(new Error("the daemon did not answer within 30 s"), { name: "WriteTimeout" });
+    vi.stubGlobal("fetch", async () => { throw reason; });
+    const controller = new AbortController();
+    controller.abort(reason);
+    const error = await send("PUT", "/api/repository/settings", { mode: "log" }, { signal: controller.signal }).then(() => undefined, (refusal: unknown) => refusal);
+    expect(error).toBe(reason);
+  });
+
+  it("gives the database's own reason when it is busy", async () => {
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: "database-busy", message: "another process held the database's write lock; try it again once that has finished" }), { status: 503 }));
+    expect(modeFailedText("Steer", await sent(), 0)).toBe("Couldn’t change to Steer. Another process held the database's write lock; try it again once that has finished.");
+  });
+
+  it("never shows the request or the daemon's raw answer", async () => {
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: "boom" }), { status: 500 }));
+    expect(modeFailedText("Steer", await sent(), 0)).toBe("Couldn’t change to Steer. Try again.");
   });
 });

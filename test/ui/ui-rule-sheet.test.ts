@@ -140,7 +140,9 @@ describe("the toasts of a mode change", () => {
   });
 
   it("says why a change did not save in plain words, never the request and its answer", () => {
-    expect(modeFailedText("Log only", new TypeError("Failed to fetch"), 0)).toBe("Couldn’t change to Log only. Can’t reach Rerail; check that it’s running.");
+    expect(modeFailedText("Log only", named("Unreachable", "Failed to fetch"), 0)).toBe("Couldn’t change to Log only. Can’t reach Rerail; check that it’s running.");
+    // A bug in the page throws a TypeError of its own: it is not taken for Rerail being down.
+    expect(modeFailedText("Log only", new TypeError("x is undefined"), 0)).toBe("Couldn’t change to Log only. Try again.");
     expect(modeFailedText("Log only", named("WriteTimeout", "the daemon did not answer within 30 s"), 0)).toBe("Couldn’t change to Log only. Rerail didn’t respond. Try again.");
     expect(modeFailedText("Steer", new Error("PUT /api/repository/settings answered 500: {\"error\":\"boom\"}"), 0)).toBe("Couldn’t change to Steer. Try again.");
   });
@@ -157,6 +159,6 @@ describe("the toasts of a mode change", () => {
   });
 
   it("says when only some of the rule's folders changed", () => {
-    expect(modeFailedText("Log only", new TypeError("Failed to fetch"), 1)).toBe("Couldn’t change every folder to Log only. Try again.");
+    expect(modeFailedText("Log only", named("Unreachable", "Failed to fetch"), 1)).toBe("Couldn’t change every folder to Log only. Try again.");
   });
 });
