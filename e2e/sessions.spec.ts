@@ -286,6 +286,36 @@ test.describe("History by session", () => {
     await expect(page.locator("#content .shead")).toHaveAttribute("data-session", id!);
   });
 
+  test("Back restores the earlier session in the same checkout", async ({ page, rerail }) => {
+    const { manifest } = await rerail.scenario("mature");
+    const earlier = manifest.sessionIds[0];
+    if (earlier === undefined) throw new Error("Expected a seeded session");
+    const link = new URL(await rerail.dashboard("mature", { hash: "sessions" }));
+    link.searchParams.set("sessionId", earlier);
+    const atSession = (id: string) => (url: URL) => url.pathname === link.pathname && url.hash === "#sessions"
+      && url.searchParams.get("repository") === link.searchParams.get("repository")
+      && url.searchParams.get("checkout") === link.searchParams.get("checkout") && url.searchParams.get("sessionId") === id;
+    await page.goto(link.href);
+    await expect(headerId(page)).toHaveAttribute("data-session", earlier);
+
+    // A fragment link makes a second entry before the violation opens its session there.
+    await page.evaluate(() => { location.hash = "#history"; });
+    const open = page.locator(`#content .ev button[data-act="session"][data-i]:not([data-i="${earlier}"]):enabled`).first();
+    const other = await open.getAttribute("data-i");
+    if (!other) throw new Error("Expected a violation from another session");
+    await open.click();
+    await expect(headerId(page)).toHaveAttribute("data-session", other);
+    await expect(page).toHaveURL(atSession(other));
+
+    await page.goBack();
+    await expect(headerId(page)).toHaveAttribute("data-session", earlier);
+    await expect(page).toHaveURL(atSession(earlier));
+
+    await page.goForward();
+    await expect(headerId(page)).toHaveAttribute("data-session", other);
+    await expect(page).toHaveURL(atSession(other));
+  });
+
   test("mature: a deep link with sessionId and host selects that session, and survives a reload", async ({ page, rerail }) => {
     const { manifest } = await rerail.scenario("mature");
     const target = manifest.sessionIds[manifest.sessionIds.length - 2]!;
