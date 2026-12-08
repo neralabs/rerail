@@ -35,6 +35,35 @@ test("one repository seen: a session link without a hash still opens that sessio
   await expect(page.locator("#content .shead")).toHaveAttribute("data-session", sessionId);
 });
 
+test("automatic repository selection keeps the session link while the list is pending", async ({ page, rerail }) => {
+  const { origin, manifest } = await rerail.scenario("mature");
+  const sessionId = manifest.sessionIds[0];
+  if (sessionId === undefined) throw new Error("Expected an older seeded session");
+  const key = manifest.primary.repositoryKey;
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/sessions" && url.searchParams.get("repository") === key, async route => {
+    requested.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+  const url = new URL(origin);
+  url.searchParams.set("sessionId", sessionId);
+  url.hash = "sessions?filter=violations";
+  const preservesLink = (current: URL) => current.searchParams.get("repository") === key
+    && current.searchParams.get("sessionId") === sessionId && current.hash === "#sessions?filter=violations";
+  try {
+    await page.goto(url.href);
+    await requested.promise;
+    await expect(page).toHaveURL(preservesLink);
+  } finally {
+    reply.resolve();
+  }
+  await expect(page.locator("#content .shead")).toHaveAttribute("data-session", sessionId);
+  await expect(page.getByRole("button", { name: "With violations", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(preservesLink);
+});
+
 test("several repositories seen: the page lists them, and the pill switches between them", async ({ page, rerail }) => {
   const { origin, manifest } = await rerail.scenario("multi-repo");
   // The list and the menu are by name.

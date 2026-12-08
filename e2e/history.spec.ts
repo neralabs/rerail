@@ -47,7 +47,7 @@ test.describe("History by rule over a mature repository", () => {
       .filter(a => a.measured !== false && (a.distinctViolations > 0 || (a.unattributedViolations ?? 0) > 0)).length;
     const lead = content(page).locator(".ghead.hh > p");
     try {
-      await page.goto(await rerail.dashboard("mature", { hash: "history" }));
+      await page.goto(await rerail.dashboard("mature", { hash: "history?rule=eslint-eqeqeq" }));
       await expect(lead).toContainText("in the last 7 days");
       const shown = await ruleRows(page).and(page.locator('[aria-current="true"]')).getAttribute("data-i");
       if (!shown) throw new Error("Expected History to show a rule before changing the range");
@@ -59,6 +59,7 @@ test.describe("History by rule over a mature repository", () => {
       await Promise.all([rangeButton(page, 30).click(), requested.promise, violations]);
       await expect(rangeButton(page, 30)).toHaveAttribute("aria-pressed", "true");
       await expect(ruleRows(page).first()).toBeHidden();
+      await expect(content(page).getByText("No rules match.")).toBeHidden();
       await expect(lead).not.toContainText(/\p{Decimal_Number}/u);
       await expect(content(page).getByRole("heading", { name: "Nothing in this range." })).toBeHidden();
     } finally {

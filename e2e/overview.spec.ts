@@ -476,6 +476,29 @@ test("Custom rules and a rule's sheet wait for the selected range before countin
   await expect(share).toHaveAttribute("title", /in the last 30 days/u);
 });
 
+test("a known rule opened from Settings waits for its since-install figure", async ({ page, rerail }) => {
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === "0", async route => {
+    requested.resolve();
+    await reply.promise;
+    await route.continue();
+  });
+  const panel = page.locator("#panel");
+  try {
+    await page.goto(await rerail.dashboard("mature", { hash: "settings" }));
+    await expect(page.locator("#statusText")).toHaveText("Live");
+    await page.locator("#sidenav").getByRole("button", { name: /Custom rules/u }).click();
+    await requested.promise;
+    await content(page).locator('.row[data-i="storefront-no-raw-fetch"] .t').click();
+    await expect(panel.getByRole("heading", { name: "Recent history" })).toBeVisible();
+    await expect(panel.getByText("No violations logged yet.")).toBeHidden();
+  } finally {
+    reply.resolve();
+  }
+  await expect(panel.getByText(/^\s*[1-9][\d,]*\s*logged\s*since install\s*$/u)).toBeVisible();
+});
+
 test("Has violations waits for activity before reporting the rules shown", async ({ page, rerail }) => {
   const requested = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<void>();
