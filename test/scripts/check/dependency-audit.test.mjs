@@ -1,7 +1,7 @@
 // scripts/check/ci/dependency-audit.mjs: a pull request's audit fails on the findings its base does not have, and an
 // audit that did not run is never read as no findings.
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -74,13 +74,16 @@ const auditTools = `
 import childProcess from "node:child_process";
 import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { resolve } from "node:path";
 const spawn = childProcess.spawnSync;
 const report = (file, status = 0) => ({ status, stdout: readFileSync(new URL(file, import.meta.url), "utf8") });
 childProcess.spawnSync = (command, args, options) => {
   if (command === "npm") return report("./npm-clean.json");
   if (command !== "cargo-audit") return spawn(command, args, options);
-  const lock = readFileSync(args[args.indexOf("--file") + 1], "utf8");
-  return lock.includes('name = "reported-crate"') ? report("./cargo-reported.json", 1) : report("./cargo-clean.json");
+  const lock = readFileSync(resolve(options?.cwd ?? process.cwd(), args[args.indexOf("--file") + 1]), "utf8");
+  if (lock.includes('name = "reported-crate"')) return report("./cargo-reported.json", 1);
+  if (lock.includes('name = "base-only-crate"')) return report("./cargo-base-only.json", 1);
+  return report("./cargo-clean.json");
 };
 syncBuiltinESMExports();
 `;
@@ -96,18 +99,18 @@ function auditCheckout(run) {
   try {
     const script = "scripts/check/ci/dependency-audit.mjs";
     git("init", "-q");
-    write(script, "");
-    copyFileSync(new URL(`../../../${script}`, import.meta.url), join(cwd, script));
+    cpSync(new URL("../../../scripts/check/ci/", import.meta.url), join(cwd, dirname(script)), { recursive: true });
     write("audit-tools.mjs", auditTools);
     write("npm-clean.json", JSON.stringify(npmReport({})));
     write("cargo-clean.json", JSON.stringify(cargoReport()));
     write("cargo-reported.json", JSON.stringify(cargoReport(["reported-crate", "1.0.0", "RUSTSEC-2099-0001"])));
+    write("cargo-base-only.json", JSON.stringify(cargoReport(["base-only-crate", "1.0.0", "RUSTSEC-2099-0002"])));
     write("package.json", "{}");
     write("package-lock.json", "{}");
     write("Cargo.lock", "version = 4\n");
     run({
       write,
-      reported: (path) => write(path, 'version = 4\n[[package]]\nname = "reported-crate"\nversion = "1.0.0"\n'),
+      reported: (path, crate = "reported-crate") => write(path, `version = 4\n[[package]]\nname = "${crate}"\nversion = "1.0.0"\n`),
       commit: () => {
         git("add", "-A");
         git("commit", "-qm", "audit inputs");
@@ -119,6 +122,8 @@ function auditCheckout(run) {
     removeFolderSync(cwd);
   }
 }
+
+const annotations = (stdout) => (stdout.match(/^::(?:error|warning)(?:::| )[^\r\n]*/gmu) ?? []).join("\n");
 
 describe("the dependency audit CLI", () => {
   it("fails on a reported crate in a new build lockfile but skips vendor, fixtures and untracked files", () => {
@@ -132,7 +137,7 @@ describe("the dependency audit CLI", () => {
       const result = audit();
       expect(result.status, result.stderr || result.stdout).toBe(1);
       expect(result.stdout).toMatch(/::error::[^\n]*fixtures-tools\/new tool\/Cargo\.lock[^\n]*RUSTSEC-2099-0001/u);
-      expect(result.stdout).not.toMatch(/native\/vendor\/|fixtures\/example\/|untracked\//u);
+      expect(annotations(result.stdout)).not.toMatch(/native\/vendor\/|fixtures\/example\/|untracked\//u);
     });
   });
 
@@ -146,6 +151,21 @@ describe("the dependency audit CLI", () => {
       const result = audit(base);
       expect(result.status, result.stderr || result.stdout).toBe(0);
       expect(result.stdout).toMatch(/::warning::[^\n]*tools\/local\/Cargo\.lock[^\n]*RUSTSEC-2099-0001/u);
+    });
+  });
+
+  it("fails for a report added to an existing build lockfile, not for a report only at base", () => {
+    auditCheckout(({ reported, commit, audit }) => {
+      const lockfile = "tools/local/Cargo.lock";
+      reported(lockfile, "base-only-crate");
+      const base = commit();
+      reported(lockfile);
+      commit();
+
+      const result = audit(base);
+      expect(result.status, result.stderr || result.stdout).toBe(1);
+      expect(result.stdout).toMatch(/::error::[^\n]*tools\/local\/Cargo\.lock[^\n]*RUSTSEC-2099-0001/u);
+      expect(annotations(result.stdout)).not.toContain("RUSTSEC-2099-0002");
     });
   });
 
