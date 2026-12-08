@@ -7,6 +7,7 @@
 export {
   AUTOSTART_CLAIM_FILE,
   AutostartOffError,
+  DAEMON_ACCESS_HEADER,
   DAEMON_ACCESS_TOKEN_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
@@ -24,6 +25,7 @@ export {
   openDashboardThroughDaemon,
   probeDaemon,
   readDaemonState,
+  SESSION_LAUNCH_VARIABLE,
   START_LOCK_DIR,
   startDaemon,
   stopDaemon,

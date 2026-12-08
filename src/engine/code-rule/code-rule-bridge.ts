@@ -621,9 +621,10 @@ function firstSightIsBaseline(walk: SourceWalk, path: string, previous: Observed
   return previous === undefined && underBaselineRoot(walk.baselineRoots, path);
 }
 /**
- * An unlisted file too large to read is unread, reported once per stamp (`newlyUnread`); any other read error is the walk's.
- * A file seen before in a folder the walk could not list keeps the folder's error (`failFolder`), and the folder's gap
- * stands for it: the walk's gaps are the same whether or not a walk saw the folder's files before.
+ * A file too large to read, whatever its language, is unread, reported once per stamp (`newlyUnread`): no edit stands
+ * for it (`uncapturedEdit`), so no audit fails for it, and the walk's other files are checked. Any other read error is
+ * the walk's. A file seen before in a folder the walk could not list keeps the folder's error (`failFolder`), and the
+ * folder's gap stands for it: the walk's gaps are the same whether or not a walk saw the folder's files before.
  */
 function recordReadError(scan: SourceScan, source: Source): void {
   if (source.readError === undefined || underBaselineRoot(scan.failedRoots, source.path)) return;
@@ -631,7 +632,7 @@ function recordReadError(scan: SourceScan, source: Source): void {
   else scan.errors.push({ path: source.path, readError: source.readError });
 }
 function unreadOversize(source: Source): source is Source & { readonly stamp: string } {
-  return source.readError === OVERSIZE_ERROR && source.stamp !== undefined && sourceLanguageOfPath(source.path) === undefined;
+  return source.readError === OVERSIZE_ERROR && source.stamp !== undefined;
 }
 /**
  * The walk gave up on a path it met (`SourceScan.gaveUp`), whether its failure is a place or not: the one way a walk
@@ -828,7 +829,7 @@ interface WorktreeDiscovery {
   watch: WorktreeWatch | undefined;
   /** What the last walk could not check, reported at each boundary as the session walk's `gaps` are. */
   gaps: readonly WalkGap[];
-  /** The unlisted files the last walk found too large to read, as `SourceDiscovery.unread`. */
+  /** The files the last walk found too large to read, as `SourceDiscovery.unread`. */
   unread: ReadonlyMap<string, { readonly stamp: string; readonly readError: string }>;
   /** Filesystem-clock reading taken as the last finished walk began; undefined until one finishes. */
   walkedFrom: number | undefined;
@@ -1182,11 +1183,11 @@ interface SourceDiscovery {
   /** A boundary answered while the current walk was running; closing before it finishes says so again. */
   pendingReported: boolean;
   /**
-   * The unlisted files the last walk found too large to read, by path, with their stamps. Each is reported as not
-   * checked at one boundary only while its stamp holds (`reported`), not at every turn: it is no listed source.
+   * The files the last walk found too large to read, by path, with their stamps. Each is reported as not checked at one
+   * boundary only while its stamp holds (`reported`), not at every turn: no rule can read it at any turn.
    */
   unread: ReadonlyMap<string, { readonly stamp: string; readonly readError: string }>;
-  /** The stamp each unlisted file in `unread` was last reported with this session. */
+  /** The stamp each file in `unread` was last reported with this session. */
   readonly reported: Map<string, string>;
   /** Each checkout's `HEAD` when the last walk that finished began, by its root: what the next walk's changes followed. */
   readonly heads: Map<string, string>;
@@ -1295,7 +1296,7 @@ export interface SourceScan {
    */
   gaveUp?: true;
   readonly errors: ScanError[];
-  /** Unlisted files too large to read, by path (`SourceDiscovery.unread`); left out of `errors`. */
+  /** Files too large to read, by path (`SourceDiscovery.unread`); left out of `errors`. */
   readonly unread: Map<string, { readonly stamp: string; readonly readError: string }>;
   /**
    * The text of each source the walk saw first that its checkout's Git may not hold, read again after the scan, by path
@@ -1722,8 +1723,8 @@ function byPath(gaps: WalkGap[]): WalkGap[] {
   return gaps.sort((left, right) => compareDeterministicStrings(left.path ?? "", right.path ?? ""));
 }
 /**
- * Every place the last walks of the session folder and of the other worktrees could not check, each unlisted file too
- * large to read among them, and each worktree marked unchecked, in path order: what the record takes (`#tellGaps`), at
+ * Every place the last walks of the session folder and of the other worktrees could not check, each file too large to
+ * read among them, and each worktree marked unchecked, in path order: what the record takes (`#tellGaps`), at
  * every checkpoint until it holds it.
  */
 function walkGaps(discovery: SourceDiscovery): WalkGap[] {
@@ -1734,7 +1735,7 @@ function worktreeGaps(discovery: SourceDiscovery): WalkGap[] {
   return [...discovery.worktrees.gaps, ...discovery.worktrees.unchecked.values()];
 }
 /**
- * What a checkpoint says the walks could not check (`discoveryGap`): `walkGaps`, but each unlisted file too large to read
+ * What a checkpoint says the walks could not check (`discoveryGap`): `walkGaps`, but each file too large to read
  * only at the first checkpoint that meets it at its stamp (`newlyUnread`).
  */
 function saidGaps(discovery: SourceDiscovery): WalkGap[] {
@@ -2277,11 +2278,17 @@ function uncapturedPreimage(baselinePath: boolean, before: ObservedSource | unde
   if (before === undefined) return {};
   return { previousReadError: "Source changed outside a tool with a captured preimage" };
 }
+/**
+ * The edit a walk found of `path`, now `after`: its text, or its read error, which fails the edit's audit. A file too
+ * large to read gives none: the walk's unread place stands for it (`recordReadError`), so a generated file past the
+ * limit fails no audit of every rule.
+ */
 function uncapturedEdit(
   path: string,
   after: Source,
   preimage: Pick<CodeRuleEdit, "previousReadError">,
 ): CodeRuleEdit | undefined {
+  if (after.readError === OVERSIZE_ERROR) return undefined;
   if (after.readError !== undefined) return { path, language: after.language, ...preimage, readError: after.readError };
   if (after.text !== undefined) return { path, language: after.language, ...preimage, generatedText: after.text };
   return undefined;
@@ -2450,7 +2457,7 @@ export type DiscoveryPendingBoundary = "turn" | "final" | "command" | "close";
 
 /**
  * One place the walks a checkpoint answered after could not fully check: a folder or file the last walk of the session
- * folder or of the other worktrees could not read, an unlisted file too large to read, or another worktree whose first
+ * folder or of the other worktrees could not read, a file too large to read, or another worktree whose first
  * read found a change no rule checked (`WorktreeDiscovery.unchecked`), where shell writes went unchecked. The
  * checkpoint's `source-incomplete` failure joins each as `path: reason`.
  */

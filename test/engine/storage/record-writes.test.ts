@@ -17,7 +17,7 @@ import { SqliteAuditControlStore, type PolicyOwnerClaim } from "../../../src/eng
 import type { AuditInput } from "../../../src/engine/audit/audit.js";
 import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
 import { BUSY_TIMEOUT_MS, failWhileWriteLocked, type RerailDatabase } from "../../../src/engine/storage/database.js";
-import { hookFailureLines } from "../../../src/harness/index.js";
+import { hookFailureLines } from "../../../src/engine/storage/hook-records/hook-failures.js";
 import { lastObservedEventAt, SqliteSessionStore } from "../../../src/runtime/index.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 

@@ -26,7 +26,7 @@
 import { existsSync, globSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { build, stop } from "esbuild";
 import { parse } from "yaml";
 import { globToRegExp } from "./check-structure/lib.mjs";
 
@@ -166,6 +166,14 @@ function unsupportedGlob(glob) {
   return undefined;
 }
 
+/**
+ * The most entry points one esbuild build takes. A build keeps every entry's bundled output in memory until it ends
+ * (`write: false`), and a job here has about 400 entries (the package's sources alone are 387): test-selection.mjs's
+ * 647 test files took 8.2 GB in one build, enough to end esbuild's process on a Windows runner, and 1.6 GB in builds of
+ * 64.
+ */
+const ENTRIES_PER_BUILD = 64;
+
 /** Every file `entries` (repository-relative globs) import, as `{ path: importer }`, the entries mapped to null. */
 async function importClosure(root, entries) {
   const entryPoints = [];
@@ -175,20 +183,27 @@ async function importClosure(root, entries) {
     if (matched.length === 0) empty.push(entry);
     entryPoints.push(...matched);
   }
-  const { metafile } = await build({
-    absWorkingDir: root,
-    entryPoints: [...new Set(entryPoints)].sort(),
-    bundle: true,
-    packages: "external",
-    platform: "node",
-    format: "esm",
-    metafile: true,
-    write: false,
-    outdir: "out",
-    logLevel: "silent",
-  });
+  // A file's imports in the metafile are its own, the same in every build that reaches it, so the batches' inputs,
+  // each kept where first seen, are the inputs one build of every entry would list.
+  const sorted = [...new Set(entryPoints)].sort();
+  const inputs = new Map();
+  for (let at = 0; at < sorted.length; at += ENTRIES_PER_BUILD) {
+    const { metafile } = await build({
+      absWorkingDir: root,
+      entryPoints: sorted.slice(at, at + ENTRIES_PER_BUILD),
+      bundle: true,
+      packages: "external",
+      platform: "node",
+      format: "esm",
+      metafile: true,
+      write: false,
+      outdir: "out",
+      logLevel: "silent",
+    });
+    for (const [path, input] of Object.entries(metafile.inputs)) if (!inputs.has(path)) inputs.set(path, input);
+  }
   const importer = new Map();
-  for (const [path, input] of Object.entries(metafile.inputs)) {
+  for (const [path, input] of inputs) {
     if (!importer.has(path)) importer.set(path, null);
     for (const imported of input.imports) {
       if (imported.external || imported.path.startsWith("<")) continue;
@@ -284,7 +299,12 @@ export async function ciPathProblems(root, groups = GROUPS, unguarded = UNGUARDE
   }
   const filters = parse(step.with.filters);
   const problems = [...ciResultProblems(workflow), ...unknownOutputProblems(workflowText, groups, unguarded)];
-  for (const [name, group] of Object.entries(groups)) problems.push(...await groupProblems(root, { workflow, changes, filters }, name, group));
+  // esbuild's process keeps the builds' memory until it is stopped; a later build starts a new one.
+  try {
+    for (const [name, group] of Object.entries(groups)) problems.push(...await groupProblems(root, { workflow, changes, filters }, name, group));
+  } finally {
+    await stop();
+  }
   return problems;
 }
 

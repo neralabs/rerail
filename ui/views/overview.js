@@ -4,7 +4,7 @@
  * or the empty block that says what to do next.
  */
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
-import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME } from "../format.js";
+import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME, SHARED_COUNT_TITLE } from "../format.js";
 import { isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
 import { data, ui, ALL_TIME, activityAllOf, fires, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
@@ -15,7 +15,7 @@ import { rangeControl, syncRange } from "../render/range.js";
 import { loggedTip } from "../render/rules.js";
 import { dismissRuleChanges, ruleChangesKey, ruleChangesNotice } from "../render/rule-changes.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
-import { bannerFor, firstOpenState, liveState, overviewBody, rulesOnSource, steeredTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
+import { bannerFor, firstOpenState, liveState, overviewBody, removedRuleTally, removedRulesNote, rulesOnSource, steerTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
 
 export const needs = ["rules", "packs", "activity", "recentSessions"];
 
@@ -167,7 +167,7 @@ function renderChanges(root) {
 
 /** Each tile lands on the list that produced its number; Rules on opens the first rule pack (`rulesOnHash`). */
 const TILES = [
-  { key: "steered", label: "Violations steered", title: "Open History by rule, steered only" },
+  { key: "steered", label: "Steers", title: "Open History by rule" },
   { key: "sessions", label: "Sessions with violations logged", title: "Open History by session, with violations" },
   { key: "fired", label: "Rules with violations logged", title: "Open History by rule" },
   { key: "on", label: "Rules on", title: "Open your rule packs" },
@@ -176,11 +176,11 @@ const TILES = [
 const tile = spec => h("button.tile", { "data-act": "nav", "data-tile": spec.key, title: spec.title },
   h("div.k", null, spec.label), h("div.v.num", null, h("span.big"), h("small")), h("div.s"));
 
-/** A figure, " of <of>" beside it when there is something to count against, and the line under it. */
-function setTile(el, hash, big, of, line) {
+/** A figure, " of <of>" beside it when there is something to count against (or `beside`'s words), and the line under it. */
+function setTile(el, hash, big, of, line, beside = of > 0 ? ` of ${fmt(of)}` : "") {
   setAttr(el, "data-i", hash);
   setText(el.querySelector(".big"), fmt(big));
-  setText(el.querySelector("small"), of > 0 ? ` of ${fmt(of)}` : "");
+  setText(el.querySelector("small"), beside);
   setText(el.querySelector(".s"), line);
 }
 
@@ -194,12 +194,18 @@ function rulesOnHash({ packs, mine }) {
 /** Before any session the range says nothing, so the activity tiles say there has been none yet. */
 const NO_SESSIONS = "no sessions yet";
 
+/** "7 for 3 violations": steers are events, as the status line counts them; their violations count once each (decision 0793). */
+function renderSteers(tile, label, ruleCount, sessionsEver) {
+  const { steers, violations } = steerTally(data.activity, data.activitySessions);
+  const empty = ruleCount === 0 ? "nothing to steer yet" : sessionsEver === 0 ? NO_SESSIONS : `none ${label}`;
+  setTile(tile, "history", steers, 0, steers > 0 ? label : empty, violations > 0 ? ` for ${fmt(violations)} ${plural(violations, "violation")}` : "");
+}
+
 function renderTiles(tiles, sources, ruleCount, sessionsEver) {
   const label = rangeLabel();
   const rules = rulesArray();
   const on = rules.filter(isRunning).length;
-  const { steered, total } = steeredTally(data.activity);
-  setTile(tiles[0], "history?outcome=steered", steered, total, total > 0 ? label : ruleCount === 0 ? "nothing to steer yet" : sessionsEver === 0 ? NO_SESSIONS : `none ${label}`);
+  renderSteers(tiles[0], label, ruleCount, sessionsEver);
 
   const started = data.activitySessions?.started ?? 0;
   setTile(tiles[1], "sessions?filter=violations", started > 0 ? data.activitySessions.withViolations : 0, started,
@@ -257,7 +263,7 @@ function whenText(s) {
 
 const sessionRow = s => h("button.sesrow", { "data-act": "session", "data-i": s.sessionId, title: "Open this session" },
   h("span.l", null, h("span.t"), h("span.m", null, h("span.host"), h("span.when"), h("span.sid"))),
-  h("span.n.num", null, h("b")));
+  h("span.n.num", null, h("b"), h("small.sh")));
 
 function updateSessionRow(row, s) {
   setText(row.querySelector(".t"), data.titles.get(s.sessionId) ?? "Untitled session");
@@ -271,7 +277,10 @@ function updateSessionRow(row, s) {
   const cell = row.querySelector(".n");
   setClass(cell, "zero", s.violationCount === 0);
   setText(cell.querySelector("b"), fmt(s.violationCount));
-  setAttr(cell, "title", `${fmt(s.violationCount)} ${plural(s.violationCount, "violation")} logged`);
+  const shared = s.sharedViolations ?? 0;
+  setText(cell.querySelector(".sh"), shared === 0 ? "" : `${fmt(shared)} shared`);
+  const ofShared = shared === 0 ? "" : `. ${fmt(shared)} ${plural(shared, "is", "are")} shared. ${SHARED_COUNT_TITLE}`;
+  setAttr(cell, "title", `${fmt(s.violationCount)} ${plural(s.violationCount, "violation")} logged${ofShared}`);
 }
 
 /* ---------- empty blocks ---------- */
@@ -347,14 +356,17 @@ function build() {
 
 function renderLists(top, repo) {
   const label = rangeLabel();
-  setText(page.topNote, `Rules ranked by violations logged, ${label}.`);
+  const removed = removedRulesNote(removedRuleTally(data.activity, id => data.rules.has(id)));
+  setText(page.topNote, `Rules ranked by violations logged, ${label}.${removed === "" ? "" : ` ${removed}`}`);
   syncChildren(page.topList, top, item => item.id, ruleRow, updateRuleRow);
 
   const recent = data.recentSessions;
   const rows = (recent?.rows ?? []).slice(0, RECENT_SESSIONS);
   rows.forEach(ensureTitle);
   page.recent.hidden = rows.length === 0;
-  setText(page.recentNote, `Sessions in ${repo}, newest first, ${label}.`);
+  // A shared violation is in more than one row, so the rows can add up to more than the tiles: say so where one shows.
+  const shared = rows.some(s => (s.sharedViolations ?? 0) > 0) ? " A shared violation counts in each session it was shared by." : "";
+  setText(page.recentNote, `Sessions in ${repo}, newest first, ${label}.${shared}`);
   setText(page.recentAll, `View all ${fmt(recent?.total ?? 0)}`);
   syncChildren(page.recentList, rows, s => s.sessionId, sessionRow, updateSessionRow);
 }
