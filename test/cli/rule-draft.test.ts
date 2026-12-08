@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { eq } from "drizzle-orm";
-import { chmodSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -23,6 +23,7 @@ import {
   repositories,
   installedPacksPrefix,
   LANGUAGE_REGISTRY,
+  loadNativeBinding,
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand, type RuleDraftReport } from "../../src/cli/rule-draft.js";
 import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
@@ -105,6 +106,39 @@ function unsupportedRule(id: string, feature: NonNullable<typeof unsupported>) {
 
 function unsupportedReason({ language, predicate }: NonNullable<typeof unsupported>, clause = 0): string {
   return `/clauses/${clause}/forbid/ast/rule/${predicate}: \`${predicate}\` is not supported yet for ${language} policies`;
+}
+
+function relationalRule(id: string) {
+  return {
+    format: "rerail.policy/v1", id, revision: 1, mode: "steer", title: "Check Java calls",
+    scope: { include: ["**/*.java"], exclude: [] },
+    clauses: [{
+      id: "java-calls",
+      relational: {
+        inputs: { ast: { evidence: { as: "file", query: {
+          ast: { language: "java", rule: { kind: "method_invocation", has: {
+            kind: "identifier", resolves: { global: ["System"] },
+          } } },
+        }, project: { path: "file.path" } } } },
+        query: "SELECT __path path,__start start_byte,__end end_byte FROM ast",
+        key: ["path"],
+      },
+      violation: { anchor: "witness.span", code: "JAVA_CALL", message: "Check this call." },
+    }],
+  };
+}
+
+function compilerInactiveReason(document: unknown): string {
+  const capabilities = readFileSync(repositoryPath("native", "src", "code_rule_dsl", "capabilities.json"), "utf8");
+  const { CodeRuleDslRuntime } = loadNativeBinding();
+  const prefix = "language-not-supported: ";
+  try {
+    CodeRuleDslRuntime.compile(JSON.stringify(document), "json", capabilities);
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.startsWith(prefix)) throw error;
+    return error.message.slice(prefix.length);
+  }
+  throw new Error("Expected the fixture to use a feature the compiler does not support");
 }
 
 function expectStoredButInactive(text: string, reason: string, ruleId?: string): void {
@@ -995,6 +1029,29 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
 });
 
 describe("inactive rules", () => {
+  describe("a relational input named ast", () => {
+    withExperiments("RELATIONAL_RULES");
+
+    it.for(["add", "show"] as const)("rules %s reports its unsupported query", async (action, { skip }) => {
+      const java = LANGUAGE_REGISTRY.find(entry => entry.id === "java");
+      if (java?.capabilities.scope !== "not-supported-yet") return skip("Java scope is no longer pending");
+      const repo = await repository();
+      const rule = relationalRule(`local:relational-${action}`);
+      const draft = { kind: "code", rule };
+      const reason = compilerInactiveReason(rule);
+      const added = await run("add", [writeDraft(repo, draft), "--repo", repo]);
+      expect(added.exit).toBe(0);
+      if (action === "add") {
+        expectStoredButInactive(added.stdout, reason);
+      } else {
+        const shown = await run("show", [rule.id, "--repo", repo]);
+        expect(shown.exit).toBe(0);
+        expect(JSON.parse(shown.stdout)).toEqual(draft);
+        expectStoredButInactive(shown.stderr, reason);
+      }
+    });
+  });
+
   it("reports that rules add stored a rule with an unsupported feature", async ({ skip }) => {
     if (unsupported === undefined) return skip("no unsupported scope or value feature");
     const repo = await repository();
