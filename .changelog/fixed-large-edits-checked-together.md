@@ -1,1 +1,0 @@
-Edits checked together, as a rule that reads other files checks your agent's edit with those queued before it, no longer all fail when their texts add up to more than 40 MiB: Rerail sends them to the engine in parts of about 1 MiB, and checks them as one.

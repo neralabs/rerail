@@ -1,1 +1,0 @@
-The dashboard counts each violation once: a rule broken at one place in one checkout, however many checks found it, so one file in two worktrees counts twice. The Overview's first tile shows Steers, as status lines count them. History by rule lists each violation once, with its steers, Declined if any was.

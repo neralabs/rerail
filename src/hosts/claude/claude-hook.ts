@@ -3,7 +3,7 @@ import { hookText, type RerailEventLoop } from "../../engine/adapter-contract.js
 import { claudeWorkspace } from "./claude-event-adapter.js";
 import { handleClaudeEvent, supportsClaudeHook } from "./claude-hook-adapter.js";
 import { endsOnceWritten, serveHook, serveHookEntry, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
-import { recordHookFailure, thrownReason } from "../../harness/hook-failures.js";
+import { recordHookFailure, thrownReason } from "../../engine/storage/hook-records/hook-failures.js";
 import { offHereNote } from "../../harness/off-here.js";
 import { answerAutostartOff, hookRerailStarted, runHostHook, withDaemonDeadline, type HookOptions } from "../../harness/hook-host.js";
 

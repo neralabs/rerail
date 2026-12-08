@@ -183,12 +183,15 @@ export interface EffectiveRule {
   readonly payloadHash: string;
 }
 
-/** An attachment whose target can't be resolved; reported, never thrown. */
+/**
+ * An attachment whose target can't be resolved; reported, never thrown. `being-read`: a rule created by you whose
+ * `.rerail` file the daemon is still reading (`rr-rule-reads.ts`), which runs once that read lands.
+ */
 export interface UnavailableReference {
   readonly sourceKind: RuleSourceKind;
   readonly sourceId: string;
   readonly folder: string;
-  readonly reason: "missing" | "conflicts-with-library";
+  readonly reason: "missing" | "being-read" | "conflicts-with-library";
 }
 
 /** The effective configuration for one checkout. Empty unless the checkout is started and its repository set up. */
@@ -225,6 +228,11 @@ export interface SkippedRulePack {
   readonly packageName: string | null;
   readonly version: string | null;
   readonly reason: string;
+  /**
+   * Set when it is left out only while the daemon reads a `.rerail` rule file of it (`rr-rule-reads.ts`): nothing is
+   * wrong with it, and it loads once that read lands.
+   */
+  readonly beingRead?: true;
 }
 
 /** The rules and packs installed on this machine (`rule-catalog.ts`). */

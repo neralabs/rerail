@@ -51,7 +51,12 @@ export const auditCountsSchema = z.object({
   blindFileCount: z.number().int().nonnegative(),
   gapCount: z.number().int().nonnegative(),
   outOfWorkRuleCount: z.number().int().nonnegative(),
+  // Optional, as `onlyFailure`: a footer reader may meet a daemon from before them, which sends neither.
+  outOfBudgetRuleCount: z.number().int().nonnegative().optional()
+    .describe("Of outOfWorkRuleCount, the .rerail rules a budget kept from the whole checkout: their run passed its deadline or memory cap, or never got its turn within its wait."),
   fileWorkStoppedRuleCount: z.number().int().nonnegative(),
+  onlyFailure: z.object({ path: z.string().nullable(), message: z.string() }).nullable().optional()
+    .describe("The audit's one failure, where it had exactly one and lists it: the file it names (null for none) and why."),
 });
 
 /** A recorded session as the footer reads it: who it is, its counters, and its latest audit. */
@@ -67,7 +72,13 @@ export const presentationReadSchema = z.object({
   scope: presentationScopeSchema,
   // False where the daemon reads the checkout as one a coding agent's session recorded by its remote alone (`presentation_get`).
   accepted: z.literal(false).optional(),
-  context: z.object({ daemon: presentationDaemonSchema, session: presentedSessionSchema.nullable() }).optional(),
+  context: z.object({
+    daemon: presentationDaemonSchema,
+    session: presentedSessionSchema.nullable(),
+    // Absent from a daemon from before it.
+    hookFailures: z.number().int().nonnegative().optional()
+      .describe("Hook events of this session its coding agent's hooks could not hand to Rerail (hook-failures.jsonl) since its newest recorded event."),
+  }).optional(),
 });
 export type PresentationRead = z.infer<typeof presentationReadSchema>;
 export type PresentedSession = z.infer<typeof presentedSessionSchema>;
