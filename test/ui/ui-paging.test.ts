@@ -237,6 +237,51 @@ describe("Load more on a paged list", () => {
     expect(data.findings.next).toBeNull();
   });
 
+  it.each(["before", "after"] as const)("does not keep an old Steered page that arrives %s the feedback refresh", async order => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-08T12:00:00Z"));
+    ui.view = "history";
+    ui.actRule = "r";
+    ui.histOutcome = "steered";
+    const continuationAsked = Promise.withResolvers<void>(), continuation = Promise.withResolvers<unknown>();
+    const refreshAsked = Promise.withResolvers<void>(), refreshedFirstPage = Promise.withResolvers<void>();
+    const first = { violations: [violation(1)], total: 2, nextCursor: "next" };
+    const etag = '"same-first-page"';
+    let feedback = false;
+    answer = async (url, request) => {
+      if (url.pathname !== "/api/violations") return emptyDaemon(url);
+      if (url.searchParams.has("cursor")) {
+        if (feedback) return { violations: [violation(3)], total: 2, nextCursor: null };
+        continuationAsked.resolve();
+        return continuation.promise;
+      }
+      const headers = { ETag: etag };
+      const current = new Headers(request?.headers).get("If-None-Match") === etag
+        ? new Response(null, { status: 304, headers }) : Response.json(first, { headers });
+      if (!feedback) return current;
+      refreshAsked.resolve();
+      await refreshedFirstPage.promise;
+      return current;
+    };
+
+    await refresh();
+    const oldLoad = loadMoreFindings();
+    await continuationAsked.promise;
+    // v2 was declined and v3 received a steer. Page one, its cursor and its total did not change.
+    feedback = true;
+    const updating = refresh();
+    await refreshAsked.promise;
+    if (order === "after") { refreshedFirstPage.resolve(); await updating; }
+    continuation.resolve({ violations: [violation(2)], total: 2, nextCursor: null });
+    await oldLoad;
+    refreshedFirstPage.resolve();
+    await updating;
+
+    expect(ids(data.findings.rows)).not.toContain("v2");
+    await loadMoreFindings();
+    expect(ids(data.findings.rows)).toEqual(["v1", "v3"]);
+  });
+
   it("appends the next cursor page without duplicates, and a first-page refresh keeps the loaded tail and its cursor", async () => {
     ui.view = "history";
     ui.actRule = "r";
