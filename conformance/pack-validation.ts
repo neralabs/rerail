@@ -1206,7 +1206,9 @@ async function scorePorts({ options, fail }: Validation, loaded: LoadedPack, por
  * Check 4's scoring on the tools' fixtures alone, with `score`: what validatePack with `fixtures: false` leaves out, so
  * the two together are the whole validation. The release's publish gate (scripts/release/packs-pack.ts) scores this way
  * on a pool of worker processes, where check 4 scores one job at a time. The same options and the same failures as
- * check 4's; none for a pack with no conformance.json, or one check 4 already fails on reading it.
+ * check 4's; none for a pack with no conformance.json, or one check 4 already fails on reading it. A failure that needs
+ * no fixture, a port that does not compile or a stale capability exemption, is in both halves' failures: telling them
+ * apart would compile every port a second time.
  */
 export async function scorePortFixtures(directory: string, score: PortScorer): Promise<string[]> {
   const ignored: Fail = () => undefined;

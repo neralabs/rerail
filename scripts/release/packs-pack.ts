@@ -65,7 +65,7 @@ async function scoreFixtures(ids: string[], scratch: string): Promise<string[]> 
         return pool.report(loaded.directory, options, results);
       });
       const seconds = Math.round((Date.now() - started) / 1000);
-      console.log(jobs === undefined ? `${id}: no ported rules, no fixtures to score` : `${id}: scored check 4's fixtures, ${jobs} jobs on ${pool.size} workers, in ${seconds} s`);
+      console.log(jobs === undefined ? `${id}: no fixtures scored (no conformance.json, or check 4 fails reading it)` : `${id}: scored check 4's fixtures, ${jobs} jobs on ${pool.size} workers, in ${seconds} s`);
       failures.push(...found.map(failure => `${id}: check 4: ports: ${failure}`));
     }
   } catch (error) {
