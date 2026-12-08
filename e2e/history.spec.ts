@@ -221,6 +221,27 @@ test.describe("History by rule over a mature repository", () => {
     await expect(rule.locator(".c b")).toHaveText(steered!.replace(" steered", ""));
   });
 
+  test("a bare History link clears the outcome and keeps its address", async ({ page, rerail }) => {
+    await page.goto(await rerail.dashboard("mature", { hash: "history?outcome=steered" }));
+    const history = content(page);
+    await expect(history.getByRole("button", { name: "Steered", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page).toHaveURL(/#history\?outcome=steered$/u);
+
+    await page.evaluate(() => {
+      const link = document.createElement("a");
+      link.href = "#history";
+      link.textContent = "Open bare History";
+      document.body.prepend(link);
+    });
+    await page.getByRole("link", { name: "Open bare History" }).click();
+    await expect(history.getByRole("button", { name: "All", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page).toHaveURL(/#history$/u);
+
+    await rangeButton(page, 30).click();
+    await expect(rangeButton(page, 30)).toHaveAttribute("aria-pressed", "true");
+    await expect(page).toHaveURL(/#history$/u);
+  });
+
   test("a legacy #activity?rule= link shows that rule", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "activity?rule=eslint-eqeqeq" }));
 
