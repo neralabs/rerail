@@ -262,7 +262,11 @@ describe("installed session presentation", () => {
     expect((await read()).parts.every(part => part.url === null)).toBe(true);
     response.context!.session = session;
     session.hud = { activeRuleCount: null, steeringCount: null };
-    expect((await read()).text).toBe("R E R A I L ● rules unavailable · steering unavailable");
+    const unavailable = await read();
+    expect(unavailable.text).toBe("R E R A I L ● rules unavailable · steering unavailable");
+    // An unknown steer count still opens the dashboard, as `steered N×` does (#1518).
+    expect(new URL(unavailable.parts[2]!.url!).hash).toBe("#rules");
+    expect(unavailable.parts[2]!.url).toBe(unavailable.parts[1]!.url);
   });
 
   it("adds Merge Assist's segment: the newest conflict's line with the others counted, linked to its card", async () => {
