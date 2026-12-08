@@ -29,7 +29,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import { acceptedFloor, admitsRefusingCore, changelogEntryTypeRefusal, changelogLead, changelogSection, CORE_NAME, coreBeforeFloor, coreFloor, coreTag, coreTagRefusal, dimensionedRules, heldOffRules, isOpenRange, newerFloor, nextCoreVersion, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, publishedPackDocuments, releasedCoreRefusals, rerailRules, setLockVersion, setPackageVersion, setPluginVersion, shippedLanguages, shippedRuleKeys, statedCore } from "./core.mjs";
+import { acceptedFloor, admitsRefusingCore, changelogEntryTypeRefusal, changelogLead, changelogSection, CORE_NAME, coreBeforeFloor, coreFloor, coreTag, coreTagRefusal, dimensionedRules, heldOffRules, isOpenRange, newerFloor, nextCoreVersion, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, publishedPackDocuments, releasedCoreRefusals, rerailRules, RUST_ENGINE_VERSION_FILE, setLockVersion, setPackageVersion, setPluginVersion, setRustEngineVersion, shippedLanguages, shippedRuleKeys, statedCore } from "./core.mjs";
 import { BEFORE_MERGING } from "./prep/before-merging.mjs";
 import { coreChanges } from "./core-paths.mjs";
 import { packRuleChanges, packRuleNotes, packRules, releasedPackChangelog, rerailRuleHeader } from "./pack-changelog.mjs";
@@ -155,6 +155,9 @@ function versionCore() {
   writeFileSync(join(ROOT, "package.json"), setPackageVersion(readText("package.json"), version));
   writeFileSync(join(ROOT, "package-lock.json"), `${JSON.stringify(setLockVersion(JSON.parse(readText("package-lock.json")), version), null, 2)}\n`);
   for (const path of PLUGIN_PINS) writeFileSync(join(ROOT, path), setPluginVersion(readText(path), version));
+  if (existsSync(join(ROOT, RUST_ENGINE_VERSION_FILE))) {
+    writeFileSync(join(ROOT, RUST_ENGINE_VERSION_FILE), setRustEngineVersion(readText(RUST_ENGINE_VERSION_FILE), version));
+  }
   writeFileSync(join(ROOT, "CHANGELOG.md"), changelog.text);
   for (const { path } of pending) rmSync(join(ROOT, path));
   console.log(`core ${current} -> ${version}: ${changes.length} shipped path(s) changed since ${tag}`);

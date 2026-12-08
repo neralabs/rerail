@@ -3,7 +3,7 @@
 //
 // Runs packs/rerail's declarative 0.2.x -> 0.3.0 migration rules (RR401-RR408, RR301, RR320-RR326, RR201-RR202)
 // through the native .rerail runner (`runRerailPolicies`), applies their computed byte-span fixes iteratively,
-// ensures `.engine "0.3.0"` is placed as the first non-comment directive, and validates the migrated file with
+// ensures `.engine "0.3.0"` is declared on each policy file, and validates the migrated file with
 // `describeRerailPolicies`. Remaining semantic errors (cross-file restructuring or complex guest rewrites) are
 // reported cleanly for manual translation.
 //
@@ -57,30 +57,27 @@ function collectRerailFiles(inputs: readonly string[]): string[] {
   return [...new Set(out)].sort();
 }
 
-/** Ensure `.engine "0.3.0"` is the first non-comment directive of a policy file. */
+/** Ensure `.engine "0.3.0"` is declared below `.policy` (or updated from `< 0.3.0` in place). */
 function ensureEngineFirst(src: string): string {
   const nl = src.includes("\r\n") ? "\r\n" : "\n";
   const lines = src.split(/\r?\n/u);
-  let hasPolicy = false;
-  let firstNonComment = -1;
+  let policyLine = -1;
   let existingEngine = -1;
   for (let i = 0; i < lines.length; i += 1) {
     const t = lines[i]!.trim();
     if (t === "" || t.startsWith("//")) continue;
-    if (firstNonComment === -1) firstNonComment = i;
-    if (t.startsWith(".engine ")) existingEngine = i;
-    if (t.startsWith(".policy ")) hasPolicy = true;
+    if (existingEngine === -1 && t.startsWith(".engine ")) existingEngine = i;
+    if (policyLine === -1 && t.startsWith(".policy ")) policyLine = i;
   }
-  if (!hasPolicy || firstNonComment === -1) return src;
-  if (existingEngine === firstNonComment) {
+  if (policyLine === -1) return src;
+  if (existingEngine !== -1) {
     if (/^\s*\.engine\s+"0\.[012]\.\d+"/u.test(lines[existingEngine]!)) {
       lines[existingEngine] = '.engine "0.3.0"';
       return lines.join(nl);
     }
     return src;
   }
-  if (existingEngine !== -1) lines.splice(existingEngine, 1);
-  lines.splice(firstNonComment, 0, '.engine "0.3.0"');
+  lines.splice(policyLine + 1, 0, '.engine "0.3.0"');
   return lines.join(nl);
 }
 

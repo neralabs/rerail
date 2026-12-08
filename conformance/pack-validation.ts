@@ -1365,6 +1365,27 @@ export function rerailFeaturesCoreFailure(stated: string | undefined, rules: Rea
   return `package.json: rerail.core is ${stated ?? "not set to a release version"}, and Rerail runs the fixes, linters' comments, tool calls and parts of ${using.join(", ")} from ${RERAIL_RULE_FEATURES_SINCE}; set rerail.core to ${RERAIL_RULE_FEATURES_SINCE} or later`;
 }
 
+/**
+ * Why a pack's `rerail.core` (`stated`) is older than the `.engine` version declared by any of its `.rerail` rules
+ * (`rules`, decision 0788), or undefined: a pack whose rules declare `.engine "0.3.0"` must set `rerail.core` to at
+ * least `"0.3.0"`.
+ */
+export function rerailEngineCoreFailure(stated: string | undefined, rules: ReadonlyMap<string, readonly RerailDescription[]>): string | undefined {
+  const ahead: { id: string; engine: string }[] = [];
+  for (const [id, documents] of rules) {
+    for (const document of documents) {
+      const engine = document.engine;
+      if (typeof engine === "string" && semver.valid(engine) !== null && (stated === undefined || semver.lt(stated, engine))) {
+        ahead.push({ id, engine });
+      }
+    }
+  }
+  if (ahead.length === 0) return undefined;
+  const highest = ahead.map(entry => entry.engine).sort(semver.rcompare)[0]!;
+  const ids = [...new Set(ahead.map(entry => entry.id))];
+  return `package.json: rerail.core is ${stated ?? "not set to a release version"}, and ${ids.join(", ")} declare .engine "${highest}"; set rerail.core to ${highest} or later`;
+}
+
 /** package.json's `rerail`, which core never reads: the core the pack's `.rerail` rules need, a release version. */
 const rerailFieldSchema = z.strictObject({ core: z.string().regex(/^\d+\.\d+\.\d+$/u, "must be a release version, <major>.<minor>.<patch>") });
 
@@ -1389,6 +1410,7 @@ function checkCoreRange({ directory, options, fail }: Validation, manifest: Pack
   const range = manifest.peerDependencies["@neralabs/rerail"];
   const coreVersion = options.coreVersion ?? rootPackage().version;
   const stated = statedCore(manifest);
+  const fieldFailure = rerailFieldFailure(manifest);
   const failures = [
     heldOffRangeFailure(range, heldOffRules(pack), coreVersion),
     languageRangeFailure(range, shippedLanguages(directory), coreVersion),
@@ -1397,7 +1419,8 @@ function checkCoreRange({ directory, options, fail }: Validation, manifest: Pack
     dimensionsRangeFailure(range, dimensionedRules(pack), coreVersion),
     statedCoreRangeFailure(range, stated, coreVersion),
     rerailFeaturesCoreFailure(stated, rerailDescriptions(compiled)),
-    rerailFieldFailure(manifest),
+    fieldFailure === undefined ? rerailEngineCoreFailure(stated, rerailDescriptions(compiled)) : undefined,
+    fieldFailure,
   ];
   for (const failure of failures) if (failure !== undefined) fail("package", failure);
 }

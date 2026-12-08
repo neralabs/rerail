@@ -13,6 +13,7 @@ for what a `.rerail` rule cannot do yet: [When to write JSON](#when-to-write-jso
 
 ```rerail
 .policy "local:<short-kebab-name>" revision 1
+.engine "0.3.0"
 .description "One imperative sentence: what the rule wants; a short reason if it isn't obvious."
 .language typescript
 .mode steer
@@ -201,6 +202,7 @@ UI components must not reach into the database layer.
 
 ```rerail draft
 .policy "local:no-db-imports-in-components" revision 1
+.engine "0.3.0"
 .description "Read data in components under src/components through the hooks in src/data, not by importing src/db; type-only imports are fine."
 .language typescript
 .mode steer
@@ -250,6 +252,7 @@ The repo logs through its logger; agents reach for `console.log`.
 
 ```rerail draft
 .policy "local:use-the-logger" revision 1
+.engine "0.3.0"
 .description "Log through logger in application code, not console.log; scripts and tests may print."
 .language typescript
 .mode steer
@@ -296,6 +299,7 @@ The string mentioning `console.log(x)` passes. A regex over the file's text woul
 
 ```rerail draft
 .policy "local:no-blocking-sleep-in-async" revision 1
+.engine "0.3.0"
 .description "Use await asyncio.sleep instead of time.sleep inside async functions; time.sleep blocks the event loop."
 .language python
 .mode steer
@@ -358,6 +362,7 @@ Every command module in `src/cli` has a test named after it in `test/cli`.
 
 ```rerail draft
 .policy "local:cli-module-has-test" revision 1
+.engine "0.3.0"
 .description "Give every command module in src/cli its own test file in test/cli, named after it."
 .language typescript
 .mode steer
@@ -407,6 +412,7 @@ The repo creates its database client in one module and imports it everywhere els
 
 ```rerail draft
 .policy "local:one-database-client" revision 1
+.engine "0.3.0"
 .description "Create the Prisma client in one module only, and import it from there everywhere else."
 .language typescript
 .mode steer
