@@ -6625,7 +6625,7 @@ fn back_at_extreme(j: &JoinRule, i: usize) -> bool {
     if !matches!(kind, ScalarKind::Max | ScalarKind::Min) || (bound.is_none() && bag.is_some()) {
         return false;
     }
-    if std::env::var("RERAIL_SHAPE_LATEST").is_ok_and(|v| v == "off") {
+    if rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_SHAPE_LATEST").is_ok_and(|v| v == "off") {
         return false;
     }
     let same = match (src, s2) {
@@ -14027,7 +14027,7 @@ impl rerail_exec::plan_at::PlanAt for OverInputs<'_> {
             row_programs: !rerail_prof::code_rule_dsl::logic::profile::setting(|| rerail_prof::code_rule_dsl::logic::profile::var_os("RERAIL_NO_ROW_PROGRAMS").is_some()),
             view_tests: view_tests_on(),
             keyed: kinds::keyed_enabled(),
-            latest: !std::env::var("RERAIL_SHAPE_LATEST").is_ok_and(|v| v == "off"),
+            latest: !rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_SHAPE_LATEST").is_ok_and(|v| v == "off"),
             by_value: access::on() && cands::by_value_on(),
         }
     }

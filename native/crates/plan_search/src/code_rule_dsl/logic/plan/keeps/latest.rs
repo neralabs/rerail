@@ -56,7 +56,7 @@ pub fn has_shape(v: &Version, rel: RelId) -> bool {
 /// the relations and the version, an overlay of `base`'s; `None` where none has the shape. `keys(rel)` gives the
 /// column sets the layouts proved to be `rel`'s keys.
 pub fn latest(base: &Placed, keys: &dyn Fn(&str) -> Vec<Vec<usize>>) -> Result<Option<(Vec<String>, Placed)>, String> {
-    if std::env::var("RERAIL_SHAPE_LATEST").is_ok_and(|v| v == "off") {
+    if rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_SHAPE_LATEST").is_ok_and(|v| v == "off") {
         return Ok(None);
     }
     let Some(f) = Fields::of(base) else { return Ok(None) };

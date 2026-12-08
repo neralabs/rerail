@@ -71,10 +71,23 @@ pub fn document(source: &str, lang: GrammarDialect) -> (TapeDoc, Vec<u8>) {
 pub fn temp() -> PathBuf {
     static SWEPT: std::sync::Once = std::sync::Once::new();
     SWEPT.call_once(sweep);
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let root = ROOT.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("rerail-prefilter-{}", std::process::id()));
+        // A mapped file's folder is the user's alone (decision 0574): on Linux `temp_dir()` may be `/tmp` (uid 0).
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        let _ = b.create(&dir);
+        #[cfg(unix)]
+        let _ = std::fs::set_permissions(&dir, <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700));
+        dir
+    });
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    std::env::temp_dir().join(format!("rerail-prefilter-{}-{nonce}-{n}.sqlite", std::process::id()))
+    root.join(format!("s-{nonce}-{n}.sqlite"))
 }
 
 /// Removes the stores `temp` made for processes that have exited.

@@ -303,6 +303,9 @@ impl<'a> P<'a> {
                 self.close(n);
                 return Ok(Operand { n, ty: false });
             }
+            if !self.literal_type(o.n) {
+                return self.refuse();
+            }
             let n = self.wrap(o.n, K::TypeInstantiationExpression, s, slot(f::TYPE, Ctx::Type));
             self.list(K::TypeInstantiationExpression, T::RBracket, false, true, |p| p.ty(TYPE).map(|_| ()))?;
             self.close(n);

@@ -1864,12 +1864,11 @@ fn latest_rows(frames: &std::path::Path) -> u64 {
         .filter_map(|l| l.strip_prefix("rows latest ")).filter_map(|l| l.split(" made ").nth(1)?.split(' ').next()?.parse::<u64>().ok()).sum()
 }
 
-/// Turns the frames file on for this test's process (`RERAIL_JOIN_FRAMES`), before the engine first reads it.
-fn frames_on(name: &str) -> std::path::PathBuf {
+/// A fresh frames file path for `RERAIL_JOIN_FRAMES`, passed via `switches::set` so concurrent tests in one process
+/// never overwrite each other's frames path or read a stale cached setting.
+fn frames_path(name: &str) -> std::path::PathBuf {
     let path = crate::code_rule_dsl::fixtures::temp().with_extension(format!("{name}.frames"));
     let _ = std::fs::remove_file(&path);
-    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
-    unsafe { std::env::set_var("RERAIL_JOIN_FRAMES", &path) };
     path
 }
 
@@ -1939,7 +1938,14 @@ first(x, s, k) :- def(d, x, s, k, _), s = min t : { def(d, x, t, _, _) }.
 /// (`RERAIL_SHAPE_LATEST=off`).
 #[test]
 fn a_max_joined_back_at_its_maximum_gives_the_rows_there() {
-    let _setfix = super::corpus::switches::set(&[("RERAIL_CONES", "rules"), ("RERAIL_CLASS_EXEC", "off"), ("RERAIL_CONE_EXEC", "off")]);
+    let frames = frames_path("latest-joined-back");
+    let frames_str = frames.to_string_lossy().into_owned();
+    let _setfix = super::corpus::switches::set(&[
+        ("RERAIL_CONES", "rules"),
+        ("RERAIL_CLASS_EXEC", "off"),
+        ("RERAIL_CONE_EXEC", "off"),
+        ("RERAIL_JOIN_FRAMES", frames_str.as_str()),
+    ]);
     let program = r#"
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .input node
@@ -1956,16 +1962,13 @@ earliest(k) :- node(d, _, "module", _, _), u = min t : { def(d, "f", t, _) }, de
 .output seen, latest, earliest
 "#;
     let src = [("a.py", "def f():\n    pass\nf = 1\nf\n")];
-    let frames = frames_on("latest-joined-back");
     let got = corpus_outputs("latest-joined-back", &src, program, &["seen", "latest", "earliest"]);
     assert!(latest_rows(&frames) > 0, "the max and its join back run as one step");
     assert_eq!(got[0], [["18", "function"], ["18", "tie"], ["24", "assign"], ["4", "function"], ["4", "tie"]], "{got:?}");
     assert_eq!(got[1], [["assign"]]);
     assert_eq!(got[2], [["function"], ["tie"]]);
-    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
-    unsafe { std::env::set_var("RERAIL_SHAPE_LATEST", "off") };
+    let _off = super::corpus::switches::set(&[("RERAIL_SHAPE_LATEST", "off")]);
     let two_steps = corpus_outputs("latest-joined-back-off", &src, program, &["seen", "latest", "earliest"]);
-    unsafe { std::env::remove_var("RERAIL_SHAPE_LATEST") };
     assert_eq!(got, two_steps, "the max and its join back as two steps");
 }
 
@@ -1973,7 +1976,14 @@ earliest(k) :- node(d, _, "module", _, _), u = min t : { def(d, "f", t, _) }, de
 /// `rf_fn_seen_at`) is made in its reader, with the same rows as the relation stored (`RERAIL_SHAPE_LATEST=off`).
 #[test]
 fn a_max_relation_made_in_its_reader_gives_the_stored_relations_rows() {
-    let _setfix = super::corpus::switches::set(&[("RERAIL_CONES", "rules"), ("RERAIL_CLASS_EXEC", "off"), ("RERAIL_CONE_EXEC", "off")]);
+    let frames = frames_path("latest-in-reader");
+    let frames_str = frames.to_string_lossy().into_owned();
+    let _setfix = super::corpus::switches::set(&[
+        ("RERAIL_CONES", "rules"),
+        ("RERAIL_CLASS_EXEC", "off"),
+        ("RERAIL_CONE_EXEC", "off"),
+        ("RERAIL_JOIN_FRAMES", frames_str.as_str()),
+    ]);
     let program = r#"
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .input node
@@ -1991,14 +2001,11 @@ seen(r, k) :- rd(i, d, r), seen_at(i, u), def(d, "f", u, k).
 .output seen
 "#;
     let src = [("a.py", "def f():\n    pass\nf = 1\nf\n")];
-    let frames = frames_on("latest-in-reader");
     let got = corpus_outputs("latest-in-reader", &src, program, &["seen"]);
     assert!(latest_rows(&frames) > 0, "the max made in its reader runs with its join back as one step");
     assert_eq!(got[0], [["18", "function"], ["18", "tie"], ["24", "assign"], ["4", "function"], ["4", "tie"]], "{got:?}");
-    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
-    unsafe { std::env::set_var("RERAIL_SHAPE_LATEST", "off") };
+    let _off = super::corpus::switches::set(&[("RERAIL_SHAPE_LATEST", "off")]);
     let stored = corpus_outputs("latest-in-reader-off", &src, program, &["seen"]);
-    unsafe { std::env::remove_var("RERAIL_SHAPE_LATEST") };
     assert_eq!(got, stored, "the max relation stored");
 }
 
@@ -2080,10 +2087,8 @@ seen(x, "c") :- c(_, x, _).
     let src = [("a.py", "f = 1\ng = f\nprint(g, f)\n")];
     let got = corpus_outputs("per-name", &src, program, &["seen"]);
     assert!(got[0].iter().any(|r| r[1] == "b") && got[0].iter().any(|r| r[1] == "c"), "{got:?}");
-    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
-    unsafe { std::env::set_var("RERAIL_SHAPE_PER_NAME", "off") };
+    let _off = super::corpus::switches::set(&[("RERAIL_SHAPE_PER_NAME", "off")]);
     let stored = corpus_outputs("per-name-off", &src, program, &["seen"]);
-    unsafe { std::env::remove_var("RERAIL_SHAPE_PER_NAME") };
     assert_eq!(got, stored, "the start stored");
 }
 
@@ -2120,10 +2125,8 @@ seen(q, "c") :- c(_, _, q).
     let got = corpus_outputs("per-name-call", &src, program, &["seen"]);
     assert!(got[0].iter().any(|r| r[1] == "b") && got[0].iter().any(|r| r[1] == "c"), "{got:?}");
     assert!(got[0].iter().all(|r| r[0].starts_with("m.")), "each a call's value: {got:?}");
-    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
-    unsafe { std::env::set_var("RERAIL_SHAPE_PER_NAME", "off") };
+    let _off = super::corpus::switches::set(&[("RERAIL_SHAPE_PER_NAME", "off")]);
     let stored = corpus_outputs("per-name-call-off", &src, program, &["seen"]);
-    unsafe { std::env::remove_var("RERAIL_SHAPE_PER_NAME") };
     assert_eq!(got, stored, "the start stored");
 }
 
@@ -2179,10 +2182,8 @@ seen(x, "c") :- cm(_, x, _).
     for w in ["a", "f", "c"] {
         assert!(got[0].iter().any(|r| r[1] == w), "{w}: {got:?}");
     }
-    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
-    unsafe { std::env::set_var("RERAIL_SHAPE_PER_NAME", "off") };
+    let _off = super::corpus::switches::set(&[("RERAIL_SHAPE_PER_NAME", "off")]);
     let stored = corpus_outputs("per-name-lookup-off", &src, program, &["seen"]);
-    unsafe { std::env::remove_var("RERAIL_SHAPE_PER_NAME") };
     assert_eq!(got, stored, "the chains stored");
 }
 

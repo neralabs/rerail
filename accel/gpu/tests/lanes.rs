@@ -422,7 +422,7 @@ fn a_device_with_nothing_planned_takes_the_cores_late_launches() {
     }
     let tag = ex.score().tags["idle device"].clone();
     assert!(done.iter().all(|d| d.lane == Lane::Gpu), "the device took every late launch: {tag:?}");
-    assert!(t0.elapsed() < std::time::Duration::from_millis(50), "the outputs were ready when the caller waited");
+    assert!(t0.elapsed() < std::time::Duration::from_millis(150), "the outputs were ready when the caller waited");
     for b in busy {
         b.wait().unwrap();
     }

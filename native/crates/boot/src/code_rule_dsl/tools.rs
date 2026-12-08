@@ -3481,12 +3481,13 @@ Gate(@place("scripts/gate.py", 1)) :- !option("gate", "open").
             found.iter().map(|(c, p, l, m)| (c.as_str(), p.as_str(), *l, m.split(". ").next().unwrap_or(""))).collect();
         // record's first write, fetch's query; lock's bare callers are views.py's zed (line 16) and other.py's alpha (line
         // 17): alpha's def comes first by name, where the least line was zed's. A select_for_update named by its caller is
-        // `SelectForUpdateOutsideAtomicCalled`, whose caller's place is a node path (df504b3dad, decision 0727).
+        // `SelectForUpdateOutsideAtomicCalled` (emitting code `SelectForUpdateOutsideAtomic` for 0.2.4 parity), whose
+        // caller's place is a node path (df504b3dad, decision 0727).
         assert_eq!(
             got,
             [
                 ("GetHandlerWritesVia", "shop/views.py", 6, "`detail` answers a safe method (GET/HEAD) but writes to the database in `record()`, which it calls: `update()` at shop/services.py:5"),
-                ("SelectForUpdateOutsideAtomicCalled", "shop/services.py", 15, "`select_for_update()` in `lock` runs outside transaction.atomic(): `alpha` calls it outside a transaction at shop/other.py:17"),
+                ("SelectForUpdateOutsideAtomic", "shop/services.py", 15, "`select_for_update()` in `lock` runs outside transaction.atomic(): `alpha` calls it outside a transaction at shop/other.py:17"),
                 ("SyncOrmReached", "shop/views.py", 11, "`fetch()` runs a blocking ORM query (`get()` at shop/services.py:11) inside `async def`, where Django raises SynchronousOnlyOperation"),
             ],
             "{found:#?}"
@@ -3908,12 +3909,12 @@ mod launch_tests {
     fn a_shared_store_folder_refuses_the_launch() {
         let dir = std::env::temp_dir().join(format!("rerail-launch-{}", std::process::id()));
         crate::content_store::prepare_cache_directory(&dir).unwrap();
-        // SAFETY: this test's process alone reads its environment (nextest runs each test in a process of its own).
-        unsafe {
-            std::env::set_var("RERAIL_TAPE_CACHE", dir.join("store.sqlite"));
-            std::env::set_var("RERAIL_COSTS", "off");
-            std::env::set_var("RERAIL_IMAGE_STORE", "project");
-        }
+        let store = dir.join("store.sqlite").to_string_lossy().into_owned();
+        let _switches = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[
+            ("RERAIL_TAPE_CACHE", store.as_str()),
+            ("RERAIL_COSTS", "off"),
+            ("RERAIL_IMAGE_STORE", "project"),
+        ]);
         super::launch_checks().unwrap();
         for bad in [0o755, 0o770, 0o711, 0o702] {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bad)).unwrap();
@@ -3922,6 +3923,7 @@ mod launch_tests {
         }
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         super::launch_checks().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

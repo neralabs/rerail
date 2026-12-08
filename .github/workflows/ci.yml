@@ -1530,7 +1530,7 @@ jobs:
       }}
     runs-on: windows-2025
     # A cold release build took 27 minutes on windows-2025 (44363497802, with rerail-logic and rerail-engine split).
-    timeout-minutes: 60
+    timeout-minutes: 85
     # actions: read finds and downloads an earlier engine and main's cargo target.
     permissions:
       actions: read

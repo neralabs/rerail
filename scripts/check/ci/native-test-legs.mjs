@@ -22,7 +22,7 @@
 // NATIVE_TESTS_REPORT_TIME=1 has `run` add libtest's unstable `--report-time` (under RUSTC_BOOTSTRAP=1), each test's
 // time, to rebalance the legs from a run's log.
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -277,8 +277,8 @@ function build(dir) {
   writeLegs(pack(dir, binaries, all, byLeg));
 }
 
-function runBinary(binary, args) {
-  const env = { ...process.env, ...binary.env };
+function runBinary(binary, args, extraEnv) {
+  const env = { ...process.env, ...binary.env, ...extraEnv };
   const extra = [];
   if (process.env.NATIVE_TESTS_REPORT_TIME === "1") {
     env.RUSTC_BOOTSTRAP = "1";
@@ -331,13 +331,21 @@ function binaryFailure(binary, expected, { code, signal, result }) {
 }
 
 /** Runs each binary with a test in `leg`, in turn; returns the failures and the summed counts. */
-async function runLeg(leg, binaries) {
+async function runLeg(leg, binaries, dir) {
   const args = legArgs(leg);
+  const extraEnv = {};
+  if (process.platform !== "win32") {
+    // Give every test binary (including integration targets) a private user-owned TMPDIR (decision 0574).
+    const tmp = join(dir, "tmp");
+    mkdirSync(tmp, { recursive: true, mode: 0o700 });
+    chmodSync(tmp, 0o700);
+    extraEnv.TMPDIR = tmp;
+  }
   const failures = [];
   const totals = { passed: 0, failed: 0, ignored: 0 };
   for (const binary of binaries.filter((candidate) => candidate.tests[leg.id] > 0)) {
     console.log(`     Running ${relative(ROOT, binary.exe)} (${relative(ROOT, binary.cwd) || "."})`);
-    const outcome = await runBinary(binary, args);
+    const outcome = await runBinary(binary, args, extraEnv);
     addTotals(totals, outcome.result);
     const failure = binaryFailure(binary, binary.tests[leg.id], outcome);
     if (failure !== undefined) failures.push(failure);
@@ -347,7 +355,7 @@ async function runLeg(leg, binaries) {
 
 async function run(id, dir) {
   const leg = findLeg(id);
-  const { failures, totals } = await runLeg(leg, unpack(dir));
+  const { failures, totals } = await runLeg(leg, unpack(dir), dir);
   console.log(`\n${leg.name}: ${totals.passed} passed; ${totals.failed} failed; ${totals.ignored} ignored`);
   if (failures.length > 0) {
     console.error(`\nFailed:\n${failures.join("\n")}`);

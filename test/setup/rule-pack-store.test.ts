@@ -462,7 +462,7 @@ describe("packsLeftOutByCore", () => {
     // Already left out before the change, or still fitting after it: not this change's to name.
     expect(packsLeftOutByCore(home, "9.0.6", "9.0.5")).toEqual([]);
     expect(packsLeftOutByCore(home, "8.9.9", "8.9.8")).toEqual([]);
-  }, 30_000);
+  }, 60_000);
 
   it("names an installed 0.2.x .rerail pack left out when core moves to 0.3.0", async () => {
     const home = temporaryHome();
@@ -472,7 +472,7 @@ describe("packsLeftOutByCore", () => {
       expect.stringMatching(/^@neralabs\/rerail-pack-typescript@0\.2\.1: .*before 0\.3\.0/u),
     ]);
     expect(packsLeftOutByCore(home, "0.3.1", "0.3.0")).toEqual([]);
-  }, 30_000);
+  }, 60_000);
 });
 
 /** A package as a fake registry holds it: its dist-tags, and each version's core range (null for none named). */

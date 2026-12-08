@@ -5502,7 +5502,15 @@ impl Model {
                 && (0..joins.len()).any(|j| j != i)
         };
         let disconnected = |i: usize, prev: u64, bound: &VarSet| {
-            !connected(joins[i], bound) && (0..joins.len()).any(|j| j != i && prev & (1 << j) == 0 && connected(joins[j], bound))
+            let is_bound = |v: VarSlot| bound.contains(v);
+            !connected(joins[i], bound)
+                && (0..joins.len()).any(|j| {
+                    j != i
+                        && prev & (1 << j) == 0
+                        && connected(joins[j], bound)
+                        && !gate_waits(j, &is_bound)
+                        && !shape_waits(j, prev, &is_bound)
+                })
         };
         // The search's variables as bits: a body with more than 128 is ordered greedily, as a long one is.
         let mut var_ids: Vec<Option<usize>> = vec![None; b.rule.var_count()];
@@ -5532,7 +5540,9 @@ impl Model {
             })
             .fold(0, |m, i| m | 1 << i);
         let no_rows_when_priced = |i: usize| no_rows >> i & 1 == 1;
-        let unfounded_cross = |i: usize, prev: u64, bound: u128| -> bool { unfounded_cross(i, prev, bound, &jmask, no_size) };
+        let unfounded_cross = |i: usize, prev: u64, bound: u128, waiting: u64| -> bool {
+            (prev != 0 || bound != 0) && unfounded_cross(i, prev | waiting, bound, &jmask, no_size)
+        };
         // The greedy order (Postgres's `geqo_threshold`): the cheapest connected step next. Long bodies take it; under
         // `RERAIL_PLAN_GREEDY_PROBE` (a measurement aid) every searched body is also ordered so, and compared.
         let greedy = |candidates: &mut u64| -> Option<Best> {
@@ -5915,7 +5925,16 @@ impl Model {
                         continue; // The delta or a connected, fixed changed-input demand.
                     }
                     let (bound, placed_prev) = &closed[prev as usize];
-                    if gate_waits(i, &|v: VarSlot| var_ids[v.index()].is_some_and(|k| bound >> k & 1 == 1)) || shape_waits(i, prev, &|v: VarSlot| var_ids[v.index()].is_some_and(|k| bound >> k & 1 == 1)) || unfounded_cross(i, prev, *bound) {
+                    let is_bound = |v: VarSlot| var_ids[v.index()].is_some_and(|k| bound >> k & 1 == 1);
+                    if gate_waits(i, &is_bound) || shape_waits(i, prev, &is_bound) {
+                        continue;
+                    }
+                    // A join held back by a gate or `.shape` cannot run yet, so it is not a runnable connected step
+                    // that forbids taking a cross product (`c_order_after`'s `done_c_order` gate waits on `$q, $w`).
+                    let waiting: u64 = (0..joins.len())
+                        .filter(|&j| j != i && prev >> j & 1 == 0 && (gate_waits(j, &is_bound) || shape_waits(j, prev, &is_bound)))
+                        .fold(0, |m, j| m | 1 << j);
+                    if unfounded_cross(i, prev, *bound, waiting) {
                         continue;
                     }
                     // Smoking gun 10's cold case (t34): `frag_str` planned before the guest round made `doc_role`'s

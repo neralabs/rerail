@@ -153,4 +153,16 @@ mod tests {
         assert_eq!(unkey(key(K::Comment, 0, 0, true)), (K::Comment as u16, 0, 0, true));
         assert!(key(kinds::LAST, f::VALUE, 9, true) < 1 << 19);
     }
+
+    #[test]
+    fn type_instantiation_requires_a_type_operand() {
+        // Fuzz regression: `y[xi,]` parses `y` as an identifier first; `literal_type` must rekind it to
+        // `type_identifier` (and refuse non-type operands) before wrapping under `field('type', $._type)` of
+        // `type_instantiation_expression` (key 0x3e49 is absent from format-16 table 27.tsv).
+        let src = b"package a\n\nvar (\n\ta = F[int](x)\n\tb = pkg.F[T](x)\n\tc = f(y[xi,] )\n\td = G[:pkg.T](x, y)\n\te1= (*T)(p)\nTide\tm = a[1:2:3]\n\tn = x.(T)\n)\n";
+        let t = tape(src).expect("valid Go type instantiation rekinded to type_identifier");
+        let text = tape_text(&t);
+        assert!(text.contains("type_instantiation_expression"), "{text}");
+        assert!(tape(b"package a\nvar x = f()[T, U]\n").is_err());
+    }
 }
