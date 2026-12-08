@@ -79,7 +79,8 @@
 .ract .m{grid-column:1 / -1;font-size:13px;color:var(--foreground);line-height:1.45}
 .ract .file{font-family:var(--font-mono);font-size:12.5px;color:var(--foreground);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ract .file.muted{font-family:inherit;color:var(--muted-foreground)}
-.ract .dir{font-family:var(--font-mono);font-size:11.5px;color:var(--muted-foreground);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ract .dir{display:flex;align-items:baseline;font-family:var(--font-mono);font-size:11.5px;color:var(--muted-foreground);min-width:0;white-space:nowrap}
+.ract .dir .mono{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .ract .when{font-size:11.5px;color:var(--muted-foreground);white-space:nowrap;justify-self:end}
 .ract .open{font-family:var(--font-mono);font-size:11.5px;color:var(--brand-foreground);justify-self:end;white-space:nowrap}
 .ract .owners{display:flex;flex-wrap:wrap;gap:2px 10px;justify-self:end}
@@ -108,3 +109,5 @@ button.t:hover{text-decoration:underline;text-underline-offset:3px}
 .prow .mono{flex:none;font-size:11.5px;color:var(--muted-foreground);max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .prow .m{flex:none;font-size:11.5px;color:var(--muted-foreground);white-space:nowrap}
 .rmask{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;font-size:12.5px;color:var(--foreground)}
+/* The folder in the checkout, then the checkout or worktree the check ran in. */
+.ract .dir .ck{flex:none;margin-left:8px;font-family:var(--font-sans);font-size:11.5px}
