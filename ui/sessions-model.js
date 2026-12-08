@@ -403,8 +403,8 @@ export const sessionEnd = s => s.endedAt ?? lastEventAt(s);
 export function rowWhen(s, now = Date.now()) {
   const st = openState(s, now), end = sessionEnd(s);
   const ended = st === "live" ? "In progress" : st === "stale" ? "No end recorded"
-    : `Ended ${startOfDay(end) === startOfDay(s.startedAt) ? shortClock(end) : shortStamp(end)}`;
-  return { started: `Started ${shortStamp(s.startedAt)}`, ended };
+    : `Ended ${startOfDay(end) === startOfDay(s.startedAt) ? shortClock(end) : shortStamp(end, now)}`;
+  return { started: `Started ${shortStamp(s.startedAt, now)}`, ended };
 }
 
 export const describeInput = input => truncate(JSON.stringify(input ?? null, null, 2) ?? "", 4000);

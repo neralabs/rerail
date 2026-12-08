@@ -255,8 +255,8 @@ declare module "*/ui/api.js" {
 declare module "*/ui/format.js" {
   /** "9:02 AM": a list row's end on its start's day. */
   export function shortClock(t: number): string;
-  /** "Dec 3, 9:02 AM", with the year only when it is not this year's. */
-  export function shortStamp(t: number): string;
+  /** "Dec 3, 9:02 AM", with the year only when it is not `now`'s (default: the clock's). */
+  export function shortStamp(t: number, now?: number): string;
   /** A failure toast: what did not happen, then the error as a sentence, or a `NotOnDisk` error's words alone. */
   export function failed(what: string, error: unknown): string;
   /** Who a violation is credited to: its session, which its button opens; no session (`session` null) for an unattributed violation, a shared violation or the repository; a shared violation's agents in `claimants`. */
