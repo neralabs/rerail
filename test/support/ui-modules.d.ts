@@ -184,7 +184,7 @@ declare module "*/ui/state.js" {
     activity: Record<string, unknown>;
     activityAll: Record<string, unknown>;
     activitySessions: { started: number; active?: number; withViolations: number } | null;
-    activityAllSessions: { started: number; withViolations: number } | null;
+    activityAllSessions: { started: number; active?: number; withViolations: number } | null;
     packs: unknown[];
     attachedPacks: Map<string, string[]>;
     repository: { setUp: boolean; repositoryKey?: string; name?: string; state?: string } | null;

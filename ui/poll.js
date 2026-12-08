@@ -554,7 +554,7 @@ async function loadFirstPage(name, field, key, owner = null) {
  * The page after `data[name]`'s cursor, appended without duplicates. `false` when there is none, or when the list
  * moved on meanwhile (another key or scope, or this page already appended by an earlier click). A cursor the daemon
  * refuses (`invalid-cursor`: one an older daemon handed out, kept across an upgrade) starts the list over from its
- * first page, as a fresh visit reads it.
+ * first page, as a fresh visit reads it; the rows already shown stay until that page replaces them.
  */
 async function loadNextPage(name, field) {
   const { key, next, owner } = data[name];
@@ -564,9 +564,11 @@ async function loadNextPage(name, field) {
   try {
     ({ body } = await get(`${key}&cursor=${encodeURIComponent(next)}`));
   } catch (error) {
-    if (error.code !== "invalid-cursor" || started !== generation || data[name].key !== key || data[name].next !== next) throw error;
+    if (error.code !== "invalid-cursor") throw error;
+    if (started !== generation || data[name].key !== key || data[name].next !== next) return false;
+    // One page and no cursor: the first page's answer replaces the rows, and a render meanwhile keeps showing them.
     etags.delete(name);
-    data[name] = pagedList(key, owner);
+    data[name] = { ...data[name], next: null, pages: 1 };
     return loadFirstPage(name, field, key, owner);
   }
   const current = data[name];
