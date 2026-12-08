@@ -1,10 +1,10 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "../child-process.js";
+import { trustedProgramOnPath } from "../git.js";
 import { launcherRecordedNode } from "./launcher-node.js";
 import { REQUIRED_NODE_MAJOR } from "../package-root.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { programOnPath } from "../system-programs.js";
 
 function resolved(path: string): string | undefined {
   try {
@@ -43,23 +43,40 @@ const VERSION_ASK_MS = 10_000;
 /** `v24.1.0`: what `node --version` prints, the major first. */
 const NODE_VERSION = /^v(\d+)\./u;
 
-/** The nodes that said they are Rerail's (`runsRerail`): one that did is not asked again while it is there. */
-const answered = new Set<string>();
+/**
+ * What each node asked said (`runsRerail`), by the binary's stamp then: one is not asked again, whatever it said,
+ * until the file at its path changes, so a daemon whose own node is gone does not wait on one that failed at every
+ * child it starts.
+ */
+const answered = new Map<string, { readonly stamp: string; readonly runs: boolean }>();
 
 /** Whether this process said, on its error output, that it found no node to start its children with. */
 let toldMissing = false;
+
+/** The file at `path` as `runsRerail` remembers it: its identity, size and change time; undefined where it is gone. */
+function stampOf(path: string): string | undefined {
+  try {
+    const stat = statSync(path, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Whether the node at `path` starts and is one Rerail runs on (`REQUIRED_NODE_MAJOR` or newer), as `--version` says,
  * which it prints before any preload in NODE_OPTIONS runs.
  */
 function runsRerail(path: string): boolean {
-  if (answered.has(path)) return true;
+  const stamp = stampOf(path);
+  if (stamp === undefined) return false;
+  const known = answered.get(path);
+  if (known?.stamp === stamp) return known.runs;
   const asked = spawnSync(path, ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: VERSION_ASK_MS });
   const major = NODE_VERSION.exec(asked.stdout?.trim() ?? "")?.[1];
-  if (asked.error !== undefined || major === undefined || Number.parseInt(major, 10) < REQUIRED_NODE_MAJOR) return false;
-  answered.add(path);
-  return true;
+  const runs = asked.error === undefined && major !== undefined && Number.parseInt(major, 10) >= REQUIRED_NODE_MAJOR;
+  answered.set(path, { stamp, runs });
+  return runs;
 }
 
 /** Where `nodeForChildren` looks for a node: this process's own, the path it started on, set-up's record, and PATH. */
@@ -89,7 +106,11 @@ export function nodeForChildren(
   search: NodeSearch = { execPath: process.execPath, startedOn: STARTED_ON, home: defaultRerailHome(), env: process.env },
 ): NodeForChildren {
   if (existsSync(search.execPath)) return { node: search.execPath };
-  const candidates = [...new Set([search.startedOn, launcherRecordedNode(search.home), programOnPath("node", { env: search.env })])]
+  const pathKey = Object.keys(search.env).find(key => key.toUpperCase() === "PATH") ?? "PATH";
+  // From a PATH entry Rerail may run a program from alone, as Git is looked for: none inside the repository it runs
+  // in, nor a `node_modules` folder, which a session's PATH can hold.
+  const onPath = trustedProgramOnPath(process.platform === "win32" ? "node.exe" : "node", { path: search.env[pathKey] });
+  const candidates = [...new Set([search.startedOn, launcherRecordedNode(search.home), onPath])]
     .filter((path): path is string => path !== undefined && path !== search.execPath && existsSync(path));
   const node = candidates.find(runsRerail);
   if (node !== undefined) return { node };
