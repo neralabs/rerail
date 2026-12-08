@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, test, type RerailScenarios } from "./dashboard-test.js";
 
 /** One rule as `GET /api/repository/rules` reports it. */
@@ -33,6 +33,10 @@ const onCount = (rules: readonly EffectiveRule[]): number => rules.filter(entry 
 const packSwitch = (page: Page, name: string) => page.locator("#content .packall .sw")
   .and(page.getByLabel(new RegExp(`^Turn all \\d+ ${name.replace(/[.()]/gu, "\\$&")} rules`, "u")));
 const ruleSwitches = (page: Page) => page.locator("#content [role=switch][data-act=toggle]");
+
+async function expectVisibleStatus(status: Locator) {
+  await expect.poll(() => status.filter({ visible: true }).count()).toBeGreaterThan(0);
+}
 
 test("the catalog waits for installed packs before counting them", async ({ page, rerail }) => {
   const requested = Promise.withResolvers<void>();
@@ -315,7 +319,7 @@ test.describe("rule pack pages and the catalog over mature", () => {
     try {
       await page.goto(url);
       await expect(content.getByRole("button", { name: "Add pack" }).first()).toBeVisible();
-      await expect(status).toBeVisible();
+      await expectVisibleStatus(status);
       await expect(content.locator(".pcard.pub")).toHaveCount(0);
       await expect(content.getByText(/^\d+ of \d+ added$/u)).toBeHidden();
     } finally {
@@ -336,7 +340,7 @@ test.describe("rule pack pages and the catalog over mature", () => {
 
     answer = { repositoryKey: "unused", checkoutPath: "/unused", readAt: null, unread: "could not reach the npm registry (ENOTFOUND)", packs: [] };
     await page.reload();
-    await expect(status.filter({ hasText: /\bENOTFOUND\b/u })).toBeVisible();
+    await expectVisibleStatus(status.filter({ hasText: /\bENOTFOUND\b/u }));
     await expect(content.locator(".pcard.pub")).toHaveCount(0);
 
     // A read that failed is tried again on the next visit.
@@ -420,7 +424,7 @@ test("multi-repo: switching repository while the published packs are read asks a
     await page.goto(await rerail.dashboard("multi-repo", { hash: "packs" }));
     await requested.promise;
     await expect(catalog.getByRole("button", { name: "Add pack" }).first()).toBeVisible();
-    await expect(status).toBeVisible();
+    await expectVisibleStatus(status);
     await expect(djangoCard).toBeHidden();
     await expect(catalog.getByRole("heading", { name: /^Rule packs/u }).first()).not.toContainText(/\d+ of \d+ added/u);
 
