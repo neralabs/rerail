@@ -227,6 +227,9 @@ export const activityAllAnswered = () => data.activityAllSessions !== null;
 export const repositoriesAnswer = () => answer(data.repositoriesAnswered, data.repositories);
 export const rulesAnswer = () => answer(data.rulesAnswered, data.rules);
 export const packsAnswer = () => answer(data.packsAnswered, data.packs);
+export const publishedPacksAnswer = () => answer(data.publishedPacks?.unread === null, data.publishedPacks);
+/** An empty title means the events answered, but held no title. */
+export const sessionTitleAnswer = id => answer(data.titles.has(id), data.titles.get(id) ?? "");
 
 /** Scope changes clear these pages; changing the range does not let the old page answer for the new one. */
 const pageAnswer = (slot, ready = true) => answer(ready && slot.pages > 0, slot);

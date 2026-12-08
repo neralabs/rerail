@@ -13,7 +13,7 @@
 import { h, setContent, icon } from "../dom.js";
 import { andList, failed, fmt, plural } from "../format.js";
 import { isRerailPack, isRunning, isWorktreePack, publisherLabel } from "../derive.js";
-import { data, ui, isAttached, packById, repoName, stateHere, isSetUp, keptPacks, runningCount, packsAnswer, rulesAnswer } from "../state.js";
+import { data, ui, isAttached, packById, repoName, stateHere, isSetUp, keptPacks, runningCount, packsAnswer, rulesAnswer, publishedPacksAnswer } from "../state.js";
 import { captureScope, inScope, publishedPacksFor, recommendationsFor } from "../poll.js";
 import { invalidate, toast, writes } from "../shell.js";
 import { commonActions, keepPack } from "../actions.js";
@@ -113,7 +113,7 @@ function catalog() {
   const all = catalogEntries(listed(), data.publishedPacks), kinds = catalogKinds(all);
   if (!kinds.some(([k]) => k === kind)) kind = "all";
   const shown = catalogPacks(all, kind);
-  const complete = packsAnswer() !== null && rulesAnswer() !== null && data.publishedPacks?.unread === null;
+  const complete = packsAnswer() !== null && rulesAnswer() !== null && publishedPacksAnswer() !== null;
   const count = complete ? h("span.n2", null, `${fmt(shown.filter(isAttached).length)} of ${fmt(shown.length)} added`) : null;
   return h("div.catalog", null,
     h("div.ghead", null, h("h2", null, "Rule packs", count), h("p", null, CATALOG_LINE)),
@@ -139,7 +139,8 @@ function publishedNote() {
 const packBox = packs => (ui.catView === "cards" ? h("div.cards", null, packs.map(catalogItem)) : h("div.list", null, packs.map(catalogItem)));
 
 /** A group's heading in the catalog: its title, its count, one line, and the group's own action if it has one. */
-const groupHead = (title, n, line, action = null) => h("div.ghead.grp", null, h("h3", null, title, h("span.n2", null, fmt(n))), h("p", null, line),
+const groupHead = (title, n, line, action = null) => h("div.ghead.grp", null,
+  h("h3", null, title, n === null ? null : h("span.n2", null, fmt(n))), line === null ? null : h("p", null, line),
   action === null ? null : h("div.act", null, action));
 
 /** "Add all 5" on the suggested packs, or "Add the other 3" (`suggestedAddition`). */
@@ -157,16 +158,21 @@ function addSuggested(suggested) {
 function catalogBody(shown) {
   const split = suggestedSplit(shown, catalogSuggestions(data.recommendations, shown));
   if (split === null || packsAnswer() === null || rulesAnswer() === null || data.recommendations === null) return packBox(shown);
-  const repo = repoName() || "this repo", { suggested, others } = split;
-  return h("div.groups", null,
-    suggested.length ? [groupHead(`Suggested for ${repo}`, suggested.length, `Rerail picked these from what ${repo} is built with.`, addSuggested(suggested)), packBox(suggested)] : null,
-    others.length ? [othersHead(repo, others.length, suggested.length > 0), packBox(others)] : null);
+  return catalogGroups(split, repoName() || "this repo");
 }
 
-/** The other packs' heading; when the kind chosen has no suggested pack, its packs are simply the rule packs. */
-const othersHead = (repo, n, afterSuggested) => (afterSuggested
-  ? groupHead("Other rule packs", n, `Not matched to ${repo}. Add any you want.`)
-  : groupHead("Rule packs", n, "None of these is suggested for this kind of pack."));
+function catalogGroups({ suggested, others }, repo) {
+  const count = packs => publishedPacksAnswer() === null ? null : packs.length;
+  return h("div.groups", null,
+    suggested.length ? [groupHead(`Suggested for ${repo}`, count(suggested), `Rerail picked these from what ${repo} is built with.`, addSuggested(suggested)), packBox(suggested)] : null,
+    others.length ? [othersHead(repo, count(others), suggested.length > 0), packBox(others)] : null);
+}
+
+/** Only a complete list can say that none of its packs is suggested. */
+function othersHead(repo, n, afterSuggested) {
+  if (afterSuggested) return groupHead("Other rule packs", n, `Not matched to ${repo}. Add any you want.`);
+  return groupHead("Rule packs", n, n === null ? null : "None of these is suggested for this kind of pack.");
+}
 
 /* ---------- the review ---------- */
 

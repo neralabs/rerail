@@ -6,7 +6,7 @@
  */
 import { h, setAttr, setText, setClass, chevron, searchIcon, syncChildren } from "../dom.js";
 import { fmt, plural, ago, clock, stamp, dayLabel, daysAgo, shortSessionId, startOfDay, truncate } from "../format.js";
-import { data, ui, repoName, sessionsPage, sessionFindingsPage, titleOf as ruleTitle, packRuleOf } from "../state.js";
+import { data, ui, repoName, sessionsPage, sessionFindingsPage, sessionTitleAnswer, titleOf as ruleTitle, packRuleOf } from "../state.js";
 import { ensureTitle, loadSession, loadSessionFindings, loadMoreSessions, loadEarlier } from "../poll.js";
 import { sessionTurns, sessionCorrections, sessionViolationTotal, sessionDeclinedTotal, loadedFrom, placeCorrections, resumeCommand, openState, lastEventAt, violationCounts } from "../sessions-model.js";
 import { copyText, invalidate, loadMore, renderNow, toast } from "../shell.js";
@@ -226,7 +226,25 @@ function passesFilter(s) {
   return ui.sessFilter === "all";
 }
 
-const matchesQuery = (s, q) => !q || titleOf(s.sessionId).toLowerCase().includes(q) || shortSessionId(s.sessionId, s.host).includes(q) || s.sessionId.includes(q);
+/** A known ID match does not have to wait for its title. A possible title match does. */
+function matchesQuery(s, q) {
+  const id = s.sessionId;
+  if (!q || shortSessionId(id, s.host).includes(q) || id.includes(q)) return true;
+  ensureTitle(s);
+  const title = sessionTitleAnswer(id);
+  return title === null ? null : (title || "Untitled session").toLowerCase().includes(q);
+}
+
+function searchSessions(rows, q) {
+  const visible = [];
+  let pending = false;
+  for (const s of rows.filter(passesFilter)) {
+    const match = matchesQuery(s, q);
+    if (match) visible.push(s);
+    if (match === null) pending = true;
+  }
+  return { visible, pending };
+}
 
 /** Consecutive runs of sessions (already newest first) that started on the same day bucket. */
 function groupByDay(sessions) {
@@ -251,16 +269,16 @@ function groupItems(g, forceOpen) {
 function renderList(slot, sess) {
   const all = slot?.rows ?? [];
   const q = ui.sessQuery.trim().toLowerCase();
-  const visible = all.filter(s => passesFilter(s) && matchesQuery(s, q));
+  const { visible, pending } = searchSessions(all, q);
   const total = slot === null ? null : Math.max(slot.total, all.length);
   // Filters and search run over the loaded pages; the total says how many more Load more can bring.
   const narrowed = ui.sessFilter !== "all" || q !== "";
-  renderListControls(visible.length, total, narrowed);
+  renderListControls(pending ? null : visible.length, total, narrowed);
   revealSelectedDay(sess);
   // A chip or a search opens every day group, so what it matches shows instead of hiding in a folded day.
   const items = groupByDay(visible).flatMap(g => groupItems(g, narrowed));
   syncChildren(v.list, items, i => i.key, createListItem, updateListItem);
-  setAttr(v.listEmpty, "hidden", slot === null || items.length > 0);
+  setAttr(v.listEmpty, "hidden", total === null || pending || items.length > 0);
   renderLoadMore(all.length, total);
   renderPicker(visible, sess);
   if (listHidden) renderHeadPicker(all, sess);
@@ -268,7 +286,7 @@ function renderList(slot, sess) {
 
 /** The lead's count, the search box (left alone while the person types in it) and which chip is pressed. */
 function renderListControls(shown, total, narrowed) {
-  setText(v.lead, total === null ? "Loading sessions…"
+  setText(v.lead, total === null ? "Loading sessions…" : shown === null ? "Searching sessions…"
     : narrowed ? `${fmt(shown)} of ${fmt(total)} sessions, newest first.` : `${fmt(total)} ${plural(total, "session")}, newest first.`);
   if (v.search.value !== ui.sessQuery && document.activeElement !== v.search) v.search.value = ui.sessQuery;
   for (const c of v.chips.children) setAttr(c, "aria-pressed", String(c.dataset.i === ui.sessFilter));

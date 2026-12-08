@@ -5,7 +5,7 @@
  */
 import { h, setContent, icon } from "../dom.js";
 import { CUSTOM_RULES } from "../derive.js";
-import { data, ui, repoName } from "../state.js";
+import { data, ui, repoName, packsAnswer, rulesAnswer } from "../state.js";
 import { failed } from "../format.js";
 import { loadRecommendations } from "../poll.js";
 import { invalidate, toast } from "../shell.js";
@@ -37,7 +37,8 @@ function placesToStart(suggestions) {
 }
 
 export function render(root) {
-  const suggestions = createSuggestions(data.recommendations, data.attachedPacks, data.packs), repo = repoName();
+  const packs = packsAnswer(), repo = repoName();
+  const suggestions = packs === null || rulesAnswer() === null ? [] : createSuggestions(data.recommendations, data.attachedPacks, packs);
   setContent(root, JSON.stringify(["create", suggestions, repo]), () => h("div.cpage.pbody", null,
     h("h1", null, "Create a rule"),
     h("p.pintro", null, "Rules are written with your coding agent. Open a session in this repo and type:"),

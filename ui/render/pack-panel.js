@@ -8,11 +8,14 @@
 import { h, setContent, icon, searchIcon } from "../dom.js";
 import { fmt, plural } from "../format.js";
 import { categoryLabel, inPack, isRerailPack, isWorktreePack, packSuppressions, publisherLabel } from "../derive.js";
-import { data, ui, isAttached, keptPacks, reviewing, repoName } from "../state.js";
+import { data, ui, isAttached, keptPacks, reviewing, repoName, rulesAnswer } from "../state.js";
 import { SHEET_FILTER_AT, sheetRules, startGroups, suggestedReason } from "../pack-model.js";
 
-/** Whether the pack is on where its button shows: kept, during the review of a repository not set up yet; else added. */
-const packOn = pack => (reviewing() ? keptPacks().includes(pack.id) : isAttached(pack));
+/** Whether the pack is kept during review or added elsewhere; null until attachments have answered. */
+function packOn(pack) {
+  if (rulesAnswer() === null) return null;
+  return reviewing() ? keptPacks().includes(pack.id) : isAttached(pack);
+}
 
 /** Remove pack's question, in place: the whole pack goes, its history stays. */
 function removeQuestion(pack) {
@@ -36,7 +39,9 @@ export function removePackControl(pack, quiet = false) {
 
 /** Add pack while the pack is not on here; else Remove pack (`removePackControl`). */
 export function packAction(pack, { solid = false, quiet = false } = {}) {
-  if (!packOn(pack) && !isWorktreePack(pack)) return h(`button.btn.sm${solid ? ".solid" : ""}`, { "data-act": "addpack", "data-i": pack.id }, icon("plus"), "Add pack");
+  const on = packOn(pack);
+  if (on === null) return null;
+  if (!on && !isWorktreePack(pack)) return h(`button.btn.sm${solid ? ".solid" : ""}`, { "data-act": "addpack", "data-i": pack.id }, icon("plus"), "Add pack");
   return removePackControl(pack, quiet);
 }
 
@@ -100,11 +105,11 @@ function sheetWhy(reason) {
 
 function renderIntro(pack, on, suppressions) {
   const reason = suggestedReason(data.recommendations, pack.id);
+  const next = on === null ? "" : on ? " Turn its rules on or off on its page in the menu."
+    : " Adding it gives its rules a page in the menu. Each rule starts as listed below.";
   setContent(sheet.intro, JSON.stringify(["intro", pack.id, on, suppressions, reason, repoName()]), () => [
     sheetWhy(reason),
-    h("p.pintro", null, pack.covers, " ", on
-      ? "Turn its rules on or off on its page in the menu."
-      : "Adding it gives its rules a page in the menu. Each rule starts as listed below."),
+    h("p.pintro", null, pack.covers, next),
     suppressionsLine(suppressions)]);
 }
 
