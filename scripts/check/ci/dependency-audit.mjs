@@ -1,15 +1,11 @@
 #!/usr/bin/env node
-// ci.yml's `audit` job: known vulnerabilities in the dependencies the package ships. npm's advisories for the root
-// package's production dependencies (moderate and up; development dependencies are Dependabot alerts' to report, not a
-// gate), and RustSec's for the engine's crates (vulnerabilities; the unmaintained, unsound and yanked warnings are not
-// findings). Both read the lockfiles alone and install nothing from them.
+// ci.yml's `audit` job checks the root package's production npm dependencies at moderate and up. It checks Rust
+// dependencies in the tracked build lockfiles below. The unmaintained, unsound and yanked Rust warnings do not fail
+// this job. Neither tool installs the dependencies it checks.
 //
-// Given a base revision (a pull request's base), it audits the base's lockfiles too, and fails only on a finding the
-// base does not have: one the pull request's own lockfile change brings. A finding the base has too, an advisory
-// published against what main already holds, is printed as a warning on every pull request and fails main's own run,
-// where its fix belongs; it does not fail pull requests that did not cause it. A finding is a package and an advisory,
-// whatever the version or the path to it: a pull request that moves a package between two versions an advisory covers,
-// or reaches it through another dependent, adds nothing new.
+// Given a base revision, a report in the same lockfile at both revisions is a warning. A push to main fails on it,
+// as does a pull request that brings it into another lockfile. Within one lockfile, changing a dependency's version
+// or reaching it through a different parent does not make the same report new.
 // An audit that cannot run (the registry or the advisory database unreachable, a lockfile it cannot read) fails, base
 // or head: then nothing says what is new.
 //
@@ -18,10 +14,16 @@
 //
 // The fix is `npm audit fix --omit=dev` or `cargo update -p <crate>`; both tools print the advisory with the fix.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+const CARGO_LOCK_EXEMPT = [
+  "native/vendor/", // Upstream lockfiles copied with path dependencies that resolve through the root lockfile.
+  "fixtures/", // Test inputs, not lockfiles that resolve a Rerail build.
+];
+const NPM_INPUTS = ["package.json", "package-lock.json"];
 
 /** npm's severities the audit fails on (`--audit-level=moderate`). */
 const NPM_SEVERITIES = new Set(["moderate", "high", "critical"]);
@@ -72,38 +74,59 @@ function report(command, args, cwd) {
   }
 }
 
-/**
- * Every finding of the lockfiles in `dir` (package.json, package-lock.json and Cargo.lock there). Without `fetch`,
- * cargo-audit reads the advisory database an earlier audit fetched rather than fetching it again.
- */
-function audit(dir, { fetch = true } = {}) {
+function gitOutput(root, args) {
+  const run = spawnSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 });
+  if (run.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${run.error?.message ?? run.stderr.trim()}`);
+  return run.stdout;
+}
+
+function cargoLockfiles(root, revision) {
+  return gitOutput(root, ["ls-tree", "-rz", "--name-only", revision]).split("\0").filter(file =>
+    (file === "Cargo.lock" || file.endsWith("/Cargo.lock"))
+    && !CARGO_LOCK_EXEMPT.some(dir => file.startsWith(dir)),
+  );
+}
+
+function auditCargoLockfile(dir, file, fetch) {
+  const args = ["audit", "--json", ...(fetch ? [] : ["--no-fetch"]), "--file", join(dir, file)];
+  return cargoFindings(report("cargo-audit", args, dir)).map(finding => ({
+    key: `${file}\0${finding.key}`,
+    text: `${JSON.stringify(file)}: ${finding.text}`,
+  }));
+}
+
+/** Fetch the RustSec database once, then use it for the rest of head and all of base. */
+function audit(dir, lockfiles, { fetch = true } = {}) {
   return [
     ...npmFindings(report("npm", ["audit", "--json", "--omit=dev", "--audit-level=moderate"], dir)),
-    ...cargoFindings(report("cargo-audit", ["audit", "--json", ...(fetch ? [] : ["--no-fetch"]), "--file", join(dir, "Cargo.lock")], dir)),
+    ...lockfiles.flatMap((file, index) => auditCargoLockfile(dir, file, fetch && index === 0)),
   ];
 }
 
-/** The lockfiles of `revision` in a folder of their own: npm reads a lockfile with its package.json beside it. */
-function checkedOut(root, revision) {
-  const dir = mkdtempSync(join(tmpdir(), "rerail-audit-base-"));
-  for (const file of ["package.json", "package-lock.json", "Cargo.lock"]) {
-    const show = spawnSync("git", ["show", `${revision}:${file}`], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 });
-    if (show.status !== 0) throw new Error(`git show ${revision}:${file} failed: ${show.stderr.trim()}`);
-    writeFileSync(join(dir, file), show.stdout);
+/** npm reads its lockfile with package.json beside it. Cargo reports keep their repository-relative paths. */
+function copyBaseFiles(root, revision, dir, lockfiles) {
+  for (const file of [...NPM_INPUTS, ...lockfiles]) {
+    const content = gitOutput(root, ["show", `${revision}:${file}`]);
+    const target = join(dir, file);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, content);
   }
-  return dir;
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..");
   const base = process.argv[2];
-  const head = audit(root);
+  const headLockfiles = cargoLockfiles(root, "HEAD");
+  const head = audit(root, headLockfiles);
+  console.log(`dependency audit: checked ${headLockfiles.length} Cargo.lock file(s) at HEAD`);
   let failing = head;
   if (base !== undefined) {
-    const dir = checkedOut(root, base);
+    const baseLockfiles = cargoLockfiles(root, base);
+    const dir = mkdtempSync(join(tmpdir(), "rerail-audit-base-"));
     try {
-      // The base reads the advisory database head's audit just fetched: both lockfiles against the same revision of it.
-      failing = newFindings(head, audit(dir, { fetch: false }));
+      copyBaseFiles(root, base, dir, baseLockfiles);
+      failing = newFindings(head, audit(dir, baseLockfiles, { fetch: headLockfiles.length === 0 }));
+      console.log(`dependency audit: checked ${baseLockfiles.length} Cargo.lock file(s) at the base`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

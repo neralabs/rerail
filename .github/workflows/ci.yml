@@ -169,13 +169,10 @@ jobs:
           npm run check:ui-tokens
           npm run check:reference
 
-  # Known vulnerabilities in the dependencies the package ships (scripts/check/ci/dependency-audit.mjs): npm's advisories
-  # for the root package's production dependencies, moderate and up, and RustSec's for the engine's crates. Both read
-  # the lockfiles alone and install nothing from them; cargo-audit is a prebuilt binary run directly, so rustup never
-  # installs the pinned toolchain here. A pull request fails only on a finding its base does not have: an advisory
-  # published against what main already holds is a warning on each pull request and fails main's own run, where its
-  # fix belongs, not every open branch until it lands (#1480). A Dependabot branch's dispatched run is compared with
-  # main, as its pull request's; a push to main or another manual run fails on every finding.
+  # scripts/check/ci/dependency-audit.mjs checks root production npm dependencies at moderate and up, plus tracked
+  # Cargo.lock files outside its vendor and fixture exemptions. It installs neither the dependencies nor the Rust
+  # toolchain. A report already in the same lockfile at the base warns on pull requests and fails on main.
+  # Dependabot's dispatched runs also compare with main. Other manual runs fail on every finding.
   audit:
     name: Dependency audit
     runs-on: ubuntu-24.04
