@@ -13,8 +13,12 @@ const run = promisify(execFile);
 const cli = join(process.cwd(), "dist", "cli", "cli.js");
 /** How long the daemon gives its TLS reads, and a start its daemon, as their messages say it ("within 15s"). */
 const START_TIMEOUT_MS = 15_000;
-/** Distinguish a refusal on open from one that waits out the TLS read budget. */
-const PROMPT_REFUSAL_LIMIT_MS = START_TIMEOUT_MS / 2;
+/**
+ * How much of its own announced read deadline a daemon that refuses on open has left when it exits: one that waits out
+ * the deadline has none left. Both times are the daemon's, so only a daemon held for half its budget between announcing
+ * its reads and exiting could fail a prompt refusal; a slow test worker or launcher cannot.
+ */
+const PROMPT_REFUSAL_MARGIN_MS = START_TIMEOUT_MS / 2;
 /** A test guard, not part of the startup contract: allow for loading the CLI and the daemon. */
 const CHILD_TIMEOUT_MS = 40_000;
 
@@ -175,36 +179,53 @@ if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
 }
 `;
 
-// Record whether this daemon ran out its own TLS read timer before reporting the missing file.
-const CHECK_REFUSAL_ORDER = `
+// Record, as this daemon exits, the read deadline it announced to its start and the time it exits, both by its own clock.
+const RECORD_REFUSAL_TIME = `
 import { writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
-  let until;
+  let until = null;
   const send = process.send;
   if (send) process.send = function (notice, ...args) {
-    if (notice?.tls === "reading") until = notice.until;
+    if (until === null && typeof notice?.until === "number") until = notice.until;
     return send.call(this, notice, ...args);
   };
   process.once("exit", () => {
-    writeFileSync(join(process.env.RERAIL_HOME, "refusal-order"), until !== undefined && Date.now() >= until ? "late" : "prompt");
+    writeFileSync(join(process.env.RERAIL_HOME, "refusal-time.json"), JSON.stringify({ until, exitedAt: Date.now() }));
   });
 }
 `;
 
-// Treat callback and FileHandle opens the same way. Only the case's TLS input is intercepted.
+/** `fixture`, with its daemons recording when they exit against the read deadline they announced. */
+async function timeRefusal(fixture: TlsHome): Promise<TlsHome> {
+  return await withPreload(fixture, "record-refusal-time.mjs", RECORD_REFUSAL_TIME);
+}
+
+/** The daemon exited with at least the stated margin of the read deadline it announced still to run. */
+async function expectPromptRefusal(place: TlsHome): Promise<void> {
+  const { until, exitedAt }: { until: unknown; exitedAt: number } = JSON.parse(await readFile(join(place.home, "refusal-time.json"), "utf8"));
+  expect(until).toEqual(expect.any(Number));
+  expect(Number(until) - exitedAt).toBeGreaterThanOrEqual(PROMPT_REFUSAL_MARGIN_MS);
+}
+
+// Hold the daemon's open of one TLS input, named in any form fs accepts (a string, a Buffer, a file URL, relative or not).
 function fifoOpenPreload(target: string, hook: string): string {
   return `
 import fs from "node:fs";
 import promises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
   ${hook}
+  const named = file => {
+    const path = file instanceof URL ? fileURLToPath(file) : Buffer.isBuffer(file) ? file.toString() : file;
+    return typeof path === "string" && resolve(path) === ${JSON.stringify(target)};
+  };
   for (const [api, name] of [[fs, "open"], [promises, "open"], [fs, "openSync"]]) {
     const open = api[name];
     api[name] = function (file, flags, ...args) {
-      const input = file === ${JSON.stringify(target)} ? onOpen(file, flags) : [file, flags];
+      const input = named(file) ? onOpen(file, flags) : [file, flags];
       return open.call(this, ...input, ...args);
     };
   }
@@ -218,24 +239,6 @@ function blockingCertificateOpen(place: TlsHome): string {
   const pipe = JSON.stringify(place.pipe);
   // An open called with its callback in place of flags keeps that callback.
   return fifoOpenPreload(place.cert, `const onOpen = (file, flags) => typeof flags === "function" ? [${pipe}, "r", flags] : [${pipe}, "r"];`);
-}
-
-/** Record when the daemon first asks to open the pipe, by whichever open it uses, on the clock the test reads. */
-async function timeFifoRefusal(place: TlsHome): Promise<TlsHome> {
-  return await withPreload(place, "time-fifo-refusal.mjs", fifoOpenPreload(place.pipe, `
-    let opened = false;
-    const onOpen = (file, flags) => {
-      if (!opened) fs.writeFileSync(${JSON.stringify(join(place.home, "pipe-opened-at"))}, String(Date.now()));
-      opened = true;
-      return [file, flags];
-    };
-  `));
-}
-
-/** The refusal reached the test within the limit of the daemon's first open of the pipe, however long loading took. */
-async function expectPromptRefusal(place: TlsHome, refusedAt: number): Promise<void> {
-  const openedAt = Number(await readFile(join(place.home, "pipe-opened-at"), "utf8"));
-  expect(refusedAt - openedAt).toBeLessThan(PROMPT_REFUSAL_LIMIT_MS);
 }
 
 // Advance the launcher's clock across its ordinary deadline only after the child announces its TLS read window.
@@ -285,11 +288,10 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
   ])("refuses the $input pipe (mode $mode) with no writer at once, by name, and frees the home", async ({ input, mode }) => {
     const place = await tlsHome(mode);
     try {
-      const timed = await timeFifoRefusal(place);
+      const timed = await timeRefusal(place);
       const failure = await failedStart(tlsStart(timed, input === "certificate" ? place.pipe : place.cert, input === "private key" ? place.pipe : place.key));
-      const refusedAt = Date.now();
       expectRefusal(failure, [place.pipe, NO_WRITER]);
-      await expectPromptRefusal(timed, refusedAt);
+      await expectPromptRefusal(timed);
       await expectHomeFree(place);
     } finally {
       await cleanup(place);
@@ -341,11 +343,10 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
   test("a relaunched daemon refuses a pipe with no writer at once, by name, and frees the home", async () => {
     const place = await tlsHome();
     try {
-      const timed = await timeFifoRefusal(place);
+      const timed = await timeRefusal(place);
       const log = await relaunch(timed, place.pipe, place.key);
-      const refusedAt = Date.now();
       expectLoggedRefusal(log, [place.pipe, NO_WRITER]);
-      await expectPromptRefusal(timed, refusedAt);
+      await expectPromptRefusal(timed);
       await expectHomeFree(place);
     } finally {
       await cleanup(place);
@@ -366,12 +367,12 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
   }, 60_000);
 
   test("reports a missing certificate before the TLS read deadline while the key pipe's writer stays silent", async () => {
-    const place = await withPreload(await tlsHome(), "check-refusal-order.mjs", CHECK_REFUSAL_ORDER);
+    const place = await timeRefusal(await tlsHome());
     const writer = await silentWriter(place);
     const missing = join(place.home, "missing-cert.pem");
     try {
       expectRefusal(await failedStart(tlsStart(place, missing, place.pipe)), ["ENOENT", missing]);
-      expect(await readFile(join(place.home, "refusal-order"), "utf8")).toBe("prompt");
+      await expectPromptRefusal(place);
       await expectHomeFree(place);
     } finally {
       await writer.close();

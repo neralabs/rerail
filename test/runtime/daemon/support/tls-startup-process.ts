@@ -2,21 +2,25 @@ import { constants, open } from "node:fs";
 import { promisify } from "node:util";
 import { readTlsPem } from "../../../../src/runtime/daemon/tls-startup.js";
 
-const [, , cert, key] = process.argv;
-if (cert === undefined || key === undefined) throw new Error("Expected certificate and key paths");
+// Reads a certificate another program's lease holds for good, beside a key, under the daemon's own end, in a process of
+// its own. Arguments: <certificate> <key> <deadline ms> <key open: "file" | "held">. A held key open is a real blocking
+// open of a FIFO with no writer: it waits in a worker thread as a hung mount would, and keeps this process alive, so
+// only the reader's deadline can end it.
+const [, , cert, key, waitMs, keyOpen] = process.argv;
+if (cert === undefined || key === undefined || waitMs === undefined) throw new Error("Expected certificate, key and deadline");
 const openFile = promisify(open);
+const leased = (): Promise<number> => Promise.reject(Object.assign(new Error("EAGAIN: resource temporarily unavailable"), { code: "EAGAIN" }));
+const keyFlags = keyOpen === "held" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NONBLOCK;
 
-// Fail with a separate status if the reader does not end the process. Keep the simulated system call pending.
-setTimeout(() => {
-  process.exitCode ??= 64;
-}, 2_000);
-void readTlsPem([
+readTlsPem([
   { file: cert, kind: { name: "TLS certificate", holds: "a PEM X.509 certificate" } },
   { file: key, kind: { name: "TLS private key", holds: "a PEM private key" } },
 ], undefined, {
-  waitMs: 300,
-  open: file => file === cert ? new Promise<number>(() => undefined) : openFile(file, constants.O_RDONLY | constants.O_NONBLOCK),
-}).catch(error => {
-  console.error(error);
+  waitMs: Number(waitMs),
+  open: file => (file === cert ? leased() : openFile(file, keyFlags)),
+}).then(() => {
+  console.log("read");
+}, (error: unknown) => {
+  console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 65;
 });

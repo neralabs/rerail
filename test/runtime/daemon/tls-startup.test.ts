@@ -4,11 +4,12 @@ import { mkdir, mkdtemp, open, writeFile, type FileHandle } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { START_TIMEOUT_MS } from "../../../src/runtime/daemon/daemon-waits.js";
-import { readTlsPem, TLS_SETTLED_NOTICE, type TlsInput, type TlsReadBounds, type TlsStartupNotice } from "../../../src/runtime/daemon/tls-startup.js";
+import { readTlsPem, watchTlsStartup, type TlsInput, type TlsReadBounds, type TlsStartupNotice } from "../../../src/runtime/daemon/tls-startup.js";
 
 type PromiseTimers = typeof import("node:timers/promises");
 const leaseClock = vi.hoisted(() => ({ active: false }));
@@ -34,12 +35,30 @@ vi.mock("node:timers/promises", async importOriginal => {
 });
 
 const openFile = promisify(openCallback);
+const LEASE_READER = fileURLToPath(new URL("./support/tls-startup-process.ts", import.meta.url));
+/** The lease reader's deadline: "within 1s" in what it prints. */
+const LEASE_WAIT_MS = 1_000;
+/** A test guard far past that deadline and the process's own start; a reader that never ends is killed here and fails. */
+const LEASE_GUARD_MS = 20_000;
 const CERTIFICATE = { name: "TLS certificate", holds: "a PEM X.509 certificate" };
 const PRIVATE_KEY = { name: "TLS private key", holds: "a PEM private key" };
 
 /** The daemon's own open, with a deadline of `waitMs` and an end that only records its line. */
 function bounds(waitMs: number, open: TlsReadBounds["open"] = file => openFile(file, constants.O_RDONLY | constants.O_NONBLOCK)) {
   return { waitMs, open, end: vi.fn<(line: string) => void>() };
+}
+
+/**
+ * The start that launched the daemon, as it reads the daemon's notices: `deadline()` is what it waits for, a time while
+ * the reads are under way and undefined once they settled, however many notices said so.
+ */
+function launchingStart() {
+  const listeners: ((notice: unknown) => void)[] = [];
+  const deadline = watchTlsStartup({ on: (_event, listener) => listeners.push(listener) });
+  const report = (notice: TlsStartupNotice): void => {
+    for (const listener of listeners) listener(notice);
+  };
+  return { report, deadline };
 }
 
 /** That `failure` is an error whose message holds each of `facts`. */
@@ -82,10 +101,13 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
   // A refusal says no more to the start: the daemon's exit, which follows it, is what the start waits for.
   it("refuses a pipe with no writer at once, by name, and never says its reads settled", async () => {
     const limits = bounds(60_000);
-    const notices: TlsStartupNotice[] = [];
-    const failure = await within(2_000, readTlsPem([{ file: pipe, kind: CERTIFICATE }, key], notice => notices.push(notice), limits));
+    const start = launchingStart();
+    const began = Date.now();
+    const failure = await within(2_000, readTlsPem([{ file: pipe, kind: CERTIFICATE }, key], start.report, limits));
     expectFacts(failure, [`TLS certificate ${pipe}`, "pipe with no writer"]);
-    expect(notices).toEqual([{ tls: "reading", until: expect.any(Number) }]);
+    // The start keeps waiting, up to the deadline the reads gave, for the exit that follows the refusal.
+    expect(start.deadline()).toBeGreaterThanOrEqual(began + limits.waitMs);
+    expect(start.deadline()).toBeLessThanOrEqual(Date.now() + limits.waitMs);
     expect(limits.end).not.toHaveBeenCalled();
   });
 
@@ -124,12 +146,12 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     } };
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const expectedUntil = Date.now() + START_TIMEOUT_MS;
-    const notices: TlsStartupNotice[] = [];
-    const read = readTlsPem([{ ...cert, file: certPipe }, { file: pipe, kind: PRIVATE_KEY }], notice => notices.push(notice), limits);
+    const start = launchingStart();
+    const read = readTlsPem([{ ...cert, file: certPipe }, { file: pipe, kind: PRIVATE_KEY }], start.report, limits);
     const certSent = certOpened.promise.then(() => certFeed.writeFile(certBody)).then(() => certFeed.close());
     const keySent = opened.then(() => feed.writeFile(pipeBody));
     await Promise.race([Promise.all([certSent, keySent]), read]);
-    expect(notices).toEqual([{ tls: "reading", until: expectedUntil }]);
+    expect(start.deadline()).toBe(expectedUntil);
     return { limits, read, until: expectedUntil };
   }
 
@@ -171,10 +193,12 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     await using feed = await open(pipe, constants.O_WRONLY);
     const { limits, opened } = readingPipe(anchor, 60_000);
     const contents = `${pipeBody}\nlast certificate bytes`;
-    const notices: TlsStartupNotice[] = [];
-    const read = readTlsPem([{ file: pipe, kind: CERTIFICATE }, key], notice => notices.push(notice), limits);
+    const start = launchingStart();
+    const read = readTlsPem([{ file: pipe, kind: CERTIFICATE }, key], start.report, limits);
+    let waitedFor: number | undefined;
     try {
       await Promise.race([opened, read]);
+      waitedFor = start.deadline();
       await feed.writeFile(contents);
     } finally {
       await feed.close();
@@ -183,7 +207,9 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     expect(certificate.endsWith("\nlast certificate bytes")).toBe(true);
     expect(certificate === contents).toBe(true);
     expect(privateKey).toBe("key text");
-    expect(notices).toEqual([{ tls: "reading", until: expect.any(Number) }, TLS_SETTLED_NOTICE]);
+    // The start waited on a deadline while the pipe was read, and waits on none once the reads settled.
+    expect(waitedFor).toEqual(expect.any(Number));
+    expect(start.deadline()).toBeUndefined();
   });
 
   it("refuses at once, with the other input's error, while a pipe's writer stays silent", async () => {
@@ -219,25 +245,26 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     expect(result).toEqual(["certificate text", "key text"]);
   });
 
-  it.each([false, true])("refuses a file another program's lease holds past the deadline, by name (key open held: %s)", async holdKey => {
-    leaseClock.active = true;
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    const releaseKey = Promise.withResolvers<void>();
-    const limits = bounds(300, async file => {
-      if (file === cert.file) throw Object.assign(new Error("EAGAIN: resource temporarily unavailable"), { code: "EAGAIN" });
-      if (holdKey) await releaseKey.promise;
-      return await openFile(file, constants.O_RDONLY | constants.O_NONBLOCK);
-    });
-    const read = readTlsPem([cert, key], undefined, limits);
-    const failure = read.catch((error: unknown) => error);
-    try {
-      await vi.advanceTimersByTimeAsync(limits.waitMs);
-      // A real key read can race expiry too. Demand an end only when the test holds the key request.
-      if (holdKey) expect(limits.end).toHaveBeenCalledWith(expect.stringContaining(key.file));
-    } finally {
-      releaseKey.resolve();
-      vi.useRealTimers();
+  /** The lease reader of support/tls-startup-process.ts in its own process, ended only by the daemon's own end or the guard. */
+  async function leasedRead(keyFile: string, keyOpen: "file" | "held"): Promise<unknown> {
+    const args = ["--import", "tsx", LEASE_READER, cert.file, keyFile, String(LEASE_WAIT_MS), keyOpen];
+    return await promisify(execFile)(process.execPath, args, { timeout: LEASE_GUARD_MS, killSignal: "SIGKILL" })
+      .then(() => "read", (error: unknown) => error);
+  }
+
+  it("refuses a file another program's lease holds past the deadline, by name", async () => {
+    const failure = await leasedRead(key.file, "file");
+    // The reader's own refusal, printed as the process exits by itself: the guard's kill would set `killed`.
+    expect(failure).toMatchObject({ killed: false, code: 65, stdout: "" });
+    for (const fact of [`TLS certificate ${cert.file}`, "within 1s", "another program holds it"]) {
+      expect(failure).toMatchObject({ stderr: expect.stringContaining(fact) });
     }
-    expectFacts(await Promise.race([failure, delay(2_000, "still reading")]), [`TLS certificate ${cert.file}`, "within 0.3s", "another program holds it"]);
-  });
+  }, LEASE_GUARD_MS + 5_000);
+
+  it("ends its process at the deadline while a lease holds one input and the other's open has not returned", async () => {
+    const failure = await leasedRead(pipe, "held");
+    // The key's open never returns, so only the reader's deadline can end this process, and its last line names that open.
+    expect(failure).toMatchObject({ killed: false, stdout: "" });
+    for (const fact of [pipe, "within 1s"]) expect(failure).toMatchObject({ stderr: expect.stringContaining(fact) });
+  }, LEASE_GUARD_MS + 5_000);
 });
