@@ -7,7 +7,7 @@
  * - `needs`: the names of what a poll loads for it (`NEEDS` in `poll.js`), beyond the sidebar's and an open sheet's;
  * and may export:
  * - `actions`: `data-act` name → `(id, element)` for clicks inside `#content`, looked up before `commonActions`;
- * - `enter(route)`: run when the view is entered (and again for a route carrying a History rule or a session);
+ * - `enter(route)`: apply the route on entry, on an address change, or for a selection within the view;
  * - `afterPoll()`: run after each poll while the view shows;
  * - `onInput(element)`, `onChange(element)`: input and change events inside `#content`; `onResize()`.
  */

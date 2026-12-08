@@ -34,22 +34,29 @@ test.describe("History by session", () => {
   });
 
   test("session search waits for titles before ruling out a match", async ({ page, rerail }) => {
-    const title = "Add a discount code field to the cart.";
+    const title = "Add a discount code field to the cart";
+    const { manifest } = await rerail.scenario("stopped");
+    const [match] = manifest.sessionIds;
+    if (match === undefined) throw new Error("Expected a seeded session with the cart prompt");
+    const requested = Promise.withResolvers<void>();
     const reply = Promise.withResolvers<void>();
-    await page.route(url => url.pathname.endsWith("/events") && url.searchParams.get("limit") === "60", async route => {
+    await page.route(url => url.pathname === `/api/sessions/${encodeURIComponent(match)}/events`, async route => {
+      requested.resolve();
       await reply.promise;
       await route.continue();
     });
     const content = page.locator("#content");
     try {
-      await page.goto(await rerail.dashboard("mature", { hash: "sessions" }));
+      await page.goto(await rerail.dashboard("stopped", { hash: "sessions" }));
       await page.getByRole("searchbox", { name: "Search sessions" }).fill(title);
-      await expect(content.getByText("No sessions match.", { exact: true })).toBeHidden();
-      await expect(content.getByText(/^0 of \d+ sessions/u)).toBeHidden();
+      await requested.promise;
+      await expect(rowOf(page, match).getByText(title)).toBeHidden();
+      await expect(content.getByText("No sessions match.", { exact: true }).filter({ visible: true })).toHaveCount(0);
+      await expect(content.getByText(/^0 of \d+ sessions/u).filter({ visible: true })).toHaveCount(0);
     } finally {
       reply.resolve();
     }
-    await expect(content.getByRole("button", { name: new RegExp(title.replace(".", ""), "u") }).first()).toBeVisible();
+    await expect(rowOf(page, match).getByText(title)).toBeVisible();
   });
 
   test("a violation does not say its rule was removed before the rule list answers", async ({ page, rerail }) => {

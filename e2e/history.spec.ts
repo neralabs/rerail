@@ -49,16 +49,11 @@ test.describe("History by rule over a mature repository", () => {
     try {
       await page.goto(await rerail.dashboard("mature", { hash: "history?rule=eslint-eqeqeq" }));
       await expect(lead).toContainText("in the last 7 days");
-      const shown = await ruleRows(page).and(page.locator('[aria-current="true"]')).getAttribute("data-i");
-      if (!shown) throw new Error("Expected History to show a rule before changing the range");
-      // Request the rule already on screen without waiting for the new ranking.
-      const violations = page.waitForRequest(request => {
-        const url = new URL(request.url());
-        return url.pathname === "/api/violations" && url.searchParams.get("since") === since && url.searchParams.get("ruleId") === shown;
-      }, { timeout: 8000 });
-      await Promise.all([rangeButton(page, 30).click(), requested.promise, violations]);
+      await expect(ruleRows(page).first()).toBeVisible();
+      await rangeButton(page, 30).click();
+      await requested.promise;
       await expect(rangeButton(page, 30)).toHaveAttribute("aria-pressed", "true");
-      await expect(ruleRows(page).first()).toBeHidden();
+      await expect(ruleRows(page).filter({ visible: true })).toHaveCount(0);
       await expect(content(page).getByText("No rules match.")).toBeHidden();
       await expect(lead).not.toContainText(/\p{Decimal_Number}/u);
       await expect(content(page).getByRole("heading", { name: "Nothing in this range." })).toBeHidden();

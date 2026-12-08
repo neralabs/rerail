@@ -243,10 +243,9 @@ test("Overview waits for activity after Settings before showing a welcome or cou
 });
 
 test("Overview lists wait for the selected range before showing counts", async ({ page, rerail }) => {
-  const requested = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<void>();
-  await page.route(url => url.pathname === "/api/rules/activity" && url.searchParams.get("since") === String(sinceOf(30)), async route => {
-    requested.resolve();
+  const rangeReads = ["/api/rules/activity", "/api/sessions"];
+  await page.route(url => rangeReads.includes(url.pathname) && url.searchParams.get("since") === String(sinceOf(30)), async route => {
     await reply.promise;
     await route.continue();
   });
@@ -263,11 +262,14 @@ test("Overview lists wait for the selected range before showing counts", async (
     await page.goto(url);
     await expect(ranking).toBeVisible();
     await expect(recent).toBeVisible();
+    await expect(topRows(page).first()).toBeVisible();
+    await expect(recentRows(page).first()).toBeVisible();
     await expect(content(page).getByRole("button", { name: "View all 12" })).toBeVisible();
     await rangeButton(page, 30).click();
-    await requested.promise;
-    await expect(ranking).toBeHidden();
-    await expect(recent).toBeHidden();
+    await expect(rangeButton(page, 30)).toHaveAttribute("aria-pressed", "true");
+    await expect(topRows(page).filter({ visible: true })).toHaveCount(0);
+    await expect(recentRows(page).filter({ visible: true })).toHaveCount(0);
+    await expect(content(page).getByRole("button", { name: /^View all [\d,]+$/u })).toHaveCount(0);
   } finally {
     reply.resolve();
   }
@@ -354,12 +356,14 @@ test("Recent sessions waits for its selected range even after the ranking answer
       await redrawRange(page, 30);
       return steered.innerText();
     }).toContain("41 of 97");
-    await expect(content(page).getByRole("heading", { name: "Most violations logged" })).toBeVisible();
-    await expect(recent).toBeHidden();
+    await expect(topRows(page).first()).toBeVisible();
+    await expect(recentRows(page).filter({ visible: true })).toHaveCount(0);
+    await expect(content(page).getByRole("button", { name: /^View all [\d,]+$/u })).toHaveCount(0);
   } finally {
     reply.resolve();
   }
   await expect(recent).toBeVisible();
+  await expect(recentRows(page).first()).toBeVisible();
   await expect(content(page).getByRole("button", { name: "View all 27" })).toBeVisible();
 });
 
