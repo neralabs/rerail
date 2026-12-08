@@ -144,11 +144,13 @@ a secret token sent as `x-rerail-access`, on every request.
 - **Access capability** (`accessCapability`, `src/api/http.ts`):
   - Required as `x-rerail-access` on every request, including `/healthz`, `/openapi.json`, `/api/*`, `/mcp`,
     `/native/session` and `/native/shutdown`. Only GET and HEAD of the page's own static files (`PUBLIC_PAGE_FILE`),
-    and the exchange of a dashboard link's one-time code (`POST /access/token`, below), go without it.
+    the exchange of a dashboard link's one-time code (`POST /access/token`, below), and a remembered browser's
+    challenge and resume (`POST /access/challenge`, `POST /access/resume`, below) go without it.
   - Compared by SHA-256 of both values with `timingSafeEqual` (`sameSecret` in `src/runtime/daemon-control.ts`).
   - 32 random bytes, minted at every start (`daemonAccessToken`, `src/daemon/daemon.ts`), so a capability a process
-    captured stops working with the daemon that minted it. A loopback daemon also writes it to the home's
-    `access-token` file, 0600 via a temp file and rename; a remote or public-host daemon does not.
+    captured stops working with the daemon that minted it, and so does a code a caller was given: neither registers a
+    remembered browser (below). A loopback daemon also writes it to the home's `access-token` file, 0600 via a temp
+    file and rename; a remote or public-host daemon does not.
 - **Engine socket.** Hooks send events to `POST /events`, and, while another process holds the database's write lock,
   the receipt of a steer their answer carried to `POST /receipts`, on a Unix socket in a per-user 0700 folder (T14).
   - The engine service (`startEngineService`, `src/runtime/engine-service.ts`) requires the capability as
@@ -180,6 +182,28 @@ a secret token sent as `x-rerail-access`, on every request.
     only what the daemon answers in its origin's `localStorage` (`ui/index.html`, `adoptAccessCode` in `ui/api.js`):
     a code the daemon refuses, as a link another site sends the browser to carries, leaves the stored capability in
     place.
+  - **Remembered browsers** (`RememberedBrowsers`, `src/api/remembered-browsers.ts`; `ui/api.js`). A code is issued
+    to remember its browser only where no caller sees it: the daemon's own opener gets the link (`POST /access/open`,
+    which every Rerail command that opens the dashboard uses, and the tray). A code a caller is given (`POST
+    /access/code`, for a link a command prints) connects a browser until the daemon stops and registers nothing, so
+    holding the capability, or reading a printed link, never buys access past a restart. With a remembering code, a
+    page on the dashboard's own origin gives the public half of an ECDSA P-256 key WebCrypto keeps from its scripts;
+    the daemon keeps it with that origin in the home's `browser-keys.json` (0600; where set-up isolates the home, a
+    coding agent's file tools may not write there). After a restart, the page's first `401` asks for a challenge and
+    sends it back signed; the daemon answers the new capability only for a key the file lists, given on the exact
+    origin it now serves, with a valid signature. Challenges carry their expiry (60 s) and this start's HMAC, so none
+    is stored and no flood of requests pushes out a page's; the one that admits a browser is spent. Both requests need
+    the dashboard's own `Origin` (403 otherwise). Each use reads the file anew, so deleting it, or an entry, forgets
+    those browsers at once. Keys unused for 30 days are forgotten, at most 16 are kept, a browser connected again
+    replaces its key, and a daemon reachable off loopback remembers none.
+  - What remains for remembered browsers: the key is a credential that lasts while it is used. "Unextractable" binds
+    the page's scripts only: the browser saves the key in its profile on disk, so a process that can read the profile
+    (one running as the person, or a sandbox that denies the Rerail home but not the profile) can recover it, forge
+    `Origin`, and get each new capability until the key goes unused for 30 days or `browser-keys.json` loses it. So can
+    a process that drives that browser (an automation or an extension). A process that reads the opener's arguments
+    in the moment before the browser uses its link (`ps` on a machine that shows other users' arguments) can race the
+    browser to the code and register a key of its own; the browser then finds its link used. Whoever can write the
+    home can add a key, as they can read the capability.
   - Page files carry `referrer-policy: no-referrer`; HTML carries `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
   - `ui/` has no `innerHTML` or `eval` sinks; untrusted text renders via `textContent` (`ui/dom.js`).
 - **Static files** must resolve under the UI root (the `serveStatic` handler in `daemon.ts`).
@@ -674,7 +698,11 @@ point at that process now. Dashboard links are made for the port the daemon list
   and a stop or a hook's start ends it. No capability goes to it or to whoever holds the pipe's name and the port.
 - A port squatter also serves the origin `http://127.0.0.1:4737`. It can read that origin's `localStorage`, which
   holds the capability of the daemon that last served it, and an open dashboard tab sends it that capability; neither
-  opens a daemon started since. It can also show a page that passes for the dashboard.
+  opens a daemon started since. Its pages can also have a remembered browser's key sign a challenge (B1), which no
+  daemon accepts while the squatter holds that origin: the daemon then listens on another port, and accepts a key
+  only on the origin it was given on. It can also show a page that passes for the dashboard, and register a service
+  worker on that origin, which outlives it: once the daemon serves that port again, the worker can stand in for the
+  page, and gets the code of a link the person opens there, or the capability a remembered browser's key gets.
 
 **What would close it:** on macOS and Linux, the same challenge on the engine socket before the probe; and a
 challenge the HTTP listener itself answers before any request carries the capability.
@@ -876,8 +904,10 @@ history. Secrets in unknown formats can still be stored, and nothing is encrypte
 
 **Redaction before disk** (`src/engine/secret-scrub.ts`). The scrubber covers these disk writes: stored events (prompts,
 replies, tool inputs and outputs, errors), ledger entries except the text of a conversation rule added to the session,
-held steers (`<host>-pending/*.json`), stored findings and audit errors, work-link URLs, the reasons `rerail feedback`
-keeps, and Rerail's `daemon.log` lines. Rule matching and steers use the original text in memory. It redacts:
+the session's watermarks, held steers (`<host>-pending/*.json`) and the files hooks keep beside them, stored findings
+and audit errors, work-link URLs, the reasons `rerail feedback` keeps, and Rerail's `daemon.log` lines. Each file of a
+session's records is written through its store in `src/runtime/session-records.ts`, which `rerail scrub` reads too.
+Rule matching and steers use the original text in memory. It redacts:
 
 - **Known formats**, as `[redacted:<kind>:<6 hex of sha256>]`: cloud, Git host, chat, payment and AI provider keys
   and tokens, Slack webhook URLs, PEM and PGP private keys, JWTs, URL passwords, and an `Authorization` header's
@@ -941,7 +971,8 @@ keeps, and Rerail's `daemon.log` lines. Rule matching and steers use the origina
   Rerail; the system's own temporary-file cleanup removes them.
 - While a rule child runs, its folder holds unredacted source text and findings, as the content cache does.
 - `<root>/cursor-pending/<sha>.json.transcript` keeps the last assistant reply unredacted, because the runtime replays
-  it as turn-end text for conversation rules. Cursor keeps the same reply in its own transcript file.
+  it as turn-end text for conversation rules. Cursor keeps the same reply in its own transcript file. `rerail scrub`
+  leaves it, and scrubs every other text a hand edit put in that file.
 - A rule in your library is stored as written in `rerail.sqlite`, however you or a coding agent add it:
   `rerail rules add` (which `/rerail-create` runs), `rerail rules import`, the API's `PUT /api/library-rules/{id}` or
   the MCP tool `library_rules_upsert`. A `.rerail` rule is also written as its file in `created-rules/` beside the

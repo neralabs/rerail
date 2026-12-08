@@ -2248,8 +2248,11 @@ async function run(options: RegistrationOptions, mode: Mode): Promise<Registrati
   return { changes, notes: await registrationNotes(changes, context, selected) };
 }
 
-/** The note a registration that wrote Codex's hooks carries: Codex runs no hook the person has not trusted. */
-export const CODEX_TRUST_NOTE = "Codex only runs trusted hooks: open Codex and run /hooks to trust the rerail hook.";
+/**
+ * The note a registration that wrote Codex's hooks carries: Codex runs no hook the person has not trusted, and the
+ * Codex app asks nothing about it in the chat.
+ */
+export const CODEX_TRUST_NOTE = "Codex only runs trusted hooks: trust the rerail hooks in the Codex app's Settings > Hooks, or with /hooks in the Codex CLI.";
 
 /**
  * The note of a registration that started cmd.exe and saw it run no command, so it wrote Claude Code's hooks to start

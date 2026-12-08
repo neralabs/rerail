@@ -4,6 +4,7 @@ import { claudeWorkspace } from "./claude-event-adapter.js";
 import { handleClaudeEvent, supportsClaudeHook } from "./claude-hook-adapter.js";
 import { endsOnceWritten, serveHook, serveHookEntry, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
 import { recordHookFailure } from "../../engine/storage/hook-records/hook-failures.js";
+import { offHereNote } from "../../harness/off-here.js";
 import { answerAutostartOff, hookRerailStarted, runHostHook, withDaemonDeadline, type HookOptions } from "../../harness/hook-host.js";
 
 export { claudeHookOutput, handleClaudeEvent } from "./claude-hook-adapter.js";
@@ -47,15 +48,20 @@ function handingOver(eventLoop: RerailEventLoop, handed: { left: boolean }): Rer
  * A session that starts while no daemon it may use runs, because `RERAIL_AUTOSTART` kept the hook from starting or
  * replacing one, says so in the line Claude Code shows the person under the session's start (`answerAutostartOff`). A
  * session's end is handed to the daemon (`handingOver`): a hook that stopped waiting for its answer ends once its own
- * is written (`endsOnceWritten`). A hook that runs its own runtime (`HookOptions.embedder`) waits for it.
+ * is written (`endsOnceWritten`). A hook that runs its own runtime (`HookOptions.embedder`) waits for it. A session that
+ * starts where Rerail was never started says in that line that it is off there (`offHereNote`); every later hook stays
+ * silent.
  */
 export async function runClaudeHook(input: HookInput, options: HookOptions = {}): Promise<HookOutput> {
   if (!supportsClaudeHook(input)) return {};
   const waiting = withDaemonDeadline(options);
   const workspace = claudeWorkspace(input.cwd);
-  if (!await hookRerailStarted("claude-code", workspace, options.databasePath)) return {};
   const event = requiredText(input, "hook_event_name");
   const startsSession = event === "SessionStart";
+  if (!await hookRerailStarted("claude-code", workspace, options.databasePath)) {
+    const note = startsSession ? offHereNote("claude-code", workspace, options.databasePath) : undefined;
+    return note === undefined ? {} : { systemMessage: note };
+  }
   const handed = { left: false };
   const handsOver = event === "SessionEnd" && options.embedder === undefined;
   const output = await runHostHook("claude-code", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot) =>

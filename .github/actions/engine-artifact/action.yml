@@ -2,10 +2,14 @@ name: Engine artifact
 description: >-
   Lets an engine build job skip cargo when an earlier run built the same engine. `find` hashes the engine's inputs
   (scripts/check/ci/engine-inputs.mjs: the committed blobs of everything the release engine is built from) and looks for
-  an unexpired artifact `engine-<target>-<hash>` from a run on `ref` (main, unless a manual run names another branch)
-  or on this run's own branch (a pull request's earlier push), of this repository; on a hit it downloads the engine
-  into native/ and sets `hit`. A lookup or download that fails is a miss: the job builds. `upload`, after a build,
-  uploads the engine under that name for later runs. The job needs `actions: read`.
+  an unexpired artifact of that hash from a run on `ref` (main, unless a manual run names another branch) or on this
+  run's own branch (a pull request's earlier push), of this repository; on a hit it downloads the engine and sets
+  `hit`. A lookup or download that fails is a miss: the job builds. `upload`, after a build, uploads the engine under
+  that name for later runs. The job needs `actions: read`. Two kinds, from the same inputs: `addon`, the Node addon
+  (`engine-<target>-<hash>`, native/*.node and its loader), and `binary`, the release `rerail-engine` binary that
+  `cargo build --release --manifest-path native/Cargo.toml --bin rerail-engine` writes
+  (`rerail-engine-<target>-<hash>`, target/release/rerail-engine). That command is not among the hashed inputs: a
+  change to it must change the binary's name prefix here too, or a later run reads a binary the old command built.
 
 inputs:
   target:
@@ -14,6 +18,9 @@ inputs:
   mode:
     description: '"find" before the build, "upload" after it.'
     required: true
+  kind:
+    description: '"addon" (the Node addon in native/) or "binary" (target/release/rerail-engine).'
+    default: addon
   ref:
     description: The branch whose runs' engines `find` reads besides this run's own branch.
     default: main
@@ -23,7 +30,7 @@ outputs:
     description: '"true" when `find` downloaded an engine built from these inputs.'
     value: ${{ steps.download.outcome == 'success' }}
   name:
-    description: The artifact's name, `engine-<target>-<hash>`.
+    description: The artifact's name, `engine-<target>-<hash>` or `rerail-engine-<target>-<hash>`.
     value: ${{ steps.hash.outputs.name }}
 
 runs:
@@ -34,9 +41,15 @@ runs:
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
+        KIND: ${{ inputs.kind }}
       run: |
         hash="$(node scripts/check/ci/engine-inputs.mjs)"
-        echo "name=engine-$TARGET-$hash" >> "$GITHUB_OUTPUT"
+        case "$KIND" in
+          addon) name="engine-$TARGET-$hash" dir=native paths=$'native/*.node\nnative/index.js\nnative/index.d.ts' ;;
+          binary) name="rerail-engine-$TARGET-$hash" dir=target/release paths=target/release/rerail-engine ;;
+          *) echo "::error::engine-artifact: kind is addon or binary, not $KIND"; exit 1 ;;
+        esac
+        printf 'name=%s\ndir=%s\npaths<<EOF\n%s\nEOF\n' "$name" "$dir" "$paths" >> "$GITHUB_OUTPUT"
 
     - id: find
       name: Find an engine built from these inputs
@@ -62,9 +75,15 @@ runs:
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: ${{ steps.hash.outputs.name }}
-        path: native
+        path: ${{ steps.hash.outputs.dir }}
         run-id: ${{ steps.find.outputs.run-id }}
         github-token: ${{ github.token }}
+
+    # An artifact keeps no file modes.
+    - name: Make the binary executable
+      if: inputs.kind == 'binary' && steps.download.outcome == 'success'
+      shell: bash
+      run: chmod +x target/release/rerail-engine
 
     # A week on main, where later pull requests read it; three days elsewhere, for the branch's next pushes.
     - name: Upload the engine for later runs
@@ -72,10 +91,7 @@ runs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ steps.hash.outputs.name }}
-        path: |
-          native/*.node
-          native/index.js
-          native/index.d.ts
+        path: ${{ steps.hash.outputs.paths }}
         if-no-files-found: error
         overwrite: true
         retention-days: ${{ github.ref == 'refs/heads/main' && 7 || 3 }}

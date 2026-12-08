@@ -176,6 +176,20 @@ describe("release.yml", () => {
     expect(guard).toBeGreaterThan(-1);
     expect(guard).toBeLessThan(runs(steps, "npm dist-tag add"));
   });
+
+  it("builds every engine fresh: package.yml reuses ci.yml's engines only when its caller asks, and release.yml never does", () => {
+    const pkg = workflow("package.yml");
+    const input = pkg.on.workflow_call.inputs["reuse-engines"];
+    expect(input).toMatchObject({ type: "boolean", default: false });
+    // The steps that download an engine are what reuse it: each one runs only when the caller asked.
+    const lookups = Object.values(pkg.jobs).flatMap((job) => job.steps ?? []).filter((step) => step.uses === "./.github/actions/engine-artifact");
+    expect(lookups.length).toBeGreaterThan(0);
+    for (const step of lookups) expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines && /u);
+    const calls = Object.entries(jobs).filter(([, job]) => job.uses === "./.github/workflows/package.yml");
+    expect(calls.length).toBeGreaterThan(0);
+    // Only an absent input or a literal false: an expression could turn true on some run.
+    for (const [name, job] of calls) expect([undefined, false], name).toContain(job.with?.["reuse-engines"]);
+  });
 });
 
 describe("release-packs.yml", () => {

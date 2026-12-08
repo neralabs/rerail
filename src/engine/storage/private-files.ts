@@ -12,6 +12,7 @@ import {
   CLAUDE_STATUS_DATABASE_FILE,
   CREATED_RULES_FOLDER,
   DAEMON_ACCESS_TOKEN_FILE,
+  DAEMON_BROWSER_KEYS_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
   defaultRerailHome,
@@ -347,13 +348,14 @@ function keepTreePrivate(path: string): void {
 
 /**
  * What the Rerail home holds that is the person's alone: the database and its WAL, journal and pre-update copies
- * (`rerail.sqlite*`), the coding-agent recovery database (`harness.sqlite*`), the daemon's state, capability and log,
+ * (`rerail.sqlite*`), the coding-agent recovery database (`harness.sqlite*`), the daemon's state, capability, log and
+ * the browsers it remembers (`browser-keys.json`: whoever can write it can add a browser),
  * the Claude Code status lines it keeps (`status/`), the events hooks left while the daemon did not read
  * (`untaken-events/`), the files of the rules created by you written in `.rerail` (`created-rules/`), and the remote
  * sink's configuration, tokens, outbox and machine id (`remote.json`, `remote-tokens/`, `remote-outbox.sqlite*`,
  * `machine-id`).
  */
-const PRIVATE_HOME_FILES: readonly string[] = [RERAIL_DATABASE_FILE, CLAUDE_STATUS_DATABASE_FILE, DAEMON_STATE_FILE, DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE,
+const PRIVATE_HOME_FILES: readonly string[] = [RERAIL_DATABASE_FILE, CLAUDE_STATUS_DATABASE_FILE, DAEMON_STATE_FILE, DAEMON_ACCESS_TOKEN_FILE, DAEMON_BROWSER_KEYS_FILE, DAEMON_LOG_FILE,
   STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR, CREATED_RULES_FOLDER, REMOTE_CONFIG_FILE, REMOTE_TOKENS_FOLDER, REMOTE_OUTBOX_FILE, MACHINE_ID_FILE];
 
 /**

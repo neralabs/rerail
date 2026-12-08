@@ -1,0 +1,1 @@
+`rerail status` names each connected coding agent (Claude Code, Codex, Cursor, OMP, Pi) Rerail has recorded no session of yet while Rerail is on in a repo, with the step that makes it run Rerail, such as trusting Rerail's hooks in Codex. It goes by Rerail's own records and does not read the agents' settings.

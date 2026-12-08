@@ -336,11 +336,30 @@ export function renderBanner(input: BannerInput, lane: SetupLane): string {
 
 // ── T2 · Installed ─────────────────────────────────────────────────────────
 
-/** T2's finished line (terminal), under the banner that names the version; the line C3 opens with (agent, json). */
-export function renderInstalled(lane: SetupLane): string {
-  if (lane !== "terminal") return lines(["Rerail is installed. Nothing is on yet, and your code is untouched."]);
+/**
+ * Where Rerail is on already, for a run that turned it on nowhere: the repo when it is one, how many when more; undefined
+ * when it is on nowhere.
+ */
+function onAlready(startedRepos: readonly string[]): string | undefined {
+  if (startedRepos.length === 0) return undefined;
+  return `on in ${startedRepos.length === 1 ? clean(startedRepos[0]!) : plural(startedRepos.length, "repo")}`;
+}
+
+/**
+ * T2's finished line (terminal), under the banner that names the version; the line C3 opens with (agent, json).
+ * `startedRepos`: the repos Rerail is on in already, as an install over an earlier version run outside them finds
+ * them; with none, the first run's words; undefined where they could not be read, so the line claims neither. No
+ * default: a default would turn that undefined into none, the claim it must not make.
+ */
+export function renderInstalled(lane: SetupLane, startedRepos: readonly string[] | undefined): string {
+  const on = startedRepos === undefined ? undefined : onAlready(startedRepos);
+  if (lane !== "terminal") {
+    if (startedRepos === undefined) return lines(["Rerail is installed."]);
+    return lines([on === undefined ? "Rerail is installed. Nothing is on yet, and your code is untouched." : `Rerail is installed. It is already ${on}.`]);
+  }
   const style = styleFor(lane);
-  return lines([`${style.brand(MASCOT_HAPPY)}  Rerail installed ${style.dim("· nothing is on yet, your code is untouched")}`]);
+  const clause = startedRepos === undefined ? "" : ` ${style.dim(on === undefined ? "· nothing is on yet, your code is untouched" : `· already ${on}`)}`;
+  return lines([`${style.brand(MASCOT_HAPPY)}  Rerail installed${clause}`]);
 }
 
 // ── T2 · On PATH ───────────────────────────────────────────────────────────
@@ -1055,9 +1074,14 @@ function connectionNotes(agents: AgentsConnection, style: Style): string[] {
   ];
 }
 
-/** Codex runs no hook the person has not trusted: once its hooks are written, how to trust them. */
+/**
+ * Codex runs no hook the person has not trusted: once its hooks are written, how to trust them. The Codex app asks
+ * nothing in the chat (its Settings > Hooks page only lists them as needing review), so the app's path comes first.
+ */
 function codexTrustRows(agents: AgentsConnection): string[] {
-  return agents.codexTrust === true ? summaryRow("Codex", ["Open Codex and run /hooks once to trust Rerail’s hooks.", "Codex runs none of them until you do."]) : [];
+  return agents.codexTrust === true
+    ? summaryRow("Codex", ["Trust Rerail’s hooks once, or Codex runs none of them:", "in the Codex app, Settings > Hooks; in the Codex CLI, /hooks."])
+    : [];
 }
 
 /** OMP loads its plugin install of Rerail beside the one set-up connected: how to remove it. */
@@ -1107,8 +1131,9 @@ function manageRows(link: DashboardLink, style: Style): string[] {
   const url = clean(link.url);
   if (link.browserOpened) return [url, style.dim("Opening in your browser.")];
   if (link.linkOnly === true) return [url];
-  // The reason (a remote session, BROWSER=none) means nothing to the person, so the line leaves it out.
-  return [url, `${style.yellow("△")} Couldn’t open your browser. Copy the link instead.`];
+  // The reason (a remote session, BROWSER=none) means nothing to the person, so the line leaves it out. The plain link
+  // connects no browser the daemon does not remember; `rerail manage` at a terminal opens it, or prints a link that does.
+  return [url, `${style.yellow("△")} Couldn’t open your browser. Run rerail manage in a terminal to open it.`];
 }
 
 function otherReposLine(repo: string, others: readonly string[], start: string): string {
@@ -1398,15 +1423,20 @@ export function pickPacksQuestion(input: PickPacksInput, lane: SetupLane): Quest
 
 // ── E5 · Skip for now ──────────────────────────────────────────────────────
 
-/** E5: installed and connected, on in no repo; how to start it later. */
-export function renderSkipped(agents: AgentsConnection, lane: SetupLane): string {
+/**
+ * E5: installed and connected, on in no repo here; how to start it later. `startedRepos`: the repos Rerail is on in
+ * already, which a run from a folder outside them (the home folder) still names; undefined where they could not be
+ * read, so the summary claims neither that it is on somewhere nor that it is on nowhere.
+ */
+export function renderSkipped(agents: AgentsConnection, lane: SetupLane, startedRepos: readonly string[] | undefined): string {
   const style = styleFor(lane);
   const { connected } = agents;
   const start = connected.length === 0
     ? summaryRow("Start", ["Run rerail start in one of your repos.", "Rerail asks, suggests rule packs, and starts there."])
     : summaryRow("Start", [`Open a session in one of your repos and type ${commandIn(connected, "rerail-start")}.`, "Rerail asks, suggests rule packs, and starts there.", ...otherFormLines(connected, "rerail-start")]);
+  const where = startedRepos === undefined ? undefined : onAlready(startedRepos) ?? "not on in any repo yet";
   const summary = [
-    bullet("Rerail is installed · not on in any repo yet", style),
+    bullet(where === undefined ? "Rerail is installed" : `Rerail is installed · ${where}`, style),
     ...connectionNotes(agents, style),
     "",
     ...agentStepRows(agents),

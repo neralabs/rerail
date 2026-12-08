@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AdapterDelivery, sessionStartNote } from "../../src/engine/index.js";
-import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, encodeRerailEventResult, engineProof, type DaemonMachine, type EngineEndpoint } from "../../src/runtime/index.js";
+import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, encodeRerailEventResult, engineProof, HELD_STEERS, type DaemonMachine, type EngineEndpoint } from "../../src/runtime/index.js";
 import { defaultEngineSocketPath } from "../../src/daemon/index.js";
 import {
   emitHookOutput,
@@ -18,7 +18,6 @@ import {
   readPending,
   replacePending,
   routeDeliveries,
-  scrubbedPendingText,
   serveHook,
   takePending,
   withPendingFileLock,
@@ -421,6 +420,19 @@ describe("hook host durable state", () => {
     expect(await readPending(path)).toEqual([]);
   });
 
+  // A host's id for a subagent, or a rule's id, may hold what the scrub takes for a token: the held file keeps each id
+  // as written, so a later hook hands the steer to its subagent and credits its rules.
+  it("hands a subagent whose id holds a token the steer held for it, with its rule's id, at its next context event", async () => {
+    const path = pendingPath(await temporaryDirectory(), "claude-code", "session-1");
+    const madeToken = () => ["glpat", `-${randomUUID().replaceAll("-", "").slice(0, 20)}`].join("");
+    const ruleId = `acme:${madeToken()}`;
+    const subagent = { ...delivery("for the subagent", [ruleId]), rules: [{ id: ruleId, state: "steered" as const }], agentId: madeToken() };
+
+    await holdStopSteers(path, [subagent], "SubagentStop");
+
+    expect(await routeDeliveries(path, "PreToolUse", [], { PreToolUse: true }, subagent.agentId)).toEqual([{ ...subagent, late: true }]);
+  });
+
   it.skipIf(process.platform === "win32")("refuses held steers through a symlink under .rerail, says so, and writes nothing where it leads", async () => {
     const root = await temporaryDirectory();
     const storageRoot = join(root, ".rerail", "sessions");
@@ -596,17 +608,51 @@ describe("hook host durable state", () => {
     expect(await readFile(path, "utf8")).not.toContain(secret);
   });
 
-  it("rewrites a pending file held before steers were scrubbed, and leaves a clean or foreign one", async () => {
+  // A steer holds more text than its content: its rules' titles, origins and pages, a conflict's line, and a key a later
+  // build may add. Each hook that writes held steers writes them as `rerail scrub` does, so the scrub finds nothing left
+  // to do in a file a hook wrote. The added key is named for each run, so a writer that scrubs a list of names, however
+  // long, fails this case.
+  it("holds steers on disk as rerail scrub writes them, every string of a steer scrubbed whatever its key", async () => {
+    const root = await temporaryDirectory();
+    const path = pendingPath(root, "claude-code", "session-1");
+    // Assembled from parts, so no secret scanner takes this file for one holding a key.
     const secret = ["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("");
-    const older = JSON.stringify([delivery(`key ${secret}`), delivery("plain"), "stray"]);
-    const rewritten = scrubbedPendingText(older);
-    expect(rewritten).not.toContain(secret);
-    expect(JSON.parse(rewritten!)).toEqual([
+    const added = `note-${randomUUID().slice(0, 8)}`;
+    const rule = { id: "acme:no-key", state: "steered", title: `Never paste ${secret}`, origin: `From ${secret}`, url: `http://127.0.0.1:4000/rules/${secret}` } as const;
+    const conflict = { id: "c1", text: `your edit overlaps ${secret}`, url: `http://127.0.0.1:4000/conflicts/${secret}` };
+    const titled: AdapterDelivery = { ...delivery("plain"), rules: [{ ...rule, [added]: `key ${secret}` }], conflict, [added]: `key ${secret}` };
+    const marker = `[redacted:gitlab-token:${createHash("sha256").update(secret).digest("hex").slice(0, 6)}]`;
+    const stored = JSON.parse(JSON.stringify(titled).replaceAll(secret, marker)) as AdapterDelivery;
+    const asTheScrubWrites = async () => {
+      const text = await readFile(path, "utf8");
+      expect(text).not.toContain(secret);
+      // Each text is written, scrubbed: none is dropped.
+      expect(JSON.parse(text)).toContainEqual(expect.objectContaining(stored));
+      const held: unknown = JSON.parse(text);
+      expect(HELD_STEERS.form(held)).toBe(held);
+    };
+
+    await holdStopSteers(path, [titled]);
+    await asTheScrubWrites();
+    await persistPending(path, [titled]);
+    await asTheScrubWrites();
+    await replacePending(path, [titled, delivery("plain")]);
+    await asTheScrubWrites();
+    // An event that carries no steer holds them all again.
+    await routeDeliveries(path, "PostToolUse", [titled], {});
+    await asTheScrubWrites();
+  });
+
+  // A file a hand edit left holding no list, or no JSON, is the scrub's to name or walk (test/cli/scrub-cli.test.ts).
+  it("rewrites a pending file held before steers were scrubbed, and leaves a clean one", async () => {
+    const secret = ["glpat", "-x7Kq2mZ9vL4pR8tN1wB6"].join("");
+    const older: unknown = [delivery(`key ${secret}`), delivery("plain"), "stray"];
+    const rewritten = HELD_STEERS.form(older);
+    expect(JSON.stringify(rewritten)).not.toContain(secret);
+    expect(rewritten).toEqual([
       delivery(`key [redacted:gitlab-token:${createHash("sha256").update(secret).digest("hex").slice(0, 6)}]`), delivery("plain"), "stray",
     ]);
-    expect(scrubbedPendingText(rewritten!)).toBeUndefined();
-    expect(scrubbedPendingText("{\"not\": \"an array\"}")).toBeUndefined();
-    expect(scrubbedPendingText("not json")).toBeUndefined();
+    expect(HELD_STEERS.form(rewritten)).toBe(rewritten);
   });
 
   it("locks a pending file with the lock its session's hooks hold", async () => {
