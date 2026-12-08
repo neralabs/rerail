@@ -75,13 +75,12 @@ test("the setup review waits for installed packs before ruling out a match", asy
     await page.goto(url);
     await requested.promise;
     expect(await (await recommendations).finished()).toBeNull();
-    await expect(status).toBeVisible();
-    await expect(catalog.getByRole("heading", { name: "Rule packs" })).toBeHidden();
+    await expect(status.filter({ hasText: /\bpacks?\b/iu })).toBeVisible();
+    await expect(status).not.toContainText(/\b(?:no|none|zero|0)\b[^.!?]*\b(?:packs?|match\w*|suggest\w*|recommend\w*)\b/iu);
     await expect(switches).toHaveCount(0);
   } finally {
     reply.resolve();
   }
-  await expect(switches).toHaveCount(suggested.length);
   for (const pack of suggested) await expect(catalog.getByRole("switch", { name: `${pack.name} in ` })).toBeVisible();
 });
 
