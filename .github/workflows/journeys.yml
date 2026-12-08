@@ -26,7 +26,7 @@ name: Release journeys
 #
 # Jobs: `plan` resolves the set once, so every job tests the same core version. The scripted tier runs on Linux x64,
 # macOS arm64 and Windows x64. The agent tier runs real coding agents on Linux x64, with Claude Code's real-session
-# journey on Windows x64 too. Only when every job passed does `record` upload the set as the artifact
+# journey on macOS arm64 and Windows x64 too. Only when every job passed does `record` upload the set as the artifact
 # `journeys-pass-<hash>`, kept 90 days, after checking that npm still holds that set, so a pass never names a set that
 # moved during the run. `summary` writes the run summary: failures only (a journey whose set-up failed among them), the
 # passed count, the known bugs found fixed and those still open, the agent journeys that passed on their retry, and the
@@ -415,12 +415,96 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # S5's Claude Code job on macOS arm64: the hooks Claude Code registers run in macOS's shell, with its tools and its
+  # folders, which the Linux job does not reach with a real agent. The journey runs Claude Code alone on macOS, as on
+  # Windows. Like `agent`, only on the run's own commit.
+  agent-macos:
+    name: Agent journeys (macOS arm64)
+    needs: plan
+    if: needs.plan.outputs.commit == github.sha
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/node-deps
+
+      - name: Install Claude Code
+        run: |
+          set -euo pipefail
+          npm install --global --ignore-scripts @anthropic-ai/claude-code-darwin-arm64@2.1.266
+          claude="$(npm root --global)/@anthropic-ai/claude-code-darwin-arm64/claude"
+          test -x "$claude"
+          echo "RERAIL_CLAUDE_BIN=$claude" >> "$GITHUB_ENV"
+
+      # Sandboxes go under runner.temp, so a failed journey's are found for the upload; macOS's own TMPDIR is a per-user
+      # folder under /var/folders, whose /var is a symbolic link.
+      - name: Make the results' and the sandboxes' folders
+        run: mkdir -p "$RUNNER_TEMP/journeys/sandboxes"
+
+      # A build of main (journeys-nightly.yml): the tarballs the calling run packed, which each sandbox's registry serves.
+      - name: Download the build
+        if: inputs.build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rerail-package
+          path: ${{ runner.temp }}/rerail-package
+
+      - name: Run Claude Code's real-session journey
+        env:
+          CORE: ${{ needs.plan.outputs.core }}
+          BUILD: ${{ inputs.build && format('{0}/rerail-package', runner.temp) || '' }}
+          RESULTS: ${{ runner.temp }}/journeys
+          TMPDIR: ${{ runner.temp }}/journeys/sandboxes
+          ANTHROPIC_FOUNDRY_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          ANTHROPIC_FOUNDRY_BASE_URL: ${{ vars.ANTHROPIC_FOUNDRY_BASE_URL }}
+          RERAIL_JOURNEY_CLAUDE_MODEL: ${{ vars.RERAIL_CLAUDE_MODEL }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in ANTHROPIC_FOUNDRY_API_KEY ANTHROPIC_FOUNDRY_BASE_URL RERAIL_JOURNEY_CLAUDE_MODEL; do
+            if [ -z "${!name:-}" ]; then missing+=("$name"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::The agent journeys need repository secret/variable(s): ${missing[*]}"
+            exit 1
+          fi
+          npm run journeys -- --core "$CORE" ${BUILD:+--build "$BUILD"} --agent journeys/agent/real-agents.journey.ts \
+            --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
+          # A job that ran no journey (no report, or every journey skipped) must not count as passed.
+          node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
+
+      - id: redact
+        name: Blank the provider keys in the kept artifacts
+        if: always()
+        env:
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+        run: node scripts/release/candidates/journeys-record.mjs redact --folder "$RUNNER_TEMP/journeys" --variables AZURE_OPENAI_API_KEY
+
+      # Only once the keys are blanked: an upload after a failed blanking could publish one.
+      - name: Upload the results and the kept sandboxes' artifacts
+        if: always() && steps.redact.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journeys-results-agent-macos
+          path: |
+            ${{ runner.temp }}/journeys/results.json
+            ${{ runner.temp }}/journeys/journeys.log
+            ${{ runner.temp }}/journeys/sandboxes/rerail-journey-*/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
+
   # The pass record: only after every job passed, and only for the set npm still holds. A set that moved during the run
   # (a pack published to `next` meanwhile) was not the one every job installed, so the run records nothing; run it again.
   # Never for a build: npm holds no such set, and no promotion may count it.
   record:
     name: Record the pass
-    needs: [plan, scripted, agent, agent-windows]
+    needs: [plan, scripted, agent, agent-windows, agent-macos]
     if: success() && !inputs.build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -485,7 +569,7 @@ jobs:
   # failed would block the promotion.
   summary:
     name: Run summary
-    needs: [plan, scripted, agent, agent-windows, record]
+    needs: [plan, scripted, agent, agent-windows, agent-macos, record]
     if: always()
     # Its install and download steps can fail too; record needs nothing of it, and no failure here may fail the run.
     continue-on-error: true
@@ -527,6 +611,7 @@ jobs:
           RECORDED: ${{ needs.record.result }}
           AGENT: ${{ needs.agent.result }}
           AGENT_WINDOWS: ${{ needs.agent-windows.result }}
+          AGENT_MACOS: ${{ needs.agent-macos.result }}
         run: |
           set=()
           if [ -f "$RUNNER_TEMP/set/candidate-set.json" ]; then set=(--set "$RUNNER_TEMP/set/candidate-set.json"); fi
@@ -534,5 +619,6 @@ jobs:
           jobs=scripted-linux,scripted-macos,scripted-windows
           if [ "$AGENT" != skipped ]; then jobs="$jobs,agent-linux"; fi
           if [ "$AGENT_WINDOWS" != skipped ]; then jobs="$jobs,agent-windows"; fi
+          if [ "$AGENT_MACOS" != skipped ]; then jobs="$jobs,agent-macos"; fi
           node scripts/release/candidates/journeys-record.mjs summary --results "$RUNNER_TEMP/results" \
             --jobs "$jobs" "${set[@]}" --run-url "$RUN_URL" --recorded "$RECORDED" >> "$GITHUB_STEP_SUMMARY"

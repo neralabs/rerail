@@ -15,7 +15,7 @@
  * Providers as CI reaches them: Claude Code through Microsoft Foundry, Codex through Azure OpenAI, Cursor with its API
  * key (`provider-smoke`), OMP and Pi through Azure OpenAI (`real-sessions`). No host reads a login or configuration of
  * the real home, and each runs with full permissions, so only on a disposable runner (`requireDisposableRunner`).
- * Linux runs every host; Windows runs Claude Code.
+ * Linux runs every host; macOS and Windows run Claude Code.
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
@@ -162,7 +162,7 @@ async function runSession(sandbox: Sandbox, host: RealHost, text: string): Promi
 
 describe.runIf(AGENT_TIER)("S5: real coding agents are steered by the candidate", () => {
   for (const { host, variables, acceptance, registration } of HOSTS) {
-    it.runIf(process.platform !== "win32" || host === "claude-code")(`${host}: a session that breaks a rule is steered, and the steer is recorded`, async () => {
+    it.runIf(process.platform === "linux" || host === "claude-code")(`${host}: a session that breaks a rule is steered, and the steer is recorded`, async () => {
       requireProviderVariables(variables);
       requireDisposableRunner();
       await withRetry(2, (attempt) => inFreshSandbox(`real-${host}-${attempt}`, "react-ts", async (sandbox, candidate) => {
