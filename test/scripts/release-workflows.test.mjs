@@ -195,6 +195,27 @@ describe("release.yml", () => {
     // Only an absent input or a literal false: an expression could turn true on some run.
     for (const [name, job] of calls) expect([undefined, false], name).toContain(job.with?.["reuse-engines"]);
   });
+
+  it("never saves a compile cache store: package.yml saves only on a main push with reuse-engines after a miss", () => {
+    const pkg = workflow("package.yml");
+    const nativeSteps = pkg.jobs.native.steps;
+    const saves = Object.values(pkg.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .filter((step) => step.uses === "./.github/actions/rust-compile-cache/save");
+    expect(saves).toHaveLength(1);
+    const [save] = saves;
+    const buildEngine = runs(nativeSteps, "scripts/build/release-engine.mjs");
+    const buildTray = runs(nativeSteps, "scripts/build/release-tray.mjs");
+    const saveIndex = nativeSteps.indexOf(save);
+    expect(saveIndex).toBeGreaterThan(buildEngine);
+    expect(saveIndex).toBeLessThan(buildTray);
+    expect(save.with).toEqual({
+      artifact: "${{ steps.cc.outputs.artifact }}",
+      dir: "${{ steps.cc.outputs.dir }}",
+    });
+    expect(save.if).toBe("inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.engine.outputs.hit != 'true'");
+    expect(save.if).not.toContain("||");
+  });
 });
 
 describe("release-packs.yml", () => {
