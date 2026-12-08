@@ -408,20 +408,15 @@ describe("Rerail API over HTTP", () => {
     seedAudit({ at: 1_000, finishedAt: 1_010, violations: [flagged] });
     sessionStore.append({ sessionId: SESSION.sessionId, kind: "steering-delivered", observedAt: 1_020, payload: { ruleIds: [flagged.ruleId] } });
     const url = `/api/violations?since=0&ruleId=${flagged.ruleId}`;
-    const statement = database.$client.prepare("SELECT 1");
-    const all = statement.all;
-    let recorded = false;
-    const reads = vi.spyOn(Object.getPrototypeOf(statement) as Database.Statement, "all").mockImplementation(function (this: Database.Statement, ...params: unknown[]) {
-      const rows = all.apply(this, params);
-      // Commit through the writer after SQLite reads the page, before the count or badge queries can run.
-      if (!recorded && this.source.includes("WITH page AS (") && this.source.includes("steer_feedback")) {
-        database.insert(steerFeedback).values({
-          id: "during-read", ruleId: flagged.ruleId, sessionId: SESSION.sessionId, repositoryId: "repo",
-          reason: "Already handled", rerailVersion: "0", recordedAt: 1_030,
-        }).run();
-        recorded = true;
-      }
-      return rows;
+    const listHistory = stores.audits.listViolationHistory.bind(stores.audits);
+    const reads = vi.spyOn(stores.audits, "listViolationHistory").mockImplementationOnce((...args) => {
+      const page = listHistory(...args);
+      // Commit through the writer after the real page and count read, before the API reads badge evidence.
+      database.insert(steerFeedback).values({
+        id: "during-read", ruleId: flagged.ruleId, sessionId: SESSION.sessionId, repositoryId: "repo",
+        reason: "Already handled", rerailVersion: "0", recordedAt: 1_030,
+      }).run();
+      return page;
     });
     try {
       expect(await getJson(`${url}&outcome=steered`)).toMatchObject({
