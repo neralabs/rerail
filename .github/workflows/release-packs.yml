@@ -291,7 +291,8 @@ jobs:
   # published core its core range admits must load. Not fail-fast:
   # one pack's failure cancels none of the others, so a run shows every pack that fails, and re-running the failed
   # jobs validates only those. The pack job needs all of them, so any failure still blocks the tags and the publish.
-  # It restores caches, so it holds no OIDC token. Python's, the largest, validates in about 6 minutes.
+  # It restores caches, so it holds no OIDC token. Python's, the largest, takes about 9 minutes: its tests in under one,
+  # then its 1,968 fixture jobs on the runner's 3 workers in about 6.5 (scripts/release/packs-pack.ts).
   validate:
     name: Validate and pack
     needs: [plan, test-data, engine]
