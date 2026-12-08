@@ -392,6 +392,27 @@ describe("installPackVersions", { timeout: COMPILING_TIMEOUT_MS }, () => {
 });
 
 describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
+  it.each(["pass-statement", "pass  statement."])("refuses duplicate clause ID %s with one period before the rollback advice", async id => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    const clause = {
+      id,
+      forbid: { ast: { language: "python", rule: { kind: "pass_statement" } } },
+      violation: { anchor: "witness.span", code: "PASS", message: "Remove this pass statement." },
+    };
+    writeFileSync(join(folder, "rules", "demo-pass-statement.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "demo-pass-statement", revision: 1, mode: "steer", description: "Every pass statement.",
+      scope: { include: ["**/*"], exclude: [] }, clauses: [clause, clause],
+    }));
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    const problem = "problem" in result ? result.problem : "";
+    const reason = problem.match(/\bduplicate clause id:\s*(["'`])([^"'`\r\n]+)\1([.!?]+)\s+\S/iu);
+    expect(reason?.slice(2)).toEqual([id, "."]);
+    expect(installedPackVersion(name, home)).toBeNull();
+  });
+
   it("puts back a loaded pack that the install replaced with one its core range leaves out, and says why", async () => {
     const home = temporaryHome();
     // What `rerail packs add typescript` installs once `latest` moves past this core.

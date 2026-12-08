@@ -38,6 +38,19 @@ afterAll(() => {
   if (longTmpdir !== undefined) removeFolderSync(longTmpdir);
 });
 
+describe("engine socket path refusal", () => {
+  it.each([["linux", 107], ["darwin", 103]] as const)("leads with %s's socket path limit of %i bytes when both paths are too long", async (platform, limit) => {
+    // These paths are 108 and 109 bytes, but fewer than 103 characters. The length check needs no filesystem access.
+    const folder = `/${"é".repeat(50)}`;
+    const refusal = await chooseEngineSocketPath([`${folder}/a.sock`, `${folder}/ab.sock`], undefined, platform).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(Error);
+    const heading = refusal instanceof Error ? refusal.message.split("\n")[0] : "";
+    expect(heading).toMatch(/^[^:;.]*\bsocket paths?\b[^:;.]*\b(?:too long|exceed\w*)\b/iu);
+    expect(heading).toContain(`${limit} bytes`);
+    expect(heading).not.toMatch(/\b(?:chmod|permissions?|mode|700|owner)\b/iu);
+  });
+});
+
 describe.runIf(process.platform !== "win32")("engine service socket directory", () => {
   const roots: string[] = [];
 
