@@ -128,13 +128,17 @@ const sectionHeadings = (text) => [...text.matchAll(/^## (\S*)/gmu)].map((match)
 /** The version of the section of `headings` (sectionHeadings) that holds the character at `index`, or null above the first. */
 const sectionAt = (headings, index) => headings.findLast((heading) => heading.index <= index)?.version ?? null;
 
-/** How many characters `a` and `b` open with in common, and then end with in common without overlapping it. */
+/**
+ * How many characters of `a` its whole lines in common with `b` take up, first at the start (`start`) and then at the
+ * end without overlapping them (`end`). Whole lines, not characters: an added `### ` block shares the `##` of the `## `
+ * heading it is anchored on, and a character count would place it inside that heading's section.
+ */
 function commonEnds(a, b) {
-  let start = 0;
-  while (start < Math.min(a.length, b.length) && a[start] === b[start]) start += 1;
-  let end = 0;
-  while (end < Math.min(a.length, b.length) - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end += 1;
-  return { start, end };
+  const [x, y] = [linesOf(a), linesOf(b)];
+  const head = commonLength(x, y);
+  const tail = commonLength(x.slice(head).reverse(), y.slice(head).reverse());
+  const length = (lines) => lines.reduce((sum, line) => sum + line.length, 0);
+  return { start: length(x.slice(0, head)), end: length(x.slice(x.length - tail)) };
 }
 
 /**

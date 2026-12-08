@@ -1639,8 +1639,10 @@ describe("a promotion and the stored edits", () => {
     const reworded = { path: "CHANGELOG.md", old: "- Five.\n\n## 0.2.4 (2026-12-04)\n", new: "- Five!\n\n## 0.2.4 (2026-12-04)\n" };
     const below = { path: "CHANGELOG.md", old: "- Four, long.\n\n## 0.2.3", new: "- Four, long.\n- Eight.\n\n## 0.2.3" };
     const across = { path: "CHANGELOG.md", old: "- Five.\n\n## 0.2.4 (2026-12-04)\n\n### Fixed", new: "- Five.\n\n### Fixed" };
+    // A new `### ` block anchored on the next section's heading, as deriveEdits writes it: it shares that heading's `##`.
+    const block = { path: "CHANGELOG.md", old: "## 0.2.4 (2026-12-04)\n", new: "### Security\n\n- x\n\n## 0.2.4 (2026-12-04)\n" };
     const alone = (edit) => publishedEdits(read, [edit], "0.2.4");
-    for (const edit of [appended, reworded]) expect(alone(edit)).toEqual({ kept: [edit], dropped: [] });
+    for (const edit of [appended, reworded, block]) expect(alone(edit)).toEqual({ kept: [edit], dropped: [] });
     for (const edit of [below, across]) expect(alone(edit)).toEqual({ kept: [], dropped: [{ edit, versions: ["0.2.4"] }] });
     // Removing a heading changes both sections it divides: each one published is named.
     const merged = { path: "CHANGELOG.md", old: "- Four, long.\n\n## 0.2.3 (2026-12-02)\n\n### Fixed\n\n", new: "" };
