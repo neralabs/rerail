@@ -1,16 +1,19 @@
 /**
  * What a rule list shows beside its rules: the labels on a rule's second line (its risk as a chip; the same chips,
- * counted, under a pack on Add rule packs), the rule table's
- * rows that are not rules (`tableRows` in models/rule-search.js: a heading before each place's results on Search, Search's
- * start, and under a narrowed page the matches the other packs hold), and on a language pack's page the line that
- * counts the rules for its language that live elsewhere.
+ * counted, under a pack on Add rule packs), the rule table's rows that are not rules (`tableRows` in
+ * models/rule-search.js: a heading before each place's rules on Search and on a language's page, a heading before
+ * each section of a pack's page, the line that lists the rest of a folded place, and under a narrowed page the
+ * matches the other packs hold), and on a language pack's page the line that counts the rules for its language that
+ * live elsewhere.
  */
 import { h, icon, setAttr, setContent } from "../dom.js";
 import { fmt, plural } from "../format.js";
-import { riskLabel, RISK_LABELS } from "../derive.js";
-import { dimensionsOf, repoName, rulesArray } from "../state.js";
-import { alsoRules, byHomeCount, choices, draft, draftCount, draftOn, foundByTags, homePack, languageName, packLanguage, recentSearches, someNames } from "../models/rule-search.js";
-import { paintChoices, riskMark } from "./rule-controls.js";
+import { isCustomPack, riskLabel, RISK_LABELS } from "../derive.js";
+import { dimensionsOf, packById } from "../state.js";
+import { alsoRules, byHomeCount, foundByTags, homePack, packLanguage, someNames } from "../models/rule-search.js";
+import { languageName } from "../models/languages.js";
+import { packIcon } from "./pack-panel.js";
+import { riskMark } from "./rule-controls.js";
 
 /** What goes wrong when a rule of each risk is broken, in a line (docs/rule-dimensions.md). */
 const RISK_SAYS = {
@@ -68,55 +71,28 @@ export function packRisks(pack) {
 
 /* ---------- the rule table's rows that are not rules ---------- */
 
-/** How many of the repository's rules have a risk, as a line: searching by risk reaches only those. */
-function riskReach() {
-  const all = rulesArray(), withRisk = all.filter(stored => dimensionsOf(stored) !== undefined).length;
-  return `${fmt(withRisk)} of ${fmt(all.length)} rules have a risk so far.`;
-}
-
-/**
- * Search's start, before anything is asked: it lists no rule. The words searched last are offered again, and the
- * filters' choices are on the page itself as tick boxes, one filter a column, to pick several; "Show N rules" then
- * lists them. The count on the button and beside each choice follows the ticks. A typed word searches at once.
- */
-function startRow(item) {
-  const base = rulesArray(), groups = choices(base, draft);
-  const on = draftOn(), n = on ? draftCount(base) : 0;
-  // One filter's choices under its name; nothing when it has none to offer.
-  const part = (label, key, ...more) => {
-    if (groups[key].every(([, options]) => options.length === 0)) return [];
-    const list = h("div.flist");
-    paintChoices(list, key, groups[key], draft[key], "data-fdraft");
-    return [h("h4", null, label), list, ...more];
-  };
-  // One filter a column, in the menus' order; the two short ones, Source and State, share the last.
-  const column = (...parts) => (parts.flat().length === 0 ? null : h("section.sstartcol", null, ...parts));
-  const recent = item.recent === "" ? [] : item.recent.split("|");
-  return h("div.sstart", null,
-    h("b", null, `Search ${fmt(item.total)} rules in ${repoName() || "this repo"}.`),
-    // Recent searches; on a first visit there are none, and the line gives one plain example in their place.
-    recent.length > 0
-      ? h("p.sstartwords", null, h("span", null, "Type a rule’s name or id above. Recent searches:"),
-        ...recent.map(word => h("button.badge.chiplink", { "data-act": "sword", "data-i": word, title: `Search “${word}” again` }, word)))
-      : h("p", null, "Type a rule’s name, its id, or a word such as “timeout” above. Your recent searches will show here."),
-    h("p", null, "Or tick what you are looking for, then show the rules."),
-    h("div.sstartcols", null,
-      column(part("Language or framework", "pack")),
-      column(part("Risk", "risk", h("p.freach", null, riskReach()))),
-      column(part("Tag", "tag")),
-      column(part("Source", "source"), part("State", "state"))),
-    h("div.sstartfoot", null,
-      h("button.btn.solid", { "data-act": "sshow", ...(n === 0 ? { disabled: "" } : {}) }, !on ? "Show rules" : n === 0 ? "No rule matches" : `Show ${fmt(n)} ${plural(n, "rule")}`),
-      on ? h("button.btn.sm.ghost.link", { "data-act": "sdraftclear", title: "Untick everything" }, "Clear") : h("span.sstartnote", null, "Tick one or more to start.")));
-}
+/** A place's own numbers in its heading, then how many of its rules are listed here when that is fewer. */
+const totals = item => `${fmt(item.on)} of ${fmt(item.n)} ${plural(item.n, "rule")} on${item.fired > 0 ? ` · ${fmt(item.fired)} ${plural(item.fired, "violation")} logged` : ""}${item.shown < item.n ? ` · ${fmt(item.shown)} shown` : ""}`;
 
 const ROWS = {
-  start: startRow,
-  // A place's heading in Search: its name opens it, where its rules are managed. It opens with no filter: Search's
-  // filters stay on Search.
-  group: item => h("div.grouprow", null,
-    h("button.rslink.grouplink", { "data-act": "nav", "data-i": item.hash, title: `Open ${item.label}` }, item.label, icon("forward", 11)),
-    h("span", null, `${item.kind ? `${item.kind} · ` : ""}${fmt(item.n)} ${plural(item.n, "rule")} · ${fmt(item.on)} on`)),
+  // A place's heading on Search and on a language's page, a row of its own so the way into a pack is plain to see:
+  // its icon and name, what it is, its numbers, and "Open pack" at the right. The pack opens with no filter: the
+  // filters of the page it was opened from stay on that page.
+  group: item => {
+    const pack = packById(item.key);
+    return h("div.grouprow", null,
+      pack === undefined ? icon("pencil", 14) : isCustomPack(pack) ? icon("folder", 14) : packIcon(pack),
+      h("b.gname", null, item.name),
+      h("span.gmeta", null, `${item.kind ? `${item.kind} · ` : ""}${totals(item)}`),
+      h("button.btn.sm.ghost.gopen", { "data-act": "nav", "data-i": item.hash, title: pack === undefined ? `Open ${item.label}` : `Open ${item.name}: every rule, and how the pack runs` },
+        pack === undefined ? `Open ${item.label}` : "Open pack", icon("forward", 11)));
+  },
+  // A section's heading on a pack's page: the name the pack files these rules under, and the section's numbers.
+  section: item => h("div.grouprow.sectionrow", null, h("b.gname", null, item.label), h("span.gmeta", null, totals(item))),
+  // The rest of a place's rules, folded while the list is long.
+  rest: item => h("div.morerow.restrow", null,
+    h("button.rslink", { "data-act": "fopen", "data-i": item.key, title: `List every rule in ${item.label} here` },
+      `Show all ${fmt(item.n)} ${item.part ? "of these rules" : "rules"} in ${item.label}`)),
   // Under a narrowed page: the matches the other places hold, and the way to them.
   elsewhere: item => h("div.morerow", null,
     h("span", null, item.none ? `No match on this page. ${fmt(item.n)} ${plural(item.n, "match", "matches")} ${item.where}: ${someNames(item.names)}. `
@@ -136,20 +112,16 @@ export function updateExtraRow(el, item) {
   const key = rowKey(item);
   if (el._key === key) return;
   const fresh = ROWS[item.extra](item);
-  // A tick on the start draws it again with new counts: the keyboard stays on the box that was ticked.
-  const held = el.contains(document.activeElement) ? document.activeElement.getAttribute("data-fdraft") : null;
   el.className = fresh.className;
   el.replaceChildren(...fresh.childNodes);
   el._key = key;
-  if (held) el.querySelector(`[data-fdraft="${CSS.escape(held)}"]`)?.focus();
 }
 
 /* ---------- a language pack's page ---------- */
 
 /**
  * Under what a language's pack covers (`line`, a paragraph of the page's heading), while other places hold rules for
- * its language: how many, where, and the way to them, which is Search with that language ticked. Hidden for any other
- * page.
+ * its language: how many, where, and the way to them, which is the language's page. Hidden for any other page.
  */
 export function alsoLine(line, pack) {
   const rules = pack ? alsoRules(pack) : [];

@@ -1,5 +1,6 @@
 /**
- * The rule lists: one rule pack's page (`#pack/<packId>`), Custom rules (`#created`: the rules that come from no pack,
+ * The rule lists: one rule pack's page (`#pack/<packId>`), a language's page (`#language/<id>`: every rule that runs
+ * on that language's code, whichever pack it lives in), Custom rules (`#created`: the rules that come from no pack,
  * the checkout's own and the ones kept on this computer) and Search rules (`#search`: every rule of the repository,
  * to find one across packs). The heading leads: the name with Remove pack at its right (an outline button; it asks
  * first, in the counts line), what the pack covers or what the page holds, then how many of its rules steer, log and
@@ -7,10 +8,12 @@
  * with the whole-pack switch at the right end, on the On/off column, and the rule table. No primary button: the
  * switches are the page's action. A page with nothing to list keeps its own.
  *
- * Search rules lists no rule until something is asked: its start offers the recent searches and the filters as tick
- * boxes. Its results are grouped by where each rule lives, each rule with its own switch, the same one as on its own
- * page. It has no whole-page switch: it finds rules, it does not manage them in bulk. A custom pack's page has no
- * Remove pack: the repo's file lists it.
+ * Search rules and a language's page list every rule from the start, under where each rule lives: a heading row per
+ * place, with its numbers and the way into it, and each rule with its own switch, the same one as on its own page. A
+ * typed word or a tick narrows the list at once. A long list shows each place's first rules and a line that lists
+ * the rest. Neither page has a whole-page switch or a share of the violations: they find rules, they do not manage
+ * them in bulk. A pack with two or more groups lists its rules under them. A custom pack's page has no Remove pack:
+ * the repo's file lists it.
  */
 import { h, setAttr, setClass, setContent, setText, icon } from "../dom.js";
 import { fmt } from "../format.js";
@@ -18,7 +21,8 @@ import { CUSTOM_RULES, isCustomPack, isWorktreePack } from "../derive.js";
 import { data, ui, packById, repoName, totalFires, rangeLabel, fires, isAttached, isRepoRule, onCustomRules } from "../state.js";
 import { invalidate, writes } from "../shell.js";
 import { enforcementCounts, pageKey, pageRules, packSwitch, runningOf, shownRules, switchTurnsOn } from "../pack-model.js";
-import { onSearch, searchCount, tableRows } from "../models/rule-search.js";
+import { acrossPacks, languageCount, languageHere, onSearch, searchCount, tableRows } from "../models/rule-search.js";
+import { languageName } from "../models/languages.js";
 import { alsoLine } from "../render/search-rows.js";
 import { CREATE_COMMAND, renderRuleTable } from "../render/rules.js";
 import { ruleControls, ruleControlActions, ruleControlInput, ruleControlChange } from "../render/rule-controls.js";
@@ -27,15 +31,17 @@ import { dismissPackEdits, packEditsKey, packEditsNotice } from "../render/rule-
 
 export const needs = ["rules", "packs", "activity"];
 
-/** The pack whose page this is: null on Custom rules and on Search rules, which no pack holds, and undefined for a pack Rerail does not know. */
-const pagePack = () => (onCustomRules() || onSearch() ? null : packById(ui.pack));
-/** The page's rules: Custom rules', every rule (Search rules), or the pack's; `null` when the pack is not added here. */
-const pageAll = () => pageRules(pageKey(onCustomRules() ? "created" : ui.view, ui.pack));
+/** The pack whose page this is: null on Custom rules, Search rules and a language's page, which no pack holds, and undefined for a pack Rerail does not know. */
+const pagePack = () => (onCustomRules() || acrossPacks() ? null : packById(ui.pack));
+/** The page's rules: Custom rules', every rule (Search rules), a language's, or the pack's; `null` when the pack is not added here. */
+const pageAll = () => pageRules(pageKey(onCustomRules() ? "created" : ui.view, ui.view === "language" ? ui.language : ui.pack));
 /** What Custom rules holds, under its name, as a pack's page says what the pack covers. */
 const customPitch = repo => `Rules made by you or others working in ${repo}, not from a pack. Some are files in its .rerail/rules folder, shared through Git once committed. Others are kept on this computer, for ${repo} only. Click a rule to see where it lives.`;
 
-/** What Search rules finds, under its name. */
-const searchPitch = repo => `Find a rule in ${repo}’s custom rules or in any rule pack added here, by its name, id, risk, tag, language or framework. Results are grouped by where each rule lives. A rule’s switch here is the same switch as on its own page.`;
+/** What Search rules lists, under its name. */
+const searchPitch = repo => `Every rule in ${repo}: its custom rules and the rules of each rule pack added here, under where each rule lives. Type a word or pick a filter to narrow the list. A rule’s switch here is the same switch as on its own page.`;
+/** What a language's page lists, under the language's name. */
+const languagePitch = (name, repo) => `Every rule that runs on ${name} code in ${repo}, under the rule pack it lives in. Open a pack to change how it runs or to remove it. A rule’s switch here is the same switch as on its pack’s page.`;
 const SEARCH_RULES = "Search rules";
 
 let page = null;
@@ -59,14 +65,17 @@ function build() {
 /** The pack is not added here, not one Rerail knows, nothing is created yet, or the rules are still loading. */
 function renderNotice(root) {
   if (notice.parentNode !== root) root.replaceChildren(notice);
-  const created = onCustomRules(), searching = onSearch(), pack = pagePack(), repo = repoName() || "this repo";
+  const created = onCustomRules(), searching = onSearch(), language = languageHere(), pack = pagePack(), repo = repoName() || "this repo";
   const added = pack ? isAttached(pack) : false;
-  setContent(notice, JSON.stringify([data.loaded, ui.view, ui.pack, pack?.name, added, ui.removeAsk, repo]), () => h("div.list", null, h("div.empty", null,
+  setContent(notice, JSON.stringify([data.loaded, ui.view, ui.pack, language, pack?.name, added, ui.removeAsk, repo]), () => h("div.list", null, h("div.empty", null,
     !data.loaded ? h("h3", null, "Loading…")
       : created ? [h("h3", null, "No custom rules yet."),
         h("p", null, "Write one with your coding agent: run ", h("span.mono", null, CREATE_COMMAND), " in a session and it lands here."),
         h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "create" }, icon("plus"), "Create a rule"))]
       : searching ? [h("h3", null, `No rules in ${repo} yet.`), h("p", null, "Search rules finds a rule in the custom rules or in any rule pack added here."),
+        h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "packs" }, icon("plus"), "Add rule packs"))]
+      : language !== null ? [h("h3", null, `No ${languageName(language) ?? language} rules in ${repo} yet.`),
+        h("p", null, "A language’s page lists every rule that runs on its code, from any rule pack added here."),
         h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "packs" }, icon("plus"), "Add rule packs"))]
       : pack === undefined ? [h("h3", null, "No rule pack by that name."), h("p", null, h("span.mono", null, ui.pack))]
         : added ? [h("h3", null, `No ${pack.name} rules in ${repo} yet.`), h("p", null, pack.covers), h("p.acts", null, removePackControl(pack))]
@@ -75,13 +84,14 @@ function renderNotice(root) {
 }
 
 function renderHead(all, pack) {
-  const searching = onSearch(), name = searching ? SEARCH_RULES : pack?.name ?? CUSTOM_RULES, onN = runningOf(all);
+  const searching = onSearch(), language = languageHere(), languageTitle = language === null ? null : languageName(language) ?? language;
+  const name = searching ? SEARCH_RULES : languageTitle ?? pack?.name ?? CUSTOM_RULES, onN = runningOf(all);
   setText(page.title, name);
   // How many are shown under a filter is said by the line of what is applied (`rule-controls.js`), not here.
-  setText(page.count, searching ? searchCount(all) : enforcementCounts(all));
+  setText(page.count, searching ? searchCount(all) : language !== null ? languageCount(all) : enforcementCounts(all));
   setClass(page.count, "mix", onN < all.length);
   const total = totalFires(), n = all.reduce((sum, r) => sum + fires(r.rule.id), 0);
-  setAttr(page.share, "hidden", total === 0 || searching);
+  setAttr(page.share, "hidden", total === 0 || searching || language !== null);
   setText(page.share, `${fmt(n)} of ${fmt(total)} violations logged`);
   setAttr(page.share, "title", `Violations logged by these rules, of all violations ${rangeLabel()}`);
   // Remove pack sits at the title's right; once clicked, its question takes the counts line and the button goes. The
@@ -93,7 +103,7 @@ function renderHead(all, pack) {
     : null));
   setContent(page.ask, JSON.stringify([pack?.id, asking, repoName()]), () => (asking ? removePackControl(pack) : null));
   const repo = repoName() || "this repo";
-  const pitch = searching ? searchPitch(repo) : pack ? pack.covers ?? "" : customPitch(repo);
+  const pitch = searching ? searchPitch(repo) : language !== null ? languagePitch(languageTitle, repo) : pack ? pack.covers ?? "" : customPitch(repo);
   setAttr(page.pitch, "hidden", pitch === "");
   setText(page.pitch, pitch);
   alsoLine(page.also, pack);
@@ -110,12 +120,12 @@ function renderPackAll(all, name) {
   setAttr(sw, "title", state === "true" ? `Turn all ${fmt(total)} off` : on > 0 ? `Turn the other ${fmt(total - on)} on` : `Turn all ${fmt(total)} on`);
 }
 
-/** The search box, the filters and Sort over the table, with the whole-pack switch at the end of their row; none on Search rules. */
+/** The search box, the filters and Sort over the table, with the whole-pack switch at the end of their row; none on Search rules or a language's page. */
 function renderControls(all, pack) {
   const controls = ruleControls(all);
   if (controls.root.parentNode !== page.controls) page.controls.replaceChildren(controls.root);
-  setAttr(controls.slot, "hidden", onSearch());
-  if (onSearch()) return;
+  setAttr(controls.slot, "hidden", acrossPacks());
+  if (acrossPacks()) return;
   if (page.packAll.parentNode !== controls.slot) controls.slot.replaceChildren(page.packAll);
   renderPackAll(all, pack?.name ?? "custom");
 }
@@ -125,12 +135,12 @@ export function render(root) {
   const all = pageAll();
   if (all === null || all.length === 0) { renderNotice(root); return; }
   if (page.root.parentNode !== root) root.replaceChildren(page.root);
-  setClass(page.root, "find", onSearch());
+  setClass(page.root, "find", acrossPacks());
   const pack = pagePack(), shown = shownRules(all);
   renderHead(all, pack);
   // Custom rules names the checkout's own rules that an edited copy runs in place of, as their pack's page did.
-  // Search rules has no such notice: it is no pack's page.
-  const editsOf = onSearch() ? null : pack ?? data.packs.find(isWorktreePack) ?? null;
+  // Search rules and a language's page have no such notice: they are no pack's page.
+  const editsOf = acrossPacks() ? null : pack ?? data.packs.find(isWorktreePack) ?? null;
   setContent(page.edits, packEditsKey(editsOf), () => packEditsNotice(editsOf));
   renderControls(all, pack);
   renderRuleTable(page.table, tableRows(shown));

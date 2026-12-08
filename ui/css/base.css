@@ -202,8 +202,10 @@ button.repopill:hover,.repopill[aria-expanded="true"]{background:var(--subtle);c
 .sn-sub{margin:12px 10px 4px;font-size:12px;font-weight:500;line-height:16px;color:var(--muted-foreground);user-select:none}
 .sn-h + .sn-sub{margin-top:14px}
 .sn-break{display:none}
-/* More than six custom packs fold into one line, set as a menu item; a fold's own border and room above do not belong in the menu. */
+/* More than five custom packs fold into one line, set as a menu item with the menu's count at its right; a fold's own border and room above do not belong in the menu. */
 details.sn-fold{margin:0;border:0;border-radius:0}
+details.sn-fold > summary .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+details.sn-fold > summary .n{flex:none;font-size:11.5px;line-height:20px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;white-space:nowrap}
 details.sn-fold > summary{gap:9px;padding:6px 10px;border-radius:var(--radius-lg);font-size:13.5px;font-weight:400;line-height:20px;color:var(--foreground);user-select:none}
 details.sn-fold > summary:hover{background:var(--subtle)}
 details.sn-fold > summary::before{flex:none;margin:0 7px}
@@ -220,6 +222,11 @@ details.sn-fold > summary::before{flex:none;margin:0 7px}
 .sn-item .ico{width:20px;height:20px;padding:3px;color:var(--muted-foreground)}
 .sn-item[aria-current="page"] .ico{color:inherit}
 .sn-item.add,.sn-item.add .ico{color:var(--brand-foreground)}
+/* A language's packs under it, set in; the line to the rest of them has no icon. */
+.sn-item.sub{padding-left:26px}
+.sn-item.sub .picon{transform:scale(.85)}
+.sn-item.more .picon{visibility:hidden}
+.sn-item.more .t{color:var(--muted-foreground)}
 .sn-foot{margin-top:18px;padding-top:12px;border-top:1px solid var(--border)}
 .sn-empty{padding:4px 10px 6px;font-size:12.5px;line-height:1.45;color:var(--muted-foreground)}
 @media (max-width:900px){

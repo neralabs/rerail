@@ -1,25 +1,35 @@
 /**
- * Finding rules across packs: what Search rules (`#search`) and the filters over a rule list derive from the rules
- * and packs the page holds. A rule lives in one place, a rule pack, a custom pack or Custom rules, and that is where
- * it is managed; its language, risk, tags, source and state are labels that help find it. Nothing here touches the
- * DOM (`render/rule-filters.js` draws it).
+ * Finding rules across packs: what Search rules (`#search`), a language's page (`#language/<id>`), the filters over a
+ * rule list and the menu derive from the rules and packs the page holds. A rule lives in one place, a rule pack, a
+ * custom pack or Custom rules, and that is where it is managed; its language, risk, tags, source and state are labels
+ * that help find it. Nothing here touches the DOM (`render/rule-controls.js` and `render/search-rows.js` draw it).
  *
- * - Where a rule lives (`homeOf`), the languages it affects (`languagesOf`), its tags, source and state.
- * - The filters: Language or framework (Search only), Risk, Tag, Source and State, several ticks each (`criteria`),
- *   and the typed word. A page's filters are its own (`pageShown`): a pack's page and Custom rules start with none
- *   each time they are opened, and Search keeps its own while the person looks at another page.
- * - Search's start: ticks wait for "Show rules" (`draft`), and the words searched last are offered again.
- * - The rule table's rows on Search and under a filter (`tableRows`): results grouped by where each rule lives, and
- *   on a pack's page how many more matches the other packs hold.
+ * - Where a rule lives (`homeOf`), the languages it runs on (`languagesOf`), its tags, source and state.
+ * - The filters: Language or framework (Search; on a language's page it is Rule pack), Risk, Tag, Source and State,
+ *   several ticks each (`criteria`), and the typed word. Ticks in one filter widen the list and a second filter
+ *   narrows it. A language holds its packs: a pack ticked under a language takes the language's own tick away. A
+ *   page's filters are its own (`pageShown`): a pack's page, a language's page and Custom rules start with none each
+ *   time they are opened, and Search keeps its own while the person looks at another page.
+ * - The rule table's rows (`tableRows`): on Search and a language's page every rule, under where it lives; on a
+ *   pack's page the rules under the groups the pack files them in, and under a filter how many more matches the other
+ *   places hold. A long list shows each place's first rules and a line that opens the rest.
+ * - The menu's rows under Rule packs (`menuGroups`): one per language, the open language's packs under it.
  */
 import { andList, fmt, plural } from "../format.js";
 import { categoryLabel, CUSTOM_PACK, CUSTOM_RULES, IN_REPO, isCustomPack, isLog, isRerailPack, isRunning, isWorktreePack, publisherLabel, RISK_LABELS } from "../derive.js";
-import { data, ui, attachedPackOf, dimensionsOf, isAttached, isCustomRule, onCustomRules, packById, packOfRule, packRuleOf, rulesArray, searchText } from "../state.js";
+import { data, ui, attachedPackOf, dimensionsOf, fires, isAttached, isCustomRule, onCustomRules, packById, packGroups, packOfRule, packRuleOf, rulesArray, searchText } from "../state.js";
+import { languageIds, languageName, languagesFor } from "./languages.js";
 
-/* ---------- what a rule answers to ---------- */
+/* ---------- the pages ---------- */
 
 /** Whether the page shown is Search rules. */
 export const onSearch = () => ui.view === "search";
+/** The language whose page shows (`#language/<id>`), or null on any other page. */
+export const languageHere = () => (ui.view === "language" ? ui.language : null);
+/** Whether the page lists rules from several places, each under where it lives: Search rules, or a language's page. */
+export const acrossPacks = () => onSearch() || languageHere() !== null;
+
+/* ---------- what a rule answers to ---------- */
 
 /** The pack a rule lives in; undefined for a custom rule, which lives in no pack. */
 export const homePack = stored => (isCustomRule(stored) ? undefined : attachedPackOf(stored) ?? packOfRule(stored));
@@ -35,42 +45,44 @@ export function homeOf(stored) {
     kind: isCustomPack(pack) ? CUSTOM_PACK : isRerailPack(pack) ? categoryLabel(pack.category) : `${categoryLabel(pack.category)} · ${publisherLabel(pack)}` };
 }
 
-/** The languages, and the file endings that are theirs. */
-const LANGUAGES = [
-  ["python", "Python", [".py", ".pyi"]], ["javascript", "JavaScript", [".js", ".jsx", ".mjs", ".cjs"]], ["typescript", "TypeScript", [".ts", ".tsx", ".mts", ".cts"]],
-  ["php", "PHP", [".php"]], ["blade", "Blade", [".blade.php"]], ["rust", "Rust", [".rs"]], ["sql", "SQL", [".sql"]], ["vue", "Vue", [".vue"]], ["java", "Java", [".java"]],
-];
-const LANGUAGE_NAME = Object.fromEntries(LANGUAGES.map(([id, name]) => [id, name]));
-export const languageName = id => LANGUAGE_NAME[id];
 /** A language's key in the Language or framework filter, apart from a pack's id. */
 export const LANGUAGE_KEY = "l:";
 
 const affects = new WeakMap();
-/**
- * The languages a rule affects: the ones whose files its scope takes (`rule.scope.include`). A rule that takes every
- * file counts for the language its document names (`rule.language`, the grammar Rerail parses it with); the
- * JavaScript pack's rules parse as TypeScript and run on both, so they count for JavaScript too. So a React rule,
- * which takes .ts and .js files, affects TypeScript and JavaScript, and a Django rule affects Python.
- */
+/** The languages a rule runs on (`languagesFor` in languages.js), read once per rule. */
 export function languagesOf(stored) {
-  const known = affects.get(stored);
-  if (known !== undefined) return known;
-  const found = new Set();
-  for (const glob of stored.rule.scope?.include ?? []) {
-    if (glob.endsWith(".blade.php")) { found.add("blade"); continue; }
-    for (const [language, , endings] of LANGUAGES) if (language !== "blade" && endings.some(ending => glob.endsWith(ending))) found.add(language);
-  }
-  if (found.size === 0) {
-    const grammar = stored.rule.language;
-    if (LANGUAGE_NAME[grammar] !== undefined) found.add(grammar);
-    if (grammar === "typescript" && homePack(stored)?.id === "javascript") found.add("javascript");
-  }
-  const languages = [...found];
-  affects.set(stored, languages);
+  let languages = affects.get(stored);
+  if (languages === undefined) { languages = languagesFor(stored.rule); affects.set(stored, languages); }
   return languages;
 }
 
-/** What a rule answers to in Language or framework: each language it affects (`l:python`), and where it lives. */
+/** The languages each place's rules run on, by the place's key (a pack's id, or `custom`). */
+function homeLanguages() {
+  const per = new Map();
+  for (const stored of rulesArray()) {
+    const key = homeOf(stored).key;
+    if (!per.has(key)) per.set(key, new Set());
+    for (const language of languagesOf(stored)) per.get(key).add(language);
+  }
+  return new Map([...per].map(([key, set]) => [key, [...set]]));
+}
+/**
+ * The languages the repository has rules for, as the Language or framework filter offers them. A place that spans
+ * three or more (Function complexity) does not bring a language in by itself, so a Python repository is not offered
+ * Rust for one rule.
+ */
+const offeredLanguages = per => new Set([...per.values()].filter(list => list.length < 3).flat());
+/** The rule packs added here, the custom packs and the checkout's own rules apart. */
+const addedPacks = () => data.packs.filter(pack => isAttached(pack) && !isWorktreePack(pack) && !isCustomPack(pack));
+/**
+ * The languages the menu has a row for: the ones a rule pack added here brings in. A custom rule for another
+ * language is found on Search; it does not add a row under Rule packs, nor close the one language a repository has.
+ */
+const menuLanguages = per => offeredLanguages(new Map(addedPacks().map(pack => [pack.id, per.get(pack.id) ?? []])));
+/** The rule packs added here that hold a rule for `language`: the packs a language's row, page and filter list under it. */
+const packsFor = (language, per) => addedPacks().filter(pack => (per.get(pack.id) ?? []).includes(language));
+
+/** What a rule answers to in Language or framework: each language it runs on (`l:python`), and where it lives. */
 const keysOf = stored => [...languagesOf(stored).map(language => `${LANGUAGE_KEY}${language}`), homeOf(stored).key];
 
 /** A rule's tags: as its pack gives them, or as a custom rule carries them; none until rules have tags. */
@@ -99,48 +111,52 @@ export const STATE_LABELS = [["steer", "Steer"], ["log", "Log only"], ["off", "O
 
 const SETS = ["pack", "risk", "tag", "source", "state"];
 const emptySets = () => ({ pack: new Set(), risk: new Set(), tag: new Set(), source: new Set(), state: new Set() });
-/** What is ticked on the page that shows. `pack` and `source` count on Search only: a pack's page is one pack, from one source. */
+/** What is ticked on the page that shows. `pack` and `source` count across packs only: a pack's page is one pack, from one source. */
 export const criteria = emptySets();
-/** What is ticked on Search's start and waits for "Show rules": a tick that was never shown narrows nothing. */
-export const draft = emptySets();
 
-/** Tick or untick `what` (`<set>:<value>`, as a tick box names it) in `sets`; `on` undefined flips it. */
-export function tick(what, on, sets = criteria) {
-  const at = what.indexOf(":"), set = sets[what.slice(0, at)], value = what.slice(at + 1);
+/**
+ * Tick or untick `what` (`<set>:<value>`, as a tick box names it); `on` undefined flips it. A language holds its
+ * packs: ticking a pack under a ticked language narrows to that pack, so the language's own tick goes, and ticking
+ * the language again takes its packs' ticks away, back to every rule of the language. Two packs ticked widen (Django
+ * or Celery), as two ticks in any one filter do.
+ */
+export function tick(what, on) {
+  const at = what.indexOf(":"), set = criteria[what.slice(0, at)], value = what.slice(at + 1);
   if (!(set instanceof Set)) return;
   if (on ?? !set.has(value)) set.add(value); else set.delete(value);
+  if (set !== criteria.pack || !set.has(value)) return;
+  const per = homeLanguages();
+  if (value.startsWith(LANGUAGE_KEY)) for (const pack of packsFor(value.slice(LANGUAGE_KEY.length), per)) set.delete(pack.id);
+  else if (addedPacks().some(pack => pack.id === value)) for (const language of per.get(value) ?? []) set.delete(`${LANGUAGE_KEY}${language}`);
 }
 
-export const draftOn = () => SETS.some(key => draft[key].size > 0);
-export const draftKey = () => JSON.stringify(SETS.map(key => [...draft[key]]));
-export function clearDraft() { for (const key of SETS) draft[key].clear(); }
-/** "Show rules": what was ticked on the start becomes the filters. */
-export function showDraft() {
-  for (const key of SETS) for (const value of draft[key]) criteria[key].add(value);
-  clearDraft();
-}
-/** A word typed while ticks wait on the start searches at once, and takes those ticks with it. */
-function settle() { if (ui.query !== "" && draftOn() && onSearch()) showDraft(); }
-
-/* The pack whose "See them" opened Search: its group is listed last, since the person has just seen it. */
-let cameFrom = null;
+/* The pack whose "See them" opened the language's page shown: its group is listed last, since the person has just seen it. */
+let cameFrom = null, comingFrom = null;
+/* The places whose rules the person listed in full on the page shown ("Show all 538 rules in Python"). */
+const opened = new Set();
+/** List every rule of the place or section `key` (as its "Show all" line names it) on the page shown. */
+export function openGroup(key) { opened.add(key); }
 
 /**
  * A page's filters are its own.
- * - A pack's page and Custom rules start with no filter and no typed word each time they are opened, so nobody comes
- *   back to a short list and wonders where the rules went.
+ * - A pack's page, a language's page and Custom rules start with no filter and no typed word each time they are
+ *   opened, so nobody comes back to a short list and wonders where the rules went.
  * - Search keeps its word and its ticks while the person looks at another page, and has them when they come back.
- * - Two links take the filters along, because that is what they offer: "Search all packs" under a narrowed page, and
- *   a language pack's "See them" (`carryToSearch`).
+ * - One link takes the filters along, because that is what it offers: "Search all packs" under a narrowed page
+ *   (`carryToSearch`).
+ * A page also starts folded: what the person listed in full on the page before is not kept.
  */
 let placeKey = null, searchKept = null, carry = false;
-const placeNow = () => (onSearch() ? "search" : `${ui.view}:${ui.view === "pack" ? ui.pack : ""}`);
+const placeNow = () => (onSearch() ? "search" : `${ui.view}:${ui.view === "pack" ? ui.pack : ui.view === "language" ? ui.language : ""}`);
 /** Run whenever a page is drawn, whatever the page: leaving a rule list for any page counts as leaving it. */
 export function pageShown() {
   const key = placeNow();
   if (key === placeKey) return;
   const from = placeKey;
   placeKey = key;
+  opened.clear();
+  cameFrom = comingFrom;
+  comingFrom = null;
   if (from === null) return;
   if (from === "search") searchKept = { word: ui.query, sets: Object.fromEntries(SETS.map(k => [k, new Set(criteria[k])])) };
   if (carry) { carry = false; return; }
@@ -153,91 +169,82 @@ export function pageShown() {
 export function clearCriteria() {
   ui.query = "";
   for (const key of SETS) criteria[key].clear();
-  cameFrom = null;
 }
-/**
- * Take the page's filters to Search, which opens next: every pack again ("Search all packs"), or with `packId` every
- * rule that affects that language pack's language and nothing else ("See them").
- */
-export function carryToSearch(packId = null) {
+/** Take the page's word and ticks to Search, which opens next, over every pack again ("Search all packs"). */
+export function carryToSearch() {
   criteria.pack.clear();
   criteria.source.clear();
-  clearDraft();
-  cameFrom = packId;
-  if (packId !== null) {
-    criteria.pack.add(`${LANGUAGE_KEY}${packId}`);
-    ui.query = "";
-  }
   carry = true;
 }
+/** A language pack's "See them": its language's page opens next, and lists the pack the person came from last. */
+export function comeFrom(packId) { comingFrom = packId; }
 
-const packTicks = () => (onSearch() ? criteria.pack.size : 0);
+const packTicks = () => (acrossPacks() ? criteria.pack.size : 0);
 const NO_SOURCE = new Set();
-/** The sources ticked on the page shown: Search's; any other page's rules come from one source. */
-export const sourcesHere = () => (onSearch() ? criteria.source : NO_SOURCE);
+/** The sources ticked on the page shown: Search's or a language's page's; any other page's rules come from one source. */
+export const sourcesHere = () => (acrossPacks() ? criteria.source : NO_SOURCE);
 /** Whether a tick narrows the page shown. */
 export function criteriaOn() {
   pageShown();
-  settle();
   return criteria.risk.size + criteria.tag.size + criteria.state.size + packTicks() + sourcesHere().size > 0;
 }
 /** Whether the page's list is narrowed: a tick, or a typed word. */
 export const filtering = () => criteriaOn() || ui.query !== "";
-/** Search before anything is asked: its start shows, and no rule is listed. */
-export const starting = () => onSearch() && !filtering();
 
 /** The typed word finds a rule by its text (`searchText`) or by one of its tags. */
 export const wordFinds = (stored, word) => searchText(stored).includes(word) || tagsOf(stored).some(tag => tag.toLowerCase().includes(word));
 /** The tags that are why the typed word found a rule: the ones it is in, when nothing else in the rule's text has it. */
 export const foundByTags = stored => (ui.query === "" || searchText(stored).includes(ui.query) ? [] : tagsOf(stored).filter(tag => tag.toLowerCase().includes(ui.query)));
 
-/** Whether a rule passes `sets` and the typed word; `skip` leaves one filter out, to count its choices. */
-function keeps(stored, skip = null, sets = criteria) {
-  const packs = sets === criteria ? packTicks() : sets.pack.size, sources = sets === criteria ? sourcesHere() : sets.source;
-  if (skip !== "risk" && sets.risk.size > 0 && !sets.risk.has(riskOf(stored))) return false;
-  if (skip !== "tag" && sets.tag.size > 0 && !tagsOf(stored).some(tag => sets.tag.has(tag))) return false;
-  if (skip !== "state" && sets.state.size > 0 && !sets.state.has(stateOf(stored))) return false;
-  if (skip !== "pack" && packs > 0 && !keysOf(stored).some(key => sets.pack.has(key))) return false;
+/** Whether a rule passes the page's filters and the typed word; `skip` leaves one filter out, to count its choices. */
+function keeps(stored, skip = null) {
+  const sources = sourcesHere();
+  if (skip !== "risk" && criteria.risk.size > 0 && !criteria.risk.has(riskOf(stored))) return false;
+  if (skip !== "tag" && criteria.tag.size > 0 && !tagsOf(stored).some(tag => criteria.tag.has(tag))) return false;
+  if (skip !== "state" && criteria.state.size > 0 && !criteria.state.has(stateOf(stored))) return false;
+  if (skip !== "pack" && packTicks() > 0 && !keysOf(stored).some(key => criteria.pack.has(key))) return false;
   if (skip !== "source" && sources.size > 0 && !sources.has(sourceOf(stored))) return false;
   return !ui.query || wordFinds(stored, ui.query);
 }
 /** Whether the page shown lists a rule: it passes the page's filters and the typed word. */
-export function matches(stored) { pageShown(); settle(); return keeps(stored); }
-/** How many of `rules` the ticks waiting on Search's start would show. */
-export const draftCount = rules => rules.filter(stored => keeps(stored, null, draft)).length;
+export function matches(stored) { pageShown(); return keeps(stored); }
+
+const byLabel = (a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" });
+const byName = (a, b) => a[1].localeCompare(b[1]);
+/** The pack named after its language reads "Python pack" beside it, so the two are not the same word. */
+const packLabel = (pack, language) => (language !== null && pack.name === languageName(language) ? `${pack.name} pack` : pack.name);
 
 /**
- * Each filter's choices over `base`, as groups of `[value, label, count]`: the count is how many rules the choice
- * would leave, given the other ticks in `sets` and the typed word. A filter with nothing to tell apart has none.
+ * Each filter's choices over `base`, as groups of `[value, label, count, under?]`: the count is how many rules the
+ * choice would leave, given the other filters' ticks and the typed word. A filter with nothing to tell apart has none.
+ *
+ * Language or framework goes language first: "All Python" is every rule that runs on Python code, and once it is
+ * ticked (or one of its packs is) the packs for that language follow it, set in (`under`), to narrow by. Then the
+ * packs for no language here, and Custom rules with the custom packs. On a language's page the filter is that
+ * language's packs.
  */
-export function choices(base, sets = criteria) {
-  const count = (key, has) => base.filter(stored => keeps(stored, key, sets) && has(stored)).length;
-  // Languages: the ones the rules affect. A pack that spans three or more languages (Function complexity) does not
-  // bring a language in by itself, so a Python repository is not offered Rust for one rule.
-  const perHome = new Map();
-  for (const stored of base) {
-    const key = homeOf(stored).key;
-    if (!perHome.has(key)) perHome.set(key, new Set());
-    for (const language of languagesOf(stored)) perHome.get(key).add(language);
-  }
-  const offered = new Set([...perHome.values()].filter(set => set.size < 3).flatMap(set => [...set]));
-  const languages = LANGUAGES.filter(([id]) => offered.has(id) || sets.pack.has(`${LANGUAGE_KEY}${id}`))
-    .map(([id, name]) => [`${LANGUAGE_KEY}${id}`, name, count("pack", stored => languagesOf(stored).includes(id))]).sort((a, b) => a[1].localeCompare(b[1]));
-  // Frameworks and Repository: those packs added here, each its own rules. Custom: Custom rules, then the custom packs.
-  const added = data.packs.filter(pack => isAttached(pack) && !isWorktreePack(pack));
-  const packChoices = packs => packs.map(pack => [pack.id, pack.name, count("pack", stored => homePack(stored)?.id === pack.id)]).sort((a, b) => a[1].localeCompare(b[1]));
-  const loose = base.some(stored => homePack(stored) === undefined) || sets.pack.has("custom");
-  const pack = [
-    ["Languages", languages],
-    ["Frameworks", packChoices(added.filter(p => !isCustomPack(p) && p.category === "framework"))],
-    ["Repository", packChoices(added.filter(p => !isCustomPack(p) && p.category === "repository"))],
-    ["Custom", [...(loose ? [["custom", CUSTOM_RULES, count("pack", stored => homePack(stored) === undefined)]] : []), ...packChoices(added.filter(isCustomPack))]],
-  ];
-  const risks = RISK_LABELS.filter(([risk]) => sets.risk.has(risk) || base.some(stored => riskOf(stored) === risk));
-  const tags = [...new Set([...base.flatMap(tagsOf), ...sets.tag])].sort((a, b) => a.localeCompare(b));
+export function choices(base) {
+  const count = (key, has) => base.filter(stored => keeps(stored, key) && has(stored)).length;
+  const per = homeLanguages(), offered = offeredLanguages(per), here = languageHere();
+  const packChoices = (packs, language = null) => packs.map(pack => [pack.id, packLabel(pack, language), count("pack", stored => homePack(stored)?.id === pack.id)]).sort(byName);
+  const loose = base.some(stored => homePack(stored) === undefined) || criteria.pack.has("custom");
+  const custom = [...(loose ? [["custom", CUSTOM_RULES, count("pack", stored => homePack(stored) === undefined)]] : []),
+    ...packChoices(data.packs.filter(pack => isAttached(pack) && isCustomPack(pack)))];
+  const languages = languageIds().filter(id => offered.has(id) || criteria.pack.has(`${LANGUAGE_KEY}${id}`))
+    .map(id => [id, languageName(id), count("pack", stored => languagesOf(stored).includes(id))]).sort(byName);
+  const nested = languages.flatMap(([id, name, n]) => {
+    const kids = packsFor(id, per), open = criteria.pack.has(`${LANGUAGE_KEY}${id}`) || kids.some(pack => criteria.pack.has(pack.id));
+    return [[`${LANGUAGE_KEY}${id}`, `All ${name}`, n], ...(open ? packChoices(kids, id).map(choice => [...choice, true]) : [])];
+  });
+  const homed = new Set(languages.flatMap(([id]) => packsFor(id, per).map(pack => pack.id)));
+  const pack = here !== null
+    ? [["", packChoices(packsFor(here, per), here)], ["Custom", custom]]
+    : [["", nested], ["Other packs", packChoices(addedPacks().filter(p => !homed.has(p.id)))], ["Custom", custom]];
+  const risks = RISK_LABELS.filter(([risk]) => criteria.risk.has(risk) || base.some(stored => riskOf(stored) === risk));
+  const tags = [...new Set([...base.flatMap(tagsOf), ...criteria.tag])].sort((a, b) => a.localeCompare(b));
   // Source: Rerail first, then other installed packs, then the repo; nothing to choose when every rule has one source.
   const order = source => (source === "rerail" ? 0 : source === "repo" ? 2 : 1);
-  const sources = [...new Set([...base.map(sourceOf), ...sets.source])].sort((a, b) => order(a) - order(b) || a.localeCompare(b));
+  const sources = [...new Set([...base.map(sourceOf), ...criteria.source])].sort((a, b) => order(a) - order(b) || a.localeCompare(b));
   return {
     pack,
     risk: [["", risks.map(([risk, label]) => [risk, label, count("risk", stored => riskOf(stored) === risk)])]],
@@ -247,17 +254,36 @@ export function choices(base, sets = criteria) {
   };
 }
 
+/**
+ * The choices a filter's menu offers, of `groups` (one filter's, from `choices`): a choice that would leave no rule
+ * is not offered, so a menu is never a list of dead ends; one that is ticked stays, so it can be unticked.
+ */
+export const offeredChoices = (groups, picked) => groups.map(([heading, options]) => [heading, options.filter(([value, , n]) => n > 0 || picked.has(value))])
+  .filter(([, options]) => options.length > 0);
+
 /** What is applied on the page shown, in the filters' order, as `[what, label, risk?]`: the typed word, then each tick. */
 export function applied() {
-  const name = id => (id.startsWith(LANGUAGE_KEY) ? LANGUAGE_NAME[id.slice(LANGUAGE_KEY.length)] ?? id : id === "custom" ? CUSTOM_RULES : packById(id)?.name ?? id);
+  const name = id => (id.startsWith(LANGUAGE_KEY) ? languageName(id.slice(LANGUAGE_KEY.length)) ?? id : id === "custom" ? CUSTOM_RULES : packById(id)?.name ?? id);
   return [
     ...(ui.query === "" ? [] : [["word", `“${ui.query}”`]]),
-    ...(onSearch() ? [...criteria.pack].map(id => [`pack:${id}`, name(id)]) : []),
+    ...(acrossPacks() ? [...criteria.pack].map(id => [`pack:${id}`, name(id)]) : []),
     ...RISK_LABELS.filter(([risk]) => criteria.risk.has(risk)).map(([risk, label]) => [`risk:${risk}`, label, risk]),
     ...[...criteria.tag].sort().map(tag => [`tag:${tag}`, tag]),
     ...[...sourcesHere()].map(source => [`source:${source}`, sourceName(source)]),
     ...STATE_LABELS.filter(([state]) => criteria.state.has(state)).map(([state, label]) => [`state:${state}`, label]),
   ];
+}
+/**
+ * `applied()` as the line under the filters reads it: the typed word and each filter's ticks, one set after another.
+ * The ticks of one filter are one set, since any one of them lets a rule through; every set must.
+ */
+export function appliedSets() {
+  const sets = [];
+  for (const one of applied()) {
+    const kind = one[0] === "word" ? "word" : one[0].slice(0, one[0].indexOf(":"));
+    if (sets.length > 0 && sets[sets.length - 1].kind === kind) sets[sets.length - 1].items.push(one); else sets.push({ kind, items: [one] });
+  }
+  return sets;
 }
 
 /* ---------- recent searches ---------- */
@@ -271,7 +297,7 @@ function recentWords() {
     return Array.isArray(kept) ? kept.filter(word => typeof word === "string") : [];
   } catch { return []; /* storage blocked, or not a list */ }
 }
-/** The recent searches Search's start offers: the newest four that still find a rule here. */
+/** The recent searches Search offers while nothing is asked: the newest four that still find a rule here. */
 export const recentSearches = () => recentWords().filter(word => rulesArray().some(stored => wordFinds(stored, word))).slice(0, RECENT_SHOWN);
 /**
  * Keep a word searched on Search, newest first: on Enter, when the keyboard leaves the box, or when it is picked
@@ -284,14 +310,19 @@ export function rememberSearch(word) {
   try { localStorage.setItem(recentKey(), JSON.stringify(kept)); } catch { /* private mode: not kept */ }
 }
 
-/* ---------- Search's page, and the rule table's extra rows ---------- */
+/* ---------- the pages' counts, and the rule table's extra rows ---------- */
 
 /** The count under Search's name: how many rules it searches, the custom ones apart. */
 export function searchCount(all) {
-  const packs = data.packs.filter(pack => isAttached(pack) && !isWorktreePack(pack) && !isCustomPack(pack)).length;
+  const packs = addedPacks().length;
   const custom = all.filter(stored => { const pack = homePack(stored); return pack === undefined || isCustomPack(pack); }).length;
   return custom === 0 ? `${fmt(all.length)} rules in ${fmt(packs)} rule ${plural(packs, "pack")}`
     : `${fmt(all.length)} rules: ${fmt(all.length - custom)} in ${fmt(packs)} rule ${plural(packs, "pack")}, ${fmt(custom)} custom`;
+}
+/** The count under a language's name: its rules, in how many places they live, and how many are on. */
+export function languageCount(all) {
+  const homes = new Set(all.map(stored => homeOf(stored).key)).size;
+  return `${fmt(all.length)} ${plural(all.length, "rule")} in ${fmt(homes)} ${plural(homes, "place")} · ${fmt(all.filter(isRunning).length)} on`;
 }
 
 /** How many of `rules` live in each place, the most first: "Django (4)". */
@@ -303,10 +334,30 @@ export function byHomeCount(rules) {
 /** At most three names, then how many more. */
 export const someNames = names => (names.length <= 3 ? andList(names) : `${names.slice(0, 3).join(", ")} and ${fmt(names.length - 3)} more`);
 
-/** A row of the rule table that is not a rule (`render/rule-filters.js` draws it); `rule.id` keys it like a rule's row. */
+/** A row of the rule table that is not a rule (`render/search-rows.js` draws it); `rule.id` keys it like a rule's row. */
 const extra = (kind, id, fields) => ({ extra: kind, rule: { id }, ...fields });
+const firedOf = rules => rules.reduce((sum, stored) => sum + fires(stored.rule.id), 0);
 
-/** `shown` with a heading before each place's rules: the place with the most first, the pack "See them" came from last. */
+/* A list longer than this, in more than one group, shows each group's first rules and a line that opens the rest, so
+   every pack is in reach without scrolling past one pack's hundreds of rules. */
+const FOLD_LIST_OVER = 40, FOLD_GROUP_AT = 5;
+/** A group's heading, its rules as listed, and while the list is folded the line that opens the rest of them. */
+function groupRows(head, key, label, rules, whole, fold) {
+  if (!fold || opened.has(key) || rules.length <= FOLD_GROUP_AT + 1) return [head, ...rules];
+  return [head, ...rules.slice(0, FOLD_GROUP_AT), extra("rest", `rest:${key}`, { key, label, n: rules.length, part: rules.length < whole })];
+}
+/**
+ * What a group's heading counts: the group's own numbers, the same as in the menu and on its page, whatever filter is
+ * on (rules on, of all its rules, and its violations logged), then how many of its rules are listed here.
+ */
+const totals = (whole, shown) => ({ n: whole.length, on: whole.filter(isRunning).length, fired: firedOf(whole), shown: shown.length });
+/** Groups in the order their numbers give: most violations logged, then most rules, then the name. */
+const byWeight = (a, b) => b.fired - a.fired || b.n - a.n || a.label.localeCompare(b.label);
+
+/**
+ * `shown` with a heading before each place's rules: the place with the most violations logged first, the pack "See
+ * them" came from last. The Sort's order holds within a place.
+ */
 function grouped(shown) {
   const groups = new Map();
   for (const stored of shown) {
@@ -314,36 +365,66 @@ function grouped(shown) {
     if (!groups.has(home.key)) groups.set(home.key, { ...home, rules: [] });
     groups.get(home.key).rules.push(stored);
   }
+  const here = languageHere(), everyRule = rulesArray(), fold = groups.size > 1 && shown.length > FOLD_LIST_OVER;
   const last = g => (g.key === cameFrom ? 1 : 0);
-  return [...groups.values()].sort((a, b) => last(a) - last(b) || b.rules.length - a.rules.length || a.label.localeCompare(b.label))
-    .flatMap(g => [extra("group", `group:${g.key}`, { label: g.label, kind: g.kind, hash: g.hash, n: g.rules.length, on: g.rules.filter(isRunning).length }), ...g.rules]);
+  return [...groups.values()].map(g => ({ ...g, ...totals(everyRule.filter(stored => homeOf(stored).key === g.key), g.rules) }))
+    .sort((a, b) => last(a) - last(b) || byWeight(a, b))
+    .flatMap(g => groupRows(extra("group", `group:${g.key}`, {
+      key: g.key, label: g.label, name: g.key === "custom" ? g.label : packLabel({ name: g.label }, here), kind: g.kind, hash: g.hash, n: g.n, on: g.on, fired: g.fired, shown: g.shown,
+    }), g.key, g.label, g.rules, g.n, fold));
 }
 
 /**
- * The rule table's rows for `shown`, a page's rules as filtered and sorted. Search with nothing asked lists no rule,
- * only its start: it is for finding, not a page of every rule. Asked, it groups its results by where each rule lives;
- * the Sort's order holds within a group. A pack's page or Custom rules under a filter or a typed word ends with how
- * many more matches the other places hold, and the way to them.
+ * `shown`, a pack's rules, under the group each rule has in its pack (Python: Ruff and Bandit), so a big pack's rules
+ * are easier to find and take in. A pack with one group has no sections. The section with the most violations logged
+ * comes first; the Sort's order holds inside a section.
  */
-export function tableRows(shown) {
-  const asked = filtering();
-  if (onSearch()) return asked ? grouped(shown) : [extra("start", "search-start", { total: shown.length, draft: draftKey(), recent: recentSearches().join("|") })];
-  if (!asked) return shown;
-  const here = onCustomRules() ? stored => homePack(stored) === undefined : stored => homePack(stored)?.id === ui.pack;
-  const elsewhere = rulesArray().filter(stored => !here(stored) && keeps(stored));
-  if (elsewhere.length === 0) return shown;
-  // "In other packs", unless this is Custom rules (every pack is another place) or some matches are custom rules.
-  const where = onCustomRules() ? "in packs" : elsewhere.some(stored => homePack(stored) === undefined) ? "elsewhere" : "in other packs";
-  return [...shown, extra("elsewhere", "search-elsewhere", { n: elsewhere.length, names: byHomeCount(elsewhere), none: shown.length === 0, where })];
+function sectioned(shown) {
+  const pack = onCustomRules() || ui.view !== "pack" ? undefined : packById(ui.pack);
+  if (pack === undefined || packGroups(pack).length < 2) return shown;
+  const groupOf = stored => packRuleOf(stored.rule.id)?.rule.group ?? "Other";
+  const sections = new Map();
+  for (const stored of shown) {
+    const label = groupOf(stored);
+    if (!sections.has(label)) sections.set(label, { label, rules: [] });
+    sections.get(label).rules.push(stored);
+  }
+  const inPack = rulesArray().filter(stored => homeOf(stored).key === pack.id), fold = sections.size > 1 && shown.length > FOLD_LIST_OVER;
+  return [...sections.values()].map(g => ({ ...g, ...totals(inPack.filter(stored => groupOf(stored) === g.label), g.rules) })).sort(byWeight)
+    .flatMap(g => {
+      const key = `section:${pack.id}:${g.label}`;
+      return groupRows(extra("section", key, { key, label: g.label, n: g.n, on: g.on, fired: g.fired, shown: g.shown }), key, g.label, g.rules, g.n, fold);
+    });
 }
 
-/* ---------- a language pack's page: the rules for its language that live elsewhere ---------- */
+/**
+ * The rule table's rows for `shown`, a page's rules as filtered and sorted. Search and a language's page list every
+ * rule from the start, under where it lives, and each tick or typed word narrows the list at once. A pack's page
+ * lists its rules under the pack's groups; under a filter or a typed word it, and Custom rules, end with how many
+ * more matches the other places hold, and the way to them.
+ */
+export function tableRows(shown) {
+  if (acrossPacks()) return grouped(shown);
+  const rows = sectioned(shown);
+  if (!filtering()) return rows;
+  const here = onCustomRules() ? stored => homePack(stored) === undefined : stored => homePack(stored)?.id === ui.pack;
+  const elsewhere = rulesArray().filter(stored => !here(stored) && keeps(stored));
+  if (elsewhere.length === 0) return rows;
+  // "In other packs", unless this is Custom rules (every pack is another place) or some matches are custom rules.
+  const where = onCustomRules() ? "in packs" : elsewhere.some(stored => homePack(stored) === undefined) ? "elsewhere" : "in other packs";
+  return [...rows, extra("elsewhere", "search-elsewhere", { n: elsewhere.length, names: byHomeCount(elsewhere), none: shown.length === 0, where })];
+}
+
+/* ---------- a language: its page, and its own pack's page ---------- */
+
+/** The rules that run on `language`, wherever they live: its page's rules. */
+export const languageRules = language => rulesArray().filter(stored => languagesOf(stored).includes(language));
 
 /** The language a pack is for, when it is a language's own pack (Python, SQL, TypeScript…); null for any other pack. */
-export const packLanguage = pack => (pack.category === "language" && LANGUAGE_NAME[pack.id] !== undefined ? pack.id : null);
-/** The repository's rules that affect `pack`'s language and live somewhere else: another pack, or Custom rules. */
+export const packLanguage = pack => (pack.category === "language" ? languagesFor({ language: pack.id })[0] ?? null : null);
+/** The repository's rules that run on `pack`'s language and live somewhere else: another pack, or Custom rules. */
 export const alsoRules = pack => (packLanguage(pack) === null ? []
-  : rulesArray().filter(stored => homeOf(stored).key !== pack.id && languagesOf(stored).includes(packLanguage(pack))));
+  : languageRules(packLanguage(pack)).filter(stored => homeOf(stored).key !== pack.id));
 
 /* ---------- the menu ---------- */
 
@@ -351,22 +432,61 @@ export const alsoRules = pack => (packLanguage(pack) === null ? []
    one of many. "Repository" is a team's own pack that is installed, to share across repos. */
 const KIND_ORDER = ["language", "framework", "repository"];
 const KIND_LABELS = { language: "Languages", framework: "Frameworks", repository: "Repository" };
-const byLabel = (a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" });
+const kindLabel = kind => KIND_LABELS[kind] ?? (categoryLabel(kind) || kind);
+const byKind = (a, b) => (KIND_ORDER.indexOf(a) + 1 || 99) - (KIND_ORDER.indexOf(b) + 1 || 99) || a.localeCompare(b);
+
+/** How many of a language's packs the menu lists under it before "N more packs". */
+const MENU_PACKS = 5;
+/**
+ * The language whose packs the menu lists under it: the one whose page shows, or that the pack whose page shows is
+ * for. A repository with one language keeps it open on every page, so its row is never a click that says nothing new.
+ */
+function openLanguage(per, offered) {
+  if (offered.size === 1) return [...offered][0];
+  if (ui.view === "language") return ui.language;
+  if (ui.view !== "pack") return null;
+  return (per.get(ui.pack) ?? []).filter(language => offered.has(language)).sort()[0] ?? null;
+}
 
 /**
- * The menu's items under Rule packs (`items`: the packs added here, each with its `pack`), in groups: the installed
- * packs under a label per kind, A to Z inside each. Custom packs are not here: they sit with Custom rules
- * (`menuCustomPacks`). With packs of one kind only there is nothing to tell apart, so the one group has no label.
+ * The menu's rows under Rule packs (`items`: the packs added here, each with its `pack`), in groups. The menu has one
+ * row per language, not one per pack, so it says what the repository has rules for and does not grow with the packs.
+ * A language's row opens its page and counts every rule for the language, in any pack. The open language
+ * (`openLanguage`) lists its packs under it (`sub`), the ones with the most violations logged first, five at most,
+ * then a row to the rest on the language's page (`more`); the pack whose page shows is always listed. A pack whose
+ * rules run on no language here (a team's own pack, say) keeps a row of its own, under its kind. Custom packs are not here: they sit with
+ * Custom rules (`menuCustomPacks`). Without a language to list, the packs are listed under a label per kind.
  */
 export function menuGroups(items) {
   const packs = items.filter(i => !isCustomPack(i.pack));
-  const kinds = [...new Set(packs.map(i => i.pack.category))].sort((a, b) => (KIND_ORDER.indexOf(a) + 1 || 99) - (KIND_ORDER.indexOf(b) + 1 || 99) || a.localeCompare(b));
-  if (kinds.length < 2) return [{ label: null, items: [...packs].sort(byLabel) }];
-  return kinds.map(kind => ({ label: KIND_LABELS[kind] ?? (categoryLabel(kind) || kind), items: packs.filter(i => i.pack.category === kind).sort(byLabel) }));
+  const per = homeLanguages(), offered = menuLanguages(per), open = openLanguage(per, offered);
+  const underKinds = list => [...new Set(list.map(i => i.pack.category))].sort(byKind).map(kind => ({ label: kindLabel(kind), items: list.filter(i => i.pack.category === kind).sort(byLabel) }));
+  if (offered.size === 0) {
+    const groups = underKinds(packs);
+    return groups.length < 2 ? [{ label: null, items: [...packs].sort(byLabel) }] : groups;
+  }
+  const rows = languageIds().filter(id => offered.has(id)).map(id => {
+    const rules = languageRules(id), on = fmt(rules.filter(isRunning).length), total = fmt(rules.length), name = languageName(id);
+    return { hash: `language/${id}`, label: name, pack: { id, name, category: "language" }, current: ui.view === "language" && ui.language === id,
+      n: { short: `${on}/${total}`, long: `${on} of ${total} rules on, in every rule pack for ${name}` } };
+  }).sort(byLabel).flatMap(row => {
+    if (row.pack.id !== open) return [row];
+    // The same order as the language's page: most violations logged, then most rules, then the name.
+    const kids = packs.filter(i => (per.get(i.pack.id) ?? []).includes(open)).map(i => {
+      const rules = rulesArray().filter(stored => homeOf(stored).key === i.pack.id);
+      return { ...i, label: packLabel(i.pack, open), sub: true, size: rules.length, fired: firedOf(rules) };
+    }).sort((a, b) => b.fired - a.fired || b.size - a.size || byLabel(a, b));
+    const top = kids.length <= MENU_PACKS + 1 ? kids : kids.slice(0, MENU_PACKS);
+    const shown = top.some(i => i.current) || !kids.some(i => i.current) ? top : [...top, kids.find(i => i.current)];
+    const rest = kids.length - shown.length;
+    return [row, ...shown, ...(rest > 0 ? [{ hash: row.hash, label: `${fmt(rest)} more ${plural(rest, "pack")}`, pack: null, current: false, n: null, sub: true, more: true }] : [])];
+  });
+  const loose = packs.filter(i => !(per.get(i.pack.id) ?? []).some(language => offered.has(language)));
+  return [{ label: loose.length > 0 ? KIND_LABELS.language : null, items: rows }, ...underKinds(loose)];
 }
 
 /** More custom packs than this fold into one line of the menu: a monorepo may keep a folder of rules in every service. */
-export const CUSTOM_PACKS_FOLD_OVER = 6;
+export const CUSTOM_PACKS_FOLD_OVER = 5;
 /**
  * A custom pack's name in the menu: its folder, without the "/.rerail" every such path ends in ("api" for
  * "api/.rerail"). Its hover, its own page and Search keep the full path.
@@ -377,3 +497,12 @@ export const customPackTip = pack => `${pack.name} · ${CUSTOM_PACK} · ${IN_REP
 /** The menu's custom packs, right under Custom rules, A to Z by folder. */
 export const menuCustomPacks = items => items.filter(i => isCustomPack(i.pack))
   .sort((a, b) => customPackLabel(a.pack).localeCompare(customPackLabel(b.pack), undefined, { sensitivity: "base" }));
+/**
+ * What the folded custom packs' line counts, as every row of the menu does: the rules that are on, of all the rules,
+ * across `custom` (their menu items).
+ */
+export function customPacksCount(custom) {
+  const ids = new Set(custom.map(i => i.pack.id)), rules = rulesArray().filter(stored => ids.has(homeOf(stored).key));
+  const on = fmt(rules.filter(isRunning).length), total = fmt(rules.length);
+  return { short: `${on}/${total}`, long: `${on} of ${total} rules on, in ${fmt(custom.length)} custom packs` };
+}

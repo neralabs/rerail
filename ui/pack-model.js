@@ -1,22 +1,23 @@
 /**
- * What the rule lists (`#pack/<id>`, `#created`, `#search`), the catalog (`#packs`) and the pack sheet derive from the rules and
+ * What the rule lists (`#pack/<id>`, `#language/<id>`, `#created`, `#search`), the catalog (`#packs`) and the pack sheet derive from the rules and
  * packs the page holds: a page's rules as filtered and sorted, the whole-pack switch's state, the catalog's kinds,
  * order and the packs suggested for the repository, the sheet's rules, and what adding a pack turns on. Nothing here
  * touches the DOM.
  */
 import { categoryLabel, isLog, isRunning } from "./derive.js";
 import { activityOf, fires, isAttached, rulesArray, ruleSections, titleOf, ui } from "./state.js";
-import { matches } from "./models/rule-search.js";
+import { languageRules, matches } from "./models/rule-search.js";
 
 /** The Sort select of a pack page: `ui.sort` values `sortPageRules` reads. */
 export const PAGE_SORTS = [["violations", "Most violations logged"], ["recent", "Most recent violations logged"], ["newest", "Newest first"], ["az", "A to Z"]];
 
-/** What a rule list shows: Custom rules, every rule of the repository (Search rules), or a pack's section. */
-export const pageKey = (view, packId) => (view === "created" ? "mine" : view === "search" ? "search" : `pack:${packId}`);
+/** What a rule list shows: Custom rules, every rule of the repository (Search rules), a language's rules, or a pack's section. */
+export const pageKey = (view, id) => (view === "created" ? "mine" : view === "search" ? "search" : view === "language" ? `language:${id}` : `pack:${id}`);
 
 /** Every rule a page lists (`pageKey`); `null` when its section is not here (the pack is not added). */
 export function pageRules(key) {
   if (key === "search") return rulesArray();
+  if (key.startsWith("language:")) return languageRules(key.slice("language:".length));
   const section = ruleSections().find(s => s.key === key);
   return section === undefined ? null : section.groups.flatMap(g => g.all);
 }

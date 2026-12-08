@@ -1,8 +1,9 @@
 /**
  * The sidebar (`#sidenav`): Overview and Search rules; under Custom, Custom rules once the repository has a rule that
  * comes from no pack, the repo's custom packs (folders of rules its `.rerail/packs.json` lists; named by folder, and
- * more than six fold into one line) and Create a rule; under Rule packs, one item per installed pack added here with
- * how many of its rules are on, under a label per kind (Languages, Frameworks, Repository), and Add rule packs;
+ * more than five fold into one line with their count) and Create a rule; under Rule packs, one item per language the
+ * repository has rules for, with how many of the rules for it are on, the open language's packs set in under it
+ * (`menuGroups` in models/rule-search.js), any pack for no language under its kind, and Add rule packs;
  * History by rule and by session; Merge Assist, with how many of its conflicts are open, once the daemon answered that it runs Merge
  * Assist's experiment (none while that is unknown or off); Settings. Each item is a `nav` action to its view's hash
  * (`routes.js`).
@@ -10,7 +11,7 @@
 import { h, setContent, icon, searchIcon } from "../dom.js";
 import { fmt, plural } from "../format.js";
 import { CUSTOM_RULES, isCustomPack, isRunning } from "../derive.js";
-import { CUSTOM_PACKS_FOLD_OVER, customPackLabel, customPackTip, menuCustomPacks, menuGroups, pageShown } from "../models/rule-search.js";
+import { CUSTOM_PACKS_FOLD_OVER, customPackLabel, customPackTip, customPacksCount, menuCustomPacks, menuGroups, pageShown } from "../models/rule-search.js";
 import { data, ui, ruleSections, repoName, onCustomRules } from "../state.js";
 import { packIcon } from "../render/pack-panel.js";
 import { openConflictCount } from "../merge-model.js";
@@ -86,14 +87,17 @@ const isScoped = () => ui.scope !== null && !data.missing && data.repository !==
 /* Whether the person opened or closed the fold of custom packs; null until they do, when it is open only on a custom pack's page. */
 let foldOpen = null;
 /**
- * The repo's custom packs, right under Custom rules, each drawn by `draw`; more than six fold into one line that
- * opens. It opens by itself on a custom pack's page, and otherwise stays as the person left it.
+ * The repo's custom packs, right under Custom rules, each drawn by `draw`; more than five fold into one line that
+ * opens, with how many there are and, at its right, how many of their rules are on, as every row of the menu has. It
+ * opens by itself on a custom pack's page, and otherwise stays as the person left it.
  */
 function customPackItems(packs, draw) {
   const custom = menuCustomPacks(packs);
   if (custom.length <= CUSTOM_PACKS_FOLD_OVER) return custom.map(draw);
+  const n = customPacksCount(custom);
   const fold = h("details.sn-fold", null,
-    h("summary", { title: "Folders of rules kept in the repo, which .rerail/packs.json lists" }, h("span.t", null, `${fmt(custom.length)} custom packs`)), ...custom.map(draw));
+    h("summary", { title: "Folders of rules kept in the repo, which .rerail/packs.json lists" },
+      h("span.t", null, `Custom packs (${fmt(custom.length)})`), h("span.n", { title: n.long, "aria-label": n.long }, n.short)), ...custom.map(draw));
   fold.open = foldOpen ?? custom.some(i => i.current);
   // A click on the line is the person's choice; the fold opening by itself is not.
   fold.firstChild.addEventListener("click", () => { foldOpen = !fold.open; });
@@ -115,7 +119,15 @@ export function renderSidenav(root) {
   const { custom, packs } = setUp ? repositoryItems() : { custom: null, packs: [] };
   const note = packsNote(scoped, setUp, packs.filter(i => !isCustomPack(i.pack)));
   const experimental = experimentalSection(scoped);
-  const signature = JSON.stringify([ui.view, ui.pack, setUp, scoped, note, experimental.key, [custom, ...packs].filter(Boolean).map(i => [i.hash, i.label, i.n?.short, i.current])]);
+  // The rows under Rule packs: a language, one of its packs set in under it (`sub`), the line to the rest of them
+  // (`more`, no icon), or a pack for no language.
+  const groups = menuGroups(packs);
+  const packRow = i => item(i.hash, i.label, i.more ? h("span.picon", { "aria-hidden": "true" }) : packIcon(i.pack), {
+    current: i.current, n: i.n, cls: `${i.sub ? ".sub" : ""}${i.more ? ".more" : ""}`,
+    ...(i.more ? { title: `${i.label}, on the language’s page` } : {}),
+  });
+  const signature = JSON.stringify([ui.view, ui.pack, ui.language, setUp, scoped, note, experimental.key, [custom, ...packs].filter(Boolean).map(i => [i.hash, i.label, i.n?.short, i.current]),
+    groups.map(g => [g.label, g.items.map(i => [i.hash, i.label, i.n?.short, i.current, i.sub === true])])]);
   setContent(root, signature, () => [
     item("overview", "Overview", icon("overview", 14)),
     // Search rules covers custom rules and rule packs alike, so it sits beside Overview.
@@ -128,7 +140,7 @@ export function renderSidenav(root) {
     setUp ? item("create", "Create a rule", icon("plus", 14), { cls: ".add", title: "Rules are written with your coding agent. Shows the command to type." }) : null,
     h("div.sn-h", null, "Rule packs"),
     // A kind's label is text only: no page, no switch.
-    menuGroups(packs).map(g => [g.label === null ? null : h("div.sn-sub", null, g.label), g.items.map(i => item(i.hash, i.label, packIcon(i.pack), { current: i.current, n: i.n }))]),
+    groups.map(g => [g.label === null ? null : h("div.sn-sub", null, g.label), g.items.map(packRow)]),
     // In a narrow window, where the items run in rows, Add rule packs starts a row of its own.
     h("div.sn-break", { "aria-hidden": "true" }),
     note === null ? null : h("div.sn-empty", null, note),

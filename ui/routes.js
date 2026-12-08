@@ -3,8 +3,8 @@
  *
  * The query names the repository the page shows (`?repository=<key>&checkout=<path>`) and the selected session
  * (`sessionId=<id>`, with the `host` it ran in); every route keeps that scope. The hash names the view: `#overview`
- * (the default), `#pack/<packId>`, `#created` (Custom rules), `#search` (Search rules), `#packs` (the catalog), `#packs?review=1` (the
- * review before starting), `#create`, `#history` (`?rule=<id>` narrows it to one rule, `?outcome=logged|steered|declined` sets
+ * (the default), `#pack/<packId>`, `#language/<id>` (every rule for one language), `#created` (Custom rules), `#search` (Search rules),
+ * `#packs` (the catalog), `#packs?review=1` (the review before starting), `#create`, `#history` (`?rule=<id>` narrows it to one rule, `?outcome=logged|steered|declined` sets
  * its chip, `?attribution=unattributed` lists only the rule's violations no agent claimed), `#sessions`
  * (`?filter=violations|declined` sets its chip; an old `in-progress` opens All), `#settings`
  * (`?section=about` scrolls to About Rerail),
@@ -15,12 +15,13 @@
  */
 
 /**
- * @typedef {"overview" | "pack" | "created" | "search" | "packs" | "review" | "create" | "history" | "sessions" | "settings" | "merge"} ViewName
+ * @typedef {"overview" | "pack" | "language" | "created" | "search" | "packs" | "review" | "create" | "history" | "sessions" | "settings" | "merge"} ViewName
  * @typedef {"all" | "logged" | "steered" | "declined"} Outcome   History by rule's chips: All, Log only, Steered, Declined.
  * @typedef {"all" | "corr" | "declined"} SessionFilter History by session's chips: All, With violations, Declined steers.
  * @typedef {object} Route
  * @property {ViewName | null} view  `null` for a rule link: the sheet opens over whatever view shows.
  * @property {string} [pack]         The pack a `pack` route shows.
+ * @property {string} [language]     The language a `language` route shows (`models/languages.js` names them).
  * @property {string} [filterRule]   The rule History is narrowed to.
  * @property {Outcome} [outcome]     History by rule's chip (`history` routes only).
  * @property {"unattributed"} [attribution] History lists only the rule's unattributed violations (`history` routes only).
@@ -54,10 +55,11 @@ const SESSION_FILTER = { violations: "corr", declined: "declined" };
 /** `table[key]` for a key the table itself holds; a URL's text never reaches inherited names like "constructor". */
 const own = (table, key) => (typeof key === "string" && Object.hasOwn(table, key) ? table[key] : undefined);
 
-/** Routes whose link ends in an id (`#rule/<id>`, `#pack/<id>`): the rest of the hash is the id, `?` included. */
+/** Routes whose link ends in an id (`#rule/<id>`, `#pack/<id>`, `#language/<id>`): the rest of the hash is the id, `?` included. */
 const ID_ROUTES = [
   ["rule/", rule => (rule === "" ? { view: null } : { view: null, rule })],
   ["pack/", pack => (pack === "" ? { view: "overview" } : { view: "pack", pack })],
+  ["language/", language => (language === "" ? { view: "overview" } : { view: "language", language })],
 ];
 
 /** What each view reads from its query, merged over `{ view }`; a view missing here reads nothing. */
@@ -109,6 +111,7 @@ export function hashOf(route) {
   if (route.rule) return `rule/${encode(route.rule)}`;
   switch (route.view) {
     case "pack": return `pack/${encode(route.pack ?? "")}`;
+    case "language": return `language/${encode(route.language ?? "")}`;
     case "review": return "packs?review=1";
     case "history": return `history${query([
       ["outcome", own(OUTCOMES, route.outcome) ? route.outcome : undefined], ["rule", route.filterRule || undefined],

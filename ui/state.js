@@ -124,9 +124,10 @@ export const RANGES = [[0, "Today"], [7, "7 days"], [30, "30 days"], [ALL_TIME, 
 export const ui = {
   /** Set by `setScope` before the first poll; `null` lists repositories. */
   scope: null,
-  /** The open view (`routes.js`), and the pack the `pack` view shows. */
+  /** The open view (`routes.js`), the pack the `pack` view shows, and the language the `language` view shows. */
   view: "overview",
   pack: null,
+  language: null,
   range: 7,
   /** The word typed in a rule list's search box, lower case; the list's filters are `criteria` (models/rule-search.js). */
   query: "",

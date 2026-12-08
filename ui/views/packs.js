@@ -20,6 +20,7 @@ import { commonActions, keepPack } from "../actions.js";
 import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, suggestedAddition, suggestedReason, suggestedSplit } from "../pack-model.js";
 import { packAction, packIcon, packKind, removePackControl, suggestedBox } from "../render/pack-panel.js";
 import { packRisks } from "../render/search-rows.js";
+import { packsByLanguage } from "../models/languages.js";
 
 export const needs = ["rules", "packs", "activity"];
 
@@ -140,7 +141,16 @@ function publishedNote() {
 }
 
 /** Packs as the view chosen shows them: cards or a list. */
-const packBox = packs => (ui.catView === "cards" ? h("div.cards", null, packs.map(catalogItem)) : h("div.list", null, packs.map(catalogItem)));
+const packList = packs => (ui.catView === "cards" ? h("div.cards", null, packs.map(catalogItem)) : h("div.list", null, packs.map(catalogItem)));
+/**
+ * A group of the catalog's packs, under a small title per language when it holds packs for more than one
+ * (`packsByLanguage`), so a long catalog is found by what the repository is written in.
+ */
+function packBox(packs) {
+  const groups = packsByLanguage(packs);
+  if (groups === null) return packList(packs);
+  return h("div.bylang", null, groups.map(([name, list]) => [h("h4.langhead", null, name, h("span.n2", null, fmt(list.length))), packList(list)]));
+}
 
 /** A group's heading in the catalog: its title, its count, one line, and the group's own action if it has one. */
 const groupHead = (title, n, line, action = null) => h("div.ghead.grp", null, h("h3", null, title, h("span.n2", null, fmt(n))), h("p", null, line),

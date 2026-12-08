@@ -207,8 +207,9 @@ export function closePanel() {
 /** What a route can carry within its view, each of which runs the view's `enter(route)` again. */
 const CARRIED = ["filterRule", "outcome", "attribution", "session", "sessionFilter", "conflict", "section"];
 
-/** Whether `route` leaves the view shown: another view, or another pack's page. */
-const leavesView = route => route.view !== ui.view || (route.view === "pack" && route.pack !== ui.pack);
+/** Whether `route` leaves the view shown: another view, or another pack's or language's page. */
+const leavesView = route => route.view !== ui.view || (route.view === "pack" && route.pack !== ui.pack)
+  || (route.view === "language" && route.language !== ui.language);
 
 /** Switch to `route`'s view: close the sheet, forget what the catalog removed when leaving it, and start at the top. */
 function moveTo(route) {
@@ -216,6 +217,7 @@ function moveTo(route) {
   if (ui.view === "packs") ui.removedPacks.clear();
   ui.view = route.view;
   ui.pack = route.view === "pack" ? route.pack : null;
+  ui.language = route.view === "language" ? route.language : null;
   ui.removeAsk = null;
   window.scrollTo(0, 0);
 }
@@ -239,11 +241,11 @@ let pendingSession = null;
 /** A `#rule/<id>` link, checked once the first rules list is in. */
 let pendingRule = null;
 
-/** Mirror the page into the URL (`replaceState`): the view, its pack, rule or chip, the open rule sheet and the selected session. */
+/** Mirror the page into the URL (`replaceState`): the view, its pack, language, rule or chip, the open rule sheet and the selected session. */
 export function syncUrl() {
   if (pendingSession !== null) return; // the deep link is still to be applied; a render must not overwrite it
   const route = {
-    view: ui.view, pack: ui.pack ?? undefined, filterRule: ui.actRule ?? undefined, outcome: ui.histOutcome, attribution: ui.histAttribution ?? undefined,
+    view: ui.view, pack: ui.pack ?? undefined, language: ui.language ?? undefined, filterRule: ui.actRule ?? undefined, outcome: ui.histOutcome, attribution: ui.histAttribution ?? undefined,
     sessionFilter: ui.sessFilter, rule: panelRuleId() ?? undefined,
   };
   const href = urlFor(location.href, route, ui.view === "sessions" ? ui.selectedSession : null);
@@ -267,6 +269,7 @@ export function showRepository(key) {
   resetRepositoryView();
   ui.view = "overview";
   ui.pack = null;
+  ui.language = null;
   changeScope(readScope(location.search));
   invalidate();
   window.scrollTo(0, 0);
@@ -302,6 +305,7 @@ function onPopState() {
   const route = parseRoute(location.hash);
   ui.view = route.view ?? "overview";
   ui.pack = route.pack ?? null;
+  ui.language = route.language ?? null;
   changeScope(scope);
   hooks.enter({ ...route, view: ui.view });
   applyRule(route);
@@ -348,6 +352,7 @@ export function startRouting() {
   const route = bootRoute(location.search, location.hash);
   ui.view = route.view;
   ui.pack = route.pack ?? null;
+  ui.language = route.language ?? null;
   if (route.rule !== undefined && ui.scope !== null) { ui.panel = { kind: "rule", id: route.rule }; pendingRule = route.rule; }
   // A session link is entered once the first sessions list is in, so a missing session can fall back.
   if (route.session !== undefined) pendingSession = route.session; else hooks.enter(route);

@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test, type RerailScenarios } from "./dashboard-test.js";
+import { packsByLanguage } from "../ui/models/languages.js";
 
 /** One rule as `GET /api/repository/rules` reports it. */
 interface EffectiveRule { rule: { id: string }; folder: string; on: boolean; source: { kind: string; id: string } }
@@ -123,7 +124,7 @@ test.describe("rule pack pages and the catalog over mature", () => {
     await expect(page.locator("#content").getByRole("button", { name: "Add pack" })).toBeVisible();
   });
 
-  test("the catalog filters by kind, suggested packs first, each group alphabetical; adds Python whole with its opt-in rules off; its sheet removes it", async ({ page, rerail }) => {
+  test("the catalog filters by kind, suggested packs first, each group by language and alphabetical; adds Python whole with its opt-in rules off; its sheet removes it", async ({ page, rerail }) => {
     const url = await rerail.dashboard("mature", { hash: "packs" });
     const packs = (await installedPacks(rerail, url)).filter(pack => pack.rules.length > 0);
     const python = packs.find(pack => pack.id === "python")!;
@@ -131,7 +132,11 @@ test.describe("rule pack pages and the catalog over mature", () => {
     expect(await packRulesAt(rerail, url, "python")).toHaveLength(0);
     await page.goto(url);
     const rowNames = () => page.locator("#content [data-act=viewpack]").evaluateAll(rows => rows.map(row => row.querySelector("b")?.textContent ?? ""));
-    const alphabetical = (some: Pack[]) => some.map(pack => pack.name).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+    // Each group lists its packs by language (Python first, then the catalog's order, the rest under More), A to Z under each.
+    const alphabetical = (some: Pack[]) => {
+      const sorted = [...some].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+      return (packsByLanguage(sorted)?.flatMap(([, list]) => list) ?? sorted).map(pack => pack.name);
+    };
     const inOrder = (some: Pack[]) => [...alphabetical(some.filter(pack => suggested.has(pack.id))), ...alphabetical(some.filter(pack => !suggested.has(pack.id)))];
 
     await expect.poll(rowNames).toEqual(inOrder(packs));

@@ -74,7 +74,7 @@ without `CONCURRENTLY` is the same hazard in a Prisma `migration.sql`, an Alembi
 
 ## Where they show
 
-- **Dashboard.** A pack's page and Search rules offer each risk their rules have in the Risk filter, with how many
+- **Dashboard.** A pack's page, a language's page and Search rules offer each risk their rules have in the Risk filter, with how many
   rules have it; several can be ticked at once. Each row shows the rule's risk as a label; what the risk means and
   the rule's severity, layer and hazard show on hover. A rule's details show the same label first under Source. Add rule packs shows which risks a pack's rules have. The
   search box finds a rule by its risk

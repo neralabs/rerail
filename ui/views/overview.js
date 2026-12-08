@@ -76,14 +76,15 @@ const welcomeOf = () => welcomeSources([...data.attachedPacks.keys()].map(id => 
 
 /**
  * The welcome's lines under its title, which say where things are: that the added rule packs are in the menu under
- * Rule packs, that the repo's own rules are in Custom rules and its custom packs listed with them under Custom, and a
+ * Rule packs (by language, when there are several), that the repo's own rules are in Custom rules and its custom packs listed with them under Custom, and a
  * button to a page where rules show on or off (`welcomeButton`; Add rule packs does not show that). No pack is named:
  * the menu lists them, and a list here would not hold fifty.
  */
 function welcomeBody(sources) {
   const { packs, customPacks, repoRules } = sources, one = packs.length === 1, button = welcomeButton(sources);
-  const added = packs.length === 0 ? [] : [h("p", null, `The rule ${one ? "pack you added is" : "packs you added are"} in the menu, under Rule packs. `,
-    `${one ? "It starts" : "Each pack starts"} some of its rules on and the rest off. Open ${one ? "it" : "one"} to see which are on, and to turn more on.`)];
+  // Several packs are listed by language in the menu, so the way in is a language.
+  const added = packs.length === 0 ? [] : [h("p", null, one ? "The rule pack you added is in the menu, under Rule packs. " : "The rule packs you added are in the menu under Rule packs, by language. ",
+    `${one ? "It starts" : "Each pack starts"} some of its rules on and the rest off. Open ${one ? "it to see which are on" : "a language to see which rules are on"}, and to turn more on.`)];
   const customPackWords = customPacks.length === 1 ? "custom pack is" : `${fmt(customPacks.length)} custom packs are`;
   const custom = customPacks.length > 0
     ? [h("p", null, repoRules

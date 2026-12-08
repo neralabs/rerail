@@ -1,19 +1,22 @@
 /**
- * The controls over a rule list (a pack's page, Custom rules and Search rules): the search box, with an X while it
- * holds a word; then the filters as menus of tick boxes (Language or framework and Source on Search only, Risk, Tag,
+ * The controls over a rule list (a pack's page, a language's page, Custom rules and Search rules): the search box,
+ * with an X while it holds a word; then the filters as menus of tick boxes (Language or framework, which on a
+ * language's page is Rule pack, and Source, both only where the page lists rules from several places; Risk, Tag,
  * State), with Sort and a slot at the right end of their row (the page's whole-pack switch, on the On/off column);
  * then one line that says what is applied: how many rules are shown, the typed word and each tick as a pill that
- * removes it, and Clear all. They set `ui.query`, `ui.sort` and the page's `criteria` (models/rule-search.js), which
+ * removes it, and Clear all. The line reads as a sentence: the ticks of one filter are joined by "or", in one outline
+ * when there are two or more, and the filters by "and". On Search with nothing asked it says every rule is shown and
+ * offers the recent searches. They set `ui.query`, `ui.sort` and the page's `criteria` (models/rule-search.js), which
  * `shownRules` (pack-model.js) reads. A view that shows them spreads `ruleControlActions` into its actions and passes
  * its input and change events to `ruleControlInput`/`ruleControlChange`.
  */
 import { h, icon, setAttr, setClass, setContent, setText, searchIcon } from "../dom.js";
 import { fmt, plural } from "../format.js";
 import { RISK_LABELS } from "../derive.js";
-import { ui, rulesArray } from "../state.js";
+import { ui, dimensionsOf, packById, rulesArray } from "../state.js";
 import { go, invalidate } from "../shell.js";
 import { PAGE_SORTS } from "../pack-model.js";
-import { applied, carryToSearch, choices, clearCriteria, clearDraft, criteria, draft, matches, onSearch, rememberSearch, showDraft, sourcesHere, starting, tick } from "../models/rule-search.js";
+import { acrossPacks, appliedSets, carryToSearch, choices, clearCriteria, comeFrom, criteria, languageHere, matches, offeredChoices, onSearch, openGroup, packLanguage, recentSearches, rememberSearch, sourcesHere, tick } from "../models/rule-search.js";
 
 const RISKS = new Set(RISK_LABELS.map(([risk]) => risk));
 /** A risk's label for a chip or a choice, its glyph first; a risk with no glyph shows the word alone. */
@@ -26,8 +29,8 @@ function build() {
   const wordX = h("button.wordx", { "data-act": "fwordclear", "aria-label": "Clear the search", title: "Clear the search", hidden: true }, icon("close", 12));
   const box = h("div.search", null, searchIcon(14), search, wordX);
   const menu = (key, label) => {
-    const n = h("span.n"), pop = h("div.fpop");
-    return { key, n, pop, d: h("details.fmenu", null, h("summary", null, h("span", null, label), n), pop) };
+    const n = h("span.n"), pop = h("div.fpop"), name = h("span", null, label);
+    return { key, n, pop, name, d: h("details.fmenu", null, h("summary", null, name, n), pop) };
   };
   const menus = [menu("pack", "Language or framework"), menu("risk", "Risk"), menu("tag", "Tag"), menu("source", "Source"), menu("state", "State")];
   const filters = h("span.fmenus", null, menus.map(m => m.d));
@@ -39,57 +42,96 @@ function build() {
     h("div.crow", null, box),
     h("div.crow", null, filters, h("span.grow"), sortCtl, slot),
     appliedLine);
-  // One menu open at a time; a click outside, or Esc, closes it.
+  // One menu open at a time; a click outside, or Esc, closes it. Esc closes the open menu and nothing else (a rule's
+  // details stay open), and the keyboard goes back to the menu's name.
   document.addEventListener("click", e => { for (const m of menus) if (m.d.open && !m.d.contains(e.target)) m.d.open = false; });
-  document.addEventListener("keydown", e => { if (e.key === "Escape") for (const m of menus) m.d.open = false; });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    const open = menus.filter(m => m.d.open);
+    if (open.length === 0) return;
+    for (const m of open) m.d.open = false;
+    open[0].d.querySelector("summary")?.focus();
+    e.stopImmediatePropagation();
+    e.preventDefault();
+  }, true);
   built = { root, search, wordX, box, menus, filters, sort, sortCtl, slot, appliedLine };
 }
 
 /**
- * A filter's choices as tick boxes: `groups` of `[value, label, count]` under each group's label; a tick's `attr`
- * names `<key>:<value>`. A choice that would leave nothing is quieter, and can still be ticked.
+ * A filter's choices as tick boxes: `groups` of `[value, label, count, under?]` under each group's label; a tick
+ * names `<key>:<value>`. Only the choices that would leave a rule are offered, and the ticked ones (`offeredChoices`);
+ * when none is left the menu says so. A pack under its language is set in (`under`). `foot` is a line at the menu's
+ * end. A tick draws the list again: the keyboard stays on the box that was ticked.
  */
-export function paintChoices(list, key, groups, picked, attr = "data-f") {
-  setContent(list, JSON.stringify([groups, [...picked]]), () => groups.filter(([, options]) => options.length > 0).flatMap(([heading, options]) => [
-    heading ? h("div.fpoph", null, heading) : null,
-    ...options.map(([value, label, n]) => h(`label.fopt${n === 0 ? ".zero" : ""}`, null,
-      h("input", { type: "checkbox", [attr]: `${key}:${value}`, ...(picked.has(value) ? { checked: "" } : {}) }),
-      h("span.t", null, ...(key === "risk" ? riskMark(value, label) : [label])), h("span.c", null, fmt(n)))),
+function paintChoices(list, key, groups, picked, foot = null) {
+  const held = list.contains(document.activeElement) ? document.activeElement.getAttribute("data-f") : null;
+  const live = offeredChoices(groups, picked);
+  setContent(list, JSON.stringify([live, [...picked], foot]), () => (live.length === 0 ? [h("p.fnone", null, "Nothing more to pick with the filters you have.")] : [
+    ...live.flatMap(([heading, options]) => [
+      heading ? h("div.fpoph", null, heading) : null,
+      ...options.map(([value, label, n, under]) => h(`label.fopt${n === 0 ? ".zero" : ""}${under ? ".sub" : ""}`, null,
+        h("input", { type: "checkbox", "data-f": `${key}:${value}`, ...(picked.has(value) ? { checked: "" } : {}) }),
+        h("span.t", null, ...(key === "risk" ? riskMark(value, label) : [label])), h("span.c", null, fmt(n)))),
+    ]),
+    foot ? h("p.fnone.ffoot", null, foot) : null,
   ]));
-  for (const input of list.querySelectorAll("input")) input.checked = picked.has(input.getAttribute(attr).slice(key.length + 1));
+  for (const input of list.querySelectorAll("input")) input.checked = picked.has(input.getAttribute("data-f").slice(key.length + 1));
+  if (held && document.activeElement?.getAttribute?.("data-f") !== held) list.querySelector(`[data-f="${CSS.escape(held)}"]`)?.focus();
+}
+
+/** How many of the repository's rules have a risk, as a line: it is why the Risk filter finds few on Search. */
+function riskReach() {
+  const all = rulesArray(), withRisk = all.filter(stored => dimensionsOf(stored) !== undefined).length;
+  return `${fmt(withRisk)} of ${fmt(all.length)} rules have a risk so far.`;
 }
 
 /** The menus over `all`, the page's rules: each choice with its count, each menu with how many of its choices are ticked. */
 function syncFilters(all) {
-  const find = onSearch(), groups = choices(find ? rulesArray() : all), sources = sourcesHere();
+  const across = acrossPacks(), groups = choices(all), sources = sourcesHere();
   for (const m of built.menus) {
     const picked = m.key === "source" ? sources : criteria[m.key];
+    // On a language's page the first filter narrows by that language's packs, so it is named for what it lists.
+    if (m.key === "pack") setText(m.name, languageHere() === null ? "Language or framework" : "Rule pack");
     setText(m.n, picked.size === 0 ? "" : fmt(picked.size));
     setClass(m.d, "on", picked.size > 0);
-    paintChoices(m.pop, m.key, groups[m.key], picked);
-    // Language or framework and Source are Search's: any other page is one pack, from one source. A filter with
-    // nothing to choose from (no rule here has a risk, or a tag) does not show.
-    setAttr(m.d, "hidden", ((m.key === "pack" || m.key === "source") && !find) || groups[m.key].every(([, options]) => options.length === 0));
+    paintChoices(m.pop, m.key, groups[m.key], picked, m.key === "risk" && onSearch() ? riskReach() : null);
+    // Language or framework and Source are for a page that lists rules from several places: any other page is one
+    // pack, from one source. A filter with nothing to choose from (no rule here has a risk, or a tag) does not show.
+    setAttr(m.d, "hidden", ((m.key === "pack" || m.key === "source") && !across) || groups[m.key].every(([, options]) => options.length === 0));
   }
-  // Search's start has the choices on the page itself; the menus and the Sort wait for results.
-  const start = starting();
-  setAttr(built.filters, "hidden", start);
-  setAttr(built.sortCtl, "hidden", start);
 }
 
-/** The line of what is applied: how many rules it leaves, the typed word and each tick as a pill, then Clear all. */
+/** A pill of the applied line: the typed word or one tick, which a click removes. */
+const pill = ([what, label, risk]) => (what === "word"
+  ? h("button.fpicked", { "data-act": "fwordclear", title: `Remove the word ${ui.query}` }, label, icon("close", 10))
+  : h("button.fpicked", { "data-act": "ftick", "data-i": what, title: `Remove ${label}` }, ...(risk ? riskMark(risk, label) : [label]), icon("close", 10)));
+
+/**
+ * The line of what is applied: how many rules it leaves, then the typed word and each tick as a pill, then Clear all.
+ * Two or more ticks of one filter sit in one outline, so "Python and Data safety or Correctness" cannot be read as
+ * "(Python and Data safety) or Correctness". Search with nothing asked says it shows every rule, and offers the words
+ * searched last.
+ */
 function syncApplied(all) {
-  const chosen = applied();
-  const base = onSearch() ? rulesArray() : all, left = chosen.length === 0 ? 0 : base.filter(matches).length;
-  const result = left === 0 ? "No rule matches" : `Showing ${fmt(left)} of ${fmt(base.length)} ${plural(base.length, "rule")}`;
-  setAttr(built.appliedLine, "hidden", chosen.length === 0);
-  setContent(built.appliedLine, JSON.stringify([chosen, result]), () => [
+  const sets = appliedSets(), n = sets.reduce((sum, set) => sum + set.items.length, 0);
+  const idle = n === 0 && onSearch(), recent = idle ? recentSearches() : [];
+  const left = n === 0 ? 0 : all.filter(matches).length;
+  const result = idle ? `Showing all ${fmt(all.length)} ${plural(all.length, "rule")}`
+    : left === 0 ? "No rule matches" : `Showing ${fmt(left)} of ${fmt(all.length)} ${plural(all.length, "rule")}`;
+  setAttr(built.appliedLine, "hidden", n === 0 && !idle);
+  setContent(built.appliedLine, JSON.stringify([sets, result, recent]), () => (idle ? [
     h("span.fresult", { role: "status" }, result),
-    ...chosen.map(([what, label, risk]) => (what === "word"
-      ? h("button.fpicked", { "data-act": "fwordclear", title: `Remove the word ${ui.query}` }, label, icon("close", 10))
-      : h("button.fpicked", { "data-act": "ftick", "data-i": what, title: `Remove ${label}` }, ...(risk ? riskMark(risk, label) : [label]), icon("close", 10)))),
-    h("button.btn.sm.ghost.link.fclear", { "data-act": "fclear", title: chosen.length === 1 ? "Remove it" : "Remove all of these" }, "Clear all"),
-  ]);
+    ...(recent.length === 0 ? [] : [h("span.frecent", null, "Recent searches:"),
+      ...recent.map(word => h("button.badge.chiplink", { "data-act": "sword", "data-i": word, title: `Search “${word}” again` }, word))]),
+  ] : [
+    h("span.fresult", { role: "status" }, result),
+    ...sets.flatMap((set, i) => [
+      i === 0 ? null : h("span.fjoin", null, "and"),
+      set.items.length === 1 ? pill(set.items[0])
+        : h("span.fset", { title: "Any one of these" }, ...set.items.flatMap((one, j) => [j === 0 ? null : h("span.fjoin", null, "or"), pill(one)])),
+    ]),
+    h("button.btn.sm.ghost.link.fclear", { "data-act": "fclear", title: n === 1 ? "Remove it" : "Remove all of these" }, "Clear all"),
+  ]));
 }
 
 /**
@@ -121,13 +163,17 @@ export const ruleControlActions = {
   fclear: () => { clearCriteria(); if (built !== null) built.search.value = ""; invalidate(); },
   /** Under a narrowed page: the same word and ticks, over every pack. */
   searchall: () => { carryToSearch(); go({ view: "search" }); },
-  /** A language pack's "See them": Search, on every rule that affects that pack's language. */
-  seealso: packId => { carryToSearch(packId); go({ view: "search" }); },
-  /** A recent search on Search's start: search that word again. */
+  /** A language pack's "See them": its language's page, which lists the pack the person came from last. */
+  seealso: packId => {
+    const pack = packById(packId), language = pack === undefined ? null : packLanguage(pack);
+    if (language === null) return;
+    comeFrom(packId);
+    go({ view: "language", language });
+  },
+  /** A recent search, on Search with nothing asked: search that word again. */
   sword: word => { ui.query = String(word).toLowerCase(); rememberSearch(ui.query); invalidate(); },
-  /** Search's start: "Show rules", and its Clear. */
-  sshow: () => { showDraft(); invalidate(); },
-  sdraftclear: () => { clearDraft(); invalidate(); },
+  /** "Show all 538 rules in Python": list every rule of that place, or of that section of a pack, on this page. */
+  fopen: key => { openGroup(key); invalidate(); },
 };
 
 /** Input events on the page: the search box. Returns whether it was one of the controls'. */
@@ -139,13 +185,12 @@ export function ruleControlInput(el) {
 }
 
 /**
- * Change events on the page: a tick in a filter's menu or on Search's start, the sort, and the search box on Enter or
- * when the keyboard leaves it, when a word searched on Search joins the recent searches (a word typed on a pack's
- * page is that page's own). Returns whether it was one of the controls'.
+ * Change events on the page: a tick in a filter's menu, the sort, and the search box on Enter or when the keyboard
+ * leaves it, when a word searched on Search joins the recent searches (a word typed on a pack's page is that page's
+ * own). Returns whether it was one of the controls'.
  */
 export function ruleControlChange(el) {
-  if (el.dataset?.fdraft) tick(el.dataset.fdraft, el.checked, draft);
-  else if (el.dataset?.f) tick(el.dataset.f, el.checked);
+  if (el.dataset?.f) tick(el.dataset.f, el.checked);
   else if (el.id === "sort") ui.sort = el.value;
   else if (el.id === "q") { if (onSearch()) rememberSearch(ui.query); return true; }
   else return false;
