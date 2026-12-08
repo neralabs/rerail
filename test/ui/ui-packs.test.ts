@@ -237,7 +237,7 @@ describe("a pack page's rules", () => {
       entry("next:a", "", { source: { kind: "pack", id: "next" } }),
       entry("mine:x", "", { source: { kind: "library_rule", id: "mine:x" } }),
     ]);
-    data.activity = { "ts:a": { measured: true, distinctViolations: 2, lastSeenAt: 10 }, "ts:c": { measured: true, distinctViolations: 5, lastSeenAt: 5 } };
+    data.activity = { "ts:a": { measured: true, violations: 2, lastSeenAt: 10 }, "ts:c": { measured: true, violations: 5, lastSeenAt: 5 } };
   });
 
   it("lists the pack's rules only, Custom rules' own, and nothing for a pack not added", () => {
