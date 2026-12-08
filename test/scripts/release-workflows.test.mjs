@@ -185,7 +185,11 @@ describe("release.yml", () => {
     // caller asked.
     const steps = Object.values(pkg.jobs).flatMap((job) => job.steps ?? []).filter((step) => step.uses === "./.github/actions/engine-artifact");
     expect(steps.map((step) => step.with.mode).sort()).toEqual(["find", "upload"]);
-    for (const step of steps) expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines(\s|$)/u);
+    // Exactly the input, or the input and more: `||` would run the step for a caller that did not ask.
+    for (const step of steps) {
+      expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines(\s*&&\s|$)/u);
+      expect(String(step.if ?? ""), step.name ?? step.id).not.toContain("||");
+    }
     const calls = Object.entries(jobs).filter(([, job]) => job.uses === "./.github/workflows/package.yml");
     expect(calls.length).toBeGreaterThan(0);
     // Only an absent input or a literal false: an expression could turn true on some run.

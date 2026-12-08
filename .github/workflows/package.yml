@@ -15,11 +15,15 @@ name: Package
 # With `reuse-engines` (env-matrix.yml), every target first looks for an engine an earlier run on main (or on the
 # dispatching branch) built from the same inputs (.github/actions/engine-artifact): this workflow's, called so, for all
 # six targets, or ci.yml's build jobs' for the Apple Silicon, Linux x64 and Windows x64 ones. Each ran the same command
-# (scripts/build/release-engine.mjs <target>) on the same runner image, with the same pinned toolchain, cargo
-# configuration, napi CLI and cross toolchain, all of which the inputs' hash covers. Only how compiles are reused
-# differs (sccache here, main's restored cargo target in ci.yml), and neither changes what rustc writes. On a hit the
+# (scripts/build/release-engine.mjs <target>) on the same runner image. The inputs' hash covers the sources, the
+# lockfiles, the pinned toolchain, the cargo configuration, the release script and the napi CLI and cross toolchain;
+# it does not cover what either workflow sets around the build. Today that differs in how compiles are reused (sccache
+# here, main's restored cargo target in ci.yml) and, on Windows, in this workflow's `LINK=-Brepro`, which leaves the
+# link's time out of the files and nothing else. A change to a workflow's build settings must change the inputs too
+# (scripts/check/ci/engine-inputs.mjs), or the other workflow keeps reusing engines built without it. On a hit the
 # job downloads that engine, builds the tray program and runs every check and smoke below on it; on a miss it builds as
-# without the input and uploads the engine under the same name, so each engine is built once per set of inputs.
+# without the input and, once every check passed, uploads the engine under the same name, so each engine is built once
+# per set of inputs.
 # release.yml passes nothing, so builds every engine fresh and uploads none: what it publishes comes from its own run,
 # never from an artifact another workflow uploaded.
 
@@ -135,16 +139,6 @@ jobs:
         if: steps.engine.outputs.hit != 'true'
         run: node scripts/build/release-engine.mjs ${{ matrix.target }}
 
-      # On a miss, when the caller asks, the engine just built, under the name the lookup above reads: the files it
-      # downloads (the target's native/*.node, and the loader and types napi writes beside it). Straight after the
-      # build, so a later step's failure keeps it.
-      - name: Upload the engine for later runs
-        if: inputs.reuse-engines && steps.engine.outputs.hit != 'true'
-        uses: ./.github/actions/engine-artifact
-        with:
-          target: ${{ matrix.target }}
-          mode: upload
-
       # The tray icon program, which the engine package carries beside the engine. A Linux one is built for musl, a
       # static binary that runs on every Linux whatever its C library (scripts/build/release-tray.mjs). Its crates are
       # pure Rust, so the runner's own linker links it with the C runtime the musl target ships, and no musl C
@@ -230,6 +224,16 @@ jobs:
       - name: Smoke Windows daemon launch handle isolation
         if: matrix.windows_runtime_smoke
         run: ./node_modules/.bin/vitest run test/runtime/windows-daemon-launch.test.ts
+
+      # On a miss, when the caller asks, the engine just built, under the name the lookup above reads: the files it
+      # downloads (the target's native/*.node, and the loader and types napi writes beside it). After every check and
+      # smoke above passed, so an engine that fails one is never reused: a re-run builds it again.
+      - name: Upload the engine for later runs
+        if: inputs.reuse-engines && steps.engine.outputs.hit != 'true'
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: ${{ matrix.target }}
+          mode: upload
 
       # An artifact keeps no file mode: packing the engine package makes the tray program executable again.
       - name: Upload native engine and tray program
