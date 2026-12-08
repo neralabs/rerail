@@ -1,22 +1,11 @@
-import { mkdir, open, readFile, stat, type FileHandle } from "node:fs/promises";
-import { dirname } from "node:path";
+import { open, readFile, stat, type FileHandle } from "node:fs/promises";
 import { z } from "zod";
 import type { AdapterEvent, AdapterSession, RerailEventLoop } from "../../engine/adapter-contract.js";
 import { createHash } from "node:crypto";
 import { pendingPath, type HookInput, persistPending } from "../../harness/hook-adapter.js";
 import { recordHookFailure } from "../../harness/hook-failures.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
-import { replaceFile } from "../../engine/file-replace.js";
-
-const CursorTranscriptStateSchema = z
-  .object({
-    path: z.string().nullable(),
-    offset: z.number().int().nonnegative(),
-    latestAssistantText: z.string(),
-    nativeTextMode: z.boolean(),
-  })
-  .strict();
-type CursorTranscriptState = z.infer<typeof CursorTranscriptStateSchema>;
+import { CURSOR_TRANSCRIPT_MARK, CursorTranscriptStateSchema, writeRecord, type CursorTranscriptState } from "../../runtime/session-records.js";
 
 const TranscriptPartSchema = z
   .object({
@@ -99,8 +88,7 @@ function hookName(input: HookInput): string {
 }
 
 async function writeState(path: string, state: CursorTranscriptState): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  await replaceFile(path, JSON.stringify(state), { mode: 0o600 });
+  await writeRecord(CURSOR_TRANSCRIPT_MARK, path, state);
 }
 
 function userText(record: TranscriptRecord): string | undefined {
