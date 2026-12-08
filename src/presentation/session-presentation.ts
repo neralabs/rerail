@@ -386,26 +386,43 @@ async function dashboardScope(daemon: VerifiedDaemon): Promise<RulesDashboardSco
 }
 
 /**
- * What is wrong with the Engine or the session's latest audit; nothing when both are fine. The audit is the session's
- * wherever it ran: an edit in another worktree of the repository is audited under that worktree's root (#642). A failed
- * audit says how many failures it had, those its list leaves out included. Coverage gaps of a completed audit are said
- * apart from a failed one: files every rule failed on (blind files), and rules that ran out of work, which the person
- * can simplify, or keep off generated or vendored files.
+ * What is wrong with the Engine or the session's latest audit, and the session's hook events Rerail never got
+ * (`hookFailures`); nothing when all are fine. The audit is the session's wherever it ran: an edit in another worktree of
+ * the repository is audited under that worktree's root (#642). A failed audit says how many failures it had, those its
+ * list leaves out included, or, with one, its file and reason. Coverage gaps of a completed audit are said apart from
+ * a failed one: files every rule failed on (blind files), `.rerail` rules a budget kept from the whole checkout
+ * (decision 0781), and rules that ran out of work, which the person can simplify, or keep off generated or vendored
+ * files.
  */
-function healthItems({ audit }: PresentedSession, nativeOk: boolean): string[] {
-  return [...nativeOk ? [] : ["engine unavailable"], ...audit === null ? [] : auditItems(audit)];
+function healthItems({ audit }: PresentedSession, nativeOk: boolean, hookFailures: number | undefined): string[] {
+  return [...nativeOk ? [] : ["engine unavailable"], ...audit === null ? [] : auditItems(audit), ...hookFailureItems(hookFailures)];
 }
+
+/** The footer's last item where the session's coding agent could not hand Rerail some hook events: how many. */
+function hookFailureItems(hookFailures: number | undefined): string[] {
+  return hookFailures === undefined || hookFailures === 0 ? [] : [`${hookFailures} hook ${hookFailures === 1 ? "event" : "events"} not recorded`];
+}
+
+/** The most of a failure's reason the footer shows: the start of its first line. */
+const FAILURE_REASON_CHARS = 120;
 
 /** What is wrong with an audit (`healthItems`). */
 function auditItems(run: NonNullable<PresentedSession["audit"]>): string[] {
   const items: string[] = [];
   const counted = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  const only = run.onlyFailure ?? null;
   // A completed audit may still list files it read only in part; only a failed one is trouble.
-  if (run.status === "failed") {
+  if (run.status === "failed" && only !== null) {
+    const line = only.message.split("\n", 1)[0]!.trim();
+    const reason = line.length > FAILURE_REASON_CHARS ? `${line.slice(0, FAILURE_REASON_CHARS - 1)}…` : line;
+    items.push(`audit failed: ${only.path === null ? "" : `${only.path}: `}${reason}`);
+  } else if (run.status === "failed") {
     items.push(run.failureCount > 0 ? `audit failed (${counted(run.failureCount, "failure", "failures")})` : "audit failed");
   } else {
+    const outOfBudget = run.outOfBudgetRuleCount ?? 0;
     if (run.blindFileCount > 0) items.push(`${counted(run.blindFileCount, "file", "files")} not checked`);
-    if (run.outOfWorkRuleCount > 0) items.push(`${counted(run.outOfWorkRuleCount, "rule", "rules")} ran out of work`);
+    if (outOfBudget > 0) items.push(`${counted(outOfBudget, "rule", "rules")} over budget in this checkout`);
+    if (run.outOfWorkRuleCount > outOfBudget) items.push(`${counted(run.outOfWorkRuleCount - outOfBudget, "rule", "rules")} ran out of work`);
     if (run.fileWorkStoppedRuleCount > 0) {
       items.push(`${counted(run.fileWorkStoppedRuleCount, "rule", "rules")} stopped by file work`);
     }
@@ -662,7 +679,7 @@ async function answeredSessionPresentation(
   if (session.sessionId !== sessionId || session.host !== host || !withinCheckout(root, daemon.workspace)) {
     return unavailable("unavailable", "session unavailable", response.presence, "started");
   }
-  const health = healthItems(answered, native);
+  const health = healthItems(answered, native, response.context?.hookFailures);
   return onPresentation(daemon.origin, answered, response.scope ?? null, response.presence, health);
 }
 
@@ -677,7 +694,10 @@ async function answeredPresentation(answer: LiveResponse, request: PresentationR
   if (response.repositoryState === "not-set-up") return notSetUpPresentation(daemon.origin, response.scope ?? null, presence, response.accepted);
   const context = response.context!;
   // The session-start hook records the session; until it has, Rerail is still starting, not failing (#302).
-  if (context.session === null) return unavailable("starting", STARTING, presence, "started");
+  if (context.session === null) {
+    const items = [STARTING, ...hookFailureItems(context.hookFailures)].map(text => ({ text, url: null }));
+    return presentation({ status: "starting", items, presence, repositoryState: "started" });
+  }
   return await answeredSessionPresentation(context.session, context.daemon.native.ok, answer, request);
 }
 

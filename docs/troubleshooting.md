@@ -485,6 +485,20 @@ holds` comes from the read of a clone id kept in Git's config (`rerail.repositor
 new id is made in its place. The daemon writes each line to `daemon.log` once for each folder and reason. When it keeps
 coming, run `git -C <folder> rev-parse --show-toplevel` in a terminal: Git's own error says what to mend.
 
+When `stderr:` shows a Git that is not yours, such as a stand-in a tool puts first on its coding agents' `PATH`
+(`runner: refused: …`), the daemon was started with that `PATH`. The one daemon runs Git for every session, so it runs
+with the `PATH` of the last daemon start or stop you made yourself: `rerail daemon start` or `rerail daemon stop`, or
+`rerail setup` or `rerail update` where they start the daemon, run in a terminal of yours, not by a coding agent
+(Rerail tells by the variable each agent sets for its commands, such as `CLAUDECODE`). That start or stop records the
+`PATH` entries Rerail may run a program from in `~/.rerail/daemon-path.json`, readable by you alone and holding nothing
+else, and a daemon a session's hook starts gets that `PATH` in place of the session's. Such a daemon also gets none of
+the session's Git variables (`GIT_DIR`, `GIT_CONFIG_*`, `GIT_EXEC_PATH` and every other `GIT_*`): every session's Git
+call inherits the daemon's environment. Until such a start or stop has run once, a daemon a session starts gets that
+session's `PATH`. Run `rerail daemon stop` in a terminal of yours: the next hook starts the daemon again, which then
+runs the Git your terminal finds, and so does every daemon a session starts later (or run `rerail daemon start` there
+too, to start it now). Do the same after you move Git. A Git the daemon kept that is deleted or loses its execute bit
+is looked for again at the next ask.
+
 ### Node was upgraded or removed after set-up
 
 If the Node that ran set-up is gone and the next `node` on `PATH` is older than 24, `rerail` stops with
@@ -509,6 +523,18 @@ Run that with Node 24 or newer first on `PATH`; it records that Node as `rerail 
 24 or newer back at the recorded path works too. On Windows the line puts the path in double quotes, which `cmd.exe`
 and PowerShell both take; a path holding `%`, `!`, `$`, a backtick or a typographic double quote gets PowerShell's
 single quotes instead, and the line says to run it in PowerShell.
+
+A daemon that was running when its Node went (Homebrew's cleanup after `brew upgrade` deletes the version it ran
+from) keeps running, and starts each `.rerail` check's process on a Node left in its place: the Homebrew link it was
+started from (`/opt/homebrew/opt/node@24/bin/node`), else the Node the launcher records, else the first `node` on
+`PATH`, whichever is there and is Node 24 or newer. With none of them, each check fails with a line such as this,
+and `daemon.log` says it once:
+
+```text
+The .rerail run failed: the .rerail child process did not start: the Node this Rerail process runs on, /opt/homebrew/Cellar/node@24/24.21.0_1/bin/node, is gone, as an upgrade of Node removes the version it replaced, and no other node was found in its place. Put Node 24 or newer first on PATH, run rerail install --refresh, then rerail daemon stop: the daemon starts again on that Node with a coding agent's next event, or with rerail daemon start
+```
+
+Do what it says; the line names any Node it passed over for being older than 24.
 
 <details>
 <summary>How Node is found, and no `node` at all</summary>
@@ -715,7 +741,9 @@ accepts it. The repository's rules then run there, and the agent's tools reach i
 A coding agent ran Rerail's hooks, and Rerail could not record their events (or the `rerail events` stream's, under
 its own names for them, such as `user-prompt`). The line names the last event that
 failed, the coding agent and its version, the Rerail version and the reason, such as `no Rerail daemon answered`
-(the daemon was down; the next hook starts it), `the Rerail daemon (pid …) is running but did not answer within 12 s`
+(the `rerail events` stream found the daemon down; its next event starts it), `no Rerail daemon was running, and …`
+(a hook found the daemon down and could not leave its event for the daemon it starts, for a reason as below),
+`the Rerail daemon (pid …) is running but did not answer within 12 s`
 (it was busy, for example opening a large checkout, and the hook could not leave the event for it: the daemon is of an
 older version, or could not watch `untaken-events`; events are recorded again once it answers), `the Rerail daemon
 (pid …) is running but not reading, and 256 events already wait for it, the most Rerail keeps` or `… would pass the
@@ -742,6 +770,11 @@ was: `since <time>, as far back as the log goes`; when another program keeps `ho
 it counts from when `hook-failures.jsonl` began. When every failure it still holds came after the last recorded
 event, hooks may have failed before the time it leads with, and the line says `as far back as the log goes` too.
 
+A session's footer, Claude Code's status line among them, says the same for its own session while a daemon runs: it
+ends with `N hook events not recorded` once its hooks failed after the session's newest recorded event (or ever, for a
+session none of whose events was recorded), and drops it once an event of the session is recorded again. A failure
+Rerail 0.2.4 or earlier logged names no session and counts in no footer.
+
 Where Rerail reads a Cursor session's prompts and replies from Cursor's transcript, it keeps how far it has read in a
 file of its own beside the session's held steers. When a hand edit or a system crash just after Rerail wrote that file
 leaves it unreadable, the reason is `Damaged file <path> (how far Rerail has read this Cursor session's transcript) is
@@ -754,7 +787,8 @@ it puts it in place, so a crash leaves the old file or the new one, whole.
 A daemon that runs but does not answer costs only the hooks that start in its first 12 s their wait: each leaves its
 event in `untaken-events` in the Rerail home and answers, and while such an event waits there each later hook leaves
 its own behind it at once without asking the daemon. A session's start still waits, unless the daemon is upgrading the
-database. As soon as the daemon reads again
+database. A hook that finds no daemon running, as the first after `rerail daemon stop`, leaves its event there too and
+starts the daemon in the background, which checks it as it starts. As soon as the daemon reads again
 it checks those events as it checks any event, in the order their hooks met them and before any later event; what a
 check finds reaches the agent with the session's next answer, not with the hook that left the event. Rerail never saw
 such a tool call's files before it ran, so it tells the call its own lines only where the file before the call is
@@ -991,6 +1025,49 @@ session history still run; code rules and audits do not.
 - `The machine-wide Rerail content store … belongs to the main Rerail daemon`: `RERAIL_CONTENT_STORE_PATH` names a file
   in the machine-wide store directory, which only the managed installation's daemon opens. Point it elsewhere, or unset
   it, then restart the daemon.
+
+### A rule shows as being read, or `daemon.log` says `rule pack still being read`
+
+The daemon reads `.rerail` rule files in a child process, so it never waits on one while it answers your sessions. A
+file it has no reading of yet (after an update to another engine build, or a worktree's new `.rerail/rules` file) is
+left out for the second or two that read takes: `GET /api/library-rules` lists the rule with code `being-read`,
+`GET /api/repository/rules` lists it as `being-read`, and the start's `daemon.log` line says
+`rule pack still being read: <pack>; it loads once that read is done`. Nothing is wrong with the rule, and no check
+fails for it; it runs from the next event after the read. `rerail rules add` keeps its reading for the daemon, so a
+rule you add runs at once.
+
+Rerail 0.2.4 instead failed the checks of that second with `policy rule … is skipped: Rerail is still reading this rule
+file`, and its `daemon.log` said such a pack was `left out`. Update Rerail (`rerail update`).
+
+### The status line says `N rules over budget in this checkout`, or a `.rerail` check says `Not checked: …`
+
+A checkout's `.rerail` rules (a pack's, or the repository's own) run in a process the daemon keeps per repository,
+which the main checkout and every worktree of it share. A checkout's first run reads the whole checkout, evaluating
+only what the process has not read in the repository's other checkouts. Where that run, or a later check, passes its
+deadline (10 minutes for a first run, 5 for a check) or its memory (half the machine's), those rules do not run in that
+checkout again until they change or the daemon starts again: each check of them is recorded as not checked, a coverage
+gap that fails no audit, and the status line counts them. The stop ends the process for the repository's other
+checkouts too, which start another at their next check. A first run that passed a budget stops the same rules' first
+run in every other worktree of the repository too, and `daemon.log` says so once, with the checkout and the figures.
+The audit's failures say which:
+
+- `Not checked: a run of these .rerail rules over this checkout passed its deadline of … ms` (or `its memory cap of …
+  MiB`): this checkout's run did.
+- `Not checked: the first run of these .rerail rules over <checkout>, another checkout of this repository, passed …`:
+  another worktree's did.
+- `Not checked: the .rerail run waited … s for its turn behind … other .rerail runs and did not start`: the daemon runs
+  one `.rerail` process at a time, and other checkouts' runs held it for the whole wait, which is the run's own
+  deadline.
+
+To check those rules, raise the budget the message names (`RERAIL_RR_DEADLINE_MS` in milliseconds, or
+`RERAIL_RR_MEMORY_MB`) in the daemon's environment and restart the daemon (`rerail daemon stop`, then `rerail daemon
+start`), or turn off the packs your repository does not need in the dashboard, so fewer rules read the whole checkout.
+[The reference](reference.md) gives every budget.
+
+Rerail 0.2.4 instead left such checks `running` for half an hour or more, then failed every rule with `ran past its
+deadline of 600000 ms` (even checks that never ran) or `the .rerail session was ended: the .rerail children of this
+process passed their memory budget together`, and the status line said only `audit failed (N failures)`. Update
+Rerail (`rerail update`).
 
 ### `Another main Rerail instance is running`
 

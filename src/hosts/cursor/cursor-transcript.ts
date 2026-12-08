@@ -4,7 +4,7 @@ import type { AdapterEvent, AdapterSession, RerailEventLoop } from "../../engine
 import { createHash } from "node:crypto";
 import { readHeldFile, type HeldFile, type HeldRead } from "../../harness/pending/held-file.js";
 import { pendingPath, type HookInput, persistPending } from "../../harness/hook-adapter.js";
-import { recordHookFailure } from "../../harness/hook-failures.js";
+import { recordHookFailure } from "../../engine/storage/hook-records/hook-failures.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
 import { CURSOR_TRANSCRIPT_MARK, CursorTranscriptStateSchema, writeRecord, type CursorTranscriptState } from "../../runtime/session-records.js";
 

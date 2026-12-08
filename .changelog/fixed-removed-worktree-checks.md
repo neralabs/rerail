@@ -1,0 +1,1 @@
+A `.rerail` check of a worktree removed while it waited its turn, as Claude Code removes a finished subagent's, no longer fails every rule with "not a readable directory". It starts no process, its audit ends interrupted with one line saying the worktree was removed, and that worktree's engine process is ended.
