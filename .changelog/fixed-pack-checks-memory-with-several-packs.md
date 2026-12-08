@@ -1,1 +1,0 @@
-With several rule packs on a large repository, the process that checks each edit grew with every pack until its memory limit stopped it. It now stays near what one pack needs. Checks after an edit no longer take as long as the first check, and adding a file no longer makes the next check read every TypeScript file again.
