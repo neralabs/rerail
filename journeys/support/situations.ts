@@ -15,7 +15,7 @@
  *   no rule; `old-violations`, committed files that already break a rule the session runs.
  * - `sessions:<count>`: one session, or two open in the same checkout at once.
  * - `install:<history>`: Rerail set up for the journey (`fresh`), set up on an earlier day (`day-two`), or upgraded to
- *   the candidate from the release on `latest` or from 0.1.4.
+ *   the candidate from the release on `latest` or from an older release (the upgrade journey's `OLDER_RELEASE`).
  * - `network:<state>`: npm reachable, unreachable, or answering with errors.
  */
 import { spawnSync } from "node:child_process";
@@ -52,7 +52,7 @@ export function situations(): string[] {
     "install:fresh",
     "install:day-two",
     "install:upgraded-from-latest",
-    "install:upgraded-from-0.1.4",
+    "install:upgraded-from-older-release",
     "network:online",
     "network:offline",
     "network:registry-error",

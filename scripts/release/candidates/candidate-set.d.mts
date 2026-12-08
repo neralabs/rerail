@@ -28,6 +28,11 @@ export function mainPackNames(root?: string, git?: (cwd: string, args: string[])
 export function npmErrorCode(stdout: unknown): string | undefined;
 export function createNpmView(exec: (file: string, args: string[], options: object) => Promise<{ stdout: string }>): NpmView;
 export const npmView: NpmView;
+/** As `createNpmView`, with every stable version npm has of the package and no dist-tags. */
+export function createNpmVersionsView(exec: (file: string, args: string[], options: object) => Promise<{ stdout: string }>): NpmView;
+export const npmVersionsView: NpmView;
 export function resolveCandidateSet(input: { core: string }, view?: NpmView, packNames?: PackNames): Promise<CandidateSet>;
 export function resolveLatestSet(view?: NpmView, packNames?: PackNames): Promise<CandidateSet>;
+/** The set an older core runs: each pack at its newest stable version whose peer range admits `core`. */
+export function resolveSetFittingCore(core: string, view?: NpmView, packNames?: PackNames): Promise<CandidateSet>;
 export function candidateSetHash(set: Pick<CandidateSet, "core" | "packs">): string;

@@ -1,7 +1,8 @@
 // The candidate set of a release: the versions `rerail update --channel next` installs (core at `next`, each published
 // pack at its newest `next` that fits that core), the packs' promotion's set (core at `latest`, each pack likewise),
 // and the set a user has today (everything at `latest`). The release
-// journeys (journeys/) test one such set and record it; the release workflows read it to know what a pass names.
+// journeys (journeys/) test one such set and record it; the release workflows read it to know what a pass names. The
+// journeys also start an upgrade from the set an older core runs (`resolveSetFittingCore`), which no pass names.
 // Plain ESM with JSDoc types so a workflow calls it without tsx; journeys/support/candidate-set.ts types it for the
 // journeys. It needs the repository's packages for semver, and the network only through the default `NpmView` and the
 // default pack list, which reads main from the remote `origin`.
@@ -164,6 +165,33 @@ export function createNpmView(exec) {
 /** @type {NpmView} */
 export const npmView = createNpmView(run);
 
+/**
+ * What npm has of a package, with every stable version it published and no dist-tags: `createNpmView` reads only the
+ * versions the dist-tags name. One `npm view <name>@x --json`: the range `x` is every stable version (npm reads `*` as
+ * `latest` alone, and a range written with `>` or `^` would not survive the shell npm needs on Windows), and npm
+ * prints one manifest for one version and a list for several. The whole manifests are read, not the two fields: asked
+ * for `version peerDependencies`, npm prints bare version strings when no version has a peer range. Undefined when
+ * npm has no such package, or no stable version of it (E404 both); any other failure throws.
+ * @param {(file: string, args: string[], options: object) => Promise<{ stdout: string }>} exec execFile, promisified
+ * @returns {NpmView}
+ */
+export function createNpmVersionsView(exec) {
+  return async (name) => {
+    let stdout;
+    try {
+      ({ stdout } = await exec("npm", ["view", `${name}@x`, "--json"], { shell: process.platform === "win32", maxBuffer: 64 * 1024 * 1024 }));
+    } catch (error) {
+      if (npmErrorCode(error?.stdout) === "E404") return undefined;
+      throw error;
+    }
+    const versions = [JSON.parse(stdout)].flat().map(({ version, peerDependencies }) => [version, peerDependencies === undefined ? {} : { peerDependencies }]);
+    return { "dist-tags": {}, versions: Object.fromEntries(versions) };
+  };
+}
+
+/** @type {NpmView} */
+export const npmVersionsView = createNpmVersionsView(run);
+
 /** Core's packument; core is never left out, so npm not having it fails the resolution. */
 async function corePackument(view) {
   const packument = await view(CORE_PACKAGE);
@@ -245,6 +273,28 @@ export async function resolveLatestSet(view = npmView, packNames = memoizedMainP
   const core = (await corePackument(view))["dist-tags"].latest;
   if (core === undefined) throw new Error(`${CORE_PACKAGE} has no latest dist-tag`);
   return resolvePacks(core, (packument) => packument["dist-tags"].latest, view, packNames);
+}
+
+/**
+ * The set an older core release runs: `core`, and each published pack at its newest stable version whose peer range
+ * admits that core, which is the newest that release can load. Today's `latest` of a pack may need a newer core, so
+ * `resolveCandidateSet` would leave it out; a person still on `core` has an older version of it. A pack none of whose
+ * stable versions admits `core` is left out, with its newest version's range as the reason.
+ * @param {string} core a published core version
+ * @param {NpmView} [view] what npm has of a package, with every stable version (`createNpmVersionsView`)
+ * @param {PackNames} [packNames]
+ * @returns {Promise<CandidateSet>}
+ */
+export async function resolveSetFittingCore(core, view = npmVersionsView, packNames = memoizedMainPackNames) {
+  return resolvePacks(
+    core,
+    (packument) => {
+      const newestFirst = semver.rsort(Object.keys(packument.versions));
+      return newestFirst.find((version) => rangeProblem(packument, version, core) === undefined) ?? newestFirst[0];
+    },
+    view,
+    packNames,
+  );
 }
 
 /** The set's identity: sha256 (hex) of its core version and packs, keys sorted, so key order and `leftOut` do not change it. */

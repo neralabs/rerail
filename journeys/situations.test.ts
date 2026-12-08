@@ -10,7 +10,7 @@ describe("the situations a session can be in", () => {
       "write:claude-code:edit-tool", "write:claude-code:shell", "write:cursor:edit-tool", "write:cursor:shell", "write:codex:edit-tool", "write:codex:shell", "write:git-command",
       "before:new", "before:clean", "before:old-violations",
       "sessions:one", "sessions:two",
-      "install:fresh", "install:day-two", "install:upgraded-from-latest", "install:upgraded-from-0.1.4",
+      "install:fresh", "install:day-two", "install:upgraded-from-latest", "install:upgraded-from-older-release",
       "network:online", "network:offline", "network:registry-error",
     ]));
   });

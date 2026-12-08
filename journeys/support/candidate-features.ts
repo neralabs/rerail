@@ -35,13 +35,11 @@ export async function candidateCoreVersion(sandbox: Pick<Sandbox, "rerail">): Pr
  */
 export const FIRST_CORE_WITH_ENGINE_PACKAGES = "0.2.1";
 
-/** The first core release whose rule draft takes a `title` (PR #879, 1ec0f0b01e, first tagged in v0.2.0); an older one rejects the key. */
-export const FIRST_CORE_WITH_RULE_TITLE = "0.2.0";
-
 // TODO(PR 1174): set to the first core release that contains 6b2fc78906 (PR #1174, #1157) once one is tagged.
 /**
- * The first core release whose upgrade of a database from 0.1.4 or earlier survives one damaged scan request or audit:
- * it leaves the damaged row out and names it, where an older release stops every open of the database.
+ * The first core release whose upgrade of an older release's database survives one damaged scan request or audit: it
+ * leaves the damaged row out and names it, where an older release stops every open of the database. The fix was made
+ * for a database of 0.1.4 or earlier; the upgrade journey checks it from its own older release.
  */
 export const FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS = "0.2.3";
 

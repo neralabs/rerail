@@ -217,6 +217,20 @@ describe("release.yml", () => {
     expect(guard).toBeGreaterThan(-1);
     expect(guard).toBeLessThan(runs(steps, "npm dist-tag add"));
   });
+
+  it("builds every engine fresh: package.yml reuses ci.yml's engines only when its caller asks, and release.yml never does", () => {
+    const pkg = workflow("package.yml");
+    const input = pkg.on.workflow_call.inputs["reuse-engines"];
+    expect(input).toMatchObject({ type: "boolean", default: false });
+    // The steps that download an engine are what reuse it: each one runs only when the caller asked.
+    const lookups = Object.values(pkg.jobs).flatMap((job) => job.steps ?? []).filter((step) => step.uses === "./.github/actions/engine-artifact");
+    expect(lookups.length).toBeGreaterThan(0);
+    for (const step of lookups) expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines && /u);
+    const calls = Object.entries(jobs).filter(([, job]) => job.uses === "./.github/workflows/package.yml");
+    expect(calls.length).toBeGreaterThan(0);
+    // Only an absent input or a literal false: an expression could turn true on some run.
+    for (const [name, job] of calls) expect([undefined, false], name).toContain(job.with?.["reuse-engines"]);
+  });
 });
 
 describe("release-packs.yml", () => {
@@ -315,7 +329,8 @@ describe("release-packs.yml", () => {
 
 describe("journeys.yml", () => {
   const { jobs, on } = workflow("journeys.yml");
-  const testJobs = ["scripted", "agent", "agent-windows"];
+  const testJobs = ["scripted", "agent", "agent-windows", "agent-macos"];
+  const claudeJobs = { "agent-windows": "windows-2025", "agent-macos": "macos-15" };
 
   it("is called by the release workflows and run by hand, on a core version or next, and by the nightly run on a build", () => {
     for (const trigger of [on.workflow_call, on.workflow_dispatch]) expect(trigger.inputs.core.default).toBe("next");
@@ -325,14 +340,16 @@ describe("journeys.yml", () => {
     expect(on.workflow_call.inputs.build).toMatchObject({ required: false, default: false, type: "boolean" });
   });
 
-  it("runs the scripted tier on Linux, macOS and Windows, the agent tier on Linux, and Claude Code's real session on Windows", () => {
+  it("runs the scripted tier on Linux, macOS and Windows, the agent tier on Linux, and Claude Code's real session on macOS and Windows", () => {
     expect(jobs.scripted.strategy["fail-fast"]).toBe(false);
     expect(jobs.scripted.strategy.matrix.include.map((job) => job.runner)).toEqual(["ubuntu-24.04", "macos-15", "windows-2025"]);
     expect(jobs.agent["runs-on"]).toBe("ubuntu-24.04");
-    expect(jobs["agent-windows"]["runs-on"]).toBe("windows-2025");
     const agentRun = jobs.agent.steps[runs(jobs.agent.steps, "npm run journeys")].run;
     expect(agentRun).toContain("--agent journeys/agent ");
-    expect(jobs["agent-windows"].steps[runs(jobs["agent-windows"].steps, "npm run journeys")].run).toContain("--agent journeys/agent/real-agents.journey.ts");
+    for (const [job, runner] of Object.entries(claudeJobs)) {
+      expect(jobs[job]["runs-on"], job).toBe(runner);
+      expect(jobs[job].steps[runs(jobs[job].steps, "npm run journeys")].run, job).toContain("--agent journeys/agent/real-agents.journey.ts");
+    }
     // A1 reads the Claude Code plugin from the candidate's tag.
     expect(jobs.agent.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@")).with["fetch-depth"]).toBe(0);
     // Every job tests the core version the plan resolved, from the commit it resolved, and fails when vitest wrote no
@@ -356,7 +373,7 @@ describe("journeys.yml", () => {
   });
 
   it("uploads an agent job's transcripts only once the provider keys are blanked in them", () => {
-    for (const job of ["agent", "agent-windows"]) {
+    for (const job of ["agent", ...Object.keys(claudeJobs)]) {
       const steps = jobs[job].steps;
       const redact = steps.findIndex((step) => step.id === "redact");
       const upload = steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"));
@@ -394,9 +411,11 @@ describe("journeys.yml", () => {
     expect(written.run).toContain("jobs=scripted-linux,scripted-macos,scripted-windows\n");
     expect(written.run).toContain('if [ "$AGENT" != skipped ]; then jobs="$jobs,agent-linux"; fi');
     expect(written.run).toContain('if [ "$AGENT_WINDOWS" != skipped ]; then jobs="$jobs,agent-windows"; fi');
+    expect(written.run).toContain('if [ "$AGENT_MACOS" != skipped ]; then jobs="$jobs,agent-macos"; fi');
     expect(written.run).toContain('--jobs "$jobs"');
     expect(written.env.AGENT).toBe("${{ needs.agent.result }}");
     expect(written.env.AGENT_WINDOWS).toBe("${{ needs.agent-windows.result }}");
+    expect(written.env.AGENT_MACOS).toBe("${{ needs.agent-macos.result }}");
     expect(written.run).toContain('--recorded "$RECORDED"');
     expect(written.env.RECORDED).toBe("${{ needs.record.result }}");
   });
@@ -424,7 +443,7 @@ describe("journeys.yml", () => {
   // `ref` can name any commit GitHub serves for this repository, a fork's pull request head among them, and the agent
   // jobs hold the provider keys.
   it("runs the agent tier, which holds the provider keys, only on the run's own commit", () => {
-    for (const job of ["agent", "agent-windows"]) expect(jobs[job].if, job).toBe("needs.plan.outputs.commit == github.sha");
+    for (const job of ["agent", ...Object.keys(claudeJobs)]) expect(jobs[job].if, job).toBe("needs.plan.outputs.commit == github.sha");
     expect(jobs.scripted.if).toBeUndefined();
   });
 
@@ -435,7 +454,7 @@ describe("journeys.yml", () => {
       for (const step of job.steps ?? []) {
         const secrets = [...JSON.stringify(step).matchAll(/secrets\.([A-Z_]+)/gu)].map((match) => match[1]);
         if (secrets.length === 0) continue;
-        expect(["agent", "agent-windows"], `${id}: ${step.name}`).toContain(id);
+        expect(["agent", ...Object.keys(claudeJobs)], `${id}: ${step.name}`).toContain(id);
         expect(String(step.run ?? ""), `${id}: ${step.name}`).toMatch(/npm run journeys|journeys-record\.mjs redact/u);
         for (const secret of secrets) expect(["AZURE_OPENAI_API_KEY", "CURSOR_API_KEY"]).toContain(secret);
       }
@@ -479,7 +498,7 @@ describe("journeys-nightly.yml", () => {
     // The jobs whose results journeys.yml uploads, by the names it uploads them under.
     const tested = workflow("journeys.yml").jobs;
     const uploaded = (job) => tested[job].steps.find((one) => String(one.uses ?? "").startsWith("actions/upload-artifact@")).with.name.replace("journeys-results-", "");
-    const results = [...tested.scripted.strategy.matrix.include.map((leg) => leg.job), uploaded("agent"), uploaded("agent-windows")];
+    const results = [...tested.scripted.strategy.matrix.include.map((leg) => leg.job), uploaded("agent"), uploaded("agent-windows"), uploaded("agent-macos")];
     expect(step.run).toContain(`--jobs ${results.join(",")}\n`);
   });
 });
