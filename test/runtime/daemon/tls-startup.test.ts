@@ -271,10 +271,37 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     expectPrinted(failure, [`TLS certificate ${cert.file}`, LEASE_BUDGET, LEASED]);
   }, LEASE_GUARD_MS + 5_000);
 
-  it("ends its process at the deadline while a lease holds one input and the other's open has not returned", async () => {
+  it("ends its process by itself while a lease holds one input past the deadline and the other's open has not returned", async () => {
     const failure = await leasedRead(pipe, "held");
-    // The key's open never returns, so only the reader's deadline can end this process, and its last line names that open.
+    // The key's open never returns, so only the reader's own end can end this process, and its last line names that open.
+    // When the end comes is the next case's: this one proves that it ends the process.
     expect(failure).toMatchObject({ killed: false, stdout: "" });
     expectPrinted(failure, [pipe, LEASE_BUDGET]);
   }, LEASE_GUARD_MS + 5_000);
+
+  it("calls its end at the advertised deadline, and not before, while an open has not returned", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const held = Promise.withResolvers<number>();
+    const keyOpening = Promise.withResolvers<void>();
+    const limits = bounds(LEASE_WAIT_MS, async file => {
+      if (file !== key.file) return await openFile(file, constants.O_RDONLY | constants.O_NONBLOCK);
+      keyOpening.resolve();
+      return await held.promise;
+    });
+    const start = launchingStart();
+    const read = readTlsPem([cert, key], start.report, limits).catch((error: unknown) => error);
+    await keyOpening.promise;
+    const until = start.deadline();
+    expect(until).toEqual(expect.any(Number));
+    await vi.advanceTimersByTimeAsync((until ?? 0) - Date.now() - 1);
+    expect(limits.end).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(limits.end).toHaveBeenCalledOnce();
+    expect(limits.end).toHaveBeenCalledWith(expect.stringContaining(key.file));
+    expect(limits.end).toHaveBeenCalledWith(expect.stringMatching(LEASE_BUDGET));
+    // The spy ends nothing: let the held open fail so the read settles.
+    held.reject(Object.assign(new Error("EIO: i/o error"), { code: "EIO" }));
+    vi.useRealTimers();
+    expect(await read).toBeInstanceOf(Error);
+  });
 });

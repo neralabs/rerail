@@ -498,25 +498,43 @@ describe("Rerail daemon control", () => {
     return { child, result, signal, until };
   }
 
+  /**
+   * The launcher's answer, with the fake clock run on in steps of the ordinary start wait until it gives one, and never
+   * past `by`: however often the launcher polls, any poll inside that window runs.
+   */
+  async function answerBy(result: Promise<unknown>, by: number): Promise<unknown> {
+    let answered = false;
+    void result.then(() => { answered = true; });
+    while (!answered && Date.now() < by) {
+      await vi.advanceTimersByTimeAsync(Math.min(ORDINARY_START_MS, by - Date.now()));
+      // Let a disk read the launcher started (the log's tail) finish between steps of the clock.
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    await vi.waitFor(() => expect(answered).toBe(true), { timeout: 2_000 });
+    return await result;
+  }
+
   it.each([true, false])("waits for the TLS deadline its daemon gave, past the start's, and reports its exit (holder recorded: %s)", async recorded => {
     const cert = join(home, "cert.fifo");
-    const { child, result, signal } = await launchReadingTls(cert, recorded, 15_000);
+    const { child, result, signal, until } = await launchReadingTls(cert, recorded, 15_000);
     await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
     appendFileSync(join(home, DAEMON_LOG_FILE), `The TLS certificate ${cert} was refused\n`);
     child.emit("exit", null, "SIGKILL");
-    await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
-    expect(await result).toMatchObject({ message: expect.stringContaining("SIGKILL") });
-    expect(await result).toMatchObject({ message: expect.stringContaining(cert) });
+    // The daemon exited well inside the window it gave: the launcher reports it by then.
+    const answer = await answerBy(result, until);
+    expect(answer).toMatchObject({ message: expect.stringContaining("SIGKILL") });
+    expect(answer).toMatchObject({ message: expect.stringContaining(cert) });
     expect(signal).not.toHaveBeenCalled();
   });
 
   it("reports a TLS daemon's exit during its exit grace", async () => {
-    const { child, result, signal, until } = await launchReadingTls(join(home, "cert.fifo"), false, 500);
+    const readingMs = 15_000;
+    const { child, result, signal, until } = await launchReadingTls(join(home, "cert.fifo"), false, readingMs);
     // Give the normal startup wait time to expire again after the child's advertised deadline.
     await vi.advanceTimersByTimeAsync(until - Date.now() + 2 * ORDINARY_START_MS);
     child.emit("exit", 1, null);
-    await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
-    expect(await result).toMatchObject({ message: expect.stringContaining("exited with code 1") });
+    const answer = await answerBy(result, until + readingMs);
+    expect(answer).toMatchObject({ message: expect.stringContaining("exited with code 1") });
     expect(signal).not.toHaveBeenCalled();
   });
 
@@ -524,23 +542,20 @@ describe("Rerail daemon control", () => {
     const readingMs = 15_000;
     const { child, result, signal, until } = await launchReadingTls(join(home, "cert.fifo"), false, readingMs);
     // The launcher must give its answer without waiting through a second full TLS read window.
-    await vi.advanceTimersByTimeAsync(until - Date.now() + readingMs);
-    child.emit("exit", 1, null);
-    await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
-    expect(await result).toBeInstanceOf(DaemonStillStartingError);
-    expect(await result).toMatchObject({ pid: child.pid });
+    const answer = await answerBy(result, until + readingMs);
+    expect(answer).toBeInstanceOf(DaemonStillStartingError);
+    expect(answer).toMatchObject({ pid: child.pid });
     expect(signal).not.toHaveBeenCalled();
   });
 
   it("does not wait for a TLS deadline once the daemon said its reads settled", async () => {
-    const { child, result, signal } = await launchReadingTls(join(home, "cert.pem"), false, 15_000);
+    const { child, result, signal, until } = await launchReadingTls(join(home, "cert.pem"), false, 15_000);
     await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
     child.emit("message", TLS_SETTLED_NOTICE);
-    await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
-    child.emit("exit", 1, null);
-    await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
-    expect(await result).toBeInstanceOf(DaemonStillStartingError);
-    expect(await result).toMatchObject({ pid: child.pid });
+    // A launcher still waiting on the read deadline would not answer before it.
+    const answer = await answerBy(result, until);
+    expect(answer).toBeInstanceOf(DaemonStillStartingError);
+    expect(answer).toMatchObject({ pid: child.pid });
     expect(signal).not.toHaveBeenCalled();
   });
 
