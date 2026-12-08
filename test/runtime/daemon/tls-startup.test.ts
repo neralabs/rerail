@@ -10,17 +10,6 @@ import { removeFolder } from "../../support/platform/remove-folder.js";
 import { START_TIMEOUT_MS } from "../../../src/runtime/daemon/daemon-waits.js";
 import { readTlsPem, TLS_SETTLED_NOTICE, type TlsInput, type TlsReadBounds, type TlsStartupNotice } from "../../../src/runtime/daemon/tls-startup.js";
 
-let observedClose: { fd: number; done: () => void } | undefined;
-vi.mock("node:fs", async importOriginal => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, close(fd: number, callback: (error: NodeJS.ErrnoException | null) => void) {
-    actual.close(fd, error => {
-      callback(error);
-      if (observedClose?.fd === fd && error === null) observedClose.done();
-    });
-  } };
-});
-
 type PromiseTimers = typeof import("node:timers/promises");
 const leaseClock = vi.hoisted(() => ({ active: false }));
 
@@ -84,7 +73,6 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
 
   afterEach(async () => {
     leaseClock.active = false;
-    observedClose = undefined;
     vi.useRealTimers();
     await writer?.close();
     writer = undefined;
@@ -103,34 +91,44 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
 
   // A successful blocking write of this size needs the reader to drain more than the initial read and the FIFO buffer.
   const pipeBody = "x".repeat(2 * 1024 * 1024);
+  const certBody = `${pipeBody} certificate`;
 
-  function readingPipe(anchor: FileHandle, waitMs: number, onPeerOpen?: (fd: number) => void) {
+  function readingPipe(anchor: FileHandle, waitMs: number) {
     const opened = Promise.withResolvers<void>();
     const limits = bounds(waitMs, async file => {
       const fd = await openFile(file, constants.O_RDONLY | constants.O_NONBLOCK);
-      if (file !== pipe) {
-        onPeerOpen?.(fd);
-        return fd;
+      if (file === pipe) {
+        await anchor.close();
+        opened.resolve();
       }
-      await anchor.close();
-      opened.resolve();
       return fd;
     });
     return { limits, opened: opened.promise };
   }
 
   async function timedKeyRead(anchor: FileHandle, feed: FileHandle) {
-    const closed = Promise.withResolvers<void>();
-    const { limits, opened } = readingPipe(anchor, START_TIMEOUT_MS, fd => { observedClose = { fd, done: closed.resolve }; });
+    // Feed the certificate through a second FIFO so its reader can prove progress without closing its descriptor.
+    const certPipe = join(root, "certificate.fifo");
+    await promisify(execFile)("mkfifo", ["-m", "0600", certPipe]);
+    await using certAnchor = await open(certPipe, constants.O_RDONLY | constants.O_NONBLOCK);
+    await using certFeed = await open(certPipe, constants.O_WRONLY);
+    const { limits: keyLimits, opened } = readingPipe(anchor, START_TIMEOUT_MS);
+    const certOpened = Promise.withResolvers<void>();
+    const limits = { ...keyLimits, async open(file: string) {
+      const fd = await keyLimits.open(file);
+      if (file === certPipe) {
+        await certAnchor.close();
+        certOpened.resolve();
+      }
+      return fd;
+    } };
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const expectedUntil = Date.now() + START_TIMEOUT_MS;
     const notices: TlsStartupNotice[] = [];
-    const read = readTlsPem([cert, { file: pipe, kind: PRIVATE_KEY }], notice => notices.push(notice), limits);
-    // The key write proves the FIFO is draining. The certificate's close proves its separate worker finished.
-    const active = opened.then(() => feed.writeFile(pipeBody)).then(() => closed.promise);
-    const result = read.catch((error: unknown) => error);
-    const ready = await Promise.race([active.then(() => true), result.then(() => false)]);
-    expect(ready).toBe(true);
+    const read = readTlsPem([{ ...cert, file: certPipe }, { file: pipe, kind: PRIVATE_KEY }], notice => notices.push(notice), limits);
+    const certSent = certOpened.promise.then(() => certFeed.writeFile(certBody)).then(() => certFeed.close());
+    const keySent = opened.then(() => feed.writeFile(pipeBody));
+    await Promise.race([Promise.all([certSent, keySent]), read]);
     expect(notices).toEqual([{ tls: "reading", until: expectedUntil }]);
     return { limits, read, until: expectedUntil };
   }
@@ -152,8 +150,7 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     await feed.writeFile(suffix);
     await feed.close();
     const received = await within(2_000, read);
-    expect(received).toEqual(["certificate text", expect.any(String)]);
-    expect(Array.isArray(received) && received[1] === pipeBody + suffix).toBe(true);
+    expect(Array.isArray(received) && received[0] === certBody && received[1] === pipeBody + suffix).toBe(true);
   });
 
   it("refuses a stalled writer at the advertised deadline, names the input, and closes its FIFO reader", async () => {
@@ -222,13 +219,25 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     expect(result).toEqual(["certificate text", "key text"]);
   });
 
-  it("refuses a file another program's lease holds past the deadline, by name", async () => {
+  it.each([false, true])("refuses a file another program's lease holds past the deadline, by name (key open held: %s)", async holdKey => {
+    leaseClock.active = true;
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const releaseKey = Promise.withResolvers<void>();
     const limits = bounds(300, async file => {
       if (file === cert.file) throw Object.assign(new Error("EAGAIN: resource temporarily unavailable"), { code: "EAGAIN" });
+      if (holdKey) await releaseKey.promise;
       return await openFile(file, constants.O_RDONLY | constants.O_NONBLOCK);
     });
-    const failure = await within(2_000, readTlsPem([cert, key], undefined, limits));
-    expectFacts(failure, [`TLS certificate ${cert.file}`, "within 0.3s", "another program holds it"]);
-    expect(limits.end).not.toHaveBeenCalled();
+    const read = readTlsPem([cert, key], undefined, limits);
+    const failure = read.catch((error: unknown) => error);
+    try {
+      await vi.advanceTimersByTimeAsync(limits.waitMs);
+      // A real key read can race expiry too. Demand an end only when the test holds the key request.
+      if (holdKey) expect(limits.end).toHaveBeenCalledWith(expect.stringContaining(key.file));
+    } finally {
+      releaseKey.resolve();
+      vi.useRealTimers();
+    }
+    expectFacts(await Promise.race([failure, delay(2_000, "still reading")]), [`TLS certificate ${cert.file}`, "within 0.3s", "another program holds it"]);
   });
 });

@@ -13,7 +13,7 @@ const run = promisify(execFile);
 const cli = join(process.cwd(), "dist", "cli", "cli.js");
 /** How long the daemon gives its TLS reads, and a start its daemon, as their messages say it ("within 15s"). */
 const START_TIMEOUT_MS = 15_000;
-/** Leave seconds for loading the CLI and daemon, but distinguish refusal on open from waiting for delivery. */
+/** Distinguish a refusal on open from one that waits out the TLS read budget. */
 const PROMPT_REFUSAL_LIMIT_MS = START_TIMEOUT_MS / 2;
 /** A test guard, not part of the startup contract: allow for loading the CLI and the daemon. */
 const CHILD_TIMEOUT_MS = 40_000;
@@ -190,19 +190,48 @@ if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
 }
 `;
 
-// Force just this certificate's open to remain in a real filesystem worker until a writer appears.
-function blockingFifoOpen(pipe: string): string {
+// Treat callback and FileHandle opens the same way. Only the case's TLS input is intercepted.
+function fifoOpenPreload(target: string, hook: string): string {
   return `
 import fs from "node:fs";
+import promises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-const open = fs.open;
-fs.open = function (file, flags, ...args) {
-  if (file !== ${JSON.stringify(pipe)}) return open.call(this, file, flags, ...args);
-  open.call(this, file, flags & ~fs.constants.O_NONBLOCK, ...args);
-  fs.writeFileSync(file + ".opened", String(process.pid));
-};
-syncBuiltinESMExports();
+import { basename } from "node:path";
+if (basename(process.argv[1] ?? "") === "daemon-entry.js") {
+  ${hook}
+  for (const [api, name] of [[fs, "open"], [promises, "open"], [fs, "openSync"]]) {
+    const open = api[name];
+    api[name] = function (file, flags, ...args) {
+      const input = file === ${JSON.stringify(target)} ? onOpen(file, flags) : [file, flags];
+      return open.call(this, ...input, ...args);
+    };
+  }
+  syncBuiltinESMExports();
+}
 `;
+}
+
+// Route the certificate request into a real FIFO with no writer, so the open cannot return.
+function blockingCertificateOpen(place: TlsHome): string {
+  return fifoOpenPreload(place.cert, `const onOpen = () => [${JSON.stringify(place.pipe)}, "r"];`);
+}
+
+async function timeFifoRefusal(place: TlsHome): Promise<TlsHome> {
+  return await withPreload(place, "time-fifo-refusal.mjs", fifoOpenPreload(place.pipe, `
+    let openedAt;
+    const onOpen = (file, flags) => {
+      openedAt ??= performance.now();
+      return [file, flags];
+    };
+    process.once("exit", () => {
+      if (openedAt !== undefined) fs.writeFileSync(${JSON.stringify(join(place.home, "refusal-ms"))}, String(performance.now() - openedAt));
+    });
+  `));
+}
+
+async function expectPromptRefusal(place: TlsHome): Promise<void> {
+  const elapsed = Number(await readFile(join(place.home, "refusal-ms"), "utf8"));
+  expect(elapsed).toBeLessThan(PROMPT_REFUSAL_LIMIT_MS);
 }
 
 // Advance the launcher's clock across its ordinary deadline only after the child announces its TLS read window.
@@ -252,11 +281,10 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
   ])("refuses the $input pipe (mode $mode) with no writer at once, by name, and frees the home", async ({ input, mode }) => {
     const place = await tlsHome(mode);
     try {
-      const begun = performance.now();
-      const failure = await failedStart(tlsStart(place, input === "certificate" ? place.pipe : place.cert, input === "private key" ? place.pipe : place.key));
-      const elapsed = performance.now() - begun;
+      const timed = await timeFifoRefusal(place);
+      const failure = await failedStart(tlsStart(timed, input === "certificate" ? place.pipe : place.cert, input === "private key" ? place.pipe : place.key));
       expectRefusal(failure, [place.pipe, NO_WRITER]);
-      expect(elapsed).toBeLessThan(PROMPT_REFUSAL_LIMIT_MS);
+      await expectPromptRefusal(timed);
       await expectHomeFree(place);
     } finally {
       await cleanup(place);
@@ -266,14 +294,15 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
   test("ends the daemon itself and frees the home when a certificate open never returns", async () => {
     const place = await tlsHome();
     try {
-      const blocked = await withPreload(place, "blocked-open.mjs", blockingFifoOpen(place.pipe));
+      const blocked = await withPreload(place, "blocked-open.mjs", blockingCertificateOpen(place));
       const entry = join(process.cwd(), "dist", "cli", "daemon-entry.js");
-      const args = [entry, "--dev", "--port", "0", "--state-file", join(place.home, "daemon.json"), "--tls-cert", place.pipe, "--tls-key", place.key];
-      const child = run(process.execPath, args, { env: blocked.env, timeout: START_TIMEOUT_MS + 7_500, killSignal: "SIGKILL" });
+      const args = [entry, "--dev", "--port", "0", "--state-file", join(place.home, "daemon.json"), "--tls-cert", place.cert, "--tls-key", place.key];
+      const child = run(process.execPath, args, { env: blocked.env, timeout: CHILD_TIMEOUT_MS, killSignal: "SIGKILL" });
       const failure = await failedStart(child);
-      expect(await readFile(`${place.pipe}.opened`, "utf8")).toBe(String(child.child.pid));
-      // The test timeout must not be what ends the daemon and frees its home.
-      expect(failure).toMatchObject({ killed: false, stderr: expect.stringContaining(place.pipe) });
+      // The daemon must name the request that did not return and exit without the test killing it.
+      expect(failure).toMatchObject({ killed: false, stderr: expect.stringContaining(place.cert) });
+      expect(failure).toMatchObject({ stderr: expect.stringMatching(/\bopen\w*\b/iu) });
+      expect(failure).toMatchObject({ stderr: expect.stringMatching(/\b(?:within\s+\d|timed?\s*out|deadline)\b/iu) });
       await expectHomeFree(place);
     } finally {
       await cleanup(place);
@@ -308,11 +337,10 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
   test("a relaunched daemon refuses a pipe with no writer at once, by name, and frees the home", async () => {
     const place = await tlsHome();
     try {
-      const begun = performance.now();
-      const log = await relaunch(place, place.pipe, place.key);
-      const elapsed = performance.now() - begun;
+      const timed = await timeFifoRefusal(place);
+      const log = await relaunch(timed, place.pipe, place.key);
       expectLoggedRefusal(log, [place.pipe, NO_WRITER]);
-      expect(elapsed).toBeLessThan(PROMPT_REFUSAL_LIMIT_MS);
+      await expectPromptRefusal(timed);
       await expectHomeFree(place);
     } finally {
       await cleanup(place);
