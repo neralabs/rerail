@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
   extractJobBlock,
   JOBS,
@@ -218,7 +218,56 @@ describe("markerNames", () => {
 });
 
 describe("per-job soundness and precision", () => {
-  const hashOf = (job, overrides) => jobInputsHash(repository(overrides), job);
+  // Reuse one temporary git repository across cases: creating 45 repos with `git init` + `git add` per file exceeds
+  // Vitest's 30 s budget on Windows under parallel shard load. Each override mutates and restores only its touched path.
+  let sharedRoot;
+  const shared = () => {
+    if (sharedRoot === undefined) {
+      sharedRoot = mkdtempSync(join(tmpdir(), "rerail-job-inputs-shared-"));
+      for (const [path, content] of Object.entries(BASE_FILES)) {
+        mkdirSync(join(sharedRoot, dirname(path)), { recursive: true });
+        writeFileSync(join(sharedRoot, path), content);
+      }
+      git(sharedRoot, "init", "--quiet");
+      git(sharedRoot, "add", "--all");
+    }
+    return sharedRoot;
+  };
+  afterAll(() => {
+    if (sharedRoot !== undefined) removeFolderSync(sharedRoot);
+  });
+
+  const hashOf = (job, overrides) => {
+    const root = shared();
+    if (!overrides) return jobInputsHash(root, job);
+    const entries = Object.entries(overrides);
+    try {
+      for (const [path, content] of entries) {
+        const full = join(root, path);
+        if (content === null) {
+          rmSync(full, { force: true });
+          git(root, "rm", "--quiet", "--ignore-unmatch", "--", path);
+        } else {
+          mkdirSync(dirname(full), { recursive: true });
+          writeFileSync(full, content);
+          git(root, "add", "--", path);
+        }
+      }
+      return jobInputsHash(root, job);
+    } finally {
+      for (const [path] of entries) {
+        const full = join(root, path);
+        if (Object.hasOwn(BASE_FILES, path)) {
+          mkdirSync(dirname(full), { recursive: true });
+          writeFileSync(full, BASE_FILES[path]);
+          git(root, "add", "--", path);
+        } else {
+          rmSync(full, { force: true });
+          git(root, "rm", "--quiet", "--ignore-unmatch", "--", path);
+        }
+      }
+    }
+  };
 
   it("rust-clippy tracks tray/, rustfmt list + listed external files, fixtures/, check:native, and ignores unrelated edits", () => {
     const base = hashOf("rust-clippy");

@@ -824,7 +824,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-latest-16-cores
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 20
     # actions: an earlier run's marker, an artifact of another run.
     permissions:
@@ -1460,7 +1460,7 @@ jobs:
   build:
     name: Build
     if: github.head_ref != 'changeset-release/main'
-    runs-on: ubuntu-latest-16-cores
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 30
     # actions: read finds and downloads an earlier engine and main's cargo target.
     permissions:
@@ -2050,19 +2050,19 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-latest-16-cores
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 30
     permissions:
       contents: read
       actions: read
-    # Six shards of twelve workers each on 16-vCPU / 64 GB runners (conformance/languages/shards.ts scales workers by
+    # Eight shards of six workers each on 8-vCPU / 32 GB runners (conformance/languages/shards.ts scales workers by
     # CPU and RAM and balances work across packs with global LPT). The matrix alone says how many there are. A request
     # to a worker gets 10 minutes: one shard's worker went silent for the job's whole 30 once (run 47399948112, shard 2),
     # and the log said nothing of which pack and jobs it held.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2264,7 +2264,7 @@ jobs:
     name: Rule translations against their originals
     needs: [changes, build]
     if: needs.changes.outputs.translations != 'false'
-    runs-on: ubuntu-latest-16-cores
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 60
     # actions: main's compile cache and an earlier run's binary, artifacts of other runs.
     permissions:
