@@ -34,6 +34,17 @@ const onCount = (rules: readonly EffectiveRule[]): number => rules.filter(entry 
 const packSwitch = (page: Page, name: string) => page.locator("#content .packall .sw")
   .and(page.getByLabel(new RegExp(`^Turn all \\d+ ${name.replace(/[.()]/gu, "\\$&")} rules`, "u")));
 const ruleSwitches = (page: Page) => page.locator("#content [role=switch][data-act=toggle]");
+/**
+ * A long pack page lists each section's first rules, with a line under them that lists the rest ("Show all 62 rules
+ * in …"). Open every such line, so the page lists every rule of the pack.
+ */
+const listEveryRule = async (page: Page) => {
+  const rest = page.locator("#content .restrow [data-act=fopen]");
+  for (let left = await rest.count(); left > 0; left -= 1) {
+    await rest.first().click();
+    await expect(rest).toHaveCount(left - 1);
+  }
+};
 
 test.describe("rule pack pages and the catalog over mature", () => {
   // One seeded daemon per worker: the writes of one test are the next one's starting point.
@@ -50,6 +61,8 @@ test.describe("rule pack pages and the catalog over mature", () => {
 
     await expect(page.getByRole("heading", { name: "TypeScript", exact: true })).toBeVisible();
     await expect(page.locator("#content .ppage .n2")).toContainText(`${rules.length - on} off`);
+    // The sections stay listed in full once opened, under a filter too, until the page is left.
+    await listEveryRule(page);
     await expect(ruleSwitches(page)).toHaveCount(rules.length);
     await expect(page.locator("#content .rtable .enftag")).toHaveCount(rules.length);
     await expect(packSwitch(page, "TypeScript")).toHaveAttribute("aria-checked", "mixed");
