@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { preUpdateSnapshotPath, runResetCommand, runRulesCommand, type SnapshotUpdater, updateWithSnapshot } from "../../src/cli/project-cli.js";
 import type { UpdateResult, UpdateStatus } from "../../src/setup/index.js";
 import {
-  defaultRerailDatabasePath, getLibraryRule, loadRuleCatalog, openRerailDatabase, recordCheckout, STATUS_LINES_FOLDER, upsertLibraryRule,
+  createdRulesDirectory, defaultRerailDatabasePath, getLibraryRule, loadRuleCatalog, openRerailDatabase, readCreatedRerailRule, recordCheckout, STATUS_LINES_FOLDER, storeLibraryRule, upsertLibraryRule,
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand } from "../../src/cli/rule-draft.js";
 import { AGENT_SESSION_VARIABLES, agentSession, MOCK_CODE_RULES } from "../../src/cli/index.js";
@@ -114,6 +114,18 @@ describe("rerail rules import", () => {
     mkdirSync(join(repo, "lib"));
     writeFileSync(join(repo, "lib", "calls.rerail"), lib);
     writeFileSync(join(repo, "no-print.rerail"), source);
+    const seedDb = openRerailDatabase(defaultRerailDatabasePath());
+    try {
+      const read = readCreatedRerailRule(createdRulesDirectory(seedDb.$client.name), {
+        id: "local-no-print",
+        source,
+        files: { "lib/calls.rerail": lib },
+      });
+      if (!read.ok) throw new Error(read.reason);
+      storeLibraryRule(seedDb, loadRuleCatalog(), { kind: "rerail", rule: read.rule });
+    } finally {
+      seedDb.$client.close();
+    }
     let stdout = "";
     const io = { stdout: { write: (text: string) => (stdout += text) }, stderr: { write: () => true } };
     expect(await runRuleDraftCommand("add", [join(repo, "no-print.rerail"), "--repo", repo], () => "usage", io)).toBe(0);

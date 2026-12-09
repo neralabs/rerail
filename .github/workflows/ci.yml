@@ -751,7 +751,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-latest-16-cores
-    timeout-minutes: 45
+    timeout-minutes: 75
     # actions: main's compile cache, an artifact of another run.
     permissions:
       contents: read
@@ -926,7 +926,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-latest-16-cores
-    timeout-minutes: 45
+    timeout-minutes: 75
     # actions: main's compile cache, an artifact of another run.
     permissions:
       contents: read

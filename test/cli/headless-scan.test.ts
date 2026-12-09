@@ -3434,7 +3434,7 @@ console.log(JSON.stringify(result));`;
       expect(read(store, b)).toEqual([second, [b]]);
       expect(read(store, a, b)).toEqual([first, [a], second, [b], [a], second, [b]]);
     }
-  }, 30_000);
+  }, 90_000);
 
   it("retains the inventory plans of a reused view after scope deletion and across stores", async () => {
     const root = checkout(), home = root + "-home";

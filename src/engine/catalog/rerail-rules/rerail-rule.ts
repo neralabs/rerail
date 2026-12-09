@@ -79,6 +79,8 @@ export interface RerailRuleDocument {
   /** Non-null warning when `.engine` targets an older Rerail engine than the running build. */
   readonly engineWarning: string | null;
   readonly scope: RerailScope;
+  /** Whether the engine reported this document as single-file (`inputFiles`-safe, `describeRr`). */
+  readonly fileLocal?: boolean | undefined;
   /** The file's text. */
   readonly source: string;
   /** The absolute path of the file the engine read: in an installed pack, under `created-rules/`, or in a worktree's `.rerail/rules/`. */
@@ -184,6 +186,7 @@ function documentOf({ described, source }: ReadRerailDocument): RerailRuleDocume
     engine: described.engine ?? null,
     engineWarning: described.engineWarning ?? null,
     scope: { include, exclude, text },
+    ...(described.fileLocal === true ? { fileLocal: true } : {}),
     source,
     path: described.path,
     sha256: described.files[0]!.sha256,

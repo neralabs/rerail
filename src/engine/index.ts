@@ -228,7 +228,7 @@ export {
 } from "./storage/schema.js";
 export { bundledModelPath, ENTRY_POINTS, PACKAGE_ROOT, REQUIRED_NODE_MAJOR } from "./package-root.js";
 export { RERAIL_HOSTS, type CodingAgentState } from "./adapter-contract.js";
-export { agentSession } from "./agent-session.js";
+export { agentSession, withoutAgentMarkers } from "./agent-session.js";
 export { type ApiCaller } from "./catalog/repository-model.js";
 export {
   DEFAULT_MERGE_ASSIST_SETTINGS,

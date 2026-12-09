@@ -310,7 +310,7 @@ jobs:
       fail-fast: false
       matrix:
         pack: ${{ fromJSON(needs.plan.outputs.packs) }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 90
     permissions:
       contents: read

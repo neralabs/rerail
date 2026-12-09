@@ -126,7 +126,8 @@ describe("Rerail session startup", () => {
     const opened = { host: "omp" as const, sessionId: "opened-observation", cwd: root };
     try {
       await runtime.ingest({ kind: "session-start", eventId: "failed", session: failed });
-      // A turn boundary waits for the evaluator to have opened or failed.
+      // OMP does not wait at turn boundaries for its evaluator to open or fail, so settle the failed open first.
+      await runtime.codeRulesOpened(failed.sessionId);
       expect(await runtime.ingest({ kind: "turn-end", eventId: "failed-turn", sessionId: failed.sessionId, text: "" })).toEqual([]);
       expect(await callbacks[0]!.requestSteer(failed.sessionId, "steer", "Late observation", {
         revision: 0, scope: [], background: true,

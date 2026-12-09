@@ -276,6 +276,8 @@ describe("a change made by a command", () => {
       expect([...(await a.turnEnd()).steers, ...(await a.next()).steers]).toEqual([]);
       expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: "b", attribution: "writer", mode: "steer" })]);
       gate.resolve();
+      // OMP waits at no boundary for its evaluator to open, and pending steers wait until it is ready.
+      await b.rulesOpened();
       expect([...(await b.next()).steers, ...(await b.turnEnd()).steers, ...(await b.next()).steers]).toHaveLength(1);
     } finally {
       gate.resolve();

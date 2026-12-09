@@ -147,6 +147,8 @@ export interface SceneSession extends SceneAgent {
   spawn(childId: string, options?: { cwd?: string }): Promise<{ child: SceneSession; done(): Promise<Answer> }>;
   /** The turn's end (`Stop`). */
   turnEnd(): Promise<Answer>;
+  /** Waits until the session's code-rule evaluator has opened (or failed to), for hosts that do not wait at boundaries. */
+  rulesOpened(): Promise<void>;
   /** The engine service's idle suspension (30 minutes quiet, here at once); the session's next event resumes it. */
   suspend(): Promise<void>;
   end(): Promise<void>;
@@ -398,6 +400,9 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
         return { child, done: () => ingest({ kind: "result", eventId: nextId("result"), sessionId: id, session: descriptor, toolCallId, toolName: "task", output: "done" }) };
       },
       turnEnd,
+      async rulesOpened() {
+        await runtimeFor(folder).codeRulesOpened(id);
+      },
       async suspend() {
         await runtimeFor(folder).closeIdleSession(id, { evenIfOwing: true });
       },

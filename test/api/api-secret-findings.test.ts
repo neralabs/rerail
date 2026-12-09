@@ -8,7 +8,7 @@ import { createRerailApi } from "../../src/api/http.js";
 import { createRerailMcpHandler } from "../../src/api/mcp.js";
 import { operations } from "../../src/api/operations.js";
 import { DatabaseApiStores } from "../../src/api/stores.js";
-import { CALLER_CWD_HEADER, type CodeRuleViolation, getLibraryRule, recordCheckout, SECRET_FILE_FINDING_MESSAGE, SqliteAuditStore } from "../../src/engine/index.js";
+import { CALLER_CWD_HEADER, type CodeRuleViolation, getLibraryRule, loadRuleCatalog, recordCheckout, SECRET_FILE_FINDING_MESSAGE, SqliteAuditStore, upsertLibraryRule } from "../../src/engine/index.js";
 import { MOCK_CODE_RULES } from "../../src/cli/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
@@ -124,6 +124,7 @@ describe("findings in a secret-like file, as a coding agent reads them", () => {
 
   it("records a library rule an agent writes as the agent's, and one a person writes again as the person's", async () => {
     const rule = MOCK_CODE_RULES[1]!;
+    upsertLibraryRule(stores.database(), loadRuleCatalog(), rule, "code");
     expect(await call("library_rules_upsert", { id: rule.id, kind: "code", rule })).toMatchObject({ rule: { rule: { id: rule.id } } });
     expect(getLibraryRule(stores.database(), rule.id)?.changedByAgent).toBe(true);
     const person = createRerailApi(stores, operations, { version: "0.0.0-test" });

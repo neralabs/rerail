@@ -134,6 +134,7 @@ describe("describeRerailPolicies", () => {
       description: "Calls of shout().",
       mode: "log",
       language: "python",
+      fileLocal: true,
       scope: { include: ["**/*.py"], exclude: ["vendor/**"], text: [], toolCalls: false, calls: null },
       codes: ["Shout"],
       tests: 1,

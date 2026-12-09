@@ -410,6 +410,12 @@ export type RrDescription =
       /** Non-null warning when `.engine` targets an older Rerail engine than the running build. */
       engineWarning?: string | null | undefined;
       /**
+       * Whether every finding of this policy for an edited file depends only on that file (plus options and repository
+       * settings): running it with `inputFiles: [file]` produces identical findings to running over the whole checkout.
+       * Omitted by older engine builds (treated as false).
+       */
+      fileLocal?: boolean | undefined;
+      /**
        * The files it reads, as its run selects them: `text` names those read as text whatever their language. `calls`:
        * of a rule that reads tool calls, the calls a finding of it can be at in a run given one call (one of `tools`, with
        * one of `inputs` among its string arguments; null leaves either open); null for one that reads files.

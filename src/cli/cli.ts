@@ -88,6 +88,7 @@ import { describeRemoteStatus, runRemoteCommand } from "./remote-cli.js";
 import { RemoteOutbox } from "../runtime/remote-outbox.js";
 import { runRuleDraftCommand } from "./rule-draft.js";
 import { runRuleEvidenceCommand } from "./rule-evidence.js";
+import { libraryRuleMigrationStatusLines, runRuleMigrationCommand } from "./migration/rule-migration-cli.js";
 import { runEngineCommand } from "./engine-cli.js";
 import { packageManifest, type PackageManifest, usage } from "./usage/usage.js";
 import { runShowMeCommand } from "./show-me.js";
@@ -323,6 +324,7 @@ async function runStatusCommand(home: string): Promise<number> {
   process.stdout.write(workspaceStatusBesideUpgrade(process.cwd()));
   const code = printStartingDaemon(home, lookup) ?? printDaemonStatus(lookup);
   for (const line of hookHealthLines(home, lookup, install, agents)) process.stdout.write(`${line}\n`);
+  for (const line of ruleMigrationStatusLines(home, process.cwd())) process.stdout.write(`${line}\n`);
   printRemoteStatus(home);
   printCodingAgentDataAccess(agents);
   return code;
@@ -394,6 +396,23 @@ function noRepoStatus(workspace: string): string {
   return git.found
     ? `No Git repository here (${workspace}). Rerail works in a Git repository: run rerail status inside one, or start Rerail in one with rerail start --repo <folder>.\n`
     : `Rerail needs Git to tell whether this is a repo, and found none where it looks: ${git.looked.join(", ")}. Install Git, then run rerail status again.\n`;
+}
+
+/** Concise status lines for machine-local library rules attached to `workspace`'s repository; empty when clean or unreadable. */
+function ruleMigrationStatusLines(home: string, workspace: string): string[] {
+  const databasePath = join(home, RERAIL_DATABASE_FILE);
+  if (!existsSync(databasePath)) return [];
+  let database;
+  try {
+    database = openRerailDatabase(databasePath, { readonly: true });
+    const checkout = lookupCheckout(database, workspace);
+    if (checkout === undefined) return [];
+    return libraryRuleMigrationStatusLines(database, loadRuleCatalog(home), checkout.checkoutPath, checkout.repositoryKey);
+  } catch {
+    return [];
+  } finally {
+    database?.$client.close();
+  }
 }
 
 /** Internal testing: the remote sink, only when a remote is added. */
@@ -1055,6 +1074,7 @@ async function runRulesFamilyCommand(args: readonly string[]): Promise<number> {
   const [subcommand] = args;
   if (subcommand === "show" || subcommand === "test" || subcommand === "add") return await runRuleDraftCommand(subcommand, args.slice(1), usage);
   if (subcommand === "evidence") return await runRuleEvidenceCommand(args.slice(1), usage);
+  if (subcommand === "move") return await runRuleMigrationCommand(args.slice(1), usage);
   return runRulesCommand(args, usage);
 }
 

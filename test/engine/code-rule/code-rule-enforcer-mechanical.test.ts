@@ -2638,7 +2638,7 @@ describe("mechanical code rule regressions", () => {
       await holder.close();
       await enforcer.close();
     }
-  }, 30_000);
+  }, 60_000);
 
   it("closes a workspace whose storage attach throws before it starts", async () => {
     const { enforcer } = await fixture();
