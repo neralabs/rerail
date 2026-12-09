@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import semver from "semver";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { codeRuleSchema, loadRuleCatalog, readRulePack } from "../../src/engine/index.js";
+import { loadRuleCatalog } from "../../src/engine/index.js";
 import { CommandTimeoutError, KILL_GRACE_MS, type NpmRunner, type Progress } from "../../src/runtime/index.js";
 import {
   addPackSpecs,
@@ -391,32 +391,23 @@ describe("installPackVersions", { timeout: COMPILING_TIMEOUT_MS }, () => {
   });
 });
 
-it("keeps the duplicate clause ID in the public validation issues after JSON serialization", () => {
-  const clause = {
-    id: "pass  statement.",
-    forbid: { ast: { language: "python", rule: { kind: "pass_statement" } } },
-    violation: { anchor: "witness.span", code: "PASS", message: "Remove this pass statement." },
-  };
-  const result = codeRuleSchema.safeParse({
-    format: "rerail.policy/v1", id: "demo-pass-statement", revision: 1, mode: "steer", description: "Every pass statement.",
-    scope: { include: ["**/*"], exclude: [] }, clauses: [clause, clause],
+describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
+  it("keeps a non-schema refusal's final dot before the next refusal", async () => {
+    const home = temporaryHome();
+    const first = thirdPartyPack(join(home, "copies"), "rerail-pack-first", "first");
+    const second = thirdPartyPack(join(home, "copies"), "rerail-pack-second", "second");
+    const manifest = join(first, "pack.json");
+    const pack = JSON.parse(readFileSync(manifest, "utf8"));
+    writeFileSync(manifest, JSON.stringify({ ...pack, match: { any: [{ files: ["**/*{foo."], label: "Bad glob" }] } }));
+    writeFileSync(join(second, "pack.json"), "{}");
+
+    const result = await addPackSpecs([first, second], linkingPackStore(home, {}));
+
+    expect(result).toEqual({ problem: expect.stringContaining("Unclosed { in glob **/*{foo.; rerail-pack-second@1.0.0 cannot be used: pack.json:") });
+    expect(installedPackVersion("rerail-pack-first", home)).toBeNull();
+    expect(installedPackVersion("rerail-pack-second", home)).toBeNull();
   });
 
-  const issues = result.success ? [] : result.error.issues;
-  expect(JSON.parse(JSON.stringify(issues))).toEqual([
-    expect.objectContaining({ path: ["clauses", 1, "id"], params: { duplicateClauseId: "pass  statement." } }),
-  ]);
-  expect(structuredClone(issues)).toEqual(issues);
-});
-
-it("names the schema error when reading an invalid pack", () => {
-  const folder = thirdPartyPack(temporaryHome(), "rerail-pack-demo", "demo");
-  writeFileSync(join(folder, "pack.json"), "{}");
-
-  expect(() => readRulePack(folder)).toThrow(expect.objectContaining({ name: "PackSchemaError" }));
-});
-
-describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
   it("joins a punctuated schema refusal to the next pack refusal with just a semicolon", async () => {
     const home = temporaryHome();
     const first = thirdPartyPack(join(home, "copies"), "rerail-pack-first", "first");

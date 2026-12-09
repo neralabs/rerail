@@ -1795,7 +1795,6 @@ export const codeRuleResolvedRuleSchema = z
       if (ids.has(clause.id)) {
         context.addIssue({
           code: "custom", path: ["clauses", index, "id"], message: duplicateClauseIdMessage(clause.id),
-          params: { duplicateClauseId: clause.id },
         });
       }
       ids.add(clause.id);

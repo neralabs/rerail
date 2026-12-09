@@ -1,6 +1,7 @@
 import { existsSync, lstatSync } from "node:fs";
 import { basename, extname, join, posix, win32 } from "node:path";
 import { z } from "zod";
+import { CodeRuleOptionError, resolveCodeRuleOptions } from "../code-rule/code-rule-options.js";
 import { duplicateClauseIdMessage } from "../code-rule/code-rule-schema.js";
 import { loadRuleCatalog } from "./rule-catalog.js";
 import {
@@ -449,19 +450,39 @@ export class PackSchemaError extends Error {
   }
 }
 
-function duplicateIdOf(issue: z.core.$ZodIssue | undefined): string | undefined {
-  const id: unknown = issue?.code === "custom" ? issue.params?.["duplicateClauseId"] : undefined;
-  return typeof id === "string" ? id : undefined;
+function clauseIdIndex(path: readonly PropertyKey[]): number | undefined {
+  const [field, index, key] = path;
+  return path.length === 3 && field === "clauses" && typeof index === "number" && key === "id" ? index : undefined;
 }
 
-function packSchemaRefusal(prefix: string, issue: z.core.$ZodIssue | undefined, installPrefix = prefix): PackSchemaError {
+function resolvedClauseId(source: unknown, index: number): string | undefined {
+  let document: unknown;
+  try {
+    // An option can spread into several clauses. The issue indexes the resolved document.
+    document = resolveCodeRuleOptions(source);
+  } catch (error) {
+    if (error instanceof CodeRuleOptionError) return undefined;
+    throw error;
+  }
+  const clauses = z.object({ clauses: z.array(z.unknown()) }).safeParse(document).data?.clauses;
+  return z.object({ id: z.string() }).safeParse(clauses?.[index]).data?.id;
+}
+
+function duplicateIdOf(issue: z.core.$ZodIssue | undefined, source: unknown): string | undefined {
+  if (issue?.code !== "custom") return undefined;
+  const index = clauseIdIndex(issue.path);
+  if (index === undefined) return undefined;
+  const id = resolvedClauseId(source, index);
+  return id !== undefined && issue.message === duplicateClauseIdMessage(id) ? id : undefined;
+}
+
+function packSchemaRefusal(prefix: string, issue: z.core.$ZodIssue | undefined, installPrefix = prefix, duplicateId?: string): PackSchemaError {
   const field = issue?.path.join(".") ?? "";
   const reasonAt = (where: string): string => `${where} ${field} ${issue?.message ?? "is invalid"}`.replace(/\s+/gu, " ");
   const reason = reasonAt(prefix);
-  const id = duplicateIdOf(issue);
-  if (id !== undefined) {
+  if (duplicateId !== undefined) {
     const where = `${installPrefix} ${field}`.replace(/\s+/gu, " ");
-    return new PackSchemaError(reason, `${where} ${duplicateClauseIdMessage(JSON.stringify(id))}`);
+    return new PackSchemaError(reason, `${where} ${duplicateClauseIdMessage(JSON.stringify(duplicateId))}`);
   }
   return new PackSchemaError(reason, reasonAt(installPrefix));
 }
@@ -475,7 +496,8 @@ function parsePackDocument(id: string, document: string, source: unknown, docume
     return parseRuleDocument(source, documentPath);
   } catch (error) {
     if (!(error instanceof z.ZodError)) throw error;
-    throw packSchemaRefusal(`Rule pack ${id}: ${document}`, error.issues[0]);
+    const issue = error.issues[0];
+    throw packSchemaRefusal(`Rule pack ${id}: ${document}`, issue, undefined, duplicateIdOf(issue, source));
   }
 }
 

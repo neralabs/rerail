@@ -695,8 +695,8 @@ function whyPackInstallFailed(catalog: RuleCatalog, packageName: string | null, 
 
 function installRefusalText(problems: readonly InstallRefusal[]): string {
   // Drop a schema reason's closing period before a semicolon, but keep dots in unquoted names in other reasons.
-  const reason = problems.map(({ text, fromSchema }, index) =>
-    fromSchema && index < problems.length - 1 ? text.replace(/\.\s*$/u, "") : text).join("; ");
+  const reason = problems.map(({ text, fromSchema }) =>
+    fromSchema ? text.replace(/\.\s*$/u, "") : text).join("; ");
   return problems.at(-1)?.fromSchema === true ? sentence(reason) : `${reason}.`;
 }
 
