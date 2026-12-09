@@ -8,6 +8,10 @@ name: Package
 # run. release.yml publishes what this builds; env-matrix.yml installs it on Azure VMs. One build, so the environment
 # matrix tests exactly what a release would ship.
 #
+# The packages take package.json's version, unless the caller gives `version`: journeys-nightly.yml packs a build of
+# main at a version no registry holds (scripts/release/candidates/main-build.mjs), which the release journeys install
+# and nothing publishes. The engines are compiled the same either way: no engine holds the version.
+#
 # Each native build compiles through the Rust compile cache (.github/actions/rust-compile-cache): it starts from the
 # newest store saved on main as an artifact for that target (by release-cache.yml, or by an earlier main push here with
 # `reuse-engines`), and compiles cold without one. When called with `reuse-engines` on a push to main and the engine
@@ -33,6 +37,11 @@ name: Package
 on:
   workflow_call:
     inputs:
+      version:
+        description: The version of a build of main (main-build.mjs) to pack core and its engine packages at; empty for package.json's
+        required: false
+        default: ""
+        type: string
       reuse-engines:
         description: Download each target's engine an earlier run built from the same engine inputs instead of building it again, and upload each engine built on a miss for later runs
         type: boolean
@@ -106,7 +115,7 @@ jobs:
 
       # No npm cache: on a tag, setup-node's cache misses on every runner but macOS arm64, and it saves on a miss.
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -276,12 +285,20 @@ jobs:
 
       # No npm cache, as in the native job.
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
       - name: Install dependencies
         run: npm ci # NOSONAR githubactions:S6505 -- trusted native dependency lifecycle scripts are required
+
+      # Before anything is built or packed: the engine packages, core's pins of them and the host plugins' manifests
+      # all take package.json's version. The script refuses any version but a build of main's.
+      - name: Set the version of a build of main
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node scripts/release/candidates/main-build.mjs stamp --version "$VERSION"
 
       - name: Assemble release package
         run: |

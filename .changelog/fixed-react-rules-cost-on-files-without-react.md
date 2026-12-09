@@ -1,1 +1,0 @@
-The React rule libraries no longer analyse files that hold no React: the React Compiler and Hooks checks skip a file with no JSX, no Hook call, no `React` and no React import, and the class-component checks look only inside components, so the react pack checks a large TypeScript checkout much faster and finds the same.

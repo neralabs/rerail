@@ -2,7 +2,9 @@
  * Each pack's validation as tests (docs/pack-format.md, "The validation contract"): `describe("pack <id>")`, one test
  * per check and one per pack.json rule, a rule core cannot read yet skipped as not supported yet. Check 4 scores ported
  * rules on the tools' fixtures, unless `RERAIL_PACK_FIXTURES_IN_CONFORMANCE=1`: CI's unit tests set it, since the
- * conformance job scores the same fixtures and fails on the same failures, so the fixtures are scored once.
+ * conformance job scores the same fixtures and fails on the same failures, so the fixtures are scored once. The
+ * release's publish gate sets it too, and scores them apart on a pool of worker processes
+ * (scripts/release/packs-pack.ts).
  *
  * A rule written in `.rerail` takes seconds to validate, where a JSON rule takes milliseconds: the engine compiles it
  * and runs it over each example's repository and its `.test` blocks' cases. In one test file the packs holding such

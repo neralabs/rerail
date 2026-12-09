@@ -1,1 +1,0 @@
-`rerail scrub` now redacts a secret under any key of a stored audit finding, a session ledger line, its watermarks, a held steer or a file hooks keep beside one, even a renamed or added key, as sessions and hooks write them. Paths and ids read back, conversation rules and the Cursor transcript mark's last reply stay as written.

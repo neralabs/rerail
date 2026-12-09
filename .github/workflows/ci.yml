@@ -74,11 +74,12 @@ concurrency:
 # of prose alone (scripts/check/ci/prose.mjs: changesets, changelog entries, the root's and docs/'s Markdown), which
 # changes no code and reads the same on Windows.
 #
-# The Release pull request (changeset-release/main, from release-pr.yml) changes only versions (the packs', and
-# core's in package.json), changelogs and package-lock.json, and is rewritten on every push to main. It runs the
-# licence and lint jobs only: release-packs.yml validates and packs every pack on it, main runs everything once it is
-# merged, and release.yml builds and smokes core again on its tag.
-# The changes job decides that once (`release-pr`); every job that skips it reads that output.
+# The Release pull request (changeset-release/main, from release-pr.yml) changes versions (the packs', and core's in
+# package.json), changelogs and package-lock.json, and is rewritten on every push to main. CI skips ordinary test
+# selection and the package build but runs the Linux tests that check pack core ranges, including the private pack
+# and fixture packs. The job selects tests by the checks they import.
+# release-packs.yml validates and packs the published packs, and release.yml builds and smokes core again on its tag.
+# The changes job identifies the Release pull request once (`release-pr`); jobs use that output.
 
 jobs:
   licenses:
@@ -94,7 +95,7 @@ jobs:
 
       # Its cache is saved by a push to main alone; any other run restores main's.
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
@@ -169,6 +170,11 @@ jobs:
           npm run check:ui-tokens
           npm run check:reference
 
+      # The unit tests of journeys/ (the inventories and the coverage check). The journeys themselves, `*.journey.ts`,
+      # run in the release workflow.
+      - name: Unit-test the release journeys' support
+        run: npm run test:journeys:unit
+
   # Known vulnerabilities in the dependencies the package ships (scripts/check/ci/dependency-audit.mjs): npm's advisories
   # for the root package's production dependencies, moderate and up, and RustSec's for the engine's crates. Both read
   # the lockfiles alone and install nothing from them; cargo-audit is a prebuilt binary run directly, so rustup never
@@ -189,12 +195,12 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-audit
 
@@ -571,7 +577,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -695,7 +701,7 @@ jobs:
 
       # The script needs no npm packages.
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -703,7 +709,7 @@ jobs:
       # As in .github/actions/pack-test-data: the credentials are this step's outputs, not exported.
       - id: credentials
         name: Assume the test data read role
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: arn:aws:iam::696860996542:role/github-actions-test-fixtures-read
           aws-region: us-east-2
@@ -1070,7 +1076,7 @@ jobs:
 
       # The canonical Python AST facts (`value::python_ast`) run CPython 3.13 as `python3.13`; the runner has 3.12.
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
@@ -1544,6 +1550,70 @@ jobs:
             native/index.d.ts
           if-no-files-found: error
           retention-days: 4
+
+  # The publish gate misses the private pack and fixtures. The Release PR skips test-data, so use the core-range
+  # checks that read only the checked-in manifests and rules, not the full pack validation suites.
+  release-pack-validation:
+    name: Release pack validation
+    needs: changes
+    if: >-
+      ${{
+        needs.changes.outputs.release-pr == 'true' && github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/lfs
+
+      - uses: ./.github/actions/node-deps
+
+      - id: engine
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-unknown-linux-gnu
+          mode: find
+          ref: ${{ env.WARM_REF }}
+
+      - id: rust-toolchain
+        name: Read pinned Rust toolchain
+        if: steps.engine.outputs.hit != 'true'
+        run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install pinned Rust toolchain
+        if: steps.engine.outputs.hit != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+
+      - name: Build the native engine
+        if: steps.engine.outputs.hit != 'true'
+        run: node scripts/build/release-engine.mjs x86_64-unknown-linux-gnu
+
+      - name: Upload the engine for later runs
+        if: steps.engine.outputs.hit != 'true'
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-unknown-linux-gnu
+          mode: upload
+
+      - name: Pack core-range tests
+        id: pack-core-range-tests
+        shell: bash
+        run: |
+          selected=$(node scripts/check/ci/release-pack-tests.mjs)
+          mapfile -t tests <<< "$selected"
+          printf '%s\n' "${tests[@]}"
+          npm test -- "${tests[@]}"
 
   # Every shard reads every pack's test data (packs.test.ts, complexity-rules.test.ts and the native tests share them),
   # restored from what the test-data job saved. Runs the test files select-tests chose (all of them, or `unit-tests`),
@@ -2668,9 +2738,9 @@ jobs:
 
   # The one required check (the note at the top). It needs every other job, runs whatever happened to them, and fails
   # when any of them failed or was cancelled. A job skipped by its own condition passes: forks and Dependabot get no
-  # secrets or OIDC token, the Release pull request runs only the licence and lint jobs, and the path filters (the
-  # changes job) skip what a pull request's files cannot affect. scripts/check/check-ci-paths.mjs fails when a job is
-  # missing here.
+  # secrets or OIDC token, the Release pull request uses its own pack tests instead of ordinary unit test selection,
+  # and the path filters skip jobs a pull request's files cannot affect. scripts/check/check-ci-paths.mjs fails when a
+  # job is missing here.
   ci-result:
     name: CI result
     needs:
@@ -2694,6 +2764,7 @@ jobs:
       - build-macos
       - rust-windows
       - rust-wasm
+      - release-pack-validation
       - unit
       - unit-windows
       - ui-e2e
