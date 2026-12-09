@@ -1,1 +1,0 @@
-After `rerail daemon stop`, the next hook's event was lost, and a daemon a coding agent's hook started kept that session's Git variables for every session. That event now waits for the daemon the hook starts, which runs on the `PATH` your stop recorded and takes no session's Git variables; the status line counts a session's failed hook events.

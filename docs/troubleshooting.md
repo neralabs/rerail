@@ -567,8 +567,8 @@ Settings > Hooks as needing review (`User config`, `5 need review`). Trust them 
 CLI, then start a new session.
 
 `rerail status` names each connected coding agent Rerail has never recorded a session of, while Rerail is on in a
-repo, with the step that makes it run Rerail. It goes by Rerail's own records only and does not read the agents'
-settings, so it cannot tell an untrusted hook from an agent you have not used yet in such a repo. With Codex and Cursor
+repo, with the step that makes it run Rerail. It reads each agent's config only to find the connected ones, and goes by Rerail's own
+session records for the rest, so it cannot tell an untrusted hook from an agent you have not used yet in such a repo. With Codex and Cursor
 connected and neither recorded yet, it prints:
 
 ```text
@@ -965,7 +965,7 @@ working. A taken `--port` fails the start instead (below). A daemon an OMP or Pi
 does not keep it. A daemon started in place of another, by a coding agent's hook or session when the running one is
 another Rerail version's, or by the daemon's own restart, tries that daemon's port first, so dashboard tabs keep their
 address, but does not keep it in place of the remembered port; where another program took that port meanwhile, it
-goes on as above. Every start has a new access capability, so an open tab asks for a new link after a restart.
+goes on as above. Every start has a new access capability, so an open tab asks for a new link after a restart, unless the daemon opened the dashboard in that browser and listens on the same port again.
 
 </details>
 
@@ -1211,7 +1211,9 @@ git rm --cached -r . && git reset --hard
 
 ## Reporting a problem
 
-Run `/rerail-bug-report` in a coding agent; it works out the kind of problem and what to do.
+Run `/rerail-bug-report` in a coding agent. It first looks for your problem among the issues already reported, and
+when one matches says what it holds, such as a way around it or the version that fixed it, and offers to add to it.
+Otherwise it works out the kind of problem and what to do.
 
 <details>
 <summary>What it does per kind of problem</summary>
