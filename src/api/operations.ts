@@ -958,7 +958,8 @@ export const operations: readonly Operation[] = [
       limit: pageLimitParameter,
       cursor: cursorParameter,
       ruleId: z.string().min(1).optional().describe("Restrict to one rule id."),
-      sessionId: z.string().min(1).optional().describe("Restrict to one session: its own audits, and the ties it is a claimant of."),
+      sessionId: z.string().min(1).transform(id => id.trim() || undefined).optional()
+        .describe("Restrict to one session: its own audits, and the ties it is a claimant of."),
       attribution: z.enum(AUDIT_ATTRIBUTIONS).optional().describe("Restrict to audits of this attribution; unattributed lists what the rules' figures leave out."),
       outcome: z.enum(VIOLATION_OUTCOMES).optional().describe("Restrict to Log only, Steered but not declined, or Declined. Omit for every outcome."),
       ...repositoryFilter,
