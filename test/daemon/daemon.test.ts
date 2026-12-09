@@ -1989,8 +1989,9 @@ describe("Rerail daemon", () => {
     expect((await resume(remote, browserKey)).status).toBe(401);
   });
 
-  // The restart case above starts a daemon on the port of one it closed. A connection to the closed one that its client
-  // has not yet seen close (on Windows 11 the client sees it late) must never carry a request meant for the next.
+  // The restart case above starts a daemon on the port of one it closed. A connection to the closed one whose close its
+  // client has not yet seen (on Windows 11 under load, Node's pool still holds it then) must never carry a request meant
+  // for the next.
   it("never sends a raw request on a connection the port's earlier server accepted, though it is still open", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     // The port's earlier server answers once and keeps the connection, then stops listening: a request that reaches it
