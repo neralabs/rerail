@@ -1070,8 +1070,11 @@ Core's `v*` release (`release.yml`) is separate.
 - Its description lists every package and version it releases, with changelog entries, then the checklist to tick
   before merging ([release.md](release.md#before-merging)). Review it like any pull request.
 - A newer push cancels an older run; with nothing releasable, an open Release pull request is closed.
-- CI runs only licence and lint jobs on it: `release-packs.yml` validates and packs every published pack on it, and
-  `main` runs everything after merge.
+- CI skips ordinary unit test selection but runs the same pack core-range suite as ordinary CI on Linux. The suite
+  checks the private Rerail pack and discovers fixture packs from their checked-in manifests. It reads manifests and
+  rules only. A new test under `test/` joins the Release job when it imports `validatePackCoreRange` by name from
+  `conformance/pack-validation`. Keep these tests independent of the archived test data. `release-packs.yml` validates
+  and packs the published packs, and `main` runs the full suite after merge.
 
 </details>
 
@@ -1115,9 +1118,17 @@ requests touching packs run only the changeset check, since CI's unit tests alre
 <details>
 <summary>Step 3: promotion and holds</summary>
 
-The first job lists in the run summary what will move. After a reviewer approves the `release` environment, the
-promote job points `latest` at each version, and the **Promoted GitHub Releases** job makes each one's Release a full
-release.
+The first job lists in the run summary what will move. The release journeys then run on the candidate set: core's
+`latest`, the core a promoted pack meets, and each published pack's `next` that runs on it; a pack that needs a core
+still only on `next` is left out, so its promotion is refused until core's is approved
+([release.md](release.md#promoting)). After a reviewer approves the
+`release` environment, the promote job refuses unless the journeys passed on the set npm holds then, points `latest`
+at each version, and the **Promoted GitHub Releases** job makes each one's Release a full release. The passing set
+must hold each version the job moves. A put-back to a version at or below the pack's `latest` runs no journeys and needs
+no pass; a named version newer than `latest` is a promotion, and needs both. A promote job refused for want of a pass
+names the set and the run that tests it: run it (`gh workflow run journeys.yml --ref main -f core=latest`), and once it
+passes, re-run the refused job. A pack merged before its first publish is not in the set ("not on npm yet") until it is
+on npm.
 
 - A release's own promotion (the `released` input, set by its **Start the promotion to latest** job) moves exactly the
   versions that release published, less any held. Its run is in a concurrency group of its own, so waiting for

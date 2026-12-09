@@ -1,0 +1,129 @@
+# journeys
+
+Release journeys: what a person does with the installed product, run against a release candidate on `next` before it is
+promoted to `latest`, and every night against a build of `main`, so that a journey `main` has broken is found before a
+release candidate is cut.
+
+A journey is one `*.journey.ts` file. It starts in a sandbox with its own home, installs the candidate, drives the
+product as a person or a coding agent would, and asserts what it observes. Journeys reach npm, so they are not part of
+`npm test`: `vitest.config.ts` leaves `*.journey.ts` out, and `vitest.journeys.config.ts` collects only them.
+
+There are two tiers:
+
+- `scripted`: a scripted agent sends the hook events a coding agent would, so the run is deterministic.
+- `agent`: a real coding agent drives the session.
+
+## Adding a journey
+
+1. Write `journeys/<area>/<name>.journey.ts`.
+2. Add an entry to `JOURNEYS` in `manifest.ts` with its `id`, `file`, `tier` and `covers`: the CLI commands, skills,
+   slash commands, API routes, hosts and situations it exercises, named as `support/inventories.ts` and
+   `support/situations.ts` list them.
+
+The coverage check compares those inventories with every journey's `covers`. It fails an item no journey covers and no
+exemption names, and a journey or exemption that names something that no longer exists.
+
+## A journey for a feature not released yet
+
+Journeys run from `main` against a candidate that may be older than `main`: the packs' promotion and a rerun by hand
+test the core on `next`. A journey of a feature that `main` has and no release has yet would fail there, so it is
+gated on the candidate's version, never on probing for the feature (a probe would skip the check that catches a
+release losing it):
+
+1. Add `FIRST_CORE_<FEATURE>` to `support/candidate-features.ts`: the first core release that will have it, with a
+   `TODO` naming the pull request, to correct once that release is tagged.
+2. In the journey, `if (predatesRelease(candidate.core, FIRST_CORE_<FEATURE>)) context.skip("<why>")`. A prerelease of
+   that release counts as the release.
+
+The generated journeys need no gate: the command and slash-command journeys, and the agent tier's A4, check what the
+candidate itself ships (its own `rerail help`, the command files its set-up registered). An item `main` has and the
+candidate lacks is skipped as "not in <version>", unless today's `latest` had it, which fails as a regression
+(`support/inventories.ts`, which reads `latest`'s source at its release tag).
+
+## A check of a bug still open
+
+`knownBug(<issue>, "<what>", async (bug) => …)` (`support/known-bugs.ts`) checks what the product documents for a bug
+that is open: it passes while the bug holds, and fails, asking to be switched on as a plain test, once the bug is
+fixed. Its preconditions run before `bug.expectFixed(…)`, so an unrelated failure fails it instead of reading as the
+bug. `unfiledBug("<what>", …)` is the same for a bug no issue records yet. The issue goes in `KNOWN_BUGS`. The run
+summary lists each one still open. A bug that came with a release gives `knownBug` a last argument that returns why
+the candidate does not have it, for a candidate that predates that release: the check is skipped with that reason.
+
+## Exempting an item
+
+Add it to the matching record in `exemptions.ts` with the reason. An exemption without a reason fails the check.
+
+## Running
+
+```bash
+npm run journeys -- [--core <published version | next> | --build <folder>] [--agent] [<vitest arguments>]
+```
+
+- `--core` names the core version under test: one npm has published (a release on `next`, or a `-next.N` preview), or
+  `next`, the default. The packs are the candidate set that version resolves to
+  (`support/candidate-set.ts`). It sets `RERAIL_JOURNEY_CORE`, which a run without the flag reads instead.
+- `--build` names a folder holding a build no registry has: core's tarball and its engine packages', as `package.yml`
+  uploads them (`rerail-package`). Every sandbox's registry then serves the build beside npm's packages, as if it were
+  published to `next`, each version signed with a key made for the run (`support/registry/local-build.ts`). So the
+  journeys install it the way people install a release: `npx` from a registry, the managed install, and its
+  `npm audit signatures` step. The packs are npm's, the candidate set of the build's version. Nothing is published.
+- A tarball given to `--core` is refused. Handed to npm as a file it has no registry signatures, so the managed
+  install's `npm audit signatures` step would refuse it, and getting past that would test another install path than
+  the one people take. Publish it to `next`, tag a `-next.N` preview, or give its folder to `--build`.
+- `--agent` runs the agent tier too (`RERAIL_JOURNEY_AGENT=1`); see below.
+- Everything else goes to vitest: `npm run journeys -- --core next journeys/flows/upgrade.journey.ts -t "packs"`.
+
+A failed journey keeps its sandbox, and says where: set-up's steps and the dashboard's trace are in its `artifacts`
+folder, and the daemon's, the hooks' and npm's logs in `artifacts/logs`, with the dashboard's access token blanked.
+Only `artifacts/` leaves CI's runner, so nothing else of the sandbox (its database, its device secrets) is uploaded.
+
+The agent tier (`agent/`) runs real coding agents, so it is skipped unless `RERAIL_JOURNEY_AGENT=1`, and then needs
+the provider variables CI's `provider-smoke` and `real-sessions` jobs set; a journey missing one fails, naming it. No
+agent reads a login or configuration of your own home, and each gets only the provider variables its job names. The
+agents run with full permissions (Claude Code's `bypassPermissions`, Codex's full access, Cursor's `--force`): the
+sandbox keeps them from your configuration, but not a command they run from the rest of the machine. So the tier
+starts only on a disposable machine: CI's runner (`CI=true`), or a VM or container you name as disposable with
+`RERAIL_JOURNEY_AGENT_LOCAL=1`. A1 reads the Claude Code plugin from the candidate's own tag (`v<version>`), so the
+checkout needs the release tags (`git fetch --tags`). A build has no tag: with `--build`, A1 reads the checkout's
+plugin and pins it to the build's version, so the checkout must be the commit the build was made from.
+
+## In CI
+
+`.github/workflows/journeys.yml` runs the suite around a release, never on a pull request: after core's publish to
+`next` (`release.yml`), before the packs' promotion (`release-packs.yml`), and by hand:
+
+```bash
+gh workflow run journeys.yml --ref main -f core=<version | next>
+```
+
+It resolves the candidate set once, runs the scripted tier on Linux x64, macOS arm64 and Windows x64 and the agent tier
+on Linux x64 (with S5's Claude Code session on macOS arm64 and Windows x64 too), and, when every job passes, records the
+set it tested as the artifact `journeys-pass-<hash>`. Each promotion refuses unless a pass names the set npm holds once
+it is approved (`scripts/release/candidates/journeys-record.mjs check`;
+[docs/release.md](../docs/release.md#before-promoting)).
+The run summary lists only failures and the passed count, a known bug whose check found it fixed (switch the check on
+as a plain test), the known bugs still open, each agent journey that passed only on its retry, and the packs left out
+of the candidate set, so not tested, with why.
+
+`.github/workflows/journeys-nightly.yml` runs it every night on `main`. It names the build
+`<core's next version>-main.g<commit>` (`scripts/release/candidates/main-build.mjs`): a version npm does not hold, newer
+than every release, and a prerelease of the release that will first hold what `main` holds, which is the release a
+journey's `FIRST_CORE_<FEATURE>` gate names. It packs `main` at that version as a release is packed (`package.yml`),
+and runs both tiers on the build (`journeys.yml` with `build`, which gives each job `--build`). That run records no
+pass, so no promotion counts it. One issue tracks a failure for as long as it lasts
+(`scripts/release/candidates/nightly-issue.mjs`): the first night that fails opens it, each later one comments on it,
+and the first night that passes closes it. A re-run of an older night, once a newer one has reported, leaves the issue
+as it is. To test `main` again once a fix is merged:
+
+```bash
+gh workflow run journeys-nightly.yml --ref main
+```
+
+`npm run test:journeys:unit` runs the unit tests in this folder, such as `inventories.test.ts`; CI's lint job runs them
+on every pull request.
+
+## Layout
+
+- `support/`: the inventories, and the helpers the journeys share.
+- `manifest.ts`, `exemptions.ts`: what each journey covers, and what is exempt.
+- `run.ts`: `npm run journeys`, which reads `--core`, `--build` and `--agent` and hands the rest to vitest.
