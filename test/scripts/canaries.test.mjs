@@ -149,7 +149,14 @@ function fakeExec(byRepository) {
       const listed = consumer.listed === false ? [] : [{ databaseId: 7, displayTitle: `rerail canary ${requestIdStarted(repository)}`, url: `https://github.com/${repository}/actions/runs/7` }];
       return ok(JSON.stringify(listed));
     }
-    if (args[1] === "view") return ok(JSON.stringify(consumer.status ?? { status: "completed", conclusion: "success", url: `https://github.com/${repository}/actions/runs/7` }));
+    if (args[1] === "view") {
+      // `viewFailures`: how many `run view` calls fail first, as a 502 from GitHub's API does.
+      if ((consumer.viewFailures ?? 0) > 0) {
+        consumer.viewFailures -= 1;
+        return { code: 1, stdout: "", stderr: `HTTP 502: Bad Gateway (https://api.github.com/repos/${repository}/actions/runs/7)` };
+      }
+      return ok(JSON.stringify(consumer.status ?? { status: "completed", conclusion: "success", url: `https://github.com/${repository}/actions/runs/7` }));
+    }
     if (args[1] === "download") {
       if (consumer.result === undefined) return { code: 1, stdout: "", stderr: "no artifact matches any of the names or patterns provided" };
       const dir = args[args.indexOf("-D") + 1];
@@ -227,6 +234,18 @@ describe("runCanaries", () => {
   it("gives no result when the run does not finish within 45 minutes", async () => {
     const { entries } = await canaries({ "example-org/consumer-a": { status: { status: "in_progress", conclusion: "", url: "u" } } });
     assert.deepEqual(entries[0].verdict, { result: "no result", reason: "timed out after 45 minutes" });
+  });
+
+  it("keeps waiting through a few failed gh calls, so one GitHub error never loses a run that passed", async () => {
+    const { entries } = await canaries({ "example-org/consumer-a": { ...PASSING, viewFailures: 2 } });
+    assert.deepEqual(entries[0].verdict, { result: "passed", reason: "" });
+  });
+
+  it("gives no result, by its label, once gh keeps failing while it waits", async () => {
+    const { entries } = await canaries({ "example-org/consumer-a": { ...PASSING, viewFailures: 100 } });
+    assert.equal(entries[0].verdict.result, "no result");
+    assert.match(entries[0].verdict.reason, /^could not follow its run \(HTTP 502/u);
+    assert.ok(!entries[0].verdict.reason.includes("consumer-a"), entries[0].verdict.reason);
   });
 
   it("gives no result for a successful run that uploaded no result", async () => {
@@ -339,7 +358,54 @@ describe("main", () => {
 
   it("refuses an unknown command with the usage, exit 2", async () => {
     const { printed, io } = withIo({});
-    assert.equal(await main(["repositories"], io), 2);
+    assert.equal(await main(["consumers"], io), 2);
     assert.match(printed.join("\n"), /usage:/u);
+  });
+
+  // A secret printed in part is not masked: a malformed list must not reach the log in any form.
+  const MALFORMED = '[\n  { "label": "Reviewer", "repository": "example-org/consumer-a",\n    "workflow": "rerail-canary.yml" "ref": "main" }\n]';
+
+  it("says the consumer list is not valid JSON, quoting none of it, and still writes its results", async () => {
+    const out = join(scratch, "malformed.json");
+    const { printed, io } = withIo({ RERAIL_CANARY_CONSUMERS: MALFORMED });
+    assert.equal(await main(["run", "--set", setFile(), "--out", out], io), 0);
+    const text = printed.join("\n");
+    assert.match(text, /RERAIL_CANARY_CONSUMERS is not valid JSON/u);
+    assert.ok(!text.includes("consumer-a") && !text.includes("rerail-canary.yml"), text);
+    assert.deepEqual(JSON.parse(readFileSync(out, "utf8")).entries, []);
+  });
+
+  describe("repositories", () => {
+    /** `repositories` with GITHUB_OUTPUT a file: what it printed and what it wrote there. */
+    function repositories(consumers) {
+      const output = join(mkdtempSync(join(scratch, "output-")), "output");
+      writeFileSync(output, "");
+      const { printed, io } = withIo({ RERAIL_CANARY_CONSUMERS: consumers, GITHUB_OUTPUT: output, GITHUB_REPOSITORY_OWNER: "example-org" });
+      return main(["repositories"], io).then((code) => ({ code, printed: printed.join("\n"), output: readFileSync(output, "utf8") }));
+    }
+
+    it("masks each consumer's repository and name before writing the names the App token is limited to", async () => {
+      const { code, printed, output } = await repositories(JSON.stringify([CONSUMER_A, CONSUMER_B]));
+      assert.equal(code, 0);
+      for (const name of ["example-org/consumer-a", "consumer-a", "example-org/consumer-b", "consumer-b"]) assert.ok(printed.split("\n").includes(`::add-mask::${name}`), name);
+      assert.equal(output, "repositories=consumer-a,consumer-b\n");
+    });
+
+    it("writes no repositories, so no token is made, when none are configured or the list is not valid", async () => {
+      for (const consumers of ["", MALFORMED]) {
+        const { code, printed, output } = await repositories(consumers);
+        assert.equal(code, 0);
+        assert.equal(output, "repositories=\n");
+        assert.ok(!printed.includes("consumer-a"), printed);
+      }
+    });
+
+    it("refuses a consumer of another owner, whose repository one App token cannot reach", async () => {
+      const { code, printed, output } = await repositories(JSON.stringify([{ ...CONSUMER_A, repository: "other-org/consumer-a" }]));
+      assert.equal(code, 0);
+      assert.equal(output, "repositories=\n");
+      assert.match(printed, /Reviewer's repository is not example-org's/u);
+      assert.ok(!printed.includes("other-org"), printed);
+    });
   });
 });

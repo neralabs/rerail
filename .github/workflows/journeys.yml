@@ -653,8 +653,8 @@ jobs:
   # before approving. Its results, by consumer label, go to this job's summary and to the artifact
   # `journeys-canaries-<hash>`, which the promotion's `canaries-shown` job prints when it runs in another run. Like the
   # agent jobs, only on the run's own commit: its token starts workflows in other repositories. The token is the
-  # neralabs-ci app's for the owner, with no repository list, and the consumers are a secret, since this repository's
-  # logs are public and a consumer's name may not be.
+  # neralabs-ci app's, limited to the consumers' repositories, and the consumers are a secret whose repositories are
+  # masked before the token step prints them, since this repository's logs are public and a consumer's name may not be.
   canaries:
     name: Consumer canaries
     needs: plan
@@ -685,13 +685,23 @@ jobs:
           name: journeys-candidate-set
           path: ${{ runner.temp }}/set
 
+      # The consumers' repositories, each masked in the log before any step prints it, for the token below. None (no
+      # consumer configured, or a list it cannot use): no token, and the run step says why.
+      - id: consumers
+        name: List the consumers' repositories
+        env:
+          RERAIL_CANARY_CONSUMERS: ${{ secrets.RERAIL_CANARY_CONSUMERS }}
+        run: node scripts/release/candidates/canaries.mjs repositories
+
       - id: app-token
         name: Get the neralabs-ci app token
+        if: steps.consumers.outputs.repositories != ''
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.consumers.outputs.repositories }}
           permission-actions: write
 
       - name: Run the consumers' canaries

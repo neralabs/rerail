@@ -10,6 +10,11 @@
 // repository or links to its run: a line gives the consumer's label and the request id, which a member finds in the
 // consumer's Actions as the run `rerail canary <request id>`.
 //
+//   repositories
+//     Masks each consumer's repository and name in the log (`::add-mask::`), then writes `repositories=<name,...>` to
+//     GITHUB_OUTPUT: the repositories the release App's token is limited to, so it can start no other repository's
+//     workflows. Writes none when no consumer is configured, the list is not valid, or a consumer is not in
+//     GITHUB_REPOSITORY_OWNER's repositories.
 //   run --set <candidate-set.json> --out <canaries.json>
 //     Starts each consumer's canary workflow on the set (`gh workflow run`, with GH_TOKEN), finds the run it started by
 //     its name within 2 minutes, waits up to 45 minutes for it, downloads its `rerail-canary` artifact and judges it:
@@ -19,7 +24,7 @@
 //     Resolves the candidate set now and prints the newest canary results for it, from a run whose pass record
 //     journeys-record.mjs would accept, or that there are none. Exits 0 whatever it finds.
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,7 +58,13 @@ function consumerProblem(consumer, index) {
 
 /** The consumers RERAIL_CANARY_CONSUMERS lists; throws naming the first entry that is not one. */
 export function parseConsumers(json) {
-  const consumers = JSON.parse(json);
+  let consumers;
+  try {
+    consumers = JSON.parse(json);
+  } catch {
+    // JSON.parse's message quotes the text around the fault: a part of a secret, which the log does not mask.
+    throw new Error("RERAIL_CANARY_CONSUMERS is not valid JSON");
+  }
   if (!Array.isArray(consumers)) throw new Error("RERAIL_CANARY_CONSUMERS must be a JSON array of consumers");
   const problem = consumers.map(consumerProblem).find((found) => found !== undefined);
   if (problem !== undefined) throw new Error(`RERAIL_CANARY_CONSUMERS: ${problem}`);
@@ -152,10 +163,27 @@ export function createGh(exec = ghProcess) {
   };
 }
 
+/** How many `gh` calls in a row may fail while waiting, as GitHub's API answers 502 now and then, before it gives up. */
+const MOST_FAILED_CALLS = 5;
+
+/** What `ask` answered, or undefined when it threw and fewer than MOST_FAILED_CALLS calls in a row have. */
+async function askOnce(ask, failures) {
+  try {
+    const answer = await ask();
+    failures.count = 0;
+    return answer;
+  } catch (error) {
+    failures.count += 1;
+    if (failures.count >= MOST_FAILED_CALLS) throw error;
+    return undefined;
+  }
+}
+
 /** Asks until it answers something other than undefined, or the clock passes `deadline`: then undefined. */
 async function poll(clock, deadline, ask) {
+  const failures = { count: 0 };
   for (;;) {
-    const answer = await ask();
+    const answer = await askOnce(ask, failures);
     if (answer !== undefined || clock.now() >= deadline) return answer;
     await clock.sleep(POLL_MS);
   }
@@ -216,7 +244,8 @@ export function requestIdOf(env, index) {
 }
 
 const USAGE = [
-  "usage: node scripts/release/candidates/canaries.mjs run --set <candidate-set.json> --out <canaries.json>",
+  "usage: node scripts/release/candidates/canaries.mjs repositories",
+  "       node scripts/release/candidates/canaries.mjs run --set <candidate-set.json> --out <canaries.json>",
   "       node scripts/release/candidates/canaries.mjs show --core <version|next|latest>",
 ].join("\n");
 
@@ -242,17 +271,27 @@ function requiredOptions(argv, names) {
   return found;
 }
 
-const consumersOf = (env) => (nonEmpty(env.RERAIL_CANARY_CONSUMERS) ? parseConsumers(env.RERAIL_CANARY_CONSUMERS) : []);
+/** The consumers the secret lists, or why it lists none it can run: `{ consumers, problem }`. */
+function consumersOf(env) {
+  if (!nonEmpty(env.RERAIL_CANARY_CONSUMERS)) return { consumers: [] };
+  try {
+    return { consumers: parseConsumers(env.RERAIL_CANARY_CONSUMERS) };
+  } catch (error) {
+    return { consumers: [], problem: error.message };
+  }
+}
 
 const runUrlOf = (env) => (env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}` : "");
 
 async function runCommand(argv, io) {
   const found = requiredOptions(argv, ["set", "out"]);
   const { hash, ...set } = JSON.parse(readFileSync(resolvePath(io.cwd, found.set), "utf8"));
+  const { consumers, problem } = consumersOf(io.env);
+  if (problem !== undefined) io.print(`### Consumer canaries\n\nNo canary ran: ${problem}.\n`);
   const entries = await runCanaries({
     set,
     hash,
-    consumers: consumersOf(io.env),
+    consumers,
     gh: createGh(io.exec),
     clock: io.clock,
     requestId: (index) => requestIdOf(io.env, index),
@@ -260,7 +299,34 @@ async function runCommand(argv, io) {
     scratch: mkdtempSync(join(tmpdir(), "rerail-canaries-")),
   });
   writeFileSync(resolvePath(io.cwd, found.out), `${JSON.stringify({ hash, set: { core: set.core, packs: set.packs }, entries }, null, 2)}\n`);
-  io.print(canarySummary(entries, hash));
+  if (problem === undefined) io.print(canarySummary(entries, hash));
+  return 0;
+}
+
+/**
+ * Why `consumers` cannot share one App token, minted for `owner`: the first consumer in another owner's repository,
+ * by its label, or undefined.
+ */
+function ownerProblem(consumers, owner) {
+  const other = consumers.find((consumer) => consumer.repository.split("/")[0].toLowerCase() !== owner.toLowerCase());
+  return other === undefined ? undefined : `${other.label}'s repository is not ${owner}'s`;
+}
+
+/**
+ * Masks each consumer's repository and name in the log, then writes `repositories=<name,...>` to GITHUB_OUTPUT: the
+ * repositories the App token is limited to. Writes none, so no token is made, when none are configured or the list
+ * cannot be used; says why, by label only.
+ */
+async function repositoriesCommand(argv, io) {
+  if (argv.length > 0) throw new UsageError(`unknown argument ${argv[0]}`);
+  const found = consumersOf(io.env);
+  const owner = io.env.GITHUB_REPOSITORY_OWNER ?? "";
+  const problem = found.problem ?? ownerProblem(found.consumers, owner);
+  const consumers = problem === undefined ? found.consumers : [];
+  if (problem !== undefined) io.print(`canaries: no token: ${problem}`);
+  for (const { repository } of consumers) io.print(`::add-mask::${repository}\n::add-mask::${repository.split("/")[1]}`);
+  const names = consumers.map(({ repository }) => repository.split("/")[1]);
+  appendFileSync(io.env.GITHUB_OUTPUT, `repositories=${names.join(",")}\n`);
   return 0;
 }
 
@@ -288,7 +354,7 @@ async function showCommand(argv, io) {
   return 0;
 }
 
-const COMMANDS = { run: runCommand, show: showCommand };
+const COMMANDS = { repositories: repositoriesCommand, run: runCommand, show: showCommand };
 
 const systemClock = { now: () => Date.now(), sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) };
 

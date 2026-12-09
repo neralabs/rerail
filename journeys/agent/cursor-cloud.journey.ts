@@ -32,8 +32,12 @@ const ASKED = process.env.RERAIL_JOURNEY_CURSOR_CLOUD === "1";
 const REQUIRED = ["CURSOR_API_KEY", "RERAIL_CLOUD_BRANCH", "RERAIL_CLOUD_SHA", "RERAIL_CLOUD_BUILD_AFTER"] as const;
 /** The pack the set-up installs, whose rule the agent breaks; its version is the set's. */
 const PACK = "@neralabs/rerail-pack-complexity";
-/** The agents this journey starts are named apart from cursor-cloud.yml's, so neither run deletes the other's. */
-const NAME_PREFIX = "Rerail cloud journey";
+/**
+ * The agents this journey starts are named apart from cursor-cloud.yml's and from every other run's: run-agent.mjs
+ * deletes the agents of its prefix it finds, running ones too, and journeys runs overlap (a core release and a packs
+ * promotion). So a run deletes only an earlier attempt's agent.
+ */
+const NAME_PREFIX = `Rerail cloud journey ${process.env.GITHUB_RUN_ID ?? `local-${process.pid}`}`;
 
 /** An attempt's bound: a Build when the active one is stale, the set-up, and two agent turns; run-agent.mjs ends a turn at 45 minutes. */
 const ATTEMPT_MS = 50 * 60_000;

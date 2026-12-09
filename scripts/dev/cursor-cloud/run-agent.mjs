@@ -46,8 +46,8 @@ if (candidateGiven && !(/^[0-9A-Za-z.+-]+$/u.test(values.candidate ?? "") && /^[
 }
 
 /**
- * The name every agent this starts carries, so a later run finds one it could not delete. The release journeys' runs
- * (`--name-prefix`) have their own, so neither kind of run deletes the other's agent.
+ * The name every agent this starts carries, so a later run finds one it could not delete. The release journeys give
+ * each run its own (`--name-prefix`), so no run deletes another's agent.
  */
 const NAME_PREFIX = values["name-prefix"];
 

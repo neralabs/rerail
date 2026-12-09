@@ -450,11 +450,19 @@ describe("journeys.yml", () => {
     expect(canaries.environment).toBeUndefined();
     for (const job of ["record", "summary"]) expect(jobs[job].needs).not.toContain("canaries");
     const token = canaries.steps.find((step) => String(step.uses ?? "").startsWith("actions/create-github-app-token@"));
-    // No repository list: it would print the consumers' names in this public repository's log.
+    // The token reaches the consumers' repositories alone, named by a step that masks them first, since this
+    // repository's log is public; with none configured, no token is made.
+    const listed = canaries.steps.findIndex((step) => String(step.run ?? "").includes("canaries.mjs repositories"));
+    expect(listed).toBeGreaterThan(-1);
+    expect(listed).toBeLessThan(canaries.steps.indexOf(token));
+    expect(canaries.steps[listed].id).toBe("consumers");
+    expect(canaries.steps[listed].env).toEqual({ RERAIL_CANARY_CONSUMERS: "${{ secrets.RERAIL_CANARY_CONSUMERS }}" });
+    expect(token.if).toBe("steps.consumers.outputs.repositories != ''");
     expect(token.with).toEqual({
       "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
       "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
       owner: "${{ github.repository_owner }}",
+      repositories: "${{ steps.consumers.outputs.repositories }}",
       "permission-actions": "write",
     });
     const run = canaries.steps[runs(canaries.steps, "canaries.mjs run")];
@@ -605,12 +613,13 @@ describe("journeys.yml", () => {
     }
   });
 
-  it("hands the consumer canaries' job the App key in its token step and the consumers in its run step, and no provider key", () => {
+  it("hands the consumer canaries' job the consumers in the steps that list and run them, the App key in its token step, and no provider key", () => {
     const held = jobs.canaries.steps
       .map((step) => ({ step, secrets: [...JSON.stringify(step).matchAll(/secrets\.([A-Z_]+)/gu)].map((match) => match[1]) }))
       .filter(({ secrets }) => secrets.length > 0)
       .map(({ step, secrets }) => [String(step.uses ?? step.run).split("@")[0], secrets]);
     expect(held).toEqual([
+      [expect.stringContaining("canaries.mjs repositories"), ["RERAIL_CANARY_CONSUMERS"]],
       ["actions/create-github-app-token", ["RELEASE_APP_PRIVATE_KEY"]],
       [expect.stringContaining("canaries.mjs run"), ["RERAIL_CANARY_CONSUMERS"]],
     ]);

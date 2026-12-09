@@ -96,7 +96,21 @@ EOF
   grep -qxF 'artifacts/' "$exclude" 2>/dev/null || printf 'artifacts/\n' >>"$exclude"
 }
 
-# The candidate set up from npmjs: install.sh gave `latest`; a candidate on `next` is one update away. The version the
+# install.sh sets up npm's `latest`, as a person does, and `candidate` then updates it to `next`: the path a
+# release-candidate tester takes. Once `next` has moved past the candidate (a newer one published while this one awaits
+# its approval), that path no longer reaches it, so install.sh sets up the candidate itself.
+setup_candidate() {
+  local next
+  next="$(npm view @neralabs/rerail dist-tags.next 2>/dev/null || true)"
+  if [ "$next" = "$CANDIDATE" ]; then
+    env RERAIL_PACKS="$PACKS" scripts/dev/cursor-cloud/install.sh
+  else
+    echo "next is ${next:-unknown}, not the candidate $CANDIDATE: setting the candidate up itself" >&2
+    env RERAIL_CORE="$CANDIDATE" RERAIL_PACKS="$PACKS" scripts/dev/cursor-cloud/install.sh
+  fi
+}
+
+# The candidate set up from npmjs: install.sh gave `latest` or the candidate; a candidate on `next` is one update away. The version the
 # VM runs goes to times.txt, where check-run.mjs compares it with the candidate.
 candidate() {
   local rerail="$HOME/.rerail/bin/rerail" version
@@ -125,7 +139,7 @@ candidate_start() {
   step "node 24" node24
   node24_on_path
   step "rule" rule
-  step "set-up and start" env RERAIL_PACKS="$PACKS" scripts/dev/cursor-cloud/install.sh
+  step "set-up and start" setup_candidate
   step "candidate" candidate
 }
 

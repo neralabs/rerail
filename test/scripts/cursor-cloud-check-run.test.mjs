@@ -69,3 +69,37 @@ describe("check-run.mjs set-up", () => {
     assert.match(line(lines, "version"), /^FAIL version: .*no version line/u);
   });
 });
+
+const CI_VM = join(dirname(CHECK_RUN), "ci-vm.sh");
+
+/**
+ * What ci-vm.sh's candidate set-up hands install.sh when npm's `next` is `next`: its `setup_candidate` function, run in
+ * a folder whose install.sh prints the core it was asked for, with an npm that answers `next`'s version.
+ */
+function candidateSetup(next) {
+  const folder = mkdtempSync(join(scratch, "ci-vm-"));
+  const fake = join(folder, "scripts", "dev", "cursor-cloud");
+  mkdirSync(fake, { recursive: true });
+  writeFileSync(join(fake, "install.sh"), '#!/bin/sh\necho "core=${RERAIL_CORE:-latest} packs=$RERAIL_PACKS"\n', { mode: 0o755 });
+  mkdirSync(join(folder, "bin"));
+  writeFileSync(join(folder, "bin", "npm"), `#!/bin/sh\n[ "$*" = "view @neralabs/rerail dist-tags.next" ] && echo ${next}\n`, { mode: 0o755 });
+  const setup = readFileSync(CI_VM, "utf8").match(/^setup_candidate\(\) \{\n[\s\S]*?^\}\n/mu)?.[0];
+  assert.ok(setup, "ci-vm.sh has no setup_candidate function");
+  const result = spawnSync("bash", ["-c", `set -euo pipefail\nCANDIDATE=0.2.4\nPACKS=complexity@0.1.9\n${setup}setup_candidate`], {
+    cwd: folder,
+    env: { ...process.env, PATH: `${join(folder, "bin")}:${process.env.PATH}` },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim();
+}
+
+describe("ci-vm.sh candidate set-up", () => {
+  it("sets up npm's latest, as a person does, when next is the candidate: the update then takes it to the candidate", () => {
+    assert.equal(candidateSetup("0.2.4"), "core=latest packs=complexity@0.1.9");
+  });
+
+  it("sets up the candidate itself once next has moved past it, so the journey still tests what is promoted", () => {
+    assert.equal(candidateSetup("0.2.5"), "core=0.2.4 packs=complexity@0.1.9");
+  });
+});

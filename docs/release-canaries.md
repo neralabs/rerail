@@ -42,8 +42,9 @@ the canaries; a run of `journeys.yml` by hand runs them unless given `-f canarie
   ```
 
   It is a secret, not a variable, because the log prints a variable's value. Adding a consumer needs no release. The
-  canaries start with the Release App's token, minted for the organization with Actions write, so the App must be
-  installed on each consumer repository with Actions read and write.
+  canaries start with the Release App's token, limited to the consumers' repositories (each masked in the log first)
+  with Actions write, so every consumer is in this repository's organization and the App is installed on it with
+  Actions read and write.
 
 ## The consumer's side
 

@@ -138,7 +138,6 @@ function readLedgerSteers(vm) {
     .map(entry => entry.delivery);
 }
 
-/** The set-up's steps, as ci-vm.sh runs them (`step "<name>" …`). */
 /** The published candidate the run set up (ci-vm.sh --candidate), or undefined for a build of the checkout. */
 const CANDIDATE = process.env.RERAIL_CLOUD_CANDIDATE || undefined;
 
