@@ -1674,7 +1674,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   #controlTimer: NodeJS.Timeout | undefined;
   /**
    * The cause (`controlErrorCause`) of each error the control timer met since its last tick in which nothing threw,
-   * each written to the daemon's log once (`#controlsUnread`): a cause that stands writes one line, not four a second.
+   * each written to the daemon's log once by its writer (`#controlsUnread` for a read, `#controlsNotApplied` for what
+   * applies the settings read): a cause that stands writes one line, not four a second.
    */
   readonly #controlErrors = new Set<string>();
   /** The folder this runtime's sessions work in, which the control timer's lines in the daemon's log name. */

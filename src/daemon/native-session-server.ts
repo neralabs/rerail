@@ -306,8 +306,8 @@ export class NativeSessionServer {
     this.#deferred.clear();
     await this.#sweepTask;
     // Every session closes before the server's close ends, and one whose end fails costs only its own record: over a
-    // damaged settings page, each session's end fails on its settings read, and a close that failed with the first
-    // would end the daemon's close there, before the engine service's.
+    // damaged settings page, the end of each session whose folder has saved settings fails on its settings read, and a
+    // close that failed with the first would end the daemon's close there, before the engine service's.
     const sessionIds = [...this.#sessions.keys()];
     const ends = await Promise.allSettled(sessionIds.map(async sessionId =>
       this.#lanes.run(sessionId, () => this.#close(sessionId))));
