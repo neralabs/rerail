@@ -36,6 +36,7 @@ import {
   type RulePack,
 } from "../engine/catalog/rule-packs.js";
 import { RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
+import { compareDeterministicStrings } from "../engine/stable-json.js";
 import { defaultRerailHome, UPDATE_STATE_FILE } from "../engine/storage/rerail-home.js";
 import { CommandTimeoutError, outsideAnyProject, prefixInstallNpm, runNpm, unreachableRegistryReason, type NpmRunner } from "../runtime/npm.js";
 import { formatDuration, NO_PROGRESS, type Progress } from "../runtime/progress.js";
@@ -622,6 +623,13 @@ function recordedSpecs(home: string): Map<string, string> {
   } catch {
     return new Map();
   }
+}
+
+/** The packages npm can remove by exact name or pack id, even if their files are missing. */
+export function recordedRemovalTargets(target: string, home: string): string[] {
+  const recorded = recordedSpecs(home);
+  if (RULE_PACK_PACKAGE_NAME.test(target)) return recorded.has(target) ? [target] : [];
+  return [...recorded.keys()].filter(name => packIdOfPackage(name) === target).sort(compareDeterministicStrings);
 }
 
 /**

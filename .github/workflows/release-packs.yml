@@ -7,7 +7,8 @@ name: Release packs
 # The "Release" pull request (each pack's version and CHANGELOG.md, from its changesets, beside core's bump) is
 # opened by release-pr.yml; merging it is the release. On a push to main this workflow releases:
 #   Every pack whose package.json version has no `<name>@<version>` git tag is validated (the whole pack
-#   validation of test/engine/catalog/packs.test.ts and packs-rerail/), packed, checked to hold only what
+#   validation of test/engine/catalog/packs.test.ts and packs-rerail/, with check 4's fixture scoring on a pool of
+#   worker processes), packed, checked to hold only what
 #   its `files` allows, and tagged. The release never waits on npm: the tag comes first, then the version's GitHub
 #   Release and its publish under `next` with trusted publishing, side by side. Nothing a push publishes reaches
 #   `latest` until a person approves it: the request-promotion job starts a run of this workflow that promotes exactly
@@ -97,7 +98,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -292,7 +293,8 @@ jobs:
   # published core its core range admits must load. Not fail-fast:
   # one pack's failure cancels none of the others, so a run shows every pack that fails, and re-running the failed
   # jobs validates only those. The pack job needs all of them, so any failure still blocks the tags and the publish.
-  # It restores caches, so it holds no OIDC token. Python's, the largest, validates in about 6 minutes.
+  # It restores caches, so it holds no OIDC token. Python's, the largest, takes about 9 minutes: its tests in under one,
+  # then its 1,968 fixture jobs on the runner's 3 workers in about 6.5 (scripts/release/packs-pack.ts).
   validate:
     name: Validate and pack
     needs: [plan, test-data, engine]
@@ -381,7 +383,7 @@ jobs:
       contents: read
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -430,7 +432,7 @@ jobs:
       released: ${{ steps.tag.outputs.released }}
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -502,7 +504,7 @@ jobs:
       released: ${{ steps.publish.outputs.released }}
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -540,7 +542,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -610,7 +612,7 @@ jobs:
           fi
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -680,7 +682,7 @@ jobs:
       actions: read
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
