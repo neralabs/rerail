@@ -14,7 +14,7 @@ rule's Gaps say which, and what has to land before it can steer. Every rule is a
 Install it with `rerail packs add rerail` (or `rerail packs add ./packs/rerail` from a checkout) to check `.rerail` rules, help port `0.2.x` packs to `0.3.0`, and enforce Rerail engine and repository invariants. Each rule was drafted with `rerail rules test` and
 checked against the repository's history; the cases it was drafted with are in
 [`fixtures/rerail/<rule id>.cases.json`](../../fixtures/rerail/), and
-`test/cli/rerail-pack.test.ts` runs them. The history behind each rule is in [HISTORY.md](HISTORY.md), and the
+`test/cli/rerail-pack/` runs them. The history behind each rule is in [HISTORY.md](HISTORY.md), and the
 drafts not shipped are in [candidates/README.md](candidates/README.md).
 
 The repository pass of `rerail rules test` does not read hidden folders, so the counts it gives for the two workflow

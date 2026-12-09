@@ -150,28 +150,49 @@ fn compare(rule: &std::path::Path, adjust: &Adjust, files: &[(String, String)], 
     Some(())
 }
 
-/// Every event of the two policies: the corpus runner's `reference_edge` rows (with their labels) and
-/// `reference_open` rows are W's graph's for the event's files and scope; the labelled rows' pairs are W's
-/// `reference_rows`, which its relational stages read.
-#[test]
-#[ignore = "data-layer packs disabled (packs/data-layer/DISABLED.md)"]
-fn reference_edge_is_ws_reference_graph_on_the_fixtures() {
-    // Every event of the two policies, each run and compared with W's graph: about 11 minutes on CI's 4-vCPU runner (2
-    // cores, hyperthreaded) beside the rest of its leg, past a test's 10. More than that, never hours.
+/// Shard `shard` of `shards` of every event of the two policies: the corpus runner's `reference_edge` rows (with their
+/// labels) and `reference_open` rows are W's graph's for the event's files and scope; the labelled rows' pairs are W's
+/// `reference_rows`, which its relational stages read. Sharded so the runner's cores check the events in parallel.
+fn reference_edge_is_ws_reference_graph_on_the_fixtures_shard(shard: usize, shards: usize) {
     crate::test_watchdog::allow(std::time::Duration::from_secs(1500));
-    let root = crate::code_rule_dsl::fixtures::temp().with_extension("references");
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension(format!("references-{shard}"));
     let mut seen = Seen::default();
     let mut skipped = 0;
-    for (k, event) in events().into_iter().enumerate().filter(|(_, e)| CHECKS.contains(&e.check.as_str())) {
+    for (_, (k, event)) in events().into_iter().enumerate().filter(|(_, e)| CHECKS.contains(&e.check.as_str())).enumerate().filter(|(idx, _)| idx % shards == shard) {
         let rule = rule_file(&event.check).expect("the policy's file");
         let what = format!("{} {}", event.check, event.test);
         let compared = event.adjust.as_ref().ok().and_then(|adjust| compare(&rule, adjust, &event.files, &root.join(format!("e{k}")), &what, &mut seen));
         skipped += usize::from(compared.is_none());
     }
     let _ = std::fs::remove_dir_all(&root);
-    println!("compared {} events ({skipped} not configurable): {} edges, {} open definitions; edges by via {:?}", seen.compared, seen.edges, seen.open, seen.vias);
-    assert!(seen.compared > 0 && seen.edges > 0, "the fixtures exercise the graph");
+    println!("shard {shard}/{shards}: compared {} events ({skipped} not configurable): {} edges, {} open definitions; edges by via {:?}", seen.compared, seen.edges, seen.open, seen.vias);
+    assert!(seen.compared > 0 && seen.edges > 0, "shard {shard}/{shards}: the fixtures exercise the graph");
     assert!(seen.failures.is_empty(), "{} events differ from W:\n{}", seen.failures.len(), seen.failures.join("\n"));
+}
+
+macro_rules! reference_fixture_shards {
+    ($($name:ident: $k:expr),* $(,)?) => {
+        const REFERENCE_FIXTURE_SHARDS: usize = [$(stringify!($name)),*].len();
+        const _: () = {
+            let mut seen = [false; REFERENCE_FIXTURE_SHARDS];
+            $(
+                assert!($k < REFERENCE_FIXTURE_SHARDS && !seen[$k], "shard indices must cover 0..N uniquely");
+                seen[$k] = true;
+            )*
+        };
+        $(
+            #[test]
+            #[ignore = "data-layer packs disabled (packs/data-layer/DISABLED.md)"]
+            fn $name() { reference_edge_is_ws_reference_graph_on_the_fixtures_shard($k, REFERENCE_FIXTURE_SHARDS); }
+        )*
+    };
+}
+
+reference_fixture_shards! {
+    reference_edge_is_ws_reference_graph_on_the_fixtures_0: 0,
+    reference_edge_is_ws_reference_graph_on_the_fixtures_1: 1,
+    reference_edge_is_ws_reference_graph_on_the_fixtures_2: 2,
+    reference_edge_is_ws_reference_graph_on_the_fixtures_3: 3,
 }
 
 /// A package exercising every way an edge is made and a definition is open: re-exports through `__init__`, a bare

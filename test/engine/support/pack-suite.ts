@@ -27,7 +27,7 @@ export const TIMEOUT = 4_200_000;
 const FIXTURES_IN_CONFORMANCE = process.env.RERAIL_PACK_FIXTURES_IN_CONFORMANCE === "1";
 
 /** How many test files (test/engine/catalog/packs-rerail/share-<n>.test.ts) validate the packs with `.rerail` rules. */
-export const RERAIL_PACK_FILES = 4;
+export const RERAIL_PACK_FILES = 8;
 
 /** Every pack directory under packs/, by id. */
 export const packs: readonly string[] = existsSync(PACKS)
@@ -37,10 +37,12 @@ export const packs: readonly string[] = existsSync(PACKS)
       .sort(compareDeterministicStrings)
   : [];
 
-const packJson = z.object({ rules: z.array(z.object({ id: z.string(), document: z.string() })) });
+const packJson = z.object({
+  rules: z.array(z.object({ id: z.string(), document: z.string(), parts: z.array(z.string()).optional(), examples: z.unknown().optional() })),
+});
 
 /** The rules pack.json lists, read when tests are collected; an unreadable pack.json lists none and fails check 1. */
-export function listedRules(id: string): { id: string; document: string }[] {
+export function listedRules(id: string): { id: string; document: string; parts?: string[] | undefined; examples?: unknown }[] {
   try {
     const parsed = packJson.safeParse(JSON.parse(readFileSync(join(PACKS, id, "pack.json"), "utf8")));
     return parsed.success ? parsed.data.rules : [];
@@ -55,17 +57,28 @@ export function rerailRuleCount(id: string): number {
 }
 
 /**
+ * Relative validation cost of pack `id`'s `.rerail` rules: each example pair starts two isolated Git repositories and
+ * engine child runs, so example pairs dominate validation time over plain ported rules.
+ */
+function rerailValidationWeight(id: string): number {
+  const rerail = listedRules(id).filter(rule => rule.document.endsWith(".rerail"));
+  const parts = rerail.reduce((sum, rule) => sum + (rule.parts?.length ?? 0), 0);
+  const examples = rerail.filter(rule => rule.examples !== undefined).length;
+  return rerail.length + parts + examples * 20;
+}
+
+/**
  * The share of the packs with rules written in `.rerail` that file `file` (1 to `RERAIL_PACK_FILES`) validates: the
- * packs, most such rules first and then by id, each to the share with the fewest rules so far, the lowest on a tie.
+ * packs, heaviest validation work first and then by id, each to the share with the least work so far, the lowest on a tie.
  */
 export function rerailPackShare(file: number): string[] {
-  const counted = packs.map(id => ({ id, rules: rerailRuleCount(id) })).filter(pack => pack.rules > 0);
-  counted.sort((a, b) => b.rules - a.rules || compareDeterministicStrings(a.id, b.id));
+  const counted = packs.map(id => ({ id, weight: rerailValidationWeight(id) })).filter(pack => pack.weight > 0);
+  counted.sort((a, b) => b.weight - a.weight || compareDeterministicStrings(a.id, b.id));
   const loads = Array.from({ length: RERAIL_PACK_FILES }, () => 0);
   const shares: string[][] = loads.map(() => []);
   for (const pack of counted) {
     const lightest = loads.indexOf(Math.min(...loads));
-    loads[lightest]! += pack.rules;
+    loads[lightest]! += pack.weight;
     shares[lightest]!.push(pack.id);
   }
   return (shares[file - 1] ?? []).sort(compareDeterministicStrings);

@@ -31,16 +31,32 @@ const SELF = fileURLToPath(import.meta.url);
 /** zstd's window for the artifact, both ways (decompression needs it named too). */
 const LONG = "--long=31";
 
+const WAVES_MATCHES_SPLIT = [
+  "code_rule_dsl::waves::matches::tests::the_wave_finds_ws_matches_from_the_sql_fallback",
+  "code_rule_dsl::waves::matches::tests::the_wave_runs_chunk_by_chunk",
+];
+const PYTHON_MAIN_PACK_SPLIT_1 = [
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_0",
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_1",
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_2",
+];
+const PYTHON_MAIN_PACK_SPLIT_2 = [
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_3",
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_4",
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_5",
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_6",
+  "code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_7",
+];
+
 /**
  * One leg: the tests whose path holds any of `filters` (every test when empty) and none of `skip`, in the test binaries
  * `binaries` names (by crate or test target: the binary's name without its hash), or in every binary but those
  * `exclude` names.
  */
 const SELECTED = [
-  // Nine tests hold 25 of the 108 test-minutes, two of them 8 minutes each (scratch run 44354698909, `--report-time`):
-  // the slowest leg, at 7.5 minutes. The legs run 4.7 to 7.5 minutes each (scratch run 44360932319); logic and typing
-  // with the SQL executor and slice in one leg ran 9.
-  { id: "waves", name: "tests, waves", filters: ["code_rule_dsl::waves::"], skip: [] },
+  // Split the two 8-minute wave oracle tests across two legs (with parallelized oracle checks inside each).
+  { id: "waves-matches", name: "tests, waves SQL fallback and chunks", filters: WAVES_MATCHES_SPLIT, skip: [] },
+  { id: "waves", name: "tests, waves", filters: ["code_rule_dsl::waves::"], skip: WAVES_MATCHES_SPLIT },
   {
     id: "workspace",
     name: "tests, workspace, anchors and transducer",
@@ -48,34 +64,48 @@ const SELECTED = [
     skip: [],
   },
   {
-    id: "logic-rules",
-    name: "tests, logic rules and converters",
-    filters: ["code_rule_dsl::logic::rr::", "code_rule_dsl::logic::convert::"],
+    id: "logic-rr",
+    name: "tests, logic rules",
+    filters: ["code_rule_dsl::logic::rr::"],
     skip: ["code_rule_dsl::logic::rr::tests::rule_files_pass_their_own_tests"],
   },
-  // Every .test block of every rule file, one after another: about 9 of the logic rules leg's 19.5 minutes once every
-  // shipped pack's rules were .rerail (CI run 46678578700), and a slower runner passed the job's 20.
+  // Every .test block of every rule file, sharded across 8 parallel tests so all 4 runner cores run them at once.
   {
     id: "rule-file-tests",
     name: "tests, rule files' own tests",
     filters: ["code_rule_dsl::logic::rr::tests::rule_files_pass_their_own_tests"],
     skip: [],
   },
+  // The replay sample spawns its own worker threads; running it in its own leg gives it the runner's cores uncontested.
+  {
+    id: "logic-convert-replay",
+    name: "tests, converter replay sample",
+    filters: ["code_rule_dsl::logic::convert::tests::a_sample_of_the_replay_gives_the_recorded_findings"],
+    skip: [],
+  },
+  {
+    id: "logic-convert",
+    name: "tests, converters and reference graph",
+    filters: ["code_rule_dsl::logic::convert::"],
+    skip: ["code_rule_dsl::logic::convert::tests::a_sample_of_the_replay_gives_the_recorded_findings"],
+  },
+  { id: "typing", name: "tests, typing", filters: ["code_rule_dsl::typing::"], skip: [] },
+  { id: "logic-plan", name: "tests, logic plan", filters: ["code_rule_dsl::logic::plan::"], skip: [] },
   {
     id: "logic",
-    name: "tests, logic and typing",
-    filters: ["code_rule_dsl::logic::", "code_rule_dsl::typing::"],
-    skip: ["code_rule_dsl::logic::rr::", "code_rule_dsl::logic::convert::"],
+    name: "tests, logic",
+    filters: ["code_rule_dsl::logic::"],
+    skip: ["code_rule_dsl::logic::rr::", "code_rule_dsl::logic::convert::", "code_rule_dsl::logic::plan::"],
   },
   { id: "sql", name: "tests, SQL executor and slice", filters: ["code_rule_dsl::sql_executor::", "code_rule_dsl::slice::"], skip: [] },
-  // Each pack's split checked for declared crossings, 44 tests of one to four minutes: about 40 of the last leg's 47
-  // test-minutes on 4 cores (CI run 47399948112), its last 10 minutes running them alone, and a slower runner passed
-  // the job's 20 (47391395147). The Python packs' and the others' share them about evenly.
+  // Each pack's split checked for declared crossings: the 16 Python pack tests split evenly across 3 legs (5, 5, 6).
+  { id: "pack-splits-python-1", name: "tests, Python packs' splits (1/3)", filters: PYTHON_MAIN_PACK_SPLIT_1, skip: [] },
+  { id: "pack-splits-python-2", name: "tests, Python packs' splits (2/3)", filters: PYTHON_MAIN_PACK_SPLIT_2, skip: [] },
   {
-    id: "pack-splits-python",
-    name: "tests, Python packs' splits",
+    id: "pack-splits-python-3",
+    name: "tests, Python packs' splits (3/3)",
     filters: ["code_rule_dsl::tools::pack_split_tests::the_python"],
-    skip: [],
+    skip: [...PYTHON_MAIN_PACK_SPLIT_1, ...PYTHON_MAIN_PACK_SPLIT_2],
   },
   {
     id: "pack-splits",
@@ -198,6 +228,41 @@ function cargoSelection() {
   return selected.length === 0 ? ["--workspace"] : selected;
 }
 
+/**
+ * Workspace members compiled in their own `cargo test` invocations so their extra dependency features do not unify
+ * into the engine crates' build (which otherwise makes PR `-p rerail-engine` builds miss main's `--workspace` sccache
+ * store across ~160 crates): `rerail-tray` adds `syn/visit-mut` and `linux-raw-sys` net/netlink features via `zbus`,
+ * and `rerail-rr-aot` depends on `rerail-rr-parser` as a build-dependency, unifying host features across `serde_json`,
+ * `zerocopy`, `hashbrown`, `regex-automata`, etc.
+ */
+export const ISOLATED_PACKAGES = ["rerail-tray", "rerail-rr-aot"];
+
+/**
+ * Splits cargo package-selection args (`["--workspace"]` or `["-p", pkg, ...]`) into separate `cargo test` batches so
+ * `ISOLATED_PACKAGES` compile apart from the rest of the workspace while keeping identical test coverage.
+ */
+export function cargoBatches(selected) {
+  if (selected.length === 1 && selected[0] === "--workspace") {
+    return [
+      ["--workspace", ...ISOLATED_PACKAGES.flatMap((pkg) => ["--exclude", pkg])],
+      ...ISOLATED_PACKAGES.map((pkg) => ["-p", pkg]),
+    ];
+  }
+  const packages = [];
+  for (let i = 0; i < selected.length; i += 2) {
+    if (selected[i] !== "-p" || selected[i + 1] === undefined) return [selected];
+    packages.push(selected[i + 1]);
+  }
+  if (packages.length === 0) return [selected];
+  const isolated = new Set(ISOLATED_PACKAGES);
+  const main = packages.filter((pkg) => !isolated.has(pkg));
+  const separate = packages.filter((pkg) => isolated.has(pkg));
+  return [
+    ...(main.length > 0 ? [main.flatMap((pkg) => ["-p", pkg])] : []),
+    ...separate.map((pkg) => ["-p", pkg]),
+  ];
+}
+
 /** Runs `cargo test` with this script as the target runner, which records each test binary; returns the record's path. */
 function compileCaptured(dir) {
   mkdirSync(dir, { recursive: true });
@@ -208,8 +273,10 @@ function compileCaptured(dir) {
   const env = { ...process.env, [runner]: `node ${SELF} capture`, NATIVE_TESTS_CAPTURE: captured, NATIVE_TESTS_PARENT_ENV: parentEnv };
   writeFileSync(parentEnv, JSON.stringify(env));
   const started = Date.now();
-  const cargo = spawnSync("cargo", ["test", "--manifest-path", "Cargo.toml", ...cargoSelection()], { cwd: ROOT, stdio: "inherit", env });
-  if (cargo.status !== 0) process.exit(cargo.status ?? 1);
+  for (const batch of cargoBatches(cargoSelection())) {
+    const cargo = spawnSync("cargo", ["test", "--manifest-path", "Cargo.toml", ...batch], { cwd: ROOT, stdio: "inherit", env });
+    if (cargo.status !== 0) process.exit(cargo.status ?? 1);
+  }
   console.log(`cargo test (compile, doc tests): ${((Date.now() - started) / 60000).toFixed(1)} min`);
   return captured;
 }

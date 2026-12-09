@@ -98,7 +98,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -203,10 +203,11 @@ jobs:
         with:
           fetch: "true"
 
-  # The release native engine the pack tests need, built once for every validate job and handed to them as this run's
-  # artifact, beside the test-data job. It comes from this job's own cache when the engine's inputs are unchanged; main
-  # cannot read a cache a pull request saved, so a release run on main may build it (10 to 25 minutes). The cache is
-  # saved whenever the build succeeds, whatever the packs' validation then finds.
+  # The release native engine the pack tests need, handed to every validate job as this run's artifact, beside the
+  # test-data job. An engine an earlier trusted run (main's ci.yml/package.yml, or this branch's earlier push) built
+  # from the same inputs is downloaded directly (.github/actions/engine-artifact), skipping LFS, Rust setup and cargo
+  # altogether; otherwise it builds incrementally from main's saved cargo target (.github/actions/cargo-target) with
+  # the same release script ci.yml runs and uploads the engine for later runs. The Actions cache is not used.
   engine:
     name: Release native engine
     needs: plan
@@ -220,7 +221,9 @@ jobs:
       }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    # actions: read finds and downloads an earlier engine and main's cargo target.
     permissions:
+      actions: read
       contents: read
     steps:
       - name: Checkout repository
@@ -229,51 +232,48 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # Before the cache key, which hashes native/** with the LFS objects in place, and the build, which needs them.
-      - uses: ./.github/actions/lfs
+      # An engine an earlier run built from the same inputs (main's, or this branch's last push): then no cargo at all.
+      - id: engine
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-unknown-linux-gnu
+          mode: find
+          ref: main
+
+      - if: steps.engine.outputs.hit != 'true'
+        uses: ./.github/actions/lfs
 
       - id: rust-toolchain
+        if: steps.engine.outputs.hit != 'true'
         name: Read pinned Rust toolchain
         run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
-      - id: napi
-        name: Read the napi CLI version
-        run: echo "version=$(node -p "require('./package.json').devDependencies['@napi-rs/cli']")" >> "$GITHUB_OUTPUT"
-
-      - id: native-cache
-        name: Restore the release native engine
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            native/*.node
-            native/index.js
-            native/index.d.ts
-          key: rerail-native-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust-toolchain.outputs.channel }}-napi${{ steps.napi.outputs.version }}-${{ hashFiles('native/**', '!native/*.node', '!native/index.js', '!native/index.d.ts', 'languages/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
-
       - name: Install pinned Rust toolchain
-        if: steps.native-cache.outputs.cache-hit != 'true'
+        if: steps.engine.outputs.hit != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
 
-      - name: Cache cargo artifacts
-        if: steps.native-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: steps.engine.outputs.hit != 'true'
+        uses: ./.github/actions/cargo-target
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rerail-release-${{ runner.os }}-${{ steps.rust-toolchain.outputs.channel }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            rerail-release-${{ runner.os }}-${{ steps.rust-toolchain.outputs.channel }}-
+          name: cargo-target-x86_64-unknown-linux-gnu
+          mode: restore
+          ref: main
 
       - uses: ./.github/actions/node-deps
-        if: steps.native-cache.outputs.cache-hit != 'true'
+        if: steps.engine.outputs.hit != 'true'
 
       - name: Build the native engine
-        if: steps.native-cache.outputs.cache-hit != 'true'
-        run: npm run build:native
+        if: steps.engine.outputs.hit != 'true'
+        run: node scripts/build/release-engine.mjs x86_64-unknown-linux-gnu
+
+      - name: Upload the engine for later runs
+        if: steps.engine.outputs.hit != 'true'
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-unknown-linux-gnu
+          mode: upload
 
       # Kept as long as the test data, so re-running a failed validate job within that time finds both.
       - name: Upload the native engine
@@ -383,7 +383,7 @@ jobs:
       contents: read
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -432,7 +432,7 @@ jobs:
       released: ${{ steps.tag.outputs.released }}
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -504,7 +504,7 @@ jobs:
       released: ${{ steps.publish.outputs.released }}
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -542,7 +542,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -612,7 +612,7 @@ jobs:
           fi
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -682,7 +682,7 @@ jobs:
       actions: read
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 

@@ -3,6 +3,12 @@ use rerail_blocks::vector::Vector;
 use super::spec::hex;
 use super::*;
 
+/// Serializes tests that trigger cuts or read the process-global `left_read_in_order` / `morsels_walked` counters.
+fn serial_cut_counter() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn connection() -> Connection {
     let path = crate::code_rule_dsl::fixtures::temp();
     drop(crate::content_store::ContentStore::open(&path).unwrap());
@@ -26,6 +32,7 @@ fn pairs(db: &Connection, sql: &str) -> Vec<(i64, i64)> {
 /// unlimited run's, and no row is read twice.
 #[test]
 fn a_probe_cut_at_its_budget_hands_its_rows_left_to_another_order() {
+    let _guard = serial_cut_counter();
     // The rule's join class (decision 0724): it cuts between the windows of its scan.
     super::with_join_classes(true, || {
         let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
@@ -99,6 +106,7 @@ fn a_probe_cut_at_its_budget_hands_its_rows_left_to_another_order() {
 /// unlimited run's.
 #[test]
 fn a_whole_plan_is_cut_and_a_finished_trial_keeps_its_rows() {
+    let _guard = serial_cut_counter();
     // The walk's own mechanism (a rule's join class runs it otherwise, decision 0724): the walk, as the join lab's reference.
     super::with_join_classes(false, || {
         closure::semi_naive_here(true);
@@ -206,6 +214,7 @@ fn a_histograms_counts_are_each_keys_through_growth_walked() {
 /// row it passed over as reached: the cut left one row, and the fixpoint lost what the rest derive.
 #[test]
 fn a_fused_first_step_cut_leaves_the_rows_after_its_row() {
+    let _guard = serial_cut_counter();
     // The walk's own mechanism (a rule's join class runs it otherwise, decision 0724): the walk, as the join lab's reference.
     super::with_join_classes(false, || {
         let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
@@ -253,6 +262,7 @@ fn a_cut_inside_a_fused_chunk_leaves_the_rows_it_did_not_run() {
 }
 
 fn a_cut_inside_a_fused_chunk_leaves_the_rows_it_did_not_run_walked() {
+    let _guard = serial_cut_counter();
     let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
     let setup = |db: &Connection| {
         db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
@@ -301,6 +311,7 @@ fn a_cut_after_fused_chunks_that_pass_nothing_makes_progress() {
 }
 
 fn a_cut_after_fused_chunks_that_pass_nothing_makes_progress_walked() {
+    let _guard = serial_cut_counter();
     // Self-loops first, which `ne v0 v1` rejects: several chunks (`rowcode::CHUNK`) of rows that pass nothing.
     let mut edges: Vec<String> = (0..5000).map(|i| format!("({i}, {i})")).collect();
     edges.extend((0..300).map(|i| format!("({i}, {})", i + 1)));
@@ -355,6 +366,7 @@ fn a_scan_walked_in_morsels_makes_one_walks_rows_and_cuts_within_its_budget() {
         if crate::threads::max() < 2 {
             return;
         }
+        let _guard = serial_cut_counter();
         // A run of its own: the rows left read in order are the run's count (decision 0442).
         let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
         // Chains of three: 0 → 1 → 2, 3 → 4 → 5, …: 40,000 edges, each node reaching at most two others.
@@ -432,6 +444,7 @@ fn a_join_that_reads_texts_or_makes_atoms_walks_in_morsels_and_makes_one_walks_a
     if crate::threads::max() < 2 {
         return;
     }
+    let _guard = serial_cut_counter();
     let setup = |db: &Connection| {
         register_symbols(db).unwrap();
         let w: Vec<String> = (0..40_000).map(|i| format!("('m{i}.x{}')", i % 50)).collect();
@@ -714,6 +727,7 @@ fn a_fused_tests_key_from_a_let_is_the_bound_value_walked() {
 /// stratum under a budget of 100,000) was never cut, so decision 0203 never checked it against its price.
 #[test]
 fn a_closures_seed_is_cut_at_its_budget_and_goes_on_from_its_rows_left() {
+    let _guard = serial_cut_counter();
     // The walk's own mechanism (a rule's join class runs it otherwise, decision 0724): the walk, as the join lab's reference.
     super::with_join_classes(false, || {
         let setup = |db: &Connection| {
@@ -951,6 +965,7 @@ fn a_chunk_asks_a_derived_inputs_whole_key_by_its_hash() {
 /// rows each rerun where the walk made the rest (dead code's `imported_module` on `all`: 108,078 against 8,097).
 #[test]
 fn a_checked_class_reads_the_rows_a_cut_seed_left() {
+    let _guard = serial_cut_counter();
     let db = connection();
     db.execute_batch("CREATE TABLE imp(c0, c1); WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999) INSERT INTO imp SELECT i, i % 3 FROM n; CREATE TABLE r_imp(c0);").unwrap();
     let imp = format!("t:b:{}:{}:ii", hex("imp"), hex("c0, c1"));
@@ -983,6 +998,7 @@ fn a_cut_after_a_fused_chunk_none_of_whose_rows_passed_goes_on_past_it() {
 }
 
 fn a_cut_after_a_fused_chunk_none_of_whose_rows_passed_goes_on_past_it_walked() {
+    let _guard = serial_cut_counter();
     // Every delta row has `v0 = v1`: `ne v0 v1`, fused with the first step, passes none.
     let same: Vec<String> = (0..2000).map(|i| format!("({i}, {i})")).collect();
     let db = connection();

@@ -428,7 +428,8 @@ const everyLanguage = (ccns: number[]): Record<string, number[]> => Object.fromE
 
 /**
  * A scan that runs the complexity pack: its rules are written in `.rerail`, so each scan runs them in a child process of
- * its own (src/engine/rr/rr-runner.ts), whose start is most of the time a scan of this small checkout takes.
+ * its own (src/engine/rr/rr-runner.ts), whose start is most of the time a scan of this small checkout takes. Two scans
+ * back-to-back take 54–65 s on Windows CI.
  */
 const COMPLEXITY_SCANS_TIMEOUT = process.platform === "win32" ? 180_000 : 60_000;
 

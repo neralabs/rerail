@@ -61,6 +61,15 @@ A change to what Rerail's users see or do is approved by a person, never by the 
 
 Not user-facing: a bug fix that makes a surface do what its documentation already says without changing its wording, layout or options; refactors, performance and tests with no visible change; docs; CI. A published pack's rules are judged by the pack bar in [What blocks a merge here](#what-blocks-a-merge-here), not by this section. An escalation is not a blocker: when the change is otherwise sound, the review comments and the code owners decide.
 
+## Docs, comments and prose
+
+On top of the team-wide prose bar in `team-context.md`, watch for Rerail's recurring duplication and placement traps. Judge only prose this PR adds or substantially expands, default to `keep` when borderline, and grade as `follow-up` or `nit` (never a blocker, `needsRun`, risk bump or escalation, so prose findings never fail a PR or withhold approval):
+
+- **One canonical place for checks and owners.** `scripts/check/check-owned-builtins.mjs` (and each owning module such as `src/engine/file-replace.ts`) owns its rule table, helper names and exceptions. `docs/windows.md`, `scripts/README.md` and `CONTRIBUTING.md` should summarize in a clause and point to the owner, not mirror its rows, helper list or non-Windows mechanics.
+- **No stale benchmarks or incident backstories in comments.** Keep the local "why" in JSDoc or code comments; drop one-off timings, current caller inventories and PR histories (link the PR or issue instead).
+- **Put model limits in the code, not only in the PR body.** Non-trivial new or changed test helpers and safety models (such as crash or filesystem models under `test/support/`) need a concise file header stating their assumptions and limits.
+- **Changelogs match the exact scope.** Flag `.changelog/` entries that over-claim what changed (for example claiming a whole subsystem changed when only a fallback path did).
+
 ## Reviewer settings
 
 Machine-readable. Paths use CODEOWNERS syntax. A PR touching a high-risk path is never auto-approved, except a dependency update that `dependencyUpdates` covers: a PR Dependabot opened, with commits only from Dependabot and the neralabs-ci app (which brings the pin files along, `.github/workflows/dependabot-pins.yml`), that changes only lockfiles, the pin files, and manifests or workflows with version-only diffs. A change to the reviewer's own pin is never covered, so a person approves it. `knownGaps` names the CI gaps above that a `needs-run` finding on such a PR may cite without holding back approval. PR size doesn't affect approval. A PR over the summary-only threshold (50,000 changed lines by default; set `largePrLines` here to change it) gets a summary-only review unless someone comments `@neralabs-reviewer review full`. Generated paths don't count toward that threshold; they are the files in `scripts/generate/README.md`, the packs' upstream test data (the fixtures, tests, expected findings and lock files under `packs/*/upstream/<tool>/`; not its `gates.yaml`, which declares the upstream pins and facts, nor the scripts and `UPSTREAM.md` beside them), and the regenerated grammar tables.

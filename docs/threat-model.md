@@ -1294,7 +1294,8 @@ a deadline on each check, panic containment and fuzzing reduce this.
 
 ### T13: CI and release compromise
 
-These are maintainer risks, not user risks. Actions are pinned by commit SHA, and fork pull requests never get secrets.
+These are maintainer risks, not user risks. Actions are pinned by commit SHA, and no job that reads a fork pull
+request's code holds a secret: the Rerail check (below) hands the app key only to a job that reads none.
 
 <details>
 <summary>Mitigations</summary>
@@ -1302,7 +1303,7 @@ These are maintainer risks, not user risks. Actions are pinned by commit SHA, an
 - **Pinned references.** Every `uses:` under `.github`, including first-party actions, the reviewer workflow and
   composite actions, is pinned to a commit SHA with a version comment; Dependabot updates them. `npm run check:pins`
   parses each workflow and composite action as YAML and fails on any `uses` key, in any YAML form, that names neither
-  a full 40-hex commit SHA nor a local `./` path, and on a file it cannot parse; it also keeps the reviewer's
+  a full 40-hex commit SHA nor a local `./` path, and on a file it cannot parse; it also keeps each reviewer caller's
   `reviewer_ref` equal to its `uses:` SHA (`scripts/deps/sync-pins.mjs`).
 - **Fuzzing tools pinned.** The fuzz jobs (T12) install cargo-fuzz from crates.io at one exact version with its own
   lockfile, on the dated nightly toolchain `native/fuzz/rust-toolchain.toml` names, with a read-only token
@@ -1310,7 +1311,7 @@ These are maintainer risks, not user risks. Actions are pinned by commit SHA, an
   request that changes the parsers, a fork's included; never on Dependabot's.
 - **Reviewer never sees forks.** `reviewer.yml`'s `same-repo` job holds no secrets, has a read-only token, and calls the
   reviewer only when the pull request's head repository is this one. No trigger, a maintainer's comment command
-  included, gives a fork pull request the model key or the app key.
+  included, gives a fork pull request's review the model key or the app key.
 - **Reviewer approval is bounded.** `reviewer.yml` sets `allow_approve: true`, and main requires one approval with no
   code-owner requirement, so the bot's approval is enough to merge. The verdict is the reviewer's own policy, not the
   model's: it approves only with nothing blocking, CI passed, no high-risk path from REVIEW.md touched, and no
@@ -1319,6 +1320,16 @@ These are maintainer risks, not user risks. Actions are pinned by commit SHA, an
   outside those paths reaches a person only when the model escalates it (REVIEW.md, "User-facing changes"), a judgement,
   not a path rule. Only contributors push branches here, so a prompt injection in a pull request's text needs a
   contributor to open it.
+- **The Rerail check holds no key where it reads the pull request.** `reviewer-check.yml` runs on
+  `pull_request_target` for every pull request, a fork's included, so the rules and the pass rule come from the base
+  branch, and it hands the called workflow the app key without a same-repository gate. Its safety rests on the called
+  workflow, read at `check.yml@37d8d09f` (Reviewer v0.2.0): the `scan` job checks the pull request out as data with
+  `contents: read`, no app key and no Actions cache, after it has uploaded the reviewer's own source; the `check` job,
+  with no `GITHUB_TOKEN` scopes, is the only one that names `REVIEWER_APP_PRIVATE_KEY`. It mints a neralabs-reviewer
+  token with `checks: write` only, runs the reviewer source the scan uploaded before checkout, and posts the check from
+  the scan's results, which it validates first. No job asks for more than the caller's `contents: read`. No model runs,
+  and nothing goes to the Rerail remote. Moving the pin means reading `check.yml` again. The check is report-only:
+  main's ruleset does not require it.
 - **No branch code beside the write token.** `dependabot-pins.yml` runs branch code in a read-only job that uploads a
   patch; a second job applies only pin-file changes, then mints the write token and pushes.
 
