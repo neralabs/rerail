@@ -81,17 +81,14 @@ const ACCESS_HEADER = "x-rerail-access";
 
 /**
  * The SDK client's own check of each tool's answer against the output schema `tools/list` declared, taken at the
- * tool's first answer from {@link answerCheck}, each answer it checks added to `checked`. The SDK's client compiles one
- * for every listed tool as it lists them, and those of the tools a case never calls were most of the case's time.
+ * tool's first answer from {@link answerCheck}. The SDK's client compiles one for every listed tool as it lists them,
+ * and those of the tools a case never calls were most of the case's time.
  */
-function checksCompiledAtFirstAnswer(checked: unknown[]): jsonSchemaValidator {
+function checksCompiledAtFirstAnswer(): jsonSchemaValidator {
   return {
     getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
       let check: JsonSchemaValidator<T> | undefined;
-      return input => {
-        checked.push(input);
-        return (check ??= answerCheck<T>(schema))(input);
-      };
+      return input => (check ??= answerCheck<T>(schema))(input);
     },
   };
 }
@@ -1448,13 +1445,10 @@ describe("Rerail daemon", () => {
     return ((await answer.json()) as { result: { tools: Tool[] } }).result.tools;
   }
 
-  /**
-   * An SDK MCP client on `daemon`'s `/mcp`, sending `headers` too, checking each answer as {@link checksCompiledAtFirstAnswer}
-   * says and adding each answer it checks to `checked`.
-   */
-  async function mcpClient(daemon: RerailDaemon, headers: Record<string, string> = {}, checked: unknown[] = []): Promise<Client> {
-    const client = new Client({ name: "rerail-test", version: "0.0.0" }, { jsonSchemaValidator: checksCompiledAtFirstAnswer(checked) });
-    const transport = new StreamableHTTPClientTransport(new URL("/mcp", daemon.url), { requestInit: { headers: { [ACCESS_HEADER]: ACCESS, ...headers } } });
+  /** An SDK MCP client on `daemon`'s `/mcp`, checking each answer as {@link checksCompiledAtFirstAnswer} says. */
+  async function mcpClient(daemon: RerailDaemon): Promise<Client> {
+    const client = new Client({ name: "rerail-test", version: "0.0.0" }, { jsonSchemaValidator: checksCompiledAtFirstAnswer() });
+    const transport = new StreamableHTTPClientTransport(new URL("/mcp", daemon.url), { requestInit: { headers: { [ACCESS_HEADER]: ACCESS } } });
     await client.connect(transport as Parameters<Client["connect"]>[0]);
     return client;
   }
@@ -1545,12 +1539,20 @@ describe("Rerail daemon", () => {
     // Listing tools does not open the database.
     const stores = new DatabaseApiStores(":memory:", { health: () => { throw new Error("not listing health"); }, origin: () => MCP_URL });
     const mcp = createRerailMcpHandler(stores, offered, { version: "0.0.0-test" });
-    return mcp(toolsListRequest(MCP_URL)).then(listedTools);
+    const request = toolsListRequest(MCP_URL);
+    request.headers.set("host", "localhost");
+    return mcp(request).then(listedTools);
+  }
+
+  function hasClauseFields(node: object): boolean {
+    if (!("properties" in node)) return false;
+    const { properties } = node;
+    return properties !== null && typeof properties === "object" && "clauses" in properties;
   }
 
   function findCodeRuleSchema(node: unknown): unknown {
     if (node === null || typeof node !== "object") return undefined;
-    if ("properties" in node && node.properties !== null && typeof node.properties === "object" && "clauses" in node.properties) return node;
+    if (hasClauseFields(node)) return node;
     for (const child of Object.values(node)) {
       const rule = findCodeRuleSchema(child);
       if (rule !== undefined) return rule;
