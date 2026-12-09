@@ -1,6 +1,6 @@
 # A rule's history follows the outcome chip
 
-For [pull request #1528](https://github.com/neralabs/rerail/pull/1528), head 9c0350cfb1. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1528](https://github.com/neralabs/rerail/pull/1528), head 7bddcb3a84f5. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1528](https://github.com/neralabs/rerail/pull/1528), head 9c0
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 609 lines in 14 files: 293 ship, 316 are tests and text | Human review. The dashboard and database code are high-risk paths. | Maintainer approval. A person reviews the dashboard change. | 3 |
+| 626 lines in 14 files: 310 ship, 316 are tests and text | Human review. The dashboard and database code are high-risk paths. | Maintainer approval. A person reviews the dashboard change. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -74,7 +74,7 @@ The selected outcome determines the page, total and badge evidence.
 
 <details><summary><b>7. How it fits</b></summary>
 
-Main has #1430's counts and neutral All summary. The outcome filter applies before paging without changing violation identity. Merges cleanly with #1327 and #1520. Git reports merge conflicts with #1502 in the poller and paging tests. Keep stale-reply checks and refused-cursor recovery.
+Main has #1430's counts and neutral All summary. The outcome filter applies before paging without changing violation identity. This change is merged with main's #1502 and #1520: the poller keeps #1502's refused-cursor recovery and this change's stale-reply checks. Merges cleanly with #1327.
 
 </details>
 
