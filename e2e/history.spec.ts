@@ -256,6 +256,33 @@ test.describe("History by rule over a mature repository", () => {
     expect(new URL(page.url()).searchParams.get("sessionId")).toBe(sessionId);
   });
 
+  test("changing the Sessions filter while loading keeps the linked session", async ({ page, rerail }) => {
+    const { manifest } = await rerail.scenario("shared-violation");
+    const [older] = manifest.sessionIds;
+    if (older === undefined || manifest.sessionIds.length !== 2) throw new Error("Expected two seeded sessions");
+    const link = new URL(await rerail.dashboard("shared-violation", { hash: "sessions" }));
+    link.searchParams.set("sessionId", older);
+    const requested = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    await page.route(url => url.pathname === "/api/sessions", async route => {
+      requested.resolve();
+      await reply.promise;
+      await route.continue();
+    });
+    try {
+      await page.goto(link.href);
+      await requested.promise;
+      await page.evaluate(() => new Promise<void>(done => {
+        window.addEventListener("hashchange", () => { done(); }, { once: true });
+        location.hash = "#sessions?filter=violations";
+      }));
+    } finally {
+      reply.resolve();
+    }
+    await expect(content(page).locator(".shead")).toHaveAttribute("data-session", older);
+    await expect(page).toHaveURL(url => url.searchParams.get("sessionId") === older);
+  });
+
   test("the search box narrows the rule list by title, id or pack", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "history" }));
     await rangeButton(page, 9999).click();
