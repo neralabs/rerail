@@ -26,6 +26,8 @@ import { addCreatedRule, breakingFile, type CreatedRule } from "../support/creat
 import { daemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
 import { setUpRerail } from "../support/install.js";
+import type { StepContext } from "../review/recorder.js";
+import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type ScriptedSession, type Steer } from "../support/scripted-agent.js";
@@ -46,6 +48,7 @@ describe("turning a noisy rule down from the dashboard", () => {
   let session: ScriptedSession | undefined;
   let repositoryKey = "";
   let writes = 0;
+  let core = "";
   let failed = false;
 
   const installed = (): Sandbox => {
@@ -57,17 +60,20 @@ describe("turning a noisy rule down from the dashboard", () => {
     return session;
   };
   const api = () => daemonClient(installed());
+  const review = sandboxReview("noisy-rule", () => installed(), () => core);
   const findings = async (): Promise<RecordedFinding[]> =>
     (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { sessionId: SESSION_ID, since: "0", limit: "200" })).violations;
 
   /**
    * The session's next write: a new file that breaks both rules. Answers the steer for it in the write's turn, what
-   * the turn's hooks said, and the rules of the findings it recorded, logged or steered.
+   * the turn's hooks said, and the rules of the findings it recorded, logged or steered. Recorded as `step`'s tool call
+   * when given: the Log only test is not a step of the review.
    */
-  const breakBoth = async (): Promise<{ steer: Steer | undefined; output: string; recorded: Array<{ ruleId: string; logged: boolean }> }> => {
+  const breakBoth = async (step?: StepContext): Promise<{ steer: Steer | undefined; output: string; recorded: Array<{ ruleId: string; logged: boolean }> }> => {
     const before = new Set((await findings()).map((each) => each.id));
     const file = `src/noisy${++writes}.ts`;
-    const turn = await open().write(file, `${NOISY.marker}();\n${STEADY.marker}();\n`);
+    const write = () => open().write(file, `${NOISY.marker}();\n${STEADY.marker}();\n`);
+    const turn = await (step === undefined ? write() : step.agentCall(open(), write));
     await auditSettled(api(), SESSION_ID);
     const recorded = (await findings()).filter((each) => !before.has(each.id)).map(({ ruleId, logged }) => ({ ruleId, logged })).sort((a, b) => a.ruleId.localeCompare(b.ruleId));
     return { steer: steerFor(file, turn), output: turn.output, recorded };
@@ -87,6 +93,7 @@ describe("turning a noisy rule down from the dashboard", () => {
     // Failed until the first steer is recorded: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
     failed = true;
     const candidate = await journeyCandidate();
+    core = candidate.core;
     sandbox = await createSandbox({ name: "noisy-rule" });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
@@ -96,12 +103,15 @@ describe("turning a noisy rule down from the dashboard", () => {
     await addCreatedRule(sandbox, NOISY);
     await addCreatedRule(sandbox, STEADY);
 
-    session = scriptedSession(sandbox, "claude-code", SESSION_ID);
-    await session.start();
+    const steeredSession = scriptedSession(sandbox, "claude-code", SESSION_ID);
+    session = steeredSession;
+    await steeredSession.start();
     const file = breakingFile(NOISY);
-    const broken = await session.write(file.path, file.text);
-    expect(steerFor(file.path, broken), `${NOISY.id} steers the session:\n${broken.output}`).toBeDefined();
-    expect(broken.output).toContain(NOISY.id);
+    await review.step("steered", async (step) => {
+      const broken = await step.agentCall(steeredSession, () => steeredSession.write(file.path, file.text));
+      expect(steerFor(file.path, broken), `${NOISY.id} steers the session:\n${broken.output}`).toBeDefined();
+      expect(broken.output).toContain(NOISY.id);
+    });
     await auditSettled(daemonClient(sandbox), SESSION_ID);
     failed = false;
   }, SETUP_TIMEOUT_MS);
@@ -122,16 +132,33 @@ describe("turning a noisy rule down from the dashboard", () => {
     const dashboard = await openSheet(true);
     try {
       const { page } = dashboard;
-      await flipSwitch(page, "false", /is off\./u);
-      const off = await breakBoth();
-      expect(off.recorded, "the findings of the write after the rule was turned off").toEqual([{ ruleId: STEADY.id, logged: false }]);
-      expect(off.output, "the steer of the write after the rule was turned off").not.toContain(NOISY.id);
+      await review.step("open-sheet", async (step) => {
+        step.acted(Date.now() - dashboard.openedAt);
+        await step.screenshot(page, [{ locator: sheetSwitch(page), label: "The rule's switch" }]);
+      });
+      await review.step("turn-off", async (step) => {
+        await step.click(() => flipSwitch(page, "false", /is off\./u));
+        await step.screenshot(page, [
+          { locator: sheetSwitch(page), label: "The switch, off" },
+          { locator: page.locator("#toast"), label: "What the dashboard says it did" },
+        ]);
+      });
+      await review.step("quiet", async (step) => {
+        const off = await breakBoth(step);
+        expect(off.recorded, "the findings of the write after the rule was turned off").toEqual([{ ruleId: STEADY.id, logged: false }]);
+        expect(off.output, "the steer of the write after the rule was turned off").not.toContain(NOISY.id);
+      });
 
-      await flipSwitch(page, "true", /is on from the coding agent.s next turn\./u);
-      const on = await breakBoth();
-      expect(on.steer, on.output).toBeDefined();
-      expect(on.output, "the steer of the write after the rule was turned on again").toContain(NOISY.id);
-      expect(on.recorded, "the findings of the write after the rule was turned on again").toEqual([{ ruleId: NOISY.id, logged: false }, { ruleId: STEADY.id, logged: false }]);
+      await review.step("turn-on", async (step) => {
+        await step.click(() => flipSwitch(page, "true", /is on from the coding agent.s next turn\./u));
+        await step.screenshot(page, [{ locator: page.locator("#toast"), label: "When the rule is on again" }]);
+      });
+      await review.step("steers-again", async (step) => {
+        const on = await breakBoth(step);
+        expect(on.steer, on.output).toBeDefined();
+        expect(on.output, "the steer of the write after the rule was turned on again").toContain(NOISY.id);
+        expect(on.recorded, "the findings of the write after the rule was turned on again").toEqual([{ ruleId: NOISY.id, logged: false }, { ruleId: STEADY.id, logged: false }]);
+      });
     } finally {
       await dashboard.close();
     }
