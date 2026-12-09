@@ -1,7 +1,7 @@
 // lib/drf: Django REST framework's views, serializers, permissions, pagination and settings, as the drf-practice rules
 // read them. Names resolve through imports (python/names' sym_of), so `from rest_framework import generics` and
 // `from rest_framework.generics import ListAPIView` both reach "rest_framework.generics.ListAPIView". Django's models,
-// querysets and test files come from lib/django (a copy of the django pack's library, beside this file).
+// querysets and test files come from lib/django (the pack's own library, beside this file).
 //
 // No node crosses files (decision 0691). A view, its serializer, the serializer's model and their bases usually sit in
 // different modules, so what this library says about a class is said by symbol: each file states its own classes'
