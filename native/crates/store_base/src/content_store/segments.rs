@@ -500,7 +500,7 @@ impl Drop for SealedSegments {
     fn drop(&mut self) {
         if !self.named {
             for f in self.files() {
-                clear_readonly(f);
+                clear_readonly(&f);
                 let _ = std::fs::remove_file(f);
             }
         }
