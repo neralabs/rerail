@@ -15,7 +15,7 @@ const keyFlags = keyOpen === "held" ? constants.O_RDONLY : constants.O_RDONLY | 
 readTlsPem([
   { file: cert, kind: { name: "TLS certificate", holds: "a PEM X.509 certificate" } },
   { file: key, kind: { name: "TLS private key", holds: "a PEM private key" } },
-], undefined, {
+], {
   waitMs: Number(waitMs),
   open: file => (file === cert ? leased() : openFile(file, keyFlags)),
 }).then(() => {
