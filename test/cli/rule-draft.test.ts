@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   getLibraryRule,
@@ -27,6 +27,7 @@ import {
   storeLibraryRule,
   upsertLibraryRule,
   bundledCodeRuleDslDirectory,
+  LANGUAGE_REGISTRY,
   loadNativeBinding,
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand, type RuleDraftReport } from "../../src/cli/rule-draft.js";
@@ -84,35 +85,35 @@ function noConsolePolicy(pattern = String.raw`console\.log`) {
   };
 }
 
-const javaDraft = {
-  kind: "code",
-  rule: {
-    format: "rerail.policy/v1", id: "local:sem", revision: 1, mode: "steer", title: "Avoid System calls",
-    scope: { include: ["**/*.java"], exclude: [] },
-    clauses: [{
-      id: "sem",
-      forbid: { ast: { language: "java", rule: {
-        kind: "method_invocation", has: { kind: "identifier", resolves: { global: ["System"] } },
-      } } },
-      violation: { anchor: "witness.span", code: "SEM", message: "Avoid System calls." },
-    }],
-  },
-  cases: {
-    caught: [{ path: "Main.java", content: "class Main { void run() { System.exit(0); } }" }],
-    passed: [{ path: "Main.java", content: "class Main { void run() {} }" }],
-  },
-};
+const languageWithoutScope = LANGUAGE_REGISTRY.find(entry => entry.status === "supported" && entry.capabilities.scope === "not-supported-yet")?.id;
 
-function javaCompilerReason(): string {
+function unsupportedDraft(id: string, relational = false) {
+  if (languageWithoutScope === undefined) throw new Error("Every supported language reads scope");
+  const query = { ast: { language: languageWithoutScope, rule: { kind: "identifier", resolves: { unresolved: true } } } };
+  const clause = relational ? { relational: {
+    inputs: { ast: { evidence: { as: "file", query, project: { path: "file.path" } } } },
+    query: "SELECT __path path,__start start_byte,__end end_byte FROM ast", key: ["path"],
+  } } : { forbid: query };
+  return {
+    kind: "code",
+    rule: {
+      format: "rerail.policy/v1", id, revision: 1, mode: "steer", title: "Flag unresolved names",
+      scope: { include: ["**/*"], exclude: [] },
+      clauses: [{ id: "sem", ...clause, violation: { anchor: "witness.span", code: "SEM", message: "Resolve this name." } }],
+    },
+  };
+}
+
+function compilerReason(rule: object): string {
   const marker = "language-not-supported: ";
   const capabilities = readFileSync(join(bundledCodeRuleDslDirectory(), "capabilities.json"), "utf8");
   try {
-    loadNativeBinding().CodeRuleDslRuntime.compile(JSON.stringify(javaDraft.rule), "json", capabilities);
+    loadNativeBinding().CodeRuleDslRuntime.compile(JSON.stringify(rule), "json", capabilities);
   } catch (error) {
     if (error instanceof Error && error.message.startsWith(marker)) return error.message.slice(marker.length);
     throw error;
   }
-  throw new Error("Expected the Java draft to use unsupported name resolution");
+  throw new Error("Expected the draft to use unsupported name resolution");
 }
 
 function writeDraft(root: string, draft: unknown): string {
@@ -294,10 +295,11 @@ describe("rerail rules test", () => {
     ]);
   });
 
-  it("does not call a Java draft invalid when name resolution stops validation", async () => {
+  it.skipIf(languageWithoutScope === undefined)("does not call a draft invalid when name resolution stops validation", async () => {
     const repo = await repository();
-    const file = writeDraft(repo, javaDraft);
-    const reason = javaCompilerReason();
+    const draft = unsupportedDraft("local:sem");
+    const file = writeDraft(repo, draft);
+    const reason = compilerReason(draft.rule);
     const text = await run("test", [file, "--repo", repo]);
     const json = await testReport(file, repo);
 
@@ -1129,24 +1131,35 @@ describe("rerail rules add", () => {
     expect(rulesOf(repo).repository.map(added => added.folder)).toEqual(["", "web"]);
   });
 
-  it.each(["library", "repository"])("shows the stored Java draft from the %s and puts the reason on stderr", async ownership => {
-    const { kind } = javaDraft;
-    const rule = { ...javaDraft.rule, id: ownership === "library" ? "local:sem-library" : "local:sem" };
-    const repo = await repository(ownership === "repository" ? { ".rerail/rules/sem.json": JSON.stringify(rule) } : {});
-    if (ownership === "library") {
-      const database = openRerailDatabase(defaultRerailDatabasePath());
-      try {
-        upsertLibraryRule(database, loadRuleCatalog(), rule, "code");
-      } finally {
-        database.$client.close();
+  describe("unsupported stored code rules", () => {
+    withExperiments("RELATIONAL_RULES");
+
+    it.skipIf(languageWithoutScope === undefined).each([
+      { owner: "library", id: "local:sem-library", relational: false },
+      { owner: "repository", id: "local:sem", relational: false },
+      { owner: "repository", id: "local:sem-relational", relational: true },
+    ])("shows the stored draft $id from the $owner and puts the compiler's reason on stderr", async ({ owner, id, relational }) => {
+      const draft = unsupportedDraft(id, relational);
+      const reason = compilerReason(draft.rule);
+      const repo = await repository(owner === "repository" ? { ".rerail/rules/sem.json": JSON.stringify(draft.rule) } : {});
+      if (owner === "library") {
+        const database = openRerailDatabase(defaultRerailDatabasePath());
+        try {
+          upsertLibraryRule(database, loadRuleCatalog(), draft.rule, "code");
+        } finally {
+          database.$client.close();
+        }
       }
-    }
+      const note = owner === "library"
+        ? `${id} is yours and not added to ${basename(repo)}: rules add adds it to the whole repository, or to the draft's folder.`
+        : `${id} is this repository's own rule, in .rerail/rules (pack worktree): change it by editing its file there.`;
 
-    const shown = await run("show", [rule.id, "--repo", repo]);
+      const shown = await run("show", [id, "--repo", repo]);
 
-    expect(shown.exit).toBe(0);
-    expect(JSON.parse(shown.stdout)).toEqual({ kind, rule });
-    expect(shown.stderr.split("\n")[0]).toBe(`● ${rule.id} is stored but does not run: /clauses/0/forbid/ast/rule/has/resolves: \`resolves\` is not supported yet for java policies`);
+      expect(shown.exit).toBe(0);
+      expect(JSON.parse(shown.stdout)).toEqual(draft);
+      expect(shown.stderr).toBe(`● ${id} is stored but does not run: ${reason}\n● ${note}\n`);
+    });
   });
 
   it("shows your rule with where saving changes it: this repository, and the others that add it", async () => {
