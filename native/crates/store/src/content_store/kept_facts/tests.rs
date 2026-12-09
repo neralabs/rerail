@@ -1053,8 +1053,8 @@ fn holder_partitions_are_never_partially_stripped_by_readers() {
 
     // Now simulate an existing store that already has stray `READERS` records from before this fix:
     // `live_prog` names only `id_meta`; `dead_prog` names `id_meta` + `id_out`.
-    let live_reader = ReaderLog::new(live_prog).put(&SPACE, [id_meta]).unwrap();
-    let dead_reader = ReaderLog::new(dead_prog).put(&SPACE, [id_meta, id_out]).unwrap();
+    let live_reader = ReaderLog::new(live_prog).put(&SPACE, [id_meta].into_iter()).unwrap();
+    let dead_reader = ReaderLog::new(dead_prog).put(&SPACE, [id_meta, id_out].into_iter()).unwrap();
     cs.queue_kept(SPACE, vec![live_reader, dead_reader]);
     cs.written().unwrap();
 
