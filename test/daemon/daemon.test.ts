@@ -9,12 +9,14 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv-provider.js";
 import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { createRerailMcpHandler, DatabaseApiStores, publicHostSet, operations, presentationResponseSchema } from "../../src/api/index.js";
+import { createRerailMcpHandler, DatabaseApiStores, mcpToolRegistration, publicHostSet, operations, presentationResponseSchema } from "../../src/api/index.js";
 import {
   assertHostBindable,
   DEFAULT_DAEMON_PORT,
@@ -1466,11 +1468,9 @@ describe("Rerail daemon", () => {
   const MCP_CASE_CHECKED_TOOLS = { upsert: "library_rules_upsert", list: "library_rules_list" } as const;
 
   // Set-up, not what a case checks: the first tools/list in a process writes every tool's schemas as JSON Schema, about
-  // a quarter of a second at rest and over 3 s on a fifth of one core, and an SDK client compiles a check of each
-  // answer against its tool's output schema, the two the MCP case checks among them. The file lists the tools once
-  // before its cases, through an SDK client that compiles those
-  // two checks, so each case's listing is a later one whichever of them runs first, the MCP case's client finds the
-  // checks by their schema's text, and a case's limit holds only what that case checks.
+  // a quarter of a second at rest and over 3 s on a fifth of one core. Before the cases, an SDK client lists the tools
+  // and compiles the two reply checks the MCP case uses. Each case then gets a later listing, the MCP case's client
+  // finds its checks by schema text, and a case's time limit covers only what that case checks.
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     try {
@@ -1538,7 +1538,6 @@ describe("Rerail daemon", () => {
   });
 
   const MCP_URL = "http://localhost/mcp";
-  const CODE_RULE_TOOLS = ["library_rules_get", "library_rules_list", "library_rules_upsert", "repository_rules_get", "rerail_rules_list"];
   const ruleGet = operations.find(operation => operation.id === "library_rules_get")!;
 
   function listInProcess(offered: readonly (typeof operations)[number][]): Promise<Tool[]> {
@@ -1550,32 +1549,27 @@ describe("Rerail daemon", () => {
     return mcp(request).then(listedTools);
   }
 
-  function hasClauseFields(node: object): boolean {
-    if (!("properties" in node)) return false;
-    const { properties } = node;
-    return properties !== null && typeof properties === "object" && "clauses" in properties;
-  }
-
-  function findCodeRuleSchema(node: unknown): unknown {
-    if (node === null || typeof node !== "object") return undefined;
-    if (hasClauseFields(node)) return node;
-    for (const child of Object.values(node)) {
-      const rule = findCodeRuleSchema(child);
-      if (rule !== undefined) return rule;
+  it("lists each MCP tool as the SDK writes it, with shared output definitions", async () => {
+    const tools = await listInProcess(operations);
+    const sdk = new McpServer({ name: "rerail", version: "0.0.0-test" });
+    for (const operation of operations) {
+      sdk.registerTool(operation.id, mcpToolRegistration(operation), () => ({ content: [] }));
     }
-    return undefined;
-  }
-
-  it("lists the full CodeRule fields in each rule tool's output", async () => {
-    const tools = await listInProcess(operations.filter(operation => CODE_RULE_TOOLS.includes(operation.id)));
-    expect(tools.map(tool => tool.name).sort()).toEqual(CODE_RULE_TOOLS);
-    for (const tool of tools) {
-      const rule = findCodeRuleSchema(tool.outputSchema);
-      expect(rule, tool.name).toMatchObject({ type: "object", required: ["format", "id", "revision", "mode", "clauses"], additionalProperties: false });
-      expect(rule, tool.name).toHaveProperty("properties", expect.objectContaining({
-        format: expect.any(Object), id: expect.any(Object), revision: expect.any(Object), mode: expect.any(Object),
-        title: expect.any(Object), description: expect.any(Object), scope: expect.any(Object), clauses: expect.any(Object),
-      }));
+    const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+    await sdk.connect(transport);
+    try {
+      const sdkTools = await listedTools(await transport.handleRequest(toolsListRequest(MCP_URL)));
+      const withoutOutput = ({ outputSchema, ...tool }: Tool) => tool;
+      const withoutId = ({ $id, ...schema }: NonNullable<Tool["outputSchema"]>) => schema;
+      expect(tools.map(withoutOutput)).toStrictEqual(sdkTools.map(withoutOutput));
+      for (const tool of tools) {
+        const output = operations.find(operation => operation.id === tool.name)!.output;
+        const expected = output instanceof z.ZodObject ? z.toJSONSchema(output, { target: "draft-7", io: "output", reused: "ref" }) : undefined;
+        const schema = tool.outputSchema;
+        expect(schema && withoutId(schema), tool.name).toStrictEqual(expected);
+      }
+    } finally {
+      await sdk.close();
     }
   });
 
@@ -1600,7 +1594,10 @@ describe("Rerail daemon", () => {
     const offered = [first, { ...first, id: "other_tool" }];
     const ids = (tools: Tool[]): unknown[] => tools.map(tool => tool.outputSchema?.["$id"]);
     const original = ids(await listInProcess(offered));
-    expect(original).toEqual([expect.stringMatching(/\S/u), expect.stringMatching(/\S/u)]);
+    expect(original).toEqual([
+      expect.stringMatching(/^urn:rerail:mcp:output:library_rules_get:[0-9a-f]{64}$/u),
+      expect.stringMatching(/^urn:rerail:mcp:output:other_tool:[0-9a-f]{64}$/u),
+    ]);
     const relisted = await listInProcess(offered.map(operation => ({ ...operation })));
     expect(ids(relisted)).toEqual(original);
     expect(original[0]).not.toBe(original[1]);
