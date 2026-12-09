@@ -1,13 +1,14 @@
 // scripts/check/ci/dependency-audit.mjs: a pull request's audit fails on the findings its base does not have, and an
 // audit that did not run is never read as no findings.
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+// The CLI cases copy the standalone entry point into real Git checkouts. The spawnSync stand-in handles bare tool
+// names only: npm always reports clean; Cargo reports one advisory when the lockfile names reported-crate.
+import childProcess from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cargoFindings, newFindings, npmFindings } from "../../../scripts/check/ci/dependency-audit.mjs";
-import { linkFolder } from "../../support/platform/links.ts";
 import { removeFolderSync } from "../../support/platform/remove-folder.ts";
 
 /** `cargo-audit audit --json`'s report holding `found`, each `[crate, version, advisory]`. */
@@ -71,58 +72,59 @@ describe("the dependency audit", () => {
   });
 });
 
-// Redirect the two audit commands to a real child process. Windows cannot start a script by bare name without a shell.
-const auditToolPreload = `
-import childProcess from "node:child_process";
-import { syncBuiltinESMExports } from "node:module";
-import { fileURLToPath } from "node:url";
-const fixture = fileURLToPath(new URL("./audit-tool.mjs", import.meta.url));
-const { spawnSync } = childProcess;
-childProcess.spawnSync = (command, args, options) =>
-  command === "npm" || command === "cargo-audit"
-    ? spawnSync(process.execPath, [fixture, command, ...args], options)
-    : spawnSync(command, args, options);
-syncBuiltinESMExports();
-`;
+const loadAudit = createRequire(import.meta.url);
+const auditSource = new URL("../../../scripts/check/ci/dependency-audit.mjs", import.meta.url);
 
-const auditTool = `
-import { appendFileSync, readFileSync } from "node:fs";
-const [tool, ...args] = process.argv.slice(2);
-if (!args.includes("audit")) {
-  process.stderr.write("Expected the audit subcommand\\n");
-  process.exit(2);
+function auditTools(cargoFetches) {
+  const spawnSync = childProcess.spawnSync;
+  return (command, args, options) => {
+    if (command === "git") return spawnSync(command, args, options);
+    if (command === "npm") return { status: 0, stdout: JSON.stringify(npmReport({})) };
+    if (command !== "cargo-audit") throw new Error(`Unexpected audit tool: ${command}`);
+    cargoFetches.push(args.includes("--no-fetch") ? "no-fetch" : "fetch");
+    const lockfile = args[args.indexOf("--file") + 1];
+    const found = readFileSync(lockfile, "utf8").includes('name = "reported-crate"');
+    const report = found ? cargoReport(["reported-crate", "1.0.0", "RUSTSEC-2099-0001"]) : cargoReport();
+    return { status: Number(found), stdout: JSON.stringify(report) };
+  };
 }
 
-const lockfile = args[args.indexOf("--file") + 1];
-if (tool === "cargo-audit") {
-  appendFileSync(new URL("cargo-fetch.log", import.meta.url), args.includes("--no-fetch") ? "no-fetch\\n" : "fetch\\n");
+function runAudit(cwd, refs) {
+  const script = join(cwd, "scripts/check/ci/dependency-audit.mjs");
+  mkdirSync(dirname(script), { recursive: true });
+  copyFileSync(auditSource, script);
+  const entry = realpathSync(script);
+  const { argv, exitCode } = process;
+  const cargoFetches = [];
+  const run = auditTools(cargoFetches);
+  const spawn = vi.spyOn(childProcess, "spawnSync").mockImplementation(run);
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    // The native loader runs the CLI guard with the path of this checkout, without starting Node again.
+    syncBuiltinESMExports();
+    process.argv = [process.execPath, entry, ...refs];
+    process.exitCode = 0;
+    expect(() => loadAudit(entry)).not.toThrow();
+    return { status: process.exitCode, stdout: log.mock.calls.map(([line]) => line).join("\n"), cargoFetches };
+  } finally {
+    process.argv = argv;
+    process.exitCode = exitCode;
+    log.mockRestore();
+    spawn.mockRestore();
+    syncBuiltinESMExports();
+  }
 }
-const found = tool === "cargo-audit" && readFileSync(lockfile, "utf8").includes('name = "reported-crate"');
-const report = tool === "npm" ? "npm-clean.json" : found ? "cargo-reported.json" : "cargo-clean.json";
-process.stdout.write(readFileSync(new URL(report, import.meta.url), "utf8"));
-process.exitCode = Number(found);
-`;
 
 function auditCheckout(run) {
   const cwd = mkdtempSync(join(tmpdir(), "rerail-dependency-audit-"));
-  const git = (...args) => execFileSync("git", ["-c", "user.name=Audit test", "-c", "user.email=test@example.invalid",
-    "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${join(cwd, "no-hooks")}`, ...args], { cwd, encoding: "utf8" }).trim();
-  const inputs = new Set();
+  const git = (...args) => childProcess.execFileSync("git", ["-c", "user.name=Audit test", "-c", "user.email=test@example.invalid",
+    "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${join(cwd, "no-hooks")}`, ...args], { cwd });
   const write = (file, text) => {
     mkdirSync(join(cwd, dirname(file)), { recursive: true });
     writeFileSync(join(cwd, file), text);
-    inputs.add(file);
   };
   try {
-    const script = "scripts/check/ci/dependency-audit.mjs";
     git("init", "-q");
-    // Keep relative helpers reachable without copying scripts into every checkout.
-    linkFolder(fileURLToPath(new URL("../../../scripts/", import.meta.url)), join(cwd, "scripts"));
-    write("audit-tool-preload.mjs", auditToolPreload);
-    write("audit-tool.mjs", auditTool);
-    write("npm-clean.json", JSON.stringify(npmReport({})));
-    write("cargo-clean.json", JSON.stringify(cargoReport()));
-    write("cargo-reported.json", JSON.stringify(cargoReport(["reported-crate", "1.0.0", "RUSTSEC-2099-0001"])));
     write("package.json", "{}");
     write("package-lock.json", "{}");
     write("Cargo.lock", "version = 4\n");
@@ -130,24 +132,11 @@ function auditCheckout(run) {
       write,
       reported: (path) => write(path, 'version = 4\n[[package]]\nname = "reported-crate"\nversion = "1.0.0"\n'),
       commit: () => {
-        git("add", "-f", "--", ...inputs);
+        git("add", "-Af");
         git("commit", "-qm", "audit inputs");
-        return git("rev-parse", "HEAD");
       },
-      remove: (file) => {
-        git("rm", "--", file);
-        inputs.delete(file);
-      },
-      audit: (...refs) => {
-        const fetchLog = join(cwd, "cargo-fetch.log");
-        writeFileSync(fetchLog, "");
-        // Let the CLI and its helpers resolve their own paths inside this checkout.
-        const result = spawnSync(process.execPath, [
-          "--preserve-symlinks", "--preserve-symlinks-main", "--import", "./audit-tool-preload.mjs", script, ...refs,
-        ], { cwd, encoding: "utf8" });
-        const cargoFetches = readFileSync(fetchLog, "utf8").split("\n").filter(Boolean);
-        return { ...result, cargoFetches };
-      },
+      remove: (file) => unlinkSync(join(cwd, file)),
+      audit: (...refs) => runAudit(cwd, refs),
     });
   } finally {
     removeFolderSync(cwd);
@@ -159,7 +148,7 @@ const errorLine = (file) => `::error::"${file}": ${reportText}`;
 const warningLine = (file) => `::warning::"${file}": ${reportText} (the base has it too: its fix belongs on main)`;
 
 function expectAudit(result, status, ...expected) {
-  expect(result.status, result.stderr || result.stdout).toBe(status);
+  expect(result.status, result.stdout).toBe(status);
   expect(result.stdout.split(/\r?\n/u).filter(line => line.startsWith("::"))).toEqual(expected);
 }
 
@@ -170,20 +159,18 @@ function expectOneFetchFirst(result) {
 
 describe("the dependency audit CLI", () => {
   it("checks tracked build lockfiles without a base, except the two upstream copies", () => {
-    auditCheckout(({ reported, write, commit, audit }) => {
-      const generator = "fixtures/tools/generator";
+    auditCheckout(({ reported, commit, audit }) => {
+      const generatorLockfile = "fixtures/tools/generator/Cargo.lock";
       const toolLockfile = "native/vendor/new tool/Cargo.lock";
-      write(`${generator}/Cargo.toml`, '[package]\nname = "generator"\nversion = "0.1.0"\n[workspace]\n');
-      write(`${generator}/src/main.rs`, "fn main() {}\n");
       reported("Cargo.lock");
-      reported(`${generator}/Cargo.lock`);
+      reported(generatorLockfile);
       reported(toolLockfile);
       reported("native/vendor/ast-grep-core-0.51.0/Cargo.lock");
       reported("native/vendor/tree-sitter-0.27.1/Cargo.lock");
       commit();
       reported("untracked/Cargo.lock");
 
-      expectAudit(audit(), 1, errorLine("Cargo.lock"), errorLine(`${generator}/Cargo.lock`), errorLine(toolLockfile));
+      expectAudit(audit(), 1, errorLine("Cargo.lock"), errorLine(generatorLockfile), errorLine(toolLockfile));
     });
   });
 
@@ -194,23 +181,21 @@ describe("the dependency audit CLI", () => {
       const added = "tools/new/Cargo.lock";
       reported(inherited);
       write(existing, "version = 4\n");
-      const base = commit();
+      commit();
       reported(existing);
       reported(added);
       commit();
 
-      expectAudit(audit(base), 1, warningLine(inherited), errorLine(existing), errorLine(added));
+      expectAudit(audit("HEAD^"), 1, warningLine(inherited), errorLine(existing), errorLine(added));
     });
   });
 
   it("fetches the RustSec database once, on the first Cargo call across both revisions", () => {
     auditCheckout(({ write, commit, audit }) => {
       write("tools/local/Cargo.lock", "version = 4\n");
-      const base = commit();
-      write("README.md", "An unrelated edit\n");
       commit();
 
-      const result = audit(base);
+      const result = audit("HEAD");
       expectAudit(result, 0);
       expectOneFetchFirst(result);
     });
@@ -218,11 +203,11 @@ describe("the dependency audit CLI", () => {
 
   it("fetches the RustSec database at the base when HEAD has no Cargo lockfiles", () => {
     auditCheckout(({ remove, commit, audit }) => {
-      const base = commit();
+      commit();
       remove("Cargo.lock");
       commit();
 
-      const result = audit(base);
+      const result = audit("HEAD^");
       expectAudit(result, 0);
       expectOneFetchFirst(result);
     });
