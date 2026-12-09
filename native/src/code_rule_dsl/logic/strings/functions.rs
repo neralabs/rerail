@@ -41,6 +41,8 @@ const FUNCTIONS: &[(&str, &[Kind], Kind)] = &[
     // A key as a number (`core.rerail`'s `@hash64`, `@hash64_pair`): the first 8 bytes of a SHA-256, big-endian.
     ("hash64", &[Text], Number),
     ("hash64_pair", &[Number, Number], Number),
+    // `core.rerail`'s `@window_key(before, after, n)`: the key of a run of `clone_line`s (`strings::clone_lines`).
+    ("window_key", &[Number, Number, Number], Number),
     // Git objects of the repository holding the run's root (`strings::git`): never stale, so never invalidated.
     ("git_commit", &[Text], Number),
     ("git_has", &[Text, Text], Number),
@@ -305,6 +307,7 @@ pub fn eval(name: &str, text: &[&str], numbers: &[i64]) -> Value {
         "replace_all" | "convert" | "slice" | "rx_group" | "rx_extract" | "rx_replace" | "str_between" => text_value(eval_pattern(name, text, numbers)),
         "lower" | "sha256" | "json_str" | "str_concat" | "nfkc" | "py_repr" | "to_precision" => text_value(eval_format(name, text, numbers)),
         "hash64" | "hash64_pair" => eval_hash(name, text, numbers),
+        "window_key" => super::clone_lines::window_key(numbers[0], numbers[1], numbers[2]).map_or(Value::Null, Value::Integer),
         "py_parses" | "py_consecutive_names" | "is_lowercase" | "is_uppercase" | "is_cased_lowercase" | "is_cased_uppercase" | "ed25519_ok" => eval_language(name, text),
         "git_commit" | "git_has" | "git_tracked" | "semver_valid" | "semver_subset" | "count_matches" | "str_cmp" | "to_number" => eval_query(name, text),
         "to_float" | "float_add" | "float_sub" | "float_mul" | "float_div" | "float_str" => eval_float(name, text, numbers),

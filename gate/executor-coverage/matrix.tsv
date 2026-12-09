@@ -72,6 +72,7 @@ function @count_matches/2	native	no computed term	p(v) :- t(a), t(b), v = @count
 function @sha256/1	native	no computed term	p(v) :- t(a), v = @sha256(a).
 function @hash64/1	native	no computed term	p(v) :- t(a), v = @hash64(a).
 function @hash64_pair/2	native	no computed term	p(v) :- m(x), m(y), v = @hash64_pair(x, y).
+function @window_key/3	native	no computed term	p(v) :- m(x), m(y), m(w), v = @window_key(x, y, w).
 function @git_commit/1	native	no computed term	p(v) :- t(a), v = @git_commit(a).
 function @git_has/2	native	no computed term	p(v) :- t(a), t(b), v = @git_has(a, b).
 function @git_tracked/1	native	no computed term	p(v) :- t(a), v = @git_tracked(a).

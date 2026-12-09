@@ -148,6 +148,14 @@
 // LF-only lines, as Python str.split('\n'): preserve CR and other Unicode separators.
 // Empty input and a terminal LF each retain an empty line. Made only when demanded.
 .decl lf_line(d: number, l: number, t: symbol)
+// clone_line(d, i, l, before, after): the lines a duplicate-code check counts (jscpd's, PMD CPD's), numbered i from 0:
+// line l of document d, split as split_line splits it, its whitespace runs one space and trimmed, when it is not
+// blank and does not start with `//`, `/*` or `*` (nor `#`, in a file whose comments start with `#`: .py, .sh, .yml,
+// .yaml, .toml, .rb, …). before and after are a rolling hash of d's counted lines up to line i and through it, so
+// @window_key(before of i, after of j, j - i + 1) keys counted lines i..j by their normalised text alone, wherever
+// they stand. A run of 30 lines is one join: clone_line(d, i, _, b, _), clone_line(d, i + 29, _, _, a). Native, from
+// each file's own text (dupsa's normalisation, `logic::strings::clone_lines`); made only when demanded.
+.decl clone_line(d: number, i: number, l: number, before: number, after: number)
 .decl line_count(d: number, k: number)                   // number of physical lines, as src_line counts them
 // end_line(n, l): the line holding n's end offset, as `layout` counts: its last character's, except that a node
 // ending with a line terminator (a module) ends on the line after it.
@@ -181,7 +189,7 @@
 // nodes. The document is withheld from the policy and its outcome is Unknown(parse); a policy can also report it
 // (`.on syntax_error`, at the end).
 .decl syntax_error(d: number, l: number, msg: symbol)
-.input source, src_line, src_line_lf, tape_line, split_line, lf_line, line_count, end_line, col, node_text, op_at, prev_token, token
+.input source, src_line, src_line_lf, tape_line, split_line, lf_line, clone_line, line_count, end_line, col, node_text, op_at, prev_token, token
 .input syntax_error
 // Tokens: the leaves of the parse tree, named or anonymous, in source order. Comments are not tokens, as in
 // ESLint's token store (getTokenBefore, getFirstToken, …), so rules that reason about tokens port directly.
@@ -504,6 +512,10 @@
 // a sequence; two different texts share a key with probability 2^-64 per pair.
 .functor hash64(s: symbol): number
 .functor hash64_pair(a: number, b: number): number
+// @window_key(before, after, n): the key of n counted lines (clone_line, above), from the before hash of the first to
+// the after hash of the last: equal runs have equal keys, and two different runs of n lines share one with
+// probability about n / 2^61. No value for n below 1.
+.functor window_key(before: number, after: number, n: number): number
 // @json_str(s): s as a JSON string literal, quotes included, as W's signed-list stages write an element
 // (json_group_array: `"`, `\` and controls escaped, non-ASCII kept), so rebuilt messages match the bytes W checks.
 // Python's json.dumps (ensure_ascii) escapes non-ASCII too: a repository that signs non-ASCII entries needs that.
