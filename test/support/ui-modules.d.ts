@@ -61,9 +61,13 @@ declare module "*/ui/sessions-model.js" {
   export function sessionDeclinedTotal(s: SessionRow): number;
   export function loadedFrom(sessionId: string): number;
   export const STALE_MIN: number;
+  export function dayKey(daysAgo: number): string;
+  export function groupByDay<T extends SessionRow>(sessions: readonly T[]): Array<{ key: string; name: string; rows: T[] }>;
   export interface SessionRow { sessionId: string; startedAt: number; endedAt: number | null; lastEventAt?: number | null; violationCount?: number; steers?: number; steeredViolations?: number; deliveredViolations?: number; declinedViolations?: number; declinedDeliveredViolations?: number; sharedViolations?: number }
   export function lastEventAt(s: SessionRow): number;
   export function openState(s: SessionRow, now?: number): "live" | "stale" | null;
+  export function sessionEnd(s: SessionRow): number;
+  export function rowWhen(s: SessionRow, now?: number): { started: string; ended: string };
   export function violationCounts(s: SessionRow): { logged: number; steered: number; declined: number };
 }
 
@@ -184,8 +188,8 @@ declare module "*/ui/state.js" {
     sessionFindings: PagedList<Violation>;
     activity: Record<string, unknown>;
     activityAll: Record<string, unknown>;
-    activitySessions: { started: number; withViolations: number } | null;
-    activityAllSessions: { started: number; withViolations: number } | null;
+    activitySessions: { started: number; active?: number; withViolations: number } | null;
+    activityAllSessions: { started: number; active?: number; withViolations: number } | null;
     /** The range and `since` that `activity` and `activitySessions` answer, or null before the first answer. */
     activityWindow: { range: number; since: number } | null;
     packs: unknown[];
@@ -256,6 +260,10 @@ declare module "*/ui/api.js" {
 }
 
 declare module "*/ui/format.js" {
+  /** "9:02 AM": a list row's end on its start's day. */
+  export function shortClock(t: number): string;
+  /** "Dec 3, 9:02 AM", with the year only when it is not `now`'s (default: the clock's). */
+  export function shortStamp(t: number, now?: number): string;
   /** A failure toast: what did not happen, then the error as a sentence, or a `NotOnDisk` error's words alone. */
   export function failed(what: string, error: unknown): string;
   /** Who a violation is credited to: its session, which its button opens; no session (`session` null) for an unattributed violation, a shared violation or the repository; a shared violation's agents in `claimants`. */

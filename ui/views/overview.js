@@ -218,6 +218,12 @@ function rulesOnHash({ packs, mine }) {
 /** Before any session the range says nothing, so the activity tiles say there has been none yet. */
 const NO_SESSIONS = "no sessions yet";
 
+/**
+ * Sessions active in range, however long ago they started, so a session still running counts with the violations it
+ * logged in range; an older daemon's answer has only those that started in range.
+ */
+const activeInRange = () => data.activitySessions?.active ?? data.activitySessions?.started ?? 0;
+
 /** "7 for 3 violations": steers are events, as the status line counts them; their violations count once each (decision 0793). */
 function renderSteers(tile, label, ruleCount, sessionsEver) {
   const { steers, violations } = steerTally(data.activity, data.activitySessions);
@@ -231,9 +237,9 @@ function renderTiles(tiles, sources, ruleCount, sessionsEver) {
   const on = rules.filter(isRunning).length;
   renderSteers(tiles[0], label, ruleCount, sessionsEver);
 
-  const started = data.activitySessions?.started ?? 0;
-  setTile(tiles[1], "sessions?filter=violations", started > 0 ? data.activitySessions.withViolations : 0, started,
-    started > 0 ? label : sessionsEver > 0 ? `no sessions ${label}` : NO_SESSIONS);
+  const active = activeInRange();
+  setTile(tiles[1], "sessions?filter=violations", active > 0 ? data.activitySessions.withViolations : 0, active,
+    active > 0 ? label : sessionsEver > 0 ? `no sessions ${label}` : NO_SESSIONS);
 
   const fired = rules.filter(r => fires(r.rule.id) > 0).length;
   setTile(tiles[2], "history", fired, on, fired > 0 ? label : sessionsEver === 0 ? NO_SESSIONS : `none ${label}`);
@@ -276,13 +282,13 @@ function updateRuleRow(row, item) {
 
 /* ---------- Recent sessions ---------- */
 
-/** "in progress · 4m ago", "no end recorded · 2h ago", else when it started: "today 14:20". */
+/** "in progress · 4m ago", "no end recorded · 2h ago", else when it was last active: "today 14:20". */
 function whenText(s) {
   const live = liveState(s, Date.now());
-  const last = s.lastEventAt ?? s.startedAt;
+  const last = s.lastEventAt ?? s.endedAt ?? s.startedAt;
   if (live === "live") return { cls: "live", text: `in progress · ${ago(last)}` };
   if (live === "stale") return { cls: "stale", text: `no end recorded · ${ago(last)}` };
-  return { cls: "", text: `${whenLabel(s.startedAt)} ${clock(s.startedAt)}` };
+  return { cls: "", text: `${whenLabel(last)} ${clock(last)}` };
 }
 
 const sessionRow = s => h("button.sesrow", { "data-act": "session", "data-i": s.sessionId, title: "Open this session" },
@@ -335,11 +341,11 @@ function emptyBlock(body) {
     return rulesOffCard();
   }
   if (!rulesArray().some(isRunning)) return rulesOffCard();
-  const { started, withViolations } = data.activitySessions ?? { started: 0, withViolations: 0 };
+  const withViolations = data.activitySessions?.withViolations ?? 0, active = activeInRange();
   // Violations from rules taken out of the repository: the sessions tile counts them, and the list of rules can't.
   const title = withViolations > 0 ? `No current rule logged violations ${label}.` : `No violations logged ${label}.`;
   const line = withViolations > 0 ? null
-    : started > 0 ? `Rerail logged none in ${fmt(started)} ${plural(started, "session")} ${label}.` : `No sessions ${label}.`;
+    : active > 0 ? `Rerail logged none in ${fmt(active)} ${plural(active, "session")} ${label}.` : `No sessions ${label}.`;
   return h("div.list", null, h("div.empty", null,
     h("h3", null, title),
     line === null ? null : h("p", null, line),
@@ -390,7 +396,7 @@ function renderLists(top, repo) {
   page.recent.hidden = rows.length === 0;
   // A shared violation is in more than one row, so the rows can add up to more than the tiles: say so where one shows.
   const shared = rows.some(s => (s.sharedViolations ?? 0) > 0) ? " A shared violation counts in each session it was shared by." : "";
-  setText(page.recentNote, `Sessions in ${repo}, newest first, ${label}.${shared}`);
+  setText(page.recentNote, `Sessions in ${repo}, most recently active first, ${label}.${shared}`);
   setText(page.recentAll, `View all ${fmt(recent?.total ?? 0)}`);
   syncChildren(page.recentList, rows, s => s.sessionId, sessionRow, updateSessionRow);
 }
