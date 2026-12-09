@@ -88,9 +88,18 @@ jobs:
           # neralabs-ci app's own bump pull request, from this repository, on auto/bump-upstream or
           # auto/resnapshot-upstream (upstream-bump-publish.yml names them): finish pushes with that app's token, which
           # the ruleset protecting auto/bump-* lets through.
+          # A branch is protected when classic branch protection covers it or an active ruleset targets it by name or
+          # pattern. A ruleset that includes every branch (~ALL) singles none out, so it protects none here, though
+          # GitHub's own `protected` flag is true for every branch it covers. A failed lookup fails prep.
           if [ "$same_repo" = "true" ]; then
             default_branch="$(jq -r .base.repo.default_branch <<< "$pull")"
-            protected="$(gh api "repos/$GITHUB_REPOSITORY/branches/$(jq -rn --arg ref "$head_ref" '$ref | @uri')" --jq .protected)"
+            branch="$(jq -rn --arg ref "$head_ref" '$ref | @uri')"
+            protected="$(gh api "repos/$GITHUB_REPOSITORY/branches/$branch" --jq '.protection.enabled')"
+            rulesets="$(gh api --paginate "repos/$GITHUB_REPOSITORY/rules/branches/$branch" --jq '.[].ruleset_id' | sort -u)"
+            for ruleset in $rulesets; do
+              every_branch="$(gh api "repos/$GITHUB_REPOSITORY/rulesets/$ruleset" --jq '.conditions.ref_name.include // [] | index("~ALL") != null')"
+              if [ "$every_branch" != "true" ]; then protected=true; fi
+            done
             app_bump="$(jq -r '.user.login == "neralabs-ci[bot]" and .user.type == "Bot" and (.head.ref == "auto/bump-upstream" or .head.ref == "auto/resnapshot-upstream")' <<< "$pull")"
             if [ "$head_ref" = "$default_branch" ] || { [ "$protected" != "false" ] && [ "$app_bump" != "true" ]; }; then
               echo "::error::pull request #$PR's head is $head_ref, the default or a protected branch: publish from a feature branch"
