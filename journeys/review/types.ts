@@ -36,12 +36,24 @@ export interface Budget {
 /** A score on the emotion arc, from −2 (stuck) to +2 (delighted). */
 export type Score = -2 | -1 | 0 | 1 | 2;
 
+/**
+ * What the person or coding agent gave the product at a step, as it is typed: a command, a set-up question's answer, a
+ * prompt typed to the coding agent, the agent's tool call (scripted), or the dashboard view or control.
+ */
+export interface StepInput {
+  kind: "command" | "answer" | "prompt" | "call" | "click";
+  /** As it is typed, with `<repo>`, `<candidate>` and the like for what a run fills in. */
+  text: string;
+}
+
 /** One step of a reviewed journey, as `steps/<journey>.ts` declares it. */
 export interface StepSpec {
   /** Unique in its journey; the recorder names it. */
   id: string;
   title: string;
   where: Where;
+  /** The step's input, which the page shows beside the product's output; a step with no action of its own leaves it out. */
+  input?: StepInput;
   /** What the person or agent did, in the first person's terms. */
   did: string;
   /** What they expected the product to do. */
@@ -112,3 +124,9 @@ export interface ReviewRecord {
 
 /** The platform whose response times are compared with the budgets; the others are shown beside them. */
 export const REFERENCE_PLATFORM = "linux-x64";
+
+/**
+ * The platforms the journeys run on (`journeys.yml`'s jobs), in the order the pages show them: a journey with no record
+ * from one says it did not run there. A record from a platform not listed is shown after them.
+ */
+export const REVIEW_PLATFORMS: readonly string[] = [REFERENCE_PLATFORM, "darwin-arm64", "win32-x64"];
