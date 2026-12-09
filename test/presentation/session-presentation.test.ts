@@ -85,7 +85,7 @@ describe("session-start note rules", () => {
 });
 
 describe("installed session presentation", () => {
-  it("renders exact-session counters and three separate navigation links", async () => {
+  it("renders exact-session counters, the mark linked to the session and both counts to the dashboard", async () => {
     const result = await read();
     expect(result).toMatchObject({ status: "on", text: "R E R A I L ● 3 rules · steered 2×", counts: { rules: 3, steered: 2 } });
     expect(requested).toHaveLength(1);
@@ -96,7 +96,8 @@ describe("installed session presentation", () => {
     expect(session.searchParams.get("sessionId")).toBe("session /?&one");
     expect(session.searchParams.get("host")).toBe("claude-code");
     expect(session.hash).toBe("#sessions");
-    expect(result.parts[2]!.url).toBe(session.href);
+    // The steer count opens the dashboard, as the rule count does, not this session's timeline (#1518).
+    expect(result.parts[2]!.url).toBe(result.parts[1]!.url);
     // Without a scope from the daemon the rules link opens the repository picker; with one it opens that repository.
     expect(new URL(result.parts[1]!.url!).hash).toBe("#rules");
     expect(new URL(result.parts[1]!.url!).search).toBe("");
@@ -105,6 +106,7 @@ describe("installed session presentation", () => {
     const rules = new URL(scopedResult.parts[1]!.url!);
     expect(Object.fromEntries(rules.searchParams)).toEqual({ repository: "remote:github.com/acme/app", checkout: cwd });
     expect(rules.hash).toBe("#rules");
+    expect(scopedResult.parts[2]!.url).toBe(rules.href);
     // The session page needs the scope too: without it the page opens the repository picker, not the session.
     const scopedSession = new URL(scopedResult.parts[0]!.url!);
     expect(Object.fromEntries(scopedSession.searchParams)).toEqual({
@@ -176,6 +178,32 @@ describe("installed session presentation", () => {
     expect((await read()).text).toBe("R E R A I L ● 3 rules · audit failed (3 failures)");
   });
 
+  it("names a failed audit's one failure by its file and reason, and the .rerail rules a budget kept from the checkout apart", async () => {
+    response.context!.session!.hud.steeringCount = 0;
+    const audit = { workspaceRoot: cwd, scope: "touched-files", mode: "steer", violationCount: 0, unlistedFailureCount: 0, blindFileCount: 0, fileWorkStoppedRuleCount: 0 } as const;
+    const failed = { ...audit, status: "failed", failureCount: 1, gapCount: 0, outOfWorkRuleCount: 0 } as const;
+    response.context!.session!.audit = { ...failed, onlyFailure: { path: "web/openapi.json", message: "Source exceeds 1000000 byte policy limit" } };
+    expect((await read()).text).toBe("R E R A I L ● 3 rules · audit failed: web/openapi.json: Source exceeds 1000000 byte policy limit");
+    // A reason that names no file, its first line cut short.
+    response.context!.session!.audit = { ...failed, onlyFailure: { path: null, message: `The .rerail run failed: ${"x".repeat(200)}\nmore` } };
+    expect((await read()).text).toBe(`R E R A I L ● 3 rules · audit failed: ${`The .rerail run failed: ${"x".repeat(200)}`.slice(0, 119)}…`);
+    // 99 pack rules whose run over the checkout passed its deadline, beside one rule out of its own work on a file.
+    response.context!.session!.audit = { ...audit, status: "completed", failureCount: 100, gapCount: 100, outOfWorkRuleCount: 100, outOfBudgetRuleCount: 99, onlyFailure: null };
+    expect((await read()).text).toBe("R E R A I L ● 3 rules · 99 rules over budget in this checkout · 1 rule ran out of work");
+  });
+
+  it("says last how many of the session's hook events Rerail never got, starting or not", async () => {
+    response.context!.hookFailures = 174;
+    expect((await read()).text).toBe("R E R A I L ● 3 rules · steered 2× · 174 hook events not recorded");
+    response.context!.hookFailures = 1;
+    expect((await read()).text).toBe("R E R A I L ● 3 rules · steered 2× · 1 hook event not recorded");
+    response.context!.hookFailures = 0;
+    expect((await read()).text).toBe("R E R A I L ● 3 rules · steered 2×");
+    response.context!.session = null;
+    response.context!.hookFailures = 2;
+    expect(await read()).toMatchObject({ status: "starting", text: "R E R A I L ● starting · 2 hook events not recorded" });
+  });
+
   // #642: a session's edits are audited in whichever worktree of the repository they land in, each under its own root.
   it("reads the session's latest audit wherever it ran, another worktree or one since removed", async () => {
     response.context!.session!.hud.steeringCount = 0;
@@ -234,7 +262,11 @@ describe("installed session presentation", () => {
     expect((await read()).parts.every(part => part.url === null)).toBe(true);
     response.context!.session = session;
     session.hud = { activeRuleCount: null, steeringCount: null };
-    expect((await read()).text).toBe("R E R A I L ● rules unavailable · steering unavailable");
+    const unavailable = await read();
+    expect(unavailable.text).toBe("R E R A I L ● rules unavailable · steering unavailable");
+    // An unknown steer count still opens the dashboard, as `steered N×` does (#1518).
+    expect(new URL(unavailable.parts[2]!.url!).hash).toBe("#rules");
+    expect(unavailable.parts[2]!.url).toBe(unavailable.parts[1]!.url);
   });
 
   it("adds Merge Assist's segment: the newest conflict's line with the others counted, linked to its card", async () => {
@@ -293,7 +325,10 @@ describe("installed session presentation", () => {
 
   it("summarizes a repository without a session from the daemon first, else the local state", async () => {
     response = { presence: "compact", repositoryState: "not-set-up" };
-    expect(await summaryWithout(() => "stopped")).toMatchObject({ presentation: null, repositoryState: "not-set-up" });
+    expect(await summaryWithout(() => "stopped")).toEqual({ presentation: null, repositoryState: "not-set-up", rulesUrl: "http://127.0.0.1:4737/#rules" });
+    // A checkout a coding agent's session recorded and no person accepted reads as not set up, and says so.
+    response = { presence: "compact", repositoryState: "not-set-up", accepted: false };
+    expect(await summaryWithout(() => "stopped")).toEqual({ presentation: null, repositoryState: "not-set-up", accepted: false, rulesUrl: "http://127.0.0.1:4737/#rules" });
     await rm(join(home, "daemon.json"));
     expect(await summaryWithout(() => "stopped")).toEqual({ presentation: null, repositoryState: "stopped", rulesUrl: null });
     expect(await summaryWithout(() => "started")).toEqual({ presentation: null, repositoryState: null, rulesUrl: null });

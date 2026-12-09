@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-prisma",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Rerail rule pack: Prisma practice rules, off by default, for queries in loops and raw SQL built from values.",
   "keywords": [
     "rerail",

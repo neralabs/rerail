@@ -16,7 +16,7 @@ test("a rule created by you that was added since the notice was last dismissed: 
   await page.goto(await rerail.dashboard("mature"));
 
   await expect(notice(page)).toContainText("Your rules changed: 1 added.");
-  await expect(notice(page)).toContainText("It’s in Created by you, set to Steer.");
+  await expect(notice(page)).toContainText("It’s in Custom rules, set to Steer.");
   await expect(notice(page)).toContainText("You can delete it from its details.");
   // It asks for nothing: no button but its ✕.
   await expect(notice(page).locator("button")).toHaveCount(1);

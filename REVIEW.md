@@ -44,7 +44,7 @@ Reject the deployment when anything does not follow from the PR: the run then co
 ## High-risk areas
 
 - Migrations: `src/engine/storage/` (the Rerail database in users' repos, its schema and `migrations.ts`) and `native/src/content_store/schema.rs` (the content store's schema and version floor). Check that existing databases still open, nothing is lost, and an older binary still refuses a store it can't read.
-- CI and deployment: `.github/` (workflows, actions, Dependabot; always high-risk for the reviewer, except the issue forms and the pull request template, which are text people fill in), `scripts/release/` and `.changeset/config.json`. Check that checks still gate and that a release publishes what it should, where it should.
+- CI and deployment: `.github/` (workflows, actions, Dependabot; always high-risk for the reviewer, except the issue forms and the pull request template, which are text people fill in), `scripts/release/` and `.changeset/config.json`. Check that checks still gate and that a release publishes what it should, where it should. `.github/workflows/perf-nightly.yml` runs on a persistent self-hosted runner (`perf-linux`): no workflow that runs there may be triggered by a pull request (`pull_request`, `pull_request_target`, or `workflow_run` from one). Scheduled runs measure main; a manual run builds whatever ref and baseline the person who started it chose.
 - Packaging: the root `package.json` and `Cargo.toml`, `native/Cargo.toml`, `native/build.rs`, `scripts/build/`, `tsconfig.build.json`, `packs/*/package.json`, and the agent plugin manifests (`.claude-plugin/`, `.codex-plugin/`, `.cursor-plugin/`). Check what the packages contain, their versions and their entry points. Adding or removing `"private": true` in a pack's `package.json` decides whether it ever reaches npm: making one public needs its changeset, `publishConfig` and the [first-publish runbook](docs/publishing-a-new-pack.md); making a published one private strands its npm versions.
 - `src/setup/`: installs rerail into users' agents.
 - `LICENSES/` and `scripts/check/licence-allowlist.json`: licensing.
@@ -60,6 +60,15 @@ A change to what Rerail's users see or do is approved by a person, never by the 
 - what a session, an audit or the daemon does that a user would notice: when Rerail steers, blocks, waits or stays quiet.
 
 Not user-facing: a bug fix that makes a surface do what its documentation already says without changing its wording, layout or options; refactors, performance and tests with no visible change; docs; CI. A published pack's rules are judged by the pack bar in [What blocks a merge here](#what-blocks-a-merge-here), not by this section. An escalation is not a blocker: when the change is otherwise sound, the review comments and the code owners decide.
+
+## Docs, comments and prose
+
+On top of the team-wide prose bar in `team-context.md`, watch for Rerail's recurring duplication and placement traps. Judge only prose this PR adds or substantially expands, default to `keep` when borderline, and grade as `follow-up` or `nit` (never a blocker, `needsRun`, risk bump or escalation, so prose findings never fail a PR or withhold approval):
+
+- **One canonical place for checks and owners.** `scripts/check/check-owned-builtins.mjs` (and each owning module such as `src/engine/file-replace.ts`) owns its rule table, helper names and exceptions. `docs/windows.md`, `scripts/README.md` and `CONTRIBUTING.md` should summarize in a clause and point to the owner, not mirror its rows, helper list or non-Windows mechanics.
+- **No stale benchmarks or incident backstories in comments.** Keep the local "why" in JSDoc or code comments; drop one-off timings, current caller inventories and PR histories (link the PR or issue instead).
+- **Put model limits in the code, not only in the PR body.** Non-trivial new or changed test helpers and safety models (such as crash or filesystem models under `test/support/`) need a concise file header stating their assumptions and limits.
+- **Changelogs match the exact scope.** Flag `.changelog/` entries that over-claim what changed (for example claiming a whole subsystem changed when only a fallback path did).
 
 ## Reviewer settings
 

@@ -39,7 +39,9 @@ import {
 import { resolveModelPath } from "../src/runtime/index.js";
 import { PACK_LIST_MODULE_PATH, PACKS_DIRECTORY, renderPackListModule } from "../scripts/generate/packs/pack-list.js";
 import { CONFORMANCE_FILE, documentPath, loadPack, packSchema, RERAIL_ROOT, type LoadedPack } from "./languages/pack.js";
+import type { T4Report } from "./languages/report.js";
 import { reportFailures, runPack } from "./languages/runner.js";
+import type { PlanOptions } from "./languages/shards.js";
 import { decidingPattern, inToolSubdirectory, licenceAllowed, licenceAlternatives, packFixtureAbsence, pathGlob, PUBLISH_DIRECTORY, readUpstreamSources } from "../scripts/s3/pack-fixtures.mjs";
 import { isPrivatePack } from "../scripts/release/packs.mjs";
 import { admitsRefusingCore, DIMENSIONS_SINCE, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, raisedCoreRange, RERAIL_DOCUMENTS_SINCE, RERAIL_RULE_FEATURES_SINCE, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys, statedCore } from "../scripts/release/core.mjs";
@@ -92,7 +94,8 @@ export interface ValidatePackOptions {
    * that do not compile, stale exemptions, uncovered capabilities, suppression comments) and leaves the scoring to the
    * conformance check (`npm run test:conformance`), which scores every port on the same fixtures through the same
    * runner, and fails on every failure the scoring here reports: CI's unit tests turn it off, so the fixtures are
-   * scored once, in the conformance job.
+   * scored once, in the conformance job. The release's publish gate turns it off too, and scores the fixtures with
+   * `scorePortFixtures` on a pool of worker processes.
    */
   fixtures?: boolean;
   /**
@@ -1171,19 +1174,49 @@ function portRules(validation: Validation, loaded: LoadedPack, { pack, compiled 
   return ports;
 }
 
-/** Check 4's scoring: the conformance runner's fixture tier over the ports supported yet, and its capability coverage. */
-async function scorePorts({ options, fail }: Validation, loaded: LoadedPack, { ruleOfPort, notSupported }: PortRules): Promise<void> {
-  const report = await runPack(loaded, {
+/** Scores a pack's ports with `options`: `runPack` in this process, or a pool of workers (`scorePortFixtures`). */
+export type PortScorer = (loaded: LoadedPack, options: PlanOptions) => Promise<T4Report>;
+
+/** What check 4 scores: the conformance runner's fixture tier, when `fixtures`, over the ports supported yet. */
+function portScoringOptions(loaded: LoadedPack, { notSupported }: PortRules, fixtures: boolean): PlanOptions {
+  return {
     rules: loaded.pack.rules.filter(port => !notSupported.has(port.id)).map(port => port.id),
-    fixtures: options.fixtures ?? true,
+    fixtures,
     samples: false,
     date: new Date().toISOString().slice(0, 10),
+  };
+}
+
+/** Check 4's failures in a scoring report, each with the pack.json rule that ships the port it names, if any. */
+function scoringFailures(report: T4Report, loaded: LoadedPack, { ruleOfPort }: PortRules): { text: string; rule: string | undefined }[] {
+  return reportFailures(report).map(text => {
+    const port = loaded.pack.rules.find(entry => text.startsWith(`${entry.id}:`) || text.startsWith(`${entry.id} (`));
+    return { text, rule: port === undefined ? undefined : ruleOfPort.get(port.id) };
   });
-  for (const failure of reportFailures(report)) {
-    const port = loaded.pack.rules.find(entry => failure.startsWith(`${entry.id}:`) || failure.startsWith(`${entry.id} (`));
-    fail("ports", failure, port === undefined ? undefined : ruleOfPort.get(port.id));
-  }
+}
+
+/** Check 4's scoring: the conformance runner's fixture tier over the ports supported yet, and its capability coverage. */
+async function scorePorts({ options, fail }: Validation, loaded: LoadedPack, ports: PortRules): Promise<void> {
+  const report = await runPack(loaded, portScoringOptions(loaded, ports, options.fixtures ?? true));
+  for (const { text, rule } of scoringFailures(report, loaded, ports)) fail("ports", text, rule);
   for (const capability of report.coverage.uncovered) fail("ports", `capability ${capability}: no ported rule exercises it and it has no exemption`);
+}
+
+/**
+ * Check 4's scoring on the tools' fixtures alone, with `score`: what validatePack with `fixtures: false` leaves out, so
+ * the two together are the whole validation. The release's publish gate (scripts/release/packs-pack.ts) scores this way
+ * on a pool of worker processes, where check 4 scores one job at a time. The same options and the same failures as
+ * check 4's; none for a pack with no conformance.json, or one check 4 already fails on reading it. A failure that needs
+ * no fixture, a port that does not compile or a stale capability exemption, is in both halves' failures: telling them
+ * apart would compile every port a second time.
+ */
+export async function scorePortFixtures(directory: string, score: PortScorer): Promise<string[]> {
+  const ignored: Fail = () => undefined;
+  const validation: Validation = { directory, id: basename(directory), options: {}, fail: ignored };
+  const loaded = loadPorts(validation);
+  if (loaded === undefined) return [];
+  const ports = portRules(validation, loaded, checkRules(validation));
+  return scoringFailures(await score(loaded, portScoringOptions(loaded, ports, true)), loaded, ports).map(({ text }) => text);
 }
 
 /** A port's suppression gaps (suppressionGaps), with what its failures name. */
@@ -1400,6 +1433,17 @@ function checkCoreRange({ directory, options, fail }: Validation, manifest: Pack
     rerailFieldFailure(manifest),
   ];
   for (const failure of failures) if (failure !== undefined) fail("package", failure);
+}
+
+/** Check the core range using the checked-in manifests and rules, without validating fixtures or licences. */
+export function validatePackCoreRange(directory: string): string[] {
+  const failures: string[] = [];
+  const validation: Validation = {
+    directory, id: basename(directory), options: {}, fail: (_check, text) => failures.push(text),
+  };
+  const manifest = readPackageManifest(validation);
+  if (manifest !== undefined) checkCoreRange(validation, manifest, checkRules(validation));
+  return failures;
 }
 
 /**

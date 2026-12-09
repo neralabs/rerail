@@ -11,8 +11,8 @@
 //     today: the lead under the unreleased heading and the entries pending in .changelog/ by change type, whose files it
 //     deletes. A version not tagged yet is a release under way (release-pr.yml tags it before this runs), so core is
 //     left alone.
-//   - Core ranges: a pack this run releases that an older core cannot load (a rule any released core from 0.1.5
-//     refuses, as it checks the rule itself (acceptedFloor in core.mjs); for older cores, core.mjs's maps: a rule held off, a
+//   - Core ranges: a pack this run releases that an older core cannot load (a pack any released core from 0.1.5
+//     refuses, as it loads the pack itself (acceptedFloor in core.mjs); for older cores, core.mjs's maps: a rule held off, a
 //     rule in a language added since, an ast rule key added since) has its core range raised to leave those cores out, in its
 //     package.json and in package-lock.json, once core is at the release that first loads it. The description lists
 //     each; a pack that needs it and is not released here is named in a warning, since nothing publishes its
@@ -29,7 +29,8 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import { acceptedFloor, admitsRefusingCore, changelogEntryTypeRefusal, changelogLead, changelogSection, CORE_NAME, coreBeforeFloor, coreFloor, coreTag, coreTagRefusal, dimensionedRules, heldOffRules, isOpenRange, newerFloor, nextCoreVersion, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, publishedPackDocuments, releasedCoreRefusals, rerailRules, setLockVersion, setPackageVersion, setPluginVersion, shippedLanguages, shippedRuleKeys, statedCore } from "./core.mjs";
+import { acceptedFloor, admittedCores, admitsRefusingCore, changelogEntryTypeRefusal, changelogLead, changelogSection, CORE_NAME, coreBeforeFloor, coreFloor, coreTag, coreTagRefusal, dimensionedRules, heldOffRules, isOpenRange, newerFloor, nextCoreVersion, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, publishedPacksToCheck, releasedCoreRefusals, rerailRules, setLockVersion, setPackageVersion, setPluginVersion, shippedLanguages, shippedRuleKeys, statedCore } from "./core.mjs";
+import { BEFORE_MERGING } from "./prep/before-merging.mjs";
 import { coreChanges } from "./core-paths.mjs";
 import { packRuleChanges, packRuleNotes, packRules, releasedPackChangelog, rerailRuleHeader } from "./pack-changelog.mjs";
 import { changesetNotes, changesetTypeRefusal, listPacks, readChangesets, ROOT } from "./packs.mjs";
@@ -42,21 +43,6 @@ import { changesetNotes, changesetTypeRefusal, listPacks, readChangesets, ROOT }
 const QUOTED_NOTES = 58_000;
 /** How many of the core paths that changed the description lists. */
 const LISTED_CHANGES = 20;
-/**
- * What whoever merges the Release pull request confirms first, each a box to tick in its description. A pull request's
- * author confirms the same of their own change (.github/pull_request_template.md); this is the check of the release
- * as a whole.
- */
-const BEFORE_MERGING = [
-  "**Release notes.** The notes above are accurate and complete, and each says what changed for the person upgrading.",
-  "**Documentation.** `README.md` and `docs/` are accurate for what this releases: nothing merged since the last release left them behind.",
-  "**`context7.json`.** Its folders, exclusions and rules match the docs and commands as they are now, so AI tools pull current Rerail docs.",
-  "**Skills and slash commands.** `skills/`, `plugins/*/skills/` and the `/rerail-*` commands in `src/harness/rerail-commands.ts` name only commands, flags and output this release's CLI has, and describe its engine as it is: the rule format, what a rule can match, the languages it parses. Running them comes before promoting.",
-  "**`docs/internal-testing.md`.** It lists exactly the features in internal testing, and marks each one graduated or removed.",
-  "**Scrub.** No internal name, customer name, internal URL or old product name (such as \"Tempo\") in the code, the docs, or the commit messages and pull request text since the last release. `npm run check` catches only internal ticket IDs and a few stale paths in tracked files.",
-  "**npm package pages.** `README.md`, and `keywords` and `repository` in `package.json`, are current for core and every pack.",
-];
-
 // A large buffer: the paths changed since the last core tag can run past Node's 1 MiB default (21,265 of them once the
 // pack test data left git), which failed the run with ENOBUFS.
 const run = (command, args) => execFileSync(command, args, { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 28 });
@@ -178,21 +164,36 @@ function versionCore() {
 const core = versionCore();
 
 /**
- * What each released core from 0.1.5 refuses of the published packs' rules: a Map from version to `{ pack: [rule id] }`.
+ * What each released core from 0.1.5 refuses of the published packs: a Map from version to `{ pack: [refusal] }`, each
+ * refusal a rule id or why its pack loader refuses the pack (coreRefusals in core.mjs).
  * In CI, release-pr.yml's core-refusals job works it out without the release app's token and hands it on as
  * $RELEASE_CORE_REFUSALS; this script never runs a released core beside that token. Run by hand, it installs and runs
  * them itself (releasedCoreRefusals in core.mjs). Read once, the first time a floor is asked for.
  */
 let refusalsByVersion;
 function coreRefusalsByVersion() {
-  if (refusalsByVersion !== undefined) return refusalsByVersion;
+  refusalsByVersion ??= new Map(Object.entries(handedOrCheckedRefusals()));
+  return refusalsByVersion;
+}
+
+/** The refusals $RELEASE_CORE_REFUSALS hands on, else, run by hand, those the released cores give here. */
+function handedOrCheckedRefusals() {
   const handed = process.env.RELEASE_CORE_REFUSALS;
-  if ((handed === undefined || handed === "") && process.env.GITHUB_ACTIONS === "true") {
+  if (handed !== undefined && handed !== "") return JSON.parse(handed);
+  if (process.env.GITHUB_ACTIONS === "true") {
     throw new Error("RELEASE_CORE_REFUSALS is not set: in CI the released cores' check runs in release-pr.yml's core-refusals job, never here");
   }
-  const refusals = handed === undefined || handed === "" ? releasedCoreRefusals(publishedPackDocuments(listPacks(), ROOT)) : JSON.parse(handed);
-  refusalsByVersion = new Map(Object.entries(refusals));
-  return refusalsByVersion;
+  return releasedCoreRefusals(publishedPacksToCheck(listPacks(), ROOT));
+}
+
+/**
+ * Logs what each released core refuses of pack `id` (acceptedFloor's `refusals`), for the cores its core range `range`
+ * still admits: an older one refuses every pack whose range already leaves it out.
+ */
+function logAdmittedRefusals(id, range, refusals) {
+  for (const { version, rules } of refusals) {
+    if (admittedCores(range, [version]).length > 0) console.log(`${id}: core ${version}, which its core range ${range} admits, refuses ${rules.join("; ")}`);
+  }
 }
 
 /** Each pack's floor once worked out, so a pack is judged once a run. */
@@ -200,19 +201,19 @@ const packFloors = new Map();
 
 /**
  * The oldest core release that loads pack `id` as the checkout holds it; undefined when every core does. The newer of
- * two floors: the oldest release from which every released core accepts all its rules, as those cores check them
- * (acceptedFloor), and, for the cores before 0.1.5, which can't check, the maps' floor and the core its package.json
+ * two floors: the oldest release from which every released core loads it, as those cores check it (acceptedFloor), and, for the cores before 0.1.5, which can't check, the maps' floor and the core its package.json
  * states (coreFloor and statedCore in core.mjs).
  */
 function packFloor(id) {
   if (packFloors.has(id)) return packFloors.get(id);
   const directory = `packs/${id}`;
   const packJson = existsSync(join(ROOT, directory, "pack.json")) ? JSON.parse(readText(`${directory}/pack.json`)) : {};
-  const stated = statedCore(JSON.parse(readText(`${directory}/package.json`)));
+  const manifest = JSON.parse(readText(`${directory}/package.json`));
+  const stated = statedCore(manifest);
   const mapped = coreFloor(heldOffRules(packJson), shippedLanguages(join(ROOT, directory)), shippedRuleKeys(join(ROOT, directory)), rerailRules(packJson), dimensionedRules(packJson), stated);
   const byVersion = coreRefusalsByVersion();
   const checked = acceptedFloor([...byVersion.keys()], (version) => byVersion.get(version)[id] ?? [], JSON.parse(readText("package.json")).version);
-  for (const { version, rules } of checked.refusals) console.log(`${id}: core ${version} refuses ${rules.length} rule(s): ${rules.join(", ")}`);
+  logAdmittedRefusals(id, manifest.peerDependencies?.[CORE_NAME] ?? "*", checked.refusals);
   const floor = newerFloor(mapped, checked.floor);
   packFloors.set(id, floor);
   return floor;
@@ -339,7 +340,7 @@ if (rows.length === 0) {
     if (!core.notes) {
       lines.push("", "> [!WARNING]", `> No changelog entry is pending in \`.changelog/\` and \`CHANGELOG.md\` has no unreleased notes, so ${core.version}'s says it has no changelog entries. To add notes, add entries in \`.changelog/\` on \`main\`: this pull request picks them up.`);
     } else if (changelogLead(changelogSection(readText("CHANGELOG.md"), core.version)) === "") {
-      lines.push("", "> [!WARNING]", `> ${core.version}'s notes open with an entry and have no lead: CI fails this pull request until a paragraph saying what the release gives the people who upgrade is written at the top of \`## Unreleased\` on \`main\` (docs/release.md, "Release notes"). This pull request picks it up.`);
+      lines.push("", "> [!WARNING]", `> ${core.version}'s notes open with an entry and have no lead yet: CI fails this pull request until the release-prep workflow writes one in its commit on top, or until one is written at the top of \`## Unreleased\` on \`main\` (docs/release.md, "Release notes").`);
     }
   }
   if (coreRanges.raised.length > 0) {

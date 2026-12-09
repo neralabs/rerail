@@ -16,12 +16,41 @@ describe("/rerail-bug-report", () => {
     expect(instructions).toContain("The person's words: \"it hung\"");
     expect(instructions).toContain("Read /package/skills/rerail-bug-report/SKILL.md and follow it.");
     expect(instructions).toContain("'rerail' support-bundle --json");
+    expect(instructions).toContain("'rerail' version");
   });
 
   it("never has the agent send anything on its own: an issue is public", async () => {
     expect(instructions).toMatch(/never upload, post, send or paste/iu);
-    expect(instructions).toMatch(/never open the issue yourself, unless the person asks/iu);
+    expect(instructions).toMatch(/never open an issue or comment on one yourself, unless the person asks/iu);
     expect(await skill).toMatch(/## Never\n\n- Upload, post, send or paste the bundle/u);
+    expect(await skill).toContain("open an issue or comment on one, unless the person asks");
+  });
+
+  // A problem already reported may already have its cause, a way around it or a fix: finding it first spares the person
+  // the support bundle and the diagnosis.
+  it("looks for an existing issue before the diagnosis, and only with words that are not the person's", async () => {
+    const text = await skill;
+    const search = text.indexOf("## Look for an existing issue");
+    expect(search).toBeGreaterThan(-1);
+    expect(search).toBeLessThan(text.indexOf("## Diagnose"));
+    const section = text.slice(search, text.indexOf("## Diagnose"));
+    expect(section).toContain("gh issue list --repo neralabs/rerail --state all --search \"<words>\"");
+    expect(section).toContain("https://github.com/neralabs/rerail/issues");
+    expect(section).toContain("Never search with an own rule's id, a path or");
+    expect(section).toContain("or with a steer's text, which can quote their code");
+    expect(section).toContain("`gh issue view <number> --repo neralabs/rerail` prints its body");
+    expect(section).toContain("`gh issue view <number> --repo neralabs/rerail --comments` prints the comments alone");
+    expect(section).toContain("Offer 2 only for an open issue.");
+    expect(section).toContain("Is this your problem?\n     1. Yes, that answers it\n     2. Yes, add what I have to it\n     3. No, it is something else");
+    expect(text.indexOf("support-bundle --json")).toBeGreaterThan(search);
+  });
+
+  it("adds to an existing issue only after the person checks the bundle and says yes to the text", async () => {
+    const text = await skill;
+    const section = text.slice(text.indexOf("## Add to an existing issue"), text.indexOf("## Never"));
+    expect(section).toContain("check it with them as Report's step 2 says");
+    expect(section).toContain("gh issue comment <number> --repo neralabs/rerail --body-file <tmp>/comment.md");
+    expect(section).toContain("Get a yes to the text you showed");
   });
 
   it("points a vulnerability away from a public issue", async () => {
@@ -34,6 +63,7 @@ describe("/rerail-bug-report", () => {
     expect(file).toContain("Bash('rerail' support-bundle --json)");
     expect(file).toContain("Bash('rerail' support-bundle --json --session *)");
     expect(file).toContain("Bash('rerail' update check)");
+    expect(file).toContain("Bash('rerail' version)");
     expect(file).toContain("Bash('rerail' rules test *)");
     expect(file).not.toMatch(/Bash\([^)]*--output/u);
     expect(file).not.toMatch(/Bash\([^)]*rules add/u);
@@ -50,7 +80,7 @@ describe("/rerail-bug-report", () => {
     expect(text).toContain("[../rerail-create/SKILL.md](../rerail-create/SKILL.md) and follow its Tune section");
     await expect(readFile("skills/rerail-create/SKILL.md", "utf8")).resolves.toContain("## Tune");
     expect(text).toContain("`pack` is null: an **own rule bug**");
-    expect(text).toContain("`pack` is `worktree`: the rule is in this worktree's `.rerail/rules/`, so it is the person's: an **own rule bug**");
+    expect(text).toContain("`pack` is `worktree`: the rule is in this repository's `.rerail/rules/`, so it is the person's: an **own rule bug**");
     expect(text).toContain("never report it on neralabs/rerail");
     expect(text).toContain("Any other `pack`: a **shipped rule bug**");
     expect(text).toContain("| Bug report | `1-bug.yml` |");

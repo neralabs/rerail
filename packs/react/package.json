@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-react",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "description": "Rerail rule pack: eslint-plugin-react and eslint-plugin-react-hooks rules ported to Rerail code rules, and React practice rules of its own.",
   "keywords": [
     "rerail",
@@ -26,7 +26,7 @@
     "README.md"
   ],
   "peerDependencies": {
-    "@neralabs/rerail": ">=0.2.3-0"
+    "@neralabs/rerail": ">=0.2.4-0"
   },
   "peerDependenciesMeta": {
     "@neralabs/rerail": {

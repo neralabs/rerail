@@ -29,9 +29,10 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   `ci/rust-selection.mjs` maps a pull request's changed files to the Rust packages whose tests it can affect, for
   the `changes` job.
 - `deps/`: pins that follow a dependency (`sync-pins.mjs`, `npm run deps:sync`): the OMP host and its release digests
-  follow the OMP SDK, the ast-grep differential test's reference follows the ast-grep CLI, and `reviewer.yml`'s
-  `reviewer_ref` follows the commit its `uses:` pins. `.github/workflows/dependabot-pins.yml` runs it on Dependabot's
-  npm pull requests; `npm run check` fails on drift.
+  follow the OMP SDK, the ast-grep differential test's reference follows the ast-grep CLI, and each Reviewer caller's
+  `reviewer_ref` (`reviewer.yml`, `release-prep.yml`, `reviewer-check.yml`; `REVIEWER_CALLERS`) follows the commit its
+  `uses:` pins. `.github/workflows/dependabot-pins.yml` runs it on Dependabot's npm pull requests; `npm run check`
+  fails on drift.
 - `dev/`: a development install from this checkout (`just rerail-dev`), its restore, nuke and smoke runs, the
   dashboard scenario launcher for design review (`ui-scenario.ts`, `just ui-scenario <scenario>`), and the pre-commit
   hook's installer (`install-git-hooks.mjs`, run by `npm install`'s `prepare`).
@@ -66,6 +67,9 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   expected-findings helper the ESLint-based generators share (`eslint-expected.mjs`) and the renamer that writes the
   ECMA rename variants (`rename/`), and the writer of each tool's `provenance.json` and `LICENSES.md` the generators
   call last (`provenance.mjs`); a maintainer's sandbox and the bump workflow run it, never pull request CI.
+- `perf/`: the nightly performance runner's infrastructure (benchmark/README.md, "Every night"): the CloudFormation
+  stack `rerail-perf` (`perf-runner.yml`: the dedicated runner, the history bucket, the workflow's role) and the
+  runner's set-up (`runner-setup.sh`, run as root over Session Manager).
 - `release/`: the release. The Release pull request (`.github/workflows/release-pr.yml`): every package's version,
   core's when what it ships changed, and core's tag on merge. The rule packs' release
   (`.github/workflows/release-packs.yml`): which packs to release, the publish gate and packing, tagging each

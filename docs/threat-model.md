@@ -144,11 +144,13 @@ a secret token sent as `x-rerail-access`, on every request.
 - **Access capability** (`accessCapability`, `src/api/http.ts`):
   - Required as `x-rerail-access` on every request, including `/healthz`, `/openapi.json`, `/api/*`, `/mcp`,
     `/native/session` and `/native/shutdown`. Only GET and HEAD of the page's own static files (`PUBLIC_PAGE_FILE`),
-    and the exchange of a dashboard link's one-time code (`POST /access/token`, below), go without it.
+    the exchange of a dashboard link's one-time code (`POST /access/token`, below), and a remembered browser's
+    challenge and resume (`POST /access/challenge`, `POST /access/resume`, below) go without it.
   - Compared by SHA-256 of both values with `timingSafeEqual` (`sameSecret` in `src/runtime/daemon-control.ts`).
   - 32 random bytes, minted at every start (`daemonAccessToken`, `src/daemon/daemon.ts`), so a capability a process
-    captured stops working with the daemon that minted it. A loopback daemon also writes it to the home's
-    `access-token` file, 0600 via a temp file and rename; a remote or public-host daemon does not.
+    captured stops working with the daemon that minted it, and so does a code a caller was given: neither registers a
+    remembered browser (below). A loopback daemon also writes it to the home's `access-token` file, 0600 via a temp
+    file and rename; a remote or public-host daemon does not.
 - **Engine socket.** Hooks send events to `POST /events`, and, while another process holds the database's write lock,
   the receipt of a steer their answer carried to `POST /receipts`, on a Unix socket in a per-user 0700 folder (T14).
   - The engine service (`startEngineService`, `src/runtime/engine-service.ts`) requires the capability as
@@ -180,6 +182,28 @@ a secret token sent as `x-rerail-access`, on every request.
     only what the daemon answers in its origin's `localStorage` (`ui/index.html`, `adoptAccessCode` in `ui/api.js`):
     a code the daemon refuses, as a link another site sends the browser to carries, leaves the stored capability in
     place.
+  - **Remembered browsers** (`RememberedBrowsers`, `src/api/remembered-browsers.ts`; `ui/api.js`). A code is issued
+    to remember its browser only where no caller sees it: the daemon's own opener gets the link (`POST /access/open`,
+    which every Rerail command that opens the dashboard uses, and the tray). A code a caller is given (`POST
+    /access/code`, for a link a command prints) connects a browser until the daemon stops and registers nothing, so
+    holding the capability, or reading a printed link, never buys access past a restart. With a remembering code, a
+    page on the dashboard's own origin gives the public half of an ECDSA P-256 key WebCrypto keeps from its scripts;
+    the daemon keeps it with that origin in the home's `browser-keys.json` (0600; where set-up isolates the home, a
+    coding agent's file tools may not write there). After a restart, the page's first `401` asks for a challenge and
+    sends it back signed; the daemon answers the new capability only for a key the file lists, given on the exact
+    origin it now serves, with a valid signature. Challenges carry their expiry (60 s) and this start's HMAC, so none
+    is stored and no flood of requests pushes out a page's; the one that admits a browser is spent. Both requests need
+    the dashboard's own `Origin` (403 otherwise). Each use reads the file anew, so deleting it, or an entry, forgets
+    those browsers at once. Keys unused for 30 days are forgotten, at most 16 are kept, a browser connected again
+    replaces its key, and a daemon reachable off loopback remembers none.
+  - What remains for remembered browsers: the key is a credential that lasts while it is used. "Unextractable" binds
+    the page's scripts only: the browser saves the key in its profile on disk, so a process that can read the profile
+    (one running as the person, or a sandbox that denies the Rerail home but not the profile) can recover it, forge
+    `Origin`, and get each new capability until the key goes unused for 30 days or `browser-keys.json` loses it. So can
+    a process that drives that browser (an automation or an extension). A process that reads the opener's arguments
+    in the moment before the browser uses its link (`ps` on a machine that shows other users' arguments) can race the
+    browser to the code and register a key of its own; the browser then finds its link used. Whoever can write the
+    home can add a key, as they can read the capability.
   - Page files carry `referrer-policy: no-referrer`; HTML carries `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
   - `ui/` has no `innerHTML` or `eval` sinks; untrusted text renders via `textContent` (`ui/dom.js`).
 - **Static files** must resolve under the UI root (the `serveStatic` handler in `daemon.ts`).
@@ -208,7 +232,8 @@ secret-like files. These controls bind only an agent that reaches Rerail through
     session. A Rerail command run inside one (the CLI reads the session from the variable the agent's host sets,
     `cliRecordedBy`) records as a session's start does, and is refused where it would start, stop, set up or add
     rules to a repository its checkout is not accepted into (`refuseUnacceptedForAgent`); so `/rerail-start` accepts
-    nothing. An automatic recording never makes a repository keyed by a remote: a new repository it makes is keyed
+    nothing in Claude Code, Cursor or Codex. In OMP and Pi it is a slash command the person types, run without the
+    agent's variables (`withoutAgentMarkers`), and records as the person. An automatic recording never makes a repository keyed by a remote: a new repository it makes is keyed
     by the clone id (`clone:<id>`) and accepted, as is a worktree an accepted checkout lists. One that files a checkout
     under a repository Rerail already knew, by its remote alone or by a clone id no accepted checkout's Git lists it
     under, is kept not accepted (`checkouts.accepted`) until a person runs `rerail start` there in a terminal of their
@@ -467,9 +492,16 @@ Rerail's files are private to the person's OS user: folders 0700, files 0600 (ex
 - A steer's receipt the daemon took while another process held the database waits in `rerail.sqlite-receipts/`
   beside it, 0700 with files 0600, until its record is made; the next daemon records what is left
   (`keepReceipt` in `src/runtime/session-store.ts`).
-- An event a hook left while the daemon ran but did not read (a prompt, a reply or a tool's input, its recognized
-  secrets redacted and a tool's output left out) waits in `untaken-events/` in the home, 0700 with files 0600, until
-  the daemon takes it (`src/engine/storage/untaken-events.ts`). A process that can write there can already read
+- A `.rerail` rule kept on this computer is written out for the engine under `created-rules/` beside the database, 0700 with
+  files 0600. Each folder and file an earlier build left there open to others is tightened at the database's next
+  writable open, and a file found there with group or other access when it is written again
+  (`src/engine/catalog/rerail-rules/created-rerail-rule.ts`, `src/engine/storage/private-files.ts`). The engine's
+  reading of each, which the daemon takes in place of its own as it takes a pack's kept reading, is kept beside its
+  folder (`<folder>.readings.json`, 0600) and holds only while the rule's files keep the bytes it was read from.
+- An event a hook left while the daemon ran but did not read, or while no daemon ran and the hook started one (a
+  prompt, a reply or a tool's input, its recognized secrets redacted and a tool's output left out), waits in
+  `untaken-events/` in the home, 0700 with files 0600, until the daemon takes it
+  (`src/engine/storage/hook-records/untaken-events.ts`). A process that can write there can already read
   `daemon.json`'s capability and send events itself.
 - Each `.rerail` child's folder (the request, a run's outputs, a session's store: source text and findings) is made
   in `rr/` in the home, 0700, and the child runs with umask `077`, so what it and the engine write there is 0600
@@ -550,19 +582,19 @@ data (`codingAgentStates` in `src/setup/coding-agents.ts`).
 **Rules an agent adds are not guarded.** A coding agent can add or change a rule in its own session, and the rule
 runs as it is set at once: `rerail rules add` and `/rerail-create` add a coding agent's rule as they add the person's,
 and `rerail packs add` adds a pack, a folder of the agent's own rules included, to the repository it runs in.
-An edit of a rule created by you changes it in place, in every repository it is added to. A copy of a By Rerail rule
+An edit of a custom rule kept on this computer changes it in place, in every repository it is added to. A copy of a By Rerail rule
 turns the original off wherever the copy is added. In Claude Code, `/rerail-create`'s command file pre-approves
 `rerail rules add`, so the host asks no one; elsewhere the host's permission flow decides whether the person is asked.
-A rule file the agent writes into a worktree's `.rerail/rules/` needs no Rerail command at all. So a prompt-injected
+A rule file the agent writes into the repository's own `.rerail/rules/` needs no Rerail command at all. So a prompt-injected
 agent can put a message in front of every later session where its rule runs (T3), or swap a By Rerail rule for a copy
 that checks less (T4), with no person in the loop.
 
 <details>
 <summary>What narrows it</summary>
 
-- **Review in GitHub.** A worktree's `.rerail/rules/`, the packs a repository keeps and a pull request's rules are
+- **Review in GitHub.** The repository's own `.rerail/rules/`, the packs a repository keeps and a pull request's rules are
   files in the repository. Once committed, they show in a pull request's diff, and code review is the check on them.
-  Rules created by you are not: `rerail rules add`, `/rerail-create` and the dashboard store them in `rerail.sqlite`
+  The custom rules kept on this computer are not: `rerail rules add`, `/rerail-create` and the dashboard store them in `rerail.sqlite`
   on this machine, and no diff shows them. Nor does a diff show a `.rerail/rules/` that `.git/info/exclude` ignores.
 - **Agent-session refusals.** In a coding agent's session `rerail rules import` is refused, since it replaces the
   person's rule library; `rerail rules add` is refused for another repository than the one the agent works in (a
@@ -581,8 +613,9 @@ that checks less (T4), with no person in the loop.
   `.rerail` rule reads one, so a rule the agent writes cannot report on what such a file holds (B2, T5).
 - **What the person sees.** `/rerail-create` adds a rule the person asks for only after they say yes to its read-back,
   and lists every rule it suggests and adds with each message the rule can steer with. The dashboard lists every rule
-  created by you, and a rule's page sets it to Log, turns it off or removes it. This shows a change after it is made;
-  it does not prevent it.
+  in Custom rules, and a rule's page sets it to Log or turns it off, and removes one kept on this computer; a rule
+  written in the repository's `.rerail/rules/` also shows in the pull request's diff. This shows a change after it is
+  made; it does not prevent it.
 - **CI.** `rerail scan --rules-ref <ref>` judges a pull request with the rules at a ref the pull request does not
   change ([headless scan](headless-scan.md)).
 - **Not built.** Managed approval, where a person or an organisation's policy approves a rule's or pack's content
@@ -597,10 +630,10 @@ write the database, and act as the person through `/api` or the CLI. Any agent c
 <summary>Other residual risks</summary>
 
 - By design, an agent can stop Rerail in its own checkout or set a rule to `log` through MCP.
-- An agent can add a rule whose message reaches every later session in the repository, change a rule created by you
-  in place, or save a copy of a By Rerail rule that checks less and turns the original off.
+- An agent can add a rule whose message reaches every later session in the repository, change a custom rule kept on this
+  computer in place, or save a copy of a By Rerail rule that checks less and turns the original off.
 - The CLI tells a coding agent's session from a person's terminal by an environment variable the agent's host sets,
-  which an agent with a shell can unset, and which OMP does not set at all. A `rerail start` run so counts as the
+  which an agent with a shell can unset; OMP sets none, so Rerail's OMP extension sets `OMP_CODING_AGENT` for its shell. A `rerail start` run so counts as the
   person's and accepts its checkout into the repository the folder names, and a `rerail rules add` run so writes a
   rule that counts as the person's, so it runs on secret-like files too. The host's permission flow decides whether
   the person is asked first.
@@ -665,7 +698,11 @@ point at that process now. Dashboard links are made for the port the daemon list
   and a stop or a hook's start ends it. No capability goes to it or to whoever holds the pipe's name and the port.
 - A port squatter also serves the origin `http://127.0.0.1:4737`. It can read that origin's `localStorage`, which
   holds the capability of the daemon that last served it, and an open dashboard tab sends it that capability; neither
-  opens a daemon started since. It can also show a page that passes for the dashboard.
+  opens a daemon started since. Its pages can also have a remembered browser's key sign a challenge (B1), which no
+  daemon accepts while the squatter holds that origin: the daemon then listens on another port, and accepts a key
+  only on the origin it was given on. It can also show a page that passes for the dashboard, and register a service
+  worker on that origin, which outlives it: once the daemon serves that port again, the worker can stand in for the
+  page, and gets the code of a link the person opens there, or the capability a remembered browser's key gets.
 
 **What would close it:** on macOS and Linux, the same challenge on the engine socket before the probe; and a
 challenge the HTTP listener itself answers before any request carries the capability.
@@ -695,7 +732,7 @@ are its author's words, and whoever can make a rule run can put words in front o
 - **Quoted and shaped.** A finding's place is inline code, so a file name cannot pose as a finding line of its own. A
   message's blank lines are dropped, and a line that opens like Rerail's own words (a steer's lead, the note before a
   rewind or a message steer, "Fix it, or tell the user") reads `(a line worded as Rerail's own is left out)`.
-- **Reviewed where committed.** A worktree's `.rerail/rules/`, the packs a repository keeps and a pull request's
+- **Reviewed where committed.** The repository's own `.rerail/rules/`, the packs a repository keeps and a pull request's
   rules show in a pull request's diff, and code review is the check on what they say (T1).
 - **Judged by the base in CI.** `rerail scan --rules-ref <ref>` reads the rules and packs the repository keeps at
   that ref, so a pull request cannot change the rules that judge it.
@@ -708,7 +745,7 @@ are its author's words, and whoever can make a rule run can put words in front o
   and nothing reads them first. These rules run as they are set, so each is a path for prompt injection with no person
   in the loop:
   - a rule a coding agent adds or changes in its own session (T1);
-  - a worktree's `.rerail/rules/`;
+  - the repository's own `.rerail/rules/`;
   - every rule of a third party's pack, or of a pack added from a folder or tarball;
   - in `rerail scan`, a pull request's `.rerail/rules/` and the packs it keeps, when no `--rules-ref` is given.
 - Captures sit unquoted inside the rule's sentences and read as prose. 255 of the 331 pack messages compose words from
@@ -867,8 +904,10 @@ history. Secrets in unknown formats can still be stored, and nothing is encrypte
 
 **Redaction before disk** (`src/engine/secret-scrub.ts`). The scrubber covers these disk writes: stored events (prompts,
 replies, tool inputs and outputs, errors), ledger entries except the text of a conversation rule added to the session,
-held steers (`<host>-pending/*.json`), stored findings and audit errors, work-link URLs, the reasons `rerail feedback`
-keeps, and Rerail's `daemon.log` lines. Rule matching and steers use the original text in memory. It redacts:
+the session's watermarks, held steers (`<host>-pending/*.json`) and the files hooks keep beside them, stored findings
+and audit errors, work-link URLs, the reasons `rerail feedback` keeps, and Rerail's `daemon.log` lines. Each file of a
+session's records is written through its store in `src/runtime/session-records.ts`, which `rerail scrub` reads too.
+Rule matching and steers use the original text in memory. It redacts:
 
 - **Known formats**, as `[redacted:<kind>:<6 hex of sha256>]`: cloud, Git host, chat, payment and AI provider keys
   and tokens, Slack webhook URLs, PEM and PGP private keys, JWTs, URL passwords, and an `Authorization` header's
@@ -932,7 +971,8 @@ keeps, and Rerail's `daemon.log` lines. Rule matching and steers use the origina
   Rerail; the system's own temporary-file cleanup removes them.
 - While a rule child runs, its folder holds unredacted source text and findings, as the content cache does.
 - `<root>/cursor-pending/<sha>.json.transcript` keeps the last assistant reply unredacted, because the runtime replays
-  it as turn-end text for conversation rules. Cursor keeps the same reply in its own transcript file.
+  it as turn-end text for conversation rules. Cursor keeps the same reply in its own transcript file. `rerail scrub`
+  leaves it, and scrubs every other text a hand edit put in that file.
 - A rule in your library is stored as written in `rerail.sqlite`, however you or a coding agent add it:
   `rerail rules add` (which `/rerail-create` runs), `rerail rules import`, the API's `PUT /api/library-rules/{id}` or
   the MCP tool `library_rules_upsert`. A `.rerail` rule is also written as its file in `created-rules/` beside the
@@ -1106,8 +1146,11 @@ alone, and a records folder another program made one under which each record is 
 
 - The content store's folder is created 0700 and its database 0600; SQLite gives `-wal` and `-shm` the same mode.
 - On open, Rerail tightens the home and these files if other users could read them and the person owns them:
-  `rerail.sqlite*`, `harness.sqlite*`, `daemon.json*`, `access-token*`, `daemon.log*`, `claude-status-lines/`, `*.pre-update`. It
-  never follows a symlink to do so.
+  `rerail.sqlite*`, `harness.sqlite*`, `daemon.json*`, `access-token*`, `daemon.log*`, `claude-status-lines/`, `created-rules/`, `*.pre-update`. It
+  never follows a symlink to do so. `claude-status-lines/` or `created-rules/`, when other users could enter it, is
+  tightened with all it holds, what is in it first; a folder whose name only starts with one of these names, as a
+  backup folder beside the database, is tightened alone. A folder named with `--database` keeps the mode it has unless
+  Rerail makes it; these files in it are tightened all the same.
 - The rule-pack staging folder is created 0700.
 
 **Mitigated on every system** (`src/daemon/daemon.ts:loadDaemonTls`): a daemon TLS key other accounts can read, by its
@@ -1144,13 +1187,19 @@ should not widen it.
 - Git calls inherit `GIT_*`, and an absolute `PATH` entry outside the repository decides which `git` runs. "The
   repository" is only the nearest one above the process's working folder, so entries in an outer checkout around a
   nested worktree or submodule are not skipped, nor is any repository's when the process started outside it. The
-  daemon finds Git once, from the folder and `PATH` it started with, and keeps it. The daemon alone looks again, from the
-  same folder, `PATH` and repository and by the same checks, only when a start of the Git it kept finds no program
-  there. That call waits for the look only within its time limit and until it is stopped: then it fails as its start
-  did, and the look goes on for the calls after it. A hook or a command never looks again: such a start fails that
-  call, and the next process looks for Git afresh at its first call. The daemon alone also asks whether the home share
-  `HOMEDRIVE` and `HOMEPATH` name is a folder, to put that home's `bin` on `PATH` as Git for Windows' launcher does; a
-  hook's or a command's Git gets both homes' `bin`, the share's first.
+  daemon finds Git once, from the folder and `PATH` it started with, and keeps it. A daemon a coding agent's session
+  launches (a hook's autostart, OMP's and Pi's attach) starts with the `PATH` the person's own last daemon start
+  recorded (`~/.rerail/daemon-path.json`: that start's trusted entries alone, owner-only), not the session's; a start
+  counts as the person's only without a coding agent's variable (`CLAUDECODE`, …) and without the mark a session's
+  launch passes on to the daemon and all it starts (`RERAIL_SESSION_LAUNCH`). Both are no boundary: an agent can unset
+  them, and so record its own `PATH`, as it can run any command the person can. With no record, the session's `PATH`
+  decides. The daemon alone looks again, from the same folder, `PATH` and repository and by the same checks, only when
+  a start of the Git it kept finds no program there it may run (`ENOENT`, `EACCES`). That call waits for the look
+  only within its time limit and until it is stopped: then it fails as its start did, and the look goes on for the
+  calls after it. A hook or a command never looks again: such a start fails that call, and the next process looks for
+  Git afresh at its first call. The daemon alone also asks whether the home share `HOMEDRIVE` and `HOMEPATH` name is a
+  folder, to put that home's `bin` on `PATH` as Git for Windows' launcher does; a hook's or a command's Git gets both
+  homes' `bin`, the share's first.
 - A Git call that reads worktree files reads or lists the repository's config, then runs as a Git process that reads
   the config again: a writer that changes the config, or a file it includes, between the two can have its filter
   driver started, as the person's own `git status` would start it (`src/engine/git.ts`). The person's own Git LFS
@@ -1245,7 +1294,8 @@ a deadline on each check, panic containment and fuzzing reduce this.
 
 ### T13: CI and release compromise
 
-These are maintainer risks, not user risks. Actions are pinned by commit SHA, and fork pull requests never get secrets.
+These are maintainer risks, not user risks. Actions are pinned by commit SHA, and no job that reads a fork pull
+request's code holds a secret: the Rerail check (below) hands the app key only to a job that reads none.
 
 <details>
 <summary>Mitigations</summary>
@@ -1254,15 +1304,14 @@ These are maintainer risks, not user risks. Actions are pinned by commit SHA, an
   composite actions, is pinned to a commit SHA with a version comment; Dependabot updates them. `npm run check:pins`
   parses each workflow and composite action as YAML and fails on any `uses` key, in any YAML form, that names neither
   a full 40-hex commit SHA nor a local `./` path, and on a file it cannot parse; it also keeps each reviewer caller's
-  `reviewer_ref` equal to its `uses:` SHA (`scripts/deps/sync-pins.mjs`). `reviewer-check.yml` pins a commit on the
-  reviewer's main with no version comment until a reviewer release has its check workflow.
+  `reviewer_ref` equal to its `uses:` SHA (`scripts/deps/sync-pins.mjs`).
 - **Fuzzing tools pinned.** The fuzz jobs (T12) install cargo-fuzz from crates.io at one exact version with its own
   lockfile, on the dated nightly toolchain `native/fuzz/rust-toolchain.toml` names, with a read-only token
   (`.github/actions/cargo-fuzz`). They hold no secret. They run nightly on main, on a manual run, and on a pull
   request that changes the parsers, a fork's included; never on Dependabot's.
 - **Reviewer never sees forks.** `reviewer.yml`'s `same-repo` job holds no secrets, has a read-only token, and calls the
   reviewer only when the pull request's head repository is this one. No trigger, a maintainer's comment command
-  included, gives a fork pull request the model key or the app key.
+  included, gives a fork pull request's review the model key or the app key.
 - **Reviewer approval is bounded.** `reviewer.yml` sets `allow_approve: true`, and main requires one approval with no
   code-owner requirement, so the bot's approval is enough to merge. The verdict is the reviewer's own policy, not the
   model's: it approves only with nothing blocking, CI passed, no high-risk path from REVIEW.md touched, and no
@@ -1273,10 +1322,14 @@ These are maintainer risks, not user risks. Actions are pinned by commit SHA, an
   contributor to open it.
 - **The Rerail check holds no key where it reads the pull request.** `reviewer-check.yml` runs on
   `pull_request_target` for every pull request, a fork's included, so the rules and the pass rule come from the base
-  branch. The reviewer's check workflow scans the pull request as data in a job with a read-only token and no app key;
-  a second job mints a neralabs-reviewer token with `checks: write` only and posts the check from the scan's results,
-  which it validates first. No model runs, and nothing goes to the Rerail remote. The check is report-only: main's
-  ruleset does not require it.
+  branch, and it hands the called workflow the app key without a same-repository gate. Its safety rests on the called
+  workflow, read at `check.yml@37d8d09f` (Reviewer v0.2.0): the `scan` job checks the pull request out as data with
+  `contents: read`, no app key and no Actions cache, after it has uploaded the reviewer's own source; the `check` job,
+  with no `GITHUB_TOKEN` scopes, is the only one that names `REVIEWER_APP_PRIVATE_KEY`. It mints a neralabs-reviewer
+  token with `checks: write` only, runs the reviewer source the scan uploaded before checkout, and posts the check from
+  the scan's results, which it validates first. No job asks for more than the caller's `contents: read`. No model runs,
+  and nothing goes to the Rerail remote. Moving the pin means reading `check.yml` again. The check is report-only:
+  main's ruleset does not require it.
 - **No branch code beside the write token.** `dependabot-pins.yml` runs branch code in a read-only job that uploads a
   patch; a second job applies only pin-file changes, then mints the write token and pushes.
 
@@ -1324,11 +1377,12 @@ Minor ways another OS user on the same machine could see Rerail's secrets or sta
 - `openInBrowser` puts the dashboard link in `argv` (`/usr/bin/open`, `xdg-open`), readable by other users via `ps`
   while the process runs. The link carries a one-time code, which the first browser to use it spends. Accepted: the
   window is short. The opener runs by its absolute path on macOS. On Linux `xdg-open` is taken only from `PATH`
-  entries Git's search trusts, and runs with only those entries on `PATH` and the desktop session's own variables
-  (display, D-Bus, `XDG_*`, `HOME`, locale; no `BROWSER`, no `LD_PRELOAD`), so a repository's environment cannot put
-  its own program there to receive the link
-  (`browserOpener`, `src/runtime/daemon-control.ts`). `rerail manage` and `rerail daemon start --open` open no browser
-  when their output is not a terminal, as a coding agent's shell runs them.
+  entries Git's search trusts, and runs with only those entries on `PATH`, the caller's other variables less `BROWSER`, the loader and toolkit
+  plugin variables (`OPENER_DROPPED_VARIABLES`) and any `XDG_CONFIG_*` or `XDG_DATA_*` handler folder outside the
+  trusted entries, so a repository's environment cannot put its own program there to receive the link
+  (`browserOpener`, `openerEnvironment`, `src/runtime/daemon-control.ts`). When their output is not a terminal, as a
+  coding agent's shell runs them, `rerail manage` and `rerail daemon start --open` ask the daemon to open the page, so
+  the code never reaches their output.
 - The enforcer's spool in `tmpdir()` survives a crash.
 - On Windows a hook learns that the pipe `RERAIL_ENGINE_SOCKET` names is the home's daemon on one connection (Windows
   names the process serving the pipe, or the engine there proves it holds the capability) and sends the event, with

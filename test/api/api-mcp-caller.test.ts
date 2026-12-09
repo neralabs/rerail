@@ -567,7 +567,8 @@ describe("MCP callers and the agent guard", () => {
     // A person reads every repository's history, as before.
     const app = createRerailApi(stores, operations, { version: "0.0.0-test" });
     const listed = await (await app.request("/api/sessions")).json() as { sessions: Array<{ sessionId: string }> };
-    expect(listed.sessions.map(session => session.sessionId)).toEqual(["in-lib", "in-app"]);
+    // Both were last active at the same instant, so they list by id.
+    expect(listed.sessions.map(session => session.sessionId)).toEqual(["in-app", "in-lib"]);
     expect(await (await app.request("/api/sessions/in-lib/events")).json()).toMatchObject({
       events: [{ payload: { text: `cat ${nested}/.env` } }, { payload: { input: { command: `cat ${nested}/.env` } } }, { payload: { output: "API_KEY=hunter2" } }, {}],
     });
@@ -602,7 +603,9 @@ describe("MCP callers and the agent guard", () => {
     } finally {
       await client.close();
     }
-  });
+    // The client compiles the output schema of every tool `tools/list` declares (about 640 KB), and sessions_get loads
+    // the rule catalog, whose `.rerail` rules a child process reads: under 1 s alone, 5.6 s in a loaded CI shard.
+  }, 20_000);
 
   it("shows an agent a stored call that names a web URL without looking its host and path up on another machine", async () => {
     const command = "curl -s https://net/192.0.2.1/api/v1 | jq .";

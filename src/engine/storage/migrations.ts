@@ -304,6 +304,24 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       if (hasCheckouts) database.run(sql`UPDATE checkouts SET accepted = true, accepted_by_person = true`);
     },
   },
+  {
+    // One violation is a rule broken at one place in one checkout (decision 0793), so each derived violation carries
+    // its audit's `workspace_root`, copied by audit id, and is indexed by rule, checkout and key (`audit_violations_place`),
+    // which counts the unattributed ones too, so `audit_violations_unattributed` goes. The history triggers are dropped,
+    // and the DDL right after creates them again carrying the checkout. No floor: an older build never reads the column;
+    // it creates a trigger only when the trigger is missing, so it keeps these, which fill the column for the audits it
+    // records too. Its DDL creates the old unattributed index again, which costs only that index's upkeep.
+    id: "audit-violations-checkout",
+    up(database) {
+      for (const trigger of AUDIT_HISTORY_TRIGGERS) database.run(sql.raw(`DROP TRIGGER IF EXISTS \`${trigger}\``));
+      addColumn(database, "audit_violations", "workspace_root", "text");
+      addColumn(database, "audit_violations_staging", "workspace_root", "text");
+      database.run(sql.raw("DROP INDEX IF EXISTS `audit_violations_unattributed`"));
+      const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
+      if (!tables.has("audit_violations") || !tables.has("audits")) return;
+      database.run(sql`UPDATE audit_violations SET workspace_root = (SELECT audits.workspace_root FROM audits WHERE audits.audit_id = audit_violations.audit_id)`);
+    },
+  },
 ];
 
 /**

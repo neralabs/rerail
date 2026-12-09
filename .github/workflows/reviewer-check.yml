@@ -11,7 +11,7 @@
 #
 # The check reads the packs .rerail/packs.json lists (the complexity pack, at the options its entry sets, and
 # packs/rerail), from the base branch only, so a pull request can't change the rules it is judged by. It runs the
-# Rerail release the reviewer pins (0.2.2 at this commit), as reviewer.yml's scan does. No rerail_packs or
+# Rerail release the reviewer pins (0.2.4 at v0.2.0), as reviewer.yml's scan does. No rerail_packs or
 # rerail_repo_packs: either would replace the file's packs. Nothing is sent to the Rerail remote.
 #
 # Needs the neralabs-reviewer app's Checks (read and write) permission. A Dependabot pull request gets only
@@ -22,8 +22,8 @@ on:
   # pull_request_target, not pull_request: GitHub runs this file from the base branch, so a pull request can't change
   # the rule it is checked by, and the called workflow refuses any other event. Safe because nothing from the pull
   # request is executed: the scan reads it as data, in a job that holds no app key. Fork pull requests are checked
-  # too. `edited` is for a pull request moved to another base branch, which needs a check of its own; a title or
-  # description edit also runs a scan that changes nothing.
+  # too. `edited` is for a pull request moved to another base branch, which needs a check of its own; the job's `if:`
+  # drops every other edit (a title or description), which would rerun a scan that changes nothing.
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]
 
@@ -33,14 +33,16 @@ permissions:
 
 jobs:
   check:
-    # A commit on Reviewer's main (neralabs/reviewer#18, the check workflow), until a Reviewer release has check.yml:
-    # then both refs move to the release's commit with its `# vX.Y.Z` comment, and REVIEWER_CALLERS in
-    # scripts/deps/sync-pins.mjs marks this caller `versioned`. `reviewer_ref` is the same commit: `npm run check:pins`
-    # fails until `npm run deps:sync` brings it along after Dependabot moves `uses:`.
-    uses: neralabs/reviewer/.github/workflows/check.yml@8f79eace7677917d0e35c20a0fce0df1b192e45c
+    # Only a base-branch change among `edited` events: GitHub sets `changes.base` on that edit alone.
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    # `reviewer_ref` is where the called workflow loads the reviewer's own code from, so it is the same commit:
+    # Dependabot moves `uses:` alone, and `npm run check:pins` fails until `npm run deps:sync` brings `reviewer_ref`
+    # along (scripts/deps/sync-pins.mjs). check.yml at this commit was read for the threat model (T13): the app key
+    # reaches only its `check` job, which reads no pull request code, and its jobs ask for `contents: read` at most.
+    uses: neralabs/reviewer/.github/workflows/check.yml@37d8d09f5dc7449dcc99ec71e346e7778d43c105 # v0.2.0
     with:
       app_client_id: ${{ vars.REVIEWER_APP_CLIENT_ID }}
-      reviewer_ref: 8f79eace7677917d0e35c20a0fce0df1b192e45c
+      reviewer_ref: 37d8d09f5dc7449dcc99ec71e346e7778d43c105
       modules: rerail
       # The check fails when the change adds an error or warning (a Block or Steer rule) that the merge base doesn't
       # have, in the files it touches. Notes (Log rules) never count.

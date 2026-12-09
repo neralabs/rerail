@@ -14,6 +14,7 @@
 export const NOT_SHIPPED = [
   ".changelog/",
   ".changeset/",
+  ".claude/",
   ".cursor-plugin/marketplace.json",
   ".github/",
   ".rerail/",

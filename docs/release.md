@@ -51,12 +51,14 @@ rule pack bumps ([docs/pack-format.md](pack-format.md#release)).
 - **Bump:** if anything core ships changed since the last `v<version>` tag, it bumps to the next patch (`0.1.0` →
   `0.1.1`) and writes its `CHANGELOG.md` section.
 - **Core ranges:** a pack it releases that an older core cannot load has its core range raised to leave those cores
-  out, once core is at the release that first loads it. Each released core from 0.1.5 checks the pack's rules itself,
-  with the `validateCodeRule` it exports (`acceptedFloor` in `scripts/release/core.mjs`), so any rule it refuses counts.
-  So does what `core.mjs` maps to the release that first reads it, all that counts for the cores before 0.1.5, since
-  they can't check: a rule held off, a rule in a language or with an ast rule key added since, a rule written in `.rerail` and a
-  rule's `dimensions`. The range leaves out every core before the newer of the two. The description lists each raised
-  range, and the run log names the rules each core refuses.
+  out, once core is at the release that first loads it. Each released core from 0.1.5 loads the pack itself, with the
+  loader `rerail packs update` runs and the `validateCodeRule` it exports (`acceptedFloor` in
+  `scripts/release/core.mjs`), so any rule it refuses counts, a rule written in `.rerail` that reads a library relation
+  it lacks included. So does what `core.mjs` maps to the release that first reads it, all that counts for the cores
+  before 0.1.5: a rule held off, a rule in a language or with an ast rule key added since, a rule written in `.rerail`
+  and a rule's `dimensions`. The range leaves out every core before the newer of the two. The description lists each
+  raised range, and the run log names what each core refuses. The release run checks the packed pack again
+  ([pack-format.md](pack-format.md#release), step 2), since it can pack a later commit.
 - **Merge:** tags the merge commit `v<version>`, which starts `release.yml`. Core and the packs publish to `next`.
 
 <details>
@@ -79,6 +81,221 @@ rule pack bumps ([docs/pack-format.md](pack-format.md#release)).
 
 </details>
 
+**Release prep.** After every rebuild, `.github/workflows/release-prep.yml` checks the release notes, the docs and the
+[checklist](#before-merging) against what merged, and puts its edits in one commit on top. A rebuild is the refresh
+above: it recreates the branch from `main` and adds the Release commit, the `neralabs-ci` bot's commit with the subject
+`Release`. Once release prep has run, the branch holds the Release commit and, on top, the release-prep commit,
+`neralabs-reviewer[bot]`'s commit with the subject `Release prep through <sha>`, and nothing else. The release-prep
+commit is made even when it changes nothing.
+
+Release prep runs on Reviewer's task workflow (`neralabs/reviewer`, `.github/workflows/task.yml` and its
+`docs/task.md`), from the task file [`.github/release-prep.md`](../.github/release-prep.md). The task file holds what is
+release prep's own: the paths and `package.json` keys it may edit, the plan and export commands
+(`scripts/release/prep/plan.mjs` and `export.mjs`), the scripts the model may run, the status comment's state markers
+and the commit subject. Reviewer runs the model under its tool guard and owns the job that pushes.
+
+- **Hand edits.** Edits made by hand on the Release pull request are replaced at the next rebuild. Make lasting changes
+  through a pull request to `main` (an entry file, a doc), which the next run checks. While a commit by someone else is
+  on top, release prep pushes nothing and the merge guard fails, until the next rebuild.
+- **Each rebuild starts a run.** Release prep keeps its edits between runs as an edit set: exact text replacements
+  against the Release commit. With nothing relevant merged since the last run, a run puts the edit set back on the new
+  Release commit without a model call. Otherwise the model checks the pull requests merged since the last run,
+  redoes each stored edit whose text a merge changed, and, in the same run, checks the lead against every entry since
+  the stable release (core's `latest`) and updates it when an upgrader needs to know something it leaves out or says
+  wrongly. A pull request is relevant when it changes what core ships, a pack, a doc, a skill, `README.md`,
+  `context7.json` or the release notes. After a Release pull request merges, the next one's first run starts from no
+  stored edits, since the merged one's are on `main`, and writes the new section's lead.
+- **A promotion.** While `latest` is behind, the release candidates' sections between it and the new release hold
+  entries since the stable release, and release prep may edit them. Once a promotion moves `latest`, the next run drops
+  every stored edit to a section of `CHANGELOG.md` for the new stable version or an older one, without a model call,
+  since those notes are published; the status comment's notes list what it dropped. That includes a `promote=<version>`
+  lead edit not merged before that version's promotion. Pack changelogs keep their stored edits.
+- **A heading added twice.** A section holds each `### <type>` heading once. A stored edit that added a heading with its
+  bullet, when the section had none, would add a second once the rebuilt Release commit has its own: the run treats
+  that edit as no longer applying, and the model redoes it under the heading that is there. The notes checks refuse a
+  section of `CHANGELOG.md` or of a changed pack changelog that holds a heading twice, and so does CI's
+  `core-changelog-check.mjs` for `CHANGELOG.md`.
+- **Entries by release tag.** A pull request that a release's tag has already shipped, a release candidate's above
+  `latest` included, has its notes in that release's section as that release settled them. Release prep never adds an
+  entry for it to the new release's section, even when no release has one: a fix that shipped in the same release as
+  the change that brought its bug has none on purpose, since no release had the bug. The full pass checks that every
+  pull request in no release yet has an entry; `commits.md`, in the run's context, names the first release of each.
+- **Checks cut short.** When a run leaves a merged pull request not fully checked (its agent ran out of turns, or a
+  check is missing), it still pushes and keeps its edits, but the status comment keeps the commit the last run
+  checked through. The next run checks those pull requests again, less any that a stable release promoted since has
+  shipped: a run never checks a pull request already in the stable release.
+- **Concurrency.** One run at a time, never cancelled, and one waiting. The waiting run covers everything merged since
+  the last run. A run whose branch was rebuilt under it pushes nothing, but keeps its edit set for the next run, which
+  then checks only what merged after. A run whose Release pull request merged or closed under it keeps nothing: the
+  next one's own run checks it. GitHub keeps only the newest waiting run, so a run started by hand can be replaced by a
+  later rebuild's run; start it again.
+- **Status comment.** One comment by `neralabs-reviewer[bot]` on the Release pull request, edited in place: what
+  release prep checked, what it changed, and what needs a person (below).
+- **Merge guard.** While the repository variable `RELEASE_PREP_GUARD` is `on`, CI's `lint` job, and with it the
+  required `CI result` check, fails the Release pull request until the release-prep commit is on top of the Release
+  commit (`scripts/release/prep/guard.mjs`). The Release commit must have `neralabs-ci[bot]` and the release-prep
+  commit `neralabs-reviewer[bot]` as author and as committer, so a bot commit someone amended fails it too. A failed
+  run holds the release until it is re-run.
+
+To run it by hand, from `main`:
+
+```bash
+gh workflow run release-prep.yml                       # check now, on what merged since the last run
+gh workflow run release-prep.yml -f entries=true       # also check every entry since the stable release again
+gh workflow run release-prep.yml -f full=true          # full pass: every entry and checklist item
+gh workflow run release-prep.yml -f promote=<version>  # also check the lead of a version being promoted
+```
+
+- **`entries=true`:** run it before merging, unless the status comment says every entry was checked through this
+  commit. It starts from the edit set and checks what merged as any run does, but does not check the docs or the
+  other checklist boxes as a whole, so it costs less than a full pass.
+- **`full=true`:** needed for the first run, and whenever no stored edit set matches the status comment, such as after
+  the stored one expired (it is kept 90 days), or the comment records no commit on `main` to check from. Until a full
+  pass runs, every other run pushes nothing, and the status comment names this command. A full pass starts from the
+  Release commit, without the stored edits, and also checks the docs and each checklist box.
+- **`promote=<version>`:** the model checks that version's lead too, even with nothing merged since the last run. Its
+  edit reaches `main` only when the Release pull request merges ([Before promoting](#before-promoting)).
+
+The model run stops at a spending cap: $250 for a `full=true` or `entries=true` run, which checks every entry, and $20
+for any other. A run that reaches it fails and pushes nothing; the cap is `max_budget_usd` in `release-prep.yml`.
+
+<details>
+<summary>The status comment</summary>
+
+It opens with the hand-edit note, then the model's three sections, then what the run's scripts add:
+
+- **Checklist status:** one line per checklist box: done, with what was checked and the evidence, or left, with what
+  is left. Scrub is never done ([Before merging](#before-merging)).
+- **Needs you:** what release prep could not fix or decide: a finding for a person, a stored edit it dropped, a check
+  that failed or did not run.
+- **Changes this run:** each file the release-prep commit changes, and why.
+- **Notes:** written by the export step, not by the model. The first says how far the last check of every entry is
+  behind; another, when a pull request was not fully checked, says that the next run checks it again; another, after
+  a promotion, names the published sections whose stored edits the run dropped.
+- **Push:** written by Reviewer's push job: the edits it refused under the task file's path rules, and, when the
+  branch was rebuilt during the run, that the edits are not on it yet.
+
+A run that pushes nothing (a commit by someone else on top, or a full pass due) shows one line in place of all of
+this, and keeps the markers as they were.
+
+The entries note reads "Every entry was checked through this commit." only after a full pass or
+an entries run found every check done for every entry since the stable release, with nothing relevant merged since.
+Otherwise it names the commit the last such run checked through and, when it has the count, how many relevant pull
+requests merged since, or says no run has checked every entry since the stable release. A new stable release resets it.
+
+Hidden markers at the end, HTML comments, record what the next run starts from: among them the commit on `main` the last
+run checked through, the stable version it saw, the digest of the edit set and status it kept, the Release pull request
+that edit set was made for, and the commit the last check of every entry ran through. The comment is public, so a scrub
+hit is named by location only.
+
+</details>
+
+<details>
+<summary>Setup, for maintainers</summary>
+
+- **Environment `release-prep` and variable `RELEASE_PREP_AWS_ROLE_ARN`:** the IAM role the model reaches Bedrock
+  through, by OIDC: trusted only for `repo:neralabs@212055697/rerail@1407757730:environment:release-prep` (this
+  organization's OIDC subject names the owner and repository by id), allowed only to invoke two inference profiles in
+  `us-east-1`, the Opus one `RELEASE_PREP_MODEL` names and `us.anthropic.claude-sonnet-5-5`. No Bedrock key is stored.
+- **Variable `RELEASE_PREP_MODEL`:** the Bedrock inference profile of an Opus model, `us.anthropic.claude-opus-5-5`.
+  The orchestrator runs on it, and so do the lead and docs agents: their `model: opus` resolves to the run's model. The
+  per-item agents (`release-prep-entry`, `release-prep-pr` and `release-prep-checklist`) name the Sonnet profile
+  `us.anthropic.claude-sonnet-5-5` in their files, since on Bedrock the `sonnet` alias resolves to an older Sonnet the
+  role does not allow. A newer profile means changing those three files and the role together.
+- **Variable `RELEASE_PREP_GUARD`:** `on` turns the merge guard on. Turn it on after the first green run, a full pass
+  by hand. Turn it off when the model cannot run at all, such as when Bedrock is down: the ruleset has no bypass.
+- **Variable `REVIEWER_APP_CLIENT_ID` and secret `REVIEWER_APP_PRIVATE_KEY`:** the `neralabs-reviewer` app, which
+  pushes the release-prep commit and writes the status comment. Reviewer's push job mints its token with
+  `contents: write` and `pull-requests: write`, so the app needs both permissions; it already has the second for its
+  reviews. A ruleset only restricts the refs it targets, and an app token with `contents: write` can push to any of
+  this repository's refs. So three rulesets named for the app cover every other branch, `changeset-release/main`
+  (no creation or deletion) and the tags. They must be active, with no bypass for the app, before it gets
+  `contents: write`.
+- `release-prep.yml` pins Reviewer's task workflow to a commit, with `reviewer_ref` the same commit; move both
+  together.
+
+</details>
+
+<details>
+<summary>Safety, and what release prep may edit</summary>
+
+- The model has no network, and a shell only through the task file's model commands. It reads the Release commit with
+  the edit set applied, the stable release's tree, and what the plan step fetched for it. It runs three trusted
+  scripts, from a copy of `main`: `scripts/release/prep/apply.mjs`, which applies an edit set, and two notes checks,
+  `notes-check.mjs` and `scripts/release/core-changelog-check.mjs`.
+- Reviewer's tool guard runs before every tool call, the subagents' included. It limits reads to those trees, writes to
+  the files the task file lets the model write in the run's folder, and commands to those three scripts, each argument
+  of its declared kind, and refuses every other command and tool. Before the model's role is assumed, a probe checks
+  that Claude Code loads no project `.claude/` settings.
+- The job the model runs in holds a read-only token and the model's role. The job that pushes holds the only write
+  token and runs only Reviewer's code. It reads the task file and the Release pull request again itself, treats the
+  push set and status as data, and pushes with a lease on the head it read. The model's status reaches the comment
+  escaped, so it can neither add a marker nor notify anyone.
+- Release prep edits only `CHANGELOG.md`, `README.md`, `context7.json`, Markdown under `docs/` (not
+  `docs/rule-syntax/lib/`, which ships with core), `skills/` and `plugins/*/skills/`, each pack's `CHANGELOG.md` and
+  `README.md`, and `keywords` and `repository` in an existing `package.json`; regular files only. `keywords` may
+  become at most 20 strings of 1 to 50 characters each. `repository` may only point at this repository:
+  `git+https://github.com/neralabs/rerail.git`, `https://github.com/neralabs/rerail` or `github:neralabs/rerail`, or
+  an object with `type` `git`, one of those as `url`, and optionally a plain relative `directory`. Removing either key
+  is refused. It never adds an entry file to `.changelog/` or `.changeset/`: the Release commit has already moved their
+  entries into the changelogs. The task file lists these paths and keys; Reviewer's push job refuses any other edit,
+  and the status comment names it.
+- An edit applies wherever its old text occurs exactly once in the file, even mid-line, so review the release-prep
+  commit's diff as well as the status comment.
+- The scrub covers old product names only. Customer names, internal names and internal URLs are the merger's to check.
+  The scrub does not look for internal ticket ids; the notes check still refuses one in a bullet the run writes.
+
+</details>
+
+#### Run release prep locally
+
+A local run checks the open Release pull request as the workflow's agent job does, and pushes nothing: its edits stay
+in the clone's work tree (`git diff`) and its status in `$OUT/status.md`. It needs `gh` signed in, `npm`, Node 24 (for
+Reviewer's guard, which is TypeScript run by `node`), and Claude Code 2.1.295 or later (the guard hook's
+`onFailure`). Give every folder as its real absolute path (no symbolic link, such as macOS's `/tmp`; the guard compares
+real paths), none inside another but the stable tree, inside `$OUT`.
+
+1. Make a throwaway full clone, `$CLONE`. The plan step checks the Release commit out there.
+2. Add a second worktree, `$TRUSTED`, at the commit whose scripts you trust:
+   `git -C "$CLONE" worktree add --detach "$TRUSTED" <commit>`, then `npm ci --ignore-scripts` in it. Until the pull
+   request that adds release prep merges, that is its head, and the Release commit has no skill, agents or scripts:
+   copy `$TRUSTED/.claude/` into `$CLONE/.claude/` and add `.claude/` to `$CLONE/.git/info/exclude`, or the notes
+   check counts the copy as the run's edits. Once it has merged, use `origin/main` and skip the copy.
+3. Check out `neralabs/reviewer` at the commit `release-prep.yml` pins, `$REVIEWER`, and run `npm ci --ignore-scripts`
+   in `$REVIEWER/poster`. Its tool guard is the one the workflow runs.
+4. Export `RELEASE_PREP_WORKSPACE="$CLONE"`, `RELEASE_PREP_OUT="$OUT"` (the run's folder, outside both),
+   `RELEASE_PREP_STABLE_TREE="$OUT/stable"` and `RELEASE_PREP_TRUSTED="$TRUSTED"`: the plan step reads them. Export no
+   `TASK_*` variable yet: with `TASK_OUT` set, the plan step runs as on Reviewer's task workflow. A local run has no
+   previous edit set, so pick what it checks: `RELEASE_PREP_FULL=true` for a full pass, or
+   `RELEASE_PREP_SINCE=<commit>` (a full sha on `main`, such as the watermark a previous pass checked through) for an
+   incremental pass over the pull requests merged after it. With `RELEASE_PREP_SINCE` the plan step reads no status
+   comment and starts from the Release commit alone. It is for local runs only: the task file passes Reviewer's task
+   workflow no such variable, and the plan step refuses it on Actions when a Release pull request is open.
+5. In `$CLONE`, run `node "$TRUSTED/scripts/release/prep/plan.mjs" "$OUT"`.
+6. Set, for the model step only, `TASK_WORK="$CLONE"`, `TASK_OUT="$OUT"`, `TASK_TRUSTED="$TRUSTED"` and
+   `TASK_CONFIG="$TRUSTED/.github/release-prep.md"`: the guard and the model's scripts read them. Write the agents as
+   `run-task.sh` passes them to a file outside those folders, `$AGENTS`:
+   `node "$REVIEWER/poster/src/cli.ts" task-agents "$TRUSTED/.claude/agents" "$AGENTS"`. In `$CLONE`, run
+   `claude -p "/release-prep $OUT"` with the flags `scripts/run-task.sh` in `$REVIEWER` passes: `--model`,
+   `--max-turns` set to `$OUT/task.json`'s `maxTurns` (200 for an incremental run, 800 for an entries run or a
+   full pass), `--permission-mode dontAsk`, `--tools`, `--disallowedTools`, `--add-dir "$OUT"`,
+   `--add-dir "$TRUSTED"`, `--agents "$AGENTS"`, and `--allowedTools` set to what
+   `node "$REVIEWER/poster/src/cli.ts" task-allowed` prints with those variables set. Add `--settings <file>`, a file
+   outside those folders holding `run-task.sh`'s settings: its deny rules and the PreToolUse hook
+   `node "$REVIEWER/poster/src/cli.ts" task-guard || exit 2` with `onFailure: "block"`. Pass
+   `--setting-sources project`, not the workflow's `user`: it loads the skill from `$CLONE/.claude/` and leaves out
+   your own user settings, which the runner does not have, while `--settings` still loads. `--agents` takes precedence
+   over the clone's agents of the same name.
+   - On Bedrock, as `run-task.sh` runs it: `CLAUDE_CODE_USE_BEDROCK=1` and `AWS_REGION`, with credentials that may
+     invoke both profiles above, and `--model` set to the Opus profile.
+   - Off Bedrock, no provider serves the per-item agents' Sonnet profile: pass `--model opus`, and first set their
+     `model` to `sonnet` in `$AGENTS`, with
+     `jq '(.[] | select(.model == "us.anthropic.claude-sonnet-5-5") | .model) = "sonnet"'`. Change `$AGENTS`, never
+     the clone's agent files: once release prep has merged they are tracked, and a change there counts as the run's
+     edits.
+7. In `$CLONE`, run `node "$TRUSTED/scripts/release/prep/export.mjs" "$OUT"` with the step 4 variables, to see the
+   push set, `$OUT/export/push.json`, and the status the comment would show.
+
 ### Before merging
 
 The Release pull request's description ends with a checklist of what the merged commit holds. Whoever merges it ticks
@@ -96,12 +313,17 @@ each box first:
   one graduated or removed.
 - **Scrub.** No internal name, customer name, internal URL or old product name in the code, the docs, or the commit
   messages and pull request text since the last release. `npm run check` catches only internal ticket IDs and a few
-  stale paths in tracked files.
+  stale paths in tracked files, and release prep's scrub looks only for old product names.
 - **npm package pages.** `README.md`, and `keywords` and `repository` in `package.json`, are current for core and
   every pack.
 
 Each pull request's author confirms the same of their own change
 ([CONTRIBUTING.md](../CONTRIBUTING.md#before-you-open-a-pull-request)); this is the check of the release as a whole.
+
+Release prep checks the boxes against what merges, and fixes what it can
+([Release pull request](#release-pull-request)). Ticking them stays the merger's. Before merging, read the status
+comment's Checklist status and Needs you, and the release-prep commit's diff. Unless the status comment says every
+entry was checked through this commit, run `gh workflow run release-prep.yml -f entries=true` and wait for it.
 
 A push to `main` rewrites the description and clears the boxes, because what was checked is no longer what merging
 releases. Nothing in CI reads them: the checklist is the merger's word (`BEFORE_MERGING` in
@@ -109,16 +331,58 @@ releases. Nothing in CI reads them: the checklist is the merger's word (`BEFORE_
 
 ### Before promoting
 
-Merging publishes the release to `next`; nothing reaches `latest` until a person approves its promotion. First:
+Merging publishes the release to `next`; nothing reaches `latest` until a person approves its promotion, and the
+promotion is refused unless the release journeys passed on what it would promote.
 
-- **End-user testing.** One hour using the release the way a user does. `rerail update --channel next` installs its
-  core, then updates your installed packs to their newest versions on `next`, so the packs under test are the
-  release's too. Once it is promoted, the dashboard offers the update to `latest`, which a bare `rerail update`
-  installs.
-- **Skills and CLI.** In a coding agent on the release, run each skill and `/rerail-*` slash command end to end, and
-  each `rerail` command the release changed. Where the release changed the engine, make a skill use what changed: a
-  rule in a language it added, a feature it now matches. The docs and `context7.json` checks read text; this one runs
-  it.
+- **Release journeys: the gate.** Once core's publish is read back from npm, the **Release** run starts the journeys
+  (`.github/workflows/journeys.yml`, [journeys/README.md](../journeys/README.md)), and the **Release packs** promotion
+  run starts them before its promote job. They test a candidate set: core at the released version (or at `latest`, for
+  the packs: the core a pack promoted to `latest` meets) and each published pack at the version `rerail update --channel next` installs with it, all installed from
+  npm, never built from the checkout. The packs are those `main` publishes when the set is resolved, read from GitHub
+  whichever commit resolves it, so a release tag's run, a run on `main` and the promotion name the same set; a pack that
+  merged before its first publish is left out as "not on npm yet". They cover:
+  - install, and upgrade from today's `latest`, for core and the packs;
+  - every CLI command's happy path, and every rule of every published pack loading and running, with the rules that
+    ship examples caught and passed through a real session and shown on the dashboard;
+  - creating a rule and a pack through the CLI and the skills, and what each asks a person for;
+  - the skills and `/rerail-*` slash commands run by Claude Code, and a real session in Claude Code, Codex, Cursor, OMP
+    and Pi steered by the candidate.
+
+  The scripted journeys run on Linux x64, macOS arm64 and Windows x64; the coding agents run on Linux, with Claude
+  Code's real session on macOS and Windows too. A run that passes on every job records the set it tested as the artifact
+  `journeys-pass-<hash>`, kept 90 days. Once approved, each promote job resolves the set npm holds then and refuses
+  unless a pass names exactly it (`scripts/release/candidates/journeys-record.mjs check`): a packs release after core's
+  run, or a core release after the packs' run, moves `next` and makes the earlier pass stale.
+
+  **Where to read a failure:** the run's summary lists only failures (job, journey, test, error) and the passed count,
+  a known bug whose check found it fixed (the check to switch on as a plain test), the known bugs still open, any agent
+  journey that passed only on its retry, and the packs left out of the candidate set, so not tested, with why. Each job uploads `journeys-results-<job>`: vitest's report, the run's log, and the `artifacts`
+  folder of every sandbox a failed journey kept (set-up's steps, the agents' transcripts, the dashboard's traces, and
+  the daemon's, the hooks' and npm's logs, with the dashboard's access token blanked; never the database).
+
+  **To run them again on the set as it stands,** after a failure is fixed and released, or after `next` moved:
+
+  ```bash
+  gh workflow run journeys.yml --ref main -f core=<version>   # core's promotion: the version it promotes
+  gh workflow run journeys.yml --ref main -f core=latest      # the packs' promotion
+  ```
+
+  A refused promotion prints the set, its hash and this command. Once that run passes, re-run the refused promote job.
+  A release run whose own journeys failed skipped its promotion: promote by hand ([Promoting](#promoting)).
+
+  **Before a release candidate exists,** the same journeys run every night on a build of `main`
+  (`.github/workflows/journeys-nightly.yml`), so a journey `main` has broken is fixed before the release is cut, not at
+  its promotion. The run packs `main` as a release is packed, at a version npm does not hold
+  (`<core's next version>-main.g<commit>`), and publishes nothing: each journey's own registry serves the build beside
+  npm's packages. It records no pass, so it never stands in for the gate above. A failure opens one issue, "Nightly
+  release journeys fail on main", which each later failing night comments on and the first passing night closes. Only
+  the newest night writes on it: re-running an older night's failed jobs leaves the issue as it is. Read that issue,
+  or the last nightly run's summary, before starting a release.
+- **Exploratory testing of what changed.** The manual hour now goes to exploratory testing of what this release
+  changed. `rerail update --channel next` installs its core, then updates your installed packs to their newest
+  versions on `next`, so the packs under test are the release's too. Once it is promoted, the dashboard offers the
+  update to `latest`, which a bare `rerail update` installs. Where the release changed the engine, make a skill use
+  what changed: a rule in a language it added, a feature it now matches.
 
 If testing finds a problem, fix it on `main` as any pull request. The next Release pull request releases the fix as the
 next version on `next`, and that version is the one to test and promote. The version that failed stays on `next` and
@@ -129,7 +393,9 @@ never reaches `latest`.
   them. Each version keeps its own section in `CHANGELOG.md`. Before approving the promotion, rewrite the promoted
   version's lead on `main` to describe the whole change from the last stable version: the promotion reads `main`'s
   changelog, so a lead or note corrected there is what stable users read. The `CHANGELOG.md` inside each published
-  package stays as it was published.
+  package stays as it was published. Release prep can check that lead (`-f promote=<version>`,
+  [Release pull request](#release-pull-request)), but its edit reaches `main` only when the next Release pull request
+  merges; to promote before then, make the change on `main` through a pull request.
 
 ### Promoting
 
@@ -142,14 +408,25 @@ tested. Approve core's first, then the packs':
 2. **Packs:** the **Release packs** run the release's publish started, job **Promote to latest**. Its first job lists
    the pack versions it will move: exactly those the release published, whatever `main` holds by then, less any pack
    held where it was put back, which it reads again once approved ([pack-format.md](pack-format.md#release)). It makes each one's GitHub Release a full
-   release.
+   release. Its journeys test the packs with core at `latest` as it is then, the core a promoted pack meets. Approve it
+   once core's **Release** run has finished successfully: the check it makes once approved resolves `latest` to the
+   core just promoted, and core's own release journeys passed on exactly that set, core at that version and each pack
+   at its `next`. Approved before core's, a pack that needs a core still only on `next` is outside the set its own
+   journeys tested, so the promotion is refused: approve core's, let its run finish, then re-run the packs' failed job.
 
 Each promotion is checked once approved, so a wait of days is safe:
+
+- A promotion the release journeys never passed on the candidate set npm holds then is refused, naming the set and the
+  command that runs the journeys on it ([Before promoting](#before-promoting)). So is a pack promotion to a version that
+  set does not hold, and that refusal is the whole promotion's: no pack moves, not even those the set holds. To promote
+  those alone, run the packs' promotion by hand with `released` naming only them (below). A put-back needs no pass:
+  core's, to a version older than `latest`, and a pack's, to a version at or below its `latest` once approved. Nor does
+  core's promotion run again for the version `latest` already names, to finish one that stopped between two packages.
 
 - A release a newer one has already promoted is refused, so approving an older release's promotion last never moves
   `latest` back. It stays on `next`; reject its approval instead.
 - A pack whose core range leaves out the core on `latest` is refused, naming it: Rerail leaves such a pack out, so the
-  people on stable would lose it. Approve core's promotion, then re-run the packs' failed job.
+  people on stable would lose it. Approve core's promotion, let its run finish, then re-run the packs' failed job.
 - The tested bytes are what `latest` gets: promoting moves the dist-tag and rebuilds nothing.
 - Several releases can wait at once: each promotion is a run of its own, so the wait holds back no later release.
 - **Approve one promotion or put-back at a time, and let it finish before the next.** Each reads `latest` and then
@@ -157,7 +434,9 @@ Each promotion is checked once approved, so a wait of days is safe:
   approved alongside a put-back can move `latest` past the version just put back.
 
 GitHub fails a job left waiting 30 days for its approval. To promote then, run the promotion by hand, behind the same
-approval. For core, name the version:
+approval. The expired run concluded as a failure, so the journeys pass it recorded no longer counts (a pass counts only
+from a run that succeeded): unless a later run passed on the set npm holds now, run the journeys again first
+([Before promoting](#before-promoting)). For core, name the version:
 
 ```bash
 gh workflow run release.yml --ref main -f latest=<version>
@@ -239,7 +518,8 @@ that version to npmjs on the channel it names, after a reviewer approves.
   is, the published engine is not this build's, fails the pin, and npm leaves it out.
 - **`publish` set to a version:** retries that version's release from `main`, to `next`; see below.
 - **`latest` set to a released plain version:** builds nothing and points `latest` at it: a newer version promotes it,
-  as a release run's own promotion does once approved ([Promoting](#promoting)), an older one puts core back.
+  as a release run's own promotion does once approved, and needs the journeys' pass on its candidate set
+  ([Promoting](#promoting)); an older one puts core back, with no pass needed.
 
 <details>
 <summary>Retrying a failed release</summary>
@@ -330,8 +610,11 @@ Release notes pitch the release to people who opt into each update; the GitHub R
 - **Entries.** Each pull request changing what core ships adds one file in `.changelog/`, its name opening with its
   change type (`added-`, `changed-`, `deprecated-`, `removed-`, `fixed-`, `security-`;
   [.changelog/README.md](../.changelog/README.md)): one or two plain sentences for the upgrader, at most 60 words.
-- **Lead.** Whoever readies the release writes a paragraph under `## Unreleased` at the top of `CHANGELOG.md` on
-  `main`: what the release gives and why to take it.
+- **Lead.** A paragraph at the top of the release's section: what the release gives and why to take it. Release prep
+  writes it on the Release pull request when there is none ([Release pull request](#release-pull-request)), checks it
+  on every run that calls the model, and changes it only when an upgrader from the stable release needs to know
+  something it leaves out or says wrongly. To write it yourself, write it under `## Unreleased` at the top of
+  `CHANGELOG.md` on `main`; release prep keeps it by the same rule, in place of any lead it wrote before.
 - **Format.** From 0.1.1 the notes follow [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), with the two
   differences `CHANGELOG.md`'s header states: headings read `## <version> (<date>)`, and pending entries wait in
   `.changelog/` rather than under `## Unreleased`. A pack's notes take the same format and types, its lead and rule
@@ -344,9 +627,9 @@ Release notes pitch the release to people who opt into each update; the GitHub R
 <summary>Why, assembly and CI checks</summary>
 
 Entry files mean pull requests never edit the same lines of `CHANGELOG.md`. Entries leave detail to the docs they link,
-and leave out commit hashes, ticket ids, pull request numbers and repository-internal maintenance. The lead goes before
-the first entry; add the `## Unreleased` heading if the last release took it. It belongs on `main` because every push
-rewrites the Release pull request.
+and leave out commit hashes, ticket ids, pull request numbers and repository-internal maintenance. A lead written by
+hand goes before the first entry; add the `## Unreleased` heading if the last release took it. It belongs on `main`
+because every push rewrites the Release pull request.
 
 **Assembly.** The Release pull request renames the heading `## <version> (<date>)`, dated the day it last updated from
 `main`. It puts pending entries under the lead, under a `### <type>` heading for each change type that has one (Added,
@@ -361,8 +644,11 @@ release.
   long, names a ticket, pull request or commit, or starts with its own `- `;
 - a pull request writing an entry into `CHANGELOG.md`'s first section, under `## Unreleased` or the last release's
   dated heading;
-- the Release pull request until the dated section has its lead. One pull request releases core and packs, so this
-  also holds back the packs' release.
+- the Release pull request until the dated section has its lead, which release prep writes. One pull request releases
+  core and packs, so this also holds back the packs' release;
+- any pull request whose `CHANGELOG.md` has a section holding one `### <type>` heading twice.
+
+The same job runs the merge guard on the Release pull request ([Release pull request](#release-pull-request)).
 
 </details>
 

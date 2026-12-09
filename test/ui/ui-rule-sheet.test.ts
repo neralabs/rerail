@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ASK, ASK_OPEN, LOG_NOTE, agentSeesHint, agentSeesPrompt, askHint, askPrompt, canDelete, deleteConsequences, fmtDay, libraryAttachments, splitPath } from "../../ui/render/rule-sheet-model.js";
+import { ASK, ASK_OPEN, LOG_NOTE, agentSeesHint, agentSeesPrompt, askHint, askPrompt, canDelete, deleteConsequences, fmtDay, libraryAttachments, modeFailedText, modeSetText, splitPath } from "../../ui/render/rule-sheet-model.js";
 import { createSuggestions } from "../../ui/views/create.js";
 
 const RULE = { id: "lib:no-raw-fetch", title: "No raw fetch", scope: "src/**/*.ts", mode: "Steer" };
@@ -39,13 +39,13 @@ describe("the Edit with coding agent prompts", () => {
 
 describe("the What the agent sees hint", () => {
   const reaches = "Reaches open sessions once your agent saves it.";
-  const copy = "Added to Created by you as your edited copy. This one turns off.";
+  const copy = "Added to Custom rules as your edited copy. This one turns off.";
 
   it.each([
-    [{ fromPack: false, log: false }, reaches],
-    [{ fromPack: false, log: true }, LOG_NOTE],
-    [{ fromPack: true, log: false }, `${copy} ${reaches}`],
-    [{ fromPack: true, log: true }, `${copy} ${LOG_NOTE}`],
+    [{ copy: false, log: false }, reaches],
+    [{ copy: false, log: true }, LOG_NOTE],
+    [{ copy: true, log: false }, `${copy} ${reaches}`],
+    [{ copy: true, log: true }, `${copy} ${LOG_NOTE}`],
   ])("for %j says what saving does", (rule, hint) => {
     expect(agentSeesHint(rule)).toBe(hint);
   });
@@ -53,8 +53,8 @@ describe("the What the agent sees hint", () => {
 
 describe("the prompt box's hint", () => {
   it("says a change applies once saved, and first that a pack rule's edit is a copy", () => {
-    expect(askHint({ fromPack: false })).toBe("Applies in open sessions once your agent saves it.");
-    expect(askHint({ fromPack: true })).toBe("Added to Created by you as your edited copy. This one turns off. Applies in open sessions once your agent saves it.");
+    expect(askHint({ copy: false })).toBe("Applies in open sessions once your agent saves it.");
+    expect(askHint({ copy: true })).toBe("Added to Custom rules as your edited copy. This one turns off. Applies in open sessions once your agent saves it.");
   });
 });
 
@@ -128,5 +128,37 @@ describe("Places to start on Create a rule", () => {
     expect(createSuggestions(null, new Map(), packs)).toEqual([]);
     expect(createSuggestions([recommendation("unknown"), recommendation("react"), { ...recommendation("react"), folder: "web" }], new Map(), packs))
       .toEqual([{ packId: "react", name: "React", reason: "fits" }]);
+  });
+});
+
+describe("the toasts of a mode change", () => {
+  const named = (name: string, message = "") => Object.assign(new Error(message), { name });
+
+  it("says the change in one line, without the rule's title", () => {
+    expect(modeSetText("Steer", "Log")).toBe("Changed from Steer to Log");
+    expect(modeSetText("Log", "Steer")).toBe("Changed from Log to Steer");
+  });
+
+  it("says why a change did not save in plain words, never the request and its answer", () => {
+    expect(modeFailedText("Log", named("Unreachable", "Failed to fetch"), 0)).toBe("Couldn’t change to Log. Can’t reach Rerail; check that it’s running.");
+    // A bug in the page throws a TypeError of its own: it is not taken for Rerail being down.
+    expect(modeFailedText("Log", new TypeError("x is undefined"), 0)).toBe("Couldn’t change to Log. Try again.");
+    expect(modeFailedText("Log", named("WriteTimeout", "the daemon did not answer within 30 s"), 0)).toBe("Couldn’t change to Log. Rerail didn’t respond. Try again.");
+    expect(modeFailedText("Steer", new Error("PUT /api/repository/settings answered 500: {\"error\":\"boom\"}"), 0)).toBe("Couldn’t change to Steer. Try again.");
+  });
+
+  it("keeps the words that say why and what to do", () => {
+    expect(modeFailedText("Steer", named("DatabaseBusy", "another Rerail process is writing; try again in a moment"), 0))
+      .toBe("Couldn’t change to Steer. Another Rerail process is writing; try again in a moment.");
+    expect(modeFailedText("Steer", named("AccessRequired", "Open the dashboard with rerail manage"), 0)).toBe("Couldn’t change to Steer. Open the dashboard with rerail manage.");
+  });
+
+  it("says a change made but not confirmed on the disk in the daemon's words, as no failure", () => {
+    expect(modeFailedText("Log", named("NotOnDisk", "The change was made, but Rerail could not confirm it is on the disk (EIO)."), 0))
+      .toBe("The change was made, but Rerail could not confirm it is on the disk (EIO).");
+  });
+
+  it("says when only some of the rule's folders changed", () => {
+    expect(modeFailedText("Log", named("Unreachable", "Failed to fetch"), 1)).toBe("Couldn’t change every folder to Log. Try again.");
   });
 });

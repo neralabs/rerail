@@ -4,8 +4,8 @@
  * or the empty block that says what to do next.
  */
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
-import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME } from "../format.js";
-import { isFromPack, isLog, isRunning, worktreeLeftOut } from "../derive.js";
+import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME, SHARED_COUNT_TITLE } from "../format.js";
+import { isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
 import { data, ui, ALL_TIME, activityAllOf, fires, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
 import { ensureTitle } from "../poll.js";
@@ -15,7 +15,7 @@ import { rangeControl, syncRange } from "../render/range.js";
 import { loggedTip } from "../render/rules.js";
 import { dismissRuleChanges, ruleChangesKey, ruleChangesNotice } from "../render/rule-changes.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
-import { bannerFor, firstOpenState, liveState, overviewBody, rulesOnSource, steeredTally, topRules } from "../first-open.js";
+import { bannerFor, firstOpenState, liveState, overviewBody, removedRuleTally, removedRulesNote, rulesOnSource, steerTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
 
 export const needs = ["rules", "packs", "activity", "recentSessions"];
 
@@ -24,11 +24,11 @@ const RECENT_SESSIONS = 5;
 
 /* ---------- what the page knows ---------- */
 
-/** Rule packs added here with a rule, and rules created by you: the Rules on tile's line and its link. */
+/** Rule packs added here with a rule, and the custom rules: the Rules on tile's line and its link. */
 function ruleSources() {
   const sections = ruleSections();
   const packs = sections.filter(s => s.kind === "pack");
-  const mine = rulesArray().filter(r => !isFromPack(r)).length;
+  const mine = sections.find(s => s.kind === "mine").groups[0].all.length;
   return { packs, mine };
 }
 
@@ -70,24 +70,19 @@ function stoppedBanner(repo) {
     h("p.acts", null, h("button.btn.sm.solid", { "data-act": "repostart", "data-i": data.repository.repositoryKey, title: `Starts Rerail in every checkout and worktree of ${repo}.` }, "Start Rerail"))));
 }
 
-/** The packs added here, by name, as the menu lists them. */
-const addedPacks = () => [...data.attachedPacks.keys()].map(id => packById(id)).filter(Boolean)
-  .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+/** The packs added here, by name, as Rule packs in the menu lists them, and whether the repo's own rules are here. */
+const welcomeOf = () => welcomeSources([...data.attachedPacks.keys()].map(id => packById(id)).filter(Boolean));
 
 /**
- * The welcome's lines under its title: that the added packs are in the menu, and a button to one of their pages,
- * where its rules show on or off (Add rule packs does not show that). With several packs the label names none ("View
- * one of the packs"), so it holds whichever page opens: the first by name, as the Rules on tile opens. With no pack
- * added the button goes to Add rule packs still.
+ * The welcome's lines under its title: that the added packs are in the menu, that the repo's own rules are in Custom
+ * rules, and a button to a page where rules show on or off (`welcomeButton`; Add rule packs does not show that).
  */
-function welcomeBody(packs) {
-  const first = packs[0], one = packs.length === 1;
-  if (first === undefined) return [h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": "packs" }, "See your rule packs"))];
-  return [
-    h("p", null, `The rule ${one ? "pack you added is" : "packs you added are"} in the menu, under Rule packs: ${andList(packs.map(pack => pack.name))}. `,
-      `${one ? "It starts" : "Each pack starts"} some of its rules on and the rest off. Open ${one ? "it" : "one"} to see which are on, and to turn more on.`),
-    h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": `pack/${first.id}` }, one ? `View the ${first.name} pack` : "View one of the packs")),
-  ];
+function welcomeBody(sources) {
+  const { packs, repoRules } = sources, one = packs.length === 1, button = welcomeButton(sources);
+  const added = packs.length === 0 ? [] : [h("p", null, `The rule ${one ? "pack you added is" : "packs you added are"} in the menu, under Rule packs: ${andList(packs.map(pack => pack.name))}. `,
+    `${one ? "It starts" : "Each pack starts"} some of its rules on and the rest off. Open ${one ? "it" : "one"} to see which are on, and to turn more on.`)];
+  const custom = repoRules ? [h("p", null, `The rules in the repo’s .rerail/rules folder are in the menu, under ${CUSTOM_RULES}.`)] : [];
+  return [...added, ...custom, h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": button.to }, button.label))];
 }
 
 /**
@@ -97,10 +92,11 @@ function welcomeBody(packs) {
  */
 function welcomeBanner(repo) {
   const running = rulesArray().filter(isRunning), log = running.filter(isLog).length, steer = running.length - log;
-  const packs = addedPacks();
+  const welcome = welcomeOf(), n = welcome.packs.length;
+  const packs = n === 0 ? "" : `${fmt(n)} ${plural(n, "rule pack")}, `;
   return h("div.welcome", { role: "status" }, icon("wave", 22), h("div", null,
-    h("b", null, `Hi! Rerail is on in ${repo}: ${fmt(packs.length)} ${plural(packs.length, "rule pack")}, ${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log only` : ""}.`),
-    welcomeBody(packs)),
+    h("b", null, `Hi! Rerail is on in ${repo}: ${packs}${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log only` : ""}.`),
+    welcomeBody(welcome)),
   h("button.x", { "data-act": "dismisswelcome", "aria-label": "Dismiss" }, "✕"));
 }
 
@@ -147,14 +143,14 @@ function renderUpdate(root) {
   h("button.x", { "data-act": "dismissupdate", "aria-label": "Dismiss" }, "✕"))));
 }
 
-/** The worktree's `.rerail/rules` files left out, each with why; they run nothing until fixed. Not dismissible. */
+/** The repo's `.rerail/rules` files left out, each with why; they run nothing until fixed. Not dismissible. */
 function renderLeftOut(root) {
   const leftOut = data.loaded ? worktreeLeftOut(data.packsSkipped, data.checkout?.checkoutPath) : [];
   const n = leftOut.length;
   setContent(root, JSON.stringify(leftOut), () => (n === 0 ? null : h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
-    h("b", null, `${fmt(n)} ${plural(n, "file")} in this worktree's .rerail/rules ${n === 1 ? "was" : "were"} left out, so ${n === 1 ? "its rule does" : "their rules do"} not run.`),
+    h("b", null, `${fmt(n)} ${plural(n, "file")} in the repo's .rerail/rules ${n === 1 ? "was" : "were"} left out, so ${n === 1 ? "its rule does" : "their rules do"} not run.`),
     ...leftOut.map(({ file, reason }) => h("p", null, h("span.mono", null, file), `: ${reason}`)),
-    h("p", null, "Fix the file and this updates on its own. ", h("span.mono", null, "rerail packs list"), " in the worktree says the same.")))));
+    h("p", null, "Fix the file and this updates on its own. ", h("span.mono", null, "rerail packs list"), " in the repo says the same.")))));
 }
 
 
@@ -171,7 +167,7 @@ function renderChanges(root) {
 
 /** Each tile lands on the list that produced its number; Rules on opens the first rule pack (`rulesOnHash`). */
 const TILES = [
-  { key: "steered", label: "Violations steered", title: "Open History by rule, steered only" },
+  { key: "steered", label: "Steers", title: "Open History by rule" },
   { key: "sessions", label: "Sessions with violations logged", title: "Open History by session, with violations" },
   { key: "fired", label: "Rules with violations logged", title: "Open History by rule" },
   { key: "on", label: "Rules on", title: "Open your rule packs" },
@@ -180,15 +176,15 @@ const TILES = [
 const tile = spec => h("button.tile", { "data-act": "nav", "data-tile": spec.key, title: spec.title },
   h("div.k", null, spec.label), h("div.v.num", null, h("span.big"), h("small")), h("div.s"));
 
-/** A figure, " of <of>" beside it when there is something to count against, and the line under it. */
-function setTile(el, hash, big, of, line) {
+/** A figure, " of <of>" beside it when there is something to count against (or `beside`'s words), and the line under it. */
+function setTile(el, hash, big, of, line, beside = of > 0 ? ` of ${fmt(of)}` : "") {
   setAttr(el, "data-i", hash);
   setText(el.querySelector(".big"), fmt(big));
-  setText(el.querySelector("small"), of > 0 ? ` of ${fmt(of)}` : "");
+  setText(el.querySelector("small"), beside);
   setText(el.querySelector(".s"), line);
 }
 
-/** Rules on opens the sidebar's first rule source: Created by you, else the first pack, else the catalog. */
+/** Rules on opens the sidebar's first rule source: Custom rules, else the first pack, else the catalog. */
 function rulesOnHash({ packs, mine }) {
   if (mine > 0) return "created";
   const first = [...packs].sort((a, b) => a.pack.name.localeCompare(b.pack.name, undefined, { sensitivity: "base" }))[0];
@@ -198,16 +194,28 @@ function rulesOnHash({ packs, mine }) {
 /** Before any session the range says nothing, so the activity tiles say there has been none yet. */
 const NO_SESSIONS = "no sessions yet";
 
+/**
+ * Sessions active in range, however long ago they started, so a session still running counts with the violations it
+ * logged in range; an older daemon's answer has only those that started in range.
+ */
+const activeInRange = () => data.activitySessions?.active ?? data.activitySessions?.started ?? 0;
+
+/** "7 for 3 violations": steers are events, as the status line counts them; their violations count once each (decision 0793). */
+function renderSteers(tile, label, ruleCount, sessionsEver) {
+  const { steers, violations } = steerTally(data.activity, data.activitySessions);
+  const empty = ruleCount === 0 ? "nothing to steer yet" : sessionsEver === 0 ? NO_SESSIONS : `none ${label}`;
+  setTile(tile, "history", steers, 0, steers > 0 ? label : empty, violations > 0 ? ` for ${fmt(violations)} ${plural(violations, "violation")}` : "");
+}
+
 function renderTiles(tiles, sources, ruleCount, sessionsEver) {
   const label = rangeLabel();
   const rules = rulesArray();
   const on = rules.filter(isRunning).length;
-  const { steered, total } = steeredTally(data.activity);
-  setTile(tiles[0], "history?outcome=steered", steered, total, total > 0 ? label : ruleCount === 0 ? "nothing to steer yet" : sessionsEver === 0 ? NO_SESSIONS : `none ${label}`);
+  renderSteers(tiles[0], label, ruleCount, sessionsEver);
 
-  const started = data.activitySessions?.started ?? 0;
-  setTile(tiles[1], "sessions?filter=violations", started > 0 ? data.activitySessions.withViolations : 0, started,
-    started > 0 ? label : sessionsEver > 0 ? `no sessions ${label}` : NO_SESSIONS);
+  const active = activeInRange();
+  setTile(tiles[1], "sessions?filter=violations", active > 0 ? data.activitySessions.withViolations : 0, active,
+    active > 0 ? label : sessionsEver > 0 ? `no sessions ${label}` : NO_SESSIONS);
 
   const fired = rules.filter(r => fires(r.rule.id) > 0).length;
   setTile(tiles[2], "history", fired, on, fired > 0 ? label : sessionsEver === 0 ? NO_SESSIONS : `none ${label}`);
@@ -250,18 +258,18 @@ function updateRuleRow(row, item) {
 
 /* ---------- Recent sessions ---------- */
 
-/** "in progress · 4m ago", "no end recorded · 2h ago", else when it started: "today 14:20". */
+/** "in progress · 4m ago", "no end recorded · 2h ago", else when it was last active: "today 14:20". */
 function whenText(s) {
   const live = liveState(s, Date.now());
-  const last = s.lastEventAt ?? s.startedAt;
+  const last = s.lastEventAt ?? s.endedAt ?? s.startedAt;
   if (live === "live") return { cls: "live", text: `in progress · ${ago(last)}` };
   if (live === "stale") return { cls: "stale", text: `no end recorded · ${ago(last)}` };
-  return { cls: "", text: `${whenLabel(s.startedAt)} ${clock(s.startedAt)}` };
+  return { cls: "", text: `${whenLabel(last)} ${clock(last)}` };
 }
 
 const sessionRow = s => h("button.sesrow", { "data-act": "session", "data-i": s.sessionId, title: "Open this session" },
   h("span.l", null, h("span.t"), h("span.m", null, h("span.host"), h("span.when"), h("span.sid"))),
-  h("span.n.num", null, h("b")));
+  h("span.n.num", null, h("b"), h("small.sh")));
 
 function updateSessionRow(row, s) {
   setText(row.querySelector(".t"), data.titles.get(s.sessionId) ?? "Untitled session");
@@ -275,7 +283,10 @@ function updateSessionRow(row, s) {
   const cell = row.querySelector(".n");
   setClass(cell, "zero", s.violationCount === 0);
   setText(cell.querySelector("b"), fmt(s.violationCount));
-  setAttr(cell, "title", `${fmt(s.violationCount)} ${plural(s.violationCount, "violation")} logged`);
+  const shared = s.sharedViolations ?? 0;
+  setText(cell.querySelector(".sh"), shared === 0 ? "" : `${fmt(shared)} shared`);
+  const ofShared = shared === 0 ? "" : `. ${fmt(shared)} ${plural(shared, "is", "are")} shared. ${SHARED_COUNT_TITLE}`;
+  setAttr(cell, "title", `${fmt(s.violationCount)} ${plural(s.violationCount, "violation")} logged${ofShared}`);
 }
 
 /* ---------- empty blocks ---------- */
@@ -306,11 +317,11 @@ function emptyBlock(body) {
     return rulesOffCard();
   }
   if (!rulesArray().some(isRunning)) return rulesOffCard();
-  const { started, withViolations } = data.activitySessions ?? { started: 0, withViolations: 0 };
+  const withViolations = data.activitySessions?.withViolations ?? 0, active = activeInRange();
   // Violations from rules taken out of the repository: the sessions tile counts them, and the list of rules can't.
   const title = withViolations > 0 ? `No current rule logged violations ${label}.` : `No violations logged ${label}.`;
   const line = withViolations > 0 ? null
-    : started > 0 ? `Rerail logged none in ${fmt(started)} ${plural(started, "session")} ${label}.` : `No sessions ${label}.`;
+    : active > 0 ? `Rerail logged none in ${fmt(active)} ${plural(active, "session")} ${label}.` : `No sessions ${label}.`;
   return h("div.list", null, h("div.empty", null,
     h("h3", null, title),
     line === null ? null : h("p", null, line),
@@ -351,14 +362,17 @@ function build() {
 
 function renderLists(top, repo) {
   const label = rangeLabel();
-  setText(page.topNote, `Rules ranked by violations logged, ${label}.`);
+  const removed = removedRulesNote(removedRuleTally(data.activity, id => data.rules.has(id)));
+  setText(page.topNote, `Rules ranked by violations logged, ${label}.${removed === "" ? "" : ` ${removed}`}`);
   syncChildren(page.topList, top, item => item.id, ruleRow, updateRuleRow);
 
   const recent = data.recentSessions;
   const rows = (recent?.rows ?? []).slice(0, RECENT_SESSIONS);
   rows.forEach(ensureTitle);
   page.recent.hidden = rows.length === 0;
-  setText(page.recentNote, `Sessions in ${repo}, newest first, ${label}.`);
+  // A shared violation is in more than one row, so the rows can add up to more than the tiles: say so where one shows.
+  const shared = rows.some(s => (s.sharedViolations ?? 0) > 0) ? " A shared violation counts in each session it was shared by." : "";
+  setText(page.recentNote, `Sessions in ${repo}, most recently active first, ${label}.${shared}`);
   setText(page.recentAll, `View all ${fmt(recent?.total ?? 0)}`);
   syncChildren(page.recentList, rows, s => s.sessionId, sessionRow, updateSessionRow);
 }

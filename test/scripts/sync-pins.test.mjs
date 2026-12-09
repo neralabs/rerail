@@ -42,13 +42,18 @@ const reviewer = (uses, ref, comment = " # v0.2.0", called = "review.yml") =>
     "      allow_approve: false",
     "",
   ].join("\n");
-const [reviewCaller, checkCaller] = REVIEWER_CALLERS;
-const checkWorkflow = (uses, ref, comment = "") => reviewer(uses, ref, comment, "check.yml");
-const files = ({ sdk = "18.12.2", cli = "0.51.0", host = sdk, reference = cli, uses = commitA, ref = uses, checkUses = commitA, checkRef = checkUses } = {}) => ({
+const [reviewCaller, taskCaller, checkCaller] = REVIEWER_CALLERS;
+const taskWorkflow = (uses, ref, comment = " # v0.2.0") => reviewer(uses, ref, comment, "task.yml");
+const checkWorkflow = (uses, ref, comment = " # v0.2.0") => reviewer(uses, ref, comment, "check.yml");
+const files = ({ sdk = "18.12.2", cli = "0.51.0", host = sdk, reference = cli, uses = commitA, ref = uses, taskUses = commitA, taskRef = taskUses, checkUses = commitA, checkRef = checkUses } = {}) => ({
   manifest: { devDependencies: { "@oh-my-pi/pi-coding-agent": sdk, "@ast-grep/cli": cli } },
   ompHost: ompHost(host, { "omp-darwin-arm64": hex("a") }),
   differentialTest: test(reference),
-  reviewerCallers: { [reviewCaller.file]: reviewer(uses, ref), [checkCaller.file]: checkWorkflow(checkUses, checkRef) },
+  reviewerCallers: {
+    [reviewCaller.file]: reviewer(uses, ref),
+    [taskCaller.file]: taskWorkflow(taskUses, taskRef),
+    [checkCaller.file]: checkWorkflow(checkUses, checkRef),
+  },
 });
 
 describe("pinDrift", () => {
@@ -78,7 +83,13 @@ describe("pinDrift", () => {
     ]);
   });
 
-  it("names reviewer-check.yml's reviewer_ref left behind too: Dependabot's reviewer group moves both uses: lines", () => {
+  it("names release-prep.yml's reviewer_ref left behind too: Dependabot's reviewer group moves both uses: lines", () => {
+    expect(pinDrift(files({ taskUses: commitB, taskRef: commitA }))).toEqual([
+      { file: ".github/workflows/release-prep.yml", pin: "reviewer_ref", has: commitA, wants: commitB },
+    ]);
+  });
+
+  it("names reviewer-check.yml's reviewer_ref left behind too", () => {
     expect(pinDrift(files({ checkUses: commitB, checkRef: commitA }))).toEqual([
       { file: ".github/workflows/reviewer-check.yml", pin: "reviewer_ref", has: commitA, wants: commitB },
     ]);
@@ -87,13 +98,15 @@ describe("pinDrift", () => {
   it("refuses a reviewer workflow pinned by tag, which a tag move would change under it", () => {
     const pinned = (text, file = reviewCaller.file) => ({ ...files(), reviewerCallers: { ...files().reviewerCallers, [file]: text } });
     expect(() => pinDrift(pinned(reviewer("v0.1.0", "v0.1.0", "")))).toThrow(/full commit SHA/u);
+    expect(() => pinDrift(pinned(taskWorkflow("v0.1.0", "v0.1.0"), taskCaller.file))).toThrow(/release-prep\.yml.*full commit SHA/u);
     expect(() => pinDrift(pinned(checkWorkflow("v0.1.0", "v0.1.0"), checkCaller.file))).toThrow(/reviewer-check\.yml.*full commit SHA/u);
   });
 
-  it("asks reviewer.yml's pin for its version comment, and lets reviewer-check.yml's go without one until it pins a release", () => {
+  it("asks each versioned caller's pin for its version comment, and lets an unversioned caller go without one", () => {
     expect(() => reviewerPin(reviewer(commitA, commitA, ""), reviewCaller)).toThrow(/# vX\.Y\.Z/u);
-    expect(reviewerPin(checkWorkflow(commitA, commitA), checkCaller)).toEqual({ uses: commitA, ref: commitA });
-    expect(reviewerPin(checkWorkflow(commitA, commitA, " # v0.3.0"), checkCaller)).toEqual({ uses: commitA, ref: commitA });
+    expect(() => reviewerPin(taskWorkflow(commitA, commitA, ""), taskCaller)).toThrow(/# vX\.Y\.Z/u);
+    expect(() => reviewerPin(checkWorkflow(commitA, commitA, ""), checkCaller)).toThrow(/reviewer-check\.yml.*# vX\.Y\.Z/u);
+    expect(reviewerPin(taskWorkflow(commitA, commitA, " # v0.3.0"), taskCaller)).toEqual({ uses: commitA, ref: commitA });
   });
 
   it("matches the called workflow's name literally, every dot in it included", () => {
@@ -134,6 +147,10 @@ describe("withReviewerRef", () => {
     const next = withReviewerRef(reviewer(commitB, commitA), commitB, reviewCaller);
     expect(next).toBe(reviewer(commitB, commitB));
     expect(reviewerPin(next, reviewCaller)).toEqual({ uses: commitB, ref: commitB });
+  });
+
+  it("sets release-prep.yml's reviewer_ref the same way", () => {
+    expect(withReviewerRef(taskWorkflow(commitB, commitA), commitB, taskCaller)).toBe(taskWorkflow(commitB, commitB));
   });
 
   it("sets reviewer-check.yml's reviewer_ref the same way", () => {

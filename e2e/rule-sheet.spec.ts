@@ -93,7 +93,7 @@ test("the sheet's Steer · Log only choice saves the rule's mode across a reload
 
   await choice("log").click();
   await expect(tag).toHaveText("Log only");
-  await expect(page.locator("#toast")).toBeVisible();
+  await expect(page.locator("#toast")).toHaveText("Changed from Steer to Log");
   await page.reload();
   await expect(tag).toHaveText("Log only");
   await expect(choice("log")).toHaveAttribute("aria-pressed", "true");
@@ -101,7 +101,7 @@ test("the sheet's Steer · Log only choice saves the rule's mode across a reload
   // Put it back, once saved: the scenario is shared with the worker's later tests.
   await choice("steer").click();
   await expect(tag).toHaveText("Steer");
-  await expect(page.locator("#toast")).toContainText("steers");
+  await expect(page.locator("#toast")).toHaveText("Changed from Log to Steer");
 
   // A Block rule shows Steer pressed, and pressing it keeps Block.
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${BLOCK_LIBRARY_RULE}` }));
@@ -117,6 +117,9 @@ test("Source shows when a rule created by you was added, with the year", async (
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${BLOCK_LIBRARY_RULE}` }));
   // Added 30 days before the seed clock (Oct 22, 2026).
   await expect(sheet(page).locator("dl.kv")).toContainText("Sep 22, 2026");
+  // A rule kept on this computer says where it lives, not who made it.
+  await expect(sheet(page).locator("dl.kv")).toContainText("Where it lives");
+  await expect(sheet(page).locator("dl.kv")).toContainText("On this computer");
 });
 
 test("Edit with coding agent and the agent-sees Edit hand off prompts, one box at a time", async ({ page, rerail }) => {

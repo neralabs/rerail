@@ -8,6 +8,7 @@ import { recordCheckout } from "../../../src/engine/catalog/repository-registry.
 import { loadCheckoutRuleSet, setRuleSetting } from "../../../src/engine/catalog/rule-configuration.js";
 import { WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesStamp } from "../../../src/engine/catalog/worktree-pack.js";
 import type { RrDescription } from "../../../src/engine/rr/rr-runner.js";
+import { READING_IN_BACKGROUND } from "../../../src/engine/rr/rr-rule-reads.js";
 import type { AuditInput, AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
 import { CheckoutCodeRuleRouter } from "../../../src/engine/code-rule/checkout-code-rule-router.js";
 import { CheckoutCatalogs, startingCheckout } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
@@ -129,7 +130,7 @@ describe("a worktree's own rules", () => {
     const added = worktreeRuleCatalog(installed, root);
     expect(added.packs.get(WORKTREE_PACK_ID)?.rules).toEqual([
       expect.objectContaining({ id: "worktree-needle" }),
-      { id: "worktree-no-print", kind: "code", title: "Use logging, not print.", group: "This worktree", mode: "steer", on: true },
+      { id: "worktree-no-print", kind: "code", title: "Use logging, not print.", group: "This repository's own rules", mode: "steer", on: true },
     ]);
     const local = added.documents.get("worktree-no-print");
     expect(local?.kind).toBe("rerail");
@@ -167,6 +168,21 @@ describe("a worktree's own rules", () => {
     expect(catalog.skipped.map(({ path, reason }) => ({ file: path.slice(directory.length + 1), reason }))).toEqual([
       { file: "local.rerail", reason: `it includes ${elsewhere}, outside its own folder and core's .rerail library: put the file beside the rule, under a folder of its own such as lib/` },
     ]);
+  });
+
+  it("leave out a rule written in .rerail that the daemon is still reading as being read, not as broken", async () => {
+    const root = await realpath(await temporaryDirectory());
+    const directory = writeRules(root, { "local.rerail": printRule("worktree-no-print") });
+    // The row the daemon answers for a file it reads off its thread (`describeRuleFiles`).
+    const describe = (paths: readonly string[]): RrDescription[] => paths.map(path => {
+      const row: RrDescription & { beingRead: true } = { path, ok: false, error: READING_IN_BACKGROUND, beingRead: true };
+      return row;
+    });
+
+    const catalog = worktreeRuleCatalog(testBundle(), root, describe);
+
+    expect(catalog.packs.get(WORKTREE_PACK_ID)).toBeUndefined();
+    expect(catalog.skipped).toEqual([{ path: join(directory, "local.rerail"), packageName: null, version: null, reason: READING_IN_BACKGROUND, beingRead: true }]);
   });
 
   it("read a rule written in .rerail again when a file it includes from beside it changes", { timeout: CHILD_TIMEOUT }, async () => {

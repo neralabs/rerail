@@ -1,7 +1,8 @@
 /**
- * A worktree's own rules: the rule documents in `<checkout>/.rerail/rules/`, JSON or `.rerail`, read as one rule pack, `worktree`, that
- * only that checkout's catalog holds and that runs there for the whole checkout without being added
- * (docs/rule-packs.md, "A worktree's own rules"). Every other checkout, the same repository's included, never sees it.
+ * A repository's own rules: the rule documents in `<checkout>/.rerail/rules/`, JSON or `.rerail`, read as one rule pack,
+ * `worktree`, that each checkout's catalog holds for its own folder and that runs there for the whole checkout without
+ * being added (docs/rule-packs.md, "A repository's own rules"). Another checkout sees a file only once it is committed
+ * and reaches that checkout.
  * The folder is read again whenever a file in it is added, removed or changed, so an edit applies on the next event.
  */
 import { createHash } from "node:crypto";
@@ -177,8 +178,11 @@ function packRuleOf(document: RuleDocument, group: string): RulePackRule {
 /** Whether `file` is written in `.rerail`. */
 const isRerailFile = (file: RuleFile): boolean => file.name.endsWith(RERAIL_DOCUMENT_EXTENSION);
 
-/** A rule file's document as read, with its document as written for a JSON code rule; or why it is left out. */
-type ReadFile = { readonly document: RuleDocument; readonly source: unknown } | { readonly problem: string };
+/**
+ * A rule file's document as read, with its document as written for a JSON code rule; or why it is left out, and
+ * whether only while the daemon reads it (`beingRead`).
+ */
+type ReadFile = { readonly document: RuleDocument; readonly source: unknown } | { readonly problem: string; readonly beingRead?: boolean };
 
 /**
  * The rule file `file`: a JSON rule document, or a `.rerail` rule as the engine read it (`described`, by path), with
@@ -191,7 +195,7 @@ function readRuleFile(file: RuleFile, described: ReadonlyMap<string, RrDescripti
       return { document: parseRuleDocument(source, file.path), source };
     }
     const read = createdRerailRuleOf(described.get(file.path)!, readRuleFileText(file.path));
-    return read.ok ? { document: { kind: "rerail", rule: read.rule }, source: undefined } : { problem: read.reason };
+    return read.ok ? { document: { kind: "rerail", rule: read.rule }, source: undefined } : { problem: read.reason, beingRead: read.beingRead === true };
   } catch (error) {
     return { problem: documentProblem(error) };
   }
@@ -251,7 +255,7 @@ function readDocuments(
   installed: RuleCatalog,
   files: readonly RuleFile[],
   described: ReadonlyMap<string, RrDescription>,
-  leaveOut: (path: string, reason: string) => void,
+  leaveOut: (path: string, reason: string, beingRead: boolean) => void,
 ): { documents: RuleDocument[]; sources: Map<string, unknown> } {
   const documents: RuleDocument[] = [];
   const sources = new Map<string, unknown>();
@@ -263,7 +267,7 @@ function readDocuments(
     const problem = readProblem(read, installed, fileOf, compile);
     if (problem === ENGINE_UNAVAILABLE) compile = false;
     else if (problem !== undefined) {
-      leaveOut(file.path, problem);
+      leaveOut(file.path, problem, "problem" in read && read.beingRead === true);
       continue;
     }
     const { document, source } = read as Extract<ReadFile, { document: RuleDocument }>;
@@ -296,10 +300,10 @@ export interface FolderPackIdentity {
 /** The checkout's own rules, as a pack. */
 const WORKTREE_IDENTITY: FolderPackIdentity = {
   id: WORKTREE_PACK_ID,
-  name: "This worktree",
+  name: "This repository's own rules",
   publisher: WORKTREE_PUBLISHER,
-  group: "This worktree",
-  covers: `The rules in ${WORKTREE_RULES_FOLDER} of this worktree, which run here only.`,
+  group: "This repository's own rules",
+  covers: `The rules in this repository's ${WORKTREE_RULES_FOLDER}.`,
   reason: `has rules in ${WORKTREE_RULES_FOLDER}`,
   folder: WORKTREE_RULES_FOLDER,
 };
@@ -314,8 +318,8 @@ const WORKTREE_IDENTITY: FolderPackIdentity = {
  */
 function readFolderPack(installed: RuleCatalog, directory: string, files: readonly RuleFile[], describe: RerailDescriber, identity: FolderPackIdentity): { loaded: LoadedRulePack | undefined; skipped: SkippedRulePack[] } {
   const skipped: SkippedRulePack[] = [];
-  const leaveOut = (path: string, reason: string): void => {
-    skipped.push({ path, packageName: null, version: null, reason });
+  const leaveOut = (path: string, reason: string, beingRead = false): void => {
+    skipped.push({ path, packageName: null, version: null, reason, ...(beingRead ? { beingRead: true } : {}) });
   };
   if (files.length === 0) return { loaded: undefined, skipped };
   const holder = installed.packs.get(identity.id);

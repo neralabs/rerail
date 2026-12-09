@@ -6,9 +6,9 @@
  * rule created by you a Delete in a footer at the end. A rule pack's contents render here too (`pack-panel.js`).
  */
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
-import { fmt, whenLabel, clock, violationOwner } from "../format.js";
-import { ruleMode, modeLabel, isLog, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
-import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, repoName } from "../state.js";
+import { checkoutOf, fmt, whenLabel, clock, violationOwner } from "../format.js";
+import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
+import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
 import { enforcementTag, modeChoice, updateEnforcementTag, updateModeChoice } from "./enforcement.js";
@@ -97,7 +97,7 @@ function renderAsk(stored) {
   setText(p.askWhere, `Pick what to change, then paste the prompt into a coding agent session in ${repoLabel()}.`);
   setText(p.askWhy, `${ASK_OPEN[ui.askIntent] ? "Finish the sentence after pasting. " : ""}${ui.askIntent === "ask"
     ? "Your coding agent answers from the rule and its History."
-    : askHint({ fromPack: isFromPack(stored) })}`);
+    : askHint({ copy: editIsCopy(stored) })}`);
 }
 
 /** What the rule does on a violation: the tag on the "On a violation" line, the choice that changes it, and the sentence that says what that means. */
@@ -144,16 +144,17 @@ function renderNotRunning(stored) {
 }
 
 /**
- * Where the rule comes from (its pack, or created by you), when it was added here and last edited, and, for a rule
- * that was edited, what it was edited from or that its edited copy runs in its place (`rule-changes.js`).
+ * Where the rule comes from and when it was added here and last edited. A pack's rule names its pack. A custom rule
+ * says where it lives, in the repo's own folder or on this computer, never who made it: Rerail cannot know that. A rule
+ * that was edited says what it was edited from, or that its edited copy runs in its place (`rule-changes.js`).
  */
 function renderSource(stored, id) {
   const pack = attachedPackOf(stored) ?? packOfRule(stored);
+  const where = !isCustomRule(stored) ? null : isRepoRule(stored) ? IN_REPO : ON_COMPUTER;
   // A third party's pack names its publisher beside it: Rerail has not reviewed it.
-  const from = pack ? ["Rule pack", packOriginName(pack)]
-    : ["Origin", isFromPack(stored) ? `${UNKNOWN_PACK_ORIGIN}, added on its own` : "Created by you"];
-  setContent(p.source, JSON.stringify([id, from, editRowsKey(stored)]), () => kv([
-    from,
+  const from = where !== null ? null : pack ? ["Rule pack", packOriginName(pack)] : ["Origin", `${UNKNOWN_PACK_ORIGIN}, added on its own`];
+  setContent(p.source, JSON.stringify([id, where, from, editRowsKey(stored)]), () => kv([
+    from ?? ["Where it lives", where === IN_REPO ? [IN_REPO, ", in ", h("span.mono", null, ".rerail/rules")] : where],
     ["Rule id", id, "mono"],
     ...editRows(stored, fmtDay),
   ]));
@@ -183,27 +184,30 @@ function agentSeesEdit(stored, message) {
   draft.value = message;
   return h("div.pask.sees-edit", null,
     draft,
-    h("p.why", null, agentSeesHint({ fromPack: isFromPack(stored), log: isLog(stored) })),
+    h("p.why", null, agentSeesHint({ copy: editIsCopy(stored), log: isLog(stored) })),
     h("div.foot", null, h("span"), h("span.btns",
       null,
       h("button.btn.sm", { "data-act": "promptcancel" }, "Cancel"),
       h("button.btn.sm.solid", { "data-act": "promptcopy" }, icon("copy"), "Copy prompt"))));
 }
 
-/** The violation's session button; for a tie, one per agent it steered. */
+/** The violation's session button; for a shared violation, one per agent whose edits were in it. */
 function ownerButton(owner) {
   const button = o => h("button.open", { "data-act": "session", "data-i": o.session, title: o.title, disabled: o.session === null }, o.label);
   return owner.claimants.length === 0 ? button(owner) : h("span.owners", { title: owner.title }, owner.claimants.map(button));
 }
 
-/** One violation: what the agent was told (when it differs from the rule's text), the file and its folder, when, and its session. */
+/**
+ * One violation: what the agent was told (when it differs from the rule's text), the file and its folder, the
+ * checkout or worktree its check ran in, when, and its session.
+ */
 function violationRow(x, said) {
-  const { file, dir } = splitPath(x.path);
+  const { file, dir } = splitPath(x.path), checkout = checkoutOf(x);
   return h("div.rrow", null,
     x.message && x.message !== said ? h("span.m", null, x.message) : null,
     file ? h("span.file.mono", { title: x.path }, file) : h("span.file.muted", null, "No path recorded"),
     ownerButton(violationOwner(x)),
-    h("span.dir.mono", { title: dir }, dir),
+    h("span.dir", null, h("span.mono", { title: dir }, dir), checkout === null ? null : h("span.ck", { title: checkout.title }, checkout.label)),
     h("span.when", null, `${capitalize(whenLabel(x.at))} · ${clock(x.at)}`));
 }
 

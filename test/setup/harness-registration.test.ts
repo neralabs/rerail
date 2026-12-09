@@ -30,7 +30,7 @@ import {
 import { MANAGED_SKILL_MARKER, RERAIL_COMMANDS, readRepoQuestion, renderQuestion } from "../../src/harness/index.js";
 import { runInstallCommand, setupAnswerCommand } from "../../src/cli/index.js";
 import { ManagedUpdater } from "../../src/setup/updater.js";
-import { pinnedNodePath } from "../../src/setup/node-path.js";
+import { pinnedNodePath } from "../../src/engine/index.js";
 import { stubUserHome } from "../support/user-home.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -1750,7 +1750,7 @@ describe("Claude Code commands", () => {
     const cursorStart = await readFile(join(home, ".cursor", "commands", "rerail-start.md"), "utf8");
     const claudeStart = await readFile(join(home, ".claude", "commands", "rerail-start.md"), "utf8");
     expect(codexManage).toContain(`${powershell} manage`);
-    expect(codexManage).toContain("After its output, add: The URL shows the dashboard only in a browser already connected to Rerail.");
+    expect(codexManage).toContain("After its output, add: The URL shows the dashboard only in a browser connected to Rerail since its daemon last started.");
     expect(cursorStart).toContain(`${powershell} start --relay --powershell`);
     expect(claudeStart).toContain(`'${nodePath}' '${cli}' start --relay\n`);
     expect(claudeStart).not.toContain("--powershell");
@@ -1993,7 +1993,7 @@ describe("Codex hooks.json", () => {
 
   it("asks to trust the hook only when registration changes Codex's hooks", async () => {
     const { home, root, nodePath } = await fixture();
-    const trust = expect.stringContaining("run /hooks to trust the rerail hook");
+    const trust = expect.stringContaining("trust the rerail hooks in the Codex app's Settings > Hooks");
     expect((await registerHarnesses({ root, home, nodePath, harnesses: ["codex"] })).notes).toContainEqual(trust);
     await removeFolder(join(home, ".codex", "skills", "rerail-show-me"));
     const again = await registerHarnesses({ root, home, nodePath, harnesses: ["codex"] });

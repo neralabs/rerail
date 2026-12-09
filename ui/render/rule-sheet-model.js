@@ -1,7 +1,9 @@
 /**
  * What the rule sheet says, without the DOM: the "Edit with coding agent" prompts, the "What the agent sees" hand-off,
- * dates with the year, which rules the sheet can delete and what deleting one does. Pure functions only.
+ * dates with the year, which rules the sheet can delete and what deleting one does, and the toasts of a mode change.
+ * Pure functions only.
  */
+import { failed } from "../format.js";
 
 /** The prompt box's chips: the sheet's own section names; the box title carries the verb. */
 export const ASK = [["ask", "Ask"], ["check", "What it looks for"], ["scope", "Where it applies"], ["delivery", "On a violation"]];
@@ -29,16 +31,16 @@ export const agentSeesPrompt = (id, text) =>
 /** Why a rule on Log's message goes nowhere: under the message, and under its draft. */
 export const LOG_NOTE = "Not sent while this rule is on Log.";
 
-const COPY_NOTE = "Added to Created by you as your edited copy. This one turns off.";
+const COPY_NOTE = "Added to Custom rules as your edited copy. This one turns off.";
 
-/** What saving a new message does: a pack rule's edit is a library copy, and on Log nothing reaches the agent. */
-export const agentSeesHint = ({ fromPack, log }) => [
-  ...(fromPack ? [COPY_NOTE] : []),
+/** What saving a new message does: an edit that is a copy (`copy`, a pack's rule) says so, and on Log nothing reaches the agent. */
+export const agentSeesHint = ({ copy, log }) => [
+  ...(copy ? [COPY_NOTE] : []),
   log ? LOG_NOTE : "Reaches open sessions once your agent saves it.",
 ].join(" ");
 
 /** What saving a change from the prompt box does: as `agentSeesHint`, for a change to more than the message. */
-export const askHint = ({ fromPack }) => [...(fromPack ? [COPY_NOTE] : []), "Applies in open sessions once your agent saves it."].join(" ");
+export const askHint = ({ copy }) => [...(copy ? [COPY_NOTE] : []), "Applies in open sessions once your agent saves it."].join(" ");
 
 const DAY_FORMAT = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short", year: "numeric" });
 
@@ -68,4 +70,27 @@ export function splitPath(path) {
   if (!path) return { file: "", dir: "" };
   const i = path.lastIndexOf("/");
   return i === -1 ? { file: path, dir: "" } : { file: path.slice(i + 1), dir: path.slice(0, i) };
+}
+
+/** The toast once a rule's mode changed from `from` to `to` (Steer or Log): one line, without the rule's title. */
+export const modeSetText = (from, to) => `Changed from ${from} to ${to}`;
+
+/**
+ * The toast when a change to mode `to` (its name, Steer or Log) did not save, given the `error` that stopped it and how many
+ * of its writes (one per folder the rule is added at) `saved` before it: one line, in plain words rather than the
+ * request and its answer. Each begins "Couldn’t", so the toast stays until dismissed.
+ */
+export function modeFailedText(to, error, saved) {
+  const what = `Couldn’t change to ${to}`;
+  // The daemon made the change but could not confirm it on the disk (`madeButUnconfirmed`): `failed` gives its words.
+  if (error?.name === "NotOnDisk") return failed(what, error);
+  if (saved > 0) return `Couldn’t change every folder to ${to}. Try again.`;
+  switch (error?.name) {
+    case "Unreachable": return `${what}. Can’t reach Rerail; check that it’s running.`;
+    case "WriteTimeout": return `${what}. Rerail didn’t respond. Try again.`;
+    // The daemon's or the page's own words, which say why and what to do.
+    case "DatabaseBusy":
+    case "AccessRequired": return failed(what, error);
+    default: return `${what}. Try again.`;
+  }
 }

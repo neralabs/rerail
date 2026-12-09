@@ -662,7 +662,7 @@ describe("held steers of a Cursor session that do not parse", () => {
     await handleCursorEvent({ ...common, ...input, hook_event_name: hook }, loop, storage, undefined, cloud);
 
     const log = (await readFile(join(home, "hook-failures.jsonl"), "utf8")).trim().split("\n").map(entry => JSON.parse(entry) as unknown);
-    const reason = `${path}, where Rerail holds steers for the coding agent's next turn, is no JSON: the steers it held are dropped`;
+    const reason = `Damaged file ${path} (steers held for the coding agent's next turn) is not valid JSON. Rerail removed it; the steers it held are lost`;
     expect(log).toEqual([expect.objectContaining({ host: "cursor", event: hook, reason })]);
   });
 });

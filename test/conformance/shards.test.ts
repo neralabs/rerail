@@ -1,15 +1,21 @@
 /**
  * The conformance check spread over shards (conformance/languages/shards.ts): every job runs in exactly one shard, and a
- * report is made only from a result for every job, each from one shard of the same plan.
+ * report is made only from a result for every job, each from one shard of the same plan. A worker that does not answer
+ * a request within the pool's time limit fails the pool, naming the request; a closed pool stops a worker still on one,
+ * sends no request waiting, sets no limit, and refuses a request asked after.
  */
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { JobResult } from "../../conformance/languages/runner.js";
-import { parseShard, readResults, shardJobs, writeResults, type JobOutline } from "../../conformance/languages/shards.js";
+import { orderEvaluationChunks, parseShard, readResults, shardJobs, shardPackJobs, WorkerPool, writeResults, type JobOutline } from "../../conformance/languages/shards.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
+
+const SILENT_WORKER = fileURLToPath(new URL("../support/processes/silent-conformance-worker.mjs", import.meta.url));
 
 /** Fixture units of three languages, interleaved as test files interleave them, then sample rules of uneven weight. */
 const JOBS: JobOutline[] = [
@@ -33,6 +39,62 @@ describe("shardJobs", () => {
       const ranks = fixtures!.map(job => rank.get(JOBS[job]!.group)!);
       expect(ranks, `shard ${index}`).toEqual(ranks.toSorted((a, b) => a - b));
     }
+  });
+
+  it("spreads 2 and 4 equal jobs onto distinct shards with no midpoint-stripe collision", () => {
+    for (const n of [2, 4]) {
+      const equal: JobOutline[] = Array.from({ length: n }, () => ({ source: "samples", weight: 100, group: "" }));
+      const nonEmpty = Array.from({ length: 8 }, (_, index) => shardJobs(equal, { index: index + 1, count: 8 }).flat()).filter(list => list.length > 0);
+      expect(nonEmpty.length, `${n} equal jobs across 8 shards`).toBe(n);
+      expect(nonEmpty.every(list => list.length === 1)).toBe(true);
+    }
+  });
+
+  it("balances weight globally across packs via LPT rather than piling every pack's heaviest job on shard 1", () => {
+    const packs: JobOutline[][] = Array.from({ length: 12 }, (_, pack) => [
+      { source: "fixtures", weight: 500 + pack * 10, group: "" },
+      { source: "samples", weight: 300 + pack * 5, group: "" },
+      { source: "samples", weight: 100, group: "" },
+    ]);
+    const shardCount = 8;
+    const loads = Array.from({ length: shardCount }, (_, index) => {
+      const assigned = shardPackJobs(packs, { index: index + 1, count: shardCount });
+      return assigned.reduce((sum, blocks, pack) => sum + blocks.flat().reduce((s, job) => s + packs[pack]![job]!.weight, 0), 0);
+    });
+    const max = Math.max(...loads);
+    const min = Math.min(...loads);
+    // Every pack's jobs are partitioned cleanly and total load stays tightly balanced across all 8 shards.
+    expect(max / min).toBeLessThan(1.3);
+    for (const [pack, jobs] of packs.entries()) {
+      const ran = Array.from({ length: shardCount }, (_, index) => shardPackJobs(packs, { index: index + 1, count: shardCount })[pack]!.flat()).flat();
+      expect(ran.toSorted((a, b) => a - b)).toEqual(jobs.map((_, index) => index));
+    }
+  });
+
+  it("distributes zero-weight jobs evenly across shards", () => {
+    const zero: JobOutline[] = Array.from({ length: 8 }, () => ({ source: "samples", weight: 0, group: "" }));
+    const counts = Array.from({ length: 4 }, (_, index) => shardJobs(zero, { index: index + 1, count: 4 }).flat().length);
+    expect(counts).toEqual([2, 2, 2, 2]);
+  });
+});
+
+describe("orderEvaluationChunks", () => {
+  it("dispatches chunks heaviest-first across packs while preserving every assigned job", () => {
+    const packs: JobOutline[][] = [
+      [{ source: "samples", weight: 10, group: "" }, { source: "samples", weight: 20, group: "" }],
+      [{ source: "samples", weight: 500, group: "" }, { source: "samples", weight: 100, group: "" }],
+    ];
+    const assignments = shardPackJobs(packs, { index: 1, count: 1 });
+    const chunks = orderEvaluationChunks(packs, assignments, 3);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (let i = 1; i < chunks.length; i += 1) {
+      expect(chunks[i - 1]!.weight).toBeGreaterThanOrEqual(chunks[i]!.weight);
+    }
+    expect(chunks[0]!.pack).toBe(1);
+    expect(chunks[0]!.jobs).toContain(0);
+    const seen = packs.map(() => [] as number[]);
+    for (const chunk of chunks) seen[chunk.pack]!.push(...chunk.jobs);
+    expect(seen.map(list => list.toSorted((a, b) => a - b))).toEqual([[0, 1], [0, 1]]);
   });
 });
 
@@ -66,3 +128,68 @@ describe("readResults", () => {
     expect(() => readResults(directory!, "pack", 4)).toThrow(/results of a plan of 3 job\(s\); this one has 4/u);
   });
 });
+
+describe("WorkerPool's request limit", () => {
+  it("fails a request its worker has not answered in time, naming the request, and every request after it", async () => {
+    const pool = new WorkerPool({ size: 1, requestLimitMs: 300, worker: SILENT_WORKER });
+    const asked = pool.own(join(tmpdir(), "some-pack"));
+    await expect(asked).rejects.toThrow(/^a conformance worker \(pid \d+\) did not answer own some-pack in 0\.005 minute\(s\)$/u);
+    await expect(pool.own(join(tmpdir(), "other-pack"))).rejects.toThrow(/did not answer own some-pack/u);
+  });
+
+  it("stops a worker still on a request once closed, and leaves no limit to fail that request", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "rerail-pool-"));
+    const pidFile = join(directory, "pid");
+    vi.stubEnv("SILENT_WORKER_PID", pidFile);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      removeFolderSync(directory);
+    });
+    // Well above a worker's start on a loaded runner, so close() comes before the limit would: the limit starts with
+    // the request, and close() only once the worker has started and said its pid.
+    const limitMs = 8_000;
+    const pool = new WorkerPool({ size: 1, requestLimitMs: limitMs, worker: SILENT_WORKER });
+    const askedAt = performance.now();
+    let settled = false;
+    void pool.own(join(tmpdir(), "some-pack")).then(() => { settled = true; }, () => { settled = true; });
+    const pid = await vi.waitFor(() => {
+      const written = Number(readFileSync(pidFile, "utf8"));
+      if (!(written > 0)) throw new Error(`no pid in ${pidFile} yet`);
+      return written;
+    }, { timeout: limitMs });
+    onTestFinished(() => { if (alive(pid)) process.kill(pid); });
+
+    expect(settled, "the worker started after the limit ended the request").toBe(false);
+    pool.close();
+    await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 10_000 });
+    // Past the moment the limit would have ended the request.
+    await sleep(Math.max(0, askedAt + limitMs + 500 - performance.now()));
+    expect(settled).toBe(false);
+  }, 40_000);
+
+  it("sends no request waiting and sets no limit once closed, and refuses a request asked after", async () => {
+    // close() comes right after the requests, before the limit, which starts with the first of them.
+    const limitMs = 1_000;
+    const pool = new WorkerPool({ size: 1, requestLimitMs: limitMs, worker: SILENT_WORKER });
+    const askedAt = performance.now();
+    const settled: string[] = [];
+    for (const pack of ["some-pack", "other-pack"]) {
+      void pool.own(join(tmpdir(), pack)).then(() => { settled.push(pack); }, () => { settled.push(pack); });
+    }
+    pool.close();
+    await expect(pool.own(join(tmpdir(), "late-pack"))).rejects.toThrow(/^the conformance worker pool is closed$/u);
+    // Past the moment the limit would have ended the first request.
+    await sleep(Math.max(0, askedAt + limitMs + 500 - performance.now()));
+    expect(settled).toEqual([]);
+  }, 10_000);
+});
+
+/** Whether a process with `pid` runs. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}

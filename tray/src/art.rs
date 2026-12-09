@@ -407,6 +407,15 @@ mod tests {
             (colour.width, colour.height, colour.pixels.len()),
             (32, 32, 32 * 32 * 4)
         );
-        assert!(colour.pixels.chunks(4).all(|p| p[3] == 255));
+        // The square's corners are rounded, 4 px on the 32 px image: clear at each corner, solid along every edge between
+        // the corners and inside.
+        for (x, y) in [(0, 0), (31, 0), (0, 31), (31, 31)] {
+            assert_eq!(pixel(&colour, x, y)[3], 0);
+        }
+        for at in 4..28 {
+            for (x, y) in [(at, 0), (at, 31), (0, at), (31, at), (at, at)] {
+                assert_eq!(pixel(&colour, x, y)[3], 255);
+            }
+        }
     }
 }
