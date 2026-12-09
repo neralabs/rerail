@@ -349,22 +349,22 @@ lenses:
             na_allowed: true
           - id: tests.7
             text: >-
-              Tests prove the behaviour once, at the lowest layer that exercises it, without slow
-              real-clock waits, redundant per-permutation cases, synthetic internal budgets, or
-              tests of test fakes.
+              Tests follow `docs/testing.md`: they prove the behaviour once, at the lowest layer
+              that exercises it, without slow real-clock waits, redundant per-permutation cases,
+              synthetic internal budgets, or tests of test fakes.
             judge_instruction: >-
-              n/a when the diff touches no test file. Fail when a test runs a heavier layer than
-              needed (such as booting a full service, spawning processes, or making network calls
-              for logic that can be unit-tested directly, or duplicating unit branches across many
-              integration cases); waits on real clocks or repeated timer ticks where deterministic
-              fake timers or callbacks would work; repeats separate per-permutation cases that
-              belong in one table-driven test; asserts synthetic structural budgets, internal call
-              counts, or reimplemented library internals instead of the contract; tests its own
-              test fake rather than product code; or adds disproportionate scaffolding solely to
-              answer a minor nit. Pass for focused unit tests, fast performance regression guards,
-              and a small number of end-to-end or smoke tests where real process or UI wiring
-              actually needs verification. The remedy is to simplify or collapse in place, never to
-              defer tests to a later pull request.
+              n/a when the diff touches no test file. Read `docs/testing.md` and fail when a test
+              runs a heavier layer than needed (booting a full service, spawning processes, or
+              making network calls for logic that can be unit-tested directly, or duplicating unit
+              branches across many integration cases); waits on real clocks or repeated timer ticks
+              where deterministic fake timers or callbacks would work; repeats separate
+              per-permutation cases that belong in one table-driven test; asserts synthetic
+              structural budgets, internal call counts, or reimplemented library internals instead
+              of the contract; tests its own test fake rather than product code; or adds
+              disproportionate scaffolding solely to answer a minor nit. Pass for focused unit
+              tests, fast performance regression guards, and a small number of end-to-end or smoke
+              tests where real process or UI wiring actually needs verification. The remedy is to
+              simplify or collapse in place, never to defer tests to a later pull request.
             tier: judged
             na_allowed: true
       - id: runs

@@ -79,7 +79,7 @@ sources:
   proof:
     - CONTRIBUTING.md, "Before you open a pull request", "Developing on Windows"
     - REVIEW.md, "What blocks a merge here" (engine behaviour without a Rust test)
-    - REVIEW.md, "Scope, helper reuse, and test restraint" (minimal tests at the right layer, no real-timer polling or synthetic budgets, tests.7)
+    - REVIEW.md, "Scope, helper reuse, and test restraint", and docs/testing.md (minimal tests at the right layer, deterministic fakes, no synthetic budgets, tests.7)
     - docs/windows.md, "Where Windows is tested"
     - "AGENTS.md, 'Other Macs: remote tests and the build farm' (a benchmark notes the machine's load)"
     - .github/workflows/ci.yml, job `select-tests` (the unit jobs run only the test files a change can affect)

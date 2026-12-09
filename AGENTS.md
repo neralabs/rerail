@@ -170,3 +170,11 @@ Read [docs/merging.md](docs/merging.md) before resolving any merge. In short:
 - The merge commit says which invariant each contested resolution keeps. "Kept theirs" is not a
   reason.
 - Then run the targeted tests that both sides added or changed.
+
+## Writing tests
+
+Read [docs/testing.md](docs/testing.md) before adding or modifying tests. In short: prove the
+behaviour once at the lowest layer that exercises it (`test/` or `native/` before `integration/` or
+`e2e/`), use deterministic fake timers and callbacks instead of polling real timer ticks, collapse
+permutations into table-driven `it.each` cases, reuse existing `test/support/` helpers, and test
+the contract rather than synthetic internal budgets or custom test fakes.

@@ -38,7 +38,7 @@ Apply these checks during review without asking authors to split work into follo
 
 - **Keep scope tight to the issue.** Flag unrequested user-visible or lifecycle behaviour, speculative hardening, unasked CI workflows, or unrelated test fakes and harnesses outside the issue's ask. Omit unasked extras or get maintainer agreement on the issue before building them. A tiny fix to an adjacent instance of the exact same bug does not need to be split into a second pull request.
 - **Smallest fix and helper reuse (do not over-engineer error handling).** Flag bespoke state, bookkeeping, or hand-rolled helpers where an existing repository helper or a simple direct implementation is enough. Do not escalate simple error handling into speculative complexity (for example, turning a single log line or shared log-once helper into custom per-cause tracking and recovery machinery) unless a requirement or decision record asks for it. Leave stateful machinery alone when the behaviour genuinely requires it (such as backoff, retry limits, or reconnection).
-- **Minimal tests at the right layer.** Flag tests that:
+- **Minimal tests at the right layer.** When a PR adds or changes tests, read [docs/testing.md](docs/testing.md) from `base/` and evaluate the tests against it. Flag tests that:
   - boot full services, spawn subprocesses, or make live network calls for logic that can be unit-tested directly, or duplicate unit-test branches across many integration cases;
   - poll real clocks or repeated timer ticks instead of using deterministic fake timers and callbacks/spies;
   - repeat separate per-permutation cases instead of using a single table-driven test;
