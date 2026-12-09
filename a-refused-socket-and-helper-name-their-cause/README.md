@@ -1,6 +1,6 @@
 # Refusals: state the socket limit or duplicate clause ID
 
-For [pull request #1538](https://github.com/neralabs/rerail/pull/1538), head c44dbd71dd. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1538](https://github.com/neralabs/rerail/pull/1538), head 761f68526be4. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1538](https://github.com/neralabs/rerail/pull/1538), head c44
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 201 lines in 12 files: 115 ship, 86 are tests and text | Person approves. REVIEW.md requires approval for setup and storage changes. | Review. The change is not published. | 3 |
+| 244 lines in 12 files: 113 ship, 131 are tests and text | Person approves. REVIEW.md requires approval for setup and storage changes. | Review. The change is not published. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -32,7 +32,7 @@ Socket startup blamed permissions when both paths were too long. A duplicate cla
 
 ## 3. Where to look
 
-<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Pack schema reasons and rollback advice, medium risk, 89 lines; B, Socket length and status, low risk, 26 lines. Read first: rule-pack-store.ts, engine-service.ts, rule-packs.ts. To skim: 85 lines of tests and 1 line of one core release note.">
+<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Pack schema reasons and rollback advice, medium risk, 87 lines; B, Socket length and status, low risk, 26 lines. Read first: rule-pack-store.ts, engine-service.ts, rule-packs.ts. To skim: 130 lines of tests and 1 line of one core release note.">
 
 1. **Read first**, 1 min: Rollback in rule-pack-store.ts. Does the same install still roll back?
 2. **Read first**, 1 min: Socket paths in engine-service.ts. Do mixed refusals still have the same heading?
@@ -66,7 +66,7 @@ The tests check the heading, quoted reason and refusal outcome.
 
 - **Problem:** The installer adds a second period to the duplicate clause reason.
 - **Who meets it:** People installing a pack with a repeated clause ID.
-- **What it does:** Quote duplicate IDs with their original spaces and punctuation. Keep invalid manifest names relative to the pack.
+- **What it does:** Quote the original ID, name pack.json without its full path, and drop the period before joining a schema reason to the next refusal.
 - **Risk:** Medium: an install refusal changes wording. An invalid pack still rolls back.
 - **Check:** The tests check the refusal text and that the rejected pack is not installed.
 - **Picture:** The terminal output for the ID pass-statement had two periods before Nothing was changed. The new refusal quotes the ID and ends with one period.
@@ -101,21 +101,21 @@ The tests check the heading, quoted reason and refusal outcome.
 
 <details><summary><b>7. How it fits</b></summary>
 
-The change includes main at 70dec7a66d. No other pull request is required. Git merges it with #1327, which also changes engine-service.ts. #1511 has Git merge conflicts in rule-catalog.ts and rule-pack-store.ts. Keep both sets of install checks when the second lands.
+The branch includes main at e03b425423 and merges cleanly with main at 108e111c00. Git also merges it with #1327, which edits engine-service.ts. #1511 has Git merge conflicts in rule-catalog.ts and rule-pack-store.ts. Keep both sets of install checks when the second lands.
 
-The branch includes main at 70dec7a66d. Git also merges it with #1327 and reports a conflict with #1511 in rule-catalog.ts and rule-pack-store.ts.
+The branch merges cleanly with main and #1327. Git reports a conflict with #1511 in rule-catalog.ts and rule-pack-store.ts.
 
 </details>
 
 <details><summary><b>8. What is not covered</b>: 3 not verified, 2 limits that stay</summary>
 
 1. **macOS** The selector takes the Darwin platform in the test. No socket bound on macOS.
-2. **Hosted runs** The full build, whole suite and hosted Linux repeats are separate from these checks.
+2. **Hosted runs** The full build and whole suite are separate from these checks.
 3. **Narrowed scope** #1525 holds the installer's rule for untagged errors, conversation-rule validation, npm errors, the unquoted option-name dot, and mismatched rule IDs that end with a dot.
 
 **Limits that stay**
 
-- This change fixes the reported socket and duplicate-clause refusals.
+- This change covers socket refusals, startup advice in status, and schema refusals during pack install.
 - Path selection, pack validation, rollback and exit codes stay the same.
 
 </details>
@@ -126,14 +126,14 @@ We ask no ruling.
 
 <details><summary><b>10. Evidence</b></summary>
 
-The manifest assertion failed on the full installed path on both systems before the fix. It passes with the relative filename and rollback on disk.
+Three review cases failed on the prior source on both systems: JSON lost the duplicate ID, the schema error was named Error, and two refusals joined with a period before the semicolon.
 
 | Where | What ran | Result |
 |---|---|---|
-| Linux x64 | Focused proof at 9ae660b9aa12 | Nine selected cases passed; all three changed files passed. |
-| Windows 11 | Focused proof and 30 rounds at 9ae660b9aa12 | Nine selected cases passed. The nine-file CI selection passed 30 of 30 rounds. |
+| Debian 13 x64 | Nine CI files at 761f68526be4 | 212 cases passed and 13 skipped in the first run. All 30 repeats and the CI lint steps passed, including 210 release journey support cases. |
+| Windows 11 build 26300 | Nine CI files at 761f68526be4 | 318 cases passed and 16 skipped in the first run. All 30 repeat runs passed. |
 | Git | Trial merges against the December 9 snapshot | Pinned main and #1327 merge cleanly; #1511 conflicts in two files. |
 
-**Sources.** Issues #1288, #1290 and #1525, Vitest and the diff against main 70dec7a66d.
+**Sources.** Issues #1288, #1290 and #1525, Vitest and the diff against main 108e111c00.
 
 </details>
