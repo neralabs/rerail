@@ -368,7 +368,17 @@ describe("journeys.yml", () => {
 
   it("runs the scripted tier on Linux, macOS and Windows, the agent tier on Linux, and Claude Code's real session on macOS and Windows", () => {
     expect(jobs.scripted.strategy["fail-fast"]).toBe(false);
-    expect(jobs.scripted.strategy.matrix.include.map((job) => job.runner)).toEqual(["ubuntu-24.04", "macos-15", "windows-2025"]);
+    // Each OS runs the flows and the packs' journeys in jobs of their own: together they outran Windows' 90 minutes, and
+    // their kept sandboxes filled macOS's disk (#1534).
+    const legs = jobs.scripted.strategy.matrix.include;
+    expect(legs.map((leg) => [leg.runner, leg.part, leg.job])).toEqual([
+      ["ubuntu-24.04", "flows", "scripted-linux"], ["macos-15", "flows", "scripted-macos"], ["windows-2025", "flows", "scripted-windows"],
+      ["ubuntu-24.04", "packs", "packs-linux"], ["macos-15", "packs", "packs-macos"], ["windows-2025", "packs", "packs-windows"],
+    ]);
+    const scriptedRun = jobs.scripted.steps[runs(jobs.scripted.steps, "npm run journeys")];
+    expect(scriptedRun.env.PART).toBe("${{ matrix.part }}");
+    expect(scriptedRun.run).toContain('if [ "$PART" = packs ]; then files=("$packs"); else files=(--exclude \'journeys/agent/**\' --exclude "$packs"); fi');
+    for (const job of testJobs) expect(jobs[job].steps[runs(jobs[job].steps, "npm run journeys")].env.RERAIL_JOURNEY_KEEP, job).toBe("artifacts");
     expect(jobs.agent["runs-on"]).toBe("ubuntu-24.04");
     const agentRun = jobs.agent.steps[runs(jobs.agent.steps, "npm run journeys")].run;
     expect(agentRun).toContain("--agent journeys/agent ");
@@ -433,7 +443,7 @@ describe("journeys.yml", () => {
     // Its own install or download failing must not fail the run, whose success a pass needs; record needs none of it.
     expect(summary["continue-on-error"]).toBe(true);
     expect(jobs.record.needs).not.toContain("summary");
-    expect(summary.steps.at(-1).run).toContain("jobs=scripted-linux,scripted-macos,scripted-windows\n");
+    expect(summary.steps.at(-1).run).toContain("jobs=scripted-linux,scripted-macos,scripted-windows,packs-linux,packs-macos,packs-windows\n");
     expect(summary.steps.at(-1).run).toContain('if [ "$AGENT" != skipped ]; then jobs="$jobs,agent-linux"; fi');
     expect(summary.steps.at(-1).run).toContain('if [ "$AGENT_WINDOWS" != skipped ]; then jobs="$jobs,agent-windows"; fi');
     expect(summary.steps.at(-1).run).toContain('if [ "$AGENT_MACOS" != skipped ]; then jobs="$jobs,agent-macos"; fi');

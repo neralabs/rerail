@@ -349,7 +349,8 @@ promotion is refused unless the release journeys passed on what it would promote
   - the skills and `/rerail-*` slash commands run by Claude Code, and a real session in Claude Code, Codex, Cursor, OMP
     and Pi steered by the candidate.
 
-  The scripted journeys run on Linux x64, macOS arm64 and Windows x64; the coding agents run on Linux, with Claude
+  The scripted journeys run on Linux x64, macOS arm64 and Windows x64, each OS in two jobs: the flows
+  (`scripted-<os>`) and every pack's rules (`packs-<os>`); the coding agents run on Linux, with Claude
   Code's real session on macOS and Windows too. A run that passes on every job records the set it tested as the artifact
   `journeys-pass-<hash>`, kept 90 days. Once approved, each promote job resolves the set npm holds then and refuses
   unless a pass names exactly it (`scripts/release/candidates/journeys-record.mjs check`): a packs release after core's

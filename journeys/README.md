@@ -75,7 +75,11 @@ npm run journeys -- [--core <published version | next> | --build <folder>] [--ag
 
 A failed journey keeps its sandbox, and says where: set-up's steps and the dashboard's trace are in its `artifacts`
 folder, and the daemon's, the hooks' and npm's logs in `artifacts/logs`, with the dashboard's access token blanked.
-Only `artifacts/` leaves CI's runner, so nothing else of the sandbox (its database, its device secrets) is uploaded.
+`artifacts/logs/rerail-home/events.tsv` is each session's events in order, with how long after the session's start each
+came (the timeline that shows, say, a write made before the session's code rules opened, #623). A kept sandbox drops
+its npm cache; with `RERAIL_JOURNEY_KEEP=artifacts`, as CI sets it, it keeps `artifacts/` alone, so a run's failed
+journeys cannot fill the runner's disk. Only `artifacts/` leaves CI's runner, so nothing else of the sandbox (its
+database, its device secrets) is uploaded.
 
 The agent tier (`agent/`) runs real coding agents, so it is skipped unless `RERAIL_JOURNEY_AGENT=1`, and then needs
 the provider variables CI's `provider-smoke` and `real-sessions` jobs set; a journey missing one fails, naming it. No
