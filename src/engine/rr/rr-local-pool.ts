@@ -1,0 +1,293 @@
+/**
+ * The fast lane for file-local `.rerail` rules: a small fixed pool of 1-thread resident `RrSession` child processes
+ * (`localWorkerCount`, `localWorkerBudgets`) that evaluate only the edited file(s) (`inputFiles`) outside
+ * `PROCESS_SLOTS`.
+ *
+ * Unlike the cross-file repository session (`rr-repository-session.ts`), a file-local worker reads no whole checkout,
+ * needs no cold first run, and never waits behind another checkout's or repository's whole-checkout warmup. Each
+ * worker keeps compiled programs hot in `RrSession` and holds only the recently checked files in memory; it counts in
+ * `PoolMemory` so total `.rerail` memory stays bounded, and is evicted only after idle cross-file sessions. A worker
+ * that fails or is killed is dropped and replaced lazily on the next check without locking out later checks.
+ */
+import { localWorkerBudgets, localWorkerCount } from "./rr-budgets.js";
+import type { ResidentRrSession, StartResidentSession } from "./rr-checkout-session.js";
+import { mib, told } from "./rr-repository-session.js";
+import type { RrRunOutcome } from "./rr-runner.js";
+import { LEFT_RUN, type LeftRunEnd, type PoolMember, type PoolMemory, type PoolPressure, PROCESS_SLOTS, type RrWaited } from "./rr-run-slots.js";
+import { RrSession } from "./rr-session.js";
+
+/** One file-local check request: the checkout root, the file-local policies taking `inputFiles`, and their options. */
+export interface RrLocalRequest {
+  readonly root: string;
+  readonly policies: readonly string[];
+  readonly options: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  readonly inputFiles: readonly string[];
+  readonly signal?: AbortSignal | undefined;
+}
+
+/** How a file-local check ended in the pool: the runner's outcome, `left` if aborted, or `waited` past its wait. */
+export type RrLocalOutcome = RrRunOutcome | LeftRunEnd | RrWaited;
+
+/** Starts a 1-thread resident worker for file-local checks. */
+const startLocalWorker: StartResidentSession = reported => new RrSession(localWorkerBudgets(), reported);
+
+/** One resident 1-thread worker in the pool, counted in `PoolMemory`. */
+class LocalWorker implements PoolMember {
+  readonly session: ResidentRrSession;
+  readonly #memory: PoolMemory;
+  readonly #onEvict: (worker: LocalWorker) => void;
+  readonly #hasQueued: () => boolean;
+  busy = false;
+  /** The last policy key this worker ran, so matching checks prefer it for warm program caches. */
+  lastPolicies = "";
+
+  constructor(
+    start: StartResidentSession,
+    memory: PoolMemory,
+    hasQueued: () => boolean,
+    onEvict: (worker: LocalWorker) => void,
+  ) {
+    this.#memory = memory;
+    this.#hasQueued = hasQueued;
+    this.#onEvict = onEvict;
+    this.session = start(bytes => {
+      if (this.live) this.#memory.measured(this, bytes);
+    });
+  }
+
+  get live(): boolean {
+    return this.session.lost === undefined;
+  }
+
+  get wanted(): boolean {
+    return this.#hasQueued();
+  }
+
+  evict(pressure: PoolPressure): void {
+    this.#onEvict(this);
+    told(`file-local worker ended for memory: the .rerail children held ${mib(pressure.heldBytes)} MiB together (${pressure.children} children), past their budget of ${mib(pressure.budgetBytes)} MiB`);
+    void this.session.close();
+  }
+
+  sweep(): void {
+    // Checkout-level cleanup is handled via `RrLocalPool.forget(root)`.
+  }
+}
+
+/** A file-local check waiting for a free worker. */
+interface QueuedLocal {
+  readonly request: RrLocalRequest;
+  readonly policyKey: string;
+  readonly resolve: (outcome: RrLocalOutcome) => void;
+  readonly cleanup: () => void;
+}
+
+/** The pool of 1-thread resident workers for file-local `.rerail` checks. */
+export class RrLocalPool {
+  readonly #start: StartResidentSession;
+  readonly #memory: PoolMemory;
+  readonly #limit: () => number;
+  readonly #deadlineMs: () => number;
+  readonly #workers: LocalWorker[] = [];
+  readonly #queue: QueuedLocal[] = [];
+  #holders = 0;
+
+  constructor(
+    start: StartResidentSession = startLocalWorker,
+    memory: PoolMemory = PROCESS_SLOTS.memory,
+    limit: () => number = localWorkerCount,
+    deadlineMs: () => number = () => localWorkerBudgets().deadlineMs,
+  ) {
+    this.#start = start;
+    this.#memory = memory;
+    this.#limit = limit;
+    this.#deadlineMs = deadlineMs;
+  }
+
+  /** Whether a check asked now can start without waiting behind queued file-local checks. */
+  get hasCapacity(): boolean {
+    return this.#queue.length === 0;
+  }
+
+  /** How many file-local checks are currently queued waiting for a worker. */
+  get queued(): number {
+    return this.#queue.length;
+  }
+
+  /** How many live workers the pool currently holds. */
+  get workerCount(): number {
+    return this.#workers.length;
+  }
+
+  /** One more checkout session uses this pool. */
+  hold(): void {
+    this.#holders += 1;
+  }
+
+  /** A checkout session ended; with the last holder, all workers are closed and queued checks settle `left`. */
+  async release(): Promise<void> {
+    this.#holders = Math.max(0, this.#holders - 1);
+    if (this.#holders > 0) return;
+    await this.closeAll();
+  }
+
+  /** Removes a checkout's temporary output folder from every live worker. */
+  forget(root: string): void {
+    for (const worker of this.#workers) {
+      if (worker.live) worker.session.forget(root);
+    }
+  }
+
+  /** Closes all workers and settles any queued requests as `left`. */
+  async closeAll(): Promise<void> {
+    while (this.#queue.length > 0) {
+      const queued = this.#queue.shift()!;
+      queued.cleanup();
+      queued.resolve(LEFT_RUN);
+    }
+    const closing = this.#workers.splice(0, this.#workers.length);
+    for (const worker of closing) this.#memory.left(worker);
+    await Promise.all(closing.map(worker => worker.session.close()));
+  }
+
+  /**
+   * Runs `request` on an idle local worker (starting one lazily up to `limit`), or queues it until one frees up,
+   * bounded by its deadline. Never waits on `PROCESS_SLOTS`.
+   */
+  run(request: RrLocalRequest): Promise<RrLocalOutcome> {
+    if (request.signal?.aborted === true) return Promise.resolve(LEFT_RUN);
+    const policyKey = JSON.stringify([request.policies, request.options]);
+    const acquired = this.#acquireWorker(policyKey);
+    if ("failed" in acquired) return Promise.resolve({ status: "failed", message: acquired.failed });
+    if (acquired.worker !== undefined) return this.#execute(acquired.worker, request, policyKey);
+
+    let waitMs: number;
+    try {
+      waitMs = this.#deadlineMs();
+    } catch (error) {
+      return Promise.resolve({ status: "failed", message: error instanceof Error ? error.message : String(error) });
+    }
+    const askedAt = performance.now();
+    const { promise, resolve } = Promise.withResolvers<RrLocalOutcome>();
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+
+    const finish = (outcome: RrLocalOutcome): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const index = this.#queue.indexOf(entry);
+      if (index !== -1) this.#queue.splice(index, 1);
+      resolve(outcome);
+    };
+    const onAbort = (): void => finish(LEFT_RUN);
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      request.signal?.removeEventListener("abort", onAbort);
+    };
+    const entry: QueuedLocal = { request, policyKey, resolve: outcome => { settled = true; resolve(outcome); }, cleanup };
+    request.signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => {
+      const waitedMs = Math.round(performance.now() - askedAt);
+      const behind = this.#workers.filter(w => w.busy).length + Math.max(0, this.#queue.indexOf(entry));
+      finish({ status: "waited", waitedMs, waitMs, behind });
+    }, waitMs);
+    timer.unref();
+    this.#queue.push(entry);
+    return promise;
+  }
+
+  /** Returns an idle worker (preferring one warm for `policyKey`), spawns one if under limit, or reports a start error when no busy worker exists. */
+  #acquireWorker(policyKey: string): { worker: LocalWorker | undefined } | { failed: string } {
+    this.#pruneDead();
+    const matching = this.#workers.find(worker => !worker.busy && worker.live && worker.lastPolicies === policyKey);
+    if (matching !== undefined) return { worker: matching };
+    const idle = this.#workers.find(worker => !worker.busy && worker.live);
+    if (idle !== undefined) return { worker: idle };
+    let limit: number;
+    try {
+      limit = this.#limit();
+    } catch (error) {
+      return { failed: error instanceof Error ? error.message : String(error) };
+    }
+    if (this.#workers.length >= limit) return { worker: undefined };
+    try {
+      const worker = new LocalWorker(this.#start, this.#memory, () => this.#queue.length > 0, evicted => this.#removeWorker(evicted));
+      this.#workers.push(worker);
+      return { worker };
+    } catch (error) {
+      if (this.#workers.some(worker => worker.busy)) return { worker: undefined };
+      return { failed: `the file-local .rerail worker could not start: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
+
+  /** Runs `request` on `worker`, retiring the worker if its child fails/dies, then dispatches the next queued check. */
+  async #execute(worker: LocalWorker, request: RrLocalRequest, policyKey: string): Promise<RrLocalOutcome> {
+    if (request.signal?.aborted === true) return LEFT_RUN;
+    let deadlineMs: number;
+    try {
+      deadlineMs = this.#deadlineMs();
+    } catch (error) {
+      return { status: "failed", message: error instanceof Error ? error.message : String(error) };
+    }
+    worker.busy = true;
+    worker.lastPolicies = policyKey;
+    this.#memory.used(worker);
+    try {
+      const outcome = await worker.session.run(
+        request.root,
+        { policies: [...request.policies], options: { ...request.options }, inputFiles: [...request.inputFiles] },
+        deadlineMs,
+      );
+      if (outcome.status !== "completed" || !worker.live) {
+        this.#removeWorker(worker);
+        void worker.session.close();
+      }
+      return outcome;
+    } catch (error) {
+      this.#removeWorker(worker);
+      void worker.session.close();
+      return { status: "failed", message: error instanceof Error ? error.message : String(error) };
+    } finally {
+      worker.busy = false;
+      this.#drain();
+    }
+  }
+
+  /** Starts queued checks while idle/available workers exist. */
+  #drain(): void {
+    while (this.#queue.length > 0) {
+      const next = this.#queue[0]!;
+      const acquired = this.#acquireWorker(next.policyKey);
+      if ("failed" in acquired) {
+        this.#queue.shift();
+        next.cleanup();
+        next.resolve({ status: "failed", message: acquired.failed });
+        continue;
+      }
+      if (acquired.worker === undefined) return;
+      this.#queue.shift();
+      next.cleanup();
+      void this.#execute(acquired.worker, next.request, next.policyKey).then(next.resolve);
+    }
+  }
+
+  #removeWorker(worker: LocalWorker): void {
+    const index = this.#workers.indexOf(worker);
+    if (index !== -1) this.#workers.splice(index, 1);
+    this.#memory.left(worker);
+  }
+
+  #pruneDead(): void {
+    for (let i = this.#workers.length - 1; i >= 0; i -= 1) {
+      const worker = this.#workers[i]!;
+      if (!worker.busy && !worker.live) {
+        this.#workers.splice(i, 1);
+        this.#memory.left(worker);
+      }
+    }
+  }
+}
+
+/** The daemon/process-wide fast-lane pool for file-local `.rerail` checks. */
+export const LOCAL_POOL = new RrLocalPool();

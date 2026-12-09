@@ -12,6 +12,8 @@ import { RrAuditRun, type RrAuditResults } from "./rr-audit-run.js";
 import { type CheckoutRrSession, holdCheckoutRrSession } from "./rr-checkout-session.js";
 import { RerailEditChecks } from "./rr-edit-checks.js";
 import { editRunTiming, type Gathered, RerailEditRuns } from "./rr-edit-runs.js";
+import { RerailLocalChecks } from "./rr-local-checks.js";
+import { LOCAL_POOL, type RrLocalPool } from "./rr-local-pool.js";
 import { type RrRunTiming, RrRunQueue, rrRunQueue } from "./rr-run-queue.js";
 import { RrRunSlots } from "./rr-run-slots.js";
 
@@ -70,6 +72,8 @@ const OPEN_WAIT_MS = 5_000;
 export class CheckoutRerailRuns {
   readonly #host: CheckoutRerailHost;
   readonly #session: CheckoutRrSession;
+  readonly #localPool: RrLocalPool;
+  readonly #local: RerailLocalChecks;
   readonly #checks: RerailEditChecks;
   readonly #edits: RerailEditRuns;
   readonly #audits = new Map<string, RrAuditRun>();
@@ -80,13 +84,18 @@ export class CheckoutRerailRuns {
   /** The checks of this session's edits that may steer and that no boundary waited for, until each ends. */
   readonly #unwaited = new Set<Promise<void>>();
 
-  constructor(host: CheckoutRerailHost) {
+  constructor(host: CheckoutRerailHost, localPool: RrLocalPool = LOCAL_POOL) {
     this.#host = host;
-    const rules = (): readonly RerailRuleEntry[] => host.catalog.snapshot().rerailRules;
+    const allRules = (): readonly RerailRuleEntry[] => host.catalog.snapshot().rerailRules;
+    const localRules = (): readonly RerailRuleEntry[] => allRules().filter(rule => rule.fileLocal === true);
+    const crossRules = (): readonly RerailRuleEntry[] => allRules().filter(rule => rule.fileLocal !== true);
     const catalogRevision = (): string => host.catalog.status.version;
-    this.#edits = new RerailEditRuns({ ...host, rules, catalogRevision, queue: editQueue(host.workspaceRoot) });
+    this.#localPool = localPool;
+    this.#localPool.hold();
+    this.#local = new RerailLocalChecks({ ...host, rules: localRules, catalogRevision, pool: this.#localPool });
+    this.#edits = new RerailEditRuns({ ...host, rules: crossRules, catalogRevision, queue: editQueue(host.workspaceRoot) });
     this.#session = holdCheckoutRrSession(host.workspaceRoot);
-    this.#checks = new RerailEditChecks({ ...host, rules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files) });
+    this.#checks = new RerailEditChecks({ ...host, rules: crossRules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files) });
   }
 
   /**
@@ -100,7 +109,7 @@ export class CheckoutRerailRuns {
 
   /** Whether one of the checkout's `.rerail` rules takes a write of `path` (relative to the checkout). */
   takes(path: string): boolean {
-    return this.#edits.takes(path);
+    return this.#local.takes(path) || this.#edits.takes(path);
   }
 
   /**
@@ -124,28 +133,38 @@ export class CheckoutRerailRuns {
   }
 
   /**
-   * Checks the edits of a revision some rule takes in the checkout's session; the check, to wait for, where the session
-   * ends one within the host's wait (`CheckoutRrSession.quickWithin`). Undefined where none is taken; where the session
-   * is not that quick, the check goes on unwaited, and a turn's end waits for it where it may steer and the session is
-   * ready (`settleUnwaited`: before its first run ends, the check waits behind a cold run of the whole checkout, which
-   * no turn's end waits out). Where the session takes no check (`CheckoutRrSession.takesChecks`: it was lost for a
-   * reason no start lifts, and not for its rules' budget), a session's edits wait for the next run after edits, and a
-   * change no session made (`owner` `repository`) runs none.
+   * Checks the edits of a revision some rule takes: file-local `.rerail` rules run immediately on `inputFiles` in the
+   * fast-lane pool (`RerailLocalChecks`), and cross-file `.rerail` rules run in the checkout's shared repository
+   * session (`RerailEditChecks`, falling back to `RerailEditRuns` if the session is lost). Returns a promise to wait
+   * for in the hook when either lane is expected to finish within the host's wait.
    */
   gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Promise<void> | undefined {
-    const taken = edits.filter(edit => this.#edits.takes(edit.path));
-    if (taken.length === 0) return undefined;
-    if (!this.#session.takesChecks) {
-      if (owner === "session") this.#edits.gather(taken, revision, scope, mode);
-      return undefined;
-    }
+    const waited: Promise<void>[] = [];
     const waitMs = this.#host.editCheckWaitMs;
-    const waited = waitMs !== undefined && this.#session.quickWithin(waitMs);
-    const settled = this.#session.ready && owner === "session" && mode !== "log";
-    const check = this.#checks.check(taken, revision, scope, mode, owner);
-    if (waited) return check;
-    this.#leaveUnwaited(check, settled);
-    return undefined;
+
+    const localTaken = edits.filter(edit => this.#local.takes(edit.path));
+    if (localTaken.length > 0) {
+      const localCheck = this.#local.check(localTaken, revision, scope, mode, owner);
+      if (waitMs !== undefined && this.#localPool.hasCapacity && this.#local.quickWithin(waitMs)) waited.push(localCheck);
+      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log");
+    }
+
+    const crossTaken = edits.filter(edit => this.#edits.takes(edit.path));
+    if (crossTaken.length > 0) {
+      if (!this.#session.takesChecks) {
+        if (owner === "session") this.#edits.gather(crossTaken, revision, scope, mode);
+      } else {
+        const waitCross = waitMs !== undefined && this.#session.quickWithin(waitMs);
+        const settled = this.#session.ready && owner === "session" && mode !== "log";
+        const crossCheck = this.#checks.check(crossTaken, revision, scope, mode, owner);
+        if (waitCross) waited.push(crossCheck);
+        else this.#leaveUnwaited(crossCheck, settled);
+      }
+    }
+
+    if (waited.length === 0) return undefined;
+    if (waited.length === 1) return waited[0];
+    return Promise.all(waited).then(() => undefined);
   }
 
   /** `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does. */
@@ -271,10 +290,12 @@ export class CheckoutRerailRuns {
    * that child has exited.
    */
   async close(): Promise<void> {
+    this.#local.close();
     this.#checks.close();
     this.#edits.close();
     for (const run of this.#audits.values()) run.abort();
     this.#audits.clear();
-    await this.#session.release();
+    this.#localPool.forget(this.#host.workspaceRoot);
+    await Promise.all([this.#session.release(), this.#localPool.release()]);
   }
 }

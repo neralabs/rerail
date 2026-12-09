@@ -1316,3 +1316,43 @@ Wrapped(n, cat(\"The comment `\", cat(c, \"{close}\"))) :- kind(n, \"comment\"),
     assert_eq!(messages, expected, "{result:#}");
     assert!(messages.iter().all(|message| !message.contains('\n')), "{messages:?}");
 }
+
+#[test]
+fn describe_reports_whether_a_policy_is_file_local() {
+    let local = ".policy \"rr-host-local\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n#include \"python/ast.rerail\"\n.violation Call(at: node) \"call\"\nCall(c) :- kind(c, \"call\").\n";
+    let cross = ".policy \"rr-host-cross\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n#include \"python/ast.rerail\"\n.violation Dup(at: node) \"duplicate\"\nDup(a) :- kind(a, \"identifier\"), text(a, x), docof(a, d1), kind(b, \"identifier\"), text(b, x), docof(b, d2), d1 != d2.\n";
+    let phased = ".policy \"rr-host-phased\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n#include \"python/ast.rerail\"\n.decl py_names__defined(m: symbol, n: symbol)\n.input py_names__defined\n.violation Def(at: node) \"defined\"\nDef(a) :- kind(a, \"identifier\"), text(a, x), py_names__defined(_, x).\n";
+    let tool = ".policy \"rr-host-tool\" revision 1\n.mode steer\n.scope tool_calls\n.violation Push(at: symbol) code \"no-push\" \"push\"\nPush(c) :- tool_input(c, \"command\", s), match(\"git push\", s).\n";
+    let rules = folder(
+        "rr-host-file-local",
+        &[("local.rerail", local), ("cross.rerail", cross), ("phased.rerail", phased), ("tool.rerail", tool)],
+    );
+    let rows = describe::describe(&[rules.join("local.rerail"), rules.join("cross.rerail"), rules.join("phased.rerail"), rules.join("tool.rerail")]);
+    let _ = std::fs::remove_dir_all(&rules);
+    let flags: Vec<(bool, Option<bool>)> = rows.iter().map(|row| (row["ok"] == true, row["fileLocal"].as_bool())).collect();
+    assert_eq!(flags, vec![(true, Some(true)), (true, Some(false)), (true, Some(false)), (true, Some(false))], "{rows:#?}");
+}
+
+#[test]
+fn run_kept_with_input_files_lists_only_non_secret_input_files_and_matches_full_findings() {
+    let root = folder("rr-host-kept-input-files", &[("a.py", "shout(1)\n"), ("b.py", "shout(2)\n"), (".env", "SECRET=1\n")]);
+    let rules = folder("rr-host-kept-input-files-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT)]);
+    let policy = rules.join("shout.rerail");
+    let full = run_over(&root, std::slice::from_ref(&policy));
+    let out = root.with_extension("kept-out");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let request = json!({
+        "root": root,
+        "policies": [policy],
+        "out": out,
+        "inputFiles": ["a.py", ".env"],
+        "secretNames": {"files": [".env"], "folders": []},
+    });
+    let kept: Value = serde_json::from_str(&run::run_kept(&request.to_string()).unwrap()).unwrap();
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules), std::fs::remove_dir_all(&out));
+    assert_eq!(kept["paths"], json!(["a.py"]), "{kept:#}");
+    let full_a: Vec<&Value> = full["findings"].as_array().unwrap().iter().filter(|f| f["path"] == "a.py").collect();
+    let kept_a: Vec<&Value> = kept["findings"].as_array().unwrap().iter().collect();
+    assert_eq!(kept_a, full_a, "{kept:#} vs {full:#}");
+}

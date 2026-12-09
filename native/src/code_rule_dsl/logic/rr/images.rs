@@ -230,7 +230,7 @@ impl Descriptions {
 
     /// The key of the description of the file asked for by `path`, whose include graph is `graph`.
     pub fn key(&self, path: &Path, graph: &crate::code_rule_dsl::logic::plan::corpus::phase0::Graph) -> HashKey {
-        let mut bytes = b"rerail describe image 1\0".to_vec();
+        let mut bytes = b"rerail describe image 2\0".to_vec();
         bytes.extend_from_slice(crate::code_rule_dsl::build_ids::engine().as_bytes());
         bytes.push(0);
         bytes.extend_from_slice(&self.switches);
