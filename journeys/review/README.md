@@ -12,7 +12,8 @@ Terms:
   command's start to its exit, a hook's spawn to its answer (for a coding agent's tool call, the hooks before and after
   the call, not the turn's prompt or end), a dashboard link opened until the view is drawn.
 - **Interactions**: commands typed, set-up questions answered, dashboard clicks, the coding agent's tool calls.
-- **Performance budget**: per step, an **optimal** and an **acceptable** threshold for each measure (`steps.ts`).
+- **Performance budget**: per step, an **optimal** and an **acceptable** threshold for each measure
+  (`steps/<journey>.ts`, from the shared values in `budgets.ts`).
 - **Derived score**: the step's place on the emotion arc, from −2 to +2, computed from the budgets and the step's
   checks. It is not a person's feeling; a person may set it instead, and the page says so.
 
@@ -20,13 +21,13 @@ Terms:
 
 | On the page | Where it comes from |
 | --- | --- |
-| Who, goal, the mistake; each step's title, where, what was done, what was expected | Authored in `steps.ts` |
-| Budgets | Authored in `steps.ts`; design and product own the values |
+| Who, goal, the mistake; each step's title, where, what was done, what was expected | Authored in `steps/<journey>.ts` |
+| Budgets | Authored in `steps/<journey>.ts` and `budgets.ts`; design and product own the values |
 | Response time, interactions, where a steer came | Captured by `recorder.ts` during the run |
 | Exact product text | Captured, then redacted |
 | Dashboard screenshots and their pins | Captured with Playwright: a viewport shot, each pin beside the element the step names |
-| Score and feeling | Derived (`compare.ts`); a person's score in `steps.ts` replaces it |
-| The fix | Authored in `steps.ts`; a step that needs one and has none says so |
+| Score and feeling | Derived (`compare.ts`); a person's score in `steps/<journey>.ts` replaces it |
+| The fix | Authored in `steps/<journey>.ts`; a step that needs one and has none says so |
 | What hurts most, what would make it happy | The five lowest-scored steps, then the furthest over budget; their fixes |
 
 The derived score: −2 when the step's checks failed or it runs into an open known bug; −1 when a measure is over
@@ -37,9 +38,9 @@ within optimal. +2 only from a person.
 
 Nothing here fails a job or touches the pass that gates promotion. A screenshot, redaction or write that fails is only
 warned about, never failing the step or hiding why it failed, and the `summary` job's build runs even after an earlier
-step failed and continues on error. In fresh-install, whose set-up is a reviewed step, a set-up that fails is recorded
-on the step it failed in. The other three journeys' set-up is not one of their steps, so when it fails the journey has
-no data, and the run summary says so. Response times move with the runner's load, so they
+step failed and continues on error. Where set-up is a reviewed step (fresh-install), a set-up that fails is recorded on
+the step it failed in. Where it is not, a set-up that fails leaves the journey with no data, and the run summary says
+so. Response times move with the runner's load, so they
 are compared with the budgets on Linux x64 only (`REFERENCE_PLATFORM`); the other platforms' times show beside them.
 Interactions and steers are compared everywhere. The run summary lists each step that needs attention on Linux x64, and
 each reviewed journey with no Linux x64 data, so it never reads clean without it.
@@ -49,22 +50,49 @@ artifact's address and the summary's head line as its `review-url` and `review-h
 issue gets has `[Journey review](…): <head line>.` under its counts. A night whose build failed has no review, and no
 link.
 
+## Which journeys are reviewed
+
+`steps.ts` lists them in the overall flow's order, which is the index page's: fresh-install, teammate-clone, day-two,
+rule-creation, agent-skills, pack-creation, pack-upgrade, noisy-rule, feedback, old-violations, shell-writes,
+two-sessions, worktree, move-rules, upgrade and uninstall. Each records its main path only; a regression case of an
+issue inside it is not a step. agent-skills is the agent tier's: a real Claude Code, so a step's response time is the
+whole task the person waits for, on Linux only, where the agent job blanks the provider keys in its data before the
+upload. Its interactions are what the skill asks for today: a skill that asks one more question shows over budget.
+
+Two session starts are measured with the daemon's start in them, against the hook's budget, since the person waits
+for it: day-two's, the first after the daemon stopped, and upgrade's, which replaces the old release's daemon.
+
+A journey that retries an attempt (agent-skills, whose Claude Code runs can fail for reasons outside Rerail) calls
+`review.forget(ids)` as each attempt starts, so the page shows the last attempt's steps alone, not an earlier
+attempt's later steps beside a retry that failed sooner.
+
+Not reviewed, since no person walks them as a flow: api-routes (the daemon's routes called one by one),
+registry-faults (npm made slow or failing), real-agents (one steer per coding agent, a transport check), the generated
+`commands` and `packs` journeys (one case per command and per pack) and slash-commands (each command file read and run
+in its CLI form).
+
+The index page names the release candidate the records are of: the version tag that published it (`v0.2.6`), or, for a
+nightly build of main (`0.2.6-main.g74e8119`), which is never published, the tag of the release expected to publish
+what main holds (`v0.2.6`), with the build's version beside it.
+
 ## Adding a step, or a journey
 
-1. Add the step to the journey's entry in `steps.ts`, with its budget.
+1. Add the step to the journey's file in `steps/`, with its budget. A new journey gets a file there and a place in
+   `steps.ts`'s list.
 2. In the journey, wrap what the person or agent does in `review.step("<id>", async (step) => …)`, and time it with
    `step.typed`, `step.agentCall`, `step.click`, `step.sessionEvent` or `step.acted`. Keep the checks of what the action
    did inside the step, so a failed check marks the step failed. Calls made only to check stay outside the timing.
 3. A variant the review does not show (another repository kind, another coding agent) runs the same steps through a
    review made with `{ record: false }`.
 
-A journey or step id `steps.ts` does not have fails the journey, so the two never drift apart.
+A journey or step id `steps/` does not have fails the journey, so the two never drift apart.
 
 ## Redaction
 
 Before anything is written, `redact.ts` blanks the dashboard's access token, replaces every link to the local
 dashboard (which carries a one-time code or a checkout path) with `[dashboard link]`, and names the sandbox's paths
-`<sandbox>`, `~` and `<repo>`. Screenshots are viewport shots of a page with no address bar; the sandbox is in the
+`<sandbox>`, `~` and `<repo>`, and the home folder of the computer the journeys run on `<home>`. A journey with two
+machines (a teammate's, a second computer) redacts both sandboxes' tokens and paths. Screenshots are viewport shots of a page with no address bar; the sandbox is in the
 temporary folder, so a path it shows names no person. `step.screenshot` takes a `mask` for an element that shows
 anything else.
 

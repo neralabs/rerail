@@ -27,7 +27,7 @@ const HOSTS: Host[] = ["claude-code", "codex", "cursor"];
 /** What set-up's summary says in place of the packs' count when it added none. */
 const NO_PACKS_ADDED = "no rule packs on yet";
 
-/** The variant the journey review shows (`journeys/review/steps.ts`): a React and TypeScript repository, in Claude Code. */
+/** The variant the journey review shows (`journeys/review/steps/fresh-install.ts`): a React and TypeScript repository, in Claude Code. */
 const REVIEWED_KIND: RepositoryKind = "react-ts";
 const REVIEWED_HOST: Host = "claude-code";
 /** Set-up's run and the questions it asks, as the review's steps. */

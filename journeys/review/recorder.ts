@@ -5,7 +5,7 @@
  *
  * The data goes to `RERAIL_JOURNEY_REVIEW_DIR/<journey>.<platform>.json`, outside the sandbox, since a passing journey
  * removes its sandbox; it is rewritten after every step, so a journey that fails later keeps what it measured. With the
- * variable unset nothing is written, though the journey and step ids are still checked against `steps.ts`, so a step
+ * variable unset nothing is written, though the journey and step ids are still checked against `steps.ts` and `steps/`, so a step
  * renamed in one place and not the other fails every run.
  *
  * Recording never fails a journey or hides why it failed: a screenshot, a redaction or a write that throws is only
@@ -70,6 +70,11 @@ export interface StepContext {
 export interface JourneyReview {
   /** Runs `body` as step `id` of the journey, and records it, failed when `body` throws. Answers what `body` answers. */
   step<T>(id: string, body: (step: StepContext) => Promise<T>): Promise<T>;
+  /**
+   * Drops steps `ids` an earlier attempt recorded, at a retry's start, so a retry that fails sooner leaves none of the
+   * earlier attempt's later steps beside its own.
+   */
+  forget(ids: readonly string[]): void;
 }
 
 export interface ReviewOptions {
@@ -161,8 +166,12 @@ export function journeyReview(journeyId: string, options: ReviewOptions): Journe
   };
 
   return {
+    forget: (ids) => {
+      record.steps = record.steps.filter((each) => !ids.includes(each.id));
+      write();
+    },
     step: async (id, body) => {
-      if (!spec.steps.some((step) => step.id === id)) throw new Error(`journeys/review/steps.ts has no step ${id} in ${journeyId}`);
+      if (!spec.steps.some((step) => step.id === id)) throw new Error(`journeys/review/steps/${journeyId}.ts has no step ${id}`);
       const step: StepRecord = { id, interactions: 0, passed: false };
       const addTime = (ms: number): void => {
         step.responseMs = (step.responseMs ?? 0) + ms;

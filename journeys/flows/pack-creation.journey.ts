@@ -22,6 +22,7 @@ import { daemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
 import { addPack } from "../support/pack-add.js";
 import { setUpRerail } from "../support/install.js";
+import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor } from "../support/scripted-agent.js";
@@ -112,15 +113,19 @@ interface Where {
   argument: string;
 }
 
+/** The variant the journey review shows (`journeys/review/steps/pack-creation.ts`): the pack added from the repository's root. */
+const REVIEWED_WHERE = "the repository's root";
+
 const WHERE: Where[] = [
-  { name: "the repository's root", cwd: (sandbox) => sandbox.repo, argument: `./${PACK_FOLDER}` },
+  { name: REVIEWED_WHERE, cwd: (sandbox) => sandbox.repo, argument: `./${PACK_FOLDER}` },
   { name: "the folder holding the checkout", cwd: (sandbox) => dirname(sandbox.repo), argument: `./repo/${PACK_FOLDER}` },
 ];
 
-describe.each(WHERE)("a pack made in the repository, added from $name", ({ cwd, argument }) => {
+describe.each(WHERE)("a pack made in the repository, added from $name", ({ name, cwd, argument }) => {
   let sandbox: Sandbox | undefined;
   let repositoryKey = "";
   let predates = false;
+  let core = "";
   let failed = false;
 
   const installed = (): Sandbox => {
@@ -131,11 +136,19 @@ describe.each(WHERE)("a pack made in the repository, added from $name", ({ cwd, 
   const repositoryRules = async (): Promise<EffectiveRule[]> =>
     (await daemonClient(installed()).get<{ rules: EffectiveRule[] }>("/api/repository/rules", { repository: repositoryKey, checkout: checkout() })).rules;
   const ownRules = async (): Promise<EffectiveRule[]> => (await repositoryRules()).filter((rule) => rule.source.kind === "pack" && rule.source.id === PACK_ID);
+  /** The journey review's steps: recorded for the reviewed variant, run unrecorded for the other. */
+  const reviews = {
+    recorded: sandboxReview("pack-creation", () => installed(), () => core, { record: name === REVIEWED_WHERE }),
+    unrecorded: sandboxReview("pack-creation", () => installed(), () => core, { record: false }),
+  };
+  /** The review shows the first rule's edit and fix, as a person meets them; the other rule's are the same steps, unrecorded. */
+  const reviewOf = (rule: PackRule) => (rule === RULES[0] ? reviews.recorded : reviews.unrecorded);
 
   beforeAll(async () => {
     // Failed until the pack is added: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
     failed = true;
     const candidate = await journeyCandidate();
+    core = candidate.core;
     sandbox = await createSandbox({ name: "pack-creation" });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
@@ -162,12 +175,16 @@ describe.each(WHERE)("a pack made in the repository, added from $name", ({ cwd, 
     const rerail = installed();
     const api = daemonClient(rerail);
 
-    await addPack(rerail, { args: [argument], packId: PACK_ID, repositoryKey, cwd: cwd(rerail) });
+    // Only `packs add` is timed: the wait for its rules to be listed after it is the journey's check.
+    await reviews.recorded.step("add", async (step) => step.text(await addPack(rerail, { args: [argument], packId: PACK_ID, repositoryKey, cwd: cwd(rerail), run: step.typed })));
 
     // Installed, at its folder's version, and listed by its package name with the folder it came from.
-    const list = await rerail.rerail(["packs", "list"]);
-    expect(list.status, list.stderr).toBe(0);
-    expect(list.stdout).toContain(`${PACKAGE_NAME}@${PACK_VERSION}`);
+    await reviews.recorded.step("list", async (step) => {
+      const list = await step.typed(() => rerail.rerail(["packs", "list"]));
+      step.text(list.stdout);
+      expect(list.status, list.stderr).toBe(0);
+      expect(list.stdout).toContain(`${PACKAGE_NAME}@${PACK_VERSION}`);
+    });
     const { packs, skipped } = await api.get<{ packs: Array<{ id: string; version: string }>; skipped?: unknown[] }>("/api/rule-packs");
     expect(skipped ?? [], "packs left out").toEqual([]);
     expect(packs.find((pack) => pack.id === PACK_ID)).toMatchObject({ version: PACK_VERSION });
@@ -199,14 +216,19 @@ describe.each(WHERE)("a pack made in the repository, added from $name", ({ cwd, 
     try {
       if (!predates) {
         for (const rule of RULES) {
-          const broken = await session.write(rule.path, caughtText(rule));
-          expect(steerFor(rule.path, broken), `${rule.id} steers the session that breaks it:\n${broken.output}`).toBeDefined();
-          expect(broken.output).toContain(`[${rule.id}]`);
+          const review = reviewOf(rule);
+          await review.step("broken", async (step) => {
+            const broken = await step.agentCall(session, () => session.write(rule.path, caughtText(rule)));
+            expect(steerFor(rule.path, broken), `${rule.id} steers the session that breaks it:\n${broken.output}`).toBeDefined();
+            expect(broken.output).toContain(`[${rule.id}]`);
+          });
           await auditSettled(api, sessionId);
           const own = await api.get<{ violations: Array<{ logged: boolean }> }>("/api/violations", { sessionId, ruleId: rule.id, since: "0", limit: "200" });
           expect(own.violations.map((violation) => violation.logged), `${rule.id}: the session's own findings, steered`).toEqual([false]);
-          const fixed = await session.write(rule.path, passesText());
-          expect(fixed.steers, `${rule.id}'s fix is not steered:\n${fixed.output}`).toEqual([]);
+          await review.step("fixed", async (step) => {
+            const fixed = await step.agentCall(session, () => session.write(rule.path, passesText()));
+            expect(fixed.steers, `${rule.id}'s fix is not steered:\n${fixed.output}`).toEqual([]);
+          });
         }
       }
 
@@ -215,9 +237,13 @@ describe.each(WHERE)("a pack made in the repository, added from $name", ({ cwd, 
       try {
         const { page } = dashboard;
         const row = page.locator(`[data-act="viewpack"][data-i="${PACK_ID}"]`).first();
-        await expectPage(row).toContainText(`v${PACK_VERSION}`);
-        await expectPage(row).toContainText("Added");
-        await expectPage(row).toContainText(`${RULES.length} rules`);
+        await reviews.recorded.step("packs-page", async (step) => {
+          await expectPage(row).toContainText(`v${PACK_VERSION}`);
+          await expectPage(row).toContainText("Added");
+          await expectPage(row).toContainText(`${RULES.length} rules`);
+          step.acted(Date.now() - dashboard.openedAt);
+          await step.screenshot(page, [{ locator: row, label: "The pack, added, at its version, with its rules" }]);
+        });
       } finally {
         await dashboard.close();
       }

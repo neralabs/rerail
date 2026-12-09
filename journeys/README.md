@@ -124,10 +124,11 @@ on every pull request.
 
 ## Journey review
 
-Four journeys (fresh-install, rule-creation, noisy-rule, feedback) record each step a person or coding agent takes,
-with its response time and interactions, against a performance budget in `review/steps.ts`. The `summary` job builds a
-page per journey from them, uploaded as the artifact `journeys-review`, and lists each step that needs attention. It is
-informational only. See [review/README.md](review/README.md).
+Every journey a person walks as a flow (16 of them, listed in `review/steps.ts`) records each step a person or coding
+agent takes, with its response time and interactions, against a performance budget in `review/steps/`. The `summary`
+job builds a page per journey from them, and an index that names the release candidate, uploaded as the artifact
+`journeys-review`, and lists each step that needs attention. It is informational only. See
+[review/README.md](review/README.md).
 
 ## Layout
 

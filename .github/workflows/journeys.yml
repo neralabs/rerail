@@ -289,6 +289,9 @@ jobs:
           BUILD: ${{ inputs.build && format('{0}/rerail-package', runner.temp) || '' }}
           RESULTS: ${{ runner.temp }}/journeys
           TMPDIR: ${{ runner.temp }}/journeys/sandboxes
+          # The journey review's data of the skills journey (journeys/review/README.md); the step below blanks the
+          # provider keys in it too.
+          RERAIL_JOURNEY_REVIEW_DIR: ${{ runner.temp }}/journeys/review
           # One Azure AI key serves both the Foundry Anthropic endpoint and the Azure OpenAI endpoint (provider-smoke).
           ANTHROPIC_FOUNDRY_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
           ANTHROPIC_FOUNDRY_BASE_URL: ${{ vars.ANTHROPIC_FOUNDRY_BASE_URL }}
@@ -333,6 +336,7 @@ jobs:
           path: |
             ${{ runner.temp }}/journeys/results.json
             ${{ runner.temp }}/journeys/journeys.log
+            ${{ runner.temp }}/journeys/review/
             ${{ runner.temp }}/journeys/sandboxes/rerail-journey-*/artifacts/
           if-no-files-found: ignore
           retention-days: 14

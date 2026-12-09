@@ -1,6 +1,6 @@
 /**
  * The journey review's data (`journeys/review/README.md`): what each reviewed journey's steps are and their performance
- * budgets (`steps.ts`, authored), and what a run measured for each step (`recorder.ts`, captured).
+ * budgets (`steps/<journey>.ts`, authored), and what a run measured for each step (`recorder.ts`, captured).
  */
 
 /** Where a step happens, as the page names it. */
@@ -36,7 +36,7 @@ export interface Budget {
 /** A score on the emotion arc, from −2 (stuck) to +2 (delighted). */
 export type Score = -2 | -1 | 0 | 1 | 2;
 
-/** One step of a reviewed journey, as `steps.ts` declares it. */
+/** One step of a reviewed journey, as `steps/<journey>.ts` declares it. */
 export interface StepSpec {
   /** Unique in its journey; the recorder names it. */
   id: string;
@@ -62,8 +62,8 @@ export interface JourneySpec {
   who: string;
   /** What they set out to do. */
   goal: string;
-  /** The mistake the journey has the coding agent make, which Rerail should catch. */
-  mistake: string;
+  /** The mistake the journey has the coding agent make, which Rerail should catch; none where no coding agent takes part. */
+  mistake?: string;
   steps: StepSpec[];
 }
 

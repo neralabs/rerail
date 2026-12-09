@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JOURNEYS } from "./manifest.js";
@@ -9,9 +9,10 @@ import { buildReview, readRecords, reviewHeadline, runInfo, summaryLines } from 
 import { attentionLine, budgetStatus, formatMs, judgeStep, overage } from "./review/compare.js";
 import { journeyReview } from "./review/recorder.js";
 import { redactText } from "./review/redact.js";
+import { sandboxRedaction } from "./review/sandbox-review.js";
 import { reviewedSetUp } from "./review/setup-steps.js";
 import type { SetupProgress, SetupScreens } from "./support/install.js";
-import { escapeHtml, hurtsMost, renderJourney, reviewJourney, wouldHelp } from "./review/render.js";
+import { escapeHtml, hurtsMost, releaseCandidate, renderIndex, renderJourney, reviewJourney, wouldHelp } from "./review/render.js";
 import { REVIEWED_JOURNEYS, reviewedJourney } from "./review/steps.js";
 import type { JourneySpec, ReviewRecord, StepRecord, StepSpec } from "./review/types.js";
 
@@ -62,6 +63,7 @@ describe("the reviewed journeys' steps and budgets", () => {
     for (const journey of REVIEWED_JOURNEYS) {
       expect(manifest, journey.id).toContain(journey.id);
       const ids = journey.steps.map((step) => step.id);
+      expect(ids.length, `${journey.id}'s steps`).toBeGreaterThan(0);
       expect(new Set(ids).size, `${journey.id}'s step ids`).toBe(ids.length);
       for (const step of journey.steps) {
         const { responseMs, interactions } = step.budget;
@@ -69,7 +71,25 @@ describe("the reviewed journeys' steps and budgets", () => {
         expect(interactions.optimal, `${journey.id}/${step.id}`).toBeLessThanOrEqual(interactions.acceptable);
       }
     }
-    expect(REVIEWED_JOURNEYS.map((journey) => journey.id)).toEqual(["fresh-install", "rule-creation", "noisy-rule", "feedback"]);
+    // The overall flow's order, the index page's.
+    expect(REVIEWED_JOURNEYS.map((journey) => journey.id)).toEqual([
+      "fresh-install",
+      "teammate-clone",
+      "day-two",
+      "rule-creation",
+      "agent-skills",
+      "pack-creation",
+      "pack-upgrade",
+      "noisy-rule",
+      "feedback",
+      "old-violations",
+      "shell-writes",
+      "two-sessions",
+      "worktree",
+      "move-rules",
+      "upgrade",
+      "uninstall",
+    ]);
   });
 });
 
@@ -139,6 +159,22 @@ describe("redaction", () => {
     expect(out).toBe("token *** code ***\nManage [dashboard link]\nin ~/.rerail and <repo>/src");
   });
 
+  it("removes both machines' tokens and paths, and this computer's home folder, for a journey with two sandboxes", () => {
+    const machine = (name: string, token: string) => {
+      const root = join(scratch(), name);
+      const sandbox = { root, home: join(root, "home"), repo: join(root, "repo"), rerailHome: join(root, "rerail-home") };
+      mkdirSync(sandbox.rerailHome, { recursive: true });
+      writeFileSync(join(sandbox.rerailHome, "access-token"), token);
+      return sandbox;
+    };
+    const a = machine("machine-a", "token-of-machine-a");
+    const b = machine("machine-b", "token-of-machine-b");
+    const redaction = sandboxRedaction([a, b]);
+    const text = `${a.repo}/src/x.ts token-of-machine-a ${b.home}/.claude token-of-machine-b ${join(homedir(), ".npm")}`;
+    expect(redactText(text, redaction)).toBe(`<repo>/src/x.ts *** ~/.claude *** <home>${sep}.npm`);
+    expect(sandboxRedaction(a).secrets).toEqual(["token-of-machine-a"]);
+  });
+
   it("replaces a Windows path written with either slash", () => {
     const out = redactText("C:\\Users\\a\\sandbox\\repo and C:/Users/a/sandbox/repo", { secrets: [], paths: [{ path: "C:\\Users\\a\\sandbox\\repo", as: "<repo>" }] });
     expect(out).toBe("<repo> and <repo>");
@@ -161,6 +197,28 @@ describe("the review page", () => {
     const html = renderJourney(review, RUN);
     expect(html).toContain("macOS arm64 17 s");
     expect(review.verdicts.map((verdict) => verdict.score)).toEqual([1, 0, -2, 0]);
+  });
+
+  it("names the release candidate on the index: its tag, or for a build of main the tag of the release it is for", () => {
+    expect(releaseCandidate("0.2.6")).toEqual({ tag: "v0.2.6" });
+    expect(releaseCandidate("0.2.6-next.1")).toEqual({ tag: "v0.2.6-next.1" });
+    expect(releaseCandidate("0.2.6-main.g74e8119")).toEqual({ tag: "v0.2.6", build: "0.2.6-main.g74e8119" });
+    const of = (core: string): string => renderIndex([reviewJourney(JOURNEY, [{ ...record(steps), core }])], [], RUN);
+    const built = of("0.2.6-main.g74e8119");
+    expect(built).toContain("<title>Journey review · v0.2.6</title>");
+    expect(built).toContain("<h1>Release candidate v0.2.6</h1>");
+    expect(built).toContain("Not published yet: a build of main, 0.2.6-main.g74e8119, for the next release, v0.2.6.");
+    const tagged = of("0.2.6");
+    expect(tagged).toContain("<h1>Release candidate v0.2.6</h1>");
+    expect(tagged).toContain("The version the tag v0.2.6 published.");
+    expect(renderJourney(reviewJourney(JOURNEY, [{ ...record(steps), core: "0.2.6-main.g74e8119" }]), RUN)).toContain("Release candidate v0.2.6, build 0.2.6-main.g74e8119");
+    expect(renderIndex([], [JOURNEY], RUN)).not.toContain("Release candidate");
+  });
+
+  it("shows the coding agent's mistake only for a journey that has one", () => {
+    expect(renderJourney(reviewJourney(JOURNEY, [record(steps)]), RUN)).toContain("The mistake");
+    const { mistake: _left, ...noAgent } = JOURNEY;
+    expect(renderJourney(reviewJourney(noAgent, [record(steps)]), RUN)).not.toContain("The mistake");
   });
 
   it("marks a step the run never reached as not run, and lists a recorded step steps.ts does not have", () => {
@@ -229,16 +287,15 @@ describe("building the review", () => {
     const out = join(scratch(), "pages");
     const { summary: lines, headline } = buildReview(records, out, RUN);
     // The tracking issue's line: the summary's head without where the pages are.
-    expect(headline).toBe("2 steps need attention, 3 journeys have no data on Linux x64");
+    expect(headline).toBe("2 steps need attention, 15 journeys have no data on Linux x64");
     expect(readdirSync(out).sort()).toEqual(["fresh-install.html", "index.html", "noisy-rule.html"]);
     // A journey with no Linux record is listed, so the head line never reads clean without it.
     expect(lines).toEqual([
-      "Journey review: 2 steps need attention, 3 journeys have no data on Linux x64 · pages in the artifact journeys-review",
+      "Journey review: 2 steps need attention, 15 journeys have no data on Linux x64 · pages in the artifact journeys-review",
       `- fresh-install, ${fresh.steps.find((step) => step.id === "scan")!.title}: 17 s (acceptable 10 s)`,
       `- fresh-install, ${fresh.steps.find((step) => step.id === "first-edit")!.title}: failed: the session is steered; no steer`,
       "- noisy-rule: no Linux x64 data",
-      "- rule-creation: no Linux x64 data",
-      "- feedback: no Linux x64 data",
+      ...REVIEWED_JOURNEYS.filter((journey) => !["fresh-install", "noisy-rule"].includes(journey.id)).map((journey) => `- ${journey.id}: no Linux x64 data`),
     ]);
     const clean = reviewJourney(fresh, [record([ran({ id: "install", responseMs: 40_000 })])]);
     expect(summaryLines([clean])[0]).toBe("Journey review: every step within budget on Linux x64 · pages in the artifact journeys-review");
@@ -292,8 +349,8 @@ describe("the recorder", () => {
   it("writes nothing without a folder, yet refuses a journey or step steps.ts does not have", async () => {
     const review = journeyReview("fresh-install", { core: () => "0.2.4", redaction, dir: "" });
     expect(await review.step("sessions", async (step) => step.typed(async () => 7))).toBe(7);
-    expect(() => journeyReview("old-violations", { core: () => "0.2.4", redaction })).toThrow("no journey old-violations");
-    await expect(review.step("nope", async () => undefined)).rejects.toThrow("no step nope in fresh-install");
+    expect(() => journeyReview("api-routes", { core: () => "0.2.4", redaction })).toThrow("no journey api-routes");
+    await expect(review.step("nope", async () => undefined)).rejects.toThrow("journeys/review/steps/fresh-install.ts has no step nope");
   });
 
   it("times and counts each action, records an agent call's hooks and steer, and keeps a step that throws as failed", async () => {
@@ -419,6 +476,18 @@ describe("the recorder", () => {
     const review = journeyReview("feedback", { core: () => "0.2.4", redaction, dir, record: false });
     await review.step("list", async (step) => step.typed(async () => undefined));
     expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("drops an earlier attempt's steps at a retry, so a retry that fails sooner shows only its own", async () => {
+    const dir = scratch();
+    const review = journeyReview("feedback", { core: () => "0.2.4", redaction, dir, platform: "linux-x64" });
+    const ids = (): string[] => (JSON.parse(readFileSync(join(dir, "feedback.linux-x64.json"), "utf8")) as ReviewRecord).steps.map((step) => step.id);
+    await review.step("steered", async () => undefined);
+    await review.step("decline", async () => undefined);
+    review.forget(["decline", "list"]);
+    expect(ids()).toEqual(["steered"]);
+    await review.step("list", async () => undefined);
+    expect(ids()).toEqual(["steered", "list"]);
   });
 
   it("records set-up's run and each question it answered as steps, with the screen each answer brought", async () => {

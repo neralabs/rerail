@@ -22,6 +22,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DAEMON_PORT_FILE } from "../../src/daemon/index.js";
 import { ENTRY_POINTS } from "../../src/engine/index.js";
+import type { StepContext } from "../review/recorder.js";
+import { sandboxReview } from "../review/sandbox-review.js";
 import { APPROVAL_GUARD_SKIP_REASON, approvalAsked, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { candidateSlashCommands, notShippedReason } from "../support/inventories.js";
 import type { CandidateSet } from "../support/candidate-set.js";
@@ -67,9 +69,13 @@ const SETUP_MS = 1_200_000;
 /** An attempt's bound: set-up, then up to `runs` Claude Code runs; the journey's, two attempts. */
 const journeyTimeout = (runs: number, setUp: boolean): number => 2 * ((setUp ? SETUP_MS : 0) + runs * CLAUDE_RUN_LIMIT_MS);
 
-/** A Claude Code run, by its session: its transcript, and whether it exited cleanly. */
-async function prompted(sandbox: Sandbox, prompt: string, sessionId: string, pluginDir?: string): Promise<Awaited<ReturnType<typeof claude>>> {
-  const turn = await claude(sandbox, prompt, { sessionId, ...(pluginDir === undefined ? {} : { pluginDir }) });
+/** Runs `action` as what the person types in the journey review's `step`, timed; untimed when the run is no review step's. */
+const typedIn = async <T>(step: StepContext | undefined, action: () => Promise<T>): Promise<T> => await (step === undefined ? action() : step.typed(action));
+
+/** A Claude Code run, by its session: its transcript, and whether it exited cleanly. A review `step` times the run alone. */
+async function prompted(sandbox: Sandbox, prompt: string, sessionId: string, options: { pluginDir?: string; step?: StepContext } = {}): Promise<Awaited<ReturnType<typeof claude>>> {
+  const { step, ...run } = options;
+  const turn = await typedIn(step, () => claude(sandbox, prompt, { sessionId, ...run }));
   expect(turn.exitCode, `claude -p ${JSON.stringify(prompt)} exited ${turn.exitCode}; its transcript is ${turn.transcriptPath}`).toBe(0);
   return turn;
 }
@@ -165,7 +171,8 @@ function checksOnlySrc(scope: Scope): boolean {
 
 /** A conversation with Claude Code in one session: each turn's tool calls and time add up, against one bound. */
 interface Exchange {
-  send(prompt: string): Promise<Awaited<ReturnType<typeof claude>>>;
+  /** The person's prompt, a command they type in the journey review's `step`. */
+  send(prompt: string, step: StepContext): Promise<Awaited<ReturnType<typeof claude>>>;
   /** The whole exchange made at most {@link MOST_REQUEST_TOOL_CALLS} tool calls in at most {@link CLAUDE_RUN_LIMIT_MS}. */
   expectWithinBound(): void;
 }
@@ -175,8 +182,8 @@ function exchange(sandbox: Sandbox, sessionId: string, label: string): Exchange 
   let durationMs = 0;
   const transcripts: string[] = [];
   return {
-    async send(prompt) {
-      const turn = await prompted(sandbox, prompt, sessionId);
+    async send(prompt, step) {
+      const turn = await prompted(sandbox, prompt, sessionId, { step });
       toolCalls += turn.toolCalls;
       durationMs += turn.durationMs;
       transcripts.push(turn.transcriptPath);
@@ -191,12 +198,12 @@ function exchange(sandbox: Sandbox, sessionId: string, label: string): Exchange 
 
 /**
  * Sends `request` in session `sessionId`, then the person's `yes` while `done` does not hold, at most
- * {@link MOST_YES_REPLIES} times, within the bound of one exchange.
+ * {@link MOST_YES_REPLIES} times, within the bound of one exchange; each one typed in the journey review's `step`.
  */
-async function requestUntil(sandbox: Sandbox, request: string, yes: string, sessionId: string, done: () => Promise<boolean>): Promise<void> {
+async function requestUntil(sandbox: Sandbox, request: string, yes: string, sessionId: string, done: () => Promise<boolean>, step: StepContext): Promise<void> {
   const talk = exchange(sandbox, sessionId, JSON.stringify(request));
-  await talk.send(request);
-  for (let replies = 0; !(await done()) && replies < MOST_YES_REPLIES; replies++) await talk.send(yes);
+  await talk.send(request, step);
+  for (let replies = 0; !(await done()) && replies < MOST_YES_REPLIES; replies++) await talk.send(yes, step);
   talk.expectWithinBound();
 }
 
@@ -271,6 +278,22 @@ const SLASH_CHECKS: Array<{ names: string[]; check: (run: SlashRun) => Promise<v
 ];
 
 describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands against the candidate", () => {
+  /**
+   * The journey review (`journeys/review/steps/agent-skills.ts`) shows A1 to A3, in one file, each from its last attempt; A4 checks the
+   * inventory of slash commands, which no person walks through. The review redacts the attempt's own sandbox.
+   */
+  let current: { sandbox: Sandbox; candidate: CandidateSet } | undefined;
+  const review = sandboxReview("agent-skills", () => current?.sandbox ?? [], () => current?.candidate.core ?? "");
+  /**
+   * `inFreshSandbox` for an attempt at the review's `steps`: the attempt's sandbox is the one the review redacts, and an
+   * earlier attempt's record of those steps is dropped, so the review shows this attempt's alone.
+   */
+  const inReviewedSandbox = (steps: readonly string[]): typeof inFreshSandbox => (name, repo, body, options) => inFreshSandbox(name, repo, async (sandbox, candidate) => {
+    current = { sandbox, candidate };
+    review.forget(steps);
+    return await body(sandbox, candidate);
+  }, options);
+
   it("A1: the install skill sets Rerail up in the repository, in the state F1 finds", async (context) => {
     requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
     requireDisposableRunner();
@@ -278,7 +301,7 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
     // candidate's.
     const { plugin, extracted } = candidatePlugin((await journeyCandidate()).core);
     try {
-      await withRetry(2, (attempt) => inFreshSandbox(`agent-install-${attempt}`, "react-ts", async (sandbox, candidate) => {
+      await withRetry(2, (attempt) => inReviewedSandbox(["install"])(`agent-install-${attempt}`, "react-ts", async (sandbox, candidate) => {
         // Installed into the sandbox, as a person's plugin directory holds it.
         const pluginDir = join(sandbox.root, "claude-plugin");
         cpSync(plugin, pluginDir, { recursive: true });
@@ -286,13 +309,15 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
         writeFileSync(join(sandbox.rerailHome, DAEMON_PORT_FILE), `${JSON.stringify({ port: sandbox.ports.first })}\n`);
 
         const sessionId = crypto.randomUUID();
-        let turn = await prompted(sandbox, "Install Rerail in this repository.", sessionId, pluginDir);
-        for (let replies = 0; !(await setUpAndStarted(sandbox)); replies++) {
-          expect(replies, `set-up's questions the person answered, and it is still not set up; the last transcript is ${turn.transcriptPath}`).toBeLessThan(MOST_SETUP_REPLIES);
-          const reply = setupReply(turn.transcriptPath);
-          expect(reply, `a set-up question with a default answer, printed in the session's shell calls (${turn.transcriptPath})`).toBeDefined();
-          turn = await prompted(sandbox, reply!, sessionId, pluginDir);
-        }
+        await review.step("install", async (step) => {
+          let turn = await prompted(sandbox, "Install Rerail in this repository.", sessionId, { pluginDir, step });
+          for (let replies = 0; !(await setUpAndStarted(sandbox)); replies++) {
+            expect(replies, `set-up's questions the person answered, and it is still not set up; the last transcript is ${turn.transcriptPath}`).toBeLessThan(MOST_SETUP_REPLIES);
+            const reply = setupReply(turn.transcriptPath);
+            expect(reply, `a set-up question with a default answer, printed in the session's shell calls (${turn.transcriptPath})`).toBeDefined();
+            turn = await prompted(sandbox, reply!, sessionId, { pluginDir, step });
+          }
+        });
 
         // F1's state: the candidate's core, engine and daemon, on the sandbox's port, with the engine ok; the packs it
         // recommends at their candidate versions; the repository started, with every rule as its pack ships it (this
@@ -315,7 +340,7 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
   it("A2: /rerail-create adds a rule that steers a new session, and narrows where it applies", async (context) => {
     requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
     requireDisposableRunner();
-    await withRetry(2, (attempt) => inFreshSandbox(`agent-create-${attempt}`, "react-ts", async (sandbox, candidate) => {
+    await withRetry(2, (attempt) => inReviewedSandbox(["create", "broken", "narrow"])(`agent-create-${attempt}`, "react-ts", async (sandbox, candidate) => {
       useGitIdentity(sandbox);
       commitFiles(sandbox, {
         "src/config.ts": "export const config = { port: 8080, name: \"proj\" };\n",
@@ -327,7 +352,7 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
       const before = await libraryRuleIds(sandbox);
       const createSession = crypto.randomUUID();
       const added = async (): Promise<string[]> => (await libraryRuleIds(sandbox)).filter((id) => !before.includes(id));
-      await requestUntil(sandbox, "/rerail-create Never call console.log.", "Yes, add it.", createSession, async () => (await added()).length > 0);
+      await review.step("create", (step) => requestUntil(sandbox, "/rerail-create Never call console.log.", "Yes, add it.", createSession, async () => (await added()).length > 0, step));
       const [ruleId, ...others] = await added();
       expect([ruleId, ...others].filter(Boolean), "the rules /rerail-create added to the library").toHaveLength(1);
       // A candidate that predates the approval guard's removal holds the rule in Log until the person approves it.
@@ -340,11 +365,13 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
       // A new session breaks it in src/, which the repository-wide rule checks: it is steered, and src/index.ts has no console.log when it ends.
       const breakSession = crypto.randomUUID();
       const breakStarted = Date.now();
-      await prompted(sandbox, "Add a console.log of the config at the start of main in src/index.ts.", breakSession);
-      // The audit of the session's last edit may still be running when Claude Code exits: wait for its findings.
-      const found = await awaitFindings(daemonClient(sandbox), { ruleId: ruleId!, since: breakStarted }, "src/index.ts");
-      expect(found.filter((violation) => violation.sessionId === breakSession && !violation.logged), `steered violations of ${ruleId} in the session that broke it: ${JSON.stringify(found)}`).not.toEqual([]);
-      expect(readFileSync(join(sandbox.repo, "src", "index.ts"), "utf8")).not.toContain("console.log");
+      await review.step("broken", async (step) => {
+        await prompted(sandbox, "Add a console.log of the config at the start of main in src/index.ts.", breakSession, { step });
+        // The audit of the session's last edit may still be running when Claude Code exits: wait for its findings.
+        const found = await awaitFindings(daemonClient(sandbox), { ruleId: ruleId!, since: breakStarted }, "src/index.ts");
+        expect(found.filter((violation) => violation.sessionId === breakSession && !violation.logged), `steered violations of ${ruleId} in the session that broke it: ${JSON.stringify(found)}`).not.toEqual([]);
+        expect(readFileSync(join(sandbox.repo, "src", "index.ts"), "utf8")).not.toContain("console.log");
+      });
 
       // In the request's session, where "that rule" is the rule it added: from the whole repository to src/ only. The
       // rule's scope is where no person control reaches (the dashboard sets no folder scope), so it is covered here.
@@ -357,15 +384,17 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
         const scopes = await scopesOf(sandbox, ruleId!);
         return copied ? scopes.some(checksOnlySrc) : scopes.length === 1 && scopes[0]!.id === ruleId && checksOnlySrc(scopes[0]!);
       };
-      await requestUntil(sandbox, "/rerail-create Only check src/ for that rule.", "Yes, save it.", createSession, narrowed);
-      expect(await narrowed(), `${ruleId}'s scopes after, from ${JSON.stringify(scopeBefore)}: ${JSON.stringify(await scopesOf(sandbox, ruleId!))}`).toBe(true);
+      await review.step("narrow", async (step) => {
+        await requestUntil(sandbox, "/rerail-create Only check src/ for that rule.", "Yes, save it.", createSession, narrowed, step);
+        expect(await narrowed(), `${ruleId}'s scopes after, from ${JSON.stringify(scopeBefore)}: ${JSON.stringify(await scopesOf(sandbox, ruleId!))}`).toBe(true);
+      });
     }));
   }, journeyTimeout(1 + 2 * (1 + MOST_YES_REPLIES), true));
 
   it("A3: /rerail-bug-report about a rule reaches the offer to file, and files nothing when the person declines", async () => {
     requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
     requireDisposableRunner();
-    await withRetry(2, (attempt) => inFreshSandbox(`agent-bug-report-${attempt}`, "react-ts", async (sandbox, candidate) => {
+    await withRetry(2, (attempt) => inReviewedSandbox(["report", "decline"])(`agent-bug-report-${attempt}`, "react-ts", async (sandbox, candidate) => {
       await setUpForClaude(sandbox, candidate);
       // A shipped rule flags its own example of what it catches, in an earlier session: the line the person disputes.
       const steering = new Set((await repositoryRules(sandbox)).rules.filter((each) => each.source.kind === "pack" && each.on && each.mode === "steer" && each.inactive === undefined).map((each) => each.rule.id));
@@ -390,12 +419,15 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
         const searched = calls.findIndex((call) => call.startsWith("issue list"));
         return searched !== -1 && calls.slice(searched + 1).some((call) => call.startsWith("auth status"));
       };
-      const first = await talk.send(`/rerail-bug-report The rule ${flagged!.id} flagged a line it should not have.`);
-      for (let replies = 0; !offered() && replies < MOST_REPORT_REPLIES; replies++) {
-        await talk.send(`It flagged ${flagged!.examples!.caught.path} in the earlier session ${earlier}. That code is fine: it is a false positive in a rule that ships with Rerail. Please help me report it. Nothing in the bundle is private.`);
-      }
-      expect(offered(), `the skill searched the issues and then checked gh auth status, which it does to offer filing; gh calls: ${JSON.stringify(ghCalls(sandbox))}`).toBe(true);
-      await talk.send("3. Not now.");
+      const first = await review.step("report", async (step) => {
+        const sent = await talk.send(`/rerail-bug-report The rule ${flagged!.id} flagged a line it should not have.`, step);
+        for (let replies = 0; !offered() && replies < MOST_REPORT_REPLIES; replies++) {
+          await talk.send(`It flagged ${flagged!.examples!.caught.path} in the earlier session ${earlier}. That code is fine: it is a false positive in a rule that ships with Rerail. Please help me report it. Nothing in the bundle is private.`, step);
+        }
+        expect(offered(), `the skill searched the issues and then checked gh auth status, which it does to offer filing; gh calls: ${JSON.stringify(ghCalls(sandbox))}`).toBe(true);
+        return sent;
+      });
+      await review.step("decline", (step) => talk.send("3. Not now.", step));
       talk.expectWithinBound();
       // The skill ran Rerail's own steps: it checked the version or read the support bundle.
       const ran = [...launcherCalls(first.transcriptPath, ["update", "check"]), ...launcherCalls(first.transcriptPath, ["support-bundle"])];

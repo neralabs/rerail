@@ -1,5 +1,5 @@
 /**
- * Compares what a run measured for a step with the step's performance budget (`steps.ts`), and derives the step's
+ * Compares what a run measured for a step with the step's performance budget (`steps/<journey>.ts`), and derives the step's
  * score on the emotion arc. Informational only: nothing here fails a job or bears on the pass that gates promotion.
  */
 import type { JourneySpec, Score, StepRecord, StepSpec, Threshold } from "./types.js";
@@ -37,7 +37,7 @@ export function budgetStatus(value: number | undefined, threshold: Threshold | u
  *
  * The derived score: −2 when the step's assertions failed or it runs into an open known bug; −1 when a measure is over
  * budget; 0 when a measure is only within acceptable, not measured, or the step never ran; +1 when every measure
- * compared is within optimal. Only a person's score in `steps.ts` gives +2, and it replaces the derived one.
+ * compared is within optimal. Only a person's score in `steps/<journey>.ts` gives +2, and it replaces the derived one.
  */
 export function judgeStep(spec: StepSpec, record: StepRecord | undefined, options: { reference: boolean }): StepVerdict {
   const response = options.reference ? budgetStatus(record?.responseMs, spec.budget.responseMs) : "not-compared";

@@ -439,10 +439,17 @@ describe("journeys.yml", () => {
     expect(build.if).toBe("${{ !cancelled() }}");
     expect(summary.steps.find((step) => step.name === "Upload the journey review").if).toBe("${{ !cancelled() }}");
     expect(summary.steps.find((step) => step.name === "Upload the journey review").with).toMatchObject({ name: "journeys-review", path: "${{ runner.temp }}/journeys-review/" });
-    const run = scripted.steps.find((step) => step.name === "Run the scripted journeys");
-    expect(run.env.RERAIL_JOURNEY_REVIEW_DIR).toBe("${{ runner.temp }}/journeys/review");
-    const upload = scripted.steps.find((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"));
-    expect(upload.with.path).toContain("${{ runner.temp }}/journeys/review/");
+    // The scripted journeys, and the agent tier's skills journey, which runs in the Linux agent job alone; that job blanks
+    // the provider keys in its folder, the review data with it, before the upload.
+    for (const [job, name] of [[scripted, "Run the scripted journeys"], [jobs.agent, "Run the agent journeys"]]) {
+      const run = job.steps.find((step) => step.name === name);
+      expect(run.env.RERAIL_JOURNEY_REVIEW_DIR, name).toBe("${{ runner.temp }}/journeys/review");
+      const upload = job.steps.find((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"));
+      expect(upload.with.path, name).toContain("${{ runner.temp }}/journeys/review/");
+    }
+    const agentSteps = jobs.agent.steps.map((step) => step.name);
+    expect(agentSteps.indexOf("Blank the provider keys in the kept artifacts")).toBeGreaterThan(-1);
+    expect(agentSteps.indexOf("Blank the provider keys in the kept artifacts")).toBeLessThan(agentSteps.indexOf("Upload the results and the kept sandboxes' artifacts"));
   });
 
   // `ref` can name any commit GitHub serves for this repository, a fork's pull request head among them, and the agent

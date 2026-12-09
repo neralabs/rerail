@@ -42,6 +42,34 @@ const STATUS_WORDS: Record<BudgetStatus, string> = {
   "not-compared": "not compared",
 };
 
+/**
+ * The release a candidate's core version is: its version tag (`v<core>`), which published it; or, for a nightly build of
+ * main (`<next>-main.g<commit>`, `scripts/release/candidates/main-build.mjs`), which is never published, the tag of the
+ * release expected to publish what main holds (`v<next>`), with the build's version.
+ */
+export function releaseCandidate(core: string): { tag: string; build?: string } {
+  const main = /^(\d+\.\d+\.\d+)-main\.g[0-9a-f]+$/u.exec(core);
+  return main === null ? { tag: `v${core}` } : { tag: `v${main[1]}`, build: core };
+}
+
+/** A journey page's name of the candidate: the release's tag, and the build's version for a build of main. */
+function candidateName(core: string): string {
+  const { tag, build } = releaseCandidate(core);
+  return build === undefined ? `Release candidate ${tag}` : `Release candidate ${tag}, build ${build}`;
+}
+
+/** Who the journey is about, their goal, and the coding agent's mistake where one takes part. */
+function whoBlock(spec: JourneySpec): string {
+  const mistake = spec.mistake === undefined ? "" : `<div><span class="k">The mistake</span>${escapeHtml(spec.mistake)}</div>`;
+  return `<div class="who"><div><span class="k">Who</span>${escapeHtml(spec.who)}</div><div><span class="k">Goal</span>${escapeHtml(spec.goal)}</div>${mistake}</div>`;
+}
+
+/** Which release the records are of, in a line: the tag, and a build of main as a build for that tag's release. */
+function candidateLine(core: string): string {
+  const { tag, build } = releaseCandidate(core);
+  return build === undefined ? `The version the tag ${tag} published.` : `Not published yet: a build of main, ${build}, for the next release, ${tag}.`;
+}
+
 /** The page file of a journey, relative to the index. */
 export const pageFile = (journeyId: string): string => `${journeyId}.html`;
 
@@ -188,7 +216,7 @@ function metrics(review: JourneyReview, verdict: StepVerdict): string {
 function fixBlock(verdict: StepVerdict): string {
   if (verdict.record === undefined) return `<div class="fix unrun"><span class="k">The fix</span>Not known: the run did not reach this step.</div>`;
   if (!needsAttention(verdict) && verdict.score >= 0) return `<div class="fix none"><span class="k">The fix</span>Nothing to fix: within budget.</div>`;
-  return `<div class="fix"><span class="k">The fix</span>${escapeHtml(verdict.spec.fix ?? "No fix proposed yet: for design and product to fill in, in journeys/review/steps.ts.")}</div>`;
+  return `<div class="fix"><span class="k">The fix</span>${escapeHtml(verdict.spec.fix ?? "No fix proposed yet: for design and product to fill in, in the journey's file in journeys/review/steps/.")}</div>`;
 }
 
 function productText(record: StepRecord | undefined): string {
@@ -214,9 +242,10 @@ const STYLE = `:root{--bg:#f6f5f2;--ink:#1d1f24;--muted:#626875;--line:#e2e0da;-
 main{max-width:1040px;margin:0 auto;padding:28px 24px 64px}a{color:var(--accent)}
 .eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0}
 h1{font-size:28px;line-height:1.2;margin:4px 0 16px}h2{font-size:18px;margin:0 0 8px}h3{margin:0;font-size:17px}
-.who{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:22px}
+.who{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:12px;margin-bottom:22px}
 .who div,.panel,.stage,.journey{background:var(--card);border:1px solid var(--line);border-radius:12px}
 .who div{padding:12px 14px}.k{display:block;font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);margin-bottom:2px}
+.candidate{font-size:15px;color:var(--muted);margin:-8px 0 24px}
 .run{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--muted);margin:-8px 0 20px}
 .panel{padding:16px 16px 6px;margin-bottom:28px}svg{width:100%;height:auto;display:block}
 .band-good{fill:var(--good-band)}.band-bad{fill:var(--bad-band)}.grid{stroke:#d9d6cf;stroke-width:1}.grid.zero{stroke:#8d8a84;stroke-dasharray:4 4}
@@ -278,11 +307,11 @@ export function renderJourney(review: JourneyReview, run: RunInfo): string {
   const hurts = hurtsMost(verdicts);
   const body = `<p class="eyebrow">Journey review · ${escapeHtml(spec.id)} · <a href="index.html">all journeys</a></p>
 <h1>${escapeHtml(spec.title)}</h1>
-<div class="who"><div><span class="k">Who</span>${escapeHtml(spec.who)}</div><div><span class="k">Goal</span>${escapeHtml(spec.goal)}</div><div><span class="k">The mistake</span>${escapeHtml(spec.mistake)}</div></div>
-<div class="run"><span>Candidate core ${escapeHtml(primary.core)}</span><span>${escapeHtml(platformName(primary.platform))}${primary.platform === REFERENCE_PLATFORM ? "" : `, not the reference platform (${escapeHtml(platformName(REFERENCE_PLATFORM))}): response times are shown, not compared`}</span><span>${verdicts.length} steps · ${attention} need attention${notRun === 0 ? "" : ` · ${notRun} not run`}</span></div>
+${whoBlock(spec)}
+<div class="run"><span>${escapeHtml(candidateName(primary.core))}</span><span>${escapeHtml(platformName(primary.platform))}${primary.platform === REFERENCE_PLATFORM ? "" : `, not the reference platform (${escapeHtml(platformName(REFERENCE_PLATFORM))}): response times are shown, not compared`}</span><span>${verdicts.length} steps · ${attention} need attention${notRun === 0 ? "" : ` · ${notRun} not run`}</span></div>
 <section class="panel"><h2>How it felt, step by step</h2>${arcSvg(verdicts)}<div class="legend"><span>Above the line: on track</span><span>Below: friction</span><span>Hollow dot: no response time measured</span><span>Scores derived from the budgets unless marked “scored by a person”</span></div></section>
 ${verdicts.map((verdict, index) => stageCard(review, verdict, index)).join("\n")}
-${unknown.length === 0 ? "" : `<p class="unknown">The run recorded steps journeys/review/steps.ts has no entry for: ${unknown.map(escapeHtml).join(", ")}.</p>`}
+${unknown.length === 0 ? "" : `<p class="unknown">The run recorded steps journeys/review/steps/${escapeHtml(spec.id)}.ts has no entry for: ${unknown.map(escapeHtml).join(", ")}.</p>`}
 <div class="tops"><section><h2>What hurts most</h2>${hurts.length === 0 ? "<p>Nothing: no step is below zero.</p>" : `<ol>${hurts.map((verdict) => `<li><a href="#step-${stepNumber(review, verdict)}">${stepNumber(review, verdict)}. ${escapeHtml(verdict.spec.title)}</a>: ${escapeHtml(attentionLine(verdict) || FEELINGS[verdict.score].word)}</li>`).join("")}</ol>`}</section>
 <section><h2>What would make it happy</h2>${hurts.length === 0 ? "<p>Keeping every step within budget.</p>" : `<ol>${hurts.map((verdict) => `<li>${escapeHtml(wouldHelp(verdict))} <a href="#step-${stepNumber(review, verdict)}">Step ${stepNumber(review, verdict)}</a>.</li>`).join("")}</ol>`}</section></div>
 ${footer(run, primary.platform)}`;
@@ -299,10 +328,19 @@ export function renderIndex(reviews: readonly JourneyReview[], missing: readonly
     })
     .join("\n");
   const absent = missing.length === 0 ? "" : `<p class="unknown">No review data from this run for: ${missing.map((spec) => escapeHtml(spec.title)).join("; ")}.</p>`;
+  // Every record of a run is of one candidate; were they not, each is named, so no page passes one off as another.
+  const cores = [...new Set(reviews.flatMap((review) => [review.primary, ...review.others]).map((record) => record.core))];
+  const tags = [...new Set(cores.map((core) => releaseCandidate(core).tag))];
+  const candidate =
+    cores.length === 0
+      ? `<h1>The overall flow, journey by journey</h1>`
+      : `<h1>Release candidate ${tags.map(escapeHtml).join(", ")}</h1>
+<p class="candidate">${cores.map((core) => escapeHtml(candidateLine(core))).join("<br>")}</p>
+<h2>The overall flow, journey by journey</h2>`;
   const body = `<p class="eyebrow">Journey review</p>
-<h1>The overall flow, journey by journey</h1>
+${candidate}
 <div class="journeys">${rows}</div>
 ${absent}
 ${footer(run, reviews[0]?.primary.platform ?? REFERENCE_PLATFORM)}`;
-  return page("Journey review", body);
+  return page(tags.length === 0 ? "Journey review" : `Journey review · ${tags.join(", ")}`, body);
 }
