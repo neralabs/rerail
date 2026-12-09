@@ -132,14 +132,14 @@ export function unitTestTimes(jobs, exists) {
   );
 }
 
-const gh = (args, options) => execFileSync("gh", ["api", ...args], {
+const callGh = (args, options) => execFileSync("gh", ["api", ...args], {
   cwd: ROOT, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, ...options,
 });
 
-/** Job logs contain terminal colours. Keep them in the captured output for the parser, not on the terminal. */
-function jobLog(id) {
+export function jobLog(id, gh = callGh) {
   const path = `repos/{owner}/{repo}/actions/jobs/${id}/logs`;
   try {
+    // Pipe stderr so an older gh's unknown flag error can be read without echoing it.
     return gh([path, "--allow-escape-sequences"], { stdio: "pipe" });
   } catch (error) {
     // Older versions of gh accept colour logs but don't know the flag. Other errors must still fail the read.
@@ -148,42 +148,24 @@ function jobLog(id) {
   }
 }
 
-/** gh --paginate can put JSON objects next to each other without a separator. Skip strings when counting braces. */
-function jobsPages(output) {
-  const pages = [];
-  let start = 0;
-  let depth = 0;
-  for (const { 0: token, index } of output.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/gsu)) {
-    if (token === "{") depth++;
-    if (token !== "}") continue;
-    depth--;
-    if (depth !== 0) continue;
-    const end = index + 1;
-    pages.push(JSON.parse(output.slice(start, end)));
-    start = end;
-  }
-  if (output.slice(start).trim() !== "") throw new SyntaxError("incomplete JSON in GitHub jobs listing");
-  return pages;
-}
-
 /** Select successful unit jobs from all API pages. Keep the default page size: pages of 100 have failed. */
-function runJobs(run) {
-  const pages = jobsPages(gh(["--paginate", `repos/{owner}/{repo}/actions/runs/${run}/jobs`]));
-  return pages.flatMap((page) => page.jobs).flatMap(({ id, name, conclusion }) => {
+export function runJobs(run, gh = callGh) {
+  const lines = gh(["--paginate", `repos/{owner}/{repo}/actions/runs/${run}/jobs`, "--jq", ".jobs[] | tojson"]);
+  return lines.split("\n").filter(Boolean).map((line) => JSON.parse(line)).flatMap(({ id, name, conclusion }) => {
     if (conclusion !== "success") return [];
     const unit = unitJob(name);
     return unit === undefined ? [] : [{ id, unit }];
   });
 }
 
-function latestRuns(count) {
+function latestRuns(count, gh) {
   const runs = JSON.parse(gh([`repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=${count}`]));
   return runs.workflow_runs.map((run) => String(run.id));
 }
 
 /** The successful unit test jobs of a run, each with its platform, shard and parsed log. */
-function unitJobs(run) {
-  return runJobs(run).map(({ id, unit }) => ({ ...unit, log: parseUnitLog(jobLog(id)) }));
+function unitJobs(run, gh) {
+  return runJobs(run, gh).map(({ id, unit }) => ({ ...unit, log: parseUnitLog(jobLog(id, gh)) }));
 }
 
 function writeTimes(times, runs, jobCount) {
@@ -192,11 +174,11 @@ function writeTimes(times, runs, jobCount) {
   console.log(`wrote ${OUTPUT} from ${jobCount} jobs of runs ${runs.join(", ")}: ${counts.join(", ")}`);
 }
 
-function main(ids) {
+export function main(ids, gh = callGh) {
   if (ids.some((id) => !/^\d+$/u.test(id))) throw new Error("expected numeric CI run IDs");
-  const runs = ids.length === 0 ? latestRuns(DEFAULT_RUNS) : ids;
-  const jobs = runs.flatMap(unitJobs);
-  if (jobs.length === 0) throw new Error("no successful unit test jobs in the selected CI runs");
+  const runs = ids.length === 0 ? latestRuns(DEFAULT_RUNS, gh) : ids;
+  const jobs = runs.flatMap((run) => unitJobs(run, gh));
+  if (jobs.length === 0) throw new Error(`no successful unit test jobs in runs ${runs.join(", ")}`);
   const times = unitTestTimes(jobs, (path) => existsSync(join(ROOT, path)));
   writeTimes(times, runs, jobs.length);
 }

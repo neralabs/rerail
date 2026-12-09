@@ -1,11 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { parseUnitLog, unitJob, unitTestTimes } from "../../scripts/generate/tests/unit-test-times.mjs";
-import { removeFolderSync } from "../support/platform/remove-folder.ts";
+import { describe, expect, it, vi } from "vitest";
+import { jobLog, main, parseUnitLog, runJobs, unitJob, unitTestTimes } from "../../scripts/generate/tests/unit-test-times.mjs";
 
 /** A unit test job's log as the Actions API returns it: a timestamp before each line, vitest's colours kept. */
 function actionsLog(lines) {
@@ -45,121 +39,76 @@ const WINDOWS_SHARD_ONE = actionsLog([
   "\u001b[2m   Duration \u001b[22m 60.00s\u001b[2m (tests 98%)\u001b[22m",
 ]);
 
-const TEST_PATH = "test/example.test.ts";
-const GENERATOR = "scripts/generate/tests/unit-test-times.mjs";
-const GENERATED = "test/support/shards/unit-test-times.generated.ts";
-const LOG_LINES = [
-  "##[group]Run npm test -- --shard=1/1",
-  ` ✓ ${TEST_PATH} (1 test) 250ms`,
-  "   Duration 0.50s",
-  "##[group]Run npm run test:coverage:lint-config",
-  "   Duration 0.10s",
-];
+const JOB_LOG = "repos/{owner}/{repo}/actions/jobs/7/logs";
 
-// Node runs this `api` script when the generator calls `gh api`. Windows needs an executable, not a shell script.
-const GH_API = `
-const { readFileSync } = require("node:fs");
-const args = process.argv.slice(2);
-const endpoint = args.find((arg) => arg.startsWith("repos/"));
-const flag = args.includes("--allow-escape-sequences");
-const mode = process.env.LOG_MODE;
-const fail = (message) => { console.error(message); process.exit(1); };
-const job = (id, name, conclusion = "success") => ({ id, name, status: "completed", conclusion });
-const slurp = args.includes("--slurp");
-if (mode === "older" && slurp) fail("unknown flag: --slurp");
-if (mode === "older" && flag) fail("unknown flag: --allow-escape-sequences");
-const jqIndex = args.findIndex((arg) => /^(?:--jq|-q)(?:=|$)/u.test(arg));
-const jq = jqIndex === -1 ? undefined : args[jqIndex].split("=")[1] ?? args[jqIndex + 1];
-const linux = job(7, "Unit tests (1/1)");
-const firstPage = [linux, job(8, "Unit tests (2/2)", "failure"),
-  ...Array.from({ length: 28 }, (_, i) => job(100 + i, 'Other job "}{ { ' + i))];
-const windows = job(9, "Unit tests (Windows, 1/1)");
-function jobsResponse(pages) {
-  const total_count = pages.reduce((sum, jobs) => sum + jobs.length, 0);
-  const selected = args.includes("--paginate") ? pages : pages.slice(0, 1);
-  const responses = selected.map((jobs) => ({ total_count, jobs }));
-  // gh can also project full job records, one per line, without changing which jobs a caller can select.
-  if (jq === ".jobs[] | tojson" || jq === ".jobs[]") {
-    for (const record of selected.flat()) console.log(JSON.stringify(record));
-  } else if (slurp) {
-    console.log(JSON.stringify(responses));
-  } else if (jq === ".") {
-    for (const page of responses) console.log(JSON.stringify(page));
-  } else if (jq === undefined) {
-    for (const page of responses) process.stdout.write(JSON.stringify(page));
-  } else {
-    fail("jq expression not modeled by this fixture: " + jq);
-  }
-}
-if (endpoint.endsWith("/logs")) {
-  if (mode === "current" && !flag) fail("the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway");
-  if (mode === "unavailable" && flag) fail("gh: HTTP 403");
-  if (endpoint.endsWith("/7/logs")) process.stdout.write(readFileSync("colour.log"));
-  else if (endpoint.endsWith("/8/logs")) process.stdout.write(readFileSync("colour.log", "utf8").replace("250ms", "950ms"));
-  else if (endpoint.endsWith("/9/logs")) process.stdout.write(readFileSync("windows.log"));
-  else fail("no log in this fixture for " + endpoint);
-} else {
-  if (endpoint.includes("/actions/workflows/")) console.log(JSON.stringify({ workflow_runs: [{ id: 42 }] }));
-  else if (endpoint.endsWith("/actions/runs/42/jobs")) jobsResponse([[linux]]);
-  else if (endpoint.endsWith("/actions/runs/43/jobs")) jobsResponse([firstPage, [windows]]);
-  else fail("unexpected API endpoint: " + endpoint);
-}
-`;
-
-function generatorCheckout(root) {
-  cpSync(new URL("../../scripts/", import.meta.url), join(root, "scripts"), { recursive: true });
-  mkdirSync(dirname(join(root, GENERATED)), { recursive: true });
-  writeFileSync(join(root, TEST_PATH), "");
-  if (process.platform === "win32") copyFileSync(process.execPath, join(root, "gh.exe"));
-  else symlinkSync(process.execPath, join(root, "gh"));
-  writeFileSync(join(root, "api"), GH_API);
-  const colourLog = actionsLog(LOG_LINES.map((line) => `\u001b[32m${line}\u001b[0m`));
-  writeFileSync(join(root, "colour.log"), colourLog);
-  writeFileSync(join(root, "windows.log"), colourLog.replace("250ms", "450ms"));
-}
-
-function runGenerator(root, mode, ...args) {
-  return spawnSync(process.execPath, [GENERATOR, ...args], {
-    cwd: root, encoding: "utf8", env: { PATH: root, SystemRoot: process.env.SystemRoot, LOG_MODE: mode },
-  });
-}
-
-function withGeneratorCheckout(run) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "rerail-unit-test-times-")));
-  try {
-    generatorCheckout(root);
-    run(root);
-  } finally {
-    removeFolderSync(root);
-  }
+function jobsListing(...jobs) {
+  return `${jobs.map((job) => JSON.stringify(job)).join("\n")}\n`;
 }
 
 describe("unit-test-times", () => {
-  it.each(["current", "older"])("writes the measured timings from colour logs with %s gh", (mode) =>
-    withGeneratorCheckout((root) => {
-      const result = runGenerator(root, mode);
-      expect(result.status, result.stderr).toBe(0);
-      const { UNIT_TEST_TIMES } = createRequire(import.meta.url)(join(root, GENERATED));
-      expect(UNIT_TEST_TIMES.linux.files[TEST_PATH]).toBe(250);
-      // The extra step took 100 ms at 250 ms of file time per 500 ms of suite time.
-      expect(UNIT_TEST_TIMES.linux.firstShardExtraMs).toBe(50);
-    }));
+  it("allows escape sequences when reading a job log", () => {
+    const gh = vi.fn().mockReturnValue("log");
 
-  it.each(["current", "older"])("writes successful unit job timings from every jobs page with %s gh", (mode) =>
-    withGeneratorCheckout((root) => {
-      const result = runGenerator(root, mode, "43");
-      expect(result.status, result.stderr).toBe(0);
-      const { UNIT_TEST_TIMES } = createRequire(import.meta.url)(join(root, GENERATED));
-      expect(UNIT_TEST_TIMES.linux?.files[TEST_PATH]).toBe(250);
-      expect(UNIT_TEST_TIMES.win32?.files[TEST_PATH]).toBe(450);
-    }));
+    expect(jobLog(7, gh)).toBe("log");
+    expect(gh).toHaveBeenCalledExactlyOnceWith([JOB_LOG, "--allow-escape-sequences"], { stdio: "pipe" });
+  });
 
-  it("reports a job log API error instead of retrying it without the escape flag", () =>
-    withGeneratorCheckout((root) => {
-      const result = runGenerator(root, "unavailable");
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain("HTTP 403");
-    }));
+  it("retries a job log without the flag when gh reports it as unknown", () => {
+    const gh = vi.fn().mockImplementationOnce(() => {
+      throw { stderr: "unknown flag: --allow-escape-sequences\r\n" };
+    }).mockReturnValueOnce("log");
+
+    expect(jobLog(7, gh)).toBe("log");
+    expect(gh.mock.calls).toEqual([
+      [[JOB_LOG, "--allow-escape-sequences"], { stdio: "pipe" }],
+      [[JOB_LOG]],
+    ]);
+  });
+
+  it("rethrows a job log HTTP 403 without retrying", () => {
+    expect.assertions(2);
+    const forbidden = { stderr: "gh: HTTP 403" };
+    const gh = vi.fn(() => { throw forbidden; });
+
+    try {
+      jobLog(7, gh);
+    } catch (error) {
+      expect(error).toBe(forbidden);
+    }
+    expect(gh).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads projected job records from every page", () => {
+    const gh = vi.fn().mockReturnValue(jobsListing(
+      { id: 7, name: "Unit tests (1/1)", conclusion: "success" },
+      { id: 9, name: "Unit tests (Windows, 1/1)", conclusion: "success" },
+    ));
+
+    expect(runJobs(42, gh)).toEqual([
+      { id: 7, unit: { platform: "linux", shard: 1 } },
+      { id: 9, unit: { platform: "win32", shard: 1 } },
+    ]);
+    expect(gh).toHaveBeenCalledExactlyOnceWith([
+      "--paginate", "repos/{owner}/{repo}/actions/runs/42/jobs", "--jq", ".jobs[] | tojson",
+    ]);
+  });
+
+  it("keeps only successful unit jobs", () => {
+    const gh = () => jobsListing(
+      { id: 7, name: "Unit tests (1/2)", conclusion: "success" },
+      { id: 8, name: "Unit tests (2/2)", conclusion: "failure" },
+      { id: 9, name: "Build", conclusion: "success" },
+    );
+
+    expect(runJobs(42, gh)).toEqual([{ id: 7, unit: { platform: "linux", shard: 1 } }]);
+  });
+
+  it("rejects a nonnumeric run ID before calling gh", () => {
+    const gh = vi.fn().mockReturnValue("");
+
+    expect(() => main(["42", "43/jobs"], gh)).toThrow("expected numeric CI run IDs");
+    expect(gh).not.toHaveBeenCalled();
+  });
 
   it("knows the unit test jobs by name, and each one's platform and shard", () => {
     expect(unitJob("Unit tests (2/3)")).toEqual({ platform: "linux", shard: 2 });
