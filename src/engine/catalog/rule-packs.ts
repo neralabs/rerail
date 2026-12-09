@@ -240,6 +240,26 @@ export const rulePackPackageName = (id: string): string => `${RERAIL_PACK_SCOPE}
 export const packIdOfPackage = (packageName: string): string | undefined => RULE_PACK_PACKAGE_NAME.exec(packageName)?.[2];
 
 /**
+ * Rerail's own packs it no longer publishes, by id, each with the pack its rules moved into under the same rule ids.
+ * Once that pack holds them, the retired pack loads no rule (the catalog gives each rule id to one pack), so installing
+ * and updating packs take it out (`src/setup/rule-pack-store.ts`).
+ */
+export const MERGED_RULE_PACKS: ReadonlyMap<string, string> = new Map([
+  ["drf", "django"],
+  ["python-practice", "python"],
+  ["python-security", "python"],
+]);
+
+/**
+ * The id of the pack whose rules `packageName` now are: Rerail's own package of a pack in `MERGED_RULE_PACKS`, never a
+ * third party's that happens to take the same id. Undefined for any other package.
+ */
+export function mergedPackSuccessor(packageName: string): string | undefined {
+  const id = packIdOfPackage(packageName);
+  return id !== undefined && packageName === rulePackPackageName(id) ? MERGED_RULE_PACKS.get(id) : undefined;
+}
+
+/**
  * Who publishes the pack in package `packageName`: `rerail` for `@neralabs/*`, else the npm scope (`@acme`), else the
  * package name (`rerail-pack-foo`). A pack directory without a package (null) is a Rerail checkout's `packs/<id>/`.
  */

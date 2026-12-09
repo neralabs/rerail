@@ -19,6 +19,7 @@ import { ruleFileSha256, ruleFilesGeneration } from "../rr/rr-rule-reads.js";
 import { packInstallReason, type RuleCatalog, type SkippedRulePack } from "./repository-model.js";
 import {
   compareRulePacks,
+  mergedPackSuccessor,
   PackSchemaError,
   packIdOfPackage,
   readRulePack,
@@ -27,6 +28,7 @@ import {
   rulePackPublisher,
   RulePackBeingReadError,
   type LoadedRulePack,
+  type RulePack,
   type RulePackLocalSource,
 } from "./rule-packs.js";
 import { packCompileChecks, type PackCompileChecks, type PackVerdict } from "./pack-compile-checks.js";
@@ -243,9 +245,21 @@ function packProblem(
     const range = packageJson.peerDependencies[RERAIL_PACKAGE_NAME];
     if (range === undefined || !semver.satisfies(options.coreVersion, range, { includePrerelease: true })) return coreRangeProblem(range, options.coreVersion);
   }
+  return ruleClash(pack, holders, owner);
+}
+
+/**
+ * Why `pack` cannot load beside the packs whose rules `owner` maps to their pack's id (`holders` naming each), when one
+ * of its rule ids is taken: for a retired pack of Rerail's own beside the pack its rules moved into, that it is replaced.
+ */
+function ruleClash(pack: RulePack, holders: ReadonlyMap<string, string>, owner: ReadonlyMap<string, string>): string | undefined {
   const taken = pack.rules.find(rule => owner.has(rule.id));
-  if (taken !== undefined) return `rule ${taken.id} is already in ${holders.get(owner.get(taken.id)!)}`;
-  return undefined;
+  if (taken === undefined) return undefined;
+  const into = owner.get(taken.id)!;
+  if (pack.packageName !== null && mergedPackSuccessor(pack.packageName) === into) {
+    return `its rules are in the ${into} pack now, which replaces it; \`rerail packs update\` removes it`;
+  }
+  return `rule ${taken.id} is already in ${holders.get(into)}`;
 }
 
 /**

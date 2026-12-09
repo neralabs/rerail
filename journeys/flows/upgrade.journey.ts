@@ -40,7 +40,7 @@ import { listenerPids } from "../support/port-listeners.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor } from "../support/scripted-agent.js";
-import type { EffectiveRule } from "../support/state-checks.js";
+import { withCurrentNames, type EffectiveRule, type RuleActivity } from "../support/state-checks.js";
 
 const PACK_PREFIX = "@neralabs/rerail-pack-";
 
@@ -321,13 +321,14 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
     expect(started, "the session just started, listed").toMatchObject({ violationCount: 0 });
     sessions.sessions.unshift(started!);
     sessions.total += 1;
-    const activityOf = (taken: Record<string, unknown>): { rules: Record<string, unknown>; sessions: { started: number; withViolations: number } } => taken["/api/rules/activity"] as never;
+    const activityOf = (taken: Record<string, unknown>): { rules: Record<string, RuleActivity>; sessions: { started: number; withViolations: number } } => taken["/api/rules/activity"] as never;
     expect(activityOf(before).rules[RULE_ID], "the rule's activity before").toBeDefined();
     expect(createdRule(after)).toMatchObject(withoutApproval(createdRule(before)) as object);
     expect(after["/api/library-rules"]).toMatchObject(withoutApproval(before["/api/library-rules"]) as object);
     expect(after["/api/sessions"]).toMatchObject(sessions);
     expect(after["/api/violations"]).toMatchObject(before["/api/violations"] as object);
-    expect(activityOf(after).rules[RULE_ID]).toMatchObject(activityOf(before).rules[RULE_ID] as object);
+    // An older start names the rule's violations `distinctViolations`; the candidate names them `violations` (#1430).
+    expect(activityOf(after).rules[RULE_ID]).toMatchObject(withCurrentNames(activityOf(before).rules[RULE_ID]!));
     expect(activityOf(after).sessions).toMatchObject({ started: activityOf(before).sessions.started + 1, withViolations: activityOf(before).sessions.withViolations });
     const listedPackRules = new Set(rulesOf(after).filter((each) => each.source.kind === "pack").map((each) => `${each.source.id}/${each.rule.id}`));
     for (const [id, pack] of packJson) {
