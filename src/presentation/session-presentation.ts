@@ -219,10 +219,17 @@ function conflictSegment(dashboard: URL, { conflicts, summary }: NonNullable<z.i
   return { text: `◐ ${cappedLine(summary.text, FOOTER_CONFLICT_CHARS)}${conflicts > 1 ? ` (+${conflicts - 1})` : ""}`, url: conflictUrl(dashboard.href, summary.id) };
 }
 
+/** `steered N×` once Rerail has steered in this session, `steering unavailable` when the count is unknown, else nothing. */
+function steerItems(steeringCount: number | null, dashboardUrl: string): SessionPresentation["parts"] {
+  if (steeringCount === null) return [{ text: "steering unavailable", url: dashboardUrl }];
+  return steeringCount > 0 ? [{ text: `steered ${steeringCount}×`, url: dashboardUrl }] : [];
+}
+
 /**
  * `R E R A I L ● 26 rules · worktree · steered 3×`, with each rule overlay in force in the checkout after the count
  * (linked to its pack page), `steered N×` only once Rerail has steered in this session (A1f), and Merge Assist's segment while the checkout has an
- * open conflict that is not quiet (`conflictSegment`).
+ * open conflict that is not quiet (`conflictSegment`). The mark links to this session; the rule and steer counts link to
+ * the repository's dashboard, which opens on its Overview (#1518).
  */
 function onPresentation(
   origin: URL,
@@ -231,21 +238,21 @@ function onPresentation(
   presence: PresentationPresence,
   health: string[],
 ): SessionPresentation {
-  // The session page opens on the repository picker unless the link names the repository, as the rules link does.
-  const sessionUrl = sessionPageUrl(rulesDashboardUrl(origin, scope), session.host, session.sessionId);
+  const dashboardUrl = rulesDashboardUrl(origin, scope);
+  // The session page opens on the repository picker unless the link names the repository, as the dashboard link does.
+  const sessionUrl = sessionPageUrl(dashboardUrl, session.host, session.sessionId);
   const ruleNoun = hud.activeRuleCount === 1 ? "rule" : "rules";
   const items: SessionPresentation["parts"] = [
-    { text: hud.activeRuleCount === null ? "rules unavailable" : `${hud.activeRuleCount} ${ruleNoun}`, url: rulesDashboardUrl(origin, scope) },
+    { text: hud.activeRuleCount === null ? "rules unavailable" : `${hud.activeRuleCount} ${ruleNoun}`, url: dashboardUrl },
   ];
   for (const label of hud.overlays ?? []) {
-    const packPage = new URL(rulesDashboardUrl(origin, scope));
+    const packPage = new URL(dashboardUrl);
     packPage.hash = `pack/${encodeURIComponent(label)}`;
     items.push({ text: label, url: packPage.href });
   }
-  if (hud.steeringCount === null) items.push({ text: "steering unavailable", url: sessionUrl });
-  else if (hud.steeringCount > 0) items.push({ text: `steered ${hud.steeringCount}×`, url: sessionUrl });
+  items.push(...steerItems(hud.steeringCount, dashboardUrl));
   if (hud.mergeAssist !== undefined) {
-    const dashboard = new URL(rulesDashboardUrl(origin, scope));
+    const dashboard = new URL(dashboardUrl);
     dashboard.hash = "";
     items.push(conflictSegment(dashboard, hud.mergeAssist));
   }
