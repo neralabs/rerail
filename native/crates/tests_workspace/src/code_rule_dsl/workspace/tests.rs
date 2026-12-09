@@ -577,6 +577,7 @@ fn close_cancels_busy_owner_without_waiting_for_its_lock() {
             guard: Some(guard),
             mutex: &owner.state,
             closed: &owner.closed,
+            shared: &owner.shared,
         };
         acquired_tx.send(()).unwrap();
         release_rx.recv().unwrap();
@@ -622,6 +623,7 @@ fn close_and_lease_release_handoff_drops_resident_sources() {
                 guard: Some(guard),
                 mutex: &owner.state,
                 closed: &owner.closed,
+                shared: &owner.shared,
             };
             release.wait();
             drop(lease);
