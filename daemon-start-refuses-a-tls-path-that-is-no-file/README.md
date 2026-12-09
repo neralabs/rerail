@@ -1,6 +1,6 @@
 # Daemon: refuse unusable TLS pipes at startup
 
-For [pull request #1527](https://github.com/neralabs/rerail/pull/1527), head 82b47428e1. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1527](https://github.com/neralabs/rerail/pull/1527), head a0d16b43ec. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -12,7 +12,7 @@ For [pull request #1527](https://github.com/neralabs/rerail/pull/1527), head 82b
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 1,277 lines in 10 files: 340 ship, 937 are tests and text | Person. A maintainer approves the change to daemon startup. | Nothing. No other pull request is required. | 4 |
+| 1,417 lines in 10 files: 404 ship, 1,013 are tests and text | Person. A maintainer approves the change to daemon startup. | Nothing. No other pull request is required. | 4 |
 
 ## 2. Intent, and the gap
 
@@ -77,7 +77,7 @@ Read the TLS reader first, then the start command's wait.
 
 No other pull request is required.
 
-**Shared files.** #1327 shares the daemon implementation and #1502 shares the command reference. Both trial merges are clean. Main already contains #1490. The merge kept its relocated event reader and this fix's TLS watcher.
+**Shared files.** #1327 shares the daemon implementation; its trial merge is clean. Main now holds #1490, #1502 and #1520, and this change is merged with it: the command reference and the tray test keep both sides.
 
 </details>
 
@@ -86,7 +86,7 @@ No other pull request is required.
 1. **macOS** gave no result. Node source shows why Bash process substitution differs from Linux.
 2. **Full comparison** run 48068831501 found no failure absent on main at the earlier head. It did not run at the merged head.
 3. **Windows proof** has no importer comparison, repeat or console window watch at the merge. The nine-file run is a single selection.
-4. **Known test limits** The restart test supplies a launcher channel. The launcher tests allow wrong waits. A helper can bypass the pending-open stand-in. A slow filesystem can fail the two-second reader test.
+4. **Known test limits** Ten test limits are listed in the description. A start whose TLS read ends just as its wait ends can still say still starting (#1529).
 
 **Limits that stay**
 
@@ -107,10 +107,10 @@ The old and fixed sources both ran through the built Linux CLI. The operating sy
 
 | Where | What ran | Result |
 |---|---|---|
+| Linux x64 and Windows 11 | Head `a0d16b43ec45`: the review fixes, merged with main | The three changed unit files passed 30 of 30 rounds on GitHub's Linux runner (370 tests a round, 366 passed, 4 skipped) and 30 of 30 on Windows 11 (351 passed, 19 skipped a round). The pipes file passed 30 of 30 rounds on Linux. The commit check passed. |
 | Linux x64 | Merged head `7e6d637088b2` | The four changed test files had 373 passes and 4 skips. Eight files covering main's changes had 235 passes and 12 skips. All 12 separate CLI starts left no daemon behind, and their PEM retries served HTTPS. The JavaScript build and explicit commit check passed. The Justfile format check did not run. |
 | Linux x64 | Importers at `7e6d637088b2` and pinned main | The merge had 6,742 passes, 108 skips and one failure. Main had 6,726 passes, 108 skips and two failures. Both hit the child-folder timeout in #1457. One attribution assertion failed only on main. No failure was new on the merge. |
 | Windows 11 | Merged head `7e6d637088b2`, matching engine | Nine files, including six CI neighbours, had 788 passes and 17 skips. The Unix reader accounted for ten skips. There was no console window watch. |
-| Linux x64 and Windows 11 | Earlier commit `01a17dd683fc` | The Linux and Windows repeats passed 30 rounds at the earlier commit. The Linux TLS integration file also passed 30 rounds there. The merge changed modules those tests use, so those rounds do not cover it. |
 | Linux x64 | Built CLI at `94f463a8f7`, unit tests at `fae73d51a6` (same files) | All 12 CLI tests, 10 reader cases and 5 TLS launcher cases passed. They caught a late refusal, an end at half or twice the deadline, a daemon that never ended itself, an ignored settled notice and an unread exit; an 8-second start before the reads, a daemon exit code of 78, a 500 ms poll and opens in a worker thread passed. |
 | Linux x64 | Launcher and CLI checks at `aa1e7ac2ee` | Three writerless cases failed over main's source. The launcher cases caught a missed child deadline, a fixed wait and a missed settled notice. All four passed with event-driven waiting. Seven CLI cases passed with reworded diagnostics. |
 | Linux x64 | Four pipe forms, three starts each | 0 of 12 met #684 with source from `328864acf9`; 12 of 12 at `1be59d268a`. |
