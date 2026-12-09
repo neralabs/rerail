@@ -31,7 +31,7 @@ kebab-case and name the part of the module that reads them (`php/compile/format-
   ([README](packs/README.md)).
 - `rerail/`: the private `rerail` pack's own rule cases, one `<rule id>.cases.json` per rule of `packs/rerail/` (the
   `caught` and `passed` cases the rule was drafted with, as `rerail rules test` reads a draft's `cases`), with no
-  feature directory. `test/cli/rerail-pack.test.ts` runs them. Beside two of them, `<rule id>.json` is the rule's JSON
+  feature directory. `test/cli/rerail-pack/` runs them. Beside two of them, `<rule id>.json` is the rule's JSON
   document as the pack shipped it before its rules were `.rerail`, an input of the engine's tests of what reads a JSON
   rule: `convert-rr --cases` (`logic/rr/tests.rs`) and the JSON translator (`logic/json_rules/tests.rs`).
 

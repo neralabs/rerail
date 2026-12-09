@@ -15,7 +15,7 @@ The pack is private (`"private": true` in its `package.json`): it is never publi
 `rerail packs add ./packs/rerail` installs it from this checkout. Each rule was drafted with `rerail rules test` and
 checked against the repository's history; the cases it was drafted with are in
 [`fixtures/rerail/<rule id>.cases.json`](../../fixtures/rerail/), and
-`test/cli/rerail-pack.test.ts` runs them. The history behind each rule is in [HISTORY.md](HISTORY.md), and the
+`test/cli/rerail-pack/` runs them. The history behind each rule is in [HISTORY.md](HISTORY.md), and the
 drafts not shipped are in [candidates/README.md](candidates/README.md).
 
 The repository pass of `rerail rules test` does not read hidden folders, so the counts it gives for the two workflow

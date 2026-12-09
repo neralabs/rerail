@@ -24,6 +24,8 @@ import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail, startRerailIn } from "../support/install.js";
+import type { StepContext } from "../review/recorder.js";
+import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { buildRepository, createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type HookRun, type ScriptedSession, type TurnResult } from "../support/scripted-agent.js";
@@ -75,6 +77,15 @@ function recordedPid(sandbox: Sandbox): number | undefined {
 /** How long a hook took, from its spawn to its answer. */
 const took = (run: HookRun): number => run.endedAt - run.startedAt;
 
+/** `session`'s write, as `step`'s tool call when given: not every write is a step of the review. */
+const writeAs = (session: ScriptedSession, file: string, text: string, options: { cwd?: string }, step?: StepContext): Promise<TurnResult> =>
+  step === undefined ? session.write(file, text, options) : step.agentCall(session, () => session.write(file, text, options));
+
+/** Marks `step`'s steer late when it came only at the call after the write. */
+const markLate = (step: StepContext | undefined, next: TurnResult | undefined, steer: unknown): void => {
+  if (next !== undefined && steer !== undefined) step?.steer("late");
+};
+
 describe("Rerail on day two", () => {
   let sandbox: Sandbox | undefined;
   let candidate: CandidateSet;
@@ -85,6 +96,7 @@ describe("Rerail on day two", () => {
     return sandbox;
   };
   const api = () => daemonClient(installed());
+  const review = sandboxReview("day-two", () => installed(), () => candidate.core);
   /** The second repository's main checkout, and a worktree of it beside it. */
   const second = (): string => join(installed().root, "second");
   const feature = (): string => join(installed().root, "second-feature");
@@ -100,13 +112,16 @@ describe("Rerail on day two", () => {
   };
   /**
    * `session` writes `file` with `text`, which breaks a rule, and is steered for it in the write's turn or, when the
-   * audit outlasts the hook's wait, at its next call; the finding is recorded for the session.
+   * audit outlasts the hook's wait, at its next call; the finding is recorded for the session. The write is `step`'s
+   * tool call when given.
    */
-  const expectSteered = async (session: ScriptedSession, sessionId: string, file: string, text: string, ruleId: string, cwd?: string): Promise<void> => {
+  const expectSteered = async (session: ScriptedSession, sessionId: string, file: string, text: string, ruleId: string, cwd?: string, step?: StepContext): Promise<void> => {
     const since = Date.now() - 1_000;
-    const written: TurnResult = await session.write(file, text, cwd === undefined ? {} : { cwd });
+    const written: TurnResult = await writeAs(session, file, text, cwd === undefined ? {} : { cwd }, step);
     const next = steerFor(file, written) === undefined ? await session.shell("git status --short", cwd === undefined ? {} : { cwd }) : undefined;
-    expect(steerFor(file, written, next), `${ruleId} steers ${sessionId} for ${file}:\n${written.output}\n${next?.output ?? ""}`).toBeDefined();
+    const steer = steerFor(file, written, next);
+    markLate(step, next, steer);
+    expect(steer, `${ruleId} steers ${sessionId} for ${file}:\n${written.output}\n${next?.output ?? ""}`).toBeDefined();
     await auditSettled(api(), sessionId);
     const found = await awaitFindings(api(), { ruleId, since }, file.replace(/^.*\//u, ""));
     expect(found.map((each) => ({ sessionId: each.sessionId, logged: each.logged })), `who ${file}'s finding is recorded for`).toEqual([{ sessionId, logged: false }]);
@@ -168,12 +183,14 @@ describe("Rerail on day two", () => {
     expect(recordedPid(installed()), "daemon.json while the daemon is stopped").toBeUndefined();
     const sessionId = "day-two-morning";
     await inSession(autostarting(sessionId), async (session) => {
-      const note = await session.start();
-      expect(note, "the session's start says Rerail is on").toContain("Rerail is on in this repo");
+      await review.step("session-start", async (step) => {
+        const note = await step.sessionEvent(session, () => session.start());
+        expect(note, "the session's start says Rerail is on").toContain("Rerail is on in this repo");
+      });
       // The daemon writes daemon.json once it listens, which may come after the hook's answer.
       await vi.waitFor(() => assertCandidateInstalled(installed(), candidate.core), { timeout: DAEMON_UP_WITHIN_MS, interval: 250 });
       expect(readDaemonFile(installed()).port, "the port the daemon the hook started listens on").toBe(installed().ports.first);
-      await expectSteered(session, sessionId, "src/morning.ts", BREAKS, RULE.id);
+      await review.step("edit", (step) => expectSteered(session, sessionId, "src/morning.ts", BREAKS, RULE.id, undefined, step));
     });
   }, STEP_TIMEOUT_MS);
 
@@ -192,8 +209,10 @@ describe("Rerail on day two", () => {
       }, { timeout: 10_000, interval: 100 });
 
       // The next call goes ahead: its hooks answer (a hook that fails throws) and it runs.
-      const next = await session.shell("git status --short");
-      expect(next.status, `git status after the kill:\n${next.stdout}\n${next.stderr}`).toBe(0);
+      await review.step("after-kill", async (step) => {
+        const next = await step.agentCall(session, () => session.shell("git status --short"));
+        expect(next.status, `git status after the kill:\n${next.stdout}\n${next.stderr}`).toBe(0);
+      });
       // A hook started a new daemon in the background, for the session's next event.
       await vi.waitFor(async () => {
         const pid = recordedPid(installed());
@@ -202,7 +221,7 @@ describe("Rerail on day two", () => {
       }, { timeout: DAEMON_UP_WITHIN_MS, interval: 250 });
       await assertCandidateInstalled(installed(), candidate.core);
       expect(readDaemonFile(installed()).port, "the port the new daemon listens on").toBe(installed().ports.first);
-      await expectSteered(session, sessionId, "src/afterKill.ts", BREAKS, RULE.id);
+      await review.step("steered-again", (step) => expectSteered(session, sessionId, "src/afterKill.ts", BREAKS, RULE.id, undefined, step));
     });
   }, STEP_TIMEOUT_MS);
 

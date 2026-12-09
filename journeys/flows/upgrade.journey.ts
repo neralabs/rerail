@@ -37,10 +37,11 @@ import { CORE_PACKAGE, resolveLatestSet, resolveSetFittingCore, type CandidateSe
 import { apiSnapshot, daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail } from "../support/install.js";
 import { listenerPids } from "../support/port-listeners.js";
+import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor } from "../support/scripted-agent.js";
-import type { EffectiveRule } from "../support/state-checks.js";
+import { withCurrentNames, type EffectiveRule, type RuleActivity } from "../support/state-checks.js";
 
 const PACK_PREFIX = "@neralabs/rerail-pack-";
 
@@ -144,6 +145,9 @@ const VARIANTS: Variant[] = [
   { name: "update --channel next", args: ["update", "--channel", "next"], promote: false },
 ];
 
+/** The variant the journey review shows (`journeys/review/steps/upgrade.ts`): from today's latest, `rerail update` on stable. */
+const reviewed = (start: Start, variant: Variant): boolean => start === STARTS[0] && variant.promote;
+
 interface PackListed {
   id: string;
   version: string;
@@ -210,6 +214,7 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
     if (sandbox === undefined) throw new Error("the sandbox was not set up");
     return sandbox;
   };
+  const review = sandboxReview("upgrade", () => installed(), () => candidate.core, { record: reviewed(start, variant) });
 
   /** The snapshot, kept under the sandbox's artifacts so a failed run shows what the API said. */
   const snapshot = async (label: string): Promise<Record<string, unknown>> => {
@@ -269,10 +274,13 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
   it("updates to the candidate and keeps the person's rule, history and steering", async (context) => {
     // The update, on the path the variant takes.
     if (variant.promote) installed().registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
-    const updated = await installed().rerail(variant.args, { env: AUTOSTART_ALLOWED });
-    mkdirSync(join(installed().root, "artifacts"), { recursive: true });
-    writeFileSync(join(installed().root, "artifacts", "update.txt"), `${updated.stdout}\n--- stderr ---\n${updated.stderr}`);
-    expect(updated.status, `${updated.stdout}\n${updated.stderr}`).toBe(0);
+    await review.step("update", async (step) => {
+      const updated = await step.typed(() => installed().rerail(variant.args, { env: AUTOSTART_ALLOWED }));
+      step.text(updated.stdout);
+      mkdirSync(join(installed().root, "artifacts"), { recursive: true });
+      writeFileSync(join(installed().root, "artifacts", "update.txt"), `${updated.stdout}\n--- stderr ---\n${updated.stderr}`);
+      expect(updated.status, `${updated.stdout}\n${updated.stderr}`).toBe(0);
+    });
 
     // It took the path the variant names: `latest`, which npm's `latest` now points at the candidate, or `next`.
     const status = await installed().rerail(["update", "status"]);
@@ -301,7 +309,7 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
     // whose update restarts it has done so already). A person's coding agent starts hooks with autostart on. The old
     // daemon ends, and the candidate's alone listens on the port: never two daemons side by side (PR #975).
     const session = scriptedSession(personsAgent(installed()), "claude-code", "upgrade-after");
-    await session.start();
+    await review.step("session-start", (step) => step.sessionEvent(session, () => session.start()));
     await assertCandidateInstalled(installed(), candidate.core);
     const replaced = readDaemonFile(installed());
     expect(replaced.port).toBe(installed().ports.first);
@@ -321,13 +329,14 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
     expect(started, "the session just started, listed").toMatchObject({ violationCount: 0 });
     sessions.sessions.unshift(started!);
     sessions.total += 1;
-    const activityOf = (taken: Record<string, unknown>): { rules: Record<string, unknown>; sessions: { started: number; withViolations: number } } => taken["/api/rules/activity"] as never;
+    const activityOf = (taken: Record<string, unknown>): { rules: Record<string, RuleActivity>; sessions: { started: number; withViolations: number } } => taken["/api/rules/activity"] as never;
     expect(activityOf(before).rules[RULE_ID], "the rule's activity before").toBeDefined();
     expect(createdRule(after)).toMatchObject(withoutApproval(createdRule(before)) as object);
     expect(after["/api/library-rules"]).toMatchObject(withoutApproval(before["/api/library-rules"]) as object);
     expect(after["/api/sessions"]).toMatchObject(sessions);
     expect(after["/api/violations"]).toMatchObject(before["/api/violations"] as object);
-    expect(activityOf(after).rules[RULE_ID]).toMatchObject(activityOf(before).rules[RULE_ID] as object);
+    // An older start names the rule's violations `distinctViolations`; the candidate names them `violations` (#1430).
+    expect(activityOf(after).rules[RULE_ID]).toMatchObject(withCurrentNames(activityOf(before).rules[RULE_ID]!));
     expect(activityOf(after).sessions).toMatchObject({ started: activityOf(before).sessions.started + 1, withViolations: activityOf(before).sessions.withViolations });
     const listedPackRules = new Set(rulesOf(after).filter((each) => each.source.kind === "pack").map((each) => `${each.source.id}/${each.rule.id}`));
     for (const [id, pack] of packJson) {
@@ -336,11 +345,15 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
 
     // The candidate steers: its daemon is what answers, and the rule is still on in Steer.
     await assertCandidateInstalled(installed(), candidate.core);
-    const broken = await session.write("src/after.ts", BREAKS_RULE);
-    expect(steerFor("src/after.ts", broken), broken.output).toBeDefined();
-    expect(broken.output).toContain(RULE_ID);
-    const fixed = await session.write("src/after.ts", "logger.info('debugging');\n");
-    expect(fixed.steers, fixed.output).toEqual([]);
+    await review.step("steered", async (step) => {
+      const broken = await step.agentCall(session, () => session.write("src/after.ts", BREAKS_RULE));
+      expect(steerFor("src/after.ts", broken), broken.output).toBeDefined();
+      expect(broken.output).toContain(RULE_ID);
+    });
+    await review.step("fix", async (step) => {
+      const fixed = await step.agentCall(session, () => session.write("src/after.ts", "logger.info('debugging');\n"));
+      expect(fixed.steers, fixed.output).toEqual([]);
+    });
     assertSteers(await snapshot("after-steer"));
     await session.stop();
     // From the first release without the approval guard, nothing asks for an approval after the upgrade either.

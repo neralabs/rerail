@@ -10,7 +10,9 @@ name: Nightly release journeys
 #      beside npm's packages, and the packs are npm's, as the candidate set picks them for a release. The run records no
 #      pass, so no promotion can count it.
 #   4. `track` keeps one issue for a failure, as long as it lasts (scripts/release/candidates/nightly-issue.mjs): the
-#      first night that fails opens it, each later one comments on it, and the first night that passes closes it.
+#      first night that fails opens it, each later one comments on it and brings its description up to that night, and
+#      the first night that passes closes it. Each links the night's journey review (journeys/review/README.md), when
+#      journeys.yml built one.
 #
 # It starts after release-cache.yml's nightly run has saved the compile cache stores the build starts from. Run it by
 # hand to test main again once a fix is merged:
@@ -50,7 +52,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -107,7 +109,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -130,7 +132,11 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PACKAGE: ${{ needs.package.result }}
           JOURNEYS: ${{ needs.journeys.result }}
+          # Empty when the journeys never ran or built no review: the issue then has no link to one.
+          REVIEW_URL: ${{ needs.journeys.outputs.review-url }}
+          REVIEW_HEADLINE: ${{ needs.journeys.outputs.review-headline }}
         run: |
           node scripts/release/candidates/nightly-issue.mjs track --build "${BUILD:-unnamed}" --commit "$GITHUB_SHA" \
             --run-url "$RUN_URL" --package "$PACKAGE" --journeys "$JOURNEYS" --results "$RUNNER_TEMP/results" \
-            --jobs scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows,agent-macos
+            --review-url "$REVIEW_URL" --review-headline "$REVIEW_HEADLINE" \
+            --jobs scripted-linux,scripted-macos,scripted-windows,packs-linux,packs-macos,packs-windows,agent-linux,agent-windows,agent-macos

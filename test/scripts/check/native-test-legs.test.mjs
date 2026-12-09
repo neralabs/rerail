@@ -2,7 +2,7 @@
 // legs take from the build (cargo's environment for a binary, libtest's lists and summaries).
 
 import { describe, expect, it } from "vitest";
-import { LEGS, binaryName, coverProblems, envDelta, legArgs, legRuns, parseList, parseResult } from "../../../scripts/check/ci/native-test-legs.mjs";
+import { LEGS, binaryName, cargoBatches, coverProblems, envDelta, legArgs, legRuns, parseList, parseResult } from "../../../scripts/check/ci/native-test-legs.mjs";
 
 /** A map of binary to tests, from an object of binary to an array of tests. */
 const tests = (object) => new Map(Object.entries(object).map(([binary, names]) => [binary, new Set(names)]));
@@ -32,6 +32,68 @@ describe("the legs", () => {
 
   it("pass libtest the filters, then each skip", () => {
     expect(legArgs({ filters: ["a::", "b::"], skip: ["a::c::"] })).toEqual(["a::", "b::", "--skip", "a::c::"]);
+  });
+
+  it("partition representative tests across every split leg with zero overlap and zero gaps", () => {
+    const matchesLeg = (leg, testName) =>
+      (leg.filters.length === 0 || leg.filters.some((f) => testName.includes(f))) &&
+      !leg.skip.some((s) => testName.includes(s));
+    const sample = {
+      rerail_engine: [
+        "code_rule_dsl::waves::matches::tests::the_wave_finds_ws_matches_from_the_prefilters_candidates",
+        "code_rule_dsl::waves::matches::tests::the_wave_finds_ws_matches_from_the_sql_fallback",
+        "code_rule_dsl::waves::matches::tests::the_wave_runs_chunk_by_chunk",
+        "code_rule_dsl::waves::policies::tests::the_python_pack_runs_as_its_logic_program",
+        "code_rule_dsl::logic::rr::tests::rule_syntax_files_parse",
+        "code_rule_dsl::logic::rr::tests::rule_files_pass_their_own_tests_0",
+        "code_rule_dsl::logic::rr::tests::rule_files_pass_their_own_tests_7",
+        "code_rule_dsl::logic::convert::tests::a_sample_of_the_replay_gives_the_recorded_findings",
+        "code_rule_dsl::logic::convert::tests::reference_tests::reference_edge_is_ws_reference_graph_on_the_fixtures_0",
+        "code_rule_dsl::logic::plan::tests::a_plan",
+        "code_rule_dsl::logic::program_image::tests::an_image",
+        "code_rule_dsl::typing::oracle_tests::an_oracle",
+        ...Array.from({ length: 12 }, (_, k) => `code_rule_dsl::tools::pack_split_tests::the_python_main_pack_is_split_with_its_crossings_declared_${k}`),
+        "code_rule_dsl::tools::pack_split_tests::the_python_pack_is_split_with_its_crossings_declared_0",
+        "code_rule_dsl::tools::pack_split_tests::the_python_pack_is_split_with_its_crossings_declared_1",
+        "code_rule_dsl::tools::pack_split_tests::the_python_practice_pack_is_split_with_its_crossings_declared",
+        "code_rule_dsl::tools::pack_split_tests::the_python_security_pack_is_split_with_its_crossings_declared",
+        "code_rule_dsl::tools::pack_split_tests::the_rust_pack_is_split_with_its_crossings_declared",
+        "other::misc_test",
+      ],
+      rerail_parser_tests: ["parser::corpus"],
+    };
+    const all = tests(sample);
+    const byLeg = new Map(
+      LEGS.map((leg) => [
+        leg.id,
+        new Map(
+          Object.entries(sample).map(([bin, names]) => [
+            bin,
+            new Set(legRuns(leg, `/target/debug/deps/${bin}-0123456789abcdef`) ? names.filter((n) => matchesLeg(leg, n)) : []),
+          ]),
+        ),
+      ]),
+    );
+    expect(coverProblems(all, byLeg)).toEqual([]);
+    expect(byLeg.get("pack-splits-python-1").get("rerail_engine").size).toBe(5);
+    expect(byLeg.get("pack-splits-python-2").get("rerail_engine").size).toBe(5);
+    expect(byLeg.get("pack-splits-python-3").get("rerail_engine").size).toBe(6);
+  });
+});
+
+describe("cargoBatches", () => {
+  it("isolates rerail-tray and rerail-rr-aot from --workspace and from mixed -p selections", () => {
+    expect(cargoBatches(["--workspace"])).toEqual([
+      ["--workspace", "--exclude", "rerail-tray", "--exclude", "rerail-rr-aot"],
+      ["-p", "rerail-tray"],
+      ["-p", "rerail-rr-aot"],
+    ]);
+    expect(cargoBatches(["-p", "rerail-engine"])).toEqual([["-p", "rerail-engine"]]);
+    expect(cargoBatches(["-p", "rerail-logic", "-p", "rerail-rr-aot", "-p", "rerail-engine"])).toEqual([
+      ["-p", "rerail-logic", "-p", "rerail-engine"],
+      ["-p", "rerail-rr-aot"],
+    ]);
+    expect(cargoBatches(["-p", "rerail-tray"])).toEqual([["-p", "rerail-tray"]]);
   });
 });
 
