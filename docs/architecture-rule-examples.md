@@ -10,7 +10,7 @@ To use one:
 
 1. Open the example's **full rule** fold and copy the rule into a `.rerail` file named after it.
 2. Change the names and paths to your repository's, in the rule and in its tests.
-3. Run `rerail rules test <name>.rerail`, then `rerail rules add <name>.rerail` ([Testing a draft](writing-rules.md#testing-a-draft)).
+3. Run `rerail rules test <name>.rerail`, then save the file in the repository's `.rerail/rules/` folder ([Testing a draft](writing-rules.md#testing-a-draft)). `rerail rules add` refuses a new rule.
 
 An example that stays JSON says why. Copy it into `draft.json` and run the same commands on that file.
 

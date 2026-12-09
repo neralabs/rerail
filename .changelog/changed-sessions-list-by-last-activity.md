@@ -1,1 +1,0 @@
-For API and MCP callers, `sessions_list` lists sessions most recently active first (their newest event, else their end, else their start), matches `since` against that time, and refuses a cursor from an earlier version with `400 invalid-cursor`, so start again from the first page. `rules_activity` adds `sessions.active`, the sessions active in range.

@@ -188,7 +188,7 @@ Save one to a file outside the repository and run:
 ```sh
 rerail rules test draft.json          # validate, run the cases, list the matches in this repository
 rerail rules test draft.json --json   # the same, with every match and every file it could not check
-rerail rules add draft.json           # store it in your library and add it to this repository
+rerail rules test .rerail/rules/<name>.json  # after saving the draft's rule there: new rules live in .rerail/rules/
 rerail rules test --help              # the draft format
 ```
 

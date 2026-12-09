@@ -4,9 +4,31 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
-## Unreleased
+## 0.2.6 (2026-12-09)
 
 0.2.6 finishes moving your rules into your repository. `rerail rules move` brings the custom rules kept on your computer into `.rerail/rules/`, where your team reviews and shares them like any other change, and every new rule goes there too. `rerail packs update` folds the retired Python and Django REST framework packs into `python` and `django`, keeping each rule's settings and history. Rerail also shows its status in your menu bar or system tray now, and a new session's first edit is steered like any other.
+
+### Added
+
+- Move local custom rules into `.rerail/rules/` with `rerail rules move` (with a one-line notice after `rerail update`) or **Move to repo** in the dashboard. Matching local copies auto-retire once merged, or remove them with `--remove-local` or **Remove local copy**. `/rerail-create` writes new rules to `.rerail/rules/`, and `rerail rules add` now refuses new local rules.
+- `rerail packs update` now replaces the retired `python-practice`, `python-security` and `drf` rule packs with the `python` and `django` packs that ship their rules under the same ids, so each rule's settings and history carry over. `rerail packs add` and set-up also take a retired pack out once the pack that replaces it is installed.
+- Rerail now shows its mark as an icon in the macOS menu bar, the Windows notification area or the Linux system tray while its daemon runs, unless the daemon was started with `RERAIL_TRAY=0` or `RERAIL_TRAY=false`. Its menu shows Rerail's status, version and each repository's rules on, opens the dashboard, Settings or the documentation, and updates, restarts or stops Rerail.
+
+### Changed
+
+- The dashboard now confirms a switch between Steer and Log only in one line, such as `Changed from Steer to Log`, instead of repeating the rule and what the mode does. When the switch can't be saved, it says why in plain words, such as that Rerail isn't running, instead of showing the daemon's raw answer.
+- In the footer of every coding agent, `steered N×` now opens the repository's dashboard, as the rule count does, instead of this session's timeline. `R E R A I L` still opens the session.
+- For API and MCP callers, `sessions_list` lists sessions most recently active first (their newest event, else their end, else their start), matches `since` against that time, and refuses a cursor from an earlier version with `400 invalid-cursor`, so start again from the first page. `rules_activity` adds `sessions.active`, the sessions active in range.
+
+### Fixed
+
+- When both engine socket paths are too long, `rerail daemon start` leads with advice to shorten them and states the limit. `rerail status` no longer adds a second period to that advice. `rerail packs add` quotes duplicate clause IDs and drops extra periods before semicolons between validation errors.
+- A power cut or system crash just after Rerail first records a clone no longer leaves the clone's id file empty, which Rerail then refused until a person wrote the id back. Rerail now syncs that file to the disk before it puts it in place, and does the same for the lock `rerail update` takes.
+- In Claude Code, Codex and Cursor, a new session's first edit or shell command waits up to 20 seconds for the session's rules to open, as a reopened session's already did. That edit is now steered with its own result, reported only on the lines it changed, and checked even when a short session ends right after it.
+- `rerail packs remove` names a pack it cannot find, points to `rerail packs list`, and exits with code 1 without removing the other packs in the request. Removing by pack ID also clears npm's record when the pack's files are missing.
+- `.rerail` rules whose findings depend only on the edited file are now checked on that file alone, in a few single-thread worker processes of their own. They no longer wait for a whole-checkout first run or behind other worktrees' checks, and a cross-file pack that passes its time or memory budget no longer stops them.
+- `rerail scrub` keeps session records that resemble its padding, including ones it repairs, and scrubs their free text.
+- History by session files each session under the day it was last active, so a session started days ago and still running shows under Today with today's violations, and each row reads when it started and when it ended or that it is in progress. The Overview's sessions tile and Recent sessions include it too.
 
 ## 0.2.5 (2026-12-08)
 
