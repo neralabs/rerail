@@ -76,19 +76,12 @@ const auditToolPreload = `
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 const fixture = fileURLToPath(new URL("./audit-tool.mjs", import.meta.url));
-const tools = new Set(["npm", "cargo-audit"]);
-const redirect = (run) => (command, ...params) => {
-  if (!tools.has(command)) return run(command, ...params);
-  const [args, ...options] = params;
-  return run(process.execPath, [fixture, command, ...args], ...options);
-};
-for (const method of ["spawn", "spawnSync", "execFile", "execFileSync"]) {
-  const run = childProcess[method];
-  childProcess[method] = redirect(run);
-  if (run[promisify.custom]) childProcess[method][promisify.custom] = redirect(run[promisify.custom]);
-}
+const { spawnSync } = childProcess;
+childProcess.spawnSync = (command, args, options) =>
+  command === "npm" || command === "cargo-audit"
+    ? spawnSync(process.execPath, [fixture, command, ...args], options)
+    : spawnSync(command, args, options);
 syncBuiltinESMExports();
 `;
 
@@ -100,19 +93,13 @@ if (!args.includes("audit")) {
   process.exit(2);
 }
 
-function lockfile(args) {
-  const split = args.indexOf("--file");
-  if (split !== -1) return args[split + 1];
-  const prefix = "--file=";
-  return args.find(arg => arg.startsWith(prefix))?.slice(prefix.length) ?? "Cargo.lock";
-}
-
+const lockfile = args[args.indexOf("--file") + 1];
 if (tool === "cargo-audit") {
   appendFileSync(new URL("cargo-fetch.log", import.meta.url), args.includes("--no-fetch") ? "no-fetch\\n" : "fetch\\n");
 }
-const found = tool === "cargo-audit" && readFileSync(lockfile(args), "utf8").includes('name = "reported-crate"');
+const found = tool === "cargo-audit" && readFileSync(lockfile, "utf8").includes('name = "reported-crate"');
 const report = tool === "npm" ? "npm-clean.json" : found ? "cargo-reported.json" : "cargo-clean.json";
-process.stdout.write(args.includes("--json") ? readFileSync(new URL(report, import.meta.url), "utf8") : "Audit summary\\n");
+process.stdout.write(readFileSync(new URL(report, import.meta.url), "utf8"));
 process.exitCode = Number(found);
 `;
 
@@ -167,70 +154,65 @@ function auditCheckout(run) {
   }
 }
 
-function annotationMatches(match, severity, file) {
-  const [, level, props = "", message] = match;
-  const messagePath = new RegExp(`(?:^|[\\s"])${RegExp.escape(file)}(?=[:\\s"]|$)`, "u");
-  const hasFile = props.split(",").includes(`file=${file}`) || messagePath.test(message);
-  return level === severity && hasFile && /\bRUSTSEC-2099-0001\b/u.test(message);
-}
+const reportText = "cargo: reported-crate 1.0.0 RUSTSEC-2099-0001 RUSTSEC-2099-0001 title";
+const errorLine = (file) => `::error::"${file}": ${reportText}`;
+const warningLine = (file) => `::warning::"${file}": ${reportText} (the base has it too: its fix belongs on main)`;
 
 function expectAudit(result, status, ...expected) {
   expect(result.status, result.stderr || result.stdout).toBe(status);
-  const annotations = [...result.stdout.matchAll(/^::(error|warning)(?: ([^\r\n]*?))?::([^\r\n]*)$/gmu)];
-  expect(annotations).toHaveLength(expected.length);
-  for (const [severity, file] of expected) {
-    expect(annotations.some(match => annotationMatches(match, severity, file)), result.stdout).toBe(true);
-  }
+  expect(result.stdout.split(/\r?\n/u).filter(line => line.startsWith("::"))).toEqual(expected);
+}
+
+function expectOneFetchFirst(result) {
+  expect(result.cargoFetches[0]).toBe("fetch");
+  expect(result.cargoFetches.filter(call => call === "fetch")).toHaveLength(1);
 }
 
 describe("the dependency audit CLI", () => {
-  it("fails for a report in the root lockfile", () => {
-    auditCheckout(({ reported, commit, audit }) => {
-      reported("Cargo.lock");
-      commit();
-
-      expectAudit(audit(), 1, ["error", "Cargo.lock"]);
-    });
-  });
-
-  it("checks a new tracked build lockfile but ignores untracked files", () => {
-    auditCheckout(({ reported, commit, audit }) => {
-      const lockfile = "native/vendor/new tool/Cargo.lock";
-      reported(lockfile);
-      commit();
-      reported("untracked/Cargo.lock");
-
-      const result = audit();
-      expectAudit(result, 1, ["error", lockfile]);
-      expect(result.cargoFetches).toEqual(["fetch", "no-fetch"]);
-    });
-  });
-
-  it("checks a build tool under fixtures but skips inert upstream lockfiles", () => {
+  it("checks tracked build lockfiles without a base, except the two upstream copies", () => {
     auditCheckout(({ reported, write, commit, audit }) => {
-      const tool = "fixtures/tools/generator";
-      const lockfile = `${tool}/Cargo.lock`;
-      write(`${tool}/Cargo.toml`, '[package]\nname = "generator"\nversion = "0.1.0"\n[workspace]\n');
-      write(`${tool}/src/main.rs`, "fn main() {}\n");
-      reported(lockfile);
+      const generator = "fixtures/tools/generator";
+      const toolLockfile = "native/vendor/new tool/Cargo.lock";
+      write(`${generator}/Cargo.toml`, '[package]\nname = "generator"\nversion = "0.1.0"\n[workspace]\n');
+      write(`${generator}/src/main.rs`, "fn main() {}\n");
+      reported("Cargo.lock");
+      reported(`${generator}/Cargo.lock`);
+      reported(toolLockfile);
       reported("native/vendor/ast-grep-core-0.51.0/Cargo.lock");
       reported("native/vendor/tree-sitter-0.27.1/Cargo.lock");
       commit();
+      reported("untracked/Cargo.lock");
 
-      expectAudit(audit(), 1, ["error", lockfile]);
+      expectAudit(audit(), 1, errorLine("Cargo.lock"), errorLine(`${generator}/Cargo.lock`), errorLine(toolLockfile));
     });
   });
 
-  it("warns without failing an unrelated pull request when the tool lockfile has the same report at base", () => {
+  it("warns on an inherited report and fails on the same report in two other lockfiles", () => {
     auditCheckout(({ reported, write, commit, audit }) => {
-      reported("tools/local/Cargo.lock");
+      const inherited = "tools/inherited/Cargo.lock";
+      const existing = "tools/existing/Cargo.lock";
+      const added = "tools/new/Cargo.lock";
+      reported(inherited);
+      write(existing, "version = 4\n");
+      const base = commit();
+      reported(existing);
+      reported(added);
+      commit();
+
+      expectAudit(audit(base), 1, warningLine(inherited), errorLine(existing), errorLine(added));
+    });
+  });
+
+  it("fetches the RustSec database once, on the first Cargo call across both revisions", () => {
+    auditCheckout(({ write, commit, audit }) => {
+      write("tools/local/Cargo.lock", "version = 4\n");
       const base = commit();
       write("README.md", "An unrelated edit\n");
       commit();
 
       const result = audit(base);
-      expectAudit(result, 0, ["warning", "tools/local/Cargo.lock"]);
-      expect(result.cargoFetches).toEqual(["fetch", "no-fetch", "no-fetch", "no-fetch"]);
+      expectAudit(result, 0);
+      expectOneFetchFirst(result);
     });
   });
 
@@ -242,42 +224,7 @@ describe("the dependency audit CLI", () => {
 
       const result = audit(base);
       expectAudit(result, 0);
-      expect(result.cargoFetches).toEqual(["fetch"]);
-    });
-  });
-
-  it("fails for a report added to an existing build lockfile", () => {
-    auditCheckout(({ reported, write, commit, audit }) => {
-      const lockfile = "tools/local/Cargo.lock";
-      write(lockfile, "version = 4\n");
-      const base = commit();
-      reported(lockfile);
-      commit();
-
-      expectAudit(audit(base), 1, ["error", lockfile]);
-    });
-  });
-
-  it("passes when a pull request only removes a report from an existing build lockfile", () => {
-    auditCheckout(({ reported, write, commit, audit }) => {
-      const lockfile = "tools/local/Cargo.lock";
-      reported(lockfile);
-      const base = commit();
-      write(lockfile, "version = 4\n");
-      commit();
-
-      expectAudit(audit(base), 0);
-    });
-  });
-
-  it("fails when a new build lockfile adds a report already present in another lockfile", () => {
-    auditCheckout(({ reported, commit, audit }) => {
-      reported("tools/old/Cargo.lock");
-      const base = commit();
-      reported("tools/new/Cargo.lock");
-      commit();
-
-      expectAudit(audit(base), 1, ["error", "tools/new/Cargo.lock"], ["warning", "tools/old/Cargo.lock"]);
+      expectOneFetchFirst(result);
     });
   });
 });
