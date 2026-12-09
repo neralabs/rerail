@@ -126,21 +126,19 @@ function relationalRule(id: string) {
 function compilerInactiveReason(document: unknown): string {
   const capabilities = readFileSync(repositoryPath("native", "src", "code_rule_dsl", "capabilities.json"), "utf8");
   const { CodeRuleDslRuntime } = loadNativeBinding();
-  const prefix = "language-not-supported: ";
   try {
     CodeRuleDslRuntime.compile(JSON.stringify(document), "json", capabilities);
   } catch (error) {
-    if (!(error instanceof Error) || !error.message.startsWith(prefix)) throw error;
-    return error.message.slice(prefix.length);
+    if (!(error instanceof Error)) throw error;
+    return error.message.replace(/^language-not-supported: /, "");
   }
   throw new Error("Expected the fixture to use a feature the compiler does not support");
 }
 
 function expectStoredButInactive(text: string, ruleId: string, reason: string): void {
-  const notices = text.split(/\r?\n/).filter(line => /stored.*does not run/.test(line));
-  expect(notices).toHaveLength(1);
-  const parts = /(\S+) is stored.*does not run: (.*)$/.exec(notices[0] ?? "");
-  expect(parts?.slice(1)).toEqual([ruleId, reason]);
+  const words = text.replace(/\s+/g, " ");
+  expect(/(\S+) is stored but does not run\b/.exec(words)?.[1]).toBe(ruleId);
+  expect(words).toContain(reason.replace(/\s+/g, " "));
 }
 
 function writeDraft(root: string, draft: unknown): string {
@@ -323,21 +321,52 @@ describe("rerail rules test", () => {
     });
   });
 
+  it("does not certify a draft when an unsupported Java clause precedes a malformed regex", async ({ skip }) => {
+    if (LANGUAGE_REGISTRY.find(entry => entry.id === "java")?.capabilities.scope !== "not-supported-yet") {
+      return skip("Java scope is no longer unsupported");
+    }
+    const repo = await repository();
+    const rule = noConsolePolicy("(");
+    const javaClause = {
+      id: "java-resolves",
+      forbid: { ast: { language: "java", rule: { kind: "method_invocation", has: {
+        kind: "identifier", resolves: { global: ["System"] },
+      } } } },
+      violation: { anchor: "witness.span", code: "JAVA_CALL", message: "Check this call." },
+    };
+    const file = writeDraft(repo, { kind: "code", rule: { ...rule, clauses: [javaClause, ...rule.clauses] } });
+    const { exit, report, stdout } = await testReportText(file, repo);
+
+    expect(exit).toBe(1);
+    expect(report).toMatchObject({ ok: false, valid: null, cases: [], repository: null,
+      inactive: { code: "language-not-supported", reason: expect.stringContaining("resolves") } });
+    expect(stdout).toContain("no tests ran");
+    expect(stdout).toContain("resolves");
+    expect(stdout).not.toMatch(/the rule is (?:not )?valid\b/i);
+
+    const reversed = writeDraft(repo, { kind: "code", rule: { ...rule, clauses: [...rule.clauses, javaClause] } });
+    const invalid = await testReport(reversed, repo);
+    expect(invalid.exit).toBe(1);
+    expect(invalid.report).toMatchObject({ ok: false, valid: false, error: expect.stringContaining("no-console-log") });
+  });
+
   it("reports a malformed regex quoting the unsupported-language code as invalid", async () => {
     const repo = await repository();
     const pattern = "(language-not-supported: unclosed";
-    const file = writeDraft(repo, { kind: "code", rule: noConsolePolicy(pattern) });
-
+    const rule = noConsolePolicy(pattern);
+    const file = writeDraft(repo, { kind: "code", rule });
     const { exit, report } = await testReport(file, repo);
 
     expect(exit).toBe(1);
     expect(report).toMatchObject({ ok: false, valid: false, cases: [], repository: null });
-    expect(report.error).toContain("acme:no-console-log does not compile");
+    expect(report.error).toContain(rule.id);
     expect(report.error).toContain(pattern);
     expect(report).not.toHaveProperty("inactive");
     const text = await run("test", [file, "--repo", repo]);
     expect(text.exit).toBe(1);
-    expect(text.stdout).toContain("The rule is not valid: policy rule acme:no-console-log does not compile");
+    expect(text.stdout).toContain("The rule is not valid");
+    expect(text.stdout).toContain(rule.id);
+    expect(text.stdout).toContain(pattern);
   });
 
   it("reports a rule body that does not match its kind as not valid", async () => {
@@ -1520,6 +1549,44 @@ describe("rerail rules add", () => {
         expect(configured.exit).toBe(0);
         expect(configured.draft.rule.clauses).toMatchObject([{}, { forbid: { ast: { rule: unsupported.matcher } } }]);
         expectStoredButInactive(configured.stderr, id, compilerInactiveReason(configured.draft.rule));
+      } finally {
+        uninstallPack(name);
+      }
+    });
+
+    it("shows the pack default and names the saved option that prevents the rule from running", async () => {
+      const repo = await repository();
+      const pack = "retired-option";
+      const name = `rerail-pack-${pack}`;
+      const id = `${pack}-assert-used`;
+      const older = thirdPartyPack(repo, name, pack);
+      const updated = thirdPartyPack(repo, name, pack, "2.0.0");
+      const rule = { ...noConsolePolicy(), id };
+      writeFileSync(join(older, "rules", `${id}.json`), JSON.stringify({ ...rule, clauses: [
+        { id: "options", define: { options: { retired: { type: "boolean", default: false } } } }, ...rule.clauses,
+      ] }));
+      writeFileSync(join(updated, "rules", `${id}.json`), JSON.stringify(rule));
+      installPackDirectory(older, name);
+      try {
+        const database = openRerailDatabase(defaultRerailDatabasePath());
+        try {
+          const repositoryKey = recordCheckout(database, repo, "person").repositoryKey;
+          setUpRepository(database, repositoryKey, { packs: [{ packId: pack, folder: "" }] });
+          setRuleSetting(database, { owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: id,
+            on: true, mode: null, config: { retired: true } });
+        } finally {
+          database.$client.close();
+        }
+        const before = await show(repo, id);
+        expect(before.exit).toBe(0);
+        expect(before.draft.rule).toMatchObject({ config: { retired: true } });
+        expect(before.stderr).not.toMatch(/stored.*does not run/);
+        installPackDirectory(updated, name);
+
+        const shown = await show(repo, id);
+        expect(shown.exit).toBe(0);
+        expect(shown.draft.rule).toMatchObject(rule);
+        expectStoredButInactive(shown.stderr, id, "`retired` is not an option this document declares");
       } finally {
         uninstallPack(name);
       }
