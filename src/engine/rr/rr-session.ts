@@ -150,12 +150,14 @@ export class RrSession {
 
   /**
    * The outputs directory of a run of `run`'s rules over the checkout at `root`: its last run's where they are the
-   * same, else a new one in the checkout's directory (made for its first run).
+   * same whole-checkout rule set, else a new one in the checkout's directory. Runs carrying `inputFiles` always get a
+   * fresh directory (the child removes the previous one), so a check over fewer files never reads stale output files
+   * an earlier single-file check left behind.
    */
   #outputsFor(root: string, run: RrSessionRun): string {
     const rules = JSON.stringify([run.policies, run.options ?? {}]);
     const outputs = this.#outputs.get(root);
-    if (outputs?.rules === rules) return outputs.directory;
+    if (run.inputFiles === undefined && outputs?.rules === rules) return outputs.directory;
     const checkout = outputs?.checkout ?? join(this.#started.directory, "out", String(++this.#outputsMade));
     const directory = join(checkout, String(++this.#outputsMade));
     this.#outputs.set(root, { checkout, rules, directory });
