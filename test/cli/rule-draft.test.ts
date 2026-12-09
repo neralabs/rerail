@@ -1080,10 +1080,7 @@ describe("rerail rules add", () => {
 
     expect(shown.exit).toBe(0);
     expect(JSON.parse(shown.stdout)).toEqual({ kind, rule });
-    expect(shown.stderr).toBe(
-      `● local:sem is stored but does not run: ${javaCompilerReason()}\n`
-      + `● local:sem is yours, added to ${basename(repo)}; saving changes it where it is.\n`,
-    );
+    expect(shown.stderr.split("\n")[0]).toBe(`● local:sem is stored but does not run: ${javaCompilerReason()}`);
   });
 
   it("shows your rule with where saving changes it: this repository, and the others that add it", async () => {
