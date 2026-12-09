@@ -5,7 +5,7 @@ import { data, pagedList, setScope, ui, type Violation } from "../../ui/state.js
 import { currentNeeds } from "../../ui/views/index.js";
 
 /** How the test daemon answers one GET: the body, a `Response` (another status), or a promise of either. */
-type Answer = (url: URL) => unknown;
+type Answer = (url: URL, request?: RequestInit) => unknown;
 
 let requested: URL[] = [];
 let answer: Answer = () => ({});
@@ -19,10 +19,10 @@ beforeEach(() => {
   requested = [];
   answer = () => ({});
   vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
-  vi.stubGlobal("fetch", async (input: URL) => {
+  vi.stubGlobal("fetch", async (input: URL, request?: RequestInit) => {
     const url = new URL(input);
     requested.push(url);
-    const answered = await answer(url);
+    const answered = await answer(url, request);
     return answered instanceof Response ? answered : new Response(JSON.stringify(answered), { status: 200 });
   });
   setScope({ repository: "A" });
@@ -33,6 +33,7 @@ beforeEach(() => {
   ui.panel = null;
   ui.selectedSession = null;
   ui.actRule = null;
+  ui.histOutcome = "all";
   setNeeds(currentNeeds);
 });
 
@@ -193,6 +194,34 @@ describe("Load more on a paged list", () => {
       expect([null, "c2"]).toContain(cursor);
     }
     expect(ids(data.findings.rows)).toEqual(["v1", "v2"]);
+  });
+
+  it("restarts filtered History without an ETag when the daemon refuses its cursor", async () => {
+    ui.view = "history";
+    ui.actRule = "r";
+    ui.histOutcome = "declined";
+    let restarted = false;
+    answer = (url, request) => {
+      if (url.pathname !== "/api/violations") return emptyDaemon(url);
+      const cursor = url.searchParams.get("cursor");
+      if (cursor === "c2") return { violations: [violation(2)], total: 3, nextCursor: "old" };
+      if (cursor === "old") {
+        restarted = true;
+        return Response.json({ error: "invalid-cursor", message: "cursor is not a page cursor from this listing" }, { status: 400 });
+      }
+      if (!restarted) return Response.json({ violations: [violation(1)], total: 3, nextCursor: "c2" }, { headers: { ETag: '"old-page"' } });
+      expect(cursor).toBeNull();
+      expect(url.searchParams.get("outcome")).toBe("declined");
+      expect(new Headers(request?.headers).get("If-None-Match")).toBeNull();
+      return { violations: [violation(3)], total: 2, nextCursor: "fresh" };
+    };
+
+    await refresh();
+    await loadMoreFindings();
+    expect(data.findings.pages).toBe(2);
+    await loadMoreFindings();
+    expect(ids(data.findings.rows)).toEqual(["v3"]);
+    expect(data.findings).toMatchObject({ pages: 1, next: "fresh", total: 2 });
   });
 
   it("starts the sessions list over from its first page when the daemon refuses a cursor an older daemon handed out", async () => {
