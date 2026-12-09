@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { candidateSetHash, NOT_ON_NPM, publishedPackNames } from "../../scripts/release/candidates/candidate-set.mjs";
-import { main } from "../../scripts/release/candidates/journeys-record.mjs";
+import { findRecord, main } from "../../scripts/release/candidates/journeys-record.mjs";
 
 const scratch = mkdtempSync(join(tmpdir(), "journeys-record-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -120,6 +120,25 @@ async function run(argv, { fetch = github([]).fetch, env = ENV, npm = view } = {
   const code = await main(argv, { view: npm, packNames, fetch, env, root, cwd: mkdtempSync(join(scratch, "cwd-")), print: (line) => lines.push(line) });
   return { code, output: lines.join("\n") };
 }
+
+describe("journeys-record findRecord", () => {
+  // The consumer canaries' results (canaries.mjs show) are found the same way as a pass: any run can upload an artifact
+  // of any name, so only one from a run that could record a pass counts.
+  it("finds the newest record from a run that could record a pass, past a newer one that could not", async () => {
+    const name = "journeys-canaries-abc";
+    const refused = artifact(name, { runId: 90, run: { head_branch: "feature" } });
+    const accepted = artifact(name, { runId: 80 });
+    const { pass, refusals } = await findRecord(name, { env: ENV, fetch: github([refused, accepted]).fetch });
+    assert.equal(pass.workflow_run.id, 80);
+    assert.equal(refusals.length, 1);
+    assert.match(refusals[0], /run 90: a run on feature/u);
+  });
+
+  it("finds none when no run that could record a pass uploaded one", async () => {
+    const { pass } = await findRecord("journeys-canaries-abc", { env: ENV, fetch: github([]).fetch });
+    assert.equal(pass, undefined);
+  });
+});
 
 describe("journeys-record check", () => {
   it("passes when a run recorded a pass on exactly the candidate set npm holds now", async () => {

@@ -10,6 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { candidateSetHash } from "../../scripts/release/candidates/candidate-set.mjs";
 import { canaryArtifactName, canarySummary, createGh, main, parseConsumers, readResult, redact, requestIdOf, runCanaries, verdict } from "../../scripts/release/candidates/canaries.mjs";
 
 const scratch = mkdtempSync(join(tmpdir(), "canaries-"));
@@ -274,6 +275,66 @@ describe("main", () => {
     assert.equal(JSON.parse(written).hash, "abc123");
     assert.equal(JSON.parse(written).entries[0].verdict.result, "passed");
     for (const text of [written, printed.join("\n")]) assert.ok(!text.includes("consumer-a") && !text.includes("https://github.com"), text);
+  });
+
+  describe("show", () => {
+    /** npm for the set { core 0.2.4, react 0.1.13 }: what `show --core 0.2.4` resolves. */
+    const npm = {
+      view: async (name) =>
+        ({
+          "@neralabs/rerail": { "dist-tags": { latest: "0.2.3", next: "0.2.4" }, versions: { "0.2.3": {}, "0.2.4": {} } },
+          "@neralabs/rerail-pack-react": { "dist-tags": { latest: "0.1.13", next: "0.1.13" }, versions: { "0.1.13": { peerDependencies: { "@neralabs/rerail": ">=0.2.0" } } } },
+        })[name],
+      packNames: async () => ["@neralabs/rerail-pack-react"],
+    };
+    const HASH = candidateSetHash({ core: "0.2.4", packs: { "@neralabs/rerail-pack-react": "0.1.13" } });
+    const ENTRIES = [{ label: "Reviewer", requestId: "9-1-0", verdict: { result: "failed", reason: "ran core 0.2.3, not the candidate 0.2.4" } }];
+
+    /** `show` with the record lookup and `gh run download` stubbed; what it printed and what it downloaded. */
+    async function show({ record = async () => ({ refusals: [] }), download = { code: 0 } } = {}) {
+      const printed = [];
+      const downloads = [];
+      const exec = async (args) => {
+        downloads.push(args);
+        if (download.code === 0) writeFileSync(join(args[args.indexOf("-D") + 1], "canaries.json"), JSON.stringify({ hash: HASH, entries: ENTRIES }));
+        return { stdout: "", stderr: "", ...download };
+      };
+      const env = { GITHUB_REPOSITORY: "neralabs/rerail" };
+      const code = await main(["show", "--core", "0.2.4"], { env, cwd: scratch, print: (line) => printed.push(line), exec, findRecord: record, ...npm });
+      return { code, output: printed.join("\n"), downloads };
+    }
+
+    it("says there is no canary result for a set none was recorded for, and exits 0", async () => {
+      const { code, output, downloads } = await show();
+      assert.equal(code, 0);
+      assert.ok(output.includes(`No canary result for this set (${HASH}).`), output);
+      assert.equal(downloads.length, 0);
+    });
+
+    it("prints the results recorded for the set, from the run the record lookup accepted", async () => {
+      const looked = [];
+      const record = async (name) => {
+        looked.push(name);
+        return { pass: { workflow_run: { id: 80 } }, refusals: ["run 90: a run on feature, not main or a release tag"] };
+      };
+      const { code, output, downloads } = await show({ record });
+      assert.equal(code, 0);
+      assert.deepEqual(looked, [`journeys-canaries-${HASH}`]);
+      assert.ok(downloads[0].includes("80") && !downloads[0].includes("90"), downloads[0].join(" "));
+      assert.ok(output.includes("**Reviewer**: failed — ran core 0.2.3, not the candidate 0.2.4"), output);
+    });
+
+    it("says it could not read the results when the lookup fails, and exits 0", async () => {
+      const { code, output } = await show({ record: async () => { throw new Error("GET https://api.github.test answered 502"); } });
+      assert.equal(code, 0);
+      assert.ok(output.includes("Could not read the canary results: GET https://api.github.test answered 502"), output);
+    });
+
+    it("says it could not read the results when the download fails, and exits 0", async () => {
+      const { code, output } = await show({ record: async () => ({ pass: { workflow_run: { id: 80 } }, refusals: [] }), download: { code: 1, stderr: "artifact expired" } });
+      assert.equal(code, 0);
+      assert.ok(output.includes("Could not read the canary results: gh run download: artifact expired"), output);
+    });
   });
 
   it("refuses an unknown command with the usage, exit 2", async () => {

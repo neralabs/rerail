@@ -23,6 +23,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
+import { candidateSetHash, npmView, resolveCandidateSet } from "./candidate-set.mjs";
+import { findRecord } from "./journeys-record.mjs";
 
 /** How long a started run may take to be listed, how long it may run, and how often each is asked. */
 const FIND_MS = 2 * 60_000;
@@ -262,7 +264,31 @@ async function runCommand(argv, io) {
   return 0;
 }
 
-const COMMANDS = { run: runCommand };
+/** The summary of the canary results recorded for the candidate set of `core` as npm holds it now. */
+async function summaryForSet(core, io) {
+  const set = await resolveCandidateSet({ core }, io.view, io.packNames);
+  const hash = candidateSetHash(set);
+  const name = canaryArtifactName(hash);
+  const { pass } = await io.findRecord(name, io);
+  if (pass === undefined) return `### Consumer canaries\n\nNo canary result for this set (${hash}).\n`;
+  const dir = mkdtempSync(join(tmpdir(), "rerail-canaries-"));
+  const got = await (io.exec ?? ghProcess)(["run", "download", String(pass.workflow_run.id), "-R", io.env.GITHUB_REPOSITORY, "-n", name, "-D", dir]);
+  if (got.code !== 0) throw new Error(`gh run download: ${firstLine(got.stderr)}`);
+  const { entries } = JSON.parse(readFileSync(join(dir, "canaries.json"), "utf8"));
+  return canarySummary(entries, hash);
+}
+
+async function showCommand(argv, io) {
+  const { core } = requiredOptions(argv, ["core"]);
+  try {
+    io.print(await summaryForSet(core, io));
+  } catch (error) {
+    io.print(`### Consumer canaries\n\nCould not read the canary results: ${firstLine(error.message)}\n`);
+  }
+  return 0;
+}
+
+const COMMANDS = { run: runCommand, show: showCommand };
 
 const systemClock = { now: () => Date.now(), sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) };
 
@@ -273,6 +299,10 @@ export async function main(argv, io = {}) {
     print: io.print ?? ((line) => console.log(line)),
     exec: io.exec,
     clock: io.clock ?? systemClock,
+    view: io.view ?? npmView,
+    packNames: io.packNames,
+    fetch: io.fetch ?? globalThis.fetch,
+    findRecord: io.findRecord ?? findRecord,
   };
   const [command, ...rest] = argv;
   try {
