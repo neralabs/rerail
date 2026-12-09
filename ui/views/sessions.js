@@ -188,10 +188,15 @@ function updateListItem(node, item) {
   const shared = s.sharedViolations ?? 0;
   setText(node.querySelector(".m .sh"), shared === 0 ? "" : `${fmt(shared)} shared`);
   setAttr(node.querySelector(".m"), "hidden", node.querySelector(".m").textContent === "");
-  const ofDeclined = declined === 0 ? "" : `, ${fmt(declined)} of them declined by the coding agent`;
-  const ofShared = shared === 0 ? "" : `, ${fmt(shared)} shared with another session`;
-  const bySteers = s.steers === undefined ? "" : ` by ${fmt(s.steers)} ${plural(s.steers, "steer")}`;
-  setAttr(c, "title", `${fmt(logged)} ${plural(logged, "violation")}, ${fmt(steered)} steered${bySteers}${ofDeclined}${ofShared}`);
+  setAttr(c, "title", violationCountTip({ logged, steered, declined, shared, steers: s.steers }));
+}
+
+function violationCountTip({ logged, steered, declined, shared, steers }) {
+  let hint = `${fmt(logged)} ${plural(logged, "violation")}, ${fmt(steered)} steered`;
+  if (steers !== undefined) hint += ` by ${fmt(steers)} ${plural(steers, "steer")}`;
+  if (declined !== 0) hint += `, ${fmt(declined)} of them declined by the coding agent`;
+  if (shared !== 0) hint += `, ${fmt(shared)} shared with another session`;
+  return hint;
 }
 
 /** A row's steers ("7 steers"), or from an older daemon's row its steered violations ("3 steered"); empty for neither. */

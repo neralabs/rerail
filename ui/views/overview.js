@@ -297,7 +297,6 @@ const rulesOffCard = () => h("div.list", null, h("div.empty", null,
   h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": rulesOnHash(ruleSources()) }, "Turn rules on"))));
 
 function emptyBlock(body) {
-  const label = rangeLabel();
   if (body === "no-rules") {
     return h("div.list", null, h("div.empty", null,
       h("h3", null, "No rules added yet."),
@@ -312,20 +311,23 @@ function emptyBlock(body) {
     if (on > 0) {
       return h("div.list", null, h("div.empty", null,
         h("h3", null, "No sessions yet."),
-        h("p", null, "The rules that log the most violations, and your recent sessions, show here.")));
+        h("p", null, "The rules with the most violations and your recent sessions show here.")));
     }
     return rulesOffCard();
   }
   if (!rulesArray().some(isRunning)) return rulesOffCard();
-  const withViolations = data.activitySessions?.withViolations ?? 0, active = activeInRange();
-  // Violations from rules taken out of the repository: the sessions tile counts them, and the list of rules can't.
-  const title = withViolations > 0 ? `No current rule found violations ${label}.` : `No violations found ${label}.`;
-  const line = withViolations > 0 ? null
-    : active > 0 ? `Rerail found none in ${fmt(active)} ${plural(active, "session")} ${label}.` : `No sessions ${label}.`;
   return h("div.list", null, h("div.empty", null,
-    h("h3", null, title),
-    line === null ? null : h("p", null, line),
+    ...noCurrentViolations(),
     ui.range === ALL_TIME ? null : h("p.acts", null, h("button.btn.sm", { "data-act": "range", "data-i": ALL_TIME }, "Show since install"))));
+}
+
+function noCurrentViolations() {
+  const label = rangeLabel();
+  // The sessions tile includes violations of removed rules, but the list has only current rules.
+  if ((data.activitySessions?.withViolations ?? 0) > 0) return [h("h3", null, `No current rule found violations ${label}.`)];
+  const sessions = activeInRange();
+  const note = sessions > 0 ? `Rerail found none in ${fmt(sessions)} ${plural(sessions, "session")} ${label}.` : `No sessions ${label}.`;
+  return [h("h3", null, `No violations found ${label}.`), h("p", null, note)];
 }
 
 /* ---------- the view ---------- */
