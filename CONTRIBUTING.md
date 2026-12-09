@@ -468,7 +468,7 @@ and `/healthz` report it as `dev` rather than `bundled`.
 Open a pull request against `main` that links its issue, if it has one. Changes are squash-merged after review.
 
 - `npm run check` passes: the type check, the layer boundaries, the repository structure gate, Windows-safe paths,
-  child processes started only through `src/engine/child-process.ts`, renames only through `src/engine/file-replace.ts`,
+  child processes started only through `src/engine/child-process.ts`, renames and links only through `src/engine/file-replace.ts`,
   test folders removed only through `test/support/platform/remove-folder.ts`, checkout paths resolved only through
   `src/engine/catalog/checkout-control.ts`, opens that refuse a symlink only through `src/engine/no-follow.ts`, no
   internal references (ticket IDs, `nera-` names outside the public list), and `allowScripts` denying the install
