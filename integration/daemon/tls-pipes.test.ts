@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { constants, existsSync, readFileSync } from "node:fs";
-import { mkdtemp, open, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
 import { START_TIMEOUT_MS, TLS_READ_TIMEOUT_MS } from "../../src/runtime/index.js";
@@ -10,6 +11,7 @@ import { selfSignedCertificate } from "../../test/support/self-signed-certificat
 
 const run = promisify(execFile);
 const cli = join(process.cwd(), "dist", "cli", "cli.js");
+const daemonEntry = join(process.cwd(), "dist", "cli", "daemon-entry.js");
 const CHILD_TIMEOUT_MS = 30_000;
 
 async function tlsHome() {
@@ -40,6 +42,19 @@ function tlsStart(place: TlsHome, cert: string, key: string) {
 async function readyWriter(pipe: string): Promise<FileHandle> {
   await using reader = await open(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
   return await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK);
+}
+
+/** With no temporary reader left, another writer can open only once the daemon has opened its reader. */
+async function waitForReader(pipe: string, signal: AbortSignal): Promise<void> {
+  for (;;) {
+    try {
+      await using witness = await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK);
+      return;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENXIO")) throw error;
+    }
+    await delay(20, undefined, { signal });
+  }
 }
 
 async function cleanup(place: TlsHome): Promise<void> {
@@ -82,6 +97,18 @@ async function expectHomeFree(place: TlsHome): Promise<void> {
   expect((await tlsStart(place, place.cert, place.key)).stdout).toContain("https://");
 }
 
+/** Run the same detached launch a daemon uses for its own restart. */
+async function relaunch(place: TlsHome): Promise<string> {
+  const log = join(place.home, "daemon.log");
+  const { stdout } = await run(process.execPath, [join(import.meta.dirname, "..", "support", "tls-relaunch.mjs"), log, daemonEntry,
+    "--dev", "--port", "0", "--state-file", join(place.home, "daemon.json"), "--tls-cert", place.pipe, "--tls-key", place.key],
+    { env: place.env, timeout: CHILD_TIMEOUT_MS });
+  const { code, signal } = JSON.parse(stdout);
+  expect(code ?? signal).not.toBeNull();
+  expect(code).not.toBe(0);
+  return await readFile(log, "utf8");
+}
+
 describe.skipIf(process.platform === "win32")("TLS material delivered through a FIFO", () => {
   // The key also passes the owner-only permission check before the reads; the certificate does not.
   test.each(["certificate", "private key"])("refuses the %s pipe with no writer, by name, and frees the home", async input => {
@@ -103,6 +130,36 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
       await expectPromptRefusal(() => tlsStart(place, place.cert, place.pipe),
         `The TLS private key ${place.pipe} did not arrive within ${TLS_READ_TIMEOUT_MS / 1_000}s: its writer has not finished`);
       await expectHomeFree(place);
+    } finally {
+      await cleanup(place);
+    }
+  }, 40_000);
+
+  test("a relaunched daemon refuses a pipe with no writer, by name, and frees the home", async () => {
+    const place = await tlsHome();
+    try {
+      expect(await relaunch(place)).toContain(`The TLS certificate ${place.pipe} is a pipe with no writer`);
+      await expectHomeFree(place);
+    } finally {
+      await cleanup(place);
+    }
+  }, 40_000);
+
+  test("starts HTTPS when the FIFO writer starts first", async () => {
+    const place = await tlsHome();
+    try {
+      await using writer = await readyWriter(place.pipe);
+      const started = tlsStart(place, place.pipe, place.key);
+      const waiting = new AbortController();
+      try {
+        await Promise.race([waitForReader(place.pipe, waiting.signal), started]);
+        await writer.writeFile(await readFile(place.cert));
+      } finally {
+        waiting.abort();
+        await writer.close();
+        await started.catch(() => undefined);
+      }
+      expect((await started).stdout).toContain("https://");
     } finally {
       await cleanup(place);
     }
