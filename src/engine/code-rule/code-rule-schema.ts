@@ -1771,9 +1771,6 @@ function checkWhenOptions(rule: CodeRuleDslDocument, context: z.RefinementCtx): 
   }
 }
 
-/** The original ID, for callers that quote the value inside a refusal. */
-export const duplicateClauseId = Symbol("duplicateClauseId");
-
 export const duplicateClauseIdMessage = (shownId: string): string => `Duplicate clause id: ${shownId}.`;
 
 /** The document as written, `$option` references and all; `codeRuleSchema` resolves them first. */
@@ -1798,8 +1795,7 @@ export const codeRuleResolvedRuleSchema = z
       if (ids.has(clause.id)) {
         context.addIssue({
           code: "custom", path: ["clauses", index, "id"], message: duplicateClauseIdMessage(clause.id),
-          // Zod serializes issues into its error message. Keep the install detail out of that message.
-          params: { [duplicateClauseId]: clause.id, toJSON: () => undefined },
+          params: { duplicateClauseId: clause.id },
         });
       }
       ids.add(clause.id);

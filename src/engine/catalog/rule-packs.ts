@@ -1,7 +1,7 @@
 import { existsSync, lstatSync } from "node:fs";
 import { basename, extname, join, posix, win32 } from "node:path";
 import { z } from "zod";
-import { duplicateClauseId, duplicateClauseIdMessage } from "../code-rule/code-rule-schema.js";
+import { duplicateClauseIdMessage } from "../code-rule/code-rule-schema.js";
 import { loadRuleCatalog } from "./rule-catalog.js";
 import {
   entryBudget,
@@ -442,14 +442,15 @@ function packRuleOf(rule: RulePackFile["rules"][number], document: RuleDocument)
 
 /** Keep schema reasons distinct for install formatting without changing the catalog's message. */
 export class PackSchemaError extends Error {
+  override readonly name = "PackSchemaError";
+
   constructor(message: string, readonly installReason = message) {
     super(message);
   }
 }
 
 function duplicateIdOf(issue: z.core.$ZodIssue | undefined): string | undefined {
-  if (issue?.code !== "custom" || issue.params === undefined || !(duplicateClauseId in issue.params)) return undefined;
-  const id: unknown = issue.params[duplicateClauseId];
+  const id: unknown = issue?.code === "custom" ? issue.params?.["duplicateClauseId"] : undefined;
   return typeof id === "string" ? id : undefined;
 }
 

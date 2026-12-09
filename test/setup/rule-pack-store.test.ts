@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import semver from "semver";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadRuleCatalog } from "../../src/engine/index.js";
+import { codeRuleSchema, loadRuleCatalog, readRulePack } from "../../src/engine/index.js";
 import { CommandTimeoutError, KILL_GRACE_MS, type NpmRunner, type Progress } from "../../src/runtime/index.js";
 import {
   addPackSpecs,
@@ -391,7 +391,50 @@ describe("installPackVersions", { timeout: COMPILING_TIMEOUT_MS }, () => {
   });
 });
 
+it("keeps the duplicate clause ID in the public validation issues after JSON serialization", () => {
+  const clause = {
+    id: "pass  statement.",
+    forbid: { ast: { language: "python", rule: { kind: "pass_statement" } } },
+    violation: { anchor: "witness.span", code: "PASS", message: "Remove this pass statement." },
+  };
+  const result = codeRuleSchema.safeParse({
+    format: "rerail.policy/v1", id: "demo-pass-statement", revision: 1, mode: "steer", description: "Every pass statement.",
+    scope: { include: ["**/*"], exclude: [] }, clauses: [clause, clause],
+  });
+
+  const issues = result.success ? [] : result.error.issues;
+  expect(JSON.parse(JSON.stringify(issues))).toEqual([
+    expect.objectContaining({ path: ["clauses", 1, "id"], params: { duplicateClauseId: "pass  statement." } }),
+  ]);
+  expect(structuredClone(issues)).toEqual(issues);
+});
+
+it("names the schema error when reading an invalid pack", () => {
+  const folder = thirdPartyPack(temporaryHome(), "rerail-pack-demo", "demo");
+  writeFileSync(join(folder, "pack.json"), "{}");
+
+  expect(() => readRulePack(folder)).toThrow(expect.objectContaining({ name: "PackSchemaError" }));
+});
+
 describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
+  it("joins a punctuated schema refusal to the next pack refusal with just a semicolon", async () => {
+    const home = temporaryHome();
+    const first = thirdPartyPack(join(home, "copies"), "rerail-pack-first", "first");
+    const second = thirdPartyPack(join(home, "copies"), "rerail-pack-second", "second");
+    writeFileSync(join(first, "rules", "first-pass-statement.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "first-pass-statement", revision: 1, mode: "steer", description: "Define an option.",
+      scope: { include: ["**/*"], exclude: [] },
+      clauses: [{ id: "d", define: { options: { a: { type: "boolean", default: false } } } }],
+    }));
+    writeFileSync(join(second, "pack.json"), "{}");
+
+    const result = await addPackSpecs([first, second], linkingPackStore(home, {}));
+
+    expect(result).toEqual({ problem: expect.stringContaining("reports nothing; rerail-pack-second@1.0.0 cannot be used: pack.json:") });
+    expect(installedPackVersion("rerail-pack-first", home)).toBeNull();
+    expect(installedPackVersion("rerail-pack-second", home)).toBeNull();
+  });
+
   it.each(["pass-statement", "pass  statement."])("refuses duplicate clause ID %s with one period before the rollback advice", async id => {
     const home = temporaryHome();
     const name = "rerail-pack-demo";

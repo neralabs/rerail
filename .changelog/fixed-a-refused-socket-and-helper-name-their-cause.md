@@ -1,1 +1,1 @@
-When both engine socket paths are too long, `rerail daemon start` tells you to shorten them. `rerail status` no longer adds a second period to that advice, and `rerail packs add` separates the duplicate clause ID from the period before its rollback advice.
+When both engine socket paths are too long, `rerail daemon start` states the limit and `rerail status` drops the second period from the advice. `rerail packs add` quotes the duplicate clause ID, names an invalid `pack.json` without its full path, and drops periods before semicolons between schema refusals.

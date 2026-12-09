@@ -694,8 +694,9 @@ function whyPackInstallFailed(catalog: RuleCatalog, packageName: string | null, 
 }
 
 function installRefusalText(problems: readonly InstallRefusal[]): string {
-  const reason = problems.map(({ text }) => text).join("; ");
-  // A schema may already end the sentence. Other reasons can end in a dot that belongs to an unquoted name.
+  // Drop a schema reason's closing period before a semicolon, but keep dots in unquoted names in other reasons.
+  const reason = problems.map(({ text, fromSchema }, index) =>
+    fromSchema && index < problems.length - 1 ? text.replace(/\.\s*$/u, "") : text).join("; ");
   return problems.at(-1)?.fromSchema === true ? sentence(reason) : `${reason}.`;
 }
 
