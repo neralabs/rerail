@@ -1,0 +1,1 @@
+When both engine socket paths are too long, `rerail daemon start` leads with advice to shorten them and states the limit. `rerail status` no longer adds a second period to that advice. `rerail packs add` quotes duplicate clause IDs and drops extra periods before semicolons between validation errors.

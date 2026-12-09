@@ -392,6 +392,104 @@ describe("installPackVersions", { timeout: COMPILING_TIMEOUT_MS }, () => {
 });
 
 describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
+  it("keeps a non-schema refusal's final dot before the next refusal", async () => {
+    const home = temporaryHome();
+    const first = thirdPartyPack(join(home, "copies"), "rerail-pack-first", "first");
+    const second = thirdPartyPack(join(home, "copies"), "rerail-pack-second", "second");
+    const manifest = join(first, "pack.json");
+    const pack = JSON.parse(readFileSync(manifest, "utf8"));
+    writeFileSync(manifest, JSON.stringify({ ...pack, match: { any: [{ files: ["**/*{foo."], label: "Bad glob" }] } }));
+    writeFileSync(join(second, "pack.json"), "{}");
+
+    const result = await addPackSpecs([first, second], linkingPackStore(home, {}));
+
+    expect(result).toEqual({ problem: expect.stringContaining("Unclosed { in glob **/*{foo.; rerail-pack-second@1.0.0 cannot be used: pack.json:") });
+    expect(installedPackVersion("rerail-pack-first", home)).toBeNull();
+    expect(installedPackVersion("rerail-pack-second", home)).toBeNull();
+  });
+
+  it("joins a punctuated schema refusal to the next pack refusal with just a semicolon", async () => {
+    const home = temporaryHome();
+    const first = thirdPartyPack(join(home, "copies"), "rerail-pack-first", "first");
+    const second = thirdPartyPack(join(home, "copies"), "rerail-pack-second", "second");
+    writeFileSync(join(first, "rules", "first-pass-statement.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "first-pass-statement", revision: 1, mode: "steer", description: "Define an option.",
+      scope: { include: ["**/*"], exclude: [] },
+      clauses: [{ id: "d", define: { options: { a: { type: "boolean", default: false } } } }],
+    }));
+    writeFileSync(join(second, "pack.json"), "{}");
+
+    const result = await addPackSpecs([first, second], linkingPackStore(home, {}));
+
+    expect(result).toEqual({ problem: expect.stringContaining("reports nothing; rerail-pack-second@1.0.0 cannot be used: pack.json:") });
+    expect(installedPackVersion("rerail-pack-first", home)).toBeNull();
+    expect(installedPackVersion("rerail-pack-second", home)).toBeNull();
+  });
+
+  it.each(["pass-statement", "pass  statement."])("refuses duplicate clause ID %s with one period before the rollback advice", async id => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    const clause = {
+      id,
+      forbid: { ast: { language: "python", rule: { kind: "pass_statement" } } },
+      violation: { anchor: "witness.span", code: "PASS", message: "Remove this pass statement." },
+    };
+    writeFileSync(join(folder, "rules", "demo-pass-statement.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "demo-pass-statement", revision: 1, mode: "steer", description: "Every pass statement.",
+      scope: { include: ["**/*"], exclude: [] }, clauses: [clause, clause],
+    }));
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    const problem = "problem" in result ? result.problem : "";
+    const refusedId = problem.match(/\bduplicate clause id\b\s*:?\s*(["'`])([^"'`\r\n]+)\1\.\s+Nothing was changed\.$/iu)?.[2];
+    expect(refusedId, problem).toBe(id);
+    expect(installedPackVersion(name, home)).toBeNull();
+  });
+
+  it.each([
+    {
+      name: "a define-only rule",
+      clause: { id: "d", define: { options: { a: { type: "boolean", default: false } } } },
+      reason: "reports nothing",
+    },
+    {
+      name: "a clause without a violation",
+      clause: { id: "p", forbid: { ast: { language: "python", rule: { kind: "pass_statement" } } } },
+      reason: "violation is required",
+    },
+  ])("refuses $name with one period before the rollback advice", async ({ clause, reason }) => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    writeFileSync(join(folder, "rules", "demo-pass-statement.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "demo-pass-statement", revision: 1, mode: "steer", description: "Every pass statement.",
+      scope: { include: ["**/*"], exclude: [] }, clauses: [clause],
+    }));
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    const problem = "problem" in result ? result.problem : "";
+    expect(problem.replace(/\s+/gu, " ")).toContain(`${reason}. Nothing was changed.`);
+    expect(installedPackVersion(name, home)).toBeNull();
+  });
+
+  it("names an invalid pack manifest relative to the pack", async () => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    writeFileSync(join(folder, "pack.json"), JSON.stringify({
+      format: "rerail.rule-pack/v1", id: "bad id", name: "Demo", category: "repository",
+      covers: "Python pass statements.", reason: "Added by hand.",
+      match: { any: [{ files: ["**/*.py"], label: "Python files" }] }, rules: [],
+    }));
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    const problem = "problem" in result ? result.problem : "";
+    expect(problem).toMatch(/(?:^|\s)pack\.json\b/u);
+    expect(problem).toContain("must be lowercase letters, digits and dashes");
+    expect(installedPackVersion(name, home)).toBeNull();
+  });
+
   it("puts back a loaded pack that the install replaced with one its core range leaves out, and says why", async () => {
     const home = temporaryHome();
     // What `rerail packs add typescript` installs once `latest` moves past this core.
