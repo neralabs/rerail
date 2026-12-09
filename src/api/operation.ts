@@ -28,8 +28,6 @@ export interface RerailApiStores {
   auditControls(): SqliteAuditControlStore;
   /** Read-only audit history; remains empty before any writer creates the database. */
   readonly audits: AuditReader;
-  /** Run synchronous reads through `reader` and `audits` on the same snapshot. */
-  withHistorySnapshot<T>(read: () => T): T;
   /** Daemon-owned presentation settings. */
   preferences(): SqlitePresentationPreferenceStore;
   /** Writable handle on the one database: repositories, checkouts, rule configuration and the library. */

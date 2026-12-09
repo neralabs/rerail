@@ -964,8 +964,7 @@ export const operations: readonly Operation[] = [
       ...repositoryFilter,
     }).strict(),
     output: z.object({ total: z.number().int().nonnegative(), violations: z.array(violationRecordSchema), nextCursor: nextCursorSchema }),
-    // The outcome filter and the row's steer marks must see the same receipts and notes.
-    handler: (stores, input, caller) => stores.withHistorySnapshot(() => {
+    handler: (stores, input, caller) => {
       const scope = historyScope(stores, caller, input.repository);
       const page = stores.audits.listViolationHistory({ ...violationHistoryQuery(input), ...violationOutcomeQuery(input) }, scope);
       const findings = page.violations.flatMap(entry => entry.findings);
@@ -986,7 +985,7 @@ export const operations: readonly Operation[] = [
         violations: page.violations.map(record),
         nextCursor: page.nextCursor,
       };
-    }),
+    },
   }),
   defineOperation({
     id: "sessions_list",

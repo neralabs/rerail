@@ -5,14 +5,13 @@ import { data, pagedList, setScope, ui, type Violation } from "../../ui/state.js
 import { currentNeeds } from "../../ui/views/index.js";
 
 /** How the test daemon answers one GET: the body, a `Response` (another status), or a promise of either. */
-type Answer = (url: URL, request?: RequestInit) => unknown;
+type Answer = (url: URL) => unknown;
 
 let requested: URL[] = [];
 let answer: Answer = () => ({});
 
 const violation = (n: number, sessionId = "s1", at = 1_000 - n): Violation => ({ id: `v${n}`, auditId: `a${n}`, ruleId: "r", sessionId, at, mode: "steer" });
 const ids = (rows: readonly Violation[]) => rows.map(row => row.id);
-const delivered = (n: number, declinedReasons: string[] = []) => ({ ...violation(n), logged: false, delivered: true, declinedReasons });
 const event = (sequence: number) => ({ sequence, sessionId: "s1", eventId: `e${sequence}`, kind: "assistant-message", observedAt: 10_000 + sequence, payload: { text: "…" } });
 const session = { sessionId: "s1", host: "claude-code", cwd: "/w", repositoryId: "A", startedAt: 1, endedAt: null, eventCount: 510, violationCount: 0 };
 
@@ -20,10 +19,10 @@ beforeEach(() => {
   requested = [];
   answer = () => ({});
   vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
-  vi.stubGlobal("fetch", async (input: URL, request?: RequestInit) => {
+  vi.stubGlobal("fetch", async (input: URL) => {
     const url = new URL(input);
     requested.push(url);
-    const answered = await answer(url, request);
+    const answered = await answer(url);
     return answered instanceof Response ? answered : new Response(JSON.stringify(answered), { status: 200 });
   });
   setScope({ repository: "A" });
@@ -34,8 +33,6 @@ beforeEach(() => {
   ui.panel = null;
   ui.selectedSession = null;
   ui.actRule = null;
-  ui.histOutcome = "all";
-  ui.histAttribution = null;
   setNeeds(currentNeeds);
 });
 
@@ -180,8 +177,8 @@ describe("Load more on a paged list", () => {
     answer = url => {
       if (url.pathname !== "/api/violations") return emptyDaemon(url);
       return url.searchParams.has("cursor")
-        ? { violations: [delivered(2, ["The generated file is excluded"])], total: 2, nextCursor: null }
-        : { violations: [delivered(1, ["The caller handles this"])], total: 2, nextCursor: "c2" };
+        ? { violations: [violation(2)], total: 2, nextCursor: null }
+        : { violations: [violation(1)], total: 2, nextCursor: "c2" };
     };
 
     await refresh();
@@ -196,95 +193,6 @@ describe("Load more on a paged list", () => {
       expect([null, "c2"]).toContain(cursor);
     }
     expect(ids(data.findings.rows)).toEqual(["v1", "v2"]);
-  });
-
-  it("refreshes the loaded Steered pages after a decline without hiding an older match", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-12-08T12:00:00Z"));
-    ui.view = "history";
-    ui.actRule = "r";
-    ui.histOutcome = "steered";
-    const all = [1, 2, 3, 4, 5, 6, 7];
-    let steered = [1, 2, 3, 4, 5, 6];
-    answer = (url, request) => {
-      if (url.pathname !== "/api/violations") return emptyDaemon(url);
-      const matches = url.searchParams.get("outcome") === "steered" ? steered : all;
-      const cursor = url.searchParams.get("cursor");
-      const remaining = cursor === null ? matches : matches.filter(id => id > Number(cursor));
-      const page = remaining.slice(0, 2);
-      const etag = `"${page.join("-")}-${matches.length}"`;
-      const headers = { ETag: etag };
-      if (new Headers(request?.headers).get("If-None-Match") === etag) return new Response(null, { status: 304, headers });
-      return Response.json({
-        violations: page.map(n => steered.includes(n) ? delivered(n) : n === 7 ? violation(n) : delivered(n, ["Already handled"])),
-        total: matches.length, nextCursor: remaining.length > 2 ? String(page.at(-1)) : null,
-      }, { headers });
-    };
-    await refresh();
-    await loadMoreFindings();
-    expect(ids(data.findings.rows)).toEqual(["v1", "v2", "v3", "v4"]);
-    expect(data.findings.next).not.toBeNull();
-
-    // The agent declines the newest steer. The first page still overlaps the loaded rows.
-    steered = [2, 3, 4, 5, 6];
-    await refresh();
-
-    expect(ids(data.findings.rows)).toEqual(["v2", "v3", "v4", "v5"]);
-    expect(data.findings.total).toBe(5);
-
-    // A later steer is declined and a receipt arrives for v7. Page one and its total are unchanged.
-    steered = [2, 3, 5, 6, 7];
-    await refresh();
-
-    expect(ids(data.findings.rows)).toEqual(["v2", "v3", "v5", "v6"]);
-    await loadMoreFindings();
-    expect(ids(data.findings.rows)).toEqual(["v2", "v3", "v5", "v6", "v7"]);
-    expect(data.findings.next).toBeNull();
-  });
-
-  it.each(["before", "after"] as const)("does not keep an old Steered page that arrives %s the feedback refresh", async order => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-12-08T12:00:00Z"));
-    ui.view = "history";
-    ui.actRule = "r";
-    ui.histOutcome = "steered";
-    const continuationAsked = Promise.withResolvers<void>(), continuation = Promise.withResolvers<unknown>();
-    const refreshAsked = Promise.withResolvers<void>(), refreshedFirstPage = Promise.withResolvers<void>();
-    const first = { violations: [violation(1)], total: 2, nextCursor: "next" };
-    const etag = '"same-first-page"';
-    let feedback = false;
-    answer = async (url, request) => {
-      if (url.pathname !== "/api/violations") return emptyDaemon(url);
-      if (url.searchParams.has("cursor")) {
-        if (feedback) return { violations: [violation(3)], total: 2, nextCursor: null };
-        continuationAsked.resolve();
-        return continuation.promise;
-      }
-      const headers = { ETag: etag };
-      const current = new Headers(request?.headers).get("If-None-Match") === etag
-        ? new Response(null, { status: 304, headers }) : Response.json(first, { headers });
-      if (!feedback) return current;
-      refreshAsked.resolve();
-      await refreshedFirstPage.promise;
-      return current;
-    };
-
-    await refresh();
-    const oldLoad = loadMoreFindings();
-    await continuationAsked.promise;
-    // v2 was declined and v3 received a steer. Page one, its cursor and its total did not change.
-    feedback = true;
-    const updating = refresh();
-    await refreshAsked.promise;
-    if (order === "after") { refreshedFirstPage.resolve(); await updating; }
-    continuation.resolve({ violations: [violation(2)], total: 2, nextCursor: null });
-    await oldLoad;
-    refreshedFirstPage.resolve();
-    await updating;
-
-    expect(ids(data.findings.rows)).not.toContain("v2");
-    await loadMoreFindings();
-    expect(ids(data.findings.rows)).toEqual(["v1", "v3"]);
   });
 
   it("starts the sessions list over from its first page when the daemon refuses a cursor an older daemon handed out", async () => {
@@ -383,93 +291,6 @@ describe("Load more on a paged list", () => {
     await refresh();
     expect([ids(data.findings.rows), data.findings.next]).toEqual([["v1"], null]);
   });
-});
-
-describe("paging after an interrupted poll", () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-12-08T12:00:00Z"));
-    vi.stubGlobal("document", { hidden: true });
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-  });
-  afterEach(() => { vi.restoreAllMocks(); });
-
-  /** Hold one read open while health fails, then let its buffered answer drain after the retry. */
-  function interruptedPoll(matches: (url: URL) => boolean) {
-    const normal = answer;
-    const asked = Promise.withResolvers<void>();
-    const late = Promise.withResolvers<unknown>();
-    return {
-      async fail() {
-        answer = url => {
-          if (url.pathname === "/healthz") return asked.promise.then(() => new Response("{}", { status: 500 }));
-          if (!matches(url)) return normal(url);
-          asked.resolve();
-          return late.promise;
-        };
-        await refresh();
-        expect(data.disconnected).toBe(true);
-      },
-      async finish(body: unknown) {
-        late.resolve(body);
-        // The response is in memory. Drain its fetch and body promise jobs before inspecting the list.
-        await new Promise<void>(resolve => setImmediate(resolve));
-      },
-    };
-  }
-
-  it("does not restore a declined row when an interrupted Steered poll answers after its retry", async () => {
-    ui.view = "history";
-    ui.actRule = "r";
-    ui.histOutcome = "steered";
-    const first = { violations: [delivered(1)], total: 2, nextCursor: "next" };
-    const last = (id: number) => ({ violations: [delivered(id)], total: 2, nextCursor: null });
-    const cursorPage = (url: URL) => url.pathname === "/api/violations" && url.searchParams.get("cursor") === "next";
-    let tail = last(2);
-    answer = url => url.pathname !== "/api/violations" ? emptyDaemon(url) : cursorPage(url) ? tail : first;
-    await refresh();
-    await loadMoreFindings();
-    expect(ids(data.findings.rows)).toEqual(["v1", "v2"]);
-
-    const old = interruptedPoll(cursorPage);
-    await old.fail();
-    tail = last(3);
-    answer = url => url.pathname !== "/api/violations" ? emptyDaemon(url) : cursorPage(url) ? tail : first;
-    await refresh();
-    expect(data.disconnected).toBe(false);
-    expect(ids(data.findings.rows)).toEqual(["v1", "v3"]);
-
-    await old.finish(last(2));
-    expect(ids(data.findings.rows)).toEqual(["v1", "v3"]);
-  });
-
-  it.each(["findings", "ruleFindings", "sessionFindings", "sessions"] as const)(
-    "keeps the newer first page of %s when an interrupted poll answers last", async slot => {
-      ui.view = "history";
-      ui.actRule = "r";
-      ui.panel = { kind: "rule", id: "r" };
-      ui.selectedSession = "s1";
-      setNeeds(() => [slot === "sessionFindings" ? "selectedSession" : slot]);
-      const sessions = slot === "sessions";
-      const pagePath = sessions ? "/api/sessions" : "/api/violations";
-      const page = (n: number) => sessions
-        ? { sessions: [{ ...session, startedAt: n }], total: 1, nextCursor: null }
-        : { violations: [violation(n)], total: 1, nextCursor: null };
-      const read = () => data[slot].rows.map(row => "id" in row ? row.id : row.startedAt);
-
-      answer = url => url.pathname === pagePath ? page(1) : emptyDaemon(url);
-      await refresh();
-      const old = interruptedPoll(url => url.pathname === pagePath);
-      await old.fail();
-      answer = url => url.pathname === pagePath ? page(3) : emptyDaemon(url);
-      await refresh();
-      expect(data.disconnected).toBe(false);
-      expect(read()).toEqual([sessions ? 3 : "v3"]);
-
-      await old.finish(page(2));
-      expect(read()).toEqual([sessions ? 3 : "v3"]);
-    },
-  );
 });
 
 describe("the selected session's violations", () => {

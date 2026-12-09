@@ -451,41 +451,6 @@ describe("Rerail API over HTTP", () => {
     });
   });
 
-  it("keeps Steered rows, total and badges consistent when feedback commits during a read", async () => {
-    seedAudit({ at: 1_000, finishedAt: 1_010, violations: [flagged] });
-    sessionStore.append({ sessionId: SESSION.sessionId, kind: "steering-delivered", observedAt: 1_020, payload: { ruleIds: [flagged.ruleId] } });
-    const url = `/api/violations?since=0&ruleId=${flagged.ruleId}`;
-    let written = false;
-    const feedback = () => {
-      if (written) return;
-      database.insert(steerFeedback).values({
-        id: "during-read", ruleId: flagged.ruleId, sessionId: SESSION.sessionId, repositoryId: "repo",
-        reason: "Already handled", rerailVersion: "0", recordedAt: 1_030,
-      }).run();
-      written = true;
-    };
-    const readPage = stores.audits.listViolationHistory.bind(stores.audits);
-    const history = vi.spyOn(stores.audits, "listViolationHistory").mockImplementation((query, repositories) => {
-      const page = readPage(query, repositories);
-      // After the requested rule's filtered page was read, before the route reads its badge evidence.
-      if (query.ruleId === flagged.ruleId && query.outcomeFilter !== undefined) feedback();
-      return page;
-    });
-    try {
-      const first = await getJson(`${url}&outcome=steered`);
-      expect(written).toBe(true);
-      expect(first).toMatchObject({
-        total: 1, nextCursor: null,
-        violations: [{ id: flagged.id, logged: false, delivered: true, declinedReasons: [] }],
-      });
-    } finally {
-      history.mockRestore();
-    }
-    expect(await getJson(`${url}&outcome=declined`)).toMatchObject({
-      total: 1, violations: [{ id: flagged.id, declinedReasons: ["Already handled"] }],
-    });
-  });
-
   it("refuses an unknown violation outcome as a negative control", async () => {
     const response = await app.request("/api/violations?since=0&outcome=unknown");
     expect(response.status).toBe(400);

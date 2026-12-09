@@ -10,8 +10,8 @@
  * 5 s pace until a message comes. Data lands in the store; the caller re-renders and
  * reconciles in place. Every poll reads the repository list and the daemon's health, and with a repository in scope
  * its context; beyond that only the needs the page names (`setNeeds`: the open view's, the sidebar's and an open
- * sheet's, from `views/index.js`). Long lists are paged with a cursor. A poll refreshes the first page and keeps the
- * further pages the person loaded. For filtered rule History, it reads those pages again because a row can change outcome.
+ * sheet's, from `views/index.js`). Long lists are paged with a cursor: a poll refreshes their first page and keeps the
+ * further pages the person loaded.
  */
 import { ACCESS_KEY, follow, get, madeButUnconfirmed, send } from "./api.js";
 import { data, ui, sinceFor, setScope, pagedList, panelRuleId, keepRestoredDates } from "./state.js";
@@ -520,37 +520,6 @@ export async function writeMergeAssist(scope, method, path, body) {
 
 /** How a row of each paged resource is told apart from the others. */
 const ROW_ID = { violations: r => `${r.auditId}:${r.id}`, sessions: r => r.sessionId };
-const pageUrl = (key, cursor) => `${key}&cursor=${encodeURIComponent(cursor)}`;
-
-/** One request order per shown list. A failed poll can leave a page read running beyond its retry. */
-const pageReads = new Map();
-
-function usePageKey(name, key, owner) {
-  if (data[name].key === key) return;
-  etags.delete(name);
-  pageReads.delete(name);
-  data[name] = pagedList(key, owner);
-}
-
-function startPageRead(name, key, owner) {
-  usePageKey(name, key, owner);
-  if (!pageReads.has(name)) pageReads.set(name, { asked: 0, held: 0 });
-  const order = pageReads.get(name), asked = ++order.asked, started = generation;
-  const wanted = () => started === generation && data[name].key === key && pageReads.get(name) === order && asked > order.held;
-  return {
-    wanted,
-    take({ status, etag }) {
-      if (!wanted()) return false;
-      order.held = asked;
-      if (status !== 304 && etag !== undefined) etags.set(name, etag);
-      return true;
-    },
-  };
-}
-
-function acceptedPage(read, response) {
-  return read.take(response) ? response.body : undefined;
-}
 
 /**
  * The first page of the paged list `data[name]` at `key` (its URL without a cursor; `field` names the rows in the
@@ -560,8 +529,11 @@ function acceptedPage(read, response) {
  * ones could never be loaded, so the list starts over from the fresh page and its own cursor.
  */
 async function loadFirstPage(name, field, key, owner = null) {
-  const read = startPageRead(name, key, owner);
-  const body = acceptedPage(read, await get(key, { etag: etags.get(name) }));
+  if (data[name].key !== key) {
+    etags.delete(name);
+    data[name] = pagedList(key, owner);
+  }
+  const body = await fetchFresh(key, name, () => data[name].key === key);
   if (body === undefined) return false;
   const current = data[name], rows = body[field];
   const id = ROW_ID[field];
@@ -578,68 +550,29 @@ async function loadFirstPage(name, field, key, owner = null) {
   return true;
 }
 
-/** Replace all loaded pages of a chip's results. The first page's ETag cannot vouch for later pages. */
-async function loadFilteredFindings(key, owner) {
-  const read = startPageRead("findings", key, owner);
-  const before = data.findings;
-  const first = await get(key, { etag: before.pages > 1 ? undefined : etags.get("findings") });
-  if (!read.wanted()) return false;
-  if (first.body === undefined && data.findings === before) {
-    // Even a 304 retires pending continuations. It confirms only the rows of page one.
-    read.take(first);
-    data.findings = { ...before };
-    return false;
-  }
-  // A continuation may have landed while page one was out. On a 304, start again with the confirmed rows.
-  const page = first.body ?? { violations: before.rows, nextCursor: before.next, total: before.total };
-  return replaceFilteredPages({ key, owner, page, read, first });
-}
-
-async function replaceFilteredPages({ key, owner, page, read, first }) {
-  const rows = [...page.violations];
-  const have = new Set(rows.map(ROW_ID.violations));
-  let pages = 1, next = page.nextCursor;
-  while (next !== null && pages < data.findings.pages) {
-    const { body } = await get(pageUrl(key, next));
-    if (!read.wanted()) return false;
-    appendFindings(rows, have, body.violations);
-    next = body.nextCursor;
-    pages += 1;
-  }
-  if (!read.take(first)) return false;
-  data.findings = { key, owner, rows, total: page.total, next, pages };
-  return true;
-}
-
-function appendFindings(rows, have, page) {
-  for (const row of page) {
-    const id = ROW_ID.violations(row);
-    if (have.has(id)) continue;
-    rows.push(row);
-    have.add(id);
-  }
-}
-
 /**
  * The page after `data[name]`'s cursor, appended without duplicates. `false` when there is none, or when the list
- * moved on meanwhile. For filtered History, a refresh replaces the list even if its cursor did not change. A cursor
- * the daemon refuses starts the list over from page one; the rows already shown stay until that page replaces them.
+ * moved on meanwhile (another key or scope, or this page already appended by an earlier click). A cursor the daemon
+ * refuses (`invalid-cursor`: one an older daemon handed out, kept across an upgrade) starts the list over from its
+ * first page, as a fresh visit reads it; the rows already shown stay until that page replaces them.
  */
-async function loadNextPage(name, field, filtered = false) {
-  const previous = data[name], { key, next } = previous;
+async function loadNextPage(name, field) {
+  const { key, next, owner } = data[name];
   if (key === null || next === null) return false;
   const started = generation;
-  const wanted = () => started === generation && sameContinuation(data[name], previous, filtered);
   let body;
   try {
-    ({ body } = await get(pageUrl(key, next)));
+    ({ body } = await get(`${key}&cursor=${encodeURIComponent(next)}`));
   } catch (error) {
     if (error.code !== "invalid-cursor") throw error;
-    if (!wanted()) return false;
-    return restartPage(name, field, previous, filtered);
+    if (started !== generation || data[name].key !== key || data[name].next !== next) return false;
+    // One page and no cursor: the first page's answer replaces the rows, and a render meanwhile keeps showing them.
+    etags.delete(name);
+    data[name] = { ...data[name], next: null, pages: 1 };
+    return loadFirstPage(name, field, key, owner);
   }
   const current = data[name];
-  if (!wanted()) return false;
+  if (started !== generation || current.key !== key || current.next !== next) return false;
   const id = ROW_ID[field], have = new Set(current.rows.map(id));
   data[name] = {
     ...current, rows: current.rows.concat(body[field].filter(r => !have.has(id(r)))),
@@ -648,19 +581,8 @@ async function loadNextPage(name, field, filtered = false) {
   return true;
 }
 
-function restartPage(name, field, { key, owner }, filtered) {
-  // One page and no cursor: the first page's answer replaces the rows, and a render meanwhile keeps showing them.
-  refetch(name);
-  data[name] = { ...data[name], next: null, pages: 1 };
-  return filtered ? loadFilteredFindings(key, owner) : loadFirstPage(name, field, key, owner);
-}
-
-function sameContinuation(current, previous, filtered) {
-  return filtered ? current === previous : current.key === previous.key && current.next === previous.next;
-}
-
 /** History: the next page of the shown rule's violations. */
-export const loadMoreFindings = () => loadNextPage("findings", "violations", findingsOutcome() !== null);
+export const loadMoreFindings = () => loadNextPage("findings", "violations");
 
 /** Sessions view: the next page of the list. */
 export const loadMoreSessions = () => loadNextPage("sessions", "sessions");
@@ -857,7 +779,7 @@ function pumpTitles() {
  * - `packs`: every rule pack installed on this machine, and the scoped checkout's own rules (`data.packs`).
  * - `activity`: each rule's activity in the range and since install (`data.activity`, `activityAll`, their sessions).
  * - `recentSessions`: the range's five newest sessions and how many started in it (`data.recentSessions`).
- * - `findings`: History's shown rule's violations in the range under the detail's filter
+ * - `findings`: History's shown rule's violations in the range, only its unattributed ones under that filter
  *   (`data.findings`, owner `findingsOwner`); nothing without a rule.
  * - `ruleFindings`: the open rule sheet's violations in the range (`data.ruleFindings`); nothing without one.
  * - `sessions`: the first page of the sessions list (`data.sessions`).
@@ -874,13 +796,11 @@ const NEEDS = {
   recentSessions: since => loadRecentSessions(since),
   findings: since => {
     const ruleId = historyRuleId();
-    if (ruleId === null) return [];
     const only = ui.histAttribution === null ? "" : `&attribution=${encodeURIComponent(ui.histAttribution)}`;
     const outcome = findingsOutcome();
-    const outcomeParam = outcome === null ? "" : `&outcome=${encodeURIComponent(outcome)}`;
-    const key = `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}${outcomeParam}&limit=${FINDINGS_PAGE}${repositoryFilter()}`;
-    const owner = findingsOwner(ruleId);
-    return outcome === null ? loadFirstPage("findings", "violations", key, owner) : loadFilteredFindings(key, owner);
+    const selected = outcome === null ? "" : `&outcome=${encodeURIComponent(outcome)}`;
+    return ruleId === null ? [] : loadFirstPage("findings", "violations",
+      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}${selected}&limit=${FINDINGS_PAGE}${repositoryFilter()}`, findingsOwner(ruleId));
   },
   ruleFindings: since => {
     const ruleId = panelRuleId();

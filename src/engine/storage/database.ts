@@ -535,31 +535,16 @@ function closeAndRethrow(database: RerailDatabase, path: string, error: unknown,
 export class LazyReadonlyRerailDatabase {
   readonly path: string;
   #database: RerailDatabase | undefined;
-  #emptySnapshot = false;
 
   constructor(path: string) {
     this.path = path;
   }
 
   open(): RerailDatabase | undefined {
-    if (this.#emptySnapshot) return undefined;
     if (this.#database !== undefined) return this.#database;
     if (!existsSync(this.path)) return undefined;
     this.#database = openRerailDatabase(this.path, { readonly: true });
     return this.#database;
-  }
-
-  /** Run synchronous reads together, even if the first writer creates the file during an empty read. */
-  withSnapshot<T>(read: () => T): T {
-    if (this.#emptySnapshot) return read();
-    const database = this.open();
-    if (database !== undefined) return database.transaction(read);
-    this.#emptySnapshot = true;
-    try {
-      return read();
-    } finally {
-      this.#emptySnapshot = false;
-    }
   }
 
   close(): void {
