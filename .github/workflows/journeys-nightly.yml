@@ -138,4 +138,4 @@ jobs:
           node scripts/release/candidates/nightly-issue.mjs track --build "${BUILD:-unnamed}" --commit "$GITHUB_SHA" \
             --run-url "$RUN_URL" --package "$PACKAGE" --journeys "$JOURNEYS" --results "$RUNNER_TEMP/results" \
             --review-url "$REVIEW_URL" --review-headline "$REVIEW_HEADLINE" \
-            --jobs scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows,agent-macos
+            --jobs scripted-linux,scripted-macos,scripted-windows,packs-linux,packs-macos,packs-windows,agent-linux,agent-windows,agent-macos

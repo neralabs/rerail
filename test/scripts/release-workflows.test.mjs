@@ -236,6 +236,27 @@ describe("release.yml", () => {
     // Only an absent input or a literal false: an expression could turn true on some run.
     for (const [name, job] of calls) expect([undefined, false], name).toContain(job.with?.["reuse-engines"]);
   });
+
+  it("never saves a compile cache store: package.yml saves only on a main push with reuse-engines after a miss", () => {
+    const pkg = workflow("package.yml");
+    const nativeSteps = pkg.jobs.native.steps;
+    const saves = Object.values(pkg.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .filter((step) => step.uses === "./.github/actions/rust-compile-cache/save");
+    expect(saves).toHaveLength(1);
+    const [save] = saves;
+    const buildEngine = runs(nativeSteps, "scripts/build/release-engine.mjs");
+    const buildTray = runs(nativeSteps, "scripts/build/release-tray.mjs");
+    const saveIndex = nativeSteps.indexOf(save);
+    expect(saveIndex).toBeGreaterThan(buildEngine);
+    expect(saveIndex).toBeLessThan(buildTray);
+    expect(save.with).toEqual({
+      artifact: "${{ steps.cc.outputs.artifact }}",
+      dir: "${{ steps.cc.outputs.dir }}",
+    });
+    expect(save.if).toBe("inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.engine.outputs.hit != 'true'");
+    expect(save.if).not.toContain("||");
+  });
 });
 
 describe("release-packs.yml", () => {
@@ -250,7 +271,7 @@ describe("release-packs.yml", () => {
     expect(validate.needs).toEqual(["plan", "test-data", "engine"]);
     expect(validate.steps.find((step) => step.name === "Download the native engine").with).toEqual({ name: "native-engine", path: "native" });
     expect(engine.steps.find((step) => step.name === "Upload the native engine").with.name).toBe("native-engine");
-    for (const [id, job] of Object.entries(jobs)) expect(JSON.stringify(job).includes("build:native"), id).toBe(id === "engine");
+    for (const [id, job] of Object.entries(jobs)) expect(JSON.stringify(job).includes("release-engine.mjs"), id).toBe(id === "engine");
     const run = validate.steps.find((step) => String(step.run ?? "").includes("packs-pack.ts"));
     expect(run.env.PACK).toBe("${{ matrix.pack }}");
     expect(validate.steps.find((step) => step.name === "Upload the pack tarball").with.name).toBe("packed-${{ matrix.pack }}");
@@ -347,7 +368,17 @@ describe("journeys.yml", () => {
 
   it("runs the scripted tier on Linux, macOS and Windows, the agent tier on Linux, and Claude Code's real session on macOS and Windows", () => {
     expect(jobs.scripted.strategy["fail-fast"]).toBe(false);
-    expect(jobs.scripted.strategy.matrix.include.map((job) => job.runner)).toEqual(["ubuntu-24.04", "macos-15", "windows-2025"]);
+    // Each OS runs the flows and the packs' journeys in jobs of their own: together they outran Windows' 90 minutes, and
+    // their kept sandboxes filled macOS's disk (#1534).
+    const legs = jobs.scripted.strategy.matrix.include;
+    expect(legs.map((leg) => [leg.runner, leg.part, leg.job])).toEqual([
+      ["ubuntu-24.04", "flows", "scripted-linux"], ["macos-15", "flows", "scripted-macos"], ["windows-2025", "flows", "scripted-windows"],
+      ["ubuntu-24.04", "packs", "packs-linux"], ["macos-15", "packs", "packs-macos"], ["windows-2025", "packs", "packs-windows"],
+    ]);
+    const scriptedRun = jobs.scripted.steps[runs(jobs.scripted.steps, "npm run journeys")];
+    expect(scriptedRun.env.PART).toBe("${{ matrix.part }}");
+    expect(scriptedRun.run).toContain('if [ "$PART" = packs ]; then files=("$packs"); else files=(--exclude \'journeys/agent/**\' --exclude "$packs"); fi');
+    for (const job of testJobs) expect(jobs[job].steps[runs(jobs[job].steps, "npm run journeys")].env.RERAIL_JOURNEY_KEEP, job).toBe("artifacts");
     expect(jobs.agent["runs-on"]).toBe("ubuntu-24.04");
     const agentRun = jobs.agent.steps[runs(jobs.agent.steps, "npm run journeys")].run;
     expect(agentRun).toContain("--agent journeys/agent ");
@@ -413,7 +444,7 @@ describe("journeys.yml", () => {
     expect(summary["continue-on-error"]).toBe(true);
     expect(jobs.record.needs).not.toContain("summary");
     const written = summary.steps.find((step) => step.name === "Write the run summary");
-    expect(written.run).toContain("jobs=scripted-linux,scripted-macos,scripted-windows\n");
+    expect(written.run).toContain("jobs=scripted-linux,scripted-macos,scripted-windows,packs-linux,packs-macos,packs-windows\n");
     expect(written.run).toContain('if [ "$AGENT" != skipped ]; then jobs="$jobs,agent-linux"; fi');
     expect(written.run).toContain('if [ "$AGENT_WINDOWS" != skipped ]; then jobs="$jobs,agent-windows"; fi');
     expect(written.run).toContain('if [ "$AGENT_MACOS" != skipped ]; then jobs="$jobs,agent-macos"; fi');

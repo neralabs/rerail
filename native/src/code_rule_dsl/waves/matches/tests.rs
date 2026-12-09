@@ -281,30 +281,46 @@ fn gate_by(default: usize, limits: Limits, backend: ExecutionBackend, route: Can
         all
     });
 
+    use rayon::prelude::*;
+    let tapes: Vec<_> = documents.iter().map(|document| Families::stored(&store, WS, &document.path).unwrap().unwrap()).collect();
+    let all_nodes: usize = tapes.iter().map(|tape| tape.doc.transducer_len() * clauses.len()).sum();
+    let per_doc: Vec<_> = tapes
+        .par_iter()
+        .enumerate()
+        .map(|(at, tape)| {
+            let document = &documents[at];
+            let mut under = Vec::new();
+            let mut differ = Vec::new();
+            let (mut expected_nodes, mut candidate_nodes) = (0usize, 0usize);
+            for (clause, grammar) in grammars.iter().enumerate() {
+                let expected = oracle(grammar, &tape.doc);
+                let selected = candidates[clause][at].iter().copied().collect::<BTreeSet<_>>();
+                expected_nodes += expected.len();
+                candidate_nodes += selected.len();
+                if !expected.is_subset(&selected) {
+                    under.push(format!("{} in {}: {} roots not candidates", clauses[clause].name, document.path, expected.difference(&selected).count()));
+                }
+                if matches[clause][at] != expected {
+                    differ.push(format!(
+                        "{} in {}: {} missing, {} extra",
+                        clauses[clause].name,
+                        document.path,
+                        expected.difference(&matches[clause][at]).count(),
+                        matches[clause][at].difference(&expected).count()
+                    ));
+                }
+            }
+            (under, differ, expected_nodes, candidate_nodes)
+        })
+        .collect();
     let mut under = Vec::new();
     let mut differ = Vec::new();
-    let (mut expected_nodes, mut candidate_nodes, mut all_nodes) = (0, 0, 0);
-    for (at, document) in documents.iter().enumerate() {
-        let tape = Families::stored(&store, WS, &document.path).unwrap().unwrap();
-        all_nodes += tape.doc.transducer_len() * clauses.len();
-        for (clause, grammar) in grammars.iter().enumerate() {
-            let expected = oracle(grammar, &tape.doc);
-            let selected = candidates[clause][at].iter().copied().collect::<BTreeSet<_>>();
-            expected_nodes += expected.len();
-            candidate_nodes += selected.len();
-            if !expected.is_subset(&selected) {
-                under.push(format!("{} in {}: {} roots not candidates", clauses[clause].name, document.path, expected.difference(&selected).count()));
-            }
-            if matches[clause][at] != expected {
-                differ.push(format!(
-                    "{} in {}: {} missing, {} extra",
-                    clauses[clause].name,
-                    document.path,
-                    expected.difference(&matches[clause][at]).count(),
-                    matches[clause][at].difference(&expected).count()
-                ));
-            }
-        }
+    let (mut expected_nodes, mut candidate_nodes) = (0usize, 0usize);
+    for (u, d, e, c) in per_doc {
+        under.extend(u);
+        differ.extend(d);
+        expected_nodes += e;
+        candidate_nodes += c;
     }
     for name in clauses.iter().map(|clause| &clause.name) {
         let family = family_name(WS, PROGRAM, &format!("matched:{name}"));

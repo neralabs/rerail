@@ -214,7 +214,7 @@ describe("a session in a worktree", () => {
       rmSync(drawn, { force: true });
       await session.shell("git status --short");
       await vi.waitFor(() => {
-        if (!existsSync(drawn) || statSync(drawn).mtimeMs < finished) throw new Error(`the daemon has not drawn ${drawn} since the session's last audit finished`);
+        if (!existsSync(drawn) || statSync(drawn).mtimeMs < finished) throw new Error(`the daemon has not drawn ${drawn} since the session's last audit finished (at ${finished}; the file: ${existsSync(drawn) ? `drawn at ${statSync(drawn).mtimeMs}` : "none"}; the audits: ${JSON.stringify(audits.map((each) => each.finishedAt))})`);
       }, { timeout: REDRAWN_WITHIN_MS, interval: 250 });
       // The call above started no audit in the session's own folder: the line drawn is of the audit in the linked worktree.
       const latest = (await api().get<{ audit: { workspaceRoot: string } | null }>(`/api/sessions/${sessionId}`)).audit;

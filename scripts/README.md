@@ -29,9 +29,10 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   `ci/rust-selection.mjs` maps a pull request's changed files to the Rust packages whose tests it can affect, for
   the `changes` job.
 - `deps/`: pins that follow a dependency (`sync-pins.mjs`, `npm run deps:sync`): the OMP host and its release digests
-  follow the OMP SDK, the ast-grep differential test's reference follows the ast-grep CLI, and `reviewer.yml`'s
-  `reviewer_ref` follows the commit its `uses:` pins. `.github/workflows/dependabot-pins.yml` runs it on Dependabot's
-  npm pull requests; `npm run check` fails on drift.
+  follow the OMP SDK, the ast-grep differential test's reference follows the ast-grep CLI, and each Reviewer caller's
+  `reviewer_ref` (`reviewer.yml`, `release-prep.yml`, `reviewer-check.yml`; `REVIEWER_CALLERS`) follows the commit its
+  `uses:` pins. `.github/workflows/dependabot-pins.yml` runs it on Dependabot's npm pull requests; `npm run check`
+  fails on drift.
 - `dev/`: a development install from this checkout (`just rerail-dev`), its restore, nuke and smoke runs, the
   dashboard scenario launcher for design review (`ui-scenario.ts`, `just ui-scenario <scenario>`), and the pre-commit
   hook's installer (`install-git-hooks.mjs`, run by `npm install`'s `prepare`).

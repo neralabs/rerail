@@ -348,13 +348,18 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
       }, "Add main");
       await setUpForClaude(sandbox, candidate);
 
-      // The request: a new rule in the library, which runs in Steer in the repository.
-      const before = await libraryRuleIds(sandbox);
+      // The request: a new rule, which runs in Steer in the repository. Since #1346 /rerail-create writes it in the repo's
+      // own `.rerail/rules/` (listed as the `worktree` pack's); a candidate before it keeps it in the library on this
+      // computer. Either way the repository lists it among its custom rules, which come from no installed pack, so a
+      // pack's rule listed late cannot count as the one added.
+      const ruleIds = async (): Promise<string[]> => (await repositoryRules(sandbox)).rules
+        .filter((each) => each.source.kind !== "pack" || each.source.id === "worktree").map((each) => each.rule.id);
+      const before = await ruleIds();
       const createSession = crypto.randomUUID();
-      const added = async (): Promise<string[]> => (await libraryRuleIds(sandbox)).filter((id) => !before.includes(id));
+      const added = async (): Promise<string[]> => [...new Set(await ruleIds())].filter((id) => !before.includes(id));
       await review.step("create", (step) => requestUntil(sandbox, "/rerail-create Never call console.log.", "Yes, add it.", createSession, async () => (await added()).length > 0, step));
       const [ruleId, ...others] = await added();
-      expect([ruleId, ...others].filter(Boolean), "the rules /rerail-create added to the library").toHaveLength(1);
+      expect([ruleId, ...others].filter(Boolean), "the rules /rerail-create added to the repository's rules").toHaveLength(1);
       // A candidate that predates the approval guard's removal holds the rule in Log until the person approves it.
       await approveWhereAsked(sandbox, { id: ruleId!, marker: "console.log", mode: "steer" });
       const rule = (await repositoryRules(sandbox)).rules.find((each) => each.rule.id === ruleId);
