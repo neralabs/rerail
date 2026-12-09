@@ -587,12 +587,13 @@ function historyPageKey(id, since, outcome, attribution) {
   return `/api/violations?since=${since}&ruleId=${encodeURIComponent(id)}${only}${selected}&limit=${FINDINGS_PAGE}${repositoryFilter()}`;
 }
 
-// Keep only the other filtered first pages of the rule a person chose. No cursor or loaded tail is read ahead.
+// Keep the last filtered first pages for one chosen rule, range and repository. A switch shows the last answer
+// for that outcome and then checks its ETag, as a poll checks the page already on screen. Never keep a loaded tail here.
 let warmedHistory = null;
 
 export function warmHistoryOutcomes() {
   const id = ui.actRule, outcome = findingsOutcome();
-  if (id === null || outcome === null || ui.scope === null) return;
+  if (id === null || outcome === null || repositoryFilter() === "") return;
   const since = sinceFor();
   const group = historyPageKey(id, since, null, null);
   if (warmedHistory?.group === group) return;
@@ -602,20 +603,33 @@ export function warmHistoryOutcomes() {
 function warmOtherPages(id, since, outcome) {
   const pages = new Map();
   for (const [next] of OUTCOME_CHIPS) {
-    if (next === "all" || next === outcome) continue;
+    if (next === "all") continue;
     const key = historyPageKey(id, since, next, null);
-    void get(key).then(page => pages.set(key, page), () => {});
+    pages.set(key, null);
+    if (next !== outcome) warmHistoryPage(pages, key);
   }
   return pages;
 }
 
+function warmHistoryPage(pages, key) {
+  void get(key).then(({ body, etag }) => {
+    if (pages.get(key) === null) pages.set(key, { rows: body.violations, next: body.nextCursor, total: body.total, etag });
+  }, () => {});
+}
+
+function rememberHistoryPage(key) {
+  const pagesByKey = warmedHistory?.pages;
+  const { key: shown, rows, next, total, pages } = data.findings;
+  if (shown !== key || pages !== 1 || !pagesByKey?.has(key)) return;
+  pagesByKey.set(key, { rows, next, total, etag: etags.get("findings") });
+}
+
 function showWarmedHistory(key, owner) {
   const page = warmedHistory?.pages.get(key);
-  if (page === undefined || data.findings.key === key) return;
-  warmedHistory.pages.delete(key);
+  if (!page || data.findings.key === key) return;
   etags.delete("findings");
   if (page.etag !== undefined) etags.set("findings", page.etag);
-  const { violations: rows, nextCursor: next, total } = page.body;
+  const { rows, next, total } = page;
   data.findings = { ...pagedList(key, owner), rows, next, total, pages: 1 };
 }
 
@@ -625,7 +639,11 @@ export async function readHistoryRule(since = sinceFor()) {
   if (id === null) return false;
   const key = historyPageKey(id, since, findingsOutcome(), ui.histAttribution), owner = findingsOwner(id);
   showWarmedHistory(key, owner);
-  return loadFirstPage("findings", "violations", key, owner);
+  const reading = loadFirstPage("findings", "violations", key, owner);
+  warmHistoryOutcomes();
+  const changed = await reading;
+  rememberHistoryPage(key);
+  return changed;
 }
 
 /** History: the next page of the shown rule's violations. */
@@ -993,7 +1011,6 @@ function storedAccess() {
 function onMessage({ event, data: next }, first) {
   data.heardAt = Date.now();
   endPace();
-  if (token !== null && token !== next) warmedHistory = null;
   if (event === "conflicts") mergeAssistCountDue = true;
   if (first) startOver(next);
   else if (asksRead(event, next)) readFor(next);

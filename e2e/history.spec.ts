@@ -128,6 +128,8 @@ test.describe("History by rule over a mature repository", () => {
     await expect(content(page).locator(".hist .hdetail")).toContainText(rule);
 
     const ms = await page.evaluate(id => new Promise<number>((resolve, reject) => {
+      const content = document.getElementById("content");
+      if (content === null) throw new Error("History content is absent");
       const start = performance.now();
       const observe = new MutationObserver(() => {
         const chip = document.querySelector('.hchips [data-i="steered"][aria-pressed="true"]');
@@ -138,7 +140,7 @@ test.describe("History by rule over a mature repository", () => {
         resolve(performance.now() - start);
       });
       const deadline = setTimeout(() => { observe.disconnect(); reject(new Error("Steered never showed a row")); }, 10_000);
-      observe.observe(document.querySelector("#content")!, { subtree: true, attributes: true, childList: true });
+      observe.observe(content, { subtree: true, attributes: true, childList: true });
       location.hash = `history?outcome=steered&rule=${id}`;
     }), rule);
     console.info(`History chip to first row: ${ms.toFixed(1)} ms`);
@@ -209,7 +211,7 @@ test.describe("History by rule before any violations were found", () => {
     await expect(content(page).locator(".hist")).toBeHidden();
   });
 
-  test("rules on, no session yet: says violations show once a session logs one", async ({ page, rerail }) => {
+  test("rules on, no session yet: says violations show once a check finds one", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("packs-no-session", { hash: "history" }));
 
     await expect(content(page).locator(".hempty")).toBeVisible();
