@@ -65,17 +65,22 @@ export function judgeJourney(journey: JourneySpec, steps: readonly StepRecord[],
   return journey.steps.map((spec) => judgeStep(spec, steps.find((step) => step.id === spec.id), options));
 }
 
+/** The highest score a reference platform's response status allows: what its time alone would score. */
+const RESPONSE_CEILING: Partial<Record<BudgetStatus, Score>> = { optimal: 1, acceptable: 0, "not-measured": 0, over: -1 };
+
 /**
- * A platform's verdicts with each derived score capped at the reference platform's for the same step. Off the reference
- * platform response times are not judged, so a slower run there must not read happier than the reference's; a failure,
- * a missed steer or extra interactions there still lower it. A person's score, and a step the reference never reached,
- * are left as they are.
+ * A platform's verdicts with each derived score capped by the reference platform's response time for the same step.
+ * Off the reference platform response times are not judged, so a slower run there must not read happier than the
+ * reference's time allows. Only the time is carried over: the reference's failure, missed steer or extra interactions
+ * are its own, and the platform's own checks, steer and interactions still lower its score. A person's score, a step
+ * the reference never reached, and a step with no response budget are left as they are.
  */
 export function capToReference(verdicts: readonly StepVerdict[], reference: readonly StepVerdict[]): StepVerdict[] {
   return verdicts.map((verdict, index) => {
     const cap = reference[index];
-    if (verdict.scoredBy === "person" || cap?.record === undefined || cap.score >= verdict.score) return verdict;
-    return { ...verdict, score: cap.score, cappedFrom: verdict.score };
+    const ceiling = cap?.record === undefined ? undefined : RESPONSE_CEILING[cap.response];
+    if (verdict.scoredBy === "person" || ceiling === undefined || ceiling >= verdict.score) return verdict;
+    return { ...verdict, score: ceiling, cappedFrom: verdict.score };
   });
 }
 

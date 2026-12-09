@@ -136,7 +136,7 @@ describe("the budget check", () => {
     expect(judgeStep(scored, ran({ responseMs: 17_000 }), { reference: true })).toMatchObject({ score: 2, scoredBy: "person", response: "over" });
   });
 
-  it("caps another platform's score at the reference's, as its response time is not judged, and never raises it", () => {
+  it("caps another platform's score by the reference's response time, as its own is not judged, and never raises it", () => {
     const judged = (record: StepRecord | undefined, reference: boolean) => judgeStep(spec(), record, { reference });
     const reference = [judged(ran({ responseMs: 17_000 }), true), judged(ran(), true), judged(undefined, true)];
     const other = [judged(ran({ responseMs: 25_000 }), false), judged(ran({ passed: false }), false), judged(ran(), false)];
@@ -146,6 +146,9 @@ describe("the budget check", () => {
     expect(capped[1], "a failure there still lowers it").toMatchObject({ score: -2 });
     expect(capped[1]!.cappedFrom).toBeUndefined();
     expect(capped[2], "a step the reference never reached is not capped").toMatchObject({ score: 1 });
+    const failedOnLinux = capToReference([judged(ran(), false)], [judged(ran({ passed: false }), true)]);
+    expect(failedOnLinux[0], "Linux's failure is its own: a step that holds here keeps its score").toMatchObject({ score: 1 });
+    expect(failedOnLinux[0]!.cappedFrom).toBeUndefined();
     const person = judgeStep(spec({ score: { value: 2, reason: "reads well" } }), ran(), { reference: false });
     expect(capToReference([person], [reference[0]!])[0]).toMatchObject({ score: 2, scoredBy: "person" });
   });
@@ -212,7 +215,9 @@ describe("the review page", () => {
     expect(html).toMatch(/<td data-os="linux-x64" class="m-acceptable" title="within acceptable"><svg[^>]*>.*?<\/svg>2\.0 s<\/td>/u);
     expect(html).toMatch(/<td data-os="darwin-arm64" class="m-neutral" title="Response times are compared with the budget on Linux x64 only">17 s<\/td>/u);
     expect(html, "a platform the journey did not run on says so").toContain("This journey did not run on Windows x64 in this run.");
-    expect(html, "macOS's step b, unjudged at 17 s, reads no happier than Linux's at 2.0 s").toContain("Capped at Linux x64&#39;s score, as response times are judged there only; on its own this platform scores +1");
+    expect(html, "macOS's step b, unjudged at 17 s, reads no happier than Linux's at 2.0 s").toContain("Capped by Linux x64&#39;s response time, as response times are judged there only; on its own this platform scores +1");
+    const noLinux = renderJourney(reviewJourney(JOURNEY, [record(steps, "darwin-arm64")]), RUN);
+    expect(noLinux, "a reference column with no record says it did not run").toContain('<th scope="col" data-os="linux-x64">Linux x64<small>not run</small></th>');
     expect(review.verdicts.map((verdict) => verdict.score)).toEqual([1, 0, -2, 0]);
   });
 
@@ -271,6 +276,7 @@ describe("the review page", () => {
     const steer = JSON.stringify({ systemMessage: "\u001b[38;5;147mR\u001b[39m steered <b>", hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Rerail found 1 problem <x>" } });
     expect(hookResponses(`{}\n\n{}\n\n${steer}`)).toEqual([{}, {}, { event: "PostToolUse", shown: "\u001b[38;5;147mR\u001b[39m steered <b>", told: "Rerail found 1 problem <x>" }]);
     expect(hookResponses("Scanned repo. {not json}"), "a command's output is not hook answers").toBeUndefined();
+    expect(hookResponses("{}\n\n{}\n\n"), "a trailing blank line is not an answer").toEqual([{}, {}]);
     expect(hookResponses('{"a":1}\n\nnot json'), "one answer that is not JSON shows the text as written").toBeUndefined();
     const html = renderJourney(reviewJourney(AGENT, [record([ran({ id: "a", productText: `{}\n\n{}\n\n${steer}` })])]), RUN);
     expect(html).toContain("2 hook calls answered nothing.");
@@ -293,6 +299,8 @@ describe("the review page", () => {
     expect(ansiToHtml("\u001b[1m\u001b[38;2;77;95;218mon\u001b[0m <off>")).toBe('<span style="color:rgb(77,95,218);font-weight:700">on</span> &lt;off&gt;');
     expect(ansiToHtml("\u001b[31mred\u001b[39m\u001b[2K plain")).toBe('<span style="color:#cd3131">red</span> plain');
     expect(ansiToHtml("\u001b[38;5;244mgrey")).toBe('<span style="color:#808080">grey</span>');
+    expect(ansiToHtml("why? \u001b]8;;file:///a/b.ts\u0007b.ts\u001b]8;;\u0007 \u001b]8;;x\u001b\\y\u001b]8;;\u001b\\"), "an OSC 8 link keeps its text").toBe("why? b.ts y");
+    expect(ansiToHtml("a\u001b[2Mb\u001b[?25hc\u001b[1;2Hd")).toBe("abcd");
   });
 
   it("escapes the product's text and has no external asset", () => {
@@ -366,7 +374,8 @@ describe("building the review", () => {
     expect(summaryLines([clean], [reviewedJourney("feedback")!])[0]).toBe("Journey review: 1 journey has no data on Linux x64 · pages in the artifact journeys-review");
     const index = readFileSync(join(out, "index.html"), "utf8");
     expect(index).toContain('href="fresh-install.html"');
-    expect(index).toContain("No review data from this run for:");
+    expect(index).toContain("No review data in this run");
+    expect(index, "a journey with no data is listed once, in the grid").not.toContain("No review data from this run for:");
   });
 
   it("says nothing was compared when no record is from the reference platform", () => {

@@ -178,8 +178,8 @@ export interface HookResponse {
  */
 export function hookResponses(text: string): HookResponse[] | undefined {
   if (!text.trimStart().startsWith("{")) return undefined;
-  const answers = text.split(/\n\s*\n/u).map(hookResponse);
-  return answers.every((answer) => answer !== undefined) ? (answers as HookResponse[]) : undefined;
+  const answers = text.trim().split(/\n\s*\n/u).map(hookResponse);
+  return answers.every((answer): answer is HookResponse => answer !== undefined) ? answers : undefined;
 }
 
 /** A JSON object, or undefined for anything else. */
@@ -225,7 +225,9 @@ function xterm256(index: number): string {
 export function ansiToHtml(text: string): string {
   let state: SgrState = {};
   let html = "";
-  const parts = text.replace(/\u001b\[[0-9;?]*[A-La-ln-z]/gu, "").split(/\u001b\[([0-9;]*)m/u);
+  // OSC sequences (an OSC 8 link's address, which Rerail's steers write) and every CSI sequence but SGR are dropped.
+  const plain = text.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/gu, "").replace(/\u001b\[[0-?]*[ -/]*[@-ln-~]/gu, "");
+  const parts = plain.split(/\u001b\[([0-9;]*)m/u);
   parts.forEach((part, index) => {
     if (index % 2 === 1) state = applySgr(state, part === "" ? [0] : part.split(";").map(Number));
     else if (part !== "") html += styled(state, escapeHtml(part));
@@ -445,7 +447,7 @@ function measures(views: readonly PlatformView[], index: number): string {
   const verdictOn = (view: PlatformView): StepVerdict | undefined => view.verdicts?.[index];
   const spec = views.find((view) => view.verdicts !== undefined)!.verdicts![index]!.spec;
   const { responseMs, interactions, steer } = spec.budget;
-  const head = `<tr><th scope="col">Measure</th><th scope="col">Budget<small>optimal / acceptable</small></th>${views.map((view) => `<th scope="col" data-os="${platformKey(view.platform)}">${escapeHtml(platformName(view.platform))}${view.platform === REFERENCE_PLATFORM ? "<small>budget reference</small>" : view.record === undefined ? "<small>not run</small>" : ""}</th>`).join("")}</tr>`;
+  const head = `<tr><th scope="col">Measure</th><th scope="col">Budget<small>optimal / acceptable</small></th>${views.map((view) => `<th scope="col" data-os="${platformKey(view.platform)}">${escapeHtml(platformName(view.platform))}${view.record === undefined ? "<small>not run</small>" : view.platform === REFERENCE_PLATFORM ? "<small>budget reference</small>" : ""}</th>`).join("")}</tr>`;
   const row = (label: string, budget: string, each: (view: PlatformView, verdict: StepVerdict | undefined) => string): string =>
     `<tr><th scope="row">${label}</th><td class="budget">${escapeHtml(budget)}</td>${views.map((view) => each(view, verdictOn(view))).join("")}</tr>`;
   const none = (view: PlatformView): string => cell(view.platform, "—", "neutral", view.record === undefined ? `Not run on ${platformName(view.platform)}` : "The run did not reach this step");
@@ -500,7 +502,7 @@ function fixOnPlatforms(views: readonly PlatformView[], index: number): string {
 /** Where a step's score comes from, for its tooltip: a person, the platform's own measures, or the reference's cap. */
 function scoreSource(verdict: StepVerdict): string {
   if (verdict.scoredBy === "person") return "Scored by a person";
-  if (verdict.cappedFrom !== undefined) return `Capped at ${platformName(REFERENCE_PLATFORM)}'s score, as response times are judged there only; on its own this platform scores ${sign(verdict.cappedFrom)}`;
+  if (verdict.cappedFrom !== undefined) return `Capped by ${platformName(REFERENCE_PLATFORM)}'s response time, as response times are judged there only; on its own this platform scores ${sign(verdict.cappedFrom)}`;
   return "Derived from the budgets and the step's checks on this platform";
 }
 
@@ -774,7 +776,6 @@ export function renderIndex(reviews: readonly JourneyReview[], missing: readonly
     })
     .concat(missing.map((spec) => `<tr><th scope="row"><span class="sub"><b>${escapeHtml(spec.title)}</b></span></th><td colspan="${platforms.length}"><span class="na">No review data in this run</span></td></tr>`))
     .join("\n");
-  const absent = missing.length === 0 ? "" : `<p class="unknown">No review data from this run for: ${missing.map((spec) => escapeHtml(spec.title)).join("; ")}.</p>`;
   // Every record of a run is of one candidate; were they not, each is named, so no page passes one off as another.
   const cores = [...new Set(records.map((record) => record.core))];
   const tags = [...new Set(cores.map((core) => releaseCandidate(core).tag))];
@@ -784,11 +785,10 @@ export function renderIndex(reviews: readonly JourneyReview[], missing: readonly
       : `<h1>Release candidate ${tags.map(escapeHtml).join(", ")}</h1>
 <p class="lede">${cores.map((core) => escapeHtml(candidateLine(core))).join("<br>")} The journeys in the order a person meets them, with a square per step on each platform.</p>`;
   const keySquare = (score: Score): string => `<i class="sq s${score}">${score === 0 ? "" : icon(FEELINGS[score].icon)}</i>`;
-  const key = `<div class="key"><span>${keySquare(1)}Within budget</span><span>${keySquare(0)}Within acceptable, or not measured</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed or a known bug</span><span><i class="sq unrun"></i>Not reached</span></div><p class="keynote">Response times are judged against the budgets on ${escapeHtml(platformName(REFERENCE_PLATFORM))} only, as they move with the runner's load. On the other platforms a square goes by the step's checks, interactions and steer, and is never above ${escapeHtml(platformName(REFERENCE_PLATFORM))}'s for the same step.</p>`;
+  const key = `<div class="key"><span>${keySquare(1)}Within budget</span><span>${keySquare(0)}Within acceptable, or not measured</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed or a known bug</span><span><i class="sq unrun"></i>Not reached</span></div><p class="keynote">Response times are judged against the budgets on ${escapeHtml(platformName(REFERENCE_PLATFORM))} only, as they move with the runner's load. On the other platforms a square goes by the step's checks, interactions and steer, and never reads happier than ${escapeHtml(platformName(REFERENCE_PLATFORM))}'s response time for the same step allows.</p>`;
   const body = `${candidate}
 ${key}
 <div class="matrix"><table><thead><tr><th scope="col">Journey</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>
-${absent}
 ${footer(run, reviews[0]?.primary.platform ?? REFERENCE_PLATFORM)}`;
   return page(tags.length === 0 ? "Journey review" : `Journey review · ${tags.join(", ")}`, cores.length === 1 ? cores[0] : undefined, body);
 }

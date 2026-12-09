@@ -40,7 +40,9 @@ within optimal. +2 only from a person.
 The index is a grid: a row per journey, a column per platform (Linux x64, macOS arm64, Windows x64), and a square per
 step coloured by its score there, linking to the step. On a journey's page, the platform switch picks whose arc, output
 and scores show; the measures table under each step always has every platform, with the picked one marked. A step's
-card puts its input beside Rerail's output, then what was expected beside what happened. Hooks that said nothing are
+card puts its input beside Rerail's output, then what was expected beside what happened. Off Linux x64, where response times are
+not judged, a step's score never reads happier than Linux x64's response time for it allows (`capToReference`); the
+platform's own checks, steer and interactions still lower it, and Linux x64's failures stay Linux x64's. Hooks that said nothing are
 named as silence: right where nothing breaks a rule, a failure where a steer was expected. The switch is CSS alone, so a
 page read from the downloaded artifact needs no script.
 
