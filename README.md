@@ -63,7 +63,7 @@ The agent drafts the rule from your description, tests it against the repository
 
 ![An OMP session: the agent writes isGuest(user) with user == null; under the edit, the line "◆ R E R A I L · eslint-eqeqeq steered · why?" shows the steer, and the agent rewrites the check with === null and === undefined and says why. Below, the Rerail footer reads "R E R A I L ● 25 rules · steered 1×"; each part links to Rerail's dashboard.](docs/images/session-steer.png)
 
-A session in OMP: Rerail steers the agent on `eslint-eqeqeq` from the `javascript` pack, and the line under the edit says so, with `why?` opening the rule on your local dashboard. The agent fixes its edit in the same turn, and the footer counts the steer; `R E R A I L`, the rule count and the steer count link to the session and the rules on the dashboard.
+A session in OMP: Rerail steers the agent on `eslint-eqeqeq` from the `javascript` pack, and the line under the edit says so, with `why?` opening the rule on your local dashboard. The agent fixes its edit in the same turn, and the footer counts the steer; `R E R A I L` links to the session on the dashboard, and the rule count and the steer count to the dashboard's Overview.
 
 In short:
 

@@ -8,9 +8,10 @@ name: Release
 # A `v*` tag publishes those tarballs to npmjs under the dist-tag derived from the tag (releaseChannel in
 # scripts/release/dist-tags.mjs): `v1.2.3` -> next, `v1.2.3-next.N` -> next, `v1.2.3-beta.N` -> beta. Nothing a tag
 # publishes reaches `latest` by itself: a plain version's run ends with the promote job, which waits for a person to
-# approve the `release` environment once the version is tested on `next` (docs/release.md, "Promoting"). The tag must
-# equal package.json's version, and the version must not be older
-# than core's `latest`. Merging the Release pull request makes the tag: release-pr.yml tags the version it set
+# approve the `release` environment once the version is tested on `next` (docs/release.md, "Promoting"), and refuses
+# unless the release journeys (journeys.yml), which the run starts once the version is on `next`, passed on the candidate
+# set npm then holds. The tag must equal package.json's version, and the version must not be older than core's
+# `latest`. Merging the Release pull request makes the tag: release-pr.yml tags the version it set
 # (docs/distribution-model.md, "Release channels"). After publishing, the dist-tags job lists the dist-tags of core
 # and the engine packages in the run summary and fails if a package's dist-tag for the channel is not the version just
 # published, or, for a `next` release, its `next` is older than its `latest`.
@@ -143,7 +144,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -180,7 +181,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -220,7 +221,7 @@ jobs:
 
       # Runs the driver only; the guest installs its own Node from nodejs.org.
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -276,7 +277,7 @@ jobs:
       id-token: write
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -343,7 +344,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -362,6 +363,23 @@ jobs:
           engines="$(node scripts/release/engine/release.mjs specs "$VERSION" "$CHANNEL")"
           RELEASED="@neralabs/rerail@${VERSION}:${CHANNEL} ${engines}" node scripts/release/dist-tags-check.mjs
 
+  # The release journeys (journeys.yml) on the candidate set of the version just published: core at that version and
+  # each published pack at its `next`, installed from npm. A plain version's promotion needs their pass on the set npm
+  # holds once the promotion is approved (docs/release.md, "Before promoting"). It needs dist-tags, so `next` names the
+  # version, and runs outside the `release` environment, so it starts without an approval. A preview on its own channel
+  # is never promoted, so it runs none; `gh workflow run journeys.yml` runs them on one by hand.
+  journeys:
+    name: Release journeys
+    needs: [metadata, publish, dist-tags]
+    if: needs.metadata.outputs.promotable == 'true'
+    uses: ./.github/workflows/journeys.yml
+    with:
+      core: ${{ needs.metadata.outputs.version }}
+    # The provider keys by name: the agent jobs run coding agents with full permissions, so nothing else of the release's.
+    secrets:
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+      CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+
   # Promotes core to `latest`, or puts it back. A release run of a plain version ends here: once the release is tested
   # on `next`, a person approves the `release` environment and this job points `latest` at it (docs/release.md,
   # "Promoting"). The run waits for that approval, up to GitHub's 30 days; its group is its tag's (a publish retry's
@@ -375,27 +393,34 @@ jobs:
   # stops between two is run again. A put-back to a version from before the engine packages moves core alone: they have
   # no such version (engineSpecs in scripts/release/engine/release.mjs). Trusted publishing, as for publish: each
   # package's trusted publisher on npmjs must allow `npm dist-tag` as well as `npm publish`.
+  #
+  # Once approved, it first refuses unless the release journeys recorded a pass on the candidate set npm holds now
+  # (scripts/release/candidates/journeys-record.mjs check): a release run's own journeys job, or a later run of
+  # journeys.yml on the same set. A release run waits for its journeys job to pass; run by hand, `latest` needs that
+  # pass too, unless it puts core back to a version older than `latest`, or names the version `latest` already is.
   promote:
     name: Point latest at ${{ inputs.latest || needs.metadata.outputs.version }}
-    needs: [metadata, publish]
+    needs: [metadata, publish, journeys]
     if: >-
       ${{
         !cancelled() && (
           (github.event_name == 'workflow_dispatch' && inputs.latest && !inputs.publish && github.ref == 'refs/heads/main') ||
-          (needs.metadata.outputs.promotable == 'true' && needs.publish.result == 'success')
+          (needs.metadata.outputs.promotable == 'true' && needs.publish.result == 'success' && needs.journeys.result == 'success')
         )
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     environment: release
     permissions:
       contents: read
       id-token: write
+      # The journeys' pass records are run artifacts.
+      actions: read
     env:
       VERSION: ${{ inputs.latest || needs.metadata.outputs.version }}
     steps:
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -410,6 +435,25 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+
+      # journeys-record.mjs resolves the candidate set with candidate-set.mjs, which needs semver. No install script runs
+      # in this job, which can move dist-tags.
+      - name: Install the release scripts' dependencies
+        run: npm ci --ignore-scripts
+
+      # A put-back to a version older than `latest` is how a broken `latest` is undone, so it needs no pass on today's
+      # `next`; nor does the version `latest` already names, which a promotion that stopped between two packages runs
+      # again to finish.
+      - id: no-pass-needed
+        name: Tell a put-back or a finished promotion from a promotion
+        run: |
+          node --input-type=module -e 'import { appendFileSync } from "node:fs"; import { compareVersions, readPublicDistTags } from "./scripts/release/dist-tags.mjs"; const { latest } = await readPublicDistTags("@neralabs/rerail"); const noPassNeeded = latest !== undefined && compareVersions(process.env.VERSION, latest) <= 0; appendFileSync(process.env.GITHUB_OUTPUT, `no-pass-needed=${noPassNeeded}\n`); if (noPassNeeded) console.log(`latest is ${latest}, and this moves it to ${process.env.VERSION}: no journeys pass is needed.`);'
+
+      - name: Require the release journeys' pass on the candidate set
+        if: steps.no-pass-needed.outputs.no-pass-needed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/candidates/journeys-record.mjs check --core "$VERSION"
 
       - name: Require a released version
         env:

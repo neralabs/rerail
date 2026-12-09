@@ -394,7 +394,9 @@ nothing; its token can only write pull request comments.
 **prep** runs only on main, with main's code and the read role.
 
 - It refuses a pull request that is not open, a head that is no commit on a valid branch, and, for a branch of this
-  repository, a head on the default or a protected branch.
+  repository, a head on the default or a protected branch. A branch is protected when classic branch protection or any
+  active ruleset covers it, except the `neralabs-reviewer` app's ruleset for every other branch, which confines that
+  app ([release.md, "Release pull request"](release.md#release-pull-request)).
 - It fetches `refs/pull/<n>/head` as objects (it must be the head GitHub names). It packs each `publish/` from those
   git blobs (`scripts/s3/pack-fixtures.mjs pack --from`), never checking the pull request out.
 - Staged samples go through `publishedSamples` and `checkLicenceTexts` ([Sample licences](#sample-licences)), the
