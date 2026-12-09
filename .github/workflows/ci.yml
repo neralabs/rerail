@@ -535,7 +535,7 @@ jobs:
 
   # Uploads, as this run's artifacts, every set of archives the jobs below download (.github/actions/pack-test-data,
   # `fetch: "true"`): every tool-pack's archives for the unit jobs (Linux and Windows) and the conformance jobs, and the
-  # five tool-packs the Rust tests read, each its own artifact. It holds the OIDC token, runs nothing but the pull
+  # seven tool-packs the Rust tests read, each its own artifact. It holds the OIDC token, runs nothing but the pull
   # (scripts/s3/pack-fixtures.mjs, this commit's code), and never downloads an artifact; the jobs that read the data
   # download it holding no token. Artifacts rather than the Actions cache: the cache's 10 GB evicted the entry between
   # this job and its readers. The Release pull request reads none.
@@ -596,6 +596,18 @@ jobs:
         with:
           pack: next
           tool: next-practice
+          fetch: "true"
+
+      - uses: ./.github/actions/pack-test-data
+        with:
+          pack: python
+          tool: python-practice
+          fetch: "true"
+
+      - uses: ./.github/actions/pack-test-data
+        with:
+          pack: python
+          tool: python-security
           fetch: "true"
 
   # S3 holds every archive each test-data.lock names and every samples archive each samples.lock names
@@ -911,12 +923,12 @@ jobs:
           dir: ${{ steps.compile-cache.outputs.dir }}
 
   # The engine's tests, in the legs scripts/check/ci/native-test-legs.mjs names, each running the binaries the
-  # rust-tests-build job compiled with its libtest filters, as `cargo test --workspace -- <filters>` would. Five read pack
+  # rust-tests-build job compiled with its libtest filters, as `cargo test --workspace -- <filters>` would. Seven read pack
   # test data (native/src/code_rule_dsl/test_support.rs's callers): Ruff's fixtures, SQLFluff's expected findings and
   # fixtures, eslint-plugin-vue's fixtures, the data-layer port's recordings and rule corpus (the converter, census,
-  # replay and text tests), and the Next.js pack's practice rule cases, which the rule files' own tests read (a
-  # translated pack's rules, so `rr_files` takes them), restored from what the test-data job saved, so the job runs where
-  # that job does (the note at the top). Each leg runs 3 to 8 minutes of tests; taking the binaries took 16 s to 4.4
+  # replay and text tests), and the rule cases of the Next.js pack's practice rules and the Python pack's practice and
+  # security rules, which the rule files' own tests read (a translated pack's rules, so `rr_files` takes them), restored
+  # from what the test-data job saved, so the job runs where that job does (the note at the top). Each leg runs 3 to 8 minutes of tests; taking the binaries took 16 s to 4.4
   # minutes in 44383070532, so the artifact holds only binaries with tests, packed with a long window (1.46 to 0.79 GB).
   # The slowest leg, the waves', is bounded by its two 8-minute tests. The test watchdog stops a hung test at 10 minutes
   # (native/src/test_watchdog.rs): the timeout leaves room for that.
@@ -977,6 +989,18 @@ jobs:
         with:
           pack: next
           tool: next-practice
+          fetch: "false"
+
+      - uses: ./.github/actions/pack-test-data
+        with:
+          pack: python
+          tool: python-practice
+          fetch: "false"
+
+      - uses: ./.github/actions/pack-test-data
+        with:
+          pack: python
+          tool: python-security
           fetch: "false"
 
       # The canonical Python AST facts (`value::python_ast`) run CPython 3.13 as `python3.13`; the runner has 3.12.
