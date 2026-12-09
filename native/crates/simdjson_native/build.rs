@@ -54,7 +54,10 @@ fn linux_gnu_sysroot() -> Option<OsString> {
 /// - libstdc++'s old string ABI and no sized deallocation: `std::__cxx11::basic_string` and the sized `operator delete`
 ///   are libstdc++ 6.0.21's (GLIBCXX_3.4.21);
 /// - no `<iostream>`: GCC 13's references `std::ios_base_library_init` (GLIBCXX_3.4.32) to start the standard streams.
-///   simdjson includes it and uses none of it (`std::ostream` is `<ostream>`'s), so its guard is defined in advance.
+///   simdjson includes it and uses none of it (`std::ostream` is `<ostream>`'s), so its guard is defined in advance;
+/// - no exceptions (`-fno-exceptions`): GCC 14+ (Ubuntu 26.04's `ubuntu-24.04-8-cores` runner) emits calls to
+///   `__cxa_call_terminate` (CXXABI_1.3.15) in `noexcept` landing pads unless exceptions are disabled, and GCC 4.8.5's
+///   libstdc++ does not define it (`SIMDJSON_EXCEPTIONS=0` already keeps the shim exception-free).
 fn for_sysroot(build: &mut cc::Build, sysroot: OsString) {
     for dir in cxx_include_dirs(build) {
         build.flag("-isystem").flag(dir);
@@ -65,6 +68,7 @@ fn for_sysroot(build: &mut cc::Build, sysroot: OsString) {
         .flag(flag)
         .define("_GLIBCXX_USE_CXX11_ABI", "0")
         .flag("-fno-sized-deallocation")
+        .flag("-fno-exceptions")
         .define("_GLIBCXX_IOSTREAM", None);
 }
 

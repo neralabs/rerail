@@ -396,7 +396,7 @@ describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
     const home = temporaryHome();
     // What `rerail packs add typescript` installs once `latest` moves past this core.
     const copies = copiesStore(home, { "0.1.1": FITS, "9.0.0": ">=9.0.0" });
-    expect(await addPackSpecs(["@neralabs/rerail-pack-typescript@0.1.1"], copies)).toEqual({ installed: [typescriptAt("0.1.1")] });
+    expect(await addPackSpecs(["@neralabs/rerail-pack-typescript@0.1.1"], copies)).toEqual({ installed: [typescriptAt("0.1.1")], merged: [] });
 
     const added = await addPackSpecs(["@neralabs/rerail-pack-typescript@9.0.0"], copies);
 
@@ -410,7 +410,7 @@ describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
     const home = temporaryHome();
     const store = linkingPackStore(home, { "@acme/rerail-pack-acme-valid": thirdPartyPack(join(home, "copies"), "@acme/rerail-pack-acme-valid", "acme-valid") });
 
-    expect(await addPackSpecs(["@acme/rerail-pack-acme-valid@1.0.0"], store)).toEqual({ installed: [{ packageName: "@acme/rerail-pack-acme-valid", id: "acme-valid", version: "1.0.0" }] });
+    expect(await addPackSpecs(["@acme/rerail-pack-acme-valid@1.0.0"], store)).toEqual({ installed: [{ packageName: "@acme/rerail-pack-acme-valid", id: "acme-valid", version: "1.0.0" }], merged: [] });
     expect(loadRuleCatalog(home).packs.get("acme-valid")).toMatchObject({ packageName: "@acme/rerail-pack-acme-valid", publisher: "@acme" });
     expect(installedPackVersion("@acme/rerail-pack-acme-valid", home)).toBe("1.0.0");
     expect(installedPackVersion("@neralabs/rerail-pack-acme-valid", home)).toBeNull();
@@ -835,8 +835,117 @@ describe("updatePacks", { timeout: COMPILING_TIMEOUT_MS }, () => {
 
     const run = await updatePacks(store, undefined, npm);
 
-    expect(run).toEqual({ updated: [], failed: [], problems: [expect.stringMatching(/^@acme\/rerail-pack-sql: could not reach the npm registry/u)] });
+    expect(run).toEqual({ updated: [], failed: [], merged: [], problems: [expect.stringMatching(/^@acme\/rerail-pack-sql: could not reach the npm registry/u)] });
     expect(store.installs).toEqual([]);
+  });
+
+  describe("a retired pack whose rules moved into another", () => {
+    const PRACTICE = "@neralabs/rerail-pack-python-practice";
+    const PYTHON = "@neralabs/rerail-pack-python";
+
+    /**
+     * Rerail's own python pack at `version` under `home/copies`, where the store installs it from: with the rules of
+     * python-practice 0.2.0, under the same ids, when `merged`, as the pack that replaces it ships them.
+     */
+    function pythonPack(home: string, version: string, merged: boolean): string {
+      const python = thirdPartyPack(join(home, "copies"), PYTHON, "python", version);
+      if (!merged) return python;
+      const practice = thirdPartyPack(join(home, "parts"), PRACTICE, "python-practice", "0.2.0");
+      cpSync(join(practice, "rules"), join(python, "rules"), { recursive: true });
+      const read = (folder: string) => JSON.parse(readFileSync(join(folder, "pack.json"), "utf8")) as { rules: unknown[] };
+      const pack = read(python);
+      writeFileSync(join(python, "pack.json"), JSON.stringify({ ...pack, rules: [...pack.rules, ...read(practice).rules] }));
+      return python;
+    }
+
+    function homeWith(installed: { practice?: true; python?: { version: string; merged: boolean } }): string {
+      const home = temporaryHome();
+      if (installed.practice) installThirdParty(home, PRACTICE, "python-practice", "0.2.0");
+      if (installed.python !== undefined) installPackDirectory(pythonPack(home, installed.python.version, installed.python.merged), PYTHON, home, installed.python.version);
+      return home;
+    }
+
+    const registry = (python: Record<string, null>, latest: string) => registryNpm({
+      [PRACTICE]: { tags: { latest: "0.2.0" }, versions: { "0.2.0": null } },
+      [PYTHON]: { tags: { latest }, versions: python },
+    });
+
+    it("takes it out when the update of the pack its rules moved into brings them", async () => {
+      holdFileClockStill();
+      const home = homeWith({ practice: true, python: { version: "0.2.2", merged: false } });
+      pythonPack(home, "0.3.0", true);
+      const store = versionedStore(home, {});
+      const { npm } = registry({ "0.2.2": null, "0.3.0": null }, "0.3.0");
+
+      const run = await updatePacks(store, undefined, npm);
+
+      expect(run.updated).toEqual([{ packageName: PYTHON, installed: "0.2.2", available: "0.3.0", tag: "latest" }]);
+      expect(run.failed).toEqual([]);
+      expect(run.merged).toEqual([{ packageName: PRACTICE, into: "python" }]);
+      expect(installedPackVersion(PRACTICE, home)).toBeNull();
+      const catalog = loadRuleCatalog(home);
+      expect(catalog.packs.get("python")?.version).toBe("0.3.0");
+      expect(catalog.skipped).toEqual([]);
+    });
+
+    it("takes it out when that pack already holds its rules, and until then names why it is left out", async () => {
+      const home = homeWith({ practice: true, python: { version: "0.3.0", merged: true } });
+      expect(loadRuleCatalog(home).skipped.map(skipped => skipped.reason))
+        .toEqual(["its rules are in the python pack now, which replaces it; `rerail packs update` removes it"]);
+      const store = versionedStore(home, {});
+      const { npm } = registry({ "0.2.2": null, "0.3.0": null }, "0.3.0");
+
+      const run = await updatePacks(store, undefined, npm);
+
+      expect(run).toEqual({ updated: [], failed: [], merged: [{ packageName: PRACTICE, into: "python" }], problems: [] });
+      expect(installedPackVersion(PRACTICE, home)).toBeNull();
+      expect(store.installs).toEqual([]);
+    });
+
+    it("installs that pack in its place when none is installed", async () => {
+      holdFileClockStill();
+      const home = homeWith({ practice: true });
+      pythonPack(home, "0.3.0", true);
+      const store = versionedStore(home, {});
+      const { npm } = registry({ "0.2.2": null, "0.3.0": null }, "0.3.0");
+
+      const run = await updatePacks(store, undefined, npm);
+
+      expect(run).toEqual({ updated: [], failed: [], merged: [{ packageName: PRACTICE, into: "python", installed: "0.3.0" }], problems: [] });
+      expect(installedPackVersion(PYTHON, home)).toBe("0.3.0");
+      expect(installedPackVersion(PRACTICE, home)).toBeNull();
+      expect(loadRuleCatalog(home).packs.get("python")?.rules.map(rule => rule.id)).toEqual(expect.arrayContaining(["python-practice-assert-used", "python-practice-pass-statement"]));
+    });
+
+    it("keeps it, and names why, when npm cannot be asked for that pack", async () => {
+      const home = homeWith({ practice: true });
+      const store = versionedStore(home, {});
+      const { npm } = registryNpm({
+        [PRACTICE]: { tags: { latest: "0.2.0" }, versions: { "0.2.0": null } },
+        [PYTHON]: new Error("npm failed (1): npm error code ECONNRESET\nnpm error network request to https://registry.npmjs.org/x failed"),
+      });
+
+      const run = await updatePacks(store, undefined, npm);
+
+      expect(run).toEqual({ updated: [], failed: [], merged: [], problems: [expect.stringMatching(/^@neralabs\/rerail-pack-python: could not reach the npm registry/u)] });
+      expect(installedPackVersion(PRACTICE, home)).toBe("0.2.0");
+      expect(store.installs).toEqual([]);
+    });
+
+    it("keeps it, and installs nothing in its place, while no version of that pack holds its rules", async () => {
+      holdFileClockStill();
+      const home = homeWith({ practice: true });
+      pythonPack(home, "0.2.2", false);
+      const store = versionedStore(home, {});
+      const { npm } = registry({ "0.2.2": null }, "0.2.2");
+
+      const run = await updatePacks(store, undefined, npm);
+
+      expect(run).toEqual({ updated: [], failed: [], merged: [], problems: [] });
+      expect(installedPackVersion(PRACTICE, home)).toBe("0.2.0");
+      expect(installedPackVersion(PYTHON, home)).toBeNull();
+      expect(loadRuleCatalog(home).packs.has("python-practice")).toBe(true);
+    });
   });
 });
 
