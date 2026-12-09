@@ -29,7 +29,7 @@ import { text } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ENTRY_POINTS } from "../src/engine/index.js";
+import { type AuditRecord, defaultRerailDatabasePath, ENTRY_POINTS, SqliteAuditReader } from "../src/engine/index.js";
 import { DAEMON_STATE_FILE } from "../src/runtime/index.js";
 import { removeFolder } from "../test/support/platform/remove-folder.js";
 import { setUpTestRepository } from "../test/support/repository-rules.js";
@@ -198,10 +198,9 @@ function answersFrom(session: Session, first: HookAnswer, stop: HookAnswer): Hoo
   return answers.slice(from, to + 1).filter(kept => kept.agent === answers[from]!.agent).map(kept => kept.answer);
 }
 
-/** A Write of `file` with a function that breaks the rule: PreToolUse, the write, PostToolUse; the PostToolUse answer. */
-async function writeTooComplex(session: Session, file: string, agent?: string): Promise<HookAnswer> {
+/** A Write of `file` with `content`: PreToolUse, the write, PostToolUse; the PostToolUse answer. */
+async function writePyFile(session: Session, file: string, content: string, agent?: string): Promise<HookAnswer> {
   const name = basename(file, ".py");
-  const content = tooComplex(name);
   const subagent = agent === undefined ? {} : { agent_id: agent, agent_type: "general-purpose" };
   const tool = { tool_name: "Write", tool_use_id: `toolu_${name}`, tool_input: { file_path: file, content }, ...subagent };
   const common = { session_id: session.id, cwd: session.projectDir, ...tool };
@@ -210,6 +209,35 @@ async function writeTooComplex(session: Session, file: string, agent?: string): 
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, content);
   return await sessionHook(session, { ...common, hook_event_name: "PostToolUse", tool_response: { type: "create", filePath: file, content } });
+}
+
+/** A Write of `file` with a function that breaks the rule: PreToolUse, the write, PostToolUse; the PostToolUse answer. */
+async function writeTooComplex(session: Session, file: string, agent?: string): Promise<HookAnswer> {
+  return await writePyFile(session, file, tooComplex(basename(file, ".py")), agent);
+}
+
+/**
+ * Waits for the checkout's `.rerail` session to have finished its first run of `RULE` (same pattern as
+ * `integration/rerail-pack-rules.test.ts`'s `awaitRerailWarm`): a clean Python file written at `relPath` (POSIX
+ * relative to `session.projectDir`) is audited once the cold run completes, avoiding false misses when a cold run
+ * exceeds the 5s `OPEN_WAIT_MS` / `RULES_CHANGED_WAIT_MS` cap on a loaded runner.
+ */
+async function awaitRerailWarm(session: Session, relPath: string): Promise<void> {
+  const answer = await writePyFile(session, join(session.projectDir, ...relPath.split("/")), "x = 1\n");
+  expect(answer.stderr).toBe("");
+  await vi.waitFor(() => {
+    const reader = new SqliteAuditReader(defaultRerailDatabasePath());
+    let found: AuditRecord | undefined;
+    try {
+      found = reader.list({ limit: 200 }).audits.find(
+        audit => audit.sessionId === session.id && audit.status !== "running" && audit.paths.includes(relPath)
+          && audit.ruleProvenance.some(entry => entry.ruleId === RULE),
+      );
+    } finally {
+      reader.close();
+    }
+    expect(found).toBeDefined();
+  }, { timeout: 90_000, interval: 250 });
 }
 
 async function startSession(session: Session): Promise<void> {
@@ -430,6 +458,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
     const session: Session = { id: "rules-fire-session", projectDir: repo };
     const files = [join(repo, "src", "app", "main_edit.py"), join(repo, "src", "app", "subagent_edit.py"), join(worktree, "src", "app", "worktree_edit.py")];
     await startSession(session);
+    await awaitRerailWarm(session, "src/app/warm_probe.py");
     const edits = [await writeTooComplex(session, files[0]!), await writeTooComplex(session, files[1]!, "agent-1")];
     await endSubagent(session, "agent-1");
     edits.push(await writeTooComplex(session, files[2]!));
@@ -610,6 +639,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
       const { app, replace } = await twoClones("replaced-by-none", { packs: ["complexity"] }, {});
       const session: Session = { id: "replaced-by-none-session", projectDir: app };
       await startSession(session);
+      await awaitRerailWarm(session, "src/a/warm_probe.py");
       const before = join(app, "src", "a", "before_replace.py");
       expectSteeredByStop(session, [await writeTooComplex(session, before), await endTurn(session)], [before]);
 
@@ -626,6 +656,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
 
       await replace();
       await nextPrompt(session, "prompt-2");
+      await awaitRerailWarm(session, "src/b/warm_probe.py");
       const after = join(app, "src", "b", "after_replace.py");
       expectSteeredByStop(session, [await writeTooComplex(session, after), await endTurn(session, "prompt-2")], [after]);
     }, 120_000);

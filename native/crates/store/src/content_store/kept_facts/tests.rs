@@ -1005,3 +1005,67 @@ fn a_lent_prefix_writes_only_its_rows() {
     let got = read(&path, &c);
     assert_eq!(got, vec![("p".into(), 0, 1, vec![vec![1, 10], vec![2, 20]])]);
 }
+
+/// Partitions governed by a `HOLDER` entry (`kept_entry::Entries`, e.g. `rerail.memo_layer`) share per-relation
+/// `ident`s across partitions. `queue_kept` must not attach `READERS` records to `HOLDER` partitions, and
+/// `collect_kept_facts` must govern `HOLDER` partitions atomically by their holder so a dead program's `READERS`
+/// record can never delete an optional relation (`ml_out`) out of a held partition while leaving `ml_meta` behind.
+#[test]
+fn holder_partitions_are_never_partially_stripped_by_readers() {
+    let (path, c) = store("holder-no-readers-strip");
+    let cs = crate::content_store::ContentStore::open(&path).unwrap();
+    let live_prog = [0x11u8; 32];
+    let dead_prog = [0x22u8; 32];
+    let shared_plan = [0x33u8; 32];
+    let id_meta = [0x44u8; 32];
+    let id_out = [0x55u8; 32];
+
+    // Queue two HOLDER-governed partitions under two different bound `KeptReader` programs:
+    // partition 1 (live_prog) writes only `meta`; partition 2 (dead_prog) writes `meta` + `out`.
+    {
+        let log = std::sync::Arc::new(ReaderLog::new(live_prog));
+        let _bound = rerail_prof::code_rule_dsl::logic::profile::bind(KeptReader(Some(log)));
+        cs.queue_kept(
+            SPACE,
+            vec![
+                KeptPut { ident: id_meta, ..put("meta", 1, 1, flat(&[1, 10])) },
+                plan_holder_put(1, shared_plan),
+            ],
+        );
+    }
+    {
+        let log = std::sync::Arc::new(ReaderLog::new(dead_prog));
+        let _bound = rerail_prof::code_rule_dsl::logic::profile::bind(KeptReader(Some(log)));
+        cs.queue_kept(
+            SPACE,
+            vec![
+                KeptPut { ident: id_meta, ..put("meta", 2, 2, flat(&[2, 20])) },
+                KeptPut { ident: id_out, ..put("out", 2, 3, flat(&[3, 30])) },
+                plan_holder_put(2, shared_plan),
+            ],
+        );
+    }
+    cs.written().unwrap();
+
+    // `queue_kept` must not have written any `READERS` records for the HOLDER-governed puts.
+    let kept = KeptSpace::open(&path, &SPACE, &chain_rows(&c, &SPACE).unwrap()).unwrap();
+    assert_eq!(kept.view().of(READERS).count(), 0, "HOLDER partitions must not emit READERS records");
+
+    // Now simulate an existing store that already has stray `READERS` records from before this fix:
+    // `live_prog` names only `id_meta`; `dead_prog` names `id_meta` + `id_out`.
+    let live_reader = ReaderLog::new(live_prog).put(&SPACE, [id_meta]).unwrap();
+    let dead_reader = ReaderLog::new(dead_prog).put(&SPACE, [id_meta, id_out]).unwrap();
+    cs.queue_kept(SPACE, vec![live_reader, dead_reader]);
+    cs.written().unwrap();
+
+    // Mark `dead_prog` as dead (while `shared_plan` stays live) and collect.
+    set_plans(&c, |_| None, &[(dead_prog, false), (live_prog, true), (shared_plan, true)]);
+    cs.collect_kept_facts().unwrap();
+
+    let after = KeptSpace::open(&path, &SPACE, &chain_rows(&c, &SPACE).unwrap()).unwrap();
+    let view = after.view();
+    assert!(view.get(&FactKey { rel: "meta", ident: &id_meta, part: 2 }).is_some(), "part 2 meta kept");
+    assert!(view.get(&FactKey { rel: "out", ident: &id_out, part: 2 }).is_some(), "part 2 out must not be stripped by dead READERS");
+    assert!(view.get(&FactKey { rel: READERS, ident: &dead_prog, part: 0 }).is_none(), "dead READERS record still collected");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

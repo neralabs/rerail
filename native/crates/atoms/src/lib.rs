@@ -1333,9 +1333,29 @@ impl Atoms {
         Ok(self.intern_all(&[value])?[0])
     }
 
+    /// Releases `<db>-atoms.lock` if this process forked while holding it (decision 0170): a forked process maps its
+    /// own ids on write and must never keep the lease locked against other processes. Caller must not hold `self.lease`
+    /// or `self.state`.
+    pub(crate) fn release_lease_if_forked(&self) {
+        if self.forked() && self.leased.load(Ordering::Acquire) {
+            let mut lease = self.lease.lock();
+            if lease.take().is_some() {
+                self.leased.store(false, Ordering::Release);
+                self.complete.store(false, Ordering::Release);
+            }
+        }
+    }
+
     /// Takes the lease if this process does not hold it, then learns where the database's ids end.
     fn acquire(&self, lease: &mut Option<File>) -> StoreResult<()> {
         let Some(path) = &self.path else { return Ok(()) };
+        if self.forked() {
+            if lease.take().is_some() {
+                self.leased.store(false, Ordering::Release);
+                self.complete.store(false, Ordering::Release);
+            }
+            return Ok(());
+        }
         if lease.is_some() {
             return Ok(());
         }
@@ -1367,7 +1387,20 @@ impl Atoms {
         *lease = Some(file);
         self.leased.store(true, Ordering::Release);
         // No other process gives out ids now: new ones continue from where the database's end.
-        self.read_end()?;
+        if let Err(error) = self.read_end() {
+            *lease = None;
+            self.leased.store(false, Ordering::Release);
+            self.complete.store(false, Ordering::Release);
+            return Err(error);
+        }
+        if self.forked() {
+            // `read_end` forked because another process stored past pending atoms (decision 0170): a forked process
+            // maps its own ids and must not keep `<db>-atoms.lock` held.
+            *lease = None;
+            self.leased.store(false, Ordering::Release);
+            self.complete.store(false, Ordering::Release);
+            return Ok(());
+        }
         // Its blocks read to the store's end (`read_end`), and no other process gives out ids while the lease is
         // held: a string not found is not stored, and lookups read nothing (decision 0104).
         self.complete.store(true, Ordering::Release);
@@ -1379,7 +1412,9 @@ impl Atoms {
         if self.provisional() {
             return Ok(());
         }
-        self.read_end()
+        let result = self.read_end();
+        self.release_lease_if_forked();
+        result
     }
 
     /// Learns where the database's ids end, unless this process holds the lease (then it knows).
@@ -1500,8 +1535,11 @@ impl Atoms {
             if end > base && end != self.wrote.load(Ordering::Acquire) {
                 if len > base {
                     drop(state);
-                    let mut state = self.state.write();
-                    self.fork_now(connection, &mut state)?;
+                    {
+                        let mut state = self.state.write();
+                        self.fork_now(connection, &mut state)?;
+                    }
+                    self.release_lease_if_forked();
                     return Err(StoreError::Invalid(DIVERGED_TEXT.to_owned()));
                 }
                 drop(state);
@@ -1550,6 +1588,10 @@ impl Atoms {
         let mut state = self.state.write();
         if state.map.is_some() {
             self.committed_forked(&mut state);
+            if lease.take().is_some() {
+                self.leased.store(false, Ordering::Release);
+                self.complete.store(false, Ordering::Release);
+            }
             return;
         }
         if let Err(error) = state.atoms.store_upto(upto) {
@@ -1595,7 +1637,9 @@ impl Atoms {
         if lease_free() && rerail_store_base::content_store::hazards::inside_waves() {
             return Ok(self.complete.load(Ordering::Acquire));
         }
-        self.complete.store(true, Ordering::Release);
+        if !self.forked() {
+            self.complete.store(true, Ordering::Release);
+        }
         Ok(true)
     }
 
@@ -1628,6 +1672,7 @@ impl Atoms {
         if ids.iter().any(|&v| v as usize >= base) {
             self.read_end()?;
             if self.forked() {
+                self.release_lease_if_forked();
                 return self.hold_named(&ids.iter().map(|&v| i64::from(v)).collect::<Vec<_>>());
             }
         }
@@ -1656,7 +1701,7 @@ impl Atoms {
         }
         let mut lease = self.lease.lock();
         let state = self.state.read();
-        if state.map.is_none() && state.atoms.pending().0 == 0 && lease.take().is_some() {
+        if (state.map.is_some() || state.atoms.pending().0 == 0) && lease.take().is_some() {
             self.leased.store(false, Ordering::Release);
             self.complete.store(false, Ordering::Release);
         }

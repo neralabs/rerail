@@ -1272,8 +1272,12 @@ pub fn derive(seeds: &[Seed]) -> Result<Graph> {
                 for (at, name) in includes {
                     text.push_str(&format!("p0_ask({t}, {at}, {}).\n", quote(name)));
                     // A name that leaves the library (a pack's own library, named from it: `settings::module_text`):
-                    // its file's directory is a root the loader may read, as a program file's own is.
+                    // its file's directory (and its parent, for relative includes like `../common.rerail`) is a root
+                    // the loader may read, as the library's own parent is.
                     if let Some(dir) = outside_library(&lib, name) {
+                        if let Some(parent) = dir.parent() {
+                            dirs.insert(parent.to_path_buf());
+                        }
                         dirs.insert(dir);
                     }
                 }

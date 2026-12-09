@@ -278,10 +278,21 @@ fn nested_rule_evaluations_preserve_existing_output_files() {
     let out = f.area.path().join("output");
     let constants = out.join("constants");
     fs::create_dir_all(&constants).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&constants, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let sentinel = constants.join("keep.txt");
     fs::write(&sentinel, "user file").unwrap();
     let typing = out.join("typing-calls");
     fs::create_dir(&typing).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&typing, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     fs::write(typing.join("keep.txt"), "typing file").unwrap();
     fs::write(f.repo.join("call.py"), "unknown_call()\n").unwrap();
     f.git(&["add", "call.py"]);
@@ -397,6 +408,7 @@ fn requested_history_reuses_only_the_named_scopes_records() {
     };
     let query = |ids: &[&str], hit: bool| {
         let result = f.command("logic", &[&policy, &f.repo, &out], Some("reader"))
+            .env("RERAIL_FRAME_OFF", "1")
             .env("RERAIL_PROFILE", &profile).output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         assert!(f.run("csv", &[&out], None).status.success());
@@ -463,6 +475,7 @@ Seen(n, s) :- marker(s), kind(n, "identifier").
 "#).unwrap();
     let scan = |revision: &str, scope: &str, value: &str, reused: bool| {
         let output = Command::new(env!("CARGO_BIN_EXE_rerail-engine"))
+            .env("RERAIL_FRAME_OFF", "1")
             .env("RERAIL_PROFILE", &profile).env("RERAIL_TAPE_CACHE", &database)
             .arg("run-rr").arg(&policy).arg(&f.repo).arg(f.area.path().join("out"))
             .args(["--revision", revision, "--analysis-scope", scope]).output().unwrap();

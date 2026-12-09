@@ -769,6 +769,9 @@ pub fn run_policies(
         }
     }
     let mut report = serde_json::json!({"diagnostics": diagnostics, "runs": runs});
+    // Wait for background memo-layer / frame persistence spawned while `_batch` was active before closing the run
+    // (`AnalysisRun::finish_now` drains the store and runs reclamation).
+    super::logic::plan::corpus::frame::wait_pending();
     invocation.report(&mut report, succeeded);
     Ok(report)
 }

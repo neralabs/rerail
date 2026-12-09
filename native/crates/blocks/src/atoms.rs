@@ -565,10 +565,15 @@ impl AtomsW {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the store's end {end} is not within a block's atoms {}..{}", first, first + held)));
         }
         let keep = u64::from(end) - first;
-        if keep < held {
-            // SAFETY: below the count held.
-            let bytes = if keep == 0 { 0 } else { unsafe { *self.raw.ends.add(keep as usize - 1) } };
+        // Always reconcile `bytes_len` with `ends[keep - 1]`, even when `keep == held`: a writer killed between
+        // storing `bytes_len` and storing `count` in `append_raw_by` leaves `bytes_len` ahead of `ends[keep - 1]`,
+        // which would otherwise shift the next appended string past `ends[keep - 1]` and corrupt its hash check.
+        // SAFETY: `keep <= held`, so `keep - 1` is below the count held.
+        let bytes = if keep == 0 { 0 } else { unsafe { *self.raw.ends.add(keep as usize - 1) } };
+        if r.bytes_len.load(Acquire) != bytes {
             r.bytes_len.store(bytes, Release);
+        }
+        if keep < held {
             r.count.store(keep, Release);
         }
         Ok(())
@@ -1291,6 +1296,35 @@ mod tests {
         assert_eq!(frozen.find("e", h("e")), Some(3));
         assert_eq!(frozen.str(0), Some("a"));
         assert!(AtomsW::reopen(&path, 4, Flush::Synced).is_err(), "a frozen block takes no appends");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A writer killed between updating `bytes_len` and `count` in `append_raw_by` leaves `keep == held` with
+    /// `bytes_len` ahead of `ends[keep - 1]`; `resume` must still roll `bytes_len` back so the next append starts
+    /// right at `ends[keep - 1]` and passes `AtomsV::open`'s hash check.
+    #[test]
+    fn resume_repairs_bytes_len_when_killed_before_count_update() {
+        let d = dir("resume-bytes-len");
+        let path = d.join("d0.blk");
+        let mut w = AtomsW::create(&path, 0, 7, 64, 4096, Flush::Synced).unwrap();
+        for s in ["alpha", "beta"] {
+            w.append(s, h(s));
+        }
+        // Simulate a kill right after `r.bytes_len.store(end, Release)` and before `r.count.store(n + 1, Release)`.
+        let r: &AtomsRoot = w.block.root();
+        r.bytes_len.store(r.bytes_len.load(Acquire) + 17, Release);
+        w.sync().unwrap();
+        drop(w);
+
+        let mut again = AtomsW::reopen(&path, 2, Flush::Synced).unwrap();
+        assert_eq!(again.append("gamma", h("gamma")), Some(2));
+        again.sync().unwrap();
+        let v = AtomsV::open(&path, 3, h).unwrap();
+        assert_eq!(v.str(0), Some("alpha"));
+        assert_eq!(v.str(1), Some("beta"));
+        assert_eq!(v.str(2), Some("gamma"));
+        assert_eq!(v.find("gamma", h("gamma")), Some(2));
+        drop((v, again));
         let _ = std::fs::remove_dir_all(&d);
     }
 

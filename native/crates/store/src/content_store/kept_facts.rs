@@ -1552,11 +1552,20 @@ impl super::ContentStore {
             return;
         }
         // The run's program reads what it puts: its reader record goes in the same file (decision 0401 step 8), so no
-        // collection sees the entries without it.
+        // collection sees the entries without it. Partitions governed by a `HOLDER` entry are collected atomically by
+        // their holder (not per-ident via `READERS`), so their shared per-relation idents are excluded from `READERS`.
         let mut puts = puts;
-        if puts.iter().any(|p| p.rel != READERS)
+        let held_parts: HashSet<i64> = puts.iter().filter(|p| p.rel == HOLDER).map(|p| p.part).collect();
+        if puts.iter().any(|p| p.rel != READERS && !held_parts.contains(&p.part))
             && let Some(record) = rerail_prof::code_rule_dsl::logic::profile::with_bound::<KeptReader, _>(|r| {
-                r.0.as_ref().and_then(|log| log.put(&space, puts.iter().filter(|p| p.rel != READERS && !matches!(p.what, KeptWhat::Gone)).map(|p| p.ident)))
+                r.0.as_ref().and_then(|log| {
+                    log.put(
+                        &space,
+                        puts.iter()
+                            .filter(|p| p.rel != READERS && !held_parts.contains(&p.part) && !matches!(p.what, KeptWhat::Gone))
+                            .map(|p| p.ident),
+                    )
+                })
             })
         {
             puts.push(record);
@@ -1732,9 +1741,11 @@ impl super::ContentStore {
                 let rows = chain_rows(t, &space)?;
                 let old = self.space_mapped(&space, rows)?;
                 let chain = old.view();
-                // The partitions whose holder the store no longer keeps (`HOLDER`).
+                // The partitions governed by a `HOLDER` entry, and those whose holder the store no longer keeps.
+                let mut held_parts = HashSet::new();
                 let mut unheld = HashSet::new();
                 for entry in chain.of(HOLDER) {
+                    held_parts.insert(entry.key.part);
                     let held = match holder_of(&entry) {
                         Some((_, Some(plan))) if dead.contains(&plan) => false,
                         Some((key, Some(_))) if key == [0; 32] => true,
@@ -1761,7 +1772,10 @@ impl super::ContentStore {
                     if k.rel == READERS {
                         return !dead.contains(k.ident);
                     }
-                    !unheld.contains(&k.part) && (live.contains(k.ident) || !gone.contains(k.ident))
+                    if held_parts.contains(&k.part) {
+                        return !unheld.contains(&k.part);
+                    }
+                    live.contains(k.ident) || !gone.contains(k.ident)
                 };
                 rewrite_space(&path, t, &space, &keep)
             })?;

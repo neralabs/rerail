@@ -879,3 +879,68 @@ fn an_identity_read_as_the_store_is_made_is_read_again() {
     atoms::commit(&later).unwrap();
     assert!(!store.atoms.pending());
 }
+
+/// Forking (decision 0170) releases `<db>-atoms.lock` so another process can take the lease: both when the fork
+/// happens while this process already holds the lease (`hold_named`, `begin_write`) and when `acquire` itself forks
+/// during `read_end`. Once forked, neither `ready_for_run` nor `intern_atoms` takes `<db>-atoms.lock` again.
+#[test]
+fn forking_releases_the_atoms_lease() {
+    let lock_is_free = |db: &std::path::Path| {
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(super::super::atoms::suffixed(db, "-atoms.lock"))
+            .unwrap();
+        lock.try_lock().is_ok()
+    };
+
+    // Case 1: holding the lease when another process appends and `hold_named` forks.
+    let path1 = path("fork-releases-held-lease");
+    let store1 = ContentStore::open(&path1).unwrap();
+    let atoms1 = store1.atoms_handle();
+    assert_eq!(store1.intern_atoms(&["a"]).unwrap(), [1]);
+    store1.flush_atoms().unwrap();
+    assert_eq!(store1.intern_atoms(&["local"]).unwrap(), [2]);
+    assert!(atoms1.leased_now(), "interning took the lease");
+    another(&path1, &["other-1", "other-2"]);
+    atoms1.hold_named(&[3]).unwrap();
+    assert!(atoms1.forked());
+    assert!(!atoms1.leased_now(), "forking must drop the lease");
+    assert!(lock_is_free(&path1), "another process must be able to lock -atoms.lock after fork");
+    assert!(atoms1.ready_for_run().unwrap());
+    assert!(!atoms1.leased_now(), "ready_for_run must not take the lease once forked");
+    assert!(lock_is_free(&path1));
+    atoms1.run_over();
+
+    // Case 2: lease yielded during a run, pending provisional atoms exist, another process appends, and the next
+    // `ready_for_run` -> `acquire` -> `read_end` forks.
+    let path2 = path("fork-during-acquire");
+    let store2 = ContentStore::open(&path2).unwrap();
+    let atoms2 = store2.atoms_handle();
+    assert!(atoms2.ready_for_run().unwrap());
+    store2.intern_atoms(&["before"]).unwrap();
+    let want = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(super::super::atoms::suffixed(&path2, "-atoms.want"))
+        .unwrap();
+    want.lock_shared().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    store2.immediate_transaction(|_| Ok(())).unwrap();
+    assert!(!atoms2.leased_now(), "lease yielded to waiting process");
+    drop(want);
+    let waves = rerail_prof::code_rule_dsl::logic::profile::waves();
+    store2.intern_atoms(&["provisional"]).unwrap();
+    drop(waves);
+    atoms2.run_over();
+    another(&path2, &["remote-1", "remote-2"]);
+    assert!(atoms2.ready_for_run().unwrap());
+    assert!(atoms2.forked(), "acquire -> read_end forked over provisional pending atoms");
+    assert!(!atoms2.leased_now(), "acquire must release -atoms.lock when read_end forks");
+    assert!(lock_is_free(&path2), "-atoms.lock must be free for other processes");
+    atoms2.run_over();
+}

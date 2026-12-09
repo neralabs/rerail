@@ -981,6 +981,7 @@ impl LoadedMemoLayer {
         stage_digests: &StageDigests,
     ) -> Option<Self> {
         wait_pending();
+        let _ = store.written();
         let meta = read_meta(store, &key)?;
         if meta.table_tag != *table_tag || meta.memo_ids_digest != *memo_ids_dig {
             return None;
@@ -1313,6 +1314,7 @@ impl LoadedMemoLayer {
         stage_digests: &StageDigests,
     ) -> Option<Self> {
         wait_pending();
+        let _ = store.written();
         let meta = read_meta(store, &key)?;
         if meta.settings_tag != *settings_tag_now {
             return None;
@@ -1376,6 +1378,7 @@ impl LoadedMemoLayer {
     /// without running stage-export invalidation.
     pub fn open_raw(store: &ContentStore, key: [u8; 32]) -> Option<Self> {
         wait_pending();
+        let _ = store.written();
         let meta = read_meta(store, &key)?;
         let atoms = store.atoms_handle();
         if meta.atoms_max > 0 && atoms.reads_in_place(i64::from(meta.atoms_max)).ok() != Some(true) {
