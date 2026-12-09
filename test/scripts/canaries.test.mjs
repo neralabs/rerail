@@ -6,11 +6,11 @@
 //   node --test test/scripts/canaries.test.mjs   (part of npm run test:scripts)
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { canaryArtifactName, canarySummary, parseConsumers, readResult, verdict } from "../../scripts/release/candidates/canaries.mjs";
+import { canaryArtifactName, canarySummary, createGh, main, parseConsumers, readResult, redact, requestIdOf, runCanaries, verdict } from "../../scripts/release/candidates/canaries.mjs";
 
 const scratch = mkdtempSync(join(tmpdir(), "canaries-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -118,5 +118,167 @@ describe("canarySummary", () => {
 
   it("names the artifact for a set by its hash", () => {
     assert.equal(canaryArtifactName("abc123"), "journeys-canaries-abc123");
+  });
+});
+
+const CONSUMER_A = { label: "Reviewer", repository: "example-org/consumer-a", workflow: "rerail-canary.yml", ref: "main" };
+const CONSUMER_B = { label: "Fleet", repository: "example-org/consumer-b", workflow: "rerail-canary.yml", ref: "main" };
+
+/** A clock that only moves when the code under test sleeps. */
+function fakeClock() {
+  let now = 0;
+  return { now: () => now, sleep: async (ms) => void (now += ms) };
+}
+
+/**
+ * `gh` as each consumer's repository answers it: `start` (the `workflow run` result), `listed: false` (`run list` never
+ * shows the started run), `status` (what `run view` answers), and `result` (the result.json `run download` writes).
+ */
+function fakeExec(byRepository) {
+  const calls = [];
+  const ok = (stdout) => ({ code: 0, stdout, stderr: "" });
+  const requestIdStarted = (repository) =>
+    calls.find((call) => call[0] === "workflow" && call.includes(repository))?.find((arg) => arg.startsWith("request_id="))?.slice("request_id=".length);
+  const exec = async (args) => {
+    calls.push(args);
+    const repository = args[args.indexOf("-R") + 1];
+    const consumer = byRepository[repository];
+    if (args[0] === "workflow") return consumer.start ?? ok("");
+    if (args[1] === "list") {
+      const listed = consumer.listed === false ? [] : [{ databaseId: 7, displayTitle: `rerail canary ${requestIdStarted(repository)}`, url: `https://github.com/${repository}/actions/runs/7` }];
+      return ok(JSON.stringify(listed));
+    }
+    if (args[1] === "view") return ok(JSON.stringify(consumer.status ?? { status: "completed", conclusion: "success", url: `https://github.com/${repository}/actions/runs/7` }));
+    if (args[1] === "download") {
+      if (consumer.result === undefined) return { code: 1, stdout: "", stderr: "no artifact matches any of the names or patterns provided" };
+      const dir = args[args.indexOf("-D") + 1];
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "result.json"), JSON.stringify(consumer.result));
+      return ok("");
+    }
+    throw new Error(`unexpected gh ${args.join(" ")}`);
+  };
+  return { exec, calls };
+}
+
+const PASSING = { result: { core: "0.2.4", packs: { "@neralabs/rerail-pack-react": "0.1.13" }, checks: [] } };
+
+async function canaries(byRepository, consumers = [CONSUMER_A]) {
+  const { exec, calls } = fakeExec(byRepository);
+  const entries = await runCanaries({
+    set: SET,
+    hash: "abc123",
+    consumers,
+    gh: createGh(exec),
+    clock: fakeClock(),
+    requestId: (index) => `9-1-${index}`,
+    runUrl: "https://example.test/run",
+    scratch: mkdtempSync(join(scratch, "run-")),
+  });
+  return { entries, calls };
+}
+
+describe("runCanaries", () => {
+  it("passes a consumer whose run on the candidate succeeded, by its label and request id", async () => {
+    const { entries } = await canaries({ "example-org/consumer-a": PASSING });
+    assert.deepEqual(entries, [{ label: "Reviewer", requestId: "9-1-0", verdict: { result: "passed", reason: "" } }]);
+  });
+
+  it("starts the consumer's workflow on the candidate set", async () => {
+    const { calls } = await canaries({ "example-org/consumer-a": PASSING });
+    const start = calls.find((call) => call[0] === "workflow");
+    for (const arg of ["rerail-canary.yml", "main", "core=0.2.4", `packs=${JSON.stringify(SET.packs)}`, "request_id=9-1-0", "rerail_run=https://example.test/run"]) {
+      assert.ok(start.includes(arg), arg);
+    }
+  });
+
+  it("gives no result for a consumer with no canary workflow, and still runs the others", async () => {
+    const { entries } = await canaries(
+      {
+        "example-org/consumer-a": { start: { code: 1, stdout: "", stderr: "could not find any workflows named rerail-canary.yml\n" } },
+        "example-org/consumer-b": PASSING,
+      },
+      [CONSUMER_A, CONSUMER_B],
+    );
+    assert.deepEqual(
+      entries.map((entry) => entry.verdict),
+      [
+        { result: "no result", reason: "no canary workflow (gh: could not find any workflows named rerail-canary.yml)" },
+        { result: "passed", reason: "" },
+      ],
+    );
+  });
+
+  it("names the consumer by its label, never its repository, in a reason taken from gh", async () => {
+    const stderr = "HTTP 404: Not Found (https://api.github.com/repos/example-org/consumer-a/actions/workflows/rerail-canary.yml/dispatches)";
+    const { entries } = await canaries({ "example-org/consumer-a": { start: { code: 1, stdout: "", stderr } } });
+    const { reason } = entries[0].verdict;
+    assert.ok(reason.includes("Reviewer"), reason);
+    assert.ok(!reason.includes("example-org") && !reason.includes("consumer-a"), reason);
+  });
+
+  it("gives no result when the started run is not found within 2 minutes", async () => {
+    const { entries, calls } = await canaries({ "example-org/consumer-a": { listed: false } });
+    assert.deepEqual(entries[0].verdict, { result: "no result", reason: "not found within 2 minutes" });
+    assert.ok(!calls.some((call) => call[1] === "view"));
+  });
+
+  it("gives no result when the run does not finish within 45 minutes", async () => {
+    const { entries } = await canaries({ "example-org/consumer-a": { status: { status: "in_progress", conclusion: "", url: "u" } } });
+    assert.deepEqual(entries[0].verdict, { result: "no result", reason: "timed out after 45 minutes" });
+  });
+
+  it("gives no result for a successful run that uploaded no result", async () => {
+    const { entries } = await canaries({ "example-org/consumer-a": {} });
+    assert.equal(entries[0].verdict.result, "no result");
+    assert.match(entries[0].verdict.reason, /no rerail-canary artifact/u);
+  });
+});
+
+describe("redact", () => {
+  it("replaces a consumer's repository, its name and any GitHub address with its label", () => {
+    assert.equal(redact("see https://github.com/example-org/consumer-a/actions/runs/7 in example-org/consumer-a (consumer-a)", CONSUMER_A), "see Reviewer in Reviewer (Reviewer)");
+  });
+});
+
+describe("requestIdOf", () => {
+  it("differs per run attempt", () => {
+    assert.equal(requestIdOf({ GITHUB_RUN_ID: "9", GITHUB_RUN_ATTEMPT: "2" }, 0), "9-2-0");
+  });
+});
+
+describe("main", () => {
+  function withIo(env, exec) {
+    const printed = [];
+    return { printed, io: { env, cwd: scratch, print: (line) => printed.push(line), exec, clock: fakeClock() } };
+  }
+  const setFile = () => {
+    const path = join(scratch, "set.json");
+    writeFileSync(path, JSON.stringify({ ...SET, hash: "abc123" }));
+    return path;
+  };
+
+  it("says no consumers are configured, and exits 0", async () => {
+    const { printed, io } = withIo({});
+    assert.equal(await main(["run", "--set", setFile(), "--out", join(scratch, "none.json")], io), 0);
+    assert.match(printed.join("\n"), /No consumers are configured/u);
+  });
+
+  it("writes and prints nothing that names a consumer's repository or links to its run", async () => {
+    const out = join(scratch, "canaries.json");
+    const { exec } = fakeExec({ "example-org/consumer-a": PASSING });
+    const env = { RERAIL_CANARY_CONSUMERS: JSON.stringify([CONSUMER_A]), GITHUB_RUN_ID: "9", GITHUB_RUN_ATTEMPT: "1" };
+    const { printed, io } = withIo(env, exec);
+    assert.equal(await main(["run", "--set", setFile(), "--out", out], io), 0);
+    const written = readFileSync(out, "utf8");
+    assert.equal(JSON.parse(written).hash, "abc123");
+    assert.equal(JSON.parse(written).entries[0].verdict.result, "passed");
+    for (const text of [written, printed.join("\n")]) assert.ok(!text.includes("consumer-a") && !text.includes("https://github.com"), text);
+  });
+
+  it("refuses an unknown command with the usage, exit 2", async () => {
+    const { printed, io } = withIo({});
+    assert.equal(await main(["repositories"], io), 2);
+    assert.match(printed.join("\n"), /usage:/u);
   });
 });
