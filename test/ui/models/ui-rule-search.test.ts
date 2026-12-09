@@ -195,6 +195,26 @@ describe("the filters", () => {
     expect([...criteria.pack]).toEqual(["l:python", "acme"]);
   });
 
+  it("lists a pack for two of the languages once, with the other packs, and its tick takes no language's tick away", () => {
+    (data.packs as unknown[]).push(pack("complexity", "Function complexity", "language", "rerail", [{ id: "cx:python" }, { id: "cx:sql" }]));
+    (data.attachedPacks as Map<string, string[]>).set("complexity", [""]);
+    (data.rules as Map<string, StoredRule>).set("cx:python", rule("cx:python", "complexity", { include: ["**/*.py"] }));
+    (data.rules as Map<string, StoredRule>).set("cx:sql", rule("cx:sql", "complexity", { include: ["**/*.sql"] }));
+    open("search");
+    tick("pack:l:python");
+    tick("pack:l:sql");
+    const offered = choices(all()).pack;
+    // Under neither language, though both are open: one tick box, with the packs for no language.
+    expect(offered[0]![1].map(choice => choice[0])).toEqual(["l:python", "django", "python", "l:sql"]);
+    expect(offered[1]).toEqual(["Other packs", [["acme", "Acme platform", 1], ["complexity", "Function complexity", 2]]]);
+    tick("pack:complexity");
+    expect([...criteria.pack]).toEqual(["l:python", "l:sql", "complexity"]);
+    // A language ticked again takes the ticks of the packs under it, not this one's.
+    tick("pack:django");
+    tick("pack:l:python");
+    expect([...criteria.pack]).toEqual(["l:sql", "complexity", "l:python"]);
+  });
+
   it("offers only the choices that would leave a rule, and keeps a ticked one so it can be unticked", () => {
     const groups: Array<[string, Array<[string, string, number]>]> = [["", [["a", "A", 2], ["b", "B", 0]]], ["Custom", [["c", "C", 0]]]];
     expect(offeredChoices(groups, new Set())).toEqual([["", [["a", "A", 2]]]]);

@@ -79,8 +79,14 @@ const addedPacks = () => data.packs.filter(pack => isAttached(pack) && !isWorktr
  * language is found on Search; it does not add a row under Rule packs, nor close the one language a repository has.
  */
 const menuLanguages = per => offeredLanguages(new Map(addedPacks().map(pack => [pack.id, per.get(pack.id) ?? []])));
-/** The rule packs added here that hold a rule for `language`: the packs a language's row, page and filter list under it. */
+/** The rule packs added here that hold a rule for `language`: the packs a language's row and page list under it. */
 const packsFor = (language, per) => addedPacks().filter(pack => (per.get(pack.id) ?? []).includes(language));
+/**
+ * The packs the Language or framework filter lists under `language`: the packs for that language and no other one
+ * offered. A pack with rules for two or more of the languages offered (Function complexity) sits under none of them:
+ * it is listed once, with the other packs, so it has one tick box and its tick takes no language's tick away.
+ */
+const packsUnder = (language, per, offered) => packsFor(language, per).filter(pack => (per.get(pack.id) ?? []).filter(id => offered.has(id)).length < 2);
 
 /** What a rule answers to in Language or framework: each language it runs on (`l:python`), and where it lives. */
 const keysOf = stored => [...languagesOf(stored).map(language => `${LANGUAGE_KEY}${language}`), homeOf(stored).key];
@@ -116,18 +122,20 @@ export const criteria = emptySets();
 
 /**
  * Tick or untick `what` (`<set>:<value>`, as a tick box names it); `on` undefined flips it. A language holds its
- * packs: ticking a pack under a ticked language narrows to that pack, so the language's own tick goes, and ticking
- * the language again takes its packs' ticks away, back to every rule of the language. Two packs ticked widen (Django
- * or Celery), as two ticks in any one filter do.
+ * packs (`packsUnder`): ticking a pack under a ticked language narrows to that pack, so the language's own tick goes,
+ * and ticking the language again takes its packs' ticks away, back to every rule of the language. Two packs ticked
+ * widen (Django or Celery), as two ticks in any one filter do. A pack that sits under no language (it is for several,
+ * or for none) is one more tick beside the languages: it takes no tick away, and no language's tick takes its own.
  */
 export function tick(what, on) {
   const at = what.indexOf(":"), set = criteria[what.slice(0, at)], value = what.slice(at + 1);
   if (!(set instanceof Set)) return;
   if (on ?? !set.has(value)) set.add(value); else set.delete(value);
   if (set !== criteria.pack || !set.has(value)) return;
-  const per = homeLanguages();
-  if (value.startsWith(LANGUAGE_KEY)) for (const pack of packsFor(value.slice(LANGUAGE_KEY.length), per)) set.delete(pack.id);
-  else if (addedPacks().some(pack => pack.id === value)) for (const language of per.get(value) ?? []) set.delete(`${LANGUAGE_KEY}${language}`);
+  const per = homeLanguages(), offered = offeredLanguages(per);
+  if (value.startsWith(LANGUAGE_KEY)) { for (const pack of packsUnder(value.slice(LANGUAGE_KEY.length), per, offered)) set.delete(pack.id); return; }
+  const languages = per.get(value) ?? [];
+  if (addedPacks().some(pack => pack.id === value) && languages.filter(id => offered.has(id)).length < 2) for (const language of languages) set.delete(`${LANGUAGE_KEY}${language}`);
 }
 
 /* The pack whose "See them" opened the language's page shown: its group is listed last, since the person has just seen it. */
@@ -219,9 +227,9 @@ const packLabel = (pack, language) => (language !== null && pack.name === langua
  * choice would leave, given the other filters' ticks and the typed word. A filter with nothing to tell apart has none.
  *
  * Language or framework goes language first: "All Python" is every rule that runs on Python code, and once it is
- * ticked (or one of its packs is) the packs for that language follow it, set in (`under`), to narrow by. Then the
- * packs for no language here, and Custom rules with the custom packs. On a language's page the filter is that
- * language's packs.
+ * ticked (or one of its packs is) the packs for that language alone follow it, set in (`under`), to narrow by
+ * (`packsUnder`). Then the packs for no language here or for several of them, and Custom rules with the custom packs.
+ * On a language's page the filter is that language's packs.
  */
 export function choices(base) {
   const count = (key, has) => base.filter(stored => keeps(stored, key) && has(stored)).length;
@@ -233,10 +241,10 @@ export function choices(base) {
   const languages = languageIds().filter(id => offered.has(id) || criteria.pack.has(`${LANGUAGE_KEY}${id}`))
     .map(id => [id, languageName(id), count("pack", stored => languagesOf(stored).includes(id))]).sort(byName);
   const nested = languages.flatMap(([id, name, n]) => {
-    const kids = packsFor(id, per), open = criteria.pack.has(`${LANGUAGE_KEY}${id}`) || kids.some(pack => criteria.pack.has(pack.id));
+    const kids = packsUnder(id, per, offered), open = criteria.pack.has(`${LANGUAGE_KEY}${id}`) || kids.some(pack => criteria.pack.has(pack.id));
     return [[`${LANGUAGE_KEY}${id}`, `All ${name}`, n], ...(open ? packChoices(kids, id).map(choice => [...choice, true]) : [])];
   });
-  const homed = new Set(languages.flatMap(([id]) => packsFor(id, per).map(pack => pack.id)));
+  const homed = new Set(languages.flatMap(([id]) => packsUnder(id, per, offered).map(pack => pack.id)));
   const pack = here !== null
     ? [["", packChoices(packsFor(here, per), here)], ["Custom", custom]]
     : [["", nested], ["Other packs", packChoices(addedPacks().filter(p => !homed.has(p.id)))], ["Custom", custom]];
