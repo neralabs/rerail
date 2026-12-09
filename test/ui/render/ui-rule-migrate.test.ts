@@ -63,7 +63,7 @@ describe("Move to repo and Remove local copy actions", () => {
     const result = await running;
     expect(result).toMatchObject({ relativePath: ".rerail/rules/no-raw-fetch.json", alreadyInRepo: false });
     expect(refreshNow).toHaveBeenCalledTimes(1);
-    expect(toast).toHaveBeenLastCalledWith("Moved to .rerail/rules/no-raw-fetch.json — commit it to share with your team.");
+    expect(toast).toHaveBeenLastCalledWith("Moved to .rerail/rules/no-raw-fetch.json in a — commit it to share with your team.");
   });
 
   it("surfaces the API's plain-English reason in a failure toast when migration is refused", async () => {
@@ -108,5 +108,18 @@ describe("Move to repo and Remove local copy actions", () => {
     expect(await forced).toEqual({ ruleId: RULE_ID, cleaned: true, detachedOnly: false });
     expect(refreshNow).toHaveBeenCalledTimes(1);
     expect(toast).toHaveBeenLastCalledWith("Removed local copy. This repo now uses the file in .rerail/rules.");
+  });
+
+  it("toasts a diverged-copy message when waitingForMerge reports diverged: true", async () => {
+    const running = cleanLocalRule(RULE_ID);
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    posts()[0]!.answer(200, {
+      ruleId: RULE_ID,
+      cleaned: false,
+      waitingForMerge: { defaultBranch: "refs/remotes/origin/main", reason: "Differs from local copy.", diverged: true },
+    });
+    expect(await running).toMatchObject({ cleaned: false, waitingForMerge: { defaultBranch: "refs/remotes/origin/main", diverged: true } });
+    expect(refreshNow).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenLastCalledWith("The file on origin/main differs from your local copy. Review the difference, or choose Remove anyway.");
   });
 });

@@ -2,20 +2,22 @@
  * Migration of machine-local library rules (`library_rules`) into repository-owned `.rerail/rules/` files.
  *
  * Discovery (`findMovableLibraryRules`) inspects attached library rules per repository, separates movable rules from
- * skipped rules (copies of By Rerail rules and quarantined rows), and identifies existing checkouts on disk.
+ * skipped rules (copies of By Rerail rules, quarantined rows, and turned-off rules), and identifies existing checkouts
+ * on disk.
  * Writing (`migrateLibraryRulesToCheckout`) materializes rules into `<checkout>/.rerail/rules/` without mutating the
  * database or running git writes, validating every written rule through `worktreeRuleCatalog` and rolling back on load
  * failure. Cleanup (`cleanMigratedLibraryRules`) removes library attachments (and orphaned library rows) once rules
- * exist on the repository's default branch (or in the checkout when forced), while preserving `rule_settings`.
+ * exist and match on the repository's default branch (or in the checkout when forced), while preserving `rule_settings`.
  */
-import { lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { and, asc, eq, inArray } from "drizzle-orm";
-import type { CodeRule } from "../../code-rule/code-rule-schema.js";
-import { replaceFileSync } from "../../file-replace.js";
+import { codeRuleSchema, type CodeRule } from "../../code-rule/code-rule-schema.js";
+import { removeScratch, replaceFileSync } from "../../file-replace.js";
 import { GitUnavailableError, runGitAsync } from "../../git.js";
-import { compareDeterministicStrings } from "../../stable-json.js";
+import { compareDeterministicStrings, stableJsonText } from "../../stable-json.js";
 import type { RerailDatabase } from "../../storage/database.js";
 import {
   checkouts,
@@ -37,15 +39,17 @@ import { repositoryIdentityLocationAsync, type RepositoryIdentityLocation } from
 import { lookupCheckoutAt } from "../repository-registry.js";
 import {
   policyIdOf,
+  storedRerailRuleOf,
   storedRerailRuleSchema,
   type StoredRerailRule,
 } from "../rerail-rules/created-rerail-rule.js";
 import { RERAIL_DOCUMENT_EXTENSION } from "../rerail-rules/rerail-rule.js";
 import { readSettings, type ReadSetting } from "../rule-configuration.js";
-import { MAX_RULE_FILE_BYTES, readJsonDocument } from "../rule-documents.js";
+import { MAX_RULE_FILE_BYTES, MAX_RULES_FOLDER_ENTRIES, readJsonDocument } from "../rule-documents.js";
 import { readLibraryRow, storedLibraryRows, type StoredLibraryRow } from "../rule-library.js";
 import type { RuleMode } from "../rule-mode.js";
 import { stderrRowLog } from "../rule-quarantine.js";
+import { conversationRuleSchema, type ConversationRule } from "../rule-schema.js";
 import { ruleKindOf, type RuleDocument } from "../rule-store.js";
 import {
   ruleFilesIn,
@@ -58,13 +62,24 @@ import {
 /** Windows reserved device names that cannot be used as a file stem on NTFS. */
 const WINDOWS_RESERVED_STEM = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/iu;
 
-/** Fallback branch refs checked after `refs/remotes/origin/HEAD`, in priority order. */
-const DEFAULT_BRANCH_CANDIDATES = [
-  "refs/heads/main",
-  "refs/heads/master",
+/** Remote branch refs checked after `refs/remotes/origin/HEAD`, in priority order. */
+const REMOTE_DEFAULT_BRANCH_CANDIDATES = [
   "refs/remotes/origin/main",
   "refs/remotes/origin/master",
 ] as const;
+
+/** Local branch refs used as fallback when no remote default branch ref exists, in priority order. */
+const LOCAL_DEFAULT_BRANCH_CANDIDATES = [
+  "refs/heads/main",
+  "refs/heads/master",
+] as const;
+
+/** Explanation for skipping a rule that is currently turned off in a repository. */
+const TURNED_OFF_DETAIL =
+  "Rule is turned off in this repository; .rerail/rules/ files cannot store an off state yet, so moving it would turn it on for teammates. Turn it on first if you want to move it.";
+
+/** In-progress git state detected in a checkout's git directory. */
+export type InProgressGitOp = "rebase" | "merge" | "cherry-pick";
 
 /** A recorded checkout that currently exists on disk and can receive migrated `.rerail/rules/` files. */
 export interface MigrationCheckout {
@@ -73,6 +88,8 @@ export interface MigrationCheckout {
   readonly branch: string | null;
   readonly lastSeenAt: number;
   readonly accepted: boolean;
+  readonly dirty: boolean;
+  readonly inProgressGitOp: InProgressGitOp | null;
 }
 
 /** A readable, non-copied library rule attached to a repository that can be migrated into `.rerail/rules/`. */
@@ -89,7 +106,7 @@ export interface MovableLibraryRule {
 }
 
 /** Why a library rule attached to a repository is skipped instead of auto-migrated. */
-export type SkippedMigrationReason = "copied-from-rerail" | "quarantined";
+export type SkippedMigrationReason = "copied-from-rerail" | "quarantined" | "turned-off";
 
 /** A library rule attached to a repository that cannot be auto-moved into `.rerail/rules/`. */
 export interface SkippedMigrationRule {
@@ -183,11 +200,12 @@ export interface CleanedLibraryRule {
   readonly removedFromLibrary: boolean;
 }
 
-/** A rule present in the checkout's `.rerail/rules/` but not yet confirmed on the default branch. */
+/** A rule present in the checkout's `.rerail/rules/` (or on the default branch with different/invalid content) that is not ready to clean up. */
 export interface WaitingMigrationRule {
   readonly ruleId: string;
   readonly defaultBranch: string | undefined;
   readonly detail: string;
+  readonly diverged?: boolean;
 }
 
 /** Outcome of cleaning up library rule attachments after migrating rules into `.rerail/rules/`. */
@@ -277,6 +295,37 @@ async function checkoutBranch(checkoutPath: string, git: boolean): Promise<strin
   }
 }
 
+/** Whether `checkoutPath` has uncommitted working-tree or index changes (`git status --porcelain`). */
+async function checkoutDirty(checkoutPath: string, git: boolean): Promise<boolean> {
+  if (!git) return false;
+  try {
+    const status = await runGitAsync(checkoutPath, ["status", "--porcelain"]);
+    return status.status === 0 && status.stdout.trim().length > 0;
+  } catch (error) {
+    if (error instanceof GitUnavailableError) return false;
+    return false;
+  }
+}
+
+/** Detect an in-progress rebase, merge, or cherry-pick in `checkoutPath`'s git directory. */
+async function checkoutInProgressGitOp(checkoutPath: string, git: boolean): Promise<InProgressGitOp | null> {
+  if (!git) return null;
+  try {
+    const gitDirResult = await runGitAsync(checkoutPath, ["rev-parse", "--git-dir"]);
+    if (gitDirResult.status !== 0) return null;
+    const rawGitDir = gitDirResult.stdout.trim();
+    if (rawGitDir.length === 0) return null;
+    const gitDir = resolve(checkoutPath, rawGitDir);
+    if (existsSync(join(gitDir, "rebase-merge")) || existsSync(join(gitDir, "rebase-apply"))) return "rebase";
+    if (existsSync(join(gitDir, "MERGE_HEAD"))) return "merge";
+    if (existsSync(join(gitDir, "CHERRY_PICK_HEAD"))) return "cherry-pick";
+    return null;
+  } catch (error) {
+    if (error instanceof GitUnavailableError) return null;
+    return null;
+  }
+}
+
 /** Recorded checkouts of `repositoryKey` that currently exist on disk, main first then most recently seen. */
 async function existingRepositoryCheckouts(db: RerailDatabase, repositoryKey: RepositoryKey): Promise<MigrationCheckout[]> {
   const rows = db
@@ -293,13 +342,19 @@ async function existingRepositoryCheckouts(db: RerailDatabase, repositoryKey: Re
   for (const row of rows) {
     if (!(await directoryExists(row.checkoutPath))) continue;
     const location = await repositoryIdentityLocationAsync(row.checkoutPath);
-    const branch = await checkoutBranch(row.checkoutPath, location.git);
+    const [branch, dirty, inProgressGitOp] = await Promise.all([
+      checkoutBranch(row.checkoutPath, location.git),
+      checkoutDirty(row.checkoutPath, location.git),
+      checkoutInProgressGitOp(row.checkoutPath, location.git),
+    ]);
     present.push({
       checkoutPath: row.checkoutPath,
       main: location.main,
       branch,
       lastSeenAt: row.lastSeenAt,
       accepted: row.accepted,
+      dirty,
+      inProgressGitOp,
     });
   }
   present.sort(
@@ -457,6 +512,14 @@ export async function findMovableLibraryRules(
       const settingsForRule = repositoryRuleSettings(repoSettings, ruleId);
       const effectiveMode = resolveEffectiveField(settingsForRule, folders, s => s.mode, rule.document.rule.mode);
       const effectiveOn = resolveEffectiveField(settingsForRule, folders, s => s.on, true);
+      if (!effectiveOn) {
+        skipped.push({
+          ruleId,
+          reason: "turned-off",
+          detail: TURNED_OFF_DETAIL,
+        });
+        continue;
+      }
       const alreadyInRecommendedCheckout = recommendedCatalog !== undefined
         && recommendedCatalog.packOf.get(ruleId) === WORKTREE_PACK_ID;
 
@@ -601,8 +664,8 @@ function prefixGlob(folder: string, glob: string): string {
   return `${folder}/${trimmed}`;
 }
 
-/** Serialize a JSON code rule with baked `effectiveMode` and subfolder `scope.include` scoping when attached to subfolders. */
-function serializeJsonCodeRule(rule: CodeRule, effectiveMode: RuleMode, folders: readonly string[]): string {
+/** Compute the JSON code rule object with baked `effectiveMode` and subfolder `scope.include` scoping. */
+function migratedJsonCodeRule(rule: CodeRule, effectiveMode: RuleMode, folders: readonly string[]): CodeRule {
   const subfolderOnly = folders.length > 0 && !folders.includes("");
   let scope = rule.scope;
   if (subfolderOnly) {
@@ -619,12 +682,16 @@ function serializeJsonCodeRule(rule: CodeRule, effectiveMode: RuleMode, folders:
       scope = { include: prefixed, exclude: [...scope.exclude] };
     }
   }
-  const output: CodeRule = {
+  return {
     ...rule,
     mode: effectiveMode,
     ...(scope === undefined ? {} : { scope }),
   };
-  return `${JSON.stringify(output, null, 2)}\n`;
+}
+
+/** Serialize a JSON code rule with baked `effectiveMode` and subfolder `scope.include` scoping when attached to subfolders. */
+function serializeJsonCodeRule(rule: CodeRule, effectiveMode: RuleMode, folders: readonly string[]): string {
+  return `${JSON.stringify(migratedJsonCodeRule(rule, effectiveMode, folders), null, 2)}\n`;
 }
 
 /** Insert `line` right after the `.mode` line (or `.policy` line, else at the start of `source`). */
@@ -814,7 +881,7 @@ function rollbackWrittenFiles(files: readonly string[], dirs: readonly string[])
   }
   for (const dir of [...dirs].reverse()) {
     try {
-      rmSync(dir);
+      rmdirSync(dir);
     } catch {
       // Directory is non-empty (e.g. contains pre-existing files) or already removed.
     }
@@ -890,18 +957,28 @@ export async function migrateLibraryRulesToCheckout(
       continue;
     }
 
+    const { rule } = classified.state;
+    const settingsForRule = repositoryRuleSettings(repoSettings, ruleId);
+    const effectiveMode = resolveEffectiveField(settingsForRule, folders, s => s.mode, rule.document.rule.mode);
+    const effectiveOn = resolveEffectiveField(settingsForRule, folders, s => s.on, true);
+    if (!effectiveOn) {
+      skipped.push({
+        ruleId,
+        reason: "turned-off",
+        detail: TURNED_OFF_DETAIL,
+      });
+      continue;
+    }
+
     if (existingCatalog.packOf.get(ruleId) === WORKTREE_PACK_ID) {
       const existingPath = existingPaths.get(ruleId);
       alreadyInRepo.push(existingPath === undefined ? { ruleId } : { ruleId, relativePath: existingPath });
       continue;
     }
 
-    const { rule } = classified.state;
     const kind = ruleKindOf(rule.document);
     const format: "rerail" | "json" = rule.document.kind === "rerail" ? "rerail" : "json";
     const ext: ".rerail" | ".json" = format === "rerail" ? ".rerail" : ".json";
-    const settingsForRule = repositoryRuleSettings(repoSettings, ruleId);
-    const effectiveMode = resolveEffectiveField(settingsForRule, folders, s => s.mode, rule.document.rule.mode);
 
     const fileName = chooseRuleFileName(rulesDir, ruleId, ext);
     const relPath = `${WORKTREE_RULES_FOLDER}/${fileName}`;
@@ -951,8 +1028,13 @@ export async function migrateLibraryRulesToCheckout(
     }
 
     assertSafeWorktreeRulesPath(checkoutRoot);
+    const dotRerail = join(checkoutRoot, ".rerail");
+    const dotRerailExisted = existsSync(dotRerail);
+    const rulesDirExisted = existsSync(rulesDir);
     const createdFiles: string[] = [];
     const createdDirs: string[] = [];
+    if (!dotRerailExisted) createdDirs.push(dotRerail);
+    if (!rulesDirExisted) createdDirs.push(rulesDir);
     try {
       mkdirSync(rulesDir, { recursive: true });
       for (const helper of helpers) {
@@ -999,6 +1081,20 @@ export async function migrateLibraryRulesToCheckout(
   };
 }
 
+/** Format a full git branch ref for human-facing messages (`refs/remotes/origin/main` -> `origin/main`, `refs/heads/main` -> `main`). */
+export function formatDefaultBranchName(ref: string): string {
+  if (ref.startsWith("refs/remotes/")) return ref.slice("refs/remotes/".length);
+  if (ref.startsWith("refs/heads/")) return ref.slice("refs/heads/".length);
+  return ref;
+}
+
+/** Whether `checkoutPath` has an `origin` git remote configured. */
+async function hasOriginRemote(checkoutPath: string): Promise<boolean> {
+  const remotes = await runGitAsync(checkoutPath, ["remote"]);
+  if (remotes.status !== 0) return false;
+  return remotes.stdout.split(/\r?\n/u).some(line => line.trim() === "origin");
+}
+
 /** Verify that `ref` resolves to a commit in `checkoutPath`. */
 async function refPointsToCommit(checkoutPath: string, ref: string): Promise<boolean> {
   const verified = await runGitAsync(checkoutPath, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
@@ -1008,20 +1104,26 @@ async function refPointsToCommit(checkoutPath: string, ref: string): Promise<boo
 /**
  * Find the repository's default branch ref without mutating the checkout.
  *
- * Checks `refs/remotes/origin/HEAD` first (resolving its symbolic target when present), then `refs/heads/main`,
- * `refs/heads/master`, `refs/remotes/origin/main`, and `refs/remotes/origin/master`. Returns the first valid ref name
- * pointing at a commit, or `undefined` outside git / when none exists.
+ * When an `origin` remote exists, checks `refs/remotes/origin/HEAD` (resolving its symbolic target when present),
+ * `refs/remotes/origin/main`, and `refs/remotes/origin/master` first so unpushed local commits are not mistaken for
+ * merged default-branch state. Falls back to `refs/heads/main` and `refs/heads/master` when no remote default branch
+ * ref exists. Returns the first valid ref name pointing at a commit, or `undefined` outside git / when none exists.
  */
 export async function findDefaultBranch(checkoutPath: string): Promise<string | undefined> {
   try {
-    const symbolic = await runGitAsync(checkoutPath, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
-    if (symbolic.status === 0) {
-      const target = symbolic.stdout.trim();
-      if (target.length > 0 && await refPointsToCommit(checkoutPath, target)) return target;
-    } else if (await refPointsToCommit(checkoutPath, "refs/remotes/origin/HEAD")) {
-      return "refs/remotes/origin/HEAD";
+    if (await hasOriginRemote(checkoutPath)) {
+      const symbolic = await runGitAsync(checkoutPath, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+      if (symbolic.status === 0) {
+        const target = symbolic.stdout.trim();
+        if (target.length > 0 && await refPointsToCommit(checkoutPath, target)) return target;
+      } else if (await refPointsToCommit(checkoutPath, "refs/remotes/origin/HEAD")) {
+        return "refs/remotes/origin/HEAD";
+      }
+      for (const candidate of REMOTE_DEFAULT_BRANCH_CANDIDATES) {
+        if (await refPointsToCommit(checkoutPath, candidate)) return candidate;
+      }
     }
-    for (const candidate of DEFAULT_BRANCH_CANDIDATES) {
+    for (const candidate of LOCAL_DEFAULT_BRANCH_CANDIDATES) {
       if (await refPointsToCommit(checkoutPath, candidate)) return candidate;
     }
     return undefined;
@@ -1107,9 +1209,205 @@ export async function defaultBranchHasRuleIds(
   return { branch: read.branch, present, missing };
 }
 
+/** A rule loaded and validated from `<defaultBranch>:.rerail/rules/` via `worktreeRuleCatalog`. */
+type LoadedDefaultBranchRule =
+  | { readonly kind: "code"; readonly rule: CodeRule }
+  | { readonly kind: "conversation"; readonly rule: ConversationRule }
+  | { readonly kind: "rerail"; readonly stored: StoredRerailRule };
+
+/** Result of extracting and validating `<defaultBranch>:.rerail/rules/` through `worktreeRuleCatalog`. */
+interface DefaultBranchLoadedRules {
+  readonly loaded: ReadonlyMap<string, LoadedDefaultBranchRule>;
+  /** Rule IDs whose file existed on the default branch but failed to load in `worktreeRuleCatalog`, mapped to reason. */
+  readonly skippedReasons: ReadonlyMap<string, string>;
+}
+
+/** Validate a relative POSIX path inside `.rerail/rules/` before writing into a temporary verification directory. */
+function isSafeInnerRulesPath(innerPath: string): boolean {
+  return innerPath.length > 0
+    && !innerPath.startsWith("/")
+    && innerPath.split("/").every(part => part !== "" && part !== "." && part !== ".." && !part.includes("\\") && !part.includes(":"));
+}
+
+/**
+ * Extract `<branch>:.rerail/rules/` into a clean temporary directory, validate and load it through
+ * `worktreeRuleCatalog`, and capture each loaded rule's parsed content (including `.rerail` helper files) before
+ * removing the temporary directory.
+ */
+async function loadDefaultBranchRules(
+  checkoutPath: string,
+  branch: string,
+  installedCatalog: RuleCatalog,
+): Promise<DefaultBranchLoadedRules> {
+  const loaded = new Map<string, LoadedDefaultBranchRule>();
+  const skippedReasons = new Map<string, string>();
+
+  let listed;
+  try {
+    listed = await runGitAsync(checkoutPath, ["ls-tree", "-r", "-l", "-z", branch, "--", `${WORKTREE_RULES_FOLDER}/`]);
+  } catch (error) {
+    if (error instanceof GitUnavailableError) return { loaded, skippedReasons };
+    throw error;
+  }
+  if (listed.status !== 0 || listed.stdout.length === 0) return { loaded, skippedReasons };
+
+  const entries = listed.stdout.split("\0").filter(entry => entry.length > 0);
+  if (entries.length === 0) return { loaded, skippedReasons };
+
+  const tempRoot = physicalPath(mkdtempSync(join(tmpdir(), "rerail-default-branch-")));
+  try {
+    const tempRulesDir = worktreeRulesDirectory(tempRoot);
+    mkdirSync(tempRulesDir, { recursive: true });
+
+    const topLevelRulePaths = new Map<string, string>();
+    let extractedCount = 0;
+
+    for (const entry of entries) {
+      if (extractedCount >= MAX_RULES_FOLDER_ENTRIES) break;
+      const tab = entry.indexOf("\t");
+      if (tab === -1) continue;
+      const meta = entry.slice(0, tab).trim().split(/\s+/u);
+      const mode = meta[0];
+      const type = meta[1];
+      const sizeText = meta[3];
+      const relPath = entry.slice(tab + 1);
+      if (mode === "120000" || type !== "blob") continue;
+      if (!relPath.startsWith(`${WORKTREE_RULES_FOLDER}/`)) continue;
+      const innerPath = relPath.slice(WORKTREE_RULES_FOLDER.length + 1);
+      if (!isSafeInnerRulesPath(innerPath)) continue;
+
+      const size = sizeText === undefined ? Number.NaN : Number(sizeText);
+      if (!Number.isNaN(size) && size > MAX_RULE_FILE_BYTES) continue;
+
+      const shown = await runGitAsync(checkoutPath, ["show", `${branch}:${relPath}`], { maxBuffer: MAX_RULE_FILE_BYTES });
+      if (shown.status !== 0) continue;
+
+      const targetPath = join(tempRulesDir, ...innerPath.split("/"));
+      mkdirSync(dirname(targetPath), { recursive: true });
+      writeFileSync(targetPath, shown.stdout, "utf8");
+      extractedCount += 1;
+
+      if (!innerPath.includes("/") && (innerPath.endsWith(".json") || innerPath.endsWith(RERAIL_DOCUMENT_EXTENSION))) {
+        const id = extractRuleIdFromText(innerPath, shown.stdout);
+        if (id !== undefined && !topLevelRulePaths.has(id)) {
+          topLevelRulePaths.set(id, physicalPath(targetPath));
+        }
+      }
+    }
+
+    const catalog = worktreeRuleCatalog(installedCatalog, tempRoot);
+    const worktreeSkipped = catalog.skipped.slice(installedCatalog.skipped.length);
+    const pack = catalog.packs.get(WORKTREE_PACK_ID);
+
+    if (pack !== undefined) {
+      for (const packRule of pack.rules) {
+        const doc = catalog.documents.get(packRule.id);
+        if (doc === undefined) continue;
+        if (doc.kind === "code") {
+          loaded.set(packRule.id, { kind: "code", rule: doc.rule });
+        } else if (doc.kind === "conversation") {
+          loaded.set(packRule.id, { kind: "conversation", rule: doc.rule });
+        } else {
+          // Capture included helper files while `tempRoot` is still on disk.
+          loaded.set(packRule.id, { kind: "rerail", stored: storedRerailRuleOf(doc.rule) });
+        }
+      }
+    }
+
+    for (const [ruleId, filePath] of topLevelRulePaths) {
+      if (loaded.has(ruleId)) continue;
+      const match = worktreeSkipped.find(entry => physicalPath(entry.path) === filePath || entry.path === filePath);
+      const reason = match?.reason ?? worktreeSkipped[0]?.reason ?? `failed to load in ${WORKTREE_RULES_FOLDER}/`;
+      skippedReasons.set(ruleId, reason);
+    }
+  } finally {
+    await removeScratch(tempRoot);
+    // Clear the cached `worktreeCatalogs` entry for the removed temporary directory.
+    worktreeRuleCatalog(installedCatalog, tempRoot);
+  }
+
+  return { loaded, skippedReasons };
+}
+
+/** Normalize `.rerail` source / helper text for cross-platform comparison (CRLF -> LF, trimmed). */
+function normalizeRerailText(text: string): string {
+  return text.replace(/\r\n/gu, "\n").trim();
+}
+
+/** Compare two `.rerail` included-helper maps by sorted keys and LF-normalized content. */
+function rerailHelperFilesMatch(
+  left: Readonly<Record<string, string>>,
+  right: Readonly<Record<string, string>>,
+): boolean {
+  const leftKeys = Object.keys(left).sort(compareDeterministicStrings);
+  const rightKeys = Object.keys(right).sort(compareDeterministicStrings);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (let index = 0; index < leftKeys.length; index += 1) {
+    const key = leftKeys[index]!;
+    if (key !== rightKeys[index]) return false;
+    if (normalizeRerailText(left[key]!) !== normalizeRerailText(right[key]!)) return false;
+  }
+  return true;
+}
+
+/**
+ * Verify that a rule loaded from `<defaultBranch>:.rerail/rules/` matches either the expected migrated output of
+ * `libraryRule` (with repository mode baking and subfolder scoping) or the raw un-baked `libraryRule` document.
+ */
+function defaultBranchRuleMatchesLibrary(
+  branchRule: LoadedDefaultBranchRule,
+  libraryRule: LibraryRule,
+  row: StoredLibraryRow,
+  effectiveMode: RuleMode,
+  folders: readonly string[],
+): boolean {
+  if (libraryRule.document.kind === "code") {
+    if (branchRule.kind !== "code") return false;
+    const branchJson = stableJsonText(branchRule.rule);
+    if (branchJson === undefined) return false;
+    const expectedMigrated = codeRuleSchema.parse(migratedJsonCodeRule(libraryRule.document.rule, effectiveMode, folders));
+    if (branchJson === stableJsonText(expectedMigrated)) return true;
+    return branchJson === stableJsonText(libraryRule.document.rule);
+  }
+
+  if (libraryRule.document.kind === "conversation") {
+    if (branchRule.kind !== "conversation") return false;
+    const branchJson = stableJsonText(branchRule.rule);
+    if (branchJson === undefined) return false;
+    const expectedMigrated = conversationRuleSchema.parse({ ...libraryRule.document.rule, mode: effectiveMode });
+    if (branchJson === stableJsonText(expectedMigrated)) return true;
+    return branchJson === stableJsonText(libraryRule.document.rule);
+  }
+
+  if (branchRule.kind !== "rerail") return false;
+  if (typeof row.document === "string" || row.document.kind !== "rerail") return false;
+  const parsedStored = storedRerailRuleSchema.safeParse(row.document.rule);
+  if (!parsedStored.success) return false;
+  const rawStored = parsedStored.data;
+
+  if (!rerailHelperFilesMatch(branchRule.stored.files, rawStored.files)) return false;
+  const branchSource = normalizeRerailText(branchRule.stored.source);
+  const expectedMigrated = serializeRerailSource(rawStored, libraryRule.document.rule.mode, effectiveMode, folders);
+  return branchSource === normalizeRerailText(expectedMigrated.source)
+    || branchSource === normalizeRerailText(rawStored.source);
+}
+
+/** Build the waiting-for-merge message when a rule is in the checkout but not yet on the default branch. */
+function notYetOnDefaultBranchDetail(ruleId: string, defaultBranch: string | undefined): string {
+  if (defaultBranch === undefined) {
+    return `Rule "${ruleId}" is in this checkout's ${WORKTREE_RULES_FOLDER}/, but no default branch was found to confirm merge status. Pass --force to clean up now.`;
+  }
+  const friendly = formatDefaultBranchName(defaultBranch);
+  if (defaultBranch.startsWith("refs/remotes/")) {
+    return `Rule "${ruleId}" is in this checkout's ${WORKTREE_RULES_FOLDER}/ but not yet on ${friendly}. Merge your changes and run \`git fetch\`, or pass --force to clean up now.`;
+  }
+  return `Rule "${ruleId}" is in this checkout's ${WORKTREE_RULES_FOLDER}/ but not yet on ${friendly}. Merge your changes to ${friendly} first, or pass --force to clean up now.`;
+}
+
 /**
  * Remove machine-local library rule attachments (and orphaned `library_rules` + `rule_catalog_identities` rows) for
- * rules already present in `.rerail/rules/` on the default branch (or in `checkoutPath` when `force: true`).
+ * rules already present and matching in `.rerail/rules/` on the default branch (or in `checkoutPath` when
+ * `force: true`).
  *
  * Preserves `rule_settings` so existing repository/checkout `on`, `mode`, and other settings continue applying to the
  * migrated `.rerail/rules/` rule by ID.
@@ -1123,8 +1421,7 @@ export async function cleanMigratedLibraryRules(
   const force = options.force === true;
 
   const worktreeCatalog = worktreeRuleCatalog(installedCatalog, checkoutRoot);
-  const defaultBranchInfo = force ? undefined : await defaultBranchRuleIds(checkoutRoot);
-  const defaultBranch = force ? await findDefaultBranch(checkoutRoot) : defaultBranchInfo?.branch;
+  const defaultBranch = await findDefaultBranch(checkoutRoot);
 
   const attachmentsByRepo = attachedLibraryFolders(db, options.repositoryKey);
   const byRule = attachmentsByRepo.get(options.repositoryKey) ?? new Map<string, string[]>();
@@ -1137,67 +1434,139 @@ export async function cleanMigratedLibraryRules(
     ? new Map<string, StoredLibraryRow>()
     : new Map(storedLibraryRows(db, inArray(libraryRules.ruleId, candidateIds)).map(row => [row.ruleId, row]));
 
-  const eligibleToClean: string[] = [];
-  const waitingForMerge: WaitingMigrationRule[] = [];
-  const notInRepo: string[] = [];
-
+  const movableCandidates: Array<{
+    readonly ruleId: string;
+    readonly row: StoredLibraryRow;
+    readonly folders: readonly string[];
+    readonly rule: LibraryRule;
+  }> = [];
   for (const ruleId of candidateIds) {
     const row = rowsById.get(ruleId);
     if (row === undefined) continue;
-    const classified = classifyLibraryRow(db, row, byRule.get(ruleId) ?? []);
+    const folders = byRule.get(ruleId) ?? [];
+    const classified = classifyLibraryRow(db, row, folders);
     if (classified.state.status !== "movable") continue;
+    movableCandidates.push({ ruleId, row, folders, rule: classified.state.rule });
+  }
 
+  const defaultBranchRules = !force && defaultBranch !== undefined && movableCandidates.length > 0
+    ? await loadDefaultBranchRules(checkoutRoot, defaultBranch, installedCatalog)
+    : undefined;
+
+  const repoSettings = !force && movableCandidates.length > 0
+    ? readSettings(db, {
+        where: and(
+          eq(ruleSettings.ownerKind, "repository"),
+          eq(ruleSettings.ownerId, options.repositoryKey),
+          eq(ruleSettings.targetKind, "rule"),
+        ),
+        named: stderrRowLog(db),
+      })
+    : [];
+
+  const eligibleToClean: Array<{ readonly ruleId: string; readonly expectedPayloadHash: string }> = [];
+  const waitingForMerge: WaitingMigrationRule[] = [];
+  const notInRepo: string[] = [];
+
+  for (const { ruleId, row, folders, rule } of movableCandidates) {
     const inCheckout = worktreeCatalog.packOf.get(ruleId) === WORKTREE_PACK_ID;
-    const onDefaultBranch = defaultBranchInfo?.ruleIds.has(ruleId) === true;
 
     if (force) {
-      if (inCheckout) eligibleToClean.push(ruleId);
+      if (inCheckout) eligibleToClean.push({ ruleId, expectedPayloadHash: row.payloadHash });
       else notInRepo.push(ruleId);
       continue;
     }
 
-    if (onDefaultBranch) {
-      eligibleToClean.push(ruleId);
-    } else if (inCheckout) {
-      const detail = defaultBranch !== undefined
-        ? `Rule "${ruleId}" is in this checkout's ${WORKTREE_RULES_FOLDER}/ but not yet on ${defaultBranch}. Merge your changes to ${defaultBranch} first, or pass --force to clean up now.`
-        : `Rule "${ruleId}" is in this checkout's ${WORKTREE_RULES_FOLDER}/, but no default branch was found to confirm merge status. Pass --force to clean up now.`;
-      waitingForMerge.push({ ruleId, defaultBranch, detail });
+    const branchRule = defaultBranchRules?.loaded.get(ruleId);
+    if (branchRule !== undefined) {
+      const settingsForRule = repositoryRuleSettings(repoSettings, ruleId);
+      const effectiveMode = resolveEffectiveField(settingsForRule, folders, s => s.mode, rule.document.rule.mode);
+      if (defaultBranchRuleMatchesLibrary(branchRule, rule, row, effectiveMode, folders)) {
+        eligibleToClean.push({ ruleId, expectedPayloadHash: row.payloadHash });
+      } else {
+        const friendly = formatDefaultBranchName(defaultBranch!);
+        waitingForMerge.push({
+          ruleId,
+          defaultBranch,
+          diverged: true,
+          detail: `Rule "${ruleId}" on ${friendly} has different content from your local copy. Review the difference, or pass --force to remove your local copy anyway.`,
+        });
+      }
+      continue;
+    }
+
+    const branchLoadError = defaultBranchRules?.skippedReasons.get(ruleId);
+    if (branchLoadError !== undefined) {
+      const friendly = formatDefaultBranchName(defaultBranch!);
+      waitingForMerge.push({
+        ruleId,
+        defaultBranch,
+        detail: `Rule "${ruleId}" exists on ${friendly} but failed to load (${branchLoadError}). Fix the rule file (and any included helper files) on ${friendly} before cleaning up, or pass --force to clean up now.`,
+      });
+      continue;
+    }
+
+    if (inCheckout) {
+      waitingForMerge.push({
+        ruleId,
+        defaultBranch,
+        detail: notYetOnDefaultBranchDetail(ruleId, defaultBranch),
+      });
     } else {
       notInRepo.push(ruleId);
     }
   }
 
+  const changedConcurrently: WaitingMigrationRule[] = [];
   const cleaned: CleanedLibraryRule[] = eligibleToClean.length === 0
     ? []
     : db.transaction(tx => {
         const result: CleanedLibraryRule[] = [];
-        for (const ruleId of eligibleToClean) {
+        for (const candidate of eligibleToClean) {
+          const current = tx
+            .select({ payloadHash: libraryRules.payloadHash })
+            .from(libraryRules)
+            .where(eq(libraryRules.ruleId, candidate.ruleId))
+            .get();
+          if (current === undefined || current.payloadHash !== candidate.expectedPayloadHash) {
+            changedConcurrently.push({
+              ruleId: candidate.ruleId,
+              defaultBranch,
+              diverged: true,
+              detail: current === undefined
+                ? `Rule "${candidate.ruleId}" was removed concurrently before cleanup could finish.`
+                : `Rule "${candidate.ruleId}" changed in your local library while verifying cleanup. Review your local changes and re-run cleanup.`,
+            });
+            continue;
+          }
+
           tx.delete(ruleAttachments)
             .where(and(
               eq(ruleAttachments.repositoryKey, options.repositoryKey),
               eq(ruleAttachments.sourceKind, "library_rule"),
-              eq(ruleAttachments.sourceId, ruleId),
+              eq(ruleAttachments.sourceId, candidate.ruleId),
             ))
             .run();
 
           const remaining = tx
             .select({ repositoryKey: ruleAttachments.repositoryKey })
             .from(ruleAttachments)
-            .where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.sourceId, ruleId)))
+            .where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.sourceId, candidate.ruleId)))
             .limit(1)
             .get();
 
           if (remaining === undefined) {
-            tx.delete(libraryRules).where(eq(libraryRules.ruleId, ruleId)).run();
-            tx.delete(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, ruleId)).run();
-            result.push({ ruleId, removedFromLibrary: true });
+            tx.delete(libraryRules).where(eq(libraryRules.ruleId, candidate.ruleId)).run();
+            tx.delete(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, candidate.ruleId)).run();
+            result.push({ ruleId: candidate.ruleId, removedFromLibrary: true });
           } else {
-            result.push({ ruleId, removedFromLibrary: false });
+            result.push({ ruleId: candidate.ruleId, removedFromLibrary: false });
           }
         }
         return result;
       }, { behavior: "immediate" });
+
+  waitingForMerge.push(...changedConcurrently);
 
   return {
     repositoryKey: options.repositoryKey,

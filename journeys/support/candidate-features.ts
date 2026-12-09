@@ -111,3 +111,10 @@ export const FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD = "0.2.4";
  * with none; an older one always ends `Install them with: rerail packs add …`.
  */
 export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";
+
+// TODO(rule-home-migration): set to the first core release that ships `rerail rules migrate` and the library-rule migrate/clean routes once tagged.
+/**
+ * The first core release with `rerail rules migrate`, `POST /api/library-rules/{id}/migrate`, and
+ * `POST /api/library-rules/{id}/clean`; an older core lacks those routes and answers 404.
+ */
+export const FIRST_CORE_WITH_RULE_MIGRATION = "0.2.5";

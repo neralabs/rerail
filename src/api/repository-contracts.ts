@@ -356,6 +356,7 @@ export const libraryRuleCleanResultSchema = z.object({
   waitingForMerge: z.object({
     defaultBranch: z.string().nullable(),
     reason: z.string(),
+    diverged: z.boolean().optional(),
   }).strict().optional(),
   detachedOnly: z.boolean().optional(),
 }).strict();

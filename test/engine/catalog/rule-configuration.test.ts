@@ -715,4 +715,90 @@ describe("worktree rules precedence over library_rules", () => {
       },
     });
   });
+
+  it("yields to a same-id library_rule when the worktree pack itself is turned off, while leaving unshadowed worktree rules off", async () => {
+    const db = await temporaryDatabase();
+    addRepository(db, REPOSITORY);
+    setUpRepository(db, REPOSITORY, { packs: [] }, 10);
+    writeLibraryRule(db, ruleCatalog, { kind: "code", rule: codeRule("custom-rule", { mode: "block", message: "from library" }) });
+    addAttachment(db, { repositoryKey: REPOSITORY, folder: "", sourceKind: "library_rule", sourceId: "custom-rule" });
+    setRuleSetting(db, checkoutSetting(WORKTREE, "", "pack", WORKTREE_PACK_ID, { on: false, mode: null }));
+    const withWorktree = withWorktreeRules(ruleCatalog, [
+      { id: "custom-rule", mode: "steer", message: "from worktree" },
+      { id: "worktree-only", mode: "steer", message: "only in worktree" },
+    ]);
+
+    const loaded = loadCheckoutRuleSet(db, withWorktree, checkout(WORKTREE), RUNNING, []);
+    expect(loaded.unavailable).toEqual([]);
+    const rules = loaded.rulesFor("src/app.ts");
+    expect(rules.map(rule => [rule.document.rule.id, rule.source.kind, rule.on, rule.mode])).toEqual([
+      ["custom-rule", "library_rule", true, "block"],
+      ["worktree-only", "pack", false, "steer"],
+    ]);
+    const custom = rules.find(rule => rule.document.rule.id === "custom-rule");
+    expect(custom?.document.kind === "code" && custom.document.rule.clauses[0]?.violation?.message).toBe("from library");
+
+    const listed = listRepositoryRules(db, withWorktree, REPOSITORY, { checkoutPath: WORKTREE });
+    expect(listed.unavailable).toEqual([]);
+    expect(listed.rules.map(rule => [rule.document.rule.id, rule.source.kind, rule.on, rule.attachmentFolder])).toEqual([
+      ["custom-rule", "library_rule", true, ""],
+      ["worktree-only", "pack", false, ""],
+    ]);
+    expect(loaded.signature.startsWith(`${ruleConfigurationSignature(db, withWorktree, REPOSITORY, [WORKTREE])}:`)).toBe(true);
+  });
+
+  it("keeps the worktree rule winning with on: false when the worktree pack is on and only the individual rule is turned off", async () => {
+    const db = await temporaryDatabase();
+    addRepository(db, REPOSITORY);
+    setUpRepository(db, REPOSITORY, { packs: [] }, 10);
+    writeLibraryRule(db, ruleCatalog, { kind: "code", rule: codeRule("custom-rule", { mode: "block", message: "from library" }) });
+    addAttachment(db, { repositoryKey: REPOSITORY, folder: "", sourceKind: "library_rule", sourceId: "custom-rule" });
+    setRuleSetting(db, repositorySetting("", "rule", "custom-rule", { on: false, mode: null }));
+    const withWorktree = withWorktreeRules(ruleCatalog, [{ id: "custom-rule", mode: "steer", message: "from worktree" }]);
+
+    const loaded = loadCheckoutRuleSet(db, withWorktree, checkout(WORKTREE), RUNNING, []);
+    expect(loaded.unavailable).toEqual([]);
+    const rules = loaded.rulesFor("src/app.ts");
+    expect(rules).toHaveLength(1);
+    expect(rules[0]).toMatchObject({
+      source: { kind: "pack", id: WORKTREE_PACK_ID, packId: WORKTREE_PACK_ID },
+      on: false,
+      mode: "steer",
+      decidedBy: { on: { by: "repository", folder: "", target: "rule" } },
+    });
+    expect(rules[0]?.document.kind === "code" && rules[0].document.rule.clauses[0]?.violation?.message).toBe("from worktree");
+  });
+
+  it("runs the worktree rule outside a subfolder where the worktree pack is off, and the library_rule inside that subfolder", async () => {
+    const db = await temporaryDatabase();
+    addRepository(db, REPOSITORY);
+    setUpRepository(db, REPOSITORY, { packs: [] }, 10);
+    writeLibraryRule(db, ruleCatalog, { kind: "code", rule: codeRule("custom-rule", { mode: "block", message: "from library" }) });
+    addAttachment(db, { repositoryKey: REPOSITORY, folder: "web", sourceKind: "library_rule", sourceId: "custom-rule" });
+    setRuleSetting(db, repositorySetting("web", "pack", WORKTREE_PACK_ID, { on: false, mode: null }));
+    const withWorktree = withWorktreeRules(ruleCatalog, [{ id: "custom-rule", mode: "steer", message: "from worktree" }]);
+
+    const loaded = loadCheckoutRuleSet(db, withWorktree, checkout(WORKTREE), RUNNING, []);
+    expect(loaded.unavailable).toEqual([]);
+
+    const outside = loaded.rulesFor("api/app.ts");
+    expect(outside).toHaveLength(1);
+    expect(outside[0]).toMatchObject({
+      source: { kind: "pack", id: WORKTREE_PACK_ID, packId: WORKTREE_PACK_ID },
+      attachmentFolder: "",
+      on: true,
+      mode: "steer",
+    });
+    expect(outside[0]?.document.kind === "code" && outside[0].document.rule.clauses[0]?.violation?.message).toBe("from worktree");
+
+    const inside = loaded.rulesFor("web/app.ts");
+    expect(inside).toHaveLength(1);
+    expect(inside[0]).toMatchObject({
+      source: { kind: "library_rule", id: "custom-rule", packId: null },
+      attachmentFolder: "web",
+      on: true,
+      mode: "block",
+    });
+    expect(inside[0]?.document.kind === "code" && inside[0].document.rule.clauses[0]?.violation?.message).toBe("from library");
+  });
 });

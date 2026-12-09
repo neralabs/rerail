@@ -31,7 +31,7 @@ The package ships no rules. Each rule is one of:
 - **By its publisher** (`By @acme`): from a third party's pack (`rerail-pack-<id>` or `@<scope>/rerail-pack-<id>`), not reviewed by Rerail.
 - **Custom rules**: on this computer, stored once per machine in the library; or in the repo, in the repository's own `.rerail/rules` folder ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
 
-`rerail rules migrate [--repo <dir>] [--rule <id>] [--clean [--force]] [--all] [--no-prompt]` moves custom rules kept on this computer into a checkout's `.rerail/rules/` folder (keeping the local copy as a fallback for other branches until `--clean` removes it once merged to the default branch). `rerail rules export` writes the library and all repository configuration to `$RERAIL_HOME/rules.json` (or `--output <file>`); `rerail rules import <file>` loads it back; it is a person's command, refused in a coding agent's session.
+`rerail rules migrate [--repo <dir>] [--rule <id>] [--clean [--force]] [--all] [--no-prompt]` moves custom rules kept on this computer into a checkout's `.rerail/rules/` folder (keeping the local copy as a fallback for other branches until `--clean` removes it once merged to the default branch); edited copies of By Rerail rules stay on this computer until `.rerail` holds rule settings. `rerail rules export` writes the library and all repository configuration to `$RERAIL_HOME/rules.json` (or `--output <file>`); `rerail rules import <file>` loads it back; it is a person's command, refused in a coding agent's session.
 
 <details>
 <summary>Pack rules, edited copies and backups</summary>

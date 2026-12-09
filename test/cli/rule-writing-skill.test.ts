@@ -98,10 +98,10 @@ describe("rerail-create skill", () => {
     const tune = section("Tune");
     const scope = section("Scope");
 
-    // Suggest writes passing rules into .rerail/rules/, verifies them, and never calls `rerail rules add`.
-    expect(suggest).toContain(".rerail/rules/<short-kebab-name>.rerail");
-    expect(suggest).toContain("rerail packs list");
-    expect(suggest).toContain("git check-ignore");
+    // Suggest confirms before writing passing rules into .rerail/rules/ (following Write step 7), and never calls `rerail rules add`.
+    expect(suggest).toContain("Add these <N> rules to .rerail/rules/?");
+    expect(suggest).toContain("[Write](#write) step 7");
+    expect(suggest).not.toMatch(/do not ask first/iu);
     expect(suggest).not.toMatch(/rerail rules add/u);
     expect(suggest).not.toMatch(/on this computer only/iu);
 
@@ -113,9 +113,11 @@ describe("rerail-create skill", () => {
     expect(write).not.toMatch(/on this computer only/iu);
 
     // Tune and Scope still save existing on-this-computer rules and By Rerail copies via `rerail rules add`,
-    // and Tune points to `rerail rules migrate` when moving an existing rule into the repo.
+    // and Tune directs the person to run `rerail rules migrate` in their own terminal rather than running it from the agent.
     expect(tune).toContain("rerail rules add <tmp>/<name>.rerail");
     expect(tune).toContain("rerail rules migrate");
+    expect(tune).toContain("in a terminal of their own");
+    expect(tune).not.toMatch(/run `rerail rules migrate --rule/u);
     expect(scope).toContain("rerail rules add <tmp>/<name>.rerail");
   });
 

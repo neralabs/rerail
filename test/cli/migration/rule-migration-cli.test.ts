@@ -8,6 +8,7 @@ import {
   libraryRuleMigrationStatusLines,
   migrateLibraryRulesOnRefresh,
   NO_MIGRATE_PROMPT_ENV,
+  RULE_MIGRATION_PROMPTED_FILE,
   runRuleMigrationCommand,
   type RuleMigrationIo,
 } from "../../../src/cli/migration/rule-migration-cli.js";
@@ -26,6 +27,7 @@ import {
   ruleSettings,
   setRuleSetting,
   setUpRepository,
+  withoutAgentMarkers,
   storeLibraryRule,
   upsertLibraryRule,
   WORKTREE_RULES_FOLDER,
@@ -110,6 +112,10 @@ function createMemoryIo(options: { interactive: boolean; answers?: readonly (str
   return { io, lines, prompts, askedCount: () => asked };
 }
 
+function humanEnv(home: string): NodeJS.ProcessEnv {
+  return { ...withoutAgentMarkers(process.env), RERAIL_HOME: home };
+}
+
 function openHomeDb(home: string): RerailDatabase {
   return openRerailDatabase(join(home, RERAIL_DATABASE_FILE));
 }
@@ -153,7 +159,7 @@ describe("rerail rules migrate CLI", () => {
       db.$client.close();
     }
 
-    const env = { ...process.env, RERAIL_HOME: home };
+    const env = humanEnv(home);
     const firstIo = createMemoryIo({ interactive: false });
     const firstCode = await runRuleMigrationCommand(["--repo", repo], usage, firstIo.io, env);
     const firstOutput = firstIo.lines.join("\n");
@@ -199,7 +205,7 @@ describe("rerail rules migrate CLI", () => {
       db.$client.close();
     }
 
-    const env = { ...process.env, RERAIL_HOME: home };
+    const env = humanEnv(home);
     const mem = createMemoryIo({ interactive: false });
     const code = await runRuleMigrationCommand(["--repo", repo, "--rule", "local:rule-a", "--rule", "local:rule-c"], usage, mem.io, env);
 
@@ -232,7 +238,7 @@ describe("rerail rules migrate CLI", () => {
       db.$client.close();
     }
 
-    const env = { ...process.env, RERAIL_HOME: home };
+    const env = humanEnv(home);
     const migrateIo = createMemoryIo({ interactive: false });
     expect(await runRuleMigrationCommand(["--repo", repo], usage, migrateIo.io, env)).toBe(0);
 
@@ -243,7 +249,8 @@ describe("rerail rules migrate CLI", () => {
 
     expect(refusedCode).toBe(1);
     expect(refusedText).toContain("Waiting for merge");
-    expect(refusedText).toContain("refs/heads/main");
+    expect(refusedText).toContain("not yet on main");
+    expect(refusedText).not.toContain("refs/heads/main");
     expect(refusedText).toContain("--force");
 
     // Library row & attachment are still present.
@@ -282,14 +289,26 @@ describe("rerail rules migrate CLI", () => {
   it("cleans unmerged rules when --clean --force is passed and preserves rule_settings", async () => {
     const home = await makeTempDir("rerail-mig-cli-home-");
     const repo = await initGitRepo({ branch: "main" });
+    let repositoryKey = "";
     const db = openHomeDb(home);
     try {
       const checkout = recordCheckout(db, repo, "person");
-      setUpRepository(db, checkout.repositoryKey, { packs: [], rules: [], settings: [] });
+      repositoryKey = checkout.repositoryKey;
+      setUpRepository(db, repositoryKey, { packs: [], rules: [], settings: [] });
       storeJsonLibraryRule(db, home, "local:rule-force");
-      addAttachment(db, { repositoryKey: checkout.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:rule-force" });
-      setRuleSetting(db, {
-        owner: { kind: "repository", repositoryKey: checkout.repositoryKey },
+      addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:rule-force" });
+    } finally {
+      db.$client.close();
+    }
+
+    const env = humanEnv(home);
+    expect(await runRuleMigrationCommand(["--repo", repo], usage, createMemoryIo({ interactive: false }).io, env)).toBe(0);
+
+    // Turn off the rule in repository settings after migrating, and verify --clean --force preserves the setting.
+    const updateDb = openHomeDb(home);
+    try {
+      setRuleSetting(updateDb, {
+        owner: { kind: "repository", repositoryKey },
         folder: "",
         targetKind: "rule",
         targetId: "local:rule-force",
@@ -297,11 +316,8 @@ describe("rerail rules migrate CLI", () => {
         mode: "steer",
       });
     } finally {
-      db.$client.close();
+      updateDb.$client.close();
     }
-
-    const env = { ...process.env, RERAIL_HOME: home };
-    expect(await runRuleMigrationCommand(["--repo", repo], usage, createMemoryIo({ interactive: false }).io, env)).toBe(0);
 
     // Without committing to main, --clean --force succeeds.
     const forceIo = createMemoryIo({ interactive: false });
@@ -319,6 +335,123 @@ describe("rerail rules migrate CLI", () => {
     } finally {
       check.$client.close();
     }
+  });
+
+  it("refuses --clean and --clean --force inside a coding agent session and leaves library_rules untouched", async () => {
+    const home = await makeTempDir("rerail-mig-cli-home-");
+    const repo = await initGitRepo({ branch: "main" });
+    const db = openHomeDb(home);
+    try {
+      const checkout = recordCheckout(db, repo, "person");
+      setUpRepository(db, checkout.repositoryKey, { packs: [], rules: [], settings: [] });
+      storeJsonLibraryRule(db, home, "local:agent-clean");
+      addAttachment(db, { repositoryKey: checkout.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:agent-clean" });
+    } finally {
+      db.$client.close();
+    }
+
+    const env = humanEnv(home);
+    expect(await runRuleMigrationCommand(["--repo", repo], usage, createMemoryIo({ interactive: false }).io, env)).toBe(0);
+    git(repo, "add", WORKTREE_RULES_FOLDER);
+    git(repo, "commit", "--quiet", "-m", "add migrated rule");
+
+    const agentEnv = { ...env, CLAUDECODE: "1" };
+    await expect(
+      runRuleMigrationCommand(["--repo", repo, "--clean"], usage, createMemoryIo({ interactive: false }).io, agentEnv),
+    ).rejects.toThrow("only a person removes a migrated rule's local copy");
+    await expect(
+      runRuleMigrationCommand(["--repo", repo, "--clean", "--force"], usage, createMemoryIo({ interactive: false }).io, agentEnv),
+    ).rejects.toThrow("only a person removes a migrated rule's local copy");
+
+    const check = openHomeDb(home);
+    try {
+      expect(getLibraryRule(check, "local:agent-clean")).toBeDefined();
+      expect(check.select().from(ruleAttachments).where(eq(ruleAttachments.sourceId, "local:agent-clean")).all()).toHaveLength(1);
+    } finally {
+      check.$client.close();
+    }
+  });
+
+  it("shows dirty and in-progress git state in interactive prompts and defaults Enter to skip unless 1 is entered", async () => {
+    const home = await makeTempDir("rerail-mig-cli-home-");
+    const dirtyRepo = await initGitRepo({ remoteUrl: "https://github.com/acme/alpha-dirty.git" });
+    const rebaseRepo = await initGitRepo({ remoteUrl: "https://github.com/acme/beta-rebase.git" });
+
+    // Make alpha-dirty have uncommitted changes.
+    await writeFile(join(dirtyRepo, "README.md"), "# modified\n");
+    // Simulate an in-progress rebase in beta-rebase.
+    await mkdir(join(rebaseRepo, ".git", "rebase-merge"), { recursive: true });
+
+    const db = openHomeDb(home);
+    try {
+      for (const [repoPath, ruleId] of [
+        [dirtyRepo, "local:dirty-rule"],
+        [rebaseRepo, "local:rebase-rule"],
+      ] as const) {
+        const checkout = recordCheckout(db, repoPath, "person");
+        setUpRepository(db, checkout.repositoryKey, { packs: [], rules: [], settings: [] });
+        storeJsonLibraryRule(db, home, ruleId);
+        addAttachment(db, { repositoryKey: checkout.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: ruleId });
+      }
+    } finally {
+      db.$client.close();
+    }
+
+    const env = humanEnv(home);
+
+    // Pressing Enter on both dirty and rebasing repos skips both instead of writing.
+    const enterIo = createMemoryIo({ interactive: true, answers: ["", ""] });
+    expect(await runRuleMigrationCommand(["--all"], usage, enterIo.io, env)).toBe(0);
+    const enterOutput = enterIo.lines.join("\n");
+    expect(enterOutput).toContain("uncommitted changes");
+    expect(enterOutput).toContain("rebase in progress");
+    expect(enterOutput).not.toContain("[default]");
+    expect(enterIo.prompts).toEqual(["Choose [1/2/3] (Enter to skip): ", "Choose [1/2/3] (Enter to skip): "]);
+    expect(existsSync(join(dirtyRepo, WORKTREE_RULES_FOLDER, "dirty-rule.json"))).toBe(false);
+    expect(existsSync(join(rebaseRepo, WORKTREE_RULES_FOLDER, "rebase-rule.json"))).toBe(false);
+
+    // Explicitly entering "1" still writes into the dirty checkout when the user confirms.
+    const explicitIo = createMemoryIo({ interactive: true, answers: ["1", ""] });
+    expect(await runRuleMigrationCommand(["--all"], usage, explicitIo.io, env)).toBe(0);
+    expect(existsSync(join(dirtyRepo, WORKTREE_RULES_FOLDER, "dirty-rule.json"))).toBe(true);
+    expect(existsSync(join(rebaseRepo, WORKTREE_RULES_FOLDER, "rebase-rule.json"))).toBe(false);
+  });
+
+  it("reports per-repo migration errors and continues migrating remaining repositories in interactive --all mode", async () => {
+    const home = await makeTempDir("rerail-mig-cli-home-");
+    const brokenRepo = await initGitRepo({ remoteUrl: "https://github.com/acme/alpha-broken.git" });
+    const healthyRepo = await initGitRepo({ remoteUrl: "https://github.com/acme/beta-healthy.git" });
+
+    // Place a regular file at `.rerail` in alpha-broken so assertSafeWorktreeRulesPath throws,
+    // and commit it so the checkout stays clean.
+    await writeFile(join(brokenRepo, ".rerail"), "not a directory\n");
+    git(brokenRepo, "add", ".rerail");
+    git(brokenRepo, "commit", "--quiet", "-m", "add .rerail file");
+
+    const db = openHomeDb(home);
+    try {
+      for (const [repoPath, ruleId] of [
+        [brokenRepo, "local:broken-rule"],
+        [healthyRepo, "local:healthy-rule"],
+      ] as const) {
+        const checkout = recordCheckout(db, repoPath, "person");
+        setUpRepository(db, checkout.repositoryKey, { packs: [], rules: [], settings: [] });
+        storeJsonLibraryRule(db, home, ruleId);
+        addAttachment(db, { repositoryKey: checkout.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: ruleId });
+      }
+    } finally {
+      db.$client.close();
+    }
+
+    const env = humanEnv(home);
+    const mem = createMemoryIo({ interactive: true, answers: ["1", "1"] });
+    const code = await runRuleMigrationCommand(["--all"], usage, mem.io, env);
+    const text = mem.lines.join("\n");
+
+    expect(code).toBe(1);
+    expect(text).toContain("Could not migrate");
+    expect(text).toContain("is not a directory");
+    expect(existsSync(join(healthyRepo, WORKTREE_RULES_FOLDER, "healthy-rule.json"))).toBe(true);
   });
 
   it("prompts interactively with --all: accepts default (Enter), custom checkout path (2), skip (3), and handles EOF cleanly", async () => {
@@ -347,7 +480,7 @@ describe("rerail rules migrate CLI", () => {
       db.$client.close();
     }
 
-    const env = { ...process.env, RERAIL_HOME: home };
+    const env = humanEnv(home);
     // Plans are sorted by repositoryKey (remote:github.com/acme/alpha, beta, delta, gamma):
     // alpha -> "" (Enter = option 1, default main checkout)
     // beta  -> "2", invalid path (repo1 belongs to alpha!), then valid repo2Worktree
@@ -391,7 +524,7 @@ describe("rerail rules migrate CLI", () => {
 
     // Even with interactive IO, --no-prompt disables prompting.
     const noPromptIo = createMemoryIo({ interactive: true, answers: ["1"] });
-    const code1 = await runRuleMigrationCommand(["--all", "--no-prompt"], usage, noPromptIo.io, { ...process.env, RERAIL_HOME: home });
+    const code1 = await runRuleMigrationCommand(["--all", "--no-prompt"], usage, noPromptIo.io, humanEnv(home));
     expect(code1).toBe(0);
     expect(noPromptIo.askedCount()).toBe(0);
     expect(noPromptIo.lines.join("\n")).toContain("rerail rules migrate --repo");
@@ -399,14 +532,14 @@ describe("rerail rules migrate CLI", () => {
 
     // Inside an agent session (CLAUDECODE=1), prompting is disabled too.
     const agentIo = createMemoryIo({ interactive: true, answers: ["1"] });
-    const code2 = await runRuleMigrationCommand(["--all"], usage, agentIo.io, { ...process.env, RERAIL_HOME: home, CLAUDECODE: "1" });
+    const code2 = await runRuleMigrationCommand(["--all"], usage, agentIo.io, { ...humanEnv(home), CLAUDECODE: "1" });
     expect(code2).toBe(0);
     expect(agentIo.askedCount()).toBe(0);
     expect(agentIo.lines.join("\n")).toContain("rerail rules migrate --repo");
   });
 
   it("rejects invalid flag combinations", async () => {
-    const env = { ...process.env, RERAIL_HOME: await makeTempDir("rerail-mig-cli-home-") };
+    const env = humanEnv(await makeTempDir("rerail-mig-cli-home-"));
     await expect(runRuleMigrationCommand(["--force"], usage, createMemoryIo({ interactive: false }).io, env)).rejects.toThrow("--force goes with --clean");
     await expect(runRuleMigrationCommand(["--repo", "/tmp", "--all"], usage, createMemoryIo({ interactive: false }).io, env)).rejects.toThrow("--repo or --all");
     await expect(runRuleMigrationCommand(["--bogus"], usage, createMemoryIo({ interactive: false }).io, env)).rejects.toThrow("Unknown rules migrate option");
@@ -426,7 +559,7 @@ describe("rerail rules migrate CLI", () => {
       db.$client.close();
     }
 
-    const env = { ...process.env, RERAIL_HOME: home };
+    const env = humanEnv(home);
 
     // Outside any repo (non-TTY): falls back to multi-repo summary without writing.
     vi.spyOn(process, "cwd").mockReturnValue(outsideDir);
@@ -506,7 +639,61 @@ describe("migrateLibraryRulesOnRefresh", () => {
     expect(second.lines).toEqual([]);
   });
 
-  it("returns silently when no database exists or database is unreadable", async () => {
+  it("remembers skipped repositories across refresh runs without suppressing new repos or explicit rerail rules migrate", async () => {
+    const home = await makeTempDir("rerail-mig-refresh-skip-home-");
+    const repo1 = await initGitRepo({ remoteUrl: "https://github.com/acme/private-repo.git" });
+    const repo2 = await initGitRepo({ remoteUrl: "https://github.com/acme/team-repo.git" });
+
+    const db = openHomeDb(home);
+    try {
+      const checkout1 = recordCheckout(db, repo1, "person");
+      setUpRepository(db, checkout1.repositoryKey, { packs: [], rules: [], settings: [] });
+      storeJsonLibraryRule(db, home, "local:private-rule");
+      addAttachment(db, { repositoryKey: checkout1.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:private-rule" });
+    } finally {
+      db.$client.close();
+    }
+
+    // First refresh: user skips repo1.
+    const first = createMemoryIo({ interactive: true, answers: ["3"] });
+    await migrateLibraryRulesOnRefresh(home, { io: first.io, env: {} });
+    expect(first.askedCount()).toBe(1);
+    expect(existsSync(join(home, RULE_MIGRATION_PROMPTED_FILE))).toBe(true);
+    expect(existsSync(join(repo1, WORKTREE_RULES_FOLDER, "private-rule.json"))).toBe(false);
+
+    // Second refresh: skipped repo1 stays quiet.
+    const second = createMemoryIo({ interactive: true, answers: ["1"] });
+    await migrateLibraryRulesOnRefresh(home, { io: second.io, env: {} });
+    expect(second.askedCount()).toBe(0);
+    expect(second.lines).toEqual([]);
+
+    // Adding a new repo2 with movable rules still prompts for repo2 only.
+    const db2 = openHomeDb(home);
+    try {
+      const checkout2 = recordCheckout(db2, repo2, "person");
+      setUpRepository(db2, checkout2.repositoryKey, { packs: [], rules: [], settings: [] });
+      storeJsonLibraryRule(db2, home, "local:team-rule");
+      addAttachment(db2, { repositoryKey: checkout2.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:team-rule" });
+    } finally {
+      db2.$client.close();
+    }
+
+    const third = createMemoryIo({ interactive: true, answers: ["1"] });
+    await migrateLibraryRulesOnRefresh(home, { io: third.io, env: {} });
+    expect(third.askedCount()).toBe(1);
+    expect(third.lines.join("\n")).toContain("team-repo");
+    expect(third.lines.join("\n")).not.toContain("private-repo");
+    expect(existsSync(join(repo2, WORKTREE_RULES_FOLDER, "team-rule.json"))).toBe(true);
+
+    // Explicit `rerail rules migrate --all` always prompts for repo1 regardless of the refresh skip marker.
+    const env = humanEnv(home);
+    const explicit = createMemoryIo({ interactive: true, answers: ["1"] });
+    expect(await runRuleMigrationCommand(["--all"], usage, explicit.io, env)).toBe(0);
+    expect(explicit.askedCount()).toBe(1);
+    expect(existsSync(join(repo1, WORKTREE_RULES_FOLDER, "private-rule.json"))).toBe(true);
+  });
+
+  it("returns silently when no database exists and warns concisely without throwing when the database is unreadable", async () => {
     const missingHome = await makeTempDir("rerail-mig-empty-home-");
     const missingIo = createMemoryIo({ interactive: true });
     await expect(migrateLibraryRulesOnRefresh(missingHome, { io: missingIo.io, env: {} })).resolves.toBeUndefined();
@@ -516,7 +703,9 @@ describe("migrateLibraryRulesOnRefresh", () => {
     writeFileSync(join(brokenHome, RERAIL_DATABASE_FILE), "not a sqlite file");
     const brokenIo = createMemoryIo({ interactive: true });
     await expect(migrateLibraryRulesOnRefresh(brokenHome, { io: brokenIo.io, env: {} })).resolves.toBeUndefined();
-    expect(brokenIo.lines).toEqual([]);
+    expect(brokenIo.lines).toEqual([
+      "Note: could not check custom rules kept on this computer; run `rerail rules migrate` to move any into .rerail/rules/.",
+    ]);
   });
 });
 
@@ -536,6 +725,19 @@ describe("libraryRuleMigrationStatusLines", () => {
       // Only copied-from-rerail rule -> still 0 lines (not movable).
       storeJsonLibraryRule(db, home, "local:copied-only", { copiedFromRuleId: "builtin:no-var" });
       addAttachment(db, { repositoryKey: checkout.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:copied-only" });
+      expect(libraryRuleMigrationStatusLines(db, catalog, checkout.checkoutPath, checkout.repositoryKey)).toEqual([]);
+
+      // Turned-off library rule -> still 0 lines (`migrate` would skip it).
+      storeJsonLibraryRule(db, home, "local:turned-off-only");
+      addAttachment(db, { repositoryKey: checkout.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:turned-off-only" });
+      setRuleSetting(db, {
+        owner: { kind: "repository", repositoryKey: checkout.repositoryKey },
+        folder: "",
+        targetKind: "rule",
+        targetId: "local:turned-off-only",
+        on: false,
+        mode: null,
+      });
       expect(libraryRuleMigrationStatusLines(db, catalog, checkout.checkoutPath, checkout.repositoryKey)).toEqual([]);
 
       // 2. Add movable library rule not yet in .rerail/rules/ -> unmigrated status line.

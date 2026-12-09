@@ -1120,7 +1120,13 @@ export const repositoryOperations: readonly Operation[] = [
       }
       const skipped = result.skipped[0];
       if (skipped !== undefined) {
-        throw new ApiError(409, skipped.reason === "copied-from-rerail" ? "copied-from-rerail" : "rule-quarantined", skipped.detail);
+        const reason: string = skipped.reason;
+        const code = reason === "copied-from-rerail"
+          ? "copied-from-rerail"
+          : reason === "turned-off"
+            ? "rule-turned-off"
+            : "rule-quarantined";
+        throw new ApiError(409, code, skipped.detail);
       }
       const failed = result.failed[0];
       if (failed !== undefined) {
@@ -1167,12 +1173,14 @@ export const repositoryOperations: readonly Operation[] = [
       }
       const waiting = result.waitingForMerge[0];
       if (waiting !== undefined) {
+        const diverged = "diverged" in waiting && waiting.diverged === true;
         return {
           ruleId: waiting.ruleId,
           cleaned: false,
           waitingForMerge: {
             defaultBranch: waiting.defaultBranch ?? null,
             reason: waiting.detail,
+            ...(diverged ? { diverged: true } : {}),
           },
         };
       }

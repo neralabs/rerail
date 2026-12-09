@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ASK, ASK_OPEN, LOG_NOTE, agentSeesHint, agentSeesPrompt, askHint, askPrompt,
   canDelete, canMoveToRepo, canRemoveLocalCopy, cleanLocalCopyFailedText, cleanLocalCopyText, cleanWaitNote,
-  deleteConsequences, fmtDay, libraryAttachments, modeFailedText, modeSetText,
+  deleteConsequences, editedCopyNote, fmtDay, libraryAttachments, modeFailedText, modeSetText,
   moveToRepoFailedText, moveToRepoText, splitPath,
 } from "../../ui/render/rule-sheet-model.js";
 import { renderPanel } from "../../ui/render/panel.js";
@@ -228,29 +228,42 @@ describe("the toasts of a mode change", () => {
 describe("Move to repo and Remove local copy model helpers", () => {
   const named = (name: string, message = "") => Object.assign(new Error(message), { name });
 
-  it("allows moving only non-copied library rules kept on this computer", () => {
-    const movable = { ...stored("user", [folderState("", "library_rule", "local:a")]), copiedFromRuleId: null };
-    const editedCopy = { ...stored("user", [folderState("", "library_rule", "local:b")]), copiedFromRuleId: "typescript:no-any" };
-    const repoRule = { ...stored("pack", [folderState("", "pack", "worktree")]), copiedFromRuleId: null };
+  it("allows moving only enabled, non-copied library rules when scoped to a checkout", () => {
+    const movable = { ...stored("user", [folderState("", "library_rule", "local:a")]), enabled: true, copiedFromRuleId: null };
+    const turnedOff = { ...movable, enabled: false };
+    const editedCopy = { ...stored("user", [folderState("", "library_rule", "local:b")]), enabled: true, copiedFromRuleId: "typescript:no-any" };
+    const repoRule = { ...stored("pack", [folderState("", "pack", "worktree")]), enabled: true, copiedFromRuleId: null };
     expect(canMoveToRepo(movable)).toBe(true);
+    expect(canMoveToRepo(movable, true)).toBe(true);
+    expect(canMoveToRepo(movable, false)).toBe(false);
+    expect(canMoveToRepo(turnedOff)).toBe(false);
     expect(canMoveToRepo(editedCopy)).toBe(false);
     expect(canMoveToRepo(repoRule)).toBe(false);
+    expect(editedCopyNote("eslint-no-console"))
+      .toBe("Edited copy of eslint-no-console. Stays on this computer until .rerail holds rule settings.");
   });
 
-  it("allows removing a local copy only for pack/repo rules that report hasLocalFallback", () => {
+  it("allows removing a local copy only for pack/repo rules that report hasLocalFallback when scoped to a checkout", () => {
     expect(canRemoveLocalCopy({ ...stored("pack", [folderState("", "pack", "worktree")]), hasLocalFallback: true })).toBe(true);
+    expect(canRemoveLocalCopy({ ...stored("pack", [folderState("", "pack", "worktree")]), hasLocalFallback: true }, false)).toBe(false);
     expect(canRemoveLocalCopy({ ...stored("pack", [folderState("", "pack", "worktree")]), hasLocalFallback: false })).toBe(false);
     expect(canRemoveLocalCopy(stored("pack", [folderState("", "pack", "worktree")]))).toBe(false);
     expect(canRemoveLocalCopy({ ...stored("user", [folderState("", "library_rule", "local:a")]), hasLocalFallback: true })).toBe(false);
   });
 
-  it("formats Move to repo success and error toasts clearly", () => {
+  it("formats Move to repo success and error toasts clearly, including checkout folder name when present", () => {
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", checkoutPath: "/work/storefront", alreadyInRepo: false, warnings: [] }))
+      .toBe("Moved to .rerail/rules/no-raw-fetch.json in storefront — commit it to share with your team.");
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", checkoutPath: "C:\\work\\storefront\\", alreadyInRepo: false, warnings: [] }))
+      .toBe("Moved to .rerail/rules/no-raw-fetch.json in storefront — commit it to share with your team.");
     expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", alreadyInRepo: false, warnings: [] }))
       .toBe("Moved to .rerail/rules/no-raw-fetch.json — commit it to share with your team.");
     expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", alreadyInRepo: false, warnings: ["Scoped manually."] }))
       .toBe("Moved to .rerail/rules/no-raw-fetch.json — commit it to share with your team. Scoped manually.");
     expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", alreadyInRepo: true, warnings: [] }))
       .toBe("Already in .rerail/rules/no-raw-fetch.json.");
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", checkoutPath: "/work/storefront", alreadyInRepo: true, warnings: [] }))
+      .toBe("Already in .rerail/rules/no-raw-fetch.json in storefront.");
 
     const apiRefusal = Object.assign(new Error("POST /api/library-rules/x/migrate answered 409: ..."), {
       apiMessage: 'Git ignores ".rerail/rules/x.json"; unignore .rerail/rules/ first.',
@@ -262,17 +275,23 @@ describe("Move to repo and Remove local copy model helpers", () => {
     expect(moveToRepoFailedText(new Error("unexpected"))).toBe("Couldn’t move to repo. Try again.");
   });
 
-  it("formats Remove local copy outcomes, merge-wait notes, and failures clearly", () => {
+  it("formats Remove local copy outcomes, merge-wait notes, diverged copies, and failures clearly", () => {
     expect(cleanLocalCopyText({ cleaned: true, detachedOnly: false }))
       .toBe("Removed local copy. This repo now uses the file in .rerail/rules.");
     expect(cleanLocalCopyText({ cleaned: true, detachedOnly: true }))
       .toBe("Removed local copy from this repo. Still kept for other repos.");
     expect(cleanLocalCopyText({ cleaned: false, waitingForMerge: { defaultBranch: "refs/heads/main", reason: "not on main" } }))
       .toBe("Not on main yet. Merge .rerail/rules/ first, or choose Remove anyway.");
+    expect(cleanLocalCopyText({ cleaned: false, waitingForMerge: { defaultBranch: "refs/remotes/origin/main", reason: "diverged", diverged: true } }))
+      .toBe("The file on origin/main differs from your local copy. Review the difference, or choose Remove anyway.");
     expect(cleanLocalCopyText({ cleaned: false, waitingForMerge: { defaultBranch: null, reason: "no default branch" } }))
       .toBe("No default branch found to confirm merge. Commit .rerail/rules/ first, or choose Remove anyway.");
     expect(cleanWaitNote({ defaultBranch: "refs/remotes/origin/main" }))
-      .toBe("Not on origin/main yet. Keep the local copy until your .rerail/rules/ commit merges, or remove it now.");
+      .toBe("Not on origin/main yet. Commit, merge, and run git fetch first, or remove your local copy now.");
+    expect(cleanWaitNote({ defaultBranch: "refs/heads/main" }))
+      .toBe("Not on main yet. Commit, merge, and run git fetch first, or remove your local copy now.");
+    expect(cleanWaitNote({ defaultBranch: "refs/remotes/origin/main", diverged: true }))
+      .toBe("The file on origin/main differs from your local copy. Review the difference, or remove your local copy anyway.");
     expect(cleanWaitNote({ defaultBranch: null }))
       .toBe("No default branch found to confirm merge. Keep the local copy until teammates have .rerail/rules/, or remove it now.");
 
@@ -375,6 +394,7 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    setScope(null);
     data.rules = new Map();
     data.packs = [];
     data.repository = null;
@@ -387,15 +407,17 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     sheetState.cleanWait = null;
   });
 
-  it("renders Move to repo for a movable local rule and hides it for an edited copy of a By Rerail rule", () => {
+  it("renders Move to repo when scoped to a checkout, and explains why edited copies, turned-off rules, or repo-only scope cannot move", () => {
     const root = installDom();
     data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront" };
     data.loaded = true;
     data.rules = new Map([
       ["local:movable", ruleEntry("local:movable")],
-      ["local:copy", ruleEntry("local:copy", { copiedFromRuleId: "typescript:no-any" })],
+      ["local:copy", ruleEntry("local:copy", { copiedFromRuleId: "eslint-no-console" })],
+      ["local:off", ruleEntry("local:off", { enabled: false })],
     ]);
 
+    setScope({ repository: "repo-1", checkout: "/work/storefront" });
     ui.panel = { kind: "rule", id: "local:movable" };
     renderPanel(root);
     const moveButtons = root.findButtons("movetorepo");
@@ -404,14 +426,30 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     expect(moveButtons[0]!.getAttribute("data-i")).toBe("local:movable");
     expect(root.findButtons("cleanlocal")).toHaveLength(0);
 
+    // Repository-only scope (no checkout) shows muted note and no Move button.
+    ui.scope = { repository: "repo-1", checkout: null };
+    renderPanel(root);
+    expect(root.findButtons("movetorepo")).toHaveLength(0);
+    expect(root.textContent).toContain("Open a checkout of this repo to move this rule into .rerail/rules.");
+
+    // Edited copy of a By Rerail rule explains why it stays on this computer.
+    setScope({ repository: "repo-1", checkout: "/work/storefront" });
     ui.panel = { kind: "rule", id: "local:copy" };
     renderPanel(root);
     expect(root.findButtons("movetorepo")).toHaveLength(0);
     expect(root.findButtons("cleanlocal")).toHaveLength(0);
+    expect(root.textContent).toContain("Edited copy of eslint-no-console. Stays on this computer until .rerail holds rule settings.");
+
+    // Turned-off local rule asks the user to turn it on before moving.
+    ui.panel = { kind: "rule", id: "local:off" };
+    renderPanel(root);
+    expect(root.findButtons("movetorepo")).toHaveLength(0);
+    expect(root.textContent).toContain("Turn this rule on before moving it to .rerail/rules — repo files run for everyone.");
   });
 
-  it("renders Remove local copy for a repo rule with hasLocalFallback and switches to Remove anyway when waiting for merge", () => {
+  it("renders Remove local copy for a repo rule with hasLocalFallback and switches to Remove anyway when waiting for merge or diverged", () => {
     const root = installDom();
+    setScope({ repository: "repo-1", checkout: "/work/storefront" });
     data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront" };
     data.loaded = true;
     data.packs = [{ id: "worktree", name: "Custom rules", publisher: "worktree", category: "repository", rules: [] }];
@@ -436,12 +474,18 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     expect(root.findButtons("movetorepo")).toHaveLength(0);
     expect(root.findButtons("cleanlocal").map(b => b.textContent)).toEqual(["Remove local copy"]);
 
-    // Waiting for merge shows Cancel + Remove anyway.
-    sheetState.cleanWait = { ruleId: "local:with-fallback", defaultBranch: "refs/heads/main", reason: "Not on main" };
+    // Waiting for merge shows Cancel + Remove anyway with git fetch hint.
+    sheetState.cleanWait = { ruleId: "local:with-fallback", defaultBranch: "refs/remotes/origin/main", reason: "Not on origin/main" };
     renderPanel(root);
     expect(root.findButtons("cleanlocal")).toHaveLength(0);
     expect(root.findButtons("cleancancel").map(b => b.textContent)).toEqual(["Cancel"]);
     expect(root.findButtons("cleanlocalforce").map(b => b.textContent)).toEqual(["Remove anyway"]);
+    expect(root.textContent).toContain("Not on origin/main yet. Commit, merge, and run git fetch first, or remove your local copy now.");
+
+    // Diverged default-branch copy explains the difference.
+    sheetState.cleanWait = { ruleId: "local:with-fallback", defaultBranch: "refs/remotes/origin/main", reason: "Diverged", diverged: true };
+    renderPanel(root);
+    expect(root.textContent).toContain("The file on origin/main differs from your local copy. Review the difference, or remove your local copy anyway.");
 
     // Repo rule without fallback shows neither button.
     ui.panel = { kind: "rule", id: "local:clean-repo" };

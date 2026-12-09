@@ -28,6 +28,7 @@ import {
   defaultBranchRuleIds,
   findDefaultBranch,
   findMovableLibraryRules,
+  formatDefaultBranchName,
   migrateLibraryRulesToCheckout,
   ruleFilenameSlug,
 } from "../../../../src/engine/catalog/migration/rule-migration.js";
@@ -185,15 +186,15 @@ describe("findMovableLibraryRules", () => {
     const planA = plans.find(p => p.repositoryKey === ctxMain.repositoryKey)!;
     expect(planA.displayName).toBe("alpha");
     expect(planA.checkouts).toEqual([
-      { checkoutPath: physicalPath(repoA), main: true, branch: "main", lastSeenAt: 1000, accepted: true },
-      { checkoutPath: physicalPath(worktree2), main: false, branch: `detached at ${detachedShortSha}`, lastSeenAt: 3000, accepted: true },
-      { checkoutPath: physicalPath(worktree1), main: false, branch: "feat/one", lastSeenAt: 2000, accepted: true },
+      { checkoutPath: physicalPath(repoA), main: true, branch: "main", lastSeenAt: 1000, accepted: true, dirty: false, inProgressGitOp: null },
+      { checkoutPath: physicalPath(worktree2), main: false, branch: `detached at ${detachedShortSha}`, lastSeenAt: 3000, accepted: true, dirty: false, inProgressGitOp: null },
+      { checkoutPath: physicalPath(worktree1), main: false, branch: "feat/one", lastSeenAt: 2000, accepted: true, dirty: false, inProgressGitOp: null },
     ]);
     expect(planA.recommendedCheckout).toEqual(planA.checkouts[0]);
 
     const planPlain = plans.find(p => p.repositoryKey === ctxPlain.repositoryKey)!;
     expect(planPlain.checkouts).toEqual([
-      { checkoutPath: physicalPath(plainFolder), main: true, branch: null, lastSeenAt: 1500, accepted: true },
+      { checkoutPath: physicalPath(plainFolder), main: true, branch: null, lastSeenAt: 1500, accepted: true, dirty: false, inProgressGitOp: null },
     ]);
     expect(planPlain.movable[0]?.alreadyOnDefaultBranch).toBeUndefined();
 
@@ -203,14 +204,73 @@ describe("findMovableLibraryRules", () => {
     expect(filtered[0]!.repositoryKey).toBe(ctxMain.repositoryKey);
   });
 
-  it("classifies copied-from-rerail and quarantined rules in skipped, and computes effectiveMode, effectiveOn, and repo presence", async () => {
+  it("detects dirty working trees and in-progress merge, rebase, and cherry-pick operations on checkouts", async () => {
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+
+    const repoDir = await initGitRepo({ remoteUrl: "https://github.com/acme/git-state.git", branch: "main" });
+    await writeFile(join(repoDir, "shared.txt"), "base\n");
+    git(repoDir, "add", "shared.txt");
+    git(repoDir, "commit", "--quiet", "-m", "base file");
+
+    // Create a conflicting branch `side` modifying `shared.txt`.
+    git(repoDir, "checkout", "--quiet", "-b", "side");
+    await writeFile(join(repoDir, "shared.txt"), "from side\n");
+    git(repoDir, "commit", "--quiet", "-am", "side edit");
+    const sideSha = git(repoDir, "rev-parse", "HEAD");
+
+    // Diverge `main` on the same line.
+    git(repoDir, "checkout", "--quiet", "main");
+    await writeFile(join(repoDir, "shared.txt"), "from main\n");
+    git(repoDir, "commit", "--quiet", "-am", "main edit");
+
+    const wtParent = physicalPath(await temporaryDirectory());
+    const dirtyWt = join(wtParent, "wt-dirty");
+    const mergeWt = join(wtParent, "wt-merge");
+    const rebaseWt = join(wtParent, "wt-rebase");
+    const cherryWt = join(wtParent, "wt-cherry");
+    git(repoDir, "worktree", "add", "--quiet", "-b", "wt/dirty", dirtyWt, "main");
+    git(repoDir, "worktree", "add", "--quiet", "-b", "wt/merge", mergeWt, "main");
+    git(repoDir, "worktree", "add", "--quiet", "-b", "wt/rebase", rebaseWt, "side");
+    git(repoDir, "worktree", "add", "--quiet", "-b", "wt/cherry", cherryWt, "main");
+
+    // Make dirtyWt dirty (untracked file).
+    await writeFile(join(dirtyWt, "untracked.txt"), "draft\n");
+
+    // Start conflicted merge in mergeWt.
+    try { git(mergeWt, "merge", "side"); } catch { /* expected conflict */ }
+    // Start conflicted rebase in rebaseWt.
+    try { git(rebaseWt, "rebase", "main"); } catch { /* expected conflict */ }
+    // Start conflicted cherry-pick in cherryWt.
+    try { git(cherryWt, "cherry-pick", sideSha); } catch { /* expected conflict */ }
+
+    const ctx = recordCheckout(db, repoDir, "person", 1000);
+    recordCheckout(db, dirtyWt, "person", 2000);
+    recordCheckout(db, mergeWt, "person", 3000);
+    recordCheckout(db, rebaseWt, "person", 4000);
+    recordCheckout(db, cherryWt, "person", 5000);
+
+    upsertLibraryRule(db, installed, codeRule("local:state-rule", { mode: "steer" }), "code");
+    addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:state-rule" });
+
+    const [plan] = await findMovableLibraryRules(db, installed, { repositoryKey: ctx.repositoryKey });
+    const byPath = new Map(plan!.checkouts.map(c => [c.checkoutPath, c]));
+
+    expect(byPath.get(physicalPath(repoDir))).toMatchObject({ dirty: false, inProgressGitOp: null });
+    expect(byPath.get(physicalPath(dirtyWt))).toMatchObject({ dirty: true, inProgressGitOp: null });
+    expect(byPath.get(physicalPath(mergeWt))).toMatchObject({ dirty: true, inProgressGitOp: "merge" });
+    expect(byPath.get(physicalPath(rebaseWt))).toMatchObject({ dirty: true, inProgressGitOp: "rebase" });
+    expect(byPath.get(physicalPath(cherryWt))).toMatchObject({ dirty: true, inProgressGitOp: "cherry-pick" });
+  });
+
+  it("classifies copied-from-rerail, quarantined, and turned-off rules in skipped, and computes effectiveMode, effectiveOn, and repo presence", async () => {
     const db = await temporaryDatabase();
     const installed = testBundle();
     const repoDir = await initGitRepo({ remoteUrl: "https://github.com/acme/classified.git", branch: "main" });
     const ctx = recordCheckout(db, repoDir, "person");
     setUpRepository(db, ctx.repositoryKey, { packs: [{ packId: "lint", folder: "" }] });
 
-    // Movable JSON code rule with repository-level mode/on overrides.
+    // Movable JSON code rule with repository-level mode override (still turned on).
     upsertLibraryRule(db, installed, { ...codeRule("local:custom", { mode: "steer" }), title: "Custom Code" }, "code");
     addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "web", sourceKind: "library_rule", sourceId: "local:custom" });
     setRuleSetting(db, {
@@ -218,6 +278,18 @@ describe("findMovableLibraryRules", () => {
       folder: "web",
       targetKind: "rule",
       targetId: "local:custom",
+      on: true,
+      mode: "log",
+    });
+
+    // Turned-off JSON code rule -> must be skipped in discovery AND never written during migration.
+    upsertLibraryRule(db, installed, { ...codeRule("local:disabled", { mode: "steer" }), title: "Disabled Code" }, "code");
+    addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "web", sourceKind: "library_rule", sourceId: "local:disabled" });
+    setRuleSetting(db, {
+      owner: { kind: "repository", repositoryKey: ctx.repositoryKey },
+      folder: "web",
+      targetKind: "rule",
+      targetId: "local:disabled",
       on: false,
       mode: "log",
     });
@@ -246,7 +318,7 @@ describe("findMovableLibraryRules", () => {
         title: "Custom Code",
         folders: ["web"],
         effectiveMode: "log",
-        effectiveOn: false,
+        effectiveOn: true,
         alreadyInRecommendedCheckout: false,
         alreadyOnDefaultBranch: false,
       },
@@ -258,6 +330,11 @@ describe("findMovableLibraryRules", () => {
         detail: expect.any(String) as string,
       },
       {
+        ruleId: "local:disabled",
+        reason: "turned-off",
+        detail: expect.stringMatching(/turned off.*turn it on first/iu) as string,
+      },
+      {
         ruleId: "no-console-copy",
         reason: "copied-from-rerail",
         copiedFromRuleId: "no-console",
@@ -265,8 +342,17 @@ describe("findMovableLibraryRules", () => {
       },
     ]);
 
+    // Migrating writes `local:custom` and skips `local:disabled` without writing its file to `.rerail/rules/`.
+    const writeResult = await migrateLibraryRulesToCheckout(db, installed, { repositoryKey: ctx.repositoryKey, checkoutPath: repoDir });
+    expect(writeResult.written.map(w => w.ruleId)).toEqual(["local:custom"]);
+    expect(writeResult.skipped).toContainEqual({
+      ruleId: "local:disabled",
+      reason: "turned-off",
+      detail: expect.stringMatching(/turned off.*turn it on first/iu) as string,
+    });
+    expect(existsSync(join(repoDir, ".rerail", "rules", "disabled.json"))).toBe(false);
+
     // After writing into checkout (uncommitted), alreadyInRecommendedCheckout flips to true while alreadyOnDefaultBranch stays false.
-    await migrateLibraryRulesToCheckout(db, installed, { repositoryKey: ctx.repositoryKey, checkoutPath: repoDir });
     const [afterWrite] = await findMovableLibraryRules(db, installed, { repositoryKey: ctx.repositoryKey });
     expect(afterWrite!.movable[0]).toMatchObject({
       ruleId: "local:custom",
@@ -513,7 +599,7 @@ describe("migrateLibraryRulesToCheckout", () => {
     expect(existsSync(join(repoDir, ".rerail", "rules", "ignored-rule.json"))).toBe(false);
   });
 
-  it("rolls back written files when worktreeRuleCatalog refuses the written rule (e.g. shadows an installed pack rule)", async () => {
+  it("rolls back written files and newly created empty .rerail/rules/ and .rerail/ directories on load failure", async () => {
     const db = await temporaryDatabase();
     const installed = testBundle();
     const repoDir = await initGitRepo({ remoteUrl: "https://github.com/acme/shadow.git" });
@@ -532,8 +618,21 @@ describe("migrateLibraryRulesToCheckout", () => {
     expect(result.failed).toEqual([
       { ruleId: "no-console", reason: expect.stringMatching(/already in the installed pack/iu) as string },
     ]);
-    // Rolled back cleanly: file was removed.
+    // Rolled back cleanly: file AND newly created empty `.rerail/rules` and `.rerail` directories were removed.
     expect(existsSync(join(repoDir, ".rerail", "rules", "no-console.json"))).toBe(false);
+    expect(existsSync(join(repoDir, ".rerail", "rules"))).toBe(false);
+    expect(existsSync(join(repoDir, ".rerail"))).toBe(false);
+
+    // When `.rerail/` already exists (e.g. holding `packs.json`), rollback removes `.rerail/rules/` but keeps `.rerail/`.
+    mkdirSync(join(repoDir, ".rerail"), { recursive: true });
+    writeFileSync(join(repoDir, ".rerail", "packs.json"), "{}\n");
+    const withExistingDotRerail = await migrateLibraryRulesToCheckout(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    });
+    expect(withExistingDotRerail.failed).toHaveLength(1);
+    expect(existsSync(join(repoDir, ".rerail", "rules"))).toBe(false);
+    expect(existsSync(join(repoDir, ".rerail", "packs.json"))).toBe(true);
   });
 
   it("migrates .rerail rules with mode baking, subfolder .scope dirs / .scope report dirs, and helper files (reuse identical, refuse conflict)", { timeout: CHILD_TIMEOUT }, async () => {
@@ -665,7 +764,36 @@ describe("migrateLibraryRulesToCheckout", () => {
   });
 });
 
-describe("findDefaultBranch, defaultBranchRuleIds, and defaultBranchHasRuleIds", () => {
+describe("findDefaultBranch, formatDefaultBranchName, defaultBranchRuleIds, and defaultBranchHasRuleIds", () => {
+  it("formats full git refs into friendly branch labels", () => {
+    expect(formatDefaultBranchName("refs/remotes/origin/main")).toBe("origin/main");
+    expect(formatDefaultBranchName("refs/remotes/origin/develop")).toBe("origin/develop");
+    expect(formatDefaultBranchName("refs/heads/main")).toBe("main");
+    expect(formatDefaultBranchName("refs/heads/master")).toBe("master");
+    expect(formatDefaultBranchName("main")).toBe("main");
+  });
+
+  it("prefers refs/remotes/origin/main over local refs/heads/main even without origin/HEAD", async () => {
+    const { clone } = await initRepoWithOrigin("main");
+    // Delete origin/HEAD so fallback order between refs/remotes/origin/main and refs/heads/main is exercised.
+    git(clone, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+    expect(await findDefaultBranch(clone)).toBe("refs/remotes/origin/main");
+
+    // Commit a rule to local `main` without pushing to `origin`.
+    mkdirSync(join(clone, ".rerail", "rules"), { recursive: true });
+    writeFileSync(join(clone, ".rerail", "rules", "unpushed.json"), JSON.stringify(codeRule("local:unpushed", { mode: "steer" })));
+    git(clone, "add", ".rerail");
+    git(clone, "commit", "--quiet", "-m", "unpushed rule on local main");
+
+    // Must read origin/main (not unpushed local main).
+    const beforePush = await defaultBranchRuleIds(clone);
+    expect(beforePush?.branch).toBe("refs/remotes/origin/main");
+    expect([...beforePush!.ruleIds]).toEqual([]);
+
+    git(clone, "push", "--quiet", "origin", "main");
+    const afterPush = await defaultBranchRuleIds(clone);
+    expect([...afterPush!.ruleIds]).toEqual(["local:unpushed"]);
+  });
   it("resolves refs/remotes/origin/HEAD first, then falls back to main/master, and reads rule IDs purely from git", async () => {
     const { clone } = await initRepoWithOrigin("develop");
     expect(await findDefaultBranch(clone)).toBe("refs/remotes/origin/develop");
@@ -722,13 +850,14 @@ describe("cleanMigratedLibraryRules", () => {
     addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:migrated" });
     addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:not-written" });
 
-    // Repository-level setting for `local:migrated` that MUST be preserved after cleanup!
+    // Repository-level setting for `local:migrated` (turned on while migrating, then turned off after migration)
+    // that MUST be preserved after cleanup!
     setRuleSetting(db, {
       owner: { kind: "repository", repositoryKey: ctx.repositoryKey },
       folder: "",
       targetKind: "rule",
       targetId: "local:migrated",
-      on: false,
+      on: true,
       mode: "log",
     });
 
@@ -740,7 +869,17 @@ describe("cleanMigratedLibraryRules", () => {
       ruleIds: ["local:migrated"],
     });
 
-    // Without force: `local:migrated` waits for merge, `local:not-written` is notInRepo.
+    // Turn the rule off in settings after migrating to verify `on: false, mode: "log"` survives `--clean`.
+    setRuleSetting(db, {
+      owner: { kind: "repository", repositoryKey: ctx.repositoryKey },
+      folder: "",
+      targetKind: "rule",
+      targetId: "local:migrated",
+      on: false,
+      mode: "log",
+    });
+
+    // Without force: `local:migrated` waits for merge (with friendly branch name `main`), `local:not-written` is notInRepo.
     const waiting = await cleanMigratedLibraryRules(db, installed, {
       repositoryKey: ctx.repositoryKey,
       checkoutPath: repoDir,
@@ -751,7 +890,7 @@ describe("cleanMigratedLibraryRules", () => {
       {
         ruleId: "local:migrated",
         defaultBranch: "refs/heads/main",
-        detail: expect.stringMatching(/refs\/heads\/main.*--force/u) as string,
+        detail: expect.stringMatching(/not yet on main\..*--force/u) as string,
       },
     ]);
     expect(waiting.notInRepo).toEqual(["local:not-written"]);
@@ -840,5 +979,219 @@ describe("cleanMigratedLibraryRules", () => {
 
     // Ensure checkouts table wasn't touched.
     expect(db.select().from(checkouts).all()).toHaveLength(2);
+  });
+
+  it("uses friendly remote branch name and git fetch hint when unpushed on local main", async () => {
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+    const { clone } = await initRepoWithOrigin("main");
+    const ctx = recordCheckout(db, clone, "person");
+
+    upsertLibraryRule(db, installed, codeRule("local:remote-wait", { mode: "steer" }), "code");
+    addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:remote-wait" });
+
+    // Migrate and commit ONLY to local `main` (not pushed to `origin/main`).
+    await migrateLibraryRulesToCheckout(db, installed, { repositoryKey: ctx.repositoryKey, checkoutPath: clone });
+    git(clone, "add", ".rerail/rules");
+    git(clone, "commit", "--quiet", "-m", "local commit not pushed");
+
+    const beforePush = await cleanMigratedLibraryRules(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: clone,
+    });
+    expect(beforePush.defaultBranch).toBe("refs/remotes/origin/main");
+    expect(beforePush.cleaned).toEqual([]);
+    expect(beforePush.waitingForMerge).toEqual([
+      {
+        ruleId: "local:remote-wait",
+        defaultBranch: "refs/remotes/origin/main",
+        detail: expect.stringMatching(/not yet on origin\/main\..*`git fetch`.*--force/u) as string,
+      },
+    ]);
+    expect(getLibraryRule(db, "local:remote-wait")).toBeDefined();
+
+    // Once pushed to origin/main, cleanup succeeds.
+    git(clone, "push", "--quiet", "origin", "main");
+    const afterPush = await cleanMigratedLibraryRules(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: clone,
+    });
+    expect(afterPush.cleaned).toEqual([{ ruleId: "local:remote-wait", removedFromLibrary: true }]);
+    expect(getLibraryRule(db, "local:remote-wait")).toBeUndefined();
+  });
+
+  it("refuses cleanup with diverged: true when default branch rule content differs from local copy, unless force: true", async () => {
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+    const repoDir = await initGitRepo({ remoteUrl: "https://github.com/acme/diverged.git", branch: "main" });
+    const ctx = recordCheckout(db, repoDir, "person");
+
+    upsertLibraryRule(db, installed, { ...codeRule("local:edited", { mode: "steer" }), title: "Local Version" }, "code");
+    upsertLibraryRule(db, installed, { ...codeRule("local:unbaked", { mode: "steer" }), title: "Unbaked Manual Copy" }, "code");
+    addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:edited" });
+    addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:unbaked" });
+    setRuleSetting(db, {
+      owner: { kind: "repository", repositoryKey: ctx.repositoryKey },
+      folder: "",
+      targetKind: "rule",
+      targetId: "local:unbaked",
+      on: null,
+      mode: "log",
+    });
+
+    // Commit a DIFFERENT rule under the same ID `local:edited`, and an un-baked exact copy of `local:unbaked`.
+    mkdirSync(join(repoDir, ".rerail", "rules"), { recursive: true });
+    writeFileSync(
+      join(repoDir, ".rerail", "rules", "edited.json"),
+      JSON.stringify({ ...codeRule("local:edited", { mode: "steer" }), title: "Main Branch Different Version" }, null, 2),
+    );
+    writeFileSync(
+      join(repoDir, ".rerail", "rules", "unbaked.json"),
+      JSON.stringify({ ...codeRule("local:unbaked", { mode: "steer" }), title: "Unbaked Manual Copy" }, null, 2),
+    );
+    git(repoDir, "add", ".rerail/rules");
+    git(repoDir, "commit", "--quiet", "-m", "commit diverged and unbaked rules");
+
+    const result = await cleanMigratedLibraryRules(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    });
+    // `local:unbaked` matches the raw un-baked library rule and cleans up; `local:edited` is refused as diverged!
+    expect(result.cleaned).toEqual([{ ruleId: "local:unbaked", removedFromLibrary: true }]);
+    expect(result.waitingForMerge).toEqual([
+      {
+        ruleId: "local:edited",
+        defaultBranch: "refs/heads/main",
+        diverged: true,
+        detail: expect.stringMatching(/on main has different content.*--force/u) as string,
+      },
+    ]);
+    expect(getLibraryRule(db, "local:edited")).toBeDefined();
+
+    // `force: true` overrides divergence and cleans up `local:edited`.
+    const forced = await cleanMigratedLibraryRules(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+      force: true,
+    });
+    expect(forced.cleaned).toEqual([{ ruleId: "local:edited", removedFromLibrary: true }]);
+    expect(getLibraryRule(db, "local:edited")).toBeUndefined();
+  });
+
+  it("validates .rerail rules and helper files on default branch before cleaning up", { timeout: CHILD_TIMEOUT }, async () => {
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+    const repoDir = await initGitRepo({ remoteUrl: "https://github.com/acme/rr-clean.git", branch: "main" });
+    const ctx = recordCheckout(db, repoDir, "person");
+
+    storeRerailInLibrary(db, makeRerailRule({
+      id: "local:rr-with-helper",
+      mode: "steer",
+      includeHelper: { path: "lib/calls.rerail", text: HELPER_TEXT },
+    }));
+    addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:rr-with-helper" });
+
+    // Migrate into checkout (writes both `rr-with-helper.rerail` and `lib/calls.rerail`).
+    await migrateLibraryRulesToCheckout(db, installed, { repositoryKey: ctx.repositoryKey, checkoutPath: repoDir });
+
+    // Commit ONLY the `.rerail` file on `main` WITHOUT `lib/calls.rerail` -> fails `worktreeRuleCatalog` validation!
+    git(repoDir, "add", ".rerail/rules/rr-with-helper.rerail");
+    git(repoDir, "commit", "--quiet", "-m", "commit rule without helper");
+
+    const missingHelper = await cleanMigratedLibraryRules(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    });
+    expect(missingHelper.cleaned).toEqual([]);
+    expect(missingHelper.waitingForMerge).toEqual([
+      {
+        ruleId: "local:rr-with-helper",
+        defaultBranch: "refs/heads/main",
+        detail: expect.stringMatching(/exists on main but failed to load.*helper files/iu) as string,
+      },
+    ]);
+    expect(getLibraryRule(db, "local:rr-with-helper")).toBeDefined();
+
+    // Commit a MODIFIED helper file on `main` -> loads cleanly, but helper content diverges!
+    writeFileSync(join(repoDir, ".rerail", "rules", "lib", "calls.rerail"), `${HELPER_TEXT}// changed on main\n`);
+    git(repoDir, "add", ".rerail/rules/lib/calls.rerail");
+    git(repoDir, "commit", "--quiet", "-m", "commit modified helper");
+
+    const divergedHelper = await cleanMigratedLibraryRules(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    });
+    expect(divergedHelper.cleaned).toEqual([]);
+    expect(divergedHelper.waitingForMerge).toEqual([
+      {
+        ruleId: "local:rr-with-helper",
+        defaultBranch: "refs/heads/main",
+        diverged: true,
+        detail: expect.stringMatching(/on main has different content/u) as string,
+      },
+    ]);
+    expect(getLibraryRule(db, "local:rr-with-helper")).toBeDefined();
+
+    // Restore exact matching helper file on `main` -> cleanup succeeds!
+    writeFileSync(join(repoDir, ".rerail", "rules", "lib", "calls.rerail"), HELPER_TEXT);
+    git(repoDir, "add", ".rerail/rules/lib/calls.rerail");
+    git(repoDir, "commit", "--quiet", "-m", "commit matching helper");
+
+    const matching = await cleanMigratedLibraryRules(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    });
+    expect(matching.cleaned).toEqual([{ ruleId: "local:rr-with-helper", removedFromLibrary: true }]);
+    expect(matching.waitingForMerge).toEqual([]);
+    expect(getLibraryRule(db, "local:rr-with-helper")).toBeUndefined();
+  });
+
+  it("refuses deletion inside the transaction when library_rules.payloadHash changes concurrently", async () => {
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+    const repoDir = await initGitRepo({ remoteUrl: "https://github.com/acme/concurrent-clean.git", branch: "main" });
+    const ctx = recordCheckout(db, repoDir, "person");
+
+    upsertLibraryRule(db, installed, codeRule("local:raced", { mode: "steer" }), "code");
+    addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:raced" });
+
+    await migrateLibraryRulesToCheckout(db, installed, { repositoryKey: ctx.repositoryKey, checkoutPath: repoDir });
+    git(repoDir, "add", ".rerail/rules");
+    git(repoDir, "commit", "--quiet", "-m", "add rule");
+
+    // Simulate a concurrent edit updating `library_rules.payloadHash` right before the cleanup transaction begins.
+    const racingDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return (...args: Parameters<typeof target.transaction>) => {
+            target
+              .update(libraryRules)
+              .set({ payloadHash: "sha256:concurrently-edited" })
+              .where(eq(libraryRules.ruleId, "local:raced"))
+              .run();
+            return target.transaction(...args);
+          };
+        }
+        return Reflect.get(target, prop, receiver) as unknown;
+      },
+    });
+
+    const result = await cleanMigratedLibraryRules(racingDb, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    });
+
+    expect(result.cleaned).toEqual([]);
+    expect(result.waitingForMerge).toEqual([
+      {
+        ruleId: "local:raced",
+        defaultBranch: "refs/heads/main",
+        diverged: true,
+        detail: expect.stringMatching(/changed in your local library/iu) as string,
+      },
+    ]);
+    // Both the library rule and its attachment must remain untouched!
+    expect(getLibraryRule(db, "local:raced")).toBeDefined();
+    expect(db.select().from(ruleAttachments).where(eq(ruleAttachments.sourceId, "local:raced")).all()).toHaveLength(1);
   });
 });

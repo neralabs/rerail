@@ -214,8 +214,9 @@ declare module "*/ui/state.js" {
     /** Whether the daemon runs Merge Assist's experiment: `null` until a read answers, `false` after `404 experimental-off`. */
     mergeAssistExperiment: boolean | null;
   };
-  export function setScope(scope: { repository?: string; checkout?: string } | null): void;
+  export function setScope(scope: { repository?: string; checkout?: string | null } | null): void;
   export const ui: {
+    scope: { repository?: string; checkout?: string | null } | null;
     filter: string; query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string;
     selectedSession: string | null; panel: object | null;
   };
@@ -313,7 +314,7 @@ declare module "*/ui/render/rule-migrate.js" {
   export interface CleanLocalRuleResult {
     ruleId: string;
     cleaned: boolean;
-    waitingForMerge?: { defaultBranch: string | null; reason: string };
+    waitingForMerge?: { defaultBranch: string | null; reason: string; diverged?: boolean };
     detachedOnly?: boolean;
   }
   /** Write movable library rule `id` into `.rerail/rules/` for the scoped repository/checkout. */
@@ -458,12 +459,13 @@ declare module "*/ui/render/rule-sheet-model.js" {
   export interface LibraryAttachment { sourceKind: "library_rule"; sourceId: string; folder: string }
   export function libraryAttachments(stored: object): LibraryAttachment[];
   export function canDelete(stored: object): boolean;
-  export function canMoveToRepo(stored: object): boolean;
-  export function canRemoveLocalCopy(stored: object): boolean;
-  export function moveToRepoText(result: { relativePath?: string; alreadyInRepo?: boolean; warnings?: readonly string[] }): string;
+  export function canMoveToRepo(stored: object, hasCheckout?: boolean): boolean;
+  export function canRemoveLocalCopy(stored: object, hasCheckout?: boolean): boolean;
+  export function editedCopyNote(copiedFromRuleId: string): string;
+  export function moveToRepoText(result: { relativePath?: string; checkoutPath?: string | null; alreadyInRepo?: boolean; warnings?: readonly string[] }): string;
   export function moveToRepoFailedText(error: unknown): string;
-  export function cleanLocalCopyText(result: { cleaned?: boolean; detachedOnly?: boolean; waitingForMerge?: { defaultBranch: string | null; reason: string } }): string;
-  export function cleanWaitNote(wait: { defaultBranch?: string | null; reason?: string } | null | undefined): string;
+  export function cleanLocalCopyText(result: { cleaned?: boolean; detachedOnly?: boolean; waitingForMerge?: { defaultBranch: string | null; reason: string; diverged?: boolean } }): string;
+  export function cleanWaitNote(wait: { defaultBranch?: string | null; reason?: string; diverged?: boolean } | null | undefined): string;
   export function cleanLocalCopyFailedText(error: unknown): string;
   export function deleteConsequences(input: { repo: string; pastViolations: number; on: boolean }): string[];
   export function splitPath(path: string | null | undefined): { file: string; dir: string };
@@ -481,7 +483,7 @@ declare module "*/ui/render/rule-sheet-actions.js" {
     delConfirm: boolean;
     movingId: string | null;
     cleaningId: string | null;
-    cleanWait: { ruleId: string; defaultBranch: string | null; reason: string } | null;
+    cleanWait: { ruleId: string; defaultBranch: string | null; reason: string; diverged?: boolean } | null;
   };
   export function syncSheetState(id: string): void;
   export const ruleSheetActions: Record<string, (id?: string, button?: unknown) => unknown>;

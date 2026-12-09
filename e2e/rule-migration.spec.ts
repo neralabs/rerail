@@ -332,7 +332,8 @@ test("built CLI status, rules migrate, and --clean work end-to-end across main c
     expect(cleanBeforeCommit.status).toBe(1);
     expect(cleanBeforeCommit.stdout).toContain("Waiting for merge");
     expect(cleanBeforeCommit.stdout).toContain(ruleId);
-    expect(cleanBeforeCommit.stdout).toContain("refs/heads/main");
+    expect(cleanBeforeCommit.stdout).toContain("not yet on main");
+    expect(cleanBeforeCommit.stdout).not.toContain("refs/heads/main");
 
     const dbBeforeCommit = readRuleDbState(databasePath, ruleId);
     expect(dbBeforeCommit.libraryRows).toBe(1);

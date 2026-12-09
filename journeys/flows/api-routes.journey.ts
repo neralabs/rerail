@@ -15,9 +15,9 @@
  * Each call's answer is asserted, and its effect is read back by a second route or the same one. The published packs
  * Add rule packs lists are read on a candidate that has the route.
  */
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync, rmSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { FIRST_CORE_WITH_PUBLISHED_PACKS, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_WITH_PUBLISHED_PACKS, FIRST_CORE_WITH_RULE_MIGRATION, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { draftOf, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -33,6 +33,8 @@ const STEP_TIMEOUT_MS = 300_000;
 const SESSION_ID = "api-routes-session";
 /** A rule a person writes in the library, never added to a repository, and on Log. */
 const LIBRARY_RULE: CreatedRule = { id: "local:journey-api-library", marker: "apiLibraryCall", mode: "log" };
+/** A rule a person writes in the library and attaches to the repository, then moves into `.rerail/rules/` and cleans. */
+const MIGRATABLE_RULE: CreatedRule = { id: "local:journey-api-migrate", marker: "apiMigrateCall", mode: "log" };
 
 interface Repository {
   repositoryKey: string;
@@ -235,6 +237,29 @@ describe("The daemon's routes, called as the dashboard and the CLI call them", (
     expect(await api().request("GET", path), "the rule after its deletion").toMatchObject({ status: 404, body: { error: "rule-not-found" } });
     expect(await api().request("DELETE", path), "a second deletion").toMatchObject({ status: 404, body: { error: "rule-not-found" } });
     expect((await api().get<{ rules: Array<{ rule: { id: string } }> }>("/api/library-rules")).rules.map((each) => each.rule.id)).not.toContain(LIBRARY_RULE.id);
+  });
+
+  it("moves a library rule into .rerail/rules/ and cleans its local fallback copy, on a candidate that has the routes", async (context) => {
+    if (predatesRelease(candidate.core, FIRST_CORE_WITH_RULE_MIGRATION)) context.skip(`the candidate (${candidate.core}) predates POST /api/library-rules/{id}/migrate and /clean (first in ${FIRST_CORE_WITH_RULE_MIGRATION})`);
+    const { repositoryKey } = await repository();
+    const basePath = `/api/library-rules/${encodeURIComponent(MIGRATABLE_RULE.id)}`;
+    const { rule } = draftOf(MIGRATABLE_RULE) as { rule: { id: string; title: string } };
+    const created = await api().put<{ rule: { rule: { id: string } }; attached: unknown }>(basePath, { kind: "code", rule, repository: repositoryKey, attach: true });
+    expect(created.rule.rule.id).toBe(MIGRATABLE_RULE.id);
+    expect(created.attached, "attached to the repository").not.toBeNull();
+
+    const migrated = await api().post<{ ruleId: string; filePath: string; relativePath: string; alreadyInRepo: boolean }>(`${basePath}/migrate`, { repository: repositoryKey, checkout: checkout() });
+    expect(migrated).toMatchObject({ ruleId: MIGRATABLE_RULE.id, alreadyInRepo: false });
+    expect(migrated.relativePath).toMatch(/^\.rerail\/rules\/.*\.json$/u);
+    expect(JSON.parse(readFileSync(migrated.filePath, "utf8"))).toMatchObject({ id: MIGRATABLE_RULE.id });
+    expect(await api().post<{ alreadyInRepo: boolean }>(`${basePath}/migrate`, { repository: repositoryKey, checkout: checkout() })).toMatchObject({ alreadyInRepo: true });
+
+    const waiting = await api().post<{ ruleId: string; cleaned: boolean; waitingForMerge?: { reason: string } }>(`${basePath}/clean`, { repository: repositoryKey, checkout: checkout() });
+    expect(waiting).toMatchObject({ ruleId: MIGRATABLE_RULE.id, cleaned: false, waitingForMerge: expect.objectContaining({ reason: expect.any(String) }) });
+    const cleaned = await api().post<{ ruleId: string; cleaned: boolean }>(`${basePath}/clean`, { repository: repositoryKey, checkout: checkout(), force: true });
+    expect(cleaned).toMatchObject({ ruleId: MIGRATABLE_RULE.id, cleaned: true });
+    expect(await api().request("GET", basePath), "the local copy after clean").toMatchObject({ status: 404, body: { error: "rule-not-found" } });
+    rmSync(migrated.filePath, { force: true });
   });
 
   it("links another address to the repository, and lists it among the repository's aliases", async () => {

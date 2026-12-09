@@ -13,7 +13,7 @@ import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
 import { enforcementTag, modeChoice, updateEnforcementTag, updateModeChoice } from "./enforcement.js";
 import { outcomesOf } from "../history-model.js";
-import { ASK, ASK_OPEN, LOG_NOTE, askPrompt, agentSeesHint, askHint, fmtDay, canDelete, canMoveToRepo, canRemoveLocalCopy, cleanWaitNote, deleteConsequences, splitPath } from "./rule-sheet-model.js";
+import { ASK, ASK_OPEN, LOG_NOTE, askPrompt, agentSeesHint, askHint, fmtDay, canDelete, canMoveToRepo, canRemoveLocalCopy, cleanWaitNote, deleteConsequences, editedCopyNote, splitPath } from "./rule-sheet-model.js";
 import { sheetState, syncSheetState, askRule } from "./rule-sheet-actions.js";
 
 const kv = rows => rows.flatMap(([k, v, cls]) => [h("dt", null, k), h("dd", { class: cls }, v)]);
@@ -163,19 +163,37 @@ function renderSource(stored, id) {
 }
 
 /**
- * Migration actions inside Source: "Move to repo" for a movable rule kept on this computer, or "Remove local copy"
- * (with a merge-check confirmation when unmerged) for a repo rule that still has a local fallback copy.
+ * Migration actions inside Source: "Move to repo" for a movable rule kept on this computer (when scoped to a
+ * checkout and turned on), quiet muted notes explaining why a local rule cannot move yet (edited copy, turned off, or
+ * repository-only view), or "Remove local copy" (with a merge-check confirmation when unmerged or diverged) for a
+ * repo rule that still has a local fallback copy.
  */
 function renderSourceAction(stored, id) {
-  const movable = isCustomRule(stored) && !isRepoRule(stored) && canMoveToRepo(stored);
-  const hasFallback = isRepoRule(stored) && canRemoveLocalCopy(stored);
-  const show = movable || hasFallback;
+  const hasCheckout = Boolean(ui.scope?.checkout);
+  const localCustom = isCustomRule(stored) && !isRepoRule(stored);
+  const copiedFrom = localCustom && stored.copiedFromRuleId ? stored.copiedFromRuleId : null;
+  const turnedOff = localCustom && !copiedFrom && canDelete(stored) && !stored.enabled;
+  const needsCheckout = localCustom && !copiedFrom && canDelete(stored) && Boolean(stored.enabled) && !hasCheckout;
+  const movable = localCustom && canMoveToRepo(stored, hasCheckout);
+  const hasFallback = isRepoRule(stored) && canRemoveLocalCopy(stored, hasCheckout);
+  const show = movable || hasFallback || copiedFrom !== null || turnedOff || needsCheckout;
   setAttr(p.sourceAction, "hidden", !show);
   if (!show) { setContent(p.sourceAction, "none", () => null); return; }
   const moving = sheetState.movingId === id;
   const cleaning = sheetState.cleaningId === id;
   const wait = hasFallback && sheetState.cleanWait?.ruleId === id ? sheetState.cleanWait : null;
-  setContent(p.sourceAction, JSON.stringify([id, movable, hasFallback, moving, cleaning, wait?.defaultBranch ?? null, wait !== null]), () => {
+  setContent(p.sourceAction, JSON.stringify([id, movable, hasFallback, copiedFrom, turnedOff, needsCheckout, moving, cleaning, wait?.defaultBranch ?? null, wait?.diverged === true, wait !== null]), () => {
+    if (copiedFrom !== null) {
+      return h("div.psrc-act", null, h("p.muted", null, editedCopyNote(copiedFrom)));
+    }
+    if (turnedOff) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, "Turn this rule on before moving it to ", h("span.mono", null, ".rerail/rules"), " — repo files run for everyone."));
+    }
+    if (needsCheckout) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, "Open a checkout of this repo to move this rule into ", h("span.mono", null, ".rerail/rules"), "."));
+    }
     if (movable) {
       return h("div.psrc-act", null,
         h("p.muted", null, "Move this rule into ", h("span.mono", null, ".rerail/rules"), " to share it with your team through Git."),

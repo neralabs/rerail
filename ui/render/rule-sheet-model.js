@@ -56,13 +56,20 @@ export const libraryAttachments = stored => stored.folderStates
 export const canDelete = stored => stored.origin === "user" && libraryAttachments(stored).length > 0;
 
 /**
- * Only a rule kept on this computer that is not an edited copy of a By Rerail rule can be moved into `.rerail/rules/`.
+ * Only an enabled rule kept on this computer that is not an edited copy of a By Rerail rule can be moved into
+ * `.rerail/rules/`, and only when the dashboard is scoped to a checkout so the sheet reads `.rerail/rules/`.
  * Edited copies stay on this computer until `.rerail` holds rule settings.
  */
-export const canMoveToRepo = stored => canDelete(stored) && !stored.copiedFromRuleId;
+export const canMoveToRepo = (stored, hasCheckout = true) =>
+  Boolean(hasCheckout) && canDelete(stored) && !stored.copiedFromRuleId && Boolean(stored.enabled);
 
-/** A repo rule in `.rerail/rules/` that still has a local fallback copy on this computer can have that local copy removed. */
-export const canRemoveLocalCopy = stored => stored.origin === "pack" && stored.hasLocalFallback === true;
+/** A repo rule in `.rerail/rules/` that still has a local fallback copy on this computer can have that local copy removed when scoped to a checkout. */
+export const canRemoveLocalCopy = (stored, hasCheckout = true) =>
+  Boolean(hasCheckout) && stored.origin === "pack" && stored.hasLocalFallback === true;
+
+/** Quiet explanation shown in Source for an edited copy of a By Rerail rule, which stays on this computer. */
+export const editedCopyNote = copiedFromRuleId =>
+  `Edited copy of ${copiedFromRuleId}. Stays on this computer until .rerail holds rule settings.`;
 
 /** Strip `refs/heads/` or `refs/remotes/` from a Git ref name for plain display. */
 function shortBranchRef(ref) {
@@ -70,11 +77,23 @@ function shortBranchRef(ref) {
   return ref.replace(/^refs\/(?:heads|remotes)\//u, "");
 }
 
+/** The last folder segment of a checkout path, handling POSIX and Windows separators; null when absent or root-only. */
+function checkoutFolderName(checkoutPath) {
+  if (typeof checkoutPath !== "string") return null;
+  const trimmed = checkoutPath.replace(/[\\/]+$/u, "");
+  if (trimmed === "") return null;
+  const name = trimmed.split(/[\\/]/u).pop();
+  if (!name || /^[a-z]:$/iu.test(name)) return null;
+  return name;
+}
+
 /** The toast once a library rule is written into `.rerail/rules/` (or confirmed already there). */
 export function moveToRepoText(result) {
   const path = result?.relativePath || ".rerail/rules/";
-  if (result?.alreadyInRepo) return `Already in ${path}.`;
-  const base = `Moved to ${path} — commit it to share with your team.`;
+  const checkoutName = checkoutFolderName(result?.checkoutPath);
+  const where = checkoutName !== null ? `${path} in ${checkoutName}` : path;
+  if (result?.alreadyInRepo) return `Already in ${where}.`;
+  const base = `Moved to ${where} — commit it to share with your team.`;
   const warning = Array.isArray(result?.warnings) && result.warnings.length > 0 ? result.warnings[0] : null;
   return warning ? `${base} ${warning}` : base;
 }
@@ -105,6 +124,10 @@ export function cleanLocalCopyText(result) {
   }
   if (result?.waitingForMerge) {
     const branch = shortBranchRef(result.waitingForMerge.defaultBranch);
+    if (result.waitingForMerge.diverged) {
+      const target = branch ?? "the default branch";
+      return `The file on ${target} differs from your local copy. Review the difference, or choose Remove anyway.`;
+    }
     return branch !== null
       ? `Not on ${branch} yet. Merge .rerail/rules/ first, or choose Remove anyway.`
       : "No default branch found to confirm merge. Commit .rerail/rules/ first, or choose Remove anyway.";
@@ -112,11 +135,15 @@ export function cleanLocalCopyText(result) {
   return "No local copy to remove.";
 }
 
-/** The note in the Source section while waiting for confirmation to force-remove an unmerged local copy. */
+/** The note in the Source section while waiting for confirmation to force-remove an unmerged or diverged local copy. */
 export function cleanWaitNote(wait) {
   const branch = shortBranchRef(wait?.defaultBranch);
+  if (wait?.diverged) {
+    const target = branch ?? "the default branch";
+    return `The file on ${target} differs from your local copy. Review the difference, or remove your local copy anyway.`;
+  }
   return branch !== null
-    ? `Not on ${branch} yet. Keep the local copy until your .rerail/rules/ commit merges, or remove it now.`
+    ? `Not on ${branch} yet. Commit, merge, and run git fetch first, or remove your local copy now.`
     : "No default branch found to confirm merge. Keep the local copy until teammates have .rerail/rules/, or remove it now.";
 }
 

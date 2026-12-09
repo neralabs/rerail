@@ -7,11 +7,11 @@ Start with `/rerail-create` in your coding agent (`$rerail-create` in Codex):
 
 | You type | What happens |
 |---|---|
-| `/rerail-create` | The agent suggests rules from this repo's sessions and written standards, tests them, and adds the ones that pass, each in the mode its draft sets |
+| `/rerail-create` | The agent suggests rules from this repo's sessions and written standards, tests them, and asks before adding the ones that pass, each in the mode its draft sets |
 | `/rerail-create use our logger, not console.log` | The agent writes that rule |
 | `/rerail-create the no-sync rule keeps telling you to use fs/promises in our CLI` | The agent tunes that rule, or offers to switch it to Log |
 
-The agent tests each draft. A rule you asked for is read back and written to the repo's `.rerail/rules/` folder only after you say yes. Rules it suggests are written to `.rerail/rules/` once they pass, and listed for you with what each one tells the agent. Every rule runs as it is set at once. The dashboard lists them in Custom rules, where a rule's page sets it to Log or turns it off, and removes any existing rule kept on this computer; a rule in the repo is removed by deleting its file. A coding agent adds and changes rules as you do ([coding agents](rule-scoping.md#coding-agents)): a rule file it writes in `.rerail/rules/` shows in the pull request like any other change, and existing rules kept on this computer can be moved into `.rerail/rules/` with `rerail rules migrate`.
+The agent tests each draft. A rule you asked for is read back and written to the repo's `.rerail/rules/` folder only after you say yes. Rules it suggests are listed once they pass and written to `.rerail/rules/` after you say yes, with what each one tells the agent. Every rule runs as it is set at once. The dashboard lists them in Custom rules, where a rule's page sets it to Log or turns it off, and removes any existing rule kept on this computer; a rule in the repo is removed by deleting its file. A coding agent adds and changes rules as you do ([coding agents](rule-scoping.md#coding-agents)): a rule file it writes in `.rerail/rules/` shows in the pull request like any other change. To move existing rules kept on this computer into `.rerail/rules/`, run `rerail rules migrate` in a terminal of your own.
 
 <details>
 <summary>Where the agent's method comes from</summary>

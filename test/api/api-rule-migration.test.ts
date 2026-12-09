@@ -8,6 +8,7 @@ import type { OpenAPIHono } from "@hono/zod-openapi";
 import { createRerailApi } from "../../src/api/http.js";
 import { createRerailMcpHandler } from "../../src/api/mcp.js";
 import { operations } from "../../src/api/operations.js";
+import { libraryRuleCleanResultSchema } from "../../src/api/repository-contracts.js";
 import { DatabaseApiStores } from "../../src/api/stores.js";
 import {
   addAttachment,
@@ -146,7 +147,7 @@ describe("migrating and cleaning library rules through the API", () => {
     expect(waiting.body).toMatchObject({
       ruleId: RULE_ID,
       cleaned: false,
-      waitingForMerge: { defaultBranch: "refs/heads/main", reason: expect.stringContaining("refs/heads/main") },
+      waitingForMerge: { defaultBranch: "refs/heads/main", reason: expect.stringContaining("not yet on main") },
     });
     expect(getLibraryRule(stores.database(), RULE_ID)).toBeDefined();
 
@@ -203,6 +204,30 @@ describe("migrating and cleaning library rules through the API", () => {
       message: expect.stringContaining("typescript:no-any"),
     });
 
+    // Turned-off library rule (`on: false` in rule_settings) is refused with 409 rule-turned-off.
+    const turnedOffId = "local:turned-off-rule";
+    writeLibraryRule(stores.database(), loadRuleCatalog(), {
+      kind: "code",
+      rule: { ...MOCK_CODE_RULES[0]!, id: turnedOffId, title: "Turned off rule" },
+    });
+    addAttachment(stores.database(), { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: turnedOffId });
+    setRuleSetting(stores.database(), {
+      owner: { kind: "repository", repositoryKey },
+      folder: "",
+      targetKind: "rule",
+      targetId: turnedOffId,
+      on: false,
+      mode: null,
+      suppressions: null,
+      config: null,
+    });
+    const refusedTurnedOff = await post(`/api/library-rules/${encodeURIComponent(turnedOffId)}/migrate`, { checkout });
+    expect(refusedTurnedOff.status).toBe(409);
+    expect(refusedTurnedOff.body).toMatchObject({
+      error: "rule-turned-off",
+      message: expect.stringContaining("turned off"),
+    });
+
     // Git-ignored `.rerail/rules/` refuses with 409 migration-failed and plain-English reason.
     writeFileSync(join(checkout, ".gitignore"), ".rerail/\n");
     const ignored = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/migrate`, { checkout });
@@ -230,5 +255,17 @@ describe("migrating and cleaning library rules through the API", () => {
       expect(body.result.isError).toBe(true);
       expect(body.result.content[0]!.text).toMatch(/^agent-not-permitted:/u);
     }
+  });
+
+  it("allows waitingForMerge.diverged on libraryRuleCleanResultSchema", () => {
+    expect(libraryRuleCleanResultSchema.parse({
+      ruleId: RULE_ID,
+      cleaned: false,
+      waitingForMerge: { defaultBranch: "refs/remotes/origin/main", reason: "Differs from local copy.", diverged: true },
+    })).toEqual({
+      ruleId: RULE_ID,
+      cleaned: false,
+      waitingForMerge: { defaultBranch: "refs/remotes/origin/main", reason: "Differs from local copy.", diverged: true },
+    });
   });
 });

@@ -3,13 +3,13 @@
  * files: `rerail rules migrate`, the upgrade-time refresh prompt (`migrateLibraryRulesOnRefresh`), and the concise
  * `rerail status` summary (`libraryRuleMigrationStatusLines`).
  */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { and, eq, inArray } from "drizzle-orm";
-import { agentSession } from "../../engine/agent-session.js";
+import { agentRunsText, agentSession } from "../../engine/agent-session.js";
 import {
   cleanMigratedLibraryRules,
   findMovableLibraryRules,
@@ -21,12 +21,15 @@ import {
   type SkippedMigrationRule,
 } from "../../engine/catalog/migration/rule-migration.js";
 import { repositoryIdentityLocationAsync } from "../../engine/catalog/repository-identity.js";
-import type { RepositoryKey, RuleCatalog } from "../../engine/catalog/repository-model.js";
+import { folderContains, type RepositoryKey, type RuleCatalog } from "../../engine/catalog/repository-model.js";
 import { lookupCheckoutAt } from "../../engine/catalog/repository-registry.js";
 import { loadRuleCatalog } from "../../engine/catalog/rule-catalog.js";
+import { readSettings, type ReadSetting } from "../../engine/catalog/rule-configuration.js";
 import { readLibraryRow, storedLibraryRows } from "../../engine/catalog/rule-library.js";
 import { stderrRowLog } from "../../engine/catalog/rule-quarantine.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../../engine/catalog/worktree-pack.js";
+import { replaceFileSync } from "../../engine/file-replace.js";
+import { compareDeterministicStrings } from "../../engine/stable-json.js";
 import {
   defaultRerailDatabasePath,
   openRerailDatabase,
@@ -34,10 +37,16 @@ import {
   type RerailDatabase,
 } from "../../engine/storage/database.js";
 import { defaultRerailHome } from "../../engine/storage/rerail-home.js";
-import { libraryRules, repositories, ruleAttachments } from "../../engine/storage/schema.js";
+import { libraryRules, repositories, ruleAttachments, ruleSettings } from "../../engine/storage/schema.js";
 
 /** Environment variable that suppresses the interactive migration prompt during `rerail update` / `install --refresh`. */
 export const NO_MIGRATE_PROMPT_ENV = "RERAIL_NO_MIGRATE_PROMPT";
+
+/**
+ * Marker file in the Rerail home recording repositories the user explicitly skipped during `rerail update` /
+ * `install --refresh` so subsequent updates do not re-prompt for rules they chose to keep local.
+ */
+export const RULE_MIGRATION_PROMPTED_FILE = "rule-migration-prompted.json";
 
 /** Maximum number of rule IDs printed inline before truncating with `(+N more)`. */
 const MAX_INLINE_RULES = 5;
@@ -78,11 +87,50 @@ function formatRuleList(ruleIds: readonly string[], limit = MAX_INLINE_RULES): s
   return `${ruleIds.slice(0, limit).join(", ")} (+${ruleIds.length - limit} more)`;
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function formatCheckoutMeta(checkout: MigrationCheckout): string {
   const parts: string[] = [];
   if (checkout.main) parts.push("main checkout");
   if (checkout.branch !== null) parts.push(`branch ${checkout.branch}`);
+  if (checkout.inProgressGitOp !== null) parts.push(`${checkout.inProgressGitOp} in progress`);
+  if (checkout.dirty) parts.push("uncommitted changes");
   return parts.length === 0 ? "checkout" : parts.join(", ");
+}
+
+function isRecommendedCheckoutSafe(checkout: MigrationCheckout | undefined): checkout is MigrationCheckout {
+  return checkout !== undefined && !checkout.dirty && checkout.inProgressGitOp === null;
+}
+
+function readSkippedRefreshRepositories(home: string): Set<string> {
+  const path = join(home, RULE_MIGRATION_PROMPTED_FILE);
+  try {
+    const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof raw !== "object" || raw === null || !("skippedRepositories" in raw)) return new Set();
+    const list = (raw as { skippedRepositories?: unknown }).skippedRepositories;
+    if (!Array.isArray(list)) return new Set();
+    return new Set(list.filter((item): item is string => typeof item === "string"));
+  } catch {
+    return new Set();
+  }
+}
+
+function recordSkippedRefreshRepositories(home: string, newlySkipped: readonly string[]): void {
+  if (newlySkipped.length === 0) return;
+  const merged = readSkippedRefreshRepositories(home);
+  for (const key of newlySkipped) merged.add(key);
+  const path = join(home, RULE_MIGRATION_PROMPTED_FILE);
+  try {
+    replaceFileSync(
+      path,
+      `${JSON.stringify({ skippedRepositories: [...merged].sort(compareDeterministicStrings), updatedAt: Date.now() }, null, 2)}\n`,
+      { mode: 0o600 },
+    );
+  } catch {
+    // Home is not writable: the prompt may appear again on a future update, which is harmless.
+  }
 }
 
 function formatPathArg(path: string): string {
@@ -354,8 +402,10 @@ async function promptPlanChoice(
   io.say(`  Rules: ${formatRuleList(pendingRuleIds)}`);
 
   const recommended = plan.recommendedCheckout;
+  const recommendedSafe = isRecommendedCheckoutSafe(recommended);
   if (recommended !== undefined) {
-    io.say(`  1. Write to ${recommended.checkoutPath} (${formatCheckoutMeta(recommended)}) [default]`);
+    const defaultTag = recommendedSafe ? " [default]" : "";
+    io.say(`  1. Write to ${recommended.checkoutPath} (${formatCheckoutMeta(recommended)})${defaultTag}`);
     io.say("  2. Enter another checkout path");
     io.say("  3. Skip for now");
   } else {
@@ -364,15 +414,23 @@ async function promptPlanChoice(
   }
 
   for (let attempt = 0; attempt < MAX_PROMPT_ATTEMPTS; attempt += 1) {
-    const prompt = recommended !== undefined ? "Choose [1/2/3] (Enter for 1): " : "Choose [1/2] (Enter to skip): ";
+    const prompt = recommended === undefined
+      ? "Choose [1/2] (Enter to skip): "
+      : recommendedSafe
+        ? "Choose [1/2/3] (Enter for 1): "
+        : "Choose [1/2/3] (Enter to skip): ";
     const raw = await io.ask!(prompt);
     if (raw === undefined) return { action: "eof" };
     const choice = raw.trim().toLowerCase();
 
     if (recommended !== undefined) {
-      if (choice === "" || choice === "1") return { action: "migrate", checkoutPath: recommended.checkoutPath };
+      if (choice === "1" || (choice === "" && recommendedSafe)) {
+        return { action: "migrate", checkoutPath: recommended.checkoutPath };
+      }
       if (choice === "2") return await promptForCustomCheckoutPath(db, plan, io);
-      if (choice === "3" || choice === "s" || choice === "skip") return { action: "skip" };
+      if ((choice === "" && !recommendedSafe) || choice === "3" || choice === "s" || choice === "skip") {
+        return { action: "skip" };
+      }
       io.say("Please enter 1, 2, or 3.");
     } else {
       if (choice === "1") return await promptForCustomCheckoutPath(db, plan, io);
@@ -397,8 +455,9 @@ async function promptMigratePlans(
   plans: readonly RepositoryMigrationPlan[],
   io: RuleMigrationIo,
   ruleIds: readonly string[],
-): Promise<{ readonly failedCount: number }> {
+): Promise<{ readonly failedCount: number; readonly skippedRepositories: readonly RepositoryKey[] }> {
   let failedCount = 0;
+  const skippedRepositories: RepositoryKey[] = [];
   for (const plan of plans) {
     const pendingRuleIds = pendingRulesOf(plan, ruleIds);
     if (pendingRuleIds.length === 0) continue;
@@ -410,18 +469,24 @@ async function promptMigratePlans(
     }
     if (decision.action === "skip") {
       io.say(`Skipped ${plan.displayName}.`);
+      skippedRepositories.push(plan.repositoryKey);
       continue;
     }
 
-    const result = await migrateLibraryRulesToCheckout(db, installedCatalog, {
-      repositoryKey: plan.repositoryKey,
-      checkoutPath: decision.checkoutPath,
-      ...(ruleIds.length > 0 ? { ruleIds } : {}),
-    });
-    printWriteResult(result, plan.displayName, io);
-    failedCount += result.failed.length;
+    try {
+      const result = await migrateLibraryRulesToCheckout(db, installedCatalog, {
+        repositoryKey: plan.repositoryKey,
+        checkoutPath: decision.checkoutPath,
+        ...(ruleIds.length > 0 ? { ruleIds } : {}),
+      });
+      printWriteResult(result, plan.displayName, io);
+      failedCount += result.failed.length;
+    } catch (error) {
+      (io.warn ?? io.say)(`Could not migrate ${plan.displayName}: ${errorMessage(error)}`);
+      failedCount += 1;
+    }
   }
-  return { failedCount };
+  return { failedCount, skippedRepositories };
 }
 
 function printNonInteractiveSummary(
@@ -578,7 +643,11 @@ export async function runRuleMigrationCommand(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {
   const parsed = parseMigrateArguments(args, usage);
-  const defaultInteractive = !parsed.noPrompt && Boolean(process.stdin.isTTY && process.stdout.isTTY) && agentSession(env) === undefined;
+  const session = agentSession(env);
+  if (parsed.clean && session !== undefined) {
+    throw new Error(`${agentRunsText("rules migrate --clean", session)}: only a person removes a migrated rule's local copy. Run it in a terminal of your own.`);
+  }
+  const defaultInteractive = !parsed.noPrompt && Boolean(process.stdin.isTTY && process.stdout.isTTY) && session === undefined;
   const activeIo = io ?? createDefaultIo(defaultInteractive);
   const ownsIo = io === undefined;
 
@@ -654,12 +723,16 @@ export async function migrateLibraryRulesOnRefresh(
     db = openRerailDatabase(databasePath, { readonly: true });
     const installedCatalog = loadRuleCatalog(home);
     const plans = await findMovableLibraryRules(db, installedCatalog);
-    const pendingPlans = plans.filter(plan => plan.movable.some(rule => !rule.alreadyInRecommendedCheckout));
+    const skippedEarlier = readSkippedRefreshRepositories(home);
+    const pendingPlans = plans.filter(
+      plan => !skippedEarlier.has(plan.repositoryKey) && plan.movable.some(rule => !rule.alreadyInRecommendedCheckout),
+    );
     if (pendingPlans.length === 0) return;
 
     if (isEffectiveInteractive(activeIo, env, false, true)) {
       activeIo.say(`Custom rules now live in ${WORKTREE_RULES_FOLDER}/ inside each repository so teammates and every checkout share them.`);
-      await promptMigratePlans(db, installedCatalog, pendingPlans, activeIo, []);
+      const { skippedRepositories } = await promptMigratePlans(db, installedCatalog, pendingPlans, activeIo, []);
+      recordSkippedRefreshRepositories(home, skippedRepositories);
       return;
     }
 
@@ -675,10 +748,27 @@ export async function migrateLibraryRulesOnRefresh(
     );
   } catch {
     // Refresh must never fail because the database is busy, unreadable, or migration could not run.
+    (activeIo.warn ?? activeIo.say)(
+      `Note: could not check custom rules kept on this computer; run \`rerail rules migrate\` to move any into ${WORKTREE_RULES_FOLDER}/.`,
+    );
   } finally {
     db?.$client.close();
     if (ownsIo) activeIo.close?.();
   }
+}
+
+function resolveEffectiveOn(settings: readonly ReadSetting[], folders: readonly string[]): boolean {
+  const atFolder = (folder: string): boolean => {
+    for (const setting of settings) {
+      if (setting.on !== null && folderContains(setting.folder, folder)) return setting.on;
+    }
+    return true;
+  };
+  if (folders.length === 0) return atFolder("");
+  const resolved = folders.map(atFolder);
+  const first = resolved[0]!;
+  if (resolved.every(value => value === first)) return first;
+  return atFolder("");
 }
 
 /**
@@ -695,31 +785,54 @@ export function libraryRuleMigrationStatusLines(
 ): string[] {
   try {
     const attachedRows = db
-      .select({ sourceId: ruleAttachments.sourceId })
+      .select({ sourceId: ruleAttachments.sourceId, folder: ruleAttachments.folder })
       .from(ruleAttachments)
       .innerJoin(libraryRules, eq(libraryRules.ruleId, ruleAttachments.sourceId))
       .where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.repositoryKey, repositoryKey)))
       .all();
 
-    const uniqueIds = [...new Set(attachedRows.map(row => row.sourceId))];
+    const foldersByRule = new Map<string, string[]>();
+    for (const row of attachedRows) {
+      const existing = foldersByRule.get(row.sourceId) ?? [];
+      if (!existing.includes(row.folder)) existing.push(row.folder);
+      foldersByRule.set(row.sourceId, existing);
+    }
+    const uniqueIds = [...foldersByRule.keys()];
     if (uniqueIds.length === 0) return [];
 
     const rows = storedLibraryRows(db, inArray(libraryRules.ruleId, uniqueIds));
-    const movableIds: string[] = [];
+    const readableIds: string[] = [];
     for (const row of rows) {
       const read = readLibraryRow(row, db.$client.name, stderrRowLog(db));
       if (!read.ok) continue;
       if (read.rule.copiedFromRuleId !== null) continue;
-      movableIds.push(read.rule.document.rule.id);
+      readableIds.push(read.rule.document.rule.id);
     }
-    if (movableIds.length === 0) return [];
+    if (readableIds.length === 0) return [];
+
+    const repoSettings = readSettings(db, {
+      where: and(
+        eq(ruleSettings.ownerKind, "repository"),
+        eq(ruleSettings.ownerId, repositoryKey),
+        eq(ruleSettings.targetKind, "rule"),
+      ),
+      named: stderrRowLog(db),
+    });
 
     const worktreeCatalog = worktreeRuleCatalog(installedCatalog, checkoutPath);
     let notInCheckout = 0;
     let inBoth = 0;
-    for (const ruleId of movableIds) {
-      if (worktreeCatalog.packOf.get(ruleId) === WORKTREE_PACK_ID) inBoth += 1;
-      else notInCheckout += 1;
+    for (const ruleId of readableIds) {
+      if (worktreeCatalog.packOf.get(ruleId) === WORKTREE_PACK_ID) {
+        inBoth += 1;
+        continue;
+      }
+      const settingsForRule = repoSettings
+        .filter(setting => setting.ownerKind === "repository" && setting.targetKind === "rule" && setting.targetId === ruleId)
+        .sort((left, right) => right.folder.length - left.folder.length || compareDeterministicStrings(left.folder, right.folder));
+      if (resolveEffectiveOn(settingsForRule, foldersByRule.get(ruleId) ?? [])) {
+        notInCheckout += 1;
+      }
     }
 
     if (notInCheckout > 0) {
