@@ -87,15 +87,60 @@ function checkoutFolderName(checkoutPath) {
   return name;
 }
 
+/** Checkout target label combining checkout folder name and optional branch, e.g. `storefront (main)` or `storefront`. */
+export function checkoutTargetLabel(checkoutPath, branch) {
+  const name = checkoutFolderName(checkoutPath);
+  if (name === null) return "";
+  const cleanBranch = shortBranchRef(branch);
+  return cleanBranch !== null ? `${name} (${cleanBranch})` : name;
+}
+
+/** Explanation shown above the "Move to repo" button, naming the target checkout and branch when known. */
+export function movePromptNote(checkoutPath, branch) {
+  const target = checkoutTargetLabel(checkoutPath, branch);
+  return target !== ""
+    ? `Move this rule into .rerail/rules in ${target} to share it with your team through Git.`
+    : "Move this rule into .rerail/rules to share it with your team through Git.";
+}
+
 /** The toast once a library rule is written into `.rerail/rules/` (or confirmed already there). */
 export function moveToRepoText(result) {
   const path = result?.relativePath || ".rerail/rules/";
-  const checkoutName = checkoutFolderName(result?.checkoutPath);
-  const where = checkoutName !== null ? `${path} in ${checkoutName}` : path;
+  const target = checkoutTargetLabel(result?.checkoutPath, result?.branch);
+  const where = target !== "" ? `${path} in ${target}` : path;
   if (result?.alreadyInRepo) return `Already in ${where}.`;
   const base = `Moved to ${where} — commit it to share with your team.`;
   const warning = Array.isArray(result?.warnings) && result.warnings.length > 0 ? result.warnings[0] : null;
   return warning ? `${base} ${warning}` : base;
+}
+
+/** Summary toast after moving multiple rules kept on this computer into `.rerail/rules/`. */
+export function moveAllToRepoText({ moved = 0, alreadyInRepo = 0, failed = 0, checkoutPath = null, branch = null } = {}) {
+  const target = checkoutTargetLabel(checkoutPath, branch);
+  const where = target !== "" ? `.rerail/rules/ in ${target}` : ".rerail/rules/";
+  const countRules = n => (n === 1 ? "1 rule" : `${n} rules`);
+  if (moved > 0 && failed === 0) {
+    const extra = alreadyInRepo > 0 ? ` (${alreadyInRepo} already in repo)` : "";
+    const pronoun = moved === 1 ? "it" : "them";
+    return `Moved ${countRules(moved)} to ${where}${extra} — commit ${pronoun} to share with your team.`;
+  }
+  if (moved > 0 && failed > 0) {
+    return `Moved ${countRules(moved)} to ${where}; ${failed} couldn’t be moved. Commit the moved ${moved === 1 ? "rule" : "rules"} and check the rest.`;
+  }
+  if (alreadyInRepo > 0 && failed === 0) {
+    return alreadyInRepo === 1
+      ? `1 rule is already in ${where}.`
+      : `All ${alreadyInRepo} rules are already in ${where}.`;
+  }
+  if (alreadyInRepo > 0 && failed > 0) {
+    return `${countRules(alreadyInRepo)} already in ${where}; ${failed} couldn’t be moved.`;
+  }
+  if (failed > 0) {
+    return failed === 1
+      ? "Couldn’t move the rule to repo. Try again."
+      : `Couldn’t move any of the ${failed} rules to repo. Try again.`;
+  }
+  return "No rules to move.";
 }
 
 /** Plain-English failure toast for a rule migration or local-copy cleanup action. */

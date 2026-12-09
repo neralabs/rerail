@@ -98,7 +98,7 @@ import { UPDATE_CHECK_FILE } from "../setup/update-check.js";
 import { requireLfsContent } from "../setup/lfs-pointers.js";
 import { streamProgress } from "../runtime/progress.js";
 import { SCRUB_HINT_FILE, scrubHintOnce } from "./scrub-cli.js";
-import { migrateLibraryRulesOnRefresh, RULE_MIGRATION_PROMPTED_FILE } from "./migration/rule-migration-cli.js";
+import { migrateLibraryRulesOnRefresh } from "./migration/rule-migration-cli.js";
 import { HOOK_FAILURES_FILE } from "../engine/storage/hook-records/hook-failures.js";
 import { WAITED_START_FAILED_FILE } from "../runtime/daemon/daemon-waits.js";
 import { CURSOR_CLOUD_MARKER } from "../hosts/cursor/cursor-cloud.js";
@@ -564,7 +564,6 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   CURRENT_LINK,
   LAUNCHER_DIR,
   SCRUB_HINT_FILE,
-  RULE_MIGRATION_PROMPTED_FILE,
   CURSOR_CLOUD_MARKER,
   WAITED_START_FAILED_FILE,
   RR_CHILDREN_FOLDER,
@@ -943,7 +942,7 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
   // The version it activated takes over the daemon too, so the dashboard and engine are that version's from now on,
   // not from a coding agent's next hook. The daemon is not the refresh's to fail on: an update goes on to the packs.
   printLine(await replaceOtherPackageDaemon(context).catch(daemonCheckFailed));
-  // Offer to migrate machine-local custom rules into `.rerail/rules/` (or print a short notice when non-interactive).
+  // Auto-retire merged local copies and print a short non-blocking notice if any custom rules remain on this computer.
   // Migration is never allowed to fail the refresh or block `rerail packs update`.
   await migrateLibraryRulesOnRefresh(context.home).catch(() => undefined);
 }

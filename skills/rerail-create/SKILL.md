@@ -289,10 +289,11 @@ around it.
      the read-back write it over the file; Rerail reads it again at the next edit.
    - Any other `local:` rule, or any rule in `rerail rules export`, is the person's existing rule kept on this computer.
      `rerail rules show <id>` prints it: a rule written in `.rerail` as its file, tests included, which you save as
-     `<tmp>/<name>.rerail` and change; a JSON rule as a draft. When tuning one, offer to let the person move it into
-     `.rerail/rules/` instead of keeping it on this computer; if they want to move an existing rule kept on this
-     computer into the repo, tell them to run `rerail rules migrate` in a terminal of their own (never run it from the
-     agent session).
+     `<tmp>/<name>.rerail` and change; a JSON rule as a draft. `rerail rules add` only edits existing rules kept on this
+     computer or creates edited copies of By Rerail rules; new custom rules always go in `.rerail/rules/`. When tuning
+     one, offer to let the person move it into `.rerail/rules/` instead of keeping it on this computer; to move an
+     existing rule kept on this computer into `.rerail/rules/`, tell the person to run `rerail rules move`
+     in a terminal of their own (never run it from the agent session).
    - Any other rule ships with Rerail. Its file can't change, but the person can run their own copy of it in this repo:
      `rerail rules show <id>` prints it (a rule written in `.rerail` as its file, a JSON one as a draft), and `rules add` of
      it with its id kept stores the person's copy (`<id>-copy`) where the original is, and turns the original off

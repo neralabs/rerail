@@ -240,7 +240,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
         "GET /api/coding-agents", "GET /api/sessions/{sessionId}/events", "GET /api/sessions/{sessionId}/work-links", "PUT /api/sessions/{sessionId}/work-links",
         "GET /api/sessions/{sessionId}/audit-settings", "PATCH /api/sessions/{sessionId}/audit-settings", "GET /api/rerail-rules",
         "GET /api/library-rules/{id}", "PUT /api/library-rules/{id}", "DELETE /api/library-rules/{id}",
-        "POST /api/library-rules/{id}/migrate", "POST /api/library-rules/{id}/clean", "POST /api/repository/aliases",
+        "POST /api/library-rules/{id}/move", "POST /api/library-rules/{id}/remove-local", "POST /api/repository/aliases",
         "PUT /api/repository/follow-gitignore", "POST /api/repository/start", "POST /api/repository/stop", "POST /api/repository/reset",
         "GET /api/rule-packs/published",
       ],

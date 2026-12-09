@@ -59,7 +59,12 @@ import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
-import { cleanMigratedLibraryRules, migrateLibraryRulesToCheckout } from "../engine/catalog/migration/rule-migration.js";
+import {
+  checkoutBranchName,
+  cleanMigratedLibraryRules,
+  migrateLibraryRulesToCheckout,
+  retireMergedLibraryRules,
+} from "../engine/catalog/migration/rule-migration.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, RULE_KINDS } from "../engine/storage/schema.js";
 import { ruleKindOf, type RuleDocument } from "../engine/catalog/rule-store.js";
@@ -70,10 +75,10 @@ import {
   blockNoteShape,
   followGitignoreBodySchema,
   inactiveOf,
-  libraryRuleCleanBodySchema,
-  libraryRuleCleanResultSchema,
-  libraryRuleMigrateBodySchema,
-  libraryRuleMigrateResultSchema,
+  libraryRuleMoveBodySchema,
+  libraryRuleMoveResultSchema,
+  libraryRuleRemoveLocalBodySchema,
+  libraryRuleRemoveLocalResultSchema,
   libraryRuleRecordSchema,
   libraryUpsertBodySchema,
   libraryUpsertResultSchema,
@@ -711,19 +716,31 @@ export const repositoryOperations: readonly Operation[] = [
     summary: "List a repository's rules, each at the folder of the attachment that adds it, with its on/off, mode, whether linters' suppression comments silence it (suppressions), its option values (config), and what decided each (a checkout's or the repository's setting, the pack's starting value, or the rule's default). With a checkout, that checkout's own settings and its containing checkouts' apply. References that can't be resolved are listed as unavailable.",
     query: z.object({ ...targetShape }).strict(),
     output: repositoryRulesSchema,
-    handler: (stores, input, caller) => {
+    handler: async (stores, input, caller) => {
       const target = resolveTarget(stores, input, caller, false);
       const db = stores.database();
+      const checkoutOnDiskNow = target.checkout !== undefined && existsSync(target.checkout.checkoutPath);
+      if (checkoutOnDiskNow) {
+        await retireMergedLibraryRules(db, stores.ruleCatalog(), {
+          repositoryKey: target.repository.repositoryKey,
+          checkoutPath: target.checkout!.checkoutPath,
+        }).catch(() => undefined);
+      }
       const view = listRepositoryRules(db, checkoutRuleCatalog(stores, target.checkout), target.repository.repositoryKey, target.checkout === undefined ? {} : {
         checkoutPath: target.checkout.checkoutPath,
         parentCheckoutPaths: parentCheckouts(db, target.checkout).map(parent => parent.checkoutPath),
       });
       const dates = ruleDatesOf(db, target.repository.repositoryKey);
+      const rules = view.rules.map(rule => effectiveRuleRecord(rule, dates));
+      const checkoutBranch = checkoutOnDiskNow && rules.some(rule => rule.source.kind === "library_rule")
+        ? await checkoutBranchName(target.checkout!.checkoutPath).catch(() => null)
+        : null;
       return {
         repositoryKey: target.repository.repositoryKey,
         checkoutPath: target.checkout?.checkoutPath ?? null,
+        ...(checkoutBranch !== null ? { checkoutBranch } : {}),
         setUp: target.repository.configuredAt !== null,
-        rules: view.rules.map(rule => effectiveRuleRecord(rule, dates)),
+        rules,
         unavailable: view.unavailable.map(reference => ({ ...reference })),
       };
     },
@@ -1005,7 +1022,7 @@ export const repositoryOperations: readonly Operation[] = [
     id: "library_rules_upsert",
     method: "PUT",
     path: "/api/library-rules/{id}",
-    summary: "Create or replace a rule created by you; a code rule is compiled in the kernel first. The rule needs a title (rule.title): the rule in the person's own words, which the dashboard lists it by; one without is refused. With attach: true it is also added to the target repository in folder, setting the repository up if it is not yet. Writing the id of a By Rerail rule that is not also in your library stores an edited copy instead, added wherever the original is in the target repository, and switches the original off there.",
+    summary: "Replace an existing rule kept on this computer (the library), or save an edited copy of a By Rerail rule; a code rule is compiled in the kernel first. New custom rules live in the repository's .rerail/rules/ folder and are refused here. The rule needs a title (rule.title): the rule in the person's own words, which the dashboard lists it by; one without is refused. With attach: true an existing local rule is also added to the target repository in folder, setting the repository up if it is not yet. Writing the id of a By Rerail rule that is not also in your library stores an edited copy instead, added wherever the original is in the target repository, and switches the original off there.",
     params: libraryRuleId,
     body: libraryUpsertBodySchema,
     output: libraryUpsertResultSchema,
@@ -1036,6 +1053,13 @@ export const repositoryOperations: readonly Operation[] = [
       if (caller.kind === "agent" && existing !== undefined) guardRepositoriesUsing(stores, caller, input.id, existing.copiedFrom !== null);
       const target = input.attach === true ? resolveTarget(stores, input, caller, true) : undefined;
       if (target !== undefined) guardAgent(stores, caller, target, existing === undefined || existing.copiedFrom !== null);
+      if (existing === undefined) {
+        throw new ApiError(
+          409,
+          "new-rules-in-repo",
+          "New custom rules live in the repository's .rerail/rules/ folder, not on this computer. Save the rule file to .rerail/rules/ instead (only edits to existing local rules or By Rerail pack rules use library_rules_upsert).",
+        );
+      }
       const document = libraryWrite(() => validateLibraryDocument(input.rule, input.kind));
       // The rule, its attachment and a first set-up are one change.
       libraryWrite(() => db.transaction(tx => {
@@ -1068,16 +1092,16 @@ export const repositoryOperations: readonly Operation[] = [
     },
   }),
   defineOperation({
-    id: "library_rule_migrate",
+    id: "library_rule_move",
     method: "POST",
-    path: "/api/library-rules/{id}/migrate",
+    path: "/api/library-rules/{id}/move",
     summary: "Write a movable rule kept on this computer into the target repository's .rerail/rules/ directory without removing its local fallback copy or running Git writes. Refuses edited copies of By Rerail rules, quarantined rules, git-ignored paths and conflicting helper files. People only.",
     params: libraryRuleId,
-    body: libraryRuleMigrateBodySchema,
-    output: libraryRuleMigrateResultSchema,
+    body: libraryRuleMoveBodySchema,
+    output: libraryRuleMoveResultSchema,
     handler: async (stores, input, caller) => {
       if (caller.kind === "agent") {
-        throw new ApiError(403, "agent-not-permitted", "only a person moves a library rule into .rerail/rules/, in the dashboard or with rerail rules migrate");
+        throw new ApiError(403, "agent-not-permitted", "only a person moves a library rule into .rerail/rules/, in the dashboard or with rerail rules move");
       }
       const target = resolveTarget(stores, input, caller, true);
       const checkoutPath = await checkoutOnDisk(target);
@@ -1097,6 +1121,7 @@ export const repositoryOperations: readonly Operation[] = [
         return {
           ruleId: written.ruleId,
           checkoutPath: result.checkoutPath,
+          branch: result.branch,
           filePath: written.path,
           relativePath: written.relativePath,
           alreadyInRepo: false,
@@ -1112,6 +1137,7 @@ export const repositoryOperations: readonly Operation[] = [
         return {
           ruleId: existing.ruleId,
           checkoutPath: result.checkoutPath,
+          branch: result.branch,
           filePath,
           relativePath,
           alreadyInRepo: true,
@@ -1137,16 +1163,16 @@ export const repositoryOperations: readonly Operation[] = [
     },
   }),
   defineOperation({
-    id: "library_rule_clean",
+    id: "library_rule_remove_local",
     method: "POST",
-    path: "/api/library-rules/{id}/clean",
+    path: "/api/library-rules/{id}/remove-local",
     summary: "Remove the local fallback copy of a migrated rule once it exists in .rerail/rules/ on the repository's default branch (or in the checkout when force is true), preserving repository and checkout rule settings. People only.",
     params: libraryRuleId,
-    body: libraryRuleCleanBodySchema,
-    output: libraryRuleCleanResultSchema,
+    body: libraryRuleRemoveLocalBodySchema,
+    output: libraryRuleRemoveLocalResultSchema,
     handler: async (stores, input, caller) => {
       if (caller.kind === "agent") {
-        throw new ApiError(403, "agent-not-permitted", "only a person removes a migrated rule's local copy, in the dashboard or with rerail rules migrate --clean");
+        throw new ApiError(403, "agent-not-permitted", "only a person removes a migrated rule's local copy, in the dashboard or with rerail rules move --remove-local");
       }
       const target = resolveTarget(stores, input, caller, true);
       const checkoutPath = await checkoutOnDisk(target);

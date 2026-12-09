@@ -48,7 +48,7 @@ export function usage(): string {
     "  rerail rules test <draft.json | rule.json | rule.rerail> [--repo <dir>] [--json]",
     "  rerail rules add <draft.json | rule.rerail> [--repo <dir>]",
     "  rerail rules evidence [--repo <dir>] [--days <n>] [--limit <n>] [--json]",
-    "  rerail rules migrate [--repo <dir>] [--rule <id>] [--clean [--force]] [--all] [--no-prompt]",
+    "  rerail rules move [--repo <dir>] [--rule <id>] [--remove-local [--force]] [--all] [--no-prompt]",
     "  rerail show-me [--cleanup] [--repo <dir>] [--json]",
     "  rerail feedback <rule-id> <reason>",
     "  rerail feedback list [--rule <rule-id>]",

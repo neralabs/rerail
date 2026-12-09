@@ -113,11 +113,12 @@ describe("rerail-create skill", () => {
     expect(write).not.toMatch(/on this computer only/iu);
 
     // Tune and Scope still save existing on-this-computer rules and By Rerail copies via `rerail rules add`,
-    // and Tune directs the person to run `rerail rules migrate` in their own terminal rather than running it from the agent.
+    // and Tune directs the person to run `rerail rules move` in their own terminal rather than running it from the agent.
     expect(tune).toContain("rerail rules add <tmp>/<name>.rerail");
-    expect(tune).toContain("rerail rules migrate");
+    expect(tune).toContain("rerail rules move");
     expect(tune).toContain("in a terminal of their own");
-    expect(tune).not.toMatch(/run `rerail rules migrate --rule/u);
+    expect(tune).not.toMatch(/run `rerail rules move --rule/u);
+    expect(skill).not.toContain("rerail rules migrate");
     expect(scope).toContain("rerail rules add <tmp>/<name>.rerail");
   });
 

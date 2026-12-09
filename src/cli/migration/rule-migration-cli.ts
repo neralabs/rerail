@@ -1,9 +1,9 @@
 /**
- * CLI workflows for migrating machine-local library rules (`library_rules`) into repository-owned `.rerail/rules/`
- * files: `rerail rules migrate`, the upgrade-time refresh prompt (`migrateLibraryRulesOnRefresh`), and the concise
+ * CLI workflows for moving machine-local library rules (`library_rules`) into repository-owned `.rerail/rules/`
+ * files: `rerail rules move`, the upgrade-time refresh notice (`migrateLibraryRulesOnRefresh`), and the concise
  * `rerail status` summary (`libraryRuleMigrationStatusLines`).
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -14,6 +14,7 @@ import {
   cleanMigratedLibraryRules,
   findMovableLibraryRules,
   migrateLibraryRulesToCheckout,
+  retireMergedLibraryRules,
   type MigrationCheckout,
   type MigrationCleanResult,
   type MigrationWriteResult,
@@ -28,7 +29,6 @@ import { readSettings, type ReadSetting } from "../../engine/catalog/rule-config
 import { readLibraryRow, storedLibraryRows } from "../../engine/catalog/rule-library.js";
 import { stderrRowLog } from "../../engine/catalog/rule-quarantine.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../../engine/catalog/worktree-pack.js";
-import { replaceFileSync } from "../../engine/file-replace.js";
 import { compareDeterministicStrings } from "../../engine/stable-json.js";
 import {
   defaultRerailDatabasePath,
@@ -39,22 +39,13 @@ import {
 import { defaultRerailHome } from "../../engine/storage/rerail-home.js";
 import { libraryRules, repositories, ruleAttachments, ruleSettings } from "../../engine/storage/schema.js";
 
-/** Environment variable that suppresses the interactive migration prompt during `rerail update` / `install --refresh`. */
-export const NO_MIGRATE_PROMPT_ENV = "RERAIL_NO_MIGRATE_PROMPT";
-
-/**
- * Marker file in the Rerail home recording repositories the user explicitly skipped during `rerail update` /
- * `install --refresh` so subsequent updates do not re-prompt for rules they chose to keep local.
- */
-export const RULE_MIGRATION_PROMPTED_FILE = "rule-migration-prompted.json";
-
 /** Maximum number of rule IDs printed inline before truncating with `(+N more)`. */
 const MAX_INLINE_RULES = 5;
 
 /** Maximum retries for invalid interactive menu or custom checkout path entries. */
 const MAX_PROMPT_ATTEMPTS = 2;
 
-/** Injectable terminal IO for `rerail rules migrate` and `migrateLibraryRulesOnRefresh`. */
+/** Injectable terminal IO for `rerail rules move` and `migrateLibraryRulesOnRefresh`. */
 export interface RuleMigrationIo {
   readonly interactive: boolean;
   say(text: string): void;
@@ -69,10 +60,10 @@ export interface MigrateOnRefreshOptions {
   readonly env?: NodeJS.ProcessEnv;
 }
 
-interface ParsedMigrateArgs {
+interface ParsedMoveArgs {
   readonly repo?: string;
   readonly ruleIds: readonly string[];
-  readonly clean: boolean;
+  readonly removeLocal: boolean;
   readonly force: boolean;
   readonly all: boolean;
   readonly noPrompt: boolean;
@@ -104,35 +95,6 @@ function isRecommendedCheckoutSafe(checkout: MigrationCheckout | undefined): che
   return checkout !== undefined && !checkout.dirty && checkout.inProgressGitOp === null;
 }
 
-function readSkippedRefreshRepositories(home: string): Set<string> {
-  const path = join(home, RULE_MIGRATION_PROMPTED_FILE);
-  try {
-    const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (typeof raw !== "object" || raw === null || !("skippedRepositories" in raw)) return new Set();
-    const list = (raw as { skippedRepositories?: unknown }).skippedRepositories;
-    if (!Array.isArray(list)) return new Set();
-    return new Set(list.filter((item): item is string => typeof item === "string"));
-  } catch {
-    return new Set();
-  }
-}
-
-function recordSkippedRefreshRepositories(home: string, newlySkipped: readonly string[]): void {
-  if (newlySkipped.length === 0) return;
-  const merged = readSkippedRefreshRepositories(home);
-  for (const key of newlySkipped) merged.add(key);
-  const path = join(home, RULE_MIGRATION_PROMPTED_FILE);
-  try {
-    replaceFileSync(
-      path,
-      `${JSON.stringify({ skippedRepositories: [...merged].sort(compareDeterministicStrings), updatedAt: Date.now() }, null, 2)}\n`,
-      { mode: 0o600 },
-    );
-  } catch {
-    // Home is not writable: the prompt may appear again on a future update, which is harmless.
-  }
-}
-
 function formatPathArg(path: string): string {
   return /\s/u.test(path) ? JSON.stringify(path) : path;
 }
@@ -143,18 +105,18 @@ function expandTilde(input: string): string {
   return input;
 }
 
-function parseMigrateArguments(args: readonly string[], usage: () => string): ParsedMigrateArgs {
+function parseMoveArguments(args: readonly string[], usage: () => string): ParsedMoveArgs {
   let repo: string | undefined;
   const ruleIds: string[] = [];
-  let clean = false;
+  let removeLocal = false;
   let force = false;
   let all = false;
   let noPrompt = false;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? "";
-    if (arg === "--clean") {
-      clean = true;
+    if (arg === "--remove-local") {
+      removeLocal = true;
     } else if (arg === "--force") {
       force = true;
     } else if (arg === "--all") {
@@ -170,13 +132,13 @@ function parseMigrateArguments(args: readonly string[], usage: () => string): Pa
       else ruleIds.push(value);
       index += 1;
     } else {
-      throw new Error(`Unknown rules migrate option: ${arg}\n\n${usage()}`);
+      throw new Error(`Unknown rules move option: ${arg}\n\n${usage()}`);
     }
   }
 
-  if (force && !clean) throw new Error("rules migrate --force goes with --clean");
-  if (repo !== undefined && all) throw new Error("rules migrate takes --repo or --all, not both");
-  return { ...(repo === undefined ? {} : { repo }), ruleIds, clean, force, all, noPrompt };
+  if (force && !removeLocal) throw new Error("rules move --force can only be used with --remove-local");
+  if (repo !== undefined && all) throw new Error("rules move takes --repo or --all, not both");
+  return { ...(repo === undefined ? {} : { repo }), ruleIds, removeLocal, force, all, noPrompt };
 }
 
 /**
@@ -246,11 +208,9 @@ function isEffectiveInteractive(
   io: RuleMigrationIo,
   env: NodeJS.ProcessEnv,
   noPrompt: boolean,
-  checkSuppressEnv = false,
 ): boolean {
   if (!io.interactive || io.ask === undefined || noPrompt) return false;
   if (agentSession(env) !== undefined) return false;
-  if (checkSuppressEnv && env[NO_MIGRATE_PROMPT_ENV] === "1") return false;
   return true;
 }
 
@@ -271,15 +231,23 @@ function printSkippedRules(skipped: readonly SkippedMigrationRule[], io: RuleMig
   }
 }
 
-function printWriteResult(result: MigrationWriteResult, displayName: string, io: RuleMigrationIo): void {
+function printWriteResult(
+  result: MigrationWriteResult,
+  displayName: string,
+  io: RuleMigrationIo,
+  retiredCount = 0,
+): void {
   const { written, alreadyInRepo, skipped, failed } = result;
   if (written.length === 0 && alreadyInRepo.length === 0 && skipped.length === 0 && failed.length === 0) {
-    io.say(`No custom rules on this computer are attached to ${displayName}.`);
+    if (retiredCount === 0) {
+      io.say(`No custom rules on this computer are attached to ${displayName}.`);
+    }
     return;
   }
 
   if (written.length > 0) {
-    io.say(`Wrote ${plural(written.length, "custom rule")} to ${result.checkoutPath}:`);
+    const branchSuffix = result.branch === null ? "" : ` (${result.branch})`;
+    io.say(`Wrote ${plural(written.length, "custom rule")} to ${result.checkoutPath}${branchSuffix}:`);
     for (const item of written) {
       io.say(`  ${item.relativePath} (${item.ruleId})`);
       for (const helperPath of item.helperPaths) {
@@ -309,24 +277,24 @@ function printWriteResult(result: MigrationWriteResult, displayName: string, io:
 
   if (written.length > 0) {
     io.say(`Commit and push the new files in ${WORKTREE_RULES_FOLDER}/ so teammates and every checkout share them.`);
-    io.say("Once merged to your default branch, run `rerail rules migrate --clean` to remove the local fallback copies.");
+    io.say("Matching local copies retire automatically once merged and fetched, or you can remove them with `rerail rules move --remove-local`.");
   } else if (alreadyInRepo.length > 0) {
-    io.say("Once merged to your default branch, run `rerail rules migrate --clean` to remove the local fallback copies.");
+    io.say("Matching local copies retire automatically once merged and fetched, or you can remove them with `rerail rules move --remove-local`.");
   }
 }
 
-function printCleanResult(result: MigrationCleanResult, displayName: string, io: RuleMigrationIo): void {
+function printRemoveLocalResult(result: MigrationCleanResult, displayName: string, io: RuleMigrationIo): void {
   const { cleaned, waitingForMerge, notInRepo } = result;
   if (cleaned.length === 0 && waitingForMerge.length === 0 && notInRepo.length === 0) {
-    io.say(`No migrated custom rules to clean up for ${displayName}.`);
+    io.say(`No moved custom rules have a local copy to remove for ${displayName}.`);
     return;
   }
 
   if (cleaned.length > 0) {
-    io.say(`Cleaned up ${plural(cleaned.length, "local library rule")} for ${displayName}:`);
+    io.say(`Removed ${plural(cleaned.length, "local copy", "local copies")} for ${displayName}:`);
     for (const item of cleaned) {
       const detail = item.removedFromLibrary
-        ? "removed from local library"
+        ? "removed from this computer"
         : "detached from this repository; still attached elsewhere";
       io.say(`  ${item.ruleId} (${detail})`);
     }
@@ -342,7 +310,7 @@ function printCleanResult(result: MigrationCleanResult, displayName: string, io:
   if (notInRepo.length > 0) {
     io.say(`Not yet in ${WORKTREE_RULES_FOLDER}/ (${notInRepo.length}):`);
     for (const ruleId of notInRepo) {
-      io.say(`  ${ruleId} (run \`rerail rules migrate\` first)`);
+      io.say(`  ${ruleId} (run \`rerail rules move\` first)`);
     }
   }
 }
@@ -369,7 +337,7 @@ async function validateCustomCheckout(
 }
 
 type PromptDecision =
-  | { readonly action: "migrate"; readonly checkoutPath: string }
+  | { readonly action: "move"; readonly checkoutPath: string }
   | { readonly action: "skip" }
   | { readonly action: "eof" };
 
@@ -384,7 +352,7 @@ async function promptForCustomCheckoutPath(
     const trimmed = answer.trim();
     if (trimmed === "") return { action: "skip" };
     const checked = await validateCustomCheckout(db, plan, trimmed);
-    if (checked.ok) return { action: "migrate", checkoutPath: checked.checkoutPath };
+    if (checked.ok) return { action: "move", checkoutPath: checked.checkoutPath };
     io.say(checked.reason);
   }
   io.say(`Skipping ${plan.displayName} for now.`);
@@ -425,7 +393,7 @@ async function promptPlanChoice(
 
     if (recommended !== undefined) {
       if (choice === "1" || (choice === "" && recommendedSafe)) {
-        return { action: "migrate", checkoutPath: recommended.checkoutPath };
+        return { action: "move", checkoutPath: recommended.checkoutPath };
       }
       if (choice === "2") return await promptForCustomCheckoutPath(db, plan, io);
       if ((choice === "" && !recommendedSafe) || choice === "3" || choice === "s" || choice === "skip") {
@@ -449,27 +417,25 @@ function pendingRulesOf(plan: RepositoryMigrationPlan, ruleIds: readonly string[
 }
 
 /** Run the interactive per-repo prompt loop over repositories with pending movable rules. */
-async function promptMigratePlans(
+async function promptMovePlans(
   db: RerailDatabase,
   installedCatalog: RuleCatalog,
   plans: readonly RepositoryMigrationPlan[],
   io: RuleMigrationIo,
   ruleIds: readonly string[],
-): Promise<{ readonly failedCount: number; readonly skippedRepositories: readonly RepositoryKey[] }> {
+): Promise<number> {
   let failedCount = 0;
-  const skippedRepositories: RepositoryKey[] = [];
   for (const plan of plans) {
     const pendingRuleIds = pendingRulesOf(plan, ruleIds);
     if (pendingRuleIds.length === 0) continue;
 
     const decision = await promptPlanChoice(db, plan, pendingRuleIds, io);
     if (decision.action === "eof") {
-      io.say("Migration paused; run `rerail rules migrate` anytime to continue.");
+      io.say("Move paused; run `rerail rules move` anytime to continue.");
       break;
     }
     if (decision.action === "skip") {
       io.say(`Skipped ${plan.displayName}.`);
-      skippedRepositories.push(plan.repositoryKey);
       continue;
     }
 
@@ -482,11 +448,11 @@ async function promptMigratePlans(
       printWriteResult(result, plan.displayName, io);
       failedCount += result.failed.length;
     } catch (error) {
-      (io.warn ?? io.say)(`Could not migrate ${plan.displayName}: ${errorMessage(error)}`);
+      (io.warn ?? io.say)(`Could not move rules for ${plan.displayName}: ${errorMessage(error)}`);
       failedCount += 1;
     }
   }
-  return { failedCount, skippedRepositories };
+  return failedCount;
 }
 
 function printNonInteractiveSummary(
@@ -509,9 +475,9 @@ function printNonInteractiveSummary(
     const target = plan.recommendedCheckout === undefined
       ? "<path>"
       : formatPathArg(plan.recommendedCheckout.checkoutPath);
-    io.say(`    Run: rerail rules migrate --repo ${target}`);
+    io.say(`    Run: rerail rules move --repo ${target}`);
   }
-  io.say("Or run `rerail rules migrate` in an interactive terminal to migrate them.");
+  io.say("Or run `rerail rules move` in an interactive terminal to move them.");
 }
 
 async function resolveExplicitRepo(
@@ -536,19 +502,30 @@ async function runSingleRepoAction(
   db: RerailDatabase,
   installedCatalog: RuleCatalog,
   target: { readonly repositoryKey: RepositoryKey; readonly checkoutPath: string },
-  parsed: ParsedMigrateArgs,
+  parsed: ParsedMoveArgs,
   io: RuleMigrationIo,
 ): Promise<number> {
   const displayName = repositoryDisplayName(db, target.repositoryKey, target.checkoutPath);
-  if (parsed.clean) {
+  if (parsed.removeLocal) {
     const result = await cleanMigratedLibraryRules(db, installedCatalog, {
       repositoryKey: target.repositoryKey,
       checkoutPath: target.checkoutPath,
       ...(parsed.ruleIds.length > 0 ? { ruleIds: parsed.ruleIds } : {}),
       force: parsed.force,
     });
-    printCleanResult(result, displayName, io);
+    printRemoveLocalResult(result, displayName, io);
     return result.waitingForMerge.length > 0 || result.notInRepo.length > 0 ? 1 : 0;
+  }
+
+  const retired = await retireMergedLibraryRules(db, installedCatalog, {
+    repositoryKey: target.repositoryKey,
+    checkoutPath: target.checkoutPath,
+  });
+  if (retired.length > 0) {
+    io.say(
+      `Retired ${plural(retired.length, "merged local copy", "merged local copies")}: `
+      + formatRuleList(retired.map(item => item.ruleId)),
+    );
   }
 
   const result = await migrateLibraryRulesToCheckout(db, installedCatalog, {
@@ -556,15 +533,15 @@ async function runSingleRepoAction(
     checkoutPath: target.checkoutPath,
     ...(parsed.ruleIds.length > 0 ? { ruleIds: parsed.ruleIds } : {}),
   });
-  printWriteResult(result, displayName, io);
+  printWriteResult(result, displayName, io, retired.length);
   return result.failed.length > 0 ? 1 : 0;
 }
 
-async function runAllReposClean(
+async function runAllReposRemoveLocal(
   db: RerailDatabase,
   installedCatalog: RuleCatalog,
   plans: readonly RepositoryMigrationPlan[],
-  parsed: ParsedMigrateArgs,
+  parsed: ParsedMoveArgs,
   io: RuleMigrationIo,
 ): Promise<number> {
   const filter = parsed.ruleIds.length > 0 ? new Set(parsed.ruleIds) : undefined;
@@ -572,14 +549,14 @@ async function runAllReposClean(
     plan.movable.some(rule => filter === undefined || filter.has(rule.ruleId)),
   );
   if (candidates.length === 0) {
-    io.say("No migrated custom rules on this computer need cleaning up.");
+    io.say("No moved custom rules on this computer have a local copy to remove.");
     return 0;
   }
 
   let unfinished = false;
   for (const plan of candidates) {
     if (plan.recommendedCheckout === undefined) {
-      io.say(`${plan.displayName}: no checkout found on disk; run \`rerail rules migrate --clean --repo <path>\`.`);
+      io.say(`${plan.displayName}: no checkout found on disk; run \`rerail rules move --remove-local --repo <path>\`.`);
       unfinished = true;
       continue;
     }
@@ -589,27 +566,28 @@ async function runAllReposClean(
       ...(parsed.ruleIds.length > 0 ? { ruleIds: parsed.ruleIds } : {}),
       force: parsed.force,
     });
-    printCleanResult(result, plan.displayName, io);
+    printRemoveLocalResult(result, plan.displayName, io);
     if (result.waitingForMerge.length > 0 || result.notInRepo.length > 0) unfinished = true;
   }
   return unfinished ? 1 : 0;
 }
 
-async function runAllReposMigrate(
+async function runAllReposMove(
   db: RerailDatabase,
   installedCatalog: RuleCatalog,
   plans: readonly RepositoryMigrationPlan[],
-  parsed: ParsedMigrateArgs,
+  parsed: ParsedMoveArgs,
   io: RuleMigrationIo,
   env: NodeJS.ProcessEnv,
 ): Promise<number> {
   const pendingPlans = plans.filter(plan => pendingRulesOf(plan, parsed.ruleIds).length > 0);
   if (pendingPlans.length === 0) {
-    const alreadyMigrated = plans.filter(plan => plan.movable.length > 0);
-    if (alreadyMigrated.length > 0) {
+    const alreadyMoved = plans.filter(plan => plan.movable.length > 0);
+    if (alreadyMoved.length > 0) {
       io.say(
-        `All movable custom rules across ${plural(alreadyMigrated.length, "repository", "repositories")} `
-        + `are already in ${WORKTREE_RULES_FOLDER}/. Run \`rerail rules migrate --clean\` once merged.`,
+        `All movable custom rules across ${plural(alreadyMoved.length, "repository", "repositories")} `
+        + `are already in ${WORKTREE_RULES_FOLDER}/. Matching local copies retire automatically once merged and fetched, `
+        + "or run `rerail rules move --remove-local`.",
       );
     } else if (plans.some(plan => plan.skipped.length > 0)) {
       for (const plan of plans) {
@@ -618,13 +596,13 @@ async function runAllReposMigrate(
         printSkippedRules(plan.skipped, io);
       }
     } else {
-      io.say("No custom rules on this computer need migrating.");
+      io.say("No custom rules on this computer need moving.");
     }
     return 0;
   }
 
   if (isEffectiveInteractive(io, env, parsed.noPrompt)) {
-    const { failedCount } = await promptMigratePlans(db, installedCatalog, pendingPlans, io, parsed.ruleIds);
+    const failedCount = await promptMovePlans(db, installedCatalog, pendingPlans, io, parsed.ruleIds);
     return failedCount > 0 ? 1 : 0;
   }
 
@@ -633,8 +611,8 @@ async function runAllReposMigrate(
 }
 
 /**
- * `rerail rules migrate`: move machine-local library rules into repository-owned `.rerail/rules/` files, or clean up
- * local fallback copies once merged (`--clean`).
+ * `rerail rules move`: move machine-local library rules into repository-owned `.rerail/rules/` files, or remove
+ * local copies once merged (`--remove-local`).
  */
 export async function runRuleMigrationCommand(
   args: readonly string[],
@@ -642,10 +620,10 @@ export async function runRuleMigrationCommand(
   io?: RuleMigrationIo,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {
-  const parsed = parseMigrateArguments(args, usage);
+  const parsed = parseMoveArguments(args, usage);
   const session = agentSession(env);
-  if (parsed.clean && session !== undefined) {
-    throw new Error(`${agentRunsText("rules migrate --clean", session)}: only a person removes a migrated rule's local copy. Run it in a terminal of your own.`);
+  if (parsed.removeLocal && session !== undefined) {
+    throw new Error(`${agentRunsText("rules move --remove-local", session)}: only a person removes a moved rule's local copy. Run it in a terminal of your own.`);
   }
   const defaultInteractive = !parsed.noPrompt && Boolean(process.stdin.isTTY && process.stdout.isTTY) && session === undefined;
   const activeIo = io ?? createDefaultIo(defaultInteractive);
@@ -654,12 +632,12 @@ export async function runRuleMigrationCommand(
   const home = defaultRerailHome(env);
   const databasePath = defaultRerailDatabasePath(env);
   if (!existsSync(databasePath)) {
-    activeIo.say("No Rerail database found; there are no custom rules on this computer to migrate.");
+    activeIo.say("No Rerail database found; there are no custom rules on this computer to move.");
     if (ownsIo) activeIo.close?.();
     return 0;
   }
 
-  const db = openRerailDatabase(databasePath, parsed.clean ? undefined : { readonly: true });
+  const db = openRerailDatabase(databasePath);
   try {
     const installedCatalog = loadRuleCatalog(home);
 
@@ -674,7 +652,7 @@ export async function runRuleMigrationCommand(
       if (cwdCheckout !== undefined) {
         const cwdPlans = await findMovableLibraryRules(db, installedCatalog, { repositoryKey: cwdCheckout.repositoryKey });
         const cwdPlan = cwdPlans[0];
-        if (cwdPlan !== undefined && (cwdPlan.movable.length > 0 || parsed.clean)) {
+        if (cwdPlan !== undefined && (cwdPlan.movable.length > 0 || parsed.removeLocal)) {
           return await runSingleRepoAction(db, installedCatalog, cwdCheckout, parsed, activeIo);
         }
         if (cwdPlan !== undefined && cwdPlan.skipped.length > 0) {
@@ -688,9 +666,9 @@ export async function runRuleMigrationCommand(
     }
 
     const plans = await findMovableLibraryRules(db, installedCatalog);
-    return parsed.clean
-      ? await runAllReposClean(db, installedCatalog, plans, parsed, activeIo)
-      : await runAllReposMigrate(db, installedCatalog, plans, parsed, activeIo, env);
+    return parsed.removeLocal
+      ? await runAllReposRemoveLocal(db, installedCatalog, plans, parsed, activeIo)
+      : await runAllReposMove(db, installedCatalog, plans, parsed, activeIo, env);
   } finally {
     db.$client.close();
     if (ownsIo) activeIo.close?.();
@@ -700,9 +678,9 @@ export async function runRuleMigrationCommand(
 /**
  * Upgrade-time hook called from `refreshActiveVersion` (`rerail update` → `rerail install --refresh`).
  *
- * Inspects machine-local library rules and offers to move any rules not yet in each repository's recommended checkout
- * into `.rerail/rules/`. Never throws or fails the refresh; when non-interactive (or inside an agent session or
- * suppressed by `RERAIL_NO_MIGRATE_PROMPT=1`), prints a concise actionable notice without waiting on stdin.
+ * Never prompts interactively, never writes `.rerail/rules/` files, and never throws or fails the refresh. Auto-retires
+ * any already-merged matching local copies (best-effort) and prints one concise non-blocking notice if any custom rules
+ * remain on this computer instead of `.rerail/rules/`.
  */
 export async function migrateLibraryRulesOnRefresh(
   home: string,
@@ -711,30 +689,46 @@ export async function migrateLibraryRulesOnRefresh(
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   if (!existsSync(databasePath)) return;
 
-  const env = options.env ?? process.env;
-  const defaultInteractive = Boolean(process.stdin.isTTY && process.stdout.isTTY)
-    && agentSession(env) === undefined
-    && env[NO_MIGRATE_PROMPT_ENV] !== "1";
-  const activeIo = options.io ?? createDefaultIo(defaultInteractive);
+  const activeIo = options.io ?? createDefaultIo(false);
   const ownsIo = options.io === undefined;
 
   let db: RerailDatabase | undefined;
   try {
     db = openRerailDatabase(databasePath, { readonly: true });
     const installedCatalog = loadRuleCatalog(home);
-    const plans = await findMovableLibraryRules(db, installedCatalog);
-    const skippedEarlier = readSkippedRefreshRepositories(home);
-    const pendingPlans = plans.filter(
-      plan => !skippedEarlier.has(plan.repositoryKey) && plan.movable.some(rule => !rule.alreadyInRecommendedCheckout),
-    );
-    if (pendingPlans.length === 0) return;
+    let plans = await findMovableLibraryRules(db, installedCatalog);
 
-    if (isEffectiveInteractive(activeIo, env, false, true)) {
-      activeIo.say(`Custom rules now live in ${WORKTREE_RULES_FOLDER}/ inside each repository so teammates and every checkout share them.`);
-      const { skippedRepositories } = await promptMigratePlans(db, installedCatalog, pendingPlans, activeIo, []);
-      recordSkippedRefreshRepositories(home, skippedRepositories);
-      return;
+    const plansToRetire = plans.filter(
+      plan => plan.recommendedCheckout !== undefined && plan.movable.some(rule => rule.alreadyInRecommendedCheckout),
+    );
+    if (plansToRetire.length > 0) {
+      let retiredAny = false;
+      let writeDb: RerailDatabase | undefined;
+      try {
+        writeDb = openRerailDatabase(databasePath);
+        for (const plan of plansToRetire) {
+          try {
+            const retired = await retireMergedLibraryRules(writeDb, installedCatalog, {
+              repositoryKey: plan.repositoryKey,
+              checkoutPath: plan.recommendedCheckout!.checkoutPath,
+            });
+            if (retired.length > 0) retiredAny = true;
+          } catch {
+            // Best-effort auto-retirement: never block refresh or suppress the remaining notice.
+          }
+        }
+        if (retiredAny) {
+          plans = await findMovableLibraryRules(writeDb, installedCatalog);
+        }
+      } catch {
+        // Database may be read-only or busy: skip best-effort retirement and continue with the notice.
+      } finally {
+        writeDb?.$client.close();
+      }
     }
+
+    const pendingPlans = plans.filter(plan => plan.movable.some(rule => !rule.alreadyInRecommendedCheckout));
+    if (pendingPlans.length === 0) return;
 
     const totalRules = pendingPlans.reduce(
       (sum, plan) => sum + plan.movable.filter(rule => !rule.alreadyInRecommendedCheckout).length,
@@ -744,12 +738,12 @@ export async function migrateLibraryRulesOnRefresh(
     activeIo.say(
       `Note: ${plural(totalRules, "custom rule")} across ${plural(pendingPlans.length, "repository", "repositories")} `
       + `(${repoNames}) ${totalRules === 1 ? "is" : "are"} still kept on this computer instead of ${WORKTREE_RULES_FOLDER}/. `
-      + "Run `rerail rules migrate` to move them into your repository.",
+      + "Run `rerail rules move` to move them into your repository.",
     );
   } catch {
     // Refresh must never fail because the database is busy, unreadable, or migration could not run.
     (activeIo.warn ?? activeIo.say)(
-      `Note: could not check custom rules kept on this computer; run \`rerail rules migrate\` to move any into ${WORKTREE_RULES_FOLDER}/.`,
+      `Note: could not check custom rules kept on this computer; run \`rerail rules move\` to move any into ${WORKTREE_RULES_FOLDER}/.`,
     );
   } finally {
     db?.$client.close();
@@ -774,8 +768,8 @@ function resolveEffectiveOn(settings: readonly ReadSetting[], folders: readonly 
 /**
  * Concise `rerail status` lines for machine-local custom rules attached to `repositoryKey`.
  *
- * Returns 0 lines when the repository has no movable library rules, or 1 concise line naming either unmigrated rules
- * or dual-present local fallback copies. Fast (single indexed query when clean) and never throws.
+ * Returns 0 lines when the repository has no movable library rules, or 1 concise line naming either unmoved rules
+ * or dual-present local copies. Fast (single indexed query when clean) and never throws.
  */
 export function libraryRuleMigrationStatusLines(
   db: RerailDatabase,
@@ -838,12 +832,12 @@ export function libraryRuleMigrationStatusLines(
     if (notInCheckout > 0) {
       const repoName = repositoryDisplayName(db, repositoryKey, checkoutPath);
       return [
-        `Custom rules on this computer: ${plural(notInCheckout, "rule")} in ${repoName} not yet in ${WORKTREE_RULES_FOLDER}/ — run rerail rules migrate`,
+        `Custom rules on this computer: ${plural(notInCheckout, "rule")} in ${repoName} not yet in ${WORKTREE_RULES_FOLDER}/ — run rerail rules move`,
       ];
     }
     if (inBoth > 0) {
       return [
-        `Custom rules on this computer: ${plural(inBoth, "migrated rule")} still ${inBoth === 1 ? "has" : "have"} a local fallback copy — run rerail rules migrate --clean once merged`,
+        `Custom rules on this computer: ${plural(inBoth, "moved rule")} still ${inBoth === 1 ? "has" : "have"} a local copy — run rerail rules move --remove-local once merged`,
       ];
     }
     return [];

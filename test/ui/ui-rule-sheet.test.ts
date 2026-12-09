@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ASK, ASK_OPEN, LOG_NOTE, agentSeesHint, agentSeesPrompt, askHint, askPrompt,
-  canDelete, canMoveToRepo, canRemoveLocalCopy, cleanLocalCopyFailedText, cleanLocalCopyText, cleanWaitNote,
+  canDelete, canMoveToRepo, canRemoveLocalCopy, checkoutTargetLabel, cleanLocalCopyFailedText, cleanLocalCopyText, cleanWaitNote,
   deleteConsequences, editedCopyNote, fmtDay, libraryAttachments, modeFailedText, modeSetText,
-  moveToRepoFailedText, moveToRepoText, splitPath,
+  moveAllToRepoText, movePromptNote, moveToRepoFailedText, moveToRepoText, splitPath,
 } from "../../ui/render/rule-sheet-model.js";
 import { renderPanel } from "../../ui/render/panel.js";
 import { sheetState } from "../../ui/render/rule-sheet-actions.js";
 import { data, setScope, ui } from "../../ui/state.js";
 import { createSuggestions, render as renderCreate } from "../../ui/views/create.js";
+import { render as renderPack } from "../../ui/views/pack.js";
 
 const RULE = { id: "lib:no-raw-fetch", title: "No raw fetch", scope: "src/**/*.ts", mode: "Steer" };
 
@@ -251,7 +252,21 @@ describe("Move to repo and Remove local copy model helpers", () => {
     expect(canRemoveLocalCopy({ ...stored("user", [folderState("", "library_rule", "local:a")]), hasLocalFallback: true })).toBe(false);
   });
 
-  it("formats Move to repo success and error toasts clearly, including checkout folder name when present", () => {
+  it("formats Move to repo success, batch summary, prompt note, and error toasts clearly, including checkout and branch", () => {
+    expect(checkoutTargetLabel("/work/storefront", "main")).toBe("storefront (main)");
+    expect(checkoutTargetLabel("/work/storefront", "detached at a1b2c3d")).toBe("storefront (detached at a1b2c3d)");
+    expect(checkoutTargetLabel("/work/storefront", null)).toBe("storefront");
+    expect(checkoutTargetLabel(null, "main")).toBe("");
+
+    expect(movePromptNote("/work/storefront", "main"))
+      .toBe("Move this rule into .rerail/rules in storefront (main) to share it with your team through Git.");
+    expect(movePromptNote("/work/storefront", null))
+      .toBe("Move this rule into .rerail/rules in storefront to share it with your team through Git.");
+    expect(movePromptNote(null, null))
+      .toBe("Move this rule into .rerail/rules to share it with your team through Git.");
+
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", checkoutPath: "/work/storefront", branch: "main", alreadyInRepo: false, warnings: [] }))
+      .toBe("Moved to .rerail/rules/no-raw-fetch.json in storefront (main) — commit it to share with your team.");
     expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", checkoutPath: "/work/storefront", alreadyInRepo: false, warnings: [] }))
       .toBe("Moved to .rerail/rules/no-raw-fetch.json in storefront — commit it to share with your team.");
     expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", checkoutPath: "C:\\work\\storefront\\", alreadyInRepo: false, warnings: [] }))
@@ -262,10 +277,21 @@ describe("Move to repo and Remove local copy model helpers", () => {
       .toBe("Moved to .rerail/rules/no-raw-fetch.json — commit it to share with your team. Scoped manually.");
     expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", alreadyInRepo: true, warnings: [] }))
       .toBe("Already in .rerail/rules/no-raw-fetch.json.");
-    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", checkoutPath: "/work/storefront", alreadyInRepo: true, warnings: [] }))
-      .toBe("Already in .rerail/rules/no-raw-fetch.json in storefront.");
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", checkoutPath: "/work/storefront", branch: "feat/x", alreadyInRepo: true, warnings: [] }))
+      .toBe("Already in .rerail/rules/no-raw-fetch.json in storefront (feat/x).");
 
-    const apiRefusal = Object.assign(new Error("POST /api/library-rules/x/migrate answered 409: ..."), {
+    expect(moveAllToRepoText({ moved: 3, alreadyInRepo: 0, failed: 0, checkoutPath: "/work/storefront", branch: "main" }))
+      .toBe("Moved 3 rules to .rerail/rules/ in storefront (main) — commit them to share with your team.");
+    expect(moveAllToRepoText({ moved: 1, alreadyInRepo: 1, failed: 0, checkoutPath: "/work/storefront", branch: "main" }))
+      .toBe("Moved 1 rule to .rerail/rules/ in storefront (main) (1 already in repo) — commit it to share with your team.");
+    expect(moveAllToRepoText({ moved: 2, alreadyInRepo: 0, failed: 1, checkoutPath: "/work/storefront", branch: "main" }))
+      .toBe("Moved 2 rules to .rerail/rules/ in storefront (main); 1 couldn’t be moved. Commit the moved rules and check the rest.");
+    expect(moveAllToRepoText({ moved: 0, alreadyInRepo: 2, failed: 0, checkoutPath: "/work/storefront", branch: null }))
+      .toBe("All 2 rules are already in .rerail/rules/ in storefront.");
+    expect(moveAllToRepoText({ moved: 0, alreadyInRepo: 0, failed: 2, checkoutPath: "/work/storefront", branch: "main" }))
+      .toBe("Couldn’t move any of the 2 rules to repo. Try again.");
+
+    const apiRefusal = Object.assign(new Error("POST /api/library-rules/x/move answered 409: ..."), {
       apiMessage: 'Git ignores ".rerail/rules/x.json"; unignore .rerail/rules/ first.',
     });
     expect(moveToRepoFailedText(apiRefusal))
@@ -324,6 +350,26 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     constructor(tag = "div", text = "") { this.tag = tag; this.#text = text; }
     get firstChild(): PanelStubNode | null { return this.children[0] ?? null; }
     get lastChild(): PanelStubNode | null { return this.children.at(-1) ?? null; }
+    get nextSibling(): PanelStubNode | null {
+      if (this.parentNode === null) return null;
+      const index = this.parentNode.children.indexOf(this);
+      return index === -1 ? null : (this.parentNode.children[index + 1] ?? null);
+    }
+    remove(): void {
+      if (this.parentNode === null) return;
+      const index = this.parentNode.children.indexOf(this);
+      if (index !== -1) this.parentNode.children.splice(index, 1);
+      this.parentNode = null;
+    }
+    before(node: PanelStubNode): void {
+      if (this.parentNode === null) return;
+      node.remove();
+      const index = this.parentNode.children.indexOf(this);
+      if (index !== -1) {
+        this.parentNode.children.splice(index, 0, node);
+        node.parentNode = this.parentNode;
+      }
+    }
     get textContent(): string { return this.children.length ? this.children.map(c => c.textContent).join("") : this.#text; }
     set textContent(v: string) { this.#text = v; this.children = []; }
     append(...nodes: Array<PanelStubNode | string>): void {
@@ -398,8 +444,12 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     data.rules = new Map();
     data.packs = [];
     data.repository = null;
+    data.checkoutBranch = null;
     data.loaded = false;
     data.accessRequired = false;
+    ui.view = "overview";
+    ui.filter = "all";
+    ui.query = "";
     ui.panel = null;
     sheetState.ruleId = null;
     sheetState.movingId = null;
@@ -407,9 +457,10 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     sheetState.cleanWait = null;
   });
 
-  it("renders Move to repo when scoped to a checkout, and explains why edited copies, turned-off rules, or repo-only scope cannot move", () => {
+  it("renders Move to repo when scoped to a checkout with target checkout and branch, and explains why edited copies, turned-off rules, or repo-only scope cannot move", () => {
     const root = installDom();
     data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront" };
+    data.checkoutBranch = "feat/rules";
     data.loaded = true;
     data.rules = new Map([
       ["local:movable", ruleEntry("local:movable")],
@@ -424,6 +475,7 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     expect(moveButtons).toHaveLength(1);
     expect(moveButtons[0]!.textContent).toBe("Move to repo");
     expect(moveButtons[0]!.getAttribute("data-i")).toBe("local:movable");
+    expect(root.textContent).toContain("Move this rule into .rerail/rules in storefront (feat/rules) to share it with your team through Git.");
     expect(root.findButtons("cleanlocal")).toHaveLength(0);
 
     // Repository-only scope (no checkout) shows muted note and no Move button.
@@ -493,5 +545,42 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     expect(root.findButtons("movetorepo")).toHaveLength(0);
     expect(root.findButtons("cleanlocal")).toHaveLength(0);
     expect(root.findButtons("cleanlocalforce")).toHaveLength(0);
+  });
+
+  it("renders the Move all to repo banner on Custom rules only when 2+ movable local rules exist in a checkout scope", () => {
+    const root = installDom();
+    data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront" };
+    data.checkoutBranch = "main";
+    data.loaded = true;
+    ui.view = "created";
+
+    // With 2 movable local rules + 1 edited copy in a checkout scope: banner appears for the 2 movable rules.
+    setScope({ repository: "repo-1", checkout: "/work/storefront" });
+    data.rules = new Map([
+      ["local:one", ruleEntry("local:one")],
+      ["local:two", ruleEntry("local:two")],
+      ["local:copy", ruleEntry("local:copy", { copiedFromRuleId: "eslint-no-console" })],
+    ]);
+    renderPack(root);
+    expect(root.findButtons("moveall").map(b => b.textContent)).toEqual(["Move all to repo"]);
+    expect(root.textContent).toContain("2 rules are still kept on this computer.");
+    expect(root.textContent).toContain("Move them into .rerail/rules in storefront (main) to share them through Git.");
+
+    // With only 1 movable local rule: banner does not appear.
+    data.rules = new Map([
+      ["local:one", ruleEntry("local:one")],
+      ["local:off", ruleEntry("local:off", { enabled: false })],
+    ]);
+    renderPack(root);
+    expect(root.findButtons("moveall")).toHaveLength(0);
+
+    // With 2 movable local rules but repository-only scope (no checkout): banner does not appear.
+    ui.scope = { repository: "repo-1", checkout: null };
+    data.rules = new Map([
+      ["local:one", ruleEntry("local:one")],
+      ["local:two", ruleEntry("local:two")],
+    ]);
+    renderPack(root);
+    expect(root.findButtons("moveall")).toHaveLength(0);
   });
 });

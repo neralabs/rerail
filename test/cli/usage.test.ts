@@ -27,6 +27,8 @@ describe("usageLines", () => {
     const lines = usageLines();
     expect(lines).toContain("rerail status");
     expect(lines).toContain("rerail daemon stop");
+    expect(lines).toContain("rerail rules move [--repo <dir>] [--rule <id>] [--remove-local [--force]] [--all] [--no-prompt]");
+    expect(lines.some(line => line.includes("rerail rules migrate"))).toBe(false);
     expect(lines.every(line => line.startsWith("rerail "))).toBe(true);
     expect(new Set(lines).size).toBe(lines.length);
   });

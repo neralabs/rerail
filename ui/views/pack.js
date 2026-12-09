@@ -16,6 +16,8 @@ import { CREATE_COMMAND, renderRuleTable } from "../render/rules.js";
 import { ruleControls, ruleControlActions, ruleControlInput, ruleControlChange } from "../render/rule-controls.js";
 import { removePackControl } from "../render/pack-panel.js";
 import { dismissPackEdits, packEditsKey, packEditsNotice } from "../render/rule-changes.js";
+import { moveAllRules } from "../render/rule-migrate.js";
+import { canMoveToRepo, checkoutTargetLabel } from "../render/rule-sheet-model.js";
 
 export const needs = ["rules", "packs", "activity"];
 
@@ -33,6 +35,27 @@ export function customPitch(repo, all) {
 
 let page = null;
 let notice = null;
+let movingAll = false;
+
+/** Movable custom rules kept on this computer that can be moved into `.rerail/rules/` for the scoped checkout. */
+function movableCustomRules(all) {
+  if (!onCustomRules() || !ui.scope?.checkout) return [];
+  return all.filter(r => canMoveToRepo(r, true));
+}
+
+/** Banner on Custom rules when 2+ rules are still kept on this computer and can move into `.rerail/rules/`. */
+function moveAllBanner(movable) {
+  if (movable.length < 2) return null;
+  const target = checkoutTargetLabel(ui.scope?.checkout, data.checkoutBranch);
+  const where = target !== ""
+    ? [" into ", h("span.mono", null, ".rerail/rules"), ` in ${target}`]
+    : [" into ", h("span.mono", null, ".rerail/rules")];
+  return h("div.welcome", { role: "status" }, h("div", null,
+    h("b", null, `${fmt(movable.length)} rules are still kept on this computer.`),
+    h("p", null, "Move them", ...where, " to share them through Git."),
+    h("p.acts", null,
+      h("button.btn.sm", { "data-act": "moveall", disabled: movingAll }, movingAll ? "Moving…" : "Move all to repo"))));
+}
 
 function build() {
   const title = h("h2"), removeButton = h("span.rmbtn"), count = h("span.n2"), share = h("span.shr"), ask = h("span.rmslot"), pitch = h("p.pitch");
@@ -124,9 +147,17 @@ export function render(root) {
   const { riskFilters, whereFilters } = keptFilters(all);
   const pack = pagePack(), shown = shownRules(all);
   renderHead(all, shown, pack);
-  // Custom rules names the checkout's own rules that an edited copy runs in place of, as their pack's page did.
+  // Custom rules names the checkout's own rules that an edited copy runs in place of, as their pack's page did,
+  // and offers a batch "Move all to repo" banner when 2+ movable rules are still kept on this computer.
   const editsOf = pack ?? data.packs.find(isWorktreePack) ?? null;
-  setContent(page.edits, packEditsKey(editsOf), () => packEditsNotice(editsOf));
+  const movable = movableCustomRules(all);
+  const moveKey = movable.length >= 2
+    ? [movable.length, ui.scope?.checkout ?? null, data.checkoutBranch ?? null, movingAll]
+    : null;
+  setContent(page.edits, JSON.stringify([packEditsKey(editsOf), moveKey]), () => [
+    packEditsNotice(editsOf),
+    moveAllBanner(movable),
+  ]);
   renderControls(all, pack, riskFilters, whereFilters);
   renderRuleTable(page.table, shown);
 }
@@ -156,10 +187,27 @@ function togglePage() {
   writes.setCustomEnabled(own?.source.id, all.filter(r => !isRepoRule(r)).map(r => r.rule.id), turnOn, n => switchToasts(pack, n, state).label, failure);
 }
 
+/** Move all movable computer-local rules on Custom rules into `.rerail/rules/` for the scoped checkout. */
+async function moveAllCustom() {
+  if (movingAll) return;
+  const all = pageAll();
+  const ids = all === null ? [] : movableCustomRules(all).map(r => r.rule.id);
+  if (ids.length === 0) return;
+  movingAll = true;
+  invalidate();
+  try {
+    await moveAllRules(ids);
+  } finally {
+    movingAll = false;
+    invalidate();
+  }
+}
+
 export const actions = {
   ...ruleControlActions,
   ptoggle: togglePage,
   dismisspackedits: id => { dismissPackEdits(id); invalidate(); },
+  moveall: moveAllCustom,
 };
 export const onInput = ruleControlInput;
 export const onChange = ruleControlChange;

@@ -8,7 +8,7 @@ import type { OpenAPIHono } from "@hono/zod-openapi";
 import { createRerailApi } from "../../src/api/http.js";
 import { createRerailMcpHandler } from "../../src/api/mcp.js";
 import { operations } from "../../src/api/operations.js";
-import { libraryRuleCleanResultSchema } from "../../src/api/repository-contracts.js";
+import { libraryRuleRemoveLocalResultSchema } from "../../src/api/repository-contracts.js";
 import { DatabaseApiStores } from "../../src/api/stores.js";
 import {
   addAttachment,
@@ -86,20 +86,42 @@ describe("migrating and cleaning library rules through the API", () => {
     return { status: response.status, body: await response.json() as Record<string, unknown> };
   }
 
-  async function rulesForCheckout(): Promise<EffectiveRuleView[]> {
+  async function rulesResponse(): Promise<{ checkoutBranch?: string; rules: EffectiveRuleView[] }> {
     const response = await app.request(`/api/repository/rules?${new URLSearchParams({ repository: repositoryKey, checkout })}`);
     expect(response.status).toBe(200);
-    return ((await response.json()) as { rules: EffectiveRuleView[] }).rules;
+    return (await response.json()) as { checkoutBranch?: string; rules: EffectiveRuleView[] };
   }
 
-  it("moves a movable library rule into .rerail/rules/, reports hasLocalFallback, and cleans once merged or forced", async () => {
-    // Before migration: library rule has no `hasLocalFallback` property.
-    const before = await rulesForCheckout();
+  async function rulesForCheckout(): Promise<EffectiveRuleView[]> {
+    return (await rulesResponse()).rules;
+  }
+
+  it("refuses creating a brand-new non-pack rule via PUT /api/library-rules/:id with 409 new-rules-in-repo", async () => {
+    const freshId = "local:brand-new-rule";
+    const freshRule = { ...MOCK_CODE_RULES[0]!, id: freshId, title: "Brand new custom rule", mode: "steer" as const };
+    const response = await app.request(`/api/library-rules/${encodeURIComponent(freshId)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "code", rule: freshRule }),
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: "new-rules-in-repo",
+      message: expect.stringContaining(".rerail/rules/"),
+    });
+    expect(getLibraryRule(stores.database(), freshId)).toBeUndefined();
+  });
+
+  it("moves a movable library rule into .rerail/rules/, reports checkoutBranch and hasLocalFallback, and removes local copy when forced", async () => {
+    // Before migration: library rule has no `hasLocalFallback` property, and checkoutBranch is reported.
+    const beforeResp = await rulesResponse();
+    expect(beforeResp.checkoutBranch).toBe("main");
+    const before = beforeResp.rules;
     expect(before).toHaveLength(1);
     expect(before[0]!.source.kind).toBe("library_rule");
     expect("hasLocalFallback" in before[0]!).toBe(false);
 
-    // Preserve a repository setting across migrate + clean.
+    // Preserve a repository setting across move + remove-local.
     setRuleSetting(stores.database(), {
       owner: { kind: "repository", repositoryKey },
       folder: "",
@@ -111,12 +133,13 @@ describe("migrating and cleaning library rules through the API", () => {
       config: null,
     });
 
-    // Migrate resolving checkout automatically from repository key alone.
-    const migrated = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/migrate`, { repository: repositoryKey });
+    // Move resolving checkout automatically from repository key alone, returning current branch.
+    const migrated = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/move`, { repository: repositoryKey });
     expect(migrated.status).toBe(200);
     expect(migrated.body).toEqual({
       ruleId: RULE_ID,
       checkoutPath: checkout,
+      branch: "main",
       filePath: join(checkout, ".rerail", "rules", "no-raw-fetch.json"),
       relativePath: ".rerail/rules/no-raw-fetch.json",
       alreadyInRepo: false,
@@ -124,11 +147,12 @@ describe("migrating and cleaning library rules through the API", () => {
     });
     expect(existsSync(join(checkout, ".rerail", "rules", "no-raw-fetch.json"))).toBe(true);
 
-    // Repeating migrate reports alreadyInRepo: true.
-    const repeat = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/migrate`, { checkout });
+    // Repeating move reports alreadyInRepo: true with branch.
+    const repeat = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/move`, { checkout });
     expect(repeat.status).toBe(200);
     expect(repeat.body).toMatchObject({
       ruleId: RULE_ID,
+      branch: "main",
       relativePath: ".rerail/rules/no-raw-fetch.json",
       alreadyInRepo: true,
       warnings: [],
@@ -141,8 +165,8 @@ describe("migrating and cleaning library rules through the API", () => {
     expect(afterMigrate[0]!.hasLocalFallback).toBe(true);
     expect(afterMigrate[0]!.mode).toBe("log");
 
-    // Clean before committing to main returns waitingForMerge without deleting the local copy.
-    const waiting = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/clean`, { repository: repositoryKey });
+    // Remove-local before committing to main returns waitingForMerge without deleting the local copy.
+    const waiting = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/remove-local`, { repository: repositoryKey });
     expect(waiting.status).toBe(200);
     expect(waiting.body).toMatchObject({
       ruleId: RULE_ID,
@@ -151,41 +175,75 @@ describe("migrating and cleaning library rules through the API", () => {
     });
     expect(getLibraryRule(stores.database(), RULE_ID)).toBeDefined();
 
-    // Force-clean removes the local copy while keeping the repo rule and its `mode: "log"` setting.
-    const forced = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/clean`, { checkout, force: true });
+    // Force remove-local removes the local copy while keeping the repo rule and its `mode: "log"` setting.
+    const forced = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/remove-local`, { checkout, force: true });
     expect(forced.status).toBe(200);
     expect(forced.body).toEqual({ ruleId: RULE_ID, cleaned: true, detachedOnly: false });
     expect(getLibraryRule(stores.database(), RULE_ID)).toBeUndefined();
 
-    const afterClean = await rulesForCheckout();
+    const afterCleanResp = await rulesResponse();
+    expect("checkoutBranch" in afterCleanResp).toBe(false);
+    const afterClean = afterCleanResp.rules;
     expect(afterClean).toHaveLength(1);
     expect(afterClean[0]!.source.packId).toBe(WORKTREE_PACK_ID);
     expect("hasLocalFallback" in afterClean[0]!).toBe(false);
     expect(afterClean[0]!.mode).toBe("log");
   });
 
-  it("cleans without force once committed on main, and reports detachedOnly when another repo still uses the rule", async () => {
+  it("auto-retires a matching merged local copy during GET /api/repository/rules once committed on main", async () => {
+    setRuleSetting(stores.database(), {
+      owner: { kind: "repository", repositoryKey },
+      folder: "",
+      targetKind: "rule",
+      targetId: RULE_ID,
+      on: true,
+      mode: "log",
+      suppressions: null,
+      config: null,
+    });
+
+    const moved = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/move`, { checkout });
+    expect(moved.status).toBe(200);
+
+    // Before committing on main, GET /api/repository/rules keeps the local fallback copy.
+    const beforeCommit = await rulesForCheckout();
+    expect(beforeCommit[0]!.hasLocalFallback).toBe(true);
+    expect(getLibraryRule(stores.database(), RULE_ID)).toBeDefined();
+
+    // After committing `.rerail/rules` to `main`, GET /api/repository/rules retires the matching local copy automatically.
+    execFileSync("git", ["add", ".rerail/rules"], { cwd: checkout, stdio: "ignore" });
+    execFileSync("git", ["commit", "-q", "-m", "commit rule on main"], { cwd: checkout, stdio: "ignore" });
+
+    const afterCommit = await rulesForCheckout();
+    expect(afterCommit).toHaveLength(1);
+    expect(afterCommit[0]!.source.packId).toBe(WORKTREE_PACK_ID);
+    expect("hasLocalFallback" in afterCommit[0]!).toBe(false);
+    expect(afterCommit[0]!.mode).toBe("log");
+    expect(getLibraryRule(stores.database(), RULE_ID)).toBeUndefined();
+  });
+
+  it("removes local copy without force once committed on main, and reports detachedOnly when another repo still uses the rule", async () => {
     const otherCheckout = join(root, "other");
     gitInit(otherCheckout, "git@github.com:acme/other.git");
     const otherKey = recordCheckout(stores.database(), otherCheckout, "person").repositoryKey;
     addAttachment(stores.database(), { repositoryKey: otherKey, folder: "", sourceKind: "library_rule", sourceId: RULE_ID });
 
-    const migrated = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/migrate`, { checkout });
+    const migrated = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/move`, { checkout });
     expect(migrated.status).toBe(200);
 
     execFileSync("git", ["add", ".rerail/rules"], { cwd: checkout, stdio: "ignore" });
     execFileSync("git", ["commit", "-q", "-m", "add rule"], { cwd: checkout, stdio: "ignore" });
 
-    const cleaned = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/clean`, { checkout });
+    const cleaned = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/remove-local`, { checkout });
     expect(cleaned.status).toBe(200);
     expect(cleaned.body).toEqual({ ruleId: RULE_ID, cleaned: true, detachedOnly: true });
     // Still kept in library for the other repository.
     expect(getLibraryRule(stores.database(), RULE_ID)).toBeDefined();
   });
 
-  it("refuses edited copies of By Rerail rules, git-ignored .rerail/rules, and cleaning rules not in the repo", async () => {
-    // Clean before migrating refuses with 409 not-in-repo.
-    const notInRepo = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/clean`, { checkout });
+  it("refuses edited copies of By Rerail rules, git-ignored .rerail/rules, and removing local copies not in the repo", async () => {
+    // Remove-local before moving refuses with 409 not-in-repo.
+    const notInRepo = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/remove-local`, { checkout });
     expect(notInRepo.status).toBe(409);
     expect(notInRepo.body).toMatchObject({ error: "not-in-repo" });
 
@@ -197,7 +255,7 @@ describe("migrating and cleaning library rules through the API", () => {
     }, { copiedFromRuleId: "typescript:no-any" });
     addAttachment(stores.database(), { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: copyId });
 
-    const refusedCopy = await post(`/api/library-rules/${encodeURIComponent(copyId)}/migrate`, { checkout });
+    const refusedCopy = await post(`/api/library-rules/${encodeURIComponent(copyId)}/move`, { checkout });
     expect(refusedCopy.status).toBe(409);
     expect(refusedCopy.body).toMatchObject({
       error: "copied-from-rerail",
@@ -221,7 +279,7 @@ describe("migrating and cleaning library rules through the API", () => {
       suppressions: null,
       config: null,
     });
-    const refusedTurnedOff = await post(`/api/library-rules/${encodeURIComponent(turnedOffId)}/migrate`, { checkout });
+    const refusedTurnedOff = await post(`/api/library-rules/${encodeURIComponent(turnedOffId)}/move`, { checkout });
     expect(refusedTurnedOff.status).toBe(409);
     expect(refusedTurnedOff.body).toMatchObject({
       error: "rule-turned-off",
@@ -230,7 +288,7 @@ describe("migrating and cleaning library rules through the API", () => {
 
     // Git-ignored `.rerail/rules/` refuses with 409 migration-failed and plain-English reason.
     writeFileSync(join(checkout, ".gitignore"), ".rerail/\n");
-    const ignored = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/migrate`, { checkout });
+    const ignored = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/move`, { checkout });
     expect(ignored.status).toBe(409);
     expect(ignored.body).toMatchObject({
       error: "migration-failed",
@@ -238,9 +296,9 @@ describe("migrating and cleaning library rules through the API", () => {
     });
   });
 
-  it("refuses coding agents calling library_rule_migrate or library_rule_clean via MCP", async () => {
+  it("refuses coding agents calling library_rule_move or library_rule_remove_local via MCP", async () => {
     const mcp = createRerailMcpHandler(stores, operations, { version: "0.0.0-test" });
-    for (const name of ["library_rule_migrate", "library_rule_clean"] as const) {
+    for (const name of ["library_rule_move", "library_rule_remove_local"] as const) {
       const response = await mcp(new Request("http://localhost:4737/mcp", {
         method: "POST",
         headers: {
@@ -257,8 +315,8 @@ describe("migrating and cleaning library rules through the API", () => {
     }
   });
 
-  it("allows waitingForMerge.diverged on libraryRuleCleanResultSchema", () => {
-    expect(libraryRuleCleanResultSchema.parse({
+  it("allows waitingForMerge.diverged on libraryRuleRemoveLocalResultSchema", () => {
+    expect(libraryRuleRemoveLocalResultSchema.parse({
       ruleId: RULE_ID,
       cleaned: false,
       waitingForMerge: { defaultBranch: "refs/remotes/origin/main", reason: "Differs from local copy.", diverged: true },

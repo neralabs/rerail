@@ -260,13 +260,16 @@ describe("MCP callers and the agent guard", () => {
     expect((await call("repository_settings_set", { ...repositoryOff, owner: "checkout" }, caller)).result)
       .toMatchObject({ settings: [{ owner: "checkout", ownerId: parent }] });
 
-    // A rule the agent creates in the same call may be added; an existing one may not.
+    // Brand-new custom rules live in `.rerail/rules/`, not in the local library.
     const created = MOCK_CODE_RULES[0]!;
     expect((await call("library_rules_upsert", { id: created.id, kind: "code", rule: created, attach: true, folder: "web" }, caller)).result)
-      .toMatchObject({ attached: { repositoryKey: parentKey, folders: ["web"] } });
+      .toMatch(/^new-rules-in-repo:/u);
+
+    // An existing local rule attached to a set-up repository cannot be re-attached, edited, or deleted by an agent.
+    upsertLibraryRule(stores.database(), loadRuleCatalog(), created, "code");
+    addAttachment(stores.database(), { repositoryKey: parentKey, folder: "web", sourceKind: "library_rule", sourceId: created.id });
     expect((await call("library_rules_upsert", { id: created.id, kind: "code", rule: created, attach: true }, caller)).result)
       .toMatch(/^agent-not-permitted/u);
-    // Editing an existing rule a set-up repository runs is refused too: it would change that repository's rules.
     expect((await call("library_rules_upsert", { id: created.id, kind: "code", rule: created }, caller)).result)
       .toMatch(/^agent-not-permitted/u);
     expect((await call("library_rules_remove", { id: created.id }, caller)).result).toMatch(/^agent-not-permitted/u);
@@ -328,6 +331,7 @@ describe("MCP callers and the agent guard", () => {
   it("sets a repository up when a library write adds its first rule", async () => {
     const app = createRerailApi(stores, operations, { version: "0.0.0-test" });
     const rule = MOCK_CODE_RULES[1]!;
+    upsertLibraryRule(stores.database(), loadRuleCatalog(), rule, "code");
     const response = await app.request(`/api/library-rules/${rule.id}`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
@@ -423,6 +427,7 @@ describe("MCP callers and the agent guard", () => {
     recordCheckout(stores.database(), sibling, "person");
     const caller = from(parent);
     const rule = MOCK_CODE_RULES[1]!;
+    upsertLibraryRule(stores.database(), loadRuleCatalog(), rule, "code");
     // The sibling is not set up, which is no licence for an agent at work elsewhere to set it up with rules of its choosing.
     const refused = /^agent-not-permitted: a coding agent changes rules and settings only in the repository it works in/u;
     expect((await call("repository_attachments_set", { checkout: sibling, add: [{ sourceKind: "rerail_rule", sourceId: "mock-no-console-log" }] }, caller)).result).toMatch(refused);

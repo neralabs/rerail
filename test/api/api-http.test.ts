@@ -783,10 +783,10 @@ describe("Rerail API over HTTP", () => {
     const id = "no-force-push";
     const rule = (regex: string) => ({
       id,
-      mode: "steer",
+      mode: "steer" as const,
       title: "No force-push",
-      match: { all: [{ field: "tool.name", eq: "Bash" }, { field: "input.command", regex }] },
-      sample: { source: "tool:Bash", boundary: "tool-call" },
+      match: { all: [{ field: "tool.name" as const, eq: "Bash" }, { field: "input.command" as const, regex }] },
+      sample: { source: "tool:Bash" as const, boundary: "tool-call" as const },
       action: { content: "Do not force-push." },
     });
     const put = (regex: string) => putJson(`/api/library-rules/${id}`, { kind: "conversation", rule: rule(regex) });
@@ -799,6 +799,8 @@ describe("Rerail API over HTTP", () => {
     });
     expect((await app.request(`/api/library-rules/${id}`)).status).toBe(404);
 
+    // Seed an existing local rule so library_rules_upsert edits it in place.
+    upsertLibraryRule(stores.database(), loadRuleCatalog(), rule("--force"), "conversation");
     expect((await put("\\bgit\\s+push\\b[^\\n]*--force\\b")).status).toBe(200);
     expect((await getJson<{ rule: { rule: unknown } }>(`/api/library-rules/${id}`)).rule.rule).toEqual(rule("\\bgit\\s+push\\b[^\\n]*--force\\b"));
   });

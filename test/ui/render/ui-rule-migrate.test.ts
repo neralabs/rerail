@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { changeScope } from "../../../ui/poll.js";
-import { cleanLocalRule, migrateRule } from "../../../ui/render/rule-migrate.js";
+import { cleanLocalRule, migrateRule, moveAllRules } from "../../../ui/render/rule-migrate.js";
 import { data } from "../../../ui/state.js";
 import type * as Poll from "../../../ui/poll.js";
 
@@ -44,26 +44,27 @@ describe("Move to repo and Remove local copy actions", () => {
     vi.unstubAllGlobals();
   });
 
-  it("posts to migrate, refreshes rules and packs, and toasts the written file path", async () => {
+  it("posts to move, refreshes rules and packs, and toasts the written file path with branch", async () => {
     const running = migrateRule(RULE_ID);
     await vi.waitFor(() => expect(posts()).toHaveLength(1));
     expect(posts()[0]).toMatchObject({
       method: "POST",
-      url: "http://127.0.0.1:4000/api/library-rules/local%3Ano-raw-fetch/migrate",
+      url: "http://127.0.0.1:4000/api/library-rules/local%3Ano-raw-fetch/move",
       body: { repository: "repo-a", checkout: "/work/a" },
     });
     posts()[0]!.answer(200, {
       ruleId: RULE_ID,
       checkoutPath: "/work/a",
+      branch: "main",
       filePath: "/work/a/.rerail/rules/no-raw-fetch.json",
       relativePath: ".rerail/rules/no-raw-fetch.json",
       alreadyInRepo: false,
       warnings: [],
     });
     const result = await running;
-    expect(result).toMatchObject({ relativePath: ".rerail/rules/no-raw-fetch.json", alreadyInRepo: false });
+    expect(result).toMatchObject({ relativePath: ".rerail/rules/no-raw-fetch.json", alreadyInRepo: false, branch: "main" });
     expect(refreshNow).toHaveBeenCalledTimes(1);
-    expect(toast).toHaveBeenLastCalledWith("Moved to .rerail/rules/no-raw-fetch.json in a — commit it to share with your team.");
+    expect(toast).toHaveBeenLastCalledWith("Moved to .rerail/rules/no-raw-fetch.json in a (main) — commit it to share with your team.");
   });
 
   it("surfaces the API's plain-English reason in a failure toast when migration is refused", async () => {
@@ -80,12 +81,12 @@ describe("Move to repo and Remove local copy actions", () => {
     );
   });
 
-  it("handles waitingForMerge and force clean on Remove local copy", async () => {
+  it("handles waitingForMerge and force remove-local on Remove local copy", async () => {
     const first = cleanLocalRule(RULE_ID);
     await vi.waitFor(() => expect(posts()).toHaveLength(1));
     expect(posts()[0]).toMatchObject({
       method: "POST",
-      url: "http://127.0.0.1:4000/api/library-rules/local%3Ano-raw-fetch/clean",
+      url: "http://127.0.0.1:4000/api/library-rules/local%3Ano-raw-fetch/remove-local",
       body: { repository: "repo-a", checkout: "/work/a" },
     });
     posts()[0]!.answer(200, {
@@ -101,7 +102,7 @@ describe("Move to repo and Remove local copy actions", () => {
     await vi.waitFor(() => expect(posts()).toHaveLength(2));
     expect(posts()[1]).toMatchObject({
       method: "POST",
-      url: "http://127.0.0.1:4000/api/library-rules/local%3Ano-raw-fetch/clean",
+      url: "http://127.0.0.1:4000/api/library-rules/local%3Ano-raw-fetch/remove-local",
       body: { repository: "repo-a", checkout: "/work/a", force: true },
     });
     posts()[1]!.answer(200, { ruleId: RULE_ID, cleaned: true, detachedOnly: false });
@@ -121,5 +122,69 @@ describe("Move to repo and Remove local copy actions", () => {
     expect(await running).toMatchObject({ cleaned: false, waitingForMerge: { defaultBranch: "refs/remotes/origin/main", diverged: true } });
     expect(refreshNow).not.toHaveBeenCalled();
     expect(toast).toHaveBeenLastCalledWith("The file on origin/main differs from your local copy. Review the difference, or choose Remove anyway.");
+  });
+
+  it("moves multiple rules sequentially in moveAllRules, refreshes once, and shows one summary toast", async () => {
+    const running = moveAllRules(["local:first", "local:second", "local:third"]);
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]!.url).toBe("http://127.0.0.1:4000/api/library-rules/local%3Afirst/move");
+    posts()[0]!.answer(200, {
+      ruleId: "local:first",
+      checkoutPath: "/work/a",
+      branch: "main",
+      filePath: "/work/a/.rerail/rules/first.json",
+      relativePath: ".rerail/rules/first.json",
+      alreadyInRepo: false,
+      warnings: [],
+    });
+
+    await vi.waitFor(() => expect(posts()).toHaveLength(2));
+    expect(posts()[1]!.url).toBe("http://127.0.0.1:4000/api/library-rules/local%3Asecond/move");
+    posts()[1]!.answer(200, {
+      ruleId: "local:second",
+      checkoutPath: "/work/a",
+      branch: "main",
+      filePath: "/work/a/.rerail/rules/second.json",
+      relativePath: ".rerail/rules/second.json",
+      alreadyInRepo: false,
+      warnings: [],
+    });
+
+    await vi.waitFor(() => expect(posts()).toHaveLength(3));
+    expect(posts()[2]!.url).toBe("http://127.0.0.1:4000/api/library-rules/local%3Athird/move");
+    posts()[2]!.answer(409, { error: "migration-failed", message: "Conflict" });
+
+    const summary = await running;
+    expect(summary).toEqual({
+      moved: 2,
+      alreadyInRepo: 0,
+      failed: 1,
+      checkoutPath: "/work/a",
+      branch: "main",
+    });
+    expect(refreshNow).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenLastCalledWith(
+      "Moved 2 rules to .rerail/rules/ in a (main); 1 couldn’t be moved. Commit the moved rules and check the rest.",
+    );
+  });
+
+  it("aborts moveAllRules without refreshing or toasting if scope changes mid-batch", async () => {
+    const running = moveAllRules(["local:first", "local:second"]);
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    changeScope({ repository: "repo-b", checkout: "/work/b" });
+    posts()[0]!.answer(200, {
+      ruleId: "local:first",
+      checkoutPath: "/work/a",
+      branch: "main",
+      filePath: "/work/a/.rerail/rules/first.json",
+      relativePath: ".rerail/rules/first.json",
+      alreadyInRepo: false,
+      warnings: [],
+    });
+    expect(await running).toBeNull();
+    expect(posts()).toHaveLength(1);
+    expect(refreshNow).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
   });
 });

@@ -1071,7 +1071,7 @@ async function runRulesFamilyCommand(args: readonly string[]): Promise<number> {
   const [subcommand] = args;
   if (subcommand === "show" || subcommand === "test" || subcommand === "add") return await runRuleDraftCommand(subcommand, args.slice(1), usage);
   if (subcommand === "evidence") return await runRuleEvidenceCommand(args.slice(1), usage);
-  if (subcommand === "migrate") return await runRuleMigrationCommand(args.slice(1), usage);
+  if (subcommand === "move") return await runRuleMigrationCommand(args.slice(1), usage);
   return runRulesCommand(args, usage);
 }
 

@@ -191,6 +191,7 @@ declare module "*/ui/state.js" {
     attachedPacks: Map<string, string[]>;
     repository: { setUp: boolean; repositoryKey?: string; name?: string; state?: string } | null;
     checkout: { checkoutPath: string; folder: string; state: string } | null;
+    checkoutBranch: string | null;
     recommendations: Array<{ packId: string; folder?: string }> | null;
     followGitignore: boolean | null;
     /** The status line's footer, as Settings shows it. */
@@ -306,10 +307,18 @@ declare module "*/ui/render/rule-migrate.js" {
   export interface MigrateRuleResult {
     ruleId: string;
     checkoutPath: string;
+    branch?: string | null;
     filePath: string;
     relativePath: string;
     alreadyInRepo: boolean;
     warnings: string[];
+  }
+  export interface MoveAllRulesResult {
+    moved: number;
+    alreadyInRepo: number;
+    failed: number;
+    checkoutPath: string | null;
+    branch: string | null;
   }
   export interface CleanLocalRuleResult {
     ruleId: string;
@@ -319,12 +328,16 @@ declare module "*/ui/render/rule-migrate.js" {
   }
   /** Write movable library rule `id` into `.rerail/rules/` for the scoped repository/checkout. */
   export function migrateRule(id: string): Promise<MigrateRuleResult | null>;
+  /** Write all movable library rules in `ids` into `.rerail/rules/` sequentially and show one summary toast. */
+  export function moveAllRules(ids: readonly string[]): Promise<MoveAllRulesResult | null>;
   /** Remove the local fallback copy of migrated rule `id` for the scoped repository/checkout. */
   export function cleanLocalRule(id: string, options?: { force?: boolean }): Promise<CleanLocalRuleResult | null>;
 }
 
 declare module "*/ui/views/pack.js" {
   export function customPitch(repo: string, all: ReadonlyArray<object>): string;
+  export function render(root: unknown): void;
+  export const actions: Record<string, (id?: string, button?: unknown) => unknown>;
 }
 
 declare module "*/ui/pack-model.js" {
@@ -462,7 +475,10 @@ declare module "*/ui/render/rule-sheet-model.js" {
   export function canMoveToRepo(stored: object, hasCheckout?: boolean): boolean;
   export function canRemoveLocalCopy(stored: object, hasCheckout?: boolean): boolean;
   export function editedCopyNote(copiedFromRuleId: string): string;
-  export function moveToRepoText(result: { relativePath?: string; checkoutPath?: string | null; alreadyInRepo?: boolean; warnings?: readonly string[] }): string;
+  export function checkoutTargetLabel(checkoutPath: string | null | undefined, branch?: string | null): string;
+  export function movePromptNote(checkoutPath: string | null | undefined, branch?: string | null): string;
+  export function moveToRepoText(result: { relativePath?: string; checkoutPath?: string | null; branch?: string | null; alreadyInRepo?: boolean; warnings?: readonly string[] }): string;
+  export function moveAllToRepoText(summary?: { moved?: number; alreadyInRepo?: number; failed?: number; checkoutPath?: string | null; branch?: string | null }): string;
   export function moveToRepoFailedText(error: unknown): string;
   export function cleanLocalCopyText(result: { cleaned?: boolean; detachedOnly?: boolean; waitingForMerge?: { defaultBranch: string | null; reason: string; diverged?: boolean } }): string;
   export function cleanWaitNote(wait: { defaultBranch?: string | null; reason?: string; diverged?: boolean } | null | undefined): string;

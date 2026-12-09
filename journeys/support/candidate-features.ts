@@ -112,9 +112,10 @@ export const FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD = "0.2.4";
  */
 export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";
 
-// TODO(rule-home-migration): set to the first core release that ships `rerail rules migrate` and the library-rule migrate/clean routes once tagged.
+// TODO(rule-home-migration): set to the first core release that ships `rerail rules move`, the library-rule move/remove-local routes, and `409 new-rules-in-repo` once tagged.
 /**
- * The first core release with `rerail rules migrate`, `POST /api/library-rules/{id}/migrate`, and
- * `POST /api/library-rules/{id}/clean`; an older core lacks those routes and answers 404.
+ * The first core release with `rerail rules move`, `POST /api/library-rules/{id}/move`,
+ * `POST /api/library-rules/{id}/remove-local`, and `409 new-rules-in-repo` on `PUT /api/library-rules/{id}`; an older
+ * core lacks those routes and answers 404.
  */
 export const FIRST_CORE_WITH_RULE_MIGRATION = "0.2.5";

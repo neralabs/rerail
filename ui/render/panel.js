@@ -13,7 +13,7 @@ import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
 import { enforcementTag, modeChoice, updateEnforcementTag, updateModeChoice } from "./enforcement.js";
 import { outcomesOf } from "../history-model.js";
-import { ASK, ASK_OPEN, LOG_NOTE, askPrompt, agentSeesHint, askHint, fmtDay, canDelete, canMoveToRepo, canRemoveLocalCopy, cleanWaitNote, deleteConsequences, editedCopyNote, splitPath } from "./rule-sheet-model.js";
+import { ASK, ASK_OPEN, LOG_NOTE, askPrompt, agentSeesHint, askHint, fmtDay, canDelete, canMoveToRepo, canRemoveLocalCopy, cleanWaitNote, deleteConsequences, editedCopyNote, movePromptNote, splitPath } from "./rule-sheet-model.js";
 import { sheetState, syncSheetState, askRule } from "./rule-sheet-actions.js";
 
 const kv = rows => rows.flatMap(([k, v, cls]) => [h("dt", null, k), h("dd", { class: cls }, v)]);
@@ -182,7 +182,9 @@ function renderSourceAction(stored, id) {
   const moving = sheetState.movingId === id;
   const cleaning = sheetState.cleaningId === id;
   const wait = hasFallback && sheetState.cleanWait?.ruleId === id ? sheetState.cleanWait : null;
-  setContent(p.sourceAction, JSON.stringify([id, movable, hasFallback, copiedFrom, turnedOff, needsCheckout, moving, cleaning, wait?.defaultBranch ?? null, wait?.diverged === true, wait !== null]), () => {
+  const checkoutPath = ui.scope?.checkout ?? null;
+  const branch = data.checkoutBranch ?? null;
+  setContent(p.sourceAction, JSON.stringify([id, movable, hasFallback, copiedFrom, turnedOff, needsCheckout, moving, cleaning, wait?.defaultBranch ?? null, wait?.diverged === true, wait !== null, checkoutPath, branch]), () => {
     if (copiedFrom !== null) {
       return h("div.psrc-act", null, h("p.muted", null, editedCopyNote(copiedFrom)));
     }
@@ -196,7 +198,7 @@ function renderSourceAction(stored, id) {
     }
     if (movable) {
       return h("div.psrc-act", null,
-        h("p.muted", null, "Move this rule into ", h("span.mono", null, ".rerail/rules"), " to share it with your team through Git."),
+        h("p.muted", null, movePromptNote(checkoutPath, branch)),
         h("div.psrc-btns", null,
           h("button.btn.sm", { "data-act": "movetorepo", "data-i": id, disabled: moving }, moving ? "Moving…" : "Move to repo")));
     }

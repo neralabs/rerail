@@ -23,13 +23,16 @@ import {
   upsertLibraryRule,
 } from "../../../../src/engine/catalog/rule-library.js";
 import {
+  checkoutBranchName,
   cleanMigratedLibraryRules,
+  clearRetireMergedCache,
   defaultBranchHasRuleIds,
   defaultBranchRuleIds,
   findDefaultBranch,
   findMovableLibraryRules,
   formatDefaultBranchName,
   migrateLibraryRulesToCheckout,
+  retireMergedLibraryRules,
   ruleFilenameSlug,
 } from "../../../../src/engine/catalog/migration/rule-migration.js";
 import { WORKTREE_PACK_ID, worktreeRuleCatalog } from "../../../../src/engine/catalog/worktree-pack.js";
@@ -418,15 +421,17 @@ describe("migrateLibraryRulesToCheckout", () => {
       repositoryKey: ctx1.repositoryKey,
       checkoutPath: unrecordedClone2,
     });
+    expect(fromClone2.branch).toBe("main");
     expect(fromClone2.written).toHaveLength(1);
     expect(fromClone2.written[0]!.ruleId).toBe("local:r1");
     expect(existsSync(join(unrecordedClone2, ".rerail", "rules", "r1.json"))).toBe(true);
 
-    // Unrecorded linked worktree of clone1 also succeeds.
+    // Unrecorded linked worktree of clone1 also succeeds and reports its feature branch.
     const fromWorktree = await migrateLibraryRulesToCheckout(db, installed, {
       repositoryKey: ctx1.repositoryKey,
       checkoutPath: unrecordedWorktree,
     });
+    expect(fromWorktree.branch).toBe("feat/wt");
     expect(fromWorktree.written).toHaveLength(1);
     expect(existsSync(join(unrecordedWorktree, ".rerail", "rules", "r1.json"))).toBe(true);
   });
@@ -890,7 +895,7 @@ describe("cleanMigratedLibraryRules", () => {
       {
         ruleId: "local:migrated",
         defaultBranch: "refs/heads/main",
-        detail: expect.stringMatching(/not yet on main\..*--force/u) as string,
+        detail: expect.stringMatching(/not yet on main\..*--force to remove your local copy now/u) as string,
       },
     ]);
     expect(waiting.notInRepo).toEqual(["local:not-written"]);
@@ -1005,7 +1010,7 @@ describe("cleanMigratedLibraryRules", () => {
       {
         ruleId: "local:remote-wait",
         defaultBranch: "refs/remotes/origin/main",
-        detail: expect.stringMatching(/not yet on origin\/main\..*`git fetch`.*--force/u) as string,
+        detail: expect.stringMatching(/not yet on origin\/main\..*`git fetch`.*--force to remove your local copy now/u) as string,
       },
     ]);
     expect(getLibraryRule(db, "local:remote-wait")).toBeDefined();
@@ -1193,5 +1198,182 @@ describe("cleanMigratedLibraryRules", () => {
     // Both the library rule and its attachment must remain untouched!
     expect(getLibraryRule(db, "local:raced")).toBeDefined();
     expect(db.select().from(ruleAttachments).where(eq(ruleAttachments.sourceId, "local:raced")).all()).toHaveLength(1);
+  });
+});
+
+describe("checkoutBranchName", () => {
+  it("resolves named branch, detached HEAD, and null outside git or for missing directories", async () => {
+    const repoDir = await initGitRepo({ branch: "main" });
+    expect(await checkoutBranchName(repoDir)).toBe("main");
+
+    git(repoDir, "checkout", "--quiet", "-b", "feat/branch-helper");
+    expect(await checkoutBranchName(repoDir)).toBe("feat/branch-helper");
+
+    const sha = git(repoDir, "rev-parse", "--short", "HEAD");
+    git(repoDir, "checkout", "--quiet", "--detach");
+    expect(await checkoutBranchName(repoDir)).toBe(`detached at ${sha}`);
+
+    const plainDir = physicalPath(await temporaryDirectory());
+    expect(await checkoutBranchName(plainDir)).toBeNull();
+    expect(await checkoutBranchName(join(plainDir, "does-not-exist"))).toBeNull();
+  });
+});
+
+describe("retireMergedLibraryRules", () => {
+  it("returns [] when no movable local rules exist or none overlap .rerail/rules/", async () => {
+    clearRetireMergedCache();
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+    const repoDir = await initGitRepo({ remoteUrl: "https://github.com/acme/retire-fast-paths.git", branch: "main" });
+    const ctx = recordCheckout(db, repoDir, "person");
+    setUpRepository(db, ctx.repositoryKey, { packs: [{ packId: "lint", folder: "" }] });
+
+    // No attached library rules -> returns [] immediately.
+    expect(await retireMergedLibraryRules(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    })).toEqual([]);
+
+    // Only a copied-from-rerail rule attached -> excluded by fast-path 1.
+    copyRerailRuleToLibrary(db, installed, ctx.repositoryKey, "no-console", codeRule("ignored", { mode: "steer" }));
+    expect(await retireMergedLibraryRules(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    })).toEqual([]);
+
+    // Movable local rule attached, but NOT present in `.rerail/rules/` -> excluded by fast-path 2.
+    upsertLibraryRule(db, installed, codeRule("local:only-in-db", { mode: "steer" }), "code");
+    addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:only-in-db" });
+    expect(await retireMergedLibraryRules(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    })).toEqual([]);
+    expect(getLibraryRule(db, "local:only-in-db")).toBeDefined();
+  });
+
+  it("stays idle before commit to default branch, retires automatically once identical copy is committed, and preserves rule_settings", async () => {
+    clearRetireMergedCache();
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+    const repoDir = await initGitRepo({ remoteUrl: "https://github.com/acme/retire-auto.git", branch: "main" });
+    const ctx = recordCheckout(db, repoDir, "person");
+    setUpRepository(db, ctx.repositoryKey, { packs: [] });
+
+    upsertLibraryRule(db, installed, codeRule("local:auto-retire", { mode: "steer" }), "code");
+    addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:auto-retire" });
+    setRuleSetting(db, {
+      owner: { kind: "repository", repositoryKey: ctx.repositoryKey },
+      folder: "",
+      targetKind: "rule",
+      targetId: "local:auto-retire",
+      on: true,
+      mode: "log",
+    });
+
+    // Migrate into checkout on a feature branch (uncommitted / not yet on default branch `main`).
+    git(repoDir, "checkout", "--quiet", "-b", "feat/retire");
+    const migrated = await migrateLibraryRulesToCheckout(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    });
+    expect(migrated.branch).toBe("feat/retire");
+    expect(migrated.written).toHaveLength(1);
+
+    // Before committing to default branch: returns [] and leaves DB untouched.
+    const beforeCommit = await retireMergedLibraryRules(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    });
+    expect(beforeCommit).toEqual([]);
+    expect(getLibraryRule(db, "local:auto-retire")).toBeDefined();
+    expect(db.select().from(ruleAttachments).where(eq(ruleAttachments.sourceId, "local:auto-retire")).all()).toHaveLength(1);
+
+    // Commit and merge to default branch `main`.
+    git(repoDir, "add", ".rerail/rules");
+    git(repoDir, "commit", "--quiet", "-m", "add migrated rule");
+    git(repoDir, "checkout", "--quiet", "main");
+    git(repoDir, "merge", "--quiet", "feat/retire");
+
+    // Default branch SHA changed -> cache misses and automatically retires the local copy!
+    const retired = await retireMergedLibraryRules(db, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    });
+    expect(retired).toEqual([{ ruleId: "local:auto-retire", removedFromLibrary: true }]);
+    expect(getLibraryRule(db, "local:auto-retire")).toBeUndefined();
+    expect(db.select().from(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, "local:auto-retire")).get()).toBeUndefined();
+    expect(db.select().from(ruleAttachments).where(eq(ruleAttachments.sourceId, "local:auto-retire")).all()).toEqual([]);
+
+    // `rule_settings` must be preserved and apply to the `.rerail/rules/` copy!
+    const keptSetting = db.select().from(ruleSettings).where(eq(ruleSettings.targetId, "local:auto-retire")).get();
+    expect(keptSetting).toMatchObject({ on: true, mode: "log" });
+    const ruleSet = loadCheckoutRuleSet(db, worktreeRuleCatalog(installed, repoDir), ctx, RUNNING, []);
+    const effective = ruleSet.rulesFor("a.py").find(r => r.document.rule.id === "local:auto-retire");
+    expect(effective).toMatchObject({ on: true, mode: "log", source: { kind: "pack", id: WORKTREE_PACK_ID } });
+  });
+
+  it("does not retire diverged copies on default branch and caches repeat calls at the same commit", async () => {
+    clearRetireMergedCache();
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+    const repoDir = await initGitRepo({ remoteUrl: "https://github.com/acme/retire-cache.git", branch: "main" });
+    const ctx = recordCheckout(db, repoDir, "person");
+
+    upsertLibraryRule(db, installed, { ...codeRule("local:diverged", { mode: "steer" }), title: "Local Copy" }, "code");
+    addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:diverged" });
+
+    // Commit a diverged copy with the same ID on `main`.
+    mkdirSync(join(repoDir, ".rerail", "rules"), { recursive: true });
+    writeFileSync(
+      join(repoDir, ".rerail", "rules", "diverged.json"),
+      JSON.stringify({ ...codeRule("local:diverged", { mode: "steer" }), title: "Different Main Copy" }, null, 2),
+    );
+    git(repoDir, "add", ".rerail/rules");
+    git(repoDir, "commit", "--quiet", "-m", "commit diverged rule");
+
+    // Wrap `db.select` to count queries so we can prove the second call hits the memoization cache
+    // without re-running `cleanMigratedLibraryRules`.
+    let selectCalls = 0;
+    const countedDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "select") {
+          return (...args: Parameters<typeof target.select>) => {
+            selectCalls += 1;
+            return target.select(...args);
+          };
+        }
+        return Reflect.get(target, prop, receiver) as unknown;
+      },
+    });
+
+    // First call: cache miss -> runs `cleanMigratedLibraryRules` (multiple queries), refuses diverged copy, caches result.
+    selectCalls = 0;
+    const first = await retireMergedLibraryRules(countedDb, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    });
+    expect(first).toEqual([]);
+    expect(selectCalls).toBeGreaterThan(1);
+    expect(getLibraryRule(db, "local:diverged")).toBeDefined();
+
+    // Second call at the exact same default-branch commit + payloadHash: hits cache -> only 1 DB query (fast-path 1)!
+    selectCalls = 0;
+    const second = await retireMergedLibraryRules(countedDb, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    });
+    expect(second).toEqual([]);
+    expect(selectCalls).toBe(1);
+    expect(getLibraryRule(db, "local:diverged")).toBeDefined();
+
+    // Clearing the cache forces a re-check on the next call.
+    clearRetireMergedCache();
+    selectCalls = 0;
+    const afterClear = await retireMergedLibraryRules(countedDb, installed, {
+      repositoryKey: ctx.repositoryKey,
+      checkoutPath: repoDir,
+    });
+    expect(afterClear).toEqual([]);
+    expect(selectCalls).toBeGreaterThan(1);
   });
 });

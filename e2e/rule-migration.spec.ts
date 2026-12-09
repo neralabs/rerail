@@ -174,7 +174,7 @@ function seedCliMigrationDb(
   }
 }
 
-test("dashboard migrates a computer-local rule to .rerail/rules, guards unmerged cleanup, and removes the local copy after commit on main", async ({ browser }) => {
+test("dashboard moves a computer-local rule to .rerail/rules with branch info, guards unmerged removal, and auto-retires the local copy on reload after commit on main", async ({ browser }) => {
   test.setTimeout(180_000);
   const root = realpathSync(mkdtempSync(join(tmpdir(), "rerail-e2e-rule-migration-")));
   const manifest = await seedScenarioFolder("mature", join(root, "mature"));
@@ -199,16 +199,18 @@ test("dashboard migrates a computer-local rule to .rerail/rules, guards unmerged
     await page.clock.setFixedTime(SEED_NOW);
     await page.goto(scenarioDashboardUrl(running.origin, manifest.primary, `rule/${MOVABLE_MATURE_RULE}`));
 
-    // 1. Starts as a computer-local rule with "Move to repo".
+    // 1. Starts as a computer-local rule with target checkout + branch above "Move to repo".
     await expect(sheet(page).locator("dl.kv")).toContainText("Where it lives");
     await expect(sheet(page).locator("dl.kv")).toContainText("On this computer");
+    await expect(sheet(page)).toContainText("(main)");
     const moveButton = sheet(page).locator('[data-act="movetorepo"]');
     await expect(moveButton).toBeVisible();
     await expect(moveButton).toHaveText("Move to repo");
 
-    // 2. Move to repo writes `.rerail/rules/<id>.json`, updates the sheet in place, and persists across reload.
+    // 2. Move to repo writes `.rerail/rules/<id>.json`, names checkout + branch in toast, updates the sheet in place, and persists across reload.
     await moveButton.click();
     await expect(page.locator("#toast")).toContainText(`.rerail/rules/${MOVABLE_MATURE_RULE}.json`);
+    await expect(page.locator("#toast")).toContainText("(main)");
 
     expect(existsSync(expectedRuleFile)).toBe(true);
     const writtenRule = JSON.parse(readFileSync(expectedRuleFile, "utf8")) as { id: string };
@@ -243,15 +245,9 @@ test("dashboard migrates a computer-local rule to .rerail/rules, guards unmerged
     await expect(forceButton).toHaveCount(0);
     await expect(cleanButton).toBeVisible();
 
-    // 4. Commit `.rerail/rules/` on `main`, then click "Remove local copy" again to complete cleanup.
+    // 4. Commit `.rerail/rules/` on `main`, then reload: `repository_rules_get` auto-retires the matching local copy.
     runGit(checkoutPath, ["add", ".rerail/rules"], gitEnv);
     runGit(checkoutPath, ["commit", "-q", "-m", "add rule"], gitEnv);
-
-    await cleanButton.click();
-    await expect(page.locator("#toast")).toContainText("Removed local copy. This repo now uses the file in .rerail/rules.");
-    await expect(cleanButton).toHaveCount(0);
-    await expect(moveButton).toHaveCount(0);
-    await expect(sheet(page).locator("dl.kv")).toContainText("In the repo, in .rerail/rules");
 
     await page.reload();
     await expect(sheet(page).locator("dl.kv")).toContainText("In the repo, in .rerail/rules");
@@ -268,7 +264,7 @@ test("dashboard migrates a computer-local rule to .rerail/rules, guards unmerged
   }
 });
 
-test("built CLI status, rules migrate, and --clean work end-to-end across main checkout and linked worktree while preserving rule_settings", async () => {
+test("built CLI status, rules move, and --remove-local work end-to-end across main checkout and linked worktree while preserving rule_settings", async () => {
   test.setTimeout(120_000);
   expect(existsSync(CLI_ENTRY), `built CLI missing at ${CLI_ENTRY}; run npm run build:js`).toBe(true);
 
@@ -302,14 +298,14 @@ test("built CLI status, rules migrate, and --clean work end-to-end across main c
     const statusBefore = runBuiltCli(mainCheckout, ["status"], env);
     expect(statusBefore.stdout).toContain("Custom rules on this computer: 1 rule");
     expect(statusBefore.stdout).toContain("not yet in .rerail/rules/");
-    expect(statusBefore.stdout).toContain("run rerail rules migrate");
+    expect(statusBefore.stdout).toContain("run rerail rules move");
 
     const worktreeStatusBefore = runBuiltCli(worktreeCheckout, ["status"], env);
     expect(worktreeStatusBefore.stdout).toContain("not yet in .rerail/rules/");
-    expect(worktreeStatusBefore.stdout).toContain("run rerail rules migrate");
+    expect(worktreeStatusBefore.stdout).toContain("run rerail rules move");
 
-    // 2. `rerail rules migrate --repo <main>` writes `.rerail/rules/<id>.json` with effective mode baked in.
-    const migrateResult = runBuiltCli(mainCheckout, ["rules", "migrate", "--repo", mainCheckout], env);
+    // 2. `rerail rules move --repo <main>` writes `.rerail/rules/<id>.json` with effective mode baked in.
+    const migrateResult = runBuiltCli(mainCheckout, ["rules", "move", "--repo", mainCheckout], env);
     expect(migrateResult.status, migrateResult.stderr).toBe(0);
     expect(migrateResult.stdout).toContain(`.rerail/rules/${ruleId}.json`);
     expect(migrateResult.stdout).toContain(ruleId);
@@ -322,13 +318,13 @@ test("built CLI status, rules migrate, and --clean work end-to-end across main c
     // The linked worktree on the feature branch does not have the file yet.
     expect(existsSync(join(worktreeCheckout, ".rerail", "rules", `${ruleId}.json`))).toBe(false);
 
-    // 3. `rerail status` in main checkout now flags the dual-present local fallback copy.
+    // 3. `rerail status` in main checkout now flags the dual-present local copy.
     const statusAfterMigrate = runBuiltCli(mainCheckout, ["status"], env);
-    expect(statusAfterMigrate.stdout).toContain("1 migrated rule still has a local fallback copy");
-    expect(statusAfterMigrate.stdout).toContain("rerail rules migrate --clean");
+    expect(statusAfterMigrate.stdout).toContain("1 moved rule still has a local copy");
+    expect(statusAfterMigrate.stdout).toContain("rerail rules move --remove-local");
 
-    // 4. `rerail rules migrate --clean --repo <main>` before committing holds off because it is not yet on `main`.
-    const cleanBeforeCommit = runBuiltCli(mainCheckout, ["rules", "migrate", "--clean", "--repo", mainCheckout], env);
+    // 4. `rerail rules move --remove-local --repo <main>` before committing holds off because it is not yet on `main`.
+    const cleanBeforeCommit = runBuiltCli(mainCheckout, ["rules", "move", "--remove-local", "--repo", mainCheckout], env);
     expect(cleanBeforeCommit.status).toBe(1);
     expect(cleanBeforeCommit.stdout).toContain("Waiting for merge");
     expect(cleanBeforeCommit.stdout).toContain(ruleId);
@@ -339,15 +335,15 @@ test("built CLI status, rules migrate, and --clean work end-to-end across main c
     expect(dbBeforeCommit.libraryRows).toBe(1);
     expect(dbBeforeCommit.attachmentRows).toBe(1);
 
-    // 5. Commit `.rerail/rules/` on `main`, then `--clean` removes the local fallback copy while keeping `rule_settings`.
+    // 5. Commit `.rerail/rules/` on `main`, then `--remove-local` removes the local copy while keeping `rule_settings`.
     runGit(mainCheckout, ["add", ".rerail/rules"], env);
     runGit(mainCheckout, ["commit", "-q", "-m", "add migrated rule"], env);
 
-    const cleanAfterCommit = runBuiltCli(mainCheckout, ["rules", "migrate", "--clean", "--repo", mainCheckout], env);
+    const cleanAfterCommit = runBuiltCli(mainCheckout, ["rules", "move", "--remove-local", "--repo", mainCheckout], env);
     expect(cleanAfterCommit.status, cleanAfterCommit.stderr).toBe(0);
-    expect(cleanAfterCommit.stdout).toContain("Cleaned up 1 local library rule");
+    expect(cleanAfterCommit.stdout).toContain("Removed 1 local copy");
     expect(cleanAfterCommit.stdout).toContain(ruleId);
-    expect(cleanAfterCommit.stdout).toContain("removed from local library");
+    expect(cleanAfterCommit.stdout).toContain("removed from this computer");
 
     const dbAfterClean = readRuleDbState(databasePath, ruleId);
     expect(dbAfterClean.libraryRows).toBe(0);
@@ -357,7 +353,7 @@ test("built CLI status, rules migrate, and --clean work end-to-end across main c
     // 6. `rerail status` in main checkout no longer shows any migration warning.
     const statusAfterClean = runBuiltCli(mainCheckout, ["status"], env);
     expect(statusAfterClean.stdout).not.toContain("Custom rules on this computer");
-    expect(statusAfterClean.stdout).not.toContain("rerail rules migrate");
+    expect(statusAfterClean.stdout).not.toContain("rerail rules move");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

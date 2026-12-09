@@ -209,6 +209,7 @@ export const unavailableReferenceSchema = z.object({
 export const repositoryRulesSchema = z.object({
   repositoryKey: z.string(),
   checkoutPath: z.string().nullable().describe("Checkout whose own settings (and its parents') are applied; null for the repository alone."),
+  checkoutBranch: z.string().optional().describe("Current Git branch of checkoutPath (or detached at <short-sha>), included when the repository has library rules."),
   setUp: z.boolean(),
   rules: z.array(effectiveRuleSchema),
   unavailable: z.array(unavailableReferenceSchema),
@@ -331,26 +332,27 @@ export const libraryUpsertResultSchema = z.object({
   ...blockNoteShape,
 }).strict();
 
-export const libraryRuleMigrateBodySchema = z.object({
+export const libraryRuleMoveBodySchema = z.object({
   ...targetShape,
 }).strict();
 
-export const libraryRuleMigrateResultSchema = z.object({
+export const libraryRuleMoveResultSchema = z.object({
   ruleId: z.string(),
   checkoutPath: z.string(),
+  branch: z.string().nullable().optional(),
   filePath: z.string(),
   relativePath: z.string(),
   alreadyInRepo: z.boolean(),
   warnings: z.array(z.string()),
 }).strict();
 
-export const libraryRuleCleanBodySchema = z.object({
+export const libraryRuleRemoveLocalBodySchema = z.object({
   ...targetShape,
   force: z.boolean().optional()
     .describe("Remove the local copy as long as the rule is in this checkout's .rerail/rules/, without waiting for it to appear on the repository's default branch."),
 }).strict();
 
-export const libraryRuleCleanResultSchema = z.object({
+export const libraryRuleRemoveLocalResultSchema = z.object({
   ruleId: z.string(),
   cleaned: z.boolean(),
   waitingForMerge: z.object({

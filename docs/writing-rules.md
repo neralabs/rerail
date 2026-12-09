@@ -11,7 +11,7 @@ Start with `/rerail-create` in your coding agent (`$rerail-create` in Codex):
 | `/rerail-create use our logger, not console.log` | The agent writes that rule |
 | `/rerail-create the no-sync rule keeps telling you to use fs/promises in our CLI` | The agent tunes that rule, or offers to switch it to Log |
 
-The agent tests each draft. A rule you asked for is read back and written to the repo's `.rerail/rules/` folder only after you say yes. Rules it suggests are listed once they pass and written to `.rerail/rules/` after you say yes, with what each one tells the agent. Every rule runs as it is set at once. The dashboard lists them in Custom rules, where a rule's page sets it to Log or turns it off, and removes any existing rule kept on this computer; a rule in the repo is removed by deleting its file. A coding agent adds and changes rules as you do ([coding agents](rule-scoping.md#coding-agents)): a rule file it writes in `.rerail/rules/` shows in the pull request like any other change. To move existing rules kept on this computer into `.rerail/rules/`, run `rerail rules migrate` in a terminal of your own.
+The agent tests each draft. A rule you asked for is read back and written to the repo's `.rerail/rules/` folder only after you say yes. Rules it suggests are listed once they pass and written to `.rerail/rules/` after you say yes, with what each one tells the agent. Every rule runs as it is set at once. The dashboard lists them in Custom rules, where a rule's page sets it to Log or turns it off, and removes any existing rule kept on this computer; a rule in the repo is removed by deleting its file. A coding agent adds and changes rules as you do ([coding agents](rule-scoping.md#coding-agents)): a rule file it writes in `.rerail/rules/` shows in the pull request like any other change. To move existing rules kept on this computer into `.rerail/rules/`, run `rerail rules move` in a terminal of your own.
 
 <details>
 <summary>Where the agent's method comes from</summary>
@@ -149,7 +149,7 @@ A draft is the rule plus the cases it must catch and pass; test it before adding
 rerail rules test draft.json            # validate, run the cases, list the matches in the repo; writes nothing
 rerail rules test draft.json --json     # the same, listing every match and every file the rule could not check
 rerail rules test rule.rerail           # a .rerail rule file: run its .test blocks and list its matches in the repo
-rerail rules add draft.json             # store it in your library and add it, on, to this repo
+rerail rules add draft.json             # update an existing local rule or save an edited copy of a By Rerail rule
 rerail rules add rule.rerail            # the same for a .rerail rule file: its tests must pass
 rerail rules export --output rules.json # your rules, to read or edit one
 rerail rules show <id> > draft.json     # one rule as a draft, a By Rerail one too; adding it back stores your copy
@@ -161,9 +161,10 @@ the repo as it does a draft ([what the report shows](#what-the-report-shows-and-
 <details>
 <summary>Adding a rule written in .rerail</summary>
 
-`rerail rules add <rule>.rerail` stores the file as your rule, as `rules add` stores a draft: added to the whole
-repository, or where it is added already, and run as it is set at once. Its `.policy` id is its id, and its
-`.description` is how the dashboard lists it, so `rules add` refuses a file without one.
+`rerail rules add <rule>.rerail` updates an existing local rule or stores an edited copy of a By Rerail rule (brand-new
+custom rules are refused and belong in `.rerail/rules/`): added where the rule is added already, and run as it is set at
+once. Its `.policy` id is its id, and its `.description` is how the dashboard lists it, so `rules add` refuses a file
+without one.
 
 - **Includes.** `#include` finds core's `.rerail` library, then files beside the rule (`lib/<name>.rerail`). Those
   files are stored with the rule.
@@ -285,7 +286,7 @@ acme-web/                 the repository
 
 `/rerail-create` writes new rules — both rules you ask for and rules it suggests — here, as files on the branch you have
 checked out: commit them like any other change, and everyone using Rerail in the repository gets them once merged. To
-move existing rules kept on this computer into `.rerail/rules/`, run `rerail rules migrate`.
+move existing rules kept on this computer into `.rerail/rules/`, run `rerail rules move`.
 
 </details>
 

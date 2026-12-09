@@ -13,7 +13,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync,
 import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { codeRuleSchema, type CodeRule } from "../../code-rule/code-rule-schema.js";
 import { removeScratch, replaceFileSync } from "../../file-replace.js";
 import { GitUnavailableError, runGitAsync } from "../../git.js";
@@ -167,6 +167,7 @@ export interface FailedMigrationRule {
 export interface MigrationWriteResult {
   readonly repositoryKey: RepositoryKey;
   readonly checkoutPath: string;
+  readonly branch: string | null;
   readonly written: readonly WrittenMigratedRule[];
   readonly alreadyInRepo: readonly AlreadyInRepoRule[];
   readonly skipped: readonly SkippedMigrationRule[];
@@ -191,6 +192,11 @@ export interface CleanMigratedLibraryRulesOptions {
   readonly checkoutPath: string;
   readonly ruleIds?: readonly string[];
   readonly force?: boolean;
+}
+
+export interface RetireMergedLibraryRulesOptions {
+  readonly repositoryKey: RepositoryKey;
+  readonly checkoutPath: string;
 }
 
 /** A library rule whose attachment to the repository was removed during cleanup. */
@@ -291,6 +297,17 @@ async function checkoutBranch(checkoutPath: string, git: boolean): Promise<strin
     return null;
   } catch (error) {
     if (error instanceof GitUnavailableError) return null;
+    return null;
+  }
+}
+
+/** Current git branch name in `checkoutPath`, `detached at <short-sha>` when detached, or `null` outside git / on failure. */
+export async function checkoutBranchName(checkoutPath: string): Promise<string | null> {
+  if (!(await directoryExists(checkoutPath))) return null;
+  try {
+    const location = await repositoryIdentityLocationAsync(checkoutPath);
+    return await checkoutBranch(checkoutPath, location.git);
+  } catch {
     return null;
   }
 }
@@ -909,6 +926,7 @@ export async function migrateLibraryRulesToCheckout(
 ): Promise<MigrationWriteResult> {
   const { checkoutRoot, location } = await resolveCheckoutForRepository(db, options.repositoryKey, options.checkoutPath);
   assertSafeWorktreeRulesPath(checkoutRoot);
+  const branch = await checkoutBranch(checkoutRoot, location.git);
 
   const rulesDir = worktreeRulesDirectory(checkoutRoot);
   const existingCatalog = worktreeRuleCatalog(installedCatalog, checkoutRoot);
@@ -1074,6 +1092,7 @@ export async function migrateLibraryRulesToCheckout(
   return {
     repositoryKey: options.repositoryKey,
     checkoutPath: checkoutRoot,
+    branch,
     written,
     alreadyInRepo,
     skipped,
@@ -1093,6 +1112,19 @@ async function hasOriginRemote(checkoutPath: string): Promise<boolean> {
   const remotes = await runGitAsync(checkoutPath, ["remote"]);
   if (remotes.status !== 0) return false;
   return remotes.stdout.split(/\r?\n/u).some(line => line.trim() === "origin");
+}
+
+/** Resolve `ref` to its commit SHA in `checkoutPath`, or `undefined` if it does not resolve to a commit. */
+async function resolveRefCommitSha(checkoutPath: string, ref: string): Promise<string | undefined> {
+  try {
+    const verified = await runGitAsync(checkoutPath, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+    if (verified.status !== 0) return undefined;
+    const sha = verified.stdout.trim();
+    return sha.length > 0 ? sha : undefined;
+  } catch (error) {
+    if (error instanceof GitUnavailableError) return undefined;
+    return undefined;
+  }
 }
 
 /** Verify that `ref` resolves to a commit in `checkoutPath`. */
@@ -1395,13 +1427,13 @@ function defaultBranchRuleMatchesLibrary(
 /** Build the waiting-for-merge message when a rule is in the checkout but not yet on the default branch. */
 function notYetOnDefaultBranchDetail(ruleId: string, defaultBranch: string | undefined): string {
   if (defaultBranch === undefined) {
-    return `Rule "${ruleId}" is in this checkout's ${WORKTREE_RULES_FOLDER}/, but no default branch was found to confirm merge status. Pass --force to clean up now.`;
+    return `Rule "${ruleId}" is in this checkout's ${WORKTREE_RULES_FOLDER}/, but no default branch was found to confirm merge status. Pass --force to remove your local copy now.`;
   }
   const friendly = formatDefaultBranchName(defaultBranch);
   if (defaultBranch.startsWith("refs/remotes/")) {
-    return `Rule "${ruleId}" is in this checkout's ${WORKTREE_RULES_FOLDER}/ but not yet on ${friendly}. Merge your changes and run \`git fetch\`, or pass --force to clean up now.`;
+    return `Rule "${ruleId}" is in this checkout's ${WORKTREE_RULES_FOLDER}/ but not yet on ${friendly}. Merge your changes and run \`git fetch\`, or pass --force to remove your local copy now.`;
   }
-  return `Rule "${ruleId}" is in this checkout's ${WORKTREE_RULES_FOLDER}/ but not yet on ${friendly}. Merge your changes to ${friendly} first, or pass --force to clean up now.`;
+  return `Rule "${ruleId}" is in this checkout's ${WORKTREE_RULES_FOLDER}/ but not yet on ${friendly}. Merge your changes to ${friendly} first, or pass --force to remove your local copy now.`;
 }
 
 /**
@@ -1501,7 +1533,7 @@ export async function cleanMigratedLibraryRules(
       waitingForMerge.push({
         ruleId,
         defaultBranch,
-        detail: `Rule "${ruleId}" exists on ${friendly} but failed to load (${branchLoadError}). Fix the rule file (and any included helper files) on ${friendly} before cleaning up, or pass --force to clean up now.`,
+        detail: `Rule "${ruleId}" exists on ${friendly} but failed to load (${branchLoadError}). Fix the rule file (and any included helper files) on ${friendly} first, or pass --force to remove your local copy now.`,
       });
       continue;
     }
@@ -1576,4 +1608,109 @@ export async function cleanMigratedLibraryRules(
     waitingForMerge,
     notInRepo,
   };
+}
+
+/** Maximum number of `(db, checkoutRoot, repositoryKey)` entries retained in `retireMergedCache`. */
+const MAX_RETIRE_MERGED_CACHE_ENTRIES = 256;
+
+/**
+ * Memoizes checked `(defaultBranch, defaultBranchSha, candidateRuleIdsAndHashes)` states per
+ * `(db, checkoutRoot, repositoryKey)` where nothing further can be retired, avoiding repeated git tree extraction.
+ */
+const retireMergedCache = new Map<string, string>();
+
+function setRetireMergedCache(key: string, value: string): void {
+  if (retireMergedCache.has(key)) {
+    retireMergedCache.delete(key);
+  } else if (retireMergedCache.size >= MAX_RETIRE_MERGED_CACHE_ENTRIES) {
+    const oldestKey = retireMergedCache.keys().next().value;
+    if (oldestKey !== undefined) retireMergedCache.delete(oldestKey);
+  }
+  retireMergedCache.set(key, value);
+}
+
+/** Clear the in-memory memoization cache used by `retireMergedLibraryRules` (intended for tests). */
+export function clearRetireMergedCache(): void {
+  retireMergedCache.clear();
+}
+
+/**
+ * Safely and automatically retire machine-local library rule copies for `options.repositoryKey` once identical copies
+ * are present and validated on the repository's default branch.
+ *
+ * Uses two zero-git fast paths (attached movable library rules in DB, then overlap with the checkout's
+ * `.rerail/rules/`) plus bounded memoization keyed by `(checkoutRoot, defaultBranchCommitSha, candidates)` so repeat
+ * reads do not re-extract the default-branch git tree.
+ */
+export async function retireMergedLibraryRules(
+  db: RerailDatabase,
+  installedCatalog: RuleCatalog,
+  options: RetireMergedLibraryRulesOptions,
+): Promise<readonly CleanedLibraryRule[]> {
+  // Fast-path 1: zero git or filesystem calls when the repository has no movable library rules attached.
+  const attachedRows = db
+    .select({
+      ruleId: libraryRules.ruleId,
+      payloadHash: libraryRules.payloadHash,
+    })
+    .from(ruleAttachments)
+    .innerJoin(libraryRules, eq(libraryRules.ruleId, ruleAttachments.sourceId))
+    .where(and(
+      eq(ruleAttachments.repositoryKey, options.repositoryKey),
+      eq(ruleAttachments.sourceKind, "library_rule"),
+      isNull(libraryRules.copiedFromRuleId),
+    ))
+    .orderBy(asc(libraryRules.ruleId))
+    .all();
+  if (attachedRows.length === 0) return [];
+
+  if (!(await directoryExists(options.checkoutPath))) return [];
+  const checkoutRoot = physicalPath(options.checkoutPath);
+
+  // Fast-path 2: only inspect git when at least one attached local rule also exists in this checkout's `.rerail/rules/`.
+  const worktreeCatalog = worktreeRuleCatalog(installedCatalog, checkoutRoot);
+  const overlapping: Array<{ readonly ruleId: string; readonly payloadHash: string }> = [];
+  const seenIds = new Set<string>();
+  for (const row of attachedRows) {
+    if (seenIds.has(row.ruleId)) continue;
+    seenIds.add(row.ruleId);
+    if (worktreeCatalog.packOf.get(row.ruleId) === WORKTREE_PACK_ID) {
+      overlapping.push(row);
+    }
+  }
+  if (overlapping.length === 0) return [];
+
+  overlapping.sort((left, right) => compareDeterministicStrings(left.ruleId, right.ruleId));
+
+  const defaultBranch = await findDefaultBranch(checkoutRoot);
+  if (defaultBranch === undefined) return [];
+
+  const defaultBranchSha = await resolveRefCommitSha(checkoutRoot, defaultBranch);
+  if (defaultBranchSha === undefined) return [];
+
+  const candidateSignature = overlapping.map(candidate => `${candidate.ruleId}=${candidate.payloadHash}`).join("\0");
+  const cacheKey = `${db.$client.name}\0${checkoutRoot}\0${options.repositoryKey}`;
+  const cacheValue = `${defaultBranch}\0${defaultBranchSha}\0${candidateSignature}`;
+  if (retireMergedCache.get(cacheKey) === cacheValue) {
+    setRetireMergedCache(cacheKey, cacheValue);
+    return [];
+  }
+
+  const result = await cleanMigratedLibraryRules(db, installedCatalog, {
+    repositoryKey: options.repositoryKey,
+    checkoutPath: checkoutRoot,
+    ruleIds: overlapping.map(candidate => candidate.ruleId),
+    force: false,
+  });
+
+  const cleanedIds = new Set(result.cleaned.map(item => item.ruleId));
+  const remaining = overlapping.filter(candidate => !cleanedIds.has(candidate.ruleId));
+  if (remaining.length > 0) {
+    const remainingSignature = remaining.map(candidate => `${candidate.ruleId}=${candidate.payloadHash}`).join("\0");
+    setRetireMergedCache(cacheKey, `${defaultBranch}\0${defaultBranchSha}\0${remainingSignature}`);
+  } else {
+    retireMergedCache.delete(cacheKey);
+  }
+
+  return result.cleaned;
 }
