@@ -175,6 +175,8 @@ Read [docs/merging.md](docs/merging.md) before resolving any merge. In short:
 
 Read [docs/testing.md](docs/testing.md) before adding or modifying tests. In short: prove the
 behaviour once at the lowest layer that exercises it (`test/` or `native/` before `integration/` or
-`e2e/`), use deterministic fake timers and callbacks instead of polling real timer ticks, collapse
-permutations into table-driven `it.each` cases, reuse existing `test/support/` helpers, and test
-the contract rather than synthetic internal budgets or custom test fakes.
+`e2e/`), use deterministic fake timers (scoped `toFake` across OS/native seams) and callbacks
+instead of polling multiple real timer ticks, collapse uniform permutations into table-driven
+`it.each` cases (or a shared-setup loop), reuse `test/support/` helpers (including `removeFolder`
+and `docs/windows.md` platform helpers), and assert contracts or deterministic resource-cost counts
+(queries, syscalls, spawns) rather than synthetic structural ceilings or ad-hoc test fakes.

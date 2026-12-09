@@ -350,21 +350,27 @@ lenses:
           - id: tests.7
             text: >-
               Tests follow `docs/testing.md`: they prove the behaviour once, at the lowest layer
-              that exercises it, without slow real-clock waits, redundant per-permutation cases,
-              synthetic internal budgets, or tests of test fakes.
+              that exercises it, without multi-tick real-clock polling, redundant uniform
+              permutations, synthetic structural ceilings, or tests of ad-hoc fakes.
             judge_instruction: >-
               n/a when the diff touches no test file. Read `docs/testing.md` and fail when a test
-              runs a heavier layer than needed (booting a full service, spawning processes, or
-              making network calls for logic that can be unit-tested directly, or duplicating unit
-              branches across many integration cases); waits on real clocks or repeated timer ticks
-              where deterministic fake timers or callbacks would work; repeats separate
-              per-permutation cases that belong in one table-driven test; asserts synthetic
-              structural budgets, internal call counts, or reimplemented library internals instead
-              of the contract; tests its own test fake rather than product code; or adds
-              disproportionate scaffolding solely to answer a minor nit. Pass for focused unit
-              tests, fast performance regression guards, and a small number of end-to-end or smoke
-              tests where real process or UI wiring actually needs verification. The remedy is to
-              simplify or collapse in place, never to defer tests to a later pull request.
+              runs an unnecessarily heavy layer (booting a full daemon, spawning `dist/` CLI
+              binaries, or making external network calls when a direct module call proves the same
+              logic, or duplicating unit branches across many integration cases); polls multiple
+              real timer ticks or uses blind `delay(ms)` sleeps where scoped fake timers or
+              callbacks would work; repeats uniform per-permutation cases sharing the same setup
+              and assertion shape that belong in one `it.each` table (or a shared-setup loop);
+              asserts arbitrary structural ceilings, reimplemented library internals, or noisy
+              wall-clock timing ratios instead of the contract; tests an ad-hoc fake written for a
+              single feature or fix rather than product code; or adds disproportionate scaffolding
+              solely to answer a minor nit. Pass for loopback/in-process layer tests, setup
+              subprocesses (`git` via `runProgram`), deterministic resource-cost guards (SQL
+              queries, FS syscalls, subprocess spawns), justified crash/lock-race reproductions,
+              shared `test/support/` infrastructure tests, hard coverage gates (`CONTRIBUTING.md`,
+              `docs/windows.md`), real-seam proofs paired with fakes (`tests.2`), and a small
+              number of focused integration or e2e cases where real process, host, or UI wiring
+              needs verification. The remedy is to simplify or collapse in place, never to defer
+              tests to a later pull request.
             tier: judged
             na_allowed: true
       - id: runs
@@ -756,15 +762,17 @@ lenses:
           - id: conduct.2
             text: >-
               Every blocker and real follow-up of the automated reviewer is closed in this pull
-              request before a maintainer is asked to read it; nits are closed concisely or
-              declined in one line when fixing them would add bloat.
+              request before a maintainer is asked to read it; nits and redundant already-covered
+              test follow-ups are closed concisely or declined in one line when fixing them would
+              add bloat.
             judge_instruction: >-
               n/a for a pull request from a fork, which the automated reviewer never reviews. Pass
-              when the reviewer's newest review at the head lists no blocker or follow-up (or each
-              is answered by a commit the author's reply names), and each nit is either answered by
-              a small commit or declined in one line explaining why the simpler code or existing
-              test stands. Never defer a real finding to a later pull request, and never add large
-              code or test scaffolding solely to silence a nit.
+              when the reviewer's newest review at the head lists no blocker or real follow-up (or
+              each is answered by a commit the author's reply names), and each nit or redundant
+              test follow-up is either answered by a small commit or declined in one line citing
+              the simpler code or existing covering test (and marked `moot` on re-review when
+              needed). Never defer a real finding to a later pull request, and never add large code
+              or test scaffolding solely to silence a nit or redundant test ask.
             tier: judged
             na_allowed: true
           - id: conduct.3
