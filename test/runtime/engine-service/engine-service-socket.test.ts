@@ -44,10 +44,10 @@ describe("engine socket path refusal", () => {
     const folder = `/${"é".repeat(50)}`;
     const refusal = await chooseEngineSocketPath([`${folder}/a.sock`, `${folder}/ab.sock`], undefined, platform).catch((error: unknown) => error);
     expect(refusal).toBeInstanceOf(Error);
-    const heading = refusal instanceof Error ? refusal.message.split("\n")[0] : "";
+    const [heading = ""] = refusal instanceof Error ? refusal.message.split("\n") : [];
     expect(heading).toMatch(/^[^:;.]*\bsocket paths?\b[^:;.]*\b(?:too long|exceed\w*)\b/iu);
-    expect(heading).toContain(`${limit} bytes`);
-    expect(heading).toMatch(/\bshorter\b/iu);
+    expect(heading.match(/\b\d+(?=\s+bytes?\b)/giu)).toEqual([String(limit)]);
+    expect(heading).toMatch(/\b(?:TMPDIR|RERAIL_HOME)\b/u);
     expect(heading).not.toMatch(/\b(?:chmod|permissions?|mode|700|owner)\b/iu);
   });
 });

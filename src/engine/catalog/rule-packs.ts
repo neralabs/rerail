@@ -404,7 +404,7 @@ function readPackageJson(directory: string, id: string): RulePackPackage | undef
     return undefined;
   }
   const parsed = parseRulePackPackage(readJsonDocument(path));
-  if (!parsed.success) throw new Error(`Rule pack ${id}: package.json ${parsed.error.issues[0]?.path.join(".") ?? ""} ${parsed.error.issues[0]?.message ?? "is invalid"}`.replace(/\s+/gu, " "));
+  if (!parsed.success) throw packSchemaRefusal(`Rule pack ${id}: package.json`, parsed.error.issues[0]);
   if (packIdOfPackage(parsed.data.name) !== id) throw new Error(`Rule pack ${id} must be the package rerail-pack-${id} or @<scope>/rerail-pack-${id}, not ${parsed.data.name}`);
   return parsed.data;
 }
@@ -440,9 +440,9 @@ function packRuleOf(rule: RulePackFile["rules"][number], document: RuleDocument)
   };
 }
 
-/** The install refusal can quote the duplicate ID without rewriting the catalog's existing reason. */
-export class DuplicatePackClauseError extends Error {
-  constructor(message: string, readonly installReason: string) {
+/** Keep schema reasons distinct for install formatting without changing the catalog's message. */
+export class PackSchemaError extends Error {
+  constructor(message: string, readonly installReason = message) {
     super(message);
   }
 }
@@ -453,14 +453,14 @@ function duplicateIdOf(issue: z.core.$ZodIssue | undefined): string | undefined 
   return typeof id === "string" ? id : undefined;
 }
 
-function packDocumentRefusal(prefix: string, issue: z.core.$ZodIssue | undefined): Error {
+function packSchemaRefusal(prefix: string, issue: z.core.$ZodIssue | undefined): PackSchemaError {
   const where = `${prefix} ${issue?.path.join(".") ?? ""}`;
   const reason = `${where} ${issue?.message ?? "is invalid"}`.replace(/\s+/gu, " ");
   const id = duplicateIdOf(issue);
   if (id !== undefined) {
-    return new DuplicatePackClauseError(reason, `${where.replace(/\s+/gu, " ")} ${duplicateClauseIdMessage(JSON.stringify(id))}`);
+    return new PackSchemaError(reason, `${where.replace(/\s+/gu, " ")} ${duplicateClauseIdMessage(JSON.stringify(id))}`);
   }
-  return new Error(reason);
+  return new PackSchemaError(reason);
 }
 
 /**
@@ -472,7 +472,7 @@ function parsePackDocument(id: string, document: string, source: unknown, docume
     return parseRuleDocument(source, documentPath);
   } catch (error) {
     if (!(error instanceof z.ZodError)) throw error;
-    throw packDocumentRefusal(`Rule pack ${id}: ${document}`, error.issues[0]);
+    throw packSchemaRefusal(`Rule pack ${id}: ${document}`, error.issues[0]);
   }
 }
 
@@ -638,10 +638,7 @@ export function readRulePack(directory: string, describe: RerailDescriber = desc
   if (!existsSync(path)) throw new Error(`${directory} has no pack.json`);
   const packJson = readJsonDocument(path);
   const parsed = rulePackFileSchema.safeParse(packJson);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    throw new Error(`${path}: ${issue?.path.join(".") ?? ""} ${issue?.message ?? "is invalid"}`.replace(/\s+/gu, " "));
-  }
+  if (!parsed.success) throw packSchemaRefusal(`${path}:`, parsed.error.issues[0]);
   const file = parsed.data;
   const packageJson = readPackageJson(directory, file.id);
   const match = checkedMatch(file.id, file.match);

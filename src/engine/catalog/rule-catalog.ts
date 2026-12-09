@@ -19,7 +19,7 @@ import { ruleFileSha256, ruleFilesGeneration } from "../rr/rr-rule-reads.js";
 import { packInstallReason, type RuleCatalog, type SkippedRulePack } from "./repository-model.js";
 import {
   compareRulePacks,
-  DuplicatePackClauseError,
+  PackSchemaError,
   packIdOfPackage,
   readRulePack,
   RERAIL_PUBLISHER,
@@ -390,7 +390,7 @@ function skippedPack(path: string, reason: string): SkippedRulePack {
 }
 
 function installReasonOf(coreRange: string | undefined, error: unknown): { [packInstallReason]?: string } {
-  return coreRange === undefined && error instanceof DuplicatePackClauseError ? { [packInstallReason]: error.installReason } : {};
+  return coreRange === undefined && error instanceof PackSchemaError ? { [packInstallReason]: error.installReason } : {};
 }
 
 /**

@@ -676,19 +676,19 @@ async function restorePrefix(store: PackStore, before: ReadonlyMap<string, Prefi
  */
 export type PackInstall = { readonly installed: readonly PackVersion[] } | { readonly problem: string };
 
-type InstallRefusal = { readonly text: string; readonly isSentence: boolean };
+type InstallRefusal = { readonly text: string; readonly fromSchema: boolean };
 
 function whyPackInstallFailed(catalog: RuleCatalog, packageName: string | null, lead: string): InstallRefusal {
   const skipped = catalog.skipped.find(entry => entry.packageName === packageName);
-  if (skipped === undefined) return { text: `${lead}: the catalog does not load it`, isSentence: false };
+  if (skipped === undefined) return { text: `${lead}: the catalog does not load it`, fromSchema: false };
   const installReason = skipped[packInstallReason];
-  return { text: `${lead}: ${installReason ?? skippedReason(skipped)}`, isSentence: installReason !== undefined };
+  return { text: `${lead}: ${installReason ?? skippedReason(skipped)}`, fromSchema: installReason !== undefined };
 }
 
 function installRefusalText(problems: readonly InstallRefusal[]): string {
   const reason = problems.map(({ text }) => text).join("; ");
-  // Other producers can end in an unquoted value. Keep their separator until they mark off that value.
-  return problems.at(-1)?.isSentence === true ? sentence(reason) : `${reason}.`;
+  // A schema may already end the sentence. Other reasons can end in a dot that belongs to an unquoted name.
+  return problems.at(-1)?.fromSchema === true ? sentence(reason) : `${reason}.`;
 }
 
 /**

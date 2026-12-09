@@ -408,8 +408,34 @@ describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
 
     const result = await addPackSpecs([folder], linkingPackStore(home, {}));
     const problem = "problem" in result ? result.problem : "";
-    const reason = problem.match(/\bduplicate clause id:\s*(?:(["'`])([^"'`\r\n]+)\1|([\w-]+))([.!?]+)\s+\S/iu);
-    expect([reason?.[2] ?? reason?.[3], reason?.[4]], problem).toEqual([id, "."]);
+    const refusedId = problem.match(/\bduplicate clause id\b\s*:?\s*(["'`])([^"'`\r\n]+)\1\.\s+Nothing was changed\.$/iu)?.[2];
+    expect(refusedId, problem).toBe(id);
+    expect(installedPackVersion(name, home)).toBeNull();
+  });
+
+  it.each([
+    {
+      name: "a define-only rule",
+      clause: { id: "d", define: { options: { a: { type: "boolean", default: false } } } },
+      reason: "reports nothing",
+    },
+    {
+      name: "a clause without a violation",
+      clause: { id: "p", forbid: { ast: { language: "python", rule: { kind: "pass_statement" } } } },
+      reason: "violation is required",
+    },
+  ])("refuses $name with one period before the rollback advice", async ({ clause, reason }) => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    writeFileSync(join(folder, "rules", "demo-pass-statement.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "demo-pass-statement", revision: 1, mode: "steer", description: "Every pass statement.",
+      scope: { include: ["**/*"], exclude: [] }, clauses: [clause],
+    }));
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    const problem = "problem" in result ? result.problem : "";
+    expect(problem).toContain(`${reason}. Nothing was changed.`);
     expect(installedPackVersion(name, home)).toBeNull();
   });
 

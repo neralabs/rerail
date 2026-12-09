@@ -220,7 +220,7 @@ export interface LibraryRule {
   readonly changedByAgent: boolean;
 }
 
-/** Install-only wording. The symbol keeps it out of serialized catalog responses. */
+/** Schema wording for install refusals. The symbol keeps it out of serialized catalog responses. */
 export const packInstallReason = Symbol("packInstallReason");
 
 /** An installed pack the catalog left out, and why. */
