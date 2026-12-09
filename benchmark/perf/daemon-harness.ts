@@ -116,6 +116,16 @@ export function git(cwd: string, env: Record<string, string>, ...args: string[])
   if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.trim()}`);
 }
 
+/** Async git command for mid-run operations (such as worktree removal) that must not block the event loop. */
+export async function gitAsync(cwd: string, env: Record<string, string>, ...args: string[]): Promise<void> {
+  try {
+    await run("git", ["-c", "commit.gpgsign=false", ...args], { cwd, env, encoding: "utf8" });
+  } catch (error) {
+    const stderr = typeof (error as { stderr?: unknown }).stderr === "string" ? (error as { stderr: string }).stderr.trim() : "";
+    throw new Error(`git ${args.join(" ")}: ${stderr || (error instanceof Error ? error.message : String(error))}`, { cause: error });
+  }
+}
+
 export interface RepositorySetup {
   main: string;
   packs: string[];
@@ -526,14 +536,20 @@ export async function quiet(databasePath: string, maxMs = 60_000): Promise<void>
 }
 
 /** Until every edit has a finished check begun after its PreToolUse, or `timeoutMs` passed; then until the store is quiet. */
-export async function awaitChecks(databasePath: string, edits: readonly Edit[], since: number, timeoutMs: number): Promise<void> {
+export async function awaitChecks(
+  databasePath: string,
+  edits: readonly Edit[],
+  since: number,
+  timeoutMs: number,
+  quietMs = 60_000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const checks = editChecks(databasePath, since);
     if (edits.every((e) => checks.some((c) => c.finished !== null && c.status !== "superseded" && c.started >= e.preStart && covers(c, e)))) break;
     await delay(250);
   }
-  await quiet(databasePath, Math.min(timeoutMs, 15_000));
+  await quiet(databasePath, quietMs);
 }
 
 export function storeBytes(rerailHome: string): number {

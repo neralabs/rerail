@@ -1,14 +1,14 @@
 // The `realistic` daemon suite: exercises the production multi-agent failure modes that the 9-file quiet `worktrees`
 // suite does not reach:
 //
-//   1. Real repository sizes from scripts/ship/corpora.json (`rerail-repository`, 2,312 files with complexity +
-//      javascript + typescript packs; and `rerail-native`, 385 Rust files with the rust pack), exported from git
-//      history with no external S3 fixture pull required.
+//   1. Real repository sizes from scripts/ship/corpora.json (`rerail-repository` with complexity + javascript +
+//      typescript packs, and `rerail-native` with the rust pack), exported from git history with no external S3
+//      fixture pull required.
 //   2. Multiple repositories on one daemon, so distinct RepositoryRrSession children compete for PROCESS_SLOTS and
 //      PoolMemory.
-//   3. Short-lived subagent sessions that end immediately after Stop (250 ms, not a 15-minute drain) and remove their
-//      worktree (`git worktree remove --force`) while checks may still be queued; persistent sessions wait at most a
-//      bounded drain window (30 s).
+//   3. Short-lived subagent sessions (`Math.floor(count / 2)` per repository — 6 of 12 at default K=12, leaving at
+//      least one persistent session per repository) that end 250 ms after Stop and remove their worktree mid-queue
+//      asynchronously; persistent sessions wait at most a bounded drain window (30 s).
 //   4. Rapid back-to-back edits to the same file (Write + 3 consecutive Edits per module), triggering `asWritten` disk
 //      races whenever an edit's check did not finish inside PostToolUse.
 //   5. Both quiet (`multi-repo-k<K>`) and CPU-loaded (`multi-repo-k<K>-loaded`, competing CPU burners on half the
@@ -21,7 +21,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { hashTree } from "../../scripts/ship/corpus-tree.js";
-import { MANIFEST, type Manifest, readJson } from "../../scripts/ship/translation-corpora.js";
+import { exportGitCorpus, MANIFEST, type Manifest, readJson } from "../../scripts/ship/translation-corpora.js";
 import { DEV_CLOSE_UNUSED_RUNTIMES_PATH } from "../../src/daemon/index.js";
 import { DAEMON_ACCESS_HEADER } from "../../src/runtime/index.js";
 import {
@@ -29,6 +29,7 @@ import {
   type Daemon,
   every,
   git,
+  gitAsync,
   health,
   HEALTH_EVERY_MS,
   hook,
@@ -95,7 +96,14 @@ interface RealisticSession extends Session {
   editsCount: number;
 }
 
-/** Ensures the pinned git corpus `name` from scripts/ship/corpora.json is exported and verified under `cacheDir`. */
+/**
+ * Ensures the pinned git corpus `name` from scripts/ship/corpora.json is exported and verified under `cacheDir`.
+ *
+ * Corpora in `corpora.json` were pinned by two paths: `shipbar.ts` exports with default `git archive` (smudging LFS
+ * objects such as `rerail-native`'s `names.bin`, matching `perf-nightly.yml`'s `./.github/actions/lfs`), whereas
+ * `translation-corpora.ts` (`exportGitCorpus`) keeps LFS pointers unsmudged. Try default `git archive` first, then
+ * fall back to `exportGitCorpus` so both pin styles verify cleanly.
+ */
 function ensureGitCorpus(name: string, cacheDir: string): string {
   const manifest = readJson<Manifest>(MANIFEST);
   const spec = manifest.corpora[name];
@@ -115,13 +123,16 @@ function ensureGitCorpus(name: string, cacheDir: string): string {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const tar = `${dir}.tar`;
-  // Export with default git archive (matching shipbar.ts's corpora.json pins, including LFS objects when present).
   const archived = spawnSync("git", ["-C", ROOT, "archive", "-o", tar, spec.commit, "--", ...spec.paths], { encoding: "utf8" });
   if (archived.status !== 0) throw new Error(`corpus ${name}: git archive ${spec.commit}: ${archived.stderr.trim()}`);
   const extracted = spawnSync("tar", ["-xf", tar, "-C", dir], { encoding: "utf8" });
   rmSync(tar, { force: true });
   if (extracted.status !== 0) throw new Error(`corpus ${name}: could not extract ${tar}: ${extracted.stderr.trim()}`);
-  const actual = hashTree(dir);
+  let actual = hashTree(dir);
+  if (actual.files !== spec.files || actual.sha256 !== spec.sha256) {
+    exportGitCorpus(name, spec, dir);
+    actual = hashTree(dir);
+  }
   if (actual.files !== spec.files || actual.sha256 !== spec.sha256) {
     throw new Error(`corpus ${name} built to ${actual.files} files (${actual.sha256}); corpora.json pins ${spec.files} (${spec.sha256})`);
   }
@@ -249,7 +260,7 @@ async function replayRealistic(
   if (session.ephemeral) {
     await delay(EPHEMERAL_CLOSE_MS);
     await hook(session, context, { hook_event_name: "SessionEnd", reason: "other" });
-    git(session.repo.main, env, "worktree", "remove", "--force", session.worktree);
+    await gitAsync(session.repo.main, env, "worktree", "remove", "--force", session.worktree);
     return;
   }
   await ending;
@@ -261,7 +272,7 @@ interface RealisticRepetition {
   findings: string;
   findingLines: string[];
   load: number | null;
-  /** Harness/daemon correctness failures (crashes, failed hooks, leaked runtimes). SLO breaches are tracked via metrics. */
+  /** Why the repetition failed (daemon crashes, failed hooks, leaked runtimes, or persistent sessions missing clean verdicts). */
   failures: string[];
 }
 
@@ -382,7 +393,7 @@ async function runRealisticRepetition(
 
     // Only persistent sessions wait for a bounded drain; ephemeral subagents already sent SessionEnd & deleted worktrees.
     const persistentEdits = sessions.filter((s) => !s.ephemeral).flatMap((s) => s.edits);
-    await awaitChecks(databasePath, persistentEdits, since, o.drainMs);
+    await awaitChecks(databasePath, persistentEdits, since, o.drainMs, Math.min(o.drainMs, 15_000));
     const steady = await settledRss(d.pid);
     end();
     const replayed = await replays;
@@ -415,6 +426,14 @@ async function runRealisticRepetition(
     const edits = sessions.flatMap((s) => s.edits);
     const checks = editChecks(databasePath, since);
     const v = verdicts(edits, checks);
+    const persistentV = verdicts(persistentEdits, checks);
+    if (persistentV.coverageGap > 0) {
+      const gap = firstCoverageGapMessage(checks);
+      failures.push(`${persistentV.coverageGap} of ${persistentEdits.length} persistent edits ended with a coverage gap${gap === undefined ? "" : ` (${gap})`}`);
+    }
+    if (persistentV.missing > 0) {
+      failures.push(`${persistentV.missing} of ${persistentEdits.length} persistent edits have no clean verdict`);
+    }
     const failedHooks = sessions.flatMap((s) =>
       s.hooks.filter((h) => h.status !== 0).map((h) => `${h.event} exited ${h.status}: ${h.stderr.trim().split("\n").at(-1) ?? ""}`),
     );
@@ -430,6 +449,7 @@ async function runRealisticRepetition(
       });
       if (checkedAt.length > 0) attach.push(Math.min(...checkedAt) - firstStart);
     }
+    if (attach.length === 0) failures.push("no worktree's edits got a clean completed check");
 
     const hookMs = sessions.flatMap((s) => s.hooks.map((h) => h.ms));
     const totalWorktrees = repos.reduce((sum, r) => sum + r.worktrees.length, 0);

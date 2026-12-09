@@ -79,10 +79,11 @@ describe("benchmark/perf/verdicts", () => {
     expect(hasCoverageGap(blind)).toBe(true);
     expect(isCleanCompleted(blind)).toBe(false);
 
+    // Unlisted failures alone may be ordinary non-gap failures past the 20-item list cap; keep as diagnostic only.
     const unlisted = makeCheck({ status: "completed", unlistedFailures: 3 });
-    expect(hasCoverageGap(unlisted)).toBe(true);
-    expect(isCleanCompleted(unlisted)).toBe(false);
-    expect(firstCoverageGapMessage([unlisted])).toBe("3 unlisted audit failure(s)");
+    expect(hasCoverageGap(unlisted)).toBe(false);
+    expect(isCleanCompleted(unlisted)).toBe(true);
+    expect(firstCoverageGapMessage([unlisted])).toBeUndefined();
   });
 
   it("passes fast clean edits within HOOK_EDIT_CHECK_MS", () => {
@@ -183,7 +184,39 @@ describe("benchmark/perf/verdicts", () => {
     expect(loaded).toHaveLength(2);
     expect(hasCoverageGap(loaded[0]!)).toBe(true);
     expect(loaded[0]!.failures).toHaveLength(1);
-    expect(hasCoverageGap(loaded[1]!)).toBe(true);
+    expect(hasCoverageGap(loaded[1]!)).toBe(false);
     expect(loaded[1]!.unlistedFailures).toBe(2);
+  });
+
+  it("throws with audit_id on unreadable or non-array failures_json instead of scoring as clean", () => {
+    const dir = mkdtempSync(join(tmpdir(), "perf-verdicts-bad-"));
+    dirs.push(dir);
+    const dbPath = join(dir, "rerail.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE audits (
+        audit_id TEXT PRIMARY KEY,
+        workspace_root TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        paths_json TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        status TEXT NOT NULL,
+        violations_json TEXT NOT NULL,
+        failures_json TEXT NOT NULL
+      );
+      CREATE TABLE audit_result_pages (
+        audit_id TEXT NOT NULL,
+        page_index INTEGER NOT NULL,
+        violations_json TEXT NOT NULL,
+        failures_json TEXT NOT NULL
+      );
+    `);
+    db.prepare(
+      "INSERT INTO audits VALUES (?, ?, 'ai-output', ?, ?, ?, 'completed', '[]', ?)",
+    ).run("audit-corrupt-1", WORKTREE, JSON.stringify(["perf/s0/m0.py"]), 1_020, 1_200, "{not-valid-json");
+    db.close();
+
+    expect(() => editChecks(dbPath, 1_000)).toThrow(/audit-corrupt-1/);
   });
 });

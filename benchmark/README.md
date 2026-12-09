@@ -112,13 +112,13 @@ node --import tsx benchmark/perf/worktrees.ts --out /tmp/rerail-perf-daemon \
 ```
 
 `--suites` selects `worktrees` (9-file CPython fixture scaling across 1–50 worktrees), `realistic`, or both (default).
-The `realistic` suite (`perf/realistic.ts`) exercises production multi-agent conditions on the same daemon:
-two real-size pinned git corpora from `scripts/ship/corpora.json` (`rerail-repository`, 2,312 files with `complexity`,
-`javascript` and `typescript`, plus `rerail-native`, 385 Rust files with `rust`), half the sessions acting as
-short-lived subagents that end 250 ms after `Stop` and remove their worktree mid-queue (while persistent sessions drain
-at most `--drain-ms`, 30 s), rapid back-to-back edits to the same file (inducing `asWritten` disk races when checks
-queue), and both quiet (`multi-repo-k<K>`) and CPU-loaded (`multi-repo-k<K>-loaded`, competing CPU burners on half the
-cores) workloads.
+The `realistic` suite (`perf/realistic.ts`) exercises production multi-agent conditions on the same daemon: two pinned
+git corpora from `scripts/ship/corpora.json` (`rerail-repository` with `complexity`, `javascript` and `typescript`, plus
+`rerail-native` with `rust`), `floor(count / 2)` sessions per repository (6 of 12 at default `K=12`, leaving at least
+one persistent session per repository) acting as short-lived subagents that end 250 ms after `Stop` and remove their
+worktree mid-queue (while persistent sessions drain at most `--drain-ms`, 30 s), rapid back-to-back edits to the same
+file (inducing `asWritten` disk races when checks queue), and both quiet (`multi-repo-k<K>`) and CPU-loaded
+(`multi-repo-k<K>-loaded`, competing CPU burners on half the cores) workloads.
 
 The daemon runs from `dist/` when that is newer than `src/`, else from the sources through tsx; the first line of the
 output says which. The hook always runs built. Sessions start once the daemon has read its packs' rule files. The
@@ -130,17 +130,21 @@ status is 1 when any worktree count failed; the records of the others are still 
 them. The memory figures are the daemon's and every process below it (the `.rerail` children that run the rules), from
 `ps`; on macOS `ps` leaves out compressed memory, so only Linux's figures compare.
 
-`perf/compare.ts` compares a night's records with the history and, when `--slo` is given (`default` for
-`perf/slos.ts`, or a JSON file path), against absolute SLO ceilings: main's with main's earlier records, a release's with that release's (the packs suite's
-baseline, the drift anchor), and any other ref's (a manual run's) with main's. The history counts one record per series
-and UTC day, that day's last. Every metric is a cost. A record is `suspect` when its median is more than `--threshold`
-(10%) above the median of the last `--window` (7) days' medians and every one of its samples is above that median (for
-a median of 0, such as `verdicts-missing`, every sample above 0), `confirmed` when it is main's or a release's and its
-record of the UTC day before was suspect too, and `faster` the other way; a series whose findings hash changed is
-marked. Independently of relative change, any ref series matching an SLO ceiling whose median exceeds `max` is reported
-as `breached` (or `confirmed` after two consecutive nights on main), so an already-slow baseline still alerts instead of
-staying green. A history line that is not a whole record is skipped with a warning. It writes `compare.json`,
-`compare.md` and `issues.json` (one per confirmed regression or confirmed SLO breach of main, per slice and metric).
+`perf/compare.ts` compares a night's records with the history: main's with main's earlier records, a release's with that
+release's (the packs suite's baseline, the drift anchor), and any other ref's (a manual run's) with main's. The history
+counts one record per series and UTC day, that day's last. Every metric is a cost. A record is `suspect` when its median
+is more than `--threshold` (10%) above the median of the last `--window` (7) days' medians and every one of its samples
+is above that median (for a median of 0, such as `verdicts-missing`, every sample above 0), `confirmed` when it is
+main's or a release's and its record of the UTC day before was suspect too, and `faster` the other way; a series whose
+findings hash changed is marked. Independently of relative change, `--slo default` (the target ceilings in
+`perf/slos.ts`) or `--slo <path.json>` (schema `SloFileSchema` in `perf/slos.ts`) checks each matching ref series
+against an absolute `max` ceiling — using `Math.max(...samples)` for zero-ceiling count rules and `median` otherwise —
+reporting `breached` tonight or `confirmed` after two consecutive nights on main so an already-slow baseline still
+alerts (the `realistic` suite is expected to breach these target ceilings on main until file-local `.rerail` checks
+leave the serial queue; SLO issues are filed per slice, suite and metric so `realistic` breaches never hide a new
+`worktrees` breach). `--fail-on` exits 1 on `confirmed` relative regressions, `slo` breaches, `any` of either, or `none`
+(the default). A history line that is not a whole record is skipped with a warning. It writes `compare.json`,
+`compare.md` and `issues.json`.
 
 ```sh
 node --import tsx benchmark/perf/compare.ts --history <dir of .jsonl> --current <records.jsonl>... --out <dir> \

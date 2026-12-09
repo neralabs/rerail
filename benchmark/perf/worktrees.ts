@@ -4,11 +4,11 @@
 //
 //   worktrees  worktree-count scaling on the nine-file CPython fixture with the Python pack, per worktree count N
 //              under workload n<N>-k<K> (K = max(--sessions, N)): quiet drain up to 15 minutes before SessionEnd.
-//   realistic  real-size multi-repository concurrency (scripts/ship/corpora.json: `rerail-repository`, 2,312 files
-//              with complexity/javascript/typescript packs, and `rerail-native`, 385 Rust files with the rust pack),
-//              short-lived subagent sessions that close and delete their worktrees mid-queue, rapid back-to-back edits
-//              to the same file (inducing `asWritten` races when checks queue), and both quiet (`multi-repo-k<K>`) and
-//              CPU-loaded (`multi-repo-k<K>-loaded`) workloads (realistic.ts).
+//   realistic  real-size multi-repository concurrency (scripts/ship/corpora.json: `rerail-repository` with
+//              complexity/javascript/typescript packs, and `rerail-native` with the rust pack), short-lived subagent
+//              sessions (`Math.floor(count / 2)` per repository) that close and remove their worktrees mid-queue,
+//              rapid back-to-back edits to the same file (inducing `asWritten` races when checks queue), and both
+//              quiet (`multi-repo-k<K>`) and CPU-loaded (`multi-repo-k<K>-loaded`) workloads (realistic.ts).
 //
 //   attach-p50, -p95, -max     per worktree: from its first SessionStart to the first clean completed check of any of
 //                              its edits (or that edit's PostToolUse answer, if later): its rules opened and ran

@@ -53,9 +53,13 @@ export { DEFAULT_SLOS, type SloRule, SloRuleSchema };
 
 export type Status = "confirmed" | "suspect" | "faster" | "steady" | "new";
 export type SloStatus = "ok" | "breached" | "confirmed";
+export type FailOn = "none" | "confirmed" | "slo" | "any";
 
 export interface SloResult {
   max: number;
+  aggregate: "median" | "max";
+  /** The statistic judged against `max` (record median or max sample). */
+  value: number;
   status: SloStatus;
   reason: string;
 }
@@ -135,6 +139,36 @@ export function matchSlo(r: PerfRecord, slos: readonly SloRule[]): SloRule | nul
   return best;
 }
 
+/** Which statistic of a record is compared against `rule.max`: `"max"` for zero-tolerance counts by default, else `"median"`. */
+export function sloAggregate(rule: SloRule): "median" | "max" {
+  return rule.aggregate ?? (rule.unit === "count" && rule.max === 0 ? "max" : "median");
+}
+
+/** The observed value of `r` under `rule`'s aggregation. */
+export function sloObserved(r: PerfRecord, rule: SloRule): number {
+  return sloAggregate(rule) === "max" ? Math.max(...r.samples) : r.median;
+}
+
+/** SLO rules that matched no current `ref` record, for typo/staleness warnings. */
+export function unmatchedSlos(current: readonly PerfRecord[], slos: readonly SloRule[]): SloRule[] {
+  const refRecords = current.filter((r) => r.subject.kind === "ref");
+  const matched = new Set<SloRule>();
+  for (const r of refRecords) {
+    const rule = matchSlo(r, slos);
+    if (rule !== null) matched.add(rule);
+  }
+  return slos.filter((rule) => !matched.has(rule));
+}
+
+/** Whether `compare.ts` should exit non-zero for `results` under `failOn`. */
+export function shouldFail(results: readonly SeriesResult[], failOn: FailOn): boolean {
+  if (failOn === "none") return false;
+  const confirmed = results.some((r) => r.status === "confirmed" && r.subject.startsWith("ref"));
+  const sloOver = results.some((r) => r.slo?.status === "confirmed" || r.slo?.status === "breached");
+  if (failOn === "confirmed") return confirmed;
+  if (failOn === "slo") return sloOver;
+  return confirmed || sloOver;
+}
 /** Whether `r` is slower (or faster) than the records in `earlier` (oldest first), and by how much. */
 export function judge(
   r: PerfRecord,
@@ -184,10 +218,12 @@ export function compare(
     const rule = matchSlo(r, slos);
     let slo: SloResult | null = null;
     if (rule !== null) {
-      const breachedTonight = r.median > rule.max;
-      const breachedBefore = previous !== null && nightBefore && previous.median > rule.max;
+      const aggregate = sloAggregate(rule);
+      const value = sloObserved(r, rule);
+      const breachedTonight = value > rule.max;
+      const breachedBefore = previous !== null && nightBefore && sloObserved(previous, rule) > rule.max;
       const sloStatus: SloStatus = !breachedTonight ? "ok" : ownSeries(r) && breachedBefore ? "confirmed" : "breached";
-      slo = { max: rule.max, status: sloStatus, reason: rule.reason };
+      slo = { max: rule.max, aggregate, value, status: sloStatus, reason: rule.reason };
     }
 
     return {
@@ -243,10 +279,13 @@ function sloTable(results: readonly SeriesResult[], repository: string | null): 
   return [
     "| Series | Subject | Tonight | SLO ceiling | Excess | Reason | Commits |",
     "|---|---|---:|---:|---:|---|---|",
-    ...results.map(
-      (r) =>
-        `| ${r.key} | ${r.subject} | ${r.current.median} ${r.unit} | <= ${r.slo!.max} ${r.unit} | ${sloExcess(r.current.median, r.slo!.max, r.unit)} | ${r.slo!.reason} | ${rangeLink(r, repository)} |`,
-    ),
+    ...results.map((r) => {
+      const shown =
+        r.slo!.aggregate === "max" && r.slo!.value !== r.current.median
+          ? `max ${r.slo!.value} ${r.unit} (med ${r.current.median})`
+          : `${r.slo!.value} ${r.unit}`;
+      return `| ${r.key} | ${r.subject} | ${shown} | <= ${r.slo!.max} ${r.unit} | ${sloExcess(r.slo!.value, r.slo!.max, r.unit)} | ${r.slo!.reason} | ${rangeLink(r, repository)} |`;
+    }),
   ];
 }
 
@@ -294,8 +333,8 @@ export function issues(results: readonly SeriesResult[], repository: string | nu
 
   const sloByMetric = new Map<string, SeriesResult[]>();
   for (const r of results.filter((r) => r.slo?.status === "confirmed" && r.subject.startsWith("ref"))) {
-    const [slice, , , metric] = r.key.split(" · ");
-    const title = `Performance SLO: ${slice} ${metric} over ceiling`;
+    const [slice, suite, , metric] = r.key.split(" · ");
+    const title = `Performance SLO: ${slice}/${suite} ${metric} over ceiling`;
     sloByMetric.set(title, [...(sloByMetric.get(title) ?? []), r]);
   }
   for (const [title, rows] of sloByMetric) {
@@ -344,6 +383,10 @@ function main(): void {
   const current = values.current.flatMap((path) => readRecords(resolve(path)));
   if (current.length === 0) throw new Error("--current holds no rerail-perf/v1 records");
   const results = compare(readRecords(resolve(values.history)), current, o);
+  for (const rule of unmatchedSlos(current, slos)) {
+    const scope = [rule.slice, rule.suite, rule.workload, rule.metric].filter((part) => part !== undefined).join(" · ");
+    console.warn(`compare: SLO rule (${scope}) matched no current ref record`);
+  }
   const out = resolve(values.out);
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "compare.json"), `${JSON.stringify(results, null, 1)}\n`);
@@ -356,9 +399,7 @@ function main(): void {
   console.log(
     `compare: ${results.length} series, ${confirmed} confirmed regressions${slos.length > 0 ? `, ${sloOver} over SLO (${sloConfirmed} confirmed)` : ""}; ${join(out, "compare.md")}`,
   );
-  if (failOn === "confirmed" && confirmed > 0) process.exitCode = 1;
-  else if (failOn === "slo" && sloOver > 0) process.exitCode = 1;
-  else if (failOn === "any" && (confirmed > 0 || sloOver > 0)) process.exitCode = 1;
+  if (shouldFail(results, failOn)) process.exitCode = 1;
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

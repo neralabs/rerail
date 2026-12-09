@@ -64,14 +64,17 @@ export function query<T>(databasePath: string, sql: string, ...params: (string |
   }
 }
 
-function parseJsonArray<T>(text: string | null | undefined): T[] {
-  if (typeof text !== "string") return [];
+function parseJsonArray<T>(text: unknown, context: string): T[] {
+  if (text === null || text === undefined) return [];
+  if (typeof text !== "string") throw new Error(`${context}: expected JSON array text, got ${typeof text}`);
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(text);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${context}: unreadable JSON (${error instanceof Error ? error.message : String(error)})`, { cause: error });
   }
+  if (!Array.isArray(parsed)) throw new Error(`${context}: expected JSON array`);
+  return parsed as T[];
 }
 
 /** The edit checks (`ai-output` audits) begun at or after `since`, in order, with their violations and failures. */
@@ -114,12 +117,16 @@ export function editChecks(databasePath: string, since: number): Check[] {
   }
   return rows.map((row) => ({
     workspaceRoot: row.workspace_root,
-    paths: parseJsonArray<string>(row.paths_json),
+    paths: parseJsonArray<string>(row.paths_json, `audit ${row.audit_id} paths_json`),
     started: row.started_at,
     finished: row.finished_at,
     status: row.status,
-    violations: [row.violations_json, ...(violationPages.get(row.audit_id) ?? [])].flatMap((json) => parseJsonArray<Check["violations"][number]>(json)),
-    failures: [row.failures_json, ...(failurePages.get(row.audit_id) ?? [])].flatMap((json) => parseJsonArray<AuditFailure>(json)),
+    violations: [row.violations_json, ...(violationPages.get(row.audit_id) ?? [])].flatMap((json, index) =>
+      parseJsonArray<Check["violations"][number]>(json, `audit ${row.audit_id} violations_json[${index}]`),
+    ),
+    failures: [row.failures_json, ...(failurePages.get(row.audit_id) ?? [])].flatMap((json, index) =>
+      parseJsonArray<AuditFailure>(json, `audit ${row.audit_id} failures_json[${index}]`),
+    ),
     unlistedFailures: unlisted.get(row.audit_id) ?? 0,
   }));
 }
@@ -129,13 +136,13 @@ export function covers(check: Pick<Check, "workspaceRoot" | "paths">, edit: Pick
   return check.workspaceRoot === edit.worktree && check.paths.some((path) => path === edit.path || path === join(edit.worktree, edit.path));
 }
 
-/** Whether `check` recorded any coverage gap (budget-exceeded, queue wait, over-budget lockout, blind file, or unlisted failures). */
-export function hasCoverageGap(check: Pick<Check, "failures" | "unlistedFailures">): boolean {
-  return check.failures.some(isCoverageGap) || check.unlistedFailures > 0;
+/** Whether `check` recorded any coverage gap (budget-exceeded, queue wait, over-budget lockout, or `blind: "budget"`). */
+export function hasCoverageGap(check: Pick<Check, "failures">): boolean {
+  return check.failures.some(isCoverageGap);
 }
 
 /** Whether `check` completed cleanly with no coverage gaps. */
-export function isCleanCompleted(check: Pick<Check, "status" | "failures" | "unlistedFailures">): boolean {
+export function isCleanCompleted(check: Pick<Check, "status" | "failures">): boolean {
   return check.status === "completed" && !hasCoverageGap(check);
 }
 
@@ -144,7 +151,6 @@ export function firstCoverageGapMessage(checks: readonly Check[]): string | unde
   for (const check of checks) {
     const gap = check.failures.find(isCoverageGap);
     if (gap !== undefined) return gap.message;
-    if (check.unlistedFailures > 0) return `${check.unlistedFailures} unlisted audit failure(s)`;
   }
   return undefined;
 }
