@@ -16,7 +16,7 @@
 import { ACCESS_KEY, follow, get, madeButUnconfirmed, send } from "./api.js";
 import { data, ui, sinceFor, setScope, pagedList, panelRuleId, keepRestoredDates } from "./state.js";
 import { toStoredRules } from "./derive.js";
-import { findingsOutcome, findingsOwner, historyRuleId } from "./history-model.js";
+import { findingsOutcome, findingsOwner, historyRuleId, OUTCOME_CHIPS } from "./history-model.js";
 import { promptText } from "./sessions-model.js";
 import { failed } from "./format.js";
 
@@ -581,6 +581,53 @@ async function loadNextPage(name, field) {
   return true;
 }
 
+function historyPageKey(id, since, outcome, attribution) {
+  const only = attribution === null ? "" : `&attribution=${encodeURIComponent(attribution)}`;
+  const selected = outcome === null ? "" : `&outcome=${encodeURIComponent(outcome)}`;
+  return `/api/violations?since=${since}&ruleId=${encodeURIComponent(id)}${only}${selected}&limit=${FINDINGS_PAGE}${repositoryFilter()}`;
+}
+
+// Keep only the other filtered first pages of the rule a person chose. No cursor or loaded tail is read ahead.
+let warmedHistory = null;
+
+export function warmHistoryOutcomes() {
+  const id = ui.actRule, outcome = findingsOutcome();
+  if (id === null || outcome === null || ui.scope === null) return;
+  const since = sinceFor();
+  const group = historyPageKey(id, since, null, null);
+  if (warmedHistory?.group === group) return;
+  warmedHistory = { group, pages: warmOtherPages(id, since, outcome) };
+}
+
+function warmOtherPages(id, since, outcome) {
+  const pages = new Map();
+  for (const [next] of OUTCOME_CHIPS) {
+    if (next === "all" || next === outcome) continue;
+    const key = historyPageKey(id, since, next, null);
+    void get(key).then(page => pages.set(key, page), () => {});
+  }
+  return pages;
+}
+
+function showWarmedHistory(key, owner) {
+  const page = warmedHistory?.pages.get(key);
+  if (page === undefined || data.findings.key === key) return;
+  warmedHistory.pages.delete(key);
+  etags.delete("findings");
+  if (page.etag !== undefined) etags.set("findings", page.etag);
+  const { violations: rows, nextCursor: next, total } = page.body;
+  data.findings = { ...pagedList(key, owner), rows, next, total, pages: 1 };
+}
+
+/** History: the first page for the selected rule and filter, independent of the rest of a poll. */
+export async function readHistoryRule(since = sinceFor()) {
+  const id = historyRuleId();
+  if (id === null) return false;
+  const key = historyPageKey(id, since, findingsOutcome(), ui.histAttribution), owner = findingsOwner(id);
+  showWarmedHistory(key, owner);
+  return loadFirstPage("findings", "violations", key, owner);
+}
+
 /** History: the next page of the shown rule's violations. */
 export const loadMoreFindings = () => loadNextPage("findings", "violations");
 
@@ -794,14 +841,7 @@ const NEEDS = {
   packs: () => loadPacks(),
   activity: since => [loadActivity(since, "activity"), since === 0 ? false : loadActivity(0, "activityAll")],
   recentSessions: since => loadRecentSessions(since),
-  findings: since => {
-    const ruleId = historyRuleId();
-    const only = ui.histAttribution === null ? "" : `&attribution=${encodeURIComponent(ui.histAttribution)}`;
-    const outcome = findingsOutcome();
-    const selected = outcome === null ? "" : `&outcome=${encodeURIComponent(outcome)}`;
-    return ruleId === null ? [] : loadFirstPage("findings", "violations",
-      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}${selected}&limit=${FINDINGS_PAGE}${repositoryFilter()}`, findingsOwner(ruleId));
-  },
+  findings: readHistoryRule,
   ruleFindings: since => {
     const ruleId = panelRuleId();
     return ruleId === null ? [] : loadFirstPage("ruleFindings", "violations",
@@ -953,6 +993,7 @@ function storedAccess() {
 function onMessage({ event, data: next }, first) {
   data.heardAt = Date.now();
   endPace();
+  if (token !== null && token !== next) warmedHistory = null;
   if (event === "conflicts") mergeAssistCountDue = true;
   if (first) startOver(next);
   else if (asksRead(event, next)) readFor(next);
@@ -1195,6 +1236,7 @@ export async function refreshNow() {
  */
 export function changeScope(scope) {
   generation += 1;
+  warmedHistory = null;
   etags.clear();
   setScope(scope);
   ui.panel = null;

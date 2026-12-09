@@ -14,7 +14,7 @@ import { h, setAttr, setText, setContent, syncChildren, icon } from "../dom.js";
 import { checkoutOf, fmt, plural, dayLabel, daysAgo, violationOwner, whenLabel, UNATTRIBUTED_TITLE } from "../format.js";
 import { data, ui, ALL_TIME, rangeLabel, allFires, activityAllOf } from "../state.js";
 import { MODE_LABEL, ruleMode, messageText, violationOutcome } from "../derive.js";
-import { loadMoreFindings, refreshNow } from "../poll.js";
+import { loadMoreFindings, readHistoryRule, refreshNow, warmHistoryOutcomes } from "../poll.js";
 import { invalidate, loadMore } from "../shell.js";
 import { rangeControl, syncRange } from "../render/range.js";
 import {
@@ -436,9 +436,16 @@ export function render(root) {
  * the route's chip (`?outcome=`), else All; only the rule's unattributed violations with `?attribution=unattributed`.
  */
 export function enter(route) {
+  const previous = findingsOutcome();
   ui.actRule = route.filterRule ?? null;
   ui.histOutcome = route.outcome ?? "all";
   ui.histAttribution = route.attribution ?? null;
+  if (data.loaded && ui.actRule !== null && previous !== findingsOutcome()) readOutcome();
+  warmHistoryOutcomes();
+}
+
+function readOutcome() {
+  void readHistoryRule().then(invalidate, refreshNow);
 }
 
 /** The shown rule follows the ranking (the top one, before any is chosen): fetch its violations once it changes. */
@@ -453,6 +460,7 @@ function selectRule(id) {
   ui.histAttribution = null;
   invalidate();
   refreshNow();
+  warmHistoryOutcomes();
 }
 
 export const actions = {
@@ -460,7 +468,7 @@ export const actions = {
   hmore: () => loadMore(loadMoreFindings, "violations"),
   hlisttoggle: () => { listHidden = !listHidden; invalidate(); },
   // A chip starts over at the top of its own list.
-  houtcome: outcome => { ui.histOutcome = outcome; ui.actRule = null; ui.histAttribution = null; invalidate(); refreshNow(); },
+  houtcome: outcome => { ui.histOutcome = outcome; ui.actRule = null; ui.histAttribution = null; invalidate(); readOutcome(); },
   // The shown rule stays chosen while its list switches between every violation and the unattributed ones.
   hunattributed: () => {
     ui.actRule = historyRuleId();

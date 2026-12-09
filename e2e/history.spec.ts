@@ -118,7 +118,9 @@ test.describe("History by rule over a mature repository", () => {
     const url = await rerail.dashboard("mature", { hash: `history?outcome=logged&rule=${rule}` });
     const firstPage = page.waitForResponse(response => {
       const requested = new URL(response.url());
-      return requested.pathname === "/api/violations" && requested.searchParams.get("ruleId") === rule && response.ok();
+      const outcome = requested.searchParams.get("outcome");
+      return requested.pathname === "/api/violations" && requested.searchParams.get("ruleId") === rule
+        && (outcome === "logged" || outcome === null) && response.ok();
     });
     await page.goto(url);
     await firstPage;
