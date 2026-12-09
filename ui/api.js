@@ -305,7 +305,8 @@ export async function follow(path, onMessage, signal) {
  * What a write that did not answer OK throws: an Error "<method> <path> answered <status>: <body>", or for a change the
  * daemon made but could not confirm on the disk (`503 not-on-disk`), a `NotOnDisk` Error in the daemon's own words,
  * which say the change was made: the page must not tell a person it failed. A change another process's write lock kept
- * from being made (`503 database-busy`) throws an Error in the daemon's words, which say why and when to try again.
+ * from being made (`503 database-busy`) throws a `DatabaseBusy` Error in the daemon's words, which say why and when to
+ * try again.
  */
 function writeRefused(method, path, status, text) {
   let body = null;
@@ -313,7 +314,7 @@ function writeRefused(method, path, status, text) {
     body = JSON.parse(text);
   } catch {}
   if (body?.error === "not-on-disk" && typeof body.message === "string") return Object.assign(new Error(body.message), { name: "NotOnDisk" });
-  if (body?.error === "database-busy" && typeof body.message === "string") return new Error(body.message);
+  if (body?.error === "database-busy" && typeof body.message === "string") return Object.assign(new Error(body.message), { name: "DatabaseBusy" });
   return new Error(`${method} ${path} answered ${status}: ${text.slice(0, 200)}`);
 }
 
@@ -322,6 +323,12 @@ function writeRefused(method, path, status, text) {
  * `NotOnDisk`): the page keeps what it shows of the change and sends the writes after it.
  */
 export const madeButUnconfirmed = error => error?.name === "NotOnDisk";
+
+/**
+ * What a write throws when it never reached the daemon (fetch's own failure, no answer at all): an `Unreachable` Error
+ * with fetch's words, so a toast can tell it from a bug in the page, which throws the same TypeError.
+ */
+const unreachable = error => Object.assign(new Error(error?.message ?? String(error), { cause: error }), { name: "Unreachable" });
 
 /** `signal`, when given, aborts the request: `send` then rejects with the signal's reason. */
 export async function send(method, path, body, { signal } = {}) {
@@ -332,6 +339,8 @@ export async function send(method, path, body, { signal } = {}) {
     headers: { ...accessHeaders(), "content-type": "application/json" },
     body: JSON.stringify(body),
     signal,
+  }).catch(error => {
+    throw signal?.aborted ? error : unreachable(error);
   }));
   const etag = response.headers.get("etag") ?? undefined;
   const text = await response.text();

@@ -28,7 +28,6 @@ import {
   RERAIL_PUBLISHER,
   RULE_PACK_ID,
   RULE_PACK_PACKAGE_NAME,
-  rulePackPackageName,
   rulePackPackageOf,
   rulePackPublisher,
   rulePackShortName,
@@ -42,6 +41,7 @@ import {
   discoverPacks,
   installedPackagesOf,
   npmPackStore,
+  recordedRemovalTargets,
   updateChannel,
   updatePacks,
   type DiscoveredPack,
@@ -81,16 +81,18 @@ export function packAddSpec(argument: string): string {
   throw new Error(`${argument} is not a rule pack id, a rerail-pack-<id> or @<scope>/rerail-pack-<id> package, or a tarball or folder that exists`);
 }
 
-/**
- * The packages `rerail packs remove` uninstalls for one argument: a pack's package name is itself; a pack id is every
- * installed package that holds it, Rerail's own and any other, so no other pack takes the id once it is gone (with
- * none installed, Rerail's own package, which npm finds nothing to remove of). Undefined for anything else.
- */
-function packagesToRemove(argument: string, home: string): string[] | undefined {
-  if (RULE_PACK_PACKAGE_NAME.test(argument)) return [argument];
-  if (!RULE_PACK_ID.test(argument)) return undefined;
-  const installed = installedPackagesOf(argument, home);
-  return installed.length === 0 ? [rulePackPackageName(argument)] : installed;
+/** Whether a name for `packs remove` is a pack id or a package name. */
+function isRemovalTarget(argument: string): boolean {
+  return RULE_PACK_ID.test(argument) || RULE_PACK_PACKAGE_NAME.test(argument);
+}
+
+/** A removal target must match at least one pack npm recorded. */
+function packagesToRemove(argument: string, home: string): string[] {
+  const packages = recordedRemovalTargets(argument, home);
+  if (packages.length === 0) {
+    throw new Error(`Rule pack ${clean(argument)} is not installed. Run \`rerail packs list\` to see what's installed.`);
+  }
+  return packages;
 }
 
 /**
@@ -634,12 +636,12 @@ async function add(args: readonly string[], usage: () => string, store: PackStor
 
 /** `rerail packs remove`: uninstalls the packs named under the packs lock, then lists what is installed. */
 async function remove(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
-  if (args.length === 0 || args.some(argument => packagesToRemove(argument, store.home) === undefined)) {
+  if (args.length === 0 || !args.every(isRemovalTarget)) {
     throw new Error(`Name the rule packs to remove by id or package, for example rerail packs remove typescript\n\n${usage()}`);
   }
-  const removed = [...new Set(args.flatMap(argument => packagesToRemove(argument, store.home)!))];
   await withPacksLock(store.home, async () => {
-    // Read under the lock, so no install in between changes which package holds an id.
+    // Resolve every target before removing any, under the same lock as the uninstall.
+    const removed = [...new Set(args.flatMap(argument => packagesToRemove(argument, store.home)))];
     const problem = takeoverProblem(removed, store.home);
     if (problem !== undefined) throw new Error(problem);
     await store.remove(removed);
