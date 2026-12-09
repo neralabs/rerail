@@ -13,6 +13,8 @@ function historyPage(rule: string, outcome: string) {
 }
 
 async function checkRowsWhileReplyIsHeld(page: Page, matches: (url: URL) => boolean, change: () => Promise<void>, check: () => Promise<void>) {
+  // The alternate page may arrive before the dashboard's first poll has finished.
+  await expect(page.locator("#statusText")).toHaveText("Live");
   const { promise: released, resolve: release } = Promise.withResolvers<void>();
   await page.route(matches, async route => {
     const response = await route.fetch();
