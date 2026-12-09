@@ -1,1 +1,1 @@
-In History by rule, Log only, Steered, and Declined now filter the selected rule's list as well as the ranking. Load more keeps that filter. When an agent declines a steer, loaded pages update so the row no longer shows under Steered.
+In History by rule, Log only, Steered, and Declined now filter the selected rule's list as well as the ranking. Load more keeps that filter. The dashboard calls the mode Log only and uses found for violations detected in any mode.

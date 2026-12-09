@@ -45,8 +45,8 @@ test("a rule opens from its pack's page, and a pack rule has no Delete", async (
   await expect(sheet(page)).toContainText(PACK_RULE);
   await expect(sheet(page).locator('[data-act="delask"]')).toHaveCount(0);
   await expect(sheet(page).locator(".pfoot")).toBeHidden();
-  // On Log nothing is sent to the agent; the sheet says so under the text.
-  await expect(sheet(page).locator(".sees .note2")).toBeVisible();
+  // On Log only nothing is sent to the agent.
+  await expect(sheet(page).locator(".sees .note2")).toHaveText("Not sent while this rule is on Log only.");
 });
 
 test("recent violations show where and when, and open their session", async ({ page, rerail }) => {
@@ -93,7 +93,7 @@ test("the sheet's Steer · Log only choice saves the rule's mode across a reload
 
   await choice("log").click();
   await expect(tag).toHaveText("Log only");
-  await expect(page.locator("#toast")).toHaveText("Changed from Steer to Log");
+  await expect(page.locator("#toast")).toHaveText("Changed from Steer to Log only");
   await page.reload();
   await expect(tag).toHaveText("Log only");
   await expect(choice("log")).toHaveAttribute("aria-pressed", "true");
@@ -101,7 +101,7 @@ test("the sheet's Steer · Log only choice saves the rule's mode across a reload
   // Put it back, once saved: the scenario is shared with the worker's later tests.
   await choice("steer").click();
   await expect(tag).toHaveText("Steer");
-  await expect(page.locator("#toast")).toHaveText("Changed from Log to Steer");
+  await expect(page.locator("#toast")).toHaveText("Changed from Log only to Steer");
 
   // A Block rule shows Steer pressed, and pressing it keeps Block.
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${BLOCK_LIBRARY_RULE}` }));

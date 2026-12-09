@@ -1,8 +1,8 @@
 /**
  * History by rule (`#history`; `#activity` before v8): the rules with violations in the range, most first, and the
  * chosen rule's violations, newest first by day, a page at a time. `?rule=<id>` (a rule's "See all", a steer link)
- * chooses the rule; without one the top rule shows. Every violation is logged, and each counts in one outcome: Log only
- * (recorded on Log, the coding agent not told), Steered (a steer of it reached the agent), Not sent (on Steer, and no
+ * chooses the rule; without one the top rule shows. Each violation counts in one outcome: Log only
+ * (found on Log only, the coding agent not told), Steered (a steer of it reached the agent), Not sent (on Steer, and no
  * steer of it reached the agent), or Declined (a steer of it the agent declined with `rerail feedback`). The All · Log only · Steered · Declined chips (`?outcome=`) rank the list
  * by one outcome's count. Each row is one violation (decision 0793), however many checks found it ("found 3 times"); it
  * shows its outcome, its steers when it had more than one, and the agent's reasons under a declined one.
@@ -166,11 +166,11 @@ function createViolation(item) {
 
 /** A violation's outcome badge: its text, and what it means on hover. */
 const ROW_OUTCOME = {
-  logged: ["Log only", "Logged. Its rule was on Log, so the coding agent wasn’t told."],
-  steered: ["Steered", "Logged and sent to the coding agent."],
-  unsent: ["Not sent", "Logged on Steer, but no steer of it reached a coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it, or the repository's own check found it, with no session and no agent to tell."],
+  logged: ["Log only", "Found on Log, so the coding agent wasn't told."],
+  steered: ["Steered", "Found and sent to the coding agent."],
+  unsent: ["Not sent", "Found on Steer, but no steer of it reached a coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it, or the repository's own check found it, with no session and no agent to tell."],
   declined: ["Declined", "Sent to the coding agent, which didn’t follow it and recorded why with rerail feedback."],
-  unattributed: ["Unattributed", `Logged. ${UNATTRIBUTED_TITLE}`],
+  unattributed: ["Unattributed", UNATTRIBUTED_TITLE],
 };
 
 /**
@@ -267,13 +267,13 @@ function violationItems(id) {
   return items;
 }
 
-/** A rule with nothing in the range: what it logged before, or that it never has. */
+/** A rule with nothing in the range: what it found before, or that it never has. */
 function renderNothing(nothing, id) {
   const earlier = allFires(id), [body, acts] = nothing.querySelectorAll("p");
-  setText(nothing.querySelector("h3"), earlier === 0 ? "No violations logged yet." : "Nothing in this range.");
+  setText(nothing.querySelector("h3"), earlier === 0 ? "No violations yet." : "Nothing in this range.");
   setAttr(body, "hidden", earlier === 0);
   setAttr(acts, "hidden", earlier === 0);
-  if (earlier > 0) setText(body, `${fmt(earlier)} ${plural(earlier, "violation")} before that, last logged ${whenLabel(activityAllOf(id).lastSeenAt)}.`);
+  if (earlier > 0) setText(body, `${fmt(earlier)} ${plural(earlier, "violation")} before that, last found ${whenLabel(activityAllOf(id).lastSeenAt)}.`);
 }
 
 /** "12 violations this week · 3 log only · 6 steered · 1 not sent · 2 declined · 4 sessions": each violation in one outcome, zeros left out. */
@@ -345,14 +345,14 @@ function renderMore(more, slot) {
 
 const EMPTY_TEXT = {
   noRules: ["No history yet.", () => "Add a rule pack or create a rule."],
-  noSessions: ["No history yet.", () => "When a rule logs a violation, it shows here."],
-  noViolations: ["No violations logged yet.", e => `Rerail logged none in ${fmt(e.sessions)} ${plural(e.sessions, "session")} in this repo.`],
+  noSessions: ["No history yet.", () => "When a rule finds a violation, it shows here."],
+  noViolations: ["No violations yet.", e => `Rerail found none in ${fmt(e.sessions)} ${plural(e.sessions, "session")} in this repo.`],
   nothingInRange: ["Nothing in this range.", () => (ui.range === ALL_TIME ? "" : "Widen the range.")],
 };
 
 /** Each chip's outcome as the lead names its violations, and what its empty list says (title, then why). */
 const OUTCOME_TEXT = {
-  logged: ["log-only", label => [`Nothing log only ${label}.`, `No violation ${label} was recorded on Log.`]],
+  logged: ["log-only", label => [`No Log only violations ${label}.`, `No violation was found on Log only ${label}.`]],
   steered: ["steered", label => [`Nothing steered ${label}.`,
     `Every violation ${label} was log only, not sent, or a steer the coding agent declined.`]],
   declined: ["declined", label => [`Nothing declined ${label}.`,
@@ -408,7 +408,7 @@ function renderHistoryBody(a, ranked, id) {
 
 function renderLeadAndRange(a, ranked, empty, showBody) {
   setText(a.lead, empty === null ? leadText(ranked) : "");
-  // The range only matters once something was logged: before, every range reads the same.
+  // The range only matters once a violation was found: before, every range reads the same.
   setAttr(a.range, "hidden", empty !== null && empty.kind !== "nothingInRange" && !showBody);
 }
 

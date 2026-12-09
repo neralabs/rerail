@@ -198,7 +198,7 @@ test.describe("History by rule over a mature repository", () => {
   });
 });
 
-test.describe("History by rule before anything was logged", () => {
+test.describe("History by rule before any violations were found", () => {
   test("no rules on: says to add a rule pack or create a rule", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("no-packs", { hash: "history" }));
 

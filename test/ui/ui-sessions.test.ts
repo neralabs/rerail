@@ -193,8 +193,8 @@ describe("a timeline card's outcome badge", () => {
 
   it("reads Steered, Rerail told the coding agent, only for a steer that reached it", () => {
     expect(badgeOf({ logged: false, delivered: true })).toEqual(["Steered", "Rerail told the coding agent."]);
-    // As History's row reads it: every violation is logged, and this one was told to no agent.
-    expect(badgeOf({ logged: true, delivered: false })).toEqual(["Log only", "Logged. Its rule was on Log, so the coding agent wasn’t told."]);
+    // As History's row reads it: this violation was found but not sent to an agent.
+    expect(badgeOf({ logged: true, delivered: false })).toEqual(["Log only", "Found on Log, so the coding agent wasn't told."]);
   });
 
   it("reads Not sent, never Steered, for a Steer-mode finding whose steer Rerail dropped or has yet to send", () => {

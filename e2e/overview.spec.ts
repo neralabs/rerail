@@ -36,7 +36,7 @@ test.describe("mature", () => {
       await rangeButton(page, days).click();
       await expect(rangeButton(page, days)).toHaveAttribute("aria-pressed", "true");
       await expect(tileValue(page, "steered")).toHaveText(`${steers} for ${violations} violations`);
-      // Every mature session logs a violation.
+      // Every mature session has a violation.
       await expect(tileValue(page, "sessions")).toHaveText(`${sessions} of ${sessions}`);
     }
     await expect(content(page).locator(".welcome")).toHaveCount(0);
@@ -69,7 +69,7 @@ test.describe("mature", () => {
     await expect(page).toHaveURL(/#overview$/u);
   });
 
-  test("Most violations logged ranks the range's rules and opens a rule's sheet", async ({ page, rerail }) => {
+  test("the Most violations list ranks the range's rules and opens a rule's sheet", async ({ page, rerail }) => {
     const url = await rerail.dashboard("mature");
     const { manifest } = await rerail.scenario("mature");
     const activity = await api<{ rules: Record<string, { violations: number }> }>(rerail, url,
@@ -77,6 +77,7 @@ test.describe("mature", () => {
     const counts = Object.values(activity.rules).map(a => a.violations).filter(n => n > 0).sort((a, b) => b - a);
 
     await page.goto(url);
+    await expect(content(page).getByRole("heading", { name: "Most violations", exact: true })).toBeVisible();
     await expect(topRows(page)).toHaveCount(Math.min(10, counts.length));
     const shown = (await topRows(page).locator(".count b").allTextContents()).map(Number);
     expect(shown).toEqual(counts.slice(0, 10));

@@ -125,7 +125,7 @@ export function rulePrefix(id) {
 export const ruleMode = stored => stored.rule.mode;
 
 /** A mode as the dashboard names it. Block steers until blocking ships, so it says so wherever a rule is on it. */
-export const MODE_LABEL = { log: "Log", steer: "Steer", block: "Block (steers for now)" };
+export const MODE_LABEL = { log: "Log only", steer: "Steer", block: "Block (steers for now)" };
 export const modeLabel = stored => MODE_LABEL[ruleMode(stored)] ?? ruleMode(stored);
 export const isLog = stored => ruleMode(stored) === "log";
 /**

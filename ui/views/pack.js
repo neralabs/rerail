@@ -2,7 +2,7 @@
  * One rule pack's page (`#pack/<packId>`) and Custom rules (`#created`: the rules that come from no pack, the
  * checkout's own and the ones kept on this computer). The heading leads: the name with Remove pack at its right (an
  * outline button; it asks first, in the counts line), what the pack covers or what Custom rules holds, then how many of its
- * rules are on (or shown, under a search or filter) and its share of the violations logged. Then Search, Filter and
+ * rules are on (or shown, under a search or filter) and its share of the violations. Then Search, Filter and
  * Sort with the whole-pack switch at the right end, on the On/off column, and the rule table. No primary button: the
  * switches are the page's action. A page with nothing to list keeps its own.
  */
@@ -65,8 +65,8 @@ function renderHead(all, shown, pack) {
   setClass(page.count, "mix", onN < all.length);
   const total = totalFires(), n = all.reduce((sum, r) => sum + fires(r.rule.id), 0);
   setAttr(page.share, "hidden", total === 0);
-  setText(page.share, `${fmt(n)} of ${fmt(total)} violations logged`);
-  setAttr(page.share, "title", `Violations logged by these rules, of all violations ${rangeLabel()}`);
+  setText(page.share, `${fmt(n)} of ${fmt(total)} violations`);
+  setAttr(page.share, "title", `Violations found by these rules, of all violations ${rangeLabel()}`);
   // Remove pack sits at the title's right; once clicked, its question takes the counts line and the button goes. The
   // worktree's own rules are no attachment to remove: the files in its `.rerail/rules` decide them.
   const asking = pack ? ui.removeAsk === pack.id : false;

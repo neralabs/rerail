@@ -18,7 +18,7 @@ let t = null;
 
 function build(tl) {
   t = {
-    empty: h("div.empty", { style: "padding:48px 20px", hidden: true }, h("h3", null, "No violations logged."), h("p"), h("p", { style: "margin-top:12px" }, h("button.btn.sm", { "data-act": "showall" }, "Show all events"))),
+    empty: h("div.empty", { style: "padding:48px 20px", hidden: true }, h("h3", null, "No violations."), h("p"), h("p", { style: "margin-top:12px" }, h("button.btn.sm", { "data-act": "showall" }, "Show all events"))),
     loading: h("div.empty", { hidden: true }, h("p", null, "Loading…")),
     earlier: h("div.smore", { hidden: true }, h("button.btn.sm", { "data-act": "earlier" })),
     start: h("div.bound", null, "Session started"),
@@ -262,8 +262,8 @@ function updateTitle(title, rule, ruleId) {
 
 /** A card's outcome badge (`violationOutcome`): its text, and what it means on hover. */
 const OUTCOME_BADGES = {
-  logged: ["Log only", "Logged. Its rule was on Log, so the coding agent wasn’t told."],
-  steered: ["Steered", "Rerail told the coding agent."],
+  logged: ["Log only", "Found on Log, so the coding agent wasn't told."],
+  steered: ["Steered", "Found and sent to the coding agent."],
   unsent: ["Not sent", "No steer of it reached the coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it."],
 };
 export const outcomeBadge = result => OUTCOME_BADGES[result];
@@ -282,7 +282,7 @@ function updateCorr(node, item) {
   setText(badge, text);
   setAttr(badge, "title", tip);
   updateDeclined(node, c.declined);
-  // "Said" only where the message reached the agent; a logged or unsent one was found and never told.
+  // "Said" only where the message reached the agent; a Log only or unsent one was found and never told.
   setText(node.querySelector("dt.nera"), result === "steered" ? "Rerail said" : "Rerail found");
   setText(node.querySelector(".said"), f.message);
   updateShared(node, f);
@@ -481,7 +481,7 @@ export function renderTimeline(tl, rail, sess, turns, cs, page) {
   if (t === null || tl.firstChild !== t.empty) build(tl);
   const { loaded, total, earlier } = page;
   const quietEmpty = !ui.showAll && cs.length === 0;
-  // Audited clean: no violation logged in the whole session, not just none among the loaded events.
+  // Audited clean: no violation found in the whole session, not just none among the loaded events.
   const clean = quietEmpty && total === 0;
   const gaps = coverageGaps(sess);
   renderCleanNote(sess, gaps, loaded, clean);
