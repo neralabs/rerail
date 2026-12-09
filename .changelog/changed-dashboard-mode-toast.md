@@ -1,0 +1,1 @@
+The dashboard now confirms a switch between Steer and Log only in one line, such as `Changed from Steer to Log`, instead of repeating the rule and what the mode does. When the switch can't be saved, it says why in plain words, such as that Rerail isn't running, instead of showing the daemon's raw answer.

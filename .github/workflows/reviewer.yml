@@ -37,12 +37,14 @@ on:
     types: [completed]
 
 # Read-only. Writes go through a neralabs-reviewer token the reviewer mints per job, scoped to pull requests.
+# id-token: write lets the review and rules pass assume aws_role_arn through GitHub's OIDC provider.
 permissions:
   contents: read
   pull-requests: read
   checks: read
   statuses: read
   actions: read
+  id-token: write
 
 jobs:
   # No secrets and a read-only token: decides whether the reviewer, which gets both keys, runs at all.
@@ -112,27 +114,30 @@ jobs:
     # `reviewer_ref` is where the called workflow loads the reviewer's own code from, so it is the same commit:
     # Dependabot moves `uses:` alone, and `npm run check:pins` fails until `npm run deps:sync` brings `reviewer_ref`
     # along (scripts/deps/sync-pins.mjs).
-    uses: neralabs/reviewer/.github/workflows/review.yml@969f6c29ba6a1feb0b55fb07b46e1b8e552d7d9c # v0.1.4
+    uses: neralabs/reviewer/.github/workflows/review.yml@37d8d09f5dc7449dcc99ec71e346e7778d43c105 # v0.2.0
     with:
       app_client_id: ${{ vars.REVIEWER_APP_CLIENT_ID }}
-      reviewer_ref: 969f6c29ba6a1feb0b55fb07b46e1b8e552d7d9c
+      reviewer_ref: 37d8d09f5dc7449dcc99ec71e346e7778d43c105
       allow_approve: true
       handle: "@neralabs-reviewer"
       bot_login: neralabs-reviewer[bot]
-      # Claude Opus 5.5 on Amazon Bedrock. The repo variable REVIEWER_MODEL holds the pinned model id or
-      # inference profile, so no AWS account id sits in this public file. The key below belongs to the AWS account
-      # used only for the reviewer, where the model is the us.anthropic.claude-opus-5-5 inference profile.
+      # Claude Opus 5.5 on Amazon Bedrock through GitHub OIDC (the `reviewer` environment's role). The repo variable
+      # REVIEWER_MODEL holds the pinned model id or inference profile, and REVIEWER_AWS_ROLE_ARN holds the role ARN, so
+      # no AWS account id sits in this public file. Dependabot runs get no OIDC role and use REVIEWER_BEDROCK_API_KEY
+      # from Dependabot secrets instead.
       provider: bedrock
       model: ${{ vars.REVIEWER_MODEL }}
       aws_region: us-east-1
+      aws_role_arn: ${{ vars.REVIEWER_AWS_ROLE_ARN }}
+      environment: reviewer
       # Rerail module (trial): beside the review, a Rerail scan checks the pull request against the packs this repo
       # lists in .rerail/packs.json (the complexity pack, at the options its entry sets, and its own packs/rerail),
-      # read from the base branch only, so a pull request can't change the rules it is judged by; packs/rerail is
-      # approved there. It marks each violation new or existing. A separate rules pass recommends which new
-      # violations to post; a new violation of a steer rule can be a blocker that names its rule. The review itself
-      # never sees the scan. The scan result is sent to the Rerail remote (send_results), in a job that holds only
-      # the remote's URL and token. To turn it off, remove these two inputs and the two RESULTS_SINK secrets.
-      # The scan runs the Rerail release the reviewer pins (0.2.2 at v0.1.4). packs/rerail's rules use `dimensions`,
+      # read from the base branch only, so a pull request can't change the rules it is judged by. It marks each violation
+      # new or existing. A separate rules pass recommends which new violations to post; a new violation of a steer rule
+      # can be a blocker that names its rule. The review itself never sees the scan. The scan result is sent to the
+      # Rerail remote (send_results), in a job that holds only the remote's URL and token. To turn it off, remove these
+      # two inputs and the two RESULTS_SINK secrets.
+      # The scan runs the Rerail release the reviewer pins (0.2.4 at v0.2.0). packs/rerail's rules use `dimensions`,
       # which 0.2.2 is the first to read; when main's packs need a newer Rerail, move `uses:` to a reviewer release
       # that pins it. No rerail_packs or rerail_repo_packs: either would replace the file's packs.
       modules: rerail
@@ -140,6 +145,7 @@ jobs:
     # Named, not `secrets: inherit`: the reviewer gets these and nothing else this repo can see.
     secrets:
       REVIEWER_APP_PRIVATE_KEY: ${{ secrets.REVIEWER_APP_PRIVATE_KEY }}
+      # Used only on Dependabot runs, which get no OIDC role (stored as a Dependabot secret).
       REVIEWER_BEDROCK_API_KEY: ${{ secrets.REVIEWER_BEDROCK_API_KEY }}
       # The Rerail remote is the results sink.
       RESULTS_SINK_URL: ${{ secrets.RERAIL_REMOTE_URL }}
