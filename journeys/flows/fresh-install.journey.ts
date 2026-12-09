@@ -16,6 +16,8 @@ import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePred
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { setUpRerail, type SetupScreens } from "../support/install.js";
+import { sandboxReview } from "../review/sandbox-review.js";
+import { reviewedSetUp } from "../review/setup-steps.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type RepositoryKind, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type Host } from "../support/scripted-agent.js";
@@ -24,6 +26,12 @@ import { expectOverviewShowsPacks, expectRecommendedPacksInstalled, expectStarte
 const HOSTS: Host[] = ["claude-code", "codex", "cursor"];
 /** What set-up's summary says in place of the packs' count when it added none. */
 const NO_PACKS_ADDED = "no rule packs on yet";
+
+/** The variant the journey review shows (`journeys/review/steps/fresh-install.ts`): a React and TypeScript repository, in Claude Code. */
+const REVIEWED_KIND: RepositoryKind = "react-ts";
+const REVIEWED_HOST: Host = "claude-code";
+/** Set-up's run and the questions it asks, as the review's steps. */
+const SETUP_STEPS = { install: "install", answers: { sessions: "sessions", "read-repo": "scan", "confirm-packs": "start-packs" } };
 
 /** npx downloads core and its engine package, and set-up then installs the packs. */
 const SETUP_TIMEOUT_MS = 1_200_000;
@@ -56,6 +64,13 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
     return sandbox;
   };
 
+  /** The journey review's steps: recorded for the reviewed variant and coding agent, run unrecorded for the others. */
+  const reviews = {
+    recorded: sandboxReview("fresh-install", () => installed(), () => candidate.core, { record: kind === REVIEWED_KIND }),
+    unrecorded: sandboxReview("fresh-install", () => installed(), () => candidate.core, { record: false }),
+  };
+  const review = (host: Host = REVIEWED_HOST) => (host === REVIEWED_HOST ? reviews.recorded : reviews.unrecorded);
+
   /** The installed copy of a pack's `pack.json`. */
   const installedPack = (npmName: string): { version: string; rules: PackRule[] } => installedPackOf(installed(), npmName);
   /** The packs recommended for the repository, by npm name, with the version it would install. */
@@ -69,7 +84,8 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
     candidate = await journeyCandidate();
     sandbox = await createSandbox({ name: `fresh-install-${kind}`, repo: kind });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
-    screens = await setUpRerail(sandbox, { version: candidate.core, agents: HOSTS });
+    const settingUp = sandbox;
+    screens = await reviewedSetUp(review(), SETUP_STEPS, (progress) => setUpRerail(settingUp, { version: candidate.core, agents: HOSTS, progress }));
     failed = false;
   }, SETUP_TIMEOUT_MS);
 
@@ -129,18 +145,23 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
     for (const host of HOSTS) {
       const sessionId = `fresh-install-${host}`;
       const session = scriptedSession(installed(), host, sessionId);
-      await session.start();
+      await review(host).step("session-start", (step) => step.sessionEvent(session, () => session.start()));
       const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions");
       expect(sessions.map((recorded) => recorded.sessionId), host).toContain(sessionId);
 
-      // The steer comes in the edit's turn, or at the next call when the audit outlasts the hook's wait.
-      const caughtTurn = await session.write(caught.path, caught.text);
-      const next = steerFor(caught.path, caughtTurn) === undefined ? await session.shell("git status --short") : undefined;
-      const steer = steerFor(caught.path, caughtTurn, next);
-      expect(steer, `${host} on ${ruleLanguage}, ${rule!.id}'s caught example ${caught.path}:\n${caughtTurn.output}\n${next?.output ?? ""}`).toBeDefined();
-      expect(steer!.text, host).toContain(rule!.id);
-      const fixed = await session.write(passes.path, passes.text);
-      expect(fixed.steers, `${host} on ${ruleLanguage}, ${rule!.id}'s fix ${passes.path}:\n${fixed.output}`).toEqual([]);
+      await review(host).step("first-edit", async (step) => {
+        // The steer comes in the edit's turn, or at the next call when the audit outlasts the hook's wait.
+        const caughtTurn = await step.agentCall(session, () => session.write(caught.path, caught.text));
+        const next = steerFor(caught.path, caughtTurn) === undefined ? await session.shell("git status --short") : undefined;
+        const steer = steerFor(caught.path, caughtTurn, next);
+        if (next !== undefined && steer !== undefined) step.steer("late");
+        expect(steer, `${host} on ${ruleLanguage}, ${rule!.id}'s caught example ${caught.path}:\n${caughtTurn.output}\n${next?.output ?? ""}`).toBeDefined();
+        expect(steer!.text, host).toContain(rule!.id);
+      });
+      await review(host).step("fix", async (step) => {
+        const fixed = await step.agentCall(session, () => session.write(passes.path, passes.text));
+        expect(fixed.steers, `${host} on ${ruleLanguage}, ${rule!.id}'s fix ${passes.path}:\n${fixed.output}`).toEqual([]);
+      });
       await session.stop();
     }
 
@@ -169,7 +190,15 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
   });
 
   it("shows the repository and each of its packs on the dashboard's Overview", async () => {
-    await expectOverviewShowsPacks(installed());
+    await review().step("overview", (step) =>
+      expectOverviewShowsPacks(installed(), async ({ page, openedAt }) => {
+        step.acted(Date.now() - openedAt);
+        await step.screenshot(page, [
+          { locator: page.locator("#repopick"), label: "The repository, by the name set-up gave it" },
+          { locator: page.locator("#sidenav"), label: "Each pack set-up added" },
+        ]);
+      }),
+    );
   });
 
   it("asks for no approval in the API, the CLI, the steer or the dashboard", async (context) => {

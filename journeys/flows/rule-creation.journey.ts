@@ -24,6 +24,7 @@ import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
 import { setUpRerail } from "../support/install.js";
+import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Actor, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor } from "../support/scripted-agent.js";
@@ -119,17 +120,25 @@ describe("rule creation on the candidate", () => {
   let sandbox: Sandbox | undefined;
   let repositoryKey = "";
   let predates = false;
+  let core = "";
   let failed = false;
 
   const installed = (): Sandbox => {
     if (sandbox === undefined) throw new Error("the sandbox was not set up");
     return sandbox;
   };
+  /** The journey review shows a person's `.rerail` rule; the other cases run its steps unrecorded. */
+  const reviews = {
+    recorded: sandboxReview("rule-creation", () => installed(), () => core),
+    unrecorded: sandboxReview("rule-creation", () => installed(), () => core, { record: false }),
+  };
+  const reviewOf = (format: Format, who: Who) => (format === "rerail" && who === "person" ? reviews.recorded : reviews.unrecorded);
 
   beforeAll(async () => {
     // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
     failed = true;
     const candidate = await journeyCandidate();
+    core = candidate.core;
     sandbox = await createSandbox({ name: "rule-creation" });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
@@ -180,6 +189,7 @@ describe("rule creation on the candidate", () => {
     const notTaken = await formatNotTaken(format);
     if (notTaken !== undefined) context.skip(notTaken);
     const { id, marker, file, text } = ruleOf(format, who);
+    const review = reviewOf(format, who);
     const sessionId = `rule-creation-${format}-${who}`;
     const actor: Actor = who === "person" ? "person" : { agent: "claude-code", sessionId };
     const api = daemonClient(rerail);
@@ -196,9 +206,16 @@ describe("rule creation on the candidate", () => {
     try {
       const draft = join(rerail.root, file);
       writeFileSync(draft, text);
-      await ran(["rules", "test", draft]);
-      await ran(["rules", "add", draft]);
-      expect(await ran(["rules", "show", id]), "rules show").toContain(id);
+      await review.step("test", async (step) => step.text(await step.typed(() => ran(["rules", "test", draft]))));
+      await review.step("add", async (step) => {
+        step.text(await step.typed(() => ran(["rules", "add", draft])));
+        if (format === "rerail" && (await listsRerailRulesLate())) step.knownBug(1440);
+      });
+      await review.step("show", async (step) => {
+        const shown = await step.typed(() => ran(["rules", "show", id]));
+        step.text(shown);
+        expect(shown, "rules show").toContain(id);
+      });
 
       // The rule is on in the checkout, and in Steer at once where nothing holds it in Log.
       const listed = await listedAfterAdd(format, id);
@@ -209,21 +226,30 @@ describe("rule creation on the candidate", () => {
 
       // A session that breaks it is steered by it, and the fix is not.
       if (!predates) {
-        const broken = await session.write(`src/${marker}.ts`, `${marker}();\n`);
-        expect(steerFor(`src/${marker}.ts`, broken), `${id} steers the session that breaks it:\n${broken.output}`).toBeDefined();
-        expect(broken.output).toContain(id);
+        await review.step("broken", async (step) => {
+          const broken = await step.agentCall(session, () => session.write(`src/${marker}.ts`, `${marker}();\n`));
+          expect(steerFor(`src/${marker}.ts`, broken), `${id} steers the session that breaks it:\n${broken.output}`).toBeDefined();
+          expect(broken.output).toContain(id);
+        });
         await auditSettled(api, sessionId);
         const own = await api.get<{ violations: Array<{ logged: boolean }> }>("/api/violations", { sessionId, ruleId: id, since: "0", limit: "200" });
         expect(own.violations.map((violation) => violation.logged), "the session's own findings of the rule, steered").toEqual([false]);
-        const fixed = await session.write(`src/${marker}.ts`, "current();\n");
-        expect(fixed.steers, fixed.output).toEqual([]);
+        await review.step("fixed", async (step) => {
+          const fixed = await step.agentCall(session, () => session.write(`src/${marker}.ts`, "current();\n"));
+          expect(fixed.steers, fixed.output).toEqual([]);
+        });
       }
 
       // The dashboard's Created by you page lists it. Where the Overview says which rules changed, it names it too.
       const dashboard = await openDashboard(rerail, `/?repository=${encodeURIComponent(repositoryKey)}&checkout=${encodeURIComponent(checkout)}#created`);
       try {
         const { page } = dashboard;
-        await expectPage(page.locator(`#content .row[data-i="${id}"]`)).toHaveCount(1);
+        await review.step("created-page", async (step) => {
+          const row = page.locator(`#content .row[data-i="${id}"]`);
+          await expectPage(row).toHaveCount(1);
+          step.acted(Date.now() - dashboard.openedAt);
+          await step.screenshot(page, [{ locator: row, label: "The rule, as added" }]);
+        });
         await page.evaluate(() => { location.hash = "overview"; });
         await expectPage(page.locator("#content .rollhead h2")).toHaveText("Overview");
         const changed = page.locator("#content").filter({ hasText: "Your rules changed" });

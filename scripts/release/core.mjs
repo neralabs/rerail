@@ -234,7 +234,7 @@ export function setPluginVersion(text, version) {
   return text.replace(/^( {2}"version": ")[^"]*(")/mu, `$1${version}$2`).replace(/@neralabs\/rerail@\d[^\s`]*/gu, `@neralabs/rerail@${version}`);
 }
 
-/** The Rust source file whose `CURRENT` constant states the `.rerail` engine version (decision 0794). */
+/** The Rust source file whose `CURRENT` constant states the `.rerail` engine version (decision 0795). */
 export const RUST_ENGINE_VERSION_FILE = "native/crates/rr/src/code_rule_dsl/logic/rr/lower/engine_version.rs";
 
 /**

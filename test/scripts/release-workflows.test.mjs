@@ -443,16 +443,44 @@ describe("journeys.yml", () => {
     // Its own install or download failing must not fail the run, whose success a pass needs; record needs none of it.
     expect(summary["continue-on-error"]).toBe(true);
     expect(jobs.record.needs).not.toContain("summary");
-    expect(summary.steps.at(-1).run).toContain("jobs=scripted-linux,scripted-macos,scripted-windows,packs-linux,packs-macos,packs-windows\n");
-    expect(summary.steps.at(-1).run).toContain('if [ "$AGENT" != skipped ]; then jobs="$jobs,agent-linux"; fi');
-    expect(summary.steps.at(-1).run).toContain('if [ "$AGENT_WINDOWS" != skipped ]; then jobs="$jobs,agent-windows"; fi');
-    expect(summary.steps.at(-1).run).toContain('if [ "$AGENT_MACOS" != skipped ]; then jobs="$jobs,agent-macos"; fi');
-    expect(summary.steps.at(-1).run).toContain('--jobs "$jobs"');
-    expect(summary.steps.at(-1).env.AGENT).toBe("${{ needs.agent.result }}");
-    expect(summary.steps.at(-1).env.AGENT_WINDOWS).toBe("${{ needs.agent-windows.result }}");
-    expect(summary.steps.at(-1).env.AGENT_MACOS).toBe("${{ needs.agent-macos.result }}");
-    expect(summary.steps.at(-1).run).toContain('--recorded "$RECORDED"');
-    expect(summary.steps.at(-1).env.RECORDED).toBe("${{ needs.record.result }}");
+    const written = summary.steps.find((step) => step.name === "Write the run summary");
+    expect(written.run).toContain("jobs=scripted-linux,scripted-macos,scripted-windows,packs-linux,packs-macos,packs-windows\n");
+    expect(written.run).toContain('if [ "$AGENT" != skipped ]; then jobs="$jobs,agent-linux"; fi');
+    expect(written.run).toContain('if [ "$AGENT_WINDOWS" != skipped ]; then jobs="$jobs,agent-windows"; fi');
+    expect(written.run).toContain('if [ "$AGENT_MACOS" != skipped ]; then jobs="$jobs,agent-macos"; fi');
+    expect(written.run).toContain('--jobs "$jobs"');
+    expect(written.env.AGENT).toBe("${{ needs.agent.result }}");
+    expect(written.env.AGENT_WINDOWS).toBe("${{ needs.agent-windows.result }}");
+    expect(written.env.AGENT_MACOS).toBe("${{ needs.agent-macos.result }}");
+    expect(written.run).toContain('--recorded "$RECORDED"');
+    expect(written.env.RECORDED).toBe("${{ needs.record.result }}");
+  });
+
+  it("builds the journey review from every job's results after the summary, and uploads it, never failing the run", () => {
+    const { summary, scripted } = jobs;
+    const names = summary.steps.map((step) => step.name);
+    const build = summary.steps.find((step) => step.name === "Build the journey review");
+    expect(names.indexOf("Build the journey review")).toBeGreaterThan(names.indexOf("Write the run summary"));
+    // build.ts runs through tsx, which the job's install brings.
+    expect(names.indexOf("Install the release scripts' dependencies")).toBeGreaterThan(-1);
+    expect(build.run).toContain('journeys/review/build.ts --in "$RUNNER_TEMP/results"');
+    expect(build.run).toContain('--summary "$GITHUB_STEP_SUMMARY"');
+    expect(build.env.JOURNEYS_COMMIT).toBe("${{ needs.plan.outputs.commit }}");
+    expect(build["continue-on-error"]).toBe(true);
+    expect(build.if).toBe("${{ !cancelled() }}");
+    expect(summary.steps.find((step) => step.name === "Upload the journey review").if).toBe("${{ !cancelled() }}");
+    expect(summary.steps.find((step) => step.name === "Upload the journey review").with).toMatchObject({ name: "journeys-review", path: "${{ runner.temp }}/journeys-review/" });
+    // The scripted journeys, and the agent tier's skills journey, which runs in the Linux agent job alone; that job blanks
+    // the provider keys in its folder, the review data with it, before the upload.
+    for (const [job, name] of [[scripted, "Run the scripted journeys"], [jobs.agent, "Run the agent journeys"]]) {
+      const run = job.steps.find((step) => step.name === name);
+      expect(run.env.RERAIL_JOURNEY_REVIEW_DIR, name).toBe("${{ runner.temp }}/journeys/review");
+      const upload = job.steps.find((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"));
+      expect(upload.with.path, name).toContain("${{ runner.temp }}/journeys/review/");
+    }
+    const agentSteps = jobs.agent.steps.map((step) => step.name);
+    expect(agentSteps.indexOf("Blank the provider keys in the kept artifacts")).toBeGreaterThan(-1);
+    expect(agentSteps.indexOf("Blank the provider keys in the kept artifacts")).toBeLessThan(agentSteps.indexOf("Upload the results and the kept sandboxes' artifacts"));
   });
 
   // `ref` can name any commit GitHub serves for this repository, a fork's pull request head among them, and the agent
@@ -510,6 +538,15 @@ describe("journeys-nightly.yml", () => {
     const step = track.steps.at(-1);
     expect(step.env).toMatchObject({ GH_TOKEN: "${{ github.token }}", BUILD: "${{ needs.version.outputs.version }}", PACKAGE: "${{ needs.package.result }}", JOURNEYS: "${{ needs.journeys.result }}" });
     expect(step.run).toContain("node scripts/release/candidates/nightly-issue.mjs track ");
+    // The journey review's link and headline, from the outputs journeys.yml takes from its summary job's steps.
+    expect(step.env).toMatchObject({ REVIEW_URL: "${{ needs.journeys.outputs.review-url }}", REVIEW_HEADLINE: "${{ needs.journeys.outputs.review-headline }}" });
+    expect(step.run).toContain('--review-url "$REVIEW_URL" --review-headline "$REVIEW_HEADLINE"');
+    const reviewed = workflow("journeys.yml");
+    expect(reviewed.on.workflow_call.outputs).toMatchObject({ "review-url": { value: "${{ jobs.summary.outputs.review-url }}" }, "review-headline": { value: "${{ jobs.summary.outputs.review-headline }}" } });
+    const { summary } = reviewed.jobs;
+    expect(summary.outputs).toEqual({ "review-url": "${{ steps.review-upload.outputs.artifact-url }}", "review-headline": "${{ steps.review.outputs.headline }}" });
+    expect(summary.steps.find((one) => one.id === "review").run).toContain('--output "$GITHUB_OUTPUT"');
+    expect(summary.steps.find((one) => one.id === "review-upload").with.name).toBe("journeys-review");
     // The jobs whose results journeys.yml uploads, by the names it uploads them under.
     const tested = workflow("journeys.yml").jobs;
     const uploaded = (job) => tested[job].steps.find((one) => String(one.uses ?? "").startsWith("actions/upload-artifact@")).with.name.replace("journeys-results-", "");

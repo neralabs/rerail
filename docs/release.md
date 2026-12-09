@@ -380,7 +380,8 @@ promotion is refused unless the release journeys passed on what it would promote
   its promotion. The run packs `main` as a release is packed, at a version npm does not hold
   (`<core's next version>-main.g<commit>`), and publishes nothing: each journey's own registry serves the build beside
   npm's packages. It records no pass, so it never stands in for the gate above. A failure opens one issue, "Nightly
-  release journeys fail on main", which each later failing night comments on and the first passing night closes. Only
+  release journeys fail on main", which each later failing night comments on and brings up to date, its description
+  always the latest failing night's failures and journey review, and the first passing night closes. Only
   the newest night writes on it: re-running an older night's failed jobs leaves the issue as it is. Read that issue,
   or the last nightly run's summary, before starting a release.
 - **Exploratory testing of what changed.** The manual hour now goes to exploratory testing of what this release

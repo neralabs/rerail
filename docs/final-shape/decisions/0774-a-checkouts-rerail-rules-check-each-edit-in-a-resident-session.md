@@ -92,7 +92,8 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
    and waits for it at most 5 s (`OPEN_WAIT_MS`), with the check with nothing changed that it starts as it ends (5): on
    a small checkout the rules open warm and measured, so the first edit after they open is checked warm, in its own
    answer; on a larger one opening goes on, the first run in the background. A reopened session's boundary already
-   waits up to 20 s for its rules to open (`REOPENED_RULES_WAIT_MS`), inside a hook's 30 s. A session whose edits no
+   waits up to 20 s for its rules to open (`REOPENED_RULES_WAIT_MS`, `RULES_OPEN_WAIT_MS` since 0794, which makes a
+   new session's first edit wait too), inside a hook's 30 s. A session whose edits no
    boundary waits for (a headless `rerail scan`, which makes none: no `editCheckWaitMs`) opens none.
 3. **An edit reaches the session inside its hook.** `auditGeneratedEdits` hands the batch's files that some `.rerail`
    rule takes to `RerailEditChecks.check`, whose promise the enforcer tracks as a generated edit's audit: the

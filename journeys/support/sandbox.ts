@@ -144,7 +144,7 @@ function keepTimeline(rerailHome: string, into: string, blank: (text: string) =>
 }
 
 /** The dashboard's access token, from the Rerail home's `access-token` or its `daemon.json`; undefined when neither has one. */
-function accessTokenOf(rerailHome: string): string | undefined {
+export function accessTokenOf(rerailHome: string): string | undefined {
   const read = (path: string): string | undefined => {
     try {
       return readFileSync(path, "utf8");

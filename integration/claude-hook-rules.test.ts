@@ -246,10 +246,10 @@ async function startSession(session: Session): Promise<void> {
   // The session-start note counts the rules on: the session's rules are available.
   expect(contextOf(start)).toMatch(/Rerail is on in this repo: \d+ rules? (?:is|are) on\./u);
   await sessionHook(session, { ...common, hook_event_name: "UserPromptSubmit", prompt_id: "prompt-1", prompt: "Add the classifiers." });
-  // A session's first start answers its tool calls without code rules while they open (the first index of the
-  // checkout, its rules compiled), and the first pass after checks what was edited meanwhile; only an edit made once
-  // they run is steered at its own result. So each session waits for them, through Read calls that edit nothing, sent
-  // to the daemon itself so a slow engine in front of it does not hold the wait.
+  // A session's first edit waits for its code rules to open (the first index of the checkout, its rules compiled) up
+  // to `RULES_OPEN_WAIT_MS`, and the slow engine in front of the daemon holds each event 4 s more. So each session
+  // waits for them first, through Read calls that edit nothing and do not wait, sent to the daemon itself so the slow
+  // engine does not hold the wait.
   await awaitCodeRulesOpenThrough(session.id, async probe => {
     const read = { ...common, tool_name: "Read", tool_use_id: `toolu_open_probe_${probe}`, tool_input: { file_path: join(session.projectDir, "pyproject.toml") } };
     await sessionHook(session, { ...read, hook_event_name: "PreToolUse" }, {});

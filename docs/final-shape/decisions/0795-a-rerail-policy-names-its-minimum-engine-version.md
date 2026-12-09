@@ -1,4 +1,4 @@
-# 0794 — A `.rerail` file names its target engine version with `.engine "<semver>"`
+# 0795 — A `.rerail` file names its target engine version with `.engine "<semver>"`
 
 **Status:** built (2026-12-07)
 
