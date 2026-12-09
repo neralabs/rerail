@@ -11,7 +11,7 @@
 #
 # The check reads the packs .rerail/packs.json lists (the complexity pack, at the options its entry sets, and
 # packs/rerail), from the base branch only, so a pull request can't change the rules it is judged by. It runs the
-# Rerail release the reviewer pins (0.2.4 at v0.2.0), as reviewer.yml's scan does. No rerail_packs or
+# Rerail release the reviewer pins, as reviewer.yml's scan does. No rerail_packs or
 # rerail_repo_packs: either would replace the file's packs. Nothing is sent to the Rerail remote.
 #
 # Needs the neralabs-reviewer app's Checks (read and write) permission. A Dependabot pull request gets only
