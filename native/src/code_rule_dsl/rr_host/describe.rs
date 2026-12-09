@@ -140,7 +140,11 @@ fn is_file_local(program: &Program, header: &Header) -> bool {
     }
     let reachable = reachable_relations(program);
     let derived: std::collections::BTreeSet<&str> = program.rules.iter().map(|rule| rule.head.rel.as_str()).collect();
-    if reachable.iter().any(|rel| !derived.contains(rel.as_str()) && phases::is_phased(rel) && program.inputs.iter().any(|input| input == rel)) {
+    if reachable.iter().any(|rel| {
+        !derived.contains(rel.as_str())
+            && phases::is_phased(rel)
+            && (program.decls.contains_key(rel.as_str()) || program.inputs.iter().any(|input| input == rel))
+    }) {
         return false;
     }
     let mut prepared = program.clone();

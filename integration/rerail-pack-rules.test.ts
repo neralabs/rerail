@@ -370,11 +370,12 @@ describe("rules written in .rerail, against a daemon of this build", () => {
     expectSteeredByStop(session.answersFrom(report), "rr-sample-deprecated-call", "report.py");
     expectSteeredByStop(session.answersFrom(legacy), "rr-sample-deprecated-call", "summary.py");
     expectSteeredByStop(session.answersFrom(slow), COMPLEXITY_RULE, "slow.py");
-    const found = async (path: string) => (await rerailAuditOf(path)).violations.map(({ ruleId, path: at, mode, span }) => ({ ruleId, path: at, mode, line: span?.startLine }));
-    expect(await found("app/views.py")).toEqual([{ ruleId: "rr-sample-assert", path: "app/views.py", mode: "steer", line: 1 }]);
-    expect(await found("app/report.py")).toEqual([{ ruleId: "rr-sample-deprecated-call", path: "app/report.py", mode: "steer", line: 4 }]);
-    expect(await found("app/main.py")).toEqual([{ ruleId: "rr-sample-print-call", path: "app/main.py", mode: "log", line: 0 }]);
-    expect(await found("app/legacy.py")).toEqual([{ ruleId: "rr-sample-deprecated-call", path: "app/summary.py", mode: "steer", line: 4 }]);
+    const found = async (path: string, rule = "rr-sample-assert") =>
+      (await rerailAuditOf(path, rule)).violations.map(({ ruleId, path: at, mode, span }) => ({ ruleId, path: at, mode, line: span?.startLine }));
+    expect(await found("app/views.py", "rr-sample-assert")).toEqual([{ ruleId: "rr-sample-assert", path: "app/views.py", mode: "steer", line: 1 }]);
+    expect(await found("app/report.py", "rr-sample-deprecated-call")).toEqual([{ ruleId: "rr-sample-deprecated-call", path: "app/report.py", mode: "steer", line: 4 }]);
+    expect(await found("app/main.py", "rr-sample-print-call")).toEqual([{ ruleId: "rr-sample-print-call", path: "app/main.py", mode: "log", line: 0 }]);
+    expect(await found("app/legacy.py", "rr-sample-deprecated-call")).toEqual([{ ruleId: "rr-sample-deprecated-call", path: "app/summary.py", mode: "steer", line: 4 }]);
     expect((await rerailAuditOf("app/views.py")).status).toBe("completed");
     // The person's line names each rule by the title its pack.json gives it, in the answer its steer rode.
     const lines = session.answersFrom(views).map(answer => answer.output.systemMessage ?? "").join("\n");
@@ -400,7 +401,8 @@ describe("rules written in .rerail, against a daemon of this build", () => {
     await session.awaitCodeRules();
     const answer = await session.write("app/off/check.py", OFF);
     expect(contextOf(answer)).not.toContain("[rr-sample-assert]");
-    const audit = await rerailAuditOf("app/off/check.py");
+    const audit = await rerailAuditOf("app/off/check.py", "rr-sample-print-call");
+    expect(audit.ruleProvenance.map(entry => entry.ruleId)).not.toContain("rr-sample-assert");
     expect(audit.violations).toEqual([]);
   }, 240_000);
 
