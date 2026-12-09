@@ -622,22 +622,37 @@ function appendFindings(rows, have, page) {
 
 /**
  * The page after `data[name]`'s cursor, appended without duplicates. `false` when there is none, or when the list
- * moved on meanwhile (another key or scope, or this page already appended by an earlier click). A filtered list's
- * refresh can change which rows match without changing its cursor, so discard an answer for the replaced list too.
+ * moved on meanwhile. For filtered History, a refresh replaces the list even if its cursor did not change. A cursor
+ * the daemon refuses starts the list over from page one; the rows already shown stay until that page replaces them.
  */
 async function loadNextPage(name, field, filtered = false) {
   const previous = data[name], { key, next } = previous;
   if (key === null || next === null) return false;
   const started = generation;
-  const { body } = await get(pageUrl(key, next));
+  const wanted = () => started === generation && sameContinuation(data[name], previous, filtered);
+  let body;
+  try {
+    ({ body } = await get(pageUrl(key, next)));
+  } catch (error) {
+    if (error.code !== "invalid-cursor") throw error;
+    if (!wanted()) return false;
+    return restartPage(name, field, previous, filtered);
+  }
   const current = data[name];
-  if (started !== generation || !sameContinuation(current, previous, filtered)) return false;
+  if (!wanted()) return false;
   const id = ROW_ID[field], have = new Set(current.rows.map(id));
   data[name] = {
     ...current, rows: current.rows.concat(body[field].filter(r => !have.has(id(r)))),
     total: body.total, next: body.nextCursor, pages: current.pages + 1,
   };
   return true;
+}
+
+function restartPage(name, field, { key, owner }, filtered) {
+  // One page and no cursor: the first page's answer replaces the rows, and a render meanwhile keeps showing them.
+  refetch(name);
+  data[name] = { ...data[name], next: null, pages: 1 };
+  return filtered ? loadFilteredFindings(key, owner) : loadFirstPage(name, field, key, owner);
 }
 
 function sameContinuation(current, previous, filtered) {

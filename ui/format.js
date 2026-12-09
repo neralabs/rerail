@@ -55,6 +55,13 @@ export const ago = t => {
 export const clock = t => new Date(t).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 export const clockSeconds = t => new Date(t).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 export const stamp = t => new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+/** "9:02 AM": a list row's end on its start's day. */
+export const shortClock = t => new Date(t).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+/** "Dec 3, 9:02 AM", with the year only when it is not `now`'s: a list row's start or end. */
+export const shortStamp = (t, now = Date.now()) => new Date(t).toLocaleString(undefined, {
+  month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  ...(new Date(t).getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }),
+});
 
 /** "45m", "2h 10m", "3d 4h". */
 export function duration(ms) {

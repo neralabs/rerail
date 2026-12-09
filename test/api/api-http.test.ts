@@ -790,15 +790,18 @@ describe("Rerail API over HTTP", () => {
     expect(rules.find(rule => rule.rule.id === libraryRule.id)).toMatchObject({ source: { kind: "library_rule" }, addedAt: 222, updatedAt: 333 });
   });
 
-  it("lists only the sessions started in range", async () => {
+  it("lists only the sessions active in range, however long ago they started", async () => {
     sessionStore.openSession({ ...SESSION, sessionId: "session-old" }, 500);
     sessionStore.openSession({ ...SESSION, sessionId: "session-new" }, 2_000);
+    sessionStore.openSession({ ...SESSION, sessionId: "session-running" }, 600);
+    sessionStore.append({ sessionId: "session-running", eventId: "late", kind: "user-prompt", observedAt: 3_000, payload: {} });
 
-    // The fixture's own session opened at the current clock, so only `session-old` falls outside.
+    // The fixture's own session opened at the current clock; `session-old` was last active before the range.
     expect((await getJson<{ sessions: Array<{ sessionId: string }> }>("/api/sessions?since=1000")).sessions
-      .map(session => session.sessionId)).toEqual([SESSION.sessionId, "session-new"]);
-    expect((await getJson<{ sessions: unknown[] }>("/api/sessions")).sessions).toHaveLength(3);
-    expect((await getJson<{ sessions: { started: number } }>("/api/rules/activity?since=1000")).sessions.started).toBe(2);
+      .map(session => session.sessionId)).toEqual([SESSION.sessionId, "session-running", "session-new"]);
+    expect((await getJson<{ sessions: unknown[] }>("/api/sessions")).sessions).toHaveLength(4);
+    expect((await getJson<{ sessions: { started: number; active: number } }>("/api/rules/activity?since=1000")).sessions)
+      .toMatchObject({ started: 2, active: 3 });
   });
 
   it("narrows history to one repository: its key, its aliases, and its checkouts' clone ids", async () => {

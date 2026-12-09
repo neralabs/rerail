@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadEarlier, loadMoreFindings, loadSession, loadSessionFindings, refresh, refreshNow, setNeeds } from "../../ui/poll.js";
+import { loadEarlier, loadMoreFindings, loadMoreSessions, loadSession, loadSessionFindings, refresh, refreshNow, setNeeds } from "../../ui/poll.js";
 import { placeCorrections, sessionCorrections, sessionTurns } from "../../ui/sessions-model.js";
 import { data, pagedList, setScope, ui, type Violation } from "../../ui/state.js";
 import { currentNeeds } from "../../ui/views/index.js";
@@ -285,6 +285,52 @@ describe("Load more on a paged list", () => {
     expect(ids(data.findings.rows)).not.toContain("v2");
     await loadMoreFindings();
     expect(ids(data.findings.rows)).toEqual(["v1", "v3"]);
+  });
+
+  it("starts the sessions list over from its first page when the daemon refuses a cursor an older daemon handed out", async () => {
+    data.loaded = true;
+    ui.view = "sessions";
+    const row = (sessionId: string) => ({ ...session, sessionId });
+    let upgraded = false;
+    let shownDuringRestart: string[] = [];
+    answer = url => {
+      if (url.pathname !== "/api/sessions") return emptyDaemon(url);
+      const cursor = url.searchParams.get("cursor");
+      if (cursor === null && upgraded) shownDuringRestart = data.sessions.rows.map(s => s.sessionId);
+      if (cursor === null) return upgraded
+        ? { sessions: [row("running"), row("s1")], total: 3, nextCursor: "active-c2" }
+        : { sessions: [row("s1"), row("s2")], total: 3, nextCursor: "started-c2" };
+      if (cursor === "started-c2") return new Response(JSON.stringify({ error: "invalid-cursor", message: "cursor is not a page cursor from this listing" }), { status: 400 });
+      throw new Error(`unexpected cursor ${cursor}`);
+    };
+    await refresh();
+    expect(data.sessions.next).toBe("started-c2");
+
+    // The daemon was upgraded while the page stayed open: its cursor is one the new daemon refuses.
+    upgraded = true;
+    await loadMoreSessions();
+
+    // The rows already shown stay on screen while the first page is fetched again, then it replaces them.
+    expect(shownDuringRestart).toEqual(["s1", "s2"]);
+    expect(data.sessions.rows.map(s => s.sessionId)).toEqual(["running", "s1"]);
+    expect(data.sessions.next).toBe("active-c2");
+    expect(data.sessions.pages).toBe(1);
+  });
+
+  it("ignores a refused cursor once the list has moved on, without an error", async () => {
+    data.loaded = true;
+    ui.view = "sessions";
+    answer = url => {
+      if (url.pathname !== "/api/sessions") return emptyDaemon(url);
+      if (url.searchParams.get("cursor") === null) return { sessions: [{ ...session, sessionId: "s1" }], total: 2, nextCursor: "started-c2" };
+      // The list moved on while this page was asked for: another click already took this cursor.
+      data.sessions = { ...data.sessions, next: null };
+      return new Response(JSON.stringify({ error: "invalid-cursor", message: "cursor is not a page cursor from this listing" }), { status: 400 });
+    };
+    await refresh();
+
+    await expect(loadMoreSessions()).resolves.toBe(false);
+    expect(data.sessions.rows.map(s => s.sessionId)).toEqual(["s1"]);
   });
 
   it("appends the next cursor page without duplicates, and a first-page refresh keeps the loaded tail and its cursor", async () => {
