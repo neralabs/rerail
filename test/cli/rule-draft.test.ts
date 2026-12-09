@@ -1579,7 +1579,7 @@ describe("rerail rules add", () => {
         }
         const before = await show(repo, id);
         expect(before.exit).toBe(0);
-        expect(before.draft.rule).toMatchObject({ config: { retired: true } });
+        expect(before.draft.rule).toMatchObject({ clauses: [{ define: { config: { retired: true } } }, ...rule.clauses] });
         expect(before.stderr).not.toMatch(/stored.*does not run/);
         installPackDirectory(updated, name);
 
