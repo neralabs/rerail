@@ -44,6 +44,10 @@ are compared with the budgets on Linux x64 only (`REFERENCE_PLATFORM`); the othe
 Interactions and steers are compared everywhere. The run summary lists each step that needs attention on Linux x64, and
 each reviewed journey with no Linux x64 data, so it never reads clean without it.
 
+The nightly run (`journeys-nightly.yml`) links the review from its tracking issue: `journeys.yml` gives the uploaded
+artifact's address and the summary's head line as its `review-url` and `review-headline` outputs, and each text the
+issue gets ends with `[Journey review](…): <head line>.`
+
 ## Adding a step, or a journey
 
 1. Add the step to the journey's entry in `steps.ts`, with its budget.

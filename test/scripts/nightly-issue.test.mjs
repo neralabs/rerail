@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
-import { MARKER, TITLE, TRACK_JOB, failedComment, issueBody, main, nightOutcome, passedComment } from "../../scripts/release/candidates/nightly-issue.mjs";
+import { MARKER, TITLE, TRACK_JOB, failedComment, issueBody, journeyReview, main, nightOutcome, passedComment } from "../../scripts/release/candidates/nightly-issue.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "rerail-nightly-issue-"));
@@ -69,10 +69,10 @@ function api(open, finished = [finishedRun(12, []), finishedRun(11, REPORTED)]) 
   return { requests, reads, fetch };
 }
 
-async function track(github, { folder, packageResult = "success", journeys }) {
+async function track(github, { folder, packageResult = "success", journeys, review = [] }) {
   const lines = [];
   const env = { GITHUB_REPOSITORY: "neralabs/rerail", GITHUB_TOKEN: "token", GITHUB_API_URL: "https://api.github.test", GITHUB_RUN_ID: "5" };
-  const argv = ["track", "--build", BUILD, "--commit", COMMIT, "--run-url", RUN_URL, "--package", packageResult, "--journeys", journeys, "--results", folder, "--jobs", "scripted-macos"];
+  const argv = ["track", "--build", BUILD, "--commit", COMMIT, "--run-url", RUN_URL, "--package", packageResult, "--journeys", journeys, "--results", folder, "--jobs", "scripted-macos", ...review];
   const code = await main(argv, { fetch: github.fetch, env, print: (line) => lines.push(line), wait: async (ms) => void github.waits?.push(ms) });
   return { code, output: lines.join("\n") };
 }
@@ -246,6 +246,36 @@ describe("nightly-issue track", () => {
     // The jobs passed and their results could not be downloaded: no count is better than "0 passed".
     const unread = { passed: 0, failures: [], fixed: [], unreported: [{ job: "scripted-linux", file: "", test: "", error: "no results" }] };
     assert.equal(passedComment({ build: BUILD, commit: COMMIT, runUrl: RUN_URL, run: unread }), `Passed on \`${BUILD}\` (${COMMIT}). [Run](${RUN_URL}). Closing.`);
+  });
+
+  it("links the run's journey review under the counts, and adds nothing for a run that built none", async () => {
+    const REVIEW_URL = "https://github.test/neralabs/rerail/actions/runs/5/artifacts/42";
+    const review = ["--review-url", REVIEW_URL, "--review-headline", "2 steps need attention on Linux x64"];
+    const line = `[Journey review](${REVIEW_URL}): 2 steps need attention on Linux x64.`;
+
+    const opening = api([]);
+    await track(opening, { folder: FAILED(), journeys: "failure", review });
+    const body = opening.requests[0].body.body.split("\n");
+    // Its own paragraph, between the counts and the failures: one line ending would join it to the counts.
+    assert.deepEqual(body.slice(1, 6), ["", `**1 passed**, 2 failed. [Run](${RUN_URL})`, "", line, ""]);
+
+    const commenting = api([tracking(31)]);
+    await track(commenting, { folder: FAILED(), journeys: "failure", review });
+    assert.ok(commenting.requests[0].body.body.includes(`\n\n${line}\n\n- scripted-macos`), commenting.requests[0].body.body);
+
+    const closing = api([tracking(31)]);
+    await track(closing, { folder: PASSED(), journeys: "success", review: ["--review-url", REVIEW_URL, "--review-headline", "every step within budget on Linux x64"] });
+    assert.equal(closing.requests[0].body.body, `Passed on \`${BUILD}\` (${COMMIT}): **1 passed**, none failed. [Run](${RUN_URL}). Closing.\n\n[Journey review](${REVIEW_URL}): every step within budget on Linux x64.`);
+
+    // The workflow passes both empty when journeys.yml built or uploaded no review: the night still reports, unlinked.
+    const unreviewed = api([]);
+    assert.equal((await track(unreviewed, { folder: FAILED(), journeys: "failure", review: ["--review-url", "", "--review-headline", ""] })).output, "opened #77");
+    assert.doesNotMatch(unreviewed.requests[0].body.body, /Journey review/u);
+
+    assert.deepEqual(journeyReview(REVIEW_URL, ""), { url: REVIEW_URL, headline: "" });
+    assert.equal(`${failedComment({ build: BUILD, commit: COMMIT, runUrl: RUN_URL, outcome: "failed", run: { passed: 1, failures: [], fixed: [], unreported: [] }, review: journeyReview(REVIEW_URL, "") })}`.split("\n")[4], `[Journey review](${REVIEW_URL}).`);
+    // Only an https address that keeps the link whole.
+    for (const url of ["http://github.test/a", "https://github.test/a) [x](https://evil.test", "https://github.test/a b", "javascript:alert(1)"]) assert.equal(journeyReview(url, "x"), undefined, url);
   });
 
   // GitHub reads a lone carriage return as a line ending, and two as the end of the paragraph and of its code span.

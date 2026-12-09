@@ -62,6 +62,14 @@ on:
       CURSOR_API_KEY:
         description: Cursor's CLI key
         required: false
+    # The journey review (journeys/review/README.md), for the nightly's tracking issue: empty when the run built none.
+    outputs:
+      review-url:
+        description: The address of the run's journeys-review artifact
+        value: ${{ jobs.summary.outputs.review-url }}
+      review-headline:
+        description: The review in one line, what needs attention on Linux x64
+        value: ${{ jobs.summary.outputs.review-headline }}
   workflow_dispatch:
     inputs:
       core:
@@ -579,6 +587,9 @@ jobs:
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      review-url: ${{ steps.review-upload.outputs.artifact-url }}
+      review-headline: ${{ steps.review.outputs.headline }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -631,14 +642,18 @@ jobs:
       # interactions against its budget, for design and product. Informational: what is over budget is listed in the
       # summary and never fails the run, and nothing of it bears on the pass `record` uploads.
       # Even when an earlier step failed, as on the runs where something went wrong; build.ts takes a missing folder.
-      - name: Build the journey review
+      - id: review
+        name: Build the journey review
         if: ${{ !cancelled() }}
         continue-on-error: true
         env:
           JOURNEYS_COMMIT: ${{ needs.plan.outputs.commit }}
-        run: node --import tsx journeys/review/build.ts --in "$RUNNER_TEMP/results" --out "$RUNNER_TEMP/journeys-review" --summary "$GITHUB_STEP_SUMMARY"
+        run: |
+          node --import tsx journeys/review/build.ts --in "$RUNNER_TEMP/results" --out "$RUNNER_TEMP/journeys-review" \
+            --summary "$GITHUB_STEP_SUMMARY" --output "$GITHUB_OUTPUT"
 
-      - name: Upload the journey review
+      - id: review-upload
+        name: Upload the journey review
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

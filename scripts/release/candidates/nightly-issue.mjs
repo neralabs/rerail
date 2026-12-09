@@ -14,11 +14,13 @@
 // has moved past.
 //
 //   track --build <version> --commit <sha> --run-url <url> --package <result> --journeys <result>
-//         --results <folder> --jobs <job,...>
+//         --results <folder> --jobs <job,...> [--review-url <url>] [--review-headline <text>]
 //     <result> is the result of the run's build (package.yml) and of its journeys (journeys.yml): anything but
 //     `success` is a failure, a build's before the journeys'. The workflow does not call this for a run someone
 //     cancelled. <folder> holds each job's `journeys-results-<job>` folder, read as the run summary reads them
-//     (summarizeRun in journeys-record.mjs).
+//     (summarizeRun in journeys-record.mjs). --review-url is the run's journey review (journeys/review/README.md),
+//     the artifact journeys.yml uploads, and --review-headline its one line: each text links it when given, and an
+//     empty one, a run that built no review, adds nothing.
 //
 // The GitHub API is called with GH_TOKEN (or GITHUB_TOKEN), which needs `issues: write` and `actions: read`, for
 // GITHUB_REPOSITORY, at GITHUB_API_URL when set. GITHUB_RUN_ID names this run.
@@ -89,12 +91,27 @@ function buildFailed(night) {
 }
 
 function journeysFailed(night) {
-  return ["", `${counts(night.run)} [Run](${night.runUrl})`, "", ...failureList(night.run)];
+  return ["", `${counts(night.run)} [Run](${night.runUrl})`, ...reviewLines(night), "", ...failureList(night.run)];
+}
+
+/** The journey review's link and headline, as a paragraph of their own; none when the run built no review. */
+function reviewLines({ review }) {
+  if (review === undefined) return [];
+  return ["", `[Journey review](${review.url})${review.headline === "" ? "" : `: ${review.headline.replace(/[\r\n]/gu, " ")}`}.`];
+}
+
+/**
+ * The run's journey review, from --review-url and --review-headline, or undefined when there is none. Only an https
+ * address with no space or parenthesis is linked: anything else would break the link's Markdown.
+ */
+export function journeyReview(url = "", headline = "") {
+  return /^https:\/\/[^\s()]+$/u.test(url) ? { url, headline: headline.trim() } : undefined;
 }
 
 // The three texts below are everything the workflow writes on the issue. `night` is `{ build, commit, runUrl, runId,
-// outcome, run }`: the build's version and commit, the run's address and id, what the night came to (nightOutcome) and
-// the journeys' results (summarizeRun). GitHub links the commit's full id, and shows its first seven characters.
+// outcome, run, review }`: the build's version and commit, the run's address and id, what the night came to
+// (nightOutcome), the journeys' results (summarizeRun) and the journey review (journeyReview), when the run built one.
+// GitHub links the commit's full id, and shows its first seven characters.
 
 /** The body of the issue the first failed night opens. */
 export function issueBody(night) {
@@ -110,7 +127,7 @@ export function failedComment(night) {
 /** The comment of the night that passed, after which the issue is closed; with the counts when every job's results were read. */
 export function passedComment(night) {
   const tally = night.run.unreported.length === 0 ? `: ${counts(night.run)}` : ".";
-  return `Passed on \`${night.build}\` (${night.commit})${tally} [Run](${night.runUrl}). Closing.`;
+  return [`Passed on \`${night.build}\` (${night.commit})${tally} [Run](${night.runUrl}). Closing.`, ...reviewLines(night)].join("\n");
 }
 
 /** What a night came to, from the results of the run's build and journeys: `passed`, `failed` or `build-failed`. */
@@ -210,14 +227,16 @@ export async function track(night, request) {
 }
 
 const OPTIONS = ["build", "commit", "run-url", "package", "journeys", "results", "jobs"];
-const USAGE = `usage: node scripts/release/candidates/nightly-issue.mjs track ${OPTIONS.map((name) => `--${name} <…>`).join(" ")}`;
+/** Options a call may leave out or give empty: a run that built no review has no address for it. */
+const OPTIONAL = ["review-url", "review-headline"];
+const USAGE = `usage: node scripts/release/candidates/nightly-issue.mjs track ${OPTIONS.map((name) => `--${name} <…>`).join(" ")} ${OPTIONAL.map((name) => `[--${name} <…>]`).join(" ")}`;
 
 class UsageError extends Error {}
 
 function trackOptions(argv) {
   let values;
   try {
-    ({ values } = parseArgs({ args: argv, options: Object.fromEntries(OPTIONS.map((name) => [name, { type: "string" }])) }));
+    ({ values } = parseArgs({ args: argv, options: Object.fromEntries([...OPTIONS, ...OPTIONAL].map((name) => [name, { type: "string" }])) }));
   } catch (error) {
     throw new UsageError(error instanceof Error ? error.message : String(error));
   }
@@ -239,7 +258,7 @@ export async function main(argv, io = {}) {
     const jobs = found.jobs.split(",").map((job) => job.trim()).filter((job) => job !== "");
     const runId = resolved.env.GITHUB_RUN_ID;
     if (!runId) throw new Error("GITHUB_RUN_ID must name this workflow run");
-    const night = { build: found.build, commit: found.commit, runUrl: found["run-url"], runId, outcome: nightOutcome(found.package, found.journeys), run: summarizeRun(resolve(resolved.cwd, found.results), jobs) };
+    const night = { build: found.build, commit: found.commit, runUrl: found["run-url"], runId, outcome: nightOutcome(found.package, found.journeys), run: summarizeRun(resolve(resolved.cwd, found.results), jobs), review: journeyReview(found["review-url"], found["review-headline"]) };
     resolved.print(await track(night, github(resolved)));
     return 0;
   } catch (error) {

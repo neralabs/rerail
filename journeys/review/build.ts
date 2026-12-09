@@ -3,6 +3,10 @@
  * the lines the run summary gets. Informational only: it exits 0 whatever is over budget.
  *
  *   node --import tsx journeys/review/build.ts --in <folder of review JSON> --out <folder> [--summary <file to append to>]
+ *     [--output <file to append to>]
+ *
+ * `--output` names the step's GitHub output file, which gets `headline=`: the summary's head (`reviewHeadline`), which
+ * the nightly's tracking issue shows beside the pages' link.
  *
  * It reads every `*.json` under `--in` that is a review record (`<journey>.<platform>.json`), at any depth, since each
  * job's results are downloaded into a folder of their own. The run's address comes from GitHub's own variables.
@@ -64,23 +68,40 @@ function headLine(steps: number, journeys: number): string {
   return parts.filter((part) => part !== "").join(", ") || "every step within budget";
 }
 
+/** What the summary and the headline are made of: the steps that need attention and the journeys with no data, on the reference platform. */
+function reviewed(reviews: readonly JourneyReview[], missing: readonly JourneySpec[]): { attention: string[]; unmeasured: string[] } {
+  const reference = reviews.filter((review) => review.primary.platform === REFERENCE_PLATFORM);
+  const where = platformName(REFERENCE_PLATFORM);
+  const attention = reference.flatMap((review) => review.verdicts.filter(needsAttention).map((verdict) => `- ${review.spec.id}, ${verdict.spec.title}: ${attentionLine(verdict)}`));
+  const unmeasured = [...reviews.filter((review) => !reference.includes(review)).map((review) => review.spec), ...missing].map((spec) => `- ${spec.id}: no ${where} data`);
+  return { attention, unmeasured };
+}
+
+/** The review in one line: what needs attention on the reference platform, or why nothing was compared. */
+export function reviewHeadline(reviews: readonly JourneyReview[], missing: readonly JourneySpec[] = []): string {
+  const where = platformName(REFERENCE_PLATFORM);
+  if (reviews.length === 0) return "no review data in this run";
+  if (!reviews.some((review) => review.primary.platform === REFERENCE_PLATFORM)) return `no ${where} data, so nothing compared with the budgets`;
+  const { attention, unmeasured } = reviewed(reviews, missing);
+  return `${headLine(attention.length, unmeasured.length)} on ${where}`;
+}
+
 /**
  * The run summary's lines: what needs attention on the reference platform, each reviewed journey with no data there
  * (`missing` wrote no record at all: its set-up failed before its first step, or its job never ran), and where the
  * pages are.
  */
 export function summaryLines(reviews: readonly JourneyReview[], missing: readonly JourneySpec[] = []): string[] {
-  const reference = reviews.filter((review) => review.primary.platform === REFERENCE_PLATFORM);
-  const where = platformName(REFERENCE_PLATFORM);
-  if (reviews.length === 0) return [`Journey review: no review data in this run.`];
-  if (reference.length === 0) return [`Journey review: no ${where} data, so nothing compared with the budgets · pages in the artifact ${REVIEW_ARTIFACT}`];
-  const attention = reference.flatMap((review) => review.verdicts.filter(needsAttention).map((verdict) => `- ${review.spec.id}, ${verdict.spec.title}: ${attentionLine(verdict)}`));
-  const unmeasured = [...reviews.filter((review) => !reference.includes(review)).map((review) => review.spec), ...missing].map((spec) => `- ${spec.id}: no ${where} data`);
-  return [`Journey review: ${headLine(attention.length, unmeasured.length)} on ${where} · pages in the artifact ${REVIEW_ARTIFACT}`, ...attention, ...unmeasured];
+  const headline = reviewHeadline(reviews, missing);
+  if (reviews.length === 0) return [`Journey review: ${headline}.`];
+  const where = ` · pages in the artifact ${REVIEW_ARTIFACT}`;
+  if (!reviews.some((review) => review.primary.platform === REFERENCE_PLATFORM)) return [`Journey review: ${headline}${where}`];
+  const { attention, unmeasured } = reviewed(reviews, missing);
+  return [`Journey review: ${headline}${where}`, ...attention, ...unmeasured];
 }
 
-/** Writes `index.html` and a page per reviewed journey with records into `out`, and answers the summary's lines. */
-export function buildReview(records: readonly ReviewRecord[], out: string, run: RunInfo): string[] {
+/** Writes `index.html` and a page per reviewed journey with records into `out`, and answers the summary's lines and the headline. */
+export function buildReview(records: readonly ReviewRecord[], out: string, run: RunInfo): { summary: string[]; headline: string } {
   mkdirSync(out, { recursive: true });
   const reviews: JourneyReview[] = [];
   for (const spec of REVIEWED_JOURNEYS) {
@@ -92,7 +113,7 @@ export function buildReview(records: readonly ReviewRecord[], out: string, run: 
   }
   const missing = REVIEWED_JOURNEYS.filter((spec) => !reviews.some((review) => review.spec === spec));
   writeFileSync(join(out, "index.html"), renderIndex(reviews, missing, run));
-  return summaryLines(reviews, missing);
+  return { summary: summaryLines(reviews, missing), headline: reviewHeadline(reviews, missing) };
 }
 
 function argument(args: readonly string[], name: string): string | undefined {
@@ -110,10 +131,12 @@ export function runInfo(env: NodeJS.ProcessEnv, builtAt: string): RunInfo {
 function main(args: readonly string[]): void {
   const input = argument(args, "--in");
   const out = argument(args, "--out");
-  if (input === undefined || out === undefined) throw new Error("usage: build.ts --in <folder> --out <folder> [--summary <file>]");
-  const lines = buildReview(readRecords(input), out, runInfo(process.env, new Date().toISOString()));
+  if (input === undefined || out === undefined) throw new Error("usage: build.ts --in <folder> --out <folder> [--summary <file>] [--output <file>]");
+  const { summary: lines, headline } = buildReview(readRecords(input), out, runInfo(process.env, new Date().toISOString()));
   const summary = argument(args, "--summary");
   if (summary !== undefined) appendFileSync(summary, `\n${lines.join("\n")}\n`);
+  const output = argument(args, "--output");
+  if (output !== undefined) appendFileSync(output, `headline=${headline}\n`);
   console.log(lines.join("\n"));
 }
 

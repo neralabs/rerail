@@ -1,9 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JOURNEYS } from "./manifest.js";
-import { buildReview, readRecords, runInfo, summaryLines } from "./review/build.js";
+import { buildReview, readRecords, reviewHeadline, runInfo, summaryLines } from "./review/build.js";
 import { attentionLine, budgetStatus, formatMs, judgeStep, overage } from "./review/compare.js";
 import { journeyReview } from "./review/recorder.js";
 import { redactText } from "./review/redact.js";
@@ -225,7 +226,9 @@ describe("building the review", () => {
     expect(readRecords(join(input, "no-job-uploaded"))).toEqual([]);
 
     const out = join(scratch(), "pages");
-    const lines = buildReview(records, out, RUN);
+    const { summary: lines, headline } = buildReview(records, out, RUN);
+    // The tracking issue's line: the summary's head without where the pages are.
+    expect(headline).toBe("2 steps need attention, 3 journeys have no data on Linux x64");
     expect(readdirSync(out).sort()).toEqual(["fresh-install.html", "index.html", "noisy-rule.html"]);
     // A journey with no Linux record is listed, so the head line never reads clean without it.
     expect(lines).toEqual([
@@ -247,6 +250,17 @@ describe("building the review", () => {
   it("says nothing was compared when no record is from the reference platform", () => {
     const review = reviewJourney(JOURNEY, [record([ran({ id: "a" })], "win32-x64")]);
     expect(summaryLines([review])).toEqual(["Journey review: no Linux x64 data, so nothing compared with the budgets · pages in the artifact journeys-review"]);
+    expect(reviewHeadline([review])).toBe("no Linux x64 data, so nothing compared with the budgets");
+    expect(reviewHeadline([])).toBe("no review data in this run");
+    expect(summaryLines([])).toEqual(["Journey review: no review data in this run."]);
+  });
+
+  it("writes the headline to the step's output file, for the nightly's tracking issue", () => {
+    const folder = scratch();
+    const output = join(folder, "github-output");
+    writeFileSync(output, "earlier=kept\n");
+    execFileSync(process.execPath, ["--import", "tsx", "journeys/review/build.ts", "--in", join(folder, "none"), "--out", join(folder, "pages"), "--output", output], { env: { ...process.env, GITHUB_RUN_ID: "" } });
+    expect(readFileSync(output, "utf8")).toBe("earlier=kept\nheadline=no review data in this run\n");
   });
 
   it("names the run from GitHub's variables", () => {

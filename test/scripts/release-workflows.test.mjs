@@ -500,6 +500,15 @@ describe("journeys-nightly.yml", () => {
     const step = track.steps.at(-1);
     expect(step.env).toMatchObject({ GH_TOKEN: "${{ github.token }}", BUILD: "${{ needs.version.outputs.version }}", PACKAGE: "${{ needs.package.result }}", JOURNEYS: "${{ needs.journeys.result }}" });
     expect(step.run).toContain("node scripts/release/candidates/nightly-issue.mjs track ");
+    // The journey review's link and headline, from the outputs journeys.yml takes from its summary job's steps.
+    expect(step.env).toMatchObject({ REVIEW_URL: "${{ needs.journeys.outputs.review-url }}", REVIEW_HEADLINE: "${{ needs.journeys.outputs.review-headline }}" });
+    expect(step.run).toContain('--review-url "$REVIEW_URL" --review-headline "$REVIEW_HEADLINE"');
+    const reviewed = workflow("journeys.yml");
+    expect(reviewed.on.workflow_call.outputs).toMatchObject({ "review-url": { value: "${{ jobs.summary.outputs.review-url }}" }, "review-headline": { value: "${{ jobs.summary.outputs.review-headline }}" } });
+    const { summary } = reviewed.jobs;
+    expect(summary.outputs).toEqual({ "review-url": "${{ steps.review-upload.outputs.artifact-url }}", "review-headline": "${{ steps.review.outputs.headline }}" });
+    expect(summary.steps.find((one) => one.id === "review").run).toContain('--output "$GITHUB_OUTPUT"');
+    expect(summary.steps.find((one) => one.id === "review-upload").with.name).toBe("journeys-review");
     // The jobs whose results journeys.yml uploads, by the names it uploads them under.
     const tested = workflow("journeys.yml").jobs;
     const uploaded = (job) => tested[job].steps.find((one) => String(one.uses ?? "").startsWith("actions/upload-artifact@")).with.name.replace("journeys-results-", "");
