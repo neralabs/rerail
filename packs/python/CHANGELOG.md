@@ -16,7 +16,7 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Now ships the rules of the retired Python practice and Python security packs, under the same rule ids, so each rule's settings and history carry over. `rerail packs update` removes those packs.
+- Now ships the rules of the retired Python practice and Python security packs, under the same rule ids, so each rule's settings and history carry over. `rerail packs update` removes those packs. Those rules now run only in the folders the `python` pack covers, so they skip tests, scripts and docs.
 
 ## 0.2.2 (2026-12-08)
 
