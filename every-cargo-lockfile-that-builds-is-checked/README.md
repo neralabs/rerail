@@ -1,16 +1,16 @@
 # Dependency audit covers standalone Rust builds
 
-For [pull request #1514](https://github.com/neralabs/rerail/pull/1514), head da5b9122865a. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1514](https://github.com/neralabs/rerail/pull/1514), head 92bb5586b531. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
 **A person must approve the change to `.github/workflows/ci.yml` under REVIEW.md. The code owner requested it while reviewing #1441.**
 
-**We recommend:** Verify both Dependency audit runs before asking for approval.
+**We recommend:** Verify the pull-request and full audit events at the merged head.
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 972 lines in 18 files: 782 ship, 190 are tests and text | Maintainer. A person must approve the workflow change. | GitHub runs. Verify the pull-request audit and the full audit. | 1 |
+| 1,001 lines in 18 files: 782 ship, 219 are tests and text | Maintainer. A person must approve the workflow change. | GitHub runs. Verify the pull-request audit and the full audit. | 1 |
 
 ## 2. Intent, and the gap
 
@@ -32,7 +32,7 @@ While reviewing #1441, the code owner checked independent Rust builds.
 
 ## 3. Where to look
 
-<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Check every tracked Rust build, high risk, 96 lines; B, Clear reports in ten build lockfiles, high risk, 686 lines. Read first: scripts/check/ci/dependency-audit.mjs, .github/workflows/ci.yml, fixtures/rust/language/feasibility/Cargo.toml. To skim: 189 lines of tests and 1 line of names tools using the corrected libraries..">
+<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Check every tracked Rust build, high risk, 96 lines; B, Clear reports in ten build lockfiles, high risk, 686 lines. Read first: scripts/check/ci/dependency-audit.mjs, .github/workflows/ci.yml, fixtures/rust/language/feasibility/Cargo.toml. To skim: 218 lines of tests and 1 line of names tools using the corrected libraries..">
 
 1. **Read first**, 2 min: `scripts/check/ci/dependency-audit.mjs`. Does a report block a pull request only when it is new to that lockfile?
 2. **Read first**, 1 min: `.github/workflows/ci.yml`. Does each workflow event keep its rules for choosing a base?
@@ -55,7 +55,7 @@ Read the selection and same-lockfile comparison first.
 |---|---|---|
 | A. Build locks | users lose nothing | A person must approve the workflow change. |
 | A. Build locks | rules scan: nothing new | The GitHub audit events are due. |
-| A. Build locks | Windows 11: no new failure | The full suite and repeat checks are due. |
+| A. Build locks | Windows 11: no new failure | The full suite and 30 Linux rounds are due. |
 | B. Rust locks | rules scan: nothing new | The GitHub runs must confirm the live fetch. |
 | B. Rust locks | Windows 11: no new failure | Unmaintained, unsound and yanked warnings are not blocking reports. |
 | A and B | CI at this head | GitHub workflow proof has not run. |
@@ -103,17 +103,17 @@ Read the selection and same-lockfile comparison first.
 
 <details><summary><b>7. How it fits</b></summary>
 
-The selection change depends only on main. #1383 has a Git merge conflict in the workflow with or without this change. #1485 edits the same workflow and trial-merges cleanly.
+The selection change depends only on main. The merge with main keeps #1383's release journeys support tests, #1515's Release PR pack validation and #1531's action pins alongside the Dependency audit comment.
 
-The change builds on main. It shares the workflow file with #1383 and #1485 but needs neither pull request.
+The change builds on main. It shares the workflow file with #1496 and #1508 but needs neither pull request.
 
-**Shared workflow.** Keep #1383's release support check and the dependency check when resolving the Git merge conflict.
+**Shared workflow.** #1496's workflow edits merge cleanly. The Tape16 manifest and lockfile have a merge conflict (Git's); preserve the reference-writer feature and reconcile the pins before regenerating the lockfile. #1508 merges cleanly.
 
 </details>
 
 <details><summary><b>8. What is not covered</b>: 1 not verified, 1 limit that stays</summary>
 
-1. **GitHub** The workflow, full suite and 30 rounds beside both sets of shard neighbors did not run.
+1. **GitHub** The live audit events, full suite and 30 Linux rounds beside the shard neighbors are due.
 
 **Limits that stay**
 
@@ -131,9 +131,10 @@ The same test file passes with the changed reader on Linux x64 and Windows 11.
 
 | Where | What ran | Result |
 |---|---|---|
-| Linux x64 and Windows 11 | Vitest, one file on each system | 12 tests pass at daa9b9a4a97f. The tests catch wrong lockfile reads and accept equivalent Cargo arguments and process launches. |
+| Linux x64 and Windows 11 | Vitest at f012cf642e5e | All 13 dependency audit tests pass on each system. The new assertions catch repeated database fetches and a missed fetch when only the base has a lockfile. |
+| Windows 11 | 30 rounds at f012cf642e5e | The audit file passed all 30 rounds beside its two CI shard neighbors. Each round passed 17 tests and skipped 10 under the Windows platform guard. |
 | Linux x64 | Cargo and Rust 1.95.0 and 1.99.0 | All three fixture generators pass their locked checks with their own pins. |
-| Linux x64 | cargo-audit 0.23.0, offline | Zero blocking reports across 16 selected locks at d800f15edc4d. The audit reader and lockfiles are unchanged at daa9b9a4a97f. |
+| Linux x64 | cargo-audit 0.23.0, offline | Zero blocking reports across 16 selected locks at d800f15edc4d. The audit reader and lockfiles are unchanged at the merged head. |
 
 **Sources.** RustSec b5747e8b3a855e37e7667a550df07110e553de13 of 7 December 2026, audited on 8 December. #1481 supplies the maintainer's account.
 
