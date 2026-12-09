@@ -160,6 +160,27 @@ test.describe("History by rule over a mature repository", () => {
     });
   });
 
+  test("clicking Log only from All shows the same rule's rows without waiting for the server", async ({ page, rerail }) => {
+    const rule = "eslint-no-console";
+    const matches = historyPage(rule, "logged");
+    const url = await rerail.dashboard("mature", { hash: "history" });
+    await Promise.all([
+      page.waitForEvent("requestfinished", request => matches(new URL(request.url()))),
+      page.goto(url),
+    ]);
+    const all = content(page).getByRole("button", { name: "All", exact: true });
+    const logged = content(page).getByRole("button", { name: "Log only", exact: true });
+    const shown = ruleRows(page).and(page.locator(`[data-i="${rule}"]`));
+    await expect(all).toHaveAttribute("aria-pressed", "true");
+    await expect(shown).toHaveAttribute("aria-current", "true");
+
+    await checkRowsWhileReplyIsHeld(page, matches, () => logged.click(), async () => {
+      await expect(logged).toHaveAttribute("aria-pressed", "true");
+      await expect(shown).toHaveAttribute("aria-current", "true");
+      await expect(violationRows(page).locator(".hoc")).toHaveText(Array(18).fill("Log only"));
+    });
+  });
+
   test("a legacy #activity?rule= link shows that rule", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "activity?rule=eslint-eqeqeq" }));
 
