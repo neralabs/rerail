@@ -29,18 +29,26 @@ const onRef = (run, ref) => run.head_branch === ref && BRANCH_EVENTS.has(run.eve
 
 /**
  * Whether `run` is one of the running pull request's own earlier runs (`own` is its branch, `ref` the base's).
- * Optional `ownSha`, `ownEvent`, and `ownWorkflow` narrow own-branch trust (e.g. checked-marker allows own-branch
- * reuse only for re-runs of the same commit on `pull_request` in `.github/workflows/ci.yml`, preventing an earlier
- * push or throwaway workflow from pre-seeding a pass marker for a later push).
+ * Optional `ownSha`, `ownEvent`, `ownWorkflow`, `ownPr`, and `ownBase` narrow own-branch trust (e.g. checked-marker
+ * allows own-branch reuse only for re-runs of the same commit on the same PR and base in `.github/workflows/ci.yml`,
+ * preventing an earlier push, a throwaway workflow, or a same-SHA PR into another base from pre-seeding a pass marker).
  */
-const onOwn = (run, { ref, own, ownSha, ownEvent, ownWorkflow }) =>
+const onOwn = (run, { ref, own, ownSha, ownEvent, ownWorkflow, ownPr, ownBase }) =>
   own !== undefined &&
   own !== "" &&
   own !== ref &&
   run.head_branch === own &&
   (ownSha === undefined || ownSha === "" || run.head_sha === ownSha) &&
   (ownEvent === undefined || ownEvent === "" || run.event === ownEvent) &&
-  (ownWorkflow === undefined || ownWorkflow === "" || run.path === ownWorkflow);
+  (ownWorkflow === undefined || ownWorkflow === "" || run.path === ownWorkflow) &&
+  ((ownPr === undefined || ownPr === "") && (ownBase === undefined || ownBase === "")
+    ? true
+    : Array.isArray(run.pull_requests) &&
+      run.pull_requests.some(
+        (pr) =>
+          (ownPr === undefined || ownPr === "" || pr.number === Number(ownPr)) &&
+          (ownBase === undefined || ownBase === "" || pr.base?.ref === ownBase),
+      ));
 
 /**
  * Whether a build on `branches` (`{ ref, own }`) may start from what `run` uploaded, by the run alone: a run on `ref`
@@ -138,6 +146,8 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
     if (args[i] === "--own-sha") opts.ownSha = args[++i] ?? "";
     else if (args[i] === "--own-event") opts.ownEvent = args[++i] ?? "";
     else if (args[i] === "--own-workflow") opts.ownWorkflow = args[++i] ?? "";
+    else if (args[i] === "--own-pr") opts.ownPr = args[++i] ?? "";
+    else if (args[i] === "--own-base") opts.ownBase = args[++i] ?? "";
     else positional.push(args[i]);
   }
   const [name, ref, own] = positional;

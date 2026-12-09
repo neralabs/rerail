@@ -814,7 +814,7 @@ jobs:
   # the engine (`rust-engine`). A job of its own with no compile cache: its failure, or a failed download for it, leaves
   # what rust-clippy saves as it was. Cold, at 4 jobs, the check takes 2.5 to 7 minutes. A check that passes uploads a
   # marker named by the hash of the engine's inputs (scripts/check/ci/engine-inputs.mjs), and a run whose inputs a
-  # trusted earlier run passed (main's, or this branch's last push: scripts/check/ci/trusted-artifact.mjs) skips every
+  # trusted earlier run passed (main's, or a re-run of the same pull_request head commit: scripts/check/ci/trusted-artifact.mjs) skips every
   # step after the lookup: a change that leaves the hash as it was, such as data under packs/ or fixtures/ the engine
   # does not embed, finishes in seconds. The marker's name also hashes this job's own lines, comments and blank lines
   # aside (the wasi-sdk, the target and the cargo commands among them), so any change to its steps checks again.
@@ -1044,35 +1044,35 @@ jobs:
           pack: python
           tool: ruff
           fetch: "false"
-          run-id: ${{ needs.test-data.outputs.run-id }}
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       - uses: ./.github/actions/pack-test-data
         with:
           pack: sql
           tool: sqlfluff
           fetch: "false"
-          run-id: ${{ needs.test-data.outputs.run-id }}
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       - uses: ./.github/actions/pack-test-data
         with:
           pack: vue
           tool: eslint-plugin-vue
           fetch: "false"
-          run-id: ${{ needs.test-data.outputs.run-id }}
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       - uses: ./.github/actions/pack-test-data
         with:
           pack: data-layer
           tool: lint
           fetch: "false"
-          run-id: ${{ needs.test-data.outputs.run-id }}
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       - uses: ./.github/actions/pack-test-data
         with:
           pack: next
           tool: next-practice
           fetch: "false"
-          run-id: ${{ needs.test-data.outputs.run-id }}
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       # The canonical Python AST facts (`value::python_ast`) run CPython 3.13 as `python3.13`; the runner has 3.12.
       - name: Set up uv
@@ -1959,7 +1959,7 @@ jobs:
           download_run_artifact() {
             local name="$1" dest="$2"
             local id zip started
-            id="$(curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 -H "Authorization: Bearer $GH_TOKEN" \
+            id="$(curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 60 --max-time 60 -H "Authorization: Bearer $GH_TOKEN" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100&name=$name" \
               | node -e 'const { artifacts = [] } = JSON.parse(require("node:fs").readFileSync(0, "utf8")); const hit = artifacts.find((a) => !a.expired && a.name === process.argv[1]); if (hit) console.log(hit.id);' "$name")"
             if [ -z "$id" ]; then
@@ -1968,7 +1968,7 @@ jobs:
             fi
             zip="$tmp/artifact-$name.zip"
             started=$SECONDS
-            curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
+            curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 300 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
             mkdir -p "$dest"
             unzip -q -o "$zip" -d "$dest" || 7z x -y -o"$dest" "$zip" > /dev/null

@@ -56,6 +56,8 @@ runs:
         REF: ${{ inputs.ref }}
         OWN: ${{ github.event_name == 'pull_request' && github.head_ref || '' }}
         OWN_SHA: ${{ github.event.pull_request.head.sha || '' }}
+        OWN_PR: ${{ github.event.pull_request.number || '' }}
+        OWN_BASE: ${{ github.base_ref || '' }}
         VARIANT: ${{ inputs.variant }}
         SCOPE: ${{ inputs.scope }}
       run: |
@@ -70,11 +72,11 @@ runs:
         info="$(node scripts/check/ci/job-inputs.mjs "${args[@]}")"
         universal="$(node -e 'console.log(JSON.parse(process.argv[1]).universal)' "$info")"
         scoped="$(node -e 'console.log(JSON.parse(process.argv[1]).scoped)' "$info")"
-        # Restrict own-branch markers to re-runs of the exact same PR head commit in ci.yml so an earlier push or
-        # throwaway workflow can never pre-seed a pass marker for a later push.
+        # Restrict own-branch markers to re-runs of the exact same PR, base, and head commit in ci.yml so an earlier
+        # push, throwaway workflow, or same-SHA PR into another base can never pre-seed a pass marker.
         trust_args=()
-        if [ -n "$OWN" ] && [ -n "$OWN_SHA" ]; then
-          trust_args+=("$OWN" --own-sha "$OWN_SHA" --own-event pull_request --own-workflow .github/workflows/ci.yml)
+        if [ -n "$OWN" ] && [ -n "$OWN_SHA" ] && [ -n "$OWN_PR" ] && [ -n "$OWN_BASE" ]; then
+          trust_args+=("$OWN" --own-sha "$OWN_SHA" --own-event pull_request --own-workflow .github/workflows/ci.yml --own-pr "$OWN_PR" --own-base "$OWN_BASE")
         fi
         read -r _ run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$universal" "$REF" "${trust_args[@]}")" || true
         if [ -n "$run_id" ]; then
@@ -112,7 +114,7 @@ runs:
           "$MARKER" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" \
           > "$RUNNER_TEMP/checked-marker/marker.txt"
 
-    # A week on main, where later pull requests read it; three days elsewhere, for the branch's next pushes.
+    # A week on main, where later pull requests read it; three days elsewhere, for re-runs of the same PR head commit.
     - name: Upload the marker
       if: inputs.mode == 'upload'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

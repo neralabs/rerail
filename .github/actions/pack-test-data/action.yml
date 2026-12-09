@@ -99,7 +99,7 @@ runs:
         RUN_ID: ${{ inputs.run-id }}
       run: |
         set -euo pipefail
-        id="$(curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 60 -H "Authorization: Bearer $GH_TOKEN" \
+        id="$(curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 60 --max-time 60 -H "Authorization: Bearer $GH_TOKEN" \
           "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100&name=$KEY" \
           | node -e 'const { artifacts = [] } = JSON.parse(require("node:fs").readFileSync(0, "utf8")); const hit = artifacts.find((a) => !a.expired && a.name === process.env.KEY); if (hit) console.log(hit.id);')"
         if [ -z "$id" ]; then
@@ -113,7 +113,7 @@ runs:
         rm -rf "$in" && mkdir -p "$in"
         # curl sends the token to the API alone, not to the storage host the API redirects to.
         started=$SECONDS
-        curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
+        curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 300 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
           "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
         unzip -q -o "$zip" -d "$in" || 7z x -y -o"$in" "$zip" > /dev/null
         # Copy only the archive directory into the checkout so a downloaded zip can never overwrite tracked files
