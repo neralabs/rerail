@@ -61,9 +61,13 @@ declare module "*/ui/sessions-model.js" {
   export function sessionDeclinedTotal(s: SessionRow): number;
   export function loadedFrom(sessionId: string): number;
   export const STALE_MIN: number;
-  export interface SessionRow { sessionId: string; startedAt: number; endedAt: number | null; lastEventAt?: number | null; violationCount?: number; steeredViolations?: number; deliveredViolations?: number; declinedViolations?: number; declinedDeliveredViolations?: number }
+  export function dayKey(daysAgo: number): string;
+  export function groupByDay<T extends SessionRow>(sessions: readonly T[]): Array<{ key: string; name: string; rows: T[] }>;
+  export interface SessionRow { sessionId: string; startedAt: number; endedAt: number | null; lastEventAt?: number | null; violationCount?: number; steers?: number; steeredViolations?: number; deliveredViolations?: number; declinedViolations?: number; declinedDeliveredViolations?: number; sharedViolations?: number }
   export function lastEventAt(s: SessionRow): number;
   export function openState(s: SessionRow, now?: number): "live" | "stale" | null;
+  export function sessionEnd(s: SessionRow): number;
+  export function rowWhen(s: SessionRow, now?: number): { started: string; ended: string };
   export function violationCounts(s: SessionRow): { logged: number; steered: number; declined: number };
 }
 
@@ -133,7 +137,8 @@ declare module "*/ui/poll.js" {
 declare module "*/ui/derive.js" {
   export function violationOutcome(finding: { mode?: string; logged: boolean; delivered?: boolean }): "logged" | "steered" | "unsent";
   /** A rule's distinct violations in a range, each in one outcome (`rules_activity` counts). */
-  export function violationOutcomes(a: { distinctViolations: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number }): { all: number; logged: number; steered: number; unsent: number; declined: number };
+  export function violationsOf(a: { violations?: number; distinctViolations?: number }): number;
+  export function violationOutcomes(a: { violations?: number; distinctViolations?: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number }): { all: number; logged: number; steered: number; unsent: number; declined: number };
   export function isRunning(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): boolean;
   export function notRunningReason(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): string | null;
   export const RISK_LABELS: ReadonlyArray<readonly [string, string]>;
@@ -142,8 +147,8 @@ declare module "*/ui/derive.js" {
   /** Whether a stored rule came in a rule pack (`origin` "pack"), rather than from the library ("user"). */
   export function isFromPack(stored: { origin: string }): boolean;
   export function publisherLabel(pack: { publisher: string }): string;
-  /** The skipped entries that are files of the worktree at `checkoutPath`'s `.rerail/rules`, by file name, with why. */
-  export function worktreeLeftOut(skipped: ReadonlyArray<{ path: string; reason: string }>, checkoutPath: string | null | undefined): Array<{ file: string; reason: string }>;
+  /** The skipped entries that are files of the worktree at `checkoutPath`'s `.rerail/rules`, by file name, with why; none still being read. */
+  export function worktreeLeftOut(skipped: ReadonlyArray<{ path: string; reason: string; beingRead?: true }>, checkoutPath: string | null | undefined): Array<{ file: string; reason: string }>;
   /** The sentence a rule's row leads with: its title, else its first message (or reference), else its id. */
   export function ruleTitle(stored: { kind: string; rule: object }): string;
 }
@@ -178,8 +183,8 @@ declare module "*/ui/state.js" {
     sessionFindings: PagedList<Violation>;
     activity: Record<string, unknown>;
     activityAll: Record<string, unknown>;
-    activitySessions: { started: number; withViolations: number } | null;
-    activityAllSessions: { started: number; withViolations: number } | null;
+    activitySessions: { started: number; active?: number; withViolations: number } | null;
+    activityAllSessions: { started: number; active?: number; withViolations: number } | null;
     packs: unknown[];
     attachedPacks: Map<string, string[]>;
     repository: { setUp: boolean; repositoryKey?: string; name?: string; state?: string } | null;
@@ -248,14 +253,24 @@ declare module "*/ui/api.js" {
 }
 
 declare module "*/ui/format.js" {
+  /** "9:02 AM": a list row's end on its start's day. */
+  export function shortClock(t: number): string;
+  /** "Dec 3, 9:02 AM", with the year only when it is not `now`'s (default: the clock's). */
+  export function shortStamp(t: number, now?: number): string;
   /** A failure toast: what did not happen, then the error as a sentence, or a `NotOnDisk` error's words alone. */
   export function failed(what: string, error: unknown): string;
-  /** Who a violation is credited to: its session, which its button opens; no session (`session` null) for an unattributed change, a tie or the repository; a tie's agents in `claimants`. */
+  /** Who a violation is credited to: its session, which its button opens; no session (`session` null) for an unattributed violation, a shared violation or the repository; a shared violation's agents in `claimants`. */
   export interface ViolationOwner { session: string | null; label: string; title: string }
   export function violationOwner(violation: {
     sessionId: string | null; host: string | null; attribution?: "writer" | "tie" | "unattributed" | null;
-    claimants?: ReadonlyArray<{ sessionId: string; agentId?: string }>;
+    claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }>; claimantsElsewhere?: number;
   }): ViolationOwner & { claimants: ViolationOwner[] };
+  /** What a shared violation is, naming whose edits were in it. */
+  export function sharedTitle(violation: { claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }>; claimantsElsewhere?: number }): string;
+  /** Why an unattributed violation was told to no one. */
+  export const UNATTRIBUTED_TITLE: string;
+  /** The checkout or worktree a violation's check ran in, by its folder's name; null when not recorded. */
+  export function checkoutOf(violation: { checkout?: string | null }): { name: string; label: string; title: string } | null;
 }
 
 declare module "*/ui/settings-writes.js" {
@@ -266,7 +281,7 @@ declare module "*/ui/settings-writes.js" {
   /** The page's rule setting writes; `toast`, `invalidate` and `owner` (given the one pack a change is to) are the page's. */
   export function settingWrites(page: { toast: (message: string) => void; invalidate: () => void; owner: (packId?: string) => "repository" | "checkout" }): {
     setEnabled(ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<void>;
-    setMode(ids: readonly string[], mode: "steer" | "log", label: string, failed?: string): Promise<void>;
+    setMode(ids: readonly string[], mode: "steer" | "log", label: string, failed?: string | ((error: unknown, saved: number) => string)): Promise<void>;
     setPackEnabled(packId: string, enabled: boolean, label: string, failed?: string): Promise<void>;
     setCustomEnabled(packId: string | undefined, ids: readonly string[], enabled: boolean, labelOf: (switched: number) => string, failed?: string): Promise<void>;
   };
@@ -353,6 +368,10 @@ declare module "*/ui/history-model.js" {
   export function outcomesOf(id: string): Record<Outcome, number>;
   export function inRange(id: string, outcome?: Outcome): number;
   export function unattributedOf(id: string): number;
+  export interface Steer { delivered?: boolean; declinedReasons?: readonly string[] }
+  export function steerOutcome(steer: Steer): "declined" | "steered" | "unsent";
+  export function steerSummary(steers: readonly Steer[]): string;
+  export function foundLabel(findings: number | undefined): string;
   export function findingsOwner(id: string): string;
   export function historyRuleId(ranked?: RankedRule[]): string | null;
   export function historyTitle(id: string): string;
@@ -399,6 +418,10 @@ declare module "*/ui/render/rule-sheet-model.js" {
   export const ASK: ReadonlyArray<[AskIntent, string]>;
   export const ASK_OPEN: Partial<Record<AskIntent, boolean>>;
   export interface AskRule { id: string; title: string; scope: string; mode: string }
+  /** The toast once a rule's mode changed from `from` to `to` (the modes' names, Steer or Log). */
+  export function modeSetText(from: string, to: string): string;
+  /** The toast when a change to mode `to` did not save, given the error and how many of its writes saved before it. */
+  export function modeFailedText(to: string, error: unknown, saved: number): string;
   export function askPrompt(rule: AskRule, intent: AskIntent): string;
   export function agentSeesPrompt(id: string, text: string): string;
   export const LOG_NOTE: string;
@@ -440,7 +463,9 @@ declare module "*/ui/first-open.js" {
   export function firstOpenState(facts: RepositoryFacts): FirstOpenState;
   export function bannerFor(state: FirstOpenState, welcomeDismissed: boolean): "stopped" | "welcome" | null;
   export function overviewBody(facts: { ruleCount: number; sessionsEver: number; topCount: number }): "no-rules" | "no-sessions" | "no-violations" | "lists";
-  export function steeredTally(activity: Record<string, { measured?: boolean; distinctViolations: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number; rerails?: number }>): { steered: number; total: number };
+  export function steerTally(activity: Record<string, { measured?: boolean; violations?: number; distinctViolations?: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number; rerails?: number }>, sessions: { steers?: number } | null | undefined): { steers: number; violations: number };
+  export function removedRuleTally(activity: Record<string, { measured?: boolean; violations?: number; distinctViolations?: number }>, has: (id: string) => boolean): { rules: number; violations: number };
+  export function removedRulesNote(tally: { rules: number; violations: number }): string;
   export const TOP_RULES: number;
   export function topRules<R extends { id: string; title: string; fires: number }>(rules: readonly R[], limit?: number): R[];
   export function rulesOnSource(packCount: number, mineCount: number): string;

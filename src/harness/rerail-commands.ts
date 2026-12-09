@@ -301,12 +301,13 @@ export function bugReportInstructions({ cli, packageRoot, request, shell }: BugR
     commandFence(shell),
     `${cli} support-bundle --json`,
     `${cli} support-bundle --json --session <id>`,
+    `${cli} version`,
     `${cli} update check`,
     `${cli} rules test <rule.rerail | draft.json> --json`,
     "```",
     "",
     "If this is a security vulnerability, it does not go in an issue: tell the person to follow SECURITY.md instead.",
-    "Never upload, post, send or paste the support bundle or its contents anywhere, and never open the issue yourself, unless the person asks you to in this session.",
+    "Never upload, post, send or paste the support bundle or its contents anywhere, and never open an issue or comment on one yourself, unless the person asks you to in this session.",
     "Never put in the bundle anything the command did not write.",
   ].join("\n");
 }

@@ -162,7 +162,7 @@ function entryItems(findings) {
   return each.includes(null) ? null : new Set(each.flat());
 }
 
-/** The checks a `release-prep-pr` agent gives each pull request a finding for, as the skill requires them: `lead-impact` is not required. */
+/** The checks a `release-prep-pr` agent gives each pull request a finding for, as the skill requires them. */
 const PR_CHECKS = ["entry", "earlier-entries", "docs", "skills-and-slash-commands", "npm-pages", "scrub"];
 
 /** A findings file of a PR batch, `pr-<first>-<last>.json`, or the orchestrator's `-not-checked` file for one. */
