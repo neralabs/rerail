@@ -272,4 +272,13 @@ export const JOURNEYS: JourneyDeclaration[] = [
       situations: ["where:main-checkout", "write:claude-code:edit-tool", "write:codex:shell", "write:cursor:edit-tool", "write:omp:edit-tool", "write:pi:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
     },
   },
+  {
+    id: "cursor-cloud",
+    file: "agent/cursor-cloud.journey.ts",
+    tier: "agent",
+    covers: {
+      hosts: ["cursor"],
+      situations: ["install:cursor-cloud"],
+    },
+  },
 ];

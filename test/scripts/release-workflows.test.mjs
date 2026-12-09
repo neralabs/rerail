@@ -408,6 +408,39 @@ describe("journeys.yml", () => {
     expect(Object.keys(on.workflow_call.secrets).sort()).toEqual(["AZURE_OPENAI_API_KEY", "CURSOR_API_KEY", "RELEASE_APP_PRIVATE_KEY", "RERAIL_CANARY_CONSUMERS"]);
   });
 
+  it("runs the Cursor Cloud journey on the run's own commit and never on a build, from the branch whose ci-vm.sh the agent runs", () => {
+    const job = jobs["cursor-cloud"];
+    expect(job.needs).toBe("plan");
+    expect(job.if).toBe("needs.plan.outputs.commit == github.sha && !inputs.build");
+    expect(job["timeout-minutes"]).toBe(110);
+    const steps = job.steps;
+    const where = steps.findIndex((step) => step.id === "cloud");
+    // A release run runs on its tag, which no Cursor agent can start on: the agent starts on main.
+    expect(steps[where].run).toContain('branch="$GITHUB_REF_NAME"');
+    expect(steps[where].run).toContain('if [ "$GITHUB_REF_TYPE" = tag ]; then branch=main; fi');
+    expect(steps[where].run).toContain("commits/$branch");
+    for (const path of [".cursor/environment.json", "scripts/dev/cursor-cloud/ci-build.sh", "scripts/dev/cursor-cloud/ci-hook.sh"]) expect(steps[where].run).toContain(path);
+    const run = steps[runs(steps, "npm run journeys")];
+    expect(where).toBeLessThan(steps.indexOf(run));
+    expect(run.run).toContain('npm run journeys -- --core "$CORE" journeys/agent/cursor-cloud.journey.ts ');
+    expect(run.run).toContain('node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"');
+    expect(run.env).toMatchObject({
+      CORE: "${{ needs.plan.outputs.core }}",
+      RERAIL_JOURNEY_CURSOR_CLOUD: "1",
+      CURSOR_API_KEY: "${{ secrets.CURSOR_API_KEY }}",
+      RERAIL_CLOUD_ENFORCE_STEER: "0",
+      RERAIL_CLOUD_BRANCH: "${{ steps.cloud.outputs.branch }}",
+      RERAIL_CLOUD_SHA: "${{ steps.cloud.outputs.sha }}",
+      RERAIL_CLOUD_BUILD_AFTER: "${{ steps.cloud.outputs.after }}",
+    });
+    // The Cursor key is blanked from what the agent's replies and the VM's records hold before they are uploaded.
+    const redact = steps.findIndex((step) => step.id === "redact");
+    expect(steps[redact].run).toContain("journeys-record.mjs redact");
+    const upload = steps.find((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"));
+    expect(upload.if).toBe("always() && steps.redact.outcome == 'success'");
+    expect(upload.with.name).toBe("journeys-results-cursor-cloud");
+  });
+
   it("runs the consumer canaries on the run's own journeys only, never failing the run or holding back its pass", () => {
     const { canaries } = jobs;
     expect(canaries.needs).toBe("plan");
@@ -488,7 +521,7 @@ describe("journeys.yml", () => {
 
   it("records a pass only when every job passed, under the hash of the set the plan resolved, for 90 days, and never for a build", () => {
     const { record } = jobs;
-    expect(record.needs).toEqual(["plan", ...testJobs]);
+    expect(record.needs).toEqual(["plan", ...testJobs, "cursor-cloud"]);
     expect(record.if).toBe("success() && !inputs.build");
     // A run given another ref tests other journeys than its workflow's ref, which a pass vouches for: it records nothing.
     const otherCode = runs(record.steps, '"$COMMIT" != "$GITHUB_SHA"');
@@ -504,7 +537,7 @@ describe("journeys.yml", () => {
 
   it("writes the run summary whatever the jobs' outcome, from every job, saying when no pass was recorded", () => {
     const { summary } = jobs;
-    expect(summary.needs).toEqual(["plan", ...testJobs, "record"]);
+    expect(summary.needs).toEqual(["plan", ...testJobs, "cursor-cloud", "record"]);
     expect(summary.if).toBe("always()");
     // Its own install or download failing must not fail the run, whose success a pass needs; record needs none of it.
     expect(summary["continue-on-error"]).toBe(true);
@@ -518,6 +551,8 @@ describe("journeys.yml", () => {
     expect(written.env.AGENT).toBe("${{ needs.agent.result }}");
     expect(written.env.AGENT_WINDOWS).toBe("${{ needs.agent-windows.result }}");
     expect(written.env.AGENT_MACOS).toBe("${{ needs.agent-macos.result }}");
+    expect(written.run).toContain('if [ "$CURSOR_CLOUD" != skipped ]; then jobs="$jobs,cursor-cloud"; fi');
+    expect(written.env.CURSOR_CLOUD).toBe("${{ needs.cursor-cloud.result }}");
     expect(written.run).toContain('--recorded "$RECORDED"');
     expect(written.env.RECORDED).toBe("${{ needs.record.result }}");
   });
@@ -563,7 +598,7 @@ describe("journeys.yml", () => {
       for (const step of job.steps ?? []) {
         const secrets = [...JSON.stringify(step).matchAll(/secrets\.([A-Z_]+)/gu)].map((match) => match[1]);
         if (secrets.length === 0 || id === "canaries") continue;
-        expect(["agent", ...Object.keys(claudeJobs)], `${id}: ${step.name}`).toContain(id);
+        expect(["agent", ...Object.keys(claudeJobs), "cursor-cloud"], `${id}: ${step.name}`).toContain(id);
         expect(String(step.run ?? ""), `${id}: ${step.name}`).toMatch(/npm run journeys|journeys-record\.mjs redact/u);
         for (const secret of secrets) expect(["AZURE_OPENAI_API_KEY", "CURSOR_API_KEY"]).toContain(secret);
       }

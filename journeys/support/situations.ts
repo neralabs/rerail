@@ -15,7 +15,8 @@
  *   no rule; `old-violations`, committed files that already break a rule the session runs.
  * - `sessions:<count>`: one session, or two open in the same checkout at once.
  * - `install:<history>`: Rerail set up for the journey (`fresh`), set up on an earlier day (`day-two`), or upgraded to
- *   the candidate from the release on `latest` or from an older release (the upgrade journey's `OLDER_RELEASE`).
+ *   the candidate from the release on `latest` or from an older release (the upgrade journey's `OLDER_RELEASE`), or
+ *   set up on a Cursor cloud agent's VM from npm (`cursor-cloud`: `latest`, then updated to the candidate on `next`).
  * - `network:<state>`: npm reachable, unreachable, or answering with errors.
  */
 import { spawnSync } from "node:child_process";
@@ -53,6 +54,7 @@ export function situations(): string[] {
     "install:day-two",
     "install:upgraded-from-latest",
     "install:upgraded-from-older-release",
+    "install:cursor-cloud",
     "network:online",
     "network:offline",
     "network:registry-error",
