@@ -69,6 +69,8 @@ How the project is run and laid out.
 - [testing.md](testing.md): how to choose the right test layer, keep tests fast and deterministic, and evaluate tests in review
 - [pull-request-rubric/README.md](pull-request-rubric/README.md): what a pull request built by a coding agent is checked
   against before review, line by line (a draft under the maintainers' review)
+- [testing-rubric/README.md](testing-rubric/README.md): scoring specification for evaluating tests in a pull request
+  (a draft)
 
 ## Design notes
 Internal designs for contributors.
