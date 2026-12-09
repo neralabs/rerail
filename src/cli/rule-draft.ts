@@ -5,7 +5,7 @@ import { opendir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { resolveModelPath } from "../runtime/session-paths.js";
 import { z } from "zod";
-import { inactiveOf, libraryUpsertBodySchema } from "../api/repository-contracts.js";
+import { libraryUpsertBodySchema } from "../api/repository-contracts.js";
 import { LANGUAGE_NOT_SUPPORTED, type CodeRuleLanguageNotSupported } from "../engine/code-rule/code-rule-language-support.js";
 import { parseArguments } from "../daemon/daemon.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
@@ -1555,8 +1555,16 @@ function agentReadsLibraryRule(database: RerailDatabase, id: string, cwd: string
 
 function storedCodeRuleNotes(document: RuleDocument): string[] {
   if (document.kind !== "code") return [];
-  const { inactive } = inactiveOf(document.kind, document.rule);
-  return inactive === undefined ? [] : [`${document.rule.id} is stored but does not run: ${clean(inactive.reason)}`];
+  try {
+    compileCodeRule(document.rule);
+  } catch (error) {
+    if (error instanceof UnsupportedRuleDraftError) {
+      return [`${document.rule.id} is stored but does not run: ${clean(error.inactive.reason)}`];
+    }
+    // Show still prints the editable draft when the compiler cannot give an unsupported-language reason.
+    if (!(error instanceof RuleDraftError)) throw error;
+  }
+  return [];
 }
 
 /** Your rule `own` as `rules show` prints it, seen from `repo`'s repository. */
