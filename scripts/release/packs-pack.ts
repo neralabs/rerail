@@ -1,9 +1,14 @@
 #!/usr/bin/env node
-// The publish gate, then the tarballs: runs the whole pack validation (test/engine/catalog/packs.test.ts and
-// packs-rerail/, every check and every rule) for the named packs, packs each with `npm pack`, and checks
-// that each tarball holds only package.json and what the pack's `files` publishes, and no validation material. Writes
-// the tarballs and manifest.json (`[{ id, name, version, file }]`) to --out. Needs the built native engine, as the
-// pack tests do.
+// The publish gate, then the tarballs: runs the whole pack validation for the named packs, packs each with `npm pack`,
+// and checks that each tarball holds only package.json and what the pack's `files` publishes, and no validation
+// material. Writes the tarballs and manifest.json (`[{ id, name, version, file }]`) to --out. Needs the built native
+// engine and the packs' test data, as the pack tests do.
+//
+// The validation is the pack tests (test/engine/catalog/packs.test.ts and packs-rerail/, every check and every rule)
+// with check 4's fixture scoring left out, as CI's unit tests leave it out (RERAIL_PACK_FIXTURES_IN_CONFORMANCE), and
+// that scoring apart (scorePortFixtures), on the conformance check's pool of worker processes, one per core and per
+// 5 GiB of memory. In the tests, check 4 scores a pack's fixtures one job at a time, under one test's 600 s limit:
+// Python's took most of it, and on a slower runner all of it (core 0.2.5's release).
 //
 //   node --import tsx scripts/release/packs-pack.ts --out <dir> (<id>… | --all)
 import { spawnSync, execFileSync } from "node:child_process";
@@ -11,7 +16,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { PACK_CHECKS, packedFileFailures } from "../../conformance/pack-validation.js";
+import { evaluateShard, WorkerPool } from "../../conformance/languages/shards.js";
+import { PACK_CHECKS, packedFileFailures, scorePortFixtures } from "../../conformance/pack-validation.js";
 import { gateFailures, packIds, PACKS, ROOT } from "./packs.mjs";
 
 const reportSchema = z.object({
@@ -25,24 +31,57 @@ function fail(lines: string[]): never {
   process.exit(1);
 }
 
-/** Runs the pack validation for `ids`; its failures, empty when every pack passes. */
-function gate(ids: string[]): string[] {
-  const scratch = mkdtempSync(join(tmpdir(), "rerail-pack-gate-"));
+/** How long a worker may take over one request of the fixture scoring before the gate fails, naming it. */
+const REQUEST_LIMIT_MS = 10 * 60_000;
+
+/** Runs the pack tests for `ids`, check 4's fixture scoring left out; their failures, empty when every pack passes. */
+function testPacks(ids: string[], scratch: string): string[] {
   const report = join(scratch, "report.json");
+  const vitest = join(ROOT, "node_modules", ".bin", "vitest");
+  // One file at a time: the packs-rerail/ files split the packs for CI's unit shards, and run side by side on one
+  // runner they share its cores. In turn, each pack is validated as fast as packs.test.ts alone did it.
+  const run = spawnSync(
+    vitest,
+    ["run", "test/engine/catalog/packs.test.ts", "test/engine/catalog/packs-rerail/", "--no-file-parallelism", "-t", `^pack (${ids.join("|")}) `, "--reporter=default", "--reporter=json", `--outputFile.json=${report}`],
+    { cwd: ROOT, stdio: "inherit", env: { ...process.env, RERAIL_PACK_FIXTURES_IN_CONFORMANCE: "1" } },
+  );
+  if (run.error !== undefined) return [`the pack validation did not run: ${run.error.message}`];
+  const failures = gateFailures(reportSchema.parse(JSON.parse(readFileSync(report, "utf8"))), ids, PACK_CHECKS.length);
+  if (run.status !== 0 && failures.length === 0) failures.push(`the pack validation exited with ${run.status}`);
+  return failures;
+}
+
+/** Check 4's fixture scoring of `ids` on a pool of worker processes; its failures, `<id>: check 4: ports: ...`. */
+async function scoreFixtures(ids: string[], scratch: string): Promise<string[]> {
+  const pool = new WorkerPool({ requestLimitMs: REQUEST_LIMIT_MS });
+  const failures: string[] = [];
   try {
-    const vitest = join(ROOT, "node_modules", ".bin", "vitest");
-    // One file at a time: the packs-rerail/ files split the packs for CI's unit shards, and run side by side on one
-    // runner they share its cores, so the largest pack's validation (Python's, 317 rules) passed its check's 600 s
-    // timeout. In turn, each pack is validated as fast as packs.test.ts alone did it.
-    const run = spawnSync(
-      vitest,
-      ["run", "test/engine/catalog/packs.test.ts", "test/engine/catalog/packs-rerail/", "--no-file-parallelism", "-t", `^pack (${ids.join("|")}) `, "--reporter=default", "--reporter=json", `--outputFile.json=${report}`],
-      { cwd: ROOT, stdio: "inherit" },
-    );
-    if (run.error !== undefined) return [`the pack validation did not run: ${run.error.message}`];
-    const failures = gateFailures(reportSchema.parse(JSON.parse(readFileSync(report, "utf8"))), ids, PACK_CHECKS.length);
-    if (run.status !== 0 && failures.length === 0) failures.push(`the pack validation exited with ${run.status}`);
-    return failures;
+    for (const id of ids) {
+      const started = Date.now();
+      let jobs: number | undefined;
+      const found = await scorePortFixtures(join(PACKS, id), async (loaded, options) => {
+        const results = join(scratch, "conformance", id);
+        jobs = await evaluateShard(pool, [loaded.directory], options, { index: 1, count: 1 }, results);
+        return pool.report(loaded.directory, options, results);
+      });
+      const seconds = Math.round((Date.now() - started) / 1000);
+      console.log(jobs === undefined ? `${id}: no fixtures scored (no conformance.json, or check 4 fails reading it)` : `${id}: scored check 4's fixtures, ${jobs} jobs on ${pool.size} workers, in ${seconds} s`);
+      failures.push(...found.map(failure => `${id}: check 4: ports: ${failure}`));
+    }
+  } catch (error) {
+    failures.push(`the fixture scoring did not finish: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    pool.close();
+  }
+  return failures;
+}
+
+/** Runs the pack validation for `ids`; its failures, empty when every pack passes. */
+async function gate(ids: string[]): Promise<string[]> {
+  const scratch = mkdtempSync(join(tmpdir(), "rerail-pack-gate-"));
+  try {
+    const tested = testPacks(ids, scratch);
+    return [...tested, ...(await scoreFixtures(ids, scratch))];
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -71,7 +110,7 @@ const out = resolve(outArgument);
 const ids = packIds(args.filter((_, index) => index !== outAt && index !== outAt + 1));
 if (ids.length === 0) fail(["no packs named"]);
 
-const failures = gate(ids);
+const failures = await gate(ids);
 if (failures.length > 0) fail(failures);
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, "manifest.json"), `${JSON.stringify(ids.map(id => pack(id, out)), null, 2)}\n`);
