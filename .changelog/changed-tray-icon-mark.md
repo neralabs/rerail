@@ -1,0 +1,1 @@
+The tray icon is the redrawn Rerail mark in place of the R that 0.2.5 put there: alone in the macOS menu bar, and light on a rounded indigo square in the Windows notification area and the Linux system tray.
