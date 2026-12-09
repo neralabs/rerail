@@ -4,6 +4,10 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
+## Unreleased
+
+0.2.6 finishes moving your rules into your repository. `rerail rules move` brings the custom rules kept on your computer into `.rerail/rules/`, where your team reviews and shares them like any other change, and every new rule goes there too. `rerail packs update` folds the retired Python and Django REST framework packs into `python` and `django`, keeping each rule's settings and history. Rerail also shows its status in your menu bar or system tray now, and a new session's first edit is steered like any other.
+
 ## 0.2.5 (2026-12-08)
 
 0.2.5 makes the rules you create part of your repository. `/rerail-create` now writes them to the repo's `.rerail/rules` folder, to commit like any other change, so everyone using Rerail there gets them; the dashboard gathers them under Custom rules. A session in a Git repository where Rerail was never started now says once that it is off and how to turn it on, and `rerail status` names each connected coding agent Rerail has seen no session of yet, with the step that makes it run Rerail. Fixes make pack checks finish in bounded time, keep the dashboard connected across daemon restarts and close a crash from crafted JSON.
