@@ -215,6 +215,39 @@ describe("the filters", () => {
     expect([...criteria.pack]).toEqual(["l:sql", "complexity", "l:python"]);
   });
 
+  it("lists such a pack once when a language is still ticked that is no longer offered", () => {
+    // Three languages, so the pack brings none of them in by itself: Rust and Go have a row only while they are ticked.
+    (data.packs as unknown[]).push(pack("complexity", "Function complexity", "language", "rerail", [{ id: "cx:python" }, { id: "cx:rust" }, { id: "cx:go" }]));
+    (data.attachedPacks as Map<string, string[]>).set("complexity", [""]);
+    (data.rules as Map<string, StoredRule>).set("cx:python", rule("cx:python", "complexity", { include: ["**/*.py"] }));
+    (data.rules as Map<string, StoredRule>).set("cx:rust", rule("cx:rust", "complexity", { include: ["**/*.rs"] }));
+    (data.rules as Map<string, StoredRule>).set("cx:go", rule("cx:go", "complexity", { include: ["**/*.go"] }));
+    open("search");
+    const under = (language: string) => {
+      const rows = choices(all()).pack[0]![1].map(choice => choice[0]), at = rows.indexOf(`l:${language}`), next = rows.findIndex((row, i) => i > at && row.startsWith("l:"));
+      return at < 0 ? null : rows.slice(at + 1, next < 0 ? undefined : next);
+    };
+    const others = () => choices(all()).pack[1]![1].map(choice => choice[0]);
+    // Python alone is listed of the three: the pack is for one language listed, so it sits under Python.
+    tick("pack:l:python");
+    expect(under("rust")).toBeNull();
+    expect(under("python")).toEqual(["django", "complexity", "python"]);
+    expect(others()).toEqual(["acme"]);
+    // Rust is ticked as well: two of its languages are listed, so it is with the other packs, under neither.
+    criteria.pack.add("l:rust");
+    expect(under("python")).toEqual(["django", "python"]);
+    expect(under("rust")).toEqual([]);
+    expect(others()).toEqual(["acme", "complexity"]);
+    tick("pack:complexity");
+    expect([...criteria.pack]).toEqual(["l:python", "l:rust", "complexity"]);
+    // Rust and Go ticked, neither offered: still one tick box, under neither.
+    criteria.pack.clear();
+    criteria.pack.add("l:rust").add("l:go");
+    expect(under("rust")).toEqual([]);
+    expect(under("go")).toEqual([]);
+    expect(others()).toEqual(["acme", "complexity"]);
+  });
+
   it("offers only the choices that would leave a rule, and keeps a ticked one so it can be unticked", () => {
     const groups: Array<[string, Array<[string, string, number]>]> = [["", [["a", "A", 2], ["b", "B", 0]]], ["Custom", [["c", "C", 0]]]];
     expect(offeredChoices(groups, new Set())).toEqual([["", [["a", "A", 2]]]]);

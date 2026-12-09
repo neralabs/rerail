@@ -82,11 +82,17 @@ const menuLanguages = per => offeredLanguages(new Map(addedPacks().map(pack => [
 /** The rule packs added here that hold a rule for `language`: the packs a language's row and page list under it. */
 const packsFor = (language, per) => addedPacks().filter(pack => (per.get(pack.id) ?? []).includes(language));
 /**
- * The packs the Language or framework filter lists under `language`: the packs for that language and no other one
- * offered. A pack with rules for two or more of the languages offered (Function complexity) sits under none of them:
- * it is listed once, with the other packs, so it has one tick box and its tick takes no language's tick away.
+ * The languages the Language or framework filter has a row for: the ones offered, and a language that is still ticked
+ * though it is no longer offered (Search keeps its ticks, so it stays to be unticked).
  */
-const packsUnder = (language, per, offered) => packsFor(language, per).filter(pack => (per.get(pack.id) ?? []).filter(id => offered.has(id)).length < 2);
+const listedLanguages = offered => new Set([...offered, ...[...criteria.pack].filter(key => key.startsWith(LANGUAGE_KEY)).map(key => key.slice(LANGUAGE_KEY.length))]);
+/**
+ * The packs the Language or framework filter lists under `language`: the packs for that language and no other one
+ * listed (`listedLanguages`). A pack with rules for two or more of the languages listed (Function complexity) sits
+ * under none of them: it is listed once, with the other packs, so it has one tick box and its tick takes no
+ * language's tick away.
+ */
+const packsUnder = (language, per, listed) => packsFor(language, per).filter(pack => (per.get(pack.id) ?? []).filter(id => listed.has(id)).length < 2);
 
 /** What a rule answers to in Language or framework: each language it runs on (`l:python`), and where it lives. */
 const keysOf = stored => [...languagesOf(stored).map(language => `${LANGUAGE_KEY}${language}`), homeOf(stored).key];
@@ -132,10 +138,10 @@ export function tick(what, on) {
   if (!(set instanceof Set)) return;
   if (on ?? !set.has(value)) set.add(value); else set.delete(value);
   if (set !== criteria.pack || !set.has(value)) return;
-  const per = homeLanguages(), offered = offeredLanguages(per);
-  if (value.startsWith(LANGUAGE_KEY)) { for (const pack of packsUnder(value.slice(LANGUAGE_KEY.length), per, offered)) set.delete(pack.id); return; }
+  const per = homeLanguages(), listed = listedLanguages(offeredLanguages(per));
+  if (value.startsWith(LANGUAGE_KEY)) { for (const pack of packsUnder(value.slice(LANGUAGE_KEY.length), per, listed)) set.delete(pack.id); return; }
   const languages = per.get(value) ?? [];
-  if (addedPacks().some(pack => pack.id === value) && languages.filter(id => offered.has(id)).length < 2) for (const language of languages) set.delete(`${LANGUAGE_KEY}${language}`);
+  if (addedPacks().some(pack => pack.id === value) && languages.filter(id => listed.has(id)).length < 2) for (const language of languages) set.delete(`${LANGUAGE_KEY}${language}`);
 }
 
 /* The pack whose "See them" opened the language's page shown: its group is listed last, since the person has just seen it. */
@@ -233,18 +239,18 @@ const packLabel = (pack, language) => (language !== null && pack.name === langua
  */
 export function choices(base) {
   const count = (key, has) => base.filter(stored => keeps(stored, key) && has(stored)).length;
-  const per = homeLanguages(), offered = offeredLanguages(per), here = languageHere();
+  const per = homeLanguages(), listed = listedLanguages(offeredLanguages(per)), here = languageHere();
   const packChoices = (packs, language = null) => packs.map(pack => [pack.id, packLabel(pack, language), count("pack", stored => homePack(stored)?.id === pack.id)]).sort(byName);
   const loose = base.some(stored => homePack(stored) === undefined) || criteria.pack.has("custom");
   const custom = [...(loose ? [["custom", CUSTOM_RULES, count("pack", stored => homePack(stored) === undefined)]] : []),
     ...packChoices(data.packs.filter(pack => isAttached(pack) && isCustomPack(pack)))];
-  const languages = languageIds().filter(id => offered.has(id) || criteria.pack.has(`${LANGUAGE_KEY}${id}`))
+  const languages = languageIds().filter(id => listed.has(id))
     .map(id => [id, languageName(id), count("pack", stored => languagesOf(stored).includes(id))]).sort(byName);
   const nested = languages.flatMap(([id, name, n]) => {
-    const kids = packsUnder(id, per, offered), open = criteria.pack.has(`${LANGUAGE_KEY}${id}`) || kids.some(pack => criteria.pack.has(pack.id));
+    const kids = packsUnder(id, per, listed), open = criteria.pack.has(`${LANGUAGE_KEY}${id}`) || kids.some(pack => criteria.pack.has(pack.id));
     return [[`${LANGUAGE_KEY}${id}`, `All ${name}`, n], ...(open ? packChoices(kids, id).map(choice => [...choice, true]) : [])];
   });
-  const homed = new Set(languages.flatMap(([id]) => packsUnder(id, per, offered).map(pack => pack.id)));
+  const homed = new Set(languages.flatMap(([id]) => packsUnder(id, per, listed).map(pack => pack.id)));
   const pack = here !== null
     ? [["", packChoices(packsFor(here, per), here)], ["Custom", custom]]
     : [["", nested], ["Other packs", packChoices(addedPacks().filter(p => !homed.has(p.id)))], ["Custom", custom]];
