@@ -276,7 +276,7 @@ function renderNothing(nothing, id) {
   if (earlier > 0) setText(body, `${fmt(earlier)} ${plural(earlier, "violation")} before that, last found ${whenLabel(activityAllOf(id).lastSeenAt)}.`);
 }
 
-/** "12 violations this week · 3 log only · 6 steered · 1 not sent · 2 declined · 4 sessions": each violation in one outcome, zeros left out. */
+/** "12 violations this week · 3 Log only · 6 steered · 1 not sent · 2 declined · 4 sessions": each violation in one outcome, zeros left out. */
 function renderSummary(line, id) {
   const label = rangeLabel(), counts = outcomesOf(id);
   const activity = data.activity[id];
@@ -284,7 +284,7 @@ function renderSummary(line, id) {
   const part = (n, text, cls = "span") => (n > 0 ? h(cls, null, `${fmt(n)} ${text}`) : null);
   setContent(line.firstChild, JSON.stringify([counts, label, sessions]), () => [
     h("span", null, h("b", null, fmt(counts.all)), ` ${plural(counts.all, "violation")} ${label}`),
-    part(counts.logged, "log only"), part(counts.steered, "steered"), part(counts.unsent ?? 0, "not sent"),
+    part(counts.logged, "Log only"), part(counts.steered, "steered"), part(counts.unsent ?? 0, "not sent"),
     part(counts.declined, "declined", "span.dc"),
     part(sessions, plural(sessions, "session")),
   ]);
@@ -352,9 +352,9 @@ const EMPTY_TEXT = {
 
 /** Each chip's outcome as the lead names its violations, and what its empty list says (title, then why). */
 const OUTCOME_TEXT = {
-  logged: ["log-only", label => [`No Log only violations ${label}.`, `No violation was found on Log only ${label}.`]],
+  logged: ["Log only", label => [`No Log only violations ${label}.`, `No violation was found on Log only ${label}.`]],
   steered: ["steered", label => [`Nothing steered ${label}.`,
-    `Every violation ${label} was log only, not sent, or a steer the coding agent declined.`]],
+    `Every violation ${label} was Log only, Not sent, or Declined.`]],
   declined: ["declined", label => [`Nothing declined ${label}.`,
     `The coding agent recorded no declined steer with rerail feedback ${label}. It can decline one without recording why.`]],
 };
