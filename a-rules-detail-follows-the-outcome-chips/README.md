@@ -30,6 +30,9 @@ Reported while reviewing a rule with many violations in History by rule.
 
 </details>
 
+<img src="before.png" width="544" alt="Before: the Declined chip is selected but the rule detail shows both Declined and Steered rows">
+<img src="after.png" width="544" alt="After: the same selection shows one Declined row, with its reason">
+
 ## 3. Where to look
 
 1. **Read first**, 2 min: Read the page and badges together in `operations.ts`. Can a feedback commit change the badges without changing the page?
