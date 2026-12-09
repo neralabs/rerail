@@ -15,9 +15,10 @@
  * Each call's answer is asserted, and its effect is read back by a second route or the same one. The published packs
  * Add rule packs lists are read on a candidate that has the route.
  */
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { FIRST_CORE_WITH_PUBLISHED_PACKS, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_WITH_PUBLISHED_PACKS, FIRST_CORE_WITH_RULE_MIGRATION, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { draftOf, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -33,6 +34,8 @@ const STEP_TIMEOUT_MS = 300_000;
 const SESSION_ID = "api-routes-session";
 /** A rule a person writes in the library, never added to a repository, and on Log. */
 const LIBRARY_RULE: CreatedRule = { id: "local:journey-api-library", marker: "apiLibraryCall", mode: "log" };
+/** A rule a person keeps in the library and attaches to the repository, then moves into `.rerail/rules/` and removes the local copy of. */
+const MOVABLE_RULE: CreatedRule = { id: "local:journey-api-move", marker: "apiMoveCall", mode: "log" };
 
 interface Repository {
   repositoryKey: string;
@@ -93,6 +96,32 @@ describe("The daemon's routes, called as the dashboard and the CLI call them", (
     const ran = await installed().rerail(["settings", "--session", SESSION_ID, "--json"]);
     expect(ran.status, `rerail settings --session\n${ran.stdout}\n${ran.stderr}`).toBe(0);
     return JSON.parse(ran.stdout) as AuditControls;
+  };
+  /** Seed a machine-local rule in the library via `rerail rules import` without altering repository config. */
+  const seedLibraryRule = async (entry: CreatedRule): Promise<{ id: string; title: string }> => {
+    const { rule } = draftOf(entry) as { rule: { id: string; title: string } };
+    const now = Date.now();
+    const dumpPath = join(installed().root, `${entry.id.slice("local:".length)}-dump.json`);
+    writeFileSync(
+      dumpPath,
+      JSON.stringify(
+        {
+          version: 1,
+          exportedAt: new Date(now).toISOString(),
+          library: [{ kind: "code", rule, revision: 1, copiedFromRuleId: null, createdAt: now, updatedAt: now }],
+          repositories: [],
+        },
+        null,
+        2,
+      ),
+    );
+    try {
+      const imported = await installed().rerail(["rules", "import", dumpPath]);
+      expect(imported.status, `rerail rules import ${dumpPath}\n${imported.stdout}\n${imported.stderr}`).toBe(0);
+    } finally {
+      rmSync(dumpPath, { force: true });
+    }
+    return rule;
   };
 
   beforeAll(async () => {
@@ -217,24 +246,56 @@ describe("The daemon's routes, called as the dashboard and the CLI call them", (
     expect(ids(conversation.filter((rule) => rule.kind === "code")), "rules written as code rules, listed for kind=conversation").toEqual([]);
   });
 
-  it("creates a rule in the library, reads it by its id, replaces it, deletes it, and refuses it once gone", async () => {
+  it("reads a library rule by its id, updates it, deletes it, and refuses brand-new local rules and deleted rules", async () => {
     const path = `/api/library-rules/${encodeURIComponent(LIBRARY_RULE.id)}`;
     const { rule } = draftOf(LIBRARY_RULE) as { rule: { id: string; title: string } };
-    const created = await api().put<{ rule: { kind: string; rule: { id: string } }; attached: unknown }>(path, { kind: "code", rule });
-    expect(created.rule).toMatchObject({ kind: "code", rule: { id: LIBRARY_RULE.id } });
-    expect(created.attached, "added to no repository").toBeNull();
+    if (predatesRelease(candidate.core, FIRST_CORE_WITH_RULE_MIGRATION)) {
+      const created = await api().put<{ rule: { kind: string; rule: { id: string } }; attached: unknown }>(path, { kind: "code", rule });
+      expect(created.rule).toMatchObject({ kind: "code", rule: { id: LIBRARY_RULE.id } });
+      expect(created.attached, "added to no repository").toBeNull();
+    } else {
+      expect(await api().request("PUT", path, { body: { kind: "code", rule } }), "brand-new local rule refused").toMatchObject({
+        status: 409,
+        body: { error: "new-rules-in-repo" },
+      });
+      await seedLibraryRule(LIBRARY_RULE);
+    }
     expect((await api().get<{ rule: { rule: { id: string; title: string } } }>(path)).rule.rule, "the rule read by its id").toMatchObject({ id: LIBRARY_RULE.id, title: rule.title });
     const listed = await api().get<{ rules: Array<{ rule: { id: string } }> }>("/api/library-rules");
     expect(listed.rules.map((each) => each.rule.id), "the library lists it").toContain(LIBRARY_RULE.id);
 
-    const replaced = await api().put<{ rule: { rule: { title: string } } }>(path, { kind: "code", rule: { ...rule, title: "Replaced by the journey" } });
-    expect(replaced.rule.rule.title).toBe("Replaced by the journey");
+    const replaced = await api().put<{ rule: { kind: string; rule: { id: string; title: string } }; attached: unknown }>(path, { kind: "code", rule: { ...rule, title: "Replaced by the journey" } });
+    expect(replaced.rule).toMatchObject({ kind: "code", rule: { id: LIBRARY_RULE.id, title: "Replaced by the journey" } });
+    expect(replaced.attached, "added to no repository").toBeNull();
     expect((await api().get<{ rule: { rule: { title: string } } }>(path)).rule.rule.title, "the replacement read back").toBe("Replaced by the journey");
 
     expect(await api().delete<{ removed: number }>(path)).toEqual({ removed: 1 });
     expect(await api().request("GET", path), "the rule after its deletion").toMatchObject({ status: 404, body: { error: "rule-not-found" } });
     expect(await api().request("DELETE", path), "a second deletion").toMatchObject({ status: 404, body: { error: "rule-not-found" } });
     expect((await api().get<{ rules: Array<{ rule: { id: string } }> }>("/api/library-rules")).rules.map((each) => each.rule.id)).not.toContain(LIBRARY_RULE.id);
+  });
+
+  it("moves a library rule into .rerail/rules/ and removes its local copy, on a candidate that has the routes", async (context) => {
+    if (predatesRelease(candidate.core, FIRST_CORE_WITH_RULE_MIGRATION)) context.skip(`the candidate (${candidate.core}) predates POST /api/library-rules/{id}/move and /remove-local (first in ${FIRST_CORE_WITH_RULE_MIGRATION})`);
+    const { repositoryKey } = await repository();
+    const basePath = `/api/library-rules/${encodeURIComponent(MOVABLE_RULE.id)}`;
+    const rule = await seedLibraryRule(MOVABLE_RULE);
+    const attached = await api().put<{ rule: { rule: { id: string } }; attached: unknown }>(basePath, { kind: "code", rule, repository: repositoryKey, attach: true });
+    expect(attached.rule.rule.id).toBe(MOVABLE_RULE.id);
+    expect(attached.attached, "attached to the repository").not.toBeNull();
+
+    const moved = await api().post<{ ruleId: string; filePath: string; relativePath: string; alreadyInRepo: boolean }>(`${basePath}/move`, { repository: repositoryKey, checkout: checkout() });
+    expect(moved).toMatchObject({ ruleId: MOVABLE_RULE.id, alreadyInRepo: false });
+    expect(moved.relativePath).toMatch(/^\.rerail\/rules\/.*\.json$/u);
+    expect(JSON.parse(readFileSync(moved.filePath, "utf8"))).toMatchObject({ id: MOVABLE_RULE.id });
+    expect(await api().post<{ alreadyInRepo: boolean }>(`${basePath}/move`, { repository: repositoryKey, checkout: checkout() })).toMatchObject({ alreadyInRepo: true });
+
+    const waiting = await api().post<{ ruleId: string; cleaned: boolean; waitingForMerge?: { reason: string } }>(`${basePath}/remove-local`, { repository: repositoryKey, checkout: checkout() });
+    expect(waiting).toMatchObject({ ruleId: MOVABLE_RULE.id, cleaned: false, waitingForMerge: expect.objectContaining({ reason: expect.any(String) }) });
+    const removed = await api().post<{ ruleId: string; cleaned: boolean }>(`${basePath}/remove-local`, { repository: repositoryKey, checkout: checkout(), force: true });
+    expect(removed).toMatchObject({ ruleId: MOVABLE_RULE.id, cleaned: true });
+    expect(await api().request("GET", basePath), "the local copy after remove-local").toMatchObject({ status: 404, body: { error: "rule-not-found" } });
+    rmSync(moved.filePath, { force: true });
   });
 
   it("links another address to the repository, and lists it among the repository's aliases", async () => {

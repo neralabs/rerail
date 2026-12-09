@@ -2598,6 +2598,12 @@ export class CodeRuleBridge {
   #unwatched = new ToolCallWindows();
   #lastResponse = emptyResponse(0);
   #sessionId: string | undefined;
+  /**
+   * The session its calls are claimed for in the repository's claims before `openWorkspace` names it (`sessionId`):
+   * undefined where the bridge was not told, or once it has closed, and its calls made before an open then wait for it
+   * (`#earlyCalls`).
+   */
+  #claimant: string | undefined;
   #revision = 0;
   #queue: Promise<void> = Promise.resolve();
   #discovery: SourceDiscovery | undefined;
@@ -2717,6 +2723,13 @@ export class CodeRuleBridge {
       declaredWriters?: (path: string, stamp: number) => readonly AgentRef[];
       /** The agent that started the session (its lineage): it claims nothing by presence beside the session. */
       dispatchedBy?: AgentRef | undefined;
+      /**
+       * The session the bridge opens for, which `openWorkspace` names. Given, a call made while the evaluator still
+       * opens is claimed for it in the repository's claims at once: another session's reader then attributes the call's
+       * writes to a session still opening, and its steer is owed to it (`steerTied`), where without it that reader
+       * could find the change before `openWorkspace` registers the call, and record it as no agent's.
+       */
+      sessionId?: string;
       /** `FIRST_SIGHT_TEXT_BYTES` by default. */
       firstSightTextBytes?: number;
       /** `MAX_SESSION_TEXT_BYTES` by default. */
@@ -2788,6 +2801,7 @@ export class CodeRuleBridge {
     this.#placeReached = options.placeReached;
     this.#declaredWriters = options.declaredWriters;
     this.#dispatchedBy = options.dispatchedBy;
+    this.#claimant = options.sessionId;
     this.#firstSightTextBytes = options.firstSightTextBytes ?? FIRST_SIGHT_TEXT_BYTES;
     this.#sessionTextBytes = options.sessionTextBytes ?? MAX_SESSION_TEXT_BYTES;
     this.#readers = options.readers ?? new CheckoutReaders();
@@ -2808,19 +2822,12 @@ export class CodeRuleBridge {
       this.#closing = undefined;
       if (this.#sessionId !== undefined) {
         this.#sessionId = undefined;
+        this.#forgetClaims();
         await this.#auditor.close();
       }
       this.#forgetSession();
       await left;
-      const folder = await realpath(this.#cwd);
-      const root = await this.#readerFolder(folder);
-      this.#folderPaths.place(sessionPath(root, folder));
-      this.#folder = folder;
-      this.#rerailState = await Promise.all(this.#rerailStateGiven.map(physicalPath));
-      const held = this.#resume?.held;
-      // Before the evaluator opens, which takes seconds: a shell write the agent makes meanwhile finds the text it left.
-      const from = await this.#takeResume(root, startedAt);
-      await this.#auditor.openWorkspace(sessionId);
+      const { root, folder, held, from } = await this.#openEvaluator(sessionId, startedAt);
       this.#sessionId = sessionId;
       // The session works where it started: its calls in that checkout outrank those of agents that reached in.
       this.#sharedClaims().home({ sessionId }, folder);
@@ -2948,8 +2955,6 @@ export class CodeRuleBridge {
     this.#rewindable.clear();
     this.#commands.clear();
     this.#appliedStashes.length = 0;
-    this.#callAgents.clear();
-    this.#elsewhereCalls.clear();
     this.#agentsOfPath.clear();
     this.#adopted.clear();
     this.#background.clear();
@@ -2968,6 +2973,30 @@ export class CodeRuleBridge {
     for (const [path, { text, origin }] of reading.#texts) {
       if (origin !== "first-sight" || this.#texts.has(path)) continue;
       if (this.#firstSightBytes + Buffer.byteLength(text) <= this.#firstSightTextBytes) this.#rememberText(path, text, "first-sight");
+    }
+  }
+
+  /**
+   * Places the session's folder and opens the evaluator for `sessionId`, which takes seconds (the storage attach, the
+   * checkout's first `.rerail` run). The calls claimed for the session meanwhile (`sessionId` option) are let go in the
+   * repository's claims where it fails, as a session's close lets them go: a call left running there would be the window
+   * of every later change.
+   */
+  async #openEvaluator(sessionId: string, startedAt: number) {
+    try {
+      const folder = await realpath(this.#cwd);
+      const root = await this.#readerFolder(folder);
+      this.#folderPaths.place(sessionPath(root, folder));
+      this.#folder = folder;
+      this.#rerailState = await Promise.all(this.#rerailStateGiven.map(physicalPath));
+      const held = this.#resume?.held;
+      // Before the evaluator opens, which takes seconds: a shell write the agent makes meanwhile finds the text it left.
+      const from = await this.#takeResume(root, startedAt);
+      await this.#auditor.openWorkspace(sessionId);
+      return { root, folder, held, from };
+    } catch (error) {
+      this.#releaseClaims(await this.#toolCallClock());
+      throw error;
     }
   }
 
@@ -3193,7 +3222,7 @@ export class CodeRuleBridge {
    * attributes its writes.
    */
   #beginClaim(toolCallId: string, at: number, call: ClaimingCall, agentId: string | undefined): void {
-    if (this.#sessionId === undefined) {
+    if (this.#claimingSession() === undefined) {
       this.#earlyCalls.set(toolCallId, { at, call, agentId, end: undefined });
       return;
     }
@@ -3210,7 +3239,7 @@ export class CodeRuleBridge {
    */
   #claimElsewhere(root: string, toolCallId: string, at: number, call: ClaimingCall): void {
     const claimsOf = this.#claimsOfCheckout;
-    if (claimsOf === undefined || this.#sessionId === undefined || !this.#callAgents.has(toolCallId)) return;
+    if (claimsOf === undefined || this.#claimingSession() === undefined || !this.#callAgents.has(toolCallId)) return;
     const checkouts = new Set([
       ...call.folders.map(folder => this.#checkoutOfFolder(root, folder)),
       ...[...call.targets, ...call.named].flatMap(file => this.#owningCheckout(root, sessionPath(root, file)) ?? []),
@@ -3228,7 +3257,7 @@ export class CodeRuleBridge {
 
   /** Ends the call in the repository's claims, and each other it is recorded in, with `outcome`, as the agent that made it. */
   #finishClaim(toolCallId: string, at: number, outcome: CallOutcome): void {
-    if (this.#sessionId === undefined) {
+    if (this.#claimingSession() === undefined) {
       const early = this.#earlyCalls.get(toolCallId);
       if (early !== undefined) early.end = { at, outcome };
       return;
@@ -3244,8 +3273,9 @@ export class CodeRuleBridge {
    * recorded in, but those of `running` (`RepositoryClaims.interrupt`).
    */
   #interruptClaims(at: number, running: ReadonlySet<string> = new Set()): void {
-    if (this.#sessionId === undefined) return;
-    for (const claims of [this.#sharedClaims(), ...this.#elsewhere]) claims.interrupt(this.#sessionId, at, running);
+    const session = this.#claimingSession();
+    if (session === undefined) return;
+    for (const claims of [this.#sharedClaims(), ...this.#elsewhere]) claims.interrupt(session, at, running);
     for (const toolCallId of [...this.#elsewhereCalls.keys()]) if (!running.has(toolCallId)) this.#elsewhereCalls.delete(toolCallId);
   }
 
@@ -3265,7 +3295,34 @@ export class CodeRuleBridge {
 
   /** This session's agent `agentId`: a subagent, or with none the session's own. */
   #agent(agentId: string | undefined): AgentRef {
-    return { sessionId: this.#sessionId!, ...(agentId === undefined ? {} : { agentId }) };
+    return { sessionId: this.#claimingSession()!, ...(agentId === undefined ? {} : { agentId }) };
+  }
+
+  /**
+   * The session the bridge's calls are claimed for: the open one, else the one it was built for while it opens
+   * (`#claimant`); undefined where neither is known yet, and calls then wait for the open (`#earlyCalls`).
+   */
+  #claimingSession(): string | undefined {
+    return this.#sessionId ?? this.#claimant;
+  }
+
+  /**
+   * The session's calls end at `at`, interrupted, and the session leaves the repository's claims and each other its
+   * calls reached: at its close, or where its evaluator could not open.
+   */
+  #releaseClaims(at: number): void {
+    const session = this.#claimingSession();
+    if (session === undefined) return;
+    this.#interruptClaims(at);
+    for (const claims of [this.#sharedClaims(), ...this.#elsewhere]) claims.release(session, at);
+    this.#elsewhere.clear();
+    this.#forgetClaims();
+  }
+
+  /** Forgets the agents and other repositories of the session's calls (`#callAgents`, `#elsewhereCalls`). */
+  #forgetClaims(): void {
+    this.#callAgents.clear();
+    this.#elsewhereCalls.clear();
   }
 
   /**
@@ -3859,11 +3916,9 @@ export class CodeRuleBridge {
       if (this.#discovery !== discovery) return;
       if (discovery.cancelled) this.#shareOwnObservations(discovery);
       const at = await this.#toolCallClock();
-      if (this.#sessionId !== undefined) {
-        this.#interruptClaims(at);
-        for (const claims of [this.#sharedClaims(), ...this.#elsewhere]) claims.release(this.#sessionId, at);
-        this.#elsewhere.clear();
-      }
+      if (this.#sessionId !== undefined) this.#releaseClaims(at);
+      // A call that reaches the closed session would begin a claim no close ends.
+      this.#claimant = undefined;
       const left = this.#leaveReader(at);
       this.#sessionId = undefined;
       this.#forgetSession();

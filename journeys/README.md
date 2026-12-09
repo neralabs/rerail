@@ -115,8 +115,9 @@ than every release, and a prerelease of the release that will first hold what `m
 journey's `FIRST_CORE_<FEATURE>` gate names. It packs `main` at that version as a release is packed (`package.yml`),
 and runs both tiers on the build (`journeys.yml` with `build`, which gives each job `--build`). That run records no
 pass, so no promotion counts it. One issue tracks a failure for as long as it lasts
-(`scripts/release/candidates/nightly-issue.mjs`): the first night that fails opens it, each later one comments on it,
-and the first night that passes closes it. A re-run of an older night, once a newer one has reported, leaves the issue
+(`scripts/release/candidates/nightly-issue.mjs`): the first night that fails opens it, each later one comments on it
+and brings its description up to that night's failures and journey review, and the first night that passes closes it;
+the next failure opens a new one. A re-run of an older night, once a newer one has reported, leaves the issue
 as it is. To test `main` again once a fix is merged:
 
 ```bash
@@ -126,8 +127,17 @@ gh workflow run journeys-nightly.yml --ref main
 `npm run test:journeys:unit` runs the unit tests in this folder, such as `inventories.test.ts`; CI's lint job runs them
 on every pull request.
 
+## Journey review
+
+Every journey a person walks as a flow (16 of them, listed in `review/steps.ts`) records each step a person or coding
+agent takes, with its response time and interactions, against a performance budget in `review/steps/`. The `summary`
+job builds a page per journey from them, and an index that names the release candidate, uploaded as the artifact
+`journeys-review`, and lists each step that needs attention. It is informational only. See
+[review/README.md](review/README.md).
+
 ## Layout
 
 - `support/`: the inventories, and the helpers the journeys share.
 - `manifest.ts`, `exemptions.ts`: what each journey covers, and what is exempt.
 - `run.ts`: `npm run journeys`, which reads `--core`, `--build` and `--agent` and hands the rest to vitest.
+- `review/`: the journey review's budgets, recorder and page builder.

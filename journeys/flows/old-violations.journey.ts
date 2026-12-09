@@ -23,6 +23,8 @@ import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
+import type { StepContext } from "../review/recorder.js";
+import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type ScriptedSession, type ShellResult, type TurnResult } from "../support/scripted-agent.js";
@@ -57,6 +59,7 @@ describe("old violations in a repository", () => {
   let bystander: ScriptedSession | undefined;
   let main = "";
   let sentinels = 0;
+  let core = "";
   let failed = false;
 
   const installed = (): Sandbox => {
@@ -64,6 +67,7 @@ describe("old violations in a repository", () => {
     return sandbox;
   };
   const api = () => daemonClient(installed());
+  const review = sandboxReview("old-violations", () => installed(), () => core);
   const own = async (sessionId: string): Promise<RecordedFinding[]> =>
     (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { sessionId, ruleId: RULE.id, since: "0", limit: "200" })).violations;
   const ownIn = async (sessionId: string, file: string): Promise<RecordedFinding[]> => (await own(sessionId)).filter((each) => each.path?.endsWith(file) === true);
@@ -100,11 +104,14 @@ describe("old violations in a repository", () => {
   /**
    * Runs `command` as the writer's shell call, then a write of the writer's that breaks the rule. Answers the command's
    * turn and the findings the session recorded from the command to that write, which are the write's alone when the
-   * command's rewrite is no write of the session's.
+   * command's rewrite is no write of the session's. The command is recorded as `step`'s tool call when given: only one
+   * Git command is a step of the review.
    */
-  const rewrite = async (command: string): Promise<{ ran: ShellResult; recorded: Array<string | null>; sentinelFile: RegExp }> => {
+  const rewrite = async (command: string, step?: StepContext): Promise<{ ran: ShellResult; recorded: Array<string | null>; sentinelFile: RegExp }> => {
     const before = new Set((await own(WRITER)).map((each) => each.id));
-    const ran = await session(writer).shell(command);
+    const writing = session(writer);
+    const run = () => writing.shell(command);
+    const ran = await (step === undefined ? run() : step.agentCall(writing, run));
     expect(ran.status, `${command}:\n${ran.stdout}\n${ran.stderr}`).toBe(0);
     await sentinel(session(writer), WRITER);
     const recorded = (await own(WRITER)).filter((each) => !before.has(each.id)).map((each) => each.path);
@@ -117,14 +124,15 @@ describe("old violations in a repository", () => {
     expect(recorded, `findings recorded for the session from ${command} to its next write`).toEqual([expect.stringMatching(sentinelFile)]);
   };
 
-  const expectRewriteSteersNoOne = async (command: string): Promise<void> => {
-    expectSteeredNoOne(command, await rewrite(command));
+  const expectRewriteSteersNoOne = async (command: string, step?: StepContext): Promise<void> => {
+    expectSteeredNoOne(command, await rewrite(command, step));
   };
 
   beforeAll(async () => {
     // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
     failed = true;
     const candidate = await journeyCandidate();
+    core = candidate.core;
     sandbox = await createSandbox({ name: "old-violations" });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
@@ -161,9 +169,10 @@ describe("old violations in a repository", () => {
   }, 120_000);
 
   it("steers neither session when they start in a checkout whose committed files break the rule", async () => {
-    writer = scriptedSession(installed(), "claude-code", WRITER);
+    const writing = scriptedSession(installed(), "claude-code", WRITER);
+    writer = writing;
     bystander = scriptedSession(installed(), "claude-code", BYSTANDER);
-    await writer.start();
+    await review.step("session-start", (step) => step.sessionEvent(writing, () => writing.start()));
     await bystander.start();
     await sentinel(writer, WRITER);
     await sentinel(bystander, BYSTANDER);
@@ -174,7 +183,10 @@ describe("old violations in a repository", () => {
   }, STEP_TIMEOUT_MS);
 
   it("reports only the changed line of a one-line edit by the edit tool", async () => {
-    await expectOnlyChangedLine("src/legacyTool.ts", await session(writer).write("src/legacyTool.ts", edited));
+    await review.step("one-line-edit", async (step) => {
+      const writing = session(writer);
+      await expectOnlyChangedLine("src/legacyTool.ts", await step.agentCall(writing, () => writing.write("src/legacyTool.ts", edited)));
+    });
   }, STEP_TIMEOUT_MS);
 
   it("reports only the changed line of a one-line edit by a shell command (#473)", async () => {
@@ -188,7 +200,7 @@ describe("old violations in a repository", () => {
   it("steers no one when `git checkout` rewrites the file (#411)", async () => {
     // The session commits its edits, as an agent does before it changes branch; a commit rewrites no file.
     await expectRewriteSteersNoOne("git add -A && git commit -q -m edits");
-    await expectRewriteSteersNoOne("git checkout -q other");
+    await review.step("switch-branch", (step) => expectRewriteSteersNoOne("git checkout -q other", step));
   }, STEP_TIMEOUT_MS);
 
   it("steers no one when `git rebase` rewrites the file, and brings back the session's committed edits (#411)", async () => {
