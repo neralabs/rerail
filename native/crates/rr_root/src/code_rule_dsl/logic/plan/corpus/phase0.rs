@@ -439,6 +439,14 @@ pub fn graphs(seeds: &[Seed]) -> std::result::Result<Vec<Arc<Graph>>, Error> {
         if let Some(images) = &images
             && !made.is_empty()
         {
+            let at = crate::code_rule_dsl::logic::rr::image_store_path();
+            let retained = crate::code_rule_dsl::logic::profile::shared::<PhaseZeroRetained>();
+            {
+                let mut held = retained.0.lock().expect("phase 0's retained images");
+                for seed in made.keys() {
+                    held.insert((at.clone(), images.key(seed)));
+                }
+            }
             crate::code_rule_dsl::logic::rr::export_graph_images(&made.iter().map(|(seed, g)| (images.key(seed), images.encode(g))).collect::<Vec<_>>());
             crate::code_rule_dsl::logic::rr::keep_graph_facts(images.store(), made.iter().map(|(seed, g)| (images.store_key(&images.key(seed)), images.facts(g))).collect());
         }
@@ -463,6 +471,14 @@ pub fn graphs(seeds: &[Seed]) -> std::result::Result<Vec<Arc<Graph>>, Error> {
         // the same plans (`the_run_after_a_cold_one_writes_nothing`). Clearing them here as well (f7e047997, from
         // before images kept them) made the run that derived a graph name none and the run that read it name them.
         if let Some(images) = &images {
+            let at = crate::code_rule_dsl::logic::rr::image_store_path();
+            let retained = crate::code_rule_dsl::logic::profile::shared::<PhaseZeroRetained>();
+            {
+                let mut held = retained.0.lock().expect("phase 0's retained images");
+                for seed in made.keys() {
+                    held.insert((at.clone(), images.key(seed)));
+                }
+            }
             crate::code_rule_dsl::logic::rr::export_graph_images(&made.iter().map(|(seed, g)| (images.key(seed), images.encode(g))).collect::<Vec<_>>());
             crate::code_rule_dsl::logic::rr::keep_graph_facts(images.store(), made.iter().map(|(seed, g)| (images.store_key(&images.key(seed)), images.facts(g))).collect());
         }
@@ -1238,7 +1254,7 @@ pub fn derive(seeds: &[Seed]) -> Result<Graph> {
     let lib = dunce::canonicalize(&lib).map_err(|e| PlanError::Plan(format!("{}: {e}", lib.display())))?;
     let bootstrap = lib.join("bootstrap.rerail");
     // The store's module images, found before the run's first wave: its answers to `p0_lower_req` read them there.
-    crate::code_rule_dsl::logic::rr::images_ahead();
+    let _images_ahead = crate::code_rule_dsl::logic::rr::images_ahead();
     // The builtin read: the one rule file the engine knows by itself.
     let (bytes, _) = super::observe(|o| o.read(&bootstrap)).ok_or_else(|| PlanError::Plan(format!("{}: cannot read the file", bootstrap.display())))?;
     let mut text = String::from_utf8(bytes).map_err(|e| PlanError::Plan(format!("{}: {e}", bootstrap.display())))?;

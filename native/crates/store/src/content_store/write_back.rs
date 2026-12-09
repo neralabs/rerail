@@ -986,7 +986,26 @@ impl ContentStore {
                     let _ = connection.pragma_update(None, "wal_autocheckpoint", 0);
                     let _ = connection.pragma_update(None, "cache_size", -WRITER_CACHE_KIB);
                 }
-                while let Ok(Wave { jobs: mut batch, alone, run: of, finished }) = rx.recv() {
+                loop {
+                    let wave = if store.atoms.has_lease() && store.atoms.flush_wanted() {
+                        match rx.recv_timeout(super::atoms::WANT_CHECK) {
+                            Ok(wave) => wave,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                if store.atoms.has_lease() && store.atoms.due_now() && store.atoms.flush_wanted() {
+                                    let _scope = super::hazards::warm_scope();
+                                    let _ = store.flush_atoms();
+                                }
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    } else {
+                        match rx.recv() {
+                            Ok(wave) => wave,
+                            Err(_) => break,
+                        }
+                    };
+                    let Wave { jobs: mut batch, alone, run: of, finished } = wave;
                     let before = thread_cpu();
                     // The run whose writes these are: their named sources are its (`ContentStore::name_sources`).
                     *store.applying.lock() = (of, Some(Arc::clone(&w)));

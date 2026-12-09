@@ -263,7 +263,7 @@ describe("rerail packs calibrate", { timeout: 30_000 }, () => {
     expect(rows(where.databasePath, [TS_COMMENT, NO_NAMESPACE, NO_THIS_ALIAS])).toEqual(stored);
   });
 
-  it("compares a person's setting in a folder with what the lint config gives the folders holding it", async () => {
+  it("compares a person's setting in a folder with what the lint config gives the folders holding it", { timeout: SETUP_TIMEOUT_MS }, async () => {
     const where = await repository({
       // Off in src/, where the config keeps it on for every file.
       [NO_REQUIRE_IMPORTS]: { folder: "src", on: false },

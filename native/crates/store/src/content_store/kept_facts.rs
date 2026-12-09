@@ -345,8 +345,23 @@ fn sweep(dir: &Path, rows: &ChainRows) {
         if named.contains(name.as_str()) || name == STAGING_LOCK || (!quiet && name.starts_with(STAGED_PREFIX)) {
             continue;
         }
-        let _ = std::fs::remove_file(e.path());
+        let path = e.path();
+        clear_readonly(&path);
+        let _ = std::fs::remove_file(path);
     }
+}
+
+fn clear_readonly(path: &Path) {
+    #[cfg(windows)]
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 /// A space directory's lock on its staged files (`KeptStage`): a run holds it shared from staging a file until its
@@ -1362,7 +1377,9 @@ fn remove_replaced(store: &Path, replaced: &[([u8; 32], Vec<String>)]) {
     for (space, names) in replaced {
         let dir = space_dir(store, space);
         for name in names {
-            let _ = std::fs::remove_file(dir.join(name));
+            let path = dir.join(name);
+            clear_readonly(&path);
+            let _ = std::fs::remove_file(path);
         }
     }
 }

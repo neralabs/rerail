@@ -357,7 +357,9 @@ impl Stored {
             }
         }
         w.freeze().map_err(io)?;
-        std::fs::rename(&made, dir.join(&name)).map_err(io)?;
+        let dest = dir.join(&name);
+        clear_readonly(&dest);
+        std::fs::rename(&made, &dest).map_err(io)?;
         sync_dir(&dir, rerail_store_base::content_store::flush_of(connection)).map_err(io)?;
         connection.prepare_cached("DELETE FROM main.atom_blocks")?.execute([])?;
         connection
@@ -405,9 +407,24 @@ fn sweep(dir: &Path, rows: &[Row]) {
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if !rows.iter().any(|r| r.name == name) {
-            let _ = std::fs::remove_file(e.path());
+            let path = e.path();
+            clear_readonly(&path);
+            let _ = std::fs::remove_file(path);
         }
     }
+}
+
+fn clear_readonly(path: &Path) {
+    #[cfg(windows)]
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 /// The directory made private to its user, as the store's other directories are.

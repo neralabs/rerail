@@ -137,7 +137,9 @@ impl SegmentKind<'_> {
     /// Removes the retired segments' files, once the transaction that retired them committed.
     pub fn remove(&self, retired: &[i64]) {
         for &n in retired {
-            let _ = std::fs::remove_file(segment_path(self.dir, n));
+            let path = segment_path(self.dir, n);
+            clear_readonly(&path);
+            let _ = std::fs::remove_file(path);
         }
     }
 
@@ -486,7 +488,9 @@ impl SealedSegments {
     pub fn name(&mut self, dir: &Path, numbers: &[i64]) -> StoreResult<()> {
         self.named = true;
         for (file, seg) in self.files().iter().zip(numbers) {
-            std::fs::rename(file, segment_path(dir, *seg))?;
+            let dest = segment_path(dir, *seg);
+            clear_readonly(&dest);
+            std::fs::rename(file, dest)?;
         }
         Ok(())
     }
@@ -496,10 +500,26 @@ impl Drop for SealedSegments {
     fn drop(&mut self) {
         if !self.named {
             for f in self.files() {
+                clear_readonly(f);
                 let _ = std::fs::remove_file(f);
             }
         }
     }
+}
+
+/// Clears the read-only attribute on a frozen segment file on Windows so overwriting an orphaned segment (left by a
+/// rolled-back batch or crash) or removing a retired segment does not fail with `ERROR_ACCESS_DENIED` (os error 5).
+fn clear_readonly(path: &Path) {
+    #[cfg(windows)]
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 /// `entries` (each an image, its document key and content digest) in new segments of `dir`, written back.

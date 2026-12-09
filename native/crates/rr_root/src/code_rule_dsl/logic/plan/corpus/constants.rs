@@ -600,9 +600,6 @@ fn kept_revision(base: &str, root: &Path, program: &Version) -> Option<(Derived,
         }
         let mut plans = recorded.iter().filter(|(k, _, _)| k == "plan")
             .map(|(_, _, s)| crate::content_store::observe::unhex(s)).collect::<Option<Vector<_>>>()?;
-        if !super::reuse::own_frame_manifests(root, &plans).ok()? {
-            return None;
-        }
         plans.push(owner);
         return Some(((image, reads), plans));
     }

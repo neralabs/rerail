@@ -327,7 +327,8 @@ const DUE_AFTER: Duration = Duration::from_secs(30);
 /// How long a process waits for another's atoms lease before giving up (`StoreError::Busy`).
 const LEASE_WAIT: Duration = Duration::from_secs(60);
 /// How often a holder looks for a process waiting for its lease.
-const WANT_CHECK: Duration = Duration::from_millis(50);
+/// How often a process holding the lease checks whether another process wants it.
+pub const WANT_CHECK: Duration = Duration::from_millis(50);
 
 pub struct State {
     /// The atoms: the store's, mapped, and this process's pending ones (`Interner::base` on).
@@ -1239,6 +1240,12 @@ impl Atoms {
         let mut lease = self.lease.lock();
         self.acquire(&mut lease)?;
         let ids = self.give(values, &hashes, found);
+        // If every string was already stored once `read_end` caught up (no pending atoms created) and no run holds
+        // the lease, give `<db>-atoms.lock` back at once so an idle process never pins the lock with `pending == 0`.
+        if self.runs.load(Ordering::Acquire) == 0 && (self.forked() || self.state.read().atoms.pending().0 == 0) && lease.take().is_some() {
+            self.leased.store(false, Ordering::Release);
+            self.complete.store(false, Ordering::Release);
+        }
         drop(lease);
         Ok(ids)
     }
@@ -1331,6 +1338,11 @@ impl Atoms {
             return Ok(atom);
         }
         Ok(self.intern_all(&[value])?[0])
+    }
+
+    /// Whether this process currently holds `<db>-atoms.lock`.
+    pub fn has_lease(&self) -> bool {
+        self.leased.load(Ordering::Acquire)
     }
 
     /// Releases `<db>-atoms.lock` if this process forked while holding it (decision 0170): a forked process maps its

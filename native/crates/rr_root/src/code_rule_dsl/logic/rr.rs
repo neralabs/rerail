@@ -1160,21 +1160,49 @@ fn made_module(k: crate::content_store::HashKey) -> Option<(lower::Module, Strin
     Some((m, digest))
 }
 
+type ImagesAheadEntry = (
+    std::sync::Arc<crate::content_store::ContentStore>,
+    std::sync::Arc<std::collections::HashMap<crate::content_store::HashKey, crate::content_store::SourcePlace>>,
+);
+
 /// The image store's module images as a run of phase 0 found them before its first wave (`images_ahead`), by the
 /// store's path: each image's alias, with where it lies in its segment and its lease.
 #[derive(Default)]
-struct ImagesAhead(
-    std::sync::Mutex<std::collections::HashMap<Option<PathBuf>, (std::sync::Arc<crate::content_store::ContentStore>, std::sync::Arc<std::collections::HashMap<crate::content_store::HashKey, crate::content_store::SourcePlace>>)>>,
-);
+struct ImagesAhead(std::sync::Mutex<std::collections::HashMap<Option<PathBuf>, ImagesAheadEntry>>);
+
+/// Keeps `images_ahead()`'s entry in [`ImagesAhead`] only for the duration of the `phase0::derive` call so a long-lived
+/// worker process does not pin an open `Arc<ContentStore>` handle to `rerail-images` forever.
+pub struct ImagesAheadGuard {
+    held: std::sync::Arc<ImagesAhead>,
+    path: Option<PathBuf>,
+    prev: Option<ImagesAheadEntry>,
+}
+
+impl Drop for ImagesAheadGuard {
+    fn drop(&mut self) {
+        let mut map = self.held.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match self.prev.take() {
+            Some(prev) => {
+                map.insert(self.path.clone(), prev);
+            }
+            None => {
+                map.remove(&self.path);
+            }
+        }
+    }
+}
 
 /// Before phase 0's first wave (decision 0104: one read before it), the images its store keeps, by alias: its waves'
 /// answers to `p0_lower_req` (`lower_planned_module`) read a module kept there in its segment, with no statement,
 /// rather than lower it again. Without it, a process that had not made a module itself lowered every module of its
 /// plan, though its store (a test's, copied from the template; a project's, from an earlier process) held them all.
-pub fn images_ahead() {
-    let Some(store) = image_store() else { return };
-    let Ok(found) = store.pinned_sources_by_alias(IMAGE_OWNER) else { return };
-    crate::code_rule_dsl::logic::profile::shared::<ImagesAhead>().0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(image_store_path(), (store, std::sync::Arc::new(found)));
+pub fn images_ahead() -> Option<ImagesAheadGuard> {
+    let store = image_store()?;
+    let found = store.pinned_sources_by_alias(IMAGE_OWNER).ok()?;
+    let held = crate::code_rule_dsl::logic::profile::shared::<ImagesAhead>();
+    let path = image_store_path();
+    let prev = held.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.clone(), (store, std::sync::Arc::new(found)));
+    Some(ImagesAheadGuard { held, path, prev })
 }
 
 /// The module of plan key `key`, with its image's digest: made or read in this process, else read from the image

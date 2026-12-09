@@ -54,7 +54,11 @@ const NOT_OUTPUTS: &[&str] = &["RERAIL_TAPE_CACHE", "RERAIL_PROFILE", "RERAIL_W_
     "RERAIL_MEMORY_MAX_MB",
     // The observer's racy window (`content_store::racy_ns`): which answers a run trusts by their stat, never what it
     // outputs.
-    "RERAIL_RACY_MS"];
+    "RERAIL_RACY_MS",
+    // Product, daemon, test-harness, and thread-count settings that never change what a rule run or description
+    // outputs (leaving them in the key broke `warm-pack-descriptions.ts` sharing across per-test homes).
+    "RERAIL_HOME", "RERAIL_CONTENT_STORE_PATH", "RERAIL_TEST_PACKS_WARMED", "RERAIL_PACK_FIXTURES_IN_CONFORMANCE",
+    "RERAIL_THREADS", "RERAIL_AUTOSTART", "RERAIL_DEVICE_SECRET_STORE", "RERAIL_MODIFY_PATH", "RERAIL_TRAY"];
 
 /// Whether a switch only measures a run, never changes what it outputs: left out of the run's key.
 pub fn measures_only(name: &str) -> bool {
