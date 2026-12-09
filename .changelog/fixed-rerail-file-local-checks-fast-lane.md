@@ -1,1 +1,0 @@
-`.rerail` rules whose findings depend only on the edited file are now checked on that file alone, in a few single-thread worker processes of their own. They no longer wait for a whole-checkout first run or behind other worktrees' checks, and a cross-file pack that passes its time or memory budget no longer stops them.

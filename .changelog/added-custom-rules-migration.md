@@ -1,1 +1,0 @@
-Move local custom rules into `.rerail/rules/` with `rerail rules move` (with a one-line notice after `rerail update`) or **Move to repo** in the dashboard. Matching local copies auto-retire once merged, or remove them with `--remove-local` or **Remove local copy**. `/rerail-create` writes new rules to `.rerail/rules/`, and `rerail rules add` now refuses new local rules.
