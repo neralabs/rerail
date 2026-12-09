@@ -154,4 +154,46 @@ describe("a session's .rerail runs of one checkout", () => {
       await runs.close();
     }
   });
+
+  it("warms and measures the file-local lane at open (bounded by 5 s when the local pool has capacity) so the first edit is waited for when quick", async () => {
+    vi.useFakeTimers();
+    const localRule: RerailRuleEntry = {
+      id: "local-ts",
+      fileLocal: true,
+      documents: [{ path: "/rules/local-ts.rerail", scope: { include: ["**/*.ts"], exclude: [], text: [] }, language: "typescript" }],
+      files: [],
+      config: null,
+      placement: [{ folder: "", mode: "steer" }],
+      provenance: { ruleId: "local-ts", revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: "/rr-checkout-runs", placement: [] },
+    };
+    const crossWarm = vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+    const localWarm = vi.spyOn(RerailLocalChecks.prototype, "warm").mockReturnValue(new Promise<void>(() => undefined));
+    const pool = new RrLocalPool();
+    const hasCapacity = vi.spyOn(pool, "hasCapacity", "get");
+
+    // When the local pool has capacity, open waits up to 5 s for the file-local warm/measurement run.
+    hasCapacity.mockReturnValue(true);
+    const runs = checkoutRuns([localRule], pool);
+    let opened = false;
+    const opening = runs.open().then(() => { opened = true; });
+    try {
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect([localWarm.mock.calls.length, crossWarm.mock.calls.length, opened]).toEqual([1, 1, false]);
+      await vi.advanceTimersByTimeAsync(1);
+      await opening;
+      expect(opened).toBe(true);
+    } finally {
+      await runs.close();
+    }
+
+    // When all local workers are busy, open does not wait for the file-local warm run (decision 0792).
+    hasCapacity.mockReturnValue(false);
+    const second = checkoutRuns([localRule], pool);
+    try {
+      await second.open();
+      expect(localWarm).toHaveBeenCalledTimes(2);
+    } finally {
+      await second.close();
+    }
+  });
 });

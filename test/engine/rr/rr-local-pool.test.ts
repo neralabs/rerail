@@ -109,13 +109,15 @@ describe("RrLocalPool", () => {
     );
     pool.hold();
     try {
-      const p1 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["first.ts"] });
       expect(pool.hasCapacity).toBe(true);
+      const p1 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["first.ts"] });
+      expect(pool.hasCapacity).toBe(false);
       const p2 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["second.ts"] });
       expect(pool.queued).toBe(1);
       expect(pool.hasCapacity).toBe(false);
       firstGate.resolve(OK);
       expect(await Promise.all([p1, p2])).toEqual([OK, OK]);
+      expect(pool.hasCapacity).toBe(true);
       expect(workers).toHaveLength(1);
       expect(workers[0]!.calls.map(c => c.inputFiles)).toEqual([["first.ts"], ["second.ts"]]);
     } finally {

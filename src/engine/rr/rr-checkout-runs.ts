@@ -122,13 +122,18 @@ export class CheckoutRerailRuns {
    */
   async open(): Promise<void> {
     // Read before the first run is asked for, which then takes the turn itself.
-    const startsNow = this.#session.turnFree;
-    const warming = this.#warm();
-    if (warming === undefined || !startsNow) return;
-    const { promise: waited, resolve } = Promise.withResolvers<void>();
+    const crossStartsNow = this.#session.turnFree;
+    const localStartsNow = this.#localPool.hasCapacity;
+    const warmed = this.#warm();
+    if (warmed === undefined) return;
+    const waited: Promise<void>[] = [];
+    if (crossStartsNow && warmed.cross !== undefined) waited.push(warmed.cross);
+    if (localStartsNow && warmed.local !== undefined) waited.push(warmed.local);
+    if (waited.length === 0) return;
+    const { promise: timeout, resolve } = Promise.withResolvers<void>();
     const timer = setTimeout(resolve, OPEN_WAIT_MS);
     timer.unref();
-    await Promise.race([warming, waited]);
+    await Promise.race([Promise.all(waited), timeout]);
     clearTimeout(timer);
   }
 
@@ -194,8 +199,10 @@ export class CheckoutRerailRuns {
   rulesChanged(): void {
     this.#edits.rulesChanged();
     const changed = this.#warmed !== undefined;
-    const warming = this.#warm();
-    if (changed && warming !== undefined) this.#rulesWarming = warming;
+    const warmed = this.#warm();
+    if (!changed || warmed === undefined) return;
+    const runs = [warmed.cross, warmed.local].filter((run): run is Promise<void> => run !== undefined);
+    if (runs.length > 0) this.#rulesWarming = runs.length === 1 ? runs[0] : Promise.all(runs).then(() => undefined);
   }
 
   /**
@@ -217,12 +224,15 @@ export class CheckoutRerailRuns {
    * ended it), or the session's edits are never waited for (it starts no resident session): that run's end; undefined
    * where none started.
    */
-  #warm(): Promise<void> | undefined {
+  #warm(): { cross?: Promise<void>; local?: Promise<void> } | undefined {
     const version = this.#host.catalog.status.version;
     if (this.#host.editCheckWaitMs === undefined) return undefined;
-    if (this.#warmed === version && !this.#session.startsAgain) return undefined;
+    const versionChanged = this.#warmed !== version;
+    if (!versionChanged && !this.#session.startsAgain) return undefined;
     this.#warmed = version;
-    return this.#checks.warm();
+    const cross = this.#checks.warm();
+    const local = versionChanged ? this.#local.warm() : undefined;
+    return local === undefined ? { cross } : { cross, local };
   }
 
   /** The agent's turn ended: a run after edits waiting for quiet starts now. */

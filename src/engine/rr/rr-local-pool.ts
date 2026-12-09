@@ -104,9 +104,16 @@ export class RrLocalPool {
     this.#deadlineMs = deadlineMs;
   }
 
-  /** Whether a check asked now can start without waiting behind queued file-local checks. */
+  /** Whether a check asked now can start immediately on an idle or newly spawned worker without queuing. */
   get hasCapacity(): boolean {
-    return this.#queue.length === 0;
+    if (this.#queue.length > 0) return false;
+    this.#pruneDead();
+    if (this.#workers.some(worker => !worker.busy && worker.live)) return true;
+    try {
+      return this.#workers.length < this.#limit();
+    } catch {
+      return false;
+    }
   }
 
   /** How many file-local checks are currently queued waiting for a worker. */

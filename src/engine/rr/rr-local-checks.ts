@@ -63,6 +63,8 @@ export class RerailLocalChecks {
   readonly #newest = new Map<string, number>();
   /** Checks whose audit was started and not yet recorded as ended. */
   readonly #open = new Set<LocalCheck>();
+  /** In-flight warm/measurement runs started by `warm()`, aborted on re-warm or `close()`. */
+  readonly #warming = new Set<AbortController>();
   /** How long the last completed check's run took; unknown (infinite) before the first, which is never quick. */
   #lastWallMs = Infinity;
   #closed = false;
@@ -114,10 +116,45 @@ export class RerailLocalChecks {
     await this.#settle(check, outcome);
   }
 
+  /**
+   * Primes a local worker with the checkout's active file-local rules (`inputFiles: []`, reading no files) and runs a
+   * second empty-input pass to measure the warm fixed cost per check (`#lastWallMs`), matching decision 0792 for the
+   * cross-file lane so the first edit's `quickWithin` is known once `open()` (or `rulesChanged()`) completes. Resets
+   * `#lastWallMs` first so a newly added slower rule set does not inherit an earlier fast set's timing, and never
+   * overwrites a measurement recorded by a real edit check that completed meanwhile.
+   */
+  async warm(): Promise<void> {
+    if (this.#closed || checkoutRemoved(this.#host.workspaceRoot)) return;
+    for (const previous of [...this.#warming]) previous.abort();
+    this.#lastWallMs = Infinity;
+    const { rules } = unchangedRules(this.#host.rules().filter(isOn));
+    if (rules.length === 0) return;
+    const controller = new AbortController();
+    this.#warming.add(controller);
+    const request = {
+      root: this.#host.workspaceRoot,
+      policies: rrRunPolicies(rules),
+      options: rrRunOptions(rules),
+      inputFiles: [] as readonly string[],
+      signal: controller.signal,
+    };
+    try {
+      const cold = await this.#host.pool.run(request);
+      if (this.#closed || controller.signal.aborted || cold.status !== "completed" || this.#lastWallMs !== Infinity) return;
+      const measured = await this.#host.pool.run(request);
+      if (this.#closed || controller.signal.aborted || measured.status !== "completed" || this.#lastWallMs !== Infinity) return;
+      this.#lastWallMs = measured.wallMs;
+    } finally {
+      this.#warming.delete(controller);
+    }
+  }
+
   /** Ends all open local checks immediately as `interrupted` while the audit store is still open. */
   close(): void {
     this.#closed = true;
     this.#bases.clear();
+    for (const controller of [...this.#warming]) controller.abort();
+    this.#warming.clear();
     for (const check of [...this.#open]) {
       check.controller.abort();
       this.#finish(check, { status: "interrupted" });

@@ -177,4 +177,72 @@ describe("RerailLocalChecks", () => {
     expect(runs).toBe(1);
     expect(results[0]!.violations).toHaveLength(1);
   });
+
+  it("warms and measures the warm fixed cost via empty-input runs so quickWithin is known before the first edit", async () => {
+    const root = tempDir("rr-local-warm-");
+    const ruleDir = tempDir("rr-local-warm-rules-");
+    const tsRule = makeRule(ruleDir, "no-bad-ts", ["**/*.ts"], "typescript");
+    const wallTimes = [250, 42];
+    const ranRequests: RrLocalRequest[] = [];
+    const pool = {
+      run: async (request: RrLocalRequest): Promise<RrLocalOutcome> => {
+        ranRequests.push(request);
+        const wallMs = wallTimes[ranRequests.length - 1] ?? 42;
+        return { status: "completed", files: 0, wallMs, peakRssBytes: 1024, failures: [], findings: [] };
+      },
+    } as unknown as RrLocalPool;
+
+    const checks = new RerailLocalChecks({
+      sessionId: "s1",
+      workspaceRoot: root,
+      rules: () => [tsRule],
+      catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [],
+      pool,
+    });
+
+    expect(checks.quickWithin(1_000)).toBe(false);
+    await checks.warm();
+    // Cold pass primed the worker (250 ms); second pass measured warm fixed cost (42 ms) with inputFiles: [].
+    expect(ranRequests).toHaveLength(2);
+    expect(ranRequests[0]!.inputFiles).toEqual([]);
+    expect(ranRequests[1]!.inputFiles).toEqual([]);
+    expect(checks.quickWithin(1_000)).toBe(true);
+    expect(checks.quickWithin(150)).toBe(false);
+  });
+
+  it("aborts an in-flight warm run cleanly when closed", async () => {
+    const root = tempDir("rr-local-warm-close-");
+    const ruleDir = tempDir("rr-local-warm-close-rules-");
+    const tsRule = makeRule(ruleDir, "no-bad-ts", ["**/*.ts"], "typescript");
+    let aborted = false;
+    const pool = {
+      run: (request: RrLocalRequest): Promise<RrLocalOutcome> =>
+        new Promise(resolve => {
+          request.signal?.addEventListener("abort", () => {
+            aborted = true;
+            resolve({ status: "left" });
+          }, { once: true });
+        }),
+    } as unknown as RrLocalPool;
+
+    const checks = new RerailLocalChecks({
+      sessionId: "s1",
+      workspaceRoot: root,
+      rules: () => [tsRule],
+      catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [],
+      pool,
+    });
+
+    const warming = checks.warm();
+    checks.close();
+    await warming;
+    expect(aborted).toBe(true);
+    expect(checks.quickWithin(1_000)).toBe(false);
+  });
 });
