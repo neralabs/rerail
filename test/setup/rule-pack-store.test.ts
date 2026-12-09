@@ -435,7 +435,24 @@ describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
 
     const result = await addPackSpecs([folder], linkingPackStore(home, {}));
     const problem = "problem" in result ? result.problem : "";
-    expect(problem).toContain(`${reason}. Nothing was changed.`);
+    expect(problem.replace(/\s+/gu, " ")).toContain(`${reason}. Nothing was changed.`);
+    expect(installedPackVersion(name, home)).toBeNull();
+  });
+
+  it("names an invalid pack manifest relative to the pack", async () => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    writeFileSync(join(folder, "pack.json"), JSON.stringify({
+      format: "rerail.rule-pack/v1", id: "bad id", name: "Demo", category: "repository",
+      covers: "Python pass statements.", reason: "Added by hand.",
+      match: { any: [{ files: ["**/*.py"], label: "Python files" }] }, rules: [],
+    }));
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    const problem = "problem" in result ? result.problem : "";
+    expect(problem).toMatch(/(?:^|\s)pack\.json\b/u);
+    expect(problem).toContain("must be lowercase letters, digits and dashes");
     expect(installedPackVersion(name, home)).toBeNull();
   });
 

@@ -453,14 +453,16 @@ function duplicateIdOf(issue: z.core.$ZodIssue | undefined): string | undefined 
   return typeof id === "string" ? id : undefined;
 }
 
-function packSchemaRefusal(prefix: string, issue: z.core.$ZodIssue | undefined): PackSchemaError {
-  const where = `${prefix} ${issue?.path.join(".") ?? ""}`;
-  const reason = `${where} ${issue?.message ?? "is invalid"}`.replace(/\s+/gu, " ");
+function packSchemaRefusal(prefix: string, issue: z.core.$ZodIssue | undefined, installPrefix = prefix): PackSchemaError {
+  const field = issue?.path.join(".") ?? "";
+  const reasonAt = (where: string): string => `${where} ${field} ${issue?.message ?? "is invalid"}`.replace(/\s+/gu, " ");
+  const reason = reasonAt(prefix);
   const id = duplicateIdOf(issue);
   if (id !== undefined) {
-    return new PackSchemaError(reason, `${where.replace(/\s+/gu, " ")} ${duplicateClauseIdMessage(JSON.stringify(id))}`);
+    const where = `${installPrefix} ${field}`.replace(/\s+/gu, " ");
+    return new PackSchemaError(reason, `${where} ${duplicateClauseIdMessage(JSON.stringify(id))}`);
   }
-  return new PackSchemaError(reason);
+  return new PackSchemaError(reason, reasonAt(installPrefix));
 }
 
 /**
@@ -638,7 +640,7 @@ export function readRulePack(directory: string, describe: RerailDescriber = desc
   if (!existsSync(path)) throw new Error(`${directory} has no pack.json`);
   const packJson = readJsonDocument(path);
   const parsed = rulePackFileSchema.safeParse(packJson);
-  if (!parsed.success) throw packSchemaRefusal(`${path}:`, parsed.error.issues[0]);
+  if (!parsed.success) throw packSchemaRefusal(`${path}:`, parsed.error.issues[0], "pack.json:");
   const file = parsed.data;
   const packageJson = readPackageJson(directory, file.id);
   const match = checkedMatch(file.id, file.match);
