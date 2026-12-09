@@ -13,6 +13,7 @@
  * and the status line written before v8 keep working: `#rules` is Overview, `#activity` History, `#rule-packs` the
  * catalog and `#rule-packs?review=1` the review.
  */
+import { shownLanguage } from "./models/languages.js";
 
 /**
  * @typedef {"overview" | "pack" | "language" | "created" | "search" | "packs" | "review" | "create" | "history" | "sessions" | "settings" | "merge"} ViewName
@@ -59,7 +60,8 @@ const own = (table, key) => (typeof key === "string" && Object.hasOwn(table, key
 const ID_ROUTES = [
   ["rule/", rule => (rule === "" ? { view: null } : { view: null, rule })],
   ["pack/", pack => (pack === "" ? { view: "overview" } : { view: "pack", pack })],
-  ["language/", language => (language === "" ? { view: "overview" } : { view: "language", language })],
+  // A language shown with another has no page of its own: a typed or shared `#language/typescript` opens JavaScript and TypeScript's.
+  ["language/", language => (language === "" ? { view: "overview" } : { view: "language", language: shownLanguage(language) })],
 ];
 
 /** What each view reads from its query, merged over `{ view }`; a view missing here reads nothing. */

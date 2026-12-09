@@ -74,7 +74,8 @@ function renderNotice(root) {
         h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "create" }, icon("plus"), "Create a rule"))]
       : searching ? [h("h3", null, `No rules in ${repo} yet.`), h("p", null, "Search rules finds a rule in the custom rules or in any rule pack added here."),
         h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "packs" }, icon("plus"), "Add rule packs"))]
-      : language !== null ? [h("h3", null, `No ${languageName(language) ?? language} rules in ${repo} yet.`),
+      : language !== null && languageName(language) === undefined ? [h("h3", null, "No language by that name."), h("p", null, h("span.mono", null, language))]
+      : language !== null ? [h("h3", null, `No ${languageName(language)} rules in ${repo} yet.`),
         h("p", null, "A language’s page lists every rule that runs on its code, from any rule pack added here."),
         h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "packs" }, icon("plus"), "Add rule packs"))]
       : pack === undefined ? [h("h3", null, "No rule pack by that name."), h("p", null, h("span.mono", null, ui.pack))]

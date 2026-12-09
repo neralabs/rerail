@@ -26,6 +26,8 @@ const NAMES = new Map(LANGUAGES.filter(language => !SHOWN_WITH.has(language.id))
 
 /** A language's name as the dashboard says it; undefined for an id that is no language here, or that is shown with another. */
 export const languageName = id => NAMES.get(id);
+/** The language whose page lists `id`'s rules: its own, or the one it is shown with (TypeScript's is JavaScript's). An id that is no language stays as it is. */
+export const shownLanguage = id => shownAs(id);
 /** The ids of the languages shown, in the registry's order. */
 export const languageIds = () => [...NAMES.keys()];
 

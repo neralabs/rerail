@@ -338,6 +338,7 @@ declare module "*/ui/models/languages.js" {
   /** A language's name as the dashboard says it; undefined for an id that is no language here. */
   export function languageName(id: string): string | undefined;
   export function languageIds(): string[];
+  export function shownLanguage(id: string): string;
   /** The languages a rule runs on, from the files its scope takes, else the grammar its document names. */
   export function languagesFor(rule: { scope?: { include?: readonly string[] }; language?: string }): string[];
   /** Packs under their language, in the catalog's order; null when there is one group only. */

@@ -34,6 +34,9 @@ describe("a hash", () => {
     ["#merge?conflict=", { view: "merge" }],
     ["#pack/typescript", { view: "pack", pack: "typescript" }],
     ["#language/python", { view: "language", language: "python" }],
+    // TypeScript is shown with JavaScript: its link opens their one page.
+    ["#language/typescript", { view: "language", language: "javascript" }],
+    ["#language/nonsense", { view: "language", language: "nonsense" }],
     ["#language/", { view: "overview" }],
     ["#somewhere-else", { view: "overview" }],
   ])("%s names its view", (hash, route) => {
