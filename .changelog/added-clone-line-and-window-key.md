@@ -1,0 +1,1 @@
+The `.rerail` rule engine adds the native `clone_line` relation (normalized, non-blank, non-comment lines with rolling hashes) and the `@window_key`, `@hash64`, and `@hash64_pair` functions for keying duplicate-code windows and hashes. Line- and AST-based duplicate-block rules are added as documentation spikes, not shipped in a rule pack.
