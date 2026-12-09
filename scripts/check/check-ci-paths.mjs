@@ -70,7 +70,7 @@ export function e2eInstalledPackReads(root) {
  */
 export const GROUPS = {
   conformance: {
-    jobs: ["conformance", "conformance-report"],
+    jobs: ["conformance", "tools", "conformance-report"],
     // cli.ts scores and judges; shards.ts forks worker.ts.
     entries: ["conformance/languages/cli.ts", "conformance/languages/worker.ts"],
     // The packs and their locks (the test data and samples they name), the lists `--base` compares, the engine.

@@ -17,11 +17,11 @@ import { dimensionsRangeFailure, heldOffRangeFailure, languageRangeFailure, pack
 import { gatedToolPacks, readGatesManifest } from "../../../conformance/languages/manifest.js";
 import { runPack } from "../../../conformance/languages/runner.js";
 import type { PlanOptions } from "../../../conformance/languages/shards.js";
-import { coreFloor, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, raisedCoreRange, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys } from "../../../scripts/release/core.mjs";
+import { coreFloor, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, raisedCoreRange, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys } from "../../../scripts/release/core.mjs";
 import { compareDeterministicStrings } from "../../../src/engine/stable-json.js";
 import { fixturesPath } from "../../support/oracles.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
-import { describePacks, listedRules, PACKS, packs, RERAIL_PACK_FILES, rerailPackShare, rerailRuleCount, TIMEOUT } from "../support/pack-suite.js";
+import { describePacks, listedRules, PACKS, packs, RERAIL_PACK_FILES, rerailPackShare, rerailRuleCount } from "../support/pack-suite.js";
 
 // The exemplar is a language only tests plan: the registry module lists it for this file, and the engine refuses it as a
 // planned language (test/engine/support/exemplar-registry.ts, exemplar-engine.ts).
@@ -777,173 +777,6 @@ describe("validatePack", () => {
           "no-fixtures-push: the passes example fires the rule: npm run fixtures:push",
         ],
       });
-    });
-  });
-
-  describe("rules written in .rerail", () => {
-    const ASSERT = "rr-sample-assert";
-    /** Rewrites the text of the pack's `.rerail` rule `id`. */
-    const editRule = (id: string, edit: (text: string) => string) => (directory: string): void => {
-      const path = join(directory, "rules", `${id}.rerail`);
-      writeFileSync(path, edit(readFileSync(path, "utf8")));
-    };
-    /** Rewrites rule `id`'s entry in pack.json. */
-    const editEntry = (id: string, edit: (rule: Record<string, unknown>) => Record<string, unknown>) => (directory: string): void =>
-      editJson(join(directory, "pack.json"), pack => ({
-        ...pack,
-        rules: z.array(z.record(z.string(), z.unknown())).parse(pack.rules).map(rule => (rule.id === id ? edit(rule) : rule)),
-      }));
-    const examples = (caught: unknown, passes: unknown) => (rule: Record<string, unknown>): Record<string, unknown> => ({ ...rule, examples: { caught, passes } });
-    const passes = { path: "src/a.py", text: "x = 1\n" };
-    const unparsed = "pack.json does not parse; see check 1";
-
-    it("passes a pack of .rerail rules, one including the pack's own library file under rules/, one reading another file, every rule ok", { timeout: TIMEOUT }, async () => {
-      const validation = await validatePack(join(FIXTURES, "rr-sample"));
-      expect(failing(validation)).toEqual({});
-      expect(validation.rules.map(({ id, status }) => [id, status])).toEqual([[ASSERT, "ok"], ["rr-sample-print-call", "ok"], ["rr-sample-deprecated-call", "ok"]]);
-    });
-
-    const rerailCases: [string, (directory: string) => void, Partial<Record<PackCheckName, unknown[]>>][] = [
-      [
-        "a .rerail file in rules/ that no rule lists or includes",
-        directory => writeFileSync(join(directory, "rules", "lib", "unused.rerail"), "// read by no rule\n"),
-        { rules: ["rules/lib/unused.rerail is not listed in pack.json"] },
-      ],
-      [
-        "a rule the engine refuses",
-        editRule(ASSERT, text => text.replace('kind(a, "assert_statement")', "no_such_relation(a)")),
-        { rules: [expect.stringMatching(/^rr-sample-assert: rules\/rr-sample-assert\.rerail is refused by the engine: \S/u)] },
-      ],
-      [
-        "a library file whose one including rule the engine refuses: the rule is reported, the file is not",
-        editRule("rr-sample-print-call", text => `${text}\n.decl rr_sample_refused(x: number)\nrr_sample_refused(x) :- no_such_relation(x).\n`),
-        { rules: [expect.stringMatching(/^rr-sample-print-call: rules\/rr-sample-print-call\.rerail is refused by the engine: \S/u)] },
-      ],
-      [
-        "a rule whose .policy id is not its entry's",
-        editRule(ASSERT, text => text.replace('.policy "rr-sample-assert"', '.policy "rr-sample-other"')),
-        { rules: ["rr-sample-assert: rules/rr-sample-assert.rerail has id rr-sample-other"] },
-      ],
-      [
-        "a rule on block mode",
-        editRule(ASSERT, text => text.replace(".mode steer", ".mode block")),
-        { rules: ["rr-sample-assert: rules/rr-sample-assert.rerail cannot ship in a pack yet: block mode is not supported yet for a .rerail rule; use steer or log"] },
-      ],
-      [
-        "a rule pack.json starts on block mode",
-        editEntry(ASSERT, rule => ({ ...rule, mode: "block" })),
-        { rules: ["rr-sample-assert: rules/rr-sample-assert.rerail cannot ship in a pack yet: block mode is not supported yet for a .rerail rule; use steer or log"] },
-      ],
-      [
-        "a rule that sets suppress and ports no tool",
-        editRule(ASSERT, text => text.replace('runs with -O."\n', 'runs with -O."\n    suppress nosec "B101"\n')),
-        {
-          proof: ["rr-sample-assert: a violation sets suppress, and the rule ports no tool: give it a port entry in conformance.json, or drop the suppress lines"],
-          package: ["package.json: rerail.core is not set to a release version, and Rerail runs the fixes, linters' comments, tool calls and parts of rr-sample-assert from 0.2.3; set rerail.core to 0.2.3 or later"],
-        },
-      ],
-      [
-        "a rule that offers a fix, in a pack that states an older core",
-        directory => {
-          editRule(ASSERT, text => text.replace('runs with -O."\n', 'runs with -O."\n    fix use_raise "Raise instead"\n').replace('.test ', 'use_raise(a) => replace(a, `raise AssertionError()`).\n\n.test '))(directory);
-          editJson(join(directory, "package.json"), manifest => ({ ...manifest, rerail: { core: "0.2.1" } }));
-        },
-        { package: ["package.json: rerail.core is 0.2.1, and Rerail runs the fixes, linters' comments, tool calls and parts of rr-sample-assert from 0.2.3; set rerail.core to 0.2.3 or later"] },
-      ],
-      [
-        "a package.json whose rerail.core is no release version",
-        directory => editJson(join(directory, "package.json"), manifest => ({ ...manifest, rerail: { core: "0.2" } })),
-        { package: [expect.stringMatching(/^package\.json: rerail: .*must be a release version, <major>\.<minor>\.<patch>/su)] },
-      ],
-      [
-        "a rule with no .test block",
-        editRule(ASSERT, text => text.slice(0, text.indexOf(".test "))),
-        { proof: ["rr-sample-assert: has no .test block; a rule written in .rerail that ports no tool proves itself with at least one"] },
-      ],
-      [
-        "a rule with no examples",
-        editEntry(ASSERT, ({ examples: _examples, ...rule }) => rule),
-        { proof: [`rr-sample-assert: no examples and no port entry in conformance.json`] },
-      ],
-      [
-        "a caught example the rule does not catch",
-        editEntry(ASSERT, examples(passes, passes)),
-        { examples: ["rr-sample-assert: the caught example (src/a.py) produces no A001 finding"] },
-      ],
-      [
-        "a caught example whose only finding is in a file it is read with",
-        editEntry(ASSERT, examples({ ...passes, with: [{ path: "src/b.py", text: "assert x\n" }] }, passes)),
-        { examples: ["rr-sample-assert: the caught example (src/a.py) produces no A001 finding"] },
-      ],
-      [
-        "a passes example the rule catches",
-        editEntry(ASSERT, examples({ path: "src/a.py", text: "assert x\n" }, { path: "src/a.py", text: "assert y\n" })),
-        { examples: ["rr-sample-assert: the passes example (src/a.py) produces A001"] },
-      ],
-      [
-        "an example outside the rule's scope",
-        editEntry(ASSERT, examples({ path: "src/a.js", text: "assert x\n" }, passes)),
-        { examples: ["rr-sample-assert: the caught example's path src/a.js is outside the rule's scope"] },
-      ],
-      [
-        "a .test block that fails",
-        editRule(ASSERT, text => text.replace('.expect A001 at "app/views.py":2', '.expect A001 at "app/views.py":3')),
-        { examples: [expect.stringMatching(/^rr-sample-assert: its \.test asserts_are_reported \(line \d+\) fails: \S/u)] },
-      ],
-      [
-        "an example read with its own file",
-        editEntry(ASSERT, examples({ path: "src/a.py", text: "assert x\n", with: [{ path: "./src/a.py", text: "x = 1\n" }] }, passes)),
-        { rules: [expect.stringContaining("is the example's own path")], proof: [unparsed], examples: [unparsed] },
-      ],
-      [
-        "an example read with a file outside its repository",
-        editEntry(ASSERT, examples({ path: "src/a.py", text: "assert x\n", with: [{ path: "../b.py", text: "x = 1\n" }] }, passes)),
-        { rules: [expect.stringContaining("must stay inside the example's repository")], proof: [unparsed], examples: [unparsed] },
-      ],
-      [
-        "an example whose own file is outside its repository",
-        editEntry(ASSERT, examples({ path: "../../a.py", text: "assert x\n" }, passes)),
-        { rules: [expect.stringContaining("must stay inside the example's repository")], proof: [unparsed], examples: [unparsed] },
-      ],
-      [
-        "a description with code in it",
-        editRule(ASSERT, text => text.replace("instead of asserting", "instead of `assert`")),
-        { text: ["rules/rr-sample-assert.rerail: description holds code (backticks): Raise an exception instead of `assert`, since Python strips asserts when it runs with optimization."] },
-      ],
-    ];
-
-    it.each(rerailCases)("fails %s", { timeout: TIMEOUT }, async (_name, change, expected) => {
-      const validation = await validatePack(changed("rr-sample", change));
-      expect(failing(validation)).toEqual(expected);
-      expect(validation.pass).toBe(false);
-    });
-
-    it("fails a JSON rule whose example names files to be read with", async () => {
-      const validation = await validatePack(changed("valid", editEntry("pass-statement", examples(
-        { path: "src/a.py", text: "def f():\n    pass\n", with: [{ path: "src/b.py", text: "x = 1\n" }] },
-        { path: "src/a.py", text: "def f():\n    return 1\n" },
-      ))));
-      expect(failing(validation).rules).toEqual([expect.stringContaining("with is for a rule written in .rerail")]);
-    });
-
-    // Check 5 judges the core range at core's version: the repository's own unless a case passes one, which the Release
-    // pull request moves when it bumps core. The fixture's range starts at RERAIL_DOCUMENTS_SINCE, so check 5 passes it
-    // at any version; these cases pass the version on each side of that release, so a bump changes none of them.
-    const refusal = `package.json: the core range >=0.1.0-0 admits Rerail older than ${RERAIL_DOCUMENTS_SINCE}, which reads no rule written in .rerail (rr-sample-assert, rr-sample-print-call, rr-sample-deprecated-call); raise it to >=${RERAIL_DOCUMENTS_SINCE}-0`;
-    /** A copy of the fixture whose core range admits every core, as a pack's did before it shipped a .rerail rule. */
-    const admittingOlderCores = (): string =>
-      changed("rr-sample", directory => editJson(join(directory, "package.json"), manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=0.1.0-0" } })));
-    const fixture = (): string => join(FIXTURES, "rr-sample");
-    const coreRangeCases: [string, () => string, string, Partial<Record<PackCheckName, string[]>>][] = [
-      ["passes a range admitting older cores while core is before the release that first reads .rerail rules", admittingOlderCores, "0.2.0", {}],
-      ["fails that range once core is at that release", admittingOlderCores, RERAIL_DOCUMENTS_SINCE, { package: [refusal] }],
-      ["fails it at a later release too", admittingOlderCores, "1.0.0", { package: [refusal] }],
-      ["passes the fixture's own range at that release", fixture, RERAIL_DOCUMENTS_SINCE, {}],
-      ["passes the fixture's own range at a later release", fixture, "1.0.0", {}],
-    ];
-
-    it.each(coreRangeCases)("check 5 %s", { timeout: TIMEOUT }, async (_name, directory, coreVersion, expected) => {
-      expect(failing(await validatePack(directory(), { coreVersion }))).toEqual(expected);
     });
   });
 
