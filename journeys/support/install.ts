@@ -100,18 +100,39 @@ export interface SetupScreens {
 }
 
 /**
+ * What set-up has done so far, filled in as it goes, so a caller that times it (the journey review) still knows how far
+ * it got when it throws.
+ */
+export interface SetupProgress {
+  /** How long the first run took, npx's download and install included, until set-up's first screen. */
+  firstRunElapsedMs?: number;
+  firstRunStderr?: TimedLine[];
+  /** Each question's screen, by the question's id. */
+  questions: Record<string, string>;
+  /** Each question answered, in order, and how long the answer took to bring the next screen. */
+  answers: Array<{ question: string; elapsedMs: number }>;
+  /** The question being answered, until its answer has brought the next screen. */
+  answering?: string;
+}
+
+/**
  * Answers set-up's steps from `run`, its first, as a person accepting the defaults, with the installed launcher run in
  * `cwd`, and answers what the steps showed. Each step's JSON is kept under `<root>/artifacts`, named from `label`.
  */
-async function answerSetup(sandbox: Sandbox, first: WatchedRun, label: string, cwd: string): Promise<SetupScreens> {
-  const questions: Record<string, string> = {};
+async function answerSetup(sandbox: Sandbox, first: WatchedRun, label: string, cwd: string, progress: SetupProgress = { questions: {}, answers: [] }): Promise<SetupScreens> {
+  const { questions } = progress;
   let run: ProgramResult = first;
   for (let index = 1; ; index++) {
     const step = readStep(sandbox.root, `${label}-${index}`, run);
     if (step.step === "done") return { questions, summary: step.screen, firstRunStderr: first.stderrLines, firstRunEndedAt: first.endedAt };
     if (index === MOST_SETUP_STEPS) throw new Error(`set-up did not finish in ${MOST_SETUP_STEPS} steps; the last was ${step.step}`);
     if (step.question !== null) questions[step.question.id] = step.screen;
-    run = await sandbox.rerail(answerArgs(step), { env: AUTOSTART_ALLOWED, cwd });
+    const args = answerArgs(step);
+    progress.answering = step.question?.id ?? step.step;
+    const answered = await sandbox.rerail(args, { env: AUTOSTART_ALLOWED, cwd });
+    progress.answers.push({ question: progress.answering, elapsedMs: answered.elapsedMs });
+    delete progress.answering;
+    run = answered;
   }
 }
 
@@ -119,10 +140,12 @@ async function answerSetup(sandbox: Sandbox, first: WatchedRun, label: string, c
  * Runs `npx @neralabs/rerail@<version> setup --json --port <ports.first> [--agents …]` in the sandbox's repository as a
  * person, answers each question with the installed launcher, as the step's options say, and checks the candidate is
  * what is installed and running ({@link assertCandidateInstalled}). Each step's JSON is kept under `<root>/artifacts`.
- * Answers what set-up showed.
+ * Answers what set-up showed; `progress`, when given, is filled in as set-up goes.
  */
-export async function setUpRerail(sandbox: Sandbox, options: { version: string; agents?: string[] }): Promise<SetupScreens> {
-  const screens = await answerSetup(sandbox, await runNpxSetup(sandbox, options), "setup", sandbox.repo);
+export async function setUpRerail(sandbox: Sandbox, options: { version: string; agents?: string[]; progress?: SetupProgress }): Promise<SetupScreens> {
+  const first = await runNpxSetup(sandbox, options);
+  if (options.progress !== undefined) Object.assign(options.progress, { firstRunElapsedMs: first.elapsedMs, firstRunStderr: first.stderrLines });
+  const screens = await answerSetup(sandbox, first, "setup", sandbox.repo, options.progress);
   await assertCandidateInstalled(sandbox, options.version);
   return screens;
 }

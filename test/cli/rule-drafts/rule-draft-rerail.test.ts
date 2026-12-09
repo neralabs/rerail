@@ -11,14 +11,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runRuleDraftCommand, type RuleDraftReport } from "../../../src/cli/rule-draft.js";
 import {
   CheckoutCatalogs,
+  createdRulesDirectory,
   defaultRerailDatabasePath,
   getLibraryRule,
   listLibraryRules,
   listRepositoryRules,
   loadRuleCatalog,
   openRerailDatabase,
+  readCreatedRerailRule,
   recordCheckout,
   runRerailPolicies,
+  storeLibraryRule,
 } from "../../../src/engine/index.js";
 import { installPackDirectory } from "../../support/installed-packs.js";
 import { fixturesPath } from "../../support/oracles.js";
@@ -112,16 +115,59 @@ function library(): string[] {
   }
 }
 
+/** Seed an existing machine-local `.rerail` rule in `library_rules` so `rules add` can update or attach it. */
+function seedRerailLibraryRule(id: string, source: string, files: Record<string, string> = {}): void {
+  const database = openRerailDatabase(defaultRerailDatabasePath());
+  try {
+    const read = readCreatedRerailRule(createdRulesDirectory(database.$client.name), { id, source, files });
+    if (!read.ok) throw new Error(read.reason);
+    storeLibraryRule(database, loadRuleCatalog(), { kind: "rerail", rule: read.rule });
+  } finally {
+    database.$client.close();
+  }
+}
+
+const LEGACY_MOVE_NOTE = "This rule is still kept on this computer. Run `rerail rules move` in a terminal to move it into .rerail/rules/.";
+
 describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () => {
-  it("stores it as your rule, runs it as it is set at once, shows its file, and stores an edit of it", async () => {
+  it("refuses a brand-new .rerail custom rule and directs the user to .rerail/rules/<slug>.rerail without writing to library_rules", async () => {
+    const home = folder("rerail-rr-new-refusal-");
+    vi.stubEnv("RERAIL_HOME", home);
+    try {
+      const repo = repository({ "app/a.py": "print(1)\n" });
+      const localFile = join(repo, "no-print.rerail");
+      writeFileSync(localFile, printRule("local:no-print"));
+
+      const refused = await run("add", [localFile, "--repo", repo]);
+      expect(refused.exit).toBe(1);
+      expect(refused.stdout).toBe("");
+      expect(refused.stderr).toBe(
+        "● The rule was not added: New custom rules live in .rerail/rules/ inside your repository, not on this computer. Save this rule as .rerail/rules/no-print.rerail instead (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).\n",
+      );
+
+      const plainFile = join(repo, "plain-no-print.rerail");
+      writeFileSync(plainFile, printRule("local-no-print"));
+      const refusedPlain = await run("add", [plainFile, "--repo", repo]);
+      expect(refusedPlain.exit).toBe(1);
+      expect(refusedPlain.stderr).toContain("Save this rule as .rerail/rules/local-no-print.rerail instead");
+
+      expect(library()).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("updates an existing local rule, runs it as it is set at once, shows its file, and stores an edit of it", async () => {
     const repo = repository({ "app/a.py": "print(1)\n" });
     const file = join(repo, "no-print.rerail");
     writeFileSync(file, printRule("local-no-print"));
+    seedRerailLibraryRule("local-no-print", printRule("local-no-print"));
 
     const added = await run("add", [file, "--repo", repo]);
 
     expect(added).toMatchObject({ exit: 0, stderr: "" });
     expect(added.stdout).toContain("● Added local-no-print to ");
+    expect(added.stdout).toContain(`  ${LEGACY_MOVE_NOTE}\n`);
     expect(added.stdout).not.toContain("Log");
     expect(library()).toContain("local-no-print");
     const database = openRerailDatabase(defaultRerailDatabasePath());
@@ -144,7 +190,9 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     expect(shown.stderr).toContain("local-no-print is written in .rerail: save the text above as a file, edit it, and store it with rerail rules add <file>.rerail.");
 
     writeFileSync(file, printRule("local-no-print", { description: "Log, never print." }));
-    expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
+    const edited = await run("add", [file, "--repo", repo]);
+    expect(edited.exit).toBe(0);
+    expect(edited.stdout).toContain(`  ${LEGACY_MOVE_NOTE}\n`);
     expect(library().filter(id => id.startsWith("local-no-print"))).toEqual(["local-no-print"]);
     expect((await run("show", ["local-no-print", "--repo", repo])).stdout).toBe(printRule("local-no-print", { description: "Log, never print." }));
   });
@@ -154,6 +202,7 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     setUpTestRepository(repo);
     const file = join(repo, "no-print.rerail");
     writeFileSync(file, printRule("local-no-print"));
+    seedRerailLibraryRule("local-no-print", printRule("local-no-print"));
     expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
 
     // The daemon, as it starts: a process with no reading of its own, which reads rule files off its thread. Its modules
@@ -176,6 +225,7 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     setUpTestRepository(repo);
     const file = join(repo, "no-print.rerail");
     writeFileSync(file, printRule("local-no-print"));
+    seedRerailLibraryRule("local-no-print", printRule("local-no-print"));
     expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
 
     expect(placedRerailRules(repo)).toEqual([{ id: "local-no-print", placement: [{ folder: "", mode: "steer" }] }]);
@@ -187,17 +237,25 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     ["has no .description", printRule("r", { description: null }), "has no .description, and rules add needs one"],
     ["has a .test block that fails", printRule("r", { expectLine: 2 }), "a .test block of "],
     ["does not read", "garbage here (\n", "line 1:"],
-  ])("refuses a rule that %s, storing nothing", async (_case, text, reason) => {
-    const repo = repository();
-    const file = join(repo, "r.rerail");
-    writeFileSync(file, text);
+  ])("refuses an edit of a local rule that %s, leaving the stored rule unchanged", async (_case, text, reason) => {
+    const home = folder("rerail-rr-invalid-edit-");
+    vi.stubEnv("RERAIL_HOME", home);
+    try {
+      const repo = repository();
+      const initial = printRule("r", { description: "Initial valid description." });
+      seedRerailLibraryRule("r", initial);
+      const file = join(repo, "r.rerail");
+      writeFileSync(file, text);
 
-    const added = await run("add", [file, "--repo", repo]);
+      const added = await run("add", [file, "--repo", repo]);
 
-    expect(added.exit).toBe(1);
-    expect(added.stderr).toContain("● The rule was not added: ");
-    expect(added.stderr).toContain(reason);
-    expect(library()).not.toContain("r");
+      expect(added.exit).toBe(1);
+      expect(added.stderr).toContain("● The rule was not added: ");
+      expect(added.stderr).toContain(reason);
+      expect((await run("show", ["r", "--repo", repo])).stdout).toBe(initial);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("refuses a path that is not there, saying it cannot be read, storing nothing", async () => {
@@ -214,14 +272,15 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
 
   it("runs its tests beside the file, and refuses it, saying why, where its only test reads a fixture file that is not there", async () => {
     const repo = repository();
+    const initial = printRule("local-no-print", { description: "Before missing fixture." });
+    seedRerailLibraryRule("local-no-print", initial);
     const file = join(repo, "r.rerail");
     writeFileSync(file, printRule("local-no-print", { fixture: "cases/a.py" }));
-    const before = library();
 
     const missing = await run("add", [file, "--repo", repo]);
     expect(missing.exit).toBe(1);
     expect(missing.stderr).toContain(`● The rule was not added: none of the .test blocks of ${file} ran, so nothing proves the rule: its .test block (print_is_reported) read fixture files that are not there (cases/a.py). Add a .test whose fixtures are written inline`);
-    expect(library()).toEqual(before);
+    expect((await run("show", ["local-no-print", "--repo", repo])).stdout).toBe(initial);
 
     // Beside it, the fixture is read, and a test that fails refuses the edit.
     mkdirSync(join(repo, "cases"));
@@ -233,6 +292,7 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
 
   it("leaves a fixture file name whose escapes are not JSON's to the engine, never failing on it itself", async () => {
     const repo = repository();
+    seedRerailLibraryRule("local-no-print", printRule("local-no-print"));
     const file = join(repo, "r.rerail");
     writeFileSync(file, printRule("local-no-print", { fixture: "b\\q.py" }));
 
@@ -247,6 +307,7 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     const repo = repository();
     const file = join(repo, "no-print.rerail");
     writeFileSync(file, printRule("local-no-print"));
+    seedRerailLibraryRule("local-no-print", printRule("local-no-print"));
     expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
 
     vi.stubEnv("CLAUDECODE", "1");
@@ -269,6 +330,7 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     const repo = repository();
     const file = join(repo, "no-print.rerail");
     writeFileSync(file, printRule("tested-no-print"));
+    seedRerailLibraryRule("tested-no-print", printRule("tested-no-print"));
     expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
     const createdRules = join(dirname(defaultRerailDatabasePath()), "created-rules");
     const before = readdirSync(createdRules).sort();
@@ -292,12 +354,13 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     skip(!POSIX_MODES, NO_POSIX_MODES);
     const repo = repository();
     const file = join(repo, "no-print.rerail");
-    writeFileSync(file, printRule("home-no-print"));
+    writeFileSync(file, printRule("home-no-print", { description: "Updated." }));
     const home = join(folder("rerail-rr-made-home-"), "home");
     mkdirSync(home);
-    chmodSync(home, 0o755);
     vi.stubEnv("RERAIL_HOME", home);
     try {
+      seedRerailLibraryRule("home-no-print", printRule("home-no-print"));
+      chmodSync(home, 0o755);
       expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
     } finally {
       vi.unstubAllEnvs();
@@ -479,6 +542,7 @@ describe("an edited copy of a pack's .rerail rule", { timeout: CHILD_TIMEOUT }, 
 
     expect(again.exit).toBe(0);
     expect(again.stdout).toContain("● Added rr-sample-print-call-copy to ");
+    expect(again.stdout).not.toContain("rerail rules move");
     expect(library()).toEqual(["rr-sample-print-call-copy"]);
     const copy = await run("show", ["rr-sample-print-call-copy", "--repo", repo]);
     expect(copy.stdout).toContain("Log it, never print.");

@@ -34,6 +34,8 @@ export const data = {
   repository: null,
   /** The scoped checkout as the daemon resolved it (`{checkoutPath, folder, state}`), or `null`. */
   checkout: null,
+  /** Current Git branch of the scoped checkout (e.g. "main" or "detached at abc1234"), when the repo has library rules; `null` otherwise. */
+  checkoutBranch: null,
   /** Every repository Rerail knows (`GET /api/repositories`): the picker and Settings. */
   repositories: [],
   /** id → stored rule, insertion order = catalog order. */

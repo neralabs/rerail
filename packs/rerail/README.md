@@ -373,17 +373,18 @@ Gaps: None known.
 ### `rerail-rule-documents-in-packs`
 
 Flags a rule draft anywhere, and a code or conversation rule document outside a pack's `rules/` or `candidates/` folder.
-It runs on every `*.json`, leaving out `packs/*/rules/`, `packs/*/candidates/**/rules/`, `fixtures/packs/**`, the five
-engine-test input folders under `fixtures/`, `node_modules`, `target`, `*.expected.json` and `native/grammars/**`. Engine
-test inputs belong under `fixtures/`.
+It runs on every `*.json`, leaving out `packs/*/rules/`, `packs/*/candidates/**/rules/`,
+`docs/rule-syntax/packs/*/originals/`, `docs/rule-syntax/packs/*/source/**`, `fixtures/packs/**`, `node_modules`,
+`target`, `*.expected.json` and `native/grammars/**`. Code and conversation rule documents under `fixtures/` pass as
+engine test inputs unless a folder on their path is named `rules`, `candidates`, `probes` or `policies`; rule drafts
+under `fixtures/` are still reported.
 
 History: Built on the first drafts of #176 (`packs/*.draft.json` and its three-way split) and #183 (a rule draft in a host
 fixture); quiet on both fixes and on 15 recent merged PRs.
 
-Gaps: One scope covers all three checks, so a draft inside an exempt fixtures folder is not seen, and a new engine-test
-input folder under `fixtures/` is flagged with a "may stay" message. A draft inside a pack's `rules/` folder is left to
-pack validation. May flag a recorded API response shaped like a rule; the message says it may stay. Moving a
-conversation rule into `candidates/rules/` needs pack validation's conversation-rule support.
+Gaps: A draft inside `fixtures/packs/**` or a pack's `rules/` folder is left to pack validation. May flag a recorded API
+response shaped like a rule; the message says it may stay. Moving a conversation rule into `candidates/rules/` needs
+pack validation's conversation-rule support.
 
 ### `rerail-pack-data-helper-copies`
 

@@ -24,6 +24,10 @@ async function listedRules(sandbox: Sandbox, repositoryKey: string, packId: stri
   return rules.filter((rule) => rule.source.kind === "pack" && rule.source.id === packId).map((rule) => rule.rule.id);
 }
 
+/** Runs a command; a journey review step's `typed` is one, which times it. */
+type CommandRun = <T>(command: () => Promise<T>) => Promise<T>;
+const runAsIs: CommandRun = (command) => command();
+
 /** Waits, as a hook or a test, until pack `packId`'s rules are listed; throws `problem` when they are not in time. */
 async function listed(sandbox: Sandbox, repositoryKey: string, packId: string, problem: string): Promise<void> {
   await vi.waitFor(async () => {
@@ -34,18 +38,21 @@ async function listed(sandbox: Sandbox, repositoryKey: string, packId: string, p
 /**
  * Runs `rerail packs add <args>` (in `cwd`, the repository's root by default) as a person, expects it to succeed, and
  * leaves the pack added to the repository with its rules listed: by `packs add` itself from the first release that adds
- * on add, by the explicit attachment before it. Fails, not skips, when a release that should attach does not.
+ * on add, by the explicit attachment before it. Fails, not skips, when a release that should attach does not. `run`
+ * wraps the command alone (a journey review step times it), not the wait for the rules; answers what the command printed.
  */
-export async function addPack(sandbox: Sandbox, options: { args: string[]; packId: string; repositoryKey: string; cwd?: string }): Promise<void> {
-  const added = await sandbox.rerail(["packs", "add", ...options.args], options.cwd === undefined ? {} : { cwd: options.cwd });
+export async function addPack(sandbox: Sandbox, options: { args: string[]; packId: string; repositoryKey: string; cwd?: string; run?: CommandRun }): Promise<string> {
+  const run = options.run ?? runAsIs;
+  const added = await run(() => sandbox.rerail(["packs", "add", ...options.args], options.cwd === undefined ? {} : { cwd: options.cwd }));
   expect(added.status, `rerail packs add ${options.args.join(" ")}\n${added.stdout}\n${added.stderr}`).toBe(0);
   const seconds = LISTED_WITHIN_MS / 1000;
   if (attachesOnAdd(await candidateCoreVersion(sandbox))) {
     // The daemon picks the change up a moment after the command returns.
     await listed(sandbox, options.repositoryKey, options.packId, `rerail packs add did not add ${options.packId} to the repository, as docs/rule-packs.md says it does: no rule of it in /api/repository/rules after ${seconds} s`);
-    return;
+    return added.stdout;
   }
   // This release's `packs add` only installs the pack. A person adds it in the repository next, as its docs say.
   await daemonClient(sandbox).put("/api/repository/attachments", { repository: options.repositoryKey, checkout: realpathSync(sandbox.repo), add: [{ sourceKind: "pack", sourceId: options.packId }] });
   await listed(sandbox, options.repositoryKey, options.packId, `${options.packId} was attached, but none of its rules is in /api/repository/rules after ${seconds} s`);
+  return added.stdout;
 }

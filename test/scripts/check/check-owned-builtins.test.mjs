@@ -1,7 +1,10 @@
 // scripts/check/check-owned-builtins.mjs: each built-in that one module owns is reached only through that module.
 
+import { existsSync } from "node:fs";
+import { join, posix } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { ownedBuiltinProblems, RULES } from "../../../scripts/check/check-owned-builtins.mjs";
+import { LEFT_OUT, ownedBuiltinProblems, RULES } from "../../../scripts/check/check-owned-builtins.mjs";
 import { printedPlaces, runCheck } from "../support/run-check.mjs";
 
 const rules = (problems) => problems.map(({ path, line, rule }) => `${path}:${line}:${rule}`);
@@ -50,7 +53,9 @@ const FORMS = {
 };
 
 /** A file each named rule covers, the owner aside. */
-const COVERED = { "file-replace": "src/a.ts", "checkout-paths": "src/engine/catalog/a.ts", "no-follow": "src/a.ts" };
+const COVERED = {
+  "file-replace": "src/a.ts", "file-link": "src/a.ts", "file-place": "src/a.ts", "checkout-paths": "src/engine/catalog/a.ts", "no-follow": "src/a.ts",
+};
 
 /** A repository whose src/ loads node:child_process only in its owner, and whose test/ loads it too. */
 const OWNED = {
@@ -59,13 +64,33 @@ const OWNED = {
   "test/a.ts": 'import { spawn } from "node:child_process";\n',
 };
 
+const LINK_MEMBERS = {
+  "fs": [["link"], ["linkSync"]],
+  "node:fs": [["link"], ["linkSync"]],
+  "fs/promises": [["link"]],
+  "node:fs/promises": [["link"]],
+};
+
+function moduleMembers(id) {
+  const row = rule(id);
+  if (id === "file-link") return Object.entries(LINK_MEMBERS);
+  return row.modules.map(module => [id === "file-place" ? "./engine/file-replace.js" : module, row.names]);
+}
+
+function exceptedUse(id, path) {
+  if (id === "file-link") return 'import { linkSync } from "node:fs";\nlinkSync("id.tmp", "id");\n';
+  const from = posix.relative(posix.dirname(path), "src/engine/file-replace.js");
+  const module = from.startsWith("../") ? from : `./${from}`;
+  return `import { renameWithRetrySync } from "${module}";\nrenameWithRetrySync("old", "new");\n`;
+}
+
 describe("check-owned-builtins", () => {
   describe.each(Object.keys(COVERED))("the %s rule", (id) => {
-    it.each(Object.keys(FORMS))("finds its names reached through %s, from every module it names", (form) => {
-      const row = rule(id);
+    const forms = Object.keys(FORMS).filter(form => id !== "file-place" || !["default import", "getBuiltinModule"].includes(form));
+    it.each(forms)("finds its names reached through %s, from every module it names", (form) => {
       const missed = [];
-      for (const module of row.modules) {
-        for (const path of row.names) {
+      for (const [module, names] of moduleMembers(id)) {
+        for (const path of names) {
           const { text, line } = FORMS[form](module, path);
           const found = ownedBuiltinProblems([{ path: COVERED[id], text }]).filter(problem => problem.rule === id).map(problem => problem.line);
           if (found.join() !== String(line)) missed.push(`${module} ${path.join(".")}: lines [${found.join()}], expected ${line}\n${text}`);
@@ -90,6 +115,78 @@ describe("check-owned-builtins", () => {
     ]);
     expect(problems[0].message).toContain(rule("file-replace").owner);
     expect(problems[4].message).toContain(rule("checkout-paths").owner);
+  });
+
+  it("names a module of the repository by its path from the file that loads it, with or without an extension", () => {
+    const problems = ownedBuiltinProblems([
+      { path: "src/a.ts", text: 'import { renameWithRetry } from "./engine/file-replace.js";\n' },
+      { path: "src/engine/storage/b.ts", text: 'import * as files from "../file-replace.js";\nfiles.renameWithRetrySync("a", "b");\n' },
+      { path: "src/engine/c.ts", text: 'const { renameWithRetry: move } = await import("./file-replace");\n' },
+      { path: "src/cli/d.ts", text: 'export { renameWithRetrySync } from "../engine/file-replace.ts";\n' },
+      { path: "src/cli/e.ts", text: 'import { renameWithRetry } from "./file-replace.js";\nimport { replaceFile } from "../engine/file-replace.js";\n' },
+    ]);
+    expect(rules(problems)).toEqual([
+      "src/a.ts:1:file-place", "src/engine/storage/b.ts:2:file-place", "src/engine/c.ts:1:file-place", "src/cli/d.ts:1:file-place",
+    ]);
+    expect(problems[0].message).toContain(rule("file-place").owner);
+  });
+
+  // A check of node:fs alone leaves a way around: a writer that opens its own new file and hands it to renameWithRetry
+  // puts it in place with no sync first, as session records were, and so does one that links its own file in.
+  it("flags a writer that puts its own new file in place, by renameWithRetry or by a link", () => {
+    const writer = [
+      'import { open } from "node:fs/promises";',
+      'import { renameWithRetry } from "../engine/file-replace.js";',
+      "export async function save(path: string, text: string): Promise<void> {",
+      '  const handle = await open(`${path}.tmp`, "wx");',
+      "  await handle.writeFile(text);",
+      "  await handle.close();",
+      "  await renameWithRetry(`${path}.tmp`, path);",
+      "}",
+      "",
+    ].join("\n");
+    const linker = 'import { linkSync, writeFileSync } from "node:fs";\nwriteFileSync("id.tmp", "1\\n", { flag: "wx" });\nlinkSync("id.tmp", "id");\n';
+    const problems = ownedBuiltinProblems([{ path: "src/runtime/save.ts", text: writer }, { path: "src/runtime/id.ts", text: linker }]);
+    expect(rules(problems)).toEqual(["src/runtime/save.ts:2:file-place", "src/runtime/id.ts:1:file-link"]);
+    expect(problems[1].message).toContain(rule("file-link").owner);
+  });
+
+  it.each([
+    'import { replaceLedgerFile } from "../engine/file-replace/async.js";',
+    'import * as files from "../engine/file-replace/async.js";',
+    'const files = await import("../engine/file-replace/async.js");',
+    'const files = require("../engine/file-replace/async.js");',
+    'export * from "../engine/file-replace/async.js";',
+  ])("refuses access to the private writer: %s", text => {
+    const problems = ownedBuiltinProblems([{ path: "src/runtime/a.ts", text }]);
+    expect(rules(problems)).toEqual(["src/runtime/a.ts:1:unsynced-replace"]);
+    expect(problems[0].message).toContain("src/engine/storage/ledger-paths.ts");
+  });
+
+  it("allows the ledger entry in ledger-paths.ts and the synced entry through file-replace.ts", () => {
+    expect(ownedBuiltinProblems([
+      { path: "src/engine/storage/ledger-paths.ts", text: 'import { replaceLedgerFile } from "../file-replace/async.js";' },
+      { path: "src/engine/file-replace.ts", text: 'export { replaceFile } from "./file-replace/async.js";' },
+      { path: "src/runtime/a.ts", text: 'import { replaceFile } from "../engine/file-replace.js";\nawait replaceFile("x", "1", options);' },
+    ])).toEqual([]);
+  });
+
+  it("refuses an asynchronous hard link that bypasses the syncing writer", () => {
+    const text = 'import { link } from "node:fs/promises";\nawait link("id.tmp", "id");';
+    expect(rules(ownedBuiltinProblems([{ path: "src/runtime/id.ts", text }]))).toEqual(["src/runtime/id.ts:1:file-link"]);
+  });
+
+  it("leaves out only the files its table names, each a file in src/ with its reason", () => {
+    const root = fileURLToPath(new URL("../../../", import.meta.url));
+    for (const [id, files] of Object.entries(LEFT_OUT)) {
+      for (const [path, reason] of Object.entries(files)) {
+        expect(existsSync(join(root, path)), path).toBe(true);
+        expect(reason, path).not.toBe("");
+        expect(ownedBuiltinProblems([{ path, text: exceptedUse(id, path) }]), path).toEqual([]);
+      }
+      const neighbour = "src/runtime/remote-outbox.ts";
+      expect(rules(ownedBuiltinProblems([{ path: neighbour, text: exceptedUse(id, neighbour) }]))).toEqual([`${neighbour}:1:${id}`]);
+    }
   });
 
   it("covers every module of the API, where a caller's folder is resolved and looked for in its checkout", () => {
@@ -163,12 +260,13 @@ describe("check-owned-builtins", () => {
   it("allows each owner, type-only imports, other names, names kept to the module, and files a rule does not cover", () => {
     expect(ownedBuiltinProblems([
       { path: rule("child-process").owner, text: 'import { spawn } from "node:child_process";\nspawn("git", []);\n' },
-      { path: rule("file-replace").owner, text: 'import { rename } from "node:fs/promises";\n' },
+      { path: rule("file-replace").owner, text: 'import { rename, link } from "node:fs/promises";\n' },
       { path: rule("checkout-paths").owner, text: 'import { realpathSync } from "node:fs";\n' },
       { path: rule("no-follow").owner, text: 'import { constants } from "node:fs";\nconst noFollow = constants.O_NOFOLLOW ?? 0;\n' },
       { path: "src/a.ts", text: 'import type { ChildProcess } from "node:child_process";\nimport { type Stats } from "node:fs";\n' },
       { path: "src/b.ts", text: 'type Starter = typeof import("node:child_process").spawn;\nexport type { ChildProcess } from "node:child_process";\n' },
-      { path: "src/c.ts", text: 'import { renameWithRetry } from "./engine/file-replace.js";\nawait renameWithRetry("a", "b");\n' },
+      { path: "src/c.ts", text: 'import { linkNewFileSync, replaceFile } from "./engine/file-replace.js";\nawait replaceFile("a", "b", { mode: 0o600 });\n' },
+      { path: "src/engine/storage/hook-records/hook-failures.ts", text: 'import { renameWithRetrySync } from "../../file-replace.js";\nrenameWithRetrySync("a", "b");\n' },
       { path: "src/d.ts", text: 'import * as fs from "node:fs";\nconst map = { rename: () => 1 };\nmap.rename();\nfs.readFileSync("x");\nconst { readFileSync } = fs;\n' },
       { path: "src/e.ts", text: 'import { promises, constants } from "node:fs";\nconst p = promises;\nexport { readFileSync } from "node:fs";\nexport const mode = constants.O_RDONLY;\n' },
       { path: "src/f.ts", text: 'const CODE_MODULES = new Set(["vm", "child_process"]);\n' },

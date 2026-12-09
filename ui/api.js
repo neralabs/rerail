@@ -315,7 +315,9 @@ function writeRefused(method, path, status, text) {
   } catch {}
   if (body?.error === "not-on-disk" && typeof body.message === "string") return Object.assign(new Error(body.message), { name: "NotOnDisk" });
   if (body?.error === "database-busy" && typeof body.message === "string") return Object.assign(new Error(body.message), { name: "DatabaseBusy" });
-  return new Error(`${method} ${path} answered ${status}: ${text.slice(0, 200)}`);
+  const code = typeof body?.error === "string" ? body.error : null;
+  const apiMessage = typeof body?.message === "string" && body.message.trim() !== "" ? body.message : null;
+  return Object.assign(new Error(`${method} ${path} answered ${status}: ${text.slice(0, 200)}`), { status, code, apiMessage });
 }
 
 /**

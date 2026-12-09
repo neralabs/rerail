@@ -98,6 +98,13 @@ export const FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS = "0.2.4";
 export const FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS = "0.2.4";
 
 /**
+ * The first core release that keeps the engine's reading of a rule created by you beside its folder, so its daemon lists
+ * a `.rerail` rule as soon as `rerail rules add` returns (7019dd95ce, decision 0784, first tagged in v0.2.5). From
+ * FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS until it, the rule is listed a second or two late (#1440).
+ */
+export const FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED = "0.2.5";
+
+/**
  * The first core release whose rule sheet on the dashboard sets a rule's mode (its Steer · Log only choice), as
  * set-up's tips say it does; an older one's sheet shows the mode read-only and hands the change to the coding agent
  * (PR #1428, 47e8f97d0e, #731, first tagged in v0.2.4).
@@ -111,3 +118,11 @@ export const FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD = "0.2.4";
  * with none; an older one always ends `Install them with: rerail packs add …`.
  */
 export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";
+
+// TODO(rule-home-migration): set to the first core release that ships `rerail rules move`, the library-rule move/remove-local routes, and `409 new-rules-in-repo` once tagged.
+/**
+ * The first core release with `rerail rules move`, `POST /api/library-rules/{id}/move`,
+ * `POST /api/library-rules/{id}/remove-local`, and `409 new-rules-in-repo` on `PUT /api/library-rules/{id}`; an older
+ * core lacks those routes and answers 404.
+ */
+export const FIRST_CORE_WITH_RULE_MIGRATION = "0.2.5";

@@ -236,6 +236,7 @@ function addFolder(known, entry) {
   known.mixed = known.folderStates.some(state => state.on !== entry.on || state.mode !== entry.mode) || known.mixed;
   known.addedAt = earliest(known.addedAt, entry.addedAt ?? null);
   known.updatedAt = latest(known.updatedAt, entry.updatedAt ?? null);
+  known.hasLocalFallback = known.hasLocalFallback || entry.hasLocalFallback === true;
 }
 
 /** The row of a rule from the first folder `entry` adds it at. */
@@ -262,6 +263,8 @@ function storedRule(entry) {
     updatedAt: entry.updatedAt ?? null,
     // The By Rerail rule an edited copy was made from; null for any other rule (`render/rule-changes.js`).
     copiedFromRuleId: entry.copiedFromRuleId ?? null,
+    // True when a `.rerail/rules/` rule still has a movable local fallback copy in the library.
+    hasLocalFallback: entry.hasLocalFallback === true,
   };
 }
 

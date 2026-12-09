@@ -11,6 +11,7 @@
 //   neralabs/reviewer (the commit in each caller's `uses:`, REVIEWER_CALLERS)
 //     .github/workflows/reviewer.yml       `reviewer_ref`, the commit the called workflow loads Reviewer's code from.
 //     .github/workflows/release-prep.yml   the same, for Reviewer's task workflow.
+//     .github/workflows/reviewer-check.yml the same, for Reviewer's check workflow.
 //     dependabot-pins.yml does not push these: run npm run deps:sync on Dependabot's github-actions pull request.
 //
 // `--check` changes nothing and fails when a pin is out of step; it compares the files only, so it needs no network.
@@ -36,6 +37,7 @@ export const DIFFERENTIAL_TEST = "test/engine/code-rule/code-rule-dsl-upstream-d
 export const REVIEWER_CALLERS = [
   { file: ".github/workflows/reviewer.yml", called: "review.yml", versioned: true },
   { file: ".github/workflows/release-prep.yml", called: "task.yml", versioned: true },
+  { file: ".github/workflows/reviewer-check.yml", called: "check.yml", versioned: true },
 ];
 /** The directories whose workflows and composite actions must pin every `uses:` to a commit. */
 export const ACTION_DIRECTORIES = [".github/workflows", ".github/actions"];

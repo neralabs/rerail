@@ -57,7 +57,7 @@ export function languagesFor(rule) {
 
 /* The language each of Rerail's packs is filed under on Add rule packs; a pack for several sits under its first. */
 const PACK_LANGUAGE = {
-  python: "python", "python-practice": "python", "python-security": "python", django: "python", drf: "python", fastapi: "python", pydantic: "python",
+  python: "python", django: "python", fastapi: "python", pydantic: "python",
   sqlalchemy: "python", alembic: "python", celery: "python", pytest: "python",
   javascript: "javascript", typescript: "javascript", react: "javascript", next: "javascript", node: "javascript", "tanstack-query": "javascript", prisma: "javascript",
   vue: "vue", php: "php", blade: "php", rust: "rust", sql: "sql", "postgres-migrations": "sql",

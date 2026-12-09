@@ -457,12 +457,12 @@ describe("the menu", () => {
   });
 
   it("lists five of a language's packs, the ones with the most violations logged first, then a line to the rest; the pack shown is always listed", () => {
-    for (const [id, name] of [["celery", "Celery"], ["drf", "DRF"], ["fastapi", "FastAPI"], ["pydantic", "Pydantic"], ["pytest", "Pytest"]] as Array<[string, string]>) addPack(id, name, 3);
+    for (const [id, name] of [["alembic", "Alembic"], ["celery", "Celery"], ["fastapi", "FastAPI"], ["pydantic", "Pydantic"], ["pytest", "Pytest"]] as Array<[string, string]>) addPack(id, name, 3);
     data.activity = { "pytest:rule-01": { distinctViolations: 9 } };
-    expect(first().map(i => i.label)).toEqual(["Python", "Pytest", "Celery", "DRF", "FastAPI", "Pydantic", "2 more packs"]);
+    expect(first().map(i => i.label)).toEqual(["Python", "Pytest", "Alembic", "Celery", "FastAPI", "Pydantic", "2 more packs"]);
     expect(first().at(-1)).toMatchObject({ hash: "language/python", sub: true, more: true, n: null });
     open("pack", "django");
-    expect(first().map(i => i.label)).toEqual(["Python", "Pytest", "Celery", "DRF", "FastAPI", "Pydantic", "Django", "1 more pack"]);
+    expect(first().map(i => i.label)).toEqual(["Python", "Pytest", "Alembic", "Celery", "FastAPI", "Pydantic", "Django", "1 more pack"]);
   });
 
   it("lists the packs under a label per kind when no pack brings a language in", () => {

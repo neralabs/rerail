@@ -40,8 +40,8 @@ import {
 } from "../../src/runtime/index.js";
 import { MOCK_CONVERSATION_RULES, MOCK_CODE_RULES } from "../../src/cli/index.js";
 import {
-  type AdapterEvent, leaveUntaken, openRerailDatabase, recordHookFailure, RepositoryWorktreeWalks, setRuleSetting, SqliteAuditStore,
-  SqliteAuditControlStore, UNTAKEN_EVENTS_DIR, untakenFolderId, type UntakenPass,
+  type AdapterEvent, leaveUntaken, loadRuleCatalog, openRerailDatabase, recordHookFailure, RepositoryWorktreeWalks, setRuleSetting, SqliteAuditStore,
+  SqliteAuditControlStore, UNTAKEN_EVENTS_DIR, untakenFolderId, upsertLibraryRule, type UntakenPass,
 } from "../../src/engine/index.js";
 import { type ClaudeStatusFiles, keepClaudeStatusFiles, presentedSessionNoteRules, steerDashboard } from "../../src/presentation/index.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
@@ -670,10 +670,24 @@ describe("Rerail daemon", () => {
     expect(await getJson(daemon, "/api/library-rules")).toEqual({ status: 200, body: { rules: [], quarantined: [] } });
     for (const removed of ["/api/rule-context", "/api/rules"]) expect((await getJson(daemon, removed)).status).toBe(404);
 
-    const created = await sendJson(daemon, `/api/library-rules/${codeRule.id}`, "PUT", { kind: "code", rule: codeRule });
-    expect(created).toMatchObject({ status: 200, body: { rule: { kind: "code", revision: codeRule.revision, rule: codeRule, copiedFromRuleId: null }, attached: null } });
+    // Brand-new non-pack rules cannot be created via library_rules_upsert (they live in .rerail/rules/).
+    expect(await sendJson(daemon, `/api/library-rules/${codeRule.id}`, "PUT", { kind: "code", rule: codeRule }))
+      .toMatchObject({ status: 409, body: { error: "new-rules-in-repo" } });
+
+    // Seed existing library rules so library_rules_upsert edits them in place.
+    const seededDb = openRerailDatabase(join(root, "rerail.sqlite"));
+    try {
+      const catalog = loadRuleCatalog();
+      upsertLibraryRule(seededDb, catalog, codeRule, "code");
+      upsertLibraryRule(seededDb, catalog, conversationRule, "conversation");
+    } finally {
+      seededDb.$client.close();
+    }
+
+    const updated = await sendJson(daemon, `/api/library-rules/${codeRule.id}`, "PUT", { kind: "code", rule: codeRule });
+    expect(updated).toMatchObject({ status: 200, body: { rule: { kind: "code", revision: codeRule.revision, rule: codeRule, copiedFromRuleId: null }, attached: null } });
     expect(await sendJson(daemon, `/api/library-rules/${conversationRule.id}`, "PUT", { kind: "conversation", rule: conversationRule })).toMatchObject({
-      status: 200, body: { rule: { kind: "conversation", revision: 1, rule: conversationRule } },
+      status: 200, body: { rule: { kind: "conversation", revision: 2, rule: conversationRule } },
     });
 
     expect(await sendJson(daemon, "/api/library-rules/other", "PUT", { kind: "code", rule: codeRule })).toMatchObject({ status: 400, body: { error: "rule-id-mismatch" } });
@@ -1523,9 +1537,16 @@ describe("Rerail daemon", () => {
       expect(upsert.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
 
       const conversationRule = MOCK_CONVERSATION_RULES[1]!;
+      // Seed the existing library rule so library_rules_upsert updates it in place.
+      const seededDb = openRerailDatabase(join(root, "rerail.sqlite"));
+      try {
+        upsertLibraryRule(seededDb, loadRuleCatalog(), conversationRule, "conversation");
+      } finally {
+        seededDb.$client.close();
+      }
       const created = await client.callTool({ name: MCP_CASE_CHECKED_TOOLS.upsert, arguments: { id: conversationRule.id, kind: "conversation", rule: conversationRule } });
       expect(created.isError).toBeFalsy();
-      expect(created.structuredContent).toMatchObject({ rule: { kind: "conversation", revision: 1, rule: conversationRule }, attached: null });
+      expect(created.structuredContent).toMatchObject({ rule: { kind: "conversation", revision: 2, rule: conversationRule }, attached: null });
       const listed = await client.callTool({ name: MCP_CASE_CHECKED_TOOLS.list, arguments: {} });
       expect(listed.structuredContent).toMatchObject({ rules: [{ rule: { id: conversationRule.id } }] });
       const missing = await client.callTool({ name: "library_rules_get", arguments: { id: "nope" } });
