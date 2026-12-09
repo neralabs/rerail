@@ -210,7 +210,8 @@ hit is named by location only.
   reviews. A ruleset only restricts the refs it targets, and an app token with `contents: write` can push to any of
   this repository's refs. So three rulesets named for the app cover every other branch, `changeset-release/main`
   (no creation or deletion) and the tags. They must be active, with no bypass for the app, before it gets
-  `contents: write`.
+  `contents: write`. Publish pack data does not count the first one as protecting a branch, and names it by id
+  (`REVIEWER_BRANCHES_RULESET` in `pack-data-publish.yml`): recreating it means updating that id.
 - `release-prep.yml` pins Reviewer's task workflow to a commit, with `reviewer_ref` the same commit; move both
   together.
 

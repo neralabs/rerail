@@ -68,6 +68,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr }}
+          # The neralabs-reviewer app's ruleset that keeps it off every branch but changeset-release/main
+          # (docs/release.md, "Release pull request"). Recreating that ruleset means updating this id.
+          REVIEWER_BRANCHES_RULESET: "28606547"
         run: |
           set -euo pipefail
           pull="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")"
@@ -88,17 +91,17 @@ jobs:
           # neralabs-ci app's own bump pull request, from this repository, on auto/bump-upstream or
           # auto/resnapshot-upstream (upstream-bump-publish.yml names them): finish pushes with that app's token, which
           # the ruleset protecting auto/bump-* lets through.
-          # A branch is protected when classic branch protection covers it or an active ruleset targets it by name or
-          # pattern. A ruleset that includes every branch (~ALL) singles none out, so it protects none here, though
-          # GitHub's own `protected` flag is true for every branch it covers. A failed lookup fails prep.
+          # A branch is protected when classic branch protection or any active ruleset covers it, except the reviewer
+          # app's ruleset: it covers every branch to confine that app, not to protect them, and GitHub's own
+          # `protected` flag is true for every branch it covers. Any other ruleset, one that includes every branch
+          # (~ALL) too, counts. A failed lookup fails prep.
           if [ "$same_repo" = "true" ]; then
             default_branch="$(jq -r .base.repo.default_branch <<< "$pull")"
             branch="$(jq -rn --arg ref "$head_ref" '$ref | @uri')"
             protected="$(gh api "repos/$GITHUB_REPOSITORY/branches/$branch" --jq '.protection.enabled')"
             rulesets="$(gh api --paginate "repos/$GITHUB_REPOSITORY/rules/branches/$branch" --jq '.[].ruleset_id' | sort -u)"
             for ruleset in $rulesets; do
-              every_branch="$(gh api "repos/$GITHUB_REPOSITORY/rulesets/$ruleset" --jq '.conditions.ref_name.include // [] | index("~ALL") != null')"
-              if [ "$every_branch" != "true" ]; then protected=true; fi
+              if [ "$ruleset" != "$REVIEWER_BRANCHES_RULESET" ]; then protected=true; fi
             done
             app_bump="$(jq -r '.user.login == "neralabs-ci[bot]" and .user.type == "Bot" and (.head.ref == "auto/bump-upstream" or .head.ref == "auto/resnapshot-upstream")' <<< "$pull")"
             if [ "$head_ref" = "$default_branch" ] || { [ "$protected" != "false" ] && [ "$app_bump" != "true" ]; }; then
