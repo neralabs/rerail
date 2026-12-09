@@ -27,7 +27,9 @@ boundaries that need the rules wait for them, up to 20 s, inside a hook's 30 s.
    still do not wait. The bound is the reopen's, renamed `RULES_OPEN_WAIT_MS` (20 s, was `REOPENED_RULES_WAIT_MS`),
    and so is the rest of its policy: a read or search does not wait; past the bound, the session's later tool calls do
    not wait again and only its turn ends do. A call that waited is begun as every later one is, and its edit is checked
-   at its own result.
+   at its own result. A call whose hook gives up while it waits stops waiting and goes on without the rules, its window
+   opened then, as before this decision: its tool may run before the rules open, and the session's first walk, which
+   the open starts, must find its write inside a window of the session's.
 2. **A call made while the evaluator opens is claimed at once.** The bridge is told its session when it is built
    (`sessionId`), so `#beginClaim` registers the call in the repository's claims before the open names the session.
    The session is not `live` until its open registers its home, so another session's reader that finds the write first

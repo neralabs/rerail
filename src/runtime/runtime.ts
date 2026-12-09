@@ -218,6 +218,29 @@ function whileRulesOpen(wait: RulesWait, event: AdapterEvent, pending: readonly 
 }
 
 /**
+ * How a boundary's wait for its session's rules (`workspace`, opening) ends: `open` once they have opened, `late` once
+ * `RULES_OPEN_WAIT_MS` has passed, `gone` as soon as its hook gives up (`signal` aborted). Nothing waits for that
+ * boundary's answer any more, and a tool call's tool may run before the rules open: it goes on without them, its window
+ * opened now, as one is while they open (`CodeRuleBridge.unwatchedCall`), so the session's first walk, which the open
+ * starts, takes what that tool writes for the session's own. Begun once the rules opened, it would have no window
+ * until then, and a walk that finds its write first would take it for another writer's.
+ */
+async function rulesOpenWithin(workspace: Promise<unknown>, signal: AbortSignal | undefined): Promise<"open" | "late" | "gone"> {
+  if (signal?.aborted === true) return "gone";
+  const { promise: gone, resolve } = Promise.withResolvers<"gone">();
+  const abandon = (): void => resolve("gone");
+  signal?.addEventListener("abort", abandon, { once: true });
+  const { promise: late, resolve: elapse } = Promise.withResolvers<"late">();
+  const timer = setTimeout(() => elapse("late"), RULES_OPEN_WAIT_MS);
+  try {
+    return await Promise.race([workspace.then(() => "open" as const, () => "open" as const), late, gone]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abandon);
+  }
+}
+
+/**
  * How many closed sessions a runtime keeps for late receipts. A late receipt comes from a send still in flight as its
  * session closed, so the last few closes are plenty; a checkout's runtime lives while any session there does, and would
  * otherwise keep every session that ever closed in it.
@@ -1887,7 +1910,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
     await withRuleFilesRead(() => state.ruleSync?.refresh());
     // A code-rule boundary reached while the session's evaluator is still opening (indexing) goes on without code rules.
-    const bridge = CODE_RULE_BOUNDARIES[event.kind] === true ? await this.#codeRuleWorkspaceNow(state, event) : state.codeRuleBridge;
+    const bridge = CODE_RULE_BOUNDARIES[event.kind] === true ? await this.#codeRuleWorkspaceNow(state, event, signal) : state.codeRuleBridge;
     // A rule file the daemon reads off its thread (`withRuleFilesRead`): this event waits for the readings its own
     // checkout's rules asked for, and no other session waits with it.
     await withRuleFilesRead(() => bridge?.refreshCodeRules());
@@ -2272,12 +2295,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * a turn later. OMP and Pi wait at no boundary. A boundary that needs no rules goes on at once and is not recorded: it
    * skipped no check.
    */
-  async #codeRuleWorkspaceNow(state: RuntimeSessionState, event: AdapterEvent): Promise<CodeRuleBridge | undefined> {
+  async #codeRuleWorkspaceNow(state: RuntimeSessionState, event: AdapterEvent, signal?: AbortSignal): Promise<CodeRuleBridge | undefined> {
     if (!state.codeRuleOpening) return await state.codeRuleWorkspace;
     const step = whileRulesOpen(state.rulesWait, event, state.pendingCodeRuleCalls);
     if (step === "wait") {
-      if (await settledWithin(state.codeRuleWorkspace, RULES_OPEN_WAIT_MS)) return await state.codeRuleWorkspace;
-      state.rulesWait = "turn-end";
+      const waited = await rulesOpenWithin(state.codeRuleWorkspace, signal);
+      if (waited === "open") return await state.codeRuleWorkspace;
+      if (waited === "late") state.rulesWait = "turn-end";
     }
     if (step !== "pass") this.#recordRulesPending(state, event);
     return undefined;
