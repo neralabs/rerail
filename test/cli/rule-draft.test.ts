@@ -311,12 +311,12 @@ describe("rerail rules test", () => {
     const text = await run("test", [file, "--repo", repo]);
 
     expect(text.exit).toBe(1);
-    expect(text.stdout).not.toContain("not valid");
-    expect(text.stdout).toMatch(/valid, but no tests ran/);
+    expect(text.stdout).not.toMatch(/the rule is (?:not )?valid\b/i);
+    expect(text.stdout).toContain("no tests ran");
     expect(text.stdout).toContain(reason);
     expect(exit).toBe(1);
     expect(report).toMatchObject({
-      ok: false, valid: true, cases: [], repository: null,
+      ok: false, valid: null, cases: [], repository: null,
       inactive: { code: "language-not-supported", reason },
     });
   });
@@ -361,12 +361,14 @@ describe("rerail rules test", () => {
     expect(report).toMatchObject({ ok: false, valid: false, cases: [], repository: null });
     expect(report.error).toContain(rule.id);
     expect(report.error).toContain(pattern);
+    expect(report.error).toContain("unclosed group");
     expect(report).not.toHaveProperty("inactive");
     const text = await run("test", [file, "--repo", repo]);
     expect(text.exit).toBe(1);
     expect(text.stdout).toContain("The rule is not valid");
     expect(text.stdout).toContain(rule.id);
     expect(text.stdout).toContain(pattern);
+    expect(text.stdout).toContain("unclosed group");
   });
 
   it("reports a rule body that does not match its kind as not valid", async () => {

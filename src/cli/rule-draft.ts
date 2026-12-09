@@ -147,12 +147,13 @@ export interface RuleDraftUncheckedFile {
   message: string;
 }
 
-export interface RuleDraftReport {
-  ok: boolean;
-  valid: boolean;
-  error?: string;
-  /** The engine does not support the draft's language or a feature it uses. No tests or repository pass ran. */
-  inactive?: CodeRuleLanguageNotSupported;
+type RuleDraftVerdict =
+  | { valid: true; ok: boolean; error?: never; inactive?: never }
+  | { valid: false; ok: false; error: string; inactive?: never }
+  // Compilation stopped on an unsupported feature. The rest of the draft may still have errors.
+  | { valid: null; ok: false; error?: never; inactive: CodeRuleLanguageNotSupported };
+
+export type RuleDraftReport = RuleDraftVerdict & {
   /**
    * Why `rules add` would refuse the draft as it is, in the words it gives. Checked for a code rule: absent where
    * `rules add` would add it, and where Rerail cannot tell.
@@ -201,7 +202,7 @@ export interface RuleDraftReport {
      */
     notCompleted?: string;
   } | null;
-}
+};
 
 /** A draft the schema, the Engine, or a case rejects; `rules test` reports it rather than throwing. */
 export class RuleDraftError extends Error {
@@ -818,7 +819,7 @@ export async function testRuleDraftFile(file: string, repo: string): Promise<Rul
     return await testRuleDraft(refuseExperimentsOff(readRuleDraft(file, { bareRule: true })), repo);
   } catch (error) {
     if (error instanceof UnsupportedRuleDraftError) {
-      return { ok: false, valid: true, inactive: error.inactive, cases: [], repository: null };
+      return { ok: false, valid: null, inactive: error.inactive, cases: [], repository: null };
     }
     if (!(error instanceof RuleDraftError)) throw error;
     return { ok: false, valid: false, error: error.message, cases: [], repository: null };
@@ -992,7 +993,7 @@ function inactiveNote(id: string, reason: string): string {
   return `${id} is stored but does not run: ${clean(reason)}`;
 }
 
-/** Report what the compiler says about this code rule. The catalog already has the reason for an older pack. */
+/** Report the catalog's reason when it has one. Otherwise ask the compiler about this code rule. */
 function inactiveNotes(document: RuleDocument, notRun?: string): string[] {
   if (document.kind !== "code") return [];
   const { rule } = document;
@@ -1456,7 +1457,7 @@ function rerailRuleNote(id: string, name: string, presences: readonly EffectiveR
  * The By Rerail rule `id` as it runs in `repo`'s repository, with what saving an edit of it there does. One written in
  * `.rerail` is its file as it ships: its options and mode are its settings', which a copy of the file does not carry.
  */
-function rerailRuleShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bundled: RuleDocument, repo: string, id: string): { draft: RuleDocument; notes: string[] } {
+function rerailRuleShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bundled: RuleDocument, repo: string, id: string): { draft: RuleDocument; notes: string[]; configError?: string | null } {
   const checkout = readableCheckout(database, repo);
   if (checkout === undefined) return { draft: bundled, notes: [notAddedText(id, repositoryName(repo))] };
   const name = repositoryName(checkout.checkoutPath);
@@ -1467,7 +1468,11 @@ function rerailRuleShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bun
     .filter(rule => rule.document.rule.id === id && rule.source.kind !== "library_rule");
   const running = presences[0];
   if (running === undefined) return { draft: bundled, notes: [notAddedText(id, name)] };
-  return { draft: bundled.kind === "rerail" ? bundled : runningDocument(running, bundled), notes: [rerailRuleNote(id, name, presences)] };
+  return {
+    draft: bundled.kind === "rerail" ? bundled : runningDocument(running, bundled),
+    notes: [rerailRuleNote(id, name, presences)],
+    configError: running.configError,
+  };
 }
 
 /** How a rule written in `.rerail` that `rules show` printed is saved again: its file, with the files it includes. */
@@ -1580,7 +1585,8 @@ function byRerailShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bundl
   const shown = rerailRuleShown(database, ruleCatalog, bundled, repo, id);
   if (shown.draft.kind === "rerail") return rerailShown(shown.draft.rule, shown.notes);
   const draft = withPackTitle(shown.draft, ruleCatalog);
-  return { draft, notes: [...inactiveNotes(draft, ruleCatalog.notRun.get(id)), ...shown.notes, ...untitledNotes(draft)] };
+  const notRun = ruleCatalog.notRun.get(id) ?? shown.configError ?? undefined;
+  return { draft, notes: [...inactiveNotes(draft, notRun), ...shown.notes, ...untitledNotes(draft)] };
 }
 
 function caseLine(result: RuleDraftCaseResult): string {
@@ -1693,8 +1699,8 @@ function verdictLine(report: RuleDraftReport): string {
 }
 
 export function formatRuleDraftReport(report: RuleDraftReport): string {
-  if (!report.valid) return `● The rule is not valid: ${report.error ?? "unknown error"}`;
-  if (report.inactive !== undefined) return `● The rule is valid, but no tests ran: ${clean(report.inactive.reason)}`;
+  if (report.valid === false) return `● The rule is not valid: ${report.error}`;
+  if (report.valid === null) return `● Could not finish validating the rule; no tests ran: ${clean(report.inactive.reason)}`;
   return [
     "● The rule is valid.",
     ...report.cases.map(caseLine),
