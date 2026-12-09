@@ -261,6 +261,10 @@ describe("/rerail-create", () => {
     expect(sent[0]).toContain(`${cli} rules test <rule.rerail | draft.json> --json`);
     expect(sent[0]).toContain("Add this rule?");
     expect(sent[0]).toContain(`${cli} rules add <rule.rerail | draft.json>`);
+    // `rules add` refuses a new rule, so a new rule goes into the repo's .rerail/rules/, as the skill's Write and Suggest do.
+    expect(sent[0]).toContain("write it into this repo's `.rerail/rules/` only after they say yes");
+    expect(sent[0]).toContain("A new rule is a file in `.rerail/rules/`, never `rules add`");
+    expect(sent[0]).not.toContain("run `rules add` once it passes");
     expect(sent[0]).toContain(`${cli} rules evidence --json`);
     expect(sent[0]).toContain(`Read ${resolve(".")}/skills/rerail-create/SKILL.md and follow it.`);
   });
