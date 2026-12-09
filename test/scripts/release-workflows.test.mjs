@@ -236,6 +236,27 @@ describe("release.yml", () => {
     // Only an absent input or a literal false: an expression could turn true on some run.
     for (const [name, job] of calls) expect([undefined, false], name).toContain(job.with?.["reuse-engines"]);
   });
+
+  it("never saves a compile cache store: package.yml saves only on a main push with reuse-engines after a miss", () => {
+    const pkg = workflow("package.yml");
+    const nativeSteps = pkg.jobs.native.steps;
+    const saves = Object.values(pkg.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .filter((step) => step.uses === "./.github/actions/rust-compile-cache/save");
+    expect(saves).toHaveLength(1);
+    const [save] = saves;
+    const buildEngine = runs(nativeSteps, "scripts/build/release-engine.mjs");
+    const buildTray = runs(nativeSteps, "scripts/build/release-tray.mjs");
+    const saveIndex = nativeSteps.indexOf(save);
+    expect(saveIndex).toBeGreaterThan(buildEngine);
+    expect(saveIndex).toBeLessThan(buildTray);
+    expect(save.with).toEqual({
+      artifact: "${{ steps.cc.outputs.artifact }}",
+      dir: "${{ steps.cc.outputs.dir }}",
+    });
+    expect(save.if).toBe("inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.engine.outputs.hit != 'true'");
+    expect(save.if).not.toContain("||");
+  });
 });
 
 describe("release-packs.yml", () => {
@@ -250,7 +271,7 @@ describe("release-packs.yml", () => {
     expect(validate.needs).toEqual(["plan", "test-data", "engine"]);
     expect(validate.steps.find((step) => step.name === "Download the native engine").with).toEqual({ name: "native-engine", path: "native" });
     expect(engine.steps.find((step) => step.name === "Upload the native engine").with.name).toBe("native-engine");
-    for (const [id, job] of Object.entries(jobs)) expect(JSON.stringify(job).includes("build:native"), id).toBe(id === "engine");
+    for (const [id, job] of Object.entries(jobs)) expect(JSON.stringify(job).includes("release-engine.mjs"), id).toBe(id === "engine");
     const run = validate.steps.find((step) => String(step.run ?? "").includes("packs-pack.ts"));
     expect(run.env.PACK).toBe("${{ matrix.pack }}");
     expect(validate.steps.find((step) => step.name === "Upload the pack tarball").with.name).toBe("packed-${{ matrix.pack }}");

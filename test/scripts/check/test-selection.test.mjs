@@ -111,24 +111,27 @@ describe("shards and outputs", () => {
   ];
 
   it("run as many shards as the larger of the selection's share of the files and of the job's time needs, at least one", () => {
-    expect(shards("windows", ["h.test.ts"], 10, TIMES)).toEqual([1, 2, 3, 4, 5]);
-    expect(shards("linux", ["h.test.ts"], 10, TIMES)).toEqual([1, 2, 3]);
-    expect(shards("windows", light.slice(0, 5), 10, TIMES)).toEqual([1, 2, 3]);
-    expect(shards("linux", light.slice(0, 5), 10, TIMES)).toEqual([1, 2]);
+    const seq = (n) => Array.from({ length: n }, (_, i) => i + 1);
+    expect(shards("windows", ["h.test.ts"], 10, TIMES)).toEqual(seq(Math.ceil((SHARDS.windows * 910) / 1000)));
+    expect(shards("linux", ["h.test.ts"], 10, TIMES)).toEqual(seq(Math.ceil((SHARDS.linux * 910) / 1000)));
+    expect(shards("windows", light.slice(0, 5), 10, TIMES)).toEqual(seq(Math.ceil((SHARDS.windows * 5) / 10)));
+    expect(shards("linux", light.slice(0, 5), 10, TIMES)).toEqual(seq(Math.ceil((SHARDS.linux * 5) / 10)));
     expect(shards("windows", [], 10, TIMES)).toEqual([1]);
-    expect(shards("windows", Object.keys(files), 10, TIMES)).toEqual([1, 2, 3, 4, 5]);
+    expect(shards("windows", Object.keys(files), 10, TIMES)).toEqual(seq(SHARDS.windows));
   });
 
   it("count each job by its own platform's times", () => {
+    const seq = (n) => Array.from({ length: n }, (_, i) => i + 1);
     const swapped = { ...TIMES, win32: { firstShardExtraMs: 0, files: { ...files, "h.test.ts": 10, "l1.test.ts": 910 } } };
-    expect(shards("windows", ["h.test.ts"], 10, swapped)).toEqual([1]);
-    expect(shards("windows", ["l1.test.ts"], 10, swapped)).toEqual([1, 2, 3, 4, 5]);
-    expect(shards("linux", ["l1.test.ts"], 10, swapped)).toEqual([1]);
+    expect(shards("windows", ["h.test.ts"], 20, swapped)).toEqual([1]);
+    expect(shards("windows", ["l1.test.ts"], 20, swapped)).toEqual(seq(Math.ceil((SHARDS.windows * 910) / 1000)));
+    expect(shards("linux", ["l1.test.ts"], 20, swapped)).toEqual([1]);
   });
 
   it("run every shard when the times give the whole run no time", () => {
+    const seq = (n) => Array.from({ length: n }, (_, i) => i + 1);
     const zero = { firstShardExtraMs: 0, files: Object.fromEntries(Object.keys(files).map((path) => [path, 0])) };
-    expect(shards("windows", ["h.test.ts"], 10, { linux: zero, win32: zero })).toEqual([1, 2, 3, 4, 5]);
+    expect(shards("windows", ["h.test.ts"], 10, { linux: zero, win32: zero })).toEqual(seq(SHARDS.windows));
   });
 
   // The 186 of 552 test files CI selected for a change to the daemon's tests: a third of the files and three fifths of
@@ -170,7 +173,9 @@ describe("shards and outputs", () => {
     expect(outputs({ unit: "none", tests: [], all: 449, windowsExtra: true })).toEqual({ unit: "none", "unit-tests": "", "unit-shards": "[]", "windows-shards": "[1]" });
     expect(outputs({ unit: "none", tests: [], all: 449, windowsExtra: false })["windows-shards"]).toBe("[]");
     expect(outputs({ unit: "some", tests: ["test/a.test.ts"], all: 449, windowsExtra: false })).toEqual({ unit: "some", "unit-tests": "test/a.test.ts", "unit-shards": "[1]", "windows-shards": "[1]" });
-    expect(outputs({ unit: "all", tests: [], all: 449, windowsExtra: true })["unit-shards"]).toBe("[1,2,3]");
+    expect(outputs({ unit: "all", tests: [], all: 449, windowsExtra: true })["unit-shards"]).toBe(
+      JSON.stringify(Array.from({ length: SHARDS.linux }, (_, i) => i + 1)),
+    );
   });
 
   it("run Linux's shards and no Windows shard for prose alone", () => {

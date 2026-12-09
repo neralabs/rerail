@@ -43,7 +43,7 @@ const reviewer = (uses, ref, comment = " # v0.2.0", called = "review.yml") =>
     "",
   ].join("\n");
 const [reviewCaller, taskCaller] = REVIEWER_CALLERS;
-const taskWorkflow = (uses, ref, comment = "") => reviewer(uses, ref, comment, "task.yml");
+const taskWorkflow = (uses, ref, comment = " # v0.2.0") => reviewer(uses, ref, comment, "task.yml");
 const files = ({ sdk = "18.12.2", cli = "0.51.0", host = sdk, reference = cli, uses = commitA, ref = uses, taskUses = commitA, taskRef = taskUses } = {}) => ({
   manifest: { devDependencies: { "@oh-my-pi/pi-coding-agent": sdk, "@ast-grep/cli": cli } },
   ompHost: ompHost(host, { "omp-darwin-arm64": hex("a") }),
@@ -90,9 +90,9 @@ describe("pinDrift", () => {
     expect(() => pinDrift(pinned(taskWorkflow("v0.1.0", "v0.1.0"), taskCaller.file))).toThrow(/release-prep\.yml.*full commit SHA/u);
   });
 
-  it("asks reviewer.yml's pin for its version comment, and lets release-prep.yml's go without one until it pins a release", () => {
+  it("asks each versioned caller's pin for its version comment, and lets an unversioned caller go without one", () => {
     expect(() => reviewerPin(reviewer(commitA, commitA, ""), reviewCaller)).toThrow(/# vX\.Y\.Z/u);
-    expect(reviewerPin(taskWorkflow(commitA, commitA), taskCaller)).toEqual({ uses: commitA, ref: commitA });
+    expect(() => reviewerPin(taskWorkflow(commitA, commitA, ""), taskCaller)).toThrow(/# vX\.Y\.Z/u);
     expect(reviewerPin(taskWorkflow(commitA, commitA, " # v0.3.0"), taskCaller)).toEqual({ uses: commitA, ref: commitA });
   });
 
