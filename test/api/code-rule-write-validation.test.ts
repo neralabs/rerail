@@ -98,6 +98,12 @@ describe("code rule writes compile in the engine", () => {
     });
     const app = createRerailApi(stores, operations, { version: "0.0.0-test" });
     try {
+      const ruleCatalog = loadRuleCatalog();
+      // Seed existing library rows so library_rules_upsert reaches validation/compilation.
+      const validUnboundId: CodeRule = { ...MOCK_CODE_RULES[1]!, id: unboundMessage.id };
+      upsertLibraryRule(stores.database(), ruleCatalog, validUnboundId, "code");
+      upsertLibraryRule(stores.database(), ruleCatalog, MOCK_CODE_RULES[0]!, "code");
+
       const rejected = await app.request(`/api/library-rules/${unboundMessage.id}`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
@@ -105,7 +111,7 @@ describe("code rule writes compile in the engine", () => {
       });
       expect(rejected.status).toBe(400);
       expect(await rejected.json()).toMatchObject({ error: "invalid-rule", message: expect.stringMatching(ENGINE_REASON) });
-      expect(getLibraryRule(stores.database(), unboundMessage.id)).toBeUndefined();
+      expect(getLibraryRule(stores.database(), unboundMessage.id)?.document.rule).toEqual(validUnboundId);
 
       process.env.RERAIL_ENGINE_PATH = join(root, "missing.node");
       const unavailable = await app.request(`/api/library-rules/${MOCK_CODE_RULES[0]!.id}`, {
