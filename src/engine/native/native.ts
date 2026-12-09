@@ -221,6 +221,8 @@ export interface NativeGitRevisionSource {
   readDirectory(path: string): { name?: string; nameBytes?: Buffer; mode: number }[] | null;
   /** A file above the byte limit gives no result. A read failure throws. */
   readFile(path: string, limit: number): Buffer | null;
+  /** Release pinned Git directory and repository handles immediately instead of waiting for GC. */
+  close?(): void;
 }
 
 export interface NativeRepositoryIndexOptions {
@@ -636,6 +638,8 @@ export interface NativeLoadedRrPolicies {
   load(path: string, source?: NativeGitRevisionSource): string;
   /** The policy a failed `load` of `path` names: the one `.policy` its own text declares, read without lowering it. */
   failedPolicy(path: string, source?: NativeGitRevisionSource): string | null;
+  /** Drop cached policies (and any pinned Git sources they retain) immediately. */
+  close?(): void;
 }
 
 /** The process holding the server end of a Windows named pipe ({@link NativeBinding.namedPipeServer}). */

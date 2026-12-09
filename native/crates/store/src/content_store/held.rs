@@ -70,6 +70,24 @@ pub fn forget_snapshot(path: &str) {
     snapshots().0.lock().expect("the store's snapshots").remove(&super::atoms::key(std::path::Path::new(path)));
 }
 
+/// Drops held snapshots for every store under `directory`, releasing mapped segment handles before removal or rename.
+pub fn forget_snapshots_under(directory: &std::path::Path) {
+    let canonical = dunce::canonicalize(directory).ok();
+    let under = |path: &std::path::Path| {
+        path.starts_with(directory)
+            || canonical.as_ref().is_some_and(|c| {
+                path.starts_with(c) || dunce::canonicalize(path).is_ok_and(|g| g.starts_with(c))
+            })
+    };
+    let all = snapshots();
+    let gone: Vec<Arc<std::sync::Mutex<Snapshot>>> = {
+        let mut map = all.0.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<std::path::PathBuf> = map.keys().filter(|k| under(k)).cloned().collect();
+        keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+    };
+    drop(gone);
+}
+
 impl ContentStore {
     /// The snapshot of this store's file, by its canonical path: handles that name it differently share it.
     fn snapshot(&self) -> Option<Arc<std::sync::Mutex<Snapshot>>> {

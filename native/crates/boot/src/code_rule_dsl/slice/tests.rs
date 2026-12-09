@@ -447,8 +447,8 @@ fn a_supertype_rule_finds_the_same_members_on_every_backend() {
     let dir = temp("supertype");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.py"), "x = f(y)\nreturn g(x)\n").unwrap();
-    // The device's backends where there is one (the device layer's targets, decision 0440 step E).
-    let device = if cfg!(any(target_os = "macos", target_os = "linux", windows)) { &[ExecutionBackend::MetalInterpreter, ExecutionBackend::MetalJit][..] } else { &[] };
+    // The device's backends where there is a live GPU device (the device layer's targets, decision 0440 step E).
+    let device = if rerail_accel::gpu::shared::layer().is_some() { &[ExecutionBackend::MetalInterpreter, ExecutionBackend::MetalJit][..] } else { &[] };
     let backends = [ExecutionBackend::CpuInterpreter, ExecutionBackend::CpuJit].into_iter().chain(device.iter().copied());
     let mut reference = None;
     for backend in backends {
@@ -487,8 +487,8 @@ fn the_backends_find_the_same_keys_on_real_files() {
     assert!(paths.len() == 4 || std::env::var_os("RERAIL_S7_FIXTURES").is_some() || std::env::var_os("RERAIL_S7_FILES").is_some(), "{} files", paths.len());
     #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(unused_mut))]
     let mut stores = vec![dir.clone()];
-    // The device's backends where there is one (the device layer's targets, decision 0440 step E).
-    let device = if cfg!(any(target_os = "macos", target_os = "linux", windows)) { &[("metal-interpreter", ExecutionBackend::MetalInterpreter), ("metal-jit", ExecutionBackend::MetalJit)][..] } else { &[] };
+    // The device's backends where there is a live GPU device (the device layer's targets, decision 0440 step E).
+    let device = if rerail_accel::gpu::shared::layer().is_some() { &[("metal-interpreter", ExecutionBackend::MetalInterpreter), ("metal-jit", ExecutionBackend::MetalJit)][..] } else { &[] };
     let backends = [("interpreter", ExecutionBackend::CpuInterpreter), ("jit", ExecutionBackend::CpuJit)].into_iter().chain(device.iter().copied());
     // Each (policy, file)'s coverage.
     type Coverages = BTreeMap<(String, String), Coverage>;

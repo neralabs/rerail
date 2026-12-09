@@ -696,10 +696,25 @@ pub fn forget_file(file: &std::path::Path) {
 /// Retire jobs for stores that their owner is about to remove. Call after closing
 /// the users of those stores. Wait for a step that already took a job out of the list.
 pub fn retire_files_under(directory: &std::path::Path) {
+    let canonical = std::fs::canonicalize(directory).ok();
+    let under = |f: Option<std::path::PathBuf>| {
+        f.is_some_and(|f| {
+            f.starts_with(directory)
+                || canonical.as_ref().is_some_and(|c| {
+                    f.starts_with(c) || std::fs::canonicalize(&f).is_ok_and(|g| g.starts_with(c))
+                })
+        })
+    };
     let st_ = upkeep();
     let _stepping = st_.stepping.lock().unwrap_or_else(|p| p.into_inner());
-    st_.jobs.lock().unwrap_or_else(|p| p.into_inner())
-        .retain(|entry| !entry.job.file().is_some_and(|file| file.starts_with(directory)));
+    let gone: Vec<Entry> = {
+        let mut jobs = st_.jobs.lock().unwrap_or_else(|p| p.into_inner());
+        let (gone, kept) = std::mem::take(&mut *jobs).into_iter().partition(|e| under(e.job.file()));
+        *jobs = kept;
+        gone
+    };
+    // Dropped outside the registry's lock: a job's drop closes its connections.
+    drop(gone);
 }
 
 /// Starts the scheduler's thread, once (when the settings have it on).

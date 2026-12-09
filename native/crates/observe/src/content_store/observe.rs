@@ -2685,6 +2685,36 @@ pub fn forget(store: &Path) {
     }
 }
 
+/// Drops every observer whose store lies under `directory` (its queued writes written first, closing `<store>.files`
+/// SQLite connections) and drops cached Git workspaces under `directory` on remaining observers so Windows can rename
+/// or remove `directory`.
+pub fn forget_under(directory: &Path) {
+    let canonical = dunce::canonicalize(directory).ok();
+    let under = |path: &Path| {
+        path.starts_with(directory)
+            || canonical.as_ref().is_some_and(|c| {
+                path.starts_with(c) || dunce::canonicalize(path).is_ok_and(|g| g.starts_with(c))
+            })
+    };
+    let all = rerail_prof::code_rule_dsl::logic::profile::shared::<Observers>();
+    let gone: Vec<Observer> = {
+        let mut map = all.0.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<Option<PathBuf>> = map
+            .keys()
+            .filter(|key| key.as_deref().is_some_and(&under))
+            .cloned()
+            .collect();
+        let gone: Vec<Observer> = keys.into_iter().filter_map(|k| map.remove(&k)).collect();
+        for observer in map.values_mut() {
+            observer.git.retain(|(root, _)| !under(root));
+        }
+        gone
+    };
+    for observer in gone {
+        observer.written();
+    }
+}
+
 /// Runs `f` with the observer of the P0 store at `store` (`None`: in memory, for the shared object). One observer per
 /// store, for the shared object.
 pub fn with<T>(store: Option<&Path>, f: impl FnOnce(&mut Observer) -> T) -> T {

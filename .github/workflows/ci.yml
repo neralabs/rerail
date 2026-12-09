@@ -1728,7 +1728,7 @@ jobs:
     runs-on: windows-2025
     # A shard took 4 to 9 minutes with the engine downloaded (44363497802). With the packs' rules in .rerail, each
     # pack rule's test case starts an engine child, and a shard took 7 to over 15 minutes (46580278473).
-    timeout-minutes: 35
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -1792,7 +1792,7 @@ jobs:
         if: needs.select-tests.outputs.unit != 'none'
         env:
           RERAIL_PACK_FIXTURES_IN_CONFORMANCE: "1"
-          RERAIL_RR_DESCRIBE_DEADLINE_MS: "180000"
+          RERAIL_RR_DESCRIBE_DEADLINE_MS: "300000"
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           TESTS: ${{ needs.select-tests.outputs.unit-tests }}
@@ -1800,7 +1800,8 @@ jobs:
         run: |
           read -ra tests <<< "$TESTS"
           some=(); if [ "$UNIT" = some ]; then some=(--passWithNoTests); fi
-          node_modules/.bin/vitest run --dir test "${some[@]}" --shard=${{ matrix.shard }}/${{ strategy.job-total }} "${tests[@]}"
+          # Cap fork workers at 2 on 4-vCPU Windows so concurrent rr-child/tsx/git subprocesses stay under the commit limit.
+          node_modules/.bin/vitest run --dir test --maxWorkers=2 "${some[@]}" --shard=${{ matrix.shard }}/${{ strategy.job-total }} "${tests[@]}"
 
       # The integration job runs on Linux only. This file replays a Claude Code session through the built hook as
       # Claude Code runs it on Windows (dist/harness/hook-launcher.js), against a daemon of this build, including a

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pruneCheckouts, recordCheckout, recordStartedWorktree } from "../../../src/engine/catalog/repository-registry.js";
@@ -66,7 +66,7 @@ describe("recordStartedWorktree", () => {
     const actual = (await vi.importActual<typeof import("../../../src/engine/git.js")>("../../../src/engine/git.js")).runGitBytes;
     await vi.mocked(runGitBytes).withImplementation((cwd, args, options) => legacy && args.includes("-z")
       ? { status: 129, stdout: Buffer.alloc(0), stderr: "unknown switch" } : actual(cwd, args, options), async () => {
-      expect(worktreeRegistry(main)?.worktrees).toEqual([main, path]);
+      expect(worktreeRegistry(main)?.worktrees.map(entry => resolve(entry))).toEqual([main, path]);
       expect(recordStartedWorktree(database, path, repositoryIdentityLocation(path))).toBe(true);
       database.$client.prepare("INSERT INTO rule_settings(owner_kind,owner_id,folder,target_kind,target_id,\"on\",updated_at) VALUES ('checkout',?,'','rule','r',0,1)").run(path);
       expect(await pruneCheckouts(database)).toEqual([]);
@@ -78,12 +78,16 @@ describe("recordStartedWorktree", () => {
     const a = await startedRepository(), b = await startedRepository();
     const path = join(a.root, "linked"), moved = join(a.root, "moved");
     git(a.main, "worktree", "add", "--quiet", "--detach", path);
-    expect(worktreeRegistry(path)).toMatchObject({ commonDirectory: join(a.main, ".git"), worktrees: [a.main, path] });
+    const resolvedRegistry = (directory: string) => {
+      const registry = worktreeRegistry(directory);
+      return registry === undefined ? undefined : { ...registry, worktrees: registry.worktrees.map(entry => resolve(entry)) };
+    };
+    expect(resolvedRegistry(path)).toMatchObject({ commonDirectory: join(a.main, ".git"), worktrees: [a.main, path] });
     git(a.main, "worktree", "move", path, moved);
     expect(worktreeRegistry(path)).toBeUndefined();
     git(b.main, "worktree", "add", "--quiet", "--detach", path);
-    expect(worktreeRegistry(path)).toMatchObject({ commonDirectory: join(b.main, ".git"), worktrees: [b.main, path] });
-    expect(worktreeRegistry(moved)).toMatchObject({ commonDirectory: join(a.main, ".git"), worktrees: [a.main, moved] });
+    expect(resolvedRegistry(path)).toMatchObject({ commonDirectory: join(b.main, ".git"), worktrees: [b.main, path] });
+    expect(resolvedRegistry(moved)).toMatchObject({ commonDirectory: join(a.main, ".git"), worktrees: [a.main, moved] });
   });
   it("asks Git once for a .git file it does not list, however often that folder is looked at", async () => {
     const { database, forged } = await startedRepository();

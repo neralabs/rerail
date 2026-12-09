@@ -21,7 +21,7 @@ import { PACK_CHECKS, validatePack, type PackValidation } from "../../../conform
 import { compareDeterministicStrings } from "../../../src/engine/stable-json.js";
 
 export const PACKS = fileURLToPath(new URL("../../../packs/", import.meta.url));
-export const TIMEOUT = 2_700_000;
+export const TIMEOUT = 4_200_000;
 const FIXTURES_IN_CONFORMANCE = process.env.RERAIL_PACK_FIXTURES_IN_CONFORMANCE === "1";
 
 /** How many test files (test/engine/catalog/packs-rerail/share-<n>.test.ts) validate the packs with `.rerail` rules. */

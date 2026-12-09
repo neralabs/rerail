@@ -889,6 +889,7 @@ async function scanReport(
   const databasePath = options.databasePath ?? defaultRerailDatabasePath();
   const explicitRr = (options.rr?.length ?? 0) > 0;
   const loadedRr = new (loadNativeBinding().LoadedRrPolicies)(analysisStore);
+  try {
   const installed = declaredPacks?.catalog ?? loadRuleCatalog();
   const refRules = refTree === undefined ? undefined : rulesAtRef(root, refTree, loadedRr, installed);
   const catalog = options.rulesRef !== undefined ? refRules?.rr?.catalog
@@ -1008,6 +1009,9 @@ async function scanReport(
     notRun,
     summary: { violations: violations.length, failures: failures.length },
   };
+  } finally {
+    loadedRr.close?.();
+  }
 }
 
 /** Runs one headless scan. Throws on bad input (not a checkout, unknown ref); an audit that fails is `status: "failed"`. */
@@ -1098,6 +1102,8 @@ export async function runHeadlessScan(options: HeadlessScanOptions): Promise<Sca
       if (report !== undefined) (report.cacheWarnings ??= []).push(message);
       else process.stderr.write(`rerail: ${message}\n`);
     }
+    source?.close?.();
+    refTree?.source.close?.();
   }
 }
 

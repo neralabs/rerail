@@ -85,7 +85,9 @@ impl Default for CodeRuleDslWorkspace {
 #[cfg(not(feature = "headless"))]
 #[napi]
 pub struct GitRevisionSource {
-    snapshot: Arc<crate::git_workspace::snapshot::Snapshot>,
+    snapshot: Mutex<Option<Arc<crate::git_workspace::snapshot::Snapshot>>>,
+    tree: String,
+    commit: Option<String>,
 }
 
 #[cfg(not(feature = "headless"))]
@@ -137,8 +139,13 @@ fn file_byte_limit(limit: f64) -> Result<u64> {
 
 #[cfg(not(feature = "headless"))]
 impl GitRevisionSource {
-    pub fn pinned_snapshot(&self) -> Arc<crate::git_workspace::snapshot::Snapshot> {
-        Arc::clone(&self.snapshot)
+    pub fn pinned_snapshot(&self) -> Result<Arc<crate::git_workspace::snapshot::Snapshot>> {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or_else(|| invalid("Git revision source has been closed"))
     }
 }
 
@@ -159,30 +166,43 @@ impl GitRevisionSource {
             Path::new(invocation.as_deref().unwrap_or(&root)),
         )
         .map_err(invalid)?;
+        let tree = snapshot.tree();
+        let commit = snapshot.commit();
         Ok(Self {
-            snapshot: Arc::new(snapshot),
+            snapshot: Mutex::new(Some(Arc::new(snapshot))),
+            tree,
+            commit,
         })
+    }
+
+    #[napi]
+    pub fn close(&self) {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
     }
 
     #[napi(getter)]
     pub fn tree(&self) -> String {
-        self.snapshot.tree()
+        self.tree.clone()
     }
 
     #[napi(getter)]
     pub fn commit(&self) -> Option<String> {
-        self.snapshot.commit()
+        self.commit.clone()
     }
 
     #[napi]
-    pub fn invalid_paths(&self) -> Vec<String> {
-        self.snapshot.invalid_paths()
+    pub fn invalid_paths(&self) -> Result<Vec<String>> {
+        Ok(self.pinned_snapshot()?.invalid_paths())
     }
 
     #[napi]
-    pub fn source_failures(&self) -> Vec<GitSourceFailure> {
+    pub fn source_failures(&self) -> Result<Vec<GitSourceFailure>> {
         use crate::git_workspace::snapshot::PathIdentity;
-        self.snapshot
+        Ok(self
+            .pinned_snapshot()?
             .source_failures()
             .into_iter()
             .map(|failure| {
@@ -199,12 +219,12 @@ impl GitRevisionSource {
                     },
                 }
             })
-            .collect()
+            .collect())
     }
 
     #[napi]
     pub fn contains_path(&self, path: String) -> Result<bool> {
-        self.snapshot
+        self.pinned_snapshot()?
             .contains_path(Path::new(&path))
             .map_err(|err| invalid(err.to_string()))
     }
@@ -212,7 +232,7 @@ impl GitRevisionSource {
     #[napi]
     pub fn path_status(&self, path: String) -> Result<GitPathStatus> {
         let (status, mode) = self
-            .snapshot
+            .pinned_snapshot()?
             .path_status(Path::new(&path))
             .map_err(|err| invalid(err.to_string()))?;
         Ok(GitPathStatus {
@@ -224,7 +244,7 @@ impl GitRevisionSource {
     #[napi]
     pub fn read_directory(&self, path: String) -> Result<Option<Vec<GitDirectoryEntry>>> {
         let entries = self
-            .snapshot
+            .pinned_snapshot()?
             .directory_entries(&path)
             .map_err(|err| invalid(err.to_string()))?;
         Ok(entries.map(|entries| {
@@ -248,7 +268,10 @@ impl GitRevisionSource {
     /// An oversized file has no result. A read failure is an error.
     #[napi]
     pub fn read_file(&self, path: String, limit: f64) -> Result<Option<Buffer>> {
-        match self.snapshot.read_source(&path, file_byte_limit(limit)?) {
+        match self
+            .pinned_snapshot()?
+            .read_source(&path, file_byte_limit(limit)?)
+        {
             Ok(bytes) => Ok(Some(bytes.into())),
             Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => Ok(None),
             Err(err) => Err(invalid(err.to_string())),
@@ -257,7 +280,10 @@ impl GitRevisionSource {
 
     #[napi]
     pub fn read_source_checked(&self, path: String, limit: f64) -> Result<GitSourceRead> {
-        let (status, bytes) = match self.snapshot.read_source(&path, file_byte_limit(limit)?) {
+        let (status, bytes) = match self
+            .pinned_snapshot()?
+            .read_source(&path, file_byte_limit(limit)?)
+        {
             Ok(bytes) => ("ok", Some(bytes.into())),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => ("absent", None),
             Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => ("too-large", None),
@@ -271,7 +297,8 @@ impl GitRevisionSource {
 
     #[napi]
     pub fn read_source(&self, path: String) -> Option<napi::bindgen_prelude::Buffer> {
-        self.snapshot
+        self.pinned_snapshot()
+            .ok()?
             .read_source(&path, 32_000_000)
             .ok()
             .map(Into::into)
@@ -279,21 +306,31 @@ impl GitRevisionSource {
 
     #[napi]
     pub fn restrict_paths(&self, paths: Vec<String>) -> Result<()> {
-        self.snapshot
+        self.pinned_snapshot()?
             .restrict_paths(paths)
             .map_err(|err| invalid(err.to_string()))
     }
 
     #[napi]
     pub fn set_source_languages(&self, json: String) -> Result<()> {
-        self.snapshot
+        self.pinned_snapshot()?
             .set_source_languages(serde_json::from_str(&json).map_err(json_error)?);
         Ok(())
     }
 }
 
+enum AnalysisScopeRunState {
+    Open(AnalysisRun),
+    Finished {
+        publication: Option<String>,
+        publication_warning: Option<String>,
+        store_identity: String,
+        acquisition: String,
+    },
+}
+
 #[napi]
-pub struct AnalysisScopeRun(Mutex<AnalysisRun>);
+pub struct AnalysisScopeRun(Mutex<AnalysisScopeRunState>);
 
 fn analysis_generation(value: f64) -> Result<i64> {
     if !(0.0..=analysis_scope::MAX_GENERATION as f64).contains(&value) || value.fract() != 0.0 {
@@ -332,64 +369,86 @@ impl AnalysisScopeRun {
         if directory {
             run.set_directory_scope(Path::new(&value));
         }
-        Ok(Self(Mutex::new(run)))
+        Ok(Self(Mutex::new(AnalysisScopeRunState::Open(run))))
     }
 
     #[cfg(not(feature = "headless"))]
     #[napi]
     pub fn select_source(&self, root: String, source: Option<&GitRevisionSource>) -> Result<()> {
-        let selected = source.map_or_else(
-            || analysis_scope::RunSource::directory(Path::new(&root)),
-            |view| view.snapshot.run_source(),
-        );
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .select_source(selected)
-            .map_err(|e| invalid(e.to_string()))
+        let selected = match source {
+            None => analysis_scope::RunSource::directory(Path::new(&root)),
+            Some(view) => view.pinned_snapshot()?.run_source(),
+        };
+        match &mut *self.0.lock().unwrap_or_else(|e| e.into_inner()) {
+            AnalysisScopeRunState::Open(run) => run
+                .select_source(selected)
+                .map_err(|e| invalid(e.to_string())),
+            AnalysisScopeRunState::Finished { .. } => {
+                Err(invalid("analysis scope run has finished"))
+            }
+        }
     }
 
     #[napi]
     pub fn finish(&self, succeeded: bool) -> Result<Option<String>> {
-        let mut run = self.0.lock().unwrap_or_else(|err| err.into_inner());
-        run.finish(succeeded).map_err(|e| invalid(e.to_string()))?;
-        Ok(run.publication_warning())
+        let mut state = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        let warning = match &mut *state {
+            AnalysisScopeRunState::Open(run) => {
+                run.finish(succeeded).map_err(|e| invalid(e.to_string()))?;
+                let publication = run.publication.map(|p| p.as_str().to_owned());
+                let publication_warning = run.publication_warning();
+                let store_identity = run.store_identity().to_string();
+                let acquisition = run.acquisition().to_string();
+                let finished = AnalysisScopeRunState::Finished {
+                    publication,
+                    publication_warning: publication_warning.clone(),
+                    store_identity,
+                    acquisition,
+                };
+                // Drop `AnalysisRun` and its `ContentStore` handle immediately so SQLite files
+                // are not kept open on Windows until V8 garbage-collects this wrapper.
+                *state = finished;
+                publication_warning
+            }
+            AnalysisScopeRunState::Finished {
+                publication_warning,
+                ..
+            } => publication_warning.clone(),
+        };
+        Ok(warning)
     }
 
     #[napi(getter)]
     pub fn publication(&self) -> Option<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .publication
-            .map(|p| p.as_str().to_owned())
+        match &*self.0.lock().unwrap_or_else(|err| err.into_inner()) {
+            AnalysisScopeRunState::Open(run) => run.publication.map(|p| p.as_str().to_owned()),
+            AnalysisScopeRunState::Finished { publication, .. } => publication.clone(),
+        }
     }
 
     #[napi(getter)]
     pub fn store_identity(&self) -> String {
-        self.0
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .store_identity()
-            .to_string()
+        match &*self.0.lock().unwrap_or_else(|err| err.into_inner()) {
+            AnalysisScopeRunState::Open(run) => run.store_identity().to_string(),
+            AnalysisScopeRunState::Finished { store_identity, .. } => store_identity.clone(),
+        }
     }
 
     #[napi(getter)]
     pub fn acquisition(&self) -> String {
-        self.0
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .acquisition()
-            .to_string()
+        match &*self.0.lock().unwrap_or_else(|err| err.into_inner()) {
+            AnalysisScopeRunState::Open(run) => run.acquisition().to_string(),
+            AnalysisScopeRunState::Finished { acquisition, .. } => acquisition.clone(),
+        }
     }
 
     #[napi]
     pub fn warn(&self, message: String) {
-        self.0
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .owner
-            .warn(message);
+        if let AnalysisScopeRunState::Open(run) =
+            &mut *self.0.lock().unwrap_or_else(|err| err.into_inner())
+        {
+            run.owner.warn(message);
+        }
     }
 }
 
@@ -401,7 +460,14 @@ impl AnalysisScopeRun {
         root: &Path,
         source: Option<&GitRevisionSource>,
     ) -> Result<AnalysisOwner> {
-        let mut run = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        let selected = match source {
+            None => analysis_scope::RunSource::directory(root),
+            Some(s) => s.pinned_snapshot()?.run_source(),
+        };
+        let mut state = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        let AnalysisScopeRunState::Open(run) = &mut *state else {
+            return Err(invalid("analysis scope run has finished"));
+        };
         if !run.is_open() {
             return Err(invalid("analysis scope run has finished"));
         }
@@ -416,10 +482,6 @@ impl AnalysisScopeRun {
                 "analysis scope run belongs to another content store",
             ));
         }
-        let selected = source.map_or_else(
-            || analysis_scope::RunSource::directory(root),
-            |s| s.snapshot.run_source(),
-        );
         run.select_source(selected)
             .map_err(|e| invalid(e.to_string()))?;
         Ok(run.owner.clone())
@@ -545,15 +607,16 @@ impl CodeRuleDslWorkspace {
         secret_names: SecretNamePatterns,
         analysis: Option<&AnalysisScopeRun>,
     ) -> Result<AsyncTask<WorkspaceStorageTask>> {
+        let snapshot = source.pinned_snapshot()?;
         let owner = analysis
-            .map(|run| run.owner_for(Path::new(&store_path), source.snapshot.root(), Some(source)))
+            .map(|run| run.owner_for(Path::new(&store_path), snapshot.root(), Some(source)))
             .transpose()?;
         let mut task = self.storage_task(
-            source.snapshot.root().to_string_lossy().into_owned(),
+            snapshot.root().to_string_lossy().into_owned(),
             store_path,
             &secret_names,
         )?;
-        task.snapshot = Some(Arc::clone(&source.snapshot));
+        task.snapshot = Some(snapshot);
         task.analysis_owner = owner;
         Ok(AsyncTask::new(task))
     }

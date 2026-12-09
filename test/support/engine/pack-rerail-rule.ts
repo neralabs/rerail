@@ -148,8 +148,8 @@ async function caseCaught(pack: string, ruleId: string, entry: DraftedCase): Pro
   return findings.length > 0;
 }
 
-/** How many cases run at once: each is a run in a child process of its own. */
-const CASE_RUNS_AT_ONCE = 4;
+/** How many cases run at once: each is a run in a child process of its own (capped on Windows to stay under commit limits). */
+const CASE_RUNS_AT_ONCE = process.platform === "win32" ? 2 : 4;
 
 /**
  * Rule `ruleId` of pack `pack` on the cases it was drafted with (`cases`, a draft's `cases` as `rerail rules test`

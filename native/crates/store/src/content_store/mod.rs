@@ -200,8 +200,22 @@ impl ContentStore {
     pub fn forget(path: &Path) {
         // Its upkeep jobs first: one holds a read connection on the file.
         rerail_accel::upkeep::forget_file(path);
+        observe::forget(path);
         held::forget_snapshot(&path.to_string_lossy());
         atoms::forget_identity(&path.to_string_lossy());
+    }
+
+    /// Retires upkeep jobs, observers, and held snapshots for every store under `directory` (plus cached Git
+    /// workspaces under `directory` on other observers) so Windows can rename or delete `directory`.
+    pub fn forget_under(directory: &Path) {
+        rerail_accel::upkeep::retire_files_under(directory);
+        observe::forget_under(directory);
+        held::forget_snapshots_under(directory);
+    }
+
+    /// Whether this handle was opened by [`Self::open_ephemeral`] (an in-memory SQLite store).
+    pub fn is_ephemeral(&self) -> bool {
+        self.own_folder.is_some()
     }
 
     /// A handle of the same store for the writer's thread (`write_back`): the same atoms, caches of its own, no writer

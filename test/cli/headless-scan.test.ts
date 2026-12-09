@@ -46,7 +46,7 @@ import { stubUserHome } from "../support/user-home.js";
 withExperiments("REMOTE_SINK");
 // Under 4-way CI shard contention, spawning git + scanning a checkout takes 2-8 s; a 5 s timeout aborts mid-scan while
 // afterEach deletes the folder, stalling later tests on the content store.
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const windowsStoreRoot = process.platform === "win32" ? inject("windowsStoreRoot") : undefined;
 const fixtureParent = windowsStoreRoot ?? tmpdir();
@@ -2722,7 +2722,7 @@ Seen(@place("git",1), id, "snapshot", s) :- analysis_run_snapshot(r,s), analysis
     };
     const run = async () => {
       const report = await scan(root, { databasePath });
-      expect(report.status).toBe("completed");
+      expect(report.status, JSON.stringify({ failures: report.failures, cacheWarnings: report.cacheWarnings })).toBe("completed");
       expect(report.cacheWarnings).toBeUndefined();
       expect(directoryOwnerCount(store)).toBe(1);
     };
@@ -3064,7 +3064,8 @@ if (phase === "after-store-ack") {
     } finally { configure.mockRestore(); finish.mockRestore(); }
   });
 
-  it("retries relational evaluation in memory when its selected cache fails", async () => {
+  // Replacing an open SQLite store's directory out from under a live AnalysisScopeRun requires POSIX rename-while-open semantics.
+  it.skipIf(process.platform === "win32")("retries relational evaluation in memory when its selected cache fails", async () => {
     const root = checkout();
     const home = `${root}-home`;
     const cache = join(home, "cache");
@@ -3209,7 +3210,7 @@ Seen(@place("commit", 1), text) :- git_source_commit(_, _), marker(text).
     vi.stubEnv("RERAIL_CONTENT_STORE_PATH", kind === "missing" ? join(file, "unusable.sqlite") : file);
     try {
       const report = await scan(root, { databasePath });
-      expect(report.status).toBe("completed");
+      expect(report.status, JSON.stringify({ failures: report.failures, cacheWarnings: report.cacheWarnings })).toBe("completed");
       expect(report.violations.map(finding => finding.ruleId)).toEqual(["needle"]);
       expect(report.cacheWarnings).toHaveLength(1);
       const database = openRerailDatabase(databasePath);
@@ -3930,7 +3931,7 @@ Value(@place("git",1), v) :- git_root_repo(_), v = @git_tracked(${JSON.stringify
         expect(exit).toBe(1);
         expect(JSON.parse(output)).toMatchObject({ status: "failed", rules: [], failures: [expect.objectContaining({
           code: "adapter-error", path: expect.stringMatching(/broken\.rerail$/u), ruleId: "broken",
-          message: expect.stringMatching(/^\/.*broken\.rerail: no \.violation declarations/u),
+          message: expect.stringMatching(/^(?:\/|[A-Za-z]:\\).*broken\.rerail: no \.violation declarations/u),
         })] });
       }
     } finally { vi.unstubAllEnvs(); }

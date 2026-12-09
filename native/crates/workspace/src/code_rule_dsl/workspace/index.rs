@@ -549,9 +549,14 @@ impl WorkspaceIndexTask {
                     .ok_or_else(|| invalid("source language classifier is unavailable"))?;
                 let (private, public): (Vec<_>, Vec<_>) =
                     pending.iter().cloned().partition(|path| secret(path));
+                let classify_store = if storage.store.is_ephemeral() {
+                    Path::new(":memory:")
+                } else {
+                    storage.store.database_path()
+                };
                 let mut labels = classify(
                     &repository.worktree_root,
-                    storage.store.database_path(),
+                    classify_store,
                     owner.clone(),
                     &public,
                     &registry,

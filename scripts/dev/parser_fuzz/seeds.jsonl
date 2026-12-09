@@ -175,7 +175,6 @@
 {"dialect": "json", "file": "fixtures/packs/config-regex/package.json"}
 {"dialect": "json", "file": "fixtures/host/session-enforcement/claude-code/n4c-late-steer-next-message.json"}
 {"dialect": "json", "file": "fixtures/packs/config-regex/rules/comment-pattern.json"}
-{"dialect": "json", "file": "fixtures/host/field-reports/2026-11-19-interlace-design-rules/test-reports/color-tokens-only.json"}
 {"dialect": "json", "file": "fixtures/packs/empty/package.json"}
 {"dialect": "json", "file": "fixtures/host/data-layer-port/escape-hatch-allowlist-signature.json"}
 {"dialect": "json", "file": "fixtures/packs/eslint-port/rules/no-debugger.json"}

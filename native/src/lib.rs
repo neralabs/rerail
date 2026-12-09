@@ -285,7 +285,7 @@ pub fn inspect_rr_policy(
     path: String,
     source: Option<&rerail_workspace::code_rule_dsl::workspace::api::GitRevisionSource>,
 ) -> Result<String> {
-    let snapshot = source.map(|source| source.pinned_snapshot());
+    let snapshot = source.map(|source| source.pinned_snapshot()).transpose()?;
     on_revisions(snapshot.as_deref(), || {
         code_rule_dsl::logic::plan::corpus::combined::inspect_separately(|| {
             LoadedRrPolicy::read(&path, snapshot.clone(), None)?.inspection()
@@ -417,12 +417,21 @@ impl LoadedRrPolicies {
     }
 
     #[napi]
+    pub fn close(&self) {
+        self.programs
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clear();
+    }
+
+    #[napi]
     pub fn load(
         &self,
         path: String,
         source: Option<&rerail_workspace::code_rule_dsl::workspace::api::GitRevisionSource>,
     ) -> Result<String> {
         let key = policy_file_path(&path)?;
+        let snapshot = source.map(|source| source.pinned_snapshot()).transpose()?;
         let read = || {
             code_rule_dsl::logic::plan::corpus::combined::inspect_separately(|| {
                 let inspected = if source.is_none() && self.store.is_some() {
@@ -436,11 +445,8 @@ impl LoadedRrPolicies {
                     None
                 };
                 let before = Prepared::now();
-                let mut policy = LoadedRrPolicy::read(
-                    &path,
-                    source.map(|source| source.pinned_snapshot()),
-                    inspected.as_deref(),
-                )?;
+                let mut policy =
+                    LoadedRrPolicy::read(&path, snapshot.clone(), inspected.as_deref())?;
                 policy.prepared = Prepared::since(&before);
                 let inspection = policy.inspection()?;
                 let origin = match &policy.location {
@@ -456,7 +462,6 @@ impl LoadedRrPolicies {
                 Ok(inspection)
             })
         };
-        let snapshot = source.map(|source| source.pinned_snapshot());
         on_revisions(snapshot.as_deref(), || match &self.store {
             Some(store) => {
                 code_rule_dsl::logic::plan::corpus::with_tape_cache_path(store, None, || {
@@ -488,7 +493,7 @@ impl LoadedRrPolicies {
         path: String,
         source: Option<&rerail_workspace::code_rule_dsl::workspace::api::GitRevisionSource>,
     ) -> Option<String> {
-        let snapshot = source.map(|source| source.pinned_snapshot());
+        let snapshot = source.and_then(|source| source.pinned_snapshot().ok());
         on_revisions(snapshot.as_deref(), || {
             failed_policy_id(declared_policy_ids(&path, snapshot.as_deref()))
         })
@@ -588,7 +593,9 @@ pub fn scan_rr_policies_async(
         output,
         source_paths,
     } = target;
-    let policy_snapshot = policy_source.map(|source| source.pinned_snapshot());
+    let policy_snapshot = policy_source
+        .map(|source| source.pinned_snapshot())
+        .transpose()?;
     let policies = loaded.map(|loaded| {
         let programs = loaded
             .programs
@@ -628,6 +635,7 @@ pub fn scan_rr_policies_async(
     let owner = analysis
         .map(|run| run.owner_for(Path::new(&store), Path::new(&root), source))
         .transpose()?;
+    let snapshot = source.map(|source| source.pinned_snapshot()).transpose()?;
     Ok(napi::bindgen_prelude::AsyncTask::new(ScanRrPolicies {
         paths,
         root,
@@ -635,7 +643,7 @@ pub fn scan_rr_policies_async(
         output,
         owner,
         source_paths,
-        snapshot: source.map(|source| source.pinned_snapshot()),
+        snapshot,
         policy_snapshot,
         policies,
     }))
@@ -1086,10 +1094,13 @@ pub fn owning_directory_analysis_store(
 }
 
 #[napi]
-pub fn retire_upkeep_under(directory: String) {
+pub fn retire_upkeep_under(env: napi::Env, directory: String) -> Result<()> {
     let path = Path::new(&directory);
     let root = path.canonical().unwrap_or_else(|_| path.to_owned());
-    rerail_accel::upkeep::retire_files_under(&root);
+    content_store::ContentStore::forget_under(&root);
+    let _in = code_rule_dsl::in_environment(&env)?;
+    content_store::ContentStore::forget_under(&root);
+    Ok(())
 }
 
 #[napi]

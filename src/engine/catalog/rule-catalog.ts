@@ -395,8 +395,14 @@ function unreadCoreRangeProblem(directory: string, coreVersion: string | undefin
   if (typeof range !== "string" || semver.validRange(range) === null) return undefined;
   if (!semver.satisfies(coreVersion, range, { includePrerelease: true })) return coreRangeProblem(range, coreVersion);
   // A 0.2.x pack published with an open range (`>=0.2.3-0`) whose `.rerail` rules this 0.3.0 engine refuses: tell the
-  // person it predates 0.3.0's rule-language changes rather than showing raw compiler diagnostics.
-  if (errorMessage !== undefined && /\.rerail the engine refuses:/u.test(errorMessage) && admitsPreBreakingCore(range)) {
+  // person it predates 0.3.0's rule-language changes rather than showing raw compiler diagnostics. Never mislabel a
+  // runner timeout, memory stop, or child-process failure as a pre-0.3.0 rule-language mismatch.
+  if (
+    errorMessage !== undefined
+    && /\.rerail the engine refuses:/u.test(errorMessage)
+    && !/(?:was stopped past its|deadline|memory|child process)/u.test(errorMessage)
+    && admitsPreBreakingCore(range)
+  ) {
     return preBreakingCoreProblem(range);
   }
   return undefined;
