@@ -210,7 +210,8 @@ hit is named by location only.
   reviews. A ruleset only restricts the refs it targets, and an app token with `contents: write` can push to any of
   this repository's refs. So three rulesets named for the app cover every other branch, `changeset-release/main`
   (no creation or deletion) and the tags. They must be active, with no bypass for the app, before it gets
-  `contents: write`.
+  `contents: write`. Publish pack data does not count the first one as protecting a branch, and names it by id
+  (`REVIEWER_BRANCHES_RULESET` in `pack-data-publish.yml`): recreating it means updating that id.
 - `release-prep.yml` pins Reviewer's task workflow to a commit, with `reviewer_ref` the same commit; move both
   together.
 
@@ -348,7 +349,8 @@ promotion is refused unless the release journeys passed on what it would promote
   - the skills and `/rerail-*` slash commands run by Claude Code, and a real session in Claude Code, Codex, Cursor, OMP
     and Pi steered by the candidate.
 
-  The scripted journeys run on Linux x64, macOS arm64 and Windows x64; the coding agents run on Linux, with Claude
+  The scripted journeys run on Linux x64, macOS arm64 and Windows x64, each OS in two jobs: the flows
+  (`scripted-<os>`) and every pack's rules (`packs-<os>`); the coding agents run on Linux, with Claude
   Code's real session on macOS and Windows too. A run that passes on every job records the set it tested as the artifact
   `journeys-pass-<hash>`, kept 90 days. Once approved, each promote job resolves the set npm holds then and refuses
   unless a pass names exactly it (`scripts/release/candidates/journeys-record.mjs check`): a packs release after core's
@@ -375,7 +377,8 @@ promotion is refused unless the release journeys passed on what it would promote
   its promotion. The run packs `main` as a release is packed, at a version npm does not hold
   (`<core's next version>-main.g<commit>`), and publishes nothing: each journey's own registry serves the build beside
   npm's packages. It records no pass, so it never stands in for the gate above. A failure opens one issue, "Nightly
-  release journeys fail on main", which each later failing night comments on and the first passing night closes. Only
+  release journeys fail on main", which each later failing night comments on and brings up to date, its description
+  always the latest failing night's failures and journey review, and the first passing night closes. Only
   the newest night writes on it: re-running an older night's failed jobs leaves the issue as it is. Read that issue,
   or the last nightly run's summary, before starting a release.
 - **Exploratory testing of what changed.** The manual hour now goes to exploratory testing of what this release

@@ -1,0 +1,1 @@
+In Claude Code, Codex and Cursor, a new session's first edit or shell command waits up to 20 seconds for the session's rules to open, as a reopened session's already did. That edit is now steered with its own result, reported only on the lines it changed, and checked even when a short session ends right after it.

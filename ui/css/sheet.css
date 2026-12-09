@@ -70,6 +70,9 @@
 .kv{display:grid;grid-template-columns:96px minmax(0,1fr);gap:8px 14px;font-size:14px;margin:0}
 .kv dt{color:var(--muted-foreground);font-size:12.5px;padding-top:1px}
 .kv dd{margin:0;overflow-wrap:anywhere}
+.psrc-act{margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
+.pbody .psrc-act p{font-size:13px;line-height:1.5}
+.psrc-btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .said2{display:block;padding:6px 10px;border-left:2px solid var(--brand);background:var(--brand-subtle);border-radius:0 var(--radius-md) var(--radius-md) 0;font-size:13.5px}
 /* Recent history: what the agent was told (when it differs), file and session, folder and when. */
 .ract{display:flex;flex-direction:column}

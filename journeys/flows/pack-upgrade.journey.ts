@@ -20,6 +20,7 @@ import { daemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
 import { addPack } from "../support/pack-add.js";
 import { setUpRerail } from "../support/install.js";
+import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import type { EffectiveRule } from "../support/state-checks.js";
@@ -72,6 +73,7 @@ async function pickPack(candidate: CandidateSet): Promise<{ id: string; npmName:
 describe("a published pack, added at an earlier version, updated and removed", () => {
   let sandbox: Sandbox | undefined;
   let repositoryKey = "";
+  let core = "";
   let failed = false;
   let pack = { id: "", npmName: "", earlier: "", latest: "" };
 
@@ -83,11 +85,13 @@ describe("a published pack, added at an earlier version, updated and removed", (
   const packFolder = (): string => join(installed().rerailHome, "packs", "node_modules", pack.npmName);
   const ownRules = async (): Promise<EffectiveRule[]> =>
     (await daemonClient(installed()).get<{ rules: EffectiveRule[] }>("/api/repository/rules", { repository: repositoryKey, checkout: checkout() })).rules.filter((rule) => rule.source.kind === "pack" && rule.source.id === pack.id);
+  const review = sandboxReview("pack-upgrade", () => installed(), () => core);
 
   beforeAll(async () => {
     // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
     failed = true;
     const candidate = await journeyCandidate();
+    core = candidate.core;
     pack = await pickPack(candidate);
     console.warn(`pack upgrade: ${pack.npmName} from ${pack.earlier} to ${pack.latest}`);
     sandbox = await createSandbox({ name: "pack-upgrade", repo: "empty" });
@@ -149,10 +153,19 @@ describe("a published pack, added at an earlier version, updated and removed", (
     await expectPage(packRow(page).locator(".added")).toHaveCount(1);
   }
 
-  async function expectFreshPageShowsAdded(version: string): Promise<void> {
+  /** A fresh Rule packs page shows the pack at `version`, added: the journey review's step `stepId`. */
+  async function expectFreshPageShowsAdded(version: string, stepId: "added-page" | "updated-page"): Promise<void> {
     const dashboard = await openPacksPage();
     try {
-      await expectPageShowsAdded(dashboard.page, version);
+      const { page } = dashboard;
+      await review.step(stepId, async (step) => {
+        await expectPageShowsAdded(page, version);
+        step.acted(Date.now() - dashboard.openedAt);
+        await step.screenshot(page, [
+          { locator: packRow(page).locator(`[title$="on this computer"]`), label: "The version installed" },
+          { locator: addedCount(page), label: "The pack, added" },
+        ]);
+      });
     } finally {
       await dashboard.close();
     }
@@ -161,15 +174,16 @@ describe("a published pack, added at an earlier version, updated and removed", (
   it("is added at the earlier version, with its rules in the repository", async () => {
     // No page is asked here: a page with no pack draws what a page that has not read yet draws.
     await expectPackAt(null);
-    await addPack(installed(), { args: [`${pack.id}@${pack.earlier}`], packId: pack.id, repositoryKey });
+    // Only `packs add` is timed: the wait for its rules to be listed after it is the journey's check.
+    await review.step("add", async (step) => step.text(await addPack(installed(), { args: [`${pack.id}@${pack.earlier}`], packId: pack.id, repositoryKey, run: step.typed })));
     await expectPackAt(pack.earlier);
-    await expectFreshPageShowsAdded(pack.earlier);
+    await expectFreshPageShowsAdded(pack.earlier, "added-page");
   }, STEP_TIMEOUT_MS);
 
   it("is updated to the candidate's version, keeping its rules in the repository", async () => {
-    await packs("update");
+    await review.step("update", async (step) => step.text(await step.typed(() => packs("update"))));
     await expectPackAt(pack.latest);
-    await expectFreshPageShowsAdded(pack.latest);
+    await expectFreshPageShowsAdded(pack.latest, "updated-page");
   }, STEP_TIMEOUT_MS);
 
   it("is removed, and its rules leave the repository", async () => {
@@ -178,7 +192,7 @@ describe("a published pack, added at an earlier version, updated and removed", (
     const dashboard = await openPacksPage();
     try {
       await expectPageShowsAdded(dashboard.page, pack.latest);
-      await packs("remove", pack.id);
+      await review.step("remove", async (step) => step.text(await step.typed(() => packs("remove", pack.id))));
       await expectPackAt(null);
       // The page reads again when the daemon's change stream says the installed packs changed (at most every 5 s), and
       // only that read sets the listed packs to none. The sandbox's page lists no published packs, so none is left.

@@ -3,6 +3,7 @@ import { data, editIsCopy, keptPacks, matches, ruleSections, ui } from "../../ui
 import { historyOrigin } from "../../ui/history-model.js";
 import { pageWhereFilters } from "../../ui/pack-model.js";
 import { attachedPacksOf } from "../../ui/poll.js";
+import { customPitch } from "../../ui/views/pack.js";
 
 type SourceKind = "pack" | "rerail_rule" | "library_rule";
 
@@ -158,6 +159,19 @@ describe("Custom rules", () => {
     const copies = (id: string) => editIsCopy((data.rules as Map<string, object>).get(id)!);
 
     expect(["tslint:no-console", "money-in-cents", "mine:todo"].map(copies)).toEqual([true, false, false]);
+  });
+
+  it("describes Custom rules as living in .rerail/rules, mentioning migration only when movable local rules exist", () => {
+    data.packs = [ownRules("money-in-cents")];
+    load([fileRule("money-in-cents", "pack", "worktree")]);
+    const repoOnly = customPitch("acme", custom().all);
+    expect(repoOnly).toContain("Custom rules live in acme’s .rerail/rules folder");
+    expect(repoOnly).not.toMatch(/on this computer/iu);
+
+    load([fileRule("money-in-cents", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
+    const withLocal = customPitch("acme", custom().all);
+    expect(withLocal).toContain("Custom rules live in acme’s .rerail/rules folder");
+    expect(withLocal).toContain("Rules tagged On this computer can be moved into .rerail/rules from their page.");
   });
 });
 

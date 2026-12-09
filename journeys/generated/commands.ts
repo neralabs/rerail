@@ -186,6 +186,19 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
       expect(stdout).toMatch(/^Imported \d+ rules created by you/u);
     },
   },
+  "rules move": {
+    run: ["rules", "move", "--rule", DRAFT_RULE_ID, "--no-prompt"],
+    status: 0,
+    check: async ({ stdout }, sandbox) => {
+      expect(stdout).toMatch(/^Wrote 1 custom rule to /mu);
+      expect(stdout).toContain(DRAFT_RULE_ID);
+      const moved = JSON.parse(readFileSync(join(sandbox.repo, ".rerail", "rules", "journey-no-old-tools-path.json"), "utf8")) as { id?: unknown };
+      expect(moved.id).toBe(DRAFT_RULE_ID);
+      const removed = await sandbox.rerail(["rules", "move", "--rule", DRAFT_RULE_ID, "--remove-local", "--force", "--no-prompt"]);
+      expect(removed.status, `${removed.stdout}\n${removed.stderr}`).toBe(0);
+      expect(removed.stdout).toMatch(/^Removed 1 local copy /mu);
+    },
+  },
   "support-bundle": {
     run: ["support-bundle", "--json", "--output", "journey-bundle.json"],
     status: 0,

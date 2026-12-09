@@ -29,6 +29,8 @@ import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { approveWhereAsked, draftOf, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
+import { sandboxReview } from "../review/sandbox-review.js";
+import { reviewedSetUp } from "../review/setup-steps.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type ScriptedSession } from "../support/scripted-agent.js";
@@ -47,11 +49,14 @@ const COMMITTED = "src/teammate.ts";
 const SESSION_ID = "teammate-clone";
 /** The repository's address on the team's host, which each clone has as its remote. No step contacts it. */
 const TEAM_REMOTE = "https://git.example.test/team/app.git";
+/** Set-up's run in the clone and the questions it asks there, as the journey review's steps. */
+const SETUP_STEPS = { install: "install", answers: { sessions: "sessions", "repo-config": "use-config" } };
 
 describe("a teammate's clone of a repository with a committed rule", () => {
   let teammate: Sandbox | undefined;
   let person: Sandbox | undefined;
   let session: ScriptedSession | undefined;
+  let core = "";
   let failed = false;
 
   const clone = (): Sandbox => {
@@ -59,6 +64,8 @@ describe("a teammate's clone of a repository with a committed rule", () => {
     return person;
   };
   const api = () => daemonClient(clone());
+  /** The review redacts both machines: the teammate's and the person's. */
+  const review = sandboxReview("teammate-clone", () => [teammate, person].filter((each): each is Sandbox => each !== undefined), () => core);
   const violations = async (query: Record<string, string> = {}): Promise<RecordedFinding[]> =>
     (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { ruleId: RULE.id, since: "0", limit: "200", ...query })).violations;
   /** The committed rule, as the daemon lists it for the clone's checkout. */
@@ -73,6 +80,7 @@ describe("a teammate's clone of a repository with a committed rule", () => {
     // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandboxes.
     failed = true;
     const candidate = await journeyCandidate();
+    core = candidate.core;
 
     // The teammate commits the rule document (the draft's `rule`, `docs/writing-rules.md`) and a file that breaks it.
     teammate = await createSandbox({ name: "teammate" });
@@ -89,7 +97,8 @@ describe("a teammate's clone of a repository with a committed rule", () => {
     person = await createSandbox({ name: "teammate-clone", cloneOf: teammate.repo });
     gitAsPerson(person, ["remote", "set-url", "origin", TEAM_REMOTE]);
     person.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
-    await setUpRerail(person, { version: candidate.core, agents: ["claude-code"] });
+    const settingUp = person;
+    await reviewedSetUp(review, SETUP_STEPS, (progress) => setUpRerail(settingUp, { version: candidate.core, agents: ["claude-code"], progress }));
     failed = false;
   }, SETUP_TIMEOUT_MS);
 
@@ -122,16 +131,25 @@ describe("a teammate's clone of a repository with a committed rule", () => {
   it("steers a session in the clone for its own edit that breaks the committed rule, never for the committed file", async (context) => {
     // The step a person on a candidate with the approval guard takes before the rule steers.
     await approveWhereAsked(clone(), RULE);
-    session = scriptedSession(clone(), "claude-code", SESSION_ID);
-    await session.start();
-    const plain = await session.write("src/plain.ts", "export const plain = 1;\n");
-    expect(plain.steers, `a write that breaks no rule steers the session in a checkout whose committed file breaks one:\n${plain.output}`).toEqual([]);
+    const agent = scriptedSession(clone(), "claude-code", SESSION_ID);
+    session = agent;
+    await review.step("session-start", (step) => step.sessionEvent(agent, () => agent.start()));
+    const plain = await review.step("plain-edit", async (step) => {
+      const written = await step.agentCall(agent, () => agent.write("src/plain.ts", "export const plain = 1;\n"));
+      expect(written.steers, `a write that breaks no rule steers the session in a checkout whose committed file breaks one:\n${written.output}`).toEqual([]);
+      return written;
+    });
 
     // The positive half, in the same session: the rule runs and steers here, so the committed file's absence below is
     // read from a session the rule checks, after its own finding is recorded.
-    const broken = await session.write("src/own.ts", BREAKS);
-    const next = steerFor("src/own.ts", broken) === undefined ? await session.shell("git status --short") : undefined;
-    expect(steerFor("src/own.ts", broken, next), `${RULE.id} steers the session for its own edit:\n${broken.output}\n${next?.output ?? ""}`).toBeDefined();
+    const { broken, next } = await review.step("steered", async (step) => {
+      const turn = await step.agentCall(agent, () => agent.write("src/own.ts", BREAKS));
+      const following = steerFor("src/own.ts", turn) === undefined ? await agent.shell("git status --short") : undefined;
+      const steer = steerFor("src/own.ts", turn, following);
+      if (following !== undefined && steer !== undefined) step.steer("late");
+      expect(steer, `${RULE.id} steers the session for its own edit:\n${turn.output}\n${following?.output ?? ""}`).toBeDefined();
+      return { broken: turn, next: following };
+    });
     await auditSettled(api(), SESSION_ID);
     const own = await violations({ sessionId: SESSION_ID });
     expect(own.map((each) => ({ file: each.path?.replace(/^.*[\\/]/u, "") ?? null, logged: each.logged })), "the session's findings of the rule").toEqual([{ file: "own.ts", logged: false }]);

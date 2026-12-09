@@ -27,9 +27,11 @@ import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
+import type { JourneyReview, StepContext } from "../review/recorder.js";
+import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { inFolderCommand, scriptedSession, shellWriteCommand, steerFor, type Host, type ScriptedSession, type Steer } from "../support/scripted-agent.js";
+import { inFolderCommand, scriptedSession, shellWriteCommand, steerFor, type Host, type ScriptedSession, type Steer, type TurnResult } from "../support/scripted-agent.js";
 import { gitAsPerson, useGitIdentity } from "../support/situations.js";
 
 /** npx downloads core and its engine package. */
@@ -37,14 +39,25 @@ const SETUP_TIMEOUT_MS = 1_200_000;
 const STEP_TIMEOUT_MS = 300_000;
 
 const HOSTS: Host[] = ["claude-code", "cursor"];
+/** The coding agent the journey review shows (`journeys/review/steps/shell-writes.ts`); Cursor runs the same steps unrecorded. */
+const REVIEWED_HOST: Host = "claude-code";
 const RULE: CreatedRule = { id: "local:journey-shell-call", marker: "shellCall", mode: "steer" };
 const BREAKS = `${RULE.marker}();\n`;
+
+/**
+ * Records on `step` a steer for `file` that came with the session's next call and not in the write's own turn: a late
+ * steer.
+ */
+const markLateSteer = (step: StepContext, file: string, written: TurnResult, next: TurnResult): void => {
+  if (steerFor(file, written) === undefined && steerFor(file, next) !== undefined) step.steer("late");
+};
 
 /** Whose a finding is, and whether it was only logged. */
 const owner = (finding: { sessionId: string | null; logged: boolean }): { sessionId: string | null; logged: boolean } => ({ sessionId: finding.sessionId, logged: finding.logged });
 
 describe("files a coding agent writes with a shell command", () => {
   let sandbox: Sandbox | undefined;
+  let core = "";
   let failed = false;
 
   const installed = (): Sandbox => {
@@ -54,6 +67,12 @@ describe("files a coding agent writes with a shell command", () => {
   /** The worktree of the repository beside the checkout. */
   const other = (): string => realpathSync(join(installed().root, "other"));
   const api = () => daemonClient(installed());
+  /** The journey review's steps: recorded for the reviewed coding agent, run unrecorded for the others. */
+  const reviews = {
+    recorded: sandboxReview("shell-writes", () => installed(), () => core),
+    unrecorded: sandboxReview("shell-writes", () => installed(), () => core, { record: false }),
+  };
+  const review = (host: Host): JourneyReview => (host === REVIEWED_HOST ? reviews.recorded : reviews.unrecorded);
   const violations = async (query: Record<string, string>): Promise<RecordedFinding[]> =>
     (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { ruleId: RULE.id, since: "0", limit: "200", ...query })).violations;
   const inSession = async (host: Host, sessionId: string, run: (session: ScriptedSession) => Promise<void>): Promise<void> => {
@@ -70,6 +89,7 @@ describe("files a coding agent writes with a shell command", () => {
     // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
     failed = true;
     const candidate = await journeyCandidate();
+    core = candidate.core;
     sandbox = await createSandbox({ name: "shell-writes" });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: [...HOSTS, "codex"] });
@@ -94,9 +114,11 @@ describe("files a coding agent writes with a shell command", () => {
     it(`${host}: a file written by a shell command is checked at the command's result, and steers the session (#865)`, async () => {
       const sessionId = `shell-writes-${host}`;
       await inSession(host, sessionId, async (session) => {
-        const written = await session.write(`src/shell-${host}.ts`, BREAKS, { via: "shell" });
-        expect(written.steeredAtResult, `${RULE.id} steers ${host} in the answer to the command's result:\n${written.output}`).toBe(true);
-        expect(written.output).toContain(RULE.id);
+        await review(host).step("shell-write", async (step) => {
+          const written = await step.agentCall(session, () => session.write(`src/shell-${host}.ts`, BREAKS, { via: "shell" }));
+          expect(written.steeredAtResult, `${RULE.id} steers ${host} in the answer to the command's result:\n${written.output}`).toBe(true);
+          expect(written.output).toContain(RULE.id);
+        });
         await auditSettled(api(), sessionId);
       });
       const own = await violations({ sessionId });
@@ -121,35 +143,41 @@ describe("files a coding agent writes with a shell command", () => {
 
   /**
    * The session writes a file that breaks the rule in the other worktree, by a shell call that runs there, and makes one
-   * more call there. Answers who the finding is recorded for and the steer for the write, from either call.
+   * more call there. Answers who the finding is recorded for and the steer for the write, from either call. The write is
+   * `step`'s tool call; the call after it only brings a late steer.
    */
-  const writeInOtherWorktree = async (host: Host): Promise<{ sessionId: string; owners: Array<ReturnType<typeof owner>>; steer: Steer | undefined; output: string }> => {
+  const writeInOtherWorktree = async (host: Host, step: StepContext): Promise<{ sessionId: string; owners: Array<ReturnType<typeof owner>>; steer: Steer | undefined; output: string }> => {
     const sessionId = `shell-writes-other-${host}`;
     const since = Date.now();
     const file = `src/other-${host}.ts`;
     let result = { sessionId, owners: [] as Array<ReturnType<typeof owner>>, steer: undefined as Steer | undefined, output: "" };
     await inSession(host, sessionId, async (session) => {
-      const written = await session.write(file, BREAKS, { via: "shell", cwd: other() });
+      const written = await step.agentCall(session, () => session.write(file, BREAKS, { via: "shell", cwd: other() }));
       // The write is checked and recorded, for whoever Rerail takes it to be, before the next call.
       const owners = (await awaitFindings(api(), { ruleId: RULE.id, since }, `other-${host}.ts`)).map(owner);
       const next = await session.shell("git status --short", { cwd: other() });
+      markLateSteer(step, file, written, next);
       result = { sessionId, owners, steer: steerFor(file, written, next), output: `${written.output}\n${next.output}` };
     });
     return result;
   };
 
   it("claude-code: a file a shell command writes in another worktree, running there, is the session's and steers it", async () => {
-    const { sessionId, owners, steer, output } = await writeInOtherWorktree("claude-code");
-    expect(owners, "who the finding is recorded for").toEqual([{ sessionId, logged: false }]);
-    expect(steer, `${RULE.id} steers claude-code for its write in the other worktree:\n${output}`).toBeDefined();
+    await review("claude-code").step("other-worktree", async (step) => {
+      const { sessionId, owners, steer, output } = await writeInOtherWorktree("claude-code", step);
+      expect(owners, "who the finding is recorded for").toEqual([{ sessionId, logged: false }]);
+      expect(steer, `${RULE.id} steers claude-code for its write in the other worktree:\n${output}`).toBeDefined();
+    });
   }, STEP_TIMEOUT_MS);
 
   it("cursor: a file a shell command writes in another worktree, running there, is the session's and steers it", async (context) => {
     const { core } = await journeyCandidate();
     if (predatesRelease(core, FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT)) context.skip(`the candidate (${core}) predates a Cursor session's write in another worktree being its own (first in ${FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT}, #1325)`);
-    const { sessionId, owners, steer, output } = await writeInOtherWorktree("cursor");
-    expect(owners, "who the finding is recorded for").toEqual([{ sessionId, logged: false }]);
-    expect(steer, `${RULE.id} steers cursor for its write in the other worktree:\n${output}`).toBeDefined();
+    await review("cursor").step("other-worktree", async (step) => {
+      const { sessionId, owners, steer, output } = await writeInOtherWorktree("cursor", step);
+      expect(owners, "who the finding is recorded for").toEqual([{ sessionId, logged: false }]);
+      expect(steer, `${RULE.id} steers cursor for its write in the other worktree:\n${output}`).toBeDefined();
+    });
   }, STEP_TIMEOUT_MS);
 
   it("records a `cd <other worktree> && …` shell write for the session that ran it, in Steer", async (context) => {
@@ -159,13 +187,15 @@ describe("files a coding agent writes with a shell command", () => {
     const since = Date.now();
     const file = join(other(), "src", "cdWrite.ts");
     let found: RecordedFinding[] = [];
-    await inSession("claude-code", sessionId, async (session) => {
-      // One command, run where the session started: it moves to the other worktree, then writes there.
-      const ran = await session.shell(inFolderCommand("claude-code", other(), shellWriteCommand("claude-code", join("src", "cdWrite.ts"), BREAKS)));
-      expect(ran.status, `${ran.stdout}\n${ran.stderr}`).toBe(0);
-      expect(existsSync(file), `the command wrote ${file}`).toBe(true);
-      found = await awaitFindings(api(), { ruleId: RULE.id, since }, "cdWrite.ts");
+    await review("claude-code").step("cd-write", async (step) => {
+      await inSession("claude-code", sessionId, async (session) => {
+        // One command, run where the session started: it moves to the other worktree, then writes there.
+        const ran = await step.agentCall(session, () => session.shell(inFolderCommand("claude-code", other(), shellWriteCommand("claude-code", join("src", "cdWrite.ts"), BREAKS))));
+        expect(ran.status, `${ran.stdout}\n${ran.stderr}`).toBe(0);
+        expect(existsSync(file), `the command wrote ${file}`).toBe(true);
+        found = await awaitFindings(api(), { ruleId: RULE.id, since }, "cdWrite.ts");
+      });
+      expect(found.map(owner), `who ${file}'s finding is recorded for`).toEqual([{ sessionId, logged: false }]);
     });
-    expect(found.map(owner), `who ${file}'s finding is recorded for`).toEqual([{ sessionId, logged: false }]);
   }, STEP_TIMEOUT_MS);
 });
