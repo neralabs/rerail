@@ -25,6 +25,28 @@ export interface PackRule {
   examples?: { caught: { path: string; text: string }; passes: { path: string; text: string } };
 }
 
+/** A rule's figures in `GET /api/rules/activity`, as far as the journeys read them. */
+export interface RuleActivity {
+  /** Its violations in range (decision 0793), on a daemon since #1430. */
+  violations?: number;
+  /** The same figure on an earlier daemon, by its earlier name. */
+  distinctViolations?: number;
+  sessions: number;
+  [figure: string]: unknown;
+}
+
+/** A rule's violations in `GET /api/rules/activity`, by either name: #1430 renamed `distinctViolations` to `violations`. */
+export const violationsOf = (activity: RuleActivity): number => activity.violations ?? activity.distinctViolations ?? 0;
+
+/**
+ * `activity` with its violations under the name a daemon since #1430 gives them, so the figures of a daemon from
+ * before and after an update compare field by field.
+ */
+export function withCurrentNames(activity: RuleActivity): RuleActivity {
+  const { distinctViolations, ...rest } = activity;
+  return distinctViolations === undefined ? activity : { violations: distinctViolations, ...rest };
+}
+
 /** A rule as `GET /api/repository/rules` lists it for the repository. */
 export interface EffectiveRule {
   rule: { id: string; scope?: { include: string[]; exclude: string[] } };

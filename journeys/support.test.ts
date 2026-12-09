@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { delimiter, join, relative } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/registry/candidate-registry.js";
@@ -16,7 +17,7 @@ import { changedFiles, fileHashes } from "./support/file-hashes.js";
 import { watchProgram, type TimedLine } from "./support/process.js";
 import { npmStepsPrintedLate } from "./support/step-lines.js";
 import { assertCandidateInstalled, lastSetupScreen } from "./support/install.js";
-import { buildRepository, createSandbox, keepLogs, type RepositoryKind, type Sandbox } from "./support/sandbox.js";
+import { buildRepository, createSandbox, keepLogs, keptParts, trimKept, type RepositoryKind, type Sandbox } from "./support/sandbox.js";
 import { hookSpawn, inFolderCommand, shellSpawn, shellWriteCommand, steerFor, steersIn, type TurnResult } from "./support/scripted-agent.js";
 import { suggestedPacks } from "./support/state-checks.js";
 
@@ -1474,7 +1475,16 @@ describe("the logs a kept sandbox keeps", () => {
       writeFileSync(join(rerailHome, "daemon.log"), `started\nGET /?rerail-access=${token}\n`);
       writeFileSync(join(rerailHome, "hook-failures.jsonl"), '{"event":"PreToolUse","error":"timeout"}\n');
       writeFileSync(join(rerailHome, "daemon.json"), JSON.stringify({ url: "http://127.0.0.1:20000/", port: 20000, accessToken: token }));
-      writeFileSync(join(rerailHome, "rerail.sqlite"), "SQLite format 3\u0000");
+      const database = new DatabaseSync(join(rerailHome, "rerail.sqlite"));
+      database.exec(`CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at INTEGER NOT NULL);
+        CREATE TABLE events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, kind TEXT NOT NULL, observed_at INTEGER NOT NULL, payload_json TEXT NOT NULL);
+        INSERT INTO sessions VALUES ('s1', 1000);
+        INSERT INTO events (session_id, kind, observed_at, payload_json) VALUES
+          ('s1', 'session-start', 1001, '{"eventId":"s1:SessionStart"}'),
+          ('s1', 'code-rules-pending', 1600, '{"boundary":"call"}'),
+          ('s1', 'call', 1605, '{"command":"echo ${token}"}'),
+          ('s1', 'steering-delivered', 2900, '{"ruleIds":["local:no-debugger"],"link":"/?rerail-access=${token}"}');`);
+      database.close();
       writeFileSync(join(rerailHome, "device-secrets", "device.key"), "secret-key-material");
       writeFileSync(join(rerailHome, "consent.json"), "{}");
       writeFileSync(join(root, "npm-cache", "_logs", "2026-12-02T00_00_00_000Z-debug-0.log"), "verbose cli npx\n");
@@ -1487,10 +1497,79 @@ describe("the logs a kept sandbox keeps", () => {
       expect(JSON.parse(readFileSync(join(logs, "rerail-home", "daemon.json"), "utf8"))).toEqual({ url: "http://127.0.0.1:20000/", port: 20000, accessToken: "***" });
       expect(readFileSync(join(logs, "npm", "2026-12-02T00_00_00_000Z-debug-0.log"), "utf8")).toBe("verbose cli npx\n");
       const kept = readdirSync(join(root, "artifacts"), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => relative(logs, join(entry.parentPath, entry.name)).replaceAll("\\", "/")).sort();
-      expect(kept).toEqual(["npm/2026-12-02T00_00_00_000Z-debug-0.log", "rerail-home/daemon.json", "rerail-home/daemon.log", "rerail-home/hook-failures.jsonl"]);
+      expect(kept).toEqual(["npm/2026-12-02T00_00_00_000Z-debug-0.log", "rerail-home/daemon.json", "rerail-home/daemon.log", "rerail-home/events.tsv", "rerail-home/hook-failures.jsonl"]);
       for (const path of kept) expect(readFileSync(join(logs, path), "utf8"), path).not.toContain(token);
+      // The sessions' events, timed from each session's start: a call's payload is left out, a steer's is kept.
+      expect(readFileSync(join(logs, "rerail-home", "events.tsv"), "utf8")).toBe([
+        "session\tms after its start\tkind\tpayload",
+        "s1\t1\tsession-start\t",
+        "s1\t600\tcode-rules-pending\t{\"boundary\":\"call\"}",
+        "s1\t605\tcall\t",
+        "s1\t1900\tsteering-delivered\t{\"ruleIds\":[\"local:no-debugger\"],\"link\":\"/?rerail-access=***\"}",
+        "",
+      ].join("\n"));
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps no timeline of a database it cannot read, and says why", () => {
+    const root = mkdtempSync(join(tmpdir(), "rerail-journey-keep-logs-"));
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const rerailHome = join(root, "rerail-home");
+      mkdirSync(rerailHome, { recursive: true });
+      writeFileSync(join(rerailHome, "rerail.sqlite"), "SQLite format 3\u0000");
+      keepLogs({ root, rerailHome });
+      expect(existsSync(join(root, "artifacts", "logs", "rerail-home", "events.tsv"))).toBe(false);
+      expect(said).toHaveBeenCalledWith(expect.stringMatching(/^could not keep the session events of .*rerail\.sqlite: /u));
+    } finally {
+      said.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("what a kept sandbox keeps of its files", () => {
+  const keptSandbox = (): string => {
+    const root = mkdtempSync(join(tmpdir(), "rerail-journey-trim-"));
+    for (const folder of ["artifacts/logs", "npm-cache/_npx", "rerail-home/versions", "repo/src"]) mkdirSync(join(root, folder), { recursive: true });
+    writeFileSync(join(root, "artifacts", "logs", "daemon.log"), "started\n");
+    writeFileSync(join(root, "npm-cache", "_npx", "engine.tgz"), "engine");
+    writeFileSync(join(root, "rerail.sqlite"), "");
+    return root;
+  };
+
+  it("drops npm's cache and keeps the rest", () => {
+    const root = keptSandbox();
+    try {
+      trimKept(root, "all");
+      expect(readdirSync(root).sort()).toEqual(["artifacts", "repo", "rerail-home", "rerail.sqlite"]);
+      expect(readFileSync(join(root, "artifacts", "logs", "daemon.log"), "utf8")).toBe("started\n");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps only its artifacts where only they leave the machine", () => {
+    const root = keptSandbox();
+    try {
+      trimKept(root, "artifacts");
+      expect(readdirSync(root)).toEqual(["artifacts"]);
+      expect(readFileSync(join(root, "artifacts", "logs", "daemon.log"), "utf8")).toBe("started\n");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps only the artifacts when RERAIL_JOURNEY_KEEP is artifacts, and everything else otherwise", () => {
+    vi.stubEnv("RERAIL_JOURNEY_KEEP", "artifacts");
+    try {
+      expect(keptParts()).toBe("artifacts");
+      vi.stubEnv("RERAIL_JOURNEY_KEEP", "");
+      expect(keptParts()).toBe("all");
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });
