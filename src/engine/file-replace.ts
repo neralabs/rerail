@@ -5,19 +5,29 @@
  * reader of `daemon.json`, an editor or language server with a source file open, or antivirus and the indexer scanning
  * a file just written. Removing a folder fails the same way while a file in it is held. Each hold lasts a moment, so
  * these helpers retry there; elsewhere the first failure stands, as a rename over a file never fails for that reason.
- * Every rename in `src/` goes through them: `npm run check:owned-builtins` fails on any other. Creating a file or
- * folder only if none is there fails with those codes too, not EEXIST, while another process deletes one of that name:
- * `nameTaken` reads them as the name being taken.
+ * Every rename in `src/` goes through them, and every link but the remote sink's machine id:
+ * `npm run check:owned-builtins` fails on any other. Creating a file or folder only if none is there fails with those
+ * codes too, not EEXIST, while another process deletes one of that name: `nameTaken` reads them as the name being taken.
  *
- * To make text the whole of a file, use `replaceFile` or `replaceFileSync`. `renameWithRetry` is for moving a file or
- * folder that already exists, and for a writer that must open its new file itself. `removeWithRetry` removes a file or
- * folder and waits out a held file in it; it retries on every platform, as node:fs's `rm` does, since a folder another
- * process still writes in refuses removal anywhere.
+ * Each helper that puts a file in place syncs it to the disk first: a rename or link can reach the disk before the
+ * file's text, so a power cut or an operating system crash just after it could leave the file empty or cut short. Only
+ * the separate session-record writer skips it while a coding agent waits for a hook. `placeFileSync` goes on without
+ * it when the sync fails, rather than lose a file another writer made. To
+ * make text the whole of a file, use `replaceFile` or `replaceFileSync`; to make a file only where no file is there, so
+ * that two processes making it at once agree on one text, `linkNewFileSync`; to put in place a file another writer
+ * made, such as SQLite's `VACUUM INTO`, `placeFileSync`. Each removes its new file when a step fails.
+ * `renameWithRetry` is for moving a file or folder this code did not just write; `npm run check:owned-builtins` names
+ * the files that may call it, each with its reason. `removeWithRetry` removes a file or folder and waits out a held
+ * file in it; it retries on every platform, as node:fs's `rm` does, since a folder another process still writes in
+ * refuses removal anywhere.
  */
-import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, fchmodSync, fsyncSync, openSync, renameSync as fsRenameSync, rmSync, statSync, writeFileSync, type RmOptions } from "node:fs";
-import { chmod, open, rename as fsRename, rm as fsRm, stat } from "node:fs/promises";
+import { chmodSync, closeSync, fchmodSync, fsyncSync, linkSync, openSync, renameSync as fsRenameSync, rmSync, statSync, writeFileSync, type RmOptions } from "node:fs";
+import { chmod, rename as fsRename, rm as fsRm, stat } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { sidecarOf, replaceFile } from "./file-replace/async.js";
+
+export { replaceFile };
+export type { ReplaceFileOptions } from "./file-replace/async.js";
 
 /**
  * How a folder removal waits out a file Windows holds for a moment: 10 more tries, each 100 ms later than the one
@@ -131,21 +141,10 @@ export function renameWithRetrySync(from: string, to: string, options: RenameSyn
   }
 }
 
-export interface ReplaceFileOptions extends RenameOptions {
-  /** The file's permission bits, set exactly: the umask does not narrow them. Windows keeps only the read-only bit. */
-  mode: number;
-}
-
 export interface ReplaceFileSyncOptions extends RenameSyncOptions {
-  /** As {@link ReplaceFileOptions.mode}. */
+  /** The exact permission bits, independent of the umask. Windows keeps only the read-only bit. */
   mode: number;
 }
-
-/**
- * The new file written beside `path` first. The uninstall knows `<file>.<pid>.<uuid>.tmp` in the Rerail home as a
- * write cut short. The name is new, so creating it exclusively refuses a link someone planted there.
- */
-const sidecarOf = (path: string): string => `${path}.${process.pid}.${randomUUID()}.tmp`;
 
 /** A sidecar's name, as {@link sidecarOf} makes it: what it replaces, the writer's pid, a UUID. */
 const SIDECAR_NAME = /^.+\.(\d+)\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/u;
@@ -160,29 +159,23 @@ export function sidecarWriter(name: string): number | undefined {
 }
 
 /**
- * Makes `text` the whole of the file at `path`: a reader sees the old file or the new one, never part of either, and
- * the old file is never removed first. The text goes to a new file beside `path`, which {@link renameWithRetry} then
- * moves over it, so a file another program holds on Windows is retried and the give-up says what held it. The new file
- * is synced to the disk before the rename: without it a power cut or an operating system crash just after the rename
- * can leave `path` empty or cut short, as the rename may reach the disk before the text. When any step fails the new
- * file is removed, the old one stays, and the error is the step's. The folder must exist.
+ * Writes `text` to a new file at `path`, made only where no file is there, with exactly the permission bits `mode`, and
+ * syncs it to the disk before it returns. A rename or link that then puts the file in place cannot reach the disk
+ * before its text: without the sync a power cut or an operating system crash just after it can leave the file it
+ * replaces or makes empty or cut short. On failure, remove the file only if this writer created it.
  */
-export async function replaceFile(path: string, text: string, options: ReplaceFileOptions): Promise<void> {
-  const { mode, ...renameOptions } = options;
-  const sidecar = sidecarOf(path);
+function writeNewFileSync(path: string, text: string, mode: number): void {
+  const descriptor = openSync(path, "wx", mode);
   try {
-    const handle = await open(sidecar, "wx", mode);
     try {
-      await handle.writeFile(text, "utf8");
-      await handle.sync();
-      await handle.chmod(mode);
+      writeFileSync(descriptor, text, "utf8");
+      fsyncSync(descriptor);
+      fchmodSync(descriptor, mode);
     } finally {
-      await handle.close();
+      closeSync(descriptor);
     }
-    await renameWithRetry(sidecar, path, renameOptions);
   } catch (error) {
-    // The failure the caller must see is the write's or the rename's, not a removal's.
-    await fsRm(sidecar, { force: true }).catch(() => undefined);
+    removeQuietlySync(path);
     throw error;
   }
 }
@@ -191,15 +184,8 @@ export async function replaceFile(path: string, text: string, options: ReplaceFi
 export function replaceFileSync(path: string, text: string, options: ReplaceFileSyncOptions): void {
   const { mode, ...renameOptions } = options;
   const sidecar = sidecarOf(path);
+  writeNewFileSync(sidecar, text, mode);
   try {
-    const descriptor = openSync(sidecar, "wx", mode);
-    try {
-      writeFileSync(descriptor, text, "utf8");
-      fsyncSync(descriptor);
-      fchmodSync(descriptor, mode);
-    } finally {
-      closeSync(descriptor);
-    }
     renameWithRetrySync(sidecar, path, renameOptions);
   } catch (error) {
     removeQuietlySync(sidecar);
@@ -207,11 +193,74 @@ export function replaceFileSync(path: string, text: string, options: ReplaceFile
   }
 }
 
+/**
+ * Makes a file holding `text` at `path` only where no file is there, with exactly the permission bits `mode`; a file
+ * already there is left as it was, for the caller to read. The text goes to a new file beside `path`, synced to the
+ * disk, then linked in as `path`: a link fails where a file is there, so two processes making the file at once agree on
+ * the first one's text, and no reader sees it before the whole text is in it. Without the sync a power cut or an
+ * operating system crash just after the link can leave `path` empty, as the link may reach the disk before the text.
+ * The new file is removed once the link is made, and when the write, the sync or the link fails, whose error is thrown.
+ * The folder must exist.
+ */
+export function linkNewFileSync(path: string, text: string, mode: number): void {
+  const sidecar = sidecarOf(path);
+  writeNewFileSync(sidecar, text, mode);
+  try {
+    linkUnlessThere(sidecar, path);
+  } finally {
+    removeQuietlySync(sidecar);
+  }
+}
+
+/** Links `from` in as `to` unless a file is there: EEXIST says one is, and any other failure is thrown. */
+function linkUnlessThere(from: string, to: string): void {
+  try {
+    linkSync(from, to);
+  } catch (error) {
+    if (codeOf(error) !== "EEXIST") throw error;
+  }
+}
+
+/**
+ * Puts the file at `from`, which another writer made whole, in place as `path`: synced to the disk, then moved over
+ * `path` by {@link renameWithRetrySync}. The sync does not count on the writer: a writer may have synced its file
+ * already, as SQLite syncs a `VACUUM INTO` copy at its commit unless its source runs with `synchronous = OFF`, and then
+ * it costs one more sync of a file already on the disk. Without any sync a power cut or an operating system crash just
+ * after the rename can leave `path` empty or cut short, as the rename may reach the disk before the text. A sync that
+ * fails, as its open does on Windows while another program holds the file, leaves the rename to go on: the file goes
+ * in unsynced, as it did before the sync, rather than being lost. When the rename fails, `from` is removed, the file at
+ * `path` stays as it was, and the error is the rename's.
+ */
+export function placeFileSync(from: string, path: string): void {
+  try {
+    syncFileSync(from);
+  } catch {
+    // The file may be the only copy of what its writer made: unsynced in place beats removed.
+  }
+  try {
+    renameWithRetrySync(from, path);
+  } catch (error) {
+    removeQuietlySync(from);
+    throw error;
+  }
+}
+
+/** Syncs the file at `path` to the disk. Windows flushes a file only through a handle that may write it. */
+function syncFileSync(path: string): void {
+  const descriptor = openSync(path, "r+");
+  try {
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
 function removeQuietlySync(path: string): void {
   try {
     rmSync(path, { force: true });
   } catch {
-    // The failure the caller must see is the write's or the rename's, not a removal's.
+    // The failure the caller must see is the write's, the sync's, the rename's or the link's, not a removal's. Once
+    // the link is made the file is in place, whether or not the new file beside it could be removed.
   }
 }
 
