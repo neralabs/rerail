@@ -67,6 +67,7 @@ How the project is run and laid out.
 
 - [GOVERNANCE.md](GOVERNANCE.md): participation, maintainers and decision-making
 - [repository-structure.md](repository-structure.md): layout rules and the structure gate (`npm run check:structure`)
+- [testing.md](testing.md): how to choose the right test layer, keep tests fast and deterministic, and evaluate tests in review
 - [pull-request-rubric/README.md](pull-request-rubric/README.md): what a pull request built by a coding agent is checked
   against before review, line by line (a draft under the maintainers' review)
 

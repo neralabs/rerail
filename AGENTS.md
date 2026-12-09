@@ -240,3 +240,13 @@ Read [docs/merging.md](docs/merging.md) before resolving any merge. In short:
 - The merge commit says which invariant each contested resolution keeps. "Kept theirs" is not a
   reason.
 - Then run the targeted tests that both sides added or changed.
+
+## Writing tests
+
+Read [docs/testing.md](docs/testing.md) before adding or modifying tests. In short: prove the
+behaviour once at the lowest layer that exercises it (`test/` or `native/` before `integration/` or
+`e2e/`), use deterministic fake timers (scoped `toFake` across OS/native seams) and callbacks
+instead of polling multiple real timer ticks, collapse uniform permutations into table-driven
+`it.each` cases (or a shared-setup loop), reuse `test/support/` helpers (including `removeFolder`
+and `docs/windows.md` platform helpers), and assert contracts or deterministic resource-cost counts
+(queries, syscalls, spawns) rather than synthetic structural ceilings or ad-hoc test fakes.
