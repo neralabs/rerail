@@ -347,7 +347,10 @@ promotion is refused unless the release journeys passed on what it would promote
     ship examples caught and passed through a real session and shown on the dashboard;
   - creating a rule and a pack through the CLI and the skills, and what each asks a person for;
   - the skills and `/rerail-*` slash commands run by Claude Code, and a real session in Claude Code, Codex, Cursor, OMP
-    and Pi steered by the candidate.
+    and Pi steered by the candidate;
+  - a real Cursor cloud agent whose VM sets the candidate up from npm (`latest`, then `rerail update --channel next`)
+    and is steered by it (`cursor-cloud`). It starts on the run's branch, or `main` for a release run, whose
+    `ci-vm.sh` it runs; its steer is reported, not enforced, as in `cursor-cloud.yml`.
 
   The scripted journeys run on Linux x64, macOS arm64 and Windows x64, each OS in two jobs: the flows
   (`scripted-<os>`) and every pack's rules (`packs-<os>`); the coding agents run on Linux, with Claude
@@ -381,6 +384,11 @@ promotion is refused unless the release journeys passed on what it would promote
   always the latest failing night's failures and journey review, and the first passing night closes. Only
   the newest night writes on it: re-running an older night's failed jobs leaves the issue as it is. Read that issue,
   or the last nightly run's summary, before starting a release.
+- **Consumer canaries: informational.** The same run starts each consumer product's canary workflow on the candidate
+  set and waits for it ([release-canaries.md](release-canaries.md)). Before the approval is asked, the run page shows
+  each consumer by its label as passed, failed or no result, with why (the `canaries-shown` job; a promotion by hand
+  shows the newest results recorded for its set). They never block a promotion: read them before approving, and talk
+  to a consumer's maintainers about a failure or a missing result before you approve.
 - **Exploratory testing of what changed.** The manual hour now goes to exploratory testing of what this release
   changed. `rerail update --channel next` installs its core, then updates your installed packs to their newest
   versions on `next`, so the packs under test are the release's too. Once it is promoted, the dashboard offers the

@@ -91,6 +91,14 @@ starts only on a disposable machine: CI's runner (`CI=true`), or a VM or contain
 checkout needs the release tags (`git fetch --tags`). A build has no tag: with `--build`, A1 reads the checkout's
 plugin and pins it to the build's version, so the checkout must be the commit the build was made from.
 
+The Cursor Cloud journey (`agent/cursor-cloud.journey.ts`) starts a real Cursor cloud agent through Cursor's API, so it
+runs only when asked for by name: `RERAIL_JOURNEY_CURSOR_CLOUD=1`, with `CURSOR_API_KEY` and the branch whose
+`scripts/dev/cursor-cloud/ci-vm.sh` the agent runs (`RERAIL_CLOUD_BRANCH`, its head `RERAIL_CLOUD_SHA`, and
+`RERAIL_CLOUD_BUILD_AFTER`, when main last changed what the Cursor Build installs). Without them it is skipped, so the
+agent tier's other jobs skip it. The agent's VM sets the candidate up from npm (`run-agent.mjs --candidate`), and
+`check-run.mjs` judges what the VM recorded, the version it runs included; the steer is reported only while
+`RERAIL_CLOUD_ENFORCE_STEER` is `0`.
+
 ## In CI
 
 `.github/workflows/journeys.yml` runs the suite around a release, never on a pull request: after core's publish to
@@ -101,8 +109,11 @@ gh workflow run journeys.yml --ref main -f core=<version | next>
 ```
 
 It resolves the candidate set once, runs the scripted tier on Linux x64, macOS arm64 and Windows x64 and the agent tier
-on Linux x64 (with S5's Claude Code session on macOS arm64 and Windows x64 too), and, when every job passes, records the
-set it tested as the artifact `journeys-pass-<hash>`. Each promotion refuses unless a pass names the set npm holds once
+on Linux x64 (with S5's Claude Code session on macOS arm64 and Windows x64 too), runs the Cursor Cloud journey in a job
+of its own (`cursor-cloud`), and, when every job passes, records the set it tested as the artifact
+`journeys-pass-<hash>`. Its `canaries` job starts each consumer product's canary workflow on the set and reports each
+as passed, failed or no result ([docs/release-canaries.md](../docs/release-canaries.md)); it never fails the run. The
+release workflows ask for it, and a run by hand runs it unless given `-f canaries=false`. Each promotion refuses unless a pass names the set npm holds once
 it is approved (`scripts/release/candidates/journeys-record.mjs check`;
 [docs/release.md](../docs/release.md#before-promoting)).
 The run summary lists only failures and the passed count, a known bug whose check found it fixed (switch the check on

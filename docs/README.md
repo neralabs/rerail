@@ -54,6 +54,8 @@ How rule packs are built, ported, checked and extended.
 How core and packs are published.
 
 - [release.md](release.md): how core and its engine packages are built, versioned and published
+- [release-canaries.md](release-canaries.md): the consumer products' canary workflows a promotion shows the results
+  of, and the contract a consumer's workflow meets
 - [publishing-a-new-pack.md](publishing-a-new-pack.md): runbook for a pack's first npm publish and its trusted
   publisher
 - [publishing-the-engine-packages.md](publishing-the-engine-packages.md): runbook for the first npm publish of the six
