@@ -73,7 +73,7 @@ sources:
     - CONTRIBUTING.md, "Start with an issue", "Claiming an issue", "Contribution flow", "Large changes"
     - docs/GOVERNANCE.md, "How decisions are made" (issue first)
     - "A maintainer on a plan of pull requests: review and test whole features; a hard line limit leads to artificial interfaces"
-    - "A maintainer's review: a bug fix stays tight to the issue, keeps tiny neighbouring fixes for the same bug in place, omits unasked extras, and reuses existing helpers (one_purpose.2, one_purpose.7)"
+    - "A maintainer's review: a bug fix carries only what stops the bug, omits unasked extras, and reuses existing helpers (one_purpose.2, one_purpose.7)"
     - "The maintainers' reviews of eleven pull requests: logic written twice, a thing told apart by its message, a hand-off by timing"
     - "Practices the rubric's author keeps on its own pull requests: a refactor's issue agreed first (agreed.2); a refactor a fix needs opens first unless a maintainer allows the two together (one_purpose.3)"
   proof:

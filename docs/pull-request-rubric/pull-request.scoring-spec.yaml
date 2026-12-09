@@ -99,11 +99,11 @@ changelog:
     compatibility: MODEL
     summary: >-
       Tightens scope, helper reuse, and test restraint without promoting follow-up pull requests.
-      New: one_purpose.7 (smallest fix and helper reuse instead of hand-rolled log-dedup state or
-      recovery bookkeeping), tests.7 (minimal right-layer tests without real-timer polling,
-      duplicated per-permutation cases, synthetic budgets, or tests of test fakes). Updated:
-      one_purpose.2 (keep tiny neighbouring fixes for the same bug in place; omit unasked extras
-      rather than spinning up follow-up pull requests), conduct.2 (close blockers and real
+      New: one_purpose.7 (smallest fix and helper reuse instead of bespoke machinery), tests.7
+      (minimal right-layer tests without real-clock waits, redundant permutations, synthetic
+      internal budgets, or tests of test fakes). Updated: one_purpose.2 (carry only what stops
+      the bug and omit unasked extras; a tiny fix to an adjacent instance of the same bug is
+      allowed without splitting a second pull request), conduct.2 (close blockers and real
       follow-ups in the pull request; close nits concisely or decline in one line when fixing
       would add bloat).
   - version: 0.3.0
@@ -207,16 +207,15 @@ lenses:
             tier: judged
           - id: one_purpose.2
             text: >-
-              A bug fix stays tight to the issue: it carries what stops the bug (including tiny
-              neighbouring fixes for the exact same bug) and omits unasked new behaviour,
+              A bug fix carries only what stops the bug and omits unasked new behaviour,
               speculative hardening, new CI workflows, or unrelated test scaffolding.
             judge_instruction: >-
-              For a bug fix, fail when the diff folds in unrequested user-visible or
-              daemon-lifecycle behaviour, new input modes, scheduled CI workflows, or unrelated
-              test fakes and harnesses without maintainer agreement on the issue. Pass when a tiny
-              neighbouring fix for the exact same bug (such as a sibling timer's `.catch()`) stays
-              in the same pull request. The remedy is to omit unasked extras or ask on the issue
-              first, never to spin up speculative follow-up pull requests. n/a for other kinds.
+              For a bug fix, fail when the diff adds unrequested user-visible or lifecycle
+              behaviour, speculative hardening, new CI workflows, or unrelated test scaffolding
+              without maintainer agreement on the issue. A tiny fix to an adjacent instance of the
+              exact same bug does not fail this; do not ask to split it into a second pull request.
+              The remedy for unasked extras is to omit them or agree on them in the issue first,
+              never to spin up speculative follow-up pull requests. n/a for other kinds.
             tier: judged
             na_allowed: true
             applies_to:
@@ -261,17 +260,15 @@ lenses:
           - id: one_purpose.7
             text: >-
               The fix is the smallest change that solves the problem and reuses existing helpers
-              instead of hand-rolling bespoke bookkeeping.
+              instead of hand-rolling bespoke machinery.
             judge_instruction: >-
-              Fail when the diff hand-rolls per-process or per-instance log-dedup state (boolean
-              once-flags, Sets or Maps of seen causes or messages, custom cause key builders, or
-              "works again" / "read again" recovery lines) where `nameOnce`
-              (`src/engine/storage/stored-list.ts`) or one plain `stderr`/`daemon.log` line is
-              enough, or introduces multi-method bookkeeping around a small catch or fallback. Pass
-              for callers of `nameOnce`, a single plain log line on a rare path, or a genuine
-              circuit/retry breaker managing backoff, dropped-event counts, or connection rebuild.
-              The remedy is to simplify in place or reuse the helper, never to split into a
-              follow-up pull request.
+              Fail when the diff introduces bespoke multi-part state, bookkeeping, or helper layers
+              where an existing repository helper or a direct, plain implementation already solves
+              the problem (for example, hand-rolling error-deduplication or recovery state around a
+              simple catch when a shared helper or a single log line would do). Pass when the added
+              state is genuinely required by the behaviour (such as backoff, retry budgeting, or
+              connection recovery) and no existing helper covers it. The remedy is to simplify in
+              place or reuse the existing helper, never to split into a follow-up pull request.
             tier: judged
 
   - id: proof
@@ -352,22 +349,22 @@ lenses:
             na_allowed: true
           - id: tests.7
             text: >-
-              Tests prove the behaviour once, at the lowest layer that exercises it, without
-              real-timer polling, duplicated per-permutation cases, synthetic budgets, or tests of
-              test fakes.
+              Tests prove the behaviour once, at the lowest layer that exercises it, without slow
+              real-clock waits, redundant per-permutation cases, synthetic internal budgets, or
+              tests of test fakes.
             judge_instruction: >-
-              n/a when the diff touches no test file. Fail when a unit-level check boots
-              `RerailDaemon`, spawns `dist/` processes, or makes live HTTP/MCP `fetch` calls (or
-              duplicates unit branches across more than 1–2 `integration/daemon/` smoke cases);
-              when a unit test uses `vi.waitFor` over repeated real timer ticks instead of
-              `vi.useFakeTimers` with a callback/spy (`test/daemon/history-sync.test.ts`); when
-              several separate per-permutation cases could be one `it.each(...)` table-driven test;
-              when a test adds synthetic schema-node or validator-internal ceilings, wall-clock CPU
-              ratios, or tests that only verify a custom test fake; or when large test scaffolding
-              exists solely to answer a minor nit. Pass for focused unit tests, fast engine scale
-              budgets (under 1 s), and 1–2 end-to-end or smoke tests when real process or UI wiring
-              needs verification. The remedy is to simplify or collapse in place, never to defer
-              tests to a later pull request.
+              n/a when the diff touches no test file. Fail when a test runs a heavier layer than
+              needed (such as booting a full service, spawning processes, or making network calls
+              for logic that can be unit-tested directly, or duplicating unit branches across many
+              integration cases); waits on real clocks or repeated timer ticks where deterministic
+              fake timers or callbacks would work; repeats separate per-permutation cases that
+              belong in one table-driven test; asserts synthetic structural budgets, internal call
+              counts, or reimplemented library internals instead of the contract; tests its own
+              test fake rather than product code; or adds disproportionate scaffolding solely to
+              answer a minor nit. Pass for focused unit tests, fast performance regression guards,
+              and a small number of end-to-end or smoke tests where real process or UI wiring
+              actually needs verification. The remedy is to simplify or collapse in place, never to
+              defer tests to a later pull request.
             tier: judged
             na_allowed: true
       - id: runs
@@ -766,10 +763,8 @@ lenses:
               when the reviewer's newest review at the head lists no blocker or follow-up (or each
               is answered by a commit the author's reply names), and each nit is either answered by
               a small commit or declined in one line explaining why the simpler code or existing
-              test stands (for example, a single plain log line or `nameOnce` is enough, or adding
-              bespoke dedup or test scaffolding would bloat the diff). Never defer a real finding
-              to a later pull request, and never add large code or test scaffolding solely to
-              silence a nit.
+              test stands. Never defer a real finding to a later pull request, and never add large
+              code or test scaffolding solely to silence a nit.
             tier: judged
             na_allowed: true
           - id: conduct.3
