@@ -73,19 +73,31 @@ unsafe extern "system" fn on_fault(info: *mut ExceptionPointers) -> i32 {
     if record.code != ACCESS_VIOLATION || record.parameters < 2 {
         return CONTINUE_SEARCH;
     }
-    let (write, at) = (record.information[0] == 1, record.information[1]);
+    let (access, at) = (record.information[0], record.information[1]);
+    let write = access == 1;
+    if access != 0 && !write {
+        return CONTINUE_SEARCH;
+    }
     let Ok(regions) = REGIONS.read() else { return CONTINUE_SEARCH };
     let k = regions.partition_point(|r| r.start <= at);
     let Some(region) = k.checked_sub(1).map(|k| &regions[k]).filter(|r| at < r.end) else { return CONTINUE_SEARCH };
     match committed(at) {
-        // Another thread committed the granule between the fault and this look: the access runs again, unless it
-        // is a write to a frozen page (a write `mprotect` refuses too).
-        Some(protect) => return if write && protect == PAGE_READONLY { CONTINUE_SEARCH } else { CONTINUE_EXECUTION },
+        // Another thread committed the granule between the fault and this look: the access runs again only when the
+        // page's protection permits it (a write to a read-only page or an unexpected protection faults on rather than
+        // spinning forever).
+        Some(protect) => {
+            let permitted = if write { protect == PAGE_READWRITE } else { protect == PAGE_READONLY || protect == PAGE_READWRITE };
+            return if permitted { CONTINUE_EXECUTION } else { CONTINUE_SEARCH };
+        }
         None => {}
+    }
+    let frozen = region.frozen.load(Ordering::Acquire);
+    if write && frozen {
+        return CONTINUE_SEARCH;
     }
     let from = (at & !(GRANULE - 1)).max(region.start);
     let to = (from + GRANULE).min(region.end);
-    let protect = if region.frozen.load(Ordering::Acquire) { PAGE_READONLY } else { PAGE_READWRITE };
+    let protect = if frozen { PAGE_READONLY } else { PAGE_READWRITE };
     // SAFETY: pages of the reservation, reserved and not yet committed (another thread's commit of them meanwhile is
     // one of the same pages: committing committed pages succeeds).
     let p = unsafe { VirtualAlloc(from as *const _, to - from, MEM_COMMIT, protect) };

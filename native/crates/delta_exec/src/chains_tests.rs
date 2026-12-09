@@ -429,6 +429,7 @@ fn single_file_aggregates_lower_per_document() {
 /// either lowers or is refused for a reason that is its own: they read the engine's views of global node ids
 /// (`node(d, n, ..)` beside relations of nodes), which a cross-file rule may not, and nothing else refuses them.
 #[test]
+#[ignore = "data-layer packs disabled (packs/data-layer/DISABLED.md)"]
 fn real_programs_lower_or_name_their_refusals() {
     let mut fx = Fx::new();
     let docs = real_programs();

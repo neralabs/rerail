@@ -18,9 +18,21 @@ fn profile_decisions(directory: &Path, topic: &str) -> Vec<String> {
     lines.map_while(|line| line.strip_prefix("  - ")).map(str::to_owned).collect()
 }
 
+/// Creates a temp directory private to the current user (`0700` on Unix, decision 0574), since integration test
+/// binaries do not link the unit-test `umask(0o077)` startup hook (`test_private_folders`).
+fn private_tempdir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    dir
+}
+
 impl Checkout {
     fn new() -> Self {
-        let area = tempfile::tempdir().unwrap();
+        let area = private_tempdir();
         let repo = area.path().join("checkout");
         let policy = area.path().join("identifiers.rerail");
         fs::create_dir_all(repo.join("sub")).unwrap();
@@ -880,7 +892,7 @@ fn fresh_and_reused_catalogs_inspect_the_same_policy_and_include_graph() {
     use rerail_engine::LoadedRrPolicies;
     use std::time::Instant;
 
-    let area = tempfile::tempdir().unwrap();
+    let area = private_tempdir();
     let policy = area.path().join("words.rerail");
     fs::write(&policy, "#include \"git.rerail\"\n.policy \"words\" revision 1\n.violation Seen(at: span) \"commit\"\nSeen(@place(\"git\", 1)) :- git_root_repo(_).\n").unwrap();
     let path = policy.to_str().unwrap();

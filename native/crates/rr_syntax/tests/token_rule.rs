@@ -175,6 +175,9 @@ fn the_tape_follows_the_named_only_rule() {
     for k in FREE_KINDS {
         kept.entry(k).or_default().extend(PUNCTUATION.iter().filter(|p| !is_delimiter(p)));
     }
+    // Grammar choice absent from the current corpus (`rr.bitlex` / `syntax.rs`: `by (k) : {` without `sep`
+    // holds `:` beside a stored `)`, so `:` is stored everywhere under `aggregate`).
+    kept.entry("aggregate").or_default().insert(":");
     for g in &gaps {
         if implied[&g.key].as_deref() != Some(word(g).as_str()) {
             kept.entry(g.key.0.as_str()).or_default().extend(g.toks.iter().map(|t| t.text.as_str()).filter(|t| !is_delimiter(t)));

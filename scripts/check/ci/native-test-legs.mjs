@@ -22,7 +22,7 @@
 // NATIVE_TESTS_REPORT_TIME=1 has `run` add libtest's unstable `--report-time` (under RUSTC_BOOTSTRAP=1), each test's
 // time, to rebalance the legs from a run's log.
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -255,7 +255,16 @@ function pack(dir, binaries, all, byLeg) {
     })),
   };
   writeFileSync(join(ROOT, "target", "native-tests.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  const files = ["target/native-tests.json", ...manifest.binaries.map((binary) => relative(ROOT, binary.exe))];
+  // Integration tests that invoke `env!("CARGO_BIN_EXE_rerail-engine")` need the compiled CLI beside the test binaries.
+  const binFiles = new Set();
+  const engineBin = join(ROOT, "target", "debug", process.platform === "win32" ? "rerail-engine.exe" : "rerail-engine");
+  if (existsSync(engineBin)) binFiles.add(relative(ROOT, engineBin));
+  for (const binary of manifest.binaries) {
+    for (const [key, value] of Object.entries(binary.env)) {
+      if (key.startsWith("CARGO_BIN_EXE_") && existsSync(value)) binFiles.add(relative(ROOT, value));
+    }
+  }
+  const files = ["target/native-tests.json", ...manifest.binaries.map((binary) => relative(ROOT, binary.exe)), ...binFiles];
   // The binaries share most of their code (each links the dependencies): a 2 GB window finds it across files, 1.25 GB to
   // 0.79 GB for 44383070532's (level 3; level 9 saves 0.07 GB more at twice the time).
   const tar = spawnSync("tar", ["-I", `zstd -T0 -3 ${LONG}`, "-cf", join(dir, "native-tests.tar.zst"), ...files], { cwd: ROOT, stdio: "inherit" });

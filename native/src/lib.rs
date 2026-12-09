@@ -74,15 +74,12 @@ use napi_derive::napi;
 use rules::{CompileSummary, ModelEncoder, NativeMatch, NativeRuleInput, NativeSample, RuleSet};
 use std::path::Path;
 
-// jemalloc does not build for MSVC targets; Windows takes mimalloc (below). The test build declares it too
-// (`rust_allocations_reach_the_profile_allocator` checks it).
+// jemalloc does not build for MSVC targets; Windows keeps the system allocator (linking mimalloc statically into a
+// Windows `.node` cdylib deadlocks during `ExitProcess`/`DLL_PROCESS_DETACH` when Node terminates active worker
+// threads). The test build declares it too (`rust_allocations_reach_the_profile_allocator` checks it).
 #[cfg(not(any(windows, target_family = "wasm", feature = "system-allocator")))]
 #[global_allocator]
 static GLOBAL: rerail_prof::heap::Sampled = rerail_prof::heap::Sampled;
-
-#[cfg(all(windows, not(feature = "system-allocator")))]
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(not(any(test, windows, target_family = "wasm")))]
 union JemallocConf {

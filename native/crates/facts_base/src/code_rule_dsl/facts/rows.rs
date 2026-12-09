@@ -3050,9 +3050,10 @@ impl Rows {
             crate::code_rule_dsl::logic::profile::decision("tails opened past rows of many relations (linked when bound)", || format!("{} segments", self.segs.len()));
             return Part::new(self.life, self.k, rows);
         };
-        // Past a kept relation bound over its read-only mapping (decision 0401 F3): nothing is written in its block,
-        // and its rows are not moved out of it (0353), so the tail is a relation of its own past them.
-        if !end.facts.block.is_writable() {
+        // Past a kept relation bound over its read-only mapping (decision 0401 F3) or a kept-apart block
+        // (decision 0786): nothing is written in its block, and its rows are not moved out of it (0353), so the
+        // tail is a relation of its own past them.
+        if !end.facts.block.is_writable() || !end.facts.shared {
             crate::code_rule_dsl::logic::profile::decision("tails opened past kept rows read where they lie (linked when bound)", || format!("{} rows", self.from));
             return Part::new(self.life, self.k, rows);
         }
