@@ -1,7 +1,7 @@
 // scripts/check/ci/dependency-audit.mjs: a pull request's audit fails on the findings its base does not have, and an
 // audit that did not run is never read as no findings.
-// The CLI cases copy the standalone entry point into real Git checkouts. The spawnSync stand-in handles bare tool
-// names only: npm always reports clean; Cargo reports one advisory when the lockfile names reported-crate.
+// The CLI cases copy the standalone entry point into real Git checkouts and simulate only bare audit commands.
+// npm always reports clean. Cargo reports one finding when the lockfile names reported-crate.
 import childProcess from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
