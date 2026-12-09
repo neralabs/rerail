@@ -95,6 +95,23 @@ export function trimKept(root: string, keep: "artifacts" | "all"): void {
   }
 }
 
+/**
+ * Keeps the sandbox at `root` for a person to read: its logs in `artifacts/logs` ({@link keepLogs}), less what no one
+ * reads ({@link trimKept}). A daemon still running holds files in the Rerail home, so only npm's cache goes then. A
+ * journey says its sandbox is kept at `root`, so this says when only `artifacts/` is.
+ */
+function keepSandbox(sandbox: Pick<Sandbox, "root" | "rerailHome">, daemonLeft: boolean): void {
+  const keep = daemonLeft ? "all" : keptParts();
+  keepLogs(sandbox);
+  trimKept(sandbox.root, keep);
+  if (keep === "artifacts") console.error(`only the sandbox's artifacts are kept, at ${join(sandbox.root, "artifacts")} (RERAIL_JOURNEY_KEEP=artifacts)`);
+}
+
+/** `ports`, each with the processes listening on it. */
+function heldPorts(ports: readonly number[]): string {
+  return ports.map((port) => `port ${port} (pid ${listenerPids(port).join(", ") || "unknown"})`).join(", ");
+}
+
 /** The event kinds whose payload the timeline keeps: when a session's code rules were not open yet, which rules ran, and what was steered. */
 const TIMELINE_PAYLOADS = ["code-rules-pending", "rule-coverage", "steering-delivered"];
 
@@ -390,15 +407,8 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
     close: async ({ keepFiles = false } = {}) => {
       await candidateRegistry.close();
       const left = await stopDaemonOnBlock();
-      if (keepFiles || left !== undefined) {
-        keepLogs({ root, rerailHome });
-        // A daemon still running holds files in the Rerail home: only npm's cache goes then.
-        trimKept(root, left === undefined ? keptParts() : "all");
-      }
-      if (left !== undefined) {
-        const held = left.ports.map((port) => `port ${port} (pid ${listenerPids(port).join(", ") || "unknown"})`).join(", ");
-        throw new Error(`the sandbox's port block is still in use: ${held}. ${left.stop}. The block stays taken, and the sandbox's files are kept at ${root}.`);
-      }
+      if (keepFiles || left !== undefined) keepSandbox({ root, rerailHome }, left !== undefined);
+      if (left !== undefined) throw new Error(`the sandbox's port block is still in use: ${heldPorts(left.ports)}. ${left.stop}. The block stays taken, and the sandbox's files are kept at ${root}.`);
       await block.release();
       if (!keepFiles) rmSync(root, { recursive: true, force: true });
     },

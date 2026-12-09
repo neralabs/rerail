@@ -32,8 +32,8 @@ import { scriptedSession, steerFor } from "../support/scripted-agent.js";
 const SETUP_TIMEOUT_MS = 1_200_000;
 
 /**
- * How long a `.rerail` rule may take to be listed after `rules add` returns, while #1440 is open: its file is read in
- * a child process, in 0.4 s and 2.2 s on an idle machine.
+ * How long a `.rerail` rule may take to be listed after `rules add` returns, on a candidate that lists it late (#1440):
+ * its file is read in a child process, in 0.4 s and 2.2 s on an idle machine.
  */
 const RERAIL_RULE_LISTED_WITHIN_MS = 30_000;
 
