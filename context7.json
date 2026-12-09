@@ -64,7 +64,7 @@
     "Codex invokes Rerail commands as `$rerail-…`; every other coding agent as `/rerail-…`. `/rerail` lists them all.",
     "Rules belong to one repository. Create one with `/rerail-create`: test the draft with `rerail rules test`, then `rerail rules add` it; a rule the person asked for is added only after they confirm the read-back.",
     "To change only where a rule applies, `rerail rules show <id>` prints it as a draft, or as its `.rerail` file when the rule is written in `.rerail`: change its `scope` alone and test it with `rerail rules test`.",
-    "After the person confirms a draft `rerail rules show <id>` printed, run `rerail rules add` on it. A pack rule's edit is saved as a copy that turns the original off; an edit of the person's own rule changes it.",
+    "After the person confirms a draft `rerail rules show <id>` printed, run `rerail rules add` on it; it runs as set at once. A pack rule's edit is saved as a copy that turns the original off; an edit of the person's own rule changes it.",
     "A pack's `.rerail` rule, such as the Django pack's, can be copied to change its scope: `rerail rules show <id>` prints its file, and `rerail rules add <file>.rerail` saves it as your copy. Or turn the original on, off or to another mode in the dashboard.",
     "A rule's mode is `log` (recorded only) or `steer` (its guidance is sent to the agent).",
     "Write a code rule as a JSON draft whose `rule` is a `rerail.policy/v1` document, or as a `.rerail` file: `rerail rules add` and `rerail rules test` take either. Every rule pack now ships its rules written in `.rerail`, which sessions run.",

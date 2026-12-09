@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
-import { MARKER, TITLE, TRACK_JOB, failedComment, issueBody, main, nightOutcome, passedComment } from "../../scripts/release/candidates/nightly-issue.mjs";
+import { MARKER, TITLE, TRACK_JOB, failedComment, issueBody, journeyReview, main, nightOutcome, passedComment } from "../../scripts/release/candidates/nightly-issue.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "rerail-nightly-issue-"));
@@ -69,10 +69,10 @@ function api(open, finished = [finishedRun(12, []), finishedRun(11, REPORTED)]) 
   return { requests, reads, fetch };
 }
 
-async function track(github, { folder, packageResult = "success", journeys }) {
+async function track(github, { folder, packageResult = "success", journeys, review = [] }) {
   const lines = [];
   const env = { GITHUB_REPOSITORY: "neralabs/rerail", GITHUB_TOKEN: "token", GITHUB_API_URL: "https://api.github.test", GITHUB_RUN_ID: "5" };
-  const argv = ["track", "--build", BUILD, "--commit", COMMIT, "--run-url", RUN_URL, "--package", packageResult, "--journeys", journeys, "--results", folder, "--jobs", "scripted-macos"];
+  const argv = ["track", "--build", BUILD, "--commit", COMMIT, "--run-url", RUN_URL, "--package", packageResult, "--journeys", journeys, "--results", folder, "--jobs", "scripted-macos", ...review];
   const code = await main(argv, { fetch: github.fetch, env, print: (line) => lines.push(line), wait: async (ms) => void github.waits?.push(ms) });
   return { code, output: lines.join("\n") };
 }
@@ -104,7 +104,7 @@ describe("nightly-issue track", () => {
     assert.deepEqual(Object.keys(body).sort(), ["body", "title"]);
     assert.equal(body.title, TITLE);
     assert.equal(body.body, [
-      `The release journeys failed on the nightly build of main, \`${BUILD}\` (${COMMIT}).`,
+      `The release journeys failed on the latest nightly build of main, \`${BUILD}\` (${COMMIT}).`,
       "",
       `**1 passed**, 2 failed. [Run](${RUN_URL})`,
       "",
@@ -113,20 +113,37 @@ describe("nightly-issue track", () => {
       "- scripted-macos: `journeys/flows/upgrade.journey.ts › known bug #731: rule mode has no control`",
       "  `known bug #731` no longer reproduces: make its check a plain test",
       "",
-      "The nightly run comments here each night it fails, and closes this issue the first night it passes.",
+      "Each night that fails, the nightly run comments here and brings this description up to that night; the first night that passes closes this issue.",
       "",
       MARKER,
     ].join("\n"));
   });
 
-  it("comments on the open issue on a later failed night", async () => {
+  it("brings the open issue's description up to a later failed night, keeping its marker, and comments on it", async () => {
     const github = api([tracking(41)]);
-    const { output } = await track(github, { folder: FAILED(), journeys: "failure" });
+    const review = ["--review-url", "https://github.com/neralabs/rerail/actions/runs/5/artifacts/8", "--review-headline", "2 steps need attention on Linux x64"];
+    const { output } = await track(github, { folder: FAILED(), journeys: "failure", review });
+    assert.equal(output, "updated #41's description and commented on it");
+    assert.deepEqual(github.requests.map(({ method, path }) => [method, path]), [["PATCH", "issues/41"], ["POST", "issues/41/comments"]]);
+    const [described, commented] = github.requests;
+    assert.deepEqual(Object.keys(described.body), ["body"]);
+    assert.match(described.body.body, new RegExp(`^The release journeys failed on the latest nightly build of main, \`${BUILD.replaceAll(".", "\\.")}\``, "u"));
+    assert.match(described.body.body, /\[Journey review\]\(https:\/\/github\.com\/neralabs\/rerail\/actions\/runs\/5\/artifacts\/8\): 2 steps need attention on Linux x64\./u);
+    assert.ok(described.body.body.endsWith(`\n${MARKER}`), "the next night finds the issue by its marker");
+    assert.match(commented.body.body, new RegExp(`^Failed again on \`${BUILD.replaceAll(".", "\\.")}\` \\(${COMMIT}\\)\\.\n\n\\*\\*1 passed\\*\\*, 2 failed\\. \\[Run\\]`, "u"));
+    assert.doesNotMatch(commented.body.body, new RegExp(MARKER, "u"));
+  });
+
+  it("only comments on a later night whose build failed: it tested no journey, so the description stays the last one that did", async () => {
+    const github = api([tracking(41)]);
+    const { output } = await track(github, { folder: FAILED(), packageResult: "failure", journeys: "skipped" });
     assert.equal(output, "commented on #41");
-    assert.equal(github.requests.length, 1);
-    assert.deepEqual([github.requests[0].method, github.requests[0].path], ["POST", "issues/41/comments"]);
-    assert.match(github.requests[0].body.body, new RegExp(`^Failed again on \`${BUILD.replaceAll(".", "\\.")}\` \\(${COMMIT}\\)\\.\n\n\\*\\*1 passed\\*\\*, 2 failed\\. \\[Run\\]`, "u"));
-    assert.doesNotMatch(github.requests[0].body.body, new RegExp(MARKER, "u"));
+    assert.deepEqual(github.requests.map(({ method, path }) => [method, path]), [["POST", "issues/41/comments"]]);
+  });
+
+  it("opens a new issue on a failed night after the last one closed", async () => {
+    const github = api([]);
+    assert.equal((await track(github, { folder: FAILED(), journeys: "failure" })).output, "opened #77");
   });
 
   it("comments that the journeys passed and closes the issue, and does nothing when none is open", async () => {
@@ -246,6 +263,36 @@ describe("nightly-issue track", () => {
     // The jobs passed and their results could not be downloaded: no count is better than "0 passed".
     const unread = { passed: 0, failures: [], fixed: [], unreported: [{ job: "scripted-linux", file: "", test: "", error: "no results" }] };
     assert.equal(passedComment({ build: BUILD, commit: COMMIT, runUrl: RUN_URL, run: unread }), `Passed on \`${BUILD}\` (${COMMIT}). [Run](${RUN_URL}). Closing.`);
+  });
+
+  it("links the run's journey review under the counts, and adds nothing for a run that built none", async () => {
+    const REVIEW_URL = "https://github.test/neralabs/rerail/actions/runs/5/artifacts/42";
+    const review = ["--review-url", REVIEW_URL, "--review-headline", "2 steps need attention on Linux x64"];
+    const line = `[Journey review](${REVIEW_URL}): 2 steps need attention on Linux x64.`;
+
+    const opening = api([]);
+    await track(opening, { folder: FAILED(), journeys: "failure", review });
+    const body = opening.requests[0].body.body.split("\n");
+    // Its own paragraph, between the counts and the failures: one line ending would join it to the counts.
+    assert.deepEqual(body.slice(1, 6), ["", `**1 passed**, 2 failed. [Run](${RUN_URL})`, "", line, ""]);
+
+    const commenting = api([tracking(31)]);
+    await track(commenting, { folder: FAILED(), journeys: "failure", review });
+    assert.ok(commenting.requests[0].body.body.includes(`\n\n${line}\n\n- scripted-macos`), commenting.requests[0].body.body);
+
+    const closing = api([tracking(31)]);
+    await track(closing, { folder: PASSED(), journeys: "success", review: ["--review-url", REVIEW_URL, "--review-headline", "every step within budget on Linux x64"] });
+    assert.equal(closing.requests[0].body.body, `Passed on \`${BUILD}\` (${COMMIT}): **1 passed**, none failed. [Run](${RUN_URL}). Closing.\n\n[Journey review](${REVIEW_URL}): every step within budget on Linux x64.`);
+
+    // The workflow passes both empty when journeys.yml built or uploaded no review: the night still reports, unlinked.
+    const unreviewed = api([]);
+    assert.equal((await track(unreviewed, { folder: FAILED(), journeys: "failure", review: ["--review-url", "", "--review-headline", ""] })).output, "opened #77");
+    assert.doesNotMatch(unreviewed.requests[0].body.body, /Journey review/u);
+
+    assert.deepEqual(journeyReview(REVIEW_URL, ""), { url: REVIEW_URL, headline: "" });
+    assert.equal(`${failedComment({ build: BUILD, commit: COMMIT, runUrl: RUN_URL, outcome: "failed", run: { passed: 1, failures: [], fixed: [], unreported: [] }, review: journeyReview(REVIEW_URL, "") })}`.split("\n")[4], `[Journey review](${REVIEW_URL}).`);
+    // Only an https address that keeps the link whole.
+    for (const url of ["http://github.test/a", "https://github.test/a) [x](https://evil.test", "https://github.test/a b", "javascript:alert(1)"]) assert.equal(journeyReview(url, "x"), undefined, url);
   });
 
   // GitHub reads a lone carriage return as a line ending, and two as the end of the paragraph and of its code span.

@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { AGENT_SESSION_VARIABLES } from "../../src/cli/index.js";
 import { ENTRY_POINTS } from "../../src/engine/index.js";
 import { DAEMON_STATE_FILE } from "../../src/runtime/index.js";
@@ -35,9 +36,9 @@ export async function pollUntil(done: () => Promise<boolean> | boolean, withinMs
 /**
  * The text logs a kept sandbox's `artifacts/logs` gets, the only files of it CI uploads besides `artifacts/`: from the
  * Rerail home, `daemon.log` and any other `*.log`, and the hooks' failure log (`hook-failures.jsonl` and the part moved
- * aside); npm's debug logs. An allowlist: never the database, the device-secret store, the access token or a file
- * that holds it. `daemon.json` is copied with its access token blanked, and the token's value is blanked wherever a
- * copied log has it.
+ * aside); npm's debug logs; and the sessions' events, read from the database ({@link keepTimeline}). An allowlist: never
+ * the database, the device-secret store, the access token or a file that holds it. `daemon.json` is copied with its
+ * access token blanked, and the token's value is blanked wherever a copied log has it.
  */
 export function keepLogs(sandbox: Pick<Sandbox, "root" | "rerailHome">): void {
   const logs = join(sandbox.root, "artifacts", "logs");
@@ -55,6 +56,7 @@ export function keepLogs(sandbox: Pick<Sandbox, "root" | "rerailHome">): void {
     }
   };
   copy(sandbox.rerailHome, (name) => name.endsWith(".log") || /^hook-failures\.jsonl(?:\.1)?$/u.test(name), "rerail-home");
+  keepTimeline(sandbox.rerailHome, join(logs, "rerail-home"), blank);
   copy(join(sandbox.root, "npm-cache", "_logs"), (name) => name.endsWith(".log"), "npm");
   const daemonFile = join(sandbox.rerailHome, DAEMON_STATE_FILE);
   try {
@@ -68,8 +70,81 @@ export function keepLogs(sandbox: Pick<Sandbox, "root" | "rerailHome">): void {
   }
 }
 
+/**
+ * What a kept sandbox keeps of its files once its logs are in `artifacts/logs`: `artifacts` alone with
+ * `RERAIL_JOURNEY_KEEP=artifacts`, set where nothing else of it leaves the machine (CI's runner); else everything.
+ */
+export function keptParts(): "artifacts" | "all" {
+  return process.env.RERAIL_JOURNEY_KEEP === "artifacts" ? "artifacts" : "all";
+}
+
+/**
+ * Removes from the kept sandbox at `root` what no one reads in it: npm's cache always (about 1.2 GB, since npx fetches
+ * every system's engine package; its logs are in `artifacts/logs`), and with `artifacts` everything else but
+ * `artifacts/`. A runner that kept every failed journey's whole sandbox ran out of disk (#1534). A file that cannot be
+ * removed is left, and named.
+ */
+export function trimKept(root: string, keep: "artifacts" | "all"): void {
+  for (const entry of readdirSync(root)) {
+    if (keep === "artifacts" ? entry === "artifacts" : entry !== "npm-cache") continue;
+    try {
+      rmSync(join(root, entry), { recursive: true, force: true });
+    } catch (error) {
+      console.error(`could not remove ${join(root, entry)} from the kept sandbox: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+/**
+ * Keeps the sandbox at `root` for a person to read: its logs in `artifacts/logs` ({@link keepLogs}), less what no one
+ * reads ({@link trimKept}). A daemon still running holds files in the Rerail home, so only npm's cache goes then. A
+ * journey says its sandbox is kept at `root`, so this says when only `artifacts/` is.
+ */
+function keepSandbox(sandbox: Pick<Sandbox, "root" | "rerailHome">, daemonLeft: boolean): void {
+  const keep = daemonLeft ? "all" : keptParts();
+  keepLogs(sandbox);
+  trimKept(sandbox.root, keep);
+  if (keep === "artifacts") console.error(`only the sandbox's artifacts are kept, at ${join(sandbox.root, "artifacts")} (RERAIL_JOURNEY_KEEP=artifacts)`);
+}
+
+/** `ports`, each with the processes listening on it. */
+function heldPorts(ports: readonly number[]): string {
+  return ports.map((port) => `port ${port} (pid ${listenerPids(port).join(", ") || "unknown"})`).join(", ");
+}
+
+/** The event kinds whose payload the timeline keeps: when a session's code rules were not open yet, which rules ran, and what was steered. */
+const TIMELINE_PAYLOADS = ["code-rules-pending", "rule-coverage", "steering-delivered"];
+
+/**
+ * Writes the sessions' events in the Rerail home's database to `into`/`events.tsv`, one a line: the session, the
+ * milliseconds since its start, the event's kind, and for {@link TIMELINE_PAYLOADS} its payload. The database stays on
+ * CI's runner; this is what shows whether a write fell before the session's code rules opened (#623). A database that
+ * cannot be read keeps no timeline, and says why.
+ */
+function keepTimeline(rerailHome: string, into: string, blank: (text: string) => string): void {
+  const file = join(rerailHome, "rerail.sqlite");
+  if (!existsSync(file)) return;
+  let database: DatabaseSync | undefined;
+  try {
+    database = new DatabaseSync(file, { readOnly: true });
+    const rows = database.prepare(
+      `SELECT e.session_id AS session, e.observed_at - s.started_at AS ms, e.kind AS kind,
+              CASE WHEN e.kind IN (${TIMELINE_PAYLOADS.map(() => "?").join(", ")}) THEN e.payload_json ELSE '' END AS payload
+         FROM events e JOIN sessions s ON s.session_id = e.session_id
+        ORDER BY e.session_id, e.observed_at, e.sequence`,
+    ).all(...TIMELINE_PAYLOADS) as Array<{ session: string; ms: number; kind: string; payload: string }>;
+    const lines = rows.map((row) => [row.session, String(row.ms), row.kind, row.payload].join("\t"));
+    mkdirSync(into, { recursive: true });
+    writeFileSync(join(into, "events.tsv"), blank(["session\tms after its start\tkind\tpayload", ...lines, ""].join("\n")));
+  } catch (error) {
+    console.error(`could not keep the session events of ${file}: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    database?.close();
+  }
+}
+
 /** The dashboard's access token, from the Rerail home's `access-token` or its `daemon.json`; undefined when neither has one. */
-function accessTokenOf(rerailHome: string): string | undefined {
+export function accessTokenOf(rerailHome: string): string | undefined {
   const read = (path: string): string | undefined => {
     try {
       return readFileSync(path, "utf8");
@@ -115,7 +190,8 @@ export interface Sandbox {
    * unless `keepFiles`, as after a failed journey. A daemon still on the block is stopped with `rerail daemon stop`,
    * once its `daemon.json` is there (a daemon writes it after it listens). Anything still listening then fails the close,
    * naming each port and process; the block stays taken and the files are kept. No process is killed. Kept files get
-   * the text logs under `artifacts/logs` ({@link keepLogs}), since only `artifacts/` leaves CI's runner.
+   * the text logs under `artifacts/logs` ({@link keepLogs}), since only `artifacts/` leaves CI's runner, and lose what
+   * no one reads ({@link trimKept}).
    */
   close(options?: { keepFiles?: boolean }): Promise<void>;
 }
@@ -331,11 +407,8 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
     close: async ({ keepFiles = false } = {}) => {
       await candidateRegistry.close();
       const left = await stopDaemonOnBlock();
-      if (keepFiles || left !== undefined) keepLogs({ root, rerailHome });
-      if (left !== undefined) {
-        const held = left.ports.map((port) => `port ${port} (pid ${listenerPids(port).join(", ") || "unknown"})`).join(", ");
-        throw new Error(`the sandbox's port block is still in use: ${held}. ${left.stop}. The block stays taken, and the sandbox's files are kept at ${root}.`);
-      }
+      if (keepFiles || left !== undefined) keepSandbox({ root, rerailHome }, left !== undefined);
+      if (left !== undefined) throw new Error(`the sandbox's port block is still in use: ${heldPorts(left.ports)}. ${left.stop}. The block stays taken, and the sandbox's files are kept at ${root}.`);
       await block.release();
       if (!keepFiles) rmSync(root, { recursive: true, force: true });
     },

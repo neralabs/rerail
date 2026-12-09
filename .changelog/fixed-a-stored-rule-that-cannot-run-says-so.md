@@ -1,1 +1,1 @@
-`rerail rules add` and `rerail rules show` now explain why a JSON code rule in your library cannot run when its language lacks a feature it uses. When that stops `rerail rules test`, it reports unfinished validation and exits 1; `--json` returns `valid: null` and the reason.
+`rerail rules show` now explains on stderr why a JSON code rule kept on this computer cannot run when its language lacks a feature it uses. The draft stays on stdout. When that stops `rerail rules test`, it reports unfinished validation and exits 1; `--json` returns `valid: null` and the reason.

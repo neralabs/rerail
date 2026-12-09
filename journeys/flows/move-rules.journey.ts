@@ -17,6 +17,7 @@ import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, approveWhereAsked, breakingFile, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
+import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor } from "../support/scripted-agent.js";
@@ -44,12 +45,15 @@ describe("rules moved to another machine", () => {
   let b: Machine | undefined;
   let turnedOff = "";
   let exported = "";
+  let core = "";
   let failed = false;
 
   const machine = (which: Machine | undefined): Machine => {
     if (which === undefined) throw new Error("the sandbox was not set up");
     return which;
   };
+  /** Both machines' sandboxes are redacted, machine B's from the step after it is made. */
+  const review = sandboxReview("move-rules", () => [a, b].flatMap((each) => (each === undefined ? [] : [each.sandbox])), () => core);
 
   /**
    * A sandbox whose repository has the shared remote, with the candidate set up. One whose set-up throws is closed
@@ -57,6 +61,7 @@ describe("rules moved to another machine", () => {
    */
   async function setUpMachine(name: string): Promise<Machine> {
     const candidate = await journeyCandidate();
+    core = candidate.core;
     const sandbox = await createSandbox({ name });
     try {
       sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
@@ -125,9 +130,12 @@ describe("rules moved to another machine", () => {
     expect(settings[STEERS.id]).toMatchObject({ on: true, mode: "steer" });
 
     exported = join(sandbox.root, "moved-rules.json");
-    const dumped = await sandbox.rerail(["rules", "export", "--output", exported]);
-    expect(dumped.status, `${dumped.stdout}\n${dumped.stderr}`).toBe(0);
-    expect(dumped.stdout).toMatch(/^Exported 2 rules created by you/u);
+    await review.step("export", async (step) => {
+      const dumped = await step.typed(() => sandbox.rerail(["rules", "export", "--output", exported]));
+      step.text(dumped.stdout);
+      expect(dumped.status, `${dumped.stdout}\n${dumped.stderr}`).toBe(0);
+      expect(dumped.stdout).toMatch(/^Exported 2 rules created by you/u);
+    });
   }, 600_000);
 
   it("on machine B: starts without them, then `rules import` brings them with the same modes and on or off", async () => {
@@ -137,9 +145,12 @@ describe("rules moved to another machine", () => {
     expect(Object.keys(before)).not.toContain(STEERS.id);
     expect(before[turnedOff], "the pack rule is on before the import").toMatchObject({ on: true });
 
-    const imported = await sandbox.rerail(["rules", "import", exported]);
-    expect(imported.status, `${imported.stdout}\n${imported.stderr}`).toBe(0);
-    expect(imported.stdout).toMatch(/^Imported 2 rules created by you/u);
+    await review.step("import", async (step) => {
+      const imported = await step.typed(() => sandbox.rerail(["rules", "import", exported]));
+      step.text(imported.stdout);
+      expect(imported.status, `${imported.stdout}\n${imported.stderr}`).toBe(0);
+      expect(imported.stdout).toMatch(/^Imported 2 rules created by you/u);
+    });
     // A person approves the steering rule where this release holds an imported rule in Log until then.
     await approveWhereAsked(sandbox, STEERS);
 
@@ -158,12 +169,16 @@ describe("rules moved to another machine", () => {
     try {
       const logging = breakingFile(LOGS);
       const steering = breakingFile(STEERS);
-      const first = await session.write(logging.path, logging.text);
-      expect(first.steers, `${LOGS.id} only logs:\n${first.output}`).toEqual([]);
+      await review.step("logged", async (step) => {
+        const first = await step.agentCall(session, () => session.write(logging.path, logging.text));
+        expect(first.steers, `${LOGS.id} only logs:\n${first.output}`).toEqual([]);
+      });
       await auditSettled(api, sessionId);
-      const second = await session.write(steering.path, steering.text);
-      expect(steerFor(steering.path, second), `${STEERS.id} steers:\n${second.output}`).toBeDefined();
-      expect(second.output).toContain(STEERS.id);
+      await review.step("steered", async (step) => {
+        const second = await step.agentCall(session, () => session.write(steering.path, steering.text));
+        expect(steerFor(steering.path, second), `${STEERS.id} steers:\n${second.output}`).toBeDefined();
+        expect(second.output).toContain(STEERS.id);
+      });
       await auditSettled(api, sessionId);
 
       const { violations } = await api.get<{ violations: Array<{ ruleId: string; logged: boolean }> }>("/api/violations", { sessionId, since: "0", limit: "200" });

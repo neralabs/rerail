@@ -75,7 +75,11 @@ npm run journeys -- [--core <published version | next> | --build <folder>] [--ag
 
 A failed journey keeps its sandbox, and says where: set-up's steps and the dashboard's trace are in its `artifacts`
 folder, and the daemon's, the hooks' and npm's logs in `artifacts/logs`, with the dashboard's access token blanked.
-Only `artifacts/` leaves CI's runner, so nothing else of the sandbox (its database, its device secrets) is uploaded.
+`artifacts/logs/rerail-home/events.tsv` is each session's events in order, with how long after the session's start each
+came (the timeline that shows, say, a write made before the session's code rules opened, #623). A kept sandbox drops
+its npm cache; with `RERAIL_JOURNEY_KEEP=artifacts`, as CI sets it, it keeps `artifacts/` alone, so a run's failed
+journeys cannot fill the runner's disk. Only `artifacts/` leaves CI's runner, so nothing else of the sandbox (its
+database, its device secrets) is uploaded.
 
 The agent tier (`agent/`) runs real coding agents, so it is skipped unless `RERAIL_JOURNEY_AGENT=1`, and then needs
 the provider variables CI's `provider-smoke` and `real-sessions` jobs set; a journey missing one fails, naming it. No
@@ -111,8 +115,9 @@ than every release, and a prerelease of the release that will first hold what `m
 journey's `FIRST_CORE_<FEATURE>` gate names. It packs `main` at that version as a release is packed (`package.yml`),
 and runs both tiers on the build (`journeys.yml` with `build`, which gives each job `--build`). That run records no
 pass, so no promotion counts it. One issue tracks a failure for as long as it lasts
-(`scripts/release/candidates/nightly-issue.mjs`): the first night that fails opens it, each later one comments on it,
-and the first night that passes closes it. A re-run of an older night, once a newer one has reported, leaves the issue
+(`scripts/release/candidates/nightly-issue.mjs`): the first night that fails opens it, each later one comments on it
+and brings its description up to that night's failures and journey review, and the first night that passes closes it;
+the next failure opens a new one. A re-run of an older night, once a newer one has reported, leaves the issue
 as it is. To test `main` again once a fix is merged:
 
 ```bash
@@ -122,8 +127,17 @@ gh workflow run journeys-nightly.yml --ref main
 `npm run test:journeys:unit` runs the unit tests in this folder, such as `inventories.test.ts`; CI's lint job runs them
 on every pull request.
 
+## Journey review
+
+Every journey a person walks as a flow (16 of them, listed in `review/steps.ts`) records each step a person or coding
+agent takes, with its response time and interactions, against a performance budget in `review/steps/`. The `summary`
+job builds a page per journey from them, and an index that names the release candidate, uploaded as the artifact
+`journeys-review`, and lists each step that needs attention. It is informational only. See
+[review/README.md](review/README.md).
+
 ## Layout
 
 - `support/`: the inventories, and the helpers the journeys share.
 - `manifest.ts`, `exemptions.ts`: what each journey covers, and what is exempt.
 - `run.ts`: `npm run journeys`, which reads `--core`, `--build` and `--agent` and hands the rest to vitest.
+- `review/`: the journey review's budgets, recorder and page builder.

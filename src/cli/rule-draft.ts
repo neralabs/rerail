@@ -53,6 +53,7 @@ import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage } from
 import { checkoutStatus, createCheckoutResolver, followsGitignore, lookupCheckout, placedCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
 import { addAttachment, listRepositoryRules, setUpRepository } from "../engine/catalog/rule-configuration.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
+import { ruleFilenameSlug } from "../engine/catalog/migration/rule-migration.js";
 import {
   copyRerailRuleToLibrary,
   getLibraryRule,
@@ -984,14 +985,8 @@ export interface AddedRule {
   setUp: boolean;
   /** The mode the rule's content sets; `block` steers until block enforcement lands. */
   mode: RuleMode;
-  /** Why a stored rule or its tests could not run, when known. */
+  /** What else the person should know: for a `.rerail` rule, that its `.test` blocks could not run, and why. */
   notes: readonly string[];
-}
-
-function storedCodeRuleNotes(document: RuleDocument): string[] {
-  if (document.kind !== "code") return [];
-  const { inactive } = inactiveOf(document.kind, document.rule);
-  return inactive === undefined ? [] : [`${document.rule.id} is stored but does not run: ${clean(inactive.reason)}`];
 }
 
 function libraryWriteError(error: unknown, ruleId: string): RuleDraftError {
@@ -1170,15 +1165,26 @@ export function addRuleDraft(
  * session runs it, so the rule as stored runs on no secret-like file.
  */
 function addLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, edit: LibraryEdit, changedByAgent: boolean): AddedRule {
+  const inLibrary = libraryHoldsId(database, edit.id);
   // A library rule a later release bundled the id of wins over the By Rerail rule, so an edit with its id edits it.
-  if (ruleCatalog.documents.has(edit.id) && !libraryHoldsId(database, edit.id)) {
+  if (ruleCatalog.documents.has(edit.id) && !inLibrary) {
     return addRerailRuleCopy(database, ruleCatalog, checkout, edit.id, edit.folder, edit.edited, changedByAgent);
+  }
+  if (!inLibrary) {
+    const slug = ruleFilenameSlug(edit.id);
+    const ext = typeof edit.edited === "function" ? RERAIL_DOCUMENT_EXTENSION : ".json";
+    throw new RuleDraftError(
+      `New custom rules live in .rerail/rules/ inside your repository, not on this computer. Save this rule as .rerail/rules/${slug}${ext} instead (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).`,
+    );
   }
   const refusal = copyFromElsewhereRefusal(database, checkout, edit.id, () => ruleCatalog);
   if (refusal !== undefined) throw new RuleDraftError(refusal);
   const stored = storedEdit(database, ruleCatalog, edit, changedByAgent);
   const { folders, setUp } = attachLibraryRule(database, checkout, edit.id, edit.folder);
-  return { ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders, copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes: storedCodeRuleNotes(stored.document) };
+  const notes = stored.copiedFromRuleId === null
+    ? ["This rule is still kept on this computer. Run `rerail rules move` in a terminal to move it into .rerail/rules/."]
+    : [];
+  return { ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders, copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes };
 }
 
 /** `edit` stored as your rule, or the {@link RuleDraftError} that says why it is refused. */
@@ -1380,7 +1386,8 @@ export function addRerailRuleFile(
     const ruleCatalog = loadRuleCatalog();
     const base = libraryHoldsId(database, read.id) ? getLibraryRule(database, read.id)?.document : ruleCatalog.documents.get(read.id);
     const { edit, notes } = rerailEdit(read, base, database.$client.name);
-    return { ...addLibraryEdit(database, ruleCatalog, checkout, edit, session !== undefined), notes };
+    const added = addLibraryEdit(database, ruleCatalog, checkout, edit, session !== undefined);
+    return { ...added, notes: [...notes, ...added.notes] };
   } finally {
     database.$client.close();
   }
@@ -1544,6 +1551,12 @@ function agentReadsLibraryRule(database: RerailDatabase, id: string, cwd: string
   if (users.length === 0) return true;
   const placed = placedCheckout(createCheckoutResolver(database), cwd);
   return placed?.recorded === true && users.includes(placed.checkout.repositoryKey);
+}
+
+function storedCodeRuleNotes(document: RuleDocument): string[] {
+  if (document.kind !== "code") return [];
+  const { inactive } = inactiveOf(document.kind, document.rule);
+  return inactive === undefined ? [] : [`${document.rule.id} is stored but does not run: ${clean(inactive.reason)}`];
 }
 
 /** Your rule `own` as `rules show` prints it, seen from `repo`'s repository. */

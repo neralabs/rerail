@@ -262,4 +262,30 @@ describe("a checkout's resident .rerail session", () => {
       await Promise.all([session.close(), ...fresh.map(each => each.close())]);
     }
   });
+
+  it("isolates outputs across sequential inputFiles checks on one session without leaking earlier files' findings", { timeout: 60_000 }, async () => {
+    const checkout = join(temporary, "input-files-iso");
+    mkdirSync(checkout);
+    writeFileSync(join(checkout, "bad.py"), "b(1)\n");
+    writeFileSync(join(checkout, "clean.py"), "x = 1\n");
+    const rule = join(temporary, "input-files-iso.rerail");
+    writeFileSync(rule, called("b"));
+    const session = new RrSession(rrBudgets());
+    try {
+      const first = await session.run(checkout, { policies: [rule], inputFiles: ["bad.py"] }, 60_000);
+      expect(first.status).toBe("completed");
+      if (first.status !== "completed") throw new Error("expected completed");
+      expect(first.findings.length).toBeGreaterThan(0);
+      expect([...new Set(first.findings.map(f => f.path))]).toEqual(["bad.py"]);
+      expect(first.paths).toEqual(["bad.py"]);
+
+      const second = await session.run(checkout, { policies: [rule], inputFiles: ["clean.py"] }, 60_000);
+      expect(second.status).toBe("completed");
+      if (second.status !== "completed") throw new Error("expected completed");
+      expect(second.findings).toEqual([]);
+      expect(second.paths).toEqual(["clean.py"]);
+    } finally {
+      await session.close();
+    }
+  });
 });

@@ -2,17 +2,19 @@ import { vi } from "vitest";
 import type { DaemonClient } from "./daemon-client.js";
 
 /**
- * Waits for the session's audit of its last edit to finish. A hook returns after a short wait whether or not the audit
- * is done (a Python rule set takes a second or more), and the violations an audit finds are written when it ends.
+ * Waits for every audit of the session to finish. A hook returns after a short wait whether or not the audit is done (a
+ * Python rule set takes a second or more), and the violations an audit finds are written when it ends. One edit can
+ * start more than one audit, and the one that started last can end first: the session's latest audit alone
+ * (`/api/sessions/:id`) may be done while an earlier one still runs (#1534).
  */
 export async function auditSettled(api: DaemonClient, sessionId: string): Promise<void> {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
-    const { audit } = await api.get<{ audit: { status: string } | null }>(`/api/sessions/${sessionId}`);
-    if (audit === null || audit.status !== "running") return;
+    const { total } = await api.get<{ total: number }>("/api/audits", { sessionId, status: "running", limit: "1" });
+    if (total === 0) return;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error(`the audit of session ${sessionId} was still running after 60 s`);
+  throw new Error(`an audit of session ${sessionId} was still running after 60 s`);
 }
 
 /** A finding as `GET /api/violations` lists it: whose it is, and whether it was logged rather than steered. */

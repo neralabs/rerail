@@ -24,6 +24,7 @@ import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { runProgram } from "../support/process.js";
+import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type ScriptedSession } from "../support/scripted-agent.js";
@@ -45,6 +46,7 @@ const COMMITTED = "src/committed.ts";
 describe("a session in a worktree", () => {
   let sandbox: Sandbox | undefined;
   let repositoryKey = "";
+  let core = "";
   let failed = false;
 
   const installed = (): Sandbox => {
@@ -53,6 +55,7 @@ describe("a session in a worktree", () => {
   };
   const linked = (): string => realpathSync(join(installed().repo, WORKTREES, "linked"));
   const api = () => daemonClient(installed());
+  const review = sandboxReview("worktree", () => installed(), () => core);
   const violationsOf = async (query: Record<string, string>): Promise<RecordedFinding[]> =>
     (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { ruleId: RULE.id, since: "0", limit: "200", ...query })).violations;
   /** The folder the audit that found `violation` checked. */
@@ -61,10 +64,16 @@ describe("a session in a worktree", () => {
     expect(audits, `the audit ${violation.auditId}`).toHaveLength(1);
     return realpathSync(audits[0]!.workspaceRoot);
   };
-  /** Opens a Claude Code session in `cwd` (the main checkout by default); `run` gets it, and it is ended after. */
-  const inSession = async (sessionId: string, cwd: string | undefined, run: (session: ScriptedSession) => Promise<void>): Promise<void> => {
+  /** `session`'s start, as the review's step `stepId` when given. */
+  const start = (session: ScriptedSession, stepId?: string): Promise<string> =>
+    stepId === undefined ? session.start() : review.step(stepId, (step) => step.sessionEvent(session, () => session.start()));
+  /**
+   * Opens a Claude Code session in `cwd` (the main checkout by default), its start the review's step `startStep` when
+   * given; `run` gets it, and it is ended after.
+   */
+  const inSession = async (sessionId: string, cwd: string | undefined, run: (session: ScriptedSession) => Promise<void>, startStep?: string): Promise<void> => {
     const session = scriptedSession(installed(), "claude-code", sessionId, cwd === undefined ? {} : { cwd });
-    await session.start();
+    await start(session, startStep);
     try {
       await run(session);
     } finally {
@@ -76,6 +85,7 @@ describe("a session in a worktree", () => {
     // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
     failed = true;
     const candidate = await journeyCandidate();
+    core = candidate.core;
     sandbox = await createSandbox({ name: "worktree" });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
@@ -109,28 +119,37 @@ describe("a session in a worktree", () => {
   it("steers a session started in a linked worktree on its edit, and names the session and the worktree", async () => {
     const sessionId = "worktree-in-linked";
     await inSession(sessionId, linked(), async (session) => {
-      const broken = await session.write("src/inLinked.ts", BREAKS);
-      expect(steerFor("src/inLinked.ts", broken), `${RULE.id} steers the session in the linked worktree:\n${broken.output}`).toBeDefined();
-      expect(broken.output).toContain(RULE.id);
+      await review.step("edit", async (step) => {
+        const broken = await step.agentCall(session, () => session.write("src/inLinked.ts", BREAKS));
+        expect(steerFor("src/inLinked.ts", broken), `${RULE.id} steers the session in the linked worktree:\n${broken.output}`).toBeDefined();
+        expect(broken.output).toContain(RULE.id);
+      });
       await auditSettled(api(), sessionId);
-    });
+    }, "session-start");
 
     // Its own edit alone: the committed file the worktree holds too is no edit of the session's.
     const own = await violationsOf({ sessionId });
     expect(own.map((each) => ({ path: each.path, sessionId: each.sessionId, logged: each.logged })), "the session's own findings of the rule").toEqual([{ path: expect.stringMatching(/inLinked\.ts$/u), sessionId, logged: false }]);
     expect(await auditedFolder(own[0]!), "the checkout the audit that found it checked").toBe(linked());
 
-    const summary = await installed().rerail(["session", "claude-code", sessionId], { cwd: linked() });
-    expect(summary.status, `${summary.stdout}\n${summary.stderr}`).toBe(0);
-    expect(summary.stdout).toContain("Rerail is on in this repo");
-    expect(summary.stdout).toContain("steered 1× in this session");
+    const cwd = linked();
+    await review.step("session-summary", async (step) => {
+      const summary = await step.typed(() => installed().rerail(["session", "claude-code", sessionId], { cwd }));
+      step.text(summary.stdout);
+      expect(summary.status, `${summary.stdout}\n${summary.stderr}`).toBe(0);
+      expect(summary.stdout).toContain("Rerail is on in this repo");
+      expect(summary.stdout).toContain("steered 1× in this session");
+    });
   }, STEP_TIMEOUT_MS);
 
   it("checks an edit in the linked worktree by a session started in the main checkout (#460)", async () => {
     const sessionId = "worktree-from-main";
     await inSession(sessionId, undefined, async (session) => {
-      const broken = await session.write(join(linked(), "src", "fromMain.ts"), BREAKS);
-      expect(steerFor("src/fromMain.ts", broken), `${RULE.id} steers the main checkout's session for its edit in the linked worktree:\n${broken.output}`).toBeDefined();
+      const file = join(linked(), "src", "fromMain.ts");
+      await review.step("from-main", async (step) => {
+        const broken = await step.agentCall(session, () => session.write(file, BREAKS));
+        expect(steerFor("src/fromMain.ts", broken), `${RULE.id} steers the main checkout's session for its edit in the linked worktree:\n${broken.output}`).toBeDefined();
+      });
       await auditSettled(api(), sessionId);
     });
     const own = await violationsOf({ sessionId });
@@ -195,7 +214,7 @@ describe("a session in a worktree", () => {
       rmSync(drawn, { force: true });
       await session.shell("git status --short");
       await vi.waitFor(() => {
-        if (!existsSync(drawn) || statSync(drawn).mtimeMs < finished) throw new Error(`the daemon has not drawn ${drawn} since the session's last audit finished`);
+        if (!existsSync(drawn) || statSync(drawn).mtimeMs < finished) throw new Error(`the daemon has not drawn ${drawn} since the session's last audit finished (at ${finished}; the file: ${existsSync(drawn) ? `drawn at ${statSync(drawn).mtimeMs}` : "none"}; the audits: ${JSON.stringify(audits.map((each) => each.finishedAt))})`);
       }, { timeout: REDRAWN_WITHIN_MS, interval: 250 });
       // The call above started no audit in the session's own folder: the line drawn is of the audit in the linked worktree.
       const latest = (await api().get<{ audit: { workspaceRoot: string } | null }>(`/api/sessions/${sessionId}`)).audit;

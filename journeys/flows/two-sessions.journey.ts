@@ -25,6 +25,7 @@ import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
+import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type HookRun, type ScriptedSession, type ShellResult, type TurnResult } from "../support/scripted-agent.js";
@@ -38,6 +39,8 @@ const RULE: CreatedRule = { id: "local:journey-two-call", marker: "twoCall", mod
 const BREAKS = `${RULE.marker}();\n`;
 const FIRST = "two-sessions-first";
 const SECOND = "two-sessions-second";
+/** The journey review's step for each session's start (`journeys/review/steps/two-sessions.ts`). */
+const START_STEP: Record<string, string> = { [FIRST]: "first-start", [SECOND]: "second-start" };
 /** How long the second session's shell call runs while the first session writes with its edit tool (#1028). */
 const LONG_CALL_SECONDS = 4;
 
@@ -48,6 +51,7 @@ describe("two sessions open in one checkout", () => {
   let sandbox: Sandbox | undefined;
   const open = new Map<string, ScriptedSession>();
   let sentinels = 0;
+  let core = "";
   let failed = false;
 
   const installed = (): Sandbox => {
@@ -62,6 +66,7 @@ describe("two sessions open in one checkout", () => {
   /** The worktree of the repository beside the checkout. */
   const other = (): string => realpathSync(join(installed().root, "other"));
   const api = () => daemonClient(installed());
+  const review = sandboxReview("two-sessions", () => installed(), () => core);
   const own = async (sessionId: string): Promise<RecordedFinding[]> =>
     (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { sessionId, ruleId: RULE.id, since: "0", limit: "200" })).violations;
   const ownIn = async (sessionId: string, file: string): Promise<RecordedFinding[]> => (await own(sessionId)).filter((each) => each.path?.endsWith(file) === true);
@@ -82,6 +87,7 @@ describe("two sessions open in one checkout", () => {
     // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
     failed = true;
     const candidate = await journeyCandidate();
+    core = candidate.core;
     sandbox = await createSandbox({ name: "two-sessions" });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
@@ -90,7 +96,7 @@ describe("two sessions open in one checkout", () => {
     gitAsPerson(sandbox, ["worktree", "add", "-q", "--detach", join(sandbox.root, "other"), "HEAD"]);
     for (const sessionId of [FIRST, SECOND]) {
       const started = scriptedSession(sandbox, "claude-code", sessionId);
-      await started.start();
+      await review.step(START_STEP[sessionId]!, (step) => step.sessionEvent(started, () => started.start()));
       open.set(sessionId, started);
     }
     failed = false;
@@ -114,9 +120,12 @@ describe("two sessions open in one checkout", () => {
     for (const round of [1, 2]) {
       for (const [sessionId, otherId] of [[FIRST, SECOND], [SECOND, FIRST]] as const) {
         const file = `src/interleaved-${name[sessionId]}-${round}.ts`;
-        const turn = await session(sessionId).write(file, BREAKS);
-        expect(steerFor(file, turn), `${RULE.id} steers ${sessionId} for ${file}:\n${turn.output}`).toBeDefined();
-        expect(turn.output, `${sessionId}'s steer names no file of ${otherId}'s`).not.toContain(`interleaved-${name[otherId]}-`);
+        // The review's steps are named as the files are: `first-edit-1`, and so on.
+        await review.step(`${name[sessionId]}-edit-${round}`, async (step) => {
+          const turn = await step.agentCall(session(sessionId), () => session(sessionId).write(file, BREAKS));
+          expect(steerFor(file, turn), `${RULE.id} steers ${sessionId} for ${file}:\n${turn.output}`).toBeDefined();
+          expect(turn.output, `${sessionId}'s steer names no file of ${otherId}'s`).not.toContain(`interleaved-${name[otherId]}-`);
+        });
       }
     }
     for (const sessionId of [FIRST, SECOND]) {
