@@ -1129,21 +1129,23 @@ describe("rerail rules add", () => {
     expect(rulesOf(repo).repository.map(added => added.folder)).toEqual(["", "web"]);
   });
 
-  it("shows the stored Java draft and puts the reason it cannot run on stderr", async () => {
-    const repo = await repository();
+  it.each(["library", "repository"])("shows the stored Java draft from the %s and puts the reason on stderr", async ownership => {
     const { kind, rule } = javaDraft;
-    const database = openRerailDatabase(defaultRerailDatabasePath());
-    try {
-      upsertLibraryRule(database, loadRuleCatalog(), rule, "code");
-    } finally {
-      database.$client.close();
+    const repo = await repository(ownership === "repository" ? { ".rerail/rules/sem.json": JSON.stringify(rule) } : {});
+    if (ownership === "library") {
+      const database = openRerailDatabase(defaultRerailDatabasePath());
+      try {
+        upsertLibraryRule(database, loadRuleCatalog(), rule, "code");
+      } finally {
+        database.$client.close();
+      }
     }
 
     const shown = await run("show", [rule.id, "--repo", repo]);
 
     expect(shown.exit).toBe(0);
     expect(JSON.parse(shown.stdout)).toEqual({ kind, rule });
-    expect(shown.stderr.split("\n")[0]).toBe(`● local:sem is stored but does not run: ${javaCompilerReason()}`);
+    expect(shown.stderr.split("\n")[0]).toBe("● local:sem is stored but does not run: /clauses/0/forbid/ast/rule/has/resolves: `resolves` is not supported yet for java policies");
   });
 
   it("shows your rule with where saving changes it: this repository, and the others that add it", async () => {
