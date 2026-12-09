@@ -89,9 +89,9 @@ export function createRuleSkillPath(packageRoot: string): string {
 
 /**
  * `/rerail-create`: suggest rules from this repo's sessions and standards, or write the one the person names. The skill in
- * the package holds the steps; this keeps the commands and the one promise that matters in the command itself: test before
- * showing, and nothing written into the repo before the person says yes. A new rule is a file in the repo's `.rerail/rules/`:
- * `rules add` refuses one, and only changes a rule kept on this computer or makes an edited copy of a By Rerail rule.
+ * the package holds the steps; this keeps the commands and the promises that matter in the command itself: test before
+ * showing, and nothing written into the repo before the person says yes. New rules are files in `.rerail/rules/`, since
+ * `rules add` refuses them.
  */
 export function createRuleInstructions({ cli, packageRoot, request, shell }: CreateRuleInstructionsInput): string {
   return [
