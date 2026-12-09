@@ -65,6 +65,8 @@ export default defineConfig({
       "packs/*/candidates/**",
       "**/scripts/ensure-sqlite.test.mjs",
       "**/scripts/journeys-record.test.mjs",
+      "**/scripts/canaries.test.mjs",
+      "**/scripts/cursor-cloud-check-run.test.mjs",
       "**/scripts/sql-profile.test.mjs",
       "**/scripts/sql-profile/**",
       "**/scripts/sql-execution-budget.test.mjs",
