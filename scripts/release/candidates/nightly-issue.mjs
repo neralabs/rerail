@@ -3,8 +3,10 @@
 // journey main has broken is found before a release candidate is cut. One issue tracks a failure for as long as it
 // lasts:
 //   - the first night that fails opens it, with the failures, the passed count and the run;
-//   - each later night that fails comments on it with the same;
-//   - the first night that passes comments so and closes it.
+//   - each later night that fails comments on it with the same and, when the journeys ran, rewrites its description
+//     with that night's failures and journey review, so the description is never older than the latest night that
+//     tested the journeys (a night whose build failed tested none, and only comments);
+//   - the first night that passes comments so and closes it, and the next night that fails opens a new one.
 // The issue is the open one this workflow's token opened (github-actions[bot]) whose body holds MARKER. It gets no
 // assignee and no label: triage decides who takes it.
 //
@@ -113,10 +115,10 @@ export function journeyReview(url = "", headline = "") {
 // (nightOutcome), the journeys' results (summarizeRun) and the journey review (journeyReview), when the run built one.
 // GitHub links the commit's full id, and shows its first seven characters.
 
-/** The body of the issue the first failed night opens. */
+/** The issue's description: the first failed night's when it opens it, then each later night's whose journeys failed. */
 export function issueBody(night) {
-  const what = night.outcome === "build-failed" ? buildFailed(night) : [`The release journeys failed on the nightly build of main, \`${night.build}\` (${night.commit}).`, ...journeysFailed(night)];
-  return [...what, "", "The nightly run comments here each night it fails, and closes this issue the first night it passes.", "", MARKER].join("\n");
+  const what = night.outcome === "build-failed" ? buildFailed(night) : [`The release journeys failed on the latest nightly build of main, \`${night.build}\` (${night.commit}).`, ...journeysFailed(night)];
+  return [...what, "", "Each night that fails, the nightly run comments here and brings this description up to that night; the first night that passes closes this issue.", "", MARKER].join("\n");
 }
 
 /** The comment of a later night that failed. */
@@ -207,7 +209,7 @@ async function newerReportedRun(request, runId) {
   return undefined;
 }
 
-/** Opens, comments on or closes the tracking issue for `night`, and answers what it did. */
+/** Opens, updates and comments on, or closes the tracking issue for `night`, and answers what it did. */
 export async function track(night, request) {
   const later = await newerReportedRun(request, night.runId);
   if (later !== undefined) return `run ${later.newer} of this workflow has reported since this one (run ${later.own}) started, so its night is the newer one: the tracking issue is left as it is`;
@@ -222,8 +224,11 @@ export async function track(night, request) {
     const opened = await request("POST", "issues", { title: TITLE, body: issueBody(night) });
     return `opened #${opened.number}`;
   }
+  // The description first: a comment whose write fails after it leaves the description current all the same.
+  const described = night.outcome === "failed";
+  if (described) await request("PATCH", `issues/${issue.number}`, { body: issueBody(night) });
   await request("POST", `issues/${issue.number}/comments`, { body: failedComment(night) });
-  return `commented on #${issue.number}`;
+  return described ? `updated #${issue.number}'s description and commented on it` : `commented on #${issue.number}`;
 }
 
 const OPTIONS = ["build", "commit", "run-url", "package", "journeys", "results", "jobs"];

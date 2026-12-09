@@ -10,8 +10,9 @@ name: Nightly release journeys
 #      beside npm's packages, and the packs are npm's, as the candidate set picks them for a release. The run records no
 #      pass, so no promotion can count it.
 #   4. `track` keeps one issue for a failure, as long as it lasts (scripts/release/candidates/nightly-issue.mjs): the
-#      first night that fails opens it, each later one comments on it, and the first night that passes closes it. Each
-#      links the night's journey review (journeys/review/README.md), when journeys.yml built one.
+#      first night that fails opens it, each later one comments on it and brings its description up to that night, and
+#      the first night that passes closes it. Each links the night's journey review (journeys/review/README.md), when
+#      journeys.yml built one.
 #
 # It starts after release-cache.yml's nightly run has saved the compile cache stores the build starts from. Run it by
 # hand to test main again once a fix is merged:

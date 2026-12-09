@@ -104,7 +104,7 @@ describe("nightly-issue track", () => {
     assert.deepEqual(Object.keys(body).sort(), ["body", "title"]);
     assert.equal(body.title, TITLE);
     assert.equal(body.body, [
-      `The release journeys failed on the nightly build of main, \`${BUILD}\` (${COMMIT}).`,
+      `The release journeys failed on the latest nightly build of main, \`${BUILD}\` (${COMMIT}).`,
       "",
       `**1 passed**, 2 failed. [Run](${RUN_URL})`,
       "",
@@ -113,20 +113,37 @@ describe("nightly-issue track", () => {
       "- scripted-macos: `journeys/flows/upgrade.journey.ts › known bug #731: rule mode has no control`",
       "  `known bug #731` no longer reproduces: make its check a plain test",
       "",
-      "The nightly run comments here each night it fails, and closes this issue the first night it passes.",
+      "Each night that fails, the nightly run comments here and brings this description up to that night; the first night that passes closes this issue.",
       "",
       MARKER,
     ].join("\n"));
   });
 
-  it("comments on the open issue on a later failed night", async () => {
+  it("brings the open issue's description up to a later failed night, keeping its marker, and comments on it", async () => {
     const github = api([tracking(41)]);
-    const { output } = await track(github, { folder: FAILED(), journeys: "failure" });
+    const review = ["--review-url", "https://github.com/neralabs/rerail/actions/runs/5/artifacts/8", "--review-headline", "2 steps need attention on Linux x64"];
+    const { output } = await track(github, { folder: FAILED(), journeys: "failure", review });
+    assert.equal(output, "updated #41's description and commented on it");
+    assert.deepEqual(github.requests.map(({ method, path }) => [method, path]), [["PATCH", "issues/41"], ["POST", "issues/41/comments"]]);
+    const [described, commented] = github.requests;
+    assert.deepEqual(Object.keys(described.body), ["body"]);
+    assert.match(described.body.body, new RegExp(`^The release journeys failed on the latest nightly build of main, \`${BUILD.replaceAll(".", "\\.")}\``, "u"));
+    assert.match(described.body.body, /\[Journey review\]\(https:\/\/github\.com\/neralabs\/rerail\/actions\/runs\/5\/artifacts\/8\): 2 steps need attention on Linux x64\./u);
+    assert.ok(described.body.body.endsWith(`\n${MARKER}`), "the next night finds the issue by its marker");
+    assert.match(commented.body.body, new RegExp(`^Failed again on \`${BUILD.replaceAll(".", "\\.")}\` \\(${COMMIT}\\)\\.\n\n\\*\\*1 passed\\*\\*, 2 failed\\. \\[Run\\]`, "u"));
+    assert.doesNotMatch(commented.body.body, new RegExp(MARKER, "u"));
+  });
+
+  it("only comments on a later night whose build failed: it tested no journey, so the description stays the last one that did", async () => {
+    const github = api([tracking(41)]);
+    const { output } = await track(github, { folder: FAILED(), packageResult: "failure", journeys: "skipped" });
     assert.equal(output, "commented on #41");
-    assert.equal(github.requests.length, 1);
-    assert.deepEqual([github.requests[0].method, github.requests[0].path], ["POST", "issues/41/comments"]);
-    assert.match(github.requests[0].body.body, new RegExp(`^Failed again on \`${BUILD.replaceAll(".", "\\.")}\` \\(${COMMIT}\\)\\.\n\n\\*\\*1 passed\\*\\*, 2 failed\\. \\[Run\\]`, "u"));
-    assert.doesNotMatch(github.requests[0].body.body, new RegExp(MARKER, "u"));
+    assert.deepEqual(github.requests.map(({ method, path }) => [method, path]), [["POST", "issues/41/comments"]]);
+  });
+
+  it("opens a new issue on a failed night after the last one closed", async () => {
+    const github = api([]);
+    assert.equal((await track(github, { folder: FAILED(), journeys: "failure" })).output, "opened #77");
   });
 
   it("comments that the journeys passed and closes the issue, and does nothing when none is open", async () => {

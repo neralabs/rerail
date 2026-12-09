@@ -115,8 +115,9 @@ than every release, and a prerelease of the release that will first hold what `m
 journey's `FIRST_CORE_<FEATURE>` gate names. It packs `main` at that version as a release is packed (`package.yml`),
 and runs both tiers on the build (`journeys.yml` with `build`, which gives each job `--build`). That run records no
 pass, so no promotion counts it. One issue tracks a failure for as long as it lasts
-(`scripts/release/candidates/nightly-issue.mjs`): the first night that fails opens it, each later one comments on it,
-and the first night that passes closes it. A re-run of an older night, once a newer one has reported, leaves the issue
+(`scripts/release/candidates/nightly-issue.mjs`): the first night that fails opens it, each later one comments on it
+and brings its description up to that night's failures and journey review, and the first night that passes closes it;
+the next failure opens a new one. A re-run of an older night, once a newer one has reported, leaves the issue
 as it is. To test `main` again once a fix is merged:
 
 ```bash
