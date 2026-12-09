@@ -169,7 +169,7 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     const place = await tlsHome();
     try {
       const started = await run("bash", [fixturesPath("host", "daemon", "tls-process-substitution.sh"),
-        "bash", process.execPath, cli, place.cert, place.key], { env: place.env, timeout: CHILD_TIMEOUT_MS });
+        process.execPath, cli, place.cert, place.key], { env: place.env, timeout: CHILD_TIMEOUT_MS });
       expect(started.stdout).toContain("https://");
     } finally {
       await cleanup(place);
