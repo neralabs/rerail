@@ -143,7 +143,7 @@ export function jobLog(id, gh = callGh) {
     return gh([path, "--allow-escape-sequences"], { stdio: "pipe" });
   } catch (error) {
     // Older versions of gh accept colour logs but don't know the flag. Other errors must still fail the read.
-    if (!/^unknown flag: --allow-escape-sequences\r?$/mu.test(error.stderr ?? "")) throw error;
+    if (!/^unknown flag: --allow-escape-sequences$/mu.test(error.stderr ?? "")) throw error;
     return gh([path]);
   }
 }

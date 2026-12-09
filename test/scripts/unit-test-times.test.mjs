@@ -55,7 +55,7 @@ describe("unit-test-times", () => {
 
   it("retries a job log without the flag when gh reports it as unknown", () => {
     const gh = vi.fn().mockImplementationOnce(() => {
-      throw { stderr: "unknown flag: --allow-escape-sequences\r\n" };
+      throw { stderr: "unknown flag: --allow-escape-sequences\n\nUsage:  gh api <endpoint> [flags]\n" };
     }).mockReturnValueOnce("log");
 
     expect(jobLog(7, gh)).toBe("log");
@@ -78,7 +78,7 @@ describe("unit-test-times", () => {
     expect(gh).toHaveBeenCalledTimes(1);
   });
 
-  it("reads projected job records from every page", () => {
+  it("lists jobs with gh pagination and a one-record-per-line projection", () => {
     const gh = vi.fn().mockReturnValue(jobsListing(
       { id: 7, name: "Unit tests (1/1)", conclusion: "success" },
       { id: 9, name: "Unit tests (Windows, 1/1)", conclusion: "success" },
