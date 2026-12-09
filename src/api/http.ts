@@ -13,6 +13,7 @@ import {
   codeRuleOptionConditionSchema,
   codeRuleParseSchema,
   codeRuleQuerySchema,
+  codeRuleSchema,
   codeRuleUtilitySchema,
   codeRuleValueSchema,
 } from "../engine/code-rule/code-rule-schema.js";
@@ -30,7 +31,6 @@ import {
   sameSecret,
 } from "../runtime/daemon-control.js";
 import { ApiError, invokeOperation, type Operation, type RerailApiStores } from "./operation.js";
-import { CODE_RULE_DOCUMENT } from "./mcp-output-schema.js";
 import { eventRecordSchema, auditRecordSchema, presentationPreferenceSchema } from "./operations.js";
 import { deciderSchema, effectiveRuleSchema, libraryRuleRecordSchema, repositorySummarySchema } from "./repository-contracts.js";
 import { checkoutAt, checkoutRuleCatalog } from "./repository-operations.js";
@@ -41,8 +41,7 @@ import { sessionResponseSchema, sessionSummarySchema } from "./session-contracts
 // cycles (ast rules, parsed literals, format arguments, evidence predicates, select_when queries) with a $ref instead of infinite expansion.
 // Registered directly rather than via `.openapi()`: zod 4 copies prototype methods onto instances
 // at construction, so schemas built before the OpenAPI extension loaded lack that method.
-// The code rule document's name is also the definition an MCP tool's output schema declares open.
-const COMPONENTS: ReadonlyArray<readonly [z.ZodType, string]> = [
+const COMPONENTS: ReadonlyArray<[z.ZodType, string]> = [
   [codeRuleValueSchema, "PolicyValue"],
   [codeRuleAstRuleSchema, "PolicyAstRule"],
   [codeRuleUtilitySchema, "PolicyUtility"],
@@ -51,7 +50,7 @@ const COMPONENTS: ReadonlyArray<readonly [z.ZodType, string]> = [
   ...semanticSchemaComponents(codeRuleParseSchema, codeRuleFormatArgsSchema),
   [codeRulePredicateSchema, "PolicyPredicate"],
   [codeRuleQuerySchema, "PolicyQuery"],
-  CODE_RULE_DOCUMENT,
+  [codeRuleSchema, "CodeRule"],
   [matchConditionSchema, "MatchCondition"],
   [conversationRuleSchema, "ConversationRule"],
   [effectiveRuleSchema, "EffectiveRule"],

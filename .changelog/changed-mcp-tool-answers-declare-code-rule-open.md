@@ -1,1 +1,0 @@
-A coding agent's MCP client that lists Rerail's tools compiles the answer checks of the five tools whose answers hold code rules in a small part of the time: those five now declare the code rule document open in their answers' schemas, as library_rules_upsert's input schema gives its shape and the daemon checks each answer against it.
