@@ -1626,12 +1626,6 @@ export interface RerailRuntimeOptions {
   gitIgnoreMatchers?: GitIgnoreMatchers;
   /** Receives the timing lines of session start and slow turn ends (the daemon passes its log); without it they are not written. */
   timingLog?: (line: string) => void;
-  /**
-   * Given the refusal an open of this build would give the database (`databaseRefusal`) when the control timer cannot
-   * read it and this build can no longer open it: a newer Rerail raised its floor. The daemon passes one that stops it;
-   * without one the timer goes on as it does after any other error.
-   */
-  onDatabaseRefused?: (refusal: string) => void;
   /** The sessions an engine service suspended (`closeIdleSession`), which this runtime takes back as it opens one. */
   suspendedSessions?: SuspendedSessions;
   /**
@@ -1732,16 +1726,10 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   /** The control timer (`#pollControlsWhileSessionsOpen`): set only while some session is open here. */
   #controlTimer: NodeJS.Timeout | undefined;
   /**
-   * The cause (`controlErrorCause`) of each error the control timer met since its last tick that read with none, each
-   * written to the daemon's log once (`#controlsUnread`): a cause that stands writes one line, not four a second.
+   * The cause (`controlErrorCause`) of each error the control timer met since its last tick in which nothing threw,
+   * each written to the daemon's log once (`#controlsUnread`): a cause that stands writes one line, not four a second.
    */
   readonly #controlErrors = new Set<string>();
-  /**
-   * The causes in `#controlErrors` a failed read of the database's change counter wrote, which its next good read
-   * clears: at a version that has not moved that tick reads no session, and a cause left standing would hide a later
-   * failure of its class and code.
-   */
-  readonly #versionErrors = new Set<string>();
   /** The folder this runtime's sessions work in, which the control timer's lines in the daemon's log name. */
   readonly #workspaceRoot: string;
   /** Set as `dispose` begins: the sessions it closes start no control timer again. */
@@ -1753,7 +1741,6 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #gitIgnoreMatchers: GitIgnoreMatchers;
   readonly #discoveryWaitMs: number | undefined;
   readonly #timingLog: ((line: string) => void) | undefined;
-  readonly #onDatabaseRefused: ((refusal: string) => void) | undefined;
   readonly #startWatch: RepositoryStartWatch | undefined;
   readonly #suspendedSessions: SuspendedSessions | undefined;
   readonly #ownerLockId: string | undefined;
@@ -1783,7 +1770,6 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     this.#gitIgnoreMatchers = options.gitIgnoreMatchers ?? new GitIgnoreMatchers();
     this.#owners = new CheckoutOwners(() => this.#catalogs.recordedCheckoutsVersion(), this.#worktreeWalks.places);
     this.#timingLog = options.timingLog;
-    this.#onDatabaseRefused = options.onDatabaseRefused;
     this.#autostart = options.autostart ?? true;
     this.#createAuditor = options.createAuditor ?? ((auditorOptions) => new CheckoutCodeRuleRouter({
       ...auditorOptions,
@@ -1857,33 +1843,28 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * An error thrown from a timer reaches Node uncaught and ends the daemon, with every session it holds. A read that
    * throws here (a damaged page, say) goes to the daemon's log instead, and the tick goes on with the next session. That
    * session keeps the settings it last read and its queued scans, and its `controlsVersion`, left as it was, has the
-   * next tick read it again. A read that throws because a newer Rerail raised the file's floor is handed to
-   * `onDatabaseRefused` (`#refusedDatabase`), on which the daemon stops.
+   * next tick read it again. A tick in which nothing threw clears every cause the log named (`#controlsReadAgain`).
    */
   #pollAuditControls(): void {
     let version: number;
     try {
       version = this.#controls.dataVersion();
     } catch (error) {
-      this.#controlsUnread(error, this.#versionErrors);
+      this.#controlsUnread(error);
       return;
     }
-    this.#controlsReadAgain(this.#versionErrors);
-    const reads = new Set<boolean | undefined>();
-    for (const [sessionId, state] of this.#sessions) {
-      if (state.controlsVersion !== version) reads.add(this.#readControls(sessionId, state, version));
-    }
-    // A tick that read no session leaves a session read's causes standing: the session whose read failed may have closed since.
-    if (reads.has(true) && !reads.has(false)) this.#controlsReadAgain();
+    const read = [...this.#sessions]
+      .filter(([, state]) => state.controlsVersion !== version)
+      .map(([sessionId, state]) => this.#readControls(sessionId, state, version));
+    if (read.every(Boolean)) this.#controlsReadAgain();
   }
 
   /**
    * `#scheduleAuditRequests` for the control timer, the read and what applies its settings each under its own catch:
-   * true once the session took its settings, false when either threw, with the error in the daemon's log, and undefined
-   * for a session that takes none now.
+   * false when either threw, with the error in the daemon's log, else true, for a session that takes none now too.
    */
-  #readControls(sessionId: string, state: RuntimeSessionState, version: number): boolean | undefined {
-    if (state.closed || state.ownerClaim === undefined) return undefined;
+  #readControls(sessionId: string, state: RuntimeSessionState, version: number): boolean {
+    if (state.closed || state.ownerClaim === undefined) return true;
     let settings: CheckoutAuditSettings;
     try {
       settings = this.#workspaceSettings(state);
@@ -1900,17 +1881,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     }
   }
 
-  /**
-   * Writes why the control timer could not read to the daemon's log, once for each cause until a tick reads again;
-   * a database this build can no longer open goes to `onDatabaseRefused` instead (`#refusedDatabase`). Only a new cause
-   * reads the file's version for that: one that stands costs no such read at each tick. `kept`, when given, keeps the
-   * cause it wrote too (`#versionErrors`).
-   */
-  #controlsUnread(error: unknown, kept?: Set<string>): void {
+  /** Writes why the control timer could not read to the daemon's log, once for each cause until a tick in which nothing threw. */
+  #controlsUnread(error: unknown): void {
     const cause = controlErrorCause(error);
-    if (this.#controlErrors.has(cause) || this.#refusedDatabase()) return;
+    if (this.#controlErrors.has(cause)) return;
     this.#controlErrors.add(cause);
-    kept?.add(cause);
     const message = error instanceof Error ? error.message : String(error);
     // On one line: a validation error's message spans several.
     process.stderr.write(`rerail daemon: could not read the scan settings for ${this.#workspaceRoot}: ${message.replace(/\s*\n\s*/gu, " ")}. `
@@ -1918,22 +1893,9 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * Whether a read failed because this build can no longer open the database, which `onDatabaseRefused` is then given:
-   * after a newer Rerail raised the file's floor, every read and write of this build may misread it, and a daemon that
-   * went on would answer each hook with its read's error, where the refusal says what to do. Without that option, false.
-   */
-  #refusedDatabase(): boolean {
-    const refused = this.#onDatabaseRefused;
-    const refusal = refused === undefined ? undefined : this.#controls.refusal();
-    if (refused === undefined || refusal === undefined) return false;
-    refused(refusal);
-    return true;
-  }
-
-  /**
    * Writes an error thrown as a session took the settings it read (its steer strategy, its evaluator's settings) to the
-   * daemon's log in its own words and with its stack, once for each cause until a tick reads again: the read worked, so
-   * the fault is this build's, and its stack locates it.
+   * daemon's log in its own words and with its stack, once for each cause until a tick in which nothing threw: the read
+   * worked, so the fault is this build's, and its stack locates it.
    */
   #controlsNotApplied(error: unknown): void {
     const cause = `applying ${controlErrorCause(error)}`;
@@ -1943,15 +1905,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * Clears `causes`: every cause after a tick that read a session and met no error, or those of the change counter once
-   * it reads again (`#versionErrors`). Then says once in the daemon's log that the control timer reads again, when no
-   * cause stands: a session whose read failed may still fail.
+   * After a tick in which nothing threw: clears every cause the daemon's log named, and says once that the scan settings
+   * are read again, so the next failure of any cause is written again.
    */
-  #controlsReadAgain(causes: Set<string> = this.#controlErrors): void {
-    if (causes.size === 0) return;
-    for (const cause of causes) this.#controlErrors.delete(cause);
-    causes.clear();
-    if (this.#controlErrors.size === 0) process.stderr.write(`rerail daemon: the scan settings for ${this.#workspaceRoot} are read again.\n`);
+  #controlsReadAgain(): void {
+    if (this.#controlErrors.size === 0) return;
+    this.#controlErrors.clear();
+    process.stderr.write(`rerail daemon: the scan settings for ${this.#workspaceRoot} are read again.\n`);
   }
 
   /** Stopped repositories record and steer nothing, even in sessions that attached before the stop. */

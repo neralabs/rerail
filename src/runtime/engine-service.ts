@@ -527,22 +527,15 @@ function routedRuntimeOptions(
     return { ...serviceDefaults, storageRoot: resolvePath(options.storageRoot), databasePath: serviceDatabasePath, workspaceRoot: resolvePath(workspaceRoot) };
   }
   const databasePath = resolvePath(configuration.databasePath ?? serviceDatabasePath);
+  // The service's Merge Assist is over its own database; a runtime over another makes its own.
+  const mergeAssist = databasePath === serviceDatabasePath ? options.mergeAssist : undefined;
   return {
     storageRoot: resolvePath(configuration.storageRoot),
     modelPath: resolvePath(configuration.modelPath),
     databasePath,
     workspaceRoot: resolvePath(workspaceRoot),
-    ...(databasePath === serviceDatabasePath ? overServiceDatabase(options) : {}),
+    ...(mergeAssist === undefined ? {} : { mergeAssist }),
   };
-}
-
-/**
- * What a runtime over the service's own database takes of the service: its Merge Assist, and what stops the service
- * when the database becomes one this build can no longer open. A runtime over another database makes its own Merge
- * Assist, and a refusal of that file leaves the service's own database as it was.
- */
-function overServiceDatabase({ mergeAssist, onDatabaseRefused }: EngineServiceOptions): Pick<RerailRuntimeOptions, "mergeAssist" | "onDatabaseRefused"> {
-  return { ...(mergeAssist === undefined ? {} : { mergeAssist }), ...(onDatabaseRefused === undefined ? {} : { onDatabaseRefused }) };
 }
 
 async function routeEngineEvent(

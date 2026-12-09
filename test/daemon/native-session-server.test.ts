@@ -14,7 +14,7 @@ import { DeliveryWait } from "../../src/daemon/delivery-wait.js";
 import { NativeSessionServer } from "../../src/daemon/native-session-server.js";
 import { NativeSessionClient } from "../../src/harness/index.js";
 import { RerailRuntime, SqliteSessionReader } from "../../src/runtime/index.js";
-import { CodeRuleBridge, RepositoryWorktreeWalks, SqliteAuditControlStore, SqliteAuditStore } from "../../src/engine/index.js";
+import { CodeRuleBridge, RepositoryWorktreeWalks, SqliteAuditStore } from "../../src/engine/index.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../support/native-daemon.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
@@ -548,15 +548,14 @@ describe("NativeSessionServer request boundary", () => {
     await vi.waitFor(() => expect(of).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   });
 
-  // The daemon passes its way out's stop, which closes this server: a session here keeps it from running on a file a
-  // newer Rerail raised the floor of, and each session's end, which reads the settings on its own path, fails there.
-  it("hands a refusal of the daemon's database to onDatabaseRefused once a newer Rerail raised its floor, then closes every session and answers their held asks", async () => {
+  // The daemon's close closes this server. Over a settings table the daemon cannot read (a damaged page; here the column
+  // the read names is gone), each session's end, which reads the settings on its own path, fails there.
+  it("closes every session and answers their held asks when each session's end fails on its settings read", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-native-server-"));
     vi.stubEnv("RERAIL_HOME", join(root, "home"));
     const databasePath = join(root, "rerail.sqlite");
     startTestRepository(root, databasePath);
-    const refused = vi.fn<(refusal: string) => void>();
-    const opened = new NativeSessionServer({ workspaceRoot: root, modelPath: resolve("model"), databasePath, onDatabaseRefused: refused });
+    const opened = new NativeSessionServer({ workspaceRoot: root, modelPath: resolve("model"), databasePath });
     server = opened;
     const answered: string[] = [];
     const held = await Promise.all(["s", "t"].map(async (sessionId) => {
@@ -573,8 +572,7 @@ describe("NativeSessionServer request boundary", () => {
     const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const later = new Database(databasePath);
     try {
-      later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next; PRAGMA user_version = 1000;");
-      await vi.waitFor(() => expect(refused).toHaveBeenCalledWith(expect.stringContaining("was written by a newer Rerail (schema v1000)")), { timeout: 15_000 });
+      later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next");
       expect(answered).toEqual([]);
 
       await expect(opened.close()).resolves.toBeUndefined();
@@ -585,36 +583,6 @@ describe("NativeSessionServer request boundary", () => {
       }
     } finally {
       said.mockRestore();
-      later.close();
-    }
-  }, 30_000);
-
-  // Only a refusal of the daemon's own database stops it: a session whose start names another file runs over that file
-  // alone, and a newer Rerail that raised that file's floor leaves the daemon serving every other session.
-  it("leaves onDatabaseRefused alone when a newer Rerail raised the floor of another database a session names, and writes that session's failed read once", async () => {
-    root = await mkdtemp(join(tmpdir(), "rerail-native-server-"));
-    vi.stubEnv("RERAIL_HOME", join(root, "home"));
-    const otherDatabase = join(root, "other.sqlite");
-    startTestRepository(root, otherDatabase);
-    const refused = vi.fn<(refusal: string) => void>();
-    const opened = new NativeSessionServer({ workspaceRoot: root, modelPath: resolve("model"), databasePath: join(root, "rerail.sqlite"), onDatabaseRefused: refused });
-    server = opened;
-    const session = { workspaceRoot: root, sessionId: "s", host: "omp" as const };
-    await opened.handle({ ...session, operation: "initialize", entries: [], input: { databasePath: otherDatabase } });
-    await opened.handle({ ...session, operation: "await-code-rules" });
-    const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-    const unread = () => said.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith("rerail daemon: could not read the scan settings for "));
-    const reads = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings");
-    const later = new Database(otherDatabase);
-    try {
-      later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next; PRAGMA user_version = 1000;");
-      // Each tick reads the session again after its read failed: the first failed read wrote the line, four more could not.
-      await vi.waitFor(() => expect(reads.mock.results.filter(({ type }) => type === "throw").length).toBeGreaterThanOrEqual(5), { timeout: 15_000 });
-      expect({ refused: refused.mock.calls, unread: unread() }).toEqual({ refused: [], unread: [expect.stringContaining("no such column")] });
-      await expect(opened.close()).resolves.toBeUndefined();
-    } finally {
-      said.mockRestore();
-      reads.mockRestore();
       later.close();
     }
   }, 30_000);

@@ -1,11 +1,9 @@
 /**
  * A daemon of this build, with a session open through the Claude Code hook in each of two checkouts, when its control
- * timer's read of a checkout's scan settings throws: a damaged page of the settings table, put back from a copy through
- * SQLite's backup API, or a later Rerail's step that renames a column the read names and raises the database's floor,
- * run by another process. After the damaged page the daemon goes on and daemon.log says why once for the checkout it
- * cannot read, however many ticks meet the error; the session in the checkout that has no saved settings, whose read
- * never reaches that page, is answered and recorded as before. After the raised floor the daemon stops, saying why in
- * daemon.log, and the next hooks and `rerail status` say what the person can do, as they did when the daemon ended there.
+ * timer's read of a checkout's scan settings throws on a damaged page of the settings table, put back from a copy
+ * through SQLite's backup API. The daemon goes on and daemon.log says why once for the checkout it cannot read, however
+ * many ticks meet the error; the session in the checkout that has no saved settings, whose read never reaches that
+ * page, is answered and recorded as before.
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -38,16 +36,6 @@ async function git(args: readonly string[], cwd: string): Promise<void> {
 async function rerail(args: readonly string[], cwd: string, home: string): Promise<void> {
   await promisify(execFile)(process.execPath, [CLI, ...args], { cwd, env: environment(home), windowsHide: true });
 }
-
-/** `rerail status` in `cwd`: its exit code and what it printed. */
-async function rerailStatus(cwd: string, home: string): Promise<{ code: number; output: string }> {
-  const child = spawn(process.execPath, [CLI, "status"], { cwd, env: environment(home), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-  const [stdout, stderr, [code]] = await Promise.all([text(child.stdout), text(child.stderr), once(child, "close") as Promise<[number | null]>]);
-  return { code: code ?? -1, output: `${stdout}${stderr}` };
-}
-
-/** `value` as a regular expression matches it, character for character: a path holds `.` and, on Windows, `\`. */
-const escaped = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 /** A checkout at `<root>/<name>` with one commit, recorded, set up and started in the home's database. */
 async function checkout(name: string, home: string): Promise<string> {
@@ -83,7 +71,7 @@ async function stopDaemon(home: string): Promise<void> {
   daemon = undefined;
   if (child === undefined || child.exitCode !== null) return;
   const closed = once(child, "close");
-  // The CLI refuses a database a later Rerail raised the floor of: the process is ended then.
+  // A stop the CLI cannot make ends the process instead.
   await rerail(["daemon", "stop"], home, home).catch(() => child.kill());
   await closed;
 }
@@ -152,14 +140,6 @@ async function putBackDamagedSettings(home: string): Promise<void> {
   }
 }
 
-/** A later Rerail's step that raises the floor, run by another process while this daemon runs. */
-function raiseTheFloor(home: string): void {
-  withDatabase(join(home, "rerail.sqlite"), database => {
-    database.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next");
-    database.pragma("user_version = 1000");
-  });
-}
-
 const daemonLog = (home: string): string => (existsSync(join(home, "daemon.log")) ? readFileSync(join(home, "daemon.log"), "utf8") : "");
 /** daemon.log's lines, each after its time stamp, that say the scan settings for `folder` could not be read. */
 const unreadLines = (home: string, folder: string): string[] =>
@@ -172,10 +152,9 @@ interface OpenSession {
 
 /**
  * A home with a daemon of this build and a session started through the hook in each of the checkouts `app` and
- * `other`; `app`'s scan settings are saved with `rerail settings`, as the issue's steps do, and `other`'s only when
- * `bothSaved`.
+ * `other`; `app`'s scan settings are saved with `rerail settings`, as the issue's steps do, and `other`'s are not.
  */
-async function twoSessions(bothSaved: boolean): Promise<{ home: string; child: ChildProcess; app: OpenSession; other: OpenSession }> {
+async function twoSessions(): Promise<{ home: string; child: ChildProcess; app: OpenSession; other: OpenSession }> {
   root = await realpath(await mkdtemp(join(tmpdir(), "rerail-control-timer-error-")));
   const home = join(root, "home");
   await mkdir(home);
@@ -184,7 +163,7 @@ async function twoSessions(bothSaved: boolean): Promise<{ home: string; child: C
   const other = { folder: await checkout("other", home), sessionId: "control-timer-other" };
   const child = await startDaemon(home);
   for (const { folder, sessionId } of [app, other]) await hook(home, folder, { session_id: sessionId, hook_event_name: "SessionStart", source: "startup" });
-  for (const { folder, sessionId } of bothSaved ? [app, other] : [app]) await rerail(["settings", "--session", sessionId, "--mode", "steer"], folder, home);
+  await rerail(["settings", "--session", app.sessionId, "--mode", "steer"], app.folder, home);
   return { home, child, app, other };
 }
 
@@ -210,7 +189,7 @@ afterEach(async () => {
 // session of every checkout, 0.1 to 0.3 s after the damage.
 describe("a daemon whose control timer cannot read a checkout's scan settings", () => {
   it("goes on after a damaged page of the settings table is put back, says why once for the checkout whose saved settings it reads, and answers and records the session in the other checkout", async () => {
-    const { home, child, app, other } = await twoSessions(false);
+    const { home, child, app, other } = await twoSessions();
     await putBackDamagedSettings(home);
     await untilSaid(home, child, [app.folder]);
     const answers = { app: await prompt(home, app), other: await prompt(home, other) };
@@ -221,26 +200,5 @@ describe("a daemon whose control timer cannot read a checkout's scan settings", 
     expect({ app: unreadLines(home, app.folder), other: unreadLines(home, other.folder) }, report)
       .toEqual({ app: [expect.stringContaining("database disk image is malformed")], other: [] });
     expect(child.exitCode, report).toBeNull();
-  }, 120_000);
-
-  // A daemon kept up after the floor rose answered each event `400 no such column`, so no hook told the person to update.
-  it("stops after a later Rerail's step renames a column the read names and raises the floor, says why in daemon.log, and the next hooks and rerail status say what to do", async () => {
-    const { home, child, app, other } = await twoSessions(true);
-    raiseTheFloor(home);
-    await vi.waitFor(() => expect(child.exitCode, daemonLog(home).slice(-2_000)).not.toBeNull(), { timeout: 15_000, interval: 50 });
-    const refusal = new RegExp(`${escaped(join(home, "rerail.sqlite"))} was written by a newer Rerail \\(schema v1000\\); this Rerail supports schema v\\d+\\. `
-      + "Update Rerail to open it, or move the file aside to start fresh\\.");
-    const answers = [await prompt(home, app), await prompt(home, other)];
-    const status = await rerailStatus(app.folder, home);
-    const report = `answers: ${JSON.stringify(answers)}\nstatus: ${JSON.stringify(status)}\ndaemon.log:\n${daemonLog(home).slice(-2_000)}`;
-    // A stop in order: the close ran and the process exited 0, where an error that reached Node exits 1.
-    expect(child.exitCode, report).toBe(0);
-    const stopping = daemonLog(home).split("\n").filter(line => line.includes("rerail daemon: stopping: "));
-    expect(stopping, report).toEqual([expect.stringMatching(refusal)]);
-    expect([unreadLines(home, app.folder), unreadLines(home, other.folder)], report).toEqual([[], []]);
-    expect(answers.map(answer => answer.code), report).toEqual([0, 0]);
-    for (const answer of answers) expect(answer.stderr, report).toMatch(new RegExp(`^rerail hook: ${refusal.source}`, "mu"));
-    expect(status.code, report).toBe(1);
-    expect(status.output, report).toMatch(refusal);
   }, 120_000);
 });

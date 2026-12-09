@@ -32,10 +32,9 @@ function catalog() {
  */
 async function idleRuntime(
   sessions: readonly string[],
-  { background = false, createAuditor = options => new NativeCodeRuleEnforcer(catalog(), options), onDatabaseRefused }: {
+  { background = false, createAuditor = options => new NativeCodeRuleEnforcer(catalog(), options) }: {
     background?: boolean;
     createAuditor?: RerailRuntimeOptions["createAuditor"];
-    onDatabaseRefused?: (refusal: string) => void;
   } = {},
 ) {
   const root = await realpath(await temporaryDirectory());
@@ -43,7 +42,6 @@ async function idleRuntime(
   const runtime = new RerailRuntime({
     storageRoot: join(root, "sessions"), databasePath, workspaceRoot: root, autostart: false, embedder: testEmbedder, createAuditor,
     ...(background ? { deliverBackground: () => undefined } : {}),
-    ...(onDatabaseRefused === undefined ? {} : { onDatabaseRefused }),
   });
   for (const sessionId of sessions) {
     await runtime.ingest({ kind: "session-start", eventId: `start-${sessionId}`, session: { host: "claude-code", sessionId, cwd: root } });
@@ -426,10 +424,6 @@ const unreadLine = (root: string, message: string): string => `rerail daemon: co
   + "Its sessions keep the settings they had, and scans asked for there wait; each later check reads them again.\n";
 const readAgainLine = (root: string): string => `rerail daemon: the scan settings for ${root} are read again.\n`;
 
-/** The refusal an open of this build gives `databasePath` once a newer Rerail stamped it with schema v1000. */
-const newerRerail = (databasePath: string): RegExp => new RegExp(`^${databasePath.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")} was written by a newer Rerail `
-  + "\\(schema v1000\\); this Rerail supports schema v\\d+\\. Update Rerail to open it, or move the file aside to start fresh\\.$", "u");
-
 /** The status of the request `id` in `sessionId`'s queue, as another connection reads it. */
 const requestStatus = (other: SqliteAuditControlStore, sessionId: string, id: string): string | undefined =>
   other.listAuditRequests(sessionId).find(request => request.id === id)?.status;
@@ -440,7 +434,6 @@ describe("The control timer when a read throws", () => {
   it.each([
     ["a SQLite error", () => new Database.SqliteError("database disk image is malformed", "SQLITE_CORRUPT")],
     ["a validation error", () => z.enum(["steer", "log"]).safeParse("nope").error!],
-    ["a plain error", () => new Error("the settings could not be read")],
   ])("goes on after %s, reads again at each tick, and writes it to the daemon's log once", async (_kind, made) => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const { runtime, root } = await idleRuntime(["a"]);
@@ -555,52 +548,6 @@ describe("The control timer when a read throws", () => {
     }
   }, 20_000);
 
-  // The database's version stands still here, so the session left open was read at it already: the ticks after the
-  // failing session closed read no session at all.
-  it("says the settings are read again only after a tick that read a session, not after ticks that read none once the failing session closed", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const { runtime, root } = await idleRuntime(["unread"]);
-    const folder = join(root, "read");
-    await mkdir(folder);
-    await runtime.ingest({ kind: "session-start", eventId: "start-read", session: { host: "claude-code", sessionId: "read", cwd: folder } });
-    await runtime.codeRulesOpened("read");
-    let version = 1;
-    const versions = vi.spyOn(SqliteAuditControlStore.prototype, "dataVersion").mockImplementation(() => version);
-    const read = SqliteAuditControlStore.prototype.getWorkspaceSettings;
-    const reads = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings").mockImplementation(function (this: SqliteAuditControlStore, cwd, repositoryId) {
-      if (cwd === root) throw new Error("the settings could not be read");
-      return read.call(this, cwd, repositoryId);
-    });
-    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    try {
-      vi.advanceTimersByTime(250);
-      reads.mockRestore();
-      await runtime.ingest({ kind: "session-end", eventId: "end-unread", sessionId: "unread", session: { host: "claude-code", sessionId: "unread", cwd: root } });
-      vi.advanceTimersByTime(4 * 250);
-      expect(controlLines(stderr)).toEqual([unreadLine(root, "the settings could not be read")]);
-      // The change counter fails at one tick and reads again at the next: that clears its own cause, not the session's,
-      // so its next failure is written again, and no line says the settings are read again.
-      const counterFails = (): void => {
-        versions.mockImplementationOnce(() => {
-          throw new Database.SqliteError("disk I/O error", "SQLITE_IOERR");
-        });
-      };
-      counterFails();
-      vi.advanceTimersByTime(2 * 250);
-      expect(controlLines(stderr)).toEqual([unreadLine(root, "the settings could not be read"), unreadLine(root, "disk I/O error")]);
-      counterFails();
-      vi.advanceTimersByTime(2 * 250);
-      const unread = [unreadLine(root, "the settings could not be read"), unreadLine(root, "disk I/O error"), unreadLine(root, "disk I/O error")];
-      expect(controlLines(stderr)).toEqual(unread);
-      version = 2;
-      vi.advanceTimersByTime(250);
-      expect(controlLines(stderr)).toEqual([...unread, readAgainLine(root)]);
-    } finally {
-      await runtime.dispose();
-      vi.useRealTimers();
-    }
-  });
-
   it("keeps a session's settings and its queued scan while reads fail, then takes the settings saved meanwhile and claims the scan once", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const { runtime, databasePath } = await idleRuntime(["a"]);
@@ -660,66 +607,6 @@ describe("The control timer when a read throws", () => {
       vi.useRealTimers();
     }
   }, 20_000);
-
-  // A later Rerail's step that raises the floor: this build may misread the file after it, and the daemon stops on the
-  // refusal, which tells the person what to do where the read's own error does not.
-  it("hands the refusal an open would give to onDatabaseRefused, and writes no line of its own, once a newer Rerail raised the floor", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const refused = vi.fn<(refusal: string) => void>();
-    const { runtime, databasePath } = await idleRuntime(["a"], { onDatabaseRefused: refused });
-    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    try {
-      runElsewhere(databasePath, "ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next; PRAGMA user_version = 1000;");
-      vi.advanceTimersByTime(2 * 250);
-      expect(refused).toHaveBeenCalled();
-      for (const [refusal] of refused.mock.calls) expect(refusal).toMatch(newerRerail(databasePath));
-      expect(controlLines(stderr)).toEqual([]);
-    } finally {
-      await runtime.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  // The file's version is read for a new cause alone: one that stands costs no such read at each tick.
-  it("writes the error to the daemon's log, reads the file's version once for it, and leaves onDatabaseRefused alone when the read fails on a file this build still opens", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const refused = vi.fn<(refusal: string) => void>();
-    const { runtime, root } = await idleRuntime(["a"], { onDatabaseRefused: refused });
-    const reads = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings").mockImplementation(() => {
-      throw new Database.SqliteError("database disk image is malformed", "SQLITE_CORRUPT");
-    });
-    const refusals = vi.spyOn(SqliteAuditControlStore.prototype, "refusal");
-    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    try {
-      vi.advanceTimersByTime(8 * 250);
-      expect({ reads: reads.mock.calls.length, refusals: refusals.mock.calls.length, refused: refused.mock.calls.length })
-        .toEqual({ reads: 8, refusals: 1, refused: 0 });
-      expect(controlLines(stderr)).toEqual([unreadLine(root, "database disk image is malformed")]);
-    } finally {
-      await runtime.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it("stops the timer whose reads throw when the runtime is disposed, and throws nothing", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const { runtime } = await idleRuntime(["a", "b"]);
-    vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings").mockImplementation(() => {
-      throw new Database.SqliteError("database disk image is malformed", "SQLITE_CORRUPT");
-    });
-    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    const versions = vi.spyOn(SqliteAuditControlStore.prototype, "dataVersion");
-    try {
-      vi.advanceTimersByTime(2 * 250);
-      expect(versions).toHaveBeenCalledTimes(2);
-      await runtime.dispose();
-      versions.mockClear();
-      expect(() => vi.advanceTimersByTime(4 * 250)).not.toThrow();
-      expect(versions).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
 });
 
 describe.runIf(process.platform === "win32")("A session in a Windows folder outside Git spelt otherwise than the disk stores it", () => {

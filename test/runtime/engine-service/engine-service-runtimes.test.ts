@@ -1910,37 +1910,6 @@ describe("the engine service's idle close", () => {
     expect([endedAt(otherDatabase, "o"), ownedLive(otherDatabase, "o")]).toEqual([null, true]);
   });
 
-  // Only a refusal of the service's own database stops the daemon: a runtime an event's configuration puts over another
-  // file writes that file's failed reads to the daemon's log and goes on.
-  it("leaves onDatabaseRefused alone when a newer Rerail raised the floor of another database a runtime records in", async () => {
-    const refused = vi.fn<(refusal: string) => void>();
-    const { service, databasePath } = await idleService({ onDatabaseRefused: refused });
-    const elsewhere = join(dirname(databasePath), "elsewhere");
-    const checkout = join(elsewhere, "repo");
-    await mkdir(checkout, { recursive: true });
-    const otherDatabase = join(elsewhere, "rerail.sqlite");
-    startTestRepository(checkout, otherDatabase);
-    const configuration = { storageRoot: join(elsewhere, "state"), modelPath: resolve("model"), databasePath: otherDatabase, workspaceRoot: checkout };
-    await service.ingest({ kind: "session-start", eventId: "o:start", session: { host: "claude-code", sessionId: "o", cwd: checkout } }, configuration);
-    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    const unread = () => stderr.mock.calls.map(([text]) => String(text)).filter(text => text.startsWith("rerail daemon: could not read the scan settings for "));
-    const reads = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings");
-    const later = new Database(otherDatabase);
-    const floor = Number(later.pragma("user_version", { simple: true }));
-    try {
-      later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next; PRAGMA user_version = 1000;");
-      // Each tick reads the session again after its read failed: the first failed read wrote the line, four more could not.
-      await vi.waitFor(() => expect(reads.mock.results.filter(({ type }) => type === "throw").length).toBeGreaterThanOrEqual(5), { timeout: 10_000 });
-      expect({ refused: refused.mock.calls, unread: unread() }).toEqual({ refused: [], unread: [expect.stringContaining("no such column")] });
-    } finally {
-      // Put back, so the service's close ends the session over that file as it ends any other.
-      later.exec(`ALTER TABLE audit_settings RENAME COLUMN settings_json_next TO settings_json; PRAGMA user_version = ${floor};`);
-      later.close();
-      stderr.mockRestore();
-      reads.mockRestore();
-    }
-  });
-
   // A close whose runtime fails to close leaves that runtime's sessions open and owned. The close removed its lock's file
   // all the same, and a later start takes a lock with no file for one that may still run: those sessions read as live
   // and owned for good while a process had the daemon's pid. This process stands in for that one.

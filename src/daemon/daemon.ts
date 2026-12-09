@@ -226,18 +226,6 @@ export interface RerailDaemonOptions {
    * Windows, where no signal reaches a handler). Omitted, the daemon serves no such request.
    */
   onShutdownRequest?: () => void;
-  /**
-   * Given the refusal an open of this build would give the daemon's database, once a session's control timer cannot
-   * read it because a newer Rerail raised its floor (`RerailRuntimeOptions.onDatabaseRefused`). The daemon process
-   * passes its way out's `refused`, which says so in daemon.log and stops; omitted, the daemon logs the failed reads and
-   * goes on.
-   */
-  onDatabaseRefused?: (refusal: string) => void;
-}
-
-/** {@link RerailDaemonOptions.onDatabaseRefused} as the options of the services whose sessions read the database. */
-function refusalOption({ onDatabaseRefused }: RerailDaemonOptions): Pick<RerailDaemonOptions, "onDatabaseRefused"> {
-  return onDatabaseRefused === undefined ? {} : { onDatabaseRefused };
 }
 
 /** What `--tls-cert` and `--tls-key` name, read: PEM text, which `loadDaemonTls` parses before it hands it on. */
@@ -815,7 +803,6 @@ export class RerailDaemon {
     // One Merge Assist for the API and every session this daemon runs, so a scan runs once per checkout and gh's
     // readiness is read once; its database opens with the stores', on first use.
     const sharedMergeAssist = daemonMergeAssist(() => stores.database());
-    const refusal = refusalOption(options);
     // Open the database before binding anything: a refused open (a file this build cannot read, say) must leave no
     // engine socket behind, or every later start fails with EADDRINUSE.
     const stores = new DatabaseApiStores(databasePath, {
@@ -845,7 +832,6 @@ export class RerailDaemon {
         ...untakenEventsOption(options.stateFile, options.lateChecked),
         worktreeWalks,
         ...sharedMergeAssist,
-        ...refusal,
         // Until the dashboard listens, a hook reads what it needs as it did before answers carried it.
         answerFacts: (event, deliveries, held) => daemon === undefined ? undefined : eventAnswerFacts(stores.dashboardOrigin(), event, deliveries, held),
         // On Windows any local user can create the default pipe first; the engine then listens on a random name.
@@ -855,7 +841,7 @@ export class RerailDaemon {
       });
       started.engineService = engineService;
       const nativeToken = randomBytes(32).toString("hex");
-      const sessions = new NativeSessionServer({ workspaceRoot, modelPath, databasePath, worktreeWalks, ...sharedMergeAssist, ...refusal });
+      const sessions = new NativeSessionServer({ workspaceRoot, modelPath, databasePath, worktreeWalks, ...sharedMergeAssist });
       started.nativeServer = sessions;
       const accessCodes = new DashboardAccessCodes();
       const app = daemonApp({ stores, options, publicHosts, accessToken, accessCodes, nativeToken, sessions, workspaceRoot, uiRoot, health: () => daemon!.health() });
@@ -1899,11 +1885,8 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
   // A signal (macOS, Linux) or a shutdown request (Windows, where `process.kill` ends a process without running any
   // handler) closes the daemon. `rerail daemon stop` kills a daemon that has not stopped within its wait.
   let shutdown = (): void => undefined;
-  // A database a newer Rerail raised the floor of while this daemon ran: said in daemon.log, then the same close.
-  let refused = (_refusal: string): void => undefined;
   const daemon = await RerailDaemon.start({
     onShutdownRequest: () => shutdown(),
-    onDatabaseRefused: refusal => refused(refusal),
     version: await packageVersion(),
     databasePath,
     workspaceRoot,
@@ -1934,7 +1917,6 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
     log: line => process.stderr.write(line),
   });
   shutdown = way.stop;
-  refused = way.refused;
   // The icon is an extra: a tray that throws as it starts is logged, and the daemon serves on without one.
   try {
     trayHandle = tray?.({
