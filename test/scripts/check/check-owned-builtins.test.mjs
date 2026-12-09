@@ -295,9 +295,7 @@ describe("check-owned-builtins over the stores of a session's records", () => {
       [rule("session-records").owner]: recordsModule(LEDGER, NOTES, "export const SESSION_RECORD_STORES: readonly RecordStore[] = [SESSION_LEDGER];"),
     });
     expect(printedPlaces(run.stderr)).toEqual([`${rule("session-records").owner}:5`]);
-    // The reason is the store's absence from the list, in the checker's words or another's: "SESSION_RECORD_STORES
-    // contains this store twice; remove it" names the list and says the opposite.
-    expect(run.stderr).toMatch(/\bSESSION_RECORD_STORES\s+(?:does\s+not|doesn't|never)\s+(?:name|list|hold|include|contain)|\b(?:not|never)\s+(?:named|listed|included)\s+in\s+SESSION_RECORD_STORES|\bmissing\s+from\s+SESSION_RECORD_STORES/u);
+    expect(run.stderr).toContain("SESSION_RECORD_STORES does not name");
     expect(run.status).toBe(1);
   });
 

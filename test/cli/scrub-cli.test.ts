@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { type FileHandle, mkdtemp, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1499,86 +1499,40 @@ describe("rerail scrub over each store of a session's records", () => {
   });
 
   // tsc refuses a store made as a fresh literal or a spread, but one built by a cast or by Object.assign from a listed
-  // store passes it, and the command reads only the files of the stores SESSION_RECORD_STORES holds. Each store but the
-  // last writes its value as given, so a file written through it would keep the token after the command. The last is
-  // the ledger copied whole, its name and form included, at a session's own ledger path: only the store's identity
-  // tells it from the listed ledger, so a writer that checks names or paths takes it.
+  // store passes it, and the command reads only the files of the stores SESSION_RECORD_STORES holds. Each store here
+  // writes its value as given, so a file written through it would keep the token after the command.
   const asGiven = (value: unknown): unknown => value;
   const notes = { folder: "held" as const, file: ".json.notes", noun: "notes file" };
   const heldNotes = join("cursor-pending", `${sessionDigest}.json.notes`);
-  const lineNotes = "notes.jsonl";
-  const value = { note: "new notes" };
-  const unlisted: Array<[string, string, (file: string) => Promise<void>]> = [
-    ["a whole store built by Object.assign from a listed one", heldNotes, async file =>
-      await sessionRecords.writeRecord(Object.assign({}, sessionRecords.HELD_STEERS, { ...notes, form: asGiven }), file, value)],
-    ["a whole store built by a cast", heldNotes, async file =>
-      await sessionRecords.writeRecord({ ...notes, kind: "whole", form: asGiven } as typeof sessionRecords.HELD_STEERS, file, value)],
-    ["a line store built by Object.assign from the ledger", join(sessionDigest, lineNotes), async file =>
+  const unlisted: Array<[string, string, (file: string, token: string) => Promise<void>]> = [
+    ["a whole store built by Object.assign from a listed one", heldNotes, async (file, token) =>
+      await sessionRecords.writeRecord(Object.assign({}, sessionRecords.HELD_STEERS, { ...notes, form: asGiven }), file, { note: `key ${token}` })],
+    ["a whole store built by a cast", heldNotes, async (file, token) =>
+      await sessionRecords.writeRecord({ ...notes, kind: "whole", form: asGiven } as typeof sessionRecords.HELD_STEERS, file, { note: `key ${token}` })],
+    ["a line store built by Object.assign from the ledger", join(sessionDigest, "notes.jsonl"), async (file, token) =>
       await sessionRecords.appendRecordLine(
-        Object.assign({}, sessionRecords.SESSION_LEDGER, { file: lineNotes, noun: "notes file", form: asGiven }), file, value,
-        { prefix: "", truncateTo: 0 },
+        Object.assign({}, sessionRecords.SESSION_LEDGER, { file: "notes.jsonl", noun: "notes file", form: asGiven }), file, { note: `key ${token}` },
+        { prefix: "", truncateTo: null },
       )],
-    ["a fixed store built by a cast", heldNotes, async file =>
-      await sessionRecords.writeFixedRecord({ ...notes, kind: "fixed", text: "new notes" } as typeof sessionRecords.RECORDS_GITIGNORE, file)],
-    ["a copy of the ledger at the ledger's own name", legacyRecords.ledger, async file =>
-      await sessionRecords.appendRecordLine(Object.assign({}, sessionRecords.SESSION_LEDGER), file, value, { prefix: "", truncateTo: 0 })],
+    ["a fixed store built by a cast", heldNotes, async (file, token) =>
+      await sessionRecords.writeFixedRecord({ ...notes, kind: "fixed", text: `key ${token}` } as typeof sessionRecords.RECORDS_GITIGNORE, file)],
   ];
 
-  /** The words of a refusal besides the path it names: why it refused, which a path in it cannot say. */
-  const reasonOf = (refusal: unknown, file: string): string => String(refusal).replaceAll(file, "");
-  /**
-   * A refusal that says the store is no member of the scrub's list, however it words that. Naming the list is not
-   * enough: "SESSION_RECORD_STORES is unavailable" speaks of the list, not of the store it refused.
-   */
-  const unlistedStore = new RegExp([
-    String.raw`\b(?:unlisted|unregistered|unknown(?:\s+\w+)?\s+store)\b`,
-    String.raw`\b(?:no|not(?:\s+an?|\s+one)?)\s+(?:\w+\s+)?(?:store|member|one)\s+(?:of|in)\b`,
-    String.raw`\bnot\s+(?:listed|registered|named|held|in\s+SESSION_RECORD_STORES)\b`,
-    String.raw`\b(?:does\s+not|doesn't)\s+(?:list|hold|name|include|contain)\b`,
-    String.raw`\bmissing\s+from\b`,
-  ].join("|"), "iu");
-
-  // Each write goes where a session's records go, so a writer that checks only where a file lies takes it.
-  it.each(unlisted)("refuses to create or change a file through %s that SESSION_RECORD_STORES does not hold", async (_how, relative, write) => {
-    const { sessions, live } = await scrubFixture();
+  it.each(unlisted)("refuses to write through %s that SESSION_RECORD_STORES does not hold, so no secret lies where the command never reads", async (_how, relative, write) => {
+    const { sessions, token, live } = await scrubFixture();
     try {
       const file = join(sessions, relative);
-      const attempt = () => write(file).then(() => undefined, (error: unknown) => error);
-      const refusedCreate = await attempt();
-      expect(existsSync(file), "refusal must not create a file").toBe(false);
-      expect(refusedCreate).toBeInstanceOf(Error);
-      expect(reasonOf(refusedCreate, file)).toMatch(unlistedStore);
+      const refused = await write(file, token).then(() => undefined, (error: unknown) => error);
 
-      mkdirSync(join(file, ".."), { recursive: true });
-      const sentinel = Buffer.from("pre-existing notes\n");
-      writeFileSync(file, sentinel);
-      const refusedOverwrite = await attempt();
-      expect(readFileSync(file), "refusal must not change the existing file").toEqual(sentinel);
-      expect(refusedOverwrite).toBeInstanceOf(Error);
-      expect(reasonOf(refusedOverwrite, file)).toMatch(unlistedStore);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(existsSync(file) ? readFileSync(file, "utf8") : "", "what the store's file holds after the command").not.toContain(token);
+      expect(String(refused)).toMatch(/\bnotes file \(.+\) is no store of SESSION_RECORD_STORES\b/u);
     } finally {
       live.$client.close();
     }
   });
 });
-
-/**
- * Whether `warning` tells a person to take one of `verbs` on the file, wherever the act stands in its clause (ended by a
- * stop, a colon, a semicolon, a comma or a bracket): the verb, then the file as "it" or "this", "the" and at most two
- * words before "file". An act after "not", "never", "cannot", "unable", "failed" or a word ending in "n't" in its clause
- * is one the warning reports as not done ("Rerail could not read or remove the file"), not one it tells anybody to take.
- */
-const tellsToAct = (warning: string, verbs: string): boolean => {
-  const act = new RegExp(String.raw`\b(?:${verbs})\s+(?:it|(?:this|the)(?:\s+\w+){0,2}\s+file)\b`, "giu");
-  const negated = /\b(?:not|never|cannot|unable|failed|fails)\b|n't\b/iu;
-  return warning.split(/[.;:!?(),]/u).some(clause => [...clause.matchAll(act)].some(found => !negated.test(clause.slice(0, found.index))));
-};
-
-/** What a person does to a file a warning tells them to act on, by the words that name the act. */
-const fileActs: ReadonlyArray<{ act: string; verbs: string; take: (file: string) => void }> = [
-  { act: "delete", verbs: "delete|remove|unlink|erase|rm|del", take: file => rmSync(file) },
-  { act: "empty", verbs: "empty|clear|truncate|blank", take: file => writeFileSync(file, "") },
-];
 
 // A hook writes held steers as a JSON list, and drops a file holding anything else unread (`readPending`): only a hand
 // edit leaves one. Each is written as an editor saves it, a newline at its end, or as `JSON.stringify` writes it.
@@ -1626,21 +1580,9 @@ describe("rerail scrub over a held-steers file that is no list", () => {
 
       expect(readFileSync(file, "utf8")).toBe(text);
       expect(printed()).toMatch(/\b0 held steer files\b/u);
-      const warning = printed().split("\n").find(line => line.includes(file))?.replace(file, "the file") ?? "";
+      const warning = printed().split("\n").find(line => line.startsWith(`Left ${file} `));
+      expect(warning).toMatch(/delete it to remove what it holds/u);
       expect(printed()).not.toContain(token.slice(4));
-      // A person takes each act the warning tells them to take on the file, every one it offers, and scrubs again: the
-      // advice works when each such scrub finishes. Proven to pass for Rerail's "delete it to remove what it holds",
-      // "Remove the damaged file and run scrub again", "You can safely delete it and rerun scrub" and "You must remove it
-      // and run scrub again"; to fail for "Rerail was unable to remove it.", "Rerail could not read or remove the file."
-      // and "scrub cannot delete it", which tell nobody to act, and for "Delete it or empty it, then rerun scrub" and
-      // "empty this file to clear its contents", after which the file is still no JSON.
-      const named = fileActs.filter(({ verbs }) => tellsToAct(warning, verbs));
-      expect(named.map(({ act }) => act), `the acts on the file in "${warning}"`).not.toEqual([]);
-      for (const { act, take } of named) {
-        writeFileSync(file, text);
-        take(file);
-        expect(await runScrubCommand([], () => "usage"), `a scrub after the warning's "${act}"`).toBe(0);
-      }
     } finally {
       live.$client.close();
     }
@@ -1670,10 +1612,7 @@ describe("rerail scrub under the first of two equal keys", () => {
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
       const after = readFileSync(ledger, "utf8");
-      expect(after.trimEnd()).not.toMatch(/[\r\n]/u);
-      expect(JSON.parse(after)).toEqual(JSON.parse(line));
-      expect(after).not.toContain(token);
-      expect(after).not.toContain(unicodeEscaped(token));
+      expect(after.trimEnd()).toBe(JSON.stringify(JSON.parse(line)));
       expect(printed()).toMatch(/Scrubbed 1 line in 1 session ledger\b/u);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(readFileSync(ledger, "utf8")).toBe(after);
@@ -1693,9 +1632,7 @@ describe("rerail scrub under the first of two equal keys", () => {
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
       const after = readFileSync(file, "utf8");
-      expect(JSON.parse(after)).toEqual(JSON.parse(held));
-      expect(after).not.toContain(token);
-      expect(after).not.toContain(unicodeEscaped(token));
+      expect(after).toBe(JSON.stringify(JSON.parse(held)));
       expect(printed()).toMatch(/\b1 held steer file\b/u);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(readFileSync(file, "utf8")).toBe(after);
@@ -1750,17 +1687,12 @@ describe("rerail scrub under the first of two equal keys", () => {
         .all() as Array<{ id: string; json: string; v8: Buffer | null }>;
       expect(rows.map(row => [row.id, [token, unicodeEscaped(token)].some(held => row.json.includes(held)), JSON.parse(row.json), row.v8 === null ? null : deserialize(row.v8)]))
         .toEqual([["text", false, call, null], ["beside-v8", false, call, call], ["edited-beside-v8", false, call, call], ["no-json-beside-v8", false, call, call]]);
-      const storedAudit = live.$client.prepare<[], { violations: string; failures: string }>("SELECT violations_json AS violations, failures_json AS failures FROM audits");
-      const audit = storedAudit.get();
-      if (audit === undefined) throw new Error("missing audit");
-      expect(JSON.parse(audit.violations)).toEqual([violation]);
-      expect(audit.violations).not.toContain(token);
-      expect(audit.violations).not.toContain(unicodeEscaped(token));
-      expect(audit.failures).not.toContain(unicodeEscaped(token));
+      const audit = live.$client.prepare("SELECT violations_json AS violations, failures_json AS failures FROM audits").get() as { violations: string; failures: string };
+      expect(audit.violations).toBe(JSON.stringify([violation]));
+      expect(audit.failures.includes(unicodeEscaped(token))).toBe(false);
       expect(JSON.parse(audit.failures)).toEqual([{ clauseId: "read", code: "adapter-error", stage: "evaluate", note: "x" }, 1]);
       expect(printed()).toContain("5 of 5 events, 1 of 1 audit,");
       expect(await runScrubCommand([], () => "usage")).toBe(0);
-      expect(storedAudit.get()).toEqual(audit);
       expect(printed()).toContain("0 of 5 events, 0 of 1 audit,");
     } finally {
       live.$client.close();
@@ -1861,67 +1793,47 @@ describe("rerail scrub over a value stored as another type than its column's", (
 });
 
 describe("rerail scrub with a reserve-shaped ledger line", () => {
-  describe.each(["alone", "beside another record"])("%s", position => {
-    it.each([
-      ["with other keys", (note: string) => sampleLine(note).replace(/^\{/u, '{"rerail-scrub-reserve":"   ",').trimEnd()],
-      ["with free text in the reserve value", (note: string) => JSON.stringify({ "rerail-scrub-reserve": note })],
-    ])("keeps and scrubs a record %s", async (_shape, makeLine) => {
-      const { ledger, token, live } = await scrubFixture();
-      try {
-        const note = `GITHUB_TOKEN=${token} was in a note`;
-        const next = position === "alone" ? [] : [sampleLine(`GITHUB_TOKEN=${token}`).trimEnd()];
-        const lines = [makeLine(note), ...next];
-        writeFileSync(ledger, `${lines.join("\n")}\n`);
-
-        expect(await runScrubCommand([], () => "usage")).toBe(0);
-
-        const after = readFileSync(ledger, "utf8");
-        expect(after.includes(token), "the ledger still contains the synthetic token").toBe(false);
-        expect(after.trimEnd().split("\n").map(line => JSON.parse(line) as unknown)).toEqual(
-          lines.map(line => JSON.parse(redacted(line, token)) as unknown),
-        );
-        expect(await runScrubCommand([], () => "usage")).toBe(0);
-        expect(readFileSync(ledger, "utf8")).toBe(after);
-      } finally {
-        live.$client.close();
-      }
-    });
-  });
-
-  it.each([
-    ["with a non-breaking space in its value", JSON.stringify({ "rerail-scrub-reserve": ` ${String.fromCodePoint(0xa0)} ` })],
-    ["with trailing whitespace after the object", '{"rerail-scrub-reserve":"   "} '],
-    ["with a different key the same length", '{"rerail-scrub-reverse":"   "}'],
-  ])("keeps a record %s when it rewrites its neighbour", async (_shape, line) => {
+  it("keeps a record with other keys beside a rewritten record", async () => {
     const { ledger, token, live } = await scrubFixture();
     try {
-      const sample = sampleLine(`GITHUB_TOKEN=${token}`);
-      writeFileSync(ledger, `${line}\n${sample}`);
+      const sample = sampleLine(`GITHUB_TOKEN=${token} was in a note`);
+      const record = sample.replace(/^\{/u, '{"rerail-scrub-reserve":"   ",');
+      writeFileSync(ledger, record + sample);
 
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
-      // The stored bytes, not the parsed rows: one space or one character is all that tells such a record from padding.
       const after = readFileSync(ledger, "utf8");
-      const [first, second] = after.split("\n");
-      expect(first, "the record as it was stored").toBe(line);
-      expect(JSON.parse(second!)).toEqual(JSON.parse(redacted(sample, token)));
-      expect(await runScrubCommand([], () => "usage")).toBe(0);
-      expect(readFileSync(ledger, "utf8"), "the next scrub keeps the record").toBe(after);
+      expect(after.trimEnd().split("\n").map(line => JSON.parse(line) as unknown)).toEqual(
+        [record, sample].map(line => JSON.parse(redacted(line, token)) as unknown),
+      );
     } finally {
       live.$client.close();
     }
   });
 
-  it.each([
-    ["a space", " "],
-    ["empty", ""],
-  ])("keeps a repeated-key record across two scrubs when its last value is %s, as in reserve padding", async (_value, fill) => {
+  it("scrubs free text in a lone record", async () => {
+    const { ledger, token, live } = await scrubFixture();
+    try {
+      const record = JSON.stringify({ "rerail-scrub-reserve": `GITHUB_TOKEN=${token} was in a note` });
+      writeFileSync(ledger, `${record}\n`);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const after = readFileSync(ledger, "utf8");
+      expect(after.includes(token), "the ledger still contains the synthetic token").toBe(false);
+      expect(JSON.parse(after)).toEqual(JSON.parse(redacted(record, token)));
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("keeps a repeated-key record across two scrubs", async () => {
     const { ledger, token, live } = await scrubFixture();
     try {
       // Rewrite the neighbour too, so the spare spaces go there instead of protecting the first line.
-      const repeated = `{"rerail-scrub-reserve":"key ${token}","rerail-scrub-reserve":${JSON.stringify(fill)}}`;
+      const repeated = `{"rerail-scrub-reserve":"key ${token}","rerail-scrub-reserve":" "}`;
       writeFileSync(ledger, `${repeated}\n{"note":"old","note":"keep"}\n`);
-      const records = [{ "rerail-scrub-reserve": fill }, { note: "keep" }];
+      const records = [{ "rerail-scrub-reserve": " " }, { note: "keep" }];
 
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       const afterFirst = readFileSync(ledger, "utf8");

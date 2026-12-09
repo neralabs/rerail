@@ -1,1 +1,1 @@
-`rerail scrub` keeps session records that resemble its padding, including ones it repairs, and scrubs their free text. Repairing a repeated key inside a stored finding's span can change its history key.
+`rerail scrub` keeps session records that resemble its padding, including ones it repairs, and scrubs their free text.
