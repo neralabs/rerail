@@ -440,7 +440,8 @@ export function enter(route) {
   ui.actRule = route.filterRule ?? null;
   ui.histOutcome = route.outcome ?? "all";
   ui.histAttribution = route.attribution ?? null;
-  if (data.loaded && ui.actRule !== null && previous !== findingsOutcome()) readOutcome();
+  // The rule and its first page can be visible before the other dashboard reads finish.
+  if (data.repository !== null && ui.actRule !== null && previous !== findingsOutcome()) readOutcome();
   warmHistoryOutcomes();
 }
 
