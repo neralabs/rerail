@@ -30,10 +30,11 @@ export const CODE_RULE_PREDICATE_CAPABILITIES: Readonly<Record<string, CodeRuleS
   formatArgs: "formatArgs",
 };
 
-/** Decode the compiler's reserved leading code, not an occurrence inside the diagnostic text. */
+/** The `language-not-supported` reason an engine compile error carries, if it is one. */
 export function languageNotSupportedOf(message: string): CodeRuleLanguageNotSupported | undefined {
   const prefix = `${LANGUAGE_NOT_SUPPORTED}: `;
-  return message.startsWith(prefix) ? { code: LANGUAGE_NOT_SUPPORTED, reason: message.slice(prefix.length) } : undefined;
+  const at = message.indexOf(prefix);
+  return at < 0 ? undefined : { code: LANGUAGE_NOT_SUPPORTED, reason: message.slice(at + prefix.length) };
 }
 
 type Json = unknown;

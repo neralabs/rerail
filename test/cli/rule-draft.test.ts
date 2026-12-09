@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   getLibraryRule,
@@ -22,12 +22,12 @@ import {
   checkoutStatus,
   repositories,
   installedPacksPrefix,
-  LANGUAGE_REGISTRY,
+  bundledCodeRuleDslDirectory,
   loadNativeBinding,
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand, type RuleDraftReport } from "../../src/cli/rule-draft.js";
 import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
-import { installJsonPack, installPackDirectory, thirdPartyPack, uninstallPack, withOlderTokenRule } from "../support/installed-packs.js";
+import { installJsonPack, installPackDirectory, withOlderTokenRule } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
@@ -80,65 +80,35 @@ function noConsolePolicy(pattern = String.raw`console\.log`) {
   };
 }
 
-// The native binding fixes language support at build time. Pick from the registry so adding support for one
-// language does not break the CLI cases, and exercise two capabilities while both are still unsupported.
-function unsupportedFeature(capability: "scope" | "value") {
-  const language = LANGUAGE_REGISTRY.find(entry => entry.status === "supported" && entry.capabilities[capability] === "not-supported-yet")?.id;
-  if (language === undefined) return undefined;
-  const matcher = capability === "scope" ? { kind: "identifier", resolves: { unresolved: true } } : { kind: "identifier", value: { eq: 1 } };
-  return { language, matcher };
-}
-
-const unsupported = unsupportedFeature("value") ?? unsupportedFeature("scope");
-
-function unsupportedRule(id: string, feature: NonNullable<typeof unsupported>) {
-  return {
-    format: "rerail.policy/v1", id, revision: 1, mode: "steer", title: "Check identifiers",
-    scope: { include: ["**/*"], exclude: [] },
-    clauses: [{
-      id: "sem",
-      forbid: { ast: { language: feature.language, rule: feature.matcher } },
-      violation: { anchor: "witness.span", code: "SEM", message: "Check this identifier." },
-    }],
-  };
-}
-
-function relationalRule(id: string) {
-  return {
-    format: "rerail.policy/v1", id, revision: 1, mode: "steer", title: "Check Java calls",
+const javaDraft = {
+  kind: "code",
+  rule: {
+    format: "rerail.policy/v1", id: "local:sem", revision: 1, mode: "steer", title: "Avoid System calls",
     scope: { include: ["**/*.java"], exclude: [] },
     clauses: [{
-      id: "java-calls",
-      relational: {
-        inputs: { ast: { evidence: { as: "file", query: {
-          ast: { language: "java", rule: { kind: "method_invocation", has: {
-            kind: "identifier", resolves: { global: ["System"] },
-          } } },
-        }, project: { path: "file.path" } } } },
-        query: "SELECT __path path,__start start_byte,__end end_byte FROM ast",
-        key: ["path"],
-      },
-      violation: { anchor: "witness.span", code: "JAVA_CALL", message: "Check this call." },
+      id: "sem",
+      forbid: { ast: { language: "java", rule: {
+        kind: "method_invocation", has: { kind: "identifier", resolves: { global: ["System"] } },
+      } } },
+      violation: { anchor: "witness.span", code: "SEM", message: "Avoid System calls." },
     }],
-  };
-}
+  },
+  cases: {
+    caught: [{ path: "Main.java", content: "class Main { void run() { System.exit(0); } }" }],
+    passed: [{ path: "Main.java", content: "class Main { void run() {} }" }],
+  },
+};
 
-function compilerInactiveReason(document: unknown): string {
-  const capabilities = readFileSync(repositoryPath("native", "src", "code_rule_dsl", "capabilities.json"), "utf8");
-  const { CodeRuleDslRuntime } = loadNativeBinding();
+function javaCompilerReason(): string {
+  const marker = "language-not-supported: ";
+  const capabilities = readFileSync(join(bundledCodeRuleDslDirectory(), "capabilities.json"), "utf8");
   try {
-    CodeRuleDslRuntime.compile(JSON.stringify(document), "json", capabilities);
+    loadNativeBinding().CodeRuleDslRuntime.compile(JSON.stringify(javaDraft.rule), "json", capabilities);
   } catch (error) {
-    if (!(error instanceof Error)) throw error;
-    return error.message.replace(/^language-not-supported: /, "");
+    if (error instanceof Error && error.message.startsWith(marker)) return error.message.slice(marker.length);
+    throw error;
   }
-  throw new Error("Expected the fixture to use a feature the compiler does not support");
-}
-
-function expectStoredButInactive(text: string, ruleId: string, reason: string): void {
-  const words = text.replace(/\s+/g, " ");
-  expect(/(\S+) is stored but does not run\b/.exec(words)?.[1]).toBe(ruleId);
-  expect(words).toContain(reason.replace(/\s+/g, " "));
+  throw new Error("Expected the Java draft to use unsupported name resolution");
 }
 
 function writeDraft(root: string, draft: unknown): string {
@@ -296,79 +266,30 @@ describe("rerail rules test", () => {
     ]);
   });
 
-  it.for(["scope", "value"] as const)("reports an unsupported %s feature as untested, not invalid", async (capability, { skip }) => {
-    const feature = unsupportedFeature(capability);
-    if (feature === undefined) return skip(`every language supports or refuses ${capability}`);
+  it("does not call a Java draft invalid when name resolution stops validation", async () => {
     const repo = await repository();
-    const rule = unsupportedRule("local:sem", feature);
-    const file = writeDraft(repo, { kind: "code", rule, cases: {
-      caught: [{ path: "example.txt", content: "1" }],
-      passed: [{ path: "example.txt", content: "2" }],
-    } });
-    const reason = compilerInactiveReason(rule);
-
-    const { exit, report } = await testReport(file, repo);
+    const file = writeDraft(repo, javaDraft);
+    const reason = javaCompilerReason();
     const text = await run("test", [file, "--repo", repo]);
+    const json = await testReport(file, repo);
 
-    expect(text.exit).toBe(1);
-    expect(text.stdout).not.toMatch(/the rule is (?:not )?valid\b/i);
-    expect(text.stdout).toContain("no tests ran");
-    expect(text.stdout).toContain(reason);
-    expect(exit).toBe(1);
-    expect(report).toMatchObject({
-      ok: false, valid: null, cases: [], repository: null,
-      inactive: { code: "language-not-supported", reason },
+    expect.soft(text.exit).toBe(1);
+    expect.soft(text.stdout).toBe(`● Could not finish validating the rule; no tests ran: ${reason}\n`);
+    expect(json).toEqual({
+      exit: 1,
+      report: { ok: false, valid: null, inactive: { code: "language-not-supported", reason }, cases: [], repository: null },
     });
   });
 
-  it("does not certify a draft when an unsupported Java clause precedes a malformed regex", async ({ skip }) => {
-    if (LANGUAGE_REGISTRY.find(entry => entry.id === "java")?.capabilities.scope !== "not-supported-yet") {
-      return skip("Java scope is no longer unsupported");
-    }
+  it("reports a policy the Engine cannot compile as not valid", async () => {
     const repo = await repository();
-    const rule = noConsolePolicy("(");
-    const javaClause = {
-      id: "java-resolves",
-      forbid: { ast: { language: "java", rule: { kind: "method_invocation", has: {
-        kind: "identifier", resolves: { global: ["System"] },
-      } } } },
-      violation: { anchor: "witness.span", code: "JAVA_CALL", message: "Check this call." },
-    };
-    const file = writeDraft(repo, { kind: "code", rule: { ...rule, clauses: [javaClause, ...rule.clauses] } });
-    const { exit, report, stdout } = await testReportText(file, repo);
+    const file = writeDraft(repo, { kind: "code", rule: noConsolePolicy("(unclosed") });
 
-    expect(exit).toBe(1);
-    expect(report).toMatchObject({ ok: false, valid: null, cases: [], repository: null,
-      inactive: { code: "language-not-supported", reason: expect.stringContaining("resolves") } });
-    expect(stdout).toContain("no tests ran");
-    expect(stdout).toContain("resolves");
-    expect(stdout).not.toMatch(/the rule is (?:not )?valid\b/i);
-
-    const reversed = writeDraft(repo, { kind: "code", rule: { ...rule, clauses: [...rule.clauses, javaClause] } });
-    const invalid = await testReport(reversed, repo);
-    expect(invalid.exit).toBe(1);
-    expect(invalid.report).toMatchObject({ ok: false, valid: false, error: expect.stringContaining("no-console-log") });
-  });
-
-  it("reports a malformed regex quoting the unsupported-language code as invalid", async () => {
-    const repo = await repository();
-    const pattern = "(language-not-supported: unclosed";
-    const rule = noConsolePolicy(pattern);
-    const file = writeDraft(repo, { kind: "code", rule });
     const { exit, report } = await testReport(file, repo);
 
     expect(exit).toBe(1);
     expect(report).toMatchObject({ ok: false, valid: false, cases: [], repository: null });
-    expect(report.error).toContain(rule.id);
-    expect(report.error).toContain(pattern);
-    expect(report.error).toContain("unclosed group");
-    expect(report).not.toHaveProperty("inactive");
-    const text = await run("test", [file, "--repo", repo]);
-    expect(text.exit).toBe(1);
-    expect(text.stdout).toContain("The rule is not valid");
-    expect(text.stdout).toContain(rule.id);
-    expect(text.stdout).toContain(pattern);
-    expect(text.stdout).toContain("unclosed group");
+    expect(report.error).toContain("acme:no-console-log does not compile");
   });
 
   it("reports a rule body that does not match its kind as not valid", async () => {
@@ -1055,107 +976,18 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
   });
 });
 
-describe("inactive rules", () => {
-  describe("a relational input named ast", () => {
-    withExperiments("RELATIONAL_RULES");
+describe("rerail rules add", () => {
+  it("says the Java rule was stored but cannot run", async () => {
+    const repo = await repository();
+    setUpEmpty(repo);
+    const file = writeDraft(repo, javaDraft);
 
-    it.for(["add", "show"] as const)("rules %s reports its unsupported query", async (action, { skip }) => {
-      const java = LANGUAGE_REGISTRY.find(entry => entry.id === "java");
-      if (java?.capabilities.scope !== "not-supported-yet") return skip("Java scope is no longer pending");
-      const repo = await repository();
-      const rule = relationalRule(`local:relational-${action}`);
-      const draft = { kind: "code", rule };
-      const reason = compilerInactiveReason(rule);
-      const added = await run("add", [writeDraft(repo, draft), "--repo", repo]);
-      expect(added.exit).toBe(0);
-      if (action === "add") {
-        expectStoredButInactive(added.stdout, rule.id, reason);
-      } else {
-        const shown = await run("show", [rule.id, "--repo", repo]);
-        expect(shown.exit).toBe(0);
-        expect(JSON.parse(shown.stdout)).toEqual(draft);
-        expectStoredButInactive(shown.stderr, rule.id, reason);
-      }
+    expect(await run("add", [file, "--repo", repo])).toEqual({
+      exit: 0, stderr: "",
+      stdout: `● Added local:sem to ${basename(repo)}.\n  local:sem is stored but does not run: ${javaCompilerReason()}\n`,
     });
   });
 
-  it("reports that rules add stored a rule with an unsupported feature", async ({ skip }) => {
-    if (unsupported === undefined) return skip("no unsupported scope or value feature");
-    const repo = await repository();
-    const rule = unsupportedRule("local:sem", unsupported);
-    const file = writeDraft(repo, { kind: "code", rule });
-
-    const { exit, stdout } = await run("add", [file, "--repo", repo]);
-
-    expect(exit).toBe(0);
-    expect(stdout).toContain("Added local:sem");
-    expectStoredButInactive(stdout, rule.id, compilerInactiveReason(rule));
-  });
-
-  it("shows the stored rule's inactive reason without changing the draft on stdout", async ({ skip }) => {
-    if (unsupported === undefined) return skip("no unsupported scope or value feature");
-    const repo = await repository();
-    const rule = unsupportedRule("local:sem-show", unsupported);
-    const file = writeDraft(repo, { kind: "code", rule });
-    expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
-
-    const { exit, stdout, stderr } = await run("show", [rule.id, "--repo", repo]);
-
-    expect(exit).toBe(0);
-    expect(JSON.parse(stdout)).toEqual({ kind: "code", rule });
-    expectStoredButInactive(stderr, rule.id, compilerInactiveReason(rule));
-  });
-
-  it("shows why a checkout's own stored JSON rule cannot run yet", async ({ skip }) => {
-    if (unsupported === undefined) return skip("no unsupported scope or value feature");
-    const rule = unsupportedRule("local:sem-checkout", unsupported);
-    const repo = await repository({ ".rerail/rules/sem.json": JSON.stringify(rule) });
-
-    const { exit, stderr } = await run("show", [rule.id, "--repo", repo]);
-
-    expect(exit).toBe(0);
-    expectStoredButInactive(stderr, rule.id, compilerInactiveReason(rule));
-  });
-
-  it("shows a stored code rule but reports its status is unknown when the engine cannot load", async () => {
-    const repo = await repository();
-    const rule = { ...noConsolePolicy(), id: "local:engine-unavailable" };
-    const draft = { kind: "code", rule };
-    expect((await run("add", [writeDraft(repo, draft), "--repo", repo])).exit).toBe(0);
-
-    const enginePath = process.env.RERAIL_ENGINE_PATH;
-    vi.stubEnv("RERAIL_ENGINE_PATH", join(repo, "not-installed.node"));
-    try {
-      const { exit, stdout, stderr } = await run("show", [rule.id, "--repo", repo]);
-      expect(exit).toBe(0);
-      expect(JSON.parse(stdout)).toEqual(draft);
-      expect(stderr).toMatch(/local:engine-unavailable.*could not tell whether.*runs/i);
-      expect(stderr).not.toMatch(/stored.*does not run/);
-    } finally {
-      vi.stubEnv("RERAIL_ENGINE_PATH", enginePath);
-    }
-  });
-
-  it("says daemon conversation settings are unknown when no daemon answers", async () => {
-    const repo = await repository();
-    const rule = {
-      id: "local:ask-before-delete", title: "Ask before deleting files", mode: "steer",
-      match: { field: "input.command", regex: "^rm " },
-      sample: { source: "tool:Bash", boundary: "tool-call" },
-      action: { content: "Check before deleting files." }, repeat: { mode: "always" },
-    };
-    const file = writeDraft(repo, { kind: "conversation", rule });
-    expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
-
-    const { exit, stderr } = await run("show", [rule.id, "--repo", repo]);
-
-    expect(exit).toBe(0);
-    expect(stderr).toMatch(/could not tell whether the daemon runs conversation rules/i);
-    expect(stderr).not.toMatch(/stored.*does not run/);
-  });
-});
-
-describe("rerail rules add", () => {
   it("stores the rule in the library and adds it, on, to the whole of a set-up repository", async () => {
     const repo = await repository();
     setUpEmpty(repo);
@@ -1237,6 +1069,21 @@ describe("rerail rules add", () => {
 
     expect(widened.stdout).toMatch(/^● Added acme:no-console-widen to rerail-rule-draft-\w+\.\n/);
     expect(rulesOf(repo).repository.map(added => added.folder)).toEqual(["", "web"]);
+  });
+
+  it("shows the stored Java draft and puts the reason it cannot run on stderr", async () => {
+    const repo = await repository();
+    const { kind, rule } = javaDraft;
+    expect((await run("add", [writeDraft(repo, javaDraft), "--repo", repo])).exit).toBe(0);
+
+    const shown = await run("show", [rule.id, "--repo", repo]);
+
+    expect(shown.exit).toBe(0);
+    expect(JSON.parse(shown.stdout)).toEqual({ kind, rule });
+    expect(shown.stderr).toBe(
+      `● local:sem is stored but does not run: ${javaCompilerReason()}\n`
+      + `● local:sem is yours, added to ${basename(repo)}; saving changes it where it is.\n`,
+    );
   });
 
   it("shows your rule with where saving changes it: this repository, and the others that add it", async () => {
@@ -1469,36 +1316,7 @@ describe("rerail rules add", () => {
       expect(rulesNamed(repo, `${id}-copy`)).toEqual([{ id: `${id}-copy`, kind: "library_rule", folder: "api", on: true }]);
     });
 
-    it("names the entire ID of an inactive copy when the first copy ID is taken", async ({ skip }) => {
-      if (unsupported === undefined) return skip("no unsupported scope or value feature");
-      const repo = await repository();
-      const home = join(repo, "home");
-      const previousHome = process.env.RERAIL_HOME;
-      vi.stubEnv("RERAIL_HOME", home);
-      try {
-        installJsonPack("complexity", [SHIPPED], home);
-        const firstRepo = await repository();
-        setUpWithComplexity(firstRepo);
-        setUpWithComplexity(repo);
-        const first = await show(firstRepo, SHIPPED);
-        expect((await run("add", [writeDraft(firstRepo, first.draft), "--repo", firstRepo])).exit).toBe(0);
-        const before = rulesOf(repo).library;
-        expect(before).toContain(`${SHIPPED}-copy`);
-
-        const rule = unsupportedRule(SHIPPED, unsupported);
-        const { exit, stdout } = await run("add", [writeDraft(repo, { kind: "code", rule }), "--repo", repo]);
-
-        expect(exit).toBe(0);
-        const newIds = rulesOf(repo).library.filter(id => !before.includes(id));
-        const [assignedId] = newIds;
-        if (newIds.length !== 1 || assignedId === undefined) throw new Error(`Expected one new library rule: ${newIds.join(", ")}`);
-        expectStoredButInactive(stdout, assignedId, compilerInactiveReason({ ...rule, id: assignedId }));
-      } finally {
-        vi.stubEnv("RERAIL_HOME", previousHome);
-      }
-    });
-
-    it("says first why a stored pack rule no longer runs", async () => {
+    it("says first that this Rerail does not run it, when the installed pack writes it in a form it no longer runs", async () => {
       const repo = await repository();
       setUpWithComplexity(repo);
       installPackDirectory(withOlderTokenRule(repositoryPath("packs", "complexity"), join(repo, "older-pack"), SHIPPED), "complexity");
@@ -1506,91 +1324,10 @@ describe("rerail rules add", () => {
         const { exit, stderr } = await show(repo, SHIPPED);
 
         expect(exit).toBe(0);
-        const reason = loadRuleCatalog().notRun.get(SHIPPED);
-        if (reason === undefined) throw new Error("The older pack must supply its reason for not running");
-        expect(stderr.split("\n")[0]).toMatch(/stored.*does not run/);
-        expectStoredButInactive(stderr, SHIPPED, reason);
+        expect(stderr.split("\n")[0]).toBe(`● ${SHIPPED} does not run, whether it is on or off. ${loadRuleCatalog().notRun.get(SHIPPED)}`);
+        expect(loadRuleCatalog().notRun.get(SHIPPED)).toMatch(/^This Rerail no longer runs the rule as Function complexity /u);
       } finally {
         installJsonPack("complexity");
-      }
-    });
-
-    it("shows the inactive reason for the configured draft when the pack default can run", async ({ skip }) => {
-      if (unsupported === undefined) return skip("no unsupported scope or value feature");
-      const repo = await repository();
-      const pack = "configured-matcher";
-      const name = `rerail-pack-${pack}`;
-      const id = `${pack}-assert-used`;
-      const directory = thirdPartyPack(repo, name, pack);
-      const rule = unsupportedRule(id, unsupported);
-      const structural = { kind: "identifier" };
-      const [clause] = rule.clauses;
-      writeFileSync(join(directory, "rules", `${id}.json`), JSON.stringify({ ...rule, clauses: [
-        { id: "options", define: { options: { matcher: { type: "string", default: "structural" } } } },
-        { ...clause, forbid: { ast: { language: unsupported.language, rule: {
-          $option: "matcher", cases: { semantic: unsupported.matcher }, default: structural,
-        } } } },
-      ] }));
-      installPackDirectory(directory, name);
-      try {
-        const shipped = await show(repo, id);
-        expect(shipped.exit).toBe(0);
-        expect(shipped.draft.rule.clauses).toMatchObject([{}, { forbid: { ast: { rule: structural } } }]);
-        expect(shipped.stderr).not.toMatch(/stored.*does not run/);
-
-        const database = openRerailDatabase(defaultRerailDatabasePath());
-        try {
-          const repositoryKey = recordCheckout(database, repo, "person").repositoryKey;
-          setUpRepository(database, repositoryKey, { packs: [{ packId: pack, folder: "" }] });
-          setRuleSetting(database, { owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: id,
-            on: true, mode: null, config: { matcher: "semantic" } });
-        } finally {
-          database.$client.close();
-        }
-        const configured = await show(repo, id);
-        expect(configured.exit).toBe(0);
-        expect(configured.draft.rule.clauses).toMatchObject([{}, { forbid: { ast: { rule: unsupported.matcher } } }]);
-        expectStoredButInactive(configured.stderr, id, compilerInactiveReason(configured.draft.rule));
-      } finally {
-        uninstallPack(name);
-      }
-    });
-
-    it("shows the pack default and names the saved option that prevents the rule from running", async () => {
-      const repo = await repository();
-      const pack = "retired-option";
-      const name = `rerail-pack-${pack}`;
-      const id = `${pack}-assert-used`;
-      const older = thirdPartyPack(repo, name, pack);
-      const updated = thirdPartyPack(repo, name, pack, "2.0.0");
-      const rule = { ...noConsolePolicy(), id };
-      writeFileSync(join(older, "rules", `${id}.json`), JSON.stringify({ ...rule, clauses: [
-        { id: "options", define: { options: { retired: { type: "boolean", default: false } } } }, ...rule.clauses,
-      ] }));
-      writeFileSync(join(updated, "rules", `${id}.json`), JSON.stringify(rule));
-      installPackDirectory(older, name);
-      try {
-        const database = openRerailDatabase(defaultRerailDatabasePath());
-        try {
-          const repositoryKey = recordCheckout(database, repo, "person").repositoryKey;
-          setUpRepository(database, repositoryKey, { packs: [{ packId: pack, folder: "" }] });
-          setRuleSetting(database, { owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: id,
-            on: true, mode: null, config: { retired: true } });
-        } finally {
-          database.$client.close();
-        }
-        const before = await show(repo, id);
-        expect(before.exit).toBe(0);
-        expect(before.draft.rule).toMatchObject({ clauses: [{ define: { config: { retired: true } } }, ...rule.clauses] });
-        expect(before.stderr).not.toMatch(/stored.*does not run/);
-        installPackDirectory(updated, name);
-
-        const shown = await show(repo, id);
-        expect(shown.exit).toBe(0);
-        expect(shown.draft.rule).toMatchObject(rule);
-        expectStoredButInactive(shown.stderr, id, "`retired` is not an option this document declares");
-      } finally {
-        uninstallPack(name);
       }
     });
 

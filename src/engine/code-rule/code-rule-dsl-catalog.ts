@@ -16,10 +16,10 @@ import { physicalPath } from "../catalog/checkout-control.js";
 import { CheckoutOwners, type CheckoutOwner } from "../catalog/checkout-owner.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
 import { reportQuarantinedRule, type QuarantinedRule } from "../catalog/rule-quarantine.js";
-import { LANGUAGE_NOT_SUPPORTED } from "./code-rule-language-support.js";
+import { languageNotSupportedOf } from "./code-rule-language-support.js";
 import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../native/native.js";
 import type { RepositoryAuditRuleProvenance, AuditRuleProvenance, RulePlacementDecision } from "../audit/audit.js";
-import { bundledCodeRuleDslDirectory, codeRuleCompileDiagnostic, READS_LEFT_OUT_TOKEN_CODE, relationalRulesOff, type CodeRuleCompileDiagnostic } from "./code-rule-compile.js";
+import { bundledCodeRuleDslDirectory, READS_LEFT_OUT_TOKEN_CODE, relationalRulesOff } from "./code-rule-compile.js";
 import {
   folderContains,
   type RuleCatalog,
@@ -73,16 +73,14 @@ export function loadCodeRuleCapabilities(path: string = resolve(bundledCodeRuleD
   return { path: resolve(path), json, digest: digest(json) };
 }
 
-type FailedCompile = { readonly ok: false; readonly reason: string; readonly diagnostic: CodeRuleCompileDiagnostic };
-
 export type CompileOutcome =
   | { readonly ok: true; readonly executable: NativeCompiledCodeRuleDsl; readonly crossFile: boolean }
-  | FailedCompile;
+  | { readonly ok: false; readonly reason: string };
 
 /** A compiled outcome as the cache keeps it: a failure whole, an executable only while a catalog still holds it. */
 type HeldOutcome =
   | { readonly ok: true; readonly executable: WeakRef<NativeCompiledCodeRuleDsl>; readonly crossFile: boolean }
-  | FailedCompile;
+  | { readonly ok: false; readonly reason: string };
 
 /**
  * Compiled executables shared by every checkout of the process: one per rule id, capabilities and `config` (a
@@ -304,12 +302,11 @@ function checkedOutcome(executable: NativeCompiledCodeRuleDsl, policyId: string)
   const canonical = JSON.parse(executable.canonicalJson()) as { id?: unknown };
   return canonical.id === policyId
     ? { ok: true, executable, crossFile: executable.readsOtherFiles() }
-    : failedOutcome(`Compiled policy ID does not match rule document: ${policyId}`);
+    : { ok: false, reason: `Compiled policy ID does not match rule document: ${policyId}` };
 }
 
-function failedOutcome(error: unknown): FailedCompile {
-  const reason = error instanceof Error ? error.message : String(error);
-  return { ok: false, reason, diagnostic: codeRuleCompileDiagnostic(reason) };
+function failedOutcome(error: unknown): CompileOutcome {
+  return { ok: false, reason: error instanceof Error ? error.message : String(error) };
 }
 
 const compiledRules = new CompiledRuleCache();
@@ -664,7 +661,7 @@ function releasedFor(entry: CheckoutEntry, user: object): void {
 /** A planned rule with its compile's outcome: its entry, provenance and version line, or why it is quarantined. */
 function builtRule(planned: PlannedRule, outcome: CompileOutcome, checkout: CheckoutContext): BuiltRule | { readonly quarantined: QuarantinedRule } {
   const { policyId: id, rule, decisions, placement, sourceDigest } = planned;
-  if (!outcome.ok) return { quarantined: refusedRule(id, rule, outcome.diagnostic) };
+  if (!outcome.ok) return { quarantined: refusedRule(id, rule, outcome.reason) };
   return {
     // A rule written in `.rerail` is planned for its runner, never compiled (`planEntry`).
     entry: { id, executable: outcome.executable, placement, crossFile: outcome.crossFile, title: rule.document.kind === "rerail" ? undefined : rule.document.rule.title },
@@ -725,11 +722,12 @@ function refusedBeforeCompile(id: string, rule: EffectiveRule): QuarantinedRule 
  * A rule the engine refused. One naming a language the engine does not read yet is inactive by design: quarantined
  * with that code, not reported.
  */
-function refusedRule(id: string, rule: EffectiveRule, { code, reason }: CodeRuleCompileDiagnostic): QuarantinedRule {
+function refusedRule(id: string, rule: EffectiveRule, reason: string): QuarantinedRule {
+  const unsupported = languageNotSupportedOf(reason);
   return {
     ruleId: id, kind: "code", owner: rule.source.kind === "library_rule" ? LIBRARY_OWNER : RERAIL_OWNER,
-    reason,
-    ...(code === LANGUAGE_NOT_SUPPORTED ? { code } : {}),
+    reason: unsupported?.reason ?? reason,
+    ...(unsupported === undefined ? {} : { code: unsupported.code }),
   };
 }
 

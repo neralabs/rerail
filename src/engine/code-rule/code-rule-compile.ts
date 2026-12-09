@@ -7,29 +7,21 @@ import { codeRuleSchema, type CodeRule } from "./code-rule-schema.js";
 import { stableJsonText } from "../stable-json.js";
 import { experimentEnabled, experimentOffMessage } from "../experimental-features.js";
 
-export type CodeRuleCompileDiagnostic = CodeRuleLanguageNotSupported | { code: "invalid-rule"; reason: string };
-
-export type CodeRuleCompileErrorCode = CodeRuleCompileDiagnostic["code"];
-
-/** The binding puts its diagnostic code in the message. Decode it here so callers can use the typed value. */
-export function codeRuleCompileDiagnostic(reason: string): CodeRuleCompileDiagnostic {
-  return languageNotSupportedOf(reason) ?? { code: "invalid-rule", reason };
-}
+/** `language-not-supported`: the rule names a language or capability the engine does not read yet; anything else is `invalid-rule`. */
+export type CodeRuleCompileErrorCode = typeof LANGUAGE_NOT_SUPPORTED | "invalid-rule";
 
 /** The engine rejected a code-rule document that the TypeScript schema accepted. */
 export class CodeRuleCompileError extends Error {
   readonly ruleId: string;
   readonly reason: string;
   readonly code: CodeRuleCompileErrorCode;
-  readonly diagnostic: CodeRuleCompileDiagnostic;
 
   constructor(ruleId: string, reason: string) {
     super(`policy rule ${ruleId} does not compile: ${reason}`);
     this.name = "PolicyCompileError";
     this.ruleId = ruleId;
     this.reason = reason;
-    this.diagnostic = codeRuleCompileDiagnostic(reason);
-    this.code = this.diagnostic.code;
+    this.code = languageNotSupportedOf(reason) === undefined ? "invalid-rule" : LANGUAGE_NOT_SUPPORTED;
   }
 }
 
@@ -142,8 +134,9 @@ export function storableCodeRule(input: unknown): StorableCodeRule {
   try {
     assertCodeRuleCompiles(rule);
   } catch (error) {
-    if (!(error instanceof CodeRuleCompileError) || error.diagnostic.code !== LANGUAGE_NOT_SUPPORTED) throw error;
-    return { rule, inactive: error.diagnostic };
+    const inactive = error instanceof CodeRuleCompileError ? languageNotSupportedOf(error.reason) : undefined;
+    if (inactive === undefined) throw error;
+    return { rule, inactive };
   }
   return { rule };
 }

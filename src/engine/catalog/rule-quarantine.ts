@@ -1,4 +1,5 @@
 import { assertCodeRuleCompiles, CodeRuleCompileError, type InactiveCodeRule } from "../code-rule/code-rule-compile.js";
+import { languageNotSupportedOf } from "../code-rule/code-rule-language-support.js";
 import { codeRuleSchema, type CodeRule } from "../code-rule/code-rule-schema.js";
 import { RULE_KINDS, type RuleKind } from "../storage/schema.js";
 import { storedValue, type StoredListLog } from "../storage/stored-list.js";
@@ -10,13 +11,7 @@ export function storedDocumentDigest(kind: RuleKind, rule: unknown): string {
   return ruleDocumentDigest({ kind, rule } as Parameters<typeof ruleDocumentDigest>[0]);
 }
 
-type RefusedStoredCodeRule = { ok: false; reason: string };
-export type StoredCodeRuleRead = { ok: true; rule: CodeRule } | RefusedStoredCodeRule;
-
-function invalidCompileRead(error: unknown): RefusedStoredCodeRule | undefined {
-  return error instanceof CodeRuleCompileError && error.diagnostic.code === "invalid-rule"
-    ? { ok: false, reason: error.diagnostic.reason } : undefined;
-}
+export type StoredCodeRuleRead = { ok: true; rule: CodeRule } | { ok: false; reason: string };
 
 /**
  * Validate a stored code-rule body as a write validates it: the current schema, then the engine compile. Other
@@ -34,8 +29,7 @@ export function readStoredCodeRule(stored: unknown): StoredCodeRuleRead {
     assertCodeRuleCompiles(parsed.data);
   } catch (error) {
     // The compile throws only CodeRuleCompileError or, without the engine, EngineUnavailableError.
-    const refused = invalidCompileRead(error);
-    if (refused !== undefined) return refused;
+    if (error instanceof CodeRuleCompileError && languageNotSupportedOf(error.reason) === undefined) return { ok: false, reason: error.reason };
   }
   return { ok: true, rule: parsed.data };
 }
