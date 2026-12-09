@@ -9,7 +9,8 @@ import {
 } from "node:fs";
 import { appendFile, type FileHandle, mkdir, mkdtemp, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdapterEvent, AdapterSession, RerailEventLoop } from "../../../src/engine/index.js";
 import { handleCursorEvent } from "../../../src/hosts/cursor/cursor-hook.js";
@@ -328,6 +329,12 @@ function watchWriteThroughOpens(
   });
 }
 
+function resolvedPath(path: PathLike): string {
+  if (typeof path === "string") return resolve(path);
+  if (Buffer.isBuffer(path)) return resolve(path.toString());
+  return resolve(fileURLToPath(path));
+}
+
 /**
  * A sync that completes while a rename is in flight did not make publication safe. `renaming` is told the id of each
  * file a rename is about to put at the published path.
@@ -338,8 +345,9 @@ function watchMarkRenames(
   durable: Map<string, Buffer>,
   renaming: (id: string, from: PathLike) => void,
 ): void {
+  const publishedPath = resolve(published);
   const beforeRename = (from: PathLike, to: PathLike): (() => void) | undefined => {
-    if (to !== published) return undefined;
+    if (resolvedPath(to) !== publishedPath) return undefined;
     const stats = statSync(from, { bigint: true, throwIfNoEntry: false });
     if (stats === undefined) return undefined;
     const id = fileId(stats);
@@ -438,6 +446,7 @@ describe("Cursor's transcript state", () => {
     const installed = await readFile(mark);
     expect(early.map(bytes => bytes.toString("utf8")), "transcript marks a reader saw before the durable one was renamed in").toEqual([]);
     expect(durable.get(fileId(statSync(mark, { bigint: true }))), "bytes on the disk before publishing the transcript mark").toEqual(installed);
+    expect(installs.length, "renames that installed the transcript mark").toBeGreaterThan(0);
     expect(installs, "each transcript mark a rename installed, and its bytes on the disk then").toEqual(installs.map(() => ({ bytes: installed, durable: installed })));
     expect(JSON.parse(installed.toString("utf8"))).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: true });
   });

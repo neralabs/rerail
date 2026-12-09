@@ -1943,8 +1943,12 @@ describe("rerail scrub with a reserve-shaped ledger line", () => {
 
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
-      // The record may keep spare spaces, but it still ends in its LF: a live append after it starts a line of its own.
-      expect(readFileSync(ledger, "utf8").split("\n").map(line => line.trimEnd())).toEqual([sample.trimEnd(), ""]);
+      // Keep any spare spaces before the final LF so the next append starts on a new line.
+      const after = readFileSync(ledger, "utf8");
+      expect(after.endsWith("\n")).toBe(true);
+      const record = after.slice(0, -1);
+      expect(record).not.toContain("\n");
+      expect(record.trimEnd()).toBe(sample.trimEnd());
     } finally {
       live.$client.close();
     }
