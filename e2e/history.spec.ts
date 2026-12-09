@@ -111,6 +111,9 @@ test.describe("History by rule over a mature repository", () => {
     await rule.click();
     await expect(declined).toHaveCount(1);
     await expect(content(page).locator('.hist .ev[data-outcome="steered"] .hoc').first()).toHaveText("Steered");
+
+    await chips.filter({ hasText: "Log only" }).click();
+    await expect(summary).toContainText(/\b[1-9]\d* Log only violations?\b/u);
   });
 
   test("a chip change shows a rule's first row within 50 ms", async ({ page, rerail }) => {
