@@ -12,7 +12,7 @@ import { redactText } from "./review/redact.js";
 import { sandboxRedaction } from "./review/sandbox-review.js";
 import { reviewedSetUp } from "./review/setup-steps.js";
 import type { SetupProgress, SetupScreens } from "./support/install.js";
-import { escapeHtml, hurtsMost, releaseCandidate, renderIndex, renderJourney, reviewJourney, wouldHelp } from "./review/render.js";
+import { ansiToHtml, escapeHtml, hookResponses, hurtsMost, releaseCandidate, renderIndex, renderJourney, reviewJourney, wouldHelp } from "./review/render.js";
 import { REVIEWED_JOURNEYS, reviewedJourney } from "./review/steps.js";
 import type { JourneySpec, ReviewRecord, StepRecord, StepSpec } from "./review/types.js";
 
@@ -191,12 +191,22 @@ describe("redaction", () => {
 describe("the review page", () => {
   const steps = [ran({ id: "a" }), ran({ id: "b", responseMs: 17_000 }), ran({ id: "c", responseMs: undefined, steer: "none", passed: false, failure: "expected the steer" })];
 
-  it("judges the reference platform's record and shows the others' times beside it", () => {
+  it("judges the reference platform's record and shows the others' times beside it, compared only there", () => {
     const review = reviewJourney(JOURNEY, [record(steps, "darwin-arm64"), record(steps.map((step) => (step.id === "b" ? { ...step, responseMs: 2_000 } : step)))]);
     expect(review.primary.platform).toBe("linux-x64");
     const html = renderJourney(review, RUN);
-    expect(html).toContain("macOS arm64 17 s");
+    expect(html).toContain('<td data-os="linux-x64" class="m-acceptable" title="within acceptable">2.0 s</td>');
+    expect(html).toMatch(/<td data-os="darwin-arm64" class="m-neutral" title="Response times are compared with the budget on Linux x64 only">17 s<\/td>/u);
+    expect(html, "a platform the journey did not run on says so").toContain("This journey did not run on Windows x64 in this run.");
     expect(review.verdicts.map((verdict) => verdict.score)).toEqual([1, 0, -2, 0]);
+  });
+
+  it("picks the reference platform in the switch, and shows each platform's output and score when it is picked", () => {
+    const html = renderJourney(reviewJourney(JOURNEY, [record(steps, "darwin-arm64"), record(steps)]), RUN);
+    expect(html).toContain('<input type="radio" name="os" class="os-radio" id="os-linux-x64" checked>');
+    expect(html).toContain('<input type="radio" name="os" class="os-radio" id="os-win32-x64" disabled>');
+    expect(html).toContain('main:has(#os-darwin-arm64:checked) .os-view[data-os="darwin-arm64"]{display:block}');
+    expect(html.match(/<div class="os-view" data-os="darwin-arm64">/gu), "an arc, and per step its output and its fix").toHaveLength(1 + 2 * JOURNEY.steps.length);
   });
 
   it("names the release candidate on the index: its tag, or for a build of main the tag of the release it is for", () => {
@@ -229,6 +239,45 @@ describe("the review page", () => {
     expect(html).toContain("has no entry for: renamed");
     const failed = renderJourney(reviewJourney(JOURNEY, [record([ran({ id: "a", passed: false, failure: "Nothing of it was run." })])]), RUN);
     expect(failed).toContain("It failed: Nothing of it was run. ");
+  });
+
+  it("shows the step's input as it is typed, a command after a shell prompt", () => {
+    const typed: JourneySpec = { ...JOURNEY, steps: [spec({ id: "a", input: { kind: "command", text: "rerail packs add <pack>" } }), spec({ id: "b", where: "Coding agent", input: { kind: "call", text: "Claude Code Write src/a.ts" } })] };
+    const html = renderJourney(reviewJourney(typed, [record([ran({ id: "a" }), ran({ id: "b" })])]), RUN);
+    expect(html).toContain('<pre class="input-exact command"><span class="prompt" aria-hidden="true">$</span>rerail packs add &lt;pack&gt;</pre>');
+    expect(html).toContain('<pre class="input-exact call">Claude Code Write src/a.ts</pre>');
+    expect(html).toContain("You, in a terminal");
+    expect(html).toContain("The coding agent");
+  });
+
+  const AGENT: JourneySpec = { ...JOURNEY, steps: JOURNEY.steps.map((step) => ({ ...step, where: "Coding agent" as const })) };
+
+  it("reads a coding agent's hook answers as what the person is shown and what the agent is told", () => {
+    const steer = JSON.stringify({ systemMessage: "\u001b[38;5;147mR\u001b[39m steered <b>", hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Rerail found 1 problem <x>" } });
+    expect(hookResponses(`{}\n\n{}\n\n${steer}`)).toEqual([{}, {}, { event: "PostToolUse", shown: "\u001b[38;5;147mR\u001b[39m steered <b>", told: "Rerail found 1 problem <x>" }]);
+    expect(hookResponses("Scanned repo. {not json}"), "a command's output is not hook answers").toBeUndefined();
+    expect(hookResponses('{"a":1}\n\nnot json'), "one answer that is not JSON shows the text as written").toBeUndefined();
+    const html = renderJourney(reviewJourney(AGENT, [record([ran({ id: "a", productText: `{}\n\n{}\n\n${steer}` })])]), RUN);
+    expect(html).toContain("2 hook calls answered nothing.");
+    const terminal = renderJourney(reviewJourney(JOURNEY, [record([ran({ id: "a", productText: steer })])]), RUN);
+    expect(terminal, "a command that prints JSON shows it as written").not.toContain("Told to the agent");
+    expect(html).toContain('Shown to you</span><pre class="term-line"><span style="color:#afafff">R</span> steered &lt;b&gt;</pre>');
+    expect(html).toContain('Told to the agent</span><pre class="told">Rerail found 1 problem &lt;x&gt;</pre>');
+  });
+
+  it("says what a step whose hooks said nothing shows: a missed steer, or whether its checks held", () => {
+    const silence = "{}\n\n{}";
+    const html = renderJourney(reviewJourney(AGENT, [record([ran({ id: "a", productText: silence }), ran({ id: "b" }), ran({ id: "c", steer: "none", productText: silence }), ran({ id: "d", passed: false, productText: silence })])]), RUN);
+    expect(html).toContain("Rerail stayed silent, and the step's checks held.");
+    expect(html).toContain("Rerail stayed silent, where a steer was expected.");
+    expect(html).toContain("Rerail stayed silent, and the step's checks failed.");
+    expect(html).toContain("No output was recorded for this step");
+  });
+
+  it("turns terminal colour codes into escaped, styled text", () => {
+    expect(ansiToHtml("\u001b[1m\u001b[38;2;77;95;218mon\u001b[0m <off>")).toBe('<span style="color:rgb(77,95,218);font-weight:700">on</span> &lt;off&gt;');
+    expect(ansiToHtml("\u001b[31mred\u001b[39m\u001b[2K plain")).toBe('<span style="color:#cd3131">red</span> plain');
+    expect(ansiToHtml("\u001b[38;5;244mgrey")).toBe('<span style="color:#808080">grey</span>');
   });
 
   it("escapes the product's text and has no external asset", () => {
