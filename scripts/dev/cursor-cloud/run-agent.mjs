@@ -7,6 +7,10 @@
 // agent, and any an earlier run left.
 //
 //   CURSOR_API_KEY=… node scripts/dev/cursor-cloud/run-agent.mjs --repo https://github.com/o/r --branch <b> --ref <sha> --out <dir>
+//     [--candidate <version> --packs <pack@version>] [--name-prefix <name>]
+//
+// With --candidate, the VM sets up that published release candidate from npm instead of building the branch
+// (ci-vm.sh), for the release journeys' Cursor Cloud journey; --name-prefix keeps its agents apart from cursor-cloud.yml's.
 //
 // Cursor refuses a commit as the agent's starting point (`400 [invalid_argument]`, though its docs say it takes one),
 // so the agent starts on the branch; `--ref` is the commit expected there, and the diagnostics print the one the VM
@@ -20,15 +24,42 @@ const TERMINAL = new Set(["FINISHED", "ERROR", "CANCELLED", "EXPIRED"]);
 const POLL_MS = 15_000;
 const RUN_DEADLINE_MS = 45 * 60_000;
 
-/** The name every agent this starts carries, so a later run finds one it could not delete. */
-const NAME_PREFIX = "Rerail cloud CI";
+const { values } = parseArgs({
+  options: {
+    repo: { type: "string" }, ref: { type: "string" }, branch: { type: "string" }, out: { type: "string" }, model: { type: "string" },
+    "build-after": { type: "string" }, candidate: { type: "string" }, packs: { type: "string" },
+    "name-prefix": { type: "string", default: "Rerail cloud CI" },
+  },
+});
+const key = process.env.CURSOR_API_KEY;
+if (!key || !values.repo || !values.branch || !values.ref || !values.out || !values["build-after"]) {
+  console.error("usage: CURSOR_API_KEY=… run-agent.mjs --repo <url> --branch <branch> --ref <sha> --build-after <iso time> --out <dir> [--model <id>]"
+    + " [--candidate <version> --packs <pack@version>] [--name-prefix <name>]");
+  process.exit(64);
+}
+// Both are spliced into the agent's shell command, so only the shapes a version and a pack spec take (ci-vm.sh checks
+// the same). A candidate needs its packs: install.sh sets up none without them.
+const candidateGiven = values.candidate !== undefined || values.packs !== undefined;
+if (candidateGiven && !(/^[0-9A-Za-z.+-]+$/u.test(values.candidate ?? "") && /^[a-z0-9-]+@[0-9A-Za-z.+-]+$/u.test(values.packs ?? ""))) {
+  console.error(`run-agent.mjs: --candidate takes a version and --packs one pack@version, both or neither (got ${JSON.stringify(values.candidate)} and ${JSON.stringify(values.packs)})`);
+  process.exit(64);
+}
 
 /**
- * Sets Rerail up from the agent's checkout (ci-vm.sh), unless an earlier turn on this VM did. The agent runs it: booted
- * from a Build, the VM never ran the environment's `start` on the agent's branch (2026-11-30). The Build's hooks file is
- * read at boot, and its entries (ci-hook.sh) run Rerail's hook once this has written `ready`.
+ * The name every agent this starts carries, so a later run finds one it could not delete. The release journeys' runs
+ * (`--name-prefix`) have their own, so neither kind of run deletes the other's agent.
  */
-const SETUP = "[ -f ~/rerail-cloud-ci/ready ] || scripts/dev/cursor-cloud/ci-vm.sh start >/dev/null 2>&1; "
+const NAME_PREFIX = values["name-prefix"];
+
+/** ci-vm.sh's arguments: a build of the checkout, or the published candidate from npm. */
+const START = candidateGiven ? `start --candidate ${values.candidate} --packs ${values.packs}` : "start";
+
+/**
+ * Sets Rerail up (ci-vm.sh), unless an earlier turn on this VM did. The agent runs it: booted from a Build, the VM never
+ * ran the environment's `start` on the agent's branch (2026-11-30). The Build's hooks file is read at boot, and its
+ * entries (ci-hook.sh) run Rerail's hook once this has written `ready`.
+ */
+const SETUP = `[ -f ~/rerail-cloud-ci/ready ] || scripts/dev/cursor-cloud/ci-vm.sh ${START} >/dev/null 2>&1; `
   + "echo \"ready: $(cat ~/rerail-cloud-ci/ready 2>/dev/null || echo no)\"; cat ~/rerail-cloud-ci/failed 2>/dev/null";
 
 /** What every reply ends with: the VM's commit and set-up, whether this VM ran an earlier turn, the hooks seen, Rerail's state. */
@@ -57,14 +88,6 @@ const PROMPTS = [
   steps("Add the line // CLOUD_CI_MARKER again at the top of cloud-ci/greet.ts, creating the file if it is missing."),
 ];
 
-const { values } = parseArgs({
-  options: { repo: { type: "string" }, ref: { type: "string" }, branch: { type: "string" }, out: { type: "string" }, model: { type: "string" }, "build-after": { type: "string" } },
-});
-const key = process.env.CURSOR_API_KEY;
-if (!key || !values.repo || !values.branch || !values.ref || !values.out || !values["build-after"]) {
-  console.error("usage: CURSOR_API_KEY=… run-agent.mjs --repo <url> --branch <branch> --ref <sha> --build-after <iso time> --out <dir> [--model <id>]");
-  process.exit(64);
-}
 const out = values.out;
 mkdirSync(join(out, "api"), { recursive: true });
 
@@ -200,7 +223,7 @@ async function createAgent() {
 /** Deletes the agents earlier runs started and could not delete, by their name. */
 async function deleteLeftovers() {
   const { items = [] } = await call("GET", "/v1/agents?limit=100");
-  for (const agent of items.filter(agent => agent.name?.startsWith(NAME_PREFIX))) {
+  for (const agent of items.filter(agent => agent.name?.startsWith(`${NAME_PREFIX} `))) {
     await call("DELETE", `/v1/agents/${agent.id}`).then(() => console.log(`deleted leftover ${agent.id}`), error => console.error(`leftover ${agent.id}: ${error.message}`));
   }
 }

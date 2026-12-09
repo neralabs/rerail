@@ -1,0 +1,71 @@
+// What scripts/dev/cursor-cloud/check-run.mjs makes of a Cursor cloud agent's set-up, as the VM's times.txt records it:
+// the steps ci-vm.sh ran in the mode the run asked for (a build of the checkout, or a published candidate from npm), and,
+// for a candidate, that the Rerail the VM set up is that candidate. The fixture holds only times.txt, so every other
+// check fails; these tests read only the set-up and version lines.
+//
+//   node --test test/scripts/cursor-cloud-check-run.test.mjs   (part of npm run test:scripts)
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const CHECK_RUN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts", "dev", "cursor-cloud", "check-run.mjs");
+const scratch = mkdtempSync(join(tmpdir(), "cursor-cloud-check-run-"));
+after(() => rmSync(scratch, { recursive: true, force: true }));
+
+const BUILD_STEPS = ["node 24", "model", "npm ci", "build:js", "engine:pull", "pack", "rule", "set-up and start"];
+const CANDIDATE_STEPS = ["node 24", "rule", "set-up and start", "candidate"];
+
+/** A last boot that ran `steps`, then `extra` lines, then became ready. */
+function times(steps, extra = [], boot = "--- boot 2026-12-09T10:00:00Z at abc123") {
+  return [boot, ...extra, ...steps.map((step, index) => `10:00:${String(index).padStart(2, "0")} ${step}: 1 s`), "10:00:59 ready", ""].join("\n");
+}
+
+/** check.txt's lines for an agent run whose VM left only `timesText`. */
+function check(timesText, env = {}) {
+  const out = mkdtempSync(join(scratch, "out-"));
+  writeFileSync(join(out, "summary.json"), JSON.stringify({ agentId: "bc-1", ref: "abc123", runs: [] }));
+  const vm = join(out, "artifacts", "rerail-cloud-ci-agent", "rerail-cloud-ci");
+  mkdirSync(vm, { recursive: true });
+  writeFileSync(join(vm, "times.txt"), timesText);
+  const { RERAIL_CLOUD_CANDIDATE: _ignored, GITHUB_STEP_SUMMARY: _summary, ...inherited } = process.env;
+  spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", CHECK_RUN, out], { env: { ...inherited, ...env }, encoding: "utf8" });
+  return readFileSync(join(out, "check.txt"), "utf8").split("\n");
+}
+
+const line = (lines, name) => lines.find((text) => new RegExp(`^(PASS|FAIL|FAIL \\(reported\\)|INFO) ${name}:`, "u").test(text));
+
+describe("check-run.mjs set-up", () => {
+  it("expects the build's steps when the run built the checkout, and checks no version", () => {
+    const lines = check(times(BUILD_STEPS));
+    assert.match(line(lines, "set-up"), /^PASS set-up:/u);
+    assert.equal(line(lines, "version"), undefined);
+  });
+
+  it("expects the candidate's steps when the run set up a published candidate", () => {
+    const lines = check(times(CANDIDATE_STEPS, ["version: 0.2.4"], "--- boot 2026-12-09T10:00:00Z at abc123 (candidate 0.2.4)"), { RERAIL_CLOUD_CANDIDATE: "0.2.4" });
+    assert.match(line(lines, "set-up"), /^PASS set-up: .*4\/4 steps done/u);
+  });
+
+  it("passes the version check when the VM's Rerail is the candidate", () => {
+    const lines = check(times(CANDIDATE_STEPS, ["version: 0.2.4"]), { RERAIL_CLOUD_CANDIDATE: "0.2.4" });
+    assert.match(line(lines, "version"), /^PASS version:/u);
+  });
+
+  for (const [what, version] of [["an older release", "0.2.3"], ["a prerelease of the candidate", "0.2.4-next.1"], ["a longer version", "0.2.45"]]) {
+    it(`fails the version check, enforced, when the VM's Rerail is ${what}`, () => {
+      const lines = check(times(CANDIDATE_STEPS, [`version: ${version}`]), { RERAIL_CLOUD_CANDIDATE: "0.2.4" });
+      assert.match(line(lines, "version"), /^FAIL version:/u);
+      assert.ok(lines.some((text) => /enforced check\(s\) failed: .*version/u.test(text)), lines.join("\n"));
+    });
+  }
+
+  it("fails the version check when the VM recorded no version", () => {
+    const lines = check(times(CANDIDATE_STEPS), { RERAIL_CLOUD_CANDIDATE: "0.2.4" });
+    assert.match(line(lines, "version"), /^FAIL version: .*no version line/u);
+  });
+});
