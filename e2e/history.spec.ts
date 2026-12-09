@@ -7,7 +7,7 @@ const violationRows = (page: Page) => content(page).locator(".hist .ev");
 const rangeButton = (page: Page, days: number) => content(page).locator(`.rangectl button[data-i="${days}"]`);
 const listedIds = async (page: Page) => ruleRows(page).evaluateAll(rows => rows.map(row => row.getAttribute("data-i")));
 
-function historyPage(rule: string, outcome: string) {
+function historyPage(rule: string, outcome: string | null) {
   return (url: URL) => url.pathname === "/api/violations" && url.searchParams.get("ruleId") === rule
     && url.searchParams.get("outcome") === outcome && !url.searchParams.has("cursor");
 }
@@ -180,6 +180,33 @@ test.describe("History by rule over a mature repository", () => {
       await expect(logged).toHaveAttribute("aria-pressed", "true");
       await expect(shown).toHaveAttribute("aria-current", "true");
       await expect(violationRows(page).locator(".hoc")).toHaveText(Array(18).fill("Log only"));
+    });
+  });
+
+  test("clicking back to All keeps the rule's rows visible while its reply is held", async ({ page, rerail }) => {
+    const rule = "eslint-no-console";
+    const loggedPage = historyPage(rule, "logged");
+    const url = await rerail.dashboard("mature", { hash: `history?rule=${rule}` });
+    await Promise.all([
+      page.waitForEvent("requestfinished", request => loggedPage(new URL(request.url()))),
+      page.goto(url),
+    ]);
+    const all = content(page).getByRole("button", { name: "All", exact: true });
+    const logged = content(page).getByRole("button", { name: "Log only", exact: true });
+    const shown = ruleRows(page).and(page.locator(`[data-i="${rule}"]`));
+    const rows = violationRows(page).locator(".loc");
+    await expect(rows).toHaveCount(18);
+    const shownInAll = await rows.allTextContents();
+
+    await logged.click();
+    await expect(logged).toHaveAttribute("aria-pressed", "true");
+    await expect(shown).toHaveAttribute("aria-current", "true");
+    await expect(rows).toHaveText(shownInAll);
+
+    await checkRowsWhileReplyIsHeld(page, historyPage(rule, null), () => all.click(), async () => {
+      await expect(all).toHaveAttribute("aria-pressed", "true");
+      await expect(shown).toHaveAttribute("aria-current", "true");
+      await expect(rows).toHaveText(shownInAll);
     });
   });
 
