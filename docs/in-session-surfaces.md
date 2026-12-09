@@ -414,7 +414,7 @@ On macOS and Linux, where you had no status line of your own, a refresh starts n
 
 ### Links and colour
 
-`R E R A I L` and the steer count link to this session on the dashboard; the rule count links to the rules page. Each linked item is underlined.
+`R E R A I L` links to this session on the dashboard; the rule count and the steer count (`steered N×`, or `steering unavailable`) link to the repository's dashboard, which opens on its Overview. Each linked item is underlined.
 
 <details>
 <summary>Colours</summary>
