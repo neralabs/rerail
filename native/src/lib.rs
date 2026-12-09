@@ -1101,9 +1101,14 @@ pub fn owning_directory_analysis_store(
 pub fn retire_upkeep_under(env: napi::Env, directory: String) -> Result<()> {
     let path = Path::new(&directory);
     let root = path.canonical().unwrap_or_else(|_| path.to_owned());
-    content_store::ContentStore::forget_under(&root);
+    let forget = |root: &Path| {
+        content_store::ContentStore::forget_under(root);
+        rerail_logic::code_rule_dsl::logic::native::setfix::forget_database_symbols_under(root);
+        rerail_logic::code_rule_dsl::logic::plan::corpus::retain::forget_kept_under(root);
+    };
+    forget(&root);
     let _in = code_rule_dsl::in_environment(&env)?;
-    content_store::ContentStore::forget_under(&root);
+    forget(&root);
     Ok(())
 }
 

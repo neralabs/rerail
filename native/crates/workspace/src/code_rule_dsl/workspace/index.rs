@@ -437,9 +437,9 @@ fn read_failure(path: &str, code: &str, message: &str) -> Value {
 
 impl WorkspaceIndexTask {
     fn lock(&self) -> Result<MutexGuard<'_, WorkspaceState>> {
-        self.state
-            .lock()
-            .map_err(|error| close_poisoned(error.into_inner(), &self.state, &self.closed))
+        self.state.lock().map_err(|error| {
+            close_poisoned(error.into_inner(), &self.state, &self.closed, &self.shared)
+        })
     }
 
     fn source_languages(&self) -> git_workspace::snapshot::SourceLanguages {

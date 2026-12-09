@@ -216,6 +216,13 @@ impl ContentStore {
         connection::release_all_at(path);
     }
 
+    /// Flushes and drops every observer and closes every idle connection in the active shared state (called before
+    /// clearing a closed workspace's `Shared` object).
+    pub fn release_all_shared_state() {
+        observe::forget_all();
+        connection::release_all_in_shared();
+    }
+
     /// Retires upkeep jobs, observers, mapped kept spaces, held snapshots, and idle connections for every store
     /// under `directory` (plus cached Git workspaces under `directory` on other observers) so Windows can rename or
     /// delete `directory`.

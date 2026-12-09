@@ -26,6 +26,30 @@ pub(in crate::code_rule_dsl) struct Bound {
 #[derive(Default)]
 struct BoundChains(Mutex<HashMap<(String, [u8; 32]), (ChainRows, Arc<Bound>)>>);
 
+/// Drops cached kept-fact chains mapped under `directory` in the active shared state so Windows can rename or delete
+/// `directory`.
+pub fn forget_bound_chains_under(directory: &std::path::Path) {
+    let Some(chains) = crate::code_rule_dsl::logic::profile::shared_object()
+        .and_then(|shared| shared.get_if_any::<BoundChains>())
+    else {
+        return;
+    };
+    let canonical = dunce::canonicalize(directory).ok();
+    let under = |raw: &str| {
+        let path = std::path::Path::new(raw);
+        path.starts_with(directory)
+            || canonical.as_ref().is_some_and(|c| {
+                path.starts_with(c) || dunce::canonicalize(path).is_ok_and(|g| g.starts_with(c))
+            })
+    };
+    let gone: Vec<(ChainRows, Arc<Bound>)> = {
+        let mut map = chains.0.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<(String, [u8; 32])> = map.keys().filter(|(p, _)| under(p)).cloned().collect();
+        keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+    };
+    drop(gone);
+}
+
 impl Bound {
     /// `space`'s chain as the store's last commit has it (this process's queued writes to it written first);
     /// `None` when it keeps none. Read before a run's first wave.

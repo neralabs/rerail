@@ -963,6 +963,30 @@ fn symbols_by_path(conn: impl Scoped) -> Result<Arc<Symbols>> {
     Ok(s)
 }
 
+/// Drops cached database symbol arenas (and their `Arc<Atoms>` block views) for every store under `directory` in the
+/// active shared state so Windows can rename or delete `directory`.
+pub fn forget_database_symbols_under(directory: &std::path::Path) {
+    let Some(held_) = crate::code_rule_dsl::logic::profile::shared_object()
+        .and_then(|shared| shared.get_if_any::<DatabaseSymbols>())
+    else {
+        return;
+    };
+    let canonical = dunce::canonicalize(directory).ok();
+    let under = |raw: &str| {
+        let path = std::path::Path::new(raw);
+        path.starts_with(directory)
+            || canonical.as_ref().is_some_and(|c| {
+                path.starts_with(c) || dunce::canonicalize(path).is_ok_and(|g| g.starts_with(c))
+            })
+    };
+    let gone: Vec<Arc<Symbols>> = {
+        let mut syms = held_.0.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<String> = syms.keys().filter(|k| under(k)).cloned().collect();
+        keys.into_iter().filter_map(|k| syms.remove(&k)).collect()
+    };
+    drop(gone);
+}
+
 /// The symbol of `text` in `conn`'s symbols, where it has one (a rule's text constant as its column holds it).
 pub fn symbol_id(conn: impl Scoped, text: &str) -> Result<Option<i64>> {
     Ok(symbols(conn)?.read().unwrap().get(text))

@@ -9,7 +9,7 @@
 //! the last GPU use, R5): a descriptor is never reused while work that read it is queued.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 
 /// The most descriptors live at once: the host's table reserves a word each (address space; a page is touched only
 /// when a descriptor in it is taken).
@@ -58,8 +58,17 @@ pub(crate) fn take(base: usize) -> u32 {
     let d = FREE.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_else(|| NEXT.fetch_add(1, Relaxed));
     assert!(d < MAX, "more than {MAX} blocks live at once: the descriptors' table is full");
     // SAFETY: word `d` of the reserved table, below `MAX`; no reader reads it before the descriptor is handed out.
-    unsafe { (*table().add(d as usize)).store(base as u64, Relaxed) };
+    unsafe { (*table().add(d as usize)).store(base as u64, Release) };
     d
+}
+
+/// Updates descriptor `d`'s host address when its block's mapping moves (Windows `Block::freeze` unmaps a writable
+/// file view to truncate the file, then remaps it read-only).
+#[cfg(windows)]
+pub(crate) fn set_base(d: u32, base: usize) {
+    assert!(d < MAX, "descriptor {d} out of range");
+    // SAFETY: word `d` of the reserved table, below `MAX`; the block is exclusively owned during freeze.
+    unsafe { (*table().add(d as usize)).store(base as u64, Release) };
 }
 
 /// Descriptor `d` given back: its block's memory is gone, and no queued work reads it.
@@ -75,7 +84,7 @@ pub fn top() -> u32 {
 /// Descriptor `d`'s block's host address (the host's table's word).
 pub fn host_base(d: u32) -> u64 {
     // SAFETY: word `d` of the reserved table, below `MAX`.
-    unsafe { (*table().add(d.min(MAX - 1) as usize)).load(Relaxed) }
+    unsafe { (*table().add(d.min(MAX - 1) as usize)).load(Acquire) }
 }
 
 /// The reference of host address `addr`: the live block whose memory holds it, named as a kernel binds it

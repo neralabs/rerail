@@ -994,6 +994,7 @@ impl Block {
                 // re-map read-only, and mark the file read-only on disk.
                 let _ = crate::windows::flush_view(self.base, len);
                 self.gpu.get_mut().unwrap_or_else(|e| e.into_inner()).take();
+                let weak = self.ledger.begin_relocate();
                 if let Some(vm) = self.vm.take() {
                     unsafe { crate::mem::release_guarded(vm) };
                 } else {
@@ -1006,7 +1007,7 @@ impl Block {
                 self.reserved = len;
                 self.ext.base.store(vm.base as usize, Relaxed);
                 self.vm = Some(vm);
-                self.ledger.resized(len);
+                self.ledger.finish_relocate(vm.base as usize, len, weak);
                 // Frozen: read-only on disk too (`mapped`, decision 0574).
                 crate::mapped::mark_frozen(f).expect("mark a frozen block's file read-only");
             }

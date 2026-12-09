@@ -517,6 +517,27 @@ pub(super) fn release_all_at(database_path: &Path) {
     release_in(&connections(), database_path);
 }
 
+/// Closes every thread's idle connection registered in the active shared state (used before clearing a closed
+/// workspace's shared object so `THREAD_CONNECTIONS` drops every idle SQLite handle immediately).
+pub(super) fn release_all_in_shared() {
+    let Some(held) = rerail_prof::code_rule_dsl::logic::profile::shared_object()
+        .and_then(|shared| shared.get_if_any::<Connections>())
+    else {
+        return;
+    };
+    held.all.lock().retain(|(_, connection)| {
+        let Some(connection) = connection.upgrade() else {
+            return false;
+        };
+        if let Some(mut connection) = connection.try_lock()
+            && connection.as_ref().is_none_or(Connection::is_autocommit)
+        {
+            connection.take();
+        }
+        true
+    });
+}
+
 /// Closes every thread's idle connection to any store under `directory` so Windows can rename or delete `directory`.
 pub(super) fn release_under(directory: &Path) {
     let canonical = dunce::canonicalize(directory).ok();
@@ -541,12 +562,19 @@ pub(super) fn release_under(directory: &Path) {
 }
 
 fn release_in(connections: &Connections, database_path: &Path) {
+    let canonical = dunce::canonicalize(database_path).ok();
+    let matches = |path: &Path| {
+        path == database_path
+            || canonical
+                .as_ref()
+                .is_some_and(|c| path == c || dunce::canonicalize(path).is_ok_and(|g| g == *c))
+    };
     connections.all.lock().retain(|(path, connection)| {
         let Some(connection) = connection.upgrade() else {
             return false;
         };
         // One inside a transaction stays: the writer's batch holds its transaction open between jobs.
-        if path == database_path
+        if matches(path)
             && let Some(mut connection) = connection.try_lock()
             && connection.as_ref().is_none_or(Connection::is_autocommit)
         {

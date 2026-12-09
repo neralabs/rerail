@@ -4164,6 +4164,12 @@ mod kept_source;
 mod kept_stats;
 pub(in crate::code_rule_dsl) mod kept_read;
 
+/// Drops cached kept-fact chains mapped under `directory` in the active shared state so Windows can rename or delete
+/// `directory`.
+pub fn forget_kept_under(directory: &std::path::Path) {
+    kept_read::forget_bound_chains_under(directory);
+}
+
 #[cfg(test)]
 pub mod kept_tests;
 

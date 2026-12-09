@@ -2679,8 +2679,38 @@ pub fn written() {
 /// test's own). Every run's end waits on each observer the process holds (`written`), so one kept past its store's
 /// life is a cost to every later run.
 pub fn forget(store: &Path) {
-    let gone = rerail_prof::code_rule_dsl::logic::profile::shared::<Observers>().0.lock().unwrap_or_else(|e| e.into_inner()).remove(&Some(store.to_path_buf()));
-    if let Some(observer) = gone {
+    let canonical = dunce::canonicalize(store).ok();
+    let matches = |path: &Path| {
+        path == store
+            || canonical
+                .as_ref()
+                .is_some_and(|c| path == c || dunce::canonicalize(path).is_ok_and(|g| g == *c))
+    };
+    let all = rerail_prof::code_rule_dsl::logic::profile::shared::<Observers>();
+    let gone: Vec<Observer> = {
+        let mut map = all.0.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<Option<PathBuf>> = map
+            .keys()
+            .filter(|key| key.as_deref().is_some_and(matches))
+            .cloned()
+            .collect();
+        keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+    };
+    for observer in gone {
+        observer.written();
+    }
+}
+
+/// Drops every observer in the active shared state (flushing queued writes first so `<store>.files` connections and
+/// cached Git handles are closed before a workspace's shared state is cleared).
+pub fn forget_all() {
+    let Some(all) = rerail_prof::code_rule_dsl::logic::profile::shared_object().and_then(|shared| shared.get_if_any::<Observers>()) else {
+        return;
+    };
+    let gone: Vec<Observer> = std::mem::take(&mut *all.0.lock().unwrap_or_else(|e| e.into_inner()))
+        .into_values()
+        .collect();
+    for observer in gone {
         observer.written();
     }
 }

@@ -81,6 +81,12 @@ impl Default for CodeRuleDslWorkspace {
     }
 }
 
+impl Drop for CodeRuleDslWorkspace {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 /// One resolved commit or tree, pinned for the lifetime of a scan.
 #[cfg(not(feature = "headless"))]
 #[napi]
@@ -666,6 +672,7 @@ impl CodeRuleDslWorkspace {
                     error.into_inner(),
                     &self.state,
                     &self.closed,
+                    &self.shared,
                 ));
             }
             Err(TryLockError::WouldBlock) => return Err(invalid("policy workspace is evaluating")),
@@ -674,6 +681,7 @@ impl CodeRuleDslWorkspace {
             guard: Some(guard),
             mutex: &self.state,
             closed: &self.closed,
+            shared: &self.shared,
         };
         if self.closed.load(Ordering::Acquire) || state.revision != 0 {
             return Err(invalid(
@@ -877,6 +885,7 @@ impl CodeRuleDslWorkspace {
                     error.into_inner(),
                     &self.state,
                     &self.closed,
+                    &self.shared,
                 ));
                 return Ok(None);
             }
@@ -886,6 +895,7 @@ impl CodeRuleDslWorkspace {
             guard: Some(guard),
             mutex: &self.state,
             closed: &self.closed,
+            shared: &self.shared,
         };
         check_closed(&self.closed)?;
         let request: Request = serde_json::from_str(&request_json).map_err(json_error)?;
@@ -1052,12 +1062,14 @@ impl CodeRuleDslWorkspace {
                 guard: Some(guard),
                 mutex: &self.state,
                 closed: &self.closed,
+                shared: &self.shared,
             },
             Err(error) => {
                 return Err(close_poisoned(
                     error.into_inner(),
                     &self.state,
                     &self.closed,
+                    &self.shared,
                 ));
             }
         };
@@ -1183,7 +1195,7 @@ impl CodeRuleDslWorkspace {
         // On the workspace's shared object (decision 0442).
         let _in_run = crate::code_rule_dsl::logic::profile::within(Arc::clone(&self.shared));
         self.closed.store(true, Ordering::Release);
-        clear_if_unlocked(&self.state);
+        clear_if_unlocked(&self.state, &self.shared);
         match self.scopes.lock() {
             Ok(mut scopes) => *scopes = Vec::new(),
             Err(error) => *error.into_inner() = Vec::new(),
@@ -1198,11 +1210,13 @@ impl CodeRuleDslWorkspace {
                 guard: Some(guard),
                 mutex: &self.state,
                 closed: &self.closed,
+                shared: &self.shared,
             }),
             Err(TryLockError::Poisoned(error)) => Err(close_poisoned(
                 error.into_inner(),
                 &self.state,
                 &self.closed,
+                &self.shared,
             )),
             Err(TryLockError::WouldBlock) => Err(invalid("policy workspace is evaluating")),
         }
@@ -1240,8 +1254,12 @@ fn reads_package_manifests(code_rule: &CompiledCodeRule) -> bool {
 // Closing never waits on the JS thread. When close sees a busy lock, the
 // current lease clears it after unlocking; a new lease taking the lock first
 // inherits that responsibility. The post-unlock check closes the handoff gap.
-fn clear_if_unlocked(mutex: &Mutex<WorkspaceState>) {
+fn clear_if_unlocked(
+    mutex: &Mutex<WorkspaceState>,
+    shared: &Arc<crate::code_rule_dsl::logic::profile::Shared>,
+) {
     let clear = |state: &mut WorkspaceState| {
+        let _in_run = crate::code_rule_dsl::logic::profile::within(Arc::clone(shared));
         // Removals a busy store kept would leave rows no later session collects: one attempt that
         // never waits, since close runs on the host's thread.
         if let Some(storage) = &state.storage
@@ -1271,6 +1289,8 @@ fn clear_if_unlocked(mutex: &Mutex<WorkspaceState>) {
                 crate::content_store::ContentStore::release_shared_state(&store_path);
             }
         }
+        crate::content_store::ContentStore::release_all_shared_state();
+        shared.clear();
         release_allocator_memory();
     };
     match mutex.try_lock() {
@@ -1288,12 +1308,14 @@ pub(super) fn close_poisoned(
     guard: MutexGuard<'_, WorkspaceState>,
     mutex: &Mutex<WorkspaceState>,
     closed: &AtomicBool,
+    shared: &Arc<crate::code_rule_dsl::logic::profile::Shared>,
 ) -> napi::Error {
     closed.store(true, Ordering::Release);
     drop(StateLease {
         guard: Some(guard),
         mutex,
         closed,
+        shared,
     });
     invalid("policy workspace is closed")
 }
@@ -1302,6 +1324,7 @@ pub struct StateLease<'a> {
     pub guard: Option<MutexGuard<'a, WorkspaceState>>,
     pub mutex: &'a Mutex<WorkspaceState>,
     pub closed: &'a AtomicBool,
+    pub shared: &'a Arc<crate::code_rule_dsl::logic::profile::Shared>,
 }
 impl std::ops::Deref for StateLease<'_> {
     type Target = WorkspaceState;
@@ -1318,7 +1341,7 @@ impl Drop for StateLease<'_> {
     fn drop(&mut self) {
         drop(self.guard.take());
         if self.closed.load(Ordering::Acquire) {
-            clear_if_unlocked(self.mutex);
+            clear_if_unlocked(self.mutex, self.shared);
         }
     }
 }
@@ -1511,6 +1534,7 @@ impl Task for WorkspaceStorageTask {
                         error.into_inner(),
                         &self.state,
                         &self.closed,
+                        &self.shared,
                     ));
                 }
             };
@@ -1519,6 +1543,7 @@ impl Task for WorkspaceStorageTask {
                 guard: Some(guard),
                 mutex: &self.state,
                 closed: &self.closed,
+                shared: &self.shared,
             };
             check_closed(&self.closed)?;
             if state.revision != 0 || state.storage.is_some() {
@@ -1705,6 +1730,7 @@ impl WorkspaceApplyTask {
                     error.into_inner(),
                     &self.state,
                     &self.closed,
+                    &self.shared,
                 ));
             }
         };
@@ -1712,6 +1738,7 @@ impl WorkspaceApplyTask {
             guard: Some(guard),
             mutex: &self.state,
             closed: &self.closed,
+            shared: &self.shared,
         };
         check_closed(&self.closed)?;
         // One write deadline for everything this apply writes to the store: removals, each
@@ -2103,6 +2130,7 @@ impl Task for WorkspaceResultPageTask {
                         error.into_inner(),
                         &self.state,
                         &self.closed,
+                        &self.shared,
                     ));
                 }
             };
@@ -2110,6 +2138,7 @@ impl Task for WorkspaceResultPageTask {
                 guard: Some(guard),
                 mutex: &self.state,
                 closed: &self.closed,
+                shared: &self.shared,
             };
             check_closed(&self.closed)?;
             serialize_result_page(
@@ -2152,6 +2181,7 @@ impl WorkspaceCompletionTask {
                     error.into_inner(),
                     &self.state,
                     &self.closed,
+                    &self.shared,
                 ));
             }
         };
@@ -2159,6 +2189,7 @@ impl WorkspaceCompletionTask {
             guard: Some(guard),
             mutex: &self.state,
             closed: &self.closed,
+            shared: &self.shared,
         };
         check_closed(&self.closed)?;
         Ok(state)

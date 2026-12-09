@@ -101,7 +101,7 @@ pub struct Ledger {
     /// The block's own region while a handle holds it (`region::whole`, decision 0491 step 3): what a kernel's bind
     /// of the block, found by address, pins (`region::bind_address`).
     pub(crate) root: Mutex<std::sync::Weak<crate::region::Region>>,
-    base: usize,
+    base: std::sync::atomic::AtomicUsize,
     /// Its entry's place among the live ledgers at its base (`BLOCKS`' key): the order they were made in.
     seq: u64,
     /// Its descriptor (decision 0740): the number anything names its block by, given back when its memory goes.
@@ -216,8 +216,9 @@ impl Ledger {
         let seq = SEQ.fetch_add(1, Relaxed);
         let desc = crate::descriptor::take(base as usize);
         let outer = outermost_holding(base as usize, len.max(1));
-        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), ended: Condvar::new(), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, seq, desc, pages, ext, idle: std::sync::atomic::AtomicBool::new(false), outer });
-        blocks_mut().insert((l.base, seq), (l.base + len, Arc::downgrade(&l)));
+        let base_addr = base as usize;
+        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), ended: Condvar::new(), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: std::sync::atomic::AtomicUsize::new(base_addr), seq, desc, pages, ext, idle: std::sync::atomic::AtomicBool::new(false), outer });
+        blocks_mut().insert((base_addr, seq), (base_addr + len, Arc::downgrade(&l)));
         l
     }
 
@@ -229,7 +230,7 @@ impl Ledger {
     /// The descriptor and base a reference to its memory names (decision 0749): the outermost ledger's whose memory
     /// held its own when it was made, else its own. A kernel binds that outermost memory's buffer.
     pub fn named(&self) -> (u32, usize) {
-        self.outer.as_ref().map_or((self.desc, self.base), |o| (o.desc, o.base))
+        self.outer.as_ref().map_or((self.desc, self.base()), |o| (o.desc, o.base()))
     }
 
     /// The ledger `named` names: the outermost one whose memory held its own when it was made, else itself.
@@ -239,13 +240,32 @@ impl Ledger {
 
     /// Its block's base: where its descriptor's references count from.
     pub fn base(&self) -> usize {
-        self.base
+        self.base.load(Acquire)
     }
 
     /// Its block keeps only its first `len` bytes now (a freeze gave the rest of its reservation back).
     pub(crate) fn resized(&self, len: usize) {
-        if let Some(entry) = blocks_mut().get_mut(&(self.base, self.seq)) {
-            entry.0 = self.base + len;
+        let base = self.base();
+        if let Some(entry) = blocks_mut().get_mut(&(base, self.seq)) {
+            entry.0 = base + len;
+        }
+    }
+
+    /// Detaches this ledger's `BLOCKS` entry before Windows `Block::freeze` unmaps the writable file view, so no
+    /// concurrent allocation at the old address can mistake it for an enclosing outer ledger.
+    #[cfg(windows)]
+    pub(crate) fn begin_relocate(&self) -> Option<std::sync::Weak<Ledger>> {
+        blocks_mut().remove(&(self.base(), self.seq)).map(|(_, weak)| weak)
+    }
+
+    /// Re-attaches this ledger at `new_base` with length `new_len` after Windows `Block::freeze` remaps the
+    /// truncated file read-only, updating both `BLOCKS` and the host descriptor table.
+    #[cfg(windows)]
+    pub(crate) fn finish_relocate(&self, new_base: usize, new_len: usize, weak: Option<std::sync::Weak<Ledger>>) {
+        self.base.store(new_base, Release);
+        crate::descriptor::set_base(self.desc, new_base);
+        if let Some(weak) = weak {
+            blocks_mut().insert((new_base, self.seq), (new_base + new_len, weak));
         }
     }
 
@@ -380,7 +400,7 @@ impl Ledger {
             set(&mut s.given, q0, p, false);
             self.ext.given.fetch_sub((p - q0) * PAGE, Relaxed);
             // SAFETY: pages of the block given back earlier; their chunk is the taker's now.
-            unsafe { crate::mem::reuse_pages((self.base + q0 * PAGE) as *mut u8, (p - q0) * PAGE) };
+            unsafe { crate::mem::reuse_pages((self.base() + q0 * PAGE) as *mut u8, (p - q0) * PAGE) };
         }
     }
 
@@ -407,7 +427,7 @@ impl Ledger {
             set(&mut s.given, q0, p, true);
             self.ext.given.fetch_add((p - q0) * PAGE, Relaxed);
             // SAFETY: whole pages of the block, none live (above).
-            given += unsafe { crate::mem::give_back((self.base + q0 * PAGE) as *mut u8, (p - q0) * PAGE) };
+            given += unsafe { crate::mem::give_back((self.base() + q0 * PAGE) as *mut u8, (p - q0) * PAGE) };
         }
         given
     }
@@ -715,7 +735,7 @@ impl Ledger {
     /// `let_go`; with `forget` false the ledger stays found by its address (`Tracked::keep_ledger`: memory that
     /// outlives this holder, a pool's buffer between leases).
     fn let_go_as(&self, release: Box<dyn FnOnce() + Send>, forget: bool) {
-        let key = (self.base, self.seq);
+        let key = (self.base(), self.seq);
         let desc = self.desc;
         let release: Box<dyn FnOnce() + Send> = Box::new(move || {
             // No longer found by its address before another mapping can take it; an outer ledger of the same memory
@@ -915,7 +935,7 @@ pub fn resident_split() -> ([usize; 9], usize) {
 
 /// A ledger a `Tracked` kept (`Tracked::keep_ledger`), no longer found by its address: before its memory goes.
 pub fn forget(ledger: &Arc<Ledger>) {
-    blocks_mut().remove(&(ledger.base, ledger.seq));
+    blocks_mut().remove(&(ledger.base(), ledger.seq));
 }
 
 /// Every live block's free chunks' pages to the OS (`Ledger::trim`): a run's end. The bytes given.
@@ -982,9 +1002,10 @@ pub struct Placed {
 /// lease holding the innermost one's memory (a pooled region's lease for a lease in it).
 pub fn placed_outer(addr: usize) -> Option<Placed> {
     let o = of_address(addr)?.outermost();
+    let base = o.base();
     let live = blocks();
-    let (end, _) = live.get(&(o.base, o.seq))?;
-    Some(Placed { start: o.base, end: *end, kind: o.ext.kind.load(Relaxed), top: o.ext.top.load(Relaxed), anon: o.pages, path: o.ext.path.get().cloned() })
+    let (end, _) = live.get(&(base, o.seq))?;
+    Some(Placed { start: base, end: *end, kind: o.ext.kind.load(Relaxed), top: o.ext.top.load(Relaxed), anon: o.pages, path: o.ext.path.get().cloned() })
 }
 
 /// What `fence`'s work writes of the memory `[lo, hi)`, each range as (address, length), the lowest first: what a
@@ -1166,14 +1187,15 @@ impl Fence {
     /// read-write (`writes`) and declares nothing in it, its whole memory: a job's footprint is what it binds, narrowed
     /// by what it declares (decision 0751).
     fn writes_in(&self, ledger: &Ledger, end: usize) -> Vec<(usize, usize)> {
-        let whole = vec![(ledger.base, end - ledger.base)];
-        if self.whole_writes.lock().unwrap_or_else(|e| e.into_inner()).contains(&ledger.base) {
+        let base = ledger.base();
+        let whole = vec![(base, end - base)];
+        if self.whole_writes.lock().unwrap_or_else(|e| e.into_inner()).contains(&base) {
             return whole;
         }
         let me = std::ptr::from_ref(self) as usize;
         let chunks: Vec<(usize, usize)> =
-            ledger.lock().chunks.iter().filter(|u| u.fence == me && u.access == Access::Write).map(|u| (ledger.base + u.at, u.len)).collect();
-        if chunks.is_empty() && self.held_writes.lock().unwrap_or_else(|e| e.into_inner()).contains(&ledger.base) {
+            ledger.lock().chunks.iter().filter(|u| u.fence == me && u.access == Access::Write).map(|u| (base + u.at, u.len)).collect();
+        if chunks.is_empty() && self.held_writes.lock().unwrap_or_else(|e| e.into_inner()).contains(&base) {
             return whole;
         }
         chunks
@@ -1250,16 +1272,17 @@ impl Fence {
     /// (`writes_chunk`, `writes_range`): a device keeping its own copy writes back only that (`written`, decision 0751).
     pub fn writes(&self, block: &crate::Block) {
         self.add(block.ledger(), Access::Write, None);
-        self.held_writes.lock().unwrap_or_else(|e| e.into_inner()).push(block.ledger().base);
+        self.held_writes.lock().unwrap_or_else(|e| e.into_inner()).push(block.ledger().base());
     }
 
     /// Its work binds `ledger`'s memory read-write (`region::bind_address`): a block's, its footprint all of it
     /// unless its work declares what it writes there (`writes_in`). A lease's own memory is written back all of it.
     pub(crate) fn binds_writing(&self, ledger: &Ledger) {
         if ledger.ext.kind.load(Relaxed) != 0 {
+            let base = ledger.base();
             let mut held = self.held_writes.lock().unwrap_or_else(|e| e.into_inner());
-            if !held.contains(&ledger.base) {
-                held.push(ledger.base);
+            if !held.contains(&base) {
+                held.push(base);
             }
         }
     }
@@ -1270,7 +1293,7 @@ impl Fence {
     pub fn writes_range(&self, addr: usize, len: usize) {
         let Some(l) = of_address(addr) else { return };
         if l.ext.kind.load(Relaxed) != 0 {
-            self.add(&l, Access::Write, Some((addr - l.base, len)));
+            self.add(&l, Access::Write, Some((addr - l.base(), len)));
         }
     }
 
@@ -1278,7 +1301,7 @@ impl Fence {
     /// nothing else may write the block meanwhile.
     pub fn writes_all(&self, block: &crate::Block) {
         self.add(block.ledger(), Access::Write, None);
-        self.whole_writes.lock().unwrap_or_else(|e| e.into_inner()).push(block.ledger().base);
+        self.whole_writes.lock().unwrap_or_else(|e| e.into_inner()).push(block.ledger().base());
     }
 
     /// Its work reads the chunk `len` bytes at `at` of `block`: the CPU may not write it until the fence completes.

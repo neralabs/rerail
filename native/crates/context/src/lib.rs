@@ -136,6 +136,12 @@ impl Shared {
     pub fn get_if_any<T: Send + Sync + 'static>(&self) -> Option<std::sync::Arc<T>> {
         self.values.read().get(&std::any::TypeId::of::<T>()).cloned()?.downcast::<T>().ok()
     }
+    /// Drops every cached value held by this shared object (called when a workspace closes so its
+    /// file mappings, observers, and symbol arenas are released before host garbage collection).
+    pub fn clear(&self) {
+        let dropped = std::mem::take(&mut *self.values.write());
+        drop(dropped);
+    }
 }
 
 /// The shared object of a run handed none: in a product build, one of its own (as apart from every other run as one in

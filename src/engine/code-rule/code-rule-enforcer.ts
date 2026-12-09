@@ -1409,6 +1409,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     await this.#pump;
     await Promise.allSettled(this.#scopeAudits);
     await Promise.allSettled(this.#storing);
+    this.#workspace?.workspace.close();
+    this.#replacement?.workspace.close();
+    this.#workspace = undefined;
+    this.#replacement = undefined;
     for (const stored of this.#pending.values()) this.#release(stored);
     for (const stored of this.#adoptions.values()) this.#release(stored);
     this.#adoptions.clear();

@@ -19,7 +19,7 @@ const packSchema = z.looseObject({
  * A test's time for runs of a pack rule: each run starts the runner's child, which reads core's library with no kept
  * store; on a loaded machine at two threads that takes seconds, past vitest's default.
  */
-export const PACK_RULE_TIMEOUT = 120_000;
+export const PACK_RULE_TIMEOUT = process.platform === "win32" ? 300_000 : 120_000;
 
 /** A file of the checkout a rule runs over: its checkout-relative path and its text. */
 export interface CheckoutFile {
