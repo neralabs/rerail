@@ -639,9 +639,7 @@ export async function readHistoryRule(since = sinceFor()) {
   if (id === null) return false;
   const key = historyPageKey(id, since, findingsOutcome(), ui.histAttribution), owner = findingsOwner(id);
   showWarmedHistory(key, owner);
-  const reading = loadFirstPage("findings", "violations", key, owner);
-  warmHistoryOutcomes();
-  const changed = await reading;
+  const changed = await loadFirstPage("findings", "violations", key, owner);
   rememberHistoryPage(key);
   return changed;
 }

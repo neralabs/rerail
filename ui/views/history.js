@@ -452,6 +452,7 @@ function readOutcome() {
 export function afterPoll() {
   const id = historyRuleId();
   if (id !== null && data.findings.owner !== findingsOwner(id)) refreshNow();
+  warmHistoryOutcomes();
 }
 
 /** Show rule `id`, every one of its violations, and fetch them. */
