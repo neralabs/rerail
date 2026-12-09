@@ -587,24 +587,25 @@ function historyPageKey(id, since, outcome, attribution) {
   return `/api/violations?since=${since}&ruleId=${encodeURIComponent(id)}${only}${selected}&limit=${FINDINGS_PAGE}${repositoryFilter()}`;
 }
 
-// Keep the filtered first pages for the rule on screen, including the top rule under All. A switch shows the last
-// answer for that outcome and checks its ETag. Pages added by Load more do not belong here.
+// Keep the first pages for each chip of the rule on screen. A switch shows the last answer and checks its ETag.
+// Pages added by Load more do not belong here.
 let warmedHistory = null;
 
-export function warmHistoryOutcomes() {
+export function warmHistoryOutcomes(id) {
   if (ui.histAttribution !== null || repositoryFilter() === "") return;
-  const id = historyRuleId();
-  if (id === null) return;
-  const since = sinceFor();
+  const since = sinceFor(), outcome = findingsOutcome();
   const group = historyPageKey(id, since, null, null);
   if (warmedHistory?.group === group) return;
-  warmedHistory = { group, pages: warmOtherPages(id, since, findingsOutcome()) };
+  const shown = historyPageKey(id, since, outcome, null);
+  if (data.findings.key !== shown || data.findings.pages === 0) return;
+  warmedHistory = { group, pages: warmOtherPages(id, since, outcome) };
+  rememberHistoryPage(shown);
 }
 
 function warmOtherPages(id, since, outcome) {
   const pages = new Map();
-  for (const [next] of OUTCOME_CHIPS) {
-    if (next === "all") continue;
+  for (const [chip] of OUTCOME_CHIPS) {
+    const next = chip === "all" ? null : chip;
     const key = historyPageKey(id, since, next, null);
     pages.set(key, null);
     if (next !== outcome) warmHistoryPage(pages, key);

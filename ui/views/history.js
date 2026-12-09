@@ -442,18 +442,18 @@ export function enter(route) {
   ui.histAttribution = route.attribution ?? null;
   // The rule and its first page can be visible before the other dashboard reads finish.
   if (data.repository !== null && ui.actRule !== null && previous !== findingsOutcome()) readOutcome();
-  warmHistoryOutcomes();
 }
 
 function readOutcome() {
   void readHistoryRule().then(invalidate, refreshNow);
 }
 
-/** The shown rule follows the ranking (the top one, before any is chosen): fetch its violations once it changes. */
+/** Read the top rule once the ranking picks it; read ahead only after the poll has read the shown rule. */
 export function afterPoll() {
   const id = historyRuleId();
-  if (id !== null && data.findings.owner !== findingsOwner(id)) refreshNow();
-  warmHistoryOutcomes();
+  if (id === null) return;
+  if (data.findings.owner !== findingsOwner(id)) refreshNow();
+  else warmHistoryOutcomes(id);
 }
 
 /** Show rule `id`, every one of its violations, and fetch them. */
@@ -462,7 +462,6 @@ function selectRule(id) {
   ui.histAttribution = null;
   invalidate();
   refreshNow();
-  warmHistoryOutcomes();
 }
 
 export const actions = {
@@ -476,7 +475,6 @@ export const actions = {
     ui.histAttribution = null;
     invalidate();
     readOutcome();
-    warmHistoryOutcomes();
   },
   // The shown rule stays chosen while its list switches between every violation and the unattributed ones.
   hunattributed: () => {

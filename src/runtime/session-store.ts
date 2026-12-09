@@ -388,16 +388,15 @@ const declinedDeliveredViolationCount = (session: SQL, scope: Scope) => sql`(
     INTERSECT
     SELECT violation FROM ${violationsOfSteerSet(deliveredSteersOf(session), scope)}))`;
 
-/** Use the same receipt and note placement for the history filter as for the row badges. */
+/** Use the same normalized IDs and receipt and note placement for the filter as for the row badges. */
 export function violationOutcomeQuery(input: {
   outcome?: ViolationHistoryOutcomeFilter["kind"] | undefined;
   ruleId?: string | undefined;
   sessionId?: string | undefined;
 }): Pick<ViolationHistoryQuery, "outcomeFilter"> {
-  const { outcome, sessionId } = input;
+  const { outcome, ruleId, sessionId } = input;
   if (outcome === undefined) return {};
   if (outcome === "logged") return { outcomeFilter: () => ({ kind: outcome }) };
-  const ruleId = input.ruleId?.trim();
   const outcomeFilter: NonNullable<ViolationHistoryQuery["outcomeFilter"]> = repositoryIds => {
     const scoped = (session: SQL) => and(
       sessionId === undefined ? undefined : sql`${session} = ${sessionId}`,

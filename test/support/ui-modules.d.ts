@@ -102,6 +102,8 @@ declare module "*/ui/poll.js" {
   export function startPolling(listener: (changed: boolean) => void): void;
   export function refresh(): Promise<void>;
   export function refreshNow(): Promise<void>;
+  export function readHistoryRule(since?: number): Promise<boolean>;
+  export function warmHistoryOutcomes(id: string): void;
   export function loadMoreFindings(): Promise<boolean>;
   export function loadMoreSessions(): Promise<boolean>;
   export function loadSessionFindings(id: string): Promise<boolean>;

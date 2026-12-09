@@ -140,7 +140,7 @@ test.describe("History by rule over a mature repository", () => {
     await expect(content(page).locator('.hist .ev[data-outcome="steered"] .hoc').first()).toHaveText("Steered");
 
     await chips.filter({ hasText: "Log only" }).click();
-    await expect(summary).toContainText(/\b[1-9]\d* Log only violations?\b/u);
+    await expect(summary).toHaveText("18 Log only violations in the last 7 days");
   });
 
   test("a chip change shows the rule's rows without waiting for the server", async ({ page, rerail }) => {

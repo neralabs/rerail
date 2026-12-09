@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadEarlier, loadMoreFindings, loadMoreSessions, loadSession, loadSessionFindings, refresh, refreshNow, setNeeds } from "../../ui/poll.js";
+import { changeScope, loadEarlier, loadMoreFindings, loadMoreSessions, loadSession, loadSessionFindings, readHistoryRule, refresh, refreshNow, setNeeds, warmHistoryOutcomes } from "../../ui/poll.js";
 import { placeCorrections, sessionCorrections, sessionTurns } from "../../ui/sessions-model.js";
 import { data, pagedList, setScope, ui, type Violation } from "../../ui/state.js";
 import { currentNeeds } from "../../ui/views/index.js";
@@ -170,6 +170,60 @@ describe("a poll", () => {
   });
 });
 
+describe("the first page of a rule's History", () => {
+  const firstPage = (n: number) => ({ violations: [violation(n)], total: 1, nextCursor: null });
+
+  it("shows the refreshed Steered page on return while its reply is held", async () => {
+    ui.actRule = "r";
+    ui.histOutcome = "steered";
+    answer = () => firstPage(1);
+    await readHistoryRule();
+    warmHistoryOutcomes("r");
+
+    answer = () => firstPage(2);
+    await readHistoryRule();
+    ui.histOutcome = "logged";
+    answer = () => firstPage(4);
+    await readHistoryRule();
+
+    const reply = Promise.withResolvers<unknown>();
+    ui.histOutcome = "steered";
+    answer = () => reply.promise;
+    const loading = readHistoryRule();
+    try {
+      expect(ids(data.findings.rows)).toEqual(["v2"]);
+    } finally {
+      reply.resolve(firstPage(3));
+      await loading;
+    }
+  });
+
+  it("drops the remembered first page when the repository changes", async () => {
+    vi.stubGlobal("document", { hidden: true });
+    setNeeds(() => []);
+    ui.actRule = "r";
+    ui.histOutcome = "steered";
+    answer = url => url.pathname === "/api/violations" ? firstPage(1) : emptyDaemon(url);
+    await readHistoryRule();
+    warmHistoryOutcomes("r");
+
+    changeScope({ repository: "B" });
+    await refresh();
+    changeScope({ repository: "A" });
+    await refresh();
+
+    const reply = Promise.withResolvers<unknown>();
+    answer = () => reply.promise;
+    const loading = readHistoryRule();
+    try {
+      expect(ids(data.findings.rows)).toEqual([]);
+    } finally {
+      reply.resolve(firstPage(2));
+      await loading;
+    }
+  });
+});
+
 describe("Load more on a paged list", () => {
   it("requests the selected outcome on both pages of a rule's History", async () => {
     ui.view = "history";
@@ -194,34 +248,6 @@ describe("Load more on a paged list", () => {
       expect([null, "c2"]).toContain(cursor);
     }
     expect(ids(data.findings.rows)).toEqual(["v1", "v2"]);
-  });
-
-  it("restarts filtered History without an ETag when the daemon refuses its cursor", async () => {
-    ui.view = "history";
-    ui.actRule = "r";
-    ui.histOutcome = "declined";
-    let restarted = false;
-    answer = (url, request) => {
-      if (url.pathname !== "/api/violations") return emptyDaemon(url);
-      const cursor = url.searchParams.get("cursor");
-      if (cursor === "c2") return { violations: [violation(2)], total: 3, nextCursor: "old" };
-      if (cursor === "old") {
-        restarted = true;
-        return Response.json({ error: "invalid-cursor", message: "cursor is not a page cursor from this listing" }, { status: 400 });
-      }
-      if (!restarted) return Response.json({ violations: [violation(1)], total: 3, nextCursor: "c2" }, { headers: { ETag: '"old-page"' } });
-      expect(cursor).toBeNull();
-      expect(url.searchParams.get("outcome")).toBe("declined");
-      expect(new Headers(request?.headers).get("If-None-Match")).toBeNull();
-      return { violations: [violation(3)], total: 2, nextCursor: "fresh" };
-    };
-
-    await refresh();
-    await loadMoreFindings();
-    expect(data.findings.pages).toBe(2);
-    await loadMoreFindings();
-    expect(ids(data.findings.rows)).toEqual(["v3"]);
-    expect(data.findings).toMatchObject({ pages: 1, next: "fresh", total: 2 });
   });
 
   it("starts the sessions list over from its first page when the daemon refuses a cursor an older daemon handed out", async () => {

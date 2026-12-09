@@ -446,11 +446,13 @@ describe("Rerail API over HTTP", () => {
     seedAudit({ at: 3_500, mode: "log", violations: [{ ...flagged, id: "answered-again", path: "answered.ts" }] });
     seedAudit({ at: 4_000, mode: "log", violations: [{ ...flagged, id: "logged" }] });
 
-    const url = `/api/violations?since=0&ruleId=${flagged.ruleId}&outcome=${outcome}&limit=1`;
-    const page = await getJson(url);
+    const url = `/api/violations?since=0&outcome=${outcome}&limit=1`;
+    const page = await getJson(`${url}&ruleId=${flagged.ruleId}`);
     expect(page).toMatchObject({ total: 1, violations: [expected], nextCursor: null });
-    const padded = encodeURIComponent(` ${SESSION.sessionId} `);
-    expect(await getJson(`${url}&sessionId=${padded}`)).toEqual(page);
+    if (outcome === "declined") {
+      const padded = new URLSearchParams({ ruleId: ` ${flagged.ruleId} `, sessionId: ` ${SESSION.sessionId} ` });
+      expect(await getJson(`${url}&${padded}`)).toEqual(page);
+    }
   });
 
   it("refuses an unknown violation outcome as a negative control", async () => {

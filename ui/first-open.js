@@ -1,6 +1,6 @@
 /**
  * What the Overview and the pages in its place show, as pure functions of what the poll loaded: the repository's
- * first-open state (which banner, which empty block), the tiles' figures and the Most violations logged ranking.
+ * first-open state (which banner, which empty block), the tiles' figures and the Most violations ranking.
  * Nothing here reads `data` or `ui`; `views/overview.js` passes in what it needs.
  */
 import { CUSTOM_RULES, isWorktreePack, violationOutcomes, violationsOf } from "./derive.js";
@@ -83,7 +83,7 @@ export function steerTally(activity, sessions) {
 
 /**
  * The violations in range of rules no longer in the repository (`has` says which rules are in it): History by rule
- * lists them, and Most violations logged, which lists the repository's rules, cannot (#1426).
+ * lists them, and Most violations, which lists the repository's rules, cannot (#1426).
  * @param {Record<string, { measured?: boolean, violations?: number, distinctViolations?: number }>} activity
  * @param {(id: string) => boolean} has
  * @returns {{ rules: number, violations: number }}
@@ -99,7 +99,7 @@ export function removedRuleTally(activity, has) {
 }
 
 /**
- * What Most violations logged says of the violations it leaves out (`removedRuleTally`), so its counts and History by
+ * What Most violations says of the violations it leaves out (`removedRuleTally`), so its counts and History by
  * rule's are not read as disagreeing; empty when it leaves none out. History by rule lists those rules.
  * @param {{ rules: number, violations: number }} tally
  */
@@ -109,7 +109,7 @@ export function removedRulesNote({ rules, violations }) {
   return `${fmt(violations)} more ${violations === 1 ? "is" : "are"} from ${from} no longer in this repo: View all lists ${rules === 1 ? "it" : "them"}.`;
 }
 
-/** How many rules Most violations logged lists. */
+/** How many rules Most violations lists. */
 export const TOP_RULES = 10;
 
 /**
