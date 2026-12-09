@@ -22,7 +22,7 @@ stages:
     lenses: [currency, floor]
   - id: reviewer
     title: Automated review
-    note: Every finding closed, nits included.
+    note: Blockers and follow-ups closed; nits fixed concisely or declined in one line.
     lenses: [review]
   - id: maintainer
     title: Maintainer
@@ -44,7 +44,7 @@ anatomy:
     predicates: [opening.5]
     where: template
   - part: "How it works: the root cause and the fix, for the reviewer"
-    predicates: [opening.1, claims.1]
+    predicates: [opening.1, one_purpose.7, claims.1]
     where: template
   - part: Options considered
     predicates: [body.1, body.3, with_main.5]
@@ -56,7 +56,7 @@ anatomy:
     predicates: [body.2]
     where: template checklist
   - part: How you tested it
-    predicates: [tests.1, tests.4, tests.5, runs.1, runs.2, runs.3, runs.4, runs.5]
+    predicates: [tests.1, tests.4, tests.5, tests.7, runs.1, runs.2, runs.3, runs.4, runs.5]
     where: template, folded where long
   - part: Checklist
     predicates: [repository_floor.1]
@@ -73,12 +73,13 @@ sources:
     - CONTRIBUTING.md, "Start with an issue", "Claiming an issue", "Contribution flow", "Large changes"
     - docs/GOVERNANCE.md, "How decisions are made" (issue first)
     - "A maintainer on a plan of pull requests: review and test whole features; a hard line limit leads to artificial interfaces"
-    - "A maintainer's review: a bug fix carries only what stops the bug"
+    - "A maintainer's review: a bug fix stays tight to the issue, keeps tiny neighbouring fixes for the same bug in place, omits unasked extras, and reuses existing helpers (one_purpose.2, one_purpose.7)"
     - "The maintainers' reviews of eleven pull requests: logic written twice, a thing told apart by its message, a hand-off by timing"
-    - "Practices the rubric's author keeps on its own pull requests: a refactor's issue agreed first (agreed.2); a refactor a fix needs opens first unless a maintainer allows the two together (one_purpose.3); a bug fix says what stays as it was until its follow-up (one_purpose.2)"
+    - "Practices the rubric's author keeps on its own pull requests: a refactor's issue agreed first (agreed.2); a refactor a fix needs opens first unless a maintainer allows the two together (one_purpose.3)"
   proof:
     - CONTRIBUTING.md, "Before you open a pull request", "Developing on Windows"
     - REVIEW.md, "What blocks a merge here" (engine behaviour without a Rust test)
+    - REVIEW.md, "Scope, helper reuse, and test restraint" (minimal tests at the right layer, no real-timer polling or synthetic budgets, tests.7)
     - docs/windows.md, "Where Windows is tested"
     - "AGENTS.md, 'Other Macs: remote tests and the build farm' (a benchmark notes the machine's load)"
     - .github/workflows/ci.yml, job `select-tests` (the unit jobs run only the test files a change can affect)

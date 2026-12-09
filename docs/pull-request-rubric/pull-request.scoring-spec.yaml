@@ -1,5 +1,5 @@
 # A scoring spec: lenses hold criteria, a criterion holds pass, fail or not-applicable predicates.
-version: 0.3.0
+version: 0.4.0
 status: draft
 target_reader: >-
   A Rerail maintainer with ten minutes, who must decide from the pull request's page whether the
@@ -23,12 +23,12 @@ identity:
   title: Rerail pull request rubric
   status: draft
   summary: >-
-    A checklist rubric for one pull request on Rerail: 11 criteria in 7 lenses, 60 pass, fail or
+    A checklist rubric for one pull request on Rerail: 11 criteria in 7 lenses, 62 pass, fail or
     not-applicable predicates. Each predicate is either mechanical (a command, CI or GitHub's own
     state decides it) or judged (a reader decides it from the page, the diff and the linked issue).
     Scored per criterion as passes over applicable predicates.
   created: '2026-11-30'
-  last_changed: '2026-12-07'
+  last_changed: '2026-12-09'
 
 subject:
   noun: pull request
@@ -94,6 +94,18 @@ judge:
     you need to decide, the answer is fail, since a maintainer would have to ask.
 
 changelog:
+  - version: 0.4.0
+    date: '2026-12-09'
+    compatibility: MODEL
+    summary: >-
+      Tightens scope, helper reuse, and test restraint without promoting follow-up pull requests.
+      New: one_purpose.7 (smallest fix and helper reuse instead of hand-rolled log-dedup state or
+      recovery bookkeeping), tests.7 (minimal right-layer tests without real-timer polling,
+      duplicated per-permutation cases, synthetic budgets, or tests of test fakes). Updated:
+      one_purpose.2 (keep tiny neighbouring fixes for the same bug in place; omit unasked extras
+      rather than spinning up follow-up pull requests), conduct.2 (close blockers and real
+      follow-ups in the pull request; close nits concisely or decline in one line when fixing
+      would add bloat).
   - version: 0.3.0
     date: '2026-12-07'
     compatibility: MODEL
@@ -195,12 +207,16 @@ lenses:
             tier: judged
           - id: one_purpose.2
             text: >-
-              A bug fix carries only what stops the bug, and says in one line what stays as it was
-              until a follow-up. What else the author found is another pull request.
+              A bug fix stays tight to the issue: it carries what stops the bug (including tiny
+              neighbouring fixes for the exact same bug) and omits unasked new behaviour,
+              speculative hardening, new CI workflows, or unrelated test scaffolding.
             judge_instruction: >-
-              For a bug fix, fail when the diff also moves, renames, cleans up or adds behaviour the
-              issue does not ask for, or when the description does not say in one line what stays
-              as it was until a follow-up. n/a for other kinds.
+              For a bug fix, fail when the diff folds in unrequested user-visible or
+              daemon-lifecycle behaviour, new input modes, scheduled CI workflows, or unrelated
+              test fakes and harnesses without maintainer agreement on the issue. Pass when a tiny
+              neighbouring fix for the exact same bug (such as a sibling timer's `.catch()`) stays
+              in the same pull request. The remedy is to omit unasked extras or ask on the issue
+              first, never to spin up speculative follow-up pull requests. n/a for other kinds.
             tier: judged
             na_allowed: true
             applies_to:
@@ -241,6 +257,21 @@ lenses:
               Read the diff. Fail for logic or a sequence written twice, a branch on a message's
               text, a wait or delay that stands in for a fact the code can read, or two states one
               type cannot tell apart.
+            tier: judged
+          - id: one_purpose.7
+            text: >-
+              The fix is the smallest change that solves the problem and reuses existing helpers
+              instead of hand-rolling bespoke bookkeeping.
+            judge_instruction: >-
+              Fail when the diff hand-rolls per-process or per-instance log-dedup state (boolean
+              once-flags, Sets or Maps of seen causes or messages, custom cause key builders, or
+              "works again" / "read again" recovery lines) where `nameOnce`
+              (`src/engine/storage/stored-list.ts`) or one plain `stderr`/`daemon.log` line is
+              enough, or introduces multi-method bookkeeping around a small catch or fallback. Pass
+              for callers of `nameOnce`, a single plain log line on a rare path, or a genuine
+              circuit/retry breaker managing backoff, dropped-event counts, or connection rebuild.
+              The remedy is to simplify in place or reuse the helper, never to split into a
+              follow-up pull request.
             tier: judged
 
   - id: proof
@@ -317,6 +348,26 @@ lenses:
               the check, or the test that passes the platform (`"win32"`) or an object standing for
               the machine, and read that it fails with the Windows branch reverted
               (docs/windows.md, "Where Windows is tested").
+            tier: judged
+            na_allowed: true
+          - id: tests.7
+            text: >-
+              Tests prove the behaviour once, at the lowest layer that exercises it, without
+              real-timer polling, duplicated per-permutation cases, synthetic budgets, or tests of
+              test fakes.
+            judge_instruction: >-
+              n/a when the diff touches no test file. Fail when a unit-level check boots
+              `RerailDaemon`, spawns `dist/` processes, or makes live HTTP/MCP `fetch` calls (or
+              duplicates unit branches across more than 1–2 `integration/daemon/` smoke cases);
+              when a unit test uses `vi.waitFor` over repeated real timer ticks instead of
+              `vi.useFakeTimers` with a callback/spy (`test/daemon/history-sync.test.ts`); when
+              several separate per-permutation cases could be one `it.each(...)` table-driven test;
+              when a test adds synthetic schema-node or validator-internal ceilings, wall-clock CPU
+              ratios, or tests that only verify a custom test fake; or when large test scaffolding
+              exists solely to answer a minor nit. Pass for focused unit tests, fast engine scale
+              budgets (under 1 s), and 1–2 end-to-end or smoke tests when real process or UI wiring
+              needs verification. The remedy is to simplify or collapse in place, never to defer
+              tests to a later pull request.
             tier: judged
             na_allowed: true
       - id: runs
@@ -707,12 +758,18 @@ lenses:
             na_allowed: true
           - id: conduct.2
             text: >-
-              Every finding of the automated reviewer is closed in this pull request before a
-              maintainer is asked to read it, nits included.
+              Every blocker and real follow-up of the automated reviewer is closed in this pull
+              request before a maintainer is asked to read it; nits are closed concisely or
+              declined in one line when fixing them would add bloat.
             judge_instruction: >-
               n/a for a pull request from a fork, which the automated reviewer never reviews. Pass
-              when the reviewer's newest review at the head lists no blocker, follow-up or nit, or
-              each one is answered by a commit the author's reply names.
+              when the reviewer's newest review at the head lists no blocker or follow-up (or each
+              is answered by a commit the author's reply names), and each nit is either answered by
+              a small commit or declined in one line explaining why the simpler code or existing
+              test stands (for example, a single plain log line or `nameOnce` is enough, or adding
+              bespoke dedup or test scaffolding would bloat the diff). Never defer a real finding
+              to a later pull request, and never add large code or test scaffolding solely to
+              silence a nit.
             tier: judged
             na_allowed: true
           - id: conduct.3

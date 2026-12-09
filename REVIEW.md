@@ -32,6 +32,21 @@ The code owners are the required reviewers of the `test-data-upload` environment
 
 Reject the deployment when anything does not follow from the PR: the run then commits nothing and changes no lock, and the comment says the publish failed.
 
+## Scope, helper reuse, and test restraint
+
+Apply these checks during review without asking authors to split work into follow-up pull requests. The remedy is always to omit unasked extras, simplify in place, reuse an existing helper, or prove the behaviour once with a smaller test.
+
+- **Keep scope tight to the issue.** Flag unrequested user-visible or daemon-lifecycle behaviour (new exit paths, new input modes, scheduled CI workflows under `.github/workflows/`), speculative hardening, or unrelated test fakes and harnesses that the issue did not ask for. Omit unasked extras or get maintainer agreement on the issue before building them. Keep tiny neighbouring fixes for the exact same bug (such as a sibling timer's `.catch()`) in the same pull request.
+- **Smallest fix and helper reuse (do not escalate error logging).** Flag hand-rolled per-process or per-instance log-dedup state (boolean `*Reported`/`failing` flags, `Set`/`Map` of seen causes or messages, custom error-cause key builders, or "works again"/"read again" recovery lines) when `nameOnce` (`src/engine/storage/stored-list.ts`) or a single plain `stderr`/`daemon.log` line is sufficient. A single plain log line on a rare path, or a call to `nameOnce`, satisfies silent-failure checks: do not push a catch block up a ladder from plain log → once-flag → per-cause set → recovery line unless a decision record explicitly requires it. Leave genuine circuit/retry breakers (managing backoff, dropped-event counts, or connection rebuild) alone.
+- **Minimal tests at the right layer.** Flag tests that:
+  - boot `RerailDaemon`, spawn `dist/` daemon/CLI processes, or make live HTTP/MCP `fetch` calls for unit-level logic that can be tested directly, or duplicate unit-test branches across more than 1–2 `integration/daemon/` smoke cases;
+  - poll real timer ticks with `vi.waitFor` over repeated ticks instead of `vi.useFakeTimers` and a callback/spy (as `test/daemon/history-sync.test.ts` does);
+  - write separate per-permutation cases instead of one `it.each(...)` table-driven test;
+  - add synthetic structural budgets or counters (such as arbitrary schema-node ceilings or reimplementing validator internals like Ajv `inlineRefs`), wall-clock CPU ratios, or tests that only verify a custom test fake; or
+  - add large scaffolding solely to answer a minor nit.
+
+  Keep small, fast engine scale budgets (under 1 s) and 1–2 focused end-to-end or smoke tests when real process or UI wiring needs verification.
+
 ## Known gaps
 
 - PRs from forks run no CI: maintainers don't approve fork runs, since CI is costly to run. Review a fork's PR as a proposal; what goes in is ported to a branch here, where CI runs ([CONTRIBUTING.md](CONTRIBUTING.md#proposing-a-change-from-your-fork)).
