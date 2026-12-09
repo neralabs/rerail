@@ -1488,7 +1488,7 @@ function worktreeRuleShown(installed: RuleCatalog, repo: string, id: string): Sh
   }
   return {
     draft: document,
-    notes: [`${id} is this repository's own rule, in ${WORKTREE_RULES_FOLDER} (pack ${WORKTREE_PACK_ID}): change it by editing its file there.`],
+    notes: [...storedCodeRuleNotes(document), `${id} is this repository's own rule, in ${WORKTREE_RULES_FOLDER} (pack ${WORKTREE_PACK_ID}): change it by editing its file there.`],
   };
 }
 
