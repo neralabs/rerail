@@ -173,8 +173,9 @@ async function pipeText(fd: number, input: TlsInput, reads: TlsReads): Promise<s
 }
 
 /**
- * Read what the nonblocking FIFO holds now, or undefined while it is empty. No read waits in a worker thread, so the
- * deadline can stop the reads between two of them.
+ * Read what the nonblocking FIFO holds now: undefined while the writer has sent nothing more, an empty buffer at the
+ * end. No pipe read waits in a worker thread, so the deadline can stop the reads between two of them. It reads the
+ * descriptor directly: a Socket can deliver bytes but miss EOF on macOS.
  */
 function pipeChunk(fd: number, buffer: Buffer): Buffer | undefined {
   try {

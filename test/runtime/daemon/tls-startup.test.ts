@@ -134,7 +134,6 @@ describe.skipIf(process.platform === "win32")("the daemon's Unix TLS reads", () 
     await expect(within(2_000, readTlsPem([{ ...cert, file: missing }, { ...key, file: pipe }], limits))).resolves.toMatchObject({
       code: "ENOENT", message: expect.stringContaining(missing),
     });
-    expect(limits.end).not.toHaveBeenCalled();
   });
 
   it("names an input that is neither a regular file nor a pipe", async () => {

@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
-import { START_TIMEOUT_MS, TLS_READ_TIMEOUT_MS } from "../../src/runtime/index.js";
 import { selfSignedCertificate } from "../../test/support/self-signed-certificate.js";
 
 const run = promisify(execFile);
@@ -86,11 +85,11 @@ function killIfRunning(pid: number): void {
   }
 }
 
-/** The start ends with the daemon's refusal before its own wait would have said "may still be starting". */
+/** The start fails with the daemon's refusal, which came within its own wait: it never says "may still be starting". */
 async function expectPromptRefusal(started: () => ReturnType<typeof tlsStart>, message: string): Promise<void> {
-  const began = performance.now();
-  await expect(started()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining(message) });
-  expect(performance.now() - began).toBeLessThan(START_TIMEOUT_MS);
+  const outcome: unknown = await started().catch((error: unknown) => error);
+  expect(outcome).toMatchObject({ stderr: expect.not.stringContaining("may still be starting") });
+  expect(outcome).toMatchObject({ code: 1, stderr: expect.stringContaining(message) });
 }
 
 async function expectHomeFree(place: TlsHome): Promise<void> {
@@ -128,7 +127,7 @@ describe.skipIf(process.platform === "win32")("TLS material delivered through a 
     try {
       await using writer = await readyWriter(place.pipe);
       await expectPromptRefusal(() => tlsStart(place, place.cert, place.pipe),
-        `The TLS private key ${place.pipe} did not arrive within ${TLS_READ_TIMEOUT_MS / 1_000}s: its writer has not finished`);
+        `The TLS private key ${place.pipe} did not arrive within 10s: its writer has not finished`);
       await expectHomeFree(place);
     } finally {
       await cleanup(place);

@@ -1,7 +1,9 @@
 /**
  * How long Rerail waits for its daemon: for a start to bring it up, for one health probe, and for a busy daemon to answer
- * a hook; and how long the daemon reads its TLS inputs within a start's wait. They live apart from `daemon-control.ts`, which reads each as it waits, so a test can scale them (`vi.mock`)
- * and still go through the same waits in the same order.
+ * a hook; and how long the daemon reads its TLS inputs within a start's wait. They live apart from `daemon-control.ts`,
+ * which reads each as it waits, so a test can scale them (`vi.mock`) and still go through the same waits in the same
+ * order. The TLS reads' wait is read by `tls-startup.ts` in the daemon, and computed from `START_TIMEOUT_MS` once, as
+ * this file loads: a mock that scales the start's wait leaves it as it was.
  */
 
 /**
@@ -10,7 +12,10 @@
  * `answeredOrExited`).
  */
 export const START_TIMEOUT_MS = 15_000;
-/** The part of a start's wait left after the daemon's TLS reads, for the daemon to log a refusal and exit. */
+/**
+ * The part of a start's wait not given to the daemon's TLS reads. The start's wait begins at the launch, so this covers
+ * the daemon's boot up to its first TLS open, then its refusal and exit.
+ */
 const TLS_REFUSAL_MARGIN_MS = 5_000;
 /** How long the daemon's TLS reads may take on Unix, from the first open, so its refusal arrives while the start waits. */
 export const TLS_READ_TIMEOUT_MS = START_TIMEOUT_MS - TLS_REFUSAL_MARGIN_MS;
