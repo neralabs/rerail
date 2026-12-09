@@ -1,0 +1,259 @@
+.policy "rerail-no-hand-rolled-log-dedup" revision 1
+.description "Reuse nameOnce or write a plain stderr or log line instead of hand-rolling boolean flags, Sets, Maps, or last-message variables to deduplicate log lines."
+.language typescript
+.mode log
+.scope include "src/**/*.ts"
+.scope exclude "src/engine/storage/stored-list.ts", "**/*.test.*", "**/*.d.ts"
+
+// Catches hand-rolled log-dedup guards in src/**/*.ts:
+//   1. Set/Map dedup: a persistent Set checked with .has(k) in an `if (s.has(k)) return;`
+//      or `if (... && !s.has(k)) { ... <log> }` and updated with .add(k) around a log write.
+//      Fresh function-local `new Set(...)` deduplication inside a loop (`continue`) is ignored.
+//   2. Boolean once-flag dedup: checking `if (flag) return;` (outside teardown/close guards)
+//      or `if (!flag) ... <log>` and setting `flag = true` around a log write.
+//   3. Last-message dedup: comparing `msg === prev` / `msg !== prev` and assigning `prev = msg`
+//      around a log write.
+//
+// Legitimate circuit/retry breakers (like native-session-client.ts's #outage), callers of
+// nameOnce, and plain single process.stderr.write(...) lines do not match.
+
+.decl fn_node(f: node)
+fn_node(f) :- kind(f, "function_declaration").
+fn_node(f) :- kind(f, "function_expression").
+fn_node(f) :- kind(f, "arrow_function").
+fn_node(f) :- kind(f, "method_definition").
+
+.decl log_call(c: node)
+log_call(c) :- kind(c, "call_expression"), field(c, "function", f),
+    kind(f, "member_expression"), name(f, "process.stderr.write").
+log_call(c) :- kind(c, "call_expression"), field(c, "function", f),
+    kind(f, "member_expression"), (name(f, "console.error") ; name(f, "console.warn")).
+log_call(c) :- kind(c, "call_expression"), field(c, "function", f),
+    kind(f, "identifier"), text(f, "log").
+
+.decl in_fn(n: node, f: node)
+in_fn(n, f) :- nearest(n, f, fn_node).
+
+.decl method_call(c: node, recv_txt: symbol, meth: symbol)
+method_call(c, r, m) :- kind(c, "call_expression"), field(c, "function", f),
+    kind(f, "member_expression"), field(f, "object", o), text(o, r),
+    field(f, "property", p), text(p, m).
+
+.decl returns_immediately(cons: node)
+returns_immediately(cons) :- kind(cons, "return_statement").
+returns_immediately(cons) :- kind(cons, "statement_block"), child(cons, s, 0), kind(s, "return_statement").
+
+// A local variable initialized straight to `new Set(...)` inside fn (not fetched from a persistent Map).
+.decl local_fresh_set(fn: node, var_name: symbol)
+local_fresh_set(fn, v) :- kind(d, "variable_declarator"), in_fn(d, fn),
+    field(d, "name", nm), kind(nm, "identifier"), text(nm, v),
+    field(d, "value", val), kind(val, "new_expression"),
+    field(val, "constructor", ctor), text(ctor, "Set").
+
+// 1. Set/Map dedup.
+.decl set_dedup_log(at: node)
+set_dedup_log(lc) :- log_call(lc), in_fn(lc, fn),
+    kind(ifn, "if_statement"), in_fn(ifn, fn),
+    field(ifn, "condition", cond), within(hc, cond),
+    method_call(hc, r, "has"), !local_fresh_set(fn, r),
+    field(ifn, "consequence", cons), returns_immediately(cons),
+    method_call(ac, r, "add"), in_fn(ac, fn).
+set_dedup_log(lc) :- log_call(lc), in_fn(lc, fn),
+    nearest(lc, ifn, "if_statement"), in_fn(ifn, fn),
+    field(ifn, "consequence", cons), within(lc, cons),
+    field(ifn, "condition", cond), within(hc, cond),
+    method_call(hc, r, "has"), !local_fresh_set(fn, r),
+    method_call(ac, r, "add"), in_fn(ac, fn), within(ac, cons).
+
+// Teardown calls distinguish idempotent close/end guards from pure log-once guards.
+.decl teardown_call_in_fn(fn: node)
+teardown_call_in_fn(fn) :- kind(c, "call_expression"), in_fn(c, fn),
+    field(c, "function", f),
+    ((kind(f, "identifier"), (text(f, "clearInterval") ; text(f, "clearTimeout"))) ;
+     (kind(f, "member_expression"), field(f, "property", p),
+      (text(p, "close") ; text(p, "dispose") ; text(p, "kill") ; text(p, "destroy") ; text(p, "abort")))).
+
+// 2. Boolean once-flag dedup.
+.decl bool_set_true(a: node, fn: node, lhs_txt: symbol)
+bool_set_true(a, fn, lhs) :- kind(a, "assignment_expression"),
+    field(a, "left", l), text(l, lhs),
+    field(a, "right", r), kind(r, "true"),
+    in_fn(a, fn).
+
+.decl if_flag_return(fn: node, flag: symbol)
+if_flag_return(fn, flag) :- kind(ifn, "if_statement"), in_fn(ifn, fn),
+    field(ifn, "condition", cond),
+    kind(cond, "parenthesized_expression"), child(cond, inner, 0), text(inner, flag),
+    field(ifn, "consequence", cons), returns_immediately(cons).
+
+.decl if_not_flag_logs(lc: node, fn: node, flag: symbol)
+if_not_flag_logs(lc, fn, flag) :- log_call(lc), in_fn(lc, fn),
+    nearest(lc, ifn, "if_statement"), in_fn(ifn, fn),
+    field(ifn, "consequence", cons), within(lc, cons),
+    field(ifn, "condition", cond), within(u, cond),
+    kind(u, "unary_expression"), text(u, ut), prefix("!", ut),
+    field(u, "argument", arg), text(arg, flag).
+
+.decl bool_dedup_log(at: node)
+bool_dedup_log(lc) :- log_call(lc), in_fn(lc, fn),
+    bool_set_true(_, fn, flag), if_flag_return(fn, flag),
+    !teardown_call_in_fn(fn).
+bool_dedup_log(lc) :- if_not_flag_logs(lc, fn, flag),
+    bool_set_true(_, fn, flag).
+
+// 3. Last-message dedup.
+.decl last_msg_assign(a: node, fn: node, lhs: symbol, rhs: symbol)
+last_msg_assign(a, fn, lhs, rhs) :- kind(a, "assignment_expression"), in_fn(a, fn),
+    field(a, "left", l), text(l, lhs),
+    field(a, "right", r), kind(r, "identifier"), text(r, rhs),
+    lhs != rhs.
+
+.decl eq_compare_in_cond(cond: node, a: symbol, b: symbol, op: symbol)
+eq_compare_in_cond(cond, a, b, "===") :- within(bin, cond), kind(bin, "binary_expression"),
+    field(bin, "left", l), text(l, a),
+    field(bin, "right", r), text(r, b),
+    text(bin, bt), contains("===", bt).
+eq_compare_in_cond(cond, a, b, "!==") :- within(bin, cond), kind(bin, "binary_expression"),
+    field(bin, "left", l), text(l, a),
+    field(bin, "right", r), text(r, b),
+    text(bin, bt), contains("!==", bt).
+
+.decl last_msg_dedup_log(at: node)
+last_msg_dedup_log(lc) :- log_call(lc), in_fn(lc, fn),
+    last_msg_assign(_, fn, lhs, rhs),
+    kind(ifn, "if_statement"), in_fn(ifn, fn),
+    field(ifn, "condition", cond),
+    (eq_compare_in_cond(cond, lhs, rhs, "===") ; eq_compare_in_cond(cond, rhs, lhs, "===")),
+    field(ifn, "consequence", cons), returns_immediately(cons).
+last_msg_dedup_log(lc) :- log_call(lc), in_fn(lc, fn),
+    last_msg_assign(_, fn, lhs, rhs),
+    nearest(lc, ifn, "if_statement"), in_fn(ifn, fn),
+    field(ifn, "consequence", cons), within(lc, cons),
+    field(ifn, "condition", cond),
+    (eq_compare_in_cond(cond, lhs, rhs, "!==") ; eq_compare_in_cond(cond, rhs, lhs, "!==")).
+
+.violation HAND_ROLLED_LOG_DEDUP(at: node) "Reuse nameOnce (src/engine/storage/stored-list.ts) or write one plain stderr/log line instead of hand-rolling dedup flags, Sets, or recovery state. Leave real retry/circuit breakers alone."
+HAND_ROLLED_LOG_DEDUP(lc) :- set_dedup_log(lc).
+HAND_ROLLED_LOG_DEDUP(lc) :- bool_dedup_log(lc).
+HAND_ROLLED_LOG_DEDUP(lc) :- last_msg_dedup_log(lc).
+
+.test catches_set_dedup exactly
+    .fixture "src/runtime/runtime.ts" ```
+        class Runtime {
+          readonly #controlErrors = new Set<string>();
+          #controlsNotApplied(error: unknown): void {
+            const cause = String(error);
+            if (this.#controlErrors.has(cause)) return;
+            this.#controlErrors.add(cause);
+            process.stderr.write(`rerail daemon: failed: ${cause}\n`);
+          }
+        }
+        ```
+    .expect HAND_ROLLED_LOG_DEDUP at "src/runtime/runtime.ts":7
+.end
+
+.test catches_boolean_once_flag exactly
+    .fixture "src/engine/native/native.ts" ```
+        let ownerReadFailureReported = false;
+        function reportOwnerReadFailure(error: unknown): void {
+          if (ownerReadFailureReported) return;
+          ownerReadFailureReported = true;
+          process.stderr.write(`rerail: failed: ${String(error)}\n`);
+        }
+        ```
+    .expect HAND_ROLLED_LOG_DEDUP at "src/engine/native/native.ts":5
+.end
+
+.test catches_boolean_if_not_log exactly
+    .fixture "src/daemon/history-sync.ts" ```
+        export function start(log: (s: string) => void) {
+          let failing = false;
+          const look = async () => {
+            try {
+              if (failing) log("works again\n");
+              failing = false;
+            } catch (error) {
+              if (!failing) log(`failed: ${String(error)}\n`);
+              failing = true;
+            }
+          };
+          return look;
+        }
+        ```
+    .expect HAND_ROLLED_LOG_DEDUP at "src/daemon/history-sync.ts":8
+.end
+
+.test catches_last_message_dedup exactly
+    .fixture "src/presentation/claude-status-files.ts" ```
+        class Status {
+          #reported = "";
+          #report(error: unknown): void {
+            const message = error instanceof Error ? error.message : String(error);
+            if (message === this.#reported) return;
+            this.#reported = message;
+            process.stderr.write(`rerail: ${message}\n`);
+          }
+        }
+        ```
+    .expect HAND_ROLLED_LOG_DEDUP at "src/presentation/claude-status-files.ts":7
+.end
+
+.test passes_nameOnce_plain_log_breaker_teardown_and_local_set exactly
+    .fixture "src/engine/audit/audit-control.ts" ```
+        import { nameOnce } from "../storage/stored-list.js";
+        export function warn(file: string, place: string) {
+          nameOnce(process.stderr, { file, place }, "rerail: damaged row\n");
+        }
+        export function rareError(err: Error) {
+          process.stderr.write(`rerail: ${err.message}\n`);
+        }
+        ```
+    .fixture "src/harness/native-session-client.ts" ```
+        class Client {
+          #outage: { open: boolean; failures: number } | undefined;
+          #closing = false;
+          #armProbe(_o: unknown) {}
+          #fail(error: unknown): void {
+            const previous = this.#outage;
+            if (previous?.open === true || this.#closing) return;
+            if (previous === undefined) {
+              process.stderr.write(`Rerail native runtime unavailable: ${String(error)}\n`);
+            }
+            this.#armProbe({ failures: (previous?.failures ?? 0) + 1, open: true });
+          }
+        }
+        ```
+    .fixture "src/daemon/tray.ts" ```
+        export function makeEnd(log: (s: string) => void, timer: NodeJS.Timeout) {
+          let ended = false;
+          return (line: string | undefined) => {
+            if (ended) return;
+            ended = true;
+            clearInterval(timer);
+            if (line !== undefined) log(line);
+          };
+        }
+        ```
+    .fixture "src/runtime/digest.ts" ```
+        export async function takeDigest(items: string[], persist: () => Promise<void>) {
+          const seen = new Set<string>();
+          for (const item of items) {
+            if (seen.has(item)) continue;
+            seen.add(item);
+          }
+          try {
+            await persist();
+          } catch (error) {
+            process.stderr.write(`rerail: failed: ${String(error)}\n`);
+          }
+        }
+        ```
+    .fixture "src/engine/storage/stored-list.ts" ```
+        const NAMED = new Set<string>();
+        export function nameOnce(log: { write(s: string): void }, key: string, line: string): void {
+          if (NAMED.has(key)) return;
+          NAMED.add(key);
+          log.write(line);
+        }
+        ```
+.end

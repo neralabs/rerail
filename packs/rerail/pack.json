@@ -751,6 +751,69 @@
           "text": "fn skipped_folder(name: &str, options: &RepositoryIndexOptions) -> bool {\n    name.starts_with('.') || options.ignored_directories.iter().any(|skip| skip == name)\n}\n"
         }
       }
+    },
+    {
+      "id": "rerail-no-hand-rolled-log-dedup",
+      "document": "rules/rerail-no-hand-rolled-log-dedup.rerail",
+      "title": "Reuse nameOnce or write a plain log line instead of hand-rolling log-dedup state",
+      "group": "Ownership",
+      "dimensions": {
+        "risk": "maintainability",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "src/engine/native/native.ts",
+          "text": "let ownerReadFailureReported = false;\nfunction reportOwnerReadFailure(error: unknown): void {\n  if (ownerReadFailureReported) return;\n  ownerReadFailureReported = true;\n  process.stderr.write(`rerail: failed: ${String(error)}\\n`);\n}\n"
+        },
+        "passes": {
+          "path": "src/engine/audit/audit-control.ts",
+          "text": "import { nameOnce } from \"../storage/stored-list.js\";\nexport function warn(file: string, place: string) {\n  nameOnce(process.stderr, { file, place }, \"rerail: damaged row\\n\");\n}\n"
+        }
+      }
+    },
+    {
+      "id": "rerail-test-no-real-clock-tick-polling",
+      "document": "rules/rerail-test-no-real-clock-tick-polling.rerail",
+      "title": "Use fake timers instead of polling multiple real timer ticks with waitFor",
+      "group": "Tests",
+      "dimensions": {
+        "risk": "test-quality",
+        "layer": "tests",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "test/daemon/native-session-server.test.ts",
+          "text": "it(\"writes failed read once over 5 ticks\", async () => {\n  const reads = vi.spyOn(Store.prototype, \"getWorkspaceSettings\");\n  await vi.waitFor(\n    () => expect(reads.mock.results.filter(({ type }) => type === \"throw\").length).toBeGreaterThanOrEqual(5),\n    { timeout: 15_000 },\n  );\n});\n"
+        },
+        "passes": {
+          "path": "test/daemon/history-sync.test.ts",
+          "text": "it(\"says a failed sync once\", async () => {\n  vi.useFakeTimers({ toFake: [\"setTimeout\", \"clearTimeout\"] });\n  const sync = vi.fn();\n  await vi.advanceTimersByTimeAsync(4 * 1000);\n  expect(sync).toHaveBeenCalledTimes(4);\n});\n"
+        }
+      }
+    },
+    {
+      "id": "rerail-integration-daemon-case-cap",
+      "document": "rules/rerail-integration-daemon-case-cap.rerail",
+      "title": "Keep daemon integration test files focused on a few smoke cases",
+      "group": "Tests",
+      "dimensions": {
+        "risk": "test-quality",
+        "layer": "tests",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "integration/daemon/tls-pipes.test.ts",
+          "text": "describe(\"tls pipes\", () => {\n  it(\"case 1\", async () => {});\n  it(\"case 2\", async () => {});\n  it(\"case 3\", async () => {});\n  it(\"case 4\", async () => {});\n  it(\"case 5\", async () => {});\n  it(\"case 6\", async () => {});\n});\n"
+        },
+        "passes": {
+          "path": "integration/daemon/smoke.test.ts",
+          "text": "describe(\"daemon smoke\", () => {\n  it(\"starts and stops cleanly\", async () => {});\n  it(\"logs refusal on exit\", async () => {});\n});\n"
+        }
+      }
     }
   ]
 }

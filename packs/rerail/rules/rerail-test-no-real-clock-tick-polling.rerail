@@ -1,0 +1,93 @@
+.policy "rerail-test-no-real-clock-tick-polling" revision 1
+.description "Use fake timers and a callback or spy instead of polling multiple real timer ticks with waitFor in unit tests."
+.language typescript
+.mode steer
+.scope include "test/**/*.ts", "test/**/*.mts", "test/**/*.mjs"
+.scope exclude "**/fixtures/**", "**/samples/**"
+
+// Catches unit/component tests that wait on real timer ticks by polling a spy/mock
+// count inside vi.waitFor(...) without fake timers (vi.useFakeTimers), e.g.:
+//   await vi.waitFor(() => expect(reads.mock.results.filter(...).length).toBeGreaterThanOrEqual(5))
+//   await vi.waitFor(() => expect(spy.mock.calls.length).toBeGreaterThan(2))
+//
+// Legitimate single-event async waits (toBe(true), toHaveBeenCalledTimes(1), toContain(...))
+// and fake-timer tests (test/daemon/history-sync.test.ts) do not match.
+
+.decl waitfor_call(c: node)
+waitfor_call(c) :- kind(c, "call_expression"), field(c, "function", f),
+    ((kind(f, "member_expression"), field(f, "property", p), text(p, "waitFor")) ;
+     (kind(f, "identifier"), text(f, "waitFor"))).
+
+.decl test_case(t: node)
+test_case(t) :- kind(t, "call_expression"), field(t, "function", f),
+    ((kind(f, "identifier"), (text(f, "it") ; text(f, "test"))) ;
+     (kind(f, "member_expression"), field(f, "object", o), (text(o, "it") ; text(o, "test"))) ;
+     (kind(f, "call_expression"), field(f, "function", f2),
+      kind(f2, "member_expression"), field(f2, "property", p), text(p, "each"))).
+
+.decl uses_fake_timers_in_case(t: node)
+uses_fake_timers_in_case(t) :- test_case(t), within(c, t),
+    kind(c, "call_expression"), field(c, "function", f),
+    kind(f, "member_expression"), field(f, "property", p), text(p, "useFakeTimers").
+
+.decl multi_tick_expect(wf: node)
+multi_tick_expect(wf) :- waitfor_call(wf),
+    within(mc, wf), kind(mc, "call_expression"),
+    field(mc, "function", mf), kind(mf, "member_expression"),
+    field(mf, "property", mp), (text(mp, "toBeGreaterThanOrEqual") ; text(mp, "toBeGreaterThan")),
+    field(mc, "arguments", args), child(args, num, 0), kind(num, "number"),
+    text(num, nt), n = to_number(nt),
+    ((text(mp, "toBeGreaterThanOrEqual"), n >= 2) ; (text(mp, "toBeGreaterThan"), n >= 1)),
+    within(mock_acc, wf), kind(mock_acc, "member_expression"),
+    field(mock_acc, "property", mock_p), text(mock_p, "mock").
+
+multi_tick_expect(wf) :- waitfor_call(wf),
+    within(mc, wf), kind(mc, "call_expression"),
+    field(mc, "function", mf), kind(mf, "member_expression"),
+    field(mf, "property", mp), text(mp, "toHaveBeenCalledTimes"),
+    field(mc, "arguments", args), child(args, num, 0), kind(num, "number"),
+    text(num, nt), to_number(nt) >= 3.
+
+.violation REAL_CLOCK_TICK_POLLING(at: node) "Use vi.useFakeTimers with vi.advanceTimersByTimeAsync and a callback/spy (see test/daemon/history-sync.test.ts) instead of polling multiple real timer ticks with vi.waitFor."
+REAL_CLOCK_TICK_POLLING(wf) :- multi_tick_expect(wf),
+    !(nearest(wf, t, test_case), uses_fake_timers_in_case(t)).
+
+.test catches_real_tick_waitfor exactly
+    .fixture "test/daemon/native-session-server.test.ts" ```
+        it("writes failed read once over 5 ticks", async () => {
+          const reads = vi.spyOn(Store.prototype, "getWorkspaceSettings");
+          await vi.waitFor(
+            () => expect(reads.mock.results.filter(({ type }) => type === "throw").length).toBeGreaterThanOrEqual(5),
+            { timeout: 15_000 },
+          );
+        });
+        ```
+    .expect REAL_CLOCK_TICK_POLLING at "test/daemon/native-session-server.test.ts":3
+.end
+
+.test catches_waitfor_called_times_5 exactly
+    .fixture "test/runtime/poll.test.ts" ```
+        it("polls repeatedly", async () => {
+          const tick = vi.fn();
+          await vi.waitFor(() => expect(tick).toHaveBeenCalledTimes(5), { timeout: 10_000 });
+        });
+        ```
+    .expect REAL_CLOCK_TICK_POLLING at "test/runtime/poll.test.ts":3
+.end
+
+.test passes_fake_timers_and_single_event_waitfor exactly
+    .fixture "test/daemon/history-sync.test.ts" ```
+        it("says a failed sync once", async () => {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          const sync = vi.fn();
+          await vi.advanceTimersByTimeAsync(4 * 1000);
+          expect(sync).toHaveBeenCalledTimes(4);
+        });
+        it("waits for a single state transition", async () => {
+          const spy = vi.fn();
+          await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+          await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+          await vi.waitFor(() => expect(ready).toBe(true));
+        });
+        ```
+.end

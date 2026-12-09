@@ -1,0 +1,51 @@
+.policy "rerail-integration-daemon-case-cap" revision 1
+.description "Keep daemon integration test files focused on a few smoke cases and cover branch permutations in fast unit tests."
+.language typescript
+.mode log
+.scope include "integration/daemon/**/*.test.ts", "integration/daemon/**/*.test.mts"
+
+// Flags the 6th and later it(...) / test(...) cases in a single integration/daemon/*.test.ts file.
+// Reporting on each excess case ensures Rerail's changed-lines hook steers immediately when an agent
+// adds a 6th+ daemon-spawn test instead of covering permutations in a fast unit test under test/.
+
+.decl top_case(c: node, fp: symbol, l: number)
+top_case(c, fp, l) :- kind(c, "call_expression"), docof(c, d), file_name(d, fp), line(c, l),
+    field(c, "function", f),
+    ((kind(f, "identifier"), (text(f, "it") ; text(f, "test"))) ;
+     (kind(f, "member_expression"), field(f, "object", o), (text(o, "it") ; text(o, "test")),
+      field(f, "property", p), (text(p, "only") ; text(p, "skip") ; text(p, "concurrent"))) ;
+     (kind(f, "call_expression"), field(f, "function", f2),
+      kind(f2, "member_expression"), field(f2, "object", o), (text(o, "it") ; text(o, "test")),
+      field(f2, "property", p), (text(p, "each") ; text(p, "skipIf") ; text(p, "runIf")))).
+
+.decl total_cases(fp: symbol, total: number)
+total_cases(fp, total) :- top_case(_, fp, _), total = count : { top_case(_, fp, _) }.
+
+.violation TOO_MANY_DAEMON_SPAWN_CASES(at: node, total: number) "This integration/daemon file has {total} daemon-spawn cases. Cover permutations in a unit test under test/ and keep integration/daemon/ to 1-2 focused smoke cases."
+TOO_MANY_DAEMON_SPAWN_CASES(c, total) :- top_case(c, fp, l), total_cases(fp, total), total > 5,
+    earlier = count : { top_case(_, fp, lp), lp < l }, earlier >= 5.
+
+.test catches_excess_daemon_cases exactly
+    .fixture "integration/daemon/tls-pipes.test.ts" ```
+        describe("tls pipes", () => {
+          it("case 1", async () => {});
+          it("case 2", async () => {});
+          it("case 3", async () => {});
+          it("case 4", async () => {});
+          it("case 5", async () => {});
+          it("case 6", async () => {});
+          test.skipIf(process.platform !== "linux")("case 7", async () => {});
+        });
+        ```
+    .expect TOO_MANY_DAEMON_SPAWN_CASES at "integration/daemon/tls-pipes.test.ts":7
+    .expect TOO_MANY_DAEMON_SPAWN_CASES at "integration/daemon/tls-pipes.test.ts":8
+.end
+
+.test passes_focused_smoke_file exactly
+    .fixture "integration/daemon/smoke.test.ts" ```
+        describe("daemon smoke", () => {
+          it("starts and stops cleanly", async () => {});
+          it("logs refusal on exit", async () => {});
+        });
+        ```
+.end

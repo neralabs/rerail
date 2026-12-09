@@ -1,0 +1,22 @@
+{
+  "caught": [
+    {
+      "path": "test/daemon/native-session-server.test.ts",
+      "content": "it(\"writes failed read once over 5 ticks\", async () => {\n  const reads = vi.spyOn(Store.prototype, \"getWorkspaceSettings\");\n  await vi.waitFor(\n    () => expect(reads.mock.results.filter(({ type }) => type === \"throw\").length).toBeGreaterThanOrEqual(5),\n    { timeout: 15_000 },\n  );\n});\n"
+    },
+    {
+      "path": "test/runtime/poll.test.ts",
+      "content": "it(\"polls repeatedly\", async () => {\n  const tick = vi.fn();\n  await vi.waitFor(() => expect(tick).toHaveBeenCalledTimes(5), { timeout: 10_000 });\n});\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "test/daemon/history-sync.test.ts",
+      "content": "it(\"says a failed sync once\", async () => {\n  vi.useFakeTimers({ toFake: [\"setTimeout\", \"clearTimeout\"] });\n  const sync = vi.fn();\n  await vi.advanceTimersByTimeAsync(4 * 1000);\n  expect(sync).toHaveBeenCalledTimes(4);\n});\n"
+    },
+    {
+      "path": "test/daemon/daemon-record.test.ts",
+      "content": "it(\"waits for one async state transition\", async () => {\n  const spy = vi.fn();\n  await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1), { timeout: 10_000 });\n  await vi.waitFor(() => expect(ready).toBe(true));\n});\n"
+    }
+  ]
+}

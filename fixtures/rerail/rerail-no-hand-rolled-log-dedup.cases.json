@@ -1,0 +1,42 @@
+{
+  "caught": [
+    {
+      "path": "src/runtime/runtime.ts",
+      "content": "class Runtime {\n  readonly #controlErrors = new Set<string>();\n  #controlsNotApplied(error: unknown): void {\n    const cause = String(error);\n    if (this.#controlErrors.has(cause)) return;\n    this.#controlErrors.add(cause);\n    process.stderr.write(`rerail daemon: failed: ${cause}\\n`);\n  }\n}\n"
+    },
+    {
+      "path": "src/engine/native/native.ts",
+      "content": "let ownerReadFailureReported = false;\nfunction reportOwnerReadFailure(error: unknown): void {\n  if (ownerReadFailureReported) return;\n  ownerReadFailureReported = true;\n  process.stderr.write(`rerail: failed: ${String(error)}\\n`);\n}\n"
+    },
+    {
+      "path": "src/daemon/history-sync.ts",
+      "content": "export function start(log: (line: string) => void) {\n  let failing = false;\n  return async () => {\n    try {\n      if (failing) log(\"works again\\n\");\n      failing = false;\n    } catch (error) {\n      if (!failing) log(`failed: ${String(error)}\\n`);\n      failing = true;\n    }\n  };\n}\n"
+    },
+    {
+      "path": "src/presentation/claude-status-files.ts",
+      "content": "class Status {\n  #reported = \"\";\n  #report(error: unknown): void {\n    const message = error instanceof Error ? error.message : String(error);\n    if (message === this.#reported) return;\n    this.#reported = message;\n    process.stderr.write(`rerail: ${message}\\n`);\n  }\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "src/engine/audit/audit-control.ts",
+      "content": "import { nameOnce } from \"../storage/stored-list.js\";\nexport function warn(file: string, place: string) {\n  nameOnce(process.stderr, { file, place }, \"rerail: damaged row\\n\");\n}\nexport function rareError(err: Error) {\n  process.stderr.write(`rerail: ${err.message}\\n`);\n}\n"
+    },
+    {
+      "path": "src/harness/native-session-client.ts",
+      "content": "class Client {\n  #outage: { open: boolean; failures: number } | undefined;\n  #closing = false;\n  #armProbe(_o: unknown) {}\n  #fail(error: unknown): void {\n    const previous = this.#outage;\n    if (previous?.open === true || this.#closing) return;\n    if (previous === undefined) {\n      process.stderr.write(`Rerail native runtime unavailable: ${String(error)}\\n`);\n    }\n    this.#armProbe({ failures: (previous?.failures ?? 0) + 1, open: true });\n  }\n}\n"
+    },
+    {
+      "path": "src/daemon/tray.ts",
+      "content": "export function makeEnd(log: (s: string) => void, timer: NodeJS.Timeout) {\n  let ended = false;\n  return (line: string | undefined) => {\n    if (ended) return;\n    ended = true;\n    clearInterval(timer);\n    if (line !== undefined) log(line);\n  };\n}\n"
+    },
+    {
+      "path": "src/runtime/digest.ts",
+      "content": "export async function takeDigest(items: string[], persist: () => Promise<void>) {\n  const seen = new Set<string>();\n  for (const item of items) {\n    if (seen.has(item)) continue;\n    seen.add(item);\n  }\n  try {\n    await persist();\n  } catch (error) {\n    process.stderr.write(`rerail: failed: ${String(error)}\\n`);\n  }\n}\n"
+    },
+    {
+      "path": "src/engine/storage/stored-list.ts",
+      "content": "const NAMED = new Set<string>();\nexport function nameOnce(log: { write(s: string): void }, key: string, line: string): void {\n  if (NAMED.has(key)) return;\n  NAMED.add(key);\n  log.write(line);\n}\n"
+    }
+  ]
+}

@@ -5,7 +5,7 @@ written down (REVIEW.md, CONTEXT.md, `src/README.md`, `docs/`) and has broken be
 repository with a `packs/*/pack.json`; it is a `repository` pack, added for the whole repository (see
 `docs/rule-packs.md`).
 
-The pack ships 34 rules: 14 in Steer mode, which steer the coding agent in the session, and 20 in Log mode, which only
+The pack ships 37 rules: 15 in Steer mode, which steer the coding agent in the session, and 22 in Log mode, which only
 record. A Steer rule matches nothing on `main` today. A rule is in Log when code the maintainers merged still breaks
 it, when the place the code should use does not exist yet, or when it should run a while before it steers. Each Log
 rule's Gaps say which, and what has to land before it can steer. Every rule is a code rule but
@@ -33,6 +33,7 @@ rules, whose files are under `.github/`, come from a copy of the tree. Live chec
 | Ownership | `rerail-home-file-names` | A hand-kept list of the Rerail home's file names | Log |
 | Ownership | `rerail-home-file-paths` | The home's `current`, `versions`, `update-state.json` or `bin` path joined by hand | Log |
 | Ownership | `rerail-no-code-execution` | Pack matches or repository config run as code; npm pack installs that run scripts | Log |
+| Ownership | `rerail-no-hand-rolled-log-dedup` | Hand-rolled boolean flags, Sets, Maps, or last-message variables guarding stderr or log writes instead of `nameOnce` or a plain log line | Log |
 | Ownership | `rerail-no-message-classification` | Failures told apart by message wording; steer text parsed back | Log |
 | Ownership | `rerail-pack-package-names` | The `@neralabs/rerail-pack-` prefix spelled out in code | Steer |
 | Ownership | `rerail-session-paths` | A session's storage root or model path resolved again outside `src/runtime/session-paths.ts` | Steer |
@@ -57,6 +58,8 @@ rules, whose files are under `.github/`, come from a copy of the tree. Live chec
 | Native engine | `rerail-origin-ranges` | Ranges mapped by `host_range`/`host_span` instead of `Origin` | Log |
 | Native engine | `rerail-store-reads-in-documents` | Content-store source or tape reads outside `workspace/documents.rs` | Log |
 | Native engine | `rerail-walk-limits-native` | A Rust repository walk's skipped folders or limits restated | Log |
+| Tests | `rerail-integration-daemon-case-cap` | More than five daemon-spawn cases in one `integration/daemon/` test file | Log |
+| Tests | `rerail-test-no-real-clock-tick-polling` | Unit tests polling multiple real timer ticks with `vi.waitFor` instead of fake timers | Steer |
 
 ## Rule details
 
@@ -638,3 +641,49 @@ Gaps: Log because the options do not reach the module graph walk yet, and thread
 matches today, `MAX_GRAPH_BYTES`, `MAX_GRAPH_ENTRIES` and `IGNORED_DIRECTORIES` in `module_graph.rs`. Misses
 dependency checks such as `part == "node_modules" || part.starts_with('.')`, classifier arms, inline test loaders
 written as `==` chains or bare `matches!`, and names in doc comments. The graph's 1 MiB per-file limit is not flagged.
+
+### `rerail-no-hand-rolled-log-dedup`
+
+Flags hand-rolled log-dedup guards around `process.stderr.write`, `log(...)`, `console.error`, or `console.warn` in
+`src/**/*.ts`: persistent `Set`/`Map` `.has()`/`.add()` checks, boolean once-flags (`if (flag) return; flag = true;`
+outside teardown guards, or `if (!flag) log(...); flag = true;`), and last-message string comparisons (`msg === prev` /
+`msg !== prev`). Reuse `nameOnce` (`src/engine/storage/stored-list.ts`) when repeated errors need once-per-process
+logging, or write one plain `stderr`/`daemon.log` line on rare error paths. Leaves `src/engine/storage/stored-list.ts`,
+callers of `nameOnce`, fresh function-local `new Set()` loop dedup, teardown guards, and genuine circuit/retry breakers
+such as `src/harness/native-session-client.ts`'s `#outage` alone.
+
+History: Built on the 15 hand-rolled dedup sites on `main` (including the three copy-pasted boolean flags of #813,
+#975, and #979) and the ~65-line per-cause/recovery layer in #1327; it caught every logging dedup site in that audit
+plus 4 additional hand-rolled sites on `main`, and both `#controlsUnread` and `#controlsNotApplied` in #1327, with 0
+false positives across `src/`.
+
+Gaps: Log because `main` has 18 existing hand-rolled dedup sites (including `#recordFailing` in
+`native-session-client.ts`), and `nameOnce` currently lives under `stored-list.ts` rather than a general log-once
+module. Misses dedup state split across separate helper functions or log sinks under another name.
+
+### `rerail-test-no-real-clock-tick-polling`
+
+Flags unit and component tests under `test/` that poll a mock or spy for multiple ticks inside `vi.waitFor(...)`
+(`toBeGreaterThanOrEqual(n >= 2)` / `toBeGreaterThan(n >= 1)` on `.mock.*`, or `toHaveBeenCalledTimes(n >= 3)`)
+without `vi.useFakeTimers` in the enclosing test case. Use fake timers (`vi.useFakeTimers` +
+`vi.advanceTimersByTimeAsync`) and a callback or spy, as `test/daemon/history-sync.test.ts` does. Legitimate
+single-event async waits (`toBe(true)`, `toHaveBeenCalledTimes(1)`, `toContain(...)`) pass.
+
+History: Built on #1327's `vi.waitFor` calls over 5 real 250 ms ticks in `native-session-server.test.ts` and
+`engine-service-runtimes.test.ts`; it caught both and matches 0 of the 384 `waitFor` calls in `test/` on `main`.
+
+Gaps: Ships in Steer (0 matches on `main`). Does not flag custom `until(...)` + `await delay(ms)` loops, where fixed
+delays are still used for real IPC/process timing in `test/`.
+
+### `rerail-integration-daemon-case-cap`
+
+Flags the 6th and later `it`/`test` cases (including `.each`, `.skipIf`, `.runIf`, `.only`, `.skip`, `.concurrent`) in
+a single `integration/daemon/*.test.ts` file. Cover branch permutations and error cases in fast unit tests under `test/`
+and keep `integration/daemon/` to 1–2 focused smoke cases (up to 5 before steering). Reporting on each excess case
+ensures live edit-time steering fires directly on the added test.
+
+History: Built on #1527's 10-case `integration/daemon/tls-pipes.test.ts` overlapping unit tests in `tls-startup.test.ts`;
+quiet on 8 of 9 `integration/daemon/` files on `main` (1–5 cases each).
+
+Gaps: Log because `integration/daemon/hook-write-lock.test.ts` on `main` has 8 cases (3 excess). Intentionally quiet
+on 1–2 case smoke files (whether a 2-case integration file duplicates unit tests is left to review).

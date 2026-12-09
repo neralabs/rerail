@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "integration/daemon/tls-pipes.test.ts",
+      "content": "describe(\"tls pipes\", () => {\n  it(\"case 1\", async () => {});\n  it(\"case 2\", async () => {});\n  it(\"case 3\", async () => {});\n  it(\"case 4\", async () => {});\n  it(\"case 5\", async () => {});\n  it(\"case 6\", async () => {});\n  test.skipIf(process.platform !== \"linux\")(\"case 7\", async () => {});\n});\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "integration/daemon/smoke.test.ts",
+      "content": "describe(\"daemon smoke\", () => {\n  it(\"starts and stops cleanly\", async () => {});\n  it(\"logs refusal on exit\", async () => {});\n});\n"
+    }
+  ]
+}
