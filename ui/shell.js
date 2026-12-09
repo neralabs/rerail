@@ -324,7 +324,11 @@ function applyRoute(route) {
 function onHashChange() {
   if (ownsUrl()) return;
   appliedUrl = new URL(location.href);
-  applyRoute(parseRoute(appliedUrl.hash));
+  const route = parseRoute(appliedUrl.hash);
+  // A new Sessions filter changes the fragment, not the session named in the query.
+  const session = pendingSession !== null && route.view === "sessions"
+    ? appliedUrl.searchParams.get("sessionId") : null;
+  applyRoute(session ? { ...route, session } : route);
 }
 
 const sameScope = scope => scope?.repository === ui.scope?.repository && scope?.checkout === ui.scope?.checkout;
