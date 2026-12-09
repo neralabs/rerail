@@ -18,6 +18,10 @@
 //      properties, an array's elements, a call's arguments), comments left out. Windows of 4 siblings are keyed as
 //      the line rule keys its lines, and consecutive duplicated windows merge into one run.
 // What crosses: a key (a number) and nothing else, as in the line rule; places are named as text.
+//
+// Limit: it passes RERAIL_STRICT_CROSSINGS and RERAIL_STRICT_NODES, but not RERAIL_STRICT_POSITIONS. Since the rebase
+// onto main, that check follows values made from line, col and ast_depth (`at`) into the cross part, where the
+// runs of windows (`run`, `copy`) are merged. Keeping them per file needs a staged relation, which 0.3.0 adds.
 
 // ---- per file ------------------------------------------------------------------------------------------------
 // sib(d, pv, i, v, h, a, b): child i of the node numbered pv is the node numbered v, with key h, from line a to line
