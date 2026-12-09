@@ -108,17 +108,19 @@ static START: extern "C" fn() = start;
 extern "C" fn start() {
     os_warning::warn();
     // `--list` and the like start no test; a watchdog then is harmless, but `Some(None)` turns it off.
-    if matches!(configured(), Some(None)) {
-        return;
-    }
-    let _ = std::thread::Builder::new().name("test watchdog".into()).spawn(watch);
+    // Read the timeout on the main thread before spawning so the watchdog thread never reads `std::env` concurrently
+    // with other startup initializers.
+    let env = match configured() {
+        Some(None) => return,
+        other => other.flatten(),
+    };
+    let _ = std::thread::Builder::new().name("test watchdog".into()).spawn(move || watch(env));
 }
 
-fn watch() {
-    let env = configured().flatten();
-    let mut seen: HashMap<(u64, String), Instant> = HashMap::new();
+fn watch(env: Option<Duration>) {
     // After `main` has started: Rust installs its own handlers there, which ours then hand on to.
     std::thread::sleep(Duration::from_millis(200));
+    let mut seen: HashMap<(u64, String), Instant> = HashMap::new();
     #[cfg(unix)]
     faults::install();
     let every = tick(env);

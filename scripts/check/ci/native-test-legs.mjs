@@ -212,7 +212,7 @@ function hostTriple() {
 
 function list(binary, args) {
   const run = spawnSync(binary.exe, [...args, "--list", "--format", "terse"], {
-    cwd: binary.cwd, env: { ...process.env, ...binary.env }, encoding: "utf8", maxBuffer: 1 << 28,
+    cwd: binary.cwd, env: { ...process.env, ...binary.env, RERAIL_TEST_TIMEOUT: "0" }, encoding: "utf8", maxBuffer: 1 << 28,
   });
   if (run.status !== 0) throw new Error(`${binary.exe} --list failed (${run.status ?? run.signal}):\n${run.stderr}`);
   return new Set(parseList(run.stdout));

@@ -8,7 +8,9 @@
 #[cfg(unix)]
 #[used]
 #[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
-#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+// Priority 200 runs before plain `.init_array` (such as `test_watchdog`), so `libc::setenv` runs while the process
+// is guaranteed single-threaded.
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array.00200"))]
 static START: extern "C" fn() = start;
 
 #[cfg(unix)]

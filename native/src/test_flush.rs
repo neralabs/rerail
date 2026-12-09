@@ -14,7 +14,9 @@
 
 #[used]
 #[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
-#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+// Priority 201 runs after `test_private_folders` (200) and before plain `.init_array` (`test_watchdog`), while the
+// process is single-threaded.
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array.00201"))]
 static START: extern "C" fn() = start;
 
 extern "C" fn start() {

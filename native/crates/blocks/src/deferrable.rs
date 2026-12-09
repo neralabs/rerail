@@ -227,6 +227,12 @@ impl Sealed {
             let f = crate::mapped::open_write(&path, false, false)?;
             if flush.waits() {
                 flush_pages(mapping.vm.base, length, Some(&f))?;
+            } else {
+                // On Windows, flush dirty mapped pages into the file cache before writing `FROZEN` via `WriteFile`
+                // and marking the file read-only so another process opening the segment never sees `FROZEN` ahead of
+                // unflushed sparse pages (FlushViewOfFile is async and does not wait for disk).
+                #[cfg(windows)]
+                crate::windows::flush_view(mapping.vm.base, length)?;
             }
             #[cfg(unix)]
             f.set_len(length as u64)?;

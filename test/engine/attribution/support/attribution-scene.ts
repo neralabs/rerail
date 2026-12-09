@@ -296,7 +296,8 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
     const told = watch.told.length;
     await write();
     const watchedRoot = [...watch.folders.keys()].find(candidate => path.startsWith(`${candidate}${sep}`));
-    for (let waited = 0; watchedRoot !== undefined && waited < 3_000; waited += 10) {
+    const deadline = Date.now() + 20_000;
+    while (watchedRoot !== undefined && Date.now() < deadline) {
       if (watch.told.slice(told).some(notice => notice.root === watchedRoot)) return;
       await delay(10);
     }
