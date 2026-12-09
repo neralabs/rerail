@@ -1,5 +1,5 @@
 import { existsSync, watch } from "node:fs";
-import { on, once } from "node:events";
+import { on } from "node:events";
 import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
 import { Server as NetServer, type Socket } from "node:net";
 import { chmod, lstat, mkdtemp, mkdir, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
@@ -174,8 +174,10 @@ describe("Rerail daemon", () => {
   afterEach(stopDaemons);
 
   /**
-   * `fetch` refuses a caller-supplied `Host`; only a raw request can imitate a rebinding page or a port mapping.
-   * Use a fresh connection so a request to a restarted daemon cannot reuse a socket from the previous one.
+   * `fetch` refuses a caller-supplied `Host`; only a raw request can imitate a rebinding page or a port mapping. `address`
+   * is the daemon's URL. Each request opens its own connection (`agent: false`): Node's shared pool can still hold a
+   * connection the daemon that accepted it has closed, and hand it to the next daemon on the same port, which never
+   * sees the request.
    */
   function rawRequest(
     address: string,
@@ -1988,9 +1990,12 @@ describe("Rerail daemon", () => {
     expect((await resume(remote, browserKey)).status).toBe(401);
   });
 
-  it("sends a raw request to the new daemon while the port's earlier connection is still open", async () => {
+  // The restart case above starts a daemon on the port of one it closed. On Windows 11 under load, Node's shared pool
+  // still held a connection the closed daemon had accepted, and the next request went out on it and was reset.
+  it("asks a daemon started on a closed server's port on a new connection, never on one that server kept open", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
-    // Keep the first connection open after releasing the port, and reset a request if it reuses that connection.
+    // The earlier server answers once and keeps the connection, then stops listening: a request that reaches it again
+    // is reset, as one on the closed daemon's kept connection was.
     const kept: Socket[] = [];
     const earlier = new NetServer((socket) => {
       kept.push(socket);
@@ -2000,15 +2005,12 @@ describe("Rerail daemon", () => {
       });
     });
     try {
-      const listening = once(earlier, "listening");
-      earlier.listen(0, "127.0.0.1");
-      await listening;
-      const address = earlier.address();
-      if (address === null || typeof address === "string") throw new Error("Expected a loopback TCP address");
-      expect((await rawRequest(`http://127.0.0.1:${address.port}/`, "/")).status).toBe(204);
+      await new Promise<void>((resolveListening) => earlier.listen(0, "127.0.0.1", () => resolveListening()));
+      const { port } = earlier.address() as { port: number };
+      expect((await rawRequest(`http://127.0.0.1:${port}/`, "/")).status).toBe(204);
       earlier.close();
 
-      const next = await start({ port: address.port });
+      const next = await start({ port });
       expect(await rawRequest(next.url, "/healthz", { headers: { host: new URL(next.url).host } })).toMatchObject({ status: 200 });
     } finally {
       if (earlier.listening) earlier.close();
