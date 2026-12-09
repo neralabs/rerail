@@ -22,7 +22,7 @@ body[data-page="sessions"] #content,body[data-page="sessions"] #content > div{fl
 .ltrow[hidden]{display:none}
 .ltoggle{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;color:var(--muted-foreground);font-size:12px;white-space:nowrap}
 .ltoggle:hover{background:var(--subtle);color:var(--foreground)}
-.sess{display:grid;grid-template-columns:300px minmax(0,1fr);gap:16px 32px;align-items:stretch;margin-top:8px;flex:1;min-height:0}
+.sess{display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px 32px;align-items:stretch;margin-top:8px;flex:1;min-height:0}
 .sess[hidden]{display:none}
 .sess.nolist{grid-template-columns:minmax(0,1fr)}
 .sess.nolist > aside{display:none}
@@ -33,9 +33,9 @@ body[data-page="sessions"] #content,body[data-page="sessions"] #content > div{fl
 .sess > section .shead{position:sticky;top:0;z-index:2;background:var(--card)}
 .sess > section .scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .spick{display:none}
-/* Under 1180px the sidebar and the 300px list leave the transcript too little room (at 901px a message got about 20px
+/* Under 1240px the sidebar and the 360px list leave the transcript too little room (at 901px a message got about 20px
  * and split every word), so the list folds into the Session picker, as it does beside an open sheet. */
-@media (max-width:1180px){
+@media (max-width:1240px){
   .sess{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
   .sess > aside,.sess > section{min-width:0}
   .sess > aside .ssearch,.sess > aside .chips,.sess > aside .slist,.sess > aside .empty{display:none}
@@ -51,9 +51,18 @@ body[data-panel="open"] .sess > aside{display:none}
 .slist .srow[aria-current="true"] + .srow{border-top-color:transparent}
 .slist .srow .l{display:flex;flex-direction:column;gap:2px;min-width:0}
 .slist .srow .t{font-weight:500;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/*
+ * "<start> · <end>" on one line, or the end alone on the next when both don't fit: each part's separator sits in the
+ * 16px before it, and the row clips the 16px left of its start, so a part that wraps to a new line shows none.
+ */
+.slist .srow .when{font-size:12px;color:var(--muted-foreground);overflow:hidden}
+.slist .srow .when .wi{display:flex;flex-wrap:wrap;align-items:center;row-gap:2px;margin-left:-16px}
+.slist .srow .when .wi > span{white-space:nowrap}
+.slist .srow .when .wi > span::before{content:"·";display:inline-block;width:16px;text-align:center;opacity:.6}
+.slist .srow .m[hidden]{display:none}
 .slist .srow .m{font-size:12px;color:var(--muted-foreground);display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px}
 .slist .srow .m > span{white-space:nowrap}
-/* "N steered · N declined" after the state, as one unit: a narrow list wraps it whole onto a line of its own. */
+/* "N steers · N declined · N shared", under the start and end, as one unit: a narrow list wraps it whole. */
 .slist .srow .m .dc:empty{display:none}
 .slist .srow .m .dc::before{content:"·";margin:0 6px;color:var(--muted-foreground);opacity:.6}
 .slist .srow .m .dc{color:var(--danger-foreground)}
