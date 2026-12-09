@@ -587,17 +587,18 @@ function historyPageKey(id, since, outcome, attribution) {
   return `/api/violations?since=${since}&ruleId=${encodeURIComponent(id)}${only}${selected}&limit=${FINDINGS_PAGE}${repositoryFilter()}`;
 }
 
-// Keep the last filtered first pages for one chosen rule, range and repository. A switch shows the last answer
-// for that outcome and then checks its ETag, as a poll checks the page already on screen. Never keep a loaded tail here.
+// Keep the filtered first pages for the rule on screen, including the top rule under All. A switch shows the last
+// answer for that outcome and checks its ETag. Pages added by Load more do not belong here.
 let warmedHistory = null;
 
 export function warmHistoryOutcomes() {
-  const id = ui.actRule, outcome = findingsOutcome();
-  if (id === null || outcome === null || repositoryFilter() === "") return;
+  if (ui.histAttribution !== null || repositoryFilter() === "") return;
+  const id = historyRuleId();
+  if (id === null) return;
   const since = sinceFor();
   const group = historyPageKey(id, since, null, null);
   if (warmedHistory?.group === group) return;
-  warmedHistory = { group, pages: warmOtherPages(id, since, outcome) };
+  warmedHistory = { group, pages: warmOtherPages(id, since, findingsOutcome()) };
 }
 
 function warmOtherPages(id, since, outcome) {

@@ -470,7 +470,14 @@ export const actions = {
   hmore: () => loadMore(loadMoreFindings, "violations"),
   hlisttoggle: () => { listHidden = !listHidden; invalidate(); },
   // A chip starts over at the top of its own list.
-  houtcome: outcome => { ui.histOutcome = outcome; ui.actRule = null; ui.histAttribution = null; invalidate(); readOutcome(); },
+  houtcome: outcome => {
+    ui.histOutcome = outcome;
+    ui.actRule = null;
+    ui.histAttribution = null;
+    invalidate();
+    readOutcome();
+    warmHistoryOutcomes();
+  },
   // The shown rule stays chosen while its list switches between every violation and the unattributed ones.
   hunattributed: () => {
     ui.actRule = historyRuleId();
