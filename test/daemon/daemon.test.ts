@@ -2011,8 +2011,9 @@ describe("Rerail daemon", () => {
       earlier.close();
 
       const next = await start({ port });
-      // A request sent on the kept connection is reset unanswered: the promise rejects in place of the daemon's answer.
-      await expect(rawRequest(next.url, "/healthz", { headers: { host: new URL(next.url).host } })).resolves.toMatchObject({ status: 200 });
+      // A request sent on the kept connection is reset unanswered: the reset stands where the daemon's answer would.
+      const answer = await rawRequest(next.url, "/healthz", { headers: { host: new URL(next.url).host } }).catch((error: unknown) => error);
+      expect(answer).toMatchObject({ status: 200 });
     } finally {
       if (earlier.listening) earlier.close();
       for (const socket of kept) socket.destroy();
