@@ -5,7 +5,7 @@
  * escaped, and images are inlined, so a page has no external asset. The platform switch is CSS alone, so a page read
  * from a downloaded artifact needs no script.
  */
-import { attentionLine, formatMs, judgeJourney, needsAttention, overage, type BudgetStatus, type StepVerdict } from "./compare.js";
+import { attentionLine, capToReference, formatMs, judgeJourney, needsAttention, overage, type BudgetStatus, type StepVerdict } from "./compare.js";
 import { REFERENCE_PLATFORM, REVIEW_PLATFORMS, type JourneySpec, type ReviewRecord, type Score, type Screenshot, type SteerArrival, type StepInput, type StepRecord, type StepSpec, type Where } from "./types.js";
 
 /** Where the pages came from, for each page's footer. */
@@ -35,13 +35,17 @@ interface PlatformView {
   verdicts?: StepVerdict[];
 }
 
-const FEELINGS: Record<Score, { emoji: string; word: string }> = {
-  2: { emoji: "😄", word: "delighted" },
-  1: { emoji: "🙂", word: "on track" },
-  0: { emoji: "😐", word: "neutral" },
-  [-1]: { emoji: "😕", word: "frustrated" },
-  [-2]: { emoji: "😣", word: "stuck" },
+/** How a score reads, and its icon: the state carries a shape as well as a colour. */
+const FEELINGS: Record<Score, { icon: keyof typeof ICONS; word: string }> = {
+  2: { icon: "star", word: "delighted" },
+  1: { icon: "check", word: "on track" },
+  0: { icon: "dash", word: "neutral" },
+  [-1]: { icon: "alert", word: "frustrated" },
+  [-2]: { icon: "cross", word: "stuck" },
 };
+
+/** A budget status's icon in the measures table. */
+const STATUS_ICONS: Partial<Record<BudgetStatus, keyof typeof ICONS>> = { optimal: "check", acceptable: "dash", over: "alert" };
 
 const STATUS_WORDS: Record<BudgetStatus, string> = {
   optimal: "within optimal",
@@ -108,12 +112,18 @@ function platformsOf(records: readonly ReviewRecord[]): string[] {
   return [...REVIEW_PLATFORMS, ...extra];
 }
 
-/** Each platform's column of `review`: the primary's verdicts as judged, the others' judged on interactions and steers. */
+/**
+ * Each platform's column of `review`: the primary's verdicts as judged; the others' judged on checks, interactions and
+ * steers, each score capped at the reference platform's (`capToReference`), since their response times are not judged.
+ */
 function platformViews(review: JourneyReview, platforms: readonly string[]): PlatformView[] {
+  const reference = review.primary.platform === REFERENCE_PLATFORM ? review.verdicts : undefined;
   return platforms.map((platform) => {
     if (platform === review.primary.platform) return { platform, record: review.primary, verdicts: review.verdicts };
     const record = review.others.find((each) => each.platform === platform);
-    return record === undefined ? { platform } : { platform, record, verdicts: judgeJourney(review.spec, record.steps, { reference: platform === REFERENCE_PLATFORM }) };
+    if (record === undefined) return { platform };
+    const own = judgeJourney(review.spec, record.steps, { reference: false });
+    return { platform, record, verdicts: reference === undefined ? own : capToReference(own, reference) };
   });
 }
 
@@ -266,7 +276,7 @@ function styled(state: SgrState, html: string): string {
 
 // ---- icons: drawn here, so a page has no asset ------------------------------------------------------------------
 
-const ICONS: Record<Where | "rerail" | "back" | "check" | "cross" | "dash" | "alert" | "fix", string> = {
+const ICONS: Record<Where | "rerail" | "back" | "check" | "cross" | "dash" | "alert" | "star" | "fix", string> = {
   Terminal: `<path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/><path d="m7 10 3 2-3 2M12 15h5"/>`,
   "Coding agent": `<path d="M12 3v3M8 21h8M6 7h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="9.5" cy="12.5" r="1"/><circle cx="14.5" cy="12.5" r="1"/>`,
   Dashboard: `<path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1ZM9 5v14"/>`,
@@ -276,6 +286,7 @@ const ICONS: Record<Where | "rerail" | "back" | "check" | "cross" | "dash" | "al
   cross: `<path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/>`,
   dash: `<path d="M7 12h10"/>`,
   alert: `<path d="M12 4 2.5 20h19Z"/><path d="M12 10v4.5M12 17.2v.1"/>`,
+  star: `<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9Z"/>`,
   fix: `<path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L4 17v3h3l5.2-5.2a4 4 0 0 0 5.3-5.3l-2.4 2.4-2.6-.6-.6-2.6Z"/>`,
 };
 
@@ -301,13 +312,13 @@ function curve(verdicts: readonly StepVerdict[], x: (index: number) => number, y
 
 /** The page's emotion arc: a green band above zero, a red band below, a numbered dot per step linking to its card. */
 function arcSvg(verdicts: readonly StepVerdict[]): string {
-  const [width, height] = [900, 220];
-  const { x, y, left, right, bands } = arcGeometry(verdicts.length, width, height, [44, 24, 20, 36]);
+  const [width, height] = [900, 200];
+  const { x, y, left, right, bands } = arcGeometry(verdicts.length, width, height, [44, 24, 20, 20]);
   const grid = [2, 1, 0, -1, -2].map((score) => `<line class="grid${score === 0 ? " zero" : ""}" x1="${left}" x2="${width - right}" y1="${y(score)}" y2="${y(score)}"/><text class="axis" x="${left - 12}" y="${y(score) + 4}" text-anchor="end">${sign(score)}</text>`).join("");
   const dots = verdicts
     .map((verdict, index) => {
       const hollow = verdict.record?.responseMs === undefined ? " hollow" : "";
-      return `<a href="#step-${index + 1}" aria-label="Step ${index + 1}: ${escapeHtml(verdict.spec.title)}, ${FEELINGS[verdict.score].word}"><circle class="dot s${verdict.score}${hollow}" cx="${x(index)}" cy="${y(verdict.score)}" r="13"/><text class="dotnum" x="${x(index)}" y="${y(verdict.score) + 4.5}" text-anchor="middle">${index + 1}</text></a><text class="axis" x="${x(index)}" y="${height - 10}" text-anchor="middle">${FEELINGS[verdict.score].emoji}</text>`;
+      return `<a href="#step-${index + 1}" aria-label="Step ${index + 1}: ${escapeHtml(verdict.spec.title)}, ${FEELINGS[verdict.score].word}"><circle class="dot s${verdict.score}${hollow}" cx="${x(index)}" cy="${y(verdict.score)}" r="13"/><text class="dotnum" x="${x(index)}" y="${y(verdict.score) + 4.5}" text-anchor="middle">${index + 1}</text></a>`;
     })
     .join("");
   return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="How each step felt, from −2 to +2">${bands}${grid}${curve(verdicts, x, y)}${dots}</svg>`;
@@ -424,8 +435,9 @@ function outcomeState(verdict: StepVerdict): "held" | "strained" | "broke" | "un
 }
 
 /** A table cell of one measure on one platform, coloured by its budget status. */
-function cell(platform: string, value: string, status: BudgetStatus | "neutral", title = ""): string {
-  return `<td data-os="${platformKey(platform)}" class="m-${status}"${title === "" ? "" : ` title="${escapeHtml(title)}"`}>${escapeHtml(value)}</td>`;
+function cell(platform: string, value: string, status: BudgetStatus | "neutral", title = "", glyph?: keyof typeof ICONS): string {
+  const mark = glyph ?? (status === "neutral" ? undefined : STATUS_ICONS[status]);
+  return `<td data-os="${platformKey(platform)}" class="m-${status}"${title === "" ? "" : ` title="${escapeHtml(title)}"`}>${mark === undefined ? "" : icon(mark)}${escapeHtml(value)}</td>`;
 }
 
 /** The step's measures on every platform, each against its budget. */
@@ -441,7 +453,7 @@ function measures(views: readonly PlatformView[], index: number): string {
     row("Result", "passes", (view, verdict) => {
       const record = verdict?.record;
       if (record === undefined) return none(view);
-      return record.passed ? cell(view.platform, record.knownBug === undefined ? "Passed" : `Passed, bug ${record.knownBug}`, record.knownBug === undefined ? "optimal" : "over") : cell(view.platform, "Failed", "over", record.failure ?? "");
+      return record.passed ? cell(view.platform, record.knownBug === undefined ? "Passed" : `Passed, bug ${record.knownBug}`, record.knownBug === undefined ? "optimal" : "over") : cell(view.platform, "Failed", "over", record.failure ?? "", "cross");
     }),
   ];
   if (responseMs !== undefined)
@@ -485,12 +497,19 @@ function fixOnPlatforms(views: readonly PlatformView[], index: number): string {
   return views.map((view) => (view.verdicts?.[index] === undefined ? "" : `<div class="os-view" data-os="${platformKey(view.platform)}">${fixBlock(view.verdicts[index]!)}</div>`)).join("");
 }
 
+/** Where a step's score comes from, for its tooltip: a person, the platform's own measures, or the reference's cap. */
+function scoreSource(verdict: StepVerdict): string {
+  if (verdict.scoredBy === "person") return "Scored by a person";
+  if (verdict.cappedFrom !== undefined) return `Capped at ${platformName(REFERENCE_PLATFORM)}'s score, as response times are judged there only; on its own this platform scores ${sign(verdict.cappedFrom)}`;
+  return "Derived from the budgets and the step's checks on this platform";
+}
+
 function stepCard(views: readonly PlatformView[], verdict: StepVerdict, index: number): string {
   const { spec } = verdict;
   // The badge and the score follow the picked platform; a platform the journey did not run on keeps the primary's.
   const onEach = (render: (each: StepVerdict) => string): string => views.map((view) => `<span class="os-inline" data-os="${platformKey(view.platform)}">${render(view.verdicts?.[index] ?? verdict)}</span>`).join("");
   const badge = onEach((each) => `<span class="num s${each.score}">${index + 1}</span>`);
-  const chip = onEach((each) => `<span class="chip feel s${each.score}" title="${each.scoredBy === "person" ? "Scored by a person" : "Derived from the budgets and the step's checks on this platform"}"><span aria-hidden="true">${FEELINGS[each.score].emoji}</span>${FEELINGS[each.score].word}, ${sign(each.score)}${each.scoredBy === "person" ? ", scored by a person" : ""}</span>`);
+  const chip = onEach((each) => `<span class="chip feel s${each.score}" title="${escapeHtml(scoreSource(each))}">${icon(FEELINGS[each.score].icon)}${FEELINGS[each.score].word}, ${sign(each.score)}${each.scoredBy === "person" ? ", scored by a person" : ""}</span>`);
   return `<article class="step" id="step-${index + 1}">
 <header>${badge}<div><h3>${escapeHtml(spec.title)}</h3><p class="chips"><span class="chip where">${icon(spec.where)}${escapeHtml(spec.where)}</span>${chip}</p></div></header>
 <div class="exchange">${inputPanel(spec)}<span class="arrow" aria-hidden="true"></span><div class="per-os">${views.map((view) => stepOnPlatform(view, index)).join("")}</div></div>
@@ -521,7 +540,7 @@ function platformSwitch(views: readonly PlatformView[], selected: string, label:
       const ran = view.verdicts.filter((verdict) => verdict.record !== undefined);
       const passed = ran.filter((verdict) => verdict.record!.passed).length;
       const attention = view.verdicts.filter(needsAttention).length;
-      return `<label for="os-${key}" class="seg"><b>${escapeHtml(platformName(view.platform))}</b><small><span class="pip ${attention === 0 ? "ok" : "bad"}"></span>${passed} of ${view.verdicts.length} passed${attention === 0 ? "" : `, ${attention} need${attention === 1 ? "s" : ""} attention`}</small></label>`;
+      return `<label for="os-${key}" class="seg"><b>${escapeHtml(platformName(view.platform))}</b><small>${attention === 0 ? icon("check", "pip ok") : icon("alert", "pip bad")}${passed} of ${view.verdicts.length} passed${attention === 0 ? "" : `, ${attention} need${attention === 1 ? "s" : ""} attention`}</small></label>`;
     })
     .join("");
   return `${inputs}<div class="switch" role="group" aria-label="${escapeHtml(label)}">${segments}</div>`;
@@ -531,7 +550,7 @@ function platformSwitch(views: readonly PlatformView[], selected: string, label:
 
 const STYLE = `:root{--background:#F8F9FF;--foreground:#2E2D34;--card:#FDFCFD;--muted:#E8E8ED;--muted-foreground:#646076;--subtle-foreground:#8e8c99;--border:#E6E7EF;--border-strong:#00000021;--subtle:#0000000a;
 --brand:#4D5FDA;--brand-foreground:#4957c7;--brand-subtle:#4d5fda12;--brand-tint:#4d5fda1f;--navy:#232B5F;
---success:#30a46c;--success-foreground:#218358;--success-subtle:#00a43319;--warning:#ffc53d;--warning-foreground:#ab6400;--warning-subtle:#ffde003d;--danger:#E71818;--danger-foreground:#ce2c31;--danger-subtle:#e7181814;--neutral:#8e8c99;
+--good:#4D5FDA;--good-foreground:#4957c7;--good-subtle:#4d5fda14;--friction:#B5739B;--friction-foreground:#8F4F76;--friction-subtle:#ECDAE48C;--stuck:#7E2A5C;--stuck-foreground:#7E2A5C;--stuck-subtle:#7e2a5c14;--neutral:#8e8c99;
 --term-bg:#1C2148;--term-fg:#E4E6F7;--term-dim:#9097C4;
 --radius:6px;--radius-xl:10px;--card-shadow:0 1px 4px #e6e7ef99;--lift:0 1px 2px #2e2d3414,0 2px 8px -2px #4d5fda26;
 --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen,Ubuntu,Cantarell,"Helvetica Neue",sans-serif;--font-mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
@@ -540,7 +559,7 @@ const STYLE = `:root{--background:#F8F9FF;--foreground:#2E2D34;--card:#FDFCFD;--
 body{margin:0;min-height:100vh;background:var(--canvas) fixed;color:var(--foreground);font:14.5px/1.55 var(--font-sans);-webkit-font-smoothing:antialiased}
 a{color:var(--brand-foreground);text-decoration-thickness:1px;text-underline-offset:3px}
 a:focus-visible,label:focus-within,summary:focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-radius:var(--radius)}
-.ico{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px}
+.ico{display:inline-block;width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px}
 .brandmark{fill:var(--brand);stroke:none}
 .topbar{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--background) 82%,transparent);-webkit-backdrop-filter:blur(14px) saturate(1.5);backdrop-filter:blur(14px) saturate(1.5);border-bottom:1px solid var(--border)}
 .topbar .in{max-width:1120px;margin:0 auto;padding:12px 28px;display:flex;align-items:center;gap:10px 18px;flex-wrap:wrap}
@@ -563,22 +582,22 @@ h2{font-size:17px;letter-spacing:-.01em;margin:0 0 10px}h3{margin:0;font-size:17
 .seg{display:grid;gap:1px;padding:8px 16px;border-radius:9px;cursor:pointer;color:var(--muted-foreground);min-width:170px;transition:background .12s,box-shadow .12s}
 .seg:hover{color:var(--foreground)}.seg b{font-weight:600;font-size:14px}.seg small{font-size:12px;display:inline-flex;align-items:center;gap:6px}
 .seg.off{cursor:default;opacity:.55}
-.pip{width:7px;height:7px;border-radius:50%;display:inline-block}.pip.ok{background:var(--success)}.pip.bad{background:var(--danger)}
+.seg .pip{width:13px;height:13px;stroke-width:2.2}.pip.ok{color:var(--good-foreground)}.pip.bad{color:var(--stuck-foreground)}
 .panel,.step,.tops section,.matrix{background:var(--card);border:1px solid var(--border);border-radius:var(--radius-xl);box-shadow:var(--card-shadow)}
 .panel{padding:18px 18px 8px;margin-bottom:28px}svg{display:block}.panel svg,.os-view>svg{width:100%;height:auto}
-.band-good{fill:var(--success-subtle)}.band-bad{fill:var(--danger-subtle)}.grid{stroke:var(--border);stroke-width:1}.grid.zero{stroke:var(--neutral);stroke-dasharray:4 4}
+.band-good{fill:var(--good-subtle)}.band-bad{fill:var(--stuck-subtle)}.grid{stroke:var(--border);stroke-width:1}.grid.zero{stroke:var(--neutral);stroke-dasharray:4 4}
 .axis{font-size:12px;fill:var(--muted-foreground)}.curve{fill:none;stroke:var(--navy);stroke-width:2.5;stroke-linejoin:round;opacity:.85}
-.dot{stroke:var(--card);stroke-width:2.5}.dot.s1,.dot.s2{fill:var(--success)}.dot.s0{fill:var(--neutral)}.dot.s-1{fill:var(--warning)}.dot.s-2{fill:var(--danger)}
-.dot.hollow{fill:var(--card);stroke:var(--neutral);stroke-dasharray:3 2}.dot.hollow+.dotnum{fill:var(--muted-foreground)}.dotnum{font-size:12px;font-weight:700;fill:#fff;pointer-events:none}.dot.s-1+.dotnum{fill:#4f3422}
+.dot{stroke:var(--card);stroke-width:2.5}.dot.s1,.dot.s2{fill:var(--good)}.dot.s0{fill:var(--neutral)}.dot.s-1{fill:var(--friction)}.dot.s-2{fill:var(--stuck)}
+.dot.hollow{fill:var(--card);stroke:var(--neutral);stroke-dasharray:3 2}.dot.hollow+.dotnum{fill:var(--muted-foreground)}.dotnum{font-size:12px;font-weight:700;fill:#fff;pointer-events:none}
 .legend{display:flex;gap:6px 18px;font-size:12px;color:var(--muted-foreground);padding:8px 4px 6px;flex-wrap:wrap}
 .os-view,.os-inline{display:none}
 .step{padding:20px 22px;margin-bottom:18px;scroll-margin-top:136px}
 .step>header{display:grid;grid-template-columns:auto 1fr;gap:14px;align-items:center;margin-bottom:16px}
 .num{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:50%;color:#fff;font-weight:700;font-variant-numeric:tabular-nums}
-.num.s1,.num.s2{background:var(--success)}.num.s0{background:var(--neutral)}.num.s-1{background:var(--warning);color:#4f3422}.num.s-2{background:var(--danger)}
+.num.s1,.num.s2{background:var(--good)}.num.s0{background:var(--neutral)}.num.s-1{background:var(--friction)}.num.s-2{background:var(--stuck)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:5px 0 0}
 .chip{display:inline-flex;align-items:center;gap:5px;padding:1px 9px;border-radius:999px;font-size:12px;background:var(--subtle);color:var(--muted-foreground)}
-.chip .ico{width:13px;height:13px;vertical-align:0}.chip.feel.s1,.chip.feel.s2{background:var(--success-subtle);color:var(--success-foreground)}.chip.feel.s-1{background:var(--warning-subtle);color:var(--warning-foreground)}.chip.feel.s-2{background:var(--danger-subtle);color:var(--danger-foreground)}
+.chip .ico{width:13px;height:13px;vertical-align:0}.chip.feel.s1,.chip.feel.s2{background:var(--good-subtle);color:var(--good-foreground)}.chip.feel.s-1{background:var(--friction-subtle);color:var(--friction-foreground)}.chip.feel.s-2{background:var(--stuck-subtle);color:var(--stuck-foreground)}
 .exchange{display:grid;grid-template-columns:minmax(0,5fr) 22px minmax(0,8fr);align-items:start}
 .arrow{align-self:stretch;position:relative}.arrow::before{content:"";position:absolute;top:34px;left:3px;right:3px;height:2px;background:var(--brand);opacity:.35}.arrow::after{content:"";position:absolute;top:30px;right:1px;border:5px solid transparent;border-left-color:color-mix(in srgb,var(--brand) 45%,var(--card))}
 .io{border-radius:8px;padding:12px 14px}.io h4{margin:0 0 8px;font-size:12.5px;font-weight:600;color:var(--muted-foreground);display:flex;align-items:center;gap:6px}
@@ -595,26 +614,26 @@ h2{font-size:17px;letter-spacing:-.01em;margin:0 0 10px}h3{margin:0;font-size:17
 .told{margin:0;padding:9px 12px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius);font:12.5px/1.55 var(--font-mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
 .hook-silent{display:flex;align-items:center;gap:8px;margin:8px 0 0;font-size:12.5px;color:var(--muted-foreground)}
 .hook-silent code{font:11.5px var(--font-mono);padding:1px 6px;border-radius:4px;background:var(--subtle)}
-.quiet{display:flex;gap:8px;align-items:flex-start;margin:0 0 4px;font-weight:550;color:var(--success-foreground)}.quiet.missed{color:var(--danger-foreground)}.quiet .ico{margin-top:3px}
+.quiet{display:flex;gap:8px;align-items:flex-start;margin:0 0 4px;font-weight:550;color:var(--good-foreground)}.quiet.missed{color:var(--stuck-foreground)}.quiet .ico{margin-top:3px}
 .empty{display:flex;gap:8px;align-items:flex-start;margin:0;color:var(--muted-foreground);font-size:13.5px}.empty .ico{margin-top:3px}
 .not-run{padding:12px 14px;border:1px dashed var(--border-strong);border-radius:8px}
 .outcome{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0 0}.outcome div{padding:0 2px}.outcome dt{font-size:12px;font-weight:600;color:var(--muted-foreground)}.outcome dd{margin:2px 0 0;font-size:13.5px}
-.outcome .held dd,.outcome .strained dd,.outcome .broke dd,.outcome .unrun dd{display:flex;gap:6px;align-items:flex-start}.outcome .strained .ico{color:var(--warning-foreground)}.outcome dd .ico{margin-top:3px}
-.outcome .held .ico{color:var(--success-foreground)}.outcome .broke dd{color:var(--danger-foreground)}.outcome .unrun dd{color:var(--muted-foreground)}
+.outcome .held dd,.outcome .strained dd,.outcome .broke dd,.outcome .unrun dd{display:flex;gap:6px;align-items:flex-start}.outcome .strained .ico{color:var(--friction-foreground)}.outcome dd .ico{margin-top:3px}
+.outcome .held .ico{color:var(--good-foreground)}.outcome .broke dd{color:var(--stuck-foreground)}.outcome .unrun dd{color:var(--muted-foreground)}
 .note{display:block;font-size:12px;color:var(--muted-foreground);margin-top:3px}
 .measures{margin-top:16px;overflow-x:auto}
 .measures table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
 .measures th,.measures td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
 .measures thead th{font-size:12px;font-weight:600;color:var(--muted-foreground);vertical-align:bottom}.measures th small{display:block;font-weight:400;color:var(--subtle-foreground)}
 .measures tbody th{font-weight:500;color:var(--muted-foreground)}.measures tbody tr:last-child>*{border-bottom:0}.budget{color:var(--muted-foreground)}
-.m-optimal{color:var(--success-foreground);font-weight:600}.m-acceptable{color:var(--warning-foreground);font-weight:600}.m-over{color:var(--danger-foreground);font-weight:600}.m-not-measured,.m-neutral{color:var(--muted-foreground)}
-.m-optimal::before,.m-acceptable::before,.m-over::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;vertical-align:1px;background:currentColor}
+.m-optimal{color:var(--good-foreground);font-weight:600}.m-acceptable{color:var(--friction-foreground);font-weight:600}.m-over{color:var(--stuck-foreground);font-weight:600}.m-not-measured,.m-neutral{color:var(--muted-foreground)}
+.measures td .ico{width:14px;height:14px;margin-right:6px;stroke-width:2.2;vertical-align:-2px}
 figure{margin:14px 0 0}figcaption{font-size:12px;font-weight:600;color:var(--muted-foreground);margin-bottom:6px}
 .frame{position:relative;border:1px solid var(--border);border-radius:8px;overflow:hidden}.frame img{display:block;width:100%;height:auto}
 .pin{position:absolute;transform:translate(-50%,-50%);width:26px;height:26px;border-radius:50%;background:var(--brand);color:#fff;font-weight:700;font-size:13px;display:grid;place-items:center;box-shadow:0 0 0 3px #fff,0 2px 8px rgba(35,43,95,.35)}
 .pins{margin:8px 0 0;padding-left:22px;font-size:13.5px}
 .fix{display:flex;gap:10px;margin-top:16px;border-radius:8px;padding:10px 14px;background:var(--brand-subtle);border:1px solid var(--brand-tint)}.fix>.ico{color:var(--brand);margin-top:2px}
-.fix.none{display:block;background:var(--success-subtle);border-color:transparent}.fix.unrun{display:block;background:var(--subtle);border-color:transparent}
+.fix.none{display:block;background:var(--good-subtle);border-color:transparent}.fix.unrun{display:block;background:var(--subtle);border-color:transparent}
 .tops{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:30px 0}.tops section{padding:18px 22px}
 .tops ol{margin:0;padding-left:20px}.tops li{margin:6px 0}
 .unknown{font-size:13px;color:var(--muted-foreground)}
@@ -626,13 +645,13 @@ figure{margin:14px 0 0}figcaption{font-size:12px;font-weight:600;color:var(--mut
 .matrix thead th b{display:block;font-size:14px;color:var(--foreground)}.matrix thead th small{font-weight:400}
 .matrix tbody th{font-weight:400;min-width:260px;max-width:380px}.matrix tbody th a{font-weight:600;font-size:14.5px;text-decoration:none;color:var(--foreground)}.matrix tbody th a:hover{color:var(--brand-foreground);text-decoration:underline}
 .matrix .sub{display:block;font-size:12.5px;color:var(--muted-foreground);margin-top:2px}
-.matrix details{margin-top:6px;font-size:12.5px;color:var(--muted-foreground)}.matrix summary{cursor:pointer;color:var(--danger-foreground)}.matrix details ul{margin:6px 0 0;padding-left:18px}.matrix details li{margin:3px 0}
+.matrix details{margin-top:6px;font-size:12.5px;color:var(--muted-foreground)}.matrix summary{cursor:pointer;color:var(--stuck-foreground)}.matrix details ul{margin:6px 0 0;padding-left:18px}.matrix details li{margin:3px 0}
 .steps{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 6px}
-.sq{display:block;width:16px;height:16px;border-radius:4px;background:var(--neutral)}.sq:hover{transform:scale(1.25);box-shadow:var(--lift)}
-.sq.s1,.sq.s2{background:var(--success)}.sq.s-1{background:var(--warning)}.sq.s-2{background:var(--danger)}.sq.unrun{background:transparent;box-shadow:inset 0 0 0 1.5px var(--neutral)}
-.cellnote{font-size:12px;color:var(--muted-foreground)}.cellnote.bad{color:var(--danger-foreground)}
+.sq{display:grid;place-items:center;width:16px;height:16px;border-radius:4px;background:var(--neutral);color:#fff}.sq .ico{width:11px;height:11px;stroke-width:2.6}.sq:hover{transform:scale(1.25);box-shadow:var(--lift)}
+.sq.s1,.sq.s2{background:var(--good)}.sq.s-1{background:var(--friction)}.sq.s-2{background:var(--stuck)}.sq.unrun{background:transparent;box-shadow:inset 0 0 0 1.5px var(--neutral)}
+.cellnote{font-size:12px;color:var(--muted-foreground)}.cellnote.bad{color:var(--stuck-foreground)}
 .na{color:var(--subtle-foreground);font-size:12.5px}
-.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;color:var(--muted-foreground);margin:0 0 6px}.keynote{font-size:12px;color:var(--muted-foreground);margin:0 0 14px;max-width:90ch}.key span{display:inline-flex;align-items:center;gap:6px}.key .sq{width:12px;height:12px;border-radius:3px}.key .sq:hover{transform:none;box-shadow:none}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;color:var(--muted-foreground);margin:0 0 6px}.keynote{font-size:12px;color:var(--muted-foreground);margin:0 0 14px;max-width:90ch}.key span{display:inline-flex;align-items:center;gap:6px}.key .sq{width:14px;height:14px;border-radius:3px}.key .sq .ico{width:10px;height:10px}.key .sq:hover{transform:none;box-shadow:none}
 footer{font-size:12.5px;color:var(--muted-foreground);border-top:1px solid var(--border);padding-top:16px;margin-top:36px;max-width:90ch}
 @media (max-width:820px){main,.topbar .in{padding-left:16px;padding-right:16px}.by,.cand code,.product{display:none}.switch{position:static;width:100%}.seg{padding:6px 10px}.matrix tbody th{min-width:150px}h1{font-size:25px}.tops,.outcome{grid-template-columns:1fr}.exchange{grid-template-columns:1fr}.arrow{height:14px}.arrow::before,.arrow::after{display:none}.seg{min-width:0;flex:1}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}`;
@@ -715,8 +734,10 @@ function gridCell(review: JourneyReview, view: PlatformView): string {
 function stepSquare(review: JourneyReview, verdict: StepVerdict, index: number): string {
   const ran = verdict.record !== undefined;
   const what = !ran ? "not run" : needsAttention(verdict) ? attentionLine(verdict) : FEELINGS[verdict.score].word;
-  const name = `${escapeHtml(verdict.spec.title)}: ${escapeHtml(what)}`;
-  return `<a class="sq ${ran ? `s${verdict.score}` : "unrun"}" href="${pageFile(review.spec.id)}#step-${index + 1}" title="${index + 1}. ${name}" aria-label="Step ${index + 1}, ${name}"></a>`;
+  const capped = verdict.cappedFrom === undefined ? "" : `, as on ${platformName(REFERENCE_PLATFORM)}`;
+  const name = `${escapeHtml(verdict.spec.title)}: ${escapeHtml(what + capped)}`;
+  const glyph = ran && verdict.score !== 0 ? icon(FEELINGS[verdict.score].icon) : "";
+  return `<a class="sq ${ran ? `s${verdict.score}` : "unrun"}" href="${pageFile(review.spec.id)}#step-${index + 1}" title="${index + 1}. ${name}" aria-label="Step ${index + 1}, ${name}">${glyph}</a>`;
 }
 
 /**
@@ -762,7 +783,8 @@ export function renderIndex(reviews: readonly JourneyReview[], missing: readonly
       ? `<h1>The overall flow, journey by journey</h1>`
       : `<h1>Release candidate ${tags.map(escapeHtml).join(", ")}</h1>
 <p class="lede">${cores.map((core) => escapeHtml(candidateLine(core))).join("<br>")} The journeys in the order a person meets them, with a square per step on each platform.</p>`;
-  const key = `<div class="key"><span><i class="sq s1"></i>Within budget</span><span><i class="sq s0"></i>Within acceptable, or not measured</span><span><i class="sq s-1"></i>Over budget</span><span><i class="sq s-2"></i>Failed or a known bug</span><span><i class="sq unrun"></i>Not reached</span></div><p class="keynote">Response times are judged against the budgets on ${escapeHtml(platformName(REFERENCE_PLATFORM))} only, as they move with the runner's load. On the other platforms a square goes by the step's checks, interactions and steer.</p>`;
+  const keySquare = (score: Score): string => `<i class="sq s${score}">${score === 0 ? "" : icon(FEELINGS[score].icon)}</i>`;
+  const key = `<div class="key"><span>${keySquare(1)}Within budget</span><span>${keySquare(0)}Within acceptable, or not measured</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed or a known bug</span><span><i class="sq unrun"></i>Not reached</span></div><p class="keynote">Response times are judged against the budgets on ${escapeHtml(platformName(REFERENCE_PLATFORM))} only, as they move with the runner's load. On the other platforms a square goes by the step's checks, interactions and steer, and is never above ${escapeHtml(platformName(REFERENCE_PLATFORM))}'s for the same step.</p>`;
   const body = `${candidate}
 ${key}
 <div class="matrix"><table><thead><tr><th scope="col">Journey</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JOURNEYS } from "./manifest.js";
 import { buildReview, readRecords, reviewHeadline, runInfo, summaryLines } from "./review/build.js";
-import { attentionLine, budgetStatus, formatMs, judgeStep, overage } from "./review/compare.js";
+import { attentionLine, budgetStatus, capToReference, formatMs, judgeStep, overage } from "./review/compare.js";
 import { journeyReview } from "./review/recorder.js";
 import { redactText } from "./review/redact.js";
 import { sandboxRedaction } from "./review/sandbox-review.js";
@@ -136,6 +136,20 @@ describe("the budget check", () => {
     expect(judgeStep(scored, ran({ responseMs: 17_000 }), { reference: true })).toMatchObject({ score: 2, scoredBy: "person", response: "over" });
   });
 
+  it("caps another platform's score at the reference's, as its response time is not judged, and never raises it", () => {
+    const judged = (record: StepRecord | undefined, reference: boolean) => judgeStep(spec(), record, { reference });
+    const reference = [judged(ran({ responseMs: 17_000 }), true), judged(ran(), true), judged(undefined, true)];
+    const other = [judged(ran({ responseMs: 25_000 }), false), judged(ran({ passed: false }), false), judged(ran(), false)];
+    expect(other.map((verdict) => verdict.score)).toEqual([1, -2, 1]);
+    const capped = capToReference(other, reference);
+    expect(capped[0]).toMatchObject({ score: -1, cappedFrom: 1 });
+    expect(capped[1], "a failure there still lowers it").toMatchObject({ score: -2 });
+    expect(capped[1]!.cappedFrom).toBeUndefined();
+    expect(capped[2], "a step the reference never reached is not capped").toMatchObject({ score: 1 });
+    const person = judgeStep(spec({ score: { value: 2, reason: "reads well" } }), ran(), { reference: false });
+    expect(capToReference([person], [reference[0]!])[0]).toMatchObject({ score: 2, scoredBy: "person" });
+  });
+
   it("says what is over budget in one line, and how far", () => {
     const verdict = judgeStep(spec(), ran({ responseMs: 17_000 }), { reference: true });
     expect(attentionLine(verdict)).toBe("17 s (acceptable 10 s)");
@@ -195,9 +209,10 @@ describe("the review page", () => {
     const review = reviewJourney(JOURNEY, [record(steps, "darwin-arm64"), record(steps.map((step) => (step.id === "b" ? { ...step, responseMs: 2_000 } : step)))]);
     expect(review.primary.platform).toBe("linux-x64");
     const html = renderJourney(review, RUN);
-    expect(html).toContain('<td data-os="linux-x64" class="m-acceptable" title="within acceptable">2.0 s</td>');
+    expect(html).toMatch(/<td data-os="linux-x64" class="m-acceptable" title="within acceptable"><svg[^>]*>.*?<\/svg>2\.0 s<\/td>/u);
     expect(html).toMatch(/<td data-os="darwin-arm64" class="m-neutral" title="Response times are compared with the budget on Linux x64 only">17 s<\/td>/u);
     expect(html, "a platform the journey did not run on says so").toContain("This journey did not run on Windows x64 in this run.");
+    expect(html, "macOS's step b, unjudged at 17 s, reads no happier than Linux's at 2.0 s").toContain("Capped at Linux x64&#39;s score, as response times are judged there only; on its own this platform scores +1");
     expect(review.verdicts.map((verdict) => verdict.score)).toEqual([1, 0, -2, 0]);
   });
 

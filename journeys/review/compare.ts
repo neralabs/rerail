@@ -20,6 +20,8 @@ export interface StepVerdict {
   steer: BudgetStatus;
   score: Score;
   scoredBy: "derived" | "person";
+  /** The step's own derived score on its platform, when `capToReference` lowered it to the reference platform's. */
+  cappedFrom?: Score;
 }
 
 /** Where `value` falls against `threshold`. A value at a threshold is within it. */
@@ -61,6 +63,20 @@ const failedOrBug = (record: StepRecord): boolean => !record.passed || record.kn
 /** Each step of `journey` judged from `steps`, a run's records, in the journey's order. */
 export function judgeJourney(journey: JourneySpec, steps: readonly StepRecord[], options: { reference: boolean }): StepVerdict[] {
   return journey.steps.map((spec) => judgeStep(spec, steps.find((step) => step.id === spec.id), options));
+}
+
+/**
+ * A platform's verdicts with each derived score capped at the reference platform's for the same step. Off the reference
+ * platform response times are not judged, so a slower run there must not read happier than the reference's; a failure,
+ * a missed steer or extra interactions there still lower it. A person's score, and a step the reference never reached,
+ * are left as they are.
+ */
+export function capToReference(verdicts: readonly StepVerdict[], reference: readonly StepVerdict[]): StepVerdict[] {
+  return verdicts.map((verdict, index) => {
+    const cap = reference[index];
+    if (verdict.scoredBy === "person" || cap?.record === undefined || cap.score >= verdict.score) return verdict;
+    return { ...verdict, score: cap.score, cappedFrom: verdict.score };
+  });
 }
 
 /** Whether the step needs attention: a failure, an open known bug, or a measure over budget. */
