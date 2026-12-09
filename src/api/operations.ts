@@ -436,7 +436,6 @@ const pageLimitParameter = countParameter.min(1).max(200).optional()
   .describe(`Maximum rows to return; defaults to ${PAGE_LIMIT} and is capped at 200.`);
 const cursorParameter = z.string().min(1).optional().describe("The `nextCursor` of the previous page; omit it for the first page.");
 const nextCursorSchema = z.string().nullable().describe("Pass as `cursor` for the next page; null on the last page.");
-const violationHistoryId = z.string().min(1).transform(id => id.trim() || undefined).optional();
 
 /**
  * What the catalog knows about one rule's effect over a time range. Conversation rules never write an
@@ -958,8 +957,8 @@ export const operations: readonly Operation[] = [
       since: sinceParameter,
       limit: pageLimitParameter,
       cursor: cursorParameter,
-      ruleId: violationHistoryId.describe("Restrict to one rule id."),
-      sessionId: violationHistoryId.describe("Restrict to one session: its own audits, and the ties it is a claimant of."),
+      ruleId: z.string().min(1).optional().describe("Restrict to one rule id."),
+      sessionId: z.string().min(1).optional().describe("Restrict to one session: its own audits, and the ties it is a claimant of."),
       attribution: z.enum(AUDIT_ATTRIBUTIONS).optional().describe("Restrict to audits of this attribution; unattributed lists what the rules' figures leave out."),
       outcome: z.enum(VIOLATION_OUTCOMES).optional().describe("Restrict to Log only, Steered but not declined, or Declined. Omit for every outcome."),
       ...repositoryFilter,

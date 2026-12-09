@@ -171,9 +171,18 @@ describe("a poll", () => {
 });
 
 describe("the first page of a rule's History", () => {
-  const firstPage = (n: number) => ({ violations: [violation(n)], total: 1, nextCursor: null });
+  const firstPage = (...numbers: number[]) => ({ violations: numbers.map(n => violation(n)), total: numbers.length, nextCursor: null });
 
-  it("shows the refreshed Steered page on return while its reply is held", async () => {
+  beforeEach(async () => {
+    vi.stubGlobal("document", { hidden: true });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    setNeeds(() => []);
+    answer = emptyDaemon;
+    changeScope({ repository: "A" });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("shows the refreshed Steered page and the All page on return while their replies are held", async () => {
     ui.actRule = "r";
     ui.histOutcome = "steered";
     answer = () => firstPage(1);
@@ -182,25 +191,41 @@ describe("the first page of a rule's History", () => {
 
     answer = () => firstPage(2);
     await readHistoryRule();
+    ui.histOutcome = "all";
+    answer = () => firstPage(2, 4);
+    await readHistoryRule();
     ui.histOutcome = "logged";
     answer = () => firstPage(4);
     await readHistoryRule();
 
-    const reply = Promise.withResolvers<unknown>();
-    ui.histOutcome = "steered";
-    answer = () => reply.promise;
-    const loading = readHistoryRule();
-    try {
-      expect(ids(data.findings.rows)).toEqual(["v2"]);
-    } finally {
-      reply.resolve(firstPage(3));
-      await loading;
+    for (const [outcome, rows, fresh] of [["steered", ["v2"], [3]], ["all", ["v2", "v4"], [3, 4]]] as const) {
+      const reply = Promise.withResolvers<unknown>();
+      ui.histOutcome = outcome;
+      answer = () => reply.promise;
+      const loading = readHistoryRule();
+      try {
+        expect(ids(data.findings.rows)).toEqual(rows);
+      } finally {
+        reply.resolve(firstPage(...fresh));
+        await loading;
+      }
     }
   });
 
+  it("reads the other outcomes only after the selected rule's first page arrives", async () => {
+    ui.actRule = "r";
+    const outcomes = () => requested.filter(url => url.pathname === "/api/violations").map(url => url.searchParams.get("outcome"));
+
+    warmHistoryOutcomes("r");
+    expect(outcomes()).toEqual([]);
+
+    await readHistoryRule();
+    requested = [];
+    warmHistoryOutcomes("r");
+    expect(outcomes()).toEqual(["logged", "steered", "declined"]);
+  });
+
   it("drops the remembered first page when the repository changes", async () => {
-    vi.stubGlobal("document", { hidden: true });
-    setNeeds(() => []);
     ui.actRule = "r";
     ui.histOutcome = "steered";
     answer = url => url.pathname === "/api/violations" ? firstPage(1) : emptyDaemon(url);

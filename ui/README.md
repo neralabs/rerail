@@ -55,8 +55,8 @@ code, and after a daemon restart the challenge this browser's key signs.
   each answers the checkout's status, which replaces the page's unless a later write was sent, and a read sent before
   the write answered is dropped.
 - Pure derivations, without the DOM: `derive.js` (a rule's title, mode, scope and how a pack's rules treat suppression comments),
-  `first-open.js` (the Overview: the repository's first-open state, the Steers tally, the Most violations
-  logged ranking, whether a session is live), `pack-model.js` (a pack page's rules as filtered and sorted, the
+  `first-open.js` (the Overview: the repository's first-open state, the Steers tally, the Most violations ranking,
+  whether a session is live), `pack-model.js` (a pack page's rules as filtered and sorted, the
   whole-pack switch's state, the catalog's kinds, entries and order and the packs suggested for the repository, a pack
   sheet's rules, and what the message after adding a pack says it turns on), `history-model.js` (which rules History by rule lists under
   its All · Log only · Steered · Declined chips, each violation in one outcome, and which one it shows), `sessions-model.js` (a session's events as turns and tool

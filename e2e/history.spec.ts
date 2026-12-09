@@ -183,33 +183,6 @@ test.describe("History by rule over a mature repository", () => {
     });
   });
 
-  test("clicking back to All keeps the rule's rows visible while its reply is held", async ({ page, rerail }) => {
-    const rule = "eslint-no-console";
-    const loggedPage = historyPage(rule, "logged");
-    const url = await rerail.dashboard("mature", { hash: `history?rule=${rule}` });
-    await Promise.all([
-      page.waitForEvent("requestfinished", request => loggedPage(new URL(request.url()))),
-      page.goto(url),
-    ]);
-    const all = content(page).getByRole("button", { name: "All", exact: true });
-    const logged = content(page).getByRole("button", { name: "Log only", exact: true });
-    const shown = ruleRows(page).and(page.locator(`[data-i="${rule}"]`));
-    const rows = violationRows(page).locator(".loc");
-    await expect(rows).toHaveCount(18);
-    const shownInAll = await rows.allTextContents();
-
-    await logged.click();
-    await expect(logged).toHaveAttribute("aria-pressed", "true");
-    await expect(shown).toHaveAttribute("aria-current", "true");
-    await expect(rows).toHaveText(shownInAll);
-
-    await checkRowsWhileReplyIsHeld(page, historyPage(rule, null), () => all.click(), async () => {
-      await expect(all).toHaveAttribute("aria-pressed", "true");
-      await expect(shown).toHaveAttribute("aria-current", "true");
-      await expect(rows).toHaveText(shownInAll);
-    });
-  });
-
   test("a legacy #activity?rule= link shows that rule", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "activity?rule=eslint-eqeqeq" }));
 

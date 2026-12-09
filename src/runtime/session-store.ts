@@ -388,7 +388,7 @@ const declinedDeliveredViolationCount = (session: SQL, scope: Scope) => sql`(
     INTERSECT
     SELECT violation FROM ${violationsOfSteerSet(deliveredSteersOf(session), scope)}))`;
 
-/** Use the same normalized IDs and receipt and note placement for the filter as for the row badges. */
+/** Filter by the given IDs and match receipts and notes as the row badges do. */
 export function violationOutcomeQuery(input: {
   outcome?: ViolationHistoryOutcomeFilter["kind"] | undefined;
   ruleId?: string | undefined;
