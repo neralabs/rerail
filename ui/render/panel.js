@@ -6,14 +6,14 @@
  * rule created by you a Delete in a footer at the end. A rule pack's contents render here too (`pack-panel.js`).
  */
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
-import { fmt, whenLabel, clock, violationOwner } from "../format.js";
-import { ruleMode, modeLabel, isLog, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
-import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, repoName } from "../state.js";
+import { checkoutOf, fmt, whenLabel, clock, violationOwner } from "../format.js";
+import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
+import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
 import { enforcementTag, modeChoice, updateEnforcementTag, updateModeChoice } from "./enforcement.js";
 import { outcomesOf } from "../history-model.js";
-import { ASK, ASK_OPEN, LOG_NOTE, askPrompt, agentSeesHint, askHint, fmtDay, canDelete, deleteConsequences, splitPath } from "./rule-sheet-model.js";
+import { ASK, ASK_OPEN, LOG_NOTE, askPrompt, agentSeesHint, askHint, fmtDay, canDelete, canMoveToRepo, canRemoveLocalCopy, cleanWaitNote, deleteConsequences, editedCopyNote, movePromptNote, splitPath } from "./rule-sheet-model.js";
 import { sheetState, syncSheetState, askRule } from "./rule-sheet-actions.js";
 
 const kv = rows => rows.flatMap(([k, v, cls]) => [h("dt", null, k), h("dd", { class: cls }, v)]);
@@ -63,6 +63,7 @@ function buildRule() {
   el.statsNone = h("p.pstats-none");
   el.description = h("p.desc");
   el.source = h("dl.kv");
+  el.sourceAction = h("div");
   el.applies = h("p");
   el.sees = h("section.psec.sees");
   el.recent = h("div");
@@ -72,7 +73,7 @@ function buildRule() {
     h("div.enf", null, h("div.enfhead", null, h("div.lbl", null, "On a violation"), el.enforcement), el.modes, el.modeText),
     el.stats, el.statsNone,
     h("section.psec", null, h("h3", null, "Description"), el.description),
-    h("section.psec", null, h("h3", null, "Source"), el.source),
+    h("section.psec", null, h("h3", null, "Source"), el.source, el.sourceAction),
     h("section.psec", null, h("h3", null, "Where it applies"), el.applies),
     el.sees,
     h("section.psec.sep", null, h("h3", null, "Recent history"), el.recent),
@@ -97,7 +98,7 @@ function renderAsk(stored) {
   setText(p.askWhere, `Pick what to change, then paste the prompt into a coding agent session in ${repoLabel()}.`);
   setText(p.askWhy, `${ASK_OPEN[ui.askIntent] ? "Finish the sentence after pasting. " : ""}${ui.askIntent === "ask"
     ? "Your coding agent answers from the rule and its History."
-    : askHint({ fromPack: isFromPack(stored) })}`);
+    : askHint({ copy: editIsCopy(stored) })}`);
 }
 
 /** What the rule does on a violation: the tag on the "On a violation" line, the choice that changes it, and the sentence that says what that means. */
@@ -144,19 +145,75 @@ function renderNotRunning(stored) {
 }
 
 /**
- * Where the rule comes from (its pack, or created by you), when it was added here and last edited, and, for a rule
- * that was edited, what it was edited from or that its edited copy runs in its place (`rule-changes.js`).
+ * Where the rule comes from and when it was added here and last edited. A pack's rule names its pack. A custom rule
+ * says where it lives, in the repo's own folder or on this computer, never who made it: Rerail cannot know that. A rule
+ * that was edited says what it was edited from, or that its edited copy runs in its place (`rule-changes.js`).
  */
 function renderSource(stored, id) {
   const pack = attachedPackOf(stored) ?? packOfRule(stored);
+  const where = !isCustomRule(stored) ? null : isRepoRule(stored) ? IN_REPO : ON_COMPUTER;
   // A third party's pack names its publisher beside it: Rerail has not reviewed it.
-  const from = pack ? ["Rule pack", packOriginName(pack)]
-    : ["Origin", isFromPack(stored) ? `${UNKNOWN_PACK_ORIGIN}, added on its own` : "Created by you"];
-  setContent(p.source, JSON.stringify([id, from, editRowsKey(stored)]), () => kv([
-    from,
+  const from = where !== null ? null : pack ? ["Rule pack", packOriginName(pack)] : ["Origin", `${UNKNOWN_PACK_ORIGIN}, added on its own`];
+  setContent(p.source, JSON.stringify([id, where, from, editRowsKey(stored)]), () => kv([
+    from ?? ["Where it lives", where === IN_REPO ? [IN_REPO, ", in ", h("span.mono", null, ".rerail/rules")] : where],
     ["Rule id", id, "mono"],
     ...editRows(stored, fmtDay),
   ]));
+  renderSourceAction(stored, id);
+}
+
+/**
+ * Migration actions inside Source: "Move to repo" for a movable rule kept on this computer (when scoped to a
+ * checkout and turned on), quiet muted notes explaining why a local rule cannot move yet (edited copy, turned off, or
+ * repository-only view), or "Remove local copy" (with a merge-check confirmation when unmerged or diverged) for a
+ * repo rule that still has a local fallback copy.
+ */
+function renderSourceAction(stored, id) {
+  const hasCheckout = Boolean(ui.scope?.checkout);
+  const localCustom = isCustomRule(stored) && !isRepoRule(stored);
+  const copiedFrom = localCustom && stored.copiedFromRuleId ? stored.copiedFromRuleId : null;
+  const turnedOff = localCustom && !copiedFrom && canDelete(stored) && !stored.enabled;
+  const needsCheckout = localCustom && !copiedFrom && canDelete(stored) && Boolean(stored.enabled) && !hasCheckout;
+  const movable = localCustom && canMoveToRepo(stored, hasCheckout);
+  const hasFallback = isRepoRule(stored) && canRemoveLocalCopy(stored, hasCheckout);
+  const show = movable || hasFallback || copiedFrom !== null || turnedOff || needsCheckout;
+  setAttr(p.sourceAction, "hidden", !show);
+  if (!show) { setContent(p.sourceAction, "none", () => null); return; }
+  const moving = sheetState.movingId === id;
+  const cleaning = sheetState.cleaningId === id;
+  const wait = hasFallback && sheetState.cleanWait?.ruleId === id ? sheetState.cleanWait : null;
+  const checkoutPath = ui.scope?.checkout ?? null;
+  const branch = data.checkoutBranch ?? null;
+  setContent(p.sourceAction, JSON.stringify([id, movable, hasFallback, copiedFrom, turnedOff, needsCheckout, moving, cleaning, wait?.defaultBranch ?? null, wait?.diverged === true, wait !== null, checkoutPath, branch]), () => {
+    if (copiedFrom !== null) {
+      return h("div.psrc-act", null, h("p.muted", null, editedCopyNote(copiedFrom)));
+    }
+    if (turnedOff) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, "Turn this rule on before moving it to ", h("span.mono", null, ".rerail/rules"), " — repo files run for everyone."));
+    }
+    if (needsCheckout) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, "Open a checkout of this repo to move this rule into ", h("span.mono", null, ".rerail/rules"), "."));
+    }
+    if (movable) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, movePromptNote(checkoutPath, branch)),
+        h("div.psrc-btns", null,
+          h("button.btn.sm", { "data-act": "movetorepo", "data-i": id, disabled: moving }, moving ? "Moving…" : "Move to repo")));
+    }
+    if (wait !== null) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, cleanWaitNote(wait)),
+        h("div.psrc-btns", null,
+          h("button.btn.sm", { "data-act": "cleancancel", disabled: cleaning }, "Cancel"),
+          h("button.btn.sm", { "data-act": "cleanlocalforce", "data-i": id, disabled: cleaning }, cleaning ? "Removing…" : "Remove anyway")));
+    }
+    return h("div.psrc-act", null,
+      h("p.muted", null, "A local copy is still kept on this computer as a fallback for branches without ", h("span.mono", null, ".rerail/rules"), "."),
+      h("div.psrc-btns", null,
+        h("button.btn.sm", { "data-act": "cleanlocal", "data-i": id, disabled: cleaning }, cleaning ? "Removing…" : "Remove local copy")));
+  });
 }
 
 /** What the coding agent sees, read-only, with Edit handing a new text to the coding agent. */
@@ -183,27 +240,30 @@ function agentSeesEdit(stored, message) {
   draft.value = message;
   return h("div.pask.sees-edit", null,
     draft,
-    h("p.why", null, agentSeesHint({ fromPack: isFromPack(stored), log: isLog(stored) })),
+    h("p.why", null, agentSeesHint({ copy: editIsCopy(stored), log: isLog(stored) })),
     h("div.foot", null, h("span"), h("span.btns",
       null,
       h("button.btn.sm", { "data-act": "promptcancel" }, "Cancel"),
       h("button.btn.sm.solid", { "data-act": "promptcopy" }, icon("copy"), "Copy prompt"))));
 }
 
-/** The violation's session button; for a tie, one per agent it steered. */
+/** The violation's session button; for a shared violation, one per agent whose edits were in it. */
 function ownerButton(owner) {
   const button = o => h("button.open", { "data-act": "session", "data-i": o.session, title: o.title, disabled: o.session === null }, o.label);
   return owner.claimants.length === 0 ? button(owner) : h("span.owners", { title: owner.title }, owner.claimants.map(button));
 }
 
-/** One violation: what the agent was told (when it differs from the rule's text), the file and its folder, when, and its session. */
+/**
+ * One violation: what the agent was told (when it differs from the rule's text), the file and its folder, the
+ * checkout or worktree its check ran in, when, and its session.
+ */
 function violationRow(x, said) {
-  const { file, dir } = splitPath(x.path);
+  const { file, dir } = splitPath(x.path), checkout = checkoutOf(x);
   return h("div.rrow", null,
     x.message && x.message !== said ? h("span.m", null, x.message) : null,
     file ? h("span.file.mono", { title: x.path }, file) : h("span.file.muted", null, "No path recorded"),
     ownerButton(violationOwner(x)),
-    h("span.dir.mono", { title: dir }, dir),
+    h("span.dir", null, h("span.mono", { title: dir }, dir), checkout === null ? null : h("span.ck", { title: checkout.title }, checkout.label)),
     h("span.when", null, `${capitalize(whenLabel(x.at))} · ${clock(x.at)}`));
 }
 

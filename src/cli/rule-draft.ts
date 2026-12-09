@@ -52,6 +52,7 @@ import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage } from
 import { checkoutStatus, createCheckoutResolver, followsGitignore, lookupCheckout, placedCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
 import { addAttachment, listRepositoryRules, setUpRepository } from "../engine/catalog/rule-configuration.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
+import { ruleFilenameSlug } from "../engine/catalog/migration/rule-migration.js";
 import {
   copyRerailRuleToLibrary,
   getLibraryRule,
@@ -1147,15 +1148,26 @@ export function addRuleDraft(
  * session runs it, so the rule as stored runs on no secret-like file.
  */
 function addLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, edit: LibraryEdit, changedByAgent: boolean): AddedRule {
+  const inLibrary = libraryHoldsId(database, edit.id);
   // A library rule a later release bundled the id of wins over the By Rerail rule, so an edit with its id edits it.
-  if (ruleCatalog.documents.has(edit.id) && !libraryHoldsId(database, edit.id)) {
+  if (ruleCatalog.documents.has(edit.id) && !inLibrary) {
     return addRerailRuleCopy(database, ruleCatalog, checkout, edit.id, edit.folder, edit.edited, changedByAgent);
+  }
+  if (!inLibrary) {
+    const slug = ruleFilenameSlug(edit.id);
+    const ext = typeof edit.edited === "function" ? RERAIL_DOCUMENT_EXTENSION : ".json";
+    throw new RuleDraftError(
+      `New custom rules live in .rerail/rules/ inside your repository, not on this computer. Save this rule as .rerail/rules/${slug}${ext} instead (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).`,
+    );
   }
   const refusal = copyFromElsewhereRefusal(database, checkout, edit.id, () => ruleCatalog);
   if (refusal !== undefined) throw new RuleDraftError(refusal);
   const stored = storedEdit(database, ruleCatalog, edit, changedByAgent);
   const { folders, setUp } = attachLibraryRule(database, checkout, edit.id, edit.folder);
-  return { ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders, copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes: [] };
+  const notes = stored.copiedFromRuleId === null
+    ? ["This rule is still kept on this computer. Run `rerail rules move` in a terminal to move it into .rerail/rules/."]
+    : [];
+  return { ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders, copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes };
 }
 
 /** `edit` stored as your rule, or the {@link RuleDraftError} that says why it is refused. */
@@ -1357,7 +1369,8 @@ export function addRerailRuleFile(
     const ruleCatalog = loadRuleCatalog();
     const base = libraryHoldsId(database, read.id) ? getLibraryRule(database, read.id)?.document : ruleCatalog.documents.get(read.id);
     const { edit, notes } = rerailEdit(read, base, database.$client.name);
-    return { ...addLibraryEdit(database, ruleCatalog, checkout, edit, session !== undefined), notes };
+    const added = addLibraryEdit(database, ruleCatalog, checkout, edit, session !== undefined);
+    return { ...added, notes: [...notes, ...added.notes] };
   } finally {
     database.$client.close();
   }
@@ -1454,11 +1467,11 @@ function worktreeRuleShown(installed: RuleCatalog, repo: string, id: string): Sh
   const document = catalog.packOf.get(id) === WORKTREE_PACK_ID ? catalog.documents.get(id) : undefined;
   if (document === undefined) return undefined;
   if (document.kind === "rerail") {
-    return { source: document.rule.source, notes: [`${id} is this worktree's own rule, ${document.rule.path}: edit that file, and Rerail reads it again.`] };
+    return { source: document.rule.source, notes: [`${id} is this repository's own rule, ${document.rule.path}: edit that file, and Rerail reads it again.`] };
   }
   return {
     draft: document,
-    notes: [`${id} is this worktree's own rule, in ${WORKTREE_RULES_FOLDER} (pack ${WORKTREE_PACK_ID}), and runs here only: change it by editing its file there.`],
+    notes: [`${id} is this repository's own rule, in ${WORKTREE_RULES_FOLDER} (pack ${WORKTREE_PACK_ID}): change it by editing its file there.`],
   };
 }
 
@@ -1505,7 +1518,7 @@ export function showRule(
     if (worktree !== undefined) return worktree;
     const bundled = ruleCatalog.documents.get(id);
     if (bundled !== undefined) return byRerailShown(database, ruleCatalog, bundled, repo, id);
-    throw new RuleDraftError(`there is no rule ${id}: it is neither yours, nor in an installed pack, nor in this worktree's ${WORKTREE_RULES_FOLDER}`);
+    throw new RuleDraftError(`there is no rule ${id}: it is neither yours, nor in an installed pack, nor in this repository's ${WORKTREE_RULES_FOLDER}`);
   } finally {
     database.$client.close();
   }
@@ -1700,10 +1713,10 @@ function ruleDraftHelp(): string {
     "  rerail rules add <draft.json | rule.rerail> [--repo <dir>]",
     "",
     "rules show prints a rule as a draft: one of yours, or a By Rerail rule from an installed pack. A rule written in",
-    ".rerail, yours, a pack's or this worktree's own, is printed as its file.",
+    ".rerail, yours, a pack's or this repository's own, is printed as its file.",
     "rules test checks a draft without storing it: it validates the rule, runs its cases, and for a code rule lists the",
     "places it matches in the repository, in the folders rules add would add it at, and says where rules add would",
-    "refuse the draft. It also takes a rule document on its own (a worktree's .rerail/rules/<name>.json), which has no",
+    "refuse the draft. It also takes a rule document on its own (a repository's .rerail/rules/<name>.json), which has no",
     "cases, and a .rerail rule file: it runs the file's own tests (.test ... .end), then lists the rule's places in the",
     "repository as for a draft, through the .rerail runner. What that run could not check is named for the rule as a",
     "whole, not per file, and a run stopped past its deadline or memory budget lists nothing and is not a pass; nor is",

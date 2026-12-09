@@ -60,7 +60,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -91,7 +91,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run == 'true'
     uses: ./.github/workflows/package.yml
-    # package.yml's native builds read main's compile cache store from its runs' artifacts.
+    # A push that leaves the engine's inputs as they were (a change to src/ or ui/) builds no engine: each of the six
+    # is one an earlier run built from the same inputs, by the same build (package.yml, `reuse-engines`), this
+    # workflow's or, for three targets, ci.yml's. A miss builds and uploads it. The matrix tests the package, and
+    # publishes nothing.
+    with:
+      reuse-engines: true
+    # package.yml's native builds read main's compile cache store and earlier runs' engines from their artifacts.
     permissions:
       contents: read
       actions: read
@@ -130,7 +136,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -173,7 +179,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -220,7 +226,7 @@ jobs:
 
       # Runs the driver only; the guest's own Node comes from nodejs.org's installer.
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 

@@ -3,6 +3,8 @@
 ## Using Rerail
 Install Rerail, write rules, and see what it does in a session.
 
+- [getting-started.md](getting-started.md): where to start, why Rerail works, and how to find, write, test and tune
+  your first rules
 - [installation.md](installation.md): requirements, what set-up asks and changes, updating, starting, stopping,
   removal, and what Rerail runs on
 - [how-setup-works.md](how-setup-works.md): each set-up step and what it writes, the managed-installation layout, the
@@ -36,7 +38,7 @@ Install Rerail, write rules, and see what it does in a session.
 ## Rules, packs and languages
 How rule packs are built, ported, checked and extended.
 
-- [rule-packs.md](rule-packs.md): packs, matching and recommendation, the shipped packs, and a worktree's own rules
+- [rule-packs.md](rule-packs.md): packs, matching and recommendation, the shipped packs, and a repository's own rules
 - [pack-format.md](pack-format.md): pack layout, pack data, provenance records and the validation contract
 - [rule-dimensions.md](rule-dimensions.md): slicing rules across packs by risk, layer, severity and hazard, the values,
   and the side packs they lead to
@@ -64,6 +66,7 @@ How the project is run and laid out.
 
 - [GOVERNANCE.md](GOVERNANCE.md): participation, maintainers and decision-making
 - [repository-structure.md](repository-structure.md): layout rules and the structure gate (`npm run check:structure`)
+- [testing.md](testing.md): how to choose the right test layer, keep tests fast and deterministic, and evaluate tests in review
 - [pull-request-rubric/README.md](pull-request-rubric/README.md): what a pull request built by a coding agent is checked
   against before review, line by line (a draft under the maintainers' review)
 

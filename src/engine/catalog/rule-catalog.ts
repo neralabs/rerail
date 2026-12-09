@@ -19,12 +19,15 @@ import { ruleFileSha256, ruleFilesGeneration } from "../rr/rr-rule-reads.js";
 import type { RuleCatalog, SkippedRulePack } from "./repository-model.js";
 import {
   compareRulePacks,
+  mergedPackSuccessor,
   packIdOfPackage,
   readRulePack,
   RERAIL_PUBLISHER,
   RULE_PACK_PACKAGE_NAME,
   rulePackPublisher,
+  RulePackBeingReadError,
   type LoadedRulePack,
+  type RulePack,
   type RulePackLocalSource,
 } from "./rule-packs.js";
 import { packCompileChecks, type PackCompileChecks, type PackVerdict } from "./pack-compile-checks.js";
@@ -241,9 +244,21 @@ function packProblem(
     const range = packageJson.peerDependencies[RERAIL_PACKAGE_NAME];
     if (range === undefined || !semver.satisfies(options.coreVersion, range, { includePrerelease: true })) return coreRangeProblem(range, options.coreVersion);
   }
+  return ruleClash(pack, holders, owner);
+}
+
+/**
+ * Why `pack` cannot load beside the packs whose rules `owner` maps to their pack's id (`holders` naming each), when one
+ * of its rule ids is taken: for a retired pack of Rerail's own beside the pack its rules moved into, that it is replaced.
+ */
+function ruleClash(pack: RulePack, holders: ReadonlyMap<string, string>, owner: ReadonlyMap<string, string>): string | undefined {
   const taken = pack.rules.find(rule => owner.has(rule.id));
-  if (taken !== undefined) return `rule ${taken.id} is already in ${holders.get(owner.get(taken.id)!)}`;
-  return undefined;
+  if (taken === undefined) return undefined;
+  const into = owner.get(taken.id)!;
+  if (pack.packageName !== null && mergedPackSuccessor(pack.packageName) === into) {
+    return `its rules are in the ${into} pack now, which replaces it; \`rerail packs update\` removes it`;
+  }
+  return `rule ${taken.id} is already in ${holders.get(into)}`;
 }
 
 /**
@@ -425,7 +440,8 @@ function engineVerdict(loaded: LoadedRulePack, options: RuleCatalogOptions, engi
  * it was made for a newer Rerail, which is why this one cannot read it. Two packs may not share a pack id or a rule
  * id: Rerail's own pack loads and the other is skipped, and between two others the first by package name loads
  * (`comparePackPrecedence`), wherever each was found. While Rerail's own pack for an id is there but left out, no
- * other pack takes that id. A skipped pack is listed with its reason, in the order given, and the others load.
+ * other pack takes that id. A skipped pack is listed with its reason, in the order given, and the others load; one
+ * skipped only while the daemon reads a `.rerail` document of it (`RulePackBeingReadError`) is marked `beingRead`.
  */
 export function readRuleCatalog(packDirectories: readonly string[], options: RuleCatalogOptions = {}): RuleCatalog {
   const read: { at: number; directory: string; loaded: LoadedRulePack }[] = [];
@@ -443,7 +459,9 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
       const localSource = options.localSources?.get(directory);
       read.push({ at, directory, loaded: localSource === undefined ? loaded : { ...loaded, pack: { ...loaded.pack, localSource } } });
     } catch (error) {
-      const entry = skippedPack(directory, unreadCoreRangeProblem(directory, options.coreVersion) ?? (error instanceof Error ? error.message : String(error)));
+      const coreRange = unreadCoreRangeProblem(directory, options.coreVersion);
+      const reason = coreRange ?? (error instanceof Error ? error.message : String(error));
+      const entry = coreRange === undefined && error instanceof RulePackBeingReadError ? { ...skippedPack(directory, reason), beingRead: true as const } : skippedPack(directory, reason);
       reserve(directory, entry.packageName);
       skipped.push({ at, entry });
     }

@@ -1,6 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { ASK, ASK_OPEN, LOG_NOTE, agentSeesHint, agentSeesPrompt, askHint, askPrompt, canDelete, deleteConsequences, fmtDay, libraryAttachments, splitPath } from "../../ui/render/rule-sheet-model.js";
-import { createSuggestions } from "../../ui/views/create.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  ASK, ASK_OPEN, LOG_NOTE, agentSeesHint, agentSeesPrompt, askHint, askPrompt,
+  canDelete, canMoveToRepo, canRemoveLocalCopy, checkoutTargetLabel, cleanLocalCopyFailedText, cleanLocalCopyText, cleanWaitNote,
+  deleteConsequences, editedCopyNote, fmtDay, libraryAttachments, modeFailedText, modeSetText,
+  moveAllToRepoText, movePromptNote, moveToRepoFailedText, moveToRepoText, splitPath,
+} from "../../ui/render/rule-sheet-model.js";
+import { renderPanel } from "../../ui/render/panel.js";
+import { sheetState } from "../../ui/render/rule-sheet-actions.js";
+import { data, setScope, ui } from "../../ui/state.js";
+import { createSuggestions, render as renderCreate } from "../../ui/views/create.js";
+import { render as renderPack } from "../../ui/views/pack.js";
 
 const RULE = { id: "lib:no-raw-fetch", title: "No raw fetch", scope: "src/**/*.ts", mode: "Steer" };
 
@@ -39,13 +48,13 @@ describe("the Edit with coding agent prompts", () => {
 
 describe("the What the agent sees hint", () => {
   const reaches = "Reaches open sessions once your agent saves it.";
-  const copy = "Added to Created by you as your edited copy. This one turns off.";
+  const copy = "Added to Custom rules as your edited copy. This one turns off.";
 
   it.each([
-    [{ fromPack: false, log: false }, reaches],
-    [{ fromPack: false, log: true }, LOG_NOTE],
-    [{ fromPack: true, log: false }, `${copy} ${reaches}`],
-    [{ fromPack: true, log: true }, `${copy} ${LOG_NOTE}`],
+    [{ copy: false, log: false }, reaches],
+    [{ copy: false, log: true }, LOG_NOTE],
+    [{ copy: true, log: false }, `${copy} ${reaches}`],
+    [{ copy: true, log: true }, `${copy} ${LOG_NOTE}`],
   ])("for %j says what saving does", (rule, hint) => {
     expect(agentSeesHint(rule)).toBe(hint);
   });
@@ -53,8 +62,8 @@ describe("the What the agent sees hint", () => {
 
 describe("the prompt box's hint", () => {
   it("says a change applies once saved, and first that a pack rule's edit is a copy", () => {
-    expect(askHint({ fromPack: false })).toBe("Applies in open sessions once your agent saves it.");
-    expect(askHint({ fromPack: true })).toBe("Added to Created by you as your edited copy. This one turns off. Applies in open sessions once your agent saves it.");
+    expect(askHint({ copy: false })).toBe("Applies in open sessions once your agent saves it.");
+    expect(askHint({ copy: true })).toBe("Added to Custom rules as your edited copy. This one turns off. Applies in open sessions once your agent saves it.");
   });
 });
 
@@ -128,5 +137,450 @@ describe("Places to start on Create a rule", () => {
     expect(createSuggestions(null, new Map(), packs)).toEqual([]);
     expect(createSuggestions([recommendation("unknown"), recommendation("react"), { ...recommendation("react"), folder: "web" }], new Map(), packs))
       .toEqual([{ packId: "react", name: "React", reason: "fits" }]);
+  });
+});
+
+describe("Create a rule page copy", () => {
+  class StubNode {
+    className = "";
+    dataset: Record<string, string> = {};
+    children: StubNode[] = [];
+    #text = "";
+    readonly #attrs = new Map<string, string>();
+    constructor(text = "") { this.#text = text; }
+    get textContent(): string { return this.children.length ? this.children.map(c => c.textContent).join("") : this.#text; }
+    set textContent(v: string) { this.#text = v; this.children = []; }
+    append(...nodes: StubNode[]): void { this.children.push(...nodes); }
+    replaceChildren(...nodes: StubNode[]): void { this.children = [...nodes]; }
+    getAttribute(k: string): string | null { return this.#attrs.get(k) ?? null; }
+    hasAttribute(k: string): boolean { return this.#attrs.has(k); }
+    setAttribute(k: string, v: string): void { this.#attrs.set(k, v); }
+    removeAttribute(k: string): void { this.#attrs.delete(k); }
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setScope(null);
+    data.repository = null;
+    data.recommendations = null;
+    data.attachedPacks = new Map();
+    data.packs = [];
+  });
+
+  it("says new rules go in the repo's .rerail/rules folder and does not offer keeping one on this computer", () => {
+    vi.stubGlobal("Node", StubNode);
+    vi.stubGlobal("document", {
+      createElement: () => new StubNode(),
+      createElementNS: () => new StubNode(),
+      createTextNode: (text: string) => new StubNode(text),
+    });
+    data.repository = { setUp: true, name: "storefront" };
+    data.recommendations = [];
+    data.attachedPacks = new Map();
+    data.packs = [];
+    setScope({ repository: "repo-1" });
+
+    const root = new StubNode();
+    renderCreate(root);
+
+    expect(root.textContent).toContain("A new rule goes in storefront’s .rerail/rules folder, shared through Git once committed, and is listed in Custom rules.");
+    expect(root.textContent).not.toMatch(/on this computer/iu);
+    expect(root.textContent).not.toMatch(/asks which you want/iu);
+
+    // Without a named repository, it falls back to "the repo’s".
+    data.repository = null;
+    renderCreate(root);
+    expect(root.textContent).toContain("A new rule goes in the repo’s .rerail/rules folder, shared through Git once committed, and is listed in Custom rules.");
+  });
+});
+
+describe("the toasts of a mode change", () => {
+  const named = (name: string, message = "") => Object.assign(new Error(message), { name });
+
+  it("says the change in one line, without the rule's title", () => {
+    expect(modeSetText("Steer", "Log")).toBe("Changed from Steer to Log");
+    expect(modeSetText("Log", "Steer")).toBe("Changed from Log to Steer");
+  });
+
+  it("says why a change did not save in plain words, never the request and its answer", () => {
+    expect(modeFailedText("Log", named("Unreachable", "Failed to fetch"), 0)).toBe("Couldn’t change to Log. Can’t reach Rerail; check that it’s running.");
+    // A bug in the page throws a TypeError of its own: it is not taken for Rerail being down.
+    expect(modeFailedText("Log", new TypeError("x is undefined"), 0)).toBe("Couldn’t change to Log. Try again.");
+    expect(modeFailedText("Log", named("WriteTimeout", "the daemon did not answer within 30 s"), 0)).toBe("Couldn’t change to Log. Rerail didn’t respond. Try again.");
+    expect(modeFailedText("Steer", new Error("PUT /api/repository/settings answered 500: {\"error\":\"boom\"}"), 0)).toBe("Couldn’t change to Steer. Try again.");
+  });
+
+  it("keeps the words that say why and what to do", () => {
+    expect(modeFailedText("Steer", named("DatabaseBusy", "another Rerail process is writing; try again in a moment"), 0))
+      .toBe("Couldn’t change to Steer. Another Rerail process is writing; try again in a moment.");
+    expect(modeFailedText("Steer", named("AccessRequired", "Open the dashboard with rerail manage"), 0)).toBe("Couldn’t change to Steer. Open the dashboard with rerail manage.");
+  });
+
+  it("says a change made but not confirmed on the disk in the daemon's words, as no failure", () => {
+    expect(modeFailedText("Log", named("NotOnDisk", "The change was made, but Rerail could not confirm it is on the disk (EIO)."), 0))
+      .toBe("The change was made, but Rerail could not confirm it is on the disk (EIO).");
+  });
+
+  it("says when only some of the rule's folders changed", () => {
+    expect(modeFailedText("Log", named("Unreachable", "Failed to fetch"), 1)).toBe("Couldn’t change every folder to Log. Try again.");
+  });
+});
+
+describe("Move to repo and Remove local copy model helpers", () => {
+  const named = (name: string, message = "") => Object.assign(new Error(message), { name });
+
+  it("allows moving only enabled, non-copied library rules when scoped to a checkout", () => {
+    const movable = { ...stored("user", [folderState("", "library_rule", "local:a")]), enabled: true, copiedFromRuleId: null };
+    const turnedOff = { ...movable, enabled: false };
+    const editedCopy = { ...stored("user", [folderState("", "library_rule", "local:b")]), enabled: true, copiedFromRuleId: "typescript:no-any" };
+    const repoRule = { ...stored("pack", [folderState("", "pack", "worktree")]), enabled: true, copiedFromRuleId: null };
+    expect(canMoveToRepo(movable)).toBe(true);
+    expect(canMoveToRepo(movable, true)).toBe(true);
+    expect(canMoveToRepo(movable, false)).toBe(false);
+    expect(canMoveToRepo(turnedOff)).toBe(false);
+    expect(canMoveToRepo(editedCopy)).toBe(false);
+    expect(canMoveToRepo(repoRule)).toBe(false);
+    expect(editedCopyNote("eslint-no-console"))
+      .toBe("Edited copy of eslint-no-console. Stays on this computer until .rerail holds rule settings.");
+  });
+
+  it("allows removing a local copy only for pack/repo rules that report hasLocalFallback when scoped to a checkout", () => {
+    expect(canRemoveLocalCopy({ ...stored("pack", [folderState("", "pack", "worktree")]), hasLocalFallback: true })).toBe(true);
+    expect(canRemoveLocalCopy({ ...stored("pack", [folderState("", "pack", "worktree")]), hasLocalFallback: true }, false)).toBe(false);
+    expect(canRemoveLocalCopy({ ...stored("pack", [folderState("", "pack", "worktree")]), hasLocalFallback: false })).toBe(false);
+    expect(canRemoveLocalCopy(stored("pack", [folderState("", "pack", "worktree")]))).toBe(false);
+    expect(canRemoveLocalCopy({ ...stored("user", [folderState("", "library_rule", "local:a")]), hasLocalFallback: true })).toBe(false);
+  });
+
+  it("formats Move to repo success, batch summary, prompt note, and error toasts clearly, including checkout and branch", () => {
+    expect(checkoutTargetLabel("/work/storefront", "main")).toBe("storefront (main)");
+    expect(checkoutTargetLabel("/work/storefront", "detached at a1b2c3d")).toBe("storefront (detached at a1b2c3d)");
+    expect(checkoutTargetLabel("/work/storefront", null)).toBe("storefront");
+    expect(checkoutTargetLabel(null, "main")).toBe("");
+
+    expect(movePromptNote("/work/storefront", "main"))
+      .toBe("Move this rule into .rerail/rules in storefront (main) to share it with your team through Git.");
+    expect(movePromptNote("/work/storefront", null))
+      .toBe("Move this rule into .rerail/rules in storefront to share it with your team through Git.");
+    expect(movePromptNote(null, null))
+      .toBe("Move this rule into .rerail/rules to share it with your team through Git.");
+
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", checkoutPath: "/work/storefront", branch: "main", alreadyInRepo: false, warnings: [] }))
+      .toBe("Moved to .rerail/rules/no-raw-fetch.json in storefront (main) — commit it to share with your team.");
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", checkoutPath: "/work/storefront", alreadyInRepo: false, warnings: [] }))
+      .toBe("Moved to .rerail/rules/no-raw-fetch.json in storefront — commit it to share with your team.");
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", checkoutPath: "C:\\work\\storefront\\", alreadyInRepo: false, warnings: [] }))
+      .toBe("Moved to .rerail/rules/no-raw-fetch.json in storefront — commit it to share with your team.");
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", alreadyInRepo: false, warnings: [] }))
+      .toBe("Moved to .rerail/rules/no-raw-fetch.json — commit it to share with your team.");
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", alreadyInRepo: false, warnings: ["Scoped manually."] }))
+      .toBe("Moved to .rerail/rules/no-raw-fetch.json — commit it to share with your team. Scoped manually.");
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", alreadyInRepo: true, warnings: [] }))
+      .toBe("Already in .rerail/rules/no-raw-fetch.json.");
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", checkoutPath: "/work/storefront", branch: "feat/x", alreadyInRepo: true, warnings: [] }))
+      .toBe("Already in .rerail/rules/no-raw-fetch.json in storefront (feat/x).");
+
+    expect(moveAllToRepoText({ moved: 3, alreadyInRepo: 0, failed: 0, checkoutPath: "/work/storefront", branch: "main" }))
+      .toBe("Moved 3 rules to .rerail/rules/ in storefront (main) — commit them to share with your team.");
+    expect(moveAllToRepoText({ moved: 1, alreadyInRepo: 1, failed: 0, checkoutPath: "/work/storefront", branch: "main" }))
+      .toBe("Moved 1 rule to .rerail/rules/ in storefront (main) (1 already in repo) — commit it to share with your team.");
+    expect(moveAllToRepoText({ moved: 2, alreadyInRepo: 0, failed: 1, checkoutPath: "/work/storefront", branch: "main" }))
+      .toBe("Moved 2 rules to .rerail/rules/ in storefront (main); 1 couldn’t be moved. Commit the moved rules and check the rest.");
+    expect(moveAllToRepoText({ moved: 0, alreadyInRepo: 2, failed: 0, checkoutPath: "/work/storefront", branch: null }))
+      .toBe("All 2 rules are already in .rerail/rules/ in storefront.");
+    expect(moveAllToRepoText({ moved: 0, alreadyInRepo: 0, failed: 2, checkoutPath: "/work/storefront", branch: "main" }))
+      .toBe("Couldn’t move any of the 2 rules to repo. Try again.");
+
+    const apiRefusal = Object.assign(new Error("POST /api/library-rules/x/move answered 409: ..."), {
+      apiMessage: 'Git ignores ".rerail/rules/x.json"; unignore .rerail/rules/ first.',
+    });
+    expect(moveToRepoFailedText(apiRefusal))
+      .toBe('Couldn’t move to repo. Git ignores ".rerail/rules/x.json"; unignore .rerail/rules/ first.');
+    expect(moveToRepoFailedText(named("Unreachable", "Failed to fetch")))
+      .toBe("Couldn’t move to repo. Can’t reach Rerail; check that it’s running.");
+    expect(moveToRepoFailedText(new Error("unexpected"))).toBe("Couldn’t move to repo. Try again.");
+  });
+
+  it("formats Remove local copy outcomes, merge-wait notes, diverged copies, and failures clearly", () => {
+    expect(cleanLocalCopyText({ cleaned: true, detachedOnly: false }))
+      .toBe("Removed local copy. This repo now uses the file in .rerail/rules.");
+    expect(cleanLocalCopyText({ cleaned: true, detachedOnly: true }))
+      .toBe("Removed local copy from this repo. Still kept for other repos.");
+    expect(cleanLocalCopyText({ cleaned: false, waitingForMerge: { defaultBranch: "refs/heads/main", reason: "not on main" } }))
+      .toBe("Not on main yet. Merge .rerail/rules/ first, or choose Remove anyway.");
+    expect(cleanLocalCopyText({ cleaned: false, waitingForMerge: { defaultBranch: "refs/remotes/origin/main", reason: "diverged", diverged: true } }))
+      .toBe("The file on origin/main differs from your local copy. Review the difference, or choose Remove anyway.");
+    expect(cleanLocalCopyText({ cleaned: false, waitingForMerge: { defaultBranch: null, reason: "no default branch" } }))
+      .toBe("No default branch found to confirm merge. Commit .rerail/rules/ first, or choose Remove anyway.");
+    expect(cleanWaitNote({ defaultBranch: "refs/remotes/origin/main" }))
+      .toBe("Not on origin/main yet. Commit, merge, and run git fetch first, or remove your local copy now.");
+    expect(cleanWaitNote({ defaultBranch: "refs/heads/main" }))
+      .toBe("Not on main yet. Commit, merge, and run git fetch first, or remove your local copy now.");
+    expect(cleanWaitNote({ defaultBranch: "refs/remotes/origin/main", diverged: true }))
+      .toBe("The file on origin/main differs from your local copy. Review the difference, or remove your local copy anyway.");
+    expect(cleanWaitNote({ defaultBranch: null }))
+      .toBe("No default branch found to confirm merge. Keep the local copy until teammates have .rerail/rules/, or remove it now.");
+
+    const apiRefusal = Object.assign(new Error("409"), { apiMessage: 'Rule "x" is not in .rerail/rules/ yet.' });
+    expect(cleanLocalCopyFailedText(apiRefusal))
+      .toBe('Couldn’t remove local copy. Rule "x" is not in .rerail/rules/ yet.');
+  });
+});
+
+describe("rule sheet rendering for Move to repo and Remove local copy", () => {
+  class PanelStubNode {
+    tag: string;
+    className = "";
+    hidden = false;
+    value = "";
+    dataset: Record<string, string> = {};
+    children: PanelStubNode[] = [];
+    parentNode: PanelStubNode | null = null;
+    #text = "";
+    readonly #attrs = new Map<string, string>();
+    readonly #classes = new Set<string>();
+    classList = {
+      contains: (c: string) => this.#classes.has(c),
+      toggle: (c: string, force?: boolean) => {
+        const next = force === undefined ? !this.#classes.has(c) : force;
+        if (next) this.#classes.add(c); else this.#classes.delete(c);
+        return next;
+      },
+    };
+    constructor(tag = "div", text = "") { this.tag = tag; this.#text = text; }
+    get firstChild(): PanelStubNode | null { return this.children[0] ?? null; }
+    get lastChild(): PanelStubNode | null { return this.children.at(-1) ?? null; }
+    get nextSibling(): PanelStubNode | null {
+      if (this.parentNode === null) return null;
+      const index = this.parentNode.children.indexOf(this);
+      return index === -1 ? null : (this.parentNode.children[index + 1] ?? null);
+    }
+    remove(): void {
+      if (this.parentNode === null) return;
+      const index = this.parentNode.children.indexOf(this);
+      if (index !== -1) this.parentNode.children.splice(index, 1);
+      this.parentNode = null;
+    }
+    before(node: PanelStubNode): void {
+      if (this.parentNode === null) return;
+      node.remove();
+      const index = this.parentNode.children.indexOf(this);
+      if (index !== -1) {
+        this.parentNode.children.splice(index, 0, node);
+        node.parentNode = this.parentNode;
+      }
+    }
+    get textContent(): string { return this.children.length ? this.children.map(c => c.textContent).join("") : this.#text; }
+    set textContent(v: string) { this.#text = v; this.children = []; }
+    append(...nodes: Array<PanelStubNode | string>): void {
+      for (const item of nodes) {
+        const node = typeof item === "string" ? new PanelStubNode("#text", item) : item;
+        node.parentNode = this;
+        this.children.push(node);
+      }
+    }
+    replaceChildren(...nodes: Array<PanelStubNode | string>): void {
+      for (const c of this.children) c.parentNode = null;
+      this.children = [];
+      this.append(...nodes);
+    }
+    getAttribute(k: string): string | null { return this.#attrs.get(k) ?? null; }
+    hasAttribute(k: string): boolean { return this.#attrs.has(k); }
+    setAttribute(k: string, v: string): void {
+      this.#attrs.set(k, v);
+      if (k.startsWith("data-")) this.dataset[k.slice(5)] = v;
+    }
+    removeAttribute(k: string): void {
+      this.#attrs.delete(k);
+      if (k.startsWith("data-")) delete this.dataset[k.slice(5)];
+    }
+    findButtons(act?: string): PanelStubNode[] {
+      const out: PanelStubNode[] = [];
+      const walk = (node: PanelStubNode): void => {
+        if (node.hidden) return;
+        if (node.tag === "button" && (act === undefined || node.getAttribute("data-act") === act)) out.push(node);
+        for (const child of node.children) walk(child);
+      };
+      walk(this);
+      return out;
+    }
+  }
+
+  function installDom(): PanelStubNode {
+    const body = new PanelStubNode("body");
+    vi.stubGlobal("Node", PanelStubNode);
+    vi.stubGlobal("document", {
+      body,
+      createElement: (tag: string) => new PanelStubNode(tag),
+      createElementNS: (_ns: string, tag: string) => new PanelStubNode(tag),
+      createTextNode: (text: string) => new PanelStubNode("#text", text),
+    });
+    return new PanelStubNode("div");
+  }
+
+  function ruleEntry(id: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      kind: "code",
+      rule: { id, title: "No raw fetch", description: "Use the api client.", mode: "steer", clauses: [{ violation: { message: "Use api client." } }] },
+      enabled: true,
+      origin: "user",
+      source: { kind: "library_rule", id, packId: null },
+      folders: [""],
+      folderStates: [{ folder: "", on: true, mode: "steer", suppressions: "honour", suppressionsSource: { by: "rule-default" }, source: { kind: "library_rule", id, packId: null } }],
+      mixed: false,
+      addedAt: 1_700_000_000_000,
+      updatedAt: null,
+      copiedFromRuleId: null,
+      hasLocalFallback: false,
+      configError: null,
+      inactive: null,
+      ...overrides,
+    };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setScope(null);
+    data.rules = new Map();
+    data.packs = [];
+    data.repository = null;
+    data.checkoutBranch = null;
+    data.loaded = false;
+    data.accessRequired = false;
+    ui.view = "overview";
+    ui.filter = "all";
+    ui.query = "";
+    ui.panel = null;
+    sheetState.ruleId = null;
+    sheetState.movingId = null;
+    sheetState.cleaningId = null;
+    sheetState.cleanWait = null;
+  });
+
+  it("renders Move to repo when scoped to a checkout with target checkout and branch, and explains why edited copies, turned-off rules, or repo-only scope cannot move", () => {
+    const root = installDom();
+    data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront" };
+    data.checkoutBranch = "feat/rules";
+    data.loaded = true;
+    data.rules = new Map([
+      ["local:movable", ruleEntry("local:movable")],
+      ["local:copy", ruleEntry("local:copy", { copiedFromRuleId: "eslint-no-console" })],
+      ["local:off", ruleEntry("local:off", { enabled: false })],
+    ]);
+
+    setScope({ repository: "repo-1", checkout: "/work/storefront" });
+    ui.panel = { kind: "rule", id: "local:movable" };
+    renderPanel(root);
+    const moveButtons = root.findButtons("movetorepo");
+    expect(moveButtons).toHaveLength(1);
+    expect(moveButtons[0]!.textContent).toBe("Move to repo");
+    expect(moveButtons[0]!.getAttribute("data-i")).toBe("local:movable");
+    expect(root.textContent).toContain("Move this rule into .rerail/rules in storefront (feat/rules) to share it with your team through Git.");
+    expect(root.findButtons("cleanlocal")).toHaveLength(0);
+
+    // Repository-only scope (no checkout) shows muted note and no Move button.
+    ui.scope = { repository: "repo-1", checkout: null };
+    renderPanel(root);
+    expect(root.findButtons("movetorepo")).toHaveLength(0);
+    expect(root.textContent).toContain("Open a checkout of this repo to move this rule into .rerail/rules.");
+
+    // Edited copy of a By Rerail rule explains why it stays on this computer.
+    setScope({ repository: "repo-1", checkout: "/work/storefront" });
+    ui.panel = { kind: "rule", id: "local:copy" };
+    renderPanel(root);
+    expect(root.findButtons("movetorepo")).toHaveLength(0);
+    expect(root.findButtons("cleanlocal")).toHaveLength(0);
+    expect(root.textContent).toContain("Edited copy of eslint-no-console. Stays on this computer until .rerail holds rule settings.");
+
+    // Turned-off local rule asks the user to turn it on before moving.
+    ui.panel = { kind: "rule", id: "local:off" };
+    renderPanel(root);
+    expect(root.findButtons("movetorepo")).toHaveLength(0);
+    expect(root.textContent).toContain("Turn this rule on before moving it to .rerail/rules — repo files run for everyone.");
+  });
+
+  it("renders Remove local copy for a repo rule with hasLocalFallback and switches to Remove anyway when waiting for merge or diverged", () => {
+    const root = installDom();
+    setScope({ repository: "repo-1", checkout: "/work/storefront" });
+    data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront" };
+    data.loaded = true;
+    data.packs = [{ id: "worktree", name: "Custom rules", publisher: "worktree", category: "repository", rules: [] }];
+    const wtSource = { kind: "pack", id: "worktree", packId: "worktree" };
+    data.rules = new Map([
+      ["local:with-fallback", ruleEntry("local:with-fallback", {
+        origin: "pack",
+        source: wtSource,
+        folderStates: [{ folder: "", on: true, mode: "steer", suppressions: "honour", suppressionsSource: { by: "rule-default" }, source: wtSource }],
+        hasLocalFallback: true,
+      })],
+      ["local:clean-repo", ruleEntry("local:clean-repo", {
+        origin: "pack",
+        source: wtSource,
+        folderStates: [{ folder: "", on: true, mode: "steer", suppressions: "honour", suppressionsSource: { by: "rule-default" }, source: wtSource }],
+        hasLocalFallback: false,
+      })],
+    ]);
+
+    ui.panel = { kind: "rule", id: "local:with-fallback" };
+    renderPanel(root);
+    expect(root.findButtons("movetorepo")).toHaveLength(0);
+    expect(root.findButtons("cleanlocal").map(b => b.textContent)).toEqual(["Remove local copy"]);
+
+    // Waiting for merge shows Cancel + Remove anyway with git fetch hint.
+    sheetState.cleanWait = { ruleId: "local:with-fallback", defaultBranch: "refs/remotes/origin/main", reason: "Not on origin/main" };
+    renderPanel(root);
+    expect(root.findButtons("cleanlocal")).toHaveLength(0);
+    expect(root.findButtons("cleancancel").map(b => b.textContent)).toEqual(["Cancel"]);
+    expect(root.findButtons("cleanlocalforce").map(b => b.textContent)).toEqual(["Remove anyway"]);
+    expect(root.textContent).toContain("Not on origin/main yet. Commit, merge, and run git fetch first, or remove your local copy now.");
+
+    // Diverged default-branch copy explains the difference.
+    sheetState.cleanWait = { ruleId: "local:with-fallback", defaultBranch: "refs/remotes/origin/main", reason: "Diverged", diverged: true };
+    renderPanel(root);
+    expect(root.textContent).toContain("The file on origin/main differs from your local copy. Review the difference, or remove your local copy anyway.");
+
+    // Repo rule without fallback shows neither button.
+    ui.panel = { kind: "rule", id: "local:clean-repo" };
+    renderPanel(root);
+    expect(root.findButtons("movetorepo")).toHaveLength(0);
+    expect(root.findButtons("cleanlocal")).toHaveLength(0);
+    expect(root.findButtons("cleanlocalforce")).toHaveLength(0);
+  });
+
+  it("renders the Move all to repo banner on Custom rules only when 2+ movable local rules exist in a checkout scope", () => {
+    const root = installDom();
+    data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront" };
+    data.checkoutBranch = "main";
+    data.loaded = true;
+    ui.view = "created";
+
+    // With 2 movable local rules + 1 edited copy in a checkout scope: banner appears for the 2 movable rules.
+    setScope({ repository: "repo-1", checkout: "/work/storefront" });
+    data.rules = new Map([
+      ["local:one", ruleEntry("local:one")],
+      ["local:two", ruleEntry("local:two")],
+      ["local:copy", ruleEntry("local:copy", { copiedFromRuleId: "eslint-no-console" })],
+    ]);
+    renderPack(root);
+    expect(root.findButtons("moveall").map(b => b.textContent)).toEqual(["Move all to repo"]);
+    expect(root.textContent).toContain("2 rules are still kept on this computer.");
+    expect(root.textContent).toContain("Move them into .rerail/rules in storefront (main) to share them through Git.");
+
+    // With only 1 movable local rule: banner does not appear.
+    data.rules = new Map([
+      ["local:one", ruleEntry("local:one")],
+      ["local:off", ruleEntry("local:off", { enabled: false })],
+    ]);
+    renderPack(root);
+    expect(root.findButtons("moveall")).toHaveLength(0);
+
+    // With 2 movable local rules but repository-only scope (no checkout): banner does not appear.
+    ui.scope = { repository: "repo-1", checkout: null };
+    data.rules = new Map([
+      ["local:one", ruleEntry("local:one")],
+      ["local:two", ruleEntry("local:two")],
+    ]);
+    renderPack(root);
+    expect(root.findButtons("moveall")).toHaveLength(0);
   });
 });

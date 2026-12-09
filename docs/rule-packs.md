@@ -6,7 +6,7 @@ A rule pack is a named set of rules, published as its own npm package. Core ship
 |---|---|---|
 | **By Rerail** | Rerail's | `@neralabs/rerail-pack-<id>` |
 | **By** publisher (`By @acme`) | a third party's, not reviewed by Rerail ([Third parties' packs](#third-parties-packs)) | `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>` |
-| **Created by you** | yours, in no pack | none |
+| **Custom rules** | yours, in no pack: in the repo's `.rerail/rules`, or on this computer | none |
 
 Rerail installs the packs you choose into `$RERAIL_HOME/packs`. A pack runs only where a repository adds it ([Rule scoping](rule-scoping.md)).
 
@@ -35,7 +35,7 @@ Packs that port a linter are [linter-equivalent](#linter-equivalent) to it.
 | Function complexity | language | counts like lizard 1.24.0 | 8 (8) | Python, TypeScript, JavaScript, PHP, Blade, Rust, Vue or Java source outside tests. See [Function complexity](#function-complexity). |
 | JavaScript | language | ESLint 10.11.0, eslint-plugin-unicorn 76.0.0 | 121 (36) | JavaScript or TypeScript source. ESLint core rules apply to both; eslint-plugin-unicorn rules to JavaScript files only. |
 | TypeScript | language | typescript-eslint 8.70.1, @vitest/eslint-plugin 1.6.27 | 65 (23) | a `typescript` dependency, or `*.ts`/`*.tsx` files |
-| Python | language | Ruff 0.16.9, Bandit 1.9.4 | 538 (317) | Python source outside tests, scripts and docs |
+| Python | language | Ruff 0.16.9, Bandit 1.9.4, and Rerail's own practice and security rules | 541 (320) | Python source outside tests, scripts and docs |
 | PHP | language | PHP_CodeSniffer 4.0.4, PHPStan 2.2.16, Psalm 6.19.1 | 15 (5) | PHP source: `*.php` files, not Blade views |
 | Blade | language | Bladestan 0.11.7, tlint 9.7.0, blade-parser 2.1.0 | 10 (8) | Blade templates: `*.blade.php` files |
 | Rust | language | Clippy 0.1.99 (Rust 1.99.0) | 33 (17) | `*.rs` files |
@@ -44,16 +44,13 @@ Packs that port a linter are [linter-equivalent](#linter-equivalent) to it.
 | Node.js | framework | eslint-plugin-n 18.4.1 | 37 (11) | a Node.js server framework (`express`, `koa`, `fastify`, `@nestjs/core` and others) or `electron` dependency, or `*.cjs`/`*.mjs`/`*.cts`/`*.mts` files outside tests, scripts, fixtures and configuration |
 | Vue | framework | eslint-plugin-vue 10.11.1 | 23 (21) | `*.vue` files |
 | React | framework | eslint-plugin-react 7.37.5, eslint-plugin-react-hooks 7.1.1 | 51 (32) | a `react` dependency, or `*.jsx` files |
-| Django | framework | none: Rerail's own rules | 22 (22) | a `django` dependency in `requirements*.txt` or `pyproject.toml`, or a `manage.py` |
-| Django REST framework | framework | none: Rerail's own rules | 6 (6) | a `djangorestframework` dependency |
+| Django | framework | none: Rerail's own rules, Django REST framework's included | 28 (28) | a `django` or `djangorestframework` dependency in `requirements*.txt` or `pyproject.toml`, or a `manage.py` |
 | FastAPI | framework | none: Rerail's own rules | 8 (8) | a `fastapi` dependency |
 | Pydantic | framework | none: Rerail's own rules | 7 (7) | a `pydantic` dependency |
 | SQLAlchemy | framework | none: Rerail's own rules | 3 (3) | a `sqlalchemy`, `sqlmodel` or `flask-sqlalchemy` dependency |
 | Alembic | framework | none: Rerail's own rules | 4 (4) | an `alembic` dependency, or an `alembic.ini` |
 | Celery | framework | none: Rerail's own rules | 6 (6) | a `celery` dependency |
-| pytest | framework | none: Rerail's own rules | 2 (2) | a `pytest` dependency, or a `conftest.py` |
-| Python practice | language | none: Rerail's own rules | 1 (1) | `*.py` files |
-| Python security | language | none: Rerail's own rules | 2 (2) | `*.py` files |
+| Pytest | framework | none: Rerail's own rules | 2 (2) | a `pytest` dependency, or a `conftest.py` |
 | TanStack Query | framework | none: Rerail's own rules | 3 (3) | a `@tanstack/react-query`, `@tanstack/query-core` or other `@tanstack/*-query` dependency |
 | Prisma | framework | none: Rerail's own rules | 3 (3) | an `@prisma/client` or `prisma` dependency, or a `schema.prisma` |
 | Postgres migrations | framework | none: Rerail's own rules | 4 (4) | SQL migration files: `**/migrations/**/*.sql`, `**/drizzle/**/*.sql` |
@@ -141,9 +138,9 @@ Packs never install into a project's `node_modules`: one Rerail serves every rep
 
 - **`list`**: installed packs with versions, and any left out, with why.
 - **`add <id[@version]> …`**: installs a Rerail pack by id, or any pack by package name, and adds it to the repository of the checkout it is run in.
-- **`remove <id | package> …`**: uninstalls a package by name, or every installed package holding a pack id.
+- **`remove <id | package> …`**: uninstalls a package by name, or every package npm records for a pack id, even if its files are missing. If a name matches nothing to remove, the command names it, points to `rerail packs list`, exits with code 1 and leaves the other packs installed.
 - **`update`**: moves each installed pack to the newest version the active core accepts; `rerail update` ends with it.
-- **`recommend [--repo <dir>]`**: runs set-up's discovery and prints what fits, or why nothing does; installs nothing. In a checkout Rerail knows, it ends with the one `packs add` command that installs and adds the packs that fit and are not installed or not added there; an installed pack keeps its version, and one installed from a folder or tarball is named by its path. Anywhere else it ends with the command that installs those not installed, then `rerail start`, whose set-up adds them. Once every pack that fits is installed and added, it ends with neither.
+- **`recommend [--repo <dir>]`**: runs set-up's discovery and prints what fits, or why nothing does; installs nothing. In a checkout Rerail knows, it ends with the one `packs add` command that installs and adds the packs that fit and are not installed or not added there; an installed pack keeps its version, and one installed from a folder or tarball is named by its path. Anywhere else it ends with the command that installs those not installed, then `rerail start`, whose set-up adds them. Once every pack that fits is installed and added, it ends with neither. Like set-up, it refuses your home folder, whether it runs there, in a folder of a home folder kept in Git, or is given `--repo ~`, and reads nothing: read whole, the home folder holds every project and other tools' caches. A folder outside Git that is not your home folder is read as a repository.
 - **`calibrate [--repo <dir>] [--dry-run] [--json]`**: reads the repository's lint config again and updates the settings it gave the repository's packs, keeping yours ([calibrate later](rule-scoping.md#calibrate-later)).
 
 <details>
@@ -237,18 +234,20 @@ It must be named `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>` (`<id>` from 
 
 </details>
 
-## A worktree's own rules
+## A repository's own rules
 
-A checkout can carry its own rules in `<checkout>/.rerail/rules/`, with no pack, install or attachment.
+<a id="a-worktrees-own-rules"></a>
 
-Each `.json` rule document or `.rerail` rule directly in that folder is one rule. Rerail reads the folder as pack `worktree`, for that checkout only. Only the top level's `.rerail/rules/` is read this way: a `.rerail` further down, such as `web/.rerail`, runs only when the top level's `.rerail/packs.json` lists it, as a pack named for its path ([rule packs declared in the repository](repository-packs.md#the-file)). Each rule runs as it is set. A `.rerail` rule is read by the engine as a pack's is, in one short-lived process when a file in the folder or a file a rule includes changes, and is left out, with why, where the engine refuses it or it does what a pack's `.rerail` rule cannot do yet ([pack format](pack-format.md#rules-written-in-rerail)).
+A repository can carry its own rules in `.rerail/rules/` at its top level, with no pack, install or attachment. New rules from `/rerail-create` go here; run `rerail rules move` to move existing rules kept on this computer into `.rerail/rules/`.
+
+Each `.json` rule document or `.rerail` rule directly in that folder is one rule. Rerail reads each checkout's folder as pack `worktree`: a file runs in the checkout that holds it, and once committed, in every checkout of the branch. Only the top level's `.rerail/rules/` is read this way: a `.rerail` further down, such as `web/.rerail`, runs only when the top level's `.rerail/packs.json` lists it, as a pack named for its path ([rule packs declared in the repository](repository-packs.md#the-file)). Each rule runs as it is set. A `.rerail` rule is read by the engine as a pack's is, in one short-lived process when a file in the folder or a file a rule includes changes, and is left out, with why, where the engine refuses it or it does what a pack's `.rerail` rule cannot do yet ([pack format](pack-format.md#rules-written-in-rerail)).
 
 <details>
 <summary>What it reads, settings, edits and file checks</summary>
 
-A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pack.json` or `package.json` is needed. The pack is present for the whole checkout without being added. No other checkout runs or lists it, including the main checkout and linked worktrees. It runs only while the checkout is started and its repository set up ([rule scoping](rule-scoping.md#start-and-stop)).
+A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pack.json` or `package.json` is needed. The pack is present for the whole checkout without being added. No other checkout runs or lists a file until it is committed and reaches that checkout. It runs only while the checkout is started and its repository set up ([rule scoping](rule-scoping.md#start-and-stop)).
 
-- **Rules.** Each starts on, in its document's mode. Title: its `title`, else its `description`, else its id. Group: "This worktree". Settings name pack `worktree` and its rules by id: a checkout setting on the pack turns the folder off in that worktree; a repository setting applies to every checkout's own rules.
+- **Rules.** Each starts on, in its document's mode. Title: its `title`, else its `description`, else its id. Group: "This repository's own rules". Settings name pack `worktree` and its rules by id: a checkout setting on the pack turns the folder off in that checkout; a repository setting applies to every checkout's own rules.
 - **Edits.** Adding, removing or changing a file applies at the running session's next event; nothing else needs touching.
 - **Checks.** Each file is checked on its own; a failing one is left out, with why. A file must:
   - be a regular file of at most 1 MiB (symbolic links are never followed, nor a symlinked `.rerail` or `rules` folder; a pipe is never opened), in a folder of at most 5,000 files and folders (past that the whole folder is left out, with why);
@@ -268,9 +267,9 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
   - `rerail packs list`, in the checkout: its rules and left-out files, plus a `Not running:` line while Rerail is off there or the repository is not set up.
   - `rerail rules test <file>`: validates the file and runs the repository pass with no cases.
   - `GET /api/rule-packs?checkout=<path>` (`rule_packs_list`; MCP calls use the calling agent's checkout): the pack with publisher `worktree`, left-out files in `skipped`. `GET /api/repository/rules` for the checkout lists its rules as the pack's.
-  - Dashboard, scoped to the checkout: **In this worktree**, never among packs to add, with no Remove pack. Overview names each left-out file with why. Its switches write this checkout's settings, not the repository's.
-  - Steer note: `From this worktree's own rules.`
-- **Trust.** The folder comes from the working tree, so whatever a branch commits there runs in every started checkout of that branch and reaches the coding agent. Rerail has not reviewed it, and an edit applies at once; code review of the branch is the check on what it says ([threat model, T3](threat-model.md#t3-prompt-injection-through-steer-text)). To keep rules to one worktree, exclude the folder from Git (`.git/info/exclude`).
+  - Dashboard, scoped to the checkout: in **Custom rules**, beside the rules on this computer, which carry the On this computer tag. Never among packs to add, with no Remove pack. Overview names each left-out file with why. Its switches write this checkout's settings, not the repository's.
+  - Steer note: `From this repository's own rules.`
+- **Trust.** The folder comes from the working tree, so whatever a branch commits there runs in every started checkout of that branch and reaches the coding agent. Rerail has not reviewed it, and an edit applies at once; code review of the branch is the check on what it says ([threat model, T3](threat-model.md#t3-prompt-injection-through-steer-text)). To keep a rule out of the repository's history while you try it, exclude the folder from Git (`.git/info/exclude`).
 
 </details>
 

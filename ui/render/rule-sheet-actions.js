@@ -6,13 +6,12 @@ import { data, ui, panelRuleId, titleOf } from "../state.js";
 import { modeLabel, scopeText } from "../derive.js";
 import { copyText, invalidate, renderNow, writes } from "../shell.js";
 import { removeRule } from "../rule-remove.js";
-import { askPrompt, agentSeesPrompt } from "./rule-sheet-model.js";
-import { MODE_CHOICES, shownMode } from "./enforcement.js";
+import { cleanLocalRule, migrateRule } from "./rule-migrate.js";
+import { askPrompt, agentSeesPrompt, modeFailedText, modeSetText } from "./rule-sheet-model.js";
+import { shownMode } from "./enforcement.js";
 
-/** What the toast says once rule `title` is set to `mode`. */
-export const modeSetText = (title, mode) => (mode === "log"
-  ? `${title} is Log only: Rerail records its violations and doesn’t tell your coding agent.`
-  : `${title} steers: Rerail tells your coding agent from its next edit.`);
+/** A mode's name in its toasts: Steer or Log, though its chip reads Log only. */
+const modeName = mode => ({ steer: "Steer", log: "Log" })[mode];
 
 /**
  * Set the open rule's mode, at every folder it is added at. Choosing the chip already pressed changes nothing: a rule
@@ -21,21 +20,21 @@ export const modeSetText = (title, mode) => (mode === "log"
  */
 function setMode(mode) {
   const stored = openRuleStored();
-  const label = MODE_CHOICES.find(([value]) => value === mode)?.[1];
-  if (!stored || label === undefined || shownMode(stored) === mode) return;
-  const title = titleOf(stored);
-  return writes.setMode([stored.rule.id], mode, modeSetText(title, mode), `Couldn’t set ${title} to ${label}`);
+  const to = modeName(mode);
+  if (!stored || to === undefined || shownMode(stored) === mode) return;
+  return writes.setMode([stored.rule.id], mode, modeSetText(modeName(shownMode(stored)), to), (error, saved) => modeFailedText(to, error, saved));
 }
 
-/** The sheet's open boxes, for rule `ruleId`; a different rule starts closed (`syncSheetState`). */
-export const sheetState = { ruleId: null, agentEdit: false, delConfirm: false };
+/** The sheet's open boxes and in-flight migration actions, for rule `ruleId`; a different rule starts closed (`syncSheetState`). */
+export const sheetState = { ruleId: null, agentEdit: false, delConfirm: false, movingId: null, cleaningId: null, cleanWait: null };
 
-/** Close the hand-off and Delete boxes when the sheet shows another rule than they were opened for. */
+/** Close the hand-off, Delete and local-copy confirmation boxes when the sheet shows another rule than they were opened for. */
 export function syncSheetState(id) {
   if (sheetState.ruleId === id) return;
   sheetState.ruleId = id;
   sheetState.agentEdit = false;
   sheetState.delConfirm = false;
+  sheetState.cleanWait = null;
 }
 
 /** What the prompts say about rule `stored`. */
@@ -85,4 +84,44 @@ export const ruleSheetActions = {
   },
   delcancel: () => { sheetState.delConfirm = false; invalidate(); },
   delgo: id => { sheetState.delConfirm = false; invalidate(); return removeRule(id); },
+  movetorepo: async id => {
+    if (!id || sheetState.movingId === id) return;
+    sheetState.movingId = id;
+    invalidate();
+    try {
+      await migrateRule(id);
+    } finally {
+      if (sheetState.movingId === id) sheetState.movingId = null;
+      invalidate();
+    }
+  },
+  cleanlocal: async id => {
+    if (!id || sheetState.cleaningId === id) return;
+    sheetState.cleaningId = id;
+    invalidate();
+    try {
+      const result = await cleanLocalRule(id);
+      if (result?.waitingForMerge && sheetState.ruleId === id) {
+        sheetState.cleanWait = { ruleId: id, ...result.waitingForMerge };
+      } else if (result?.cleaned && sheetState.cleanWait?.ruleId === id) {
+        sheetState.cleanWait = null;
+      }
+    } finally {
+      if (sheetState.cleaningId === id) sheetState.cleaningId = null;
+      invalidate();
+    }
+  },
+  cleanlocalforce: async id => {
+    if (!id || sheetState.cleaningId === id) return;
+    sheetState.cleaningId = id;
+    invalidate();
+    try {
+      const result = await cleanLocalRule(id, { force: true });
+      if (result?.cleaned && sheetState.cleanWait?.ruleId === id) sheetState.cleanWait = null;
+    } finally {
+      if (sheetState.cleaningId === id) sheetState.cleaningId = null;
+      invalidate();
+    }
+  },
+  cleancancel: () => { sheetState.cleanWait = null; invalidate(); },
 };
