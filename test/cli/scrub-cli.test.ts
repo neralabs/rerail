@@ -1851,16 +1851,13 @@ describe("rerail scrub with a reserve-shaped ledger line", () => {
     const { ledger, live } = await scrubFixture();
     try {
       const sample = sampleLine("keep this note");
-      writeFileSync(ledger, `${sample}{"rerail-scrub-reserve":"   "}\n`);
+      const padding = '{"rerail-scrub-reserve":"   "}\n';
+      writeFileSync(ledger, sample + padding);
 
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
       // Keep any spare spaces before the final LF so the next append starts on a new line.
-      const after = readFileSync(ledger, "utf8");
-      expect(after.endsWith("\n")).toBe(true);
-      const record = after.slice(0, -1);
-      expect(record).not.toContain("\n");
-      expect(record.trimEnd()).toBe(sample.trimEnd());
+      expect(readFileSync(ledger, "utf8")).toBe(`${sample.trimEnd()}${" ".repeat(padding.length)}\n`);
     } finally {
       live.$client.close();
     }
