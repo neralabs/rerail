@@ -187,6 +187,7 @@ describe("Rerail daemon", () => {
     const outgoing = httpRequest(new URL(path, daemon.url), {
       method,
       setHost: false,
+      agent: false,
       headers: {
         [ACCESS_HEADER]: ACCESS,
         ...(body === undefined ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(body) }),
