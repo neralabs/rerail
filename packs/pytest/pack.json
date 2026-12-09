@@ -1,10 +1,10 @@
 {
   "format": "rerail.rule-pack/v1",
   "id": "pytest",
-  "name": "pytest",
+  "name": "Pytest",
   "category": "framework",
   "covers": "Rerail's own pytest rules, from the pytest docs and maintainers' review advice, for mocks that check what they claim.",
-  "reason": "matches pytest",
+  "reason": "matches Pytest",
   "match": {
     "any": [
       {
@@ -27,8 +27,8 @@
     {
       "id": "pytest-practice-patch-misses-from-import",
       "document": "rules/pytest-practice-patch-misses-from-import.rerail",
-      "title": "pytest practice: a mock patch on the defining module of a name its callers imported with from-import",
-      "group": "pytest practice",
+      "title": "Pytest practice: a mock patch on the defining module of a name its callers imported with from-import",
+      "group": "Pytest practice",
       "dimensions": {
         "risk": "test-quality",
         "layer": "tests",
@@ -79,8 +79,8 @@
     {
       "id": "pytest-practice-patch-decorator-order",
       "document": "rules/pytest-practice-patch-decorator-order.rerail",
-      "title": "pytest practice: stacked @patch mock parameters named in decorator order, so each holds the other's mock",
-      "group": "pytest practice",
+      "title": "Pytest practice: stacked @patch mock parameters named in decorator order, so each holds the other's mock",
+      "group": "Pytest practice",
       "dimensions": {
         "risk": "test-quality",
         "layer": "tests",

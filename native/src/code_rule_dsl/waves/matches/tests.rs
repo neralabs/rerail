@@ -1,5 +1,5 @@
 //! 06-first-slice S4's gate: the Python pack's lowered clauses as one wave over the pack's
-//! fixtures, ingested through the push path (S3). Every clause's prefilter candidates contain the
+//! Ruff fixtures, ingested through the push path (S3). Every clause's prefilter candidates contain the
 //! nodes W's matcher matches at (the prefilter never under-produces), and its match facts are
 //! exactly those nodes (S1's oracle). `RERAIL_S1_FILES` and `RERAIL_S1_FROM` pick the fixtures as
 //! in S1 (default: the first 8 of every eighth), `RERAIL_S1_CLAUSE` the clauses.
@@ -45,9 +45,11 @@ fn temp(what: &str) -> PathBuf {
 /// The fixtures, copied into a directory as `f<n>.py`: `RERAIL_S1_FILES` of them, else `default`.
 fn fixtures(dir: &Path, default: usize) -> Vec<String> {
     let mut sources = Vec::new();
-    // `RERAIL_S1_DIR`: the `.py` files under it, all of them, rather than the pack's fixtures.
+    // `RERAIL_S1_DIR`: the `.py` files under it, all of them, rather than the pack's fixtures. The pack's fixtures are
+    // Ruff's alone: the pack's other tool-packs' test data sits beside them where it is pulled (the Rust jobs pull the
+    // practice and security cases too), and every eighth file of all of it would change with what is pulled.
     let dir_env = std::env::var_os("RERAIL_S1_DIR");
-    files(dir_env.as_ref().map_or(pack().join("upstream"), PathBuf::from).as_path(), "py", &mut sources);
+    files(dir_env.as_ref().map_or(pack().join("upstream/ruff"), PathBuf::from).as_path(), "py", &mut sources);
     sources.sort();
     let step = if dir_env.is_some() { 1 } else { 8 };
     let most = std::env::var("RERAIL_S1_FILES").ok().and_then(|n| n.parse().ok()).unwrap_or(default);

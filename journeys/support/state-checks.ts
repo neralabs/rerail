@@ -12,7 +12,7 @@ import { expect as expectPage } from "@playwright/test";
 import { expect } from "vitest";
 import type { CandidateSet } from "./candidate-set.js";
 import { daemonClient } from "./daemon-client.js";
-import { openDashboard } from "./dashboard.js";
+import { openDashboard, type OpenedDashboard } from "./dashboard.js";
 import type { Sandbox } from "./sandbox.js";
 
 /** The npm scope and prefix of every rule pack. */
@@ -23,6 +23,28 @@ export interface PackRule {
   id: string;
   on?: boolean;
   examples?: { caught: { path: string; text: string }; passes: { path: string; text: string } };
+}
+
+/** A rule's figures in `GET /api/rules/activity`, as far as the journeys read them. */
+export interface RuleActivity {
+  /** Its violations in range (decision 0793), on a daemon since #1430. */
+  violations?: number;
+  /** The same figure on an earlier daemon, by its earlier name. */
+  distinctViolations?: number;
+  sessions: number;
+  [figure: string]: unknown;
+}
+
+/** A rule's violations in `GET /api/rules/activity`, by either name: #1430 renamed `distinctViolations` to `violations`. */
+export const violationsOf = (activity: RuleActivity): number => activity.violations ?? activity.distinctViolations ?? 0;
+
+/**
+ * `activity` with its violations under the name a daemon since #1430 gives them, so the figures of a daemon from
+ * before and after an update compare field by field.
+ */
+export function withCurrentNames(activity: RuleActivity): RuleActivity {
+  const { distinctViolations, ...rest } = activity;
+  return distinctViolations === undefined ? activity : { violations: distinctViolations, ...rest };
 }
 
 /** A rule as `GET /api/repository/rules` lists it for the repository. */
@@ -186,9 +208,10 @@ export async function expectStartedWithPackRules(sandbox: Sandbox, packsScreen: 
 
 /**
  * The daemon lists exactly the recommended packs, and the dashboard, opened from the access link a person opens with no
- * view named, shows the repository's Overview, with the repository and each pack.
+ * view named, shows the repository's Overview, with the repository and each pack. `drawn` is given the page once all of
+ * it shows, before it closes.
  */
-export async function expectOverviewShowsPacks(sandbox: Sandbox): Promise<void> {
+export async function expectOverviewShowsPacks(sandbox: Sandbox, drawn?: (dashboard: OpenedDashboard) => Promise<void>): Promise<void> {
   const { name } = await repositoryRules(sandbox);
   const { packs } = await daemonClient(sandbox).get<{ packs: Array<{ id: string; name: string }> }>("/api/rule-packs");
   const recommendedIds = [...(await recommendedPacks(sandbox)).keys()].map((npmName) => npmName.slice(PACK_PREFIX.length));
@@ -200,6 +223,7 @@ export async function expectOverviewShowsPacks(sandbox: Sandbox): Promise<void> 
     await expectPage(page.locator("#content .rollhead h2")).toHaveText("Overview");
     await expectPage(page.locator("#repopick")).toHaveText(name);
     for (const pack of packs) await expectPage(page.locator("#sidenav"), pack.id).toContainText(pack.name);
+    await drawn?.(dashboard);
   } finally {
     await dashboard.close();
   }

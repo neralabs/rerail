@@ -64,8 +64,8 @@ function editQueue(root: string): RrRunQueue {
  * about 40 s) the opening waits no longer than this, and the edits made before the run ends are checked once it has,
  * their steers late. The opening waits only where the pool can start that run at once (decision 0792): behind another
  * run it could not end within this, as a check behind one could not end within a boundary's wait (`quickWithin`). A
- * reopened session's boundary already waits up to 20 s for its rules to open, inside the hook's 30 s
- * (`REOPENED_RULES_WAIT_MS`).
+ * hook host's tool call that needs the rules waits up to 20 s for them to open, inside the hook's 30 s
+ * (`RULES_OPEN_WAIT_MS`), so the first edit of a session is checked once this wait has ended.
  */
 const OPEN_WAIT_MS = 5_000;
 

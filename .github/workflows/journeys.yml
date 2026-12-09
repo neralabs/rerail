@@ -30,7 +30,8 @@ name: Release journeys
 # `journeys-pass-<hash>`, kept 90 days, after checking that npm still holds that set, so a pass never names a set that
 # moved during the run. `summary` writes the run summary: failures only (a journey whose set-up failed among them), the
 # passed count, the known bugs found fixed and those still open, the agent journeys that passed on their retry, and the
-# packs the set left out.
+# packs the set left out. It also builds the journey review, the artifact `journeys-review`: a page per reviewed
+# journey with each step's response time and interactions against its budget (journeys/review/README.md).
 #
 # No job runs in the `release` environment, so the run starts without an approval. The agent jobs get only the
 # provider variables CI's provider-smoke and real-sessions jobs use, and only on the step that runs the journeys. They
@@ -61,6 +62,14 @@ on:
       CURSOR_API_KEY:
         description: Cursor's CLI key
         required: false
+    # The journey review (journeys/review/README.md), for the nightly's tracking issue: empty when the run built none.
+    outputs:
+      review-url:
+        description: The address of the run's journeys-review artifact
+        value: ${{ jobs.summary.outputs.review-url }}
+      review-headline:
+        description: The review in one line, what needs attention on Linux x64
+        value: ${{ jobs.summary.outputs.review-headline }}
   workflow_dispatch:
     inputs:
       core:
@@ -126,7 +135,10 @@ jobs:
 
   # Everything but the agent tier, on the three platforms the release's install checks use. Each job's results (vitest's
   # JSON report and the run's log) and the `artifacts` folder of each sandbox a failed journey kept are uploaded; a
-  # passing journey keeps no sandbox.
+  # passing journey keeps no sandbox, and a failed one keeps only its `artifacts` here (RERAIL_JOURNEY_KEEP): its whole
+  # sandbox is about 1.5 GB, and the kept ones filled the macOS runner's disk (#1534). The pack journeys, one file run in
+  # order, have jobs of their own: on Windows they take about an hour, and with the rest in one job the run passed its
+  # time limit before it finished (#1534).
   scripted:
     name: Scripted journeys (${{ matrix.name }})
     needs: plan
@@ -139,12 +151,27 @@ jobs:
           - name: Linux x64
             job: scripted-linux
             runner: ubuntu-24.04
+            part: flows
           - name: macOS arm64
             job: scripted-macos
             runner: macos-15
+            part: flows
           - name: Windows x64
             job: scripted-windows
             runner: windows-2025
+            part: flows
+          - name: Linux x64, packs
+            job: packs-linux
+            runner: ubuntu-24.04
+            part: packs
+          - name: macOS arm64, packs
+            job: packs-macos
+            runner: macos-15
+            part: packs
+          - name: Windows x64, packs
+            job: packs-windows
+            runner: windows-2025
+            part: packs
     defaults:
       run:
         shell: bash
@@ -193,11 +220,17 @@ jobs:
           TMPDIR: ${{ runner.temp }}/journeys/sandboxes
           TEMP: ${{ runner.temp }}/journeys/sandboxes
           TMP: ${{ runner.temp }}/journeys/sandboxes
+          PART: ${{ matrix.part }}
+          RERAIL_JOURNEY_KEEP: artifacts
+          # The journey review's data (journeys/review/README.md), outside the sandboxes, which a passing journey removes.
+          RERAIL_JOURNEY_REVIEW_DIR: ${{ runner.temp }}/journeys/review
         run: |
           set -eo pipefail
+          packs=journeys/generated/packs.journey.ts
+          if [ "$PART" = packs ]; then files=("$packs"); else files=(--exclude 'journeys/agent/**' --exclude "$packs"); fi
           # Two journeys at a time: each runs npx installs and a daemon, and more at once starve the runner, so a daemon
           # comes up after set-up stopped waiting for it (#537).
-          npm run journeys -- --core "$CORE" ${BUILD:+--build "$BUILD"} --exclude 'journeys/agent/**' --maxWorkers=2 \
+          npm run journeys -- --core "$CORE" ${BUILD:+--build "$BUILD"} "${files[@]}" --maxWorkers=2 \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
           # A job that ran no journey (no report, or every journey skipped) must not count as passed.
           node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
@@ -210,6 +243,7 @@ jobs:
           path: |
             ${{ runner.temp }}/journeys/results.json
             ${{ runner.temp }}/journeys/journeys.log
+            ${{ runner.temp }}/journeys/review/
             ${{ runner.temp }}/journeys/sandboxes/rerail-journey-*/artifacts/
           if-no-files-found: ignore
           retention-days: 14
@@ -276,7 +310,11 @@ jobs:
           CORE: ${{ needs.plan.outputs.core }}
           BUILD: ${{ inputs.build && format('{0}/rerail-package', runner.temp) || '' }}
           RESULTS: ${{ runner.temp }}/journeys
+          RERAIL_JOURNEY_KEEP: artifacts
           TMPDIR: ${{ runner.temp }}/journeys/sandboxes
+          # The journey review's data of the skills journey (journeys/review/README.md); the step below blanks the
+          # provider keys in it too.
+          RERAIL_JOURNEY_REVIEW_DIR: ${{ runner.temp }}/journeys/review
           # One Azure AI key serves both the Foundry Anthropic endpoint and the Azure OpenAI endpoint (provider-smoke).
           ANTHROPIC_FOUNDRY_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
           ANTHROPIC_FOUNDRY_BASE_URL: ${{ vars.ANTHROPIC_FOUNDRY_BASE_URL }}
@@ -321,6 +359,7 @@ jobs:
           path: |
             ${{ runner.temp }}/journeys/results.json
             ${{ runner.temp }}/journeys/journeys.log
+            ${{ runner.temp }}/journeys/review/
             ${{ runner.temp }}/journeys/sandboxes/rerail-journey-*/artifacts/
           if-no-files-found: ignore
           retention-days: 14
@@ -375,6 +414,7 @@ jobs:
           CORE: ${{ needs.plan.outputs.core }}
           BUILD: ${{ inputs.build && format('{0}/rerail-package', runner.temp) || '' }}
           RESULTS: ${{ runner.temp }}/journeys
+          RERAIL_JOURNEY_KEEP: artifacts
           TEMP: ${{ runner.temp }}/journeys/sandboxes
           TMP: ${{ runner.temp }}/journeys/sandboxes
           ANTHROPIC_FOUNDRY_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
@@ -460,6 +500,7 @@ jobs:
           CORE: ${{ needs.plan.outputs.core }}
           BUILD: ${{ inputs.build && format('{0}/rerail-package', runner.temp) || '' }}
           RESULTS: ${{ runner.temp }}/journeys
+          RERAIL_JOURNEY_KEEP: artifacts
           TMPDIR: ${{ runner.temp }}/journeys/sandboxes
           ANTHROPIC_FOUNDRY_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
           ANTHROPIC_FOUNDRY_BASE_URL: ${{ vars.ANTHROPIC_FOUNDRY_BASE_URL }}
@@ -575,6 +616,9 @@ jobs:
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      review-url: ${{ steps.review-upload.outputs.artifact-url }}
+      review-headline: ${{ steps.review.outputs.headline }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -616,9 +660,33 @@ jobs:
           set=()
           if [ -f "$RUNNER_TEMP/set/candidate-set.json" ]; then set=(--set "$RUNNER_TEMP/set/candidate-set.json"); fi
           # A run of another commit skips the agent tier: its jobs are left out, not listed as jobs that wrote no results.
-          jobs=scripted-linux,scripted-macos,scripted-windows
+          jobs=scripted-linux,scripted-macos,scripted-windows,packs-linux,packs-macos,packs-windows
           if [ "$AGENT" != skipped ]; then jobs="$jobs,agent-linux"; fi
           if [ "$AGENT_WINDOWS" != skipped ]; then jobs="$jobs,agent-windows"; fi
           if [ "$AGENT_MACOS" != skipped ]; then jobs="$jobs,agent-macos"; fi
           node scripts/release/candidates/journeys-record.mjs summary --results "$RUNNER_TEMP/results" \
             --jobs "$jobs" "${set[@]}" --run-url "$RUN_URL" --recorded "$RECORDED" >> "$GITHUB_STEP_SUMMARY"
+
+      # The journey review (journeys/review/README.md): a page per reviewed journey, with each step's response time and
+      # interactions against its budget, for design and product. Informational: what is over budget is listed in the
+      # summary and never fails the run, and nothing of it bears on the pass `record` uploads.
+      # Even when an earlier step failed, as on the runs where something went wrong; build.ts takes a missing folder.
+      - id: review
+        name: Build the journey review
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          JOURNEYS_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          node --import tsx journeys/review/build.ts --in "$RUNNER_TEMP/results" --out "$RUNNER_TEMP/journeys-review" \
+            --summary "$GITHUB_STEP_SUMMARY" --output "$GITHUB_OUTPUT"
+
+      - id: review-upload
+        name: Upload the journey review
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journeys-review
+          path: ${{ runner.temp }}/journeys-review/
+          if-no-files-found: ignore
+          retention-days: 30

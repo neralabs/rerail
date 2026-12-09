@@ -5,9 +5,9 @@
  * listed on the dashboard's Created by you page, and a scripted Claude Code session that breaks it is steered at once and
  * not by its fix. Nothing asks for an approval at any point: the API, the CLI, the steer and the dashboard say none.
  *
- * From FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS a `.rerail` rule is listed a second or two after `rules add`
- * returns (#1440). That has its own known-bug check; the `.rerail` cases wait for the listing, so the rest of each
- * still runs.
+ * From FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS until FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED a `.rerail`
+ * rule is listed a second or two after `rules add` returns (#1440). On such a candidate the `.rerail` cases wait for the
+ * listing, so the rest of each still runs, and the check that the rule is listed when `rules add` returns is skipped.
  *
  * Only the session's own (ongoing) findings count: a scan runs in Log and never steers. A candidate that predates the
  * approval guard's removal still holds a created rule in Log until a person approves it, so the steering and approval
@@ -19,12 +19,12 @@ import { expect as expectPage } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { auditSettled } from "../support/audit.js";
-import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
 import { setUpRerail } from "../support/install.js";
-import { knownBug } from "../support/known-bugs.js";
+import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Actor, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor } from "../support/scripted-agent.js";
@@ -33,8 +33,8 @@ import { scriptedSession, steerFor } from "../support/scripted-agent.js";
 const SETUP_TIMEOUT_MS = 1_200_000;
 
 /**
- * How long a `.rerail` rule may take to be listed after `rules add` returns, while #1440 is open: its file is read in
- * a child process, in 0.4 s and 2.2 s on an idle machine.
+ * How long a `.rerail` rule may take to be listed after `rules add` returns, on a candidate that lists it late (#1440):
+ * its file is read in a child process, in 0.4 s and 2.2 s on an idle machine.
  */
 const RERAIL_RULE_LISTED_WITHIN_MS = 30_000;
 
@@ -59,7 +59,8 @@ const WHO: Who[] = ["person", "agent"];
  * Decided by its version, as {@link formatNotTaken} is.
  */
 async function listsRerailRulesLate(): Promise<boolean> {
-  return !predatesRelease((await journeyCandidate()).core, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS);
+  const { core } = await journeyCandidate();
+  return !predatesRelease(core, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS) && predatesRelease(core, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED);
 }
 
 /**
@@ -119,17 +120,25 @@ describe("rule creation on the candidate", () => {
   let sandbox: Sandbox | undefined;
   let repositoryKey = "";
   let predates = false;
+  let core = "";
   let failed = false;
 
   const installed = (): Sandbox => {
     if (sandbox === undefined) throw new Error("the sandbox was not set up");
     return sandbox;
   };
+  /** The journey review shows a person's `.rerail` rule; the other cases run its steps unrecorded. */
+  const reviews = {
+    recorded: sandboxReview("rule-creation", () => installed(), () => core),
+    unrecorded: sandboxReview("rule-creation", () => installed(), () => core, { record: false }),
+  };
+  const reviewOf = (format: Format, who: Who) => (format === "rerail" && who === "person" ? reviews.recorded : reviews.unrecorded);
 
   beforeAll(async () => {
     // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
     failed = true;
     const candidate = await journeyCandidate();
+    core = candidate.core;
     sandbox = await createSandbox({ name: "rule-creation" });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
@@ -167,7 +176,7 @@ describe("rule creation on the candidate", () => {
 
   /**
    * The rule `id` as the repository lists it after `rules add`. A `.rerail` rule is waited for where the candidate lists
-   * it late; remove the wait with the known-bug check of #1440 below.
+   * it late (#1440).
    */
   const listedAfterAdd = async (format: Format, id: string): Promise<{ on: boolean; mode: string } | undefined> => {
     if (format === "rerail" && (await listsRerailRulesLate())) await rerailRuleListed(id);
@@ -180,6 +189,7 @@ describe("rule creation on the candidate", () => {
     const notTaken = await formatNotTaken(format);
     if (notTaken !== undefined) context.skip(notTaken);
     const { id, marker, file, text } = ruleOf(format, who);
+    const review = reviewOf(format, who);
     const sessionId = `rule-creation-${format}-${who}`;
     const actor: Actor = who === "person" ? "person" : { agent: "claude-code", sessionId };
     const api = daemonClient(rerail);
@@ -196,9 +206,16 @@ describe("rule creation on the candidate", () => {
     try {
       const draft = join(rerail.root, file);
       writeFileSync(draft, text);
-      await ran(["rules", "test", draft]);
-      await ran(["rules", "add", draft]);
-      expect(await ran(["rules", "show", id]), "rules show").toContain(id);
+      await review.step("test", async (step) => step.text(await step.typed(() => ran(["rules", "test", draft]))));
+      await review.step("add", async (step) => {
+        step.text(await step.typed(() => ran(["rules", "add", draft])));
+        if (format === "rerail" && (await listsRerailRulesLate())) step.knownBug(1440);
+      });
+      await review.step("show", async (step) => {
+        const shown = await step.typed(() => ran(["rules", "show", id]));
+        step.text(shown);
+        expect(shown, "rules show").toContain(id);
+      });
 
       // The rule is on in the checkout, and in Steer at once where nothing holds it in Log.
       const listed = await listedAfterAdd(format, id);
@@ -209,21 +226,30 @@ describe("rule creation on the candidate", () => {
 
       // A session that breaks it is steered by it, and the fix is not.
       if (!predates) {
-        const broken = await session.write(`src/${marker}.ts`, `${marker}();\n`);
-        expect(steerFor(`src/${marker}.ts`, broken), `${id} steers the session that breaks it:\n${broken.output}`).toBeDefined();
-        expect(broken.output).toContain(id);
+        await review.step("broken", async (step) => {
+          const broken = await step.agentCall(session, () => session.write(`src/${marker}.ts`, `${marker}();\n`));
+          expect(steerFor(`src/${marker}.ts`, broken), `${id} steers the session that breaks it:\n${broken.output}`).toBeDefined();
+          expect(broken.output).toContain(id);
+        });
         await auditSettled(api, sessionId);
         const own = await api.get<{ violations: Array<{ logged: boolean }> }>("/api/violations", { sessionId, ruleId: id, since: "0", limit: "200" });
         expect(own.violations.map((violation) => violation.logged), "the session's own findings of the rule, steered").toEqual([false]);
-        const fixed = await session.write(`src/${marker}.ts`, "current();\n");
-        expect(fixed.steers, fixed.output).toEqual([]);
+        await review.step("fixed", async (step) => {
+          const fixed = await step.agentCall(session, () => session.write(`src/${marker}.ts`, "current();\n"));
+          expect(fixed.steers, fixed.output).toEqual([]);
+        });
       }
 
       // The dashboard's Created by you page lists it. Where the Overview says which rules changed, it names it too.
       const dashboard = await openDashboard(rerail, `/?repository=${encodeURIComponent(repositoryKey)}&checkout=${encodeURIComponent(checkout)}#created`);
       try {
         const { page } = dashboard;
-        await expectPage(page.locator(`#content .row[data-i="${id}"]`)).toHaveCount(1);
+        await review.step("created-page", async (step) => {
+          const row = page.locator(`#content .row[data-i="${id}"]`);
+          await expectPage(row).toHaveCount(1);
+          step.acted(Date.now() - dashboard.openedAt);
+          await step.screenshot(page, [{ locator: row, label: "The rule, as added" }]);
+        });
         await page.evaluate(() => { location.hash = "overview"; });
         await expectPage(page.locator("#content .rollhead h2")).toHaveText("Overview");
         const changed = page.locator("#content").filter({ hasText: "Your rules changed" });
@@ -238,19 +264,18 @@ describe("rule creation on the candidate", () => {
     }
   }, 900_000);
 
-  // `rules add` prints that it added the rule and exits 0, and for a second or two after, the repository leaves the rule
-  // out of its rules and reports it `unavailable`, as `missing`, while a child process reads its file.
-  knownBug(1440, "a .rerail rule is listed when `rules add` returns", async (bug) => {
+  // `rules add` prints that it added the rule and exits 0, and the repository lists the rule by then. A candidate from
+  // FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS until FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED left it out of its
+  // rules for a second or two after, reported `unavailable`, as `missing`, while a child process read its file (#1440).
+  it("lists a .rerail rule when `rules add` returns (#1440)", async (context) => {
+    if (await listsRerailRulesLate()) context.skip(`the candidate (${(await journeyCandidate()).core}) lists a .rerail rule a second or two after rules add returns (#1440, fixed in ${FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED})`);
     const rerail = installed();
     const { id, file, text } = ruleOf("rerail", "listed");
     const draft = join(rerail.root, file);
     writeFileSync(draft, text);
     const added = await rerail.rerail(["rules", "add", draft]);
     const whenAdded = await listedRule(id);
-    // The bug's preconditions: the command added the rule, and the repository lists it, on, once its file is read.
     expect(added.status, `rerail rules add\n${added.stdout}\n${added.stderr}`).toBe(0);
-    await rerailRuleListed(id);
-    expect(await listedRule(id), `${id} in /api/repository/rules once its file is read`).toMatchObject({ on: true });
-    bug.expectFixed(() => expect(whenAdded, `${id} in /api/repository/rules when rules add returned`).toMatchObject({ on: true }));
-  }, 300_000, async () => ((await listsRerailRulesLate()) ? undefined : `the candidate lists a .rerail rule by the time rules add returns; one from core ${FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS} does not`));
+    expect(whenAdded, `${id} in /api/repository/rules when rules add returned`).toMatchObject({ on: true });
+  }, 300_000);
 });
