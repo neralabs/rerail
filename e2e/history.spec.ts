@@ -7,6 +7,31 @@ const violationRows = (page: Page) => content(page).locator(".hist .ev");
 const rangeButton = (page: Page, days: number) => content(page).locator(`.rangectl button[data-i="${days}"]`);
 const listedIds = async (page: Page) => ruleRows(page).evaluateAll(rows => rows.map(row => row.getAttribute("data-i")));
 
+function historyPage(rule: string, outcome: string) {
+  return (url: URL) => url.pathname === "/api/violations" && url.searchParams.get("ruleId") === rule
+    && url.searchParams.get("outcome") === outcome && !url.searchParams.has("cursor");
+}
+
+async function checkRowsWhileReplyIsHeld(page: Page, matches: (url: URL) => boolean, change: () => Promise<void>, check: () => Promise<void>) {
+  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  await page.route(matches, async route => {
+    const response = await route.fetch();
+    await released;
+    await route.fulfill({ response });
+  });
+  const pending = page.waitForRequest(request => matches(new URL(request.url())));
+  try {
+    const [request] = await Promise.all([pending, change()]);
+    await check();
+    release();
+    const response = await request.response();
+    expect(await response?.finished()).toBeNull();
+    await check();
+  } finally {
+    release();
+  }
+}
+
 test.describe("History by rule over a mature repository", () => {
   test("the range changes which rules are listed, ranked by violations", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "history" }));
@@ -116,38 +141,23 @@ test.describe("History by rule over a mature repository", () => {
     await expect(summary).toContainText(/\b[1-9]\d* Log only violations?\b/u);
   });
 
-  test("a chip change shows a rule's first row within 50 ms", async ({ page, rerail }) => {
+  test("a chip change shows the rule's rows without waiting for the server", async ({ page, rerail }) => {
     const rule = "typescript-eslint-no-non-null-assertion";
+    const matches = historyPage(rule, "steered");
     const url = await rerail.dashboard("mature", { hash: `history?outcome=logged&rule=${rule}` });
-    const firstPage = page.waitForResponse(response => {
-      const requested = new URL(response.url());
-      const outcome = requested.searchParams.get("outcome");
-      return requested.pathname === "/api/violations" && requested.searchParams.get("ruleId") === rule
-        && (outcome === "logged" || outcome === null) && response.ok();
-    });
-    await page.goto(url);
-    await firstPage;
+    await Promise.all([
+      page.waitForEvent("requestfinished", request => matches(new URL(request.url()))),
+      page.goto(url),
+    ]);
     await expect(content(page).locator('.hchips [data-i="logged"]')).toHaveAttribute("aria-pressed", "true");
     await expect(content(page).locator(".hist .hdetail")).toContainText(rule);
 
-    const ms = await page.evaluate(id => new Promise<number>((resolve, reject) => {
-      const content = document.getElementById("content");
-      if (content === null) throw new Error("History content is absent");
-      const start = performance.now();
-      const observe = new MutationObserver(() => {
-        const chip = document.querySelector('.hchips [data-i="steered"][aria-pressed="true"]');
-        const row = document.querySelector('.hist .ev[data-outcome="steered"]');
-        if (chip === null || row === null || row.getClientRects().length === 0) return;
-        observe.disconnect();
-        clearTimeout(deadline);
-        resolve(performance.now() - start);
-      });
-      const deadline = setTimeout(() => { observe.disconnect(); reject(new Error("Steered never showed a row")); }, 10_000);
-      observe.observe(content, { subtree: true, attributes: true, childList: true });
+    await checkRowsWhileReplyIsHeld(page, matches, () => page.evaluate(id => {
       location.hash = `history?outcome=steered&rule=${id}`;
-    }), rule);
-    console.info(`History chip to first row: ${ms.toFixed(1)} ms`);
-    expect(ms, "chip change to first visible Steered row in milliseconds").toBeLessThanOrEqual(50);
+    }, rule), async () => {
+      await expect(content(page).locator('.hchips [data-i="steered"]')).toHaveAttribute("aria-pressed", "true");
+      await expect(violationRows(page).locator(".hoc")).toHaveText(Array(5).fill("Steered"));
+    });
   });
 
   test("a legacy #activity?rule= link shows that rule", async ({ page, rerail }) => {
