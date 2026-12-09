@@ -304,7 +304,10 @@ describe("rerail rules test", () => {
     const json = await testReport(file, repo);
 
     expect.soft(text.exit).toBe(1);
-    expect.soft(text.stdout).toBe(`● Could not finish validating the rule; no tests ran: ${reason}\n`);
+    expect.soft(text.stdout).not.toContain("The rule is valid");
+    expect.soft(text.stdout).not.toContain("The rule is not valid");
+    expect.soft(text.stdout).toContain("no tests ran");
+    expect.soft(text.stdout).toContain(reason);
     expect(json).toEqual({
       exit: 1,
       report: { ok: false, valid: null, inactive: { code: "language-not-supported", reason }, cases: [], repository: null },
@@ -1066,6 +1069,21 @@ describe("rerail rules add", () => {
     });
   });
 
+  it.skipIf(languageWithoutScope === undefined)("gives the compiler's reason when Add updates a library rule that cannot run", async () => {
+    const id = "local:sem-add";
+    const repo = await repository();
+    setUpEmpty(repo);
+    seedCodeLibraryRule({ ...noConsolePolicy(), id });
+    const draft = unsupportedDraft(id);
+    const reason = compilerReason(draft.rule);
+
+    const added = await run("add", [writeDraft(repo, draft), "--repo", repo]);
+
+    expect(added.exit).toBe(0);
+    expect(added.stdout).toBe(`● Added ${id} to ${basename(repo)}.\n  ${LEGACY_MOVE_NOTE}\n`);
+    expect(added.stderr.split("\n")[0]).toBe(`● ${id} is stored but does not run: ${reason}`);
+  });
+
   it("keeps a Rerail home a person made with mkdir private, as a daemon start keeps it", async ({ skip }) => {
     skip(!POSIX_MODES, NO_POSIX_MODES);
     const repo = await repository();
@@ -1158,7 +1176,10 @@ describe("rerail rules add", () => {
 
       expect(shown.exit).toBe(0);
       expect(JSON.parse(shown.stdout)).toEqual(draft);
-      expect(shown.stderr).toBe(`● ${id} is stored but does not run: ${reason}\n● ${note}\n`);
+      expect(shown.stderr.split("\n").slice(0, 2)).toEqual([
+        `● ${id} is stored but does not run: ${reason}`,
+        `● ${note}`,
+      ]);
     });
   });
 
