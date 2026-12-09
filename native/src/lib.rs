@@ -431,7 +431,11 @@ impl LoadedRrPolicies {
         source: Option<&rerail_workspace::code_rule_dsl::workspace::api::GitRevisionSource>,
     ) -> Result<String> {
         let key = policy_file_path(&path)?;
-        let snapshot = source.map(|source| source.pinned_snapshot()).transpose()?;
+        let snapshot = source
+            .map(
+                rerail_workspace::code_rule_dsl::workspace::api::GitRevisionSource::pinned_snapshot,
+            )
+            .transpose()?;
         let read = || {
             code_rule_dsl::logic::plan::corpus::combined::inspect_separately(|| {
                 let inspected = if source.is_none() && self.store.is_some() {
@@ -594,7 +598,7 @@ pub fn scan_rr_policies_async(
         source_paths,
     } = target;
     let policy_snapshot = policy_source
-        .map(|source| source.pinned_snapshot())
+        .map(rerail_workspace::code_rule_dsl::workspace::api::GitRevisionSource::pinned_snapshot)
         .transpose()?;
     let policies = loaded.map(|loaded| {
         let programs = loaded

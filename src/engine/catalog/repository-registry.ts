@@ -740,6 +740,20 @@ export function recordedPlainRoot(db: Reader, real: string): string | undefined 
   })?.path;
 }
 
+/**
+ * Whether `real` itself is a recorded plain folder outside Git with a registration of its own: its row, and the
+ * `.rerail` marker in it naming the same id. Only inspects `real`, not its enclosing checkouts, so walking folders
+ * beneath a recorded Git checkout does not probe the enclosing checkout's `.rerail` directory on every folder.
+ */
+export function recordedPlainRootAt(db: Reader, real: string): boolean {
+  const row = db.select({ path: checkouts.checkoutPath, id: checkouts.cloneId }).from(checkouts)
+    .where(eq(checkouts.checkoutPath, real)).get();
+  if (row === undefined) return false;
+  const directory = join(row.path, ".rerail");
+  const read = readCloneIdAt(join(directory, "repository-id"));
+  return read.kind === "id" && read.cloneId === row.id && lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() === true;
+}
+
 /** The known repository the checkout's remote names (`remoteKey`); a folder outside git has none. */
 function remoteRepository(db: FileReader, location: RepositoryIdentityLocation, remoteKey: () => RepositoryKey | undefined): RepositoryKey | undefined {
   if (!location.git) return undefined;

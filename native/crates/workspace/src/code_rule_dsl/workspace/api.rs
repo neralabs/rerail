@@ -320,7 +320,7 @@ impl GitRevisionSource {
 }
 
 enum AnalysisScopeRunState {
-    Open(AnalysisRun),
+    Open(Box<AnalysisRun>),
     Finished {
         publication: Option<String>,
         publication_warning: Option<String>,
@@ -369,7 +369,7 @@ impl AnalysisScopeRun {
         if directory {
             run.set_directory_scope(Path::new(&value));
         }
-        Ok(Self(Mutex::new(AnalysisScopeRunState::Open(run))))
+        Ok(Self(Mutex::new(AnalysisScopeRunState::Open(Box::new(run)))))
     }
 
     #[cfg(not(feature = "headless"))]
@@ -1263,7 +1263,13 @@ fn clear_if_unlocked(mutex: &Mutex<WorkspaceState>) {
         let storage = state.storage.take();
         *state = WorkspaceState::default();
         if let Some(storage) = storage {
+            let store_path = (!storage.store.is_ephemeral())
+                .then(|| storage.store.database_path().to_path_buf());
             let _ = storage.store.release_memory();
+            drop(storage);
+            if let Some(store_path) = store_path {
+                crate::content_store::ContentStore::release_shared_state(&store_path);
+            }
         }
         release_allocator_memory();
     };

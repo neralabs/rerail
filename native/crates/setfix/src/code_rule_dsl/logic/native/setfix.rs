@@ -11941,30 +11941,37 @@ impl InRel {
             return None;
         }
         assert!(cols.len() <= rerail_blocks::relation::MAX_KEY, "a view's key of {} columns", cols.len());
-        let n = self.len();
+        let v = self.view.as_ref().expect("a view");
+        if !v.whole() {
+            return self.home_index(cols);
+        }
+        // Every row of the source, its keys' hashes each at its row's number (`Source::for_rows`: a view of the
+        // tape walks each document once, its rows in its items' order, which is not the rows' where they are
+        // ranked: `child`'s by parent), as the index's build takes them. Parallel strata can append parts to a
+        // layered source while `for_rows` walks it, so `hashes` grows if a newly admitted row lands past the
+        // initial length and the index home is sized from the observed row count.
+        let src_cols: Vec<usize> = cols.iter().map(|&c| v.column(c)).collect();
+        let initial = self.len();
+        let mut hashes: Vector<u64> = Vector::with_capacity(initial);
+        hashes.resize(initial, 0);
+        let mut given = 0usize;
+        v.src.for_rows(&src_cols, &mut |r, vals| {
+            if r >= hashes.len() {
+                hashes.resize(r + 1, 0);
+            }
+            hashes[r] = vals.iter().fold(rerail_blocks::SEED, |h, &x| rerail_blocks::mix(h, x));
+            given += 1;
+        });
+        let n = hashes.len();
+        if n == 0 {
+            return None;
+        }
+        debug_assert_eq!(given, n);
         let home = crate::code_rule_dsl::facts::rows::Part::for_host(0, n).unwrap_or_else(|e| panic!("a view's index home of {n} rows: {e}"));
         let ib = home.in_block(n as u32);
         let key: Vector<u16> = cols.iter().map(|&c| c as u16).collect();
         charge(Unit::IndexEntry, n as u64);
-        let v = self.view.as_ref().expect("a view");
-        let i = if v.whole() {
-            // Every row of the source, its keys' hashes each at its row's number (`Source::for_rows`: a view of the
-            // tape walks each document once, its rows in its items' order, which is not the rows' where they are
-            // ranked: `child`'s by parent), as the index's build takes them.
-            let src_cols: Vec<usize> = cols.iter().map(|&c| v.column(c)).collect();
-            let mut hashes: Vector<u64> = Vector::with_capacity(n);
-            hashes.resize(n, 0);
-            let mut given = 0usize;
-            v.src.for_rows(&src_cols, &mut |r, vals| {
-                hashes[r] = vals.iter().fold(rerail_blocks::SEED, |h, &x| rerail_blocks::mix(h, x));
-                given += 1;
-            });
-            debug_assert_eq!(given, n);
-            ib.own_index_hashed(&key, &|i: u32| hashes[i as usize])
-        } else {
-            return self.home_index(cols);
-        }
-        .expect("room for its one index");
+        let i = ib.own_index_hashed(&key, &|i: u32| hashes[i as usize]).expect("room for its one index");
         Some((ib, i))
     }
     /// An index on `cols` of its rows (or its view's) in a home of its own in a block (as `view_index`'s), each row's

@@ -512,10 +512,32 @@ impl ThreadConnection {
 }
 
 /// Closes every thread's idle connection to the database at `database_path`, whatever store was opened there; one
-/// in use stays open. A test's temporary database (`test_support::TemporaryDatabase`) calls it as it drops.
-#[cfg(test)]
+/// in use stays open.
 pub(super) fn release_all_at(database_path: &Path) {
     release_in(&connections(), database_path);
+}
+
+/// Closes every thread's idle connection to any store under `directory` so Windows can rename or delete `directory`.
+pub(super) fn release_under(directory: &Path) {
+    let canonical = dunce::canonicalize(directory).ok();
+    let under = |path: &Path| {
+        path.starts_with(directory)
+            || canonical.as_ref().is_some_and(|c| {
+                path.starts_with(c) || dunce::canonicalize(path).is_ok_and(|g| g.starts_with(c))
+            })
+    };
+    connections().all.lock().retain(|(path, connection)| {
+        let Some(connection) = connection.upgrade() else {
+            return false;
+        };
+        if under(path)
+            && let Some(mut connection) = connection.try_lock()
+            && connection.as_ref().is_none_or(Connection::is_autocommit)
+        {
+            connection.take();
+        }
+        true
+    });
 }
 
 fn release_in(connections: &Connections, database_path: &Path) {

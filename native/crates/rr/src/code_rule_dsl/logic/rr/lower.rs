@@ -504,6 +504,17 @@ trait Header: ProgramFields {
     fn push_setting(&mut self, key: String, text: String) {
         self.edit(|b| ProgramFields::settings(b), |s| Field::Settings(s), |s| s.push((key, text)));
     }
+    fn set_engine_version(&mut self, quoted: String, ver: &engine_version::Version) {
+        self.edit(|b| ProgramFields::settings(b), |s| Field::Settings(s), |s| {
+            if let Some(slot) = s.iter_mut().find(|(k, _)| k == "engine") {
+                if engine_version::parse_setting(&slot.1).is_ok_and(|(_, prev)| *ver > prev) {
+                    slot.1 = quoted;
+                }
+            } else {
+                s.push(("engine".to_owned(), quoted));
+            }
+        });
+    }
     fn set_native(&mut self, rel: &str, native: Native) {
         self.edit(|b| ProgramFields::natives(b), |n| Field::Natives(n), |n| {
             n.insert(rel.to_owned(), native);
@@ -1216,7 +1227,7 @@ pub fn lower_module_seeded_written_with_edits(statements: Statements, seeds: &Se
                 if let Some(warning) = engine_version::check(&raw, &ver).map_err(|m| at(Error::Syntax(m)))? {
                     eprintln!("rerail: warning: line {line}: {warning}");
                 }
-                l.prog.push_setting("engine".to_owned(), quote(&raw));
+                l.prog.set_engine_version(quote(&raw), &ver);
             }
             S::Setting { key, text } => l.prog.push_setting(key.to_owned(), text.to_owned()),
             S::Violation(_) => {
@@ -2154,6 +2165,18 @@ pub fn append_fields(a: &mut (impl crate::code_rule_dsl::logic::program_image::f
         let mut all = a.settings();
         for entry in more {
             if entry.0 == "form" && all.contains(&entry) {
+                continue;
+            }
+            if entry.0 == "engine"
+                && let Some(slot) = all.iter_mut().find(|(k, _)| k == "engine")
+            {
+                if let (Ok((_, prev)), Ok((_, next))) = (
+                    engine_version::parse_setting(&slot.1),
+                    engine_version::parse_setting(&entry.1),
+                ) && next > prev
+                {
+                    slot.1 = entry.1;
+                }
                 continue;
             }
             all.push(entry);

@@ -2701,7 +2701,7 @@ pub fn forget_under(directory: &Path) {
         let mut map = all.0.lock().unwrap_or_else(|e| e.into_inner());
         let keys: Vec<Option<PathBuf>> = map
             .keys()
-            .filter(|key| key.as_deref().is_some_and(&under))
+            .filter(|key| key.as_deref().is_some_and(under))
             .cloned()
             .collect();
         let gone: Vec<Observer> = keys.into_iter().filter_map(|k| map.remove(&k)).collect();

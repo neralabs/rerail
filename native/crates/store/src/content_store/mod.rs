@@ -201,16 +201,30 @@ impl ContentStore {
         // Its upkeep jobs first: one holds a read connection on the file.
         rerail_accel::upkeep::forget_file(path);
         observe::forget(path);
+        kept_facts::forget_mapped(path);
         held::forget_snapshot(&path.to_string_lossy());
         atoms::forget_identity(&path.to_string_lossy());
+        connection::release_all_at(path);
     }
 
-    /// Retires upkeep jobs, observers, and held snapshots for every store under `directory` (plus cached Git
-    /// workspaces under `directory` on other observers) so Windows can rename or delete `directory`.
+    /// Releases cached observers, mapped kept spaces, snapshots, and idle connections for `path` in the active
+    /// shared state without disturbing other workspaces' shared state or process-wide atom identities.
+    pub fn release_shared_state(path: &Path) {
+        observe::forget(path);
+        kept_facts::forget_mapped(path);
+        held::forget_snapshot(&path.to_string_lossy());
+        connection::release_all_at(path);
+    }
+
+    /// Retires upkeep jobs, observers, mapped kept spaces, held snapshots, and idle connections for every store
+    /// under `directory` (plus cached Git workspaces under `directory` on other observers) so Windows can rename or
+    /// delete `directory`.
     pub fn forget_under(directory: &Path) {
         rerail_accel::upkeep::retire_files_under(directory);
         observe::forget_under(directory);
+        kept_facts::forget_mapped_under(directory);
         held::forget_snapshots_under(directory);
+        connection::release_under(directory);
     }
 
     /// Whether this handle was opened by [`Self::open_ephemeral`] (an in-memory SQLite store).

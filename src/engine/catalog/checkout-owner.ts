@@ -7,7 +7,7 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { physicalPath, storedForm } from "./checkout-control.js";
 import type { RerailDatabase } from "../storage/database.js";
-import { recordedCheckoutsVersionReader, recordedPlainRoot } from "./repository-registry.js";
+import { recordedCheckoutsVersionReader, recordedPlainRoot, recordedPlainRootAt } from "./repository-registry.js";
 import { declaredSubmodulePaths } from "./checkouts/declared-submodules.js";
 import { FolderPlaces } from "./checkouts/folder-places.js";
 import { repositoryIdentityLocation } from "./repository-identity.js";
@@ -275,8 +275,12 @@ export class CheckoutOwners {
    * folder owns its files though it holds no `.git` entry.
    */
   plainRootAt(real: string): boolean {
-    const root = this.#plainRoot(real);
-    return root !== undefined && relative(root, real) === "";
+    this.#revalidate();
+    if (this.#confirmed.get(real) !== undefined) return false;
+    for (const root of this.#plainRoots) {
+      if (relative(root, real) === "") return true;
+    }
+    return this.#database !== undefined && recordedPlainRootAt(this.#database, real);
   }
 
   /** How many folders it holds an answer for. */

@@ -1864,6 +1864,43 @@ type MappedChain = (ChainRows, Arc<KeptSpace>);
 #[derive(Default)]
 struct MappedSpaces(std::sync::Mutex<HashMap<(PathBuf, [u8; 32]), MappedChain>>);
 
+/// Drops cached kept-fact space mappings for `store` in the active shared state so their file views are unmapped.
+pub(super) fn forget_mapped(store: &Path) {
+    let canonical = dunce::canonicalize(store).ok();
+    let matches = |path: &Path| {
+        path == store
+            || canonical
+                .as_ref()
+                .is_some_and(|c| path == c || dunce::canonicalize(path).is_ok_and(|g| g == *c))
+    };
+    let mapped = rerail_prof::code_rule_dsl::logic::profile::shared::<MappedSpaces>();
+    let gone: Vec<MappedChain> = {
+        let mut map = mapped.0.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<(PathBuf, [u8; 32])> = map.keys().filter(|(path, _)| matches(path)).cloned().collect();
+        keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+    };
+    drop(gone);
+}
+
+/// Drops cached kept-fact space mappings for every store under `directory` in the active shared state so Windows
+/// can rename or remove `directory`.
+pub(super) fn forget_mapped_under(directory: &Path) {
+    let canonical = dunce::canonicalize(directory).ok();
+    let under = |path: &Path| {
+        path.starts_with(directory)
+            || canonical.as_ref().is_some_and(|c| {
+                path.starts_with(c) || dunce::canonicalize(path).is_ok_and(|g| g.starts_with(c))
+            })
+    };
+    let mapped = rerail_prof::code_rule_dsl::logic::profile::shared::<MappedSpaces>();
+    let gone: Vec<MappedChain> = {
+        let mut map = mapped.0.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<(PathBuf, [u8; 32])> = map.keys().filter(|(path, _)| under(path)).cloned().collect();
+        keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+    };
+    drop(gone);
+}
+
 impl super::ContentStore {
     /// Notes `space`'s chain as a write in a transaction of this process's left it (`written`, from `write_space`),
     /// once that transaction has committed: the rows this process holds are the new ones.

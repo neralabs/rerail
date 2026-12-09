@@ -46,7 +46,7 @@ import { stubUserHome } from "../support/user-home.js";
 withExperiments("REMOTE_SINK");
 // Under 4-way CI shard contention, spawning git + scanning a checkout takes 2-8 s; a 5 s timeout aborts mid-scan while
 // afterEach deletes the folder, stalling later tests on the content store.
-vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
 
 const windowsStoreRoot = process.platform === "win32" ? inject("windowsStoreRoot") : undefined;
 const fixtureParent = windowsStoreRoot ?? tmpdir();

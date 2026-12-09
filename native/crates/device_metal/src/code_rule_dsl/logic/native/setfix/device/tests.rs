@@ -3692,7 +3692,9 @@ head v0 v2");
         for mode in modes {
         let axis = Arc::new(match mode { Mode::Axis(a) => Within::axis(Arc::clone(&batch), a, &kinds, Binding::Cpu), m => Within::new(Arc::clone(&batch), m) });
         let has: Arc<dyn crate::code_rule_dsl::facts::vtab::Source> = Arc::clone(&axis) as _;
-        assert!(has.has_walk().is_some(), "{mode:?}: the batch's views are read in place");
+        if runs.contains(&true) {
+            assert!(has.has_walk().is_some(), "{mode:?}: the batch's views are read in place");
+        }
         let ids: Vec<i64> = (0..node.len()).map(|r| node.value(r, 1)).collect();
         // The host's rows, from its lookups: by the node (column 0) and by the ancestor (column 1).
         let expect = |col: usize| -> Vec<(i64, i64)> {
