@@ -1,1 +1,1 @@
-On Linux, the daemon names and refuses a TLS certificate or key pipe with no writer instead of waiting for one while holding the Rerail home. A running writer has 10 seconds from the start of the TLS reads to finish, after which the daemon refuses the pipe by name. This also applies on a daemon restart.
+On Linux, the daemon names and refuses a TLS certificate or key pipe with no writer, at start and on a restart, instead of waiting for one while holding the Rerail home. A pipe whose writer has not finished within 10 seconds of the start of the TLS reads is refused by name.

@@ -2,6 +2,7 @@ import { close, constants, fstat, open, readFile as readOpenFile, readSync } fro
 import { readFile } from "node:fs/promises";
 import { setImmediate as yieldTurn, setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { TLS_READ_TIMEOUT_MS } from "./daemon-waits.js";
 
 /** A TLS input: the path the person named, what it is called, and what it must hold. */
 export interface TlsInput {
@@ -22,14 +23,13 @@ const openFile = promisify(open);
 const closeFd = promisify(close);
 const fstatFd = promisify(fstat);
 const readWholeFd = promisify(readOpenFile);
-// Leave time for the daemon to log its refusal and exit inside the start command's ordinary 15-second wait.
-const DAEMON_READS: TlsReadBounds = {
-  waitMs: 10_000,
-  open: file => openFile(file, constants.O_RDONLY | constants.O_NONBLOCK),
-};
+const openNonblocking = (file: string): Promise<number> => openFile(file, constants.O_RDONLY | constants.O_NONBLOCK);
 
 /** Read both TLS inputs together. Unix paths may name FIFOs; Windows keeps its ordinary file reader. */
-export async function readTlsPem(inputs: readonly [TlsInput, TlsInput], bounds = DAEMON_READS): Promise<[string, string]> {
+export async function readTlsPem(
+  inputs: readonly [TlsInput, TlsInput],
+  bounds: TlsReadBounds = { waitMs: TLS_READ_TIMEOUT_MS, open: openNonblocking },
+): Promise<[string, string]> {
   if (process.platform === "win32") return await Promise.all([readFile(inputs[0].file, "utf8"), readFile(inputs[1].file, "utf8")]);
   const reads = new TlsReads(bounds);
   const both = [readInput(inputs[0], reads), readInput(inputs[1], reads)] as const;
@@ -172,7 +172,10 @@ async function pipeText(fd: number, input: TlsInput, reads: TlsReads): Promise<s
   return (await restOfPipe(fd, buffer, first, reads.signal)).toString("utf8");
 }
 
-/** Read the nonblocking FIFO directly: a Socket can deliver bytes but miss EOF on macOS. */
+/**
+ * Read what the nonblocking FIFO holds now, or undefined while it is empty. No read waits in a worker thread, so the
+ * deadline can stop the reads between two of them.
+ */
 function pipeChunk(fd: number, buffer: Buffer): Buffer | undefined {
   try {
     const bytesRead = readSync(fd, buffer, 0, buffer.length, null);

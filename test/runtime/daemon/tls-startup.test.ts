@@ -20,7 +20,7 @@ vi.mock("node:fs", async importOriginal => {
 });
 
 const openFile = promisify(openCallback);
-const LEASE_READER = fileURLToPath(new URL("./support/tls-startup-process.ts", import.meta.url));
+const HELD_OPEN_READER = fileURLToPath(new URL("./support/tls-startup-process.ts", import.meta.url));
 const LEASE_WAIT_MS = 1_000;
 const LEASE_GUARD_MS = 20_000;
 const CERTIFICATE = { name: "TLS certificate", holds: "a PEM X.509 certificate" };
@@ -43,6 +43,11 @@ async function readyWriter(pipe: string): Promise<FileHandle> {
 /** An open succeeds only while the daemon still has its read descriptor. */
 async function seeReader(pipe: string): Promise<void> {
   await using writer = await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK);
+}
+
+/** What a read gave within `ms`: its value, its error, or "still reading". */
+async function within(ms: number, read: Promise<[string, string]>): Promise<unknown> {
+  return await Promise.race([read.catch((error: unknown) => error), delay(ms, "still reading")]);
 }
 
 /** Writes can fill the kernel's pipe buffer. Never wait inside a write for the reader to drain it. */
@@ -125,8 +130,8 @@ describe.skipIf(process.platform === "win32")("the daemon's Unix TLS reads", () 
   it("reports the missing certificate rather than waiting for the key pipe's silent writer", async () => {
     await using writer = await readyWriter(pipe);
     const missing = join(root, "missing.pem");
-    const limits = bounds(2_000);
-    await expect(readTlsPem([{ ...cert, file: missing }, { ...key, file: pipe }], limits)).rejects.toMatchObject({
+    const limits = bounds(60_000);
+    await expect(within(2_000, readTlsPem([{ ...cert, file: missing }, { ...key, file: pipe }], limits))).resolves.toMatchObject({
       code: "ENOENT", message: expect.stringContaining(missing),
     });
     expect(limits.end).not.toHaveBeenCalled();
@@ -149,21 +154,22 @@ describe.skipIf(process.platform === "win32")("the daemon's Unix TLS reads", () 
     await expect(readTlsPem([cert, key], limits)).resolves.toEqual(["certificate text", "key text"]);
   });
 
-  async function leasedRead(keyFile: string, keyOpen: "file" | "held"): Promise<unknown> {
-    const args = ["--import", "tsx", LEASE_READER, cert.file, keyFile, String(LEASE_WAIT_MS), keyOpen];
-    return await promisify(execFile)(process.execPath, args, { timeout: LEASE_GUARD_MS, killSignal: "SIGKILL" })
-      .then(() => "read", (error: unknown) => error);
-  }
-
   it("refuses a file another program's lease holds past the deadline, by name", async () => {
-    await expect(leasedRead(key.file, "file")).resolves.toMatchObject({
-      killed: false, code: 65, stdout: "",
-      stderr: expect.stringContaining(`The TLS certificate ${cert.file} did not arrive within 1s: another program holds it`),
+    const limits = bounds(LEASE_WAIT_MS, async file => {
+      if (file === cert.file) throw Object.assign(new Error("resource temporarily unavailable"), { code: "EAGAIN" });
+      return await openReader(file);
     });
-  }, LEASE_GUARD_MS + 5_000);
+    await expect(readTlsPem([cert, key], limits)).rejects.toMatchObject({
+      message: `The TLS certificate ${cert.file} did not arrive within 1s: another program holds it (a lease or an oplock)`,
+    });
+    expect(limits.end).not.toHaveBeenCalled();
+  });
 
   it("ends its own process when a filesystem call outlasts the TLS deadline", async () => {
-    await expect(leasedRead(pipe, "held")).resolves.toMatchObject({
+    const args = ["--import", "tsx", HELD_OPEN_READER, cert.file, pipe, String(LEASE_WAIT_MS)];
+    const ended = promisify(execFile)(process.execPath, args, { timeout: LEASE_GUARD_MS, killSignal: "SIGKILL" })
+      .then(() => "read", (error: unknown) => error);
+    await expect(ended).resolves.toMatchObject({
       killed: false, signal: "SIGKILL", stdout: "",
       stderr: expect.stringContaining(`opening ${pipe} has not returned within 1s`),
     });
