@@ -226,6 +226,15 @@ describe("the worktree's left-out rule files", () => {
     expect(worktreeLeftOut(skipped, "C:\\work\\a")).toEqual([{ file: "d.json", reason: "on Windows" }]);
     expect(worktreeLeftOut(skipped, undefined)).toEqual([]);
   });
+
+  it("leave out none that is only still being read: nothing is wrong with it, and it loads once read", () => {
+    const skipped = [
+      { path: "/work/a/.rerail/rules/new.rerail", reason: "Rerail is still reading this rule file; its rules apply once that read is done", beingRead: true as const },
+      { path: "/work/a/.rerail/rules/b.json", reason: "rule x is already in a.json" },
+    ];
+
+    expect(worktreeLeftOut(skipped, "/work/a")).toEqual([{ file: "b.json", reason: "rule x is already in a.json" }]);
+  });
 });
 
 describe("a pack page's rules", () => {

@@ -10,7 +10,8 @@
 //!   prepared program by its texts and additions, its atoms checked against this store), so an edit to a file
 //!   neither parses nor lowers the rule again;
 //! - each file's file-local rows (decision 0052's memo), in memory, under its content, path and the file-local
-//!   program: an unchanged file is neither parsed nor evaluated.
+//!   program: an unchanged file is neither parsed nor evaluated. The memo holds what fits its byte budget, by program
+//!   (decision 0786, `memo::Held`).
 //!
 //! The cross-file part reuses unchanged retained strata. Gates reuse only a complete unchanged program.
 //! A run with T's facts or typing is not a session's
@@ -25,7 +26,8 @@ pub(in crate::code_rule_dsl) struct Session {
     /// The store's file, which each run's SQL connection opens (its atoms are the store's).
     pub(super) path: PathBuf,
     pub(super) store: ContentStore,
-    pub(super) memo: memo::Held,
+    /// The memo, which the session's handle also holds, to tell it when a check begins outside the session's lock.
+    pub(super) memo: Arc<memo::Held>,
     /// The cross-file part as the last run left it (decision 0077): an edit runs the strata whose inputs changed. One
     /// per cross program (`retain::keys`' second, of the cross program alone, which a file-local rule's edit leaves):
     /// a run's passes are different programs, and one would take the other's place.
@@ -44,8 +46,69 @@ pub(in crate::code_rule_dsl) struct Session {
     pub(super) connections: Arc<parking_lot::Mutex<super::connections::Connections>>,
 }
 
-
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The checks begun in this process, in any of its sessions (`check`, `batch_begins`): what the process keeps of each
+/// program it ran (`ProgramsKept`) goes first where no check has used it since the latest began.
+static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The checks begun in this process so far (`CHECKS`).
+pub(super) fn checks() -> u64 {
+    CHECKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the process keeps of each program it runs, by the program's key, at most `bound` of them (decision 0786): its
+/// combined program, its prepared program, its plans' choices (`corpus::PROGRAMS_KEPT`). A check runs its programs in
+/// turn and the next check runs them all again, so a cache that let one go for each new one would hold none of them
+/// when they came round (as one cleared whole past its bound did, at every check of a set of packs with more
+/// programs than the bound). Past the bound, the program no check has used since the latest began and used longest
+/// ago goes; where every one held was used in this check, the new one is not kept.
+pub struct ProgramsKept<V> {
+    bound: usize,
+    held: std::collections::HashMap<[u8; 32], (V, u64)>,
+}
+
+impl<V> ProgramsKept<V> {
+    pub fn new(bound: usize) -> Self {
+        ProgramsKept { bound, held: Default::default() }
+    }
+
+    /// What is kept for `key`, used in this check.
+    pub fn used(&mut self, key: &[u8; 32]) -> Option<&mut V> {
+        self.used_in(key, checks())
+    }
+
+    /// Keeps `value` for `key`, used in this check, where it fits (`ProgramsKept`).
+    pub fn keep(&mut self, key: [u8; 32], value: V) {
+        self.keep_in(key, value, checks());
+    }
+
+    fn used_in(&mut self, key: &[u8; 32], check: u64) -> Option<&mut V> {
+        let (value, used) = self.held.get_mut(key)?;
+        *used = check;
+        Some(value)
+    }
+
+    fn keep_in(&mut self, key: [u8; 32], value: V, check: u64) {
+        if !self.held.contains_key(&key) && self.held.len() >= self.bound {
+            let Some(oldest) = self.held.iter().filter(|(_, (_, used))| *used < check).min_by_key(|(_, (_, used))| *used).map(|(k, _)| *k) else { return };
+            self.held.remove(&oldest);
+        }
+        self.held.insert(key, (value, check));
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.held.values().map(|(value, _)| value)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&[u8; 32], &V)> {
+        self.held.iter().map(|(key, (value, _))| (key, value))
+    }
+
+    pub fn clear(&mut self) {
+        self.held.clear();
+    }
+}
 
 /// A session, owned by whoever keeps it from run to run: a long-lived process (the browser's engine, `repeat`) keeps
 /// one, a test opens its own. Nothing about it is the process's: two sessions run side by side, each with its store.
@@ -66,6 +129,8 @@ pub struct Handle {
     /// Each phase program's text and program (`phases::parsed`, decision 0729), by its file, with the files it reads
     /// as they read: each of a check's programs read and lowered the phase programs it reads again.
     phases: Arc<Mutex<std::collections::HashMap<PathBuf, KeptPhase>>>,
+    /// The session's memo (`Session::memo`).
+    memo: Arc<memo::Held>,
 }
 
 /// A policy text's grouping as a session keeps it: the library files it includes, as they read, and the grouping.
@@ -88,11 +153,13 @@ struct PhaseExports {
 
 impl PhaseExports {
     /// A check begins, unless one is under way: the batches a check runs (a `runRr` request's, one an option group)
-    /// are its own, not checks.
-    fn begin(&mut self) {
-        if self.checking == 0 {
+    /// are its own, not checks. Whether one began.
+    fn begin(&mut self) -> bool {
+        let begins = self.checking == 0;
+        if begins {
             self.checks += 1;
         }
+        begins
     }
 }
 
@@ -103,17 +170,26 @@ impl Handle {
         let path = dir.join("session.sqlite");
         let store = ContentStore::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let memo: Arc<memo::Held> = Default::default();
         let session = Session {
             path,
             store,
-            memo: Default::default(),
+            memo: Arc::clone(&memo),
             cross: Default::default(),
             written: Mutex::new(Default::default()),
             stacks: Mutex::new(Default::default()),
             stats: Mutex::new(Default::default()),
             connections: Arc::new(parking_lot::Mutex::new(super::connections::Connections::kept())),
         };
-        Ok(Handle { generation, session: Arc::new(parking_lot::Mutex::new(session)), phase_exports: Default::default(), groupings: Default::default(), phases: Default::default() })
+        Ok(Handle { generation, session: Arc::new(parking_lot::Mutex::new(session)), phase_exports: Default::default(), groupings: Default::default(), phases: Default::default(), memo })
+    }
+
+    /// A check of this session begins where none is under way (`PhaseExports::begin`): its memo and the process count it.
+    fn begin(&self, exports: &mut PhaseExports) {
+        if exports.begin() {
+            self.memo.check_begins();
+            CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// Makes the corpus runs this thread starts, until the guard is dropped, this session's runs.
@@ -196,7 +272,7 @@ pub fn phase_exports(phase: [u8; 32], wanted: &std::collections::BTreeSet<String
 /// command's `run-policies`).
 pub fn batch_begins() {
     if let Some(handle) = BOUND.with(|b| b.borrow().clone()) {
-        handle.phase_exports.lock().expect("the session's phase exports").begin();
+        handle.begin(&mut handle.phase_exports.lock().expect("the session's phase exports"));
     }
 }
 
@@ -218,7 +294,7 @@ pub fn check() -> Check {
     let handle = BOUND.with(|b| b.borrow().clone());
     if let Some(handle) = &handle {
         let mut kept = handle.phase_exports.lock().expect("the session's phase exports");
-        kept.begin();
+        handle.begin(&mut kept);
         kept.checking += 1;
     }
     Check(handle)
@@ -326,5 +402,32 @@ impl Stack {
     /// Whether the stack in `out` is as `self` (its file not written since).
     pub fn stands(&self, out: &std::path::Path) -> bool {
         Stack::stat(out).is_some_and(|s| s.len == self.len && s.modified == self.modified)
+    }
+}
+
+#[cfg(test)]
+mod programs_kept_tests {
+    use super::ProgramsKept;
+
+    /// Past its bound, what the process keeps per program holds the programs its checks ran first (decision 0786).
+    /// Cleared whole past the bound, it held none of a check's programs when the next check came round to them: a
+    /// check of more programs than the bound combined, prepared and planned every one of them again.
+    #[test]
+    fn past_its_bound_the_programs_a_check_ran_first_stay() {
+        let mut kept = ProgramsKept::new(3);
+        let programs: Vec<[u8; 32]> = (0..5u8).map(|p| [p; 32]).collect();
+        for check in 1..=3 {
+            for (n, program) in programs.iter().enumerate() {
+                if kept.used_in(program, check).is_none() {
+                    kept.keep_in(*program, n, check);
+                }
+            }
+        }
+        let held: Vec<usize> = programs.iter().filter_map(|p| kept.used_in(p, 3).copied()).collect();
+        assert_eq!(held, [0, 1, 2], "the first three, kept from the first check on");
+        // A check that runs other programs lets go those no check has used since it began.
+        kept.keep_in([9; 32], 9, 4);
+        assert_eq!(kept.used_in(&[9; 32], 4), Some(&mut 9));
+        assert_eq!(kept.iter().count(), 3);
     }
 }

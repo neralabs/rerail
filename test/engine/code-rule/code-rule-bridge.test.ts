@@ -1763,6 +1763,27 @@ describe("CodeRuleBridge", () => {
       expect(gaps).toHaveLength(2);
     });
 
+    // A generated source of a listed language past the limit, such as an OpenAPI document a command writes, is a place the
+    // rules could not check: no edit of it reaches the auditor, which would fail its audit for every rule, and the file
+    // beside it is checked.
+    it("says a source a command wrote past the byte limit once at its stamp, and audits only the file beside it", async () => {
+      const root = await workspace();
+      const audit = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+      const gaps: unknown[] = [];
+      const bridge = gapBridge(root, auditor(audit), { onDiscoveryGaps: told => { gaps.push(...told); } });
+      await bridge.openWorkspace("session-1");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+
+      await shell(bridge, async () => {
+        await writeFile(join(root, "src", "openapi.py"), "x = 1\n".repeat(200_000));
+        await writeFile(join(root, "src", "beside.py"), "violation\n");
+      });
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`src/openapi.py: ${OVERSIZE}`));
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+      expect(audit.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path))).toEqual(["src/beside.py"]);
+      expect(gaps).toEqual([toldGap("src/openapi.py", OVERSIZE, OVERSIZE)]);
+    });
+
     it("tells nothing new when later walks meet the same places in other orders, and says them the same way", async () => {
       const root = await workspace();
       const folders = ["a", "b", "c"].map(name => join(root, "src", name));
@@ -6051,6 +6072,30 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     expect(editModes(auditGeneratedEdits)).toEqual([]);
   });
 
+  // A committed generated source past the byte limit, such as an OpenAPI document, is in every worktree Git adds. Its
+  // first sight is no change of the session's, and Git cannot vouch for it (its blob is past the limit too): it is a
+  // place the rules could not check, said once, not a change that marks the worktree unchecked, and the command's file
+  // beside it is checked.
+  it("says a committed source past the byte limit once as a place, not the worktree as unchecked, and audits only the command's file, in a worktree Git added during the session", async () => {
+    const { bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater(async root => {
+      git(root, "switch", "--quiet", "other");
+      await writeFile(join(root, "src", "openapi.py"), "x = 1\n".repeat(200_000));
+      git(root, "add", "src/openapi.py");
+      git(root, "commit", "--quiet", "-m", "generated");
+      git(root, "switch", "--quiet", "main");
+      await awaitClockAfter(join(root, "src", "a.py"), join(root, "src", "gone.py"));
+    });
+    const said: string[] = [];
+    const turn = async (): Promise<void> => {
+      await bridge.settleWorktreeWalk();
+      said.push(...(await bridge.checkpoint("turn")).failures.map(failure => failure.message));
+    };
+    await shell(bridge, () => writeFile(join(worktree, "src", "added.py"), "violation\n"), worktree);
+    for (let walk = 0; walk < 3; walk += 1) await turn();
+    expect({ edits: editPaths(auditGeneratedEdits), said })
+      .toEqual({ edits: [named("src/added.py")], said: [`${named("src/openapi.py")}: Source exceeds 1000000 byte policy limit`] });
+  });
+
   // A committed source holding binary data, which Git's listings leave out as they do any file the index holds: with no
   // text to judge it by, it goes to Git's reading, as at a first sight with no listing.
   it("asks Git of a file of a worktree Git added during the session that its first walk could not read as text", async () => {
@@ -7896,6 +7941,35 @@ describe("CodeRuleBridge and Git's own writes", () => {
     });
     await bridge.settleWorktreeWalk();
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
+  });
+
+  // Claude Code's layout: the session adds a worktree under its folder for a subagent. Git cannot vouch for a committed
+  // source past the byte limit (its blob is past the limit too), so the call that added the worktree would own the file,
+  // and its audit would fail every rule; the file is a place the rules could not check, said once.
+  it("says a committed source past the byte limit once as a place, and audits none of it, in a worktree the session adds inside its folder", async () => {
+    const root = await twoBranches();
+    git(root, "switch", "--quiet", "other");
+    await writeFile(join(root, "src", "openapi.py"), "x = 1\n".repeat(200_000));
+    git(root, "add", "src/openapi.py");
+    git(root, "commit", "--quiet", "-m", "generated");
+    git(root, "switch", "--quiet", "main");
+    await awaitClockAfter(join(root, "src", "a.py"), join(root, "src", "gone.py"));
+    const worktree = join(root, "wt");
+    const checkouts = workingIn();
+    const { bridge, auditGeneratedEdits } = await opened(root, checkoutsAt(root, [worktree]), { checkouts });
+    await shell(bridge, () => {
+      git(root, "worktree", "add", "--quiet", "wt", "other");
+      checkouts.register(worktree);
+    });
+    const said: string[] = [];
+    for (let turn = 0; turn < 3; turn += 1) {
+      await bridge.settleWorktreeWalk();
+      said.push(...(await bridge.checkpoint("turn")).failures.map(failure => failure.message));
+    }
+    await shell(bridge, () => writeFile(join(worktree, "src", "added.py"), "violation\n"));
+    await bridge.settleWorktreeWalk();
+    expect({ edits: auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path)), said })
+      .toEqual({ edits: ["wt/src/added.py"], said: ["wt/src/openapi.py: Source exceeds 1000000 byte policy limit"] });
   });
 
   it("reports only its own line for a shell edit in a worktree inside the session's folder, from that worktree's blob", async () => {

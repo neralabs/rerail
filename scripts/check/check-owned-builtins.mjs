@@ -145,7 +145,6 @@ export const RULES = [
     decodes: true,
     covers: inHookCode,
     exempt: new Map([
-      ["src/harness/hook-failures.ts#rerailVersion", "reads Rerail's own package.json for the version a failure names, a file no hook writes"],
       ["src/harness/hook-adapter.ts#foundLock", "reads the holder a session's lock file names, in <host>-locks/: a file a hook makes empty and fills, so text that does not parse is a holder not yet written, not damage"],
     ]),
     message: "parses a file's text itself; a file a hook keeps for its session (`<host>-pending/`) is read with readHeldFile or readHeldList from src/harness/pending/held-file.ts, which names a damaged one once, never by its text, and puts it right",

@@ -11,6 +11,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { PACKAGE_ROOT } from "../engine/package-root.js";
 import { spawn } from "../engine/child-process.js";
+import { nodeForChildren } from "../engine/node/node-path.js";
 import { replaceFile } from "../engine/file-replace.js";
 import { prepareDaemonGit } from "../engine/git.js";
 import { stopAskingSubmodules } from "../engine/catalog/checkouts/declared-submodules.js";
@@ -27,7 +28,7 @@ import { startRemoteSink, type RemoteSinkLoop } from "../runtime/remote-outbox.j
 import { chooseEngineSocketPath, engineWorktreeWalks, startEngineService, type EngineService } from "../runtime/engine-service.js";
 import { engineIdentity, enginePipeName, fallbackPipe } from "../runtime/daemon/engine-pipe.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
-import type { UntakenPass } from "../engine/storage/untaken-events.js";
+import type { UntakenPass } from "../engine/storage/hook-records/untaken-events.js";
 import { createMergeAssistService, type MergeAssistRuntime } from "../runtime/merge-assist/service.js";
 import { NativeSessionServer } from "./native-session-server.js";
 import { startCheckoutPruning, type CheckoutPruning } from "./checkout-pruning.js";
@@ -1568,10 +1569,12 @@ const CHILD_OPEN = `const fs = require('node:fs'); fs.writeSync(${CHILD_PIPE_FD}
  * acknowledged, and the daemon's own open does not wait.
  */
 async function openedInChild(files: readonly string[]): Promise<ChildOpen> {
+  const found = nodeForChildren();
+  if ("missing" in found) return unstarted(`could not start: ${found.missing}`);
   let child: ReturnType<typeof spawn>;
   try {
     // Its stdin, stdout and stderr go nowhere; the pipe at index `CHILD_PIPE_FD` is what it says.
-    child = spawn(process.execPath, ["-e", CHILD_OPEN, ...files], { stdio: ["ignore", "ignore", "ignore", "pipe"] });
+    child = spawn(found.node, ["-e", CHILD_OPEN, ...files], { stdio: ["ignore", "ignore", "ignore", "pipe"] });
   } catch (error) {
     return unstarted(`could not start: ${errorText(error)}`);
   }
@@ -1887,7 +1890,7 @@ function reportStart(daemon: RerailDaemon, leftovers: LeftoverChildFolders): voi
 /**
  * Says in daemon.log which rule packs the daemon runs, and which it left out. Their rule files are read off the
  * daemon's thread (`withRuleFilesRead`), so it says so once those it has not read before are read, and the daemon
- * answers meanwhile.
+ * answers meanwhile. A pack whose files are still being read then is said to be so, not left out: it loads once read.
  */
 async function reportRulePacks(): Promise<void> {
   const catalog = await withRuleFilesRead(() => loadRuleCatalog());
@@ -1895,7 +1898,8 @@ async function reportRulePacks(): Promise<void> {
   process.stdout.write(`rule packs: ${packs.length === 0 ? "none installed" : packs.join(", ")}\n`);
   // A pack left out is otherwise only visible to someone who asks (`rerail packs list`, `GET /api/rule-packs`).
   for (const skipped of catalog.skipped) {
-    process.stdout.write(`rule pack left out: ${skipped.packageName ?? skipped.path}${skipped.version === null ? "" : `@${skipped.version}`}: ${skipped.reason}\n`);
+    const pack = `${skipped.packageName ?? skipped.path}${skipped.version === null ? "" : `@${skipped.version}`}`;
+    process.stdout.write(skipped.beingRead === true ? `rule pack still being read: ${pack}; it loads once that read is done\n` : `rule pack left out: ${pack}: ${skipped.reason}\n`);
   }
 }
 

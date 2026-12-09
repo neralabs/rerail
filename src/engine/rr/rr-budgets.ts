@@ -100,6 +100,19 @@ export function rrBudgets(deadlineMs?: number, environment: NodeJS.ProcessEnv = 
 }
 
 /**
+ * How long a run waits for its turn in the `.rerail` pool at most (`rr-run-slots.ts`, decision 0781): its own deadline
+ * (`rrBudgets`, the caller's `deadlineMs` else the default), so a run asked for ends within twice its deadline. Where
+ * `RERAIL_RR_DEADLINE_MS` holds no value it takes, the caller's deadline or the default: the run fails for it anyway.
+ */
+export function turnWaitMs(deadlineMs?: number, environment: NodeJS.ProcessEnv = process.env): number {
+  try {
+    return rrBudgets(deadlineMs, environment).deadlineMs;
+  } catch {
+    return Math.min(deadlineMs ?? DEADLINE_MS, MAX_OVERRIDE);
+  }
+}
+
+/**
  * The budgets of reading rule files (`describeRerailPolicies`): a run's memory and store, with the describe's own
  * deadline, and every core by default. The read is a burst of seconds, once per pack version and engine build
  * (`DESCRIBE_DEADLINE_MS`), not a run beside the person's work: the Python pack's cold read took 5.0 s
