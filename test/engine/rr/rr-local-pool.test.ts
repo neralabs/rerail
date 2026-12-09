@@ -179,4 +179,39 @@ describe("RrLocalPool", () => {
       await pool.release();
     }
   });
+
+  it("deduplicates concurrent warm-ups by policy set, reuses measured wall time across sessions, and never queues warm-ups behind busy workers", async () => {
+    const firstCold = Promise.withResolvers<RrRunOutcome>();
+    const calls: (readonly string[] | undefined)[] = [];
+    const pool = new RrLocalPool(
+      () => makeWorker(async (_root, _policies, inputFiles) => {
+        calls.push(inputFiles);
+        if (calls.length === 1) return await firstCold.promise;
+        return { ...OK, wallMs: 37 };
+      }).session,
+      new PoolMemory(),
+      () => 1,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      // Two concurrent sessions warming the same policy set share one warm-up and never queue.
+      const w1 = pool.warm({ root: "/repo-a", policies: ["/a.rerail"], options: {} });
+      const w2 = pool.warm({ root: "/repo-b", policies: ["/a.rerail"], options: {} });
+      expect(pool.queued).toBe(0);
+      // A different policy set skips warming while the single worker is busy (no queue contention).
+      await pool.warm({ root: "/repo-c", policies: ["/b.rerail"], options: {} });
+      expect(pool.queued).toBe(0);
+      firstCold.resolve({ ...OK, wallMs: 250 });
+      await Promise.all([w1, w2]);
+      expect(calls).toEqual([[], []]);
+      expect(pool.measuredWallMs(["/a.rerail"], {})).toBe(37);
+      // A later session reuses the pool's measurement with zero runs.
+      await pool.warm({ root: "/repo-d", policies: ["/a.rerail"], options: {} });
+      expect(calls).toHaveLength(2);
+    } finally {
+      await pool.release();
+    }
+    expect(pool.measuredWallMs(["/a.rerail"], {})).toBeUndefined();
+  });
 });

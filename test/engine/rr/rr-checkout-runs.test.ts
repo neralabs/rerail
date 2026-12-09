@@ -1,26 +1,32 @@
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditRecorder } from "../../../src/engine/audit/audit.js";
 import type { RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
-import { CheckoutRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
+import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
 import { RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
-import { PROCESS_SLOTS } from "../../../src/engine/rr/rr-run-slots.js";
+import { PoolMemory, PROCESS_SLOTS } from "../../../src/engine/rr/rr-run-slots.js";
+import { removeFolder } from "../../support/platform/remove-folder.js";
 
-afterEach(() => {
+const tempDirs: string[] = [];
+
+afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  while (tempDirs.length > 0) await removeFolder(tempDirs.pop()!);
 });
 
 /** A session's `.rerail` runs of a checkout whose catalog's version stays `v1`, its edits waited for 1 s. */
-function checkoutRuns(rerailRules: readonly RerailRuleEntry[] = [], localPool?: RrLocalPool): CheckoutRerailRuns {
+function checkoutRuns(rerailRules: readonly RerailRuleEntry[] = [], localPool?: RrLocalPool, root = "/rr-checkout-runs"): CheckoutRerailRuns {
   const catalog = { status: { version: "v1" }, snapshot: () => ({ rerailRules }) } as unknown as CodeRuleDslCatalog;
   const audits: AuditRecorder = { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined };
   const delivery: RuleSteerDelivery = { requestSteer: async () => undefined };
-  const root = "/rr-checkout-runs";
   return new CheckoutRerailRuns({
     sessionId: "session", workspaceRoot: root, catalog, audits, nestedCheckouts: () => [], editCheckWaitMs: 1_000,
     steerTarget: { sessionId: "session", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
@@ -196,4 +202,42 @@ describe("a session's .rerail runs of one checkout", () => {
       await second.close();
     }
   });
+
+  for (const limit of [1, 2]) {
+    it(`waits for a quick file-local check when gather takes the last free worker (pool limit ${limit})`, async () => {
+      vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-gather-")));
+      tempDirs.push(root);
+      writeFileSync(join(root, "a.ts"), "x\n");
+      const localRule: RerailRuleEntry = {
+        id: "local-ts",
+        fileLocal: true,
+        documents: [{ path: "/rules/local-ts.rerail", scope: { include: ["**/*.ts"], exclude: [], text: [] }, language: "typescript" }],
+        files: [],
+        config: null,
+        placement: [{ folder: "", mode: "steer" }],
+        provenance: { ruleId: "local-ts", revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
+      };
+      const fakeWorker = (): ResidentRrSession => ({
+        lost: undefined,
+        run: async () => ({ status: "completed", findings: [], failures: [], files: 1, paths: ["a.ts"], wallMs: 10, peakRssBytes: 1024 }),
+        forget: () => undefined,
+        close: async () => undefined,
+      });
+      const pool = new RrLocalPool(fakeWorker, new PoolMemory(), () => limit, () => 60_000);
+      const runs = checkoutRuns([localRule], pool, root);
+      try {
+        // Warm the pool (spawns and measures the rule set) and leave worker(s) idle.
+        await runs.open();
+        await Promise.all(Array.from({ length: limit }, () => pool.run({ root, policies: ["/rules/local-ts.rerail"], options: {}, inputFiles: [] })));
+        expect(pool.hasCapacity).toBe(true);
+        // Taking the last idle worker must still return a waitable promise because hasCapacity was read before check() started.
+        const waited = runs.gather([{ path: "a.ts", language: "typescript", generatedText: "x\n" }], 1, "touched-files", "steer", "session");
+        expect(waited).toBeDefined();
+        await waited;
+      } finally {
+        await runs.close();
+      }
+    });
+  }
 });

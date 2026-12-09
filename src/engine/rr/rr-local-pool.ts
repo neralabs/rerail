@@ -82,6 +82,14 @@ interface QueuedLocal {
   readonly cleanup: () => void;
 }
 
+/** Stable key identifying a file-local policy set and its option values. */
+function policySetKey(
+  policies: readonly string[],
+  options: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+): string {
+  return JSON.stringify([policies, options]);
+}
+
 /** The pool of 1-thread resident workers for file-local `.rerail` checks. */
 export class RrLocalPool {
   readonly #start: StartResidentSession;
@@ -90,6 +98,12 @@ export class RrLocalPool {
   readonly #deadlineMs: () => number;
   readonly #workers: LocalWorker[] = [];
   readonly #queue: QueuedLocal[] = [];
+  /** Last warm wall time (ms) measured per policy set, shared across all sessions and checkouts in this pool. */
+  readonly #measured = new Map<string, number>();
+  /** In-flight warm-up per policy set, deduplicated so concurrent sessions share one warm-up instead of queuing. */
+  readonly #warming = new Map<string, Promise<void>>();
+  /** Incremented on `closeAll()` so an in-flight warm-up never spawns a second pass or writes stale timings after close. */
+  #generation = 0;
   #holders = 0;
 
   constructor(
@@ -145,8 +159,50 @@ export class RrLocalPool {
     }
   }
 
+  /** Last warm wall time (ms) recorded for this exact policy set in the pool, if known. */
+  measuredWallMs(
+    policies: readonly string[],
+    options: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+  ): number | undefined {
+    return this.#measured.get(policySetKey(policies, options));
+  }
+
+  /**
+   * Primes an idle/new worker for this policy set (`inputFiles: []`, reading no files) and runs a second empty-input
+   * pass to record its warm fixed cost (`#measured`). Shared across all sessions and checkouts: returns immediately
+   * if this policy set is already measured, joins an in-flight warm-up for the same set, and never queues behind
+   * busy workers (so warm-ups never contend with live edit checks or flip `hasCapacity` false).
+   */
+  warm(request: Omit<RrLocalRequest, "inputFiles" | "signal">): Promise<void> {
+    if (request.policies.length === 0) return Promise.resolve();
+    const policyKey = policySetKey(request.policies, request.options);
+    if (this.#measured.has(policyKey)) return Promise.resolve();
+    const existing = this.#warming.get(policyKey);
+    if (existing !== undefined) return existing;
+    if (!this.hasCapacity) return Promise.resolve();
+    const acquired = this.#acquireWorker(policyKey);
+    if ("failed" in acquired || acquired.worker === undefined) return Promise.resolve();
+    const gen = this.#generation;
+    const warmRequest: RrLocalRequest = { ...request, inputFiles: [] };
+    const promise = (async () => {
+      const cold = await this.#execute(acquired.worker!, warmRequest, policyKey);
+      if (gen !== this.#generation || cold.status !== "completed" || this.#measured.has(policyKey) || !this.hasCapacity) return;
+      const second = this.#acquireWorker(policyKey);
+      if ("failed" in second || second.worker === undefined) return;
+      const measured = await this.#execute(second.worker, warmRequest, policyKey);
+      if (gen === this.#generation && measured.status === "completed" && !this.#measured.has(policyKey)) this.#measured.set(policyKey, measured.wallMs);
+    })().finally(() => {
+      if (this.#warming.get(policyKey) === promise) this.#warming.delete(policyKey);
+    });
+    this.#warming.set(policyKey, promise);
+    return promise;
+  }
+
   /** Closes all workers and settles any queued requests as `left`. */
   async closeAll(): Promise<void> {
+    this.#generation += 1;
+    this.#warming.clear();
+    this.#measured.clear();
     while (this.#queue.length > 0) {
       const queued = this.#queue.shift()!;
       queued.cleanup();
@@ -163,7 +219,7 @@ export class RrLocalPool {
    */
   run(request: RrLocalRequest): Promise<RrLocalOutcome> {
     if (request.signal?.aborted === true) return Promise.resolve(LEFT_RUN);
-    const policyKey = JSON.stringify([request.policies, request.options]);
+    const policyKey = policySetKey(request.policies, request.options);
     const acquired = this.#acquireWorker(policyKey);
     if ("failed" in acquired) return Promise.resolve({ status: "failed", message: acquired.failed });
     if (acquired.worker !== undefined) return this.#execute(acquired.worker, request, policyKey);
@@ -246,6 +302,7 @@ export class RrLocalPool {
         { policies: [...request.policies], options: { ...request.options }, inputFiles: [...request.inputFiles] },
         deadlineMs,
       );
+      if (outcome.status === "completed" && request.inputFiles.length > 0) this.#measured.set(policyKey, outcome.wallMs);
       if (outcome.status !== "completed" || !worker.live) {
         this.#removeWorker(worker);
         void worker.session.close();

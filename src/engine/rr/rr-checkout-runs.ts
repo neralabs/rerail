@@ -149,8 +149,10 @@ export class CheckoutRerailRuns {
 
     const localTaken = edits.filter(edit => this.#local.takes(edit.path));
     if (localTaken.length > 0) {
+      // Read before `check` starts, which takes a worker synchronously when one is free.
+      const waitLocal = waitMs !== undefined && this.#localPool.hasCapacity && this.#local.quickWithin(waitMs, localTaken);
       const localCheck = this.#local.check(localTaken, revision, scope, mode, owner);
-      if (waitMs !== undefined && this.#localPool.hasCapacity && this.#local.quickWithin(waitMs)) waited.push(localCheck);
+      if (waitLocal) waited.push(localCheck);
       else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log");
     }
 
@@ -235,9 +237,11 @@ export class CheckoutRerailRuns {
     return local === undefined ? { cross } : { cross, local };
   }
 
-  /** The agent's turn ended: a run after edits waiting for quiet starts now. */
+  /** The agent's turn ended: a run after edits waiting for quiet starts now, and deferred local edits retry if disk matches. */
   turnEnded(): void {
     this.#edits.turnEnded();
+    const retried = this.#local.turnEnded();
+    if (retried !== undefined) this.#leaveUnwaited(retried, true);
   }
 
   /**
