@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-python",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Rerail rule pack: Ruff and Bandit rules ported to Rerail code rules, and Rerail's own Python practice and security rules.",
   "keywords": [
     "rerail",

@@ -594,7 +594,7 @@ that checks less (T4), with no person in the loop.
 
 - **Review in GitHub.** The repository's own `.rerail/rules/`, the packs a repository keeps and a pull request's rules are
   files in the repository. Once committed, they show in a pull request's diff, and code review is the check on them.
-  The custom rules kept on this computer are not: `rerail rules add`, `/rerail-create` and the dashboard store them in `rerail.sqlite`
+  The custom rules kept on this computer are not: those made before new rules went to `.rerail/rules/` stay in `rerail.sqlite`
   on this machine, and no diff shows them. Nor does a diff show a `.rerail/rules/` that `.git/info/exclude` ignores.
 - **Agent-session refusals.** In a coding agent's session `rerail rules import` is refused, since it replaces the
   person's rule library; `rerail rules add` is refused for another repository than the one the agent works in (a

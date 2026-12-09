@@ -488,8 +488,11 @@ Seen(n, s) :- marker(s), kind(n, "identifier").
         assert_eq!(marker.contains("kept from an earlier run"), reused, "{marker}");
     };
     let versions = || {
-        let observer = rusqlite::Connection::open_with_flags(content_store::observe::store_beside(&database), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        observer.query_row("SELECT count(*) FROM run_record WHERE key GLOB 'constants:*:*:*'", [], |r| r.get::<_, u32>(0)).unwrap()
+        let observer = content_store::observe::store_beside(&database);
+        content_store::observe::run_record_keys(&observer, "constants:")
+            .into_iter()
+            .filter(|key| key.split(':').count() == 4)
+            .count() as u32
     };
     scan(&first, "one", "selected", false);
     scan(&first, "one", "selected", true);

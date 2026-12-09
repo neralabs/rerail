@@ -44,6 +44,27 @@ describe("codeRuleMessageVariables", () => {
 });
 
 describe("code rule language mirror", () => {
+  it("keeps the public duplicate clause issue byte for byte", () => {
+    const rule = astRule("python", { kind: "pass_statement" });
+    const clause = { ...rule.clauses[0], id: "pass  statement." };
+    const document = { ...rule, clauses: [clause, clause] };
+    const expected = `[
+  {
+    "code": "custom",
+    "path": [
+      "clauses",
+      1,
+      "id"
+    ],
+    "message": "Duplicate clause id: pass  statement.."
+  }
+]`;
+    const result = validateCodeRule(document);
+
+    expect(codeRuleSchema.safeParse(document).error?.message).toBe(expected);
+    expect(result.ok ? undefined : JSON.stringify(result.issues, null, 2)).toBe(expected);
+  });
+
   it("validates a single aggregate gate inside a persisted define clause", () => {
     const rule = astRule("python", { kind: "call" });
     const withGate = (gate: unknown) => ({ ...rule, clauses: [

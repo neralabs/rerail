@@ -1,1 +1,0 @@
-`rerail packs update` now replaces the retired `python-practice`, `python-security` and `drf` rule packs with the `python` and `django` packs that ship their rules under the same ids, so each rule's settings and history carry over. `rerail packs add` and set-up also take a retired pack out once the pack that replaces it is installed.

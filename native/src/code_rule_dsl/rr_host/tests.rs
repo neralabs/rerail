@@ -1332,7 +1332,7 @@ Wrapped(n, cat(\"The comment `\", cat(c, \"{close}\"))) :- kind(n, \"comment\"),
 #[test]
 fn describe_reports_whether_a_policy_is_file_local() {
     let local = ".policy \"rr-host-local\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n#include \"python/ast.rerail\"\n.violation Call(at: node) \"call\"\nCall(c) :- kind(c, \"call\").\n";
-    let cross = ".policy \"rr-host-cross\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n#include \"python/ast.rerail\"\n.violation Dup(at: node) \"duplicate\"\nDup(a) :- kind(a, \"identifier\"), text(a, x), docof(a, d1), kind(b, \"identifier\"), text(b, x), docof(b, d2), d1 != d2.\n";
+    let cross = ".policy \"rr-host-cross\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n#include \"python/ast.rerail\"\n.violation Dup(at: node) cross_file \"duplicate\"\nDup(a) :- kind(a, \"identifier\"), text(a, x), docof(a, d1), kind(b, \"identifier\"), text(b, x), docof(b, d2), d1 != d2.\n";
     let phased = ".policy \"rr-host-phased\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n#include \"python/ast.rerail\"\n.decl py_names__reads_at(p: symbol, m: symbol) by_path 1\n.decl py_names__defined(m: symbol, n: symbol) keyed\n.violation Def(at: node) \"defined\"\nDef(a) :- kind(a, \"identifier\"), text(a, x), docof(a, d), doc(d, p, _), py_names__reads_at(p, m), py_names__defined(m, x).\n";
     let tool = ".policy \"rr-host-tool\" revision 1\n.mode steer\n.scope tool_calls\n.violation Push(at: symbol) code \"no-push\" \"push\"\nPush(c) :- tool_input(c, \"command\", s), match(\"git push\", s).\n";
     let rules = folder(

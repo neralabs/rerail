@@ -2673,16 +2673,20 @@ fn run_observed_within(
     // keyed by these names too (below).
     // The Python files no regular package holds (core.rerail's `unpackaged`), which memoised `doc` rows key on too.
     let (renamed_modules, unpackaged): (BTreeMap<String, String>, BTreeSet<String>) = if t.is_none() {
-        let phase_one_markers = phases::phase_one_for_root(root);
-        if let Some(one) = &phase_one_markers {
-            one.seed_package_markers(&mut package_markers);
-        }
         let tree: Vec<String> = docs.iter().map(|(_, p)| p.clone()).filter(|p| !given_modules.contains_key(p)).collect();
-        let res = package_root_modules(root, &tree, &mut package_markers);
-        if let Some(one) = &phase_one_markers {
-            one.record_package_markers(&package_markers);
+        if tree.is_empty() {
+            (BTreeMap::new(), BTreeSet::new())
+        } else {
+            let phase_one_markers = phases::phase_one_for_root(root);
+            if let Some(one) = &phase_one_markers {
+                one.seed_package_markers(&mut package_markers);
+            }
+            let res = package_root_modules(root, &tree, &mut package_markers);
+            if let Some(one) = &phase_one_markers {
+                one.record_package_markers(&package_markers);
+            }
+            res
         }
-        res
     } else {
         (BTreeMap::new(), BTreeSet::new())
     };

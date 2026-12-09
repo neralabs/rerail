@@ -24,7 +24,8 @@ import {
   packDirectoriesOnDisk,
   readRuleCatalog,
 } from "../engine/catalog/rule-catalog.js";
-import type { RuleCatalog, SkippedRulePack } from "../engine/catalog/repository-model.js";
+import { packInstallReason, type RuleCatalog, type SkippedRulePack } from "../engine/catalog/repository-model.js";
+import { sentence } from "../engine/diagnostics/sentence.js";
 import { scanRepository, type RepositoryScan } from "../engine/catalog/rule-pack-matcher.js";
 import {
   explainNoFit,
@@ -734,6 +735,22 @@ async function removeMerged(store: PackStore, merged: readonly MergedPack[]): Pr
  */
 export type PackInstall = { readonly installed: readonly PackVersion[]; readonly merged: readonly MergedPack[] } | { readonly problem: string };
 
+type InstallRefusal = { readonly text: string; readonly fromSchema: boolean };
+
+function whyPackInstallFailed(catalog: RuleCatalog, packageName: string | null, lead: string): InstallRefusal {
+  const skipped = catalog.skipped.find(entry => entry.packageName === packageName);
+  if (skipped === undefined) return { text: `${lead}: the catalog does not load it`, fromSchema: false };
+  const installReason = skipped[packInstallReason];
+  return { text: `${lead}: ${installReason ?? skippedReason(skipped)}`, fromSchema: installReason !== undefined };
+}
+
+function installRefusalText(problems: readonly InstallRefusal[]): string {
+  // Drop a schema reason's closing period before a semicolon, but keep dots in unquoted names in other reasons.
+  const reason = problems.map(({ text, fromSchema }) =>
+    fromSchema ? text.replace(/\.\s*$/u, "") : text).join("; ");
+  return problems.at(-1)?.fromSchema === true ? sentence(reason) : `${reason}.`;
+}
+
 /**
  * One install into `store.home`'s packs, checked, holding the packs lock throughout so no other install changes the
  * prefix in between. `specsOf` gives what npm installs, from the prefix as it is; `expectedOf` the packs that must
@@ -765,21 +782,18 @@ async function installChecked(
     const catalog = loadRuleCatalog(home);
     const loads = (id: string, packageName: string | null, version: string | null): boolean =>
       catalog.packs.get(id)?.packageName === packageName && catalog.packs.get(id)?.version === version;
-    const whyLeftOut = (packageName: string | null): string => {
-      const skipped = catalog.skipped.find(entry => entry.packageName === packageName);
-      return skipped === undefined ? "the catalog does not load it" : skippedReason(skipped);
-    };
     const named = new Set(expected.map(pack => pack.id));
     const stopped = loadedBefore.filter(pack => !named.has(pack.id) && !loads(pack.id, pack.packageName, pack.version));
     // A retired pack whose rules the pack it moved into now holds stops loading by design: it is taken out, not put back.
     const merged = stopped.flatMap(pack => mergedInto(pack.packageName, pack.rules.map(rule => rule.id), catalog));
     const problems = [
-      ...expected.filter(pack => !loads(pack.id, pack.packageName, pack.version)).map(pack => `${packSpec(pack)} cannot be used: ${whyLeftOut(pack.packageName)}`),
+      ...expected.filter(pack => !loads(pack.id, pack.packageName, pack.version))
+        .map(pack => whyPackInstallFailed(catalog, pack.packageName, `${packSpec(pack)} cannot be used`)),
       ...stopped.filter(pack => !merged.some(entry => entry.packageName === pack.packageName))
-        .map(pack => `${pack.packageName ?? pack.id} would stop loading: ${whyLeftOut(pack.packageName)}`),
+        .map(pack => whyPackInstallFailed(catalog, pack.packageName, `${pack.packageName ?? pack.id} would stop loading`)),
     ];
     if (problems.length === 0) return { installed: expected, merged: await removeMerged(store, merged) };
-    return { problem: `${problems.join("; ")}. ${await restorePrefix(store, before)}` };
+    return { problem: `${installRefusalText(problems)} ${await restorePrefix(store, before)}` };
   });
 }
 

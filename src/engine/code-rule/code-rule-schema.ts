@@ -1772,6 +1772,8 @@ function checkWhenOptions(rule: CodeRuleDslDocument, context: z.RefinementCtx): 
   }
 }
 
+export const duplicateClauseIdMessage = (shownId: string): string => `Duplicate clause id: ${shownId}.`;
+
 /** The document as written, `$option` references and all; `codeRuleSchema` resolves them first. */
 export const codeRuleResolvedRuleSchema = z
   .object({
@@ -1792,7 +1794,9 @@ export const codeRuleResolvedRuleSchema = z
     }
     for (const [index, clause] of rule.clauses.entries()) {
       if (ids.has(clause.id)) {
-        context.addIssue({ code: "custom", path: ["clauses", index, "id"], message: `Duplicate clause id: ${clause.id}.` });
+        context.addIssue({
+          code: "custom", path: ["clauses", index, "id"], message: duplicateClauseIdMessage(clause.id),
+        });
       }
       ids.add(clause.id);
     }
