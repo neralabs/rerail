@@ -1,8 +1,7 @@
-import { randomUUID } from "node:crypto";
 import { type BigIntStats, constants } from "node:fs";
-import { type FileHandle, lstat, mkdir, open, rm } from "node:fs/promises";
+import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
 import { eachLine, type LastLine } from "./file-lines.js";
-import { renameWithRetry } from "../file-replace.js";
+import { replaceLedgerFile } from "../file-replace/async.js";
 import { openNoFollow } from "../no-follow.js";
 import { type FoundFolderRepair, keepFolderPrivate, keepFoundFolderPrivate, type PrivateMachine, type RepairEnd, shareLikeParent } from "./private-files.js";
 import { dirname, resolve, sep } from "node:path";
@@ -265,24 +264,16 @@ export async function readLedgerLines(path: string, directory: string, onLine: (
 }
 
 /**
- * Replaces a session record file whole: written to a new file beside it, then renamed over it, so a symlink at its
- * name is replaced, never followed, and a reader never sees half of it. Creates its folder as `makeLedgerFolder` does.
- * The file gets `0600` less the umask, or `mode` when it is given, set whole whatever the umask.
+ * Replaces a session record file whole with `replaceLedgerFile`: written to a new file beside it, then renamed over it, so a
+ * symlink at its name is replaced, never followed, and a reader never sees half of it. Creates its folder as
+ * `makeLedgerFolder` does. The file gets `mode`, `0600` unless given, set whole whatever the umask.
+ *
+ * The new file is not synced to the disk first, so a power cut or system crash just after the rename can leave the
+ * record empty or cut short, as the rename may reach the disk before the text. A hook writes these records (held
+ * steers, Codex's waiting patch calls, Cursor's open tool calls) while its coding agent waits, and the sync added 5.5 ms
+ * to a hook's median on a Linux test machine, more than a hook may wait.
  */
-export async function writeLedgerFile(path: string, directory: string, text: string, mode?: number): Promise<void> {
+export async function writeLedgerFile(path: string, directory: string, text: string, mode = 0o600): Promise<void> {
   await makeLedgerFolder(directory);
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    const handle = await openLedgerFile(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, mode);
-    try {
-      if (mode !== undefined) await handle.chmod(mode);
-      await handle.writeFile(text, "utf8");
-    } finally {
-      await handle.close();
-    }
-    await renameWithRetry(temporary, path);
-  } catch (error) {
-    await rm(temporary, { force: true });
-    throw error;
-  }
+  await replaceLedgerFile(path, text, mode);
 }

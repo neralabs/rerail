@@ -1,4 +1,4 @@
-# Rerail rule pack: pytest, candidates
+# Rerail rule pack: Pytest, candidates
 
 Rules of Rerail's own for pytest that left the pack on 2026-11-30, below the release bar. Nothing here is published or
 listed in `pack.json`; the pack's [README](../README.md) covers the rules it ships, and

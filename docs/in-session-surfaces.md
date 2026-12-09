@@ -216,7 +216,7 @@ A steer never becomes your message, before or after the agent compacts its conte
 
 ### Edits made by shell commands and before rules are ready
 
-Rerail checks shell-written files when the command finishes. Edits made while a large repository indexes are checked in the first pass after. So is the first edit of a session that opens again after 30 quiet minutes, in OMP and Pi, and in Claude Code, Codex and Cursor when its rules take more than 20 seconds to open (below).
+Rerail checks shell-written files when the command finishes. In OMP and Pi, edits made while a session's code rules open are checked in the first pass after. So are a session's first edits in Claude Code, Codex and Cursor when its rules take more than 20 seconds to open (below).
 
 <details>
 <summary>Shell edits and indexing</summary>
@@ -226,9 +226,13 @@ Rerail checks shell-written files when the command finishes. Edits made while a 
 - A turn end whose walks of the session's folder and the repository's other worktrees could not check part of them (a folder or file Rerail cannot read; a file over 1,000,000 bytes that a rule would read, whatever its language, which no audit fails for, as a committed generated file in each new worktree; a source or text file holding binary data, such as UTF-16 text; a walk that fails; another worktree whose first read found a file changed since the session opened that Git did not write and none of the session's calls ran there to write, which no rule checked, as that read is the worktree's baseline, under the code `UNCHECKED_FIRST_READ`) goes on the session's record: each place once (`source-discovery-gap`), with its path and the reason, however many turn ends meet it, in whatever order, after the session reopens and after a daemon restart. A place is its path and its error's code, so one that heals and breaks again for the same reason is not recorded again; another reason is. Shell writes in a place Rerail could not read are not checked. A file or folder removed before the walk reached it, or being removed as it looks, is no gap. On Windows a path refuses the walk with EPERM both while its delete is pending (a delete that is not POSIX, as on FAT, exFAT and network volumes, while another program holds the file open) and when the user is denied it; after the walk, Rerail looks once more at its attributes and its lstat, reading none of it, and only a path still there whose attributes Windows gives, as it gives a denied one's, is a gap; a file the walk found that was removed and made again by then, another file by its device and file id read whole, is none. A walk looks at most at 100 such paths, the first in path order with those an earlier walk found being deleted last, and not at one the record already holds; in another worktree, whose walk serves every session watching it, not at one every such session's record holds. A turn end records at most 100 new places, in path order on every system, and later turn ends record the next, the places an earlier turn end could not record among them. Past 1,000 places in one session, one more record says the walks met more, and no other is recorded. `sessions_get` counts the places recorded in `gaps.discoveryGaps`, says in `gaps.discoveryGapsMore` whether the walks met more, and lists the first 20 in `gaps.discoveryGapPlaces`. The dashboard's session timeline says rules could not fully check part of the repository, with the count (past the bound: more than 1,000 places, 1,000 recorded), and lists those places, each path with its reason. The coding agent is not told of them and reads no place: `session_events` withholds the events' payload, and `sessions_get` gives it the count and whether the walks met more, never a place.
 - A file the shell deleted is reported only if Rerail had seen it.
 
-In a large repository, Rerail indexes at session start before code rules can run; nothing waits for it.
+When a session starts, Rerail opens its code rules before they can run: it attaches the repository's file store and, for a pack with `.rerail` rules, waits up to 5 seconds for their first run over the checkout when no other `.rerail` run is going on, so the first edit is checked warm. That usually takes a few seconds.
 
-- Edits made meanwhile are not checked at their own result; the first pass after indexing checks every changed file.
+In Claude Code, Codex and Cursor, the session's edits, shell commands and turn end wait up to 20 seconds for its rules, so its first edit is checked and steered at its own result as every later one is; a tool call that writes nothing Rerail checks at its result, such as a read or a search, does not wait. Rules still not open after 20 seconds are not waited for further by that tool call or any later one, so the agent is held once, not at every call; those edits are checked by the first pass once they open, and the dashboard timeline counts each step that went without them. Each turn's end still waits for them, so the turn's steers reach the agent before the turn is over.
+
+In OMP and Pi nothing waits for the rules to open:
+
+- Edits made meanwhile are not checked at their own result; the first pass once the rules open checks every changed file.
 - OMP's footer shows ` · indexing` while it lasts, only if it takes over half a second.
 - The dashboard timeline says code rules were not yet running at those steps.
 
@@ -240,13 +244,9 @@ collection, the daemon holding over a quarter of the machine's memory, or under 
 always on macOS, whose free memory the daemon does not read) or the checkout's folder is removed. All of them are freed
 before the daemon restarts at its heap limit. A session that opens after its checkout's rules were freed compiles them
 again (about 12 s of CPU for a TypeScript repository's five packs on a Windows laptop). In Claude Code, Codex and
-Cursor, a reopened session's edits, shell commands and turn end wait up to 20 seconds for its rules, so its first edit
-is checked and steered at its own result as every later one is; a tool call that writes nothing Rerail checks at its
-result, such as a read or a search, does not wait. A daemon restart or a resumed session reopens the same way. Rules
-still not open after 20 seconds are not waited for further by that tool call or any later one, so the agent is held
-once, not at every call; those edits are checked by the first pass once they open, and the dashboard timeline counts
-each step that went without them. Each turn's end still waits for them, so the turn's steers reach the agent before the
-turn is over.
+Cursor, a reopened session waits for its rules as a new one does (above), up to 20 seconds at its edits, shell commands
+and turn end, so its first edit is checked and steered at its own result as every later one is. A daemon restart or a
+resumed session reopens the same way.
 
 - A command that rewrites a file the agent edited before the quiet is measured from the text the agent left there, so
   a rule that judges only the agent's lines judges only those.

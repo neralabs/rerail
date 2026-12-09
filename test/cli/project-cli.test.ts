@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
@@ -14,8 +14,14 @@ import {
 import { runRuleDraftCommand } from "../../src/cli/rule-draft.js";
 import { AGENT_SESSION_VARIABLES, agentSession, MOCK_CODE_RULES } from "../../src/cli/index.js";
 import { CLEARED_AGENT_SESSION_VARIABLES } from "../support/environment/agent-session-variables.js";
+import { watchFileCalls, watchPublication } from "../support/platform/durable-writes.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+
+vi.mock("node:fs", async original => {
+  const { observingFs } = await import("../support/platform/durable-writes.js");
+  return observingFs(await original<typeof import("node:fs")>());
+});
 
 /** Set to make `eraseFreedPages` fail as a busy database or a full disk makes it fail. */
 const erase = vi.hoisted(() => ({ failure: undefined as Error | undefined }));
@@ -194,7 +200,7 @@ describe("rerail update", () => {
     directories.push(root);
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
-    const path = join(root, "rerail.sqlite");
+    const path = join(realpathSync(root), "rerail.sqlite");
     const created = openRerailDatabase(path);
     created.$client.exec("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('before', 'before', 0, 0)");
     created.$client.close();
@@ -232,16 +238,74 @@ describe("rerail update", () => {
     expect(vi.mocked(process.stdout.write)).toHaveBeenCalledWith(`Copied ${path} to ${preUpdateSnapshotPath(path)}\n`);
   });
 
+  // SQLite syncs a VACUUM INTO copy as it commits it, which this watch of node:fs does not see. The copy goes in
+  // through placeFileSync, the one function that puts a file another writer made in place, and that syncs it again.
+  it("syncs the new copy to the disk before it takes the place of the copy from the last version change", async () => {
+    const path = await database();
+    const updater = new FakeUpdater();
+    await updateWithSnapshot(updater, path, "2.0.0");
+    migrate(path);
+    const target = preUpdateSnapshotPath(path);
+    const last = readFileSync(target);
+    const crash = watchPublication(dirname(path), target);
+
+    await updateWithSnapshot(updater, path, "3.0.0");
+
+    const published = crash.publication();
+    expect(published?.old).toEqual(last);
+    expect(published?.recovered).toEqual(readFileSync(target));
+    expect(repositoryKeys(target)).toEqual(["after", "before"]);
+  });
+
+  function isNewSnapshot(path: string, before: ReadonlySet<string>): boolean {
+    if (before.has(path) || !statSync(path, { throwIfNoEntry: false })?.isFile()) return false;
+    return readFileSync(path).subarray(0, 16).toString() === "SQLite format 3\0";
+  }
+
+  /** Refuse opening the staged SQLite copy. The OS decides what access a sync needs. */
+  function refuseSnapshotOpen(databasePath: string): () => boolean {
+    const folder = dirname(databasePath);
+    const before = new Set(readdirSync(folder).map(name => join(folder, name)));
+    before.add(preUpdateSnapshotPath(databasePath));
+    let refused = false;
+    watchFileCalls(folder, call => {
+      if (call.kind !== "open" || !isNewSnapshot(call.path, before)) return;
+      refused = true;
+      throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${call.path}'`), { code: "EBUSY" });
+    });
+    return () => refused;
+  }
+
+  // SQLite synced the copy already, so a sync of it that cannot run must not cost the copy.
+  it("keeps the copy when its sync cannot open it, as Windows refuses a file another program holds", async () => {
+    const path = await database();
+    const refused = refuseSnapshotOpen(path);
+
+    await updateWithSnapshot(new FakeUpdater(), path, "2.0.0");
+
+    expect(refused()).toBe(true);
+    expect(existsSync(preUpdateSnapshotPath(path))).toBe(true);
+    expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["before"]);
+  });
+
+  function filesApartFromLiveJournal(path: string): string[] {
+    const folder = dirname(path);
+    // SQLite can leave these files after reading the live database. They are not staged copies.
+    return readdirSync(folder).map(name => join(folder, name))
+      .filter(file => file !== `${path}-wal` && file !== `${path}-shm`).sort();
+  }
+
   // An update that finds nothing newer, or fails, must not replace the copy taken before the last version change.
   it.each(["2.0.0", "broken"])("keeps the copy of the last version change through a later update to %s", async channel => {
     const path = await database();
     const updater = new FakeUpdater();
     await updateWithSnapshot(updater, path, "2.0.0");
     migrate(path);
+    const before = filesApartFromLiveJournal(path);
     await updateWithSnapshot(updater, path, channel).catch(() => undefined);
     expect(updater.current).toBe("2.0.0");
     expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["before"]);
-    expect(existsSync(`${preUpdateSnapshotPath(path)}.${process.pid}.tmp`)).toBe(false);
+    expect(filesApartFromLiveJournal(path)).toEqual(before);
   });
 
   it("copies nothing when there is no database yet", async () => {
@@ -260,7 +324,7 @@ describe("rerail update", () => {
     const updater = new FakeUpdater();
     await updateWithSnapshot(updater, path, "2.0.0");
     expect(existsSync(preUpdateSnapshotPath(path))).toBe(true);
-    mkdirSync(`${preUpdateSnapshotPath(path)}.${process.pid}.tmp`);
+    writeFileSync(path, "not a SQLite database\n");
     await expect(updateWithSnapshot(updater, path, "3.0.0")).resolves.toMatchObject({ changed: true, current: { version: "3.0.0" } });
     expect(existsSync(preUpdateSnapshotPath(path))).toBe(false);
     expect(vi.mocked(process.stderr.write)).toHaveBeenCalledWith(expect.stringContaining(`rerail: could not copy ${path} before the update:`));

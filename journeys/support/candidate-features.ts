@@ -98,6 +98,13 @@ export const FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS = "0.2.4";
 export const FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS = "0.2.4";
 
 /**
+ * The first core release that keeps the engine's reading of a rule created by you beside its folder, so its daemon lists
+ * a `.rerail` rule as soon as `rerail rules add` returns (7019dd95ce, decision 0784, first tagged in v0.2.5). From
+ * FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS until it, the rule is listed a second or two late (#1440).
+ */
+export const FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED = "0.2.5";
+
+/**
  * The first core release whose rule sheet on the dashboard sets a rule's mode (its Steer · Log only choice), as
  * set-up's tips say it does; an older one's sheet shows the mode read-only and hands the change to the coding agent
  * (PR #1428, 47e8f97d0e, #731, first tagged in v0.2.4).
