@@ -400,7 +400,7 @@ function unreadCoreRangeProblem(directory: string, coreVersion: string | undefin
   if (
     errorMessage !== undefined
     && /\.rerail the engine refuses:/u.test(errorMessage)
-    && !/(?:was stopped past its|deadline|memory|child process)/u.test(errorMessage)
+    && !/(?:was stopped past its|did not finish reading it|it was not read|deadline|memory|child process)/iu.test(errorMessage)
     && admitsPreBreakingCore(range)
   ) {
     return preBreakingCoreProblem(range);

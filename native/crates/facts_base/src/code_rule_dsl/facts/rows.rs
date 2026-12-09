@@ -145,20 +145,28 @@ pub struct Facts {
     life: Life,
     /// Whether relations are made in it while it has room (`new_open`), not one alone in it.
     shared: bool,
+    /// Whether this block was copied apart to hold kept session rows (`Part::apart`, decision 0786): later runs must
+    /// never continue into it.
+    apart: bool,
 }
 
 impl Facts {
     /// A block of relations of `life`: the chunk's the run is evaluating, if one is, counted in its tally.
     fn new(block: Block, life: Life) -> Facts {
-        Facts::with_sharing(block, life, false)
+        Facts::with_sharing(block, life, false, false)
     }
 
     /// A block of relations of `life` that new relations are made in while it has room (`new_open`).
     fn shared(block: Block, life: Life) -> Facts {
-        Facts::with_sharing(block, life, true)
+        Facts::with_sharing(block, life, true, false)
     }
 
-    fn with_sharing(block: Block, life: Life, shared: bool) -> Facts {
+    /// A block of its own holding kept rows detached from a run's shared block (`Part::apart`, decision 0786).
+    fn apart(block: Block, life: Life) -> Facts {
+        Facts::with_sharing(block, life, false, true)
+    }
+
+    fn with_sharing(block: Block, life: Life, shared: bool, apart: bool) -> Facts {
         let tally = current_chunk().map(|c| Arc::clone(&c.tally));
         // Where it was made, for the profile's account of the blocks at the footprint's peak (`held_by_span`).
         if rerail_prof::heap::on() {
@@ -187,7 +195,7 @@ impl Facts {
             m.push((block.meter(), span, life as u8, maker));
             let _ = crate::code_rule_dsl::logic::profile::machine::<crate::code_rule_dsl::logic::profile::memory::BlocksBySpan>().0.set(held_by_span);
         }
-        Facts { block: Arc::new(block), ix: Mutex::new(Vec::new()), given: crate::code_rule_dsl::logic::profile::local::<GivenBack>(), tally, life, shared }
+        Facts { block: Arc::new(block), ix: Mutex::new(Vec::new()), given: crate::code_rule_dsl::logic::profile::local::<GivenBack>(), tally, life, shared, apart }
     }
 
     /// Wraps an already-frozen `rerail_blocks::block::Frozen` (for example a committed `blocks::layer::Layer` mapped
@@ -200,6 +208,7 @@ impl Facts {
             tally: None,
             life: Life::Run,
             shared: false,
+            apart: false,
         })
     }
 
@@ -1961,7 +1970,7 @@ impl Part {
         let spec = spec(k);
         let mut bytes = 2 * (rows as usize * k * 8) + (k + 1) * (size_of::<rerail_blocks::rows::ColDir>() + (64 << 10));
         loop {
-            let facts = Arc::new(Facts::new(Block::anon(kind::FACTS, bytes), from.life));
+            let facts = Arc::new(Facts::apart(Block::anon(kind::FACTS, bytes), from.life));
             let made = Relation::try_create(&facts.block, &spec, None).filter(|rel| rel.rows.try_reserve(&facts.block, u64::from(rows)));
             if let Some(rel) = made {
                 let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
@@ -3053,7 +3062,7 @@ impl Rows {
         // Past a kept relation bound over its read-only mapping (decision 0401 F3) or a kept-apart block
         // (decision 0786): nothing is written in its block, and its rows are not moved out of it (0353), so the
         // tail is a relation of its own past them.
-        if !end.facts.block.is_writable() || !end.facts.shared {
+        if !end.facts.block.is_writable() || end.facts.apart {
             crate::code_rule_dsl::logic::profile::decision("tails opened past kept rows read where they lie (linked when bound)", || format!("{} rows", self.from));
             return Part::new(self.life, self.k, rows);
         }
@@ -3431,8 +3440,17 @@ impl Rows {
             Some(t) => t.room(n),
             // Past segments and no tail yet (a relation started from frozen rows another goes on from, decision 0384
             // steps 7 and 8): a tail opened for them, a continuation of the segments' relation (or, where its block has
-            // no room, a relation holding every row), which the claim makes the tail.
+            // no room, a relation holding every row), which the claim makes the tail. Where `opened` would start an
+            // independent tail (gathered, unchained, read-only, or kept-apart), return `None` so callers allocate and
+            // append their own `Part` rather than failing `claim_tail`'s continuation invariant.
             None if !self.segs.is_empty() => {
+                if self.gathered {
+                    return None;
+                }
+                let end = self.chain()?;
+                if !end.facts.block.is_writable() || end.facts.apart {
+                    return None;
+                }
                 let t = self.opened(n);
                 t.room(n).or_else(|| Some(t.moved_room(t.len(), n)))
             }
@@ -4979,5 +4997,26 @@ mod tests {
         assert_eq!(*again.row(11, k), [9, 10]);
         assert_eq!(*again.row(3, k), [6, 7]);
         assert!(!again.in_block().expect("rows").facts.shared, "their block lies apart");
+    }
+
+    /// `tail_room` past kept-apart rows returns `None`, so a `WaveRoom` started on them allocates its own part and
+    /// appends it on `finish` without writing into the kept-apart block or tripping `claim_tail`.
+    #[test]
+    fn tail_room_past_kept_apart_rows_returns_none() {
+        let k = 2;
+        let run = Rows::frozen(k, (0..20).collect(), 10).shared(10);
+        let kept = run.freeze(10).apart().expect("rows in the run's block");
+        let mut next = kept.shared(10);
+        assert!(next.tail_room(4).is_none(), "no continuation lent in a kept-apart block");
+        let room = WaveRoom::open(&next, k, false);
+        let (r, row) = room.claim(1);
+        // SAFETY: `claim(1)` reserved `row` in region `r`, and no other writer touches it.
+        unsafe {
+            room.part(r).put(row, 0, 99);
+            room.part(r).put(row, 1, 100);
+            room.finish(&mut next, 1);
+        }
+        assert_eq!(*next.row(10, k), [99, 100]);
+        assert_eq!(*next.row(3, k), [6, 7]);
     }
 }

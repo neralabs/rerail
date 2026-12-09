@@ -85,6 +85,9 @@ const SELECTED = [
   },
   // The rr parser's corpus checks: 4.3 and 1.5 of the last leg's 10 minutes (CI run 44383070532), two tests 2.6 and 2.2.
   { id: "parsers", name: "tests, rr parser corpora", filters: [], skip: [], binaries: ["rerail_parser_tests", "rerail_rr_parser"] },
+  // The delta device and executor tests: 10.7 and 2.8 of the last leg's 21 test-minutes (CI run 48252660225), which
+  // pushed the last leg past the job's 35-minute timeout with artifact unpacking.
+  { id: "delta", name: "tests, delta exec and device", filters: [], skip: [], binaries: ["rerail_delta_device", "rerail_delta_exec"] },
 ];
 
 /** The legs, in order; the last runs every test the others do not select. */

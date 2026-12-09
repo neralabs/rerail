@@ -594,6 +594,26 @@ describe("the installed-pack catalog", () => {
       skipped: [],
     });
   });
+
+  it("does not mislabel a describe deadline timeout on a pre-0.3.0-range pack as a rule-language mismatch", async () => {
+    const rerailPack = await copyPack(COMPLEXITY);
+    editJson(rerailPack, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=0.2.3-0" } }));
+    const timeout = "the engine did not finish reading it within 60000 ms, the limit for reading rule files (RERAIL_RR_DESCRIBE_DEADLINE_MS raises it)";
+
+    const catalog = readRuleCatalog([rerailPack], {
+      coreVersion: "0.2.5",
+      compileChecks: {
+        verdict: () => undefined,
+        record: () => {},
+        save: () => {},
+        describe: paths => paths.map(path => ({ path, ok: false, error: timeout })),
+      },
+    });
+    expect(catalog.packs.size).toBe(0);
+    expect(catalog.skipped).toHaveLength(1);
+    expect(catalog.skipped[0]!.reason).toContain(timeout);
+    expect(catalog.skipped[0]!.reason).not.toContain("earlier Rerail");
+  });
 });
 
 interface TinyRule {
