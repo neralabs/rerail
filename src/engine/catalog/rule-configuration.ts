@@ -241,11 +241,20 @@ function worktreeAttachments(ruleCatalog: RuleCatalog, repositoryKey: Repository
   return [...own, ...listed];
 }
 
-/** Attached library rules, and library rules that shadow a present By Rerail rule, pack members included. */
+/** The ids of rules in the checkout's own `.rerail/rules/` pack (`WORKTREE_PACK_ID`), which win over library rules. */
+function worktreeRuleIds(ruleCatalog: RuleCatalog): ReadonlySet<string> {
+  const pack = ruleCatalog.packs.get(WORKTREE_PACK_ID);
+  return isWorktreePack(pack) ? new Set(pack!.rules.map(rule => rule.id)) : new Set();
+}
+
+/** Attached library rules, and library rules that shadow a present By Rerail rule, pack members included; the checkout's own rules win over the library. */
 function libraryIdsOf(ruleCatalog: RuleCatalog, attachments: readonly Pick<AttachmentRow, "sourceKind" | "sourceId">[]): string[] {
-  return [...new Set(attachments.flatMap(row => row.sourceKind === "pack"
-    ? (ruleCatalog.packs.get(row.sourceId)?.rules ?? []).map(rule => rule.id)
-    : [row.sourceId]))];
+  const worktreeIds = worktreeRuleIds(ruleCatalog);
+  return [...new Set(attachments.flatMap(row => {
+    if (row.sourceKind !== "pack") return [row.sourceId];
+    const pack = ruleCatalog.packs.get(row.sourceId);
+    return isWorktreePack(pack) ? [] : (pack?.rules ?? []).map(rule => rule.id);
+  }).filter(id => !worktreeIds.has(id)))];
 }
 
 function readRows(db: RerailDatabase, ruleCatalog: RuleCatalog, repositoryKey: RepositoryKey, ownerCheckoutPaths: readonly string[]): ConfigurationRows {
@@ -482,6 +491,8 @@ class ConfigurationResolver {
   readonly #library = new Map<string, LibraryRule>();
   /** Library ids that exist at all (readable or not); a By Rerail rule with one of these ids is shadowed. */
   readonly #libraryIds: ReadonlySet<string>;
+  /** Rule ids in this checkout's own `.rerail/rules/` pack (`WORKTREE_PACK_ID`), which win over library rules. */
+  readonly #worktreeRuleIds: ReadonlySet<string>;
   readonly #bundledRules = new Map<string, { document: RuleDocument; fields: Pick<Presence, "revision" | "payloadHash"> }>();
   /** The ids of the rules a checkout holds itself (`#checkoutHeld`), read at the first rule asked for. */
   #checkoutHeldIds: ReadonlySet<string> | undefined;
@@ -493,20 +504,24 @@ class ConfigurationResolver {
     this.#attachments = [...rows.attachments].sort((left, right) => right.folder.length - left.folder.length);
     this.#settingsByOwner = settingsByOwner(rows.settings);
     this.#unreadOptions = unreadRuleOptions(rows.settings);
-    this.#libraryIds = new Set(rows.library.map(row => row.ruleId));
-    for (const row of rows.library) if (row.rule !== undefined) this.#library.set(row.ruleId, runningLibraryRule(row.rule));
+    this.#worktreeRuleIds = worktreeRuleIds(ruleCatalog);
+    this.#libraryIds = new Set(rows.library.map(row => row.ruleId).filter(id => !this.#worktreeRuleIds.has(id)));
+    for (const row of rows.library) {
+      if (row.rule !== undefined && !this.#worktreeRuleIds.has(row.ruleId)) this.#library.set(row.ruleId, runningLibraryRule(row.rule));
+    }
     this.unavailable = rows.attachments.flatMap((row): UnavailableReference[] => {
       const reference = { sourceKind: row.sourceKind, sourceId: row.sourceId, folder: row.folder };
       if (row.sourceKind === "pack") {
         const pack = ruleCatalog.packs.get(row.sourceId);
         if (pack === undefined) return [{ ...reference, reason: "missing" }];
+        if (isWorktreePack(pack)) return [];
         // A pack rule a library rule shadows is reported by its own id, at the pack's folder.
         return pack.rules
           .filter(rule => this.#libraryIds.has(rule.id))
           .map(rule => ({ sourceKind: "rerail_rule", sourceId: rule.id, folder: row.folder, reason: "conflicts-with-library" }));
       }
       if (row.sourceKind === "library_rule") {
-        if (this.#library.has(row.sourceId)) return [];
+        if (this.#worktreeRuleIds.has(row.sourceId) || this.#library.has(row.sourceId)) return [];
         return [{ ...reference, reason: rows.library.some(entry => entry.ruleId === row.sourceId && entry.beingRead) ? "being-read" : "missing" }];
       }
       if (this.#libraryIds.has(row.sourceId)) return [{ ...reference, reason: "conflicts-with-library" }];

@@ -11,7 +11,7 @@ Start with `/rerail-create` in your coding agent (`$rerail-create` in Codex):
 | `/rerail-create use our logger, not console.log` | The agent writes that rule |
 | `/rerail-create the no-sync rule keeps telling you to use fs/promises in our CLI` | The agent tunes that rule, or offers to switch it to Log |
 
-The agent tests each draft. A rule you asked for is read back and added only after you say yes, as a file in the repo's `.rerail/rules/` unless you ask to keep it on this computer only. Rules it suggests are added once they pass, and listed for you with what each one tells the agent. Every rule the agent adds runs as it is set at once. The dashboard lists them in Custom rules, where a rule's page sets it to Log or turns it off, and removes a rule kept on this computer; a rule in the repo is removed by deleting its file. A coding agent adds and changes rules as you do ([coding agents](rule-scoping.md#coding-agents)): a rule file it writes in the repo shows in the pull request like any other change, and a rule it keeps on this computer, as it does the rules it suggests, shows in none.
+The agent tests each draft. A rule you asked for is read back and written to the repo's `.rerail/rules/` folder only after you say yes. Rules it suggests are written to `.rerail/rules/` once they pass, and listed for you with what each one tells the agent. Every rule runs as it is set at once. The dashboard lists them in Custom rules, where a rule's page sets it to Log or turns it off, and removes any existing rule kept on this computer; a rule in the repo is removed by deleting its file. A coding agent adds and changes rules as you do ([coding agents](rule-scoping.md#coding-agents)): a rule file it writes in `.rerail/rules/` shows in the pull request like any other change, and existing rules kept on this computer can be moved into `.rerail/rules/` with `rerail rules migrate`.
 
 <details>
 <summary>Where the agent's method comes from</summary>
@@ -249,8 +249,7 @@ A rule's mode decides whether the agent hears about a violation.
 - **Steer (`steer`)** tells the agent in the session. Use it when you are sure of the rule.
 - **Log (`log`)** records it and tells no one. Use it on trial, or when existing code breaks it too often.
 
-A rule from `/rerail-create` is never `block`. It belongs to the repository it was made in: in the repository's own
-`.rerail/rules/`, or kept on this computer.
+A rule from `/rerail-create` is never `block`. New rules go in the repository's own `.rerail/rules/` folder.
 
 ## A repository's own rules
 
@@ -284,10 +283,9 @@ acme-web/                 the repository
 - **Git.** A committed `.rerail/rules/` runs in every checkout of that branch with Rerail started, and its messages reach
   the coding agent there.
 
-`/rerail-create` writes a rule you ask for here, as a file on the branch you have checked out: commit it like any other
-change, and everyone using Rerail in the repository gets it once it is merged. To keep a rule to yourself, ask for it on
-this computer only, or pick On this computer only under **Change something** in the read-back. The rules it suggests on
-its own are kept on this computer.
+`/rerail-create` writes new rules — both rules you ask for and rules it suggests — here, as files on the branch you have
+checked out: commit them like any other change, and everyone using Rerail in the repository gets them once merged. To
+move existing rules kept on this computer into `.rerail/rules/`, run `rerail rules migrate`.
 
 </details>
 

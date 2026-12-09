@@ -122,6 +122,8 @@ declare module "*/ui/poll.js" {
     mixed: boolean;
     /** The rule an edited copy was edited from; `null` for any other rule. */
     copiedFromRuleId: string | null;
+    /** True when a `.rerail/rules/` rule still has a movable local fallback copy in the library. */
+    hasLocalFallback: boolean;
     suppressions: Suppressions;
     suppressionsSource: object;
     config: Record<string, unknown> | null;
@@ -299,6 +301,31 @@ declare module "*/ui/rule-remove.js" {
   export function restoreRule(id: string): Promise<void>;
 }
 
+declare module "*/ui/render/rule-migrate.js" {
+  export interface MigrateRuleResult {
+    ruleId: string;
+    checkoutPath: string;
+    filePath: string;
+    relativePath: string;
+    alreadyInRepo: boolean;
+    warnings: string[];
+  }
+  export interface CleanLocalRuleResult {
+    ruleId: string;
+    cleaned: boolean;
+    waitingForMerge?: { defaultBranch: string | null; reason: string };
+    detachedOnly?: boolean;
+  }
+  /** Write movable library rule `id` into `.rerail/rules/` for the scoped repository/checkout. */
+  export function migrateRule(id: string): Promise<MigrateRuleResult | null>;
+  /** Remove the local fallback copy of migrated rule `id` for the scoped repository/checkout. */
+  export function cleanLocalRule(id: string, options?: { force?: boolean }): Promise<CleanLocalRuleResult | null>;
+}
+
+declare module "*/ui/views/pack.js" {
+  export function customPitch(repo: string, all: ReadonlyArray<object>): string;
+}
+
 declare module "*/ui/pack-model.js" {
   type Stored = { rule: { id: string }; enabled: boolean; addedAt?: number | null };
   type Pack = { id: string; name: string; category: string; covers?: string; published?: boolean; rules: Array<{ id: string; title: string; group?: string; on?: boolean }> };
@@ -431,8 +458,33 @@ declare module "*/ui/render/rule-sheet-model.js" {
   export interface LibraryAttachment { sourceKind: "library_rule"; sourceId: string; folder: string }
   export function libraryAttachments(stored: object): LibraryAttachment[];
   export function canDelete(stored: object): boolean;
+  export function canMoveToRepo(stored: object): boolean;
+  export function canRemoveLocalCopy(stored: object): boolean;
+  export function moveToRepoText(result: { relativePath?: string; alreadyInRepo?: boolean; warnings?: readonly string[] }): string;
+  export function moveToRepoFailedText(error: unknown): string;
+  export function cleanLocalCopyText(result: { cleaned?: boolean; detachedOnly?: boolean; waitingForMerge?: { defaultBranch: string | null; reason: string } }): string;
+  export function cleanWaitNote(wait: { defaultBranch?: string | null; reason?: string } | null | undefined): string;
+  export function cleanLocalCopyFailedText(error: unknown): string;
   export function deleteConsequences(input: { repo: string; pastViolations: number; on: boolean }): string[];
   export function splitPath(path: string | null | undefined): { file: string; dir: string };
+}
+
+declare module "*/ui/render/panel.js" {
+  export function renderPanel(root: unknown): void;
+  export function resetPanelScroll(): void;
+}
+
+declare module "*/ui/render/rule-sheet-actions.js" {
+  export const sheetState: {
+    ruleId: string | null;
+    agentEdit: boolean;
+    delConfirm: boolean;
+    movingId: string | null;
+    cleaningId: string | null;
+    cleanWait: { ruleId: string; defaultBranch: string | null; reason: string } | null;
+  };
+  export function syncSheetState(id: string): void;
+  export const ruleSheetActions: Record<string, (id?: string, button?: unknown) => unknown>;
 }
 
 declare module "*/ui/views/merge.js" {
@@ -455,6 +507,7 @@ declare module "*/ui/views/create.js" {
     attachedPacks: ReadonlyMap<string, unknown>,
     packs: ReadonlyArray<{ id: string; name: string }>,
   ): CreateSuggestion[];
+  export function render(root: unknown): void;
 }
 
 declare module "*/ui/first-open.js" {

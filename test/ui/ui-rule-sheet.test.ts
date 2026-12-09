@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { ASK, ASK_OPEN, LOG_NOTE, agentSeesHint, agentSeesPrompt, askHint, askPrompt, canDelete, deleteConsequences, fmtDay, libraryAttachments, modeFailedText, modeSetText, splitPath } from "../../ui/render/rule-sheet-model.js";
-import { createSuggestions } from "../../ui/views/create.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  ASK, ASK_OPEN, LOG_NOTE, agentSeesHint, agentSeesPrompt, askHint, askPrompt,
+  canDelete, canMoveToRepo, canRemoveLocalCopy, cleanLocalCopyFailedText, cleanLocalCopyText, cleanWaitNote,
+  deleteConsequences, fmtDay, libraryAttachments, modeFailedText, modeSetText,
+  moveToRepoFailedText, moveToRepoText, splitPath,
+} from "../../ui/render/rule-sheet-model.js";
+import { renderPanel } from "../../ui/render/panel.js";
+import { sheetState } from "../../ui/render/rule-sheet-actions.js";
+import { data, setScope, ui } from "../../ui/state.js";
+import { createSuggestions, render as renderCreate } from "../../ui/views/create.js";
 
 const RULE = { id: "lib:no-raw-fetch", title: "No raw fetch", scope: "src/**/*.ts", mode: "Steer" };
 
@@ -131,6 +139,60 @@ describe("Places to start on Create a rule", () => {
   });
 });
 
+describe("Create a rule page copy", () => {
+  class StubNode {
+    className = "";
+    dataset: Record<string, string> = {};
+    children: StubNode[] = [];
+    #text = "";
+    readonly #attrs = new Map<string, string>();
+    constructor(text = "") { this.#text = text; }
+    get textContent(): string { return this.children.length ? this.children.map(c => c.textContent).join("") : this.#text; }
+    set textContent(v: string) { this.#text = v; this.children = []; }
+    append(...nodes: StubNode[]): void { this.children.push(...nodes); }
+    replaceChildren(...nodes: StubNode[]): void { this.children = [...nodes]; }
+    getAttribute(k: string): string | null { return this.#attrs.get(k) ?? null; }
+    hasAttribute(k: string): boolean { return this.#attrs.has(k); }
+    setAttribute(k: string, v: string): void { this.#attrs.set(k, v); }
+    removeAttribute(k: string): void { this.#attrs.delete(k); }
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setScope(null);
+    data.repository = null;
+    data.recommendations = null;
+    data.attachedPacks = new Map();
+    data.packs = [];
+  });
+
+  it("says new rules go in the repo's .rerail/rules folder and does not offer keeping one on this computer", () => {
+    vi.stubGlobal("Node", StubNode);
+    vi.stubGlobal("document", {
+      createElement: () => new StubNode(),
+      createElementNS: () => new StubNode(),
+      createTextNode: (text: string) => new StubNode(text),
+    });
+    data.repository = { setUp: true, name: "storefront" };
+    data.recommendations = [];
+    data.attachedPacks = new Map();
+    data.packs = [];
+    setScope({ repository: "repo-1" });
+
+    const root = new StubNode();
+    renderCreate(root);
+
+    expect(root.textContent).toContain("A new rule goes in storefront’s .rerail/rules folder, shared through Git once committed, and is listed in Custom rules.");
+    expect(root.textContent).not.toMatch(/on this computer/iu);
+    expect(root.textContent).not.toMatch(/asks which you want/iu);
+
+    // Without a named repository, it falls back to "the repo’s".
+    data.repository = null;
+    renderCreate(root);
+    expect(root.textContent).toContain("A new rule goes in the repo’s .rerail/rules folder, shared through Git once committed, and is listed in Custom rules.");
+  });
+});
+
 describe("the toasts of a mode change", () => {
   const named = (name: string, message = "") => Object.assign(new Error(message), { name });
 
@@ -160,5 +222,232 @@ describe("the toasts of a mode change", () => {
 
   it("says when only some of the rule's folders changed", () => {
     expect(modeFailedText("Log", named("Unreachable", "Failed to fetch"), 1)).toBe("Couldn’t change every folder to Log. Try again.");
+  });
+});
+
+describe("Move to repo and Remove local copy model helpers", () => {
+  const named = (name: string, message = "") => Object.assign(new Error(message), { name });
+
+  it("allows moving only non-copied library rules kept on this computer", () => {
+    const movable = { ...stored("user", [folderState("", "library_rule", "local:a")]), copiedFromRuleId: null };
+    const editedCopy = { ...stored("user", [folderState("", "library_rule", "local:b")]), copiedFromRuleId: "typescript:no-any" };
+    const repoRule = { ...stored("pack", [folderState("", "pack", "worktree")]), copiedFromRuleId: null };
+    expect(canMoveToRepo(movable)).toBe(true);
+    expect(canMoveToRepo(editedCopy)).toBe(false);
+    expect(canMoveToRepo(repoRule)).toBe(false);
+  });
+
+  it("allows removing a local copy only for pack/repo rules that report hasLocalFallback", () => {
+    expect(canRemoveLocalCopy({ ...stored("pack", [folderState("", "pack", "worktree")]), hasLocalFallback: true })).toBe(true);
+    expect(canRemoveLocalCopy({ ...stored("pack", [folderState("", "pack", "worktree")]), hasLocalFallback: false })).toBe(false);
+    expect(canRemoveLocalCopy(stored("pack", [folderState("", "pack", "worktree")]))).toBe(false);
+    expect(canRemoveLocalCopy({ ...stored("user", [folderState("", "library_rule", "local:a")]), hasLocalFallback: true })).toBe(false);
+  });
+
+  it("formats Move to repo success and error toasts clearly", () => {
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", alreadyInRepo: false, warnings: [] }))
+      .toBe("Moved to .rerail/rules/no-raw-fetch.json — commit it to share with your team.");
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", alreadyInRepo: false, warnings: ["Scoped manually."] }))
+      .toBe("Moved to .rerail/rules/no-raw-fetch.json — commit it to share with your team. Scoped manually.");
+    expect(moveToRepoText({ relativePath: ".rerail/rules/no-raw-fetch.json", alreadyInRepo: true, warnings: [] }))
+      .toBe("Already in .rerail/rules/no-raw-fetch.json.");
+
+    const apiRefusal = Object.assign(new Error("POST /api/library-rules/x/migrate answered 409: ..."), {
+      apiMessage: 'Git ignores ".rerail/rules/x.json"; unignore .rerail/rules/ first.',
+    });
+    expect(moveToRepoFailedText(apiRefusal))
+      .toBe('Couldn’t move to repo. Git ignores ".rerail/rules/x.json"; unignore .rerail/rules/ first.');
+    expect(moveToRepoFailedText(named("Unreachable", "Failed to fetch")))
+      .toBe("Couldn’t move to repo. Can’t reach Rerail; check that it’s running.");
+    expect(moveToRepoFailedText(new Error("unexpected"))).toBe("Couldn’t move to repo. Try again.");
+  });
+
+  it("formats Remove local copy outcomes, merge-wait notes, and failures clearly", () => {
+    expect(cleanLocalCopyText({ cleaned: true, detachedOnly: false }))
+      .toBe("Removed local copy. This repo now uses the file in .rerail/rules.");
+    expect(cleanLocalCopyText({ cleaned: true, detachedOnly: true }))
+      .toBe("Removed local copy from this repo. Still kept for other repos.");
+    expect(cleanLocalCopyText({ cleaned: false, waitingForMerge: { defaultBranch: "refs/heads/main", reason: "not on main" } }))
+      .toBe("Not on main yet. Merge .rerail/rules/ first, or choose Remove anyway.");
+    expect(cleanLocalCopyText({ cleaned: false, waitingForMerge: { defaultBranch: null, reason: "no default branch" } }))
+      .toBe("No default branch found to confirm merge. Commit .rerail/rules/ first, or choose Remove anyway.");
+    expect(cleanWaitNote({ defaultBranch: "refs/remotes/origin/main" }))
+      .toBe("Not on origin/main yet. Keep the local copy until your .rerail/rules/ commit merges, or remove it now.");
+    expect(cleanWaitNote({ defaultBranch: null }))
+      .toBe("No default branch found to confirm merge. Keep the local copy until teammates have .rerail/rules/, or remove it now.");
+
+    const apiRefusal = Object.assign(new Error("409"), { apiMessage: 'Rule "x" is not in .rerail/rules/ yet.' });
+    expect(cleanLocalCopyFailedText(apiRefusal))
+      .toBe('Couldn’t remove local copy. Rule "x" is not in .rerail/rules/ yet.');
+  });
+});
+
+describe("rule sheet rendering for Move to repo and Remove local copy", () => {
+  class PanelStubNode {
+    tag: string;
+    className = "";
+    hidden = false;
+    value = "";
+    dataset: Record<string, string> = {};
+    children: PanelStubNode[] = [];
+    parentNode: PanelStubNode | null = null;
+    #text = "";
+    readonly #attrs = new Map<string, string>();
+    readonly #classes = new Set<string>();
+    classList = {
+      contains: (c: string) => this.#classes.has(c),
+      toggle: (c: string, force?: boolean) => {
+        const next = force === undefined ? !this.#classes.has(c) : force;
+        if (next) this.#classes.add(c); else this.#classes.delete(c);
+        return next;
+      },
+    };
+    constructor(tag = "div", text = "") { this.tag = tag; this.#text = text; }
+    get firstChild(): PanelStubNode | null { return this.children[0] ?? null; }
+    get lastChild(): PanelStubNode | null { return this.children.at(-1) ?? null; }
+    get textContent(): string { return this.children.length ? this.children.map(c => c.textContent).join("") : this.#text; }
+    set textContent(v: string) { this.#text = v; this.children = []; }
+    append(...nodes: Array<PanelStubNode | string>): void {
+      for (const item of nodes) {
+        const node = typeof item === "string" ? new PanelStubNode("#text", item) : item;
+        node.parentNode = this;
+        this.children.push(node);
+      }
+    }
+    replaceChildren(...nodes: Array<PanelStubNode | string>): void {
+      for (const c of this.children) c.parentNode = null;
+      this.children = [];
+      this.append(...nodes);
+    }
+    getAttribute(k: string): string | null { return this.#attrs.get(k) ?? null; }
+    hasAttribute(k: string): boolean { return this.#attrs.has(k); }
+    setAttribute(k: string, v: string): void {
+      this.#attrs.set(k, v);
+      if (k.startsWith("data-")) this.dataset[k.slice(5)] = v;
+    }
+    removeAttribute(k: string): void {
+      this.#attrs.delete(k);
+      if (k.startsWith("data-")) delete this.dataset[k.slice(5)];
+    }
+    findButtons(act?: string): PanelStubNode[] {
+      const out: PanelStubNode[] = [];
+      const walk = (node: PanelStubNode): void => {
+        if (node.hidden) return;
+        if (node.tag === "button" && (act === undefined || node.getAttribute("data-act") === act)) out.push(node);
+        for (const child of node.children) walk(child);
+      };
+      walk(this);
+      return out;
+    }
+  }
+
+  function installDom(): PanelStubNode {
+    const body = new PanelStubNode("body");
+    vi.stubGlobal("Node", PanelStubNode);
+    vi.stubGlobal("document", {
+      body,
+      createElement: (tag: string) => new PanelStubNode(tag),
+      createElementNS: (_ns: string, tag: string) => new PanelStubNode(tag),
+      createTextNode: (text: string) => new PanelStubNode("#text", text),
+    });
+    return new PanelStubNode("div");
+  }
+
+  function ruleEntry(id: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      kind: "code",
+      rule: { id, title: "No raw fetch", description: "Use the api client.", mode: "steer", clauses: [{ violation: { message: "Use api client." } }] },
+      enabled: true,
+      origin: "user",
+      source: { kind: "library_rule", id, packId: null },
+      folders: [""],
+      folderStates: [{ folder: "", on: true, mode: "steer", suppressions: "honour", suppressionsSource: { by: "rule-default" }, source: { kind: "library_rule", id, packId: null } }],
+      mixed: false,
+      addedAt: 1_700_000_000_000,
+      updatedAt: null,
+      copiedFromRuleId: null,
+      hasLocalFallback: false,
+      configError: null,
+      inactive: null,
+      ...overrides,
+    };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    data.rules = new Map();
+    data.packs = [];
+    data.repository = null;
+    data.loaded = false;
+    data.accessRequired = false;
+    ui.panel = null;
+    sheetState.ruleId = null;
+    sheetState.movingId = null;
+    sheetState.cleaningId = null;
+    sheetState.cleanWait = null;
+  });
+
+  it("renders Move to repo for a movable local rule and hides it for an edited copy of a By Rerail rule", () => {
+    const root = installDom();
+    data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront" };
+    data.loaded = true;
+    data.rules = new Map([
+      ["local:movable", ruleEntry("local:movable")],
+      ["local:copy", ruleEntry("local:copy", { copiedFromRuleId: "typescript:no-any" })],
+    ]);
+
+    ui.panel = { kind: "rule", id: "local:movable" };
+    renderPanel(root);
+    const moveButtons = root.findButtons("movetorepo");
+    expect(moveButtons).toHaveLength(1);
+    expect(moveButtons[0]!.textContent).toBe("Move to repo");
+    expect(moveButtons[0]!.getAttribute("data-i")).toBe("local:movable");
+    expect(root.findButtons("cleanlocal")).toHaveLength(0);
+
+    ui.panel = { kind: "rule", id: "local:copy" };
+    renderPanel(root);
+    expect(root.findButtons("movetorepo")).toHaveLength(0);
+    expect(root.findButtons("cleanlocal")).toHaveLength(0);
+  });
+
+  it("renders Remove local copy for a repo rule with hasLocalFallback and switches to Remove anyway when waiting for merge", () => {
+    const root = installDom();
+    data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront" };
+    data.loaded = true;
+    data.packs = [{ id: "worktree", name: "Custom rules", publisher: "worktree", category: "repository", rules: [] }];
+    const wtSource = { kind: "pack", id: "worktree", packId: "worktree" };
+    data.rules = new Map([
+      ["local:with-fallback", ruleEntry("local:with-fallback", {
+        origin: "pack",
+        source: wtSource,
+        folderStates: [{ folder: "", on: true, mode: "steer", suppressions: "honour", suppressionsSource: { by: "rule-default" }, source: wtSource }],
+        hasLocalFallback: true,
+      })],
+      ["local:clean-repo", ruleEntry("local:clean-repo", {
+        origin: "pack",
+        source: wtSource,
+        folderStates: [{ folder: "", on: true, mode: "steer", suppressions: "honour", suppressionsSource: { by: "rule-default" }, source: wtSource }],
+        hasLocalFallback: false,
+      })],
+    ]);
+
+    ui.panel = { kind: "rule", id: "local:with-fallback" };
+    renderPanel(root);
+    expect(root.findButtons("movetorepo")).toHaveLength(0);
+    expect(root.findButtons("cleanlocal").map(b => b.textContent)).toEqual(["Remove local copy"]);
+
+    // Waiting for merge shows Cancel + Remove anyway.
+    sheetState.cleanWait = { ruleId: "local:with-fallback", defaultBranch: "refs/heads/main", reason: "Not on main" };
+    renderPanel(root);
+    expect(root.findButtons("cleanlocal")).toHaveLength(0);
+    expect(root.findButtons("cleancancel").map(b => b.textContent)).toEqual(["Cancel"]);
+    expect(root.findButtons("cleanlocalforce").map(b => b.textContent)).toEqual(["Remove anyway"]);
+
+    // Repo rule without fallback shows neither button.
+    ui.panel = { kind: "rule", id: "local:clean-repo" };
+    renderPanel(root);
+    expect(root.findButtons("movetorepo")).toHaveLength(0);
+    expect(root.findButtons("cleanlocal")).toHaveLength(0);
+    expect(root.findButtons("cleanlocalforce")).toHaveLength(0);
   });
 });

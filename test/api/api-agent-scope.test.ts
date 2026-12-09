@@ -90,6 +90,8 @@ function probes(victim: Victim, ownSession: string, ownCheckout: string): Record
     library_rules_get: [["refuses", { id: ruleId }]],
     library_rules_upsert: [["refuses", { id: ruleId, kind: "code", rule }]],
     library_rules_remove: [["refuses", { id: ruleId }]],
+    library_rule_migrate: [["refuses", { id: ruleId, repository }], ["refuses", { id: ruleId, checkout: ownCheckout }]],
+    library_rule_clean: [["refuses", { id: ruleId, repository }], ["refuses", { id: ruleId, checkout: ownCheckout }]],
     merge_assist_get: [["refuses", { checkout }]],
     merge_assist_scan: [["refuses", { checkout }]],
     merge_assist_settings_get: [["refuses", { checkout }]],

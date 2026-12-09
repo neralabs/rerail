@@ -24,7 +24,12 @@ const pagePack = () => (onCustomRules() ? null : packById(ui.pack));
 /** The page's rules: Custom rules', or the pack's; `null` when the pack is not added here. */
 const pageAll = () => pageRules(pageKey(onCustomRules() ? "created" : ui.view, ui.pack));
 /** What Custom rules holds, under its name, as a pack's page says what the pack covers. */
-const customPitch = repo => `Rules made by you or others working in ${repo}, not from a pack. Some are files in its .rerail/rules folder, shared through Git once committed. Others are kept on this computer, for ${repo} only. Click a rule to see where it lives.`;
+export function customPitch(repo, all) {
+  const base = `Rules made by you or others working in ${repo}, not from a pack. Custom rules live in ${repo}’s .rerail/rules folder, shared through Git once committed.`;
+  return all.some(r => !isRepoRule(r) && !r.copiedFromRuleId)
+    ? `${base} Rules tagged On this computer can be moved into .rerail/rules from their page.`
+    : base;
+}
 
 let page = null;
 let notice = null;
@@ -74,7 +79,7 @@ function renderHead(all, shown, pack) {
     ? h("button.btn.sm.danger.outline", { "data-act": "removepack", "data-i": pack.id }, "Remove pack")
     : null));
   setContent(page.ask, JSON.stringify([pack?.id, asking, repoName()]), () => (asking ? removePackControl(pack) : null));
-  const pitch = pack ? pack.covers ?? "" : customPitch(repoName() || "this repo");
+  const pitch = pack ? pack.covers ?? "" : customPitch(repoName() || "this repo", all);
   setAttr(page.pitch, "hidden", pitch === "");
   setText(page.pitch, pitch);
 }

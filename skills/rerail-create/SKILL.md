@@ -29,8 +29,9 @@ person runs `rerail manage` in a terminal.
   survive being put in a shell variable.
 - **Drafts live outside the repo**, in a temporary directory: a code rule is `<tmp>/<short-kebab-name>.rerail`, the rule
   and its tests in one file. Never write rule files, instruction files (CLAUDE.md, AGENTS.md, Cursor rules) or tests into
-  the repository. The one rule file you write in the repo is a rule the person puts in the repo, in its `.rerail/rules/`, and only
-  once they say yes ([Write](#write), step 7).
+  the repository. The only rule files you write in the repo are rules written into its `.rerail/rules/` — those
+  [Suggest](#suggest) found and tested (step 5), and a rule the person asked for once they say yes ([Write](#write),
+  step 7).
 - **References.** Read each one when you reach the step that names it, not before:
 
 | File | Read it when |
@@ -69,7 +70,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - Read the standards files it lists, and take every statement that can be checked mechanically.
    - Look at the code for conventions it already keeps. Count both forms with a search: for example, 140 files call `logger`
      and 3 call `console.log`.
-   - `rerail rules export --output <tmp>/rules.json`, to see the person's own rules and avoid duplicating them.
+   - Check existing files in `.rerail/rules/` (if the folder exists) and run `rerail rules export --output <tmp>/rules.json`,
+     to see existing rules in the repo and on this computer and avoid duplicating them or colliding with an existing id.
    - For architecture rules, also read the design docs and the maintainers' review comments that
      [Where the intent is written](references/architecture-rules.md#find-the-intent) lists.
 2. **Turn the evidence into candidates.** Write one checkable sentence each, in the person's own words. Never turn a "should" into
@@ -79,19 +81,31 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 4. **Write and test each one**, as [Write](#write) steps 1 to 5, without the read-back: pin down what it means, choose the kind,
    write the cases, test, get it reviewed. Only code rules: leave out a candidate that would be a conversation rule, and name
    it under Left out. A candidate that fails a gate, or does not pass after about five rounds, is left out too.
-5. **Add the ones that pass, in the mode each draft sets.** Do not ask first: step 6 lists what you added. First leave
-   out a candidate that does the same as a rule in `rules export`, and say so under Left out. Then give each a new id if
-   its id is taken, by a rule in `rules export` or a By Rerail rule (`rerail rules show <id>` prints one): `rules add`
-   would change that rule in place, or save the draft as the person's copy of the By Rerail rule and turn the original
-   off. A candidate with a row you are unsure of gets `.mode log` in its draft. For each: `rerail rules add
-   <tmp>/<name>.rerail`. The rule runs as it is set at once: a Steer rule tells the coding agent as it works, and a Log
-   rule records what it would catch and tells no one.
+5. **Write the ones that pass into `.rerail/rules/`, in the mode each draft sets.** Do not ask first: step 6 lists what
+   you added.
+   - First leave out a candidate that does the same as an existing rule in `.rerail/rules/` or `rules export`, and say so
+     under Left out.
+   - Give each a new id (and file name) if its id or file name is taken — by a file in `.rerail/rules/`, a rule in `rules
+     export`, or a By Rerail rule (`rerail rules show <id>` prints one) — so you never overwrite an existing rule or
+     collide with its id.
+   - A candidate with a row you are unsure of gets `.mode log` in its draft.
+   - Copy each passing rule file, tests and all, to `<checkout top level>/.rerail/rules/<short-kebab-name>.rerail` (`git
+     rev-parse --show-toplevel` gives the top level). Copy any file it includes from beside it into `.rerail/rules/lib/`.
+   - Run `rerail packs list` there. Every rule you wrote must be listed under "This repository's own rules". A `left out:`
+     line naming a file says why it did not load; fix the file, or delete it and name it under Left out. A `Not running:`
+     line means Rerail is off here or the repo is not set up; pass it on as written.
+   - Check `git check-ignore -q .rerail/rules/<short-kebab-name>.rerail` for the written files. If Git ignores them, tell
+     the person clearly in step 6 that Git ignores them so they run in this checkout only until unignored, and change
+     nothing in Git.
+   - Each loaded rule runs as it is set from the next edit here: a Steer rule tells the coding agent as it works, and a
+     Log rule records what it would catch and tells no one.
 6. **List them, in exactly this form.** One block per rule added, in the order added:
 
    ```text
-   I added <N> rules to <repo>. Each runs as it is set from now on.
+   I added <N> rules to <repo> in .rerail/rules/. Each runs as it is set from the next edit here.
 
      1. <the title, as the dashboard will list it>
+        File             .rerail/rules/<file name>
         From             <the evidence, e.g. "you corrected this 3 times">
         Where it runs    When I edit a file under <folder>
         Tells the agent  "<its message, quoted exactly>"
@@ -102,8 +116,10 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 
    Left out: <candidate>: <why, in one line>
 
-   To change a rule's mode, turn it off or remove it, open its page in the dashboard: <the link rules add printed>.
-   The dashboard also lists them in Custom rules. Want one changed, or to see one's rule file? Say which.
+   Commit the files in .rerail/rules/ on this branch, like any other change, to share them with everyone using Rerail in
+   this repo. To change a rule, edit its file; to remove one, delete its file. You can also change a rule's mode or turn
+   it off on its page in the dashboard (Custom rules; `rerail manage` opens it). Want one changed, or to see one's rule
+   file? Say which.
    ```
 
    - Each block opens with the rule's `.description` word for word, so the person finds it by that name in Custom
@@ -111,12 +127,13 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      where `repository.folders` is not `[""]`. A row you are unsure of reads `Not sure`, and that rule's Mode is Log.
    - **Tells the agent** is every message the rule can steer with, quoted exactly: a rule set to Steer sends it to the
      coding agent from now on. Put `Reviewed: by me only` above the list when no fresh subagent reviewed the drafts.
-   - Leave out the Left out line when nothing was left out. Give the link `rules add` printed for each rule; where it
-     printed none (the daemon is not running), write `rerail manage` opens the dashboard in its place. Pass on its line
-     saying the repo was set up, if it printed one.
+   - Leave out the Left out line when nothing was left out. Pass on any `Not running:` line `rerail packs list` printed,
+     and if `git check-ignore` succeeded for any written file, tell the person clearly that Git ignores it so it runs in
+     this checkout only until unignored. Commit nothing yourself unless the person asks.
 7. **Answer what the person says.** To see a rule, print its file. To change one, change it as [Tune](#tune) does (raise
-   its revision, test again), add it again, and show its block alone. Any rule can be set to Log, turned off or removed
-   from its page on the dashboard.
+   its revision, test again), write it over its file in `.rerail/rules/`, and show its block alone. A rule in
+   `.rerail/rules/` is changed by editing its file and removed by deleting its file; its mode and on/off can still be
+   toggled from its page in the dashboard.
 8. **Offer to show one working**, as Write step 8, for a rule added in Steer.
 
 ## Write
@@ -124,8 +141,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 1. **Pin down what it means.** Restate the rule to yourself as one sentence: what is forbidden, where, and what to do instead. If
    the person's words can be read two ways, ask one question. If it cannot be checked mechanically ("write clean code", "good
    names"), say "I can't check this reliably", offer a narrower version that can be checked, and add nothing. Check
-   `rerail rules export --output <tmp>/rules.json` for a rule of the person's that already does this; offer to change that one
-   instead.
+   existing files in `.rerail/rules/` and `rerail rules export --output <tmp>/rules.json` for a rule that already does
+   this; offer to change that one instead.
 2. **Choose the kind.** A code rule checks files, and is written in `.rerail`; read
    [references/code-rules.md](references/code-rules.md). Write it in JSON only for what `.rerail` cannot do yet
    ([When to write JSON](references/code-rules.md#when-to-write-json)), and say why in the read-back. A conversation rule
@@ -135,7 +152,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    accepts the draft: when it answers that conversation rules are experimental and off, tell the person in one line and
    offer a code rule if one would do.
    - Give it the id `local:<short-kebab-name>` and revision 1 (`.policy "local:<short-kebab-name>" revision 1`). Check
-     the id is free: not in `rules export`, and `rerail rules show <id>` finds no rule.
+     the id is free: not in `.rerail/rules/`, not in `rules export`, and `rerail rules show <id>` finds no rule.
    - Write its `.description` in the person's own words, as they wrote or said it, cut down to the rule itself: the
      dashboard lists the rule by it, and `rules add` refuses a rule without one. With no words of theirs (a rule from
      evidence), write the sentence they would put in a list of house rules.
@@ -195,7 +212,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      Listed as        <the description, as the dashboard will list it>
      What it checks   <in plain words>
      Where it runs    When I edit a file under <folder> | When I run <command> | When you or I say <…>
-     Where it lives   In the repo, in .rerail/rules/<file name> | On this computer only, for all of <this repo's name>
+     Where it lives   In the repo, in .rerail/rules/<file name>
      What happens     Steer: Rerail tells me as I work, and I fix it.
      How often        Every time | The first time only
      Tested           Would have caught <N> places in this repo | Would have caught <N> places under <folder>/
@@ -209,9 +226,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 
    - **Rows.** Listed as is the rule's `.description` word for word (a JSON rule's `title`), so the person sees the name
      they will find in the dashboard.
-     Where it lives is "In the repo", in a file named for what it checks, unless the person asked to keep the rule on
-     this computer only; repo is the name `rules test` and `rules add` use (the checkout's folder name). These
-     are the words the dashboard uses: it lists both in Custom rules, and a rule's details say where it lives. Where it runs names the
+     Where it lives is always `In the repo, in .rerail/rules/<file name>`, named for what it checks: new rules go in the
+     repo's `.rerail/rules/` folder, and the dashboard lists them in Custom rules. Where it runs names the
      excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)", "When I edit any .py file (not
      under .venv/)", and both sides of a rule across
      files: "When I edit a module in src/cli/ or its test in test/cli/". How often is "Every time" for a code
@@ -236,37 +252,21 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - **Conversation rules** (command or similarity). Put one line above the card: `Experimental: this kind of rule is not
      part of Rerail's latest release, and runs only while RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1 is set for the daemon, or
      for Pi itself when Pi runs Rerail in process.`
-   - **"Change something".** Offer Steer and Log, each with what it means; In the repo (a file in the repo's
-     `.rerail/rules/`: it runs here at once, and for everyone using Rerail in the repo once it is committed and merged) or
-     On this computer only (for every checkout of this repo here, and nobody else); the title; and any other row the
-     person names.
+   - **"Change something".** Offer Steer and Log, each with what it means; the file name under `.rerail/rules/`; the
+     title; and any other row the person names.
    - **"Show me the rule".** Print the rule file (the draft's JSON for a JSON rule), then ask again.
-7. **Add it, only after the person says yes.** In the repo, write the rule into the repository's own rules folder;
-   there is nothing to add:
+7. **Add it, only after the person says yes.** Write the rule into the repository's `.rerail/rules/` folder:
    - Copy the rule file, tests and all, to `<checkout top level>/.rerail/rules/<short-kebab-name>.rerail` (`git rev-parse
      --show-toplevel` gives the top level). A file it includes from beside it goes in `.rerail/rules/lib/`. A JSON rule is
      the draft's `rule` object alone, without `kind` or `cases`, in `.rerail/rules/<short-kebab-name>.json`.
    - Run `rerail packs list` there. The rule must be listed under "This repository's own rules". A `left out:` line naming the
      file says why it did not load; fix the file, or delete it and tell the person. A `Not running:` line means Rerail is off
      here or the repo is not set up; pass it on as written.
-   - If `git check-ignore -q .rerail/rules/<short-kebab-name>.rerail` succeeds, Git ignores the file: say it runs in this
-     checkout only and cannot be committed, and that On this computer is the way to keep a rule to yourself. Change
-     nothing in Git.
+   - If `git check-ignore -q .rerail/rules/<short-kebab-name>.rerail` succeeds, Git ignores the file: tell the person
+     clearly that Git ignores it so it runs in this checkout only until unignored, and change nothing in Git.
    - Reply in one line, `● <what it checks> is in the repo, in .rerail/rules/<file name>, set to <Steer|Log>.` It runs as
      it is set from the next edit here. Then say that committing the file on this branch, like any other change, gives
      the rule to everyone using Rerail in the repo once it is merged. Commit nothing yourself unless the person asks.
-
-   On this computer only:
-
-   ```sh
-   rerail rules add <tmp>/<name>.rerail
-   ```
-
-   It runs the file's tests again, and refuses the rule if one fails. The rule runs as it is set at once. Reply in one
-   line, `● <what it checks> is added on this computer, set to <Steer|Log>. Its page changes its mode, turns it off or
-   removes it: <the link the command printed>.` (the command prints the link when the Rerail daemon is running; without
-   one, say `rerail manage` opens the dashboard). Pass on its line saying the repo was set up with this rule, if it
-   printed one.
 8. **Offer to show it working (code rules only)**, for a rule set to Steer. Ask: "Want to see it fire?
    I'll write a throwaway file that breaks the rule, show you Rerail's message, then delete it."
    - On yes, write the file under the rule's scope. A `.rerail` rule runs once the checkout has had no write for 10 seconds,
@@ -291,9 +291,11 @@ around it.
    - A rule in this repository's `.rerail/rules/` (`rerail packs list` lists them under "This repository's own rules", and
      `rules show` says so) is the person's, whatever its id. Copy its file to `<tmp>`, change and test the copy, and after
      the read-back write it over the file; Rerail reads it again at the next edit.
-   - Any other `local:` rule, or any rule in `rerail rules export`, is the person's. `rerail rules show <id>` prints it: a rule
-     written in `.rerail` as its file, tests included, which you save as `<tmp>/<name>.rerail` and change; a JSON rule as a
-     draft.
+   - Any other `local:` rule, or any rule in `rerail rules export`, is the person's existing rule kept on this computer.
+     `rerail rules show <id>` prints it: a rule written in `.rerail` as its file, tests included, which you save as
+     `<tmp>/<name>.rerail` and change; a JSON rule as a draft. If the person asks to move an existing rule kept on this
+     computer into the repo, tell them to run `rerail rules migrate` (or run `rerail rules migrate --rule <id>` for that
+     rule in the checkout).
    - Any other rule ships with Rerail. Its file can't change, but the person can run their own copy of it in this repo:
      `rerail rules show <id>` prints it (a rule written in `.rerail` as its file, a JSON one as a draft), and `rules add` of
      it with its id kept stores the person's copy (`<id>-copy`) where the original is, and turns the original off
@@ -319,12 +321,16 @@ around it.
    for a rule that ships with Rerail, whose copy is new. For such a copy, add a line above the card: `Saved as your copy
    <id>-copy; adding it turns <id> off here.` A JSON rule from before titles has none: add one, as Write
    step 2 says, and show it in the read-back.
-4. **Test, read back and add** as in Write, steps 4 to 7, except that the rule stays where it lives: a repository's own
-   rule's file is written over in place, and a rule kept on this computer, or a copy of a rule that ships with Rerail, is
-   saved with `rerail rules add`, as Write step 7 does On this computer only. The Where it lives row says where it is
-   now. The edit changes the person's rule in place and runs at once, in every repository the rule is added to. In the read-back, add
-   one line above the card, at most two sentences:
-   `Changed: inline type imports (import { type User }) now pass; a mixed import is still caught.`
+4. **Test, read back and add** as in Write, steps 4 to 7, except that the rule stays where it lives:
+   - A repository's own rule's file in `.rerail/rules/` is written over in place, and checked with `rerail packs list`.
+   - An existing rule kept on this computer, or an edited copy of a rule that ships with Rerail (`<id>-copy`), is saved
+     with `rerail rules add <tmp>/<name>.rerail` (or `<tmp>/draft.json` for a JSON rule). It runs the tests again,
+     refuses the rule if one fails, and runs at once in every repository the rule is added to; pass on the dashboard link
+     `rules add` printed (or say `rerail manage` opens the dashboard when the daemon is not running).
+   - The `Where it lives` row says where it is now (`In the repo, in .rerail/rules/<file name>`, or `On this computer,
+     for <repo>` for an existing rule kept on this computer or a copy of a By Rerail rule). In the read-back, add one
+     line above the card, at most two sentences:
+     `Changed: inline type imports (import { type User }) now pass; a mixed import is still caught.`
 
 ## Scope
 
@@ -398,9 +404,9 @@ the reply, offered as its own change. Never fold it into this one.
 - Import a rules dump: `rerail rules import` replaces the person's rule library, so it is theirs, and refused from your
   session. Never get around that: not by unsetting the variable that marks your session, nor through the dashboard's
   API or Rerail's database.
-- Offer "every repo". A rule from here is in the repo, or kept on this computer for this repo only.
+- Offer "every repo" or saving a new rule on this computer only. New rules go in the repo's `.rerail/rules/`.
 - Use `block` mode.
 - Invent evidence, cases or test numbers, or quote the person beyond what the evidence shows.
-- Write instruction files, rule files or tests into the repository, or leave any file there. The exceptions: a rule the person
-  puts in the repo, written to `.rerail/rules/` after their yes, and Write step 8's throwaway file, deleted before you
-  reply.
+- Write instruction files, rule files or tests into the repository, or leave any file there. The exceptions: rules written
+  to `.rerail/rules/` (those [Suggest](#suggest) found and tested, or a rule the person asked for after their yes), and
+  Write step 8's throwaway file, deleted before you reply.

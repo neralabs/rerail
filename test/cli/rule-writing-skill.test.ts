@@ -84,6 +84,41 @@ describe("rerail-create skill", () => {
     expect(skill).toContain("Add this rule?\n     1. Yes, add it\n     2. Change something\n     3. Show me the rule\n     4. Cancel");
   });
 
+  it("writes new rules from Suggest and Write into .rerail/rules/ only, keeping rules add for Tune and Scope", () => {
+    const skill = texts.get(join(SKILL, "SKILL.md"))!;
+    const section = (heading: string): string => {
+      const start = skill.indexOf(`\n## ${heading}\n`);
+      if (start === -1) throw new Error(`SKILL.md is missing section ## ${heading}`);
+      const bodyStart = start + `\n## ${heading}\n`.length;
+      const next = skill.indexOf("\n## ", bodyStart);
+      return next === -1 ? skill.slice(bodyStart) : skill.slice(bodyStart, next);
+    };
+    const suggest = section("Suggest");
+    const write = section("Write");
+    const tune = section("Tune");
+    const scope = section("Scope");
+
+    // Suggest writes passing rules into .rerail/rules/, verifies them, and never calls `rerail rules add`.
+    expect(suggest).toContain(".rerail/rules/<short-kebab-name>.rerail");
+    expect(suggest).toContain("rerail packs list");
+    expect(suggest).toContain("git check-ignore");
+    expect(suggest).not.toMatch(/rerail rules add/u);
+    expect(suggest).not.toMatch(/on this computer only/iu);
+
+    // Write puts new rules only in .rerail/rules/, never offers "On this computer only", and never calls `rerail rules add`.
+    expect(write).toContain("Where it lives   In the repo, in .rerail/rules/<file name>\n");
+    expect(write).toContain(".rerail/rules/<short-kebab-name>.rerail");
+    expect(write).toContain("git check-ignore");
+    expect(write).not.toMatch(/rerail rules add/u);
+    expect(write).not.toMatch(/on this computer only/iu);
+
+    // Tune and Scope still save existing on-this-computer rules and By Rerail copies via `rerail rules add`,
+    // and Tune points to `rerail rules migrate` when moving an existing rule into the repo.
+    expect(tune).toContain("rerail rules add <tmp>/<name>.rerail");
+    expect(tune).toContain("rerail rules migrate");
+    expect(scope).toContain("rerail rules add <tmp>/<name>.rerail");
+  });
+
   it.each(files.map(file => [file.slice(SKILL.length + 1), file]))("%s links only to files that exist", async (_, file) => {
     const prose = texts.get(file)!.replace(/^```[\s\S]*?^```$/gmu, "");
     const links = [...prose.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/gu)].map(match => match[1]!).filter(link => !/^[a-z]+:/u.test(link));

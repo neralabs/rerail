@@ -7,7 +7,7 @@
  * edited; they may never turn Follow .gitignore off; people may change anything.
  */
 import { existsSync } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { and, eq, sql } from "drizzle-orm";
 import { z, ZodError } from "zod";
 import { resetRepositoryHistoryIn, type RerailDatabase } from "../engine/storage/database.js";
@@ -59,6 +59,8 @@ import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
+import { cleanMigratedLibraryRules, migrateLibraryRulesToCheckout } from "../engine/catalog/migration/rule-migration.js";
+import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, RULE_KINDS } from "../engine/storage/schema.js";
 import { ruleKindOf, type RuleDocument } from "../engine/catalog/rule-store.js";
 import { ApiError, defineOperation, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
@@ -68,6 +70,10 @@ import {
   blockNoteShape,
   followGitignoreBodySchema,
   inactiveOf,
+  libraryRuleCleanBodySchema,
+  libraryRuleCleanResultSchema,
+  libraryRuleMigrateBodySchema,
+  libraryRuleMigrateResultSchema,
   libraryRuleRecordSchema,
   libraryUpsertBodySchema,
   libraryUpsertResultSchema,
@@ -336,6 +342,8 @@ interface RuleDates {
   readonly updated: ReadonlyMap<string, number>;
   /** `copied_from_rule_id` by library rule id, for the edited copies only. */
   readonly copiedFrom: ReadonlyMap<string, string>;
+  /** Movable library rule ids attached to this repository (used to detect local fallbacks beside `.rerail/rules/`). */
+  readonly localFallbacks: ReadonlySet<string>;
 }
 
 function ruleDatesOf(db: RerailDatabase, repositoryKey: string): RuleDates {
@@ -344,18 +352,29 @@ function ruleDatesOf(db: RerailDatabase, repositoryKey: string): RuleDates {
   }).from(ruleAttachments).where(eq(ruleAttachments.repositoryKey, repositoryKey)).all();
   const library = db.select({ ruleId: libraryRules.ruleId, updatedAt: libraryRules.updatedAt, copiedFromRuleId: libraryRules.copiedFromRuleId })
     .from(libraryRules).all();
+  const movableLibraryIds = new Set(library.filter(row => row.copiedFromRuleId === null).map(row => row.ruleId));
+  const localFallbacks = new Set(
+    attachments
+      .filter(row => row.sourceKind === "library_rule" && movableLibraryIds.has(row.sourceId))
+      .map(row => row.sourceId),
+  );
   return {
     added: new Map(attachments.map(row => [`${row.sourceKind}\0${row.sourceId}\0${row.folder}`, row.createdAt])),
     updated: new Map(library.map(row => [row.ruleId, row.updatedAt])),
     copiedFrom: new Map(library.flatMap(row => (row.copiedFromRuleId === null ? [] : [[row.ruleId, row.copiedFromRuleId] as const]))),
+    localFallbacks,
   };
 }
 
 function effectiveRuleRecord(rule: EffectiveRule, dates: RuleDates): z.infer<typeof repositoryRulesSchema>["rules"][number] {
+  const hasLocalFallback = rule.source.kind === "pack"
+    && rule.source.packId === WORKTREE_PACK_ID
+    && dates.localFallbacks.has(rule.document.rule.id);
   const shared = {
     addedAt: dates.added.get(`${rule.source.kind}\0${rule.source.id}\0${rule.attachmentFolder}`) ?? null,
     updatedAt: rule.source.kind === "library_rule" ? dates.updated.get(rule.source.id) ?? null : null,
     copiedFromRuleId: rule.source.kind === "library_rule" ? dates.copiedFrom.get(rule.source.id) ?? null : null,
+    ...(hasLocalFallback ? { hasLocalFallback: true } : {}),
     source: { ...rule.source },
     folder: rule.attachmentFolder,
     on: rule.on,
@@ -1046,6 +1065,126 @@ export const repositoryOperations: readonly Operation[] = [
       if (caller.kind === "agent") guardRepositoriesUsing(stores, caller, input.id);
       if (!removeLibraryRule(db, input.id)) throw new ApiError(404, "rule-not-found", `library rule ${input.id} does not exist`);
       return { removed: 1 as const };
+    },
+  }),
+  defineOperation({
+    id: "library_rule_migrate",
+    method: "POST",
+    path: "/api/library-rules/{id}/migrate",
+    summary: "Write a movable rule kept on this computer into the target repository's .rerail/rules/ directory without removing its local fallback copy or running Git writes. Refuses edited copies of By Rerail rules, quarantined rules, git-ignored paths and conflicting helper files. People only.",
+    params: libraryRuleId,
+    body: libraryRuleMigrateBodySchema,
+    output: libraryRuleMigrateResultSchema,
+    handler: async (stores, input, caller) => {
+      if (caller.kind === "agent") {
+        throw new ApiError(403, "agent-not-permitted", "only a person moves a library rule into .rerail/rules/, in the dashboard or with rerail rules migrate");
+      }
+      const target = resolveTarget(stores, input, caller, true);
+      const checkoutPath = await checkoutOnDisk(target);
+      let result;
+      try {
+        result = await migrateLibraryRulesToCheckout(stores.database(), stores.ruleCatalog(), {
+          repositoryKey: target.repository.repositoryKey,
+          checkoutPath,
+          ruleIds: [input.id],
+        });
+      } catch (error) {
+        if (error instanceof ApiError) throw error;
+        throw new ApiError(409, "migration-failed", error instanceof Error ? error.message : String(error));
+      }
+      const written = result.written[0];
+      if (written !== undefined) {
+        return {
+          ruleId: written.ruleId,
+          checkoutPath: result.checkoutPath,
+          filePath: written.path,
+          relativePath: written.relativePath,
+          alreadyInRepo: false,
+          warnings: [...written.warnings],
+        };
+      }
+      const existing = result.alreadyInRepo[0];
+      if (existing !== undefined) {
+        const relativePath = existing.relativePath ?? `${WORKTREE_RULES_FOLDER}/`;
+        const filePath = existing.relativePath !== undefined
+          ? join(result.checkoutPath, ...existing.relativePath.split("/"))
+          : worktreeRulesDirectory(result.checkoutPath);
+        return {
+          ruleId: existing.ruleId,
+          checkoutPath: result.checkoutPath,
+          filePath,
+          relativePath,
+          alreadyInRepo: true,
+          warnings: [],
+        };
+      }
+      const skipped = result.skipped[0];
+      if (skipped !== undefined) {
+        throw new ApiError(409, skipped.reason === "copied-from-rerail" ? "copied-from-rerail" : "rule-quarantined", skipped.detail);
+      }
+      const failed = result.failed[0];
+      if (failed !== undefined) {
+        if (failed.reason.endsWith("does not exist.")) throw new ApiError(404, "rule-not-found", failed.reason);
+        throw new ApiError(409, "migration-failed", failed.reason);
+      }
+      throw new ApiError(409, "migration-failed", `Could not migrate library rule "${input.id}".`);
+    },
+  }),
+  defineOperation({
+    id: "library_rule_clean",
+    method: "POST",
+    path: "/api/library-rules/{id}/clean",
+    summary: "Remove the local fallback copy of a migrated rule once it exists in .rerail/rules/ on the repository's default branch (or in the checkout when force is true), preserving repository and checkout rule settings. People only.",
+    params: libraryRuleId,
+    body: libraryRuleCleanBodySchema,
+    output: libraryRuleCleanResultSchema,
+    handler: async (stores, input, caller) => {
+      if (caller.kind === "agent") {
+        throw new ApiError(403, "agent-not-permitted", "only a person removes a migrated rule's local copy, in the dashboard or with rerail rules migrate --clean");
+      }
+      const target = resolveTarget(stores, input, caller, true);
+      const checkoutPath = await checkoutOnDisk(target);
+      const db = stores.database();
+      let result;
+      try {
+        result = await cleanMigratedLibraryRules(db, stores.ruleCatalog(), {
+          repositoryKey: target.repository.repositoryKey,
+          checkoutPath,
+          ruleIds: [input.id],
+          ...(input.force === undefined ? {} : { force: input.force }),
+        });
+      } catch (error) {
+        if (error instanceof ApiError) throw error;
+        throw new ApiError(409, "clean-failed", error instanceof Error ? error.message : String(error));
+      }
+      const cleaned = result.cleaned[0];
+      if (cleaned !== undefined) {
+        return {
+          ruleId: cleaned.ruleId,
+          cleaned: true,
+          detachedOnly: !cleaned.removedFromLibrary,
+        };
+      }
+      const waiting = result.waitingForMerge[0];
+      if (waiting !== undefined) {
+        return {
+          ruleId: waiting.ruleId,
+          cleaned: false,
+          waitingForMerge: {
+            defaultBranch: waiting.defaultBranch ?? null,
+            reason: waiting.detail,
+          },
+        };
+      }
+      if (result.notInRepo.includes(input.id)) {
+        throw new ApiError(409, "not-in-repo", `Rule "${input.id}" is not in ${WORKTREE_RULES_FOLDER}/ in this checkout yet. Move it to the repo before removing the local copy.`);
+      }
+      const existing = db.select({ copiedFrom: libraryRules.copiedFromRuleId }).from(libraryRules).where(eq(libraryRules.ruleId, input.id)).get();
+      if (existing !== undefined && existing.copiedFrom !== null) {
+        throw new ApiError(409, "copied-from-rerail",
+          `Rule "${input.id}" is an edited copy of By Rerail rule "${existing.copiedFrom}" and cannot be cleaned as a migrated rule.`);
+      }
+      throw new ApiError(404, "rule-not-found", `No local fallback copy of rule "${input.id}" is attached to ${target.repository.displayName}.`);
     },
   }),
 ];
