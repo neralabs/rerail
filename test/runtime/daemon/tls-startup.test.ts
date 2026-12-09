@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { constants, open as openCallback } from "node:fs";
+import { closeSync, constants, open as openCallback } from "node:fs";
 import { mkdir, mkdtemp, open, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,27 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { START_TIMEOUT_MS } from "../../../src/runtime/daemon/daemon-waits.js";
-import { readTlsPem, watchTlsStartup, type TlsInput, type TlsReadBounds, type TlsStartupNotice } from "../../../src/runtime/daemon/tls-startup.js";
+import { readTlsPem, TLS_SETTLED_NOTICE, tlsReadingNotice, watchTlsStartup, type TlsInput, type TlsReadBounds } from "../../../src/runtime/daemon/tls-startup.js";
+
+const faults = vi.hoisted(() => ({ close: -1, socket: -1 }));
+
+vi.mock("node:fs", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, close(fd: number, callback: (error: NodeJS.ErrnoException | null) => void) {
+    actual.close(fd, error => callback(error ?? (fd === faults.close ? new Error("close failed") : null)));
+  } };
+});
+
+vi.mock("node:net", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:net")>();
+  class Socket extends actual.Socket {
+    constructor(options?: ConstructorParameters<typeof actual.Socket>[0]) {
+      if (options?.fd === faults.socket) throw new Error("Socket failed");
+      super(options);
+    }
+  }
+  return { ...actual, Socket };
+});
 
 type PromiseTimers = typeof import("node:timers/promises");
 const leaseClock = vi.hoisted(() => ({ active: false }));
@@ -58,11 +78,22 @@ function bounds(waitMs: number, open: TlsReadBounds["open"] = file => openFile(f
 function launchingStart() {
   const listeners: ((notice: unknown) => void)[] = [];
   const deadline = watchTlsStartup({ on: (_event, listener) => listeners.push(listener) });
-  const report = (notice: TlsStartupNotice): void => {
+  const report = (notice: unknown): void => {
     for (const listener of listeners) listener(notice);
   };
   return { report, deadline };
 }
+
+it("keeps the advertised TLS deadline through unrelated or invalid child messages", () => {
+  const start = launchingStart();
+  start.report(tlsReadingNotice(15_000));
+  for (const notice of [{ status: "starting" }, { status: "starting", until: 2 }, tlsReadingNotice(Infinity)]) {
+    start.report(notice);
+    expect(start.deadline()).toBe(15_000);
+  }
+  start.report(TLS_SETTLED_NOTICE);
+  expect(start.deadline()).toBeUndefined();
+});
 
 /** That `failure` is an error whose message holds each of `facts`. */
 function expectFacts(failure: unknown, facts: readonly string[]): void {
@@ -95,6 +126,8 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
 
   afterEach(async () => {
     leaseClock.active = false;
+    faults.close = -1;
+    faults.socket = -1;
     vi.useRealTimers();
     await writer?.close();
     writer = undefined;
@@ -114,6 +147,34 @@ describe.skipIf(process.platform === "win32")("the daemon's TLS reads on macOS a
     expect(deadline).toBeGreaterThanOrEqual(began + limits.waitMs);
     expect(deadline).toBeLessThanOrEqual(Date.now() + limits.waitMs);
     expect(limits.end).not.toHaveBeenCalled();
+  });
+
+  it("names the writerless input even if closing it reports an error", async () => {
+    const limits = bounds(60_000, async file => {
+      const fd = await openFile(file, constants.O_RDONLY | constants.O_NONBLOCK);
+      if (file === pipe) faults.close = fd;
+      return fd;
+    });
+    const failure = await within(2_000, readTlsPem([{ file: pipe, kind: CERTIFICATE }, key], undefined, limits));
+    expectFacts(failure, [`TLS certificate ${pipe}`, "pipe with no writer"]);
+  });
+
+  it("closes the FIFO reader if constructing its socket throws", async () => {
+    await using anchor = await open(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
+    await using feed = await open(pipe, constants.O_WRONLY);
+    const limits = bounds(60_000, async file => {
+      const fd = await openFile(file, constants.O_RDONLY | constants.O_NONBLOCK);
+      if (file === pipe) {
+        faults.socket = fd;
+        await anchor.close();
+      }
+      return fd;
+    });
+    const failure = await within(2_000, readTlsPem([{ file: pipe, kind: CERTIFICATE }, key], undefined, limits));
+    expectFacts(failure, ["Socket failed"]);
+    const nextWriter = await anotherWriter();
+    if (nextWriter === "reader still open") closeSync(faults.socket);
+    expect(nextWriter).toMatchObject({ code: "ENXIO" });
   });
 
   // A successful blocking write of this size needs the reader to drain more than the initial read and the FIFO buffer.

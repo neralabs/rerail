@@ -1571,8 +1571,7 @@ async function answeredLaunch(launched: LaunchedDaemon, records: LaunchRecords, 
 /**
  * Waits for the daemon `coming` names, still in its start, as a start waits for the daemon it launched (`readyDaemon`),
  * telling `control.onWaiting` first only when another process launched it: until it answers, or until it exits, which
- * this returns as how it exited. At `coming.deadline` it fails as {@link unansweredLaunch} says, and the daemon is left
- * running.
+ * this returns as how it exited. At `coming.deadline` it finishes as {@link finishWaitingForLaunch} does.
  */
 async function answeredOrExited(control: DaemonControl, coming: ComingUp, machine: DaemonMachine): Promise<RunningDaemon | string> {
   if (!coming.launched) control.onWaiting?.(coming.pid);
@@ -1583,7 +1582,7 @@ async function answeredOrExited(control: DaemonControl, coming: ComingUp, machin
     if (daemon !== undefined) return daemon;
     await sleep(POLL_INTERVAL_MS);
   }
-  throw await unansweredLaunch(coming.daemon, coming.records, machine);
+  return await finishWaitingForLaunch(coming.daemon, coming.records, machine, coming.deadline);
 }
 
 /** Waits as {@link answeredOrExited} does; an exit fails the start with what the daemon wrote to the log. */
@@ -2237,7 +2236,7 @@ interface LaunchRecords {
  * The daemon `launched` started, once its state file names it and it answers its probe as itself, or once it holds the
  * home and records itself still in its start ({@link daemonComingUp}), for the start to go on waiting for outside the
  * lock until the same deadline ({@link untilStarted}). A launch that exits first fails with what it wrote to the log;
- * one that has done neither within `START_TIMEOUT_MS` fails as {@link unansweredLaunch} says.
+ * one that has done neither within `START_TIMEOUT_MS` finishes as {@link finishWaitingForLaunch} does.
  */
 async function readyDaemon(launched: LaunchedDaemon, records: LaunchRecords, machine: DaemonMachine): Promise<RunningDaemon | ComingUp> {
   const deadline = Date.now() + START_TIMEOUT_MS;
@@ -2248,7 +2247,7 @@ async function readyDaemon(launched: LaunchedDaemon, records: LaunchRecords, mac
     if (pid !== undefined && daemonComingUp(records.home, machine)?.pid === pid) return { status: "coming-up", pid, daemon: launched, launched: true, records, deadline };
     await sleep(POLL_INTERVAL_MS);
   }
-  throw await unansweredLaunch(launched, records, machine);
+  return await finishWaitingForLaunch(launched, records, machine, deadline);
 }
 
 /** A launch that exited (`exit` says how) before it answered, with what it wrote to the log from `logOffset` on. */
@@ -2258,19 +2257,32 @@ async function exitedLaunch(exit: string, { logFile, logOffset }: LaunchRecords)
 }
 
 /**
- * What a start says of the daemon it launched when that daemon has not answered within `START_TIMEOUT_MS`: how it
- * exited, asked once more since it may have exited during the last poll; else that it may still be starting, by its
- * pid, and that this start leaves it running, with what it wrote so far. A daemon slow to come up, on a busy machine or
- * while another program holds a file it reads, goes on to serve: a start that said it failed would tell the person
- * nothing runs while one does. A daemon still reading its TLS inputs said by when it settles them or refuses them and
- * exits; that deadline starts at its first open, after this start's, so the start waits for it first (`tlsReadsSettled`).
+ * A launch still waiting on TLS at the ordinary deadline gets the rest of its read budget. If the reads settle, the
+ * daemon gets a short window to answer its health probe. An exit reports the launch's log; a daemon still starting is
+ * left running, with the time the start waited and what the daemon wrote so far.
  */
-async function unansweredLaunch(launched: LaunchedDaemon, records: LaunchRecords, machine: DaemonMachine): Promise<Error> {
-  await tlsReadsSettled(launched);
+async function finishWaitingForLaunch(launched: LaunchedDaemon, records: LaunchRecords, machine: DaemonMachine, deadline: number): Promise<RunningDaemon> {
+  const tls = await waitForTlsReads(launched);
+  if (tls === "settled") {
+    const ready = await readyAfterTls(launched, records, machine.platform);
+    if (ready !== undefined) return ready;
+  }
   const exit = launched.exitReason();
-  if (exit !== undefined) return await exitedLaunch(exit, records);
+  if (exit !== undefined) throw await exitedLaunch(exit, records);
+  const waitedMs = START_TIMEOUT_MS + (tls === "not-reading" ? 0 : Math.max(0, Date.now() - deadline));
   const output = await tailFile(records.logFile, records.logOffset, 20);
-  return new DaemonStillStartingError(`${mayStillStart(launched.pid, records, machine)}${output === "" ? "" : `:\n${output}`}`, launched.pid);
+  throw new DaemonStillStartingError(`${mayStillStart(launched.pid, records, machine, waitedMs)}${output === "" ? "" : `:\n${output}`}`, launched.pid);
+}
+
+/** Polls the daemon after a late TLS read while it publishes its ready state. */
+async function readyAfterTls(launched: LaunchedDaemon, records: LaunchRecords, platform: NodeJS.Platform): Promise<RunningDaemon | undefined> {
+  const deadline = Date.now() + 2_000;
+  do {
+    const ready = await answeredLaunch(launched, records, platform);
+    if (ready !== undefined) return ready;
+    await sleep(POLL_INTERVAL_MS);
+  } while (Date.now() < deadline);
+  return undefined;
 }
 
 /**
@@ -2283,14 +2295,15 @@ const TLS_REFUSAL_EXIT_MS = 2_000;
  * Waits while the daemon `launched` says its TLS reads are under way: until it says they settled, or it exits, or its
  * own deadline for them and {@link TLS_REFUSAL_EXIT_MS} have passed. It never signals the daemon.
  */
-async function tlsReadsSettled(launched: LaunchedDaemon): Promise<void> {
+async function waitForTlsReads(launched: LaunchedDaemon): Promise<"not-reading" | "settled" | "not-settled"> {
   const until = launched.tlsReadingUntil?.();
-  if (until === undefined) return;
+  if (until === undefined) return "not-reading";
   await goneWithin(() => launched.exitReason() === undefined && launched.tlsReadingUntil?.() !== undefined, until + TLS_REFUSAL_EXIT_MS - Date.now());
+  return launched.exitReason() === undefined && launched.tlsReadingUntil?.() === undefined ? "settled" : "not-settled";
 }
 
 /**
- * A start whose daemon (`pid`, when known) neither answered within `START_TIMEOUT_MS` nor exited, and is left running.
+ * A start whose daemon (`pid`, when known) neither answered by the end of the wait nor exited, and is left running.
  * Callers such as `rerail update` must not tell the person to start another daemon while it runs.
  */
 export class DaemonStillStartingError extends Error {
@@ -2309,12 +2322,12 @@ export class DaemonStillStartingError extends Error {
  * second start, which would wait only as long as this one did, and names one past its start that does not answer as one
  * to stop.
  */
-function mayStillStart(pid: number | undefined, { home, logFile }: Pick<LaunchRecords, "home" | "logFile">, machine: DaemonMachine): string {
+function mayStillStart(pid: number | undefined, { home, logFile }: LaunchRecords, machine: DaemonMachine, waitedMs: number): string {
   const upgrade = pid === undefined ? undefined : daemonUpgrading(home, machine);
   if (upgrade !== undefined && upgrade.pid === pid) {
     return `Rerail daemon (pid ${pid}) is ${upgradingWords(upgrade)}; it was left running. ${HOOK_EVENTS_KEPT}. See ${logFile}`;
   }
-  return `Rerail daemon${pid === undefined ? "" : ` (pid ${pid})`} has not answered within ${START_TIMEOUT_MS / 1_000}s and may `
+  return `Rerail daemon${pid === undefined ? "" : ` (pid ${pid})`} has not answered within ${Math.round(waitedMs / 1_000)}s and may `
     + `still be starting; this start leaves it running. Once it answers, rerail status shows it running. See ${logFile}`;
 }
 

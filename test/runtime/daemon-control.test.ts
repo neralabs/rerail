@@ -548,14 +548,29 @@ describe("Rerail daemon control", () => {
     expect(signal).not.toHaveBeenCalled();
   });
 
-  it("does not wait for a TLS deadline once the daemon said its reads settled", async () => {
-    const { child, result, signal, until } = await launchReadingTls(join(home, "cert.pem"), false, 15_000);
-    await vi.advanceTimersByTimeAsync(2 * ORDINARY_START_MS);
+  it.each([true, false])("reports a successful launch when the TLS writer finishes after the normal wait (holder recorded: %s)", async recorded => {
+    const { child, result, signal } = await launchReadingTls(join(home, "cert.fifo"), recorded, 15_000);
+    const health = await answeringHealth(child.pid);
+    try {
+      await vi.advanceTimersByTimeAsync(5 * ORDINARY_START_MS);
+      child.emit("message", TLS_SETTLED_NOTICE);
+      // The daemon publishes its ready state after the TLS reader finishes, not with the settled notice.
+      setTimeout(health.record, 500);
+      expect(await answerBy(result, Date.now() + 3_000)).toBe("started");
+      expect(signal).not.toHaveBeenCalled();
+    } finally {
+      health.close();
+    }
+  });
+
+  it("reports the longer wait if a TLS daemon still does not answer after its reads settle", async () => {
+    const { child, result, signal } = await launchReadingTls(join(home, "cert.pem"), false, 15_000);
+    await vi.advanceTimersByTimeAsync(5 * ORDINARY_START_MS);
     child.emit("message", TLS_SETTLED_NOTICE);
-    // A launcher still waiting on the read deadline would not answer before it.
-    const answer = await answerBy(result, until);
+    // The launcher gives up well before the advertised read deadline, but its message counts the extra wait.
+    const answer = await answerBy(result, Date.now() + 3_000);
     expect(answer).toBeInstanceOf(DaemonStillStartingError);
-    expect(answer).toMatchObject({ pid: child.pid });
+    expect(answer).toMatchObject({ pid: child.pid, message: expect.stringMatching(/has not answered within [1-9]\d*s/u) });
     expect(signal).not.toHaveBeenCalled();
   });
 

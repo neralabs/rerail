@@ -31,15 +31,14 @@ export interface TlsStartupChild {
 export function watchTlsStartup(child: TlsStartupChild): () => number | undefined {
   let until: number | undefined;
   child.on?.("message", notice => {
-    until = readingUntil(notice);
+    if (typeof notice !== "object" || notice === null || !("tls" in notice)) return;
+    if (notice.tls === "settled") until = undefined;
+    if (notice.tls === "reading" && "until" in notice && typeof notice.until === "number" && Number.isFinite(notice.until)) {
+      until = notice.until;
+    }
   });
   child.channel?.unref();
   return () => until;
-}
-
-function readingUntil(notice: unknown): number | undefined {
-  if (typeof notice !== "object" || notice === null || !("until" in notice)) return undefined;
-  return typeof notice.until === "number" ? notice.until : undefined;
 }
 
 export type TlsStartupReporter = (notice: TlsStartupNotice) => void;
@@ -206,18 +205,33 @@ async function openUnleased(input: TlsInput, reads: TlsReads): Promise<number> {
 /** What `fd`, opened for `input`, holds: a regular file read whole, a pipe as `readPipe` reads it, nothing else. */
 async function readOpened(fd: number, input: TlsInput, reads: TlsReads): Promise<string> {
   reads.waits(input, SYSTEM_READS);
-  const info = await reads.call(`inspecting ${input.file}`, () => fstatFd(fd)).catch(async (error: unknown) => {
-    await closeFd(fd);
-    throw error;
-  });
+  const info = await reads.call(`inspecting ${input.file}`, () => fstatFd(fd))
+    .catch((error: unknown) => closeAfterFailure(fd, input, reads, error));
   if (info.isFIFO()) return await readPipe(fd, input, reads);
+  let text: string;
   try {
     // A folder or a device: a folder's read fails with no path in its error, and a device can wait or never end.
     if (!info.isFile()) throw new Error(`The ${input.kind.name} ${input.file} is not a regular file: it must be a file that holds ${input.kind.holds}`);
-    return await reads.call(`reading ${input.file}`, () => readWholeFd(fd, "utf8"));
-  } finally {
-    await closeFd(fd);
+    text = await reads.call(`reading ${input.file}`, () => readWholeFd(fd, "utf8"));
+  } catch (error) {
+    return await closeAfterFailure(fd, input, reads, error);
   }
+  try {
+    await closeInput(fd, input, reads);
+  } catch (error) {
+    throw new Error(`Could not close the ${input.kind.name} ${input.file}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+  return text;
+}
+
+function closeInput(fd: number, input: TlsInput, reads: TlsReads): Promise<void> {
+  return reads.call(`closing ${input.file}`, () => closeFd(fd));
+}
+
+/** Lets the input's failure, not a failed close, explain why the read failed. */
+async function closeAfterFailure(fd: number, input: TlsInput, reads: TlsReads, error: unknown): Promise<never> {
+  await closeInput(fd, input, reads).catch(() => undefined);
+  throw error;
 }
 
 /**
@@ -226,23 +240,20 @@ async function readOpened(fd: number, input: TlsInput, reads: TlsReads): Promise
  * waits on the system's poll rather than in a worker thread, so the deadline stops it and closes the pipe.
  */
 async function readPipe(fd: number, input: TlsInput, reads: TlsReads): Promise<string> {
-  const first = await firstChunk(fd).catch(async (error: unknown) => {
-    await closeFd(fd);
-    throw error;
-  });
+  const first = await firstChunk(fd, input, reads).catch((error: unknown) => closeAfterFailure(fd, input, reads, error));
   if (first?.length === 0) {
-    await closeFd(fd);
-    throw new Error(`The ${input.kind.name} ${input.file} is a pipe with no writer: it must be a file that holds ${input.kind.holds}, or a pipe whose writer is already running`);
+    const error = new Error(`The ${input.kind.name} ${input.file} is a pipe with no writer: it must be a file that holds ${input.kind.holds}, or a pipe whose writer is already running`);
+    return await closeAfterFailure(fd, input, reads, error);
   }
   reads.waits(input, WRITER_RUNS);
-  return (await restOfPipe(fd, first ?? Buffer.alloc(0), reads.signal)).toString("utf8");
+  return (await restOfPipe(fd, first ?? Buffer.alloc(0), input, reads)).toString("utf8");
 }
 
 /** What a pipe holds now: empty once no program has it open to write, undefined while its writer has sent nothing yet. */
-async function firstChunk(fd: number): Promise<Buffer | undefined> {
+async function firstChunk(fd: number, input: TlsInput, reads: TlsReads): Promise<Buffer | undefined> {
   const buffer = Buffer.alloc(64 * 1024);
   try {
-    const { bytesRead } = await readFd(fd, buffer, 0, buffer.length, null);
+    const { bytesRead } = await reads.call(`reading ${input.file}`, () => readFd(fd, buffer, 0, buffer.length, null));
     return buffer.subarray(0, bytesRead);
   } catch (error) {
     if (wouldWait(error)) return undefined;
@@ -255,9 +266,19 @@ function wouldWait(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "EAGAIN";
 }
 
+/** Takes ownership of `fd`; if the socket cannot take it, closes the fd before reporting the error. */
+async function pipeSocket(fd: number, input: TlsInput, reads: TlsReads): Promise<Socket> {
+  try {
+    return new Socket({ fd, readable: true, writable: false });
+  } catch (error) {
+    return await closeAfterFailure(fd, input, reads, error);
+  }
+}
+
 /** `first`, then the rest of the pipe `fd` until its writer closes it; the socket owns and closes `fd`. */
-async function restOfPipe(fd: number, first: Buffer, signal: AbortSignal): Promise<Buffer> {
-  const socket = addAbortSignal(signal, new Socket({ fd, readable: true, writable: false }));
+async function restOfPipe(fd: number, first: Buffer, input: TlsInput, reads: TlsReads): Promise<Buffer> {
+  const { signal } = reads;
+  const socket = addAbortSignal(signal, await pipeSocket(fd, input, reads));
   const chunks = [first];
   try {
     for await (const chunk of socket) {
