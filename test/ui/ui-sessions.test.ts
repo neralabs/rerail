@@ -191,8 +191,8 @@ describe("declined steers", () => {
 describe("a timeline card's outcome badge", () => {
   const badgeOf = (finding: { logged: boolean; delivered?: boolean }) => outcomeBadge(violationOutcome(finding));
 
-  it("reads Steered, Rerail told the coding agent, only for a steer that reached it", () => {
-    expect(badgeOf({ logged: false, delivered: true })).toEqual(["Steered", "Rerail told the coding agent."]);
+  it("says found and sent only for a steer that reached the coding agent", () => {
+    expect(badgeOf({ logged: false, delivered: true })).toEqual(["Steered", "Found and sent to the coding agent."]);
     // As History's row reads it: this violation was found but not sent to an agent.
     expect(badgeOf({ logged: true, delivered: false })).toEqual(["Log only", "Found on Log, so the coding agent wasn't told."]);
   });
