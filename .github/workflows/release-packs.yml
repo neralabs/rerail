@@ -653,9 +653,46 @@ jobs:
     uses: ./.github/workflows/journeys.yml
     with:
       core: latest
+      canaries: true
     secrets:
       AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
       CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      RERAIL_CANARY_CONSUMERS: ${{ secrets.RERAIL_CANARY_CONSUMERS }}
+
+  # The consumer canaries' results for the set about to be promoted (scripts/release/candidates/canaries.mjs show), on
+  # the run's page before the promotion's approval is asked: this run's journeys' own, or the newest a run recorded for
+  # the set npm holds. Informational: it never fails, and promote's condition never reads it.
+  canaries-shown:
+    name: Consumer canaries
+    needs: [promote-plan, journeys]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.promote-plan.outputs.promote != '' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      # canaries.mjs resolves the candidate set with candidate-set.mjs, which needs semver. No install script runs.
+      - name: Install the release scripts' dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Show the consumer canaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/candidates/canaries.mjs show --core latest >> "$GITHUB_STEP_SUMMARY"
 
   # Once approved, it first refuses unless the journeys recorded a pass on the candidate set npm holds now, and that set
   # holds each version it moves (scripts/release/candidates/journeys-record.mjs check): this run's journeys job, or a
@@ -664,7 +701,7 @@ jobs:
   # `latest` can move while the approval waits.
   promote:
     name: Promote to latest
-    needs: [promote-plan, journeys]
+    needs: [promote-plan, journeys, canaries-shown]
     if: >-
       ${{
         !cancelled() && github.event_name == 'workflow_dispatch' && needs.promote-plan.outputs.promote != '' &&

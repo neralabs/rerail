@@ -16,6 +16,27 @@ const workflow = (name) => parse(readFileSync(join(WORKFLOWS, name), "utf8"));
 const runs = (steps, text) => steps.findIndex((step) => String(step.run ?? "").includes(text));
 /** The folder package.yml packs the seven tarballs into and uploads. */
 const PACKED = "${{ runner.temp }}/rerail-package";
+/** What both release workflows hand journeys.yml, by name. */
+const JOURNEYS_SECRETS = {
+  AZURE_OPENAI_API_KEY: "${{ secrets.AZURE_OPENAI_API_KEY }}",
+  CURSOR_API_KEY: "${{ secrets.CURSOR_API_KEY }}",
+  RELEASE_APP_PRIVATE_KEY: "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+  RERAIL_CANARY_CONSUMERS: "${{ secrets.RERAIL_CANARY_CONSUMERS }}",
+};
+
+/**
+ * A job that prints the consumer canaries' results before a promotion's approval: outside the `release` environment,
+ * reading artifacts only, never failing the promotion it precedes.
+ */
+function expectShowsCanaries(job, version, command) {
+  expect(job.environment).toBeUndefined();
+  expect(job["continue-on-error"]).toBe(true);
+  expect(job.permissions).toEqual({ contents: "read", actions: "read" });
+  const show = job.steps[runs(job.steps, "canaries.mjs show")];
+  expect(show.run).toBe(`${command} >> "$GITHUB_STEP_SUMMARY"`);
+  expect(show.env.GH_TOKEN).toBe("${{ github.token }}");
+  if (version !== undefined) expect(show.env.VERSION).toBe(`\${{ ${version} }}`);
+}
 
 describe("package.yml", () => {
   const { jobs, on } = workflow("package.yml");
@@ -149,7 +170,9 @@ describe("release.yml", () => {
   it("ends a release run with the promotion of what it published, waiting for a person to approve it", () => {
     const { promote, metadata } = jobs;
     expect(promote.environment).toBe("release");
-    expect(promote.needs).toEqual(["metadata", "publish", "journeys"]);
+    expect(promote.needs).toEqual(["metadata", "publish", "journeys", "canaries-shown"]);
+    // The consumer canaries never block a promotion: their job's result is in no condition.
+    expect(promote.if).not.toContain("canaries");
     expect(metadata.outputs.promotable).toBe("${{ steps.release-channel.outputs.promotable }}");
     expect(promote.if).toContain("needs.metadata.outputs.promotable == 'true' && needs.publish.result == 'success' && needs.journeys.result == 'success'");
     expect(promote.if).toContain("github.event_name == 'workflow_dispatch' && inputs.latest");
@@ -160,10 +183,19 @@ describe("release.yml", () => {
     expect(journeys.uses).toBe("./.github/workflows/journeys.yml");
     expect(journeys.needs).toEqual(["metadata", "publish", "dist-tags"]);
     expect(journeys.if).toBe("needs.metadata.outputs.promotable == 'true'");
-    expect(journeys.with).toEqual({ core: "${{ needs.metadata.outputs.version }}" });
-    // The provider keys by name: the agent jobs run coding agents, which get nothing else of the release's.
-    expect(journeys.secrets).toEqual({ AZURE_OPENAI_API_KEY: "${{ secrets.AZURE_OPENAI_API_KEY }}", CURSOR_API_KEY: "${{ secrets.CURSOR_API_KEY }}" });
+    expect(journeys.with).toEqual({ core: "${{ needs.metadata.outputs.version }}", canaries: true });
+    // The provider keys by name: the agent jobs run coding agents, which get nothing else of the release's. The App key
+    // and the consumer list reach only the canaries job, which runs no agent.
+    expect(journeys.secrets).toEqual(JOURNEYS_SECRETS);
     expect(journeys.environment).toBeUndefined();
+  });
+
+  it("shows the consumer canaries' results for the version before its promotion is approved, by hand too, never refusing it", () => {
+    const shown = jobs["canaries-shown"];
+    expect(shown.needs).toEqual(["metadata", "journeys"]);
+    expect(shown.if).toContain("github.event_name == 'workflow_dispatch' && inputs.latest");
+    expect(shown.if).toContain("needs.metadata.outputs.promotable == 'true'");
+    expectShowsCanaries(shown, "inputs.latest || needs.metadata.outputs.version", 'node scripts/release/candidates/canaries.mjs show --core "$VERSION"');
   });
 
   it("refuses, once approved and before moving anything, a promotion the journeys never passed on the set npm holds, though a put-back or a re-run of a finished one needs no pass", () => {
@@ -322,11 +354,16 @@ describe("release-packs.yml", () => {
     expect(journeys.uses).toBe("./.github/workflows/journeys.yml");
     expect(journeys.needs).toBe("promote-plan");
     expect(journeys.if).toContain(promoting);
-    expect(journeys.with).toEqual({ core: "latest" });
-    // The provider keys by name: the packs' promotion has no reason to hand the journeys anything else.
-    expect(journeys.secrets).toEqual({ AZURE_OPENAI_API_KEY: "${{ secrets.AZURE_OPENAI_API_KEY }}", CURSOR_API_KEY: "${{ secrets.CURSOR_API_KEY }}" });
+    expect(journeys.with).toEqual({ core: "latest", canaries: true });
+    // The provider keys, the App key and the consumer list by name: the packs' promotion hands the journeys nothing else.
+    expect(journeys.secrets).toEqual(JOURNEYS_SECRETS);
     expect(journeys.environment).toBeUndefined();
-    expect(promote.needs).toEqual(["promote-plan", "journeys"]);
+    expect(promote.needs).toEqual(["promote-plan", "journeys", "canaries-shown"]);
+    expect(promote.if).not.toContain("canaries");
+    const shown = jobs["canaries-shown"];
+    expect(shown.needs).toEqual(["promote-plan", "journeys"]);
+    expect(shown.if).toContain("needs.promote-plan.outputs.promote != ''");
+    expectShowsCanaries(shown, undefined, "node scripts/release/candidates/canaries.mjs show --core latest");
     expect(promote.if).toContain("needs.journeys.result == 'success' || needs.promote-plan.outputs.journeys == 'false'");
     const check = runs(promote.steps, "journeys-record.mjs check");
     // The plan goes to the check too, which refuses a promotion to a version the passing set does not hold.
@@ -360,10 +397,39 @@ describe("journeys.yml", () => {
 
   it("is called by the release workflows and run by hand, on a core version or next, and by the nightly run on a build", () => {
     for (const trigger of [on.workflow_call, on.workflow_dispatch]) expect(trigger.inputs.core.default).toBe("next");
-    expect(Object.keys(on.workflow_dispatch.inputs).sort()).toEqual(["core", "ref"]);
+    expect(Object.keys(on.workflow_dispatch.inputs).sort()).toEqual(["canaries", "core", "ref"]);
     // Only a workflow that packed a build in its own run can hand one over (journeys-nightly.yml).
-    expect(Object.keys(on.workflow_call.inputs).sort()).toEqual(["build", "core", "ref"]);
+    expect(Object.keys(on.workflow_call.inputs).sort()).toEqual(["build", "canaries", "core", "ref"]);
     expect(on.workflow_call.inputs.build).toMatchObject({ required: false, default: false, type: "boolean" });
+    // The release workflows ask for the consumer canaries; the nightly run does not. A run by hand, which a refused
+    // promotion asks for, runs them unless told not to.
+    expect(on.workflow_call.inputs.canaries).toMatchObject({ required: false, default: false, type: "boolean" });
+    expect(on.workflow_dispatch.inputs.canaries).toMatchObject({ required: false, default: true, type: "boolean" });
+    expect(Object.keys(on.workflow_call.secrets).sort()).toEqual(["AZURE_OPENAI_API_KEY", "CURSOR_API_KEY", "RELEASE_APP_PRIVATE_KEY", "RERAIL_CANARY_CONSUMERS"]);
+  });
+
+  it("runs the consumer canaries on the run's own journeys only, never failing the run or holding back its pass", () => {
+    const { canaries } = jobs;
+    expect(canaries.needs).toBe("plan");
+    // Its token starts workflows in other repositories, and `ref` can name any commit GitHub serves, a fork's among them.
+    expect(canaries.if).toBe("needs.plan.outputs.commit == github.sha && inputs.canaries && !inputs.build");
+    expect(canaries["continue-on-error"]).toBe(true);
+    expect(canaries.environment).toBeUndefined();
+    for (const job of ["record", "summary"]) expect(jobs[job].needs).not.toContain("canaries");
+    const token = canaries.steps.find((step) => String(step.uses ?? "").startsWith("actions/create-github-app-token@"));
+    // No repository list: it would print the consumers' names in this public repository's log.
+    expect(token.with).toEqual({
+      "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
+      "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+      owner: "${{ github.repository_owner }}",
+      "permission-actions": "write",
+    });
+    const run = canaries.steps[runs(canaries.steps, "canaries.mjs run")];
+    expect(run.env).toEqual({ GH_TOKEN: `\${{ steps.${token.id}.outputs.token }}`, RERAIL_CANARY_CONSUMERS: "${{ secrets.RERAIL_CANARY_CONSUMERS }}" });
+    expect(run.run).toContain('>> "$GITHUB_STEP_SUMMARY"');
+    const upload = canaries.steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"));
+    expect(upload).toBeGreaterThan(runs(canaries.steps, "canaries.mjs run"));
+    expect(canaries.steps[upload].with).toMatchObject({ name: "journeys-canaries-${{ needs.plan.outputs.hash }}", "retention-days": 90, overwrite: true });
   });
 
   it("runs the scripted tier on Linux, macOS and Windows, the agent tier on Linux, and Claude Code's real session on macOS and Windows", () => {
@@ -496,12 +562,23 @@ describe("journeys.yml", () => {
       expect(JSON.stringify(job.env ?? {}), id).not.toContain("secrets.");
       for (const step of job.steps ?? []) {
         const secrets = [...JSON.stringify(step).matchAll(/secrets\.([A-Z_]+)/gu)].map((match) => match[1]);
-        if (secrets.length === 0) continue;
+        if (secrets.length === 0 || id === "canaries") continue;
         expect(["agent", ...Object.keys(claudeJobs)], `${id}: ${step.name}`).toContain(id);
         expect(String(step.run ?? ""), `${id}: ${step.name}`).toMatch(/npm run journeys|journeys-record\.mjs redact/u);
         for (const secret of secrets) expect(["AZURE_OPENAI_API_KEY", "CURSOR_API_KEY"]).toContain(secret);
       }
     }
+  });
+
+  it("hands the consumer canaries' job the App key in its token step and the consumers in its run step, and no provider key", () => {
+    const held = jobs.canaries.steps
+      .map((step) => ({ step, secrets: [...JSON.stringify(step).matchAll(/secrets\.([A-Z_]+)/gu)].map((match) => match[1]) }))
+      .filter(({ secrets }) => secrets.length > 0)
+      .map(({ step, secrets }) => [String(step.uses ?? step.run).split("@")[0], secrets]);
+    expect(held).toEqual([
+      ["actions/create-github-app-token", ["RELEASE_APP_PRIVATE_KEY"]],
+      [expect.stringContaining("canaries.mjs run"), ["RERAIL_CANARY_CONSUMERS"]],
+    ]);
   });
 });
 

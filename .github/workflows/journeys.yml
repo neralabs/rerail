@@ -26,7 +26,8 @@ name: Release journeys
 #
 # Jobs: `plan` resolves the set once, so every job tests the same core version. The scripted tier runs on Linux x64,
 # macOS arm64 and Windows x64. The agent tier runs real coding agents on Linux x64, with Claude Code's real-session
-# journey on macOS arm64 and Windows x64 too. Only when every job passed does `record` upload the set as the artifact
+# journey on macOS arm64 and Windows x64 too. `canaries`, when asked for, runs each consumer repository's canary workflow
+# on the set and reports, never failing the run (docs/release-canaries.md). Only when every test job passed does `record` upload the set as the artifact
 # `journeys-pass-<hash>`, kept 90 days, after checking that npm still holds that set, so a pass never names a set that
 # moved during the run. `summary` writes the run summary: failures only (a journey whose set-up failed among them), the
 # passed count, the known bugs found fixed and those still open, the agent journeys that passed on their retry, and the
@@ -55,12 +56,23 @@ on:
         required: false
         default: false
         type: boolean
+      canaries:
+        description: Whether to run the consumer canaries (docs/release-canaries.md) on the set; informational, never failing the run
+        required: false
+        default: false
+        type: boolean
     secrets:
       AZURE_OPENAI_API_KEY:
         description: The Azure AI key for Claude Code (Foundry), Codex, OMP and Pi
         required: false
       CURSOR_API_KEY:
         description: Cursor's CLI key
+        required: false
+      RELEASE_APP_PRIVATE_KEY:
+        description: The neralabs-ci app's key, for the token that starts the consumers' canary runs
+        required: false
+      RERAIL_CANARY_CONSUMERS:
+        description: The consumers whose canary workflows run on the set (docs/release-canaries.md); a secret, so the public log never shows them
         required: false
     # The journey review (journeys/review/README.md), for the nightly's tracking issue: empty when the run built none.
     outputs:
@@ -82,6 +94,11 @@ on:
         required: false
         default: ""
         type: string
+      canaries:
+        description: Whether to run the consumer canaries (docs/release-canaries.md) on the set; informational, never failing the run
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -539,6 +556,70 @@ jobs:
             ${{ runner.temp }}/journeys/sandboxes/rerail-journey-*/artifacts/
           if-no-files-found: ignore
           retention-days: 14
+
+  # The consumer canaries (docs/release-canaries.md): each consumer repository's own canary workflow, started on the set
+  # and waited for (scripts/release/candidates/canaries.mjs run). Informational: the job never fails the run, and
+  # neither record nor summary needs it, so a red canary never holds back the pass or the promotion; a person reads it
+  # before approving. Its results, by consumer label, go to this job's summary and to the artifact
+  # `journeys-canaries-<hash>`, which the promotion's `canaries-shown` job prints when it runs in another run. Like the
+  # agent jobs, only on the run's own commit: its token starts workflows in other repositories. The token is the
+  # neralabs-ci app's for the owner, with no repository list, and the consumers are a secret, since this repository's
+  # logs are public and a consumer's name may not be.
+  canaries:
+    name: Consumer canaries
+    needs: plan
+    if: needs.plan.outputs.commit == github.sha && inputs.canaries && !inputs.build
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      # canaries.mjs reads the set with candidate-set.mjs, which needs semver. No install script runs.
+      - name: Install the release scripts' dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Download the candidate set
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: journeys-candidate-set
+          path: ${{ runner.temp }}/set
+
+      - id: app-token
+        name: Get the neralabs-ci app token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-actions: write
+
+      - name: Run the consumers' canaries
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RERAIL_CANARY_CONSUMERS: ${{ secrets.RERAIL_CANARY_CONSUMERS }}
+        run: >-
+          node scripts/release/candidates/canaries.mjs run --set "$RUNNER_TEMP/set/candidate-set.json"
+          --out "$RUNNER_TEMP/canaries.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the canary results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journeys-canaries-${{ needs.plan.outputs.hash }}
+          path: ${{ runner.temp }}/canaries.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
 
   # The pass record: only after every job passed, and only for the set npm still holds. A set that moved during the run
   # (a pack published to `next` meanwhile) was not the one every job installed, so the run records nothing; run it again.
