@@ -139,7 +139,7 @@ function rulesWaitOnReopen(recorded: boolean, host: RerailHost): RulesWait {
  * that runs longer goes out at the next hook (with the experimental missed-steer digest, in the digest the turn's end
  * carries instead), and the hook never waits past this.
  */
-const HOOK_EDIT_CHECK_MS = 1_000;
+export const HOOK_EDIT_CHECK_MS = 1_000;
 /**
  * How long an OMP or Pi tool result or turn end waits for the audits of the session's generated edits. An edit's audit
  * takes milliseconds, so its steer still reaches the agent before the next model call; a shell command that wrote

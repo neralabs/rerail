@@ -139,14 +139,15 @@ jobs:
             --engine target/profiling/rerail-engine --sql-runner target/profiling/examples/sql-executor-bench \
             --baseline "$BASELINE" --packs typescript,rust --cpus "$PERF_CPUS" --repeats 3
 
-      # Each worktree count's records are written as it finishes, so a timeout keeps the smaller counts'.
+      # Each worktree count and realistic workload's records are written as it finishes, so a timeout keeps the earlier ones'.
       - name: Daemon slice
         if: ${{ !cancelled() }}
         timeout-minutes: 120
         run: |
           set -euo pipefail
           node --import tsx benchmark/perf/worktrees.ts --out "$RUNNER_TEMP/perf/daemon" \
-            --worktrees 1,10,50 --sessions 8 --edits 20 --repeats 3
+            --suites worktrees,realistic --worktrees 1,10,50 --sessions 8 --edits 20 \
+            --realistic-sessions 12 --realistic-edits 8 --repeats 3
 
       - name: Keep the records
         if: ${{ !cancelled() }}
@@ -202,7 +203,7 @@ jobs:
           aws s3 sync --only-show-errors "s3://$BUCKET/rerail/perf/$MACHINE_CLASS/" "$RUNNER_TEMP/history/"
           mapfile -t current < <(find "$RUNNER_TEMP/records" -name records.jsonl)
           node --import tsx benchmark/perf/compare.ts --history "$RUNNER_TEMP/history" \
-            "${current[@]/#/--current=}" --out "$RUNNER_TEMP/compare"
+            "${current[@]/#/--current=}" --slo default --out "$RUNNER_TEMP/compare"
           cat "$RUNNER_TEMP/compare/compare.md" >> "$GITHUB_STEP_SUMMARY"
 
       # Append-only: one object per night and slice, never overwritten.

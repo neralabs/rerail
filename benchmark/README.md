@@ -86,8 +86,12 @@ workload `n<N>-k<K>`:
   of its edits: its rules opened and ran.
 - `verdict-p50`, `verdict-p95`: from an edit's PostToolUse to its verdict, the later of its edit check's finish and
   the hook's answer, as `scripts/ship/waits.ts` counts it. A check the daemon superseded (a newer edit of the file came
-  while it waited or ran) hands the edit to the next check of that file. `verdicts-missing`: edits with no completed
-  check (none finished within 15 minutes, or it failed or was interrupted); any fails the run.
+  while it waited or ran) hands the edit to the next check of that file. `verdicts-missing`: edits with no clean
+  completed check (none finished within the drain window, failed, interrupted, or completed with a coverage gap); any
+  fails the `worktrees` suite. `verdicts-coverage-gap`: edits whose check ended `completed` with a budget, queue-wait,
+  or over-budget coverage gap (decision 0781). `verdicts-interrupted`: edits whose check was interrupted (e.g., a
+  short-lived session closed or removed its worktree while queued). `verdicts-over-hook-budget`: edits that missed
+  `HOOK_EDIT_CHECK_MS` (1,000 ms), including any missing verdict.
 - `hook-wall-p95`: each hook process's own wall time.
 - `rss-idle` (the daemon answering with its packs read, no session yet), `rss-steady` (every edit checked, every
   session open), `rss-peak` (sampled every 200 ms), `rss-after-close` (every session ended and the daemon's unused
@@ -101,8 +105,20 @@ workload `n<N>-k<K>`:
 ```sh
 nice -n 19 npm run build:ts && nice -n 19 npm run build:claude
 node --import tsx benchmark/perf/worktrees.ts --out /tmp/rerail-perf-daemon \
-  [--worktrees 1,10,50] [--sessions 4] [--edits 20] [--repeats 3] [--hooks-at-once 16] [--keep]
+  [--suites worktrees,realistic] [--worktrees 1,10,50] [--sessions 4] [--edits 20] \
+  [--realistic-sessions 12] [--realistic-edits 8] [--realistic-corpus rerail-repository] \
+  [--realistic-rust-corpus rerail-native] [--load-workers N] [--drain-ms 30000] \
+  [--repeats 3] [--hooks-at-once 16] [--keep]
 ```
+
+`--suites` selects `worktrees` (9-file CPython fixture scaling across 1–50 worktrees), `realistic`, or both (default).
+The `realistic` suite (`perf/realistic.ts`) exercises production multi-agent conditions on the same daemon:
+two real-size pinned git corpora from `scripts/ship/corpora.json` (`rerail-repository`, 2,312 files with `complexity`,
+`javascript` and `typescript`, plus `rerail-native`, 385 Rust files with `rust`), half the sessions acting as
+short-lived subagents that end 250 ms after `Stop` and remove their worktree mid-queue (while persistent sessions drain
+at most `--drain-ms`, 30 s), rapid back-to-back edits to the same file (inducing `asWritten` disk races when checks
+queue), and both quiet (`multi-repo-k<K>`) and CPU-loaded (`multi-repo-k<K>-loaded`, competing CPU burners on half the
+cores) workloads.
 
 The daemon runs from `dist/` when that is newer than `src/`, else from the sources through tsx; the first line of the
 output says which. The hook always runs built. Sessions start once the daemon has read its packs' rule files. The
@@ -114,18 +130,21 @@ status is 1 when any worktree count failed; the records of the others are still 
 them. The memory figures are the daemon's and every process below it (the `.rerail` children that run the rules), from
 `ps`; on macOS `ps` leaves out compressed memory, so only Linux's figures compare.
 
-`perf/compare.ts` compares a night's records with the history: main's with main's earlier records, a release's with
-that release's (the packs suite's baseline, the drift anchor), and any other ref's (a manual run's) with main's. The
-history counts one record per series and UTC day, that day's last. Every metric is a cost. A record is `suspect`
-when its median is more than `--threshold` (10%) above the median of the last `--window` (7) days' medians and every
-one of its samples is above that median (for a median of 0, such as `verdicts-missing`, every sample above 0),
-`confirmed` when it is main's or a release's and its record of the UTC day before was suspect too, and `faster` the
-other way; a series whose findings hash changed is marked. A history line that is not a whole record is skipped with
-a warning. It writes `compare.json`, `compare.md` and `issues.json` (one per confirmed slice and metric of main).
+`perf/compare.ts` compares a night's records with the history and, when `--slo` is given (`default` for
+`perf/slos.ts`, or a JSON file path), against absolute SLO ceilings: main's with main's earlier records, a release's with that release's (the packs suite's
+baseline, the drift anchor), and any other ref's (a manual run's) with main's. The history counts one record per series
+and UTC day, that day's last. Every metric is a cost. A record is `suspect` when its median is more than `--threshold`
+(10%) above the median of the last `--window` (7) days' medians and every one of its samples is above that median (for
+a median of 0, such as `verdicts-missing`, every sample above 0), `confirmed` when it is main's or a release's and its
+record of the UTC day before was suspect too, and `faster` the other way; a series whose findings hash changed is
+marked. Independently of relative change, any ref series matching an SLO ceiling whose median exceeds `max` is reported
+as `breached` (or `confirmed` after two consecutive nights on main), so an already-slow baseline still alerts instead of
+staying green. A history line that is not a whole record is skipped with a warning. It writes `compare.json`,
+`compare.md` and `issues.json` (one per confirmed regression or confirmed SLO breach of main, per slice and metric).
 
 ```sh
 node --import tsx benchmark/perf/compare.ts --history <dir of .jsonl> --current <records.jsonl>... --out <dir> \
-  [--window 7] [--min-history 3] [--threshold 10] [--fail-on none|confirmed]
+  [--slo default|<path.json>] [--window 7] [--min-history 3] [--threshold 10] [--fail-on none|confirmed|slo|any]
 ```
 
 ### Every night
