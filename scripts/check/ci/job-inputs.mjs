@@ -29,6 +29,7 @@ export const COMMON_FILES = [
   "rust-toolchain.toml",
   ".gitattributes",
   "scripts/check/check-rustfmt.mjs",
+  "scripts/check/ci/download-artifact.mjs",
   "scripts/check/ci/job-inputs.mjs",
   "scripts/check/ci/engine-inputs.mjs",
   "scripts/check/ci/rust-selection.mjs",

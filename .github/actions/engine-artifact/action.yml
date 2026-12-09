@@ -86,38 +86,11 @@ runs:
         ID: ${{ steps.find.outputs.id }}
         RUN_ID: ${{ steps.find.outputs.run-id }}
       run: |
-        # Normalize backslashes on Windows Git Bash so globs and unzip paths stay POSIX.
-        tmp="${RUNNER_TEMP//\\//}"
-        in="$tmp/engine-artifact-in"
-        zip="$tmp/engine-artifact.zip"
-        rm -rf "$in" && mkdir -p "$in"
-        has_files() {
-          case "$KIND" in
-            addon)
-              [ -f "$in/index.js" ] && [ -f "$in/index.d.ts" ] || return 1
-              local nodes=()
-              shopt -s nullglob
-              nodes=("$in"/*.node)
-              shopt -u nullglob
-              (( ${#nodes[@]} > 0 ))
-              ;;
-            binary) [ -f "$in/rerail-engine" ] || [ -f "$in/rerail-engine.exe" ] ;;
-            *) return 1 ;;
-          esac
-        }
-        # curl sends the token to the API alone, not to the storage host the API redirects to.
-        started=$SECONDS
-        if curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 300 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ID/zip" \
-          && { unzip -q -o "$zip" -d "$in" || 7z x -y -o"$in" "$zip" > /dev/null; } \
-          && has_files \
-          && mkdir -p "$DIR" && cp -Rf "$in"/. "$DIR"/; then
-          echo "$NAME from artifact $ID (run $RUN_ID): $(du -sh "$in" | cut -f1), in $((SECONDS - started)) s."
+        if node scripts/check/ci/download-artifact.mjs --id "$ID" --dest "$DIR" --require-kind "$KIND"; then
           echo "ok=true" >> "$GITHUB_OUTPUT"
         else
-          echo "::warning::engine-artifact: $NAME (artifact $ID, run $RUN_ID) did not download in $((SECONDS - started)) s; building."
+          echo "::warning::engine-artifact: $NAME (artifact $ID, run $RUN_ID) did not download; building."
         fi
-        rm -rf "$in" "$zip"
 
     # An artifact keeps no file modes.
     - name: Make the binary executable

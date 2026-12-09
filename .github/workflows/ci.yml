@@ -359,6 +359,7 @@ jobs:
             common: &common
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
+              - 'scripts/check/ci/download-artifact.mjs'
               - 'package.json'
               - 'package-lock.json'
               - '.npmrc'
@@ -814,7 +815,7 @@ jobs:
   # the engine (`rust-engine`). A job of its own with no compile cache: its failure, or a failed download for it, leaves
   # what rust-clippy saves as it was. Cold, at 4 jobs, the check takes 2.5 to 7 minutes. A check that passes uploads a
   # marker named by the hash of the engine's inputs (scripts/check/ci/engine-inputs.mjs), and a run whose inputs a
-  # trusted earlier run passed (main's, or a re-run of the same pull_request head commit: scripts/check/ci/trusted-artifact.mjs) skips every
+  # trusted earlier run on main passed (scripts/check/ci/trusted-artifact.mjs) skips every
   # step after the lookup: a change that leaves the hash as it was, such as data under packs/ or fixtures/ the engine
   # does not embed, finishes in seconds. The marker's name also hashes this job's own lines, comments and blank lines
   # aside (the wasi-sdk, the target and the cargo commands among them), so any change to its steps checks again.
@@ -1947,40 +1948,14 @@ jobs:
 
       - uses: ./.github/actions/node-deps
 
-      # Bounded downloads via the REST API (as engine-artifact and node-deps): avoids actions/download-artifact v8's
-      # intermittent 180 s post-download hang when all 12 shards pull the same artifact concurrently.
-      # `built` unpacks into a temp dir so only dist/ is copied and the Linux engine stays out of native/.
+      # Bounded downloads via scripts/check/ci/download-artifact.mjs (5 min cap, avoiding actions/download-artifact
+      # v8's intermittent 180 s hang). Only dist/ is taken from `built` so the Linux engine stays out of native/.
       - name: Download the Windows engine and dist/
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          tmp="${RUNNER_TEMP//\\//}"
-          download_run_artifact() {
-            local name="$1" dest="$2"
-            local id zip started
-            id="$(curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 60 --max-time 60 -H "Authorization: Bearer $GH_TOKEN" \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100&name=$name" \
-              | node -e 'const { artifacts = [] } = JSON.parse(require("node:fs").readFileSync(0, "utf8")); const hit = artifacts.find((a) => !a.expired && a.name === process.argv[1]); if (hit) console.log(hit.id);' "$name")"
-            if [ -z "$id" ]; then
-              echo "::error::unit-windows: unexpired artifact $name not found in run $GITHUB_RUN_ID"
-              exit 1
-            fi
-            zip="$tmp/artifact-$name.zip"
-            started=$SECONDS
-            curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 300 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
-            mkdir -p "$dest"
-            unzip -q -o "$zip" -d "$dest" || 7z x -y -o"$dest" "$zip" > /dev/null
-            rm -f "$zip"
-            echo "Downloaded $name (artifact $id) in $((SECONDS - started)) s."
-          }
-          download_run_artifact engine-windows native
-          rm -rf "$tmp/built"
-          download_run_artifact built "$tmp/built"
-          rm -rf dist && mv "$tmp/built/dist" dist
-          find dist -type f -exec touch {} +
-          rm -rf "$tmp/built"
+          node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name engine-windows --dest native
+          node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name built --only dist --dest dist --clean-dest --touch .
 
       # A runner's first Python start reads the interpreter and its standard library cold: about a second here, but
       # 0.5 to 11 s once the tests run beside it, and up to 87 s, past the 30 s a test may take, in the test of

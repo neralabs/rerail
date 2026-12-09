@@ -29,26 +29,6 @@ runs:
       env:
         DIR: ${{ inputs.dir }}
       run: |
-        # Preserve or capture the prebuilt libjemalloc_pic.a before pruning unused objects.
-        if [ "$RUNNER_OS" != Windows ] && [ -n "${RERAIL_JEMALLOC_CACHE_KEY:-}" ]; then
-          prebuilt="$DIR/jemalloc/$RERAIL_JEMALLOC_CACHE_KEY/libjemalloc_pic.a"
-          if [ -n "${JEMALLOC_OVERRIDE:-}" ] && [ -f "$prebuilt" ]; then
-            touch "$prebuilt"
-          else
-            target_dir="${CARGO_TARGET_DIR:-target}"
-            found=()
-            if [ -d "$target_dir" ]; then
-              while IFS= read -r -d '' lib; do
-                found+=("$lib")
-              done < <(find "$target_dir" -path '*/build/tikv-jemalloc-sys-*/out/lib/libjemalloc_pic.a' -type f -print0)
-            fi
-            if [ "${#found[@]}" -eq 1 ]; then
-              mkdir -p "$(dirname "$prebuilt")"
-              cp "${found[0]}" "$prebuilt"
-              echo "Saved prebuilt jemalloc ($(du -sh "$prebuilt" | cut -f1), key $RERAIL_JEMALLOC_CACHE_KEY)."
-            fi
-          fi
-        fi
         if [ ! -e "$DIR.since" ]; then exit 0; fi
         before="$(du -sh "$DIR" | cut -f1)"
         find "$DIR" -type f ! -newer "$DIR.since" -delete

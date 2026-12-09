@@ -66,23 +66,4 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
-      run: |
-        set -euo pipefail
-        id="$(curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 60 --max-time 60 -H "Authorization: Bearer $GH_TOKEN" \
-          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100&name=built" \
-          | node -e 'const { artifacts = [] } = JSON.parse(require("node:fs").readFileSync(0, "utf8")); const hit = artifacts.find((a) => !a.expired && a.name === "built"); if (hit) console.log(hit.id);')"
-        if [ -z "$id" ]; then
-          echo "::error::node-deps: unexpired artifact built not found in run $GITHUB_RUN_ID"
-          exit 1
-        fi
-        tmp="${RUNNER_TEMP//\\//}"
-        zip="$tmp/built-artifact.zip"
-        trap 'rm -f "$zip"' EXIT
-        started=$SECONDS
-        curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 300 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
-          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
-        unzip -q -o "$zip" -d . || 7z x -y -o. "$zip" > /dev/null
-        # Match actions/download-artifact's mtime semantics: zip entries carry the build job's earlier timestamps,
-        # which are older than this job's checkout and fail ensureFresh checks on dist/.
-        if [ -d dist ]; then find dist -type f -exec touch {} +; fi
-        echo "Downloaded built (artifact $id) in $((SECONDS - started)) s."
+      run: node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name built --dest . --touch dist

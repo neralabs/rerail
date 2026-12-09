@@ -97,34 +97,10 @@ runs:
         GH_TOKEN: ${{ github.token }}
         KEY: ${{ steps.entry.outputs.key }}
         RUN_ID: ${{ inputs.run-id }}
-      run: |
-        set -euo pipefail
-        id="$(curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 60 --max-time 60 -H "Authorization: Bearer $GH_TOKEN" \
-          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100&name=$KEY" \
-          | node -e 'const { artifacts = [] } = JSON.parse(require("node:fs").readFileSync(0, "utf8")); const hit = artifacts.find((a) => !a.expired && a.name === process.env.KEY); if (hit) console.log(hit.id);')"
-        if [ -z "$id" ]; then
-          echo "::error::pack-test-data: unexpired artifact $KEY not found in run $RUN_ID"
-          exit 1
-        fi
-        tmp="${RUNNER_TEMP//\\//}"
-        zip="$tmp/pack-test-data-$KEY.zip"
-        in="$tmp/pack-test-data-in-$KEY"
-        trap 'rm -rf "$zip" "$in"' EXIT
-        rm -rf "$in" && mkdir -p "$in"
-        # curl sends the token to the API alone, not to the storage host the API redirects to.
-        started=$SECONDS
-        curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 300 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -o "$zip" \
-          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
-        unzip -q -o "$zip" -d "$in" || 7z x -y -o"$in" "$zip" > /dev/null
-        # Copy only the archive directory into the checkout so a downloaded zip can never overwrite tracked files
-        # before `scripts/s3/pack-fixtures.mjs pull` verifies every archive's sha256 against the committed locks.
-        if [ ! -d "$in/.rerail/pack-data/archives" ]; then
-          echo "::error::pack-test-data: artifact $KEY (run $RUN_ID) lacks .rerail/pack-data/archives/"
-          exit 1
-        fi
-        mkdir -p .rerail/pack-data/archives
-        cp -Rf "$in/.rerail/pack-data/archives"/. .rerail/pack-data/archives/
-        echo "Downloaded $KEY (artifact $id from run $RUN_ID) in $((SECONDS - started)) s."
+      run: >-
+        node scripts/check/ci/download-artifact.mjs
+        --run "$RUN_ID" --name "$KEY"
+        --only .rerail/pack-data/archives --dest .rerail/pack-data/archives
 
     # The role reads the bucket; it is assumed with the job's OIDC token, so no AWS secret is stored here. The
     # credentials are this step's outputs, not exported, so only the pull step below holds them.
