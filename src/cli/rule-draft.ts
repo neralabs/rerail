@@ -987,6 +987,8 @@ export interface AddedRule {
   mode: RuleMode;
   /** What else the person should know: for a `.rerail` rule, that its `.test` blocks could not run, and why. */
   notes: readonly string[];
+  /** The compiler's reason an updated library rule does not run, printed separately on stderr. */
+  inactiveNotes?: readonly string[];
 }
 
 function libraryWriteError(error: unknown, ruleId: string): RuleDraftError {
@@ -1165,12 +1167,11 @@ export function addRuleDraft(
  * session runs it, so the rule as stored runs on no secret-like file.
  */
 function addLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, edit: LibraryEdit, changedByAgent: boolean): AddedRule {
-  const inLibrary = libraryHoldsId(database, edit.id);
-  // A library rule a later release bundled the id of wins over the By Rerail rule, so an edit with its id edits it.
-  if (ruleCatalog.documents.has(edit.id) && !inLibrary) {
-    return addRerailRuleCopy(database, ruleCatalog, checkout, edit.id, edit.folder, edit.edited, changedByAgent);
-  }
-  if (!inLibrary) {
+  // An existing library rule wins even if a later release bundles the same id.
+  if (!libraryHoldsId(database, edit.id)) {
+    if (ruleCatalog.documents.has(edit.id)) {
+      return addRerailRuleCopy(database, ruleCatalog, checkout, edit.id, edit.folder, edit.edited, changedByAgent);
+    }
     const slug = ruleFilenameSlug(edit.id);
     const ext = typeof edit.edited === "function" ? RERAIL_DOCUMENT_EXTENSION : ".json";
     throw new RuleDraftError(
@@ -1184,7 +1185,10 @@ function addLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, chec
   const notes = stored.copiedFromRuleId === null
     ? ["This rule is still kept on this computer. Run `rerail rules move` in a terminal to move it into .rerail/rules/."]
     : [];
-  return { ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders, copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes };
+  return {
+    ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders, copiedFromRuleId: null,
+    setUp, mode: stored.document.rule.mode, notes, inactiveNotes: storedCodeRuleNotes(stored.document),
+  };
 }
 
 /** `edit` stored as your rule, or the {@link RuleDraftError} that says why it is refused. */
@@ -1860,6 +1864,7 @@ async function runAdd(file: string, repo: string, stdout: CommandOutput, stderr:
     stderr.write(`● The rule was not added: ${error.message}\n`);
     return 1;
   }
+  for (const note of added.inactiveNotes ?? []) stderr.write(`● ${note}\n`);
   for (const line of addedLines(added)) stdout.write(`${line}\n`);
   // The same dashboard the footer and steers link to, scoped to this checkout's repository when the daemon knows it.
   const dashboard = await readRulesDashboard({ cwd: repo });
