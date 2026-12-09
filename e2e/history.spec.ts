@@ -113,6 +113,36 @@ test.describe("History by rule over a mature repository", () => {
     await expect(content(page).locator('.hist .ev[data-outcome="steered"] .hoc').first()).toHaveText("Steered");
   });
 
+  test("a chip change shows a rule's first row within 50 ms", async ({ page, rerail }) => {
+    const rule = "typescript-eslint-no-non-null-assertion";
+    const url = await rerail.dashboard("mature", { hash: `history?outcome=logged&rule=${rule}` });
+    const firstPage = page.waitForResponse(response => {
+      const requested = new URL(response.url());
+      return requested.pathname === "/api/violations" && requested.searchParams.get("ruleId") === rule && response.ok();
+    });
+    await page.goto(url);
+    await firstPage;
+    await expect(content(page).locator('.hchips [data-i="logged"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(content(page).locator(".hist .hdetail")).toContainText(rule);
+
+    const ms = await page.evaluate(id => new Promise<number>((resolve, reject) => {
+      const start = performance.now();
+      const observe = new MutationObserver(() => {
+        const chip = document.querySelector('.hchips [data-i="steered"][aria-pressed="true"]');
+        const row = document.querySelector('.hist .ev[data-outcome="steered"]');
+        if (chip === null || row === null || row.getClientRects().length === 0) return;
+        observe.disconnect();
+        clearTimeout(deadline);
+        resolve(performance.now() - start);
+      });
+      const deadline = setTimeout(() => { observe.disconnect(); reject(new Error("Steered never showed a row")); }, 10_000);
+      observe.observe(document.querySelector("#content")!, { subtree: true, attributes: true, childList: true });
+      location.hash = `history?outcome=steered&rule=${id}`;
+    }), rule);
+    console.info(`History chip to first row: ${ms.toFixed(1)} ms`);
+    expect(ms, "chip change to first visible Steered row in milliseconds").toBeLessThanOrEqual(50);
+  });
+
   test("a legacy #activity?rule= link shows that rule", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "activity?rule=eslint-eqeqeq" }));
 
