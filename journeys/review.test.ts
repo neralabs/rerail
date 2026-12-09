@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JOURNEYS } from "./manifest.js";
 import { buildReview, readRecords, reviewHeadline, runInfo, summaryLines } from "./review/build.js";
@@ -259,7 +260,11 @@ describe("building the review", () => {
     const folder = scratch();
     const output = join(folder, "github-output");
     writeFileSync(output, "earlier=kept\n");
-    execFileSync(process.execPath, ["--import", "tsx", "journeys/review/build.ts", "--in", join(folder, "none"), "--out", join(folder, "pages"), "--output", output], { env: { ...process.env, GITHUB_RUN_ID: "" } });
+    // From the repository's root, where tsx resolves, whatever folder the tests run from.
+    execFileSync(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./review/build.ts", import.meta.url)), "--in", join(folder, "none"), "--out", join(folder, "pages"), "--output", output], {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      env: { ...process.env, GITHUB_RUN_ID: "" },
+    });
     expect(readFileSync(output, "utf8")).toBe("earlier=kept\nheadline=no review data in this run\n");
   });
 

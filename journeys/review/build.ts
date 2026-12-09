@@ -68,36 +68,34 @@ function headLine(steps: number, journeys: number): string {
   return parts.filter((part) => part !== "").join(", ") || "every step within budget";
 }
 
-/** What the summary and the headline are made of: the steps that need attention and the journeys with no data, on the reference platform. */
-function reviewed(reviews: readonly JourneyReview[], missing: readonly JourneySpec[]): { attention: string[]; unmeasured: string[] } {
-  const reference = reviews.filter((review) => review.primary.platform === REFERENCE_PLATFORM);
+/**
+ * The review in a head line and the lines under it, worked out once for the run summary and the tracking issue: what
+ * needs attention on the reference platform and each reviewed journey with no data there (`missing` wrote no record at
+ * all: its set-up failed before its first step, or its job never ran); or, with nothing to compare, why.
+ */
+function outcome(reviews: readonly JourneyReview[], missing: readonly JourneySpec[]): { headline: string; details: string[] } {
   const where = platformName(REFERENCE_PLATFORM);
+  if (reviews.length === 0) return { headline: "no review data in this run", details: [] };
+  const reference = reviews.filter((review) => review.primary.platform === REFERENCE_PLATFORM);
+  if (reference.length === 0) return { headline: `no ${where} data, so nothing compared with the budgets`, details: [] };
   const attention = reference.flatMap((review) => review.verdicts.filter(needsAttention).map((verdict) => `- ${review.spec.id}, ${verdict.spec.title}: ${attentionLine(verdict)}`));
   const unmeasured = [...reviews.filter((review) => !reference.includes(review)).map((review) => review.spec), ...missing].map((spec) => `- ${spec.id}: no ${where} data`);
-  return { attention, unmeasured };
+  return { headline: `${headLine(attention.length, unmeasured.length)} on ${where}`, details: [...attention, ...unmeasured] };
+}
+
+/** The run summary's lines for `outcome`: its head line, where the pages are when any were built, and its details. */
+function summaryOf({ headline, details }: { headline: string; details: string[] }, built: boolean): string[] {
+  return built ? [`Journey review: ${headline} · pages in the artifact ${REVIEW_ARTIFACT}`, ...details] : [`Journey review: ${headline}.`];
 }
 
 /** The review in one line: what needs attention on the reference platform, or why nothing was compared. */
 export function reviewHeadline(reviews: readonly JourneyReview[], missing: readonly JourneySpec[] = []): string {
-  const where = platformName(REFERENCE_PLATFORM);
-  if (reviews.length === 0) return "no review data in this run";
-  if (!reviews.some((review) => review.primary.platform === REFERENCE_PLATFORM)) return `no ${where} data, so nothing compared with the budgets`;
-  const { attention, unmeasured } = reviewed(reviews, missing);
-  return `${headLine(attention.length, unmeasured.length)} on ${where}`;
+  return outcome(reviews, missing).headline;
 }
 
-/**
- * The run summary's lines: what needs attention on the reference platform, each reviewed journey with no data there
- * (`missing` wrote no record at all: its set-up failed before its first step, or its job never ran), and where the
- * pages are.
- */
+/** The run summary's lines: the head line, where the pages are, what needs attention and the journeys with no data. */
 export function summaryLines(reviews: readonly JourneyReview[], missing: readonly JourneySpec[] = []): string[] {
-  const headline = reviewHeadline(reviews, missing);
-  if (reviews.length === 0) return [`Journey review: ${headline}.`];
-  const where = ` · pages in the artifact ${REVIEW_ARTIFACT}`;
-  if (!reviews.some((review) => review.primary.platform === REFERENCE_PLATFORM)) return [`Journey review: ${headline}${where}`];
-  const { attention, unmeasured } = reviewed(reviews, missing);
-  return [`Journey review: ${headline}${where}`, ...attention, ...unmeasured];
+  return summaryOf(outcome(reviews, missing), reviews.length > 0);
 }
 
 /** Writes `index.html` and a page per reviewed journey with records into `out`, and answers the summary's lines and the headline. */
@@ -113,7 +111,8 @@ export function buildReview(records: readonly ReviewRecord[], out: string, run: 
   }
   const missing = REVIEWED_JOURNEYS.filter((spec) => !reviews.some((review) => review.spec === spec));
   writeFileSync(join(out, "index.html"), renderIndex(reviews, missing, run));
-  return { summary: summaryLines(reviews, missing), headline: reviewHeadline(reviews, missing) };
+  const result = outcome(reviews, missing);
+  return { summary: summaryOf(result, reviews.length > 0), headline: result.headline };
 }
 
 function argument(args: readonly string[], name: string): string | undefined {

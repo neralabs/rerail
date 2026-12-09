@@ -46,7 +46,8 @@ each reviewed journey with no Linux x64 data, so it never reads clean without it
 
 The nightly run (`journeys-nightly.yml`) links the review from its tracking issue: `journeys.yml` gives the uploaded
 artifact's address and the summary's head line as its `review-url` and `review-headline` outputs, and each text the
-issue gets ends with `[Journey review](…): <head line>.`
+issue gets has `[Journey review](…): <head line>.` under its counts. A night whose build failed has no review, and no
+link.
 
 ## Adding a step, or a journey
 
