@@ -67,17 +67,11 @@ test("“See them” on a language's pack page opens the language's page, with a
   expect(elsewhere).toBe(counted);
 });
 
-test("the Tag filter names each pack tag in words, the applied line says the same name, and a rule's details list its tags so", async ({ page, rerail }) => {
+// The Tag filter and the applied line name tags the same way: test/ui/models/ui-rule-search.test.ts proves those.
+test("a rule's details list its tags by name", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("mature", { hash: "pack/typescript" }));
-  await menu(page, "Tag").locator("summary").click();
-  const types = page.locator('#content [data-f="tag:types"]');
-  await expect(types.locator("xpath=..")).toContainText("Types");
-  await types.click();
-  await expect(types).toBeChecked();
-  await expect(pills(page)).toHaveCount(1);
-  await expect(pills(page).first()).toContainText("Types");
-  await page.keyboard.press("Escape");
-
   await page.locator('#content [data-act="detail"]').first().click();
-  await expect(sheet(page)).toContainText(/Tags\s*(?:[A-Z][a-z ]+, )*Types/u);
+  // Every rule a pack ships has a tag; each shows capitalised, as words, never as its id ("error-handling").
+  const tags = sheet(page).locator("dt", { hasText: /^Tags$/u }).locator("xpath=following-sibling::dd[1]");
+  await expect(tags).toHaveText(/^[A-Z][^-]*$/u);
 });

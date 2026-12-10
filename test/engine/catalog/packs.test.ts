@@ -89,6 +89,17 @@ describe("rule ids across packs", () => {
   });
 });
 
+describe("the tags of the packs' rules", () => {
+  // Search and the Tag filter find a pack's rules by their tags, so a rule a pack ships with none is one they miss.
+  it("gives every rule a pack ships at least one tag", () => {
+    const untagged = packs.flatMap(id => {
+      const { rules } = JSON.parse(readFileSync(join(PACKS, id, "pack.json"), "utf8")) as { rules: { id: string; tags?: string[] }[] };
+      return rules.filter(rule => (rule.tags ?? []).length === 0).map(rule => `packs/${id}: ${rule.id}`);
+    });
+    expect(untagged).toEqual([]);
+  });
+});
+
 describe("validatePack", () => {
   const temporary: string[] = [];
   afterEach(() => {
