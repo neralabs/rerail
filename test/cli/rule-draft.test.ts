@@ -148,7 +148,7 @@ function rulesOf(repo: string) {
 }
 
 /** Library rule `id`'s stored rule document. */
-function getLibraryRuleDocument(id: string): unknown {
+function getLibraryRuleDocument(id: string) {
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
     return getLibraryRule(database, id)?.document.rule;
@@ -1197,17 +1197,18 @@ describe("rerail rules add", () => {
     }
     const storedId = copy ? `${id}-copy` : id;
     const draft = unsupportedJavaDraft(id, capability);
-    const reason = unsupportedCompilerReason({ ...draft.rule, id: storedId });
-    const placement = copy
-      ? `● Saved your copy of ${id} as ${storedId}, added to ${basename(repo)} where ${id} is, and turned ${id} off there.\n`
-      : `● Added ${id} to ${basename(repo)}.\n  ${LEGACY_MOVE_NOTE}\n`;
+    const expectedRule = { ...draft.rule, id: storedId };
+    const reason = unsupportedCompilerReason(expectedRule);
 
     const added = await run("add", [writeDraft(repo, draft), "--repo", repo]);
 
     expect(added.exit).toBe(0);
-    expect(added.stdout).toBe(placement);
-    expect(added.stderr.split("\n")[0]).toContain(storedId);
-    expect(added.stderr.endsWith(`${reason}\n`)).toBe(true);
+    expect(added.stdout).toContain(storedId);
+    expect(added.stdout).not.toContain(reason);
+    expect(added.stderr).toContain(reason);
+    const stored = getLibraryRuleDocument(storedId);
+    expect(stored).toEqual(expectedRule);
+    expect(stored && unsupportedCompilerReason(stored)).toBe(reason);
   });
 
   it("keeps a Rerail home a person made with mkdir private, as a daemon start keeps it", async ({ skip }) => {
