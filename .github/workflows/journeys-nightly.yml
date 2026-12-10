@@ -78,6 +78,10 @@ jobs:
   journeys:
     name: Release journeys
     needs: [version, package]
+    # journeys.yml's summary reads main's nightly runs for the review's history.
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/journeys.yml
     with:
       core: ${{ needs.version.outputs.version }}

@@ -1,12 +1,12 @@
-/** The fresh-install journey's steps (`journeys/flows/fresh-install.journey.ts`). */
+/** The first-day flow's steps (`journeys/flows/first-day.journey.ts`). */
 import { agentCall, click, installing, sessionStart, typed } from "../budgets.js";
 import type { JourneySpec } from "../types.js";
 
-export const freshInstall: JourneySpec = {
-  id: "fresh-install",
-  title: "Fresh install in a React and TypeScript repository, with Claude Code",
+export const firstDay: JourneySpec = {
+  id: "first-day",
+  title: "The first day: set-up in a React and TypeScript repository, with Claude Code",
   who: "A developer trying Rerail for the first time, accepting set-up's defaults.",
-  goal: "Turn Rerail on and see it steer the coding agent's first broken rule.",
+  goal: "Turn Rerail on, see it steer the coding agent's first broken rule, and find their way around it.",
   mistake: "The agent writes a file that breaks a rule of a pack set-up suggested.",
   steps: [
     {
@@ -71,6 +71,15 @@ export const freshInstall: JourneySpec = {
       did: "The agent wrote the rule's passing example.",
       expected: "No steer.",
       budget: agentCall,
+    },
+    {
+      id: "slash-rerail",
+      title: "Type /rerail",
+      where: "Coding agent",
+      input: { kind: "prompt", text: "/rerail" },
+      did: "Typed /rerail in Claude Code, which runs the command its file names.",
+      expected: "Every Rerail command, each with its slash, at once.",
+      budget: typed,
     },
     {
       id: "overview",

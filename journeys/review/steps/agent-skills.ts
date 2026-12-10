@@ -1,10 +1,14 @@
-/** The agent-skills journey's steps (`journeys/agent/skills.journey.ts`). */
+/**
+ * The agent-skills journey's steps (`journeys/agent/skills.journey.ts`): the first day and making rules your own, played
+ * with a real Claude Code. `install` is first-day's set-up; `create`, `broken` and `narrow` are own-rules' rule of the
+ * person's own; `report` and `decline` are own-rules' declined steer, taken further by a bug report.
+ */
 import { AGENT_TASK, exactly } from "../budgets.js";
 import type { JourneySpec } from "../types.js";
 
 export const agentSkills: JourneySpec = {
   id: "agent-skills",
-  title: "A person uses Rerail's skills in Claude Code",
+  title: "The first day and a rule of your own, in Claude Code's skills",
   who: "A developer who works in Claude Code and asks it, not a terminal, to set Rerail up and change its rules.",
   goal: "Install Rerail, add a rule and narrow it, and report a rule that flagged fine code, all from Claude Code.",
   mistake: "A new session writes a console.log, which the person's new rule forbids.",

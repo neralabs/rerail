@@ -1,16 +1,21 @@
 /**
- * C7, a teammate's clone (`.plan-release-journeys.md`, Task 13). A teammate, in sandbox A, commits a rule in the
- * repository's `.rerail/rules/` and a file that already breaks it. A person, in sandbox B with a home of its own, clones
- * the repository and runs `npx @neralabs/rerail setup` in the clone, answering as a person, for Claude Code:
+ * Flow 4, the team. A teammate, in sandbox A, commits the packs the team runs in `.rerail/packs.json`, a rule in the
+ * repository's `.rerail/rules/` and a file that already breaks it, sets the candidate up for Claude Code using that
+ * configuration, and turns a pack rule off for the repository. A person,
+ * in sandbox B with a home of its own, clones the repository and runs `npx @neralabs/rerail setup` in the clone, answering
+ * as a person, who uses the repository's configuration too:
  *
  * - the committed rule runs in the clone in the mode its document sets, Steer, with no approval asked;
  * - a session in the clone is steered for its own edit that breaks the committed rule, and the finding is recorded for
  *   it, and in the same run it is never steered, nor has a finding, for the committed file that already breaks it;
+ * - what Git does not carry, the repository's rule settings, moves with `rerail rules export` on A and `rerail rules
+ *   import` on B: the pack rule the teammate turned off is off in the clone too, and every rule's mode and on or off
+ *   match;
  * - a second clone of the repository that a coding agent's session reaches before the person does runs none of the
  *   repository's rules until the person accepts it (`POST /api/checkouts/accept`), and runs them from then on.
  *
- * The clone's remote is the address of the team's host, never contacted, so Rerail knows the repository by it, as it
- * does a repository cloned from a host.
+ * Both clones' remote is the address of the team's host, never contacted, so Rerail knows the repository by it on both
+ * machines, as it does a repository cloned from a host.
  *
  * Set-up runs no session, and its first repository audit is experimental and off by default
  * (`RERAIL_EXPERIMENTAL_FIRST_REPOSITORY_AUDIT`), so nothing of set-up's could steer anyone: no case claims it.
@@ -35,24 +40,28 @@ import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type ScriptedSession } from "../support/scripted-agent.js";
 import { gitAsPerson, useGitIdentity } from "../support/situations.js";
-import type { EffectiveRule } from "../support/state-checks.js";
+import { PACK_PREFIX, type EffectiveRule } from "../support/state-checks.js";
 
-/** npx downloads core and its engine package. */
-const SETUP_TIMEOUT_MS = 1_200_000;
+/** npx downloads core and its engine package, on each of the two machines. */
+const SETUP_TIMEOUT_MS = 2_400_000;
 const STEP_TIMEOUT_MS = 300_000;
 
 const RULE: CreatedRule = { id: "local:journey-teammate-call", marker: "teammateCall", mode: "steer" };
 const BREAKS = `${RULE.marker}();\n`;
 /** Where the teammate commits the rule, and the file from before it that already breaks it. */
 const RULE_FILE = ".rerail/rules/teammate-call.json";
+/** The packs the team runs, as `docs/repository-packs.md` has a repository declare them. */
+const PACKS_FILE = ".rerail/packs.json";
+/** The published pack the team's `.rerail/packs.json` lists, at its candidate version. */
+const TEAM_PACK = "typescript";
 const COMMITTED = "src/teammate.ts";
-const SESSION_ID = "teammate-clone";
+const SESSION_ID = "team-clone";
 /** The repository's address on the team's host, which each clone has as its remote. No step contacts it. */
 const TEAM_REMOTE = "https://git.example.test/team/app.git";
 /** Set-up's run in the clone and the questions it asks there, as the journey review's steps. */
 const SETUP_STEPS = { install: "install", answers: { sessions: "sessions", "repo-config": "use-config" } };
 
-describe("a teammate's clone of a repository with a committed rule", () => {
+describe("the team: a teammate's clone of a repository with a committed rule", () => {
   let teammate: Sandbox | undefined;
   let person: Sandbox | undefined;
   let session: ScriptedSession | undefined;
@@ -65,16 +74,20 @@ describe("a teammate's clone of a repository with a committed rule", () => {
   };
   const api = () => daemonClient(clone());
   /** The review redacts both machines: the teammate's and the person's. */
-  const review = sandboxReview("teammate-clone", () => [teammate, person].filter((each): each is Sandbox => each !== undefined), () => core);
+  const review = sandboxReview("team", () => [teammate, person].filter((each): each is Sandbox => each !== undefined), () => core);
   const violations = async (query: Record<string, string> = {}): Promise<RecordedFinding[]> =>
     (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { ruleId: RULE.id, since: "0", limit: "200", ...query })).violations;
   /** The committed rule, as the daemon lists it for the clone's checkout. */
-  const committedRule = async (): Promise<EffectiveRule | undefined> => {
-    const { repositories } = await api().get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
-    expect(repositories, "the repositories the clone's daemon lists").toHaveLength(1);
-    const { rules } = await api().get<{ rules: EffectiveRule[] }>("/api/repository/rules", { repository: repositories[0]!.repositoryKey, checkout: realpathSync(clone().repo) });
-    return rules.find((each) => each.rule.id === RULE.id);
+  const committedRule = async (): Promise<EffectiveRule | undefined> => (await rulesOf(clone())).find((each) => each.rule.id === RULE.id);
+  /** The rules a sandbox's daemon lists for its one repository, in its checkout. */
+  const rulesOf = async (sandbox: Sandbox): Promise<EffectiveRule[]> => {
+    const { repositories } = await daemonClient(sandbox).get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
+    expect(repositories, "the repositories the daemon lists").toHaveLength(1);
+    return (await daemonClient(sandbox).get<{ rules: EffectiveRule[] }>("/api/repository/rules", { repository: repositories[0]!.repositoryKey, checkout: realpathSync(sandbox.repo) })).rules;
   };
+  /** What a person sees of each rule in the repository: whether it is on, and its mode, by rule id. */
+  const settingsOf = async (sandbox: Sandbox): Promise<Record<string, { on: boolean; mode: string }>> =>
+    Object.fromEntries((await rulesOf(sandbox)).map((each) => [each.rule.id, { on: each.on, mode: each.mode }]));
 
   beforeAll(async () => {
     // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandboxes.
@@ -82,19 +95,27 @@ describe("a teammate's clone of a repository with a committed rule", () => {
     const candidate = await journeyCandidate();
     core = candidate.core;
 
-    // The teammate commits the rule document (the draft's `rule`, `docs/writing-rules.md`) and a file that breaks it.
-    teammate = await createSandbox({ name: "teammate" });
+    // The teammate, in their clone, whose remote is the team's host, commits the packs the team runs, the rule document
+    // (the draft's `rule`, `docs/writing-rules.md`) and a file that breaks it, then sets Rerail up using that
+    // configuration, as the person does in their clone: both machines run the same packs at the same versions.
+    teammate = await createSandbox({ name: "team-teammate" });
     useGitIdentity(teammate);
+    gitAsPerson(teammate, ["remote", "add", "origin", TEAM_REMOTE]);
+    const teamPackVersion = candidate.packs[`${PACK_PREFIX}${TEAM_PACK}`];
+    if (teamPackVersion === undefined) throw new Error(`the candidate set has no version of the ${TEAM_PACK} pack`);
     const { rule } = draftOf(RULE) as { rule: object };
     mkdirSync(join(teammate.repo, ".rerail", "rules"), { recursive: true });
+    writeFileSync(join(teammate.repo, PACKS_FILE), `${JSON.stringify({ schema: "rerail.packs/1", packs: [{ id: TEAM_PACK, version: teamPackVersion }] }, null, 2)}\n`);
     writeFileSync(join(teammate.repo, RULE_FILE), `${JSON.stringify(rule, null, 2)}\n`);
     mkdirSync(join(teammate.repo, "src"), { recursive: true });
     writeFileSync(join(teammate.repo, COMMITTED), BREAKS);
-    gitAsPerson(teammate, ["add", "--", RULE_FILE, COMMITTED]);
-    gitAsPerson(teammate, ["commit", "-q", "-m", "A rule for the team, and a call from before it"]);
+    gitAsPerson(teammate, ["add", "--", PACKS_FILE, RULE_FILE, COMMITTED]);
+    gitAsPerson(teammate, ["commit", "-q", "-m", "The team's packs, a rule for the team, and a call from before it"]);
+    teammate.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
+    await setUpRerail(teammate, { version: candidate.core, agents: ["claude-code"] });
 
     // The person clones it into a sandbox of their own and sets Rerail up there.
-    person = await createSandbox({ name: "teammate-clone", cloneOf: teammate.repo });
+    person = await createSandbox({ name: "team-clone", cloneOf: teammate.repo });
     gitAsPerson(person, ["remote", "set-url", "origin", TEAM_REMOTE]);
     person.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     const settingUp = person;
@@ -108,13 +129,13 @@ describe("a teammate's clone of a repository with a committed rule", () => {
 
   afterAll(async () => {
     await session?.stop().catch(() => undefined);
-    if (person !== undefined) {
-      await person.rerail(["daemon", "stop"]);
-      if (failed) console.error(`teammate-clone failed; the clone's sandbox is kept at ${person.root}`);
-      await person.close({ keepFiles: failed });
+    for (const [machine, which] of [[person, "the clone's"], [teammate, "the teammate's"]] as const) {
+      if (machine === undefined) continue;
+      await machine.rerail(["daemon", "stop"]);
+      if (failed) console.error(`team failed; ${which} sandbox is kept at ${machine.root}`);
+      await machine.close({ keepFiles: failed });
     }
-    if (teammate !== undefined) await teammate.close({ keepFiles: failed });
-  }, 120_000);
+  }, 240_000);
 
   it("runs the committed rule in the clone, from the worktree, on", async () => {
     const listed = await committedRule();
@@ -158,6 +179,32 @@ describe("a teammate's clone of a repository with a committed rule", () => {
     await assertNothingAsksForApproval(clone(), SESSION_ID, context);
   }, STEP_TIMEOUT_MS);
 
+  it("brings the repository's rule settings from the teammate's machine with `rules export` and `rules import`", async () => {
+    const machineA = teammate!;
+    // A rule of the pack `.rerail/packs.json` lists, on in both clones: the teammate turns it off in the dashboard
+    // (`PUT /api/repository/settings`).
+    const packRule = (await rulesOf(machineA)).find((each) => each.source.kind === "pack" && each.source.id === TEAM_PACK && each.on);
+    expect(packRule, `a rule of the ${TEAM_PACK} pack that is on after the teammate's set-up`).toBeDefined();
+    const turnedOff = packRule!.rule.id;
+    const { repositories } = await daemonClient(machineA).get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
+    await daemonClient(machineA).put("/api/repository/settings", { repository: repositories[0]!.repositoryKey, owner: "repository", targets: [{ kind: "rule", id: turnedOff }], on: false });
+    expect((await settingsOf(machineA))[turnedOff], "the pack rule on the teammate's machine").toMatchObject({ on: false });
+    expect((await settingsOf(clone()))[turnedOff], "the pack rule in the clone before the import").toMatchObject({ on: true });
+
+    const exported = join(machineA.root, "team-settings.json");
+    const dumped = await machineA.rerail(["rules", "export", "--output", exported]);
+    expect(dumped.status, `${dumped.stdout}\n${dumped.stderr}`).toBe(0);
+    expect(dumped.stdout).toMatch(/^Exported \d+ rules created by you and [1-9]\d* repositories/u);
+
+    await review.step("import", async (step) => {
+      const imported = await step.typed(() => clone().rerail(["rules", "import", exported]));
+      step.text(imported.stdout);
+      expect(imported.status, `${imported.stdout}\n${imported.stderr}`).toBe(0);
+      expect(imported.stdout).toMatch(/^Imported \d+ rules created by you and [1-9]\d* repositories/u);
+    });
+    expect(await settingsOf(clone()), "every rule's mode and on or off in the clone, against the teammate's").toEqual(await settingsOf(machineA));
+  }, STEP_TIMEOUT_MS);
+
   it("runs none of the repository's rules in a second clone a session reaches first, until the person accepts it", async (context) => {
     const { core } = await journeyCandidate();
     if (predatesRelease(core, FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS)) context.skip(`the candidate (${core}) predates a checkout that waits for a person to accept it (first in ${FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS})`);
@@ -176,31 +223,31 @@ describe("a teammate's clone of a repository with a committed rule", () => {
 
     // A coding agent's session reaches it first: Rerail files the checkout under the repository its remote names, not
     // accepted, so the session runs none of the repository's rules.
-    const before = scriptedSession(clone(), "claude-code", "teammate-second-before", { cwd: second });
+    const before = scriptedSession(clone(), "claude-code", "team-second-before", { cwd: second });
     await before.start();
     try {
       const broken = await before.write("src/unaccepted.ts", BREAKS);
       const next = await before.shell("git status --short");
       expect([...broken.steers, ...next.steers], `steers in a checkout no person accepted:\n${broken.output}\n${next.output}`).toEqual([]);
-      expect(await read("teammate-second-before"), "what a hook reads of the checkout before it is accepted").toMatchObject({ repositoryState: "not-set-up", accepted: false });
+      expect(await read("team-second-before"), "what a hook reads of the checkout before it is accepted").toMatchObject({ repositoryState: "not-set-up", accepted: false });
     } finally {
       await before.stop();
     }
     // An audit a candidate wrongly ran there records its findings when it ends, so the read waits for it.
-    await auditSettled(api(), "teammate-second-before");
+    await auditSettled(api(), "team-second-before");
     expect((await violations({ since: String(since) })).filter((each) => each.path?.endsWith("unaccepted.ts") === true), "findings of the write in the checkout no person accepted").toEqual([]);
 
     // The person accepts it, as `rerail start` there does: the checkout is the repository's, and its rules run there.
     expect(await api().post("/api/checkouts/accept", { checkout })).toEqual({ checkoutPath: checkout, repositoryKey });
-    const after = scriptedSession(clone(), "claude-code", "teammate-second-after", { cwd: second });
+    const after = scriptedSession(clone(), "claude-code", "team-second-after", { cwd: second });
     await after.start();
     try {
-      const accepted = await read("teammate-second-after");
+      const accepted = await read("team-second-after");
       expect({ repositoryState: accepted.repositoryState, accepted: accepted.accepted }, "what a hook reads of the checkout once it is accepted").toEqual({ repositoryState: "started", accepted: undefined });
       const broken = await after.write("src/accepted.ts", BREAKS);
       const next = steerFor("src/accepted.ts", broken) === undefined ? await after.shell("git status --short") : undefined;
       expect(steerFor("src/accepted.ts", broken, next), `${RULE.id} steers a session in the accepted checkout:\n${broken.output}\n${next?.output ?? ""}`).toBeDefined();
-      expect((await awaitFindings(api(), { ruleId: RULE.id, since }, "accepted.ts")).map((each) => ({ sessionId: each.sessionId, logged: each.logged })), "who the finding in the accepted checkout is recorded for").toEqual([{ sessionId: "teammate-second-after", logged: false }]);
+      expect((await awaitFindings(api(), { ruleId: RULE.id, since }, "accepted.ts")).map((each) => ({ sessionId: each.sessionId, logged: each.logged })), "who the finding in the accepted checkout is recorded for").toEqual([{ sessionId: "team-second-after", logged: false }]);
     } finally {
       await after.stop();
     }
