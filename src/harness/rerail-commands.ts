@@ -89,8 +89,9 @@ export function createRuleSkillPath(packageRoot: string): string {
 
 /**
  * `/rerail-create`: suggest rules from this repo's sessions and standards, or write the one the person names. The skill in
- * the package holds the steps; this keeps the commands and the one promise that matters in the command itself: test before
- * showing. A rule the person asks for is added once they say yes; Suggest's tested rules are added as they are set.
+ * the package holds the steps; this keeps the commands and the promises that matter in the command itself: test before
+ * showing, and nothing written into the repo before the person says yes. New rules are files in `.rerail/rules/`, since
+ * `rules add` refuses them.
  */
 export function createRuleInstructions({ cli, packageRoot, request, shell }: CreateRuleInstructionsInput): string {
   return [
@@ -100,7 +101,7 @@ export function createRuleInstructions({ cli, packageRoot, request, shell }: Cre
     `Wherever it says \`rerail\`, run \`${cli}\`.`,
     "",
     "- With words: write that rule (the skill's Write).",
-    "- With no words: suggest rules from this repo's sessions and standards (the skill's Suggest): write and test each, add the ones that pass, and list what you added.",
+    "- With no words: suggest rules from this repo's sessions and standards (the skill's Suggest): write and test each, list the ones that pass, and write them into `.rerail/rules/` once the person says yes.",
     "- If the words say a rule is wrong or noisy: tune it (the skill's Tune).",
     "- If the words change only where a rule applies: change its scope and nothing else (the skill's Scope).",
     "",
@@ -114,9 +115,10 @@ export function createRuleInstructions({ cli, packageRoot, request, shell }: Cre
     `${cli} rules add <rule.rerail | draft.json>`,
     "```",
     "",
-    "Test every draft before showing it. A rule the person asked for: read it back with \"Add this rule?\", and run `rules add` only after they say yes. A rule from Suggest: run `rules add` once it passes.",
-    "An added rule runs at once, in the mode it is set to. The person changes its mode, turns it off or removes it on its page in the dashboard.",
-    "Never add a rule the person has not confirmed, except Suggest's tested rules. The rule belongs to this repo only: never offer \"every repo\". Never write instruction files.",
+    "Test every draft before showing it. A rule the person asked for: read it back with \"Add this rule?\", and write it into this repo's `.rerail/rules/` only after they say yes. Rules from Suggest: list the ones that pass and ask once before writing them there.",
+    "A new rule is a file in `.rerail/rules/`, never `rules add`: `rules add` refuses a new rule, and only changes a rule kept on this computer or makes an edited copy of a By Rerail rule.",
+    "A rule in `.rerail/rules/` runs at once, in the mode it is set to. The person changes its mode or turns it off on its page in the dashboard, and removes it by deleting its file.",
+    "Never add a rule the person has not confirmed. The rule belongs to this repo only: never offer \"every repo\". Never write instruction files.",
   ].join("\n");
 }
 
@@ -300,12 +302,13 @@ export function bugReportInstructions({ cli, packageRoot, request, shell }: BugR
     commandFence(shell),
     `${cli} support-bundle --json`,
     `${cli} support-bundle --json --session <id>`,
+    `${cli} version`,
     `${cli} update check`,
     `${cli} rules test <rule.rerail | draft.json> --json`,
     "```",
     "",
     "If this is a security vulnerability, it does not go in an issue: tell the person to follow SECURITY.md instead.",
-    "Never upload, post, send or paste the support bundle or its contents anywhere, and never open the issue yourself, unless the person asks you to in this session.",
+    "Never upload, post, send or paste the support bundle or its contents anywhere, and never open an issue or comment on one yourself, unless the person asks you to in this session.",
     "Never put in the bundle anything the command did not write.",
   ].join("\n");
 }

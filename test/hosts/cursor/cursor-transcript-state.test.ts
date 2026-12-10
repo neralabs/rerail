@@ -2,7 +2,10 @@
 // does not parse costs the session a second read of its transcript, never a hook, and is named once without its text.
 // node:fs/promises is spied on so the test can make the rename fail.
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import {
+  close, closeSync, constants, fdatasync, fdatasyncSync, fstatSync, fsync, fsyncSync, openSync, readdirSync, readFileSync, statSync, type BigIntStats,
+} from "node:fs";
+import { type FileHandle, mkdir, mkdtemp, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,16 +14,178 @@ import { handleCursorEvent } from "../../../src/hosts/cursor/cursor-hook.js";
 import { ingestCursorTranscript } from "../../../src/hosts/cursor/cursor-transcript.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
+vi.mock("node:fs", { spy: true });
 vi.mock("node:fs/promises", { spy: true });
+
+const fileId = ({ dev, ino }: BigIntStats): string => `${dev}:${ino}`;
+
+/** Whether the file whose id is `id` is at `path` now. */
+function isAt(path: string, id: string): boolean {
+  const stats = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return stats !== undefined && fileId(stats) === id;
+}
+
+/** The id of the file open as `fd` and the bytes it holds now, read at its path in `folder`, without assuming its name. */
+function fileSnapshot(fd: number, folder: string): readonly [id: string, text: string] | undefined {
+  const stats = fstatSync(fd, { bigint: true });
+  if (!stats.isFile()) return undefined;
+  const id = fileId(stats);
+  const path = readdirSync(folder).map(name => join(folder, name)).find(each => isAt(each, id));
+  return path === undefined ? undefined : [id, readFileSync(path, "utf8")];
+}
+
+/** Resolves once no file operation of this process is in flight: a step a writer took meanwhile has landed. */
+async function fileOperationsSettled(): Promise<void> {
+  for (let turn = 0; process.getActiveResourcesInfo().some(name => name.startsWith("FSReq")); turn += 1) {
+    if (turn === 100_000) throw new Error("a file operation stayed in flight");
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
+/** Takes the bytes a snapshot read as on the disk, unless its file is at the published path by then. */
+type Credit = (snapshot: ReturnType<typeof fileSnapshot>) => void;
+
+/**
+ * `fsync`, `fdatasync` and their synchronous forms: each covers the bytes its file held when it was asked for, and is
+ * credited once it has completed and no other file operation is in flight, so a writer that put the file at its
+ * path without waiting for the sync has it there by then.
+ */
+function watchFileSyncs(actual: typeof import("node:fs"), folder: string, credit: Credit): void {
+  for (const [mocked, real] of [[fsync, actual.fsync], [fdatasync, actual.fdatasync]] as const) {
+    vi.mocked(mocked).mockImplementation((fd, done) => {
+      const snapshot = fileSnapshot(fd, folder);
+      real(fd, error => {
+        void fileOperationsSettled().then(() => {
+          if (!error) credit(snapshot);
+          done(error);
+        }, (stuck: Error) => done(stuck));
+      });
+    });
+  }
+  for (const [mocked, real] of [[fsyncSync, actual.fsyncSync], [fdatasyncSync, actual.fdatasyncSync]] as const) {
+    vi.mocked(mocked).mockImplementation(fd => {
+      const snapshot = fileSnapshot(fd, folder);
+      real(fd);
+      credit(snapshot);
+    });
+  }
+}
+
+/** A FileHandle's `sync` and `datasync`, each credited as `watchFileSyncs` credits a sync. */
+function watchHandleSyncs(prototype: Pick<FileHandle, "sync" | "datasync">, folder: string, credit: Credit): void {
+  for (const method of ["sync", "datasync"] as const) {
+    const real = prototype[method];
+    vi.spyOn(prototype, method).mockImplementation(async function (this: FileHandle) {
+      const snapshot = fileSnapshot(this.fd, folder);
+      await real.call(this);
+      await fileOperationsSettled();
+      credit(snapshot);
+    });
+  }
+}
+
+// Windows has neither flag: there a write-through open is asked for by a string flag with `s`.
+const { O_SYNC = 0, O_DSYNC = 0 } = constants as Partial<typeof constants>;
+
+/** Whether `flags`, as `open` takes them, open a file each write to which is on the disk once it completes. */
+function writesThrough(flags: unknown): boolean {
+  if (typeof flags === "string") return flags.includes("s");
+  return typeof flags === "number" && (flags & (O_SYNC | O_DSYNC)) !== 0;
+}
+
+/**
+ * Files opened with O_SYNC or O_DSYNC (`open` of node:fs/promises, `openSync`): every write through such a descriptor
+ * is on the disk once it completes, so the bytes its file holds as it closes are credited once it has closed.
+ */
+function watchWriteThroughOpens(
+  folder: string,
+  credit: Credit,
+  actual: { fs: typeof import("node:fs"); promises: typeof import("node:fs/promises") },
+): void {
+  const through = new Set<number>();
+  const closing = (fd: number): (() => void) => {
+    const snapshot = through.delete(fd) ? fileSnapshot(fd, folder) : undefined;
+    return () => credit(snapshot);
+  };
+  vi.mocked(open).mockImplementation(async (path, flags, mode) => {
+    const handle = await actual.promises.open(path, flags, mode);
+    if (!writesThrough(flags)) return handle;
+    through.add(handle.fd);
+    // A FileHandle's close is a field of each handle, not a method of its prototype.
+    const realClose = handle.close;
+    vi.spyOn(handle, "close").mockImplementation(async () => {
+      const closed = closing(handle.fd);
+      await realClose();
+      closed();
+    });
+    return handle;
+  });
+  vi.mocked(openSync).mockImplementation((path, flags, mode) => {
+    const fd = actual.fs.openSync(path, flags, mode);
+    if (writesThrough(flags)) through.add(fd);
+    return fd;
+  });
+  vi.mocked(closeSync).mockImplementation(fd => {
+    const closed = closing(fd);
+    actual.fs.closeSync(fd);
+    closed();
+  });
+  vi.mocked(close).mockImplementation((fd, done) => {
+    const closed = closing(fd);
+    actual.fs.close(fd, error => {
+      if (!error) closed();
+      done?.(error);
+    });
+  });
+}
+
+/**
+ * The bytes each file in `folder` had on the disk while it was not at `published`, by file id, whichever way Node put
+ * them there: a sync of the file (`watchFileSyncs`, `watchHandleSyncs`), or writes through a descriptor opened to
+ * write through (`watchWriteThroughOpens`). A file already at `published` gets no credit: a crash before its bytes
+ * reached the disk leaves a partial file at that path.
+ */
+async function watchDurableBytes(probe: string, folder: string, published: string): Promise<ReadonlyMap<string, string>> {
+  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const promises = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  const durable = new Map<string, string>();
+  const credit: Credit = snapshot => {
+    if (snapshot !== undefined && !isAt(published, snapshot[0])) durable.set(snapshot[0], snapshot[1]);
+  };
+  const handle = await open(probe, "w");
+  await handle.close();
+  // Node does not export the FileHandle constructor.
+  const prototype = Object.getPrototypeOf(handle) as Pick<FileHandle, "sync" | "datasync">;
+  watchFileSyncs(fs, folder, credit);
+  watchHandleSyncs(prototype, folder, credit);
+  watchWriteThroughOpens(folder, credit, { fs, promises });
+  return durable;
+}
 
 const roots: string[] = [];
 afterEach(async () => {
-  vi.mocked(rename).mockReset();
+  for (const mocked of [rename, open]) vi.mocked(mocked).mockReset();
+  for (const mocked of [fsync, fsyncSync, fdatasync, fdatasyncSync, openSync, close, closeSync]) vi.mocked(mocked).mockReset();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map(root => removeFolder(root)));
 });
 
 describe("Cursor's transcript state", () => {
+  it("publishes the complete transcript mark only after those bytes are on the disk", async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), "rerail-cursor-state-"));
+    roots.push(storageRoot);
+    const session = { host: "cursor", sessionId: "session-1", cwd: storageRoot } satisfies AdapterSession;
+    const folder = join(storageRoot, "cursor-pending");
+    const mark = join(folder, `${createHash("sha256").update(session.sessionId).digest("hex")}.json.transcript`);
+    const durable = await watchDurableBytes(join(storageRoot, "probe"), folder, mark);
+    await ingestCursorTranscript({ hook_event_name: "beforeSubmitPrompt" }, session, { async ingest() { return []; } }, storageRoot);
+    // Whatever call put the file there, the mark's path holds bytes that were on the disk before the file was there.
+    const installed = await readFile(mark, "utf8");
+    expect(durable.get(fileId(statSync(mark, { bigint: true }))), "bytes on the disk before publishing the transcript mark").toBe(installed);
+    expect(JSON.parse(installed)).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: true });
+  });
+
   it("leaves no temporary file behind a rename that failed", async () => {
     const storageRoot = await mkdtemp(join(tmpdir(), "rerail-cursor-state-"));
     roots.push(storageRoot);
@@ -38,8 +203,8 @@ describe("a Cursor transcript state that does not parse", () => {
   const prompt = (text: string) => line("user", `<timestamp>t</timestamp>\n<user_query>\n${text}\n</user_query>`);
   const tool = (id: string) => ({ tool_use_id: id, tool_name: "Shell", tool_input: { command: "ls" } });
   /** What Rerail writes after the state's path and reason. */
-  const readAgain = ": Rerail starts it again from the transcript's first line";
-  const where = ", where Rerail keeps how far it read this Cursor session's transcript, ";
+  const readAgain = ". Rerail rewrote it; the transcript is read again from its first line";
+  const where = " (how far Rerail has read this Cursor session's transcript) ";
 
   function recordingLoop(): RerailEventLoop & { events: AdapterEvent[] } {
     const events: AdapterEvent[] = [];
@@ -88,7 +253,7 @@ describe("a Cursor transcript state that does not parse", () => {
     // The lines read again keep their ids, so the daemon, which drops an id it holds, records each line once.
     expect(after.slice(0, 2).map(event => event.eventId)).toEqual(before.slice(0, 2));
     const logged = await failures(home);
-    expect(logged).toEqual([expect.objectContaining({ host: "cursor", event: "postToolUse", reason: `${state}${where}is no JSON${readAgain}` })]);
+    expect(logged).toEqual([expect.objectContaining({ host: "cursor", event: "postToolUse", reason: `Damaged file ${state}${where}is not valid JSON${readAgain}` })]);
     expect(JSON.stringify(logged)).not.toContain("Qm7Lx2");
     expect(JSON.parse(await readFile(state, "utf8"))).toMatchObject({ latestAssistantText: "answer two" });
   });
@@ -103,7 +268,7 @@ describe("a Cursor transcript state that does not parse", () => {
     await handleCursorEvent({ ...common, ...tool("t1"), hook_event_name: "postToolUse", tool_output: "a" }, loop, storage);
 
     expect(loop.events.map(event => event.kind)).toEqual(["call", "result"]);
-    expect(await failures(home)).toEqual([expect.objectContaining({ event: "preToolUse", reason: `${state}${where}is not what Rerail writes there${readAgain}` })]);
+    expect(await failures(home)).toEqual([expect.objectContaining({ event: "preToolUse", reason: `Damaged file ${state}${where}is valid JSON but not in the format Rerail writes${readAgain}` })]);
     expect(JSON.parse(await readFile(state, "utf8"))).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: false });
   });
 

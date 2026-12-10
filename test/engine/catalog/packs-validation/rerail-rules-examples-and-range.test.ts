@@ -1,0 +1,89 @@
+/**
+ * `validatePack` tests for rules written in `.rerail`: example/test-block failures and check 5 core-version range gating.
+ */
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { validatePack, type PackCheckName } from "../../../../conformance/pack-validation.js";
+import { RERAIL_DOCUMENTS_SINCE } from "../../../../scripts/release/core.mjs";
+import { TIMEOUT } from "../../support/pack-suite.js";
+import { ASSERT, editEntry, editJson, editRule, examples, failing, FIXTURES, fixturePackCopies, PASSES, UNPARSED } from "./support/rerail-pack-helpers.js";
+
+vi.mock("../../../../src/engine/code-rule/code-rule-language-registry.generated.js", async () =>
+  (await import("../../support/exemplar-registry.js")).exemplarRegistryModule());
+vi.mock("../../../../src/engine/native/native.js", async importOriginal =>
+  (await import("../../support/exemplar-engine.js")).nativeRefusingExemplar(await importOriginal()));
+
+describe("validatePack", () => {
+  const changed = fixturePackCopies();
+
+  describe("rules written in .rerail", () => {
+    const rerailCases: [string, (directory: string) => void, Partial<Record<PackCheckName, unknown[]>>][] = [
+      [
+        "a caught example the rule does not catch",
+        editEntry(ASSERT, examples(PASSES, PASSES)),
+        { examples: ["rr-sample-assert: the caught example (src/a.py) produces no A001 finding"] },
+      ],
+      [
+        "a caught example whose only finding is in a file it is read with",
+        editEntry(ASSERT, examples({ ...PASSES, with: [{ path: "src/b.py", text: "assert x\n" }] }, PASSES)),
+        { examples: ["rr-sample-assert: the caught example (src/a.py) produces no A001 finding"] },
+      ],
+      [
+        "a passes example the rule catches",
+        editEntry(ASSERT, examples({ path: "src/a.py", text: "assert x\n" }, { path: "src/a.py", text: "assert y\n" })),
+        { examples: ["rr-sample-assert: the passes example (src/a.py) produces A001"] },
+      ],
+      [
+        "an example outside the rule's scope",
+        editEntry(ASSERT, examples({ path: "src/a.js", text: "assert x\n" }, PASSES)),
+        { examples: ["rr-sample-assert: the caught example's path src/a.js is outside the rule's scope"] },
+      ],
+      [
+        "a .test block that fails",
+        editRule(ASSERT, text => text.replace('.expect A001 at "app/views.py":2', '.expect A001 at "app/views.py":3')),
+        { examples: [expect.stringMatching(/^rr-sample-assert: its \.test asserts_are_reported \(line \d+\) fails: \S/u)] },
+      ],
+      [
+        "an example read with its own file",
+        editEntry(ASSERT, examples({ path: "src/a.py", text: "assert x\n", with: [{ path: "./src/a.py", text: "x = 1\n" }] }, PASSES)),
+        { rules: [expect.stringContaining("is the example's own path")], proof: [UNPARSED], examples: [UNPARSED] },
+      ],
+      [
+        "an example read with a file outside its repository",
+        editEntry(ASSERT, examples({ path: "src/a.py", text: "assert x\n", with: [{ path: "../b.py", text: "x = 1\n" }] }, PASSES)),
+        { rules: [expect.stringContaining("must stay inside the example's repository")], proof: [UNPARSED], examples: [UNPARSED] },
+      ],
+      [
+        "an example whose own file is outside its repository",
+        editEntry(ASSERT, examples({ path: "../../a.py", text: "assert x\n" }, PASSES)),
+        { rules: [expect.stringContaining("must stay inside the example's repository")], proof: [UNPARSED], examples: [UNPARSED] },
+      ],
+    ];
+
+    it.each(rerailCases)("fails %s", { timeout: TIMEOUT }, async (_name, change, expected) => {
+      const validation = await validatePack(changed("rr-sample", change));
+      expect(failing(validation)).toEqual(expected);
+      expect(validation.pass).toBe(false);
+    });
+
+    // Check 5 judges the core range at core's version: the repository's own unless a case passes one, which the Release
+    // pull request moves when it bumps core. The fixture's range starts at RERAIL_DOCUMENTS_SINCE, so check 5 passes it
+    // at any version; these cases pass the version on each side of that release, so a bump changes none of them.
+    const refusal = `package.json: the core range >=0.1.0-0 admits Rerail older than ${RERAIL_DOCUMENTS_SINCE}, which reads no rule written in .rerail (rr-sample-assert, rr-sample-print-call, rr-sample-deprecated-call); raise it to >=${RERAIL_DOCUMENTS_SINCE}-0`;
+    /** A copy of the fixture whose core range admits every core, as a pack's did before it shipped a .rerail rule. */
+    const admittingOlderCores = (): string =>
+      changed("rr-sample", directory => editJson(join(directory, "package.json"), manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=0.1.0-0" } })));
+    const fixture = (): string => join(FIXTURES, "rr-sample");
+    const coreRangeCases: [string, () => string, string, Partial<Record<PackCheckName, string[]>>][] = [
+      ["passes a range admitting older cores while core is before the release that first reads .rerail rules", admittingOlderCores, "0.2.0", {}],
+      ["fails that range once core is at that release", admittingOlderCores, RERAIL_DOCUMENTS_SINCE, { package: [refusal] }],
+      ["fails it at a later release too", admittingOlderCores, "1.0.0", { package: [refusal] }],
+      ["passes the fixture's own range at that release", fixture, RERAIL_DOCUMENTS_SINCE, {}],
+      ["passes the fixture's own range at a later release", fixture, "1.0.0", {}],
+    ];
+
+    it.each(coreRangeCases)("check 5 %s", { timeout: TIMEOUT }, async (_name, directory, coreVersion, expected) => {
+      expect(failing(await validatePack(directory(), { coreVersion }))).toEqual(expected);
+    });
+  });
+});

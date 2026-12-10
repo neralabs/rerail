@@ -122,6 +122,32 @@ fn guests_only<'a>(
     clone
 }
 
+/// `copy`, a rule of a relation's copy for guests (`rr_in_<grammar>_<column>_<relation>`), over the guests' nodes alone
+/// at its seeded node columns `seeded` (declared by `decl`, its original's): each at least the first guest document's
+/// first node (`GUEST_KEYS << 32`). The copy is read with a guest's node there, so a host's row is never read, yet
+/// without the bound it was made: a library's climb (`rr_up<k>`) copied for the `eslintDirective` guests of
+/// `tsx/names.rerail` climbed from each of the host's nodes, 5.8 s of a vitest rule's 25 s (decision 0788). A document
+/// column is left as it is: an annotation's node is in its host file's document (`docof`).
+fn guests_seeded<'a>(
+    copy: &mut crate::code_rule_dsl::logic::front::Rule,
+    seeded: impl Iterator<Item = &'a usize>,
+    decl: Option<&crate::code_rule_dsl::logic::front::List<(Name, Name)>>,
+) {
+    use crate::code_rule_dsl::facts::vtab::syntax::GUEST_KEYS;
+    let mut bounded: Vec<Name> = Vec::new();
+    for &c in seeded {
+        let node = decl.and_then(|d| d.get(c)).is_some_and(|(_, ty)| ty == "node");
+        if let (true, Some(Term::Var(v))) = (node, copy.head.args.get(c))
+            && !bounded.contains(v)
+        {
+            bounded.push(v.clone());
+        }
+    }
+    for v in bounded {
+        copy.body.push(Literal::Cmp { l: Term::Var(v), op: ">=", r: Term::Int(i64::from(GUEST_KEYS) << 32) });
+    }
+}
+
 /// Whether `rule` reads `v` in a column declared a node (else a document's key, a location's other column).
 fn node_variable(rule: &crate::code_rule_dsl::logic::front::Rule, v: &str, decls: &BTreeMap<Name, crate::code_rule_dsl::logic::front::List<(Name, Name)>>) -> bool {
     let atoms = rule.body.iter().filter_map(|l| match l {
@@ -351,6 +377,7 @@ pub(super) fn hide(prog: &mut Program, bound: u32) {
                                 seed.insert(v.to_string(), Fact { scoped: true, grammar: Some(g.clone()), definite: true });
                             }
                         }
+                        guests_seeded(&mut copy, cols.keys(), prog.decls.get(orig.as_str()));
                         copies.push((copy, seed));
                     }
                     if let Some(d) = prog.decls.get(orig.as_str()) {
@@ -1436,5 +1463,29 @@ pub mod tests {
         assert_eq!(p.natives["named"].reads(), ["rr_narrow_asg"]);
         let named: Vec<String> = p.rules.iter().filter(|r| r.head.rel == "named").map(|r| r.to_string()).collect();
         assert!(named.iter().all(|r| r.contains("rr_narrow_asg(")), "{named:#?}");
+    }
+
+    /// A copy for a guest holds the guest's rows alone (decision 0788): its readers read it with a guest's node at the
+    /// seeded column, so each of its rules is bounded to the guests' nodes there, and the original is left as it was.
+    /// Unbounded, a library's climb copied for tsx/names.rerail's `eslintDirective` guests climbed from every node of
+    /// the host (`rr_in_eslintDirective_1_rr_up23`, 5.8 s of a vitest rule's 25 s over 1.6 million nodes).
+    #[test]
+    fn a_copy_for_a_guest_climbs_from_the_guests_nodes_alone() {
+        use crate::code_rule_dsl::facts::vtab::syntax::{ANNOTATION_KEYS, GUEST_KEYS};
+        let mut p = crate::code_rule_dsl::logic::rr::parse(concat!(
+            ".decl parsed(s: node, g: symbol, r: node)\n.decl e(a: node, b: node)\n.input parsed, e\n",
+            ".decl up(n: node, p: node)\nup(n, p) :- e(n, p).\nup(n, q) :- up(n, p), e(p, q).\n",
+            ".decl out(n: node)\n.output out\nout(n) :- parsed(_, \"eslintDirective\", r), up(n, r).\n",
+        ))
+        .unwrap();
+        hide(&mut p, ANNOTATION_KEYS);
+        let guests = format!(">= {}", i64::from(GUEST_KEYS) << 32);
+        let rules = |head: &str| -> Vec<String> { p.rules.iter().filter(|r| r.head.rel == head).map(|r| r.to_string()).collect() };
+        let copy = rules("rr_in_eslintDirective_1_up");
+        assert_eq!(copy.len(), 2, "{:#?}", p.rules.iter().map(|r| r.to_string()).collect::<Vec<_>>());
+        assert!(copy[0].starts_with("rr_in_eslintDirective_1_up($n, $p)") && copy[0].contains(&format!("$p {guests}")), "{copy:#?}");
+        assert!(copy[1].starts_with("rr_in_eslintDirective_1_up($n, $q)") && copy[1].contains(&format!("$q {guests}")), "{copy:#?}");
+        let original = rules("up");
+        assert!(!original.is_empty() && original.iter().all(|r| !r.contains(&guests)), "{original:#?}");
     }
 }

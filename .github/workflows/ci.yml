@@ -74,11 +74,12 @@ concurrency:
 # of prose alone (scripts/check/ci/prose.mjs: changesets, changelog entries, the root's and docs/'s Markdown), which
 # changes no code and reads the same on Windows.
 #
-# The Release pull request (changeset-release/main, from release-pr.yml) changes only versions (the packs', and
-# core's in package.json), changelogs and package-lock.json, and is rewritten on every push to main. It runs the
-# licence and lint jobs only: release-packs.yml validates and packs every pack on it, main runs everything once it is
-# merged, and release.yml builds and smokes core again on its tag.
-# The changes job decides that once (`release-pr`); every job that skips it reads that output.
+# The Release pull request (changeset-release/main, from release-pr.yml) changes versions (the packs', and core's in
+# package.json), changelogs and package-lock.json, and is rewritten on every push to main. CI skips ordinary test
+# selection and the package build but runs the Linux tests that check pack core ranges, including the private pack
+# and fixture packs. The job selects tests by the checks they import.
+# release-packs.yml validates and packs the published packs, and release.yml builds and smokes core again on its tag.
+# The changes job identifies the Release pull request once (`release-pr`); jobs use that output.
 
 jobs:
   licenses:
@@ -94,7 +95,7 @@ jobs:
 
       # Its cache is saved by a push to main alone; any other run restores main's.
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
@@ -169,38 +170,58 @@ jobs:
           npm run check:ui-tokens
           npm run check:reference
 
-  # Known vulnerabilities in the dependencies the package ships: npm's advisories for the root package's production
-  # dependencies (moderate and up; development dependencies are Dependabot alerts' to report, not a gate), and RustSec's
-  # for the engine's crates (vulnerabilities; unmaintained and unsound advisories are the warnings cargo-audit allows).
-  # Both read the lockfiles alone and install nothing from them: `npm audit` sends the lockfile's names and versions to
-  # the registry, and cargo-audit is a prebuilt binary run directly, so rustup never installs the pinned toolchain here.
-  # The fix is `npm audit fix --omit=dev` and `cargo update -p <crate>`; both tools print the advisory with the fix.
+      # The unit tests of journeys/ (the inventories and the coverage check). The journeys themselves, `*.journey.ts`,
+      # run in the release workflow.
+      - name: Unit-test the release journeys' support
+        run: npm run test:journeys:unit
+
+  # Known vulnerabilities in the dependencies the package ships (scripts/check/ci/dependency-audit.mjs): npm's advisories
+  # for the root package's production dependencies, moderate and up, and RustSec's for the engine's crates. Both read
+  # the lockfiles alone and install nothing from them; cargo-audit is a prebuilt binary run directly, so rustup never
+  # installs the pinned toolchain here. A pull request fails only on a finding its base does not have: an advisory
+  # published against what main already holds is a warning on each pull request and fails main's own run, where its
+  # fix belongs, not every open branch until it lands (#1480). A Dependabot branch's dispatched run is compared with
+  # main, as its pull request's; a push to main or another manual run fails on every finding.
   audit:
     name: Dependency audit
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      # Two commits: a pull request's checkout is its merge commit, whose first parent is the base it is tested against.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
-      - name: npm audit (root package, production dependencies)
-        run: npm audit --omit=dev --audit-level=moderate
-
       - name: Install cargo-audit
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-audit
 
-      - name: cargo audit (engine crates)
-        run: cargo-audit audit --file Cargo.lock
+      # A pull request's base is its merge commit's first parent. A Dependabot branch's dispatched run
+      # (dependabot-automerge.yml) is its pull request's too, so it is compared with main; any other run, a push to main
+      # or a manual one, fails on every finding.
+      - name: npm audit and cargo audit
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          TOKEN: ${{ github.token }}
+        run: |
+          base=""
+          if [ "$EVENT" = pull_request ]; then
+            base=HEAD^1
+          elif [ "$EVENT" = workflow_dispatch ] && [[ "$REF" == refs/heads/dependabot/* ]]; then
+            auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+            git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin main
+            base=FETCH_HEAD
+          fi
+          node scripts/check/ci/dependency-audit.mjs ${base:+"$base"}
 
   # Which inputs a pull request changes, so it skips the jobs that read none of them (the note at the top). Each output
   # is a filter's answer on a pull request, and 'true' for every other event, for a pull request of 3000 files or more
@@ -265,6 +286,7 @@ jobs:
               - 'languages/**'
               - 'docs/rule-syntax/**'
               - 'gate/data-layer/**'
+              - 'gate/executor-coverage/**'
               - 'src/engine/code-rule/code-rule-language-registry.generated.ts'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -272,8 +294,12 @@ jobs:
               - '.cargo/**'
               - 'scripts/check/check-rustfmt.mjs'
               - 'scripts/check/check-rustfmt/files.txt'
+              - 'scripts/check/ci/engine-inputs.mjs'
+              - 'scripts/check/ci/job-inputs.mjs'
               - 'scripts/check/ci/native-test-legs.mjs'
               - 'scripts/check/ci/path-free-builds.mjs'
+              - 'scripts/check/ci/trusted-artifact.mjs'
+              - '.github/actions/checked-marker/**'
               - 'scripts/profiling/reachability/**'
               - 'scripts/profiling/preparation/**'
               - 'scripts/profiling/composition.py'
@@ -333,6 +359,7 @@ jobs:
             common: &common
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
+              - 'scripts/check/ci/download-artifact.mjs'
               - 'package.json'
               - 'package-lock.json'
               - '.npmrc'
@@ -482,8 +509,7 @@ jobs:
   # it needs is off the path of the jobs that need `changes` alone.
   select-tests:
     name: Select the unit tests
-    needs: changes
-    if: needs.changes.outputs.release-pr != 'true'
+    if: github.head_ref != 'changeset-release/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -492,8 +518,8 @@ jobs:
     outputs:
       unit: ${{ steps.select.outputs.unit || 'all' }}
       unit-tests: ${{ steps.select.outputs.unit == 'some' && steps.select.outputs.unit-tests || '' }}
-      unit-shards: ${{ steps.select.outputs.unit-shards || '[1, 2, 3]' }}
-      windows-shards: ${{ steps.select.outputs.windows-shards || '[1, 2, 3, 4, 5]' }}
+      unit-shards: ${{ steps.select.outputs.unit-shards || '[1, 2, 3, 4, 5, 6, 7, 8]' }}
+      windows-shards: ${{ steps.select.outputs.windows-shards || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -520,16 +546,15 @@ jobs:
 
   # Uploads, as this run's artifacts, every set of archives the jobs below download (.github/actions/pack-test-data,
   # `fetch: "true"`): every tool-pack's archives for the unit jobs (Linux and Windows) and the conformance jobs, and the
-  # five tool-packs the Rust tests read, each its own artifact. It holds the OIDC token, runs nothing but the pull
+  # seven tool-packs the Rust tests read, each its own artifact. It holds the OIDC token, runs nothing but the pull
   # (scripts/s3/pack-fixtures.mjs, this commit's code), and never downloads an artifact; the jobs that read the data
   # download it holding no token. Artifacts rather than the Actions cache: the cache's 10 GB evicted the entry between
   # this job and its readers. The Release pull request reads none.
   test-data:
     name: Pack test data
-    needs: changes
     if: >-
       ${{
-        needs.changes.outputs.release-pr != 'true' &&
+        github.head_ref != 'changeset-release/main' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -537,10 +562,14 @@ jobs:
       }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # id-token: the archives from S3, with credentials only the action's pull step holds.
+    # id-token: the archives from S3, with credentials only the action's pull step holds; actions: read checks whether a
+    # trusted run on WARM_REF already uploaded all six lock-named artifacts with enough retention remaining.
     permissions:
       contents: read
+      actions: read
       id-token: write
+    outputs:
+      run-id: ${{ steps.reuse.outputs.run-id }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -548,39 +577,111 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      # Metadata-only check (downloads/extracts zero bytes, assumes no OIDC role): if a trusted run on WARM_REF already
+      # uploaded all six lock-named artifacts with >= 5 days left (7 days on main, so main refreshes weekly), consumers
+      # download directly from that run and still verify every archive's sha256 against the committed locks.
+      - id: reuse
+        name: Check for existing trusted test-data artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ env.WARM_REF }}
+          MIN_DAYS: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && '7' || '5' }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'EOF'
+          import { execFileSync } from "node:child_process";
+          import { appendFileSync } from "node:fs";
+          const subsets = [
+            [],
+            ["--pack", "python", "--tool", "ruff"],
+            ["--pack", "sql", "--tool", "sqlfluff"],
+            ["--pack", "vue", "--tool", "eslint-plugin-vue"],
+            ["--pack", "data-layer", "--tool", "lint"],
+            ["--pack", "next", "--tool", "next-practice"],
+          ];
+          const keys = subsets.map((args) => JSON.parse(execFileSync(process.execPath, ["scripts/s3/pack-fixtures.mjs", "cache", ...args], { encoding: "utf8" })).key);
+          let hit = false;
+          let runId = "";
+          try {
+            const found = execFileSync(process.execPath, ["scripts/check/ci/trusted-artifact.mjs", keys[0], process.env.REF], { encoding: "utf8" }).trim();
+            const [, candidateRun] = found.split(/\s+/u);
+            if (candidateRun) {
+              const { artifacts = [] } = JSON.parse(execFileSync("gh", ["api", `repos/${process.env.GITHUB_REPOSITORY}/actions/runs/${candidateRun}/artifacts?per_page=100`], { encoding: "utf8" }));
+              const cutoff = Date.now() + Number(process.env.MIN_DAYS) * 86_400_000;
+              const live = new Set(artifacts.filter((a) => !a.expired && Date.parse(a.expires_at) >= cutoff).map((a) => a.name));
+              if (keys.every((key) => live.has(key))) {
+                hit = true;
+                runId = candidateRun;
+                console.log(`Reusing all ${keys.length} pack-test-data artifacts from trusted run ${runId} on ${process.env.REF}.`);
+              } else {
+                console.log(`Run ${candidateRun} lacks one or more fresh artifacts (>= ${process.env.MIN_DAYS}d TTL): fetching from S3.`);
+              }
+            } else {
+              console.log(`No trusted ${keys[0]} on ${process.env.REF}: fetching from S3.`);
+            }
+          } catch (error) {
+            console.log(`Lookup failed (${error instanceof Error ? error.message : String(error)}): fetching from S3.`);
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, `hit=${hit}\nrun-id=${runId}\n`);
+          EOF
+
       # Every tool-pack first: the single tool-packs below then read the archives it downloaded, not S3.
-      - uses: ./.github/actions/pack-test-data
+      - if: steps.reuse.outputs.hit != 'true'
+        uses: ./.github/actions/pack-test-data
         with:
           fetch: "true"
 
-      - uses: ./.github/actions/pack-test-data
+      - if: steps.reuse.outputs.hit != 'true'
+        uses: ./.github/actions/pack-test-data
         with:
           pack: python
           tool: ruff
           fetch: "true"
 
-      - uses: ./.github/actions/pack-test-data
+      - if: steps.reuse.outputs.hit != 'true'
+        uses: ./.github/actions/pack-test-data
         with:
           pack: sql
           tool: sqlfluff
           fetch: "true"
 
-      - uses: ./.github/actions/pack-test-data
+      - if: steps.reuse.outputs.hit != 'true'
+        uses: ./.github/actions/pack-test-data
         with:
           pack: vue
           tool: eslint-plugin-vue
           fetch: "true"
 
-      - uses: ./.github/actions/pack-test-data
+      - if: steps.reuse.outputs.hit != 'true'
+        uses: ./.github/actions/pack-test-data
         with:
           pack: data-layer
           tool: lint
           fetch: "true"
 
-      - uses: ./.github/actions/pack-test-data
+      - if: steps.reuse.outputs.hit != 'true'
+        uses: ./.github/actions/pack-test-data
         with:
           pack: next
           tool: next-practice
+          fetch: "true"
+
+      - uses: ./.github/actions/pack-test-data
+        with:
+          pack: python
+          tool: python-practice
+          fetch: "true"
+
+      - uses: ./.github/actions/pack-test-data
+        with:
+          pack: python
+          tool: python-security
           fetch: "true"
 
   # S3 holds every archive each test-data.lock names and every samples archive each samples.lock names
@@ -590,10 +691,9 @@ jobs:
   # It runs this commit's script alone, under the read role, where the test-data job does.
   test-data-in-s3:
     name: Pack test data is in S3
-    needs: changes
     if: >-
       ${{
-        needs.changes.outputs.release-pr != 'true' &&
+        github.head_ref != 'changeset-release/main' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -614,7 +714,7 @@ jobs:
 
       # The script needs no npm packages.
       - name: Set up Node.js v24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -622,7 +722,7 @@ jobs:
       # As in .github/actions/pack-test-data: the credentials are this step's outputs, not exported.
       - id: credentials
         name: Assume the test data read role
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: arn:aws:iam::696860996542:role/github-actions-test-fixtures-read
           aws-region: us-east-2
@@ -652,7 +752,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest-16-cores
     timeout-minutes: 30
     # actions: main's compile cache, an artifact of another run.
     permissions:
@@ -669,15 +769,25 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: ./.github/actions/lfs
+      - id: checked
+        uses: ./.github/actions/checked-marker
+        with:
+          job: rust-clippy
+          mode: find
+          ref: ${{ env.WARM_REF }}
+
+      - if: steps.checked.outputs.found != 'true'
+        uses: ./.github/actions/lfs
 
       # rust-toolchain.toml is the single pin: rustup reads it whenever cargo runs in this repository,
       # so the toolchain installed here must be the same channel.
       - id: rust-toolchain
+        if: steps.checked.outputs.found != 'true'
         name: Read pinned Rust toolchain
         run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
       - name: Install pinned Rust toolchain
+        if: steps.checked.outputs.found != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
@@ -685,16 +795,25 @@ jobs:
 
       # sccache, starting from main's newest clippy store (an artifact): the dependencies' check builds are fetched.
       - id: compile-cache
+        if: steps.checked.outputs.found != 'true'
         uses: ./.github/actions/rust-compile-cache
         with:
           name: clippy
           ref: ${{ env.WARM_REF }}
 
       - name: Run fmt, clippy
+        if: steps.checked.outputs.found != 'true'
         run: npm run check:native
 
+      - name: Upload the passed-check marker
+        if: steps.checked.outputs.found != 'true'
+        uses: ./.github/actions/checked-marker
+        with:
+          mode: upload
+          name: ${{ steps.checked.outputs.name }}
+
       - name: Save the compile cache for later runs
-        if: env.SAVE_WARM == 'true'
+        if: env.SAVE_WARM == 'true' && steps.checked.outputs.found != 'true'
         uses: ./.github/actions/rust-compile-cache/save
         with:
           artifact: ${{ steps.compile-cache.outputs.artifact }}
@@ -706,7 +825,12 @@ jobs:
   # `dump-cli`), since code gated on those features compiles only there. wasi-sdk brings the clang, llvm-ar, wasi-libc
   # and libc++ that native/wasm/env.sh takes from Homebrew on macOS. Gated as rust-windows is, when the change reaches
   # the engine (`rust-engine`). A job of its own with no compile cache: its failure, or a failed download for it, leaves
-  # what rust-clippy saves as it was. Cold, at 4 jobs, the check takes 2.5 to 7 minutes.
+  # what rust-clippy saves as it was. Cold, at 4 jobs, the check takes 2.5 to 7 minutes. A check that passes uploads a
+  # marker named by the hash of the engine's inputs (scripts/check/ci/engine-inputs.mjs), and a run whose inputs a
+  # trusted earlier run on main passed (scripts/check/ci/trusted-artifact.mjs) skips every
+  # step after the lookup: a change that leaves the hash as it was, such as data under packs/ or fixtures/ the engine
+  # does not embed, finishes in seconds. The marker's name also hashes this job's own lines, comments and blank lines
+  # aside (the wasi-sdk, the target and the cargo commands among them), so any change to its steps checks again.
   rust-wasm:
     name: Rust engine (browser build)
     needs: changes
@@ -719,8 +843,12 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 20
+    # actions: an earlier run's marker, an artifact of another run.
+    permissions:
+      contents: read
+      actions: read
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_INCREMENTAL: "0"
@@ -731,19 +859,32 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # A push, schedule or dispatch on WARM_REF of a commit in its history, or any earlier run of this pull request's
+      # own branch, in this repository; a lookup that fails is a miss: the job checks.
+      - id: checked
+        uses: ./.github/actions/checked-marker
+        with:
+          job: rust-wasm
+          mode: find
+          ref: ${{ env.WARM_REF }}
+
       # The grammars' parsers, which the build scripts compile for the target, are LFS objects.
-      - uses: ./.github/actions/lfs
+      - if: steps.checked.outputs.found != 'true'
+        uses: ./.github/actions/lfs
 
       - id: rust-toolchain
+        if: steps.checked.outputs.found != 'true'
         name: Read pinned Rust toolchain
         run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
       - name: Install pinned Rust toolchain
+        if: steps.checked.outputs.found != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
 
       - name: Check the engine's browser build (wasm32-wasip1)
+        if: steps.checked.outputs.found != 'true'
         env:
           RUST_CHANNEL: ${{ steps.rust-toolchain.outputs.channel }}
           WASI_SDK: wasi-sdk-34.0-x86_64-linux
@@ -758,6 +899,13 @@ jobs:
           . native/wasm/env.sh
           cargo check -p rerail-engine --lib --target wasm32-wasip1
           cargo check -p rerail-engine --bin rerail-engine --target wasm32-wasip1 --no-default-features --features headless,lang-python
+
+      - name: Upload the passed-check marker
+        if: steps.checked.outputs.found != 'true'
+        uses: ./.github/actions/checked-marker
+        with:
+          mode: upload
+          name: ${{ steps.checked.outputs.name }}
 
   # The engine's test binaries, compiled once for the legs of the rust job (scripts/check/ci/native-test-legs.mjs): it runs
   # `cargo test --workspace` with that script as cargo's target runner, which records each test binary with the
@@ -778,14 +926,16 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest-16-cores
     timeout-minutes: 30
     # actions: main's compile cache, an artifact of another run.
     permissions:
       contents: read
       actions: read
     outputs:
-      legs: ${{ steps.build.outputs.legs }}
+      legs: ${{ steps.checked.outputs.found == 'true' && '[]' || steps.build.outputs.legs }}
+      checked: ${{ steps.checked.outputs.found }}
+      marker-name: ${{ steps.checked.outputs.name }}
     # Line tables keep file:line in panics at a fraction of full debuginfo; nothing here builds twice incrementally.
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -797,21 +947,36 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: ./.github/actions/lfs
+      # A trusted earlier run that passed every leg on these exact inputs (main's full `--workspace` marker, or this
+      # branch's earlier push with the same crate selection): skip both the build and the `rust` matrix legs. The
+      # marker is uploaded only by `rust-tests-passed`, after every leg succeeds.
+      - id: checked
+        uses: ./.github/actions/checked-marker
+        with:
+          job: rust-tests
+          mode: find
+          ref: ${{ env.WARM_REF }}
+          scope: ${{ needs.changes.outputs.rust-cargo-args }}
+
+      - if: steps.checked.outputs.found != 'true'
+        uses: ./.github/actions/lfs
 
       # rust-toolchain.toml is the single pin: rustup reads it whenever cargo runs in this repository,
       # so the toolchain installed here must be the same channel.
       - id: rust-toolchain
+        if: steps.checked.outputs.found != 'true'
         name: Read pinned Rust toolchain
         run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
       - name: Install pinned Rust toolchain
+        if: steps.checked.outputs.found != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
 
       # sccache, starting from main's newest store (an artifact): what main compiled the same way is fetched.
       - id: compile-cache
+        if: steps.checked.outputs.found != 'true'
         uses: ./.github/actions/rust-compile-cache
         with:
           name: test
@@ -819,6 +984,7 @@ jobs:
 
       # The crates a pull request's changes reach (the changes job): `--workspace`, or `-p <package>` for each.
       - id: build
+        if: steps.checked.outputs.found != 'true'
         name: Build the test binaries, run the doc tests and check the legs
         env:
           NATIVE_TESTS_CARGO_ARGS: ${{ needs.changes.outputs.rust-cargo-args }}
@@ -826,31 +992,33 @@ jobs:
 
       # No crate writes its checkout's path into its build, so a cache shared by checkouts reuses it (decision 0224).
       - name: Check the builds name no checkout
+        if: steps.checked.outputs.found != 'true'
         run: node scripts/check/ci/path-free-builds.mjs
 
       - name: Hand the test binaries to the legs
+        if: steps.checked.outputs.found != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-tests
           path: ${{ runner.temp }}/native-tests/native-tests.tar.zst
           if-no-files-found: error
           compression-level: 0
-          retention-days: 3
+          retention-days: 4
 
       - name: Save the compile cache for later runs
-        if: env.SAVE_WARM == 'true'
+        if: env.SAVE_WARM == 'true' && steps.checked.outputs.found != 'true'
         uses: ./.github/actions/rust-compile-cache/save
         with:
           artifact: ${{ steps.compile-cache.outputs.artifact }}
           dir: ${{ steps.compile-cache.outputs.dir }}
 
   # The engine's tests, in the legs scripts/check/ci/native-test-legs.mjs names, each running the binaries the
-  # rust-tests-build job compiled with its libtest filters, as `cargo test --workspace -- <filters>` would. Five read pack
+  # rust-tests-build job compiled with its libtest filters, as `cargo test --workspace -- <filters>` would. Seven read pack
   # test data (native/src/code_rule_dsl/test_support.rs's callers): Ruff's fixtures, SQLFluff's expected findings and
   # fixtures, eslint-plugin-vue's fixtures, the data-layer port's recordings and rule corpus (the converter, census,
-  # replay and text tests), and the Next.js pack's practice rule cases, which the rule files' own tests read (a
-  # translated pack's rules, so `rr_files` takes them), restored from what the test-data job saved, so the job runs where
-  # that job does (the note at the top). Each leg runs 3 to 8 minutes of tests; taking the binaries took 16 s to 4.4
+  # replay and text tests), and the rule cases of the Next.js pack's practice rules and the Python pack's practice and
+  # security rules, which the rule files' own tests read (a translated pack's rules, so `rr_files` takes them), restored
+  # from what the test-data job saved, so the job runs where that job does (the note at the top). Each leg runs 3 to 8 minutes of tests; taking the binaries took 16 s to 4.4
   # minutes in 44383070532, so the artifact holds only binaries with tests, packed with a long window (1.46 to 0.79 GB).
   # The slowest leg, the waves', is bounded by its two 8-minute tests. The test watchdog stops a hung test at 10 minutes
   # (native/src/test_watchdog.rs): the timeout leaves room for that.
@@ -866,10 +1034,11 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 20
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -888,34 +1057,51 @@ jobs:
           pack: python
           tool: ruff
           fetch: "false"
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       - uses: ./.github/actions/pack-test-data
         with:
           pack: sql
           tool: sqlfluff
           fetch: "false"
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       - uses: ./.github/actions/pack-test-data
         with:
           pack: vue
           tool: eslint-plugin-vue
           fetch: "false"
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       - uses: ./.github/actions/pack-test-data
         with:
           pack: data-layer
           tool: lint
           fetch: "false"
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       - uses: ./.github/actions/pack-test-data
         with:
           pack: next
           tool: next-practice
           fetch: "false"
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
+
+      - uses: ./.github/actions/pack-test-data
+        with:
+          pack: python
+          tool: python-practice
+          fetch: "false"
+
+      - uses: ./.github/actions/pack-test-data
+        with:
+          pack: python
+          tool: python-security
+          fetch: "false"
 
       # The canonical Python AST facts (`value::python_ast`) run CPython 3.13 as `python3.13`; the runner has 3.12.
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
@@ -933,6 +1119,42 @@ jobs:
       - name: Run ${{ matrix.name }}
         run: node scripts/check/ci/native-test-legs.mjs run "${{ matrix.leg }}" "$RUNNER_TEMP/native-tests"
 
+  # Uploads the passed-tests marker only after rust-tests-build ran fresh (no marker hit) and every leg of the `rust`
+  # matrix passed (or `legs` was empty after doc tests passed). A failed or cancelled leg, or a `test-data` failure
+  # that skipped `rust` with non-empty `legs`, skips this job so no marker is ever uploaded for an incomplete run.
+  rust-tests-passed:
+    name: Rust engine (record passed tests)
+    needs: [rust-tests-build, rust]
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.rust-tests-build.result == 'success' &&
+        needs.rust-tests-build.outputs.checked != 'true' &&
+        needs.rust-tests-build.outputs.marker-name != '' &&
+        (needs.rust.result == 'success' || (needs.rust.result == 'skipped' && needs.rust-tests-build.outputs.legs == '[]'))
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Record the passed tests for later runs
+        env:
+          MARKER: ${{ needs.rust-tests-build.outputs.marker-name }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/checked-marker"
+          printf '%s passed on %s in %s/%s/actions/runs/%s\n' \
+            "$MARKER" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" \
+            > "$RUNNER_TEMP/checked-marker/marker.txt"
+
+      - name: Upload the passed-tests marker
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.rust-tests-build.outputs.marker-name }}
+          path: ${{ runner.temp }}/checked-marker/marker.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: ${{ github.ref == 'refs/heads/main' && 7 || 3 }}
+
   # The profiling labs: the reachability spike and the SQL preparation lab, each its own manifest and target directory,
   # checked, built and tested apart from the engine's tests. Their builds are small (the job takes 2 minutes cold), so
   # they keep no cache.
@@ -947,7 +1169,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 15
     permissions:
       contents: read
@@ -1079,7 +1301,7 @@ jobs:
           (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 45
     permissions:
       contents: read
@@ -1127,8 +1349,10 @@ jobs:
       }}
     runs-on: macos-15
     timeout-minutes: 15
+    # actions: an earlier run's passed-check marker, an artifact of another run.
     permissions:
       contents: read
+      actions: read
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_INCREMENTAL: "0"
@@ -1139,18 +1363,34 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - id: checked
+        uses: ./.github/actions/checked-marker
+        with:
+          job: rust-macos
+          mode: find
+          ref: ${{ env.WARM_REF }}
+
       - id: rust-toolchain
+        if: steps.checked.outputs.found != 'true'
         name: Read pinned Rust toolchain
         run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
       - name: Install pinned Rust toolchain
+        if: steps.checked.outputs.found != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
 
-
       - name: Tree watch tests
+        if: steps.checked.outputs.found != 'true'
         run: cargo test --manifest-path Cargo.toml -p rerail-tree-watch --lib
+
+      - name: Upload the passed-check marker
+        if: steps.checked.outputs.found != 'true'
+        uses: ./.github/actions/checked-marker
+        with:
+          mode: upload
+          name: ${{ steps.checked.outputs.name }}
 
   # The tray (tray/): the macOS and Windows icon and the Linux one. package.yml builds it only from release.yml and from
   # env-matrix.yml after a push to main, never on a pull request, so without this job desktop.rs and linux.rs would
@@ -1171,12 +1411,14 @@ jobs:
       }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    # actions: an earlier run's passed-check marker, an artifact of another run.
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025, ubuntu-24.04]
+        os: [macos-15, windows-2025-8-cores, ubuntu-24.04-8-cores]
     defaults:
       run:
         shell: bash
@@ -1190,36 +1432,57 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - id: checked
+        uses: ./.github/actions/checked-marker
+        with:
+          job: rust-tray
+          mode: find
+          ref: ${{ env.WARM_REF }}
+          variant: ${{ matrix.os }}
+
       - id: rust-toolchain
+        if: steps.checked.outputs.found != 'true'
         name: Read pinned Rust toolchain
         run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
       - name: Install pinned Rust toolchain
+        if: steps.checked.outputs.found != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: clippy
 
       - name: Tray lints
+        if: steps.checked.outputs.found != 'true'
         run: cargo clippy -p rerail-tray --locked --all-targets -- -D warnings
 
       - name: Tray tests
+        if: steps.checked.outputs.found != 'true'
         run: cargo test -p rerail-tray --locked
 
       # The tray exits when its stdin closes, so it never outlives the daemon. With no state read it shows nothing, so
       # an empty stdin runs it headless: it must exit 0 at once. A hang fails the step at its time limit.
       - name: Build the tray program
+        if: steps.checked.outputs.found != 'true'
         run: cargo build -p rerail-tray --locked
 
       - name: Tray exits when its stdin closes
+        if: steps.checked.outputs.found != 'true'
         timeout-minutes: 2
         run: ./target/debug/rerail-tray < /dev/null
 
       - name: Tray static Linux build
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.checked.outputs.found != 'true'
         run: |
           rustup target add x86_64-unknown-linux-musl
           cargo build -p rerail-tray --locked --target x86_64-unknown-linux-musl
+
+      - name: Upload the passed-check marker
+        if: steps.checked.outputs.found != 'true'
+        uses: ./.github/actions/checked-marker
+        with:
+          mode: upload
+          name: ${{ steps.checked.outputs.name }}
 
   # Builds the package once: dist/ and the release native engine, handed to every test job as an artifact. An engine an
   # earlier run built from the same inputs is downloaded, not built (.github/actions/engine-artifact); otherwise the
@@ -1227,9 +1490,8 @@ jobs:
   # pushes to main upload theirs.
   build:
     name: Build
-    needs: changes
-    if: needs.changes.outputs.release-pr != 'true'
-    runs-on: ubuntu-24.04
+    if: github.head_ref != 'changeset-release/main'
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 30
     # actions: read finds and downloads an earlier engine and main's cargo target.
     permissions:
@@ -1299,6 +1561,9 @@ jobs:
       - name: Build the package
         run: npm run build:js
 
+      # Kept 4 days, as native-tests: a re-run of a run's failed jobs downloads the artifacts its other jobs uploaded, and
+      # an artifact expires that long after its upload, so a Friday evening's run can be re-run on Monday evening. At 1
+      # day a Monday re-run failed with "Artifact not found" (47419209045).
       - name: Upload the built package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1309,7 +1574,71 @@ jobs:
             native/index.js
             native/index.d.ts
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 4
+
+  # The publish gate misses the private pack and fixtures. The Release PR skips test-data, so use the core-range
+  # checks that read only the checked-in manifests and rules, not the full pack validation suites.
+  release-pack-validation:
+    name: Release pack validation
+    needs: changes
+    if: >-
+      ${{
+        needs.changes.outputs.release-pr == 'true' && github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/lfs
+
+      - uses: ./.github/actions/node-deps
+
+      - id: engine
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-unknown-linux-gnu
+          mode: find
+          ref: ${{ env.WARM_REF }}
+
+      - id: rust-toolchain
+        name: Read pinned Rust toolchain
+        if: steps.engine.outputs.hit != 'true'
+        run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install pinned Rust toolchain
+        if: steps.engine.outputs.hit != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+
+      - name: Build the native engine
+        if: steps.engine.outputs.hit != 'true'
+        run: node scripts/build/release-engine.mjs x86_64-unknown-linux-gnu
+
+      - name: Upload the engine for later runs
+        if: steps.engine.outputs.hit != 'true'
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-unknown-linux-gnu
+          mode: upload
+
+      - name: Pack core-range tests
+        id: pack-core-range-tests
+        shell: bash
+        run: |
+          selected=$(node scripts/check/ci/release-pack-tests.mjs)
+          mapfile -t tests <<< "$selected"
+          printf '%s\n' "${tests[@]}"
+          npm test -- "${tests[@]}"
 
   # Every shard reads every pack's test data (packs.test.ts, complexity-rules.test.ts and the native tests share them),
   # restored from what the test-data job saved. Runs the test files select-tests chose (all of them, or `unit-tests`),
@@ -1329,10 +1658,11 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 20
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -1349,6 +1679,7 @@ jobs:
       - uses: ./.github/actions/pack-test-data
         with:
           fetch: "false"
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       - uses: ./.github/actions/node-deps
         with:
@@ -1381,16 +1712,16 @@ jobs:
   # Gated as the shards are.
   build-windows:
     name: Build (Windows)
-    needs: [changes, select-tests]
+    needs: [select-tests]
     if: >-
       ${{
-        needs.changes.outputs.release-pr != 'true' && needs.select-tests.outputs.windows-shards != '[]' &&
+        github.head_ref != 'changeset-release/main' && needs.select-tests.outputs.windows-shards != '[]' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: windows-2025
+    runs-on: windows-2025-8-cores
     # A cold release build took 27 minutes on windows-2025 (44363497802, with rerail-logic and rerail-engine split).
     timeout-minutes: 45
     # actions: read finds and downloads an earlier engine and main's cargo target.
@@ -1459,7 +1790,7 @@ jobs:
             native/index.js
             native/index.d.ts
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 4
 
       - name: Upload the engine for later runs
         if: steps.engine.outputs.hit != 'true'
@@ -1503,7 +1834,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: windows-2025
+    runs-on: windows-2025-8-cores
     # A cold build of the two crates' tests took 20 to 21 minutes on windows-2025 (44351818975, 44363497802), the tests
     # seconds.
     timeout-minutes: 30
@@ -1527,24 +1858,36 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: ./.github/actions/lfs
+      - id: checked
+        uses: ./.github/actions/checked-marker
+        with:
+          job: rust-windows
+          mode: find
+          ref: ${{ env.WARM_REF }}
+
+      - if: steps.checked.outputs.found != 'true'
+        uses: ./.github/actions/lfs
 
       - id: rust-toolchain
+        if: steps.checked.outputs.found != 'true'
         name: Read pinned Rust toolchain
         run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
       - name: Install pinned Rust toolchain
+        if: steps.checked.outputs.found != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
 
       - id: compile-cache
+        if: steps.checked.outputs.found != 'true'
         uses: ./.github/actions/rust-compile-cache
         with:
           name: test-windows-engine
           ref: ${{ env.WARM_REF }}
 
       - name: Engine Windows tests
+        if: steps.checked.outputs.found != 'true'
         run: >-
           cargo test --manifest-path Cargo.toml -p rerail-engine -p rerail-lang-ecma -p rerail-tree-watch -p rerail-store
           --lib -- process:: code_rule_dsl::import_target:: tree_watch:: path_owner:: main_instance:: pipe_server::
@@ -1557,15 +1900,24 @@ jobs:
           --skip git_workspace::tests::discovers_current_repository_without_a_git_process
           --skip git_workspace::tests::a_folder_git_does_not_ignore_that_this_account_may_not_list_still_stops_discovery
 
+      - name: Upload the passed-check marker
+        if: steps.checked.outputs.found != 'true'
+        uses: ./.github/actions/checked-marker
+        with:
+          mode: upload
+          name: ${{ steps.checked.outputs.name }}
+
+      # On success alone, as the other jobs save theirs: the save keeps only the objects this run read or wrote, so after a
+      # compile error it would keep a few crates' worth, and the next run would compile nearly cold.
       - name: Save the compile cache
-        if: ${{ !cancelled() && env.SAVE_WARM == 'true' }}
+        if: env.SAVE_WARM == 'true' && steps.checked.outputs.found != 'true'
         uses: ./.github/actions/rust-compile-cache/save
         with:
           artifact: ${{ steps.compile-cache.outputs.artifact }}
           dir: ${{ steps.compile-cache.outputs.dir }}
 
   # The unit suite on Windows, the one job that runs it there: paths, shells, process starts and file locks behave
-  # differently on Windows, and every other test job runs on Linux or macOS. Five shards where Linux has three: the
+  # differently on Windows, and every other test job runs on Linux or macOS. Twelve shards where Linux has eight: the
   # suite runs more than twice as slowly here. The shards split the files by how long each takes on Windows in CI, as
   # the unit job's do; with vitest's split by a hash of each path the slowest of the five held nearly twice the
   # fastest's test time. The count is the matrix's alone: the name and `--shard` read it as `strategy.job-total`. Gated
@@ -1584,12 +1936,13 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: windows-2025
+    runs-on: windows-2025-8-cores
     # A shard took 4 to 9 minutes with the engine downloaded (44363497802). With the packs' rules in .rerail, each
     # pack rule's test case starts an engine child, and a shard took 7 to over 15 minutes (46580278473).
     timeout-minutes: 25
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -1615,24 +1968,18 @@ jobs:
       - uses: ./.github/actions/pack-test-data
         with:
           fetch: "false"
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       - uses: ./.github/actions/node-deps
 
-      - name: Download the Windows engine
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: engine-windows
-          path: native
-
-      # dist/ alone: the artifact's Linux engine stays out of native/.
-      - name: Download the built package
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: built
-          path: ${{ runner.temp }}/built
-
-      - name: Take dist/ from the built package
-        run: mv "$RUNNER_TEMP/built/dist" dist
+      # Bounded downloads via scripts/check/ci/download-artifact.mjs (5 min cap, avoiding actions/download-artifact
+      # v8's intermittent 180 s hang). Only dist/ is taken from `built` so the Linux engine stays out of native/.
+      - name: Download the Windows engine and dist/
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name engine-windows --dest native
+          node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name built --only dist --dest dist --clean-dest --touch .
 
       # A runner's first Python start reads the interpreter and its standard library cold: about a second here, but
       # 0.5 to 11 s once the tests run beside it, and up to 87 s, past the 30 s a test may take, in the test of
@@ -1658,7 +2005,9 @@ jobs:
         run: |
           read -ra tests <<< "$TESTS"
           some=(); if [ "$UNIT" = some ]; then some=(--passWithNoTests); fi
-          node_modules/.bin/vitest run --dir test "${some[@]}" --shard=${{ matrix.shard }}/${{ strategy.job-total }} "${tests[@]}"
+          # Cap fork workers at 4 on 8-core Windows so concurrent tsx/git/python subprocesses do not starve past
+          # per-test timeouts under Windows Defender and NTFS lock contention.
+          node_modules/.bin/vitest run --dir test --maxWorkers=4 "${some[@]}" --shard=${{ matrix.shard }}/${{ strategy.job-total }} "${tests[@]}"
 
       # The integration job runs on Linux only. This file replays a Claude Code session through the built hook as
       # Claude Code runs it on Windows (dist/harness/hook-launcher.js), against a daemon of this build, including a
@@ -1678,8 +2027,11 @@ jobs:
     name: Dashboard browser tests
     needs: [build, changes]
     if: needs.changes.outputs.e2e != 'false'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1696,8 +2048,10 @@ jobs:
       - name: Install Chromium and its system dependencies
         run: npx playwright install --with-deps chromium
 
+      # Keep 2 Playwright workers (as on 4-core ubuntu-latest): 4 workers simultaneously cold-seeding scenario daemons
+      # at startup pushed access-link.spec.ts (two 5 s poll waits) past Playwright's 30 s default timeout.
       - name: Dashboard browser tests
-        run: npm run test:ui:e2e
+        run: npm run test:ui:e2e -- --workers=2
 
       - name: Upload the Playwright report and traces
         if: failure()
@@ -1712,8 +2066,11 @@ jobs:
     name: Integration tests
     needs: [build, changes]
     if: needs.changes.outputs.integration != 'false'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1754,8 +2111,11 @@ jobs:
           )
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1791,16 +2151,19 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 30
     permissions:
       contents: read
-    # Eight shards of three workers each (the runner's 16 GB hold three; conformance/languages/shards.ts): the scoring
-    # takes one to two and a half minutes on each, by the runner's CPU. The matrix alone says how many there are.
+      actions: read
+    # Ten shards of six workers each on 8-vCPU / 32 GB runners (conformance/languages/shards.ts scales workers by
+    # CPU and RAM and balances work across packs with global LPT). The matrix alone says how many there are. A request
+    # to a worker gets 10 minutes: one shard's worker went silent for the job's whole 30 once (run 47399948112, shard 2),
+    # and the log said nothing of which pack and jobs it held.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1813,6 +2176,7 @@ jobs:
       - uses: ./.github/actions/pack-test-data
         with:
           fetch: "false"
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
 
       - uses: ./.github/actions/node-deps
         with:
@@ -1822,7 +2186,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
-        run: npm run conformance:languages:check -- --shard "$SHARD/$SHARDS" --results-out "$RUNNER_TEMP/conformance-results"
+        run: npm run conformance:languages:check -- --shard "$SHARD/$SHARDS" --results-out "$RUNNER_TEMP/conformance-results" --request-limit 10
 
       - name: Upload the shard's results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1830,26 +2194,19 @@ jobs:
           name: conformance-results-${{ matrix.shard }}
           path: ${{ runner.temp }}/conformance-results/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 4
 
-  # Runs when a shard failed too, so the conformance check fails on the missing results and the comment says the run
-  # produced no summary. The script tests and reference examples run on every pull request; the conformance steps when
-  # the conformance filter matches, so a pull request that skips the shards skips them too, and passes here.
-  tools:
-    name: Scripts, reference examples, and conformance
-    needs: [build, test-data, changes, conformance]
-    if: >-
-      ${{
-        !cancelled() && needs.build.result == 'success' && needs.test-data.result == 'success' &&
-        (
-          github.event_name != 'pull_request' ||
-          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
-        )
-      }}
+  # Script tests and reference examples run on every pull request (outside the Release PR) and need only the built
+  # package, not pack test data or conformance shards.
+  scripts:
+    name: Scripts and reference examples
+    needs: [build]
+    if: github.head_ref != 'changeset-release/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1858,10 +2215,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/lfs
-
-      - uses: ./.github/actions/pack-test-data
-        with:
-          fetch: "false"
 
       - uses: ./.github/actions/node-deps
         with:
@@ -1872,6 +2225,43 @@ jobs:
           npm run test:scripts
           npm run test:profiling
           npm run test:reference
+
+  # Runs when a conformance shard failed too, so the conformance check fails on the missing results and the comment says
+  # the run produced no summary. Skipped when the conformance filter does not match.
+  tools:
+    name: Conformance gate
+    needs: [build, test-data, changes, conformance]
+    if: >-
+      ${{
+        !cancelled() && needs.changes.outputs.conformance != 'false' &&
+        needs.build.result == 'success' && needs.test-data.result == 'success' &&
+        (
+          github.event_name != 'pull_request' ||
+          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+        )
+      }}
+    runs-on: ubuntu-24.04-8-cores
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/lfs
+
+      - uses: ./.github/actions/pack-test-data
+        with:
+          fetch: "false"
+          run-id: ${{ needs.test-data.outputs.run-id || github.run_id }}
+
+      - uses: ./.github/actions/node-deps
+        with:
+          built: "true"
 
       # The not-gated and pending lists may only shrink against the base: the pull request's base, or the push's previous
       # head. The checkout keeps no credentials, so the base commit is fetched with the token; when it cannot be, the
@@ -1906,7 +2296,7 @@ jobs:
         run: |
           # A push that creates a branch has no previous head.
           if [ "$BASE" = "0000000000000000000000000000000000000000" ]; then BASE=""; fi
-          npm run conformance:languages:check -- --results "$RUNNER_TEMP/conformance-results" ${BASE:+--base "$BASE"} --out "$RUNNER_TEMP/conformance"
+          npm run conformance:languages:check -- --results "$RUNNER_TEMP/conformance-results" ${BASE:+--base "$BASE"} --out "$RUNNER_TEMP/conformance" --request-limit 10
 
       - name: Upload the conformance summary
         if: always() && needs.changes.outputs.conformance != 'false'
@@ -1969,15 +2359,16 @@ jobs:
   # docs/rule-syntax/packs/rerail/originals/: each rule's findings through both, on the pack's examples and on an export
   # of this repository at the commit scripts/ship/corpora.json pins (`rerail-translations`, checked against its pin),
   # must be what docs/rule-syntax/packs/rerail/equivalence.json declares. The originals run through the product's path
-  # on the build job's engine; the translations through the release `rerail-engine` binary built here, from its own
-  # compile cache.
+  # on the build job's engine; the translations through the release `rerail-engine` binary: one an earlier run built
+  # from the same engine inputs (main's, or this branch's last push), else built here from its own compile cache and
+  # uploaded for later runs, as the build job does with its engine.
   translations:
     name: Rule translations against their originals
     needs: [changes, build]
     if: needs.changes.outputs.translations != 'false'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 60
-    # actions: main's compile cache, an artifact of another run.
+    # actions: main's compile cache and an earlier run's binary, artifacts of other runs.
     permissions:
       contents: read
       actions: read
@@ -1990,33 +2381,55 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # build.rs refuses the Unicode names table's LFS pointer.
+      # build.rs refuses the Unicode names table's LFS pointer, and the check loads the embedding model
+      # (model/model.safetensors) on a binary hit too.
       - uses: ./.github/actions/lfs
 
+      - id: engine
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-unknown-linux-gnu
+          kind: binary
+          mode: find
+          ref: ${{ env.WARM_REF }}
+
       - id: rust-toolchain
+        if: steps.engine.outputs.hit != 'true'
         name: Read pinned Rust toolchain
         run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
       - name: Install pinned Rust toolchain
+        if: steps.engine.outputs.hit != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
 
       - id: compile-cache
+        if: steps.engine.outputs.hit != 'true'
         uses: ./.github/actions/rust-compile-cache
         with:
           name: translations-engine
+          ref: ${{ env.WARM_REF }}
 
       - uses: ./.github/actions/node-deps
         with:
           built: "true"
 
       - name: Build the rerail-engine binary
+        if: steps.engine.outputs.hit != 'true'
         run: cargo build --release --manifest-path native/Cargo.toml --bin rerail-engine
+
+      - name: Upload the binary for later runs
+        if: steps.engine.outputs.hit != 'true'
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-unknown-linux-gnu
+          kind: binary
+          mode: upload
 
       # Straight after the build, so a later step's failure keeps it.
       - name: Save the compile cache for later runs
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: env.SAVE_WARM == 'true' && steps.engine.outputs.hit != 'true'
         uses: ./.github/actions/rust-compile-cache/save
         with:
           artifact: ${{ steps.compile-cache.outputs.artifact }}
@@ -2063,6 +2476,9 @@ jobs:
       }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     env:
       AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
       AZURE_OPENAI_BASE_URL: ${{ vars.AZURE_OPENAI_BASE_URL }}
@@ -2198,7 +2614,7 @@ jobs:
             native/index.js
             native/index.d.ts
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 4
 
       - name: Upload the engine for later runs
         if: steps.engine.outputs.hit != 'true'
@@ -2234,6 +2650,9 @@ jobs:
     # command, once with apply_patch), after about 2 minutes of set-up; the host assets are the build job's package
     # (dist/ is the same on every OS), the engine build-macos'.
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     env:
       # One Azure AI key serves both the Foundry Anthropic endpoint and the Azure OpenAI endpoint.
       ANTHROPIC_FOUNDRY_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
@@ -2318,9 +2737,9 @@ jobs:
 
   # The one required check (the note at the top). It needs every other job, runs whatever happened to them, and fails
   # when any of them failed or was cancelled. A job skipped by its own condition passes: forks and Dependabot get no
-  # secrets or OIDC token, the Release pull request runs only the licence and lint jobs, and the path filters (the
-  # changes job) skip what a pull request's files cannot affect. scripts/check/check-ci-paths.mjs fails when a job is
-  # missing here.
+  # secrets or OIDC token, the Release pull request uses its own pack tests instead of ordinary unit test selection,
+  # and the path filters skip jobs a pull request's files cannot affect. scripts/check/check-ci-paths.mjs fails when a
+  # job is missing here.
   ci-result:
     name: CI result
     needs:
@@ -2334,6 +2753,7 @@ jobs:
       - rust-clippy
       - rust-tests-build
       - rust
+      - rust-tests-passed
       - rust-profiling
       - rust-fuzz
       - rust-macos
@@ -2343,12 +2763,14 @@ jobs:
       - build-macos
       - rust-windows
       - rust-wasm
+      - release-pack-validation
       - unit
       - unit-windows
       - ui-e2e
       - integration
       - installed-packs
       - conformance
+      - scripts
       - tools
       - conformance-report
       - translations

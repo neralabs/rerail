@@ -468,7 +468,7 @@ and `/healthz` report it as `dev` rather than `bundled`.
 Open a pull request against `main` that links its issue, if it has one. Changes are squash-merged after review.
 
 - `npm run check` passes: the type check, the layer boundaries, the repository structure gate, Windows-safe paths,
-  child processes started only through `src/engine/child-process.ts`, renames only through `src/engine/file-replace.ts`,
+  child processes started only through `src/engine/child-process.ts`, renames and links only through `src/engine/file-replace.ts`,
   test folders removed only through `test/support/platform/remove-folder.ts`, checkout paths resolved only through
   `src/engine/catalog/checkout-control.ts`, opens that refuse a symlink only through `src/engine/no-follow.ts`, no
   internal references (ticket IDs, `nera-` names outside the public list), and `allowScripts` denying the install
@@ -489,7 +489,7 @@ Open a pull request against `main` that links its issue, if it has one. Changes 
   changed for the person upgrading, in plain language, in a sentence or two (at most 60 words), and leaves out commit
   hashes, ticket ids, pull request numbers and repository-internal maintenance; CI fails a pull request whose entry or
   summary says otherwise ([release notes](docs/release.md#release)).
-- Tests cover the behavior you changed.
+- Tests cover the behavior you changed ([writing and reviewing tests](docs/testing.md)).
 - Docs are updated in the same pull request, not a later one. A change to commands, coding agents or setup updates
   `README.md` and the pages under `docs/` that describe it, and `context7.json` where its rules or folders name what
   changed.
@@ -519,7 +519,8 @@ Whoever merges the Release pull request checks the same of the release as a whol
 
 If a coding agent builds your pull request, check it against the
 [pull request rubric](docs/pull-request-rubric/README.md) before you ask for review: it adds what the maintainers'
-reviews of agent-built pull requests asked for most often. It is a draft under the maintainers' review, and where it
+reviews of agent-built pull requests asked for most often, including a description of at most 800 words that tells
+what happened to a person and shows it before and after. It is a draft under the maintainers' review, and where it
 and this guide differ, this guide stands.
 
 ### Keeping private context out
@@ -560,6 +561,11 @@ Leave out secrets and code you cannot share; a smaller reproduction is better th
 
 Open an issue with the problem you have, the solution you would like, the alternatives you considered, and your
 context: the coding agent, the language and the kind of repository.
+
+A coding agent that files an issue with `gh issue create` skips the forms, so it writes the same parts itself: for a
+bug, what the person did, what happened and what they expected; for a feature, what they were trying to do and what
+got in the way. In either case it adds what that costs them and how often, in plain words someone who does not read
+code can follow. Code, logs and the agent's own diagnosis go below that, in a folded `<details>` section.
 
 ## Large changes
 

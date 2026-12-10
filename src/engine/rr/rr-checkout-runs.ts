@@ -11,7 +11,9 @@ import type { SteerTarget } from "../code-rule/edit-findings/steer-publication.j
 import { RrAuditRun, type RrAuditResults } from "./rr-audit-run.js";
 import { type CheckoutRrSession, holdCheckoutRrSession } from "./rr-checkout-session.js";
 import { RerailEditChecks } from "./rr-edit-checks.js";
-import { editRunTiming, RerailEditRuns } from "./rr-edit-runs.js";
+import { editRunTiming, type Gathered, RerailEditRuns } from "./rr-edit-runs.js";
+import { RerailLocalChecks } from "./rr-local-checks.js";
+import { LOCAL_POOL, type RrLocalPool } from "./rr-local-pool.js";
 import { type RrRunTiming, RrRunQueue, rrRunQueue } from "./rr-run-queue.js";
 import { RrRunSlots } from "./rr-run-slots.js";
 
@@ -60,14 +62,18 @@ function editQueue(root: string): RrRunQueue {
  * this (the complexity pack over a 600-file checkout: 1.2 s on 2 threads, then 0.2 s), so an edit made once the rules
  * are open is checked warm and steered at its own answer. On a larger one (a TypeScript pack over the same checkout:
  * about 40 s) the opening waits no longer than this, and the edits made before the run ends are checked once it has,
- * their steers late. A reopened session's boundary already waits up to 20 s for its rules to open, inside the hook's
- * 30 s (`REOPENED_RULES_WAIT_MS`).
+ * their steers late. The opening waits only where the pool can start that run at once (decision 0792): behind another
+ * run it could not end within this, as a check behind one could not end within a boundary's wait (`quickWithin`). A
+ * hook host's tool call that needs the rules waits up to 20 s for them to open, inside the hook's 30 s
+ * (`RULES_OPEN_WAIT_MS`), so the first edit of a session is checked once this wait has ended.
  */
 const OPEN_WAIT_MS = 5_000;
 
 export class CheckoutRerailRuns {
   readonly #host: CheckoutRerailHost;
   readonly #session: CheckoutRrSession;
+  readonly #localPool: RrLocalPool;
+  readonly #local: RerailLocalChecks;
   readonly #checks: RerailEditChecks;
   readonly #edits: RerailEditRuns;
   readonly #audits = new Map<string, RrAuditRun>();
@@ -78,57 +84,94 @@ export class CheckoutRerailRuns {
   /** The checks of this session's edits that may steer and that no boundary waited for, until each ends. */
   readonly #unwaited = new Set<Promise<void>>();
 
-  constructor(host: CheckoutRerailHost) {
+  constructor(host: CheckoutRerailHost, localPool: RrLocalPool = LOCAL_POOL) {
     this.#host = host;
-    const rules = (): readonly RerailRuleEntry[] => host.catalog.snapshot().rerailRules;
+    const allRules = (): readonly RerailRuleEntry[] => host.catalog.snapshot().rerailRules;
+    const localRules = (): readonly RerailRuleEntry[] => allRules().filter(rule => rule.fileLocal === true);
+    const crossRules = (): readonly RerailRuleEntry[] => allRules().filter(rule => rule.fileLocal !== true);
     const catalogRevision = (): string => host.catalog.status.version;
-    this.#edits = new RerailEditRuns({ ...host, rules, catalogRevision, queue: editQueue(host.workspaceRoot) });
+    this.#localPool = localPool;
+    this.#localPool.hold();
+    this.#local = new RerailLocalChecks({ ...host, rules: localRules, catalogRevision, pool: this.#localPool });
+    this.#edits = new RerailEditRuns({ ...host, rules: crossRules, catalogRevision, queue: editQueue(host.workspaceRoot) });
     this.#session = holdCheckoutRrSession(host.workspaceRoot);
-    this.#checks = new RerailEditChecks({ ...host, rules, catalogRevision, session: this.#session, fallBack: files => this.#edits.fallBack(files) });
+    this.#checks = new RerailEditChecks({ ...host, rules: crossRules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files) });
+  }
+
+  /**
+   * Hands `files` an edit check could not report to the runs after edits, unless the rules asked for now passed a
+   * budget over a whole checkout (`CheckoutRrSession.overBudget`): such a run reads the whole checkout cold with them
+   * too, under a shorter deadline. Their checks record why each rule is not checked.
+   */
+  #fallBack(files: readonly Gathered[]): void {
+    if (!this.#session.overBudget) this.#edits.fallBack(files);
   }
 
   /** Whether one of the checkout's `.rerail` rules takes a write of `path` (relative to the checkout). */
   takes(path: string): boolean {
-    return this.#edits.takes(path);
+    return this.#local.takes(path) || this.#edits.takes(path);
   }
 
   /**
    * The checkout's rules have loaded: the checkout's session makes its first run of them now, in the background, and
    * then a check with nothing changed that measures what a check costs, so the first edit's check finds it warm and is
-   * waited for where it is quick (`CheckoutRrSession.quickWithin`). Resolves once both have ended, or after
-   * `OPEN_WAIT_MS`, whichever comes first: the runs go on either way. A session whose edits no boundary waits for opens
-   * none.
+   * waited for where it is quick (`CheckoutRrSession.quickWithin`). Where the pool's turn is free (`turnFree`: no run
+   * holds it or waits for it), resolves once both have ended, or after `OPEN_WAIT_MS`, whichever comes first; else at
+   * once, as that run waits behind the others (decision 0792). The runs go on either way. A session whose edits no
+   * boundary waits for opens none.
    */
   async open(): Promise<void> {
-    const { promise: waited, resolve } = Promise.withResolvers<void>();
+    // Read before the first run is asked for, which then takes the turn itself.
+    const crossStartsNow = this.#session.turnFree;
+    const localStartsNow = this.#localPool.hasCapacity;
+    const warmed = this.#warm();
+    if (warmed === undefined) return;
+    const waited: Promise<void>[] = [];
+    if (crossStartsNow && warmed.cross !== undefined) waited.push(warmed.cross);
+    if (localStartsNow && warmed.local !== undefined) waited.push(warmed.local);
+    if (waited.length === 0) return;
+    const { promise: timeout, resolve } = Promise.withResolvers<void>();
     const timer = setTimeout(resolve, OPEN_WAIT_MS);
     timer.unref();
-    await Promise.race([this.#warm() ?? Promise.resolve(), waited]);
+    await Promise.race([Promise.all(waited), timeout]);
     clearTimeout(timer);
   }
 
   /**
-   * Checks the edits of a revision some rule takes in the checkout's session; the check, to wait for, where the session
-   * ends one within the host's wait (`CheckoutRrSession.quickWithin`). Undefined where none is taken; where the session
-   * is not that quick, the check goes on unwaited, and a turn's end waits for it where it may steer and the session is
-   * ready (`settleUnwaited`: before its first run ends, the check waits behind a cold run of the whole checkout, which
-   * no turn's end waits out); where it is lost, a session's edits wait for the next run after edits, and a change no
-   * session made (`owner` `repository`) runs none.
+   * Checks the edits of a revision some rule takes: file-local `.rerail` rules run immediately on `inputFiles` in the
+   * fast-lane pool (`RerailLocalChecks`), and cross-file `.rerail` rules run in the checkout's shared repository
+   * session (`RerailEditChecks`, falling back to `RerailEditRuns` if the session is lost). Returns a promise to wait
+   * for in the hook when either lane is expected to finish within the host's wait.
    */
   gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Promise<void> | undefined {
-    const taken = edits.filter(edit => this.#edits.takes(edit.path));
-    if (taken.length === 0) return undefined;
-    if (this.#session.lost !== undefined) {
-      if (owner === "session") this.#edits.gather(taken, revision, scope, mode);
-      return undefined;
-    }
+    const waited: Promise<void>[] = [];
     const waitMs = this.#host.editCheckWaitMs;
-    const waited = waitMs !== undefined && this.#session.quickWithin(waitMs);
-    const settled = this.#session.ready && owner === "session" && mode !== "log";
-    const check = this.#checks.check(taken, revision, scope, mode, owner);
-    if (waited) return check;
-    this.#leaveUnwaited(check, settled);
-    return undefined;
+
+    const localTaken = edits.filter(edit => this.#local.takes(edit.path));
+    if (localTaken.length > 0) {
+      // Read before `check` starts, which takes a worker synchronously when one is free.
+      const waitLocal = waitMs !== undefined && this.#localPool.hasCapacity && this.#local.quickWithin(waitMs, localTaken);
+      const localCheck = this.#local.check(localTaken, revision, scope, mode, owner);
+      if (waitLocal) waited.push(localCheck);
+      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log");
+    }
+
+    const crossTaken = edits.filter(edit => this.#edits.takes(edit.path));
+    if (crossTaken.length > 0) {
+      if (!this.#session.takesChecks) {
+        if (owner === "session") this.#edits.gather(crossTaken, revision, scope, mode);
+      } else {
+        const waitCross = waitMs !== undefined && this.#session.quickWithin(waitMs);
+        const settled = this.#session.ready && owner === "session" && mode !== "log";
+        const crossCheck = this.#checks.check(crossTaken, revision, scope, mode, owner);
+        if (waitCross) waited.push(crossCheck);
+        else this.#leaveUnwaited(crossCheck, settled);
+      }
+    }
+
+    if (waited.length === 0) return undefined;
+    if (waited.length === 1) return waited[0];
+    return Promise.all(waited).then(() => undefined);
   }
 
   /** `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does. */
@@ -158,8 +201,10 @@ export class CheckoutRerailRuns {
   rulesChanged(): void {
     this.#edits.rulesChanged();
     const changed = this.#warmed !== undefined;
-    const warming = this.#warm();
-    if (changed && warming !== undefined) this.#rulesWarming = warming;
+    const warmed = this.#warm();
+    if (!changed || warmed === undefined) return;
+    const runs = [warmed.cross, warmed.local].filter((run): run is Promise<void> => run !== undefined);
+    if (runs.length > 0) this.#rulesWarming = runs.length === 1 ? runs[0] : Promise.all(runs).then(() => undefined);
   }
 
   /**
@@ -181,17 +226,22 @@ export class CheckoutRerailRuns {
    * ended it), or the session's edits are never waited for (it starts no resident session): that run's end; undefined
    * where none started.
    */
-  #warm(): Promise<void> | undefined {
+  #warm(): { cross?: Promise<void>; local?: Promise<void> } | undefined {
     const version = this.#host.catalog.status.version;
     if (this.#host.editCheckWaitMs === undefined) return undefined;
-    if (this.#warmed === version && !this.#session.startsAgain) return undefined;
+    const versionChanged = this.#warmed !== version;
+    if (!versionChanged && !this.#session.startsAgain) return undefined;
     this.#warmed = version;
-    return this.#checks.warm();
+    const cross = this.#checks.warm();
+    const local = versionChanged ? this.#local.warm() : undefined;
+    return local === undefined ? { cross } : { cross, local };
   }
 
-  /** The agent's turn ended: a run after edits waiting for quiet starts now. */
+  /** The agent's turn ended: a run after edits waiting for quiet starts now, and deferred local edits retry if disk matches. */
   turnEnded(): void {
     this.#edits.turnEnded();
+    const retried = this.#local.turnEnded();
+    if (retried !== undefined) this.#leaveUnwaited(retried, true);
   }
 
   /**
@@ -254,10 +304,12 @@ export class CheckoutRerailRuns {
    * that child has exited.
    */
   async close(): Promise<void> {
+    this.#local.close();
     this.#checks.close();
     this.#edits.close();
     for (const run of this.#audits.values()) run.abort();
     this.#audits.clear();
-    await this.#session.release();
+    this.#localPool.forget(this.#host.workspaceRoot);
+    await Promise.all([this.#session.release(), this.#localPool.release()]);
   }
 }

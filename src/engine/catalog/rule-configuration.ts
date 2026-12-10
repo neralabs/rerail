@@ -28,6 +28,7 @@ import { readLibraryRow, storedLibraryRows, type StoredLibraryRow } from "./rule
 import { outsideSecretPaths, runningLibraryRule } from "./agent-rule-scope.js";
 import { stderrRowLog, storedObject, type StoredRowLog } from "./rule-quarantine.js";
 import type { CodeRuleDslValue } from "../code-rule/code-rule.js";
+import { BEING_READ_CODE } from "../code-rule/code-rule-compile.js";
 import type { RuleMode } from "./rule-mode.js";
 import type { RulePackRule } from "./rule-packs.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
@@ -213,12 +214,18 @@ interface ConfigurationRows {
   readonly library: readonly LibraryEntry[];
 }
 
-/** A library rule row as the configuration reads it: what the signature hashes, and the rule, none where it is quarantined. */
-type LibraryEntry = Pick<LibraryRow, "ruleId" | "revision" | "payloadHash" | "changedByAgent"> & { readonly rule: LibraryRule | undefined };
+/**
+ * A library rule row as the configuration reads it: what the signature hashes, and the rule, none where it is
+ * quarantined; `beingRead` where it is only while the daemon reads its `.rerail` file.
+ */
+type LibraryEntry = Pick<LibraryRow, "ruleId" | "revision" | "payloadHash" | "changedByAgent"> & { readonly rule: LibraryRule | undefined; readonly beingRead: boolean };
 
 function libraryEntry(row: StoredLibraryRow, named: StoredRowLog): LibraryEntry {
   const read = readLibraryRow(row, named.file, named);
-  return { ruleId: row.ruleId, revision: row.revision, payloadHash: row.payloadHash, changedByAgent: row.changedByAgent, rule: read.ok ? read.rule : undefined };
+  return {
+    ruleId: row.ruleId, revision: row.revision, payloadHash: row.payloadHash, changedByAgent: row.changedByAgent,
+    rule: read.ok ? read.rule : undefined, beingRead: !read.ok && read.quarantined.code === BEING_READ_CODE,
+  };
 }
 
 /**
@@ -234,11 +241,19 @@ function worktreeAttachments(ruleCatalog: RuleCatalog, repositoryKey: Repository
   return [...own, ...listed];
 }
 
-/** Attached library rules, and library rules that shadow a present By Rerail rule, pack members included. */
+/** The ids of rules in the checkout's own `.rerail/rules/` pack (`WORKTREE_PACK_ID`), which win over library rules while the pack is on. */
+function worktreeRuleIds(ruleCatalog: RuleCatalog): ReadonlySet<string> {
+  const pack = ruleCatalog.packs.get(WORKTREE_PACK_ID);
+  return isWorktreePack(pack) ? new Set(pack!.rules.map(rule => rule.id)) : new Set();
+}
+
+/** Attached library rules, and library rules that shadow a present By Rerail rule, non-worktree pack members included. */
 function libraryIdsOf(ruleCatalog: RuleCatalog, attachments: readonly Pick<AttachmentRow, "sourceKind" | "sourceId">[]): string[] {
-  return [...new Set(attachments.flatMap(row => row.sourceKind === "pack"
-    ? (ruleCatalog.packs.get(row.sourceId)?.rules ?? []).map(rule => rule.id)
-    : [row.sourceId]))];
+  return [...new Set(attachments.flatMap(row => {
+    if (row.sourceKind !== "pack") return [row.sourceId];
+    const pack = ruleCatalog.packs.get(row.sourceId);
+    return isWorktreePack(pack) ? [] : (pack?.rules ?? []).map(rule => rule.id);
+  }))];
 }
 
 function readRows(db: RerailDatabase, ruleCatalog: RuleCatalog, repositoryKey: RepositoryKey, ownerCheckoutPaths: readonly string[]): ConfigurationRows {
@@ -473,8 +488,10 @@ class ConfigurationResolver {
   /** Why the options a setting gives a rule over the whole repository do not read, by the rule's id (`unreadRuleOptions`). */
   readonly #unreadOptions: ReadonlyMap<string, string>;
   readonly #library = new Map<string, LibraryRule>();
-  /** Library ids that exist at all (readable or not); a By Rerail rule with one of these ids is shadowed. */
+  /** Library ids that exist at all (readable or not); a non-worktree By Rerail rule with one of these ids is shadowed. */
   readonly #libraryIds: ReadonlySet<string>;
+  /** Rule ids in this checkout's own `.rerail/rules/` pack (`WORKTREE_PACK_ID`), which win over library rules while the pack is on. */
+  readonly #worktreeRuleIds: ReadonlySet<string>;
   readonly #bundledRules = new Map<string, { document: RuleDocument; fields: Pick<Presence, "revision" | "payloadHash"> }>();
   /** The ids of the rules a checkout holds itself (`#checkoutHeld`), read at the first rule asked for. */
   #checkoutHeldIds: ReadonlySet<string> | undefined;
@@ -486,19 +503,26 @@ class ConfigurationResolver {
     this.#attachments = [...rows.attachments].sort((left, right) => right.folder.length - left.folder.length);
     this.#settingsByOwner = settingsByOwner(rows.settings);
     this.#unreadOptions = unreadRuleOptions(rows.settings);
+    this.#worktreeRuleIds = worktreeRuleIds(ruleCatalog);
     this.#libraryIds = new Set(rows.library.map(row => row.ruleId));
-    for (const row of rows.library) if (row.rule !== undefined) this.#library.set(row.ruleId, runningLibraryRule(row.rule));
+    for (const row of rows.library) {
+      if (row.rule !== undefined) this.#library.set(row.ruleId, runningLibraryRule(row.rule));
+    }
     this.unavailable = rows.attachments.flatMap((row): UnavailableReference[] => {
       const reference = { sourceKind: row.sourceKind, sourceId: row.sourceId, folder: row.folder };
       if (row.sourceKind === "pack") {
         const pack = ruleCatalog.packs.get(row.sourceId);
         if (pack === undefined) return [{ ...reference, reason: "missing" }];
+        if (isWorktreePack(pack)) return [];
         // A pack rule a library rule shadows is reported by its own id, at the pack's folder.
         return pack.rules
           .filter(rule => this.#libraryIds.has(rule.id))
           .map(rule => ({ sourceKind: "rerail_rule", sourceId: rule.id, folder: row.folder, reason: "conflicts-with-library" }));
       }
-      if (row.sourceKind === "library_rule") return this.#library.has(row.sourceId) ? [] : [{ ...reference, reason: "missing" }];
+      if (row.sourceKind === "library_rule") {
+        if (this.#library.has(row.sourceId) || (this.#worktreeRuleIds.has(row.sourceId) && this.#worktreePackOn(row.folder))) return [];
+        return [{ ...reference, reason: rows.library.some(entry => entry.ruleId === row.sourceId && entry.beingRead) ? "being-read" : "missing" }];
+      }
       if (this.#libraryIds.has(row.sourceId)) return [{ ...reference, reason: "conflicts-with-library" }];
       return ruleCatalog.documents.has(row.sourceId) ? [] : [{ ...reference, reason: "missing" }];
     });
@@ -518,13 +542,25 @@ class ConfigurationResolver {
    */
   #bundled(id: string): { document: RuleDocument; fields: Pick<Presence, "revision" | "payloadHash"> } | undefined {
     const document = this.#ruleCatalog.documents.get(id);
-    if (document === undefined || this.#libraryIds.has(id)) return undefined;
+    if (document === undefined || (this.#libraryIds.has(id) && !this.#worktreeRuleIds.has(id))) return undefined;
     let bundled = this.#bundledRules.get(id);
     if (bundled === undefined) {
       bundled = { document: this.#checkoutHeld().has(id) ? outsideSecretPaths(document) : document, fields: bundledPresenceFields(document) };
       this.#bundledRules.set(id, bundled);
     }
     return bundled;
+  }
+
+  /** Whether the checkout's own `.rerail/rules/` pack (`WORKTREE_PACK_ID`) is turned on at `path` (default `true`). */
+  #worktreePackOn(path: string): boolean {
+    for (const owner of this.#owners) {
+      for (const setting of this.#settingsByOwner.get(`${owner.kind}\0${owner.id}`) ?? []) {
+        if (setting.targetKind !== "pack" || setting.targetId !== WORKTREE_PACK_ID) continue;
+        if (setting.on === null || !folderContains(setting.folder, path)) continue;
+        return setting.on;
+      }
+    }
+    return true;
   }
 
   /** The ids of the rules of the checkout's own pack (`.rerail/rules/`) and of the packs its `.rerail/packs.json` lists. */
@@ -538,6 +574,25 @@ class ConfigurationResolver {
   #presences(path: string): Map<string, Presence> {
     const present = new Map<string, Presence>();
     const candidates = this.#attachments.filter(row => folderContains(row.folder, path));
+    const addPack = (row: AttachmentRow): void => {
+      for (const packRule of this.#ruleCatalog.packs.get(row.sourceId)?.rules ?? []) {
+        const bundled = this.#bundled(packRule.id);
+        if (bundled === undefined || present.has(packRule.id)) continue;
+        present.set(packRule.id, {
+          document: bundled.document,
+          source: { kind: "pack", id: row.sourceId, packId: row.sourceId },
+          folder: row.folder,
+          packRule,
+          ...bundled.fields,
+        });
+      }
+    };
+    const isWorktreeAttachment = (row: AttachmentRow): boolean =>
+      row.sourceKind === "pack" && isWorktreePack(this.#ruleCatalog.packs.get(row.sourceId));
+    const worktreeOn = this.#worktreePackOn(path);
+    if (worktreeOn) {
+      for (const row of candidates.filter(isWorktreeAttachment)) addPack(row);
+    }
     for (const row of candidates.filter(candidate => candidate.sourceKind === "library_rule")) {
       const rule = this.#library.get(row.sourceId);
       if (rule === undefined || present.has(row.sourceId)) continue;
@@ -551,17 +606,8 @@ class ConfigurationResolver {
       });
     }
     for (const row of candidates.filter(candidate => candidate.sourceKind === "pack")) {
-      for (const packRule of this.#ruleCatalog.packs.get(row.sourceId)?.rules ?? []) {
-        const bundled = this.#bundled(packRule.id);
-        if (bundled === undefined || present.has(packRule.id)) continue;
-        present.set(packRule.id, {
-          document: bundled.document,
-          source: { kind: "pack", id: row.sourceId, packId: row.sourceId },
-          folder: row.folder,
-          packRule,
-          ...bundled.fields,
-        });
-      }
+      if (worktreeOn && isWorktreeAttachment(row)) continue;
+      addPack(row);
     }
     for (const row of candidates.filter(candidate => candidate.sourceKind === "rerail_rule")) {
       const bundled = this.#bundled(row.sourceId);

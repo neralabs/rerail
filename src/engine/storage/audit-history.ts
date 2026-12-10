@@ -1,3 +1,5 @@
+import { sql, type SQL } from "drizzle-orm";
+
 /**
  * Keeps the derived audit history tables (`audit_violations`, `rule_violation_rollup`, `audit_rule_sets`,
  * `audit_rule_set_rules`, `audit_rule_set_uses`, and the trigger-only scratch table `audit_violations_staging`; see
@@ -25,15 +27,32 @@
  */
 
 /**
- * The identity a violation keeps across audits within its rule: `violations_json` is each audit's current state,
- * so an unfixed violation is written again by every later audit and must not count more than once. `json_extract`
- * renders `span` as its JSON text, the serialized form the key needs.
+ * The place of a violation within its rule: clause, path, span and code. An audit that records the same place twice
+ * keeps one copy, and the rollup keeps one row for each owner, rule and key, which says where a rule was broken in a
+ * range. The path is as the audit's folder has it, so one path in two worktrees is one key: a violation is the key
+ * with its rule and checkout (`violationIdentity`, decision 0793). `json_extract` renders `span` as its JSON text, the
+ * serialized form the key needs.
  */
 export function violationKeySql(value: string): string {
   return `coalesce(json_extract(${value}, '$.clauseId'), '') || char(31)`
     + ` || coalesce(json_extract(${value}, '$.path'), '') || char(31)`
     + ` || coalesce(json_extract(${value}, '$.span'), '') || char(31)`
     + ` || coalesce(json_extract(${value}, '$.code'), '')`;
+}
+
+/**
+ * One violation, as decision 0793 ("What one violation is", docs/final-shape/decisions) defines it: a rule broken at
+ * one place in one file in one checkout. Only a person may change that decision; a coding agent must not change this
+ * identity, or a count built on it, to contradict it. If a change seems to need it, stop and ask a maintainer.
+ *
+ * The identity is the rule, the checkout the finding's audit checked (`workspace_root`, the audit's) and the place
+ * within it (`violation_key`: clause, path, span and code, `violationKeySql`). The span is kept, so two breaks of one
+ * rule in one file stay two. A finding is one audit's record of a violation (an `audit_violations` row): checking the
+ * place again, or reporting it to more sessions, adds a finding, never another violation. `violation` names an
+ * `audit_violations` row; the few findings stored without a rule share an empty one.
+ */
+export function violationIdentity(violation: string): SQL {
+  return sql.raw(`(coalesce(${violation}.rule_id, '') || char(30) || coalesce(${violation}.workspace_root, '') || char(30) || ${violation}.violation_key)`);
 }
 
 /**
@@ -74,14 +93,14 @@ const COUNTED = (row: string): string => `${row}.attribution IS NOT 'unattribute
  * of a (rule, key) among them collapse onto the first copy (`violationCopiesSql`). None for a scan (`ONGOING`).
  */
 const violationRows = (from: string): string => `SELECT NEW.audit_id, entry.ordinal, NEW.session_id, NEW.started_at, entry.rule_id, entry.violation_key, entry.logged,
-    NEW.repository_id, NEW.attribution
+    NEW.repository_id, NEW.attribution, NEW.workspace_root
     FROM (
       ${violationCopiesSql("NEW", "json_each(NEW.violations_json) violation", `violation.key >= ${from} AND ${ONGOING("NEW")}`)}
     ) entry
     WHERE entry.copy = 1`;
 
-const VIOLATION_COLUMNS = "(audit_id, ordinal, session_id, started_at, rule_id, violation_key, logged, repository_id, attribution)";
-const STAGED_COLUMNS = "staged.audit_id, staged.ordinal, staged.session_id, staged.started_at, staged.rule_id, staged.violation_key, staged.logged, staged.repository_id, staged.attribution";
+const VIOLATION_COLUMNS = "(audit_id, ordinal, session_id, started_at, rule_id, violation_key, logged, repository_id, attribution, workspace_root)";
+const STAGED_COLUMNS = "staged.audit_id, staged.ordinal, staged.session_id, staged.started_at, staged.rule_id, staged.violation_key, staged.logged, staged.repository_id, staged.attribution, staged.workspace_root";
 
 const INSERT_VIOLATIONS = `INSERT INTO audit_violations ${VIOLATION_COLUMNS} ${violationRows("0")}`;
 
@@ -106,7 +125,8 @@ const OLD_LENGTH = "(SELECT json_array_length(OLD.violations_json))";
 const APPEND_VIOLATIONS = `
   INSERT INTO audit_violations_staging ${VIOLATION_COLUMNS} ${violationRows(OLD_LENGTH)};
   INSERT INTO audit_violations_staging ${VIOLATION_COLUMNS}
-    SELECT kept.audit_id, kept.ordinal, kept.session_id, kept.started_at, kept.rule_id, kept.violation_key, 1, kept.repository_id, kept.attribution
+    SELECT kept.audit_id, kept.ordinal, kept.session_id, kept.started_at, kept.rule_id, kept.violation_key, 1, kept.repository_id, kept.attribution,
+      kept.workspace_root
     FROM audit_violations_staging staged
     JOIN audit_violations kept INDEXED BY audit_violations_audit_key
       ON kept.audit_id = staged.audit_id AND kept.rule_id IS staged.rule_id AND kept.violation_key = staged.violation_key
@@ -133,7 +153,7 @@ const REPLACE_VIOLATIONS = `
     SELECT 1 FROM audit_violations_staging staged
     WHERE staged.audit_id = NEW.audit_id AND staged.audit_id = audit_violations.audit_id AND staged.ordinal = audit_violations.ordinal
       AND staged.session_id IS audit_violations.session_id AND staged.repository_id IS audit_violations.repository_id
-      AND staged.attribution IS audit_violations.attribution
+      AND staged.attribution IS audit_violations.attribution AND staged.workspace_root IS audit_violations.workspace_root
       AND staged.started_at = audit_violations.started_at
       AND staged.rule_id IS audit_violations.rule_id AND staged.violation_key = audit_violations.violation_key
       AND staged.logged = audit_violations.logged);

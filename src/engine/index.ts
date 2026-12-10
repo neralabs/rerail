@@ -28,7 +28,8 @@ export {
   UNKNOWN_EFFECT,
   writtenFiles,
 } from "./adapter-contract.js";
-export { trustedPathEntries, trustedProgramOnPath } from "./git.js";
+export { findGit, trustedPathEntries, trustedProgramOnPath } from "./git.js";
+export { LOCATE_ARGS } from "./catalog/checkouts/git-locate.js";
 export { auditRequestSchema } from "./audit/audit-control-schema.js";
 export { SqliteAuditControlStore } from "./audit/audit-control.js";
 export { SqliteAuditReader, SqliteAuditStore } from "./audit/audit-store.js";
@@ -42,6 +43,7 @@ export { WORKTREE_PACK_ID, WORKTREE_PUBLISHER, WORKTREE_RULES_FOLDER, worktreeRu
 export { RULE_PACK_LIST } from "./catalog/pack-list.generated.js";
 export { ConversationRuleRegistry } from "./catalog/registry.js";
 export { repositoryIdentityLocation, resolveCloneId } from "./catalog/repository-identity.js";
+export { isHomeFolder } from "./catalog/checkout-control.js";
 export { parseXml, xmlChildren, type XmlElement } from "./catalog/lint-config/formats/xml-format.js";
 export {
   type RuleCatalog,
@@ -99,6 +101,7 @@ export {
   type RerailRule,
 } from "./catalog/rerail-rules/rerail-rule.js";
 export { runRerailPolicies, type RrDescription, type RrFinding, type RrRunOutcome, type RrToolCall } from "./rr/rr-runner.js";
+export { describeRuleFiles, READING_IN_BACKGROUND, readRuleFilesInBackground, withRuleFilesRead } from "./rr/rr-rule-reads.js";
 export { RR_CHILDREN_FOLDER, TEMP_CHILD_FOLDER_PREFIX } from "./rr/rr-child-process.js";
 export { rerailToolCallFindings, type RerailToolCallRule } from "./rr/rr-tool-calls.js";
 export { CodeRuleBridge } from "./code-rule/code-rule-bridge.js";
@@ -147,7 +150,19 @@ export { type SemanticEmbedder, type Watermark } from "./native/semantic-types.j
 export { deniedByPathBoundary, sensitiveByName, SENSITIVE_FILE_NAMES } from "./path-boundary.js";
 export { endProcessStartedByPowerShell, ENGINE_READER_ANSWER_MS, processStartedAt } from "./process-liveness.js";
 export { agentTranscriptPayload, callNamesDeniedPath, WITHHELD_INPUT, WITHHELD_OUTPUT, WITHHELD_PAYLOAD } from "./transcript-boundary.js";
-export { leaveUntaken, UNTAKEN_EVENTS_DIR, UNTAKEN_MOST_EVENTS, UNTAKEN_WATCH_MARK, untakenFolderId, type UntakenPass } from "./storage/untaken-events.js";
+export { leaveUntaken, UNTAKEN_EVENTS_DIR, UNTAKEN_MOST_EVENTS, UNTAKEN_WATCH_MARK, untakenFolderId, type UntakenPass } from "./storage/hook-records/untaken-events.js";
+export {
+  HOOK_FAILURES_FILE,
+  hookFailureLines,
+  lateCheckLines,
+  readHookFailures,
+  recordHookFailure,
+  recordLateCheck,
+  sessionHookFailures,
+  untakenWaitingLines,
+  type HookFailure,
+  type HookFailureLog,
+} from "./storage/hook-records/hook-failures.js";
 export { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "./stable-json.js";
 export { commandLine, shellWord, type Shell } from "./command-line.js";
 export {
@@ -161,6 +176,8 @@ export {
   resetRepositoryHistoryIn,
 } from "./storage/database.js";
 export { defaultRerailHome, STATUS_LINES_FOLDER } from "./storage/rerail-home.js";
+export { launcherRecordedNode } from "./node/launcher-node.js";
+export { pinnedNodePath } from "./node/node-path.js";
 export { RERAIL_BASELINE_SCHEMA_VERSION, addColumn, type Migration } from "./storage/migrations.js";
 export { AUDIT_HISTORY_TRIGGER_STATEMENTS } from "./storage/audit-history.js";
 export {
@@ -200,7 +217,7 @@ export {
 } from "./storage/schema.js";
 export { bundledModelPath, ENTRY_POINTS, PACKAGE_ROOT, REQUIRED_NODE_MAJOR } from "./package-root.js";
 export { RERAIL_HOSTS, type CodingAgentState } from "./adapter-contract.js";
-export { agentSession } from "./agent-session.js";
+export { agentSession, withoutAgentMarkers } from "./agent-session.js";
 export { type ApiCaller } from "./catalog/repository-model.js";
 export {
   DEFAULT_MERGE_ASSIST_SETTINGS,
