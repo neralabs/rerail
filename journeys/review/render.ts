@@ -6,7 +6,7 @@
  * review data: no file, clock or network is read, every product text is escaped, and images are inlined, so a page has
  * no external asset. The platform switch is CSS alone, so a page read from a downloaded artifact needs no script.
  */
-import { attentionLine, formatMs, judgeJourney, maxPoints, needsAttention, overage, type BudgetStatus, type MeasurePoints, type StepVerdict, type Tone } from "./compare.js";
+import { attentionLine, formatMs, isBlank, judgeJourney, maxPoints, needsAttention, overage, type BudgetStatus, type MeasurePoints, type StepVerdict, type Tone } from "./compare.js";
 import { REFERENCE_PLATFORM, REVIEW_PLATFORMS, type JourneySpec, type ReviewRecord, type Score, type Screenshot, type SteerArrival, type StepInput, type StepRecord, type StepSpec, type Where } from "./types.js";
 
 /** Where the pages came from, for each page's footer. */
@@ -124,7 +124,7 @@ function platformViews(review: JourneyReview, platforms: readonly string[]): Pla
   });
 }
 
-/** What hurts most: the steps below zero, lowest score first, then furthest over budget; at most five. */
+/** What hurts most: the steps that failed or went over budget, lowest score first, then furthest over budget; at most five. */
 export function hurtsMost(verdicts: readonly StepVerdict[]): StepVerdict[] {
   return verdicts
     .map((verdict, index) => ({ verdict, index }))
@@ -323,7 +323,7 @@ function arcSvg(verdicts: readonly StepVerdict[]): string {
   const grid = Array.from({ length: high - low + 1 }, (_, at) => high - at).map((score) => `<line class="grid${score === 0 ? " zero" : ""}" x1="${left}" x2="${width - right}" y1="${y(score)}" y2="${y(score)}"/><text class="axis" x="${left - 12}" y="${y(score) + 4}" text-anchor="end">${sign(score)}</text>`).join("");
   const dots = verdicts
     .map((verdict, index) => {
-      const hollow = verdict.record === undefined ? " hollow" : "";
+      const hollow = isBlank(verdict) ? " hollow" : "";
       return `<a href="#step-${index + 1}" aria-label="Step ${index + 1}: ${escapeHtml(verdict.spec.title)}, scored ${sign(verdict.score)}"><circle class="dot s${verdict.tone}${hollow}" cx="${x(index)}" cy="${y(verdict.score)}" r="13"/><text class="dotnum" x="${x(index)}" y="${y(verdict.score) + 4.5}" text-anchor="middle">${index + 1}</text></a>`;
     })
     .join("");
@@ -533,7 +533,7 @@ function stepCard(views: readonly PlatformView[], verdict: StepVerdict, index: n
   const { spec } = verdict;
   // The badge and the score follow the picked platform; a platform the journey did not run on keeps the primary's.
   const onEach = (render: (each: StepVerdict) => string): string => views.map((view) => `<span class="os-inline" data-os="${platformKey(view.platform)}">${render(view.verdicts?.[index] ?? verdict)}</span>`).join("");
-  const badge = onEach((each) => `<span class="num s${each.tone}">${index + 1}</span>`);
+  const badge = onEach((each) => `<span class="num ${isBlank(each) ? "blank" : `s${each.tone}`}">${index + 1}</span>`);
   const chip = onEach(scoreBadges);
   return `<article class="step" id="step-${index + 1}">
 <header>${badge}<div><h3>${escapeHtml(spec.title)}</h3><p class="chips"><span class="chip where">${icon(spec.where)}${escapeHtml(spec.where)}</span>${chip}</p></div></header>
@@ -619,7 +619,7 @@ h2{font-size:17px;letter-spacing:-.01em;margin:0 0 10px}h3{margin:0;font-size:17
 .step{padding:20px 22px;margin-bottom:18px;scroll-margin-top:136px}
 .step>header{display:grid;grid-template-columns:auto 1fr;gap:14px;align-items:center;margin-bottom:16px}
 .num{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:50%;color:#fff;font-weight:700;font-variant-numeric:tabular-nums}
-.num.s1,.num.s2{background:var(--good)}.num.s0{background:var(--acceptable);color:var(--navy)}.num.s-1{background:var(--friction)}.num.s-2{background:var(--stuck)}
+.num.s1,.num.s2{background:var(--good)}.num.s0{background:var(--acceptable);color:var(--navy)}.num.blank{background:transparent;color:var(--muted-foreground);box-shadow:inset 0 0 0 1.5px var(--border)}.num.s-1{background:var(--friction)}.num.s-2{background:var(--stuck)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:5px 0 0}
 .chip{display:inline-flex;align-items:center;gap:5px;padding:1px 9px;border-radius:999px;font-size:12px;background:var(--subtle);color:var(--muted-foreground)}
 .chip .ico{width:13px;height:13px;vertical-align:0}.chip.feel.s1,.chip.feel.s2{background:var(--good-subtle);color:var(--good-foreground)}.chip.feel.s-1{background:var(--friction-subtle);color:var(--friction-foreground)}.chip.feel.s-2{background:var(--stuck-subtle);color:var(--stuck-foreground)}
@@ -750,10 +750,10 @@ export function renderJourney(review: JourneyReview, run: RunInfo): string {
 <p class="lede">${escapeHtml(spec.title)}. ${escapeHtml(candidateName(primary.core))}. ${verdicts.length} steps, each with its input, Rerail's output and its measures on every platform.</p>
 <dl class="persona"><div><dt>Who</dt><dd>${escapeHtml(spec.who)}</dd></div><div><dt>Goal</dt><dd>${escapeHtml(spec.goal)}</dd></div>${mistake}</dl>
 ${platformSwitch(views, primary.platform, "Show the run on")}
-<section class="panel"><h2>User experience score, step by step</h2><p class="scoring">A step scores a point for each measure: <b>+1</b> for the expected output (a failed step scores <b>−2</b> on its own); a response time <b>+1</b> within optimal, <b>0</b> within acceptable, <b>−1</b> over; interactions <b>+1</b> within budget, <b>−1</b> over; a steer <b>+1</b> at the edit's result, <b>0</b> late, <b>−1</b> none. Every platform is held to the same budgets.</p>${arcs}<div class="legend"><span>Above the line: above zero</span><span>Below: below zero</span><span>Hollow dot: not reached</span></div></section>
+<section class="panel"><h2>User experience score, step by step</h2><p class="scoring">A step scores a point for each measure: <b>+1</b> for the expected output (a failed step scores <b>−2</b> on its own); a response time <b>+1</b> within optimal, <b>0</b> within acceptable, <b>−1</b> over; interactions <b>+1</b> within budget, <b>−1</b> over; a steer <b>+1</b> at the edit's result, <b>0</b> late, <b>−1</b> none. Every platform is held to the same budgets.</p>${arcs}<div class="legend"><span>Above the line: above zero</span><span>Below: below zero</span><span>Hollow dot: not reached, or a measure not recorded</span></div></section>
 ${verdicts.map((verdict, index) => stepCard(views, verdict, index)).join("\n")}
 ${unknown.length === 0 ? "" : `<p class="unknown">The run recorded steps journeys/review/steps/${escapeHtml(spec.id)}.ts has no entry for: ${unknown.map(escapeHtml).join(", ")}.</p>`}
-<div class="tops"><section><h2>What hurts most</h2>${hurts.length === 0 ? "<p>Nothing: no step is below zero.</p>" : `<ol>${hurts.map((verdict) => `<li><a href="#step-${stepNumber(review, verdict)}">${stepNumber(review, verdict)}. ${escapeHtml(verdict.spec.title)}</a>: ${escapeHtml(attentionLine(verdict) || `scored ${sign(verdict.score)}`)}</li>`).join("")}</ol>`}</section>
+<div class="tops"><section><h2>What hurts most</h2>${hurts.length === 0 ? "<p>Nothing: no step failed or went over budget.</p>" : `<ol>${hurts.map((verdict) => `<li><a href="#step-${stepNumber(review, verdict)}">${stepNumber(review, verdict)}. ${escapeHtml(verdict.spec.title)}</a>: ${escapeHtml(attentionLine(verdict) || `scored ${sign(verdict.score)}`)}</li>`).join("")}</ol>`}</section>
 <section><h2>What would make it happy</h2>${hurts.length === 0 ? "<p>Keeping every step within budget.</p>" : `<ol>${hurts.map((verdict) => `<li>${escapeHtml(wouldHelp(verdict))} <a href="#step-${stepNumber(review, verdict)}">Step ${stepNumber(review, verdict)}</a>.</li>`).join("")}</ol>`}</section></div>
 ${footer(run, primary.platform)}`;
   return page(`Journey review · ${spec.name}`, primary.core, body, switchStyle(platforms));
@@ -821,6 +821,7 @@ function columnHead(column: Column): string {
 /** What a square's tooltip says happened at a step. */
 function squareWhat(verdict: StepVerdict): string {
   if (verdict.record === undefined) return "not reached";
+  if (isBlank(verdict)) return `a measure not recorded, scored ${sign(verdict.score)}`;
   return `${needsAttention(verdict) ? attentionLine(verdict) : FEELINGS[verdict.tone].word}, scored ${sign(verdict.score)}`;
 }
 
@@ -835,7 +836,7 @@ function historySquare(spec: JourneySpec, index: number, platform: string, colum
     const name = escapeHtml(`${index + 1}. ${step.title} (${where}): no data`);
     return `<i class="sq none" title="${name}" aria-label="${name}"></i>`;
   }
-  const ran = verdict.record !== undefined;
+  const ran = !isBlank(verdict);
   const worse = ran && earlier !== undefined && verdict.score < earlier.score;
   const name = escapeHtml(`${index + 1}. ${step.title} (${where}): ${squareWhat(verdict)}${worse ? ", worse than the last run that reached it" : ""}`);
   const glyph = ran ? icon(FEELINGS[verdict.tone].icon) : "";
@@ -921,7 +922,7 @@ export function renderIndex(reviews: readonly JourneyReview[], specs: readonly J
       : `<h1>Release candidate ${tags.map(escapeHtml).join(", ")}</h1>
 <p class="lede">${cores.map((core) => escapeHtml(candidateLine(core))).join("<br>")} The journeys in the order a person meets them, a row per platform with a square per step: this run's first${rest}.</p>`;
   const keySquare = (tone: Tone): string => `<i class="sq s${tone}">${icon(FEELINGS[tone].icon)}</i>`;
-  const key = `<div class="key"><span>${keySquare(1)}Optimal</span><span>${keySquare(0)}Within acceptable</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed</span><span><i class="sq none"></i>Not reached or no data</span><span><i class="sq s-1 worse"></i>Worse than the last run that reached it</span></div><p class="keynote">A square shows the step's least good measure, every platform against the same budgets: optimal when every measure is, within acceptable when one only reaches acceptable (it still passed), over budget when one is over. A measure a run did not record is left out. A step's page shows each measure's points and the step's score. Earlier runs are judged with this run's budgets.</p>`;
+  const key = `<div class="key"><span>${keySquare(1)}Optimal</span><span>${keySquare(0)}Within acceptable</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed</span><span><i class="sq none"></i>Not reached, not measured or no data</span><span><i class="sq s-1 worse"></i>Worse than the last run that reached it</span></div><p class="keynote">A square shows the step's least good measure, every platform against the same budgets: optimal when every measure is, within acceptable when one only reaches acceptable (it still passed), over budget when one is over. A step with a measure the run did not record is blank, unless it failed or went over budget. A step's page shows each measure's points and the step's score. Earlier runs are judged with this run's budgets.</p>`;
   const body = `${candidate}
 ${key}
 <div class="matrix history"><table><thead><tr><th scope="col" class="journey frozen">Journey</th><th scope="col" class="os frozen"><span class="sr">Platform</span></th>${columns.map(columnHead).join("")}</tr></thead>

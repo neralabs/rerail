@@ -80,7 +80,7 @@ function measurePoints(record: StepRecord, statuses: Record<Exclude<Measure, "re
 
 /**
  * A step's tone from its measures: failed, a measure over budget, one only within acceptable, or every measure within
- * optimal. A measure the run did not measure is left out, so it neither lowers nor raises the tone.
+ * optimal. A measure the run did not record makes a step that passed with nothing over budget blank (`isBlank`).
  */
 function toneOf(record: StepRecord | undefined, statuses: readonly BudgetStatus[]): Tone {
   if (record === undefined) return 0;
@@ -116,6 +116,15 @@ export function judgeJourney(journey: JourneySpec, steps: readonly StepRecord[])
 /** The most points a step can score: a point for its result and one for each other measure its budget has. */
 export function maxPoints(spec: StepSpec): number {
   return 2 + (spec.budget.responseMs === undefined ? 0 : 1) + (spec.budget.steer === undefined ? 0 : 1);
+}
+
+/**
+ * Whether the step shows blank on the index and its page: the run never reached it, or it passed with nothing over
+ * budget and a measure the run did not record, so its colour would say more than the run knows.
+ */
+export function isBlank(verdict: StepVerdict): boolean {
+  const statuses = [verdict.response, verdict.interactions, verdict.steer];
+  return verdict.record === undefined || (verdict.scoredBy === "measures" && verdict.tone >= 0 && statuses.includes("not-measured"));
 }
 
 /** Whether the step needs attention: a failure, or a measure over budget. */

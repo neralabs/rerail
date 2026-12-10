@@ -31,7 +31,7 @@ Terms:
 | Dashboard screenshots and their pins | Captured with Playwright: a viewport shot, each pin beside the element the step names |
 | Each measure's points and the step's score | Derived (`compare.ts`); a person's score in `steps/<journey>.ts` replaces the score |
 | The fix | Authored in `steps/<journey>.ts`; a step that needs one and has none says so |
-| What hurts most, what would make it happy | The five lowest-scored steps, then the furthest over budget; their fixes |
+| What hurts most, what would make it happy | Up to five steps that failed or went over budget, lowest score first, then furthest over budget; their fixes |
 
 Each measure gives the step points, and the step's score is their sum. Every platform is held to the same budgets.
 
@@ -47,7 +47,8 @@ badge's tooltip, then the step's score. A step the run never reached scores 0 an
 
 A square on the index, a step's number and its dot on the score arc are coloured by the step's least good measure:
 optimal (every measure within optimal), within acceptable (a lighter blue with a flat line: it passed), over budget,
-or failed. A measure the run did not record is left out of the colour.
+or failed. A step the run never reached is blank, as is one that passed with nothing over budget and a measure the run
+did not record. The regression ring compares scores, so a square can be ringed without changing colour.
 
 ## Reading a page
 

@@ -126,7 +126,7 @@ export interface ReviewRecord {
   steps: StepRecord[];
 }
 
-/** The platform whose response times are compared with the budgets; the others are shown beside them. */
+/** The platform a journey's page opens on and the run summary reports on; every platform is judged against the same budgets. */
 export const REFERENCE_PLATFORM = "linux-x64";
 
 /**
