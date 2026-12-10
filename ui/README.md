@@ -10,10 +10,9 @@ code, and after a daemon restart the challenge this browser's key signs.
   and the sheet (`#panel`). `app.js` renders it and routes clicks to the region's actions.
 - `frame/` draws the frame: `topbar.js` the top bar (sidebar toggle, the wordmark, which opens Overview, repository
   pill and menu, status with the version, "Pre-release" while it is one, and while there is a release to update to (a newer one, or the pre-release running once promoted to `latest`) "Update available", whose popover gives the
-  command to paste into a coding agent's session, `/rerail-update`, with Copy and Details in Settings) and `sidenav.js` the sidebar (Overview, Custom rules, Create a rule, one item per added rule
-  pack with how many of its rules are on, Add rule packs, History by rule and by session, Merge Assist with how
+  command to paste into a coding agent's session, `/rerail-update`, with Copy and Details in Settings) and `sidenav.js` the sidebar (Overview, Search rules; under Custom, Custom rules, the repo's custom packs and Create a rule; under Rule packs, one item per language the repository has rules for, with how many of the rules for it are on, the open language's packs set in under it, a pack for no language under its kind, and Add rule packs; History by rule and by session, Merge Assist with how
   many of its conflicts are open and not quiet, Settings).
-- `routes.js` holds the routes as pure functions of the URL: `#overview`, `#pack/<id>`, `#created`, `#packs`,
+- `routes.js` holds the routes as pure functions of the URL: `#overview`, `#pack/<id>`, `#language/<id>`, `#created`, `#search`, `#packs`,
   `#packs?review=1`, `#create`, `#history` (`?rule=<id>`, and `?outcome=steered|logged` for its chip), `#sessions`
   (`?filter=violations|declined` for its chip), `#settings` (`?section=about` scrolls to About Rerail), `#merge` (`?conflict=<id>` brings that conflict
   into view, as the session's line links it) and `#rule/<id>`, and the links from before v8 (`#rules`, `#activity`,
@@ -22,8 +21,8 @@ code, and after a daemon restart the challenge this browser's key signs.
 - `actions.js` holds the actions any region may carry (open the sheet, move to a view or repository, a rule's
   switch, a pack's Add and Remove, the time range); `sheet.js` the sheet's own and what a poll loads while it is open.
 - `views/` holds one module per view (`overview`, whose banner for a newer Rerail copies `/rerail-update` and whose day-one welcome opens one of the added packs' pages; `pack` for
-  a pack page and Custom rules, the rules that come from no pack: the checkout's own `.rerail/rules` and the ones kept on
-  this computer; `packs` for the catalog, which opens as cards and lists the packs Rerail suggests for the repository
+  the rule lists: a pack page; Custom rules, the rules that come from no pack: the checkout's own `.rerail/rules` and the ones kept on
+  this computer; Search rules, every rule of the repository under where each rule lives, which a typed word or a filter narrows; and a language's page, every rule that runs on that language's code, under the pack it lives in; `packs` for the catalog, which opens as cards and lists the packs Rerail suggests for the repository
   first, each with why and one button that adds them all, then the others, and after the installed packs of each the ones only published on npm, each
   with the command that installs it, and the review; `create`, `history`, `sessions`, `settings`, `merge` for Merge Assist) and the pages shown in their
   place (`access`, `no-repo`, `missing`, `not-set-up`, whose one button opens the catalog); `views/index.js` lists them and says what each module exports.
@@ -39,8 +38,8 @@ code, and after a daemon restart the challenge this browser's key signs.
   are off while their edited copy runs in their place, and those rows read "Edited"; a rule's Source shows Last edited,
   what an edited copy was edited from and what changed, and on the original a link to its edited copy. A worktree's
   own rule files and other publishers' packs are not counted.
-- `render/` holds what several views or the sheet share: a pack page's rule table (Rule · Enforcement · Violations ·
-  On/off, as Overview's Most violations logged) and its controls (`rules.js`, `rule-controls.js`), the range control, the repository choices (`repos.js`), the rule sheet (`panel.js`, its
+- `render/` holds what several views or the sheet share: a rule list's table (Rule · Enforcement · Violations ·
+  On/off, as Overview's Most violations logged; a rule's second line leads with its risk as a label, then its id) and its controls: the search box, the filters as menus of tick boxes, the line of what is applied, and Sort (`rules.js`, `rule-controls.js`); the rows that are not rules: a place's heading on Search and on a language's page, a section's heading on a pack's page, and the line that lists the rest of a folded place (`search-rows.js`); the range control, the repository choices (`repos.js`), the rule sheet (`panel.js`, its
   state and clicks in `rule-sheet-actions.js`, its pure text and prompts in `rule-sheet-model.js`), a rule pack in the
   sheet (`pack-panel.js`: why Rerail suggested it, and until it is added its rules under Start on and Start off), the
   session timeline (`timeline.js`), and a command to copy (`command.js`).
@@ -56,7 +55,7 @@ code, and after a daemon restart the challenge this browser's key signs.
   the write answered is dropped.
 - Pure derivations, without the DOM: `derive.js` (a rule's title, mode, scope and how a pack's rules treat suppression comments),
   `first-open.js` (the Overview: the repository's first-open state, the Steers tally, the Most violations
-  logged ranking, whether a session is live), `pack-model.js` (a pack page's rules as filtered and sorted, the
+  logged ranking, whether a session is live), `models/rule-search.js` (in its own folder, which keeps `ui/` within the 25 files a folder may hold: finding rules across packs: where a rule lives, the languages it runs on, its source and state, the filters each page keeps as its own, the recent searches, the rule table's rows on Search, on a language's page and under a filter, and the menu's rows under Rule packs; `models/languages.js` beside it says which languages a rule runs on and which language a pack is filed under on Add rule packs, over `models/languages.generated.js` (the languages a rule can affect, generated from the Language Registry by `npm run generate:languages`. The one table the dashboard still keeps is `PACK_LANGUAGE` in `models/languages.js`, the language each of Rerail's packs is filed under on Add rule packs, until a pack says its languages)), `pack-model.js` (a rule list's rules as filtered and sorted, the
   whole-pack switch's state, the catalog's kinds, entries and order and the packs suggested for the repository, a pack
   sheet's rules, and what the message after adding a pack says it turns on), `history-model.js` (which rules History by rule lists under
   its All · Log only · Steered · Declined chips, each violation in one outcome, and which one it shows), `sessions-model.js` (a session's events as turns and tool
