@@ -1,5 +1,5 @@
 /**
- * C8, set-up and update when npm misbehaves (`.plan-release-journeys.md`, Task 14). The candidate registry that
+ * The registry-faults check, not reviewed (C8): set-up and update when npm misbehaves (`.plan-release-journeys.md`, Task 14). The candidate registry that
  * each sandbox points npm at turns slow, offline or failing ({@link RegistryFault}); nothing outside the sandbox changes.
  *
  * - Slow: set-up (`npx @neralabs/rerail@<candidate> setup`, whose install the candidate's own code runs) and
