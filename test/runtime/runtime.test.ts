@@ -88,6 +88,8 @@ describe("Rerail session startup", () => {
     const callbacks: RuleSteerDelivery[] = [];
     const deliveries: AdapterDelivery[] = [];
     const delivered = Promise.withResolvers<void>();
+    // Holds the first evaluator's failure until the test lets it go, as a real open fails after its reads.
+    const failOpen = Promise.withResolvers<void>();
     const runtime = new RerailRuntime({
       autostart: false,
       workspaceRoot: root,
@@ -112,7 +114,10 @@ describe("Rerail session startup", () => {
             await steerDelivery.requestSteer(sessionId, "steer", `Observation ${attempt}`, {
               revision: 0, scope: [], background: true,
             });
-            if (attempt === 1) throw new Error("Workspace attachment failed");
+            if (attempt === 1) {
+              await failOpen.promise;
+              throw new Error("Workspace attachment failed");
+            }
           },
           acceptsPath: () => true,
           auditGeneratedEdits: async (_sessionId, batch) => ({
@@ -126,8 +131,10 @@ describe("Rerail session startup", () => {
     const opened = { host: "omp" as const, sessionId: "opened-observation", cwd: root };
     try {
       await runtime.ingest({ kind: "session-start", eventId: "failed", session: failed });
-      // A turn boundary waits for the evaluator to have opened or failed.
+      // A first start's turn end goes on while its evaluator still opens (`whileRulesOpen`): it waits for nothing.
       expect(await runtime.ingest({ kind: "turn-end", eventId: "failed-turn", sessionId: failed.sessionId, text: "" })).toEqual([]);
+      failOpen.resolve();
+      await runtime.codeRulesOpened(failed.sessionId);
       expect(await callbacks[0]!.requestSteer(failed.sessionId, "steer", "Late observation", {
         revision: 0, scope: [], background: true,
       })).toBe("discarded");
@@ -141,6 +148,7 @@ describe("Rerail session startup", () => {
         expect.objectContaining({ sessionId: opened.sessionId, content: "Observation 2" }),
       ]);
     } finally {
+      failOpen.resolve();
       await runtime.dispose();
     }
   });
