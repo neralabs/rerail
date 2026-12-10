@@ -162,7 +162,7 @@ describe("Custom rules", () => {
     load([fileRule("money-in-cents", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
     const withLocal = customPitch("acme", custom().all);
     expect(withLocal).toContain("Custom rules live in acme’s .rerail/rules folder");
-    expect(withLocal).toContain("Rules tagged On this computer can be moved into .rerail/rules from their page.");
+    expect(withLocal).toContain("Rules kept on this computer say so on their page, where they can be moved into .rerail/rules.");
   });
 });
 

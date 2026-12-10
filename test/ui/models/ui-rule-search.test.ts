@@ -240,6 +240,11 @@ describe("the filters", () => {
     expect(others()).toEqual(["acme", "complexity"]);
     tick("pack:complexity");
     expect([...criteria.pack]).toEqual(["l:python", "l:rust", "complexity"]);
+    // Rust unticked: the pack is under Python again, whose tick already keeps its Python rule, so its own tick goes.
+    tick("pack:l:rust");
+    expect([...criteria.pack]).toEqual(["l:python"]);
+    expect(under("python")).toEqual(["django", "complexity", "python"]);
+    expect(others()).toEqual(["acme"]);
     // Rust and Go ticked, neither offered: still one tick box, under neither.
     criteria.pack.clear();
     criteria.pack.add("l:rust").add("l:go");
