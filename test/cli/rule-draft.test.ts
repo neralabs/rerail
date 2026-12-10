@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { eq } from "drizzle-orm";
-import { chmodSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -26,10 +26,12 @@ import {
   readCreatedRerailRule,
   storeLibraryRule,
   upsertLibraryRule,
+  LANGUAGE_REGISTRY,
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand, type RuleDraftReport } from "../../src/cli/rule-draft.js";
 import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
-import { installJsonPack, installPackDirectory, withOlderTokenRule } from "../support/installed-packs.js";
+import { installJsonPack, installPackDirectory, withJsonRules, withOlderTokenRule } from "../support/installed-packs.js";
+import { unsupportedCompilerReason } from "../support/rule-configuration-builders.js";
 import { repositoryPath } from "../support/oracles.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
@@ -270,6 +272,79 @@ describe("rerail rules test", () => {
     expect(exit).toBe(1);
     expect(report).toMatchObject({ ok: false, valid: false, cases: [], repository: null });
     expect(report.error).toContain("acme:no-console-log does not compile");
+  });
+
+  it.each([
+    {
+      label: "engine unavailable for a JSON code draft",
+      kind: "code" as const,
+      env: (repo: string) => ({ RERAIL_ENGINE_PATH: join(repo, "missing.node") }),
+      expectedError: "RERAIL_ENGINE_PATH does not exist",
+    },
+    {
+      label: "engine unavailable for a JSON conversation draft",
+      kind: "conversation" as const,
+      env: (repo: string) => ({ RERAIL_ENGINE_PATH: join(repo, "missing.node") }),
+      expectedError: "RERAIL_ENGINE_PATH does not exist",
+    },
+    {
+      label: "engine unavailable for a .rerail rule file",
+      kind: "rerail" as const,
+      env: (repo: string) => ({ RERAIL_ENGINE_PATH: join(repo, "missing.node") }),
+      expectedError: "RERAIL_ENGINE_PATH does not exist",
+    },
+    {
+      label: "conversation rules experiment off",
+      kind: "conversation" as const,
+      env: () => ({ RERAIL_EXPERIMENTAL_CONVERSATION_RULES: "0" }),
+      expectedError: "RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1",
+    },
+    {
+      label: "block mode experiment off",
+      kind: "block" as const,
+      env: () => ({ RERAIL_EXPERIMENTAL_BLOCK_MODE: "0" }),
+      expectedError: "RERAIL_EXPERIMENTAL_BLOCK_MODE=1",
+    },
+  ])("reports valid: null (not invalid) when validation cannot run: $label", async ({ kind, env, expectedError }) => {
+    const repo = await repository();
+    const file = kind === "rerail"
+      ? (() => {
+        const path = join(repo, "ordinary.rerail");
+        writeFileSync(path, RR_PASSING);
+        return path;
+      })()
+      : writeDraft(repo, kind === "conversation"
+        ? {
+          kind: "conversation",
+          rule: {
+            id: "local:print-reminder",
+            title: "Print reminder",
+            mode: "steer",
+            match: { field: "input.command", regex: "^printf " },
+            sample: { source: "tool:Bash", boundary: "tool-call" },
+            action: { content: "Review the printed message." },
+            repeat: { mode: "always" },
+          },
+        }
+        : { kind: "code", rule: { ...noConsolePolicy(), mode: kind === "block" ? "block" : "steer" } });
+
+    for (const [key, value] of Object.entries(env(repo))) vi.stubEnv(key, value);
+    try {
+      const { exit, report } = await testReport(file, repo);
+      const text = await run("test", [file, "--repo", repo]);
+
+      expect(exit).toBe(1);
+      expect(report).toMatchObject({ ok: false, valid: null, cases: [], repository: null });
+      expect(report.error).toContain(expectedError);
+      expect(text.exit).toBe(1);
+      expect(text.stderr).toBe("");
+      expect(text.stdout).toContain(expectedError);
+      const prefix = text.stdout.replace(report.error ?? "", "");
+      expect(prefix).not.toMatch(/\b(?:in)?valid\b/i);
+      expect(prefix).toContain("no tests ran");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reports a rule body that does not match its kind as not valid", async () => {
@@ -747,7 +822,7 @@ describe("rerail rules test", () => {
 
     const { exit, report } = await testReport(file, repo);
     expect(exit).not.toBe(0);
-    expect(report).toMatchObject({ ok: false, valid: false });
+    expect(report).toMatchObject({ ok: false, valid: null });
     expect(report.error).toContain("RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1");
 
     const added = await run("add", [file, "--repo", repo]);
@@ -1369,6 +1444,39 @@ describe("rerail rules add", () => {
         expect(exit).toBe(0);
         expect(stderr.split("\n")[0]).toBe(`● ${SHIPPED} does not run, whether it is on or off. ${loadRuleCatalog().notRun.get(SHIPPED)}`);
         expect(loadRuleCatalog().notRun.get(SHIPPED)).toMatch(/^This Rerail no longer runs the rule as Function complexity /u);
+      } finally {
+        installJsonPack("complexity");
+      }
+    });
+
+    it("puts the compiler's reason on stderr when an installed pack's JSON code rule uses an unsupported capability", async ({ skip }) => {
+      const language = LANGUAGE_REGISTRY.find(entry => entry.status === "supported" && entry.capabilities.scope === "not-supported-yet")?.id;
+      skip(language === undefined, "No fixture language lacks scope");
+      const repo = await repository();
+      setUpWithComplexity(repo);
+      const packCopy = withJsonRules(repositoryPath("packs", "complexity"), join(repo, "unsupported-pack"), [SHIPPED]);
+      const rulePath = join(packCopy, "rules", `${SHIPPED}.json`);
+      const original = JSON.parse(readFileSync(rulePath, "utf8")) as Record<string, unknown>;
+      const unsupportedRule = {
+        ...original,
+        clauses: [{
+          id: "sem",
+          forbid: { ast: { language, rule: { kind: "identifier", resolves: { unresolved: true } } } },
+          violation: { anchor: "witness.span", code: "SEM", message: "Resolve this name." },
+        }],
+      };
+      writeFileSync(rulePath, JSON.stringify(unsupportedRule));
+      const reason = unsupportedCompilerReason(unsupportedRule);
+
+      installPackDirectory(packCopy, "complexity");
+      try {
+        const { exit, draft, stderr } = await show(repo, SHIPPED);
+
+        expect(exit).toBe(0);
+        expect(draft).toEqual({ kind: "code", rule: { ...unsupportedRule, title: packTitle(SHIPPED) } });
+        const [notice, ownership] = stderr.split("\n");
+        expect(notice).toBe(`● ${SHIPPED} is stored but does not run: ${reason}`);
+        expect(ownership).toContain(`${SHIPPED} ships with Rerail.`);
       } finally {
         installJsonPack("complexity");
       }
