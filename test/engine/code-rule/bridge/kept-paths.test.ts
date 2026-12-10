@@ -40,6 +40,12 @@ interface HeapSnapshot {
 // V8 labels every slice "(sliced string)". This array identifies the exact string nodes for the checked names.
 class KeptNames extends Array<string> {}
 
+/**
+ * Counts slices only among names handed to the session by WorktreeView.take.
+ * A name joined from a copied folder and a sliced basename does not count.
+ * V8 records only the first 1,024 characters of each string, so the checkout prefix must appear there.
+ * A root basename counts if the walk and another owner share the same slice.
+ */
 function countPathSlices(heap: HeapSnapshot, checkout: string, names: KeptNames): number {
   const { node_fields: nodes, node_types: [nodeKinds], edge_fields: edges, edge_types: [edgeKinds] } = heap.snapshot.meta;
   const type = nodes.indexOf("type");
