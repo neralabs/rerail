@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,12 +13,10 @@ import {
 import { usage } from "../../../src/cli/usage/usage.js";
 import {
   addAttachment,
-  bundledCodeRuleDslDirectory,
   createdRulesDirectory,
   getLibraryRule,
   LANGUAGE_REGISTRY,
   libraryRules,
-  loadNativeBinding,
   loadRuleCatalog,
   openRerailDatabase,
   readCreatedRerailRule,
@@ -36,7 +34,7 @@ import {
 } from "../../../src/engine/index.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { runProgram } from "../../support/processes/run-program.js";
-import { codeRule } from "../../support/rule-configuration-builders.js";
+import { codeRule, unsupportedCompilerReason } from "../../support/rule-configuration-builders.js";
 
 /** Reading `.rerail` rules starts the runner child; allow generous time on loaded machines. */
 const CHILD_TIMEOUT = 120_000;
@@ -211,15 +209,7 @@ describe("rerail rules move CLI", () => {
         violation: { anchor: "witness.span" as const, code: "SEM", message: "Resolve this name." },
       }],
     };
-    const capabilities = readFileSync(join(bundledCodeRuleDslDirectory(), "capabilities.json"), "utf8");
-    let reason = "";
-    try {
-      loadNativeBinding().CodeRuleDslRuntime.compile(JSON.stringify(rule), "json", capabilities);
-    } catch (error) {
-      const marker = "language-not-supported: ";
-      if (error instanceof Error && error.message.startsWith(marker)) reason = error.message.slice(marker.length);
-    }
-    expect(reason).not.toBe("");
+    const reason = unsupportedCompilerReason(rule);
 
     const db = openHomeDb(home);
     try {

@@ -26,13 +26,12 @@ import {
   readCreatedRerailRule,
   storeLibraryRule,
   upsertLibraryRule,
-  bundledCodeRuleDslDirectory,
   LANGUAGE_REGISTRY,
-  loadNativeBinding,
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand, type RuleDraftReport } from "../../src/cli/rule-draft.js";
 import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
 import { installJsonPack, installPackDirectory, withJsonRules, withOlderTokenRule } from "../support/installed-packs.js";
+import { unsupportedCompilerReason } from "../support/rule-configuration-builders.js";
 import { repositoryPath } from "../support/oracles.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
@@ -329,12 +328,7 @@ describe("rerail rules test", () => {
         }
         : { kind: "code", rule: { ...noConsolePolicy(), mode: kind === "block" ? "block" : "steer" } });
 
-    const overrides = env(repo);
-    const saved = new Map<string, string | undefined>();
-    for (const [key, value] of Object.entries(overrides)) {
-      saved.set(key, process.env[key]);
-      vi.stubEnv(key, value);
-    }
+    for (const [key, value] of Object.entries(env(repo))) vi.stubEnv(key, value);
     try {
       const { exit, report } = await testReport(file, repo);
       const text = await run("test", [file, "--repo", repo]);
@@ -349,7 +343,7 @@ describe("rerail rules test", () => {
       expect(prefix).not.toMatch(/\b(?:in)?valid\b/i);
       expect(prefix).toContain("no tests ran");
     } finally {
-      for (const [key, value] of saved) vi.stubEnv(key, value);
+      vi.unstubAllEnvs();
     }
   });
 
@@ -1432,15 +1426,7 @@ describe("rerail rules add", () => {
         }],
       };
       writeFileSync(rulePath, JSON.stringify(unsupportedRule));
-      const capabilities = readFileSync(join(bundledCodeRuleDslDirectory(), "capabilities.json"), "utf8");
-      let reason = "";
-      try {
-        loadNativeBinding().CodeRuleDslRuntime.compile(JSON.stringify(unsupportedRule), "json", capabilities);
-      } catch (error) {
-        const marker = "language-not-supported: ";
-        if (error instanceof Error && error.message.startsWith(marker)) reason = error.message.slice(marker.length);
-      }
-      expect(reason).not.toBe("");
+      const reason = unsupportedCompilerReason(unsupportedRule);
 
       installPackDirectory(packCopy, "complexity");
       try {
