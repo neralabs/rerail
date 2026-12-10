@@ -132,13 +132,20 @@ export const criteria = emptySets();
  * and ticking the language again takes its packs' ticks away, back to every rule of the language. Two packs ticked
  * widen (Django or Celery), as two ticks in any one filter do. A pack that sits under no language (it is for several,
  * or for none) is one more tick beside the languages: it takes no tick away, and no language's tick takes its own.
+ * Unticking a language can bring such a pack under a language still ticked; that language's tick already keeps every
+ * rule of it, so the pack's own tick goes, as ticking the language would have taken it.
  */
 export function tick(what, on) {
   const at = what.indexOf(":"), set = criteria[what.slice(0, at)], value = what.slice(at + 1);
   if (!(set instanceof Set)) return;
   if (on ?? !set.has(value)) set.add(value); else set.delete(value);
-  if (set !== criteria.pack || !set.has(value)) return;
+  if (set !== criteria.pack) return;
   const per = homeLanguages(), listed = listedLanguages(offeredLanguages(per));
+  if (!set.has(value)) {
+    if (!value.startsWith(LANGUAGE_KEY)) return;
+    for (const key of [...set].filter(key => key.startsWith(LANGUAGE_KEY))) for (const pack of packsUnder(key.slice(LANGUAGE_KEY.length), per, listed)) set.delete(pack.id);
+    return;
+  }
   if (value.startsWith(LANGUAGE_KEY)) { for (const pack of packsUnder(value.slice(LANGUAGE_KEY.length), per, listed)) set.delete(pack.id); return; }
   const languages = per.get(value) ?? [];
   if (addedPacks().some(pack => pack.id === value) && languages.filter(id => listed.has(id)).length < 2) for (const language of languages) set.delete(`${LANGUAGE_KEY}${language}`);

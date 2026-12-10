@@ -41,7 +41,7 @@ const pageAll = () => pageRules(pageKey(onCustomRules() ? "created" : ui.view, u
 export function customPitch(repo, all) {
   const base = `Rules made by you or others working in ${repo}, not from a pack. Custom rules live in ${repo}’s .rerail/rules folder, shared through Git once committed.`;
   return all.some(r => !isRepoRule(r) && !r.copiedFromRuleId)
-    ? `${base} Rules tagged On this computer can be moved into .rerail/rules from their page.`
+    ? `${base} Rules kept on this computer say so on their page, where they can be moved into .rerail/rules.`
     : base;
 }
 
