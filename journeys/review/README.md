@@ -33,7 +33,7 @@ Terms:
 | The fix | Authored in `steps/<journey>.ts`; a step that needs one and has none says so |
 | What hurts most, what would make it happy | The five lowest-scored steps, then the furthest over budget; their fixes |
 
-The derived score: −2 when the step's checks failed or it runs into an open known bug; −1 when a measure is over
+The derived score: −2 when the step's checks failed; −1 when a measure is over
 budget; 0 when a measure is only within acceptable, was not measured, or the step never ran; +1 when every measure is
 within optimal. +2 only from a person.
 

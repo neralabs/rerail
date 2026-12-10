@@ -37,7 +37,7 @@ export function budgetStatus(value: number | undefined, threshold: Threshold | u
  * Judges a step from its record. `reference` says whether the record is from the reference platform: only there are
  * response times compared, since they move with the runner's load; interactions and steers are compared everywhere.
  *
- * The derived score: −2 when the step's assertions failed or it runs into an open known bug; −1 when a measure is over
+ * The derived score: −2 when the step's assertions failed; −1 when a measure is over
  * budget; 0 when a measure is only within acceptable, not measured, or the step never ran; +1 when every measure
  * compared is within optimal. Only a person's score in `steps/<journey>.ts` gives +2, and it replaces the derived one.
  */
@@ -52,13 +52,10 @@ export function judgeStep(spec: StepSpec, record: StepRecord | undefined, option
 
 function derivedScore(record: StepRecord | undefined, statuses: BudgetStatus[]): Score {
   if (record === undefined) return 0;
-  if (failedOrBug(record)) return -2;
+  if (!record.passed) return -2;
   if (statuses.includes("over")) return -1;
   return statuses.some((status) => status === "acceptable" || status === "not-measured") ? 0 : 1;
 }
-
-/** Whether the step's assertions failed, or it runs into an open known bug. */
-const failedOrBug = (record: StepRecord): boolean => !record.passed || record.knownBug !== undefined;
 
 /** Each step of `journey` judged from `steps`, a run's records, in the journey's order. */
 export function judgeJourney(journey: JourneySpec, steps: readonly StepRecord[], options: { reference: boolean }): StepVerdict[] {
@@ -84,10 +81,10 @@ export function capToReference(verdicts: readonly StepVerdict[], reference: read
   });
 }
 
-/** Whether the step needs attention: a failure, an open known bug, or a measure over budget. */
+/** Whether the step needs attention: a failure, or a measure over budget. */
 export function needsAttention(verdict: StepVerdict): boolean {
   const record = verdict.record;
-  return (record !== undefined && failedOrBug(record)) || [verdict.response, verdict.interactions, verdict.steer].includes("over");
+  return (record !== undefined && !record.passed) || [verdict.response, verdict.interactions, verdict.steer].includes("over");
 }
 
 /**
@@ -116,7 +113,6 @@ export function attentionLine(verdict: StepVerdict): string {
   if (record === undefined) return "not run";
   const parts: Array<[boolean, () => string]> = [
     [!record.passed, () => `failed: ${record.failure ?? "an assertion of the step"}`],
-    [record.knownBug !== undefined, () => `open bug ${record.knownBug}`],
     [verdict.response === "over", () => `${formatMs(record.responseMs!)} (acceptable ${formatMs(spec.budget.responseMs!.acceptable)})`],
     [verdict.interactions === "over", () => `${record.interactions} interactions (acceptable ${spec.budget.interactions.acceptable})`],
     [verdict.steer === "over", () => "no steer"],

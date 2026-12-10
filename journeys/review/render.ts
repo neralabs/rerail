@@ -147,7 +147,6 @@ export function wouldHelp(verdict: StepVerdict): string {
   if (record === undefined) return "No fix proposed yet.";
   const reasons: Array<[boolean, () => string]> = [
     [!record.passed, () => `Make “${spec.expected}” hold.`],
-    [record.knownBug !== undefined, () => `Fix ${record.knownBug}.`],
     [verdict.steer === "over", () => "Steer the agent in the answer to the edit's own result."],
     [verdict.response === "over", () => `Bring the response from ${formatMs(record.responseMs!)} under ${formatMs(spec.budget.responseMs!.optimal)}.`],
     [verdict.interactions === "over", () => `Bring it from ${record.interactions} interactions to ${spec.budget.interactions.optimal}.`],
@@ -346,7 +345,6 @@ function whatHappened(verdict: StepVerdict): string {
     [!record.passed, () => `It failed: ${(record.failure ?? "an assertion of the step did not hold").replace(/\.$/u, "")}.`],
     [record.steer !== undefined, () => STEER_HAPPENED[record.steer!]],
     [record.responseMs !== undefined, () => `Answered in ${formatMs(record.responseMs!)}.`],
-    [record.knownBug !== undefined, () => `It runs into open bug ${record.knownBug}.`],
   ];
   const said = parts.filter(([applies]) => applies).map(([, text]) => text());
   return said.length === 0 ? "As expected." : said.join(" ");
@@ -429,13 +427,13 @@ function outcome(verdict: StepVerdict): string {
 }
 
 /**
- * How the step went on a platform: it held, it passed with a measure over budget (strained), it failed or ran into a
- * known bug (broke), or the run never reached it.
+ * How the step went on a platform: it held, it passed with a measure over budget (strained), it failed (broke), or the
+ * run never reached it.
  */
 function outcomeState(verdict: StepVerdict): "held" | "strained" | "broke" | "unrun" {
   const { record } = verdict;
   if (record === undefined) return "unrun";
-  if (!record.passed || record.knownBug !== undefined) return "broke";
+  if (!record.passed) return "broke";
   return needsAttention(verdict) ? "strained" : "held";
 }
 
@@ -458,7 +456,7 @@ function measures(views: readonly PlatformView[], index: number): string {
     row("Result", "passes", (view, verdict) => {
       const record = verdict?.record;
       if (record === undefined) return none(view);
-      return record.passed ? cell(view.platform, record.knownBug === undefined ? "Passed" : `Passed, bug ${record.knownBug}`, record.knownBug === undefined ? "optimal" : "over") : cell(view.platform, "Failed", "over", record.failure ?? "", "cross");
+      return record.passed ? cell(view.platform, "Passed", "optimal") : cell(view.platform, "Failed", "over", record.failure ?? "", "cross");
     }),
   ];
   if (responseMs !== undefined)
@@ -903,7 +901,7 @@ export function renderIndex(reviews: readonly JourneyReview[], specs: readonly J
       : `<h1>Release candidate ${tags.map(escapeHtml).join(", ")}</h1>
 <p class="lede">${cores.map((core) => escapeHtml(candidateLine(core))).join("<br>")} The journeys in the order a person meets them, a row per platform with a square per step: this run's first${rest}.</p>`;
   const keySquare = (score: Score): string => `<i class="sq s${score}">${score === 0 ? "" : icon(FEELINGS[score].icon)}</i>`;
-  const key = `<div class="key"><span>${keySquare(1)}Within budget</span><span>${keySquare(0)}Within acceptable, or not measured</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed or a known bug</span><span><i class="sq unrun"></i>Not reached</span><span><i class="sq none"></i>No data</span><span><i class="sq s-1 worse"></i>Worse than the last run that reached it</span></div><p class="keynote">Response times are judged against the budgets on ${escapeHtml(platformName(REFERENCE_PLATFORM))} only, as they move with the runner's load. On the other platforms a square goes by the step's checks, interactions and steer, and never reads happier than ${escapeHtml(platformName(REFERENCE_PLATFORM))}'s response time for the same step allows. Earlier runs are judged with this run's budgets.</p>`;
+  const key = `<div class="key"><span>${keySquare(1)}Within budget</span><span>${keySquare(0)}Within acceptable, or not measured</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed</span><span><i class="sq unrun"></i>Not reached</span><span><i class="sq none"></i>No data</span><span><i class="sq s-1 worse"></i>Worse than the last run that reached it</span></div><p class="keynote">Response times are judged against the budgets on ${escapeHtml(platformName(REFERENCE_PLATFORM))} only, as they move with the runner's load. On the other platforms a square goes by the step's checks, interactions and steer, and never reads happier than ${escapeHtml(platformName(REFERENCE_PLATFORM))}'s response time for the same step allows. Earlier runs are judged with this run's budgets.</p>`;
   const body = `${candidate}
 ${key}
 <div class="matrix history"><table><thead><tr><th scope="col" class="journey frozen">Journey</th><th scope="col" class="os frozen"><span class="sr">Platform</span></th>${columns.map(columnHead).join("")}</tr></thead>

@@ -29,8 +29,7 @@ name: Release journeys
 # journey on macOS arm64 and Windows x64 too. Only when every job passed does `record` upload the set as the artifact
 # `journeys-pass-<hash>`, kept 90 days, after checking that npm still holds that set, so a pass never names a set that
 # moved during the run. `summary` writes the run summary: failures only (a journey whose set-up failed among them), the
-# passed count, the known bugs found fixed and those still open, the agent journeys that passed on their retry, and the
-# packs the set left out. It also builds the journey review, the artifact `journeys-review`: a page per reviewed
+# passed count, the agent journeys that passed on their retry, and the packs the set left out. It also builds the journey review, the artifact `journeys-review`: a page per reviewed
 # journey with each step's response time and interactions against its budget (journeys/review/README.md).
 #
 # No job runs in the `release` environment, so the run starts without an approval. The agent jobs get only the

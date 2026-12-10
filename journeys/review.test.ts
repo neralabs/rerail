@@ -103,7 +103,6 @@ describe("the budget check", () => {
     expect(score(ran({ responseMs: 17_000 }))).toBe(-1);
     expect(score(ran({ interactions: 2 }))).toBe(-1);
     expect(score(ran({ passed: false, failure: "expected true" }))).toBe(-2);
-    expect(score(ran({ knownBug: "#623" }))).toBe(-2);
     expect(score(undefined), "a step the run never reached").toBe(0);
   });
 
@@ -357,11 +356,11 @@ describe("the review page", () => {
 
   it("orders what hurts most by score, then by how far over budget, at most five, with what would help", () => {
     const many: JourneySpec = { ...JOURNEY, steps: ["a", "b", "c", "d", "e", "f", "g"].map((id) => spec({ id, title: id })) };
-    const records = [ran({ id: "a", responseMs: 12_000 }), ran({ id: "b", passed: false }), ran({ id: "c", responseMs: 40_000 }), ran({ id: "d" }), ran({ id: "e", knownBug: "#623" }), ran({ id: "f", responseMs: 20_000 }), ran({ id: "g", responseMs: 11_000 })];
+    const records = [ran({ id: "a", responseMs: 12_000 }), ran({ id: "b", passed: false }), ran({ id: "c", responseMs: 40_000 }), ran({ id: "d" }), ran({ id: "e", passed: false }), ran({ id: "f", responseMs: 20_000 }), ran({ id: "g", responseMs: 11_000 })];
     const hurts = hurtsMost(reviewJourney(many, [{ ...record(records), journey: many.id }]).verdicts);
     expect(hurts.map((verdict) => verdict.spec.id)).toEqual(["b", "e", "c", "f", "a"]);
     expect(wouldHelp(hurts[2]!)).toBe("Bring the response from 40 s under 1.0 s.");
-    expect(wouldHelp(hurts[1]!)).toBe("Fix #623.");
+    expect(wouldHelp(hurts[1]!)).toBe(`Make “${hurts[1]!.spec.expected}” hold.`);
   });
 });
 

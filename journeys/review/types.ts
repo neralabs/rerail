@@ -108,8 +108,6 @@ export interface StepRecord {
   passed: boolean;
   /** Why it did not, the first line of the error. */
   failure?: string;
-  /** An open known bug the step runs into (`known-bugs.ts`), as `#<issue>`. */
-  knownBug?: string;
 }
 
 /** One journey's review data from one run on one platform: `<journey>.<platform>.json`. */
