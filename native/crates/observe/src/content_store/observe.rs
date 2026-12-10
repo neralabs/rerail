@@ -2614,9 +2614,9 @@ pub fn store_beside(content_store: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The keys of the run records whose key begins with `prefix` kept for the observer at `path` (`store_beside`), sorted.
-pub fn run_record_keys(path: &Path, prefix: &str) -> Vec<String> {
-    facts::Facts::open(path).map(|f| f.records(prefix).into_iter().map(|(k, _)| k).collect()).unwrap_or_default()
+/// The run records `(key, consulted_lists)` whose key begins with `prefix` kept for the observer at `path` (`store_beside`), sorted.
+pub fn run_records(path: &Path, prefix: &str) -> Vec<(String, Vec<Vec<String>>)> {
+    facts::Facts::open(path).map(|f| f.records(prefix)).unwrap_or_default()
 }
 
 /// `Observer::digest_step`'s answer: the digest (`None`: not a readable file), or a file to read first.

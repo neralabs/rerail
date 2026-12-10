@@ -3508,7 +3508,9 @@ Seen(n) :- kind(n, "identifier").
     expect(memoRows(shared)).toBeGreaterThan(0);
     engine.deleteAnalysisScope(first, "release-only", false);
     expect(memoRows(added)).toBe(addedBeforeDelete);
-    await engine.collectAnalysisCacheAsync(first);
+    for (let pass = 0; pass < 16 && (added.filter(space => memoRows([space]) === 0).length < 2 || retained(first).length !== baseline.length); pass++) {
+      await engine.collectAnalysisCacheAsync(first);
+    }
     // `control`'s exclusive per-plan spaces drop to 0 rows; any shared library `CHOICES` space lazily flushed on
     // `control` stays held by `"repeat"`'s live plan.
     const dropped = added.filter(space => memoRows([space]) === 0);

@@ -489,9 +489,12 @@ Seen(n, s) :- marker(s), kind(n, "identifier").
     };
     let versions = || {
         let observer = content_store::observe::store_beside(&database);
-        content_store::observe::run_record_keys(&observer, "constants:")
+        content_store::observe::run_records(&observer, "constants:")
             .into_iter()
-            .filter(|key| key.split(':').count() == 4)
+            .filter(|(key, lists)| {
+                key.split(':').count() == 4
+                    && lists.iter().any(|list| list.chunks_exact(3).any(|c| c[0] == "file" && c[1] == "marker"))
+            })
             .count() as u32
     };
     scan(&first, "one", "selected", false);

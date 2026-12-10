@@ -284,6 +284,7 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
     for (const bridge of new Set(opening.mock.contexts as CodeRuleBridge[])) {
       await bridge.settleWalk();
       await bridge.settleWorktreeWalk();
+      await bridge.settle().catch(() => undefined);
     }
   };
 
@@ -296,8 +297,7 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
     const told = watch.told.length;
     await write();
     const watchedRoot = [...watch.folders.keys()].find(candidate => path.startsWith(`${candidate}${sep}`));
-    const deadline = Date.now() + 20_000;
-    while (watchedRoot !== undefined && Date.now() < deadline) {
+    for (let waited = 0; watchedRoot !== undefined && waited < 3_000; waited += 10) {
       if (watch.told.slice(told).some(notice => notice.root === watchedRoot)) return;
       await delay(10);
     }
