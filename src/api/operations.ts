@@ -966,13 +966,14 @@ export const operations: readonly Operation[] = [
     output: z.object({ total: z.number().int().nonnegative(), violations: z.array(violationRecordSchema), nextCursor: nextCursorSchema }),
     handler: (stores, input, caller) => {
       const scope = historyScope(stores, caller, input.repository);
-      const page = stores.audits.listViolationHistory({ ...violationHistoryQuery(input), ...violationOutcomeQuery(input) }, scope);
+      const sessionId = input.sessionId?.trim() || undefined;
+      const page = stores.audits.listViolationHistory({ ...violationHistoryQuery({ ...input, sessionId }), ...violationOutcomeQuery(input) }, scope);
       const findings = page.violations.flatMap(entry => entry.findings);
       const shown = [...new Set(page.violations.map(entry => entry.auditId))];
       const { hostOf, inScope } = scopedSessions(stores, scope);
       const { claimants, elsewhere } = scopedClaimants(stores, [...new Set(findings.map(finding => finding.auditId))], inScope);
       // A session of another repository marks nothing here either, when the read names it.
-      const sessionIds = input.sessionId !== undefined && !inScope(input.sessionId) ? [] : steeredSessions(findings, claimants, input.sessionId);
+      const sessionIds = sessionId !== undefined && !inScope(sessionId) ? [] : steeredSessions(findings, claimants, sessionId);
       const record = violationRecord({
         view: violationView(caller),
         roots: stores.audits.workspaceRoots(shown),
