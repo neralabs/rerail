@@ -1,6 +1,6 @@
 # Stop esbuild after test selection
 
-For [pull request #1451](https://github.com/neralabs/rerail/pull/1451), head 66096f0c6c30. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1451](https://github.com/neralabs/rerail/pull/1451), head 1e702c8814e1. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1451](https://github.com/neralabs/rerail/pull/1451), head 660
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 58 lines in 2 files: 0 ship, 16 run in every test run, 42 are tests and text | Fast. CI tooling and its test only. | Nothing. No other open pull request shares these files. | 2 |
+| 51 lines in 2 files: 0 ship, 9 run in every test run, 42 are tests and text | Fast. CI tooling and its test only. | Nothing. No other open pull request shares these files. | 2 |
 
 ## 2. Intent, and the gap
 
@@ -24,7 +24,7 @@ The Windows 11 test file still showed two esbuild services at once after #1441. 
 
 | Change | Where main states the intent | The cause, and what was measured |
 |---|---|---|
-| Idle esbuild service | `scripts/check/ci/test-selection.mjs:306` at `main` says it bundles entries and the paths they name until none is left. | `importClosures()` calls `build()` but never stops esbuild's background process. #1441 limits entries per build but does not stop that process. |
+| Idle esbuild service | `scripts/check/ci/test-selection.mjs:307` at `main` says it bundles entries and the paths they name until none is left. | `importClosures()` calls `build()` but never stops esbuild's background process. #1441 limits entries per build but does not stop that process. |
 
 </details>
 
@@ -44,9 +44,9 @@ One CI script and its test. #1441's batch loop stays as it is.
 
 | Change | Check | Its limit, or why it does not hold yet |
 |---|---|---|
-| esbuild stop | independent review | The automated reviewer has not reviewed this head, and the revised tests have not run on Windows 11. |
-| esbuild stop | users lose nothing | The diff keeps main's bundle loop, import closure computation and shard counts. It changes service cleanup and its tests. |
-| esbuild stop | CI at this head | GitHub has not run the checks at this head. |
+| esbuild stop | independent review | The automated reviewer has not reviewed this head. The 30 rounds beside the CI shard neighbours remain due on Linux x64 and Windows 11 x64. |
+| esbuild stop | users lose nothing | The diff keeps main's bundle loop, batch-limit comment, import closure computation and shard counts. It changes service cleanup and its tests. |
+| esbuild stop | CI at this head | GitHub CI passed at 66096f0 but has not run at this head. |
 
 </details>
 
@@ -96,13 +96,13 @@ The description lists the tests and their results.
 
 | Where | What ran | Result |
 |---|---|---|
-| Windows 11 x64 | Test selection file, unmodified revisions | 17 passed on main and 19 with the fix. |
+| Windows 11 x64 | Earlier test selection file runs | 17 passed on main and 19 with the fix. |
 | Windows 11 x64 | Same process sampler on both revisions | Both passed. The sampler saw two esbuild services at once on main and at most one with the fix. |
-| Windows 11 x64 | 14 files that reach the changed code | 743 passed on main and 745 with the fix, with 22 skipped on both. |
-| Linux x64 | Current test selection file | All 19 cases passed. With an unawaited build loop, the success case failed on an early stop. |
-| Linux x64 | Earlier whole-file runs, three per side | 17 cases passed with main's two files and 19 with the fix. Medians were 50.90 s and 57.18 s under variable host load. |
-| Linux x64 | 14 files that reach the changed code | 765 passed with main's files and 767 with the fix. npm run check also passed. |
+| Windows 11 x64 | 14 files that reach the changed code at 0ccfccc | 743 passed on main and 745 with the fix, with 22 skipped on both. |
+| Linux x64 | Test selection file at 1e702c8 | Ran once: 19 passed, none failed or skipped. Pre-commit, including npm run check, also passed. |
+| Linux x64 | Early-stop check at 66096f0 | With an unawaited build loop, the success case found an early stop and failed as expected. |
+| Linux x64 | 14 files that reach the changed code at 0ccfccc | 765 passed with main's files and 767 with the fix. |
 
-**Sources.** Diff of 66096f0c6c30 against 6bdc64043be1. Earlier Windows 11 x64 sampler runs used Node 24.21.0.
+**Sources.** Diff of 1e702c8814e1 against 6bdc64043be1. Earlier Windows 11 x64 sampler runs used Node 24.21.0.
 
 </details>
