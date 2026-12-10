@@ -13,6 +13,7 @@ const path = "same_file_in_two_active_checkouts.py";
 interface HeapSnapshot {
   readonly snapshot: { readonly meta: {
     readonly node_fields: string[];
+    readonly node_types: [string[], ...unknown[]];
     readonly edge_fields: string[];
     readonly edge_types: [string[], ...unknown[]];
   } };
@@ -24,11 +25,11 @@ interface HeapSnapshot {
 // V8 labels sliced strings alike. The marker lets the snapshot identify the exact strings by their array edges.
 class CheckedStrings extends Array<string> {}
 
-async function retainedCopies(strings: CheckedStrings): Promise<number> {
+async function retainedStrings(strings: CheckedStrings): Promise<{ copies: number; slices: number }> {
   const chunks: Buffer[] = [];
   for await (const chunk of getHeapSnapshot()) chunks.push(chunk);
   const heap: HeapSnapshot = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  const { node_fields: nodes, edge_fields: edges, edge_types: [kinds] } = heap.snapshot.meta;
+  const { node_fields: nodes, node_types: [nodeKinds], edge_fields: edges, edge_types: [kinds] } = heap.snapshot.meta;
   const name = nodes.indexOf("name");
   const count = nodes.indexOf("edge_count");
   const type = edges.indexOf("type");
@@ -47,7 +48,10 @@ async function retainedCopies(strings: CheckedStrings): Promise<number> {
     edge = end;
   }
   expect(ids).toHaveLength(strings.length);
-  return new Set(ids).size;
+  const copies = new Set(ids);
+  const typeOf = nodes.indexOf("type");
+  const sliced = nodeKinds.indexOf("sliced string");
+  return { copies: copies.size, slices: [...copies].filter(id => heap.nodes[id + typeOf] === sliced).length };
 }
 
 function capture(observations: ReadonlyMap<string, ObservedSource> | undefined, strings: CheckedStrings): void {
@@ -59,8 +63,7 @@ function capture(observations: ReadonlyMap<string, ObservedSource> | undefined, 
   strings.push(key, source.path, source.digest!);
 }
 
-it.each(["walk", "reader"])("keeps one relative path and digest for a file shared with a checkout's %s", async layout => {
-  const root = await workspace();
+async function seedCheckouts(root: string, hasWalkDonor: boolean) {
   const linked = join(root, "linked");
   await writeFile(join(root, path), "value = 1184\n");
   git(root, "init", "--quiet");
@@ -68,26 +71,48 @@ it.each(["walk", "reader"])("keeps one relative path and digest for a file share
   git(root, "add", path);
   git(root, "commit", "--quiet", "-m", "seed");
   git(root, "worktree", "add", "--quiet", "--detach", linked);
+  if (!hasWalkDonor) return { linked, receiver: linked };
+  const receiver = join(root, "receiver");
+  git(root, "worktree", "add", "--quiet", "--detach", receiver);
+  // The first reader has the path but only the walked checkout has the digest the receiver reads.
+  await writeFile(join(root, path), "value = 0\n");
+  return { linked, receiver };
+}
+
+it.each([
+  { donor: "reader", recipient: "walk" },
+  { donor: "reader", recipient: "reader" },
+  { donor: "walk", recipient: "reader" },
+  { donor: "walk", recipient: "walk" },
+])("keeps one relative path and digest from $donor to $recipient", async ({ donor, recipient }) => {
+  const root = await workspace();
+  const { linked, receiver } = await seedCheckouts(root, donor === "walk");
   const repository = new RepositoryWorktreeWalks({ gapMs: 0 });
   const options = { worktreeWalks: () => repository.of(root), readers: repository.readers };
-  const codeRules = { ...auditor(async (_id, batch) => response(batch)), ...checkoutsAt(root, [linked]) };
-  const first = createBridge(root, codeRules, { ...options, checkouts: workingIn(...(layout === "walk" ? [linked] : [])) });
+  const codeRules = { ...auditor(async (_id, batch) => response(batch)), ...checkoutsAt(root, [linked, receiver]) };
+  const visited = new Set<string>();
+  if (donor === "walk") visited.add(linked);
+  if (recipient === "walk") visited.add(receiver);
+  const first = createBridge(root, codeRules, { ...options, checkouts: workingIn(...visited) });
   const strings = new CheckedStrings();
   {
     using take = vi.spyOn(WorktreeView.prototype, "take");
     await first.openWorkspace("first");
     await first.settleWalk();
     await first.settleWorktreeWalk();
-    capture(repository.readers.at(root)?.state.observed, strings);
-    if (layout === "walk") {
-      capture(take.mock.lastCall?.[1].sources, strings);
+    const walked = (folder: string) => take.mock.calls.find(([checkout]) => checkout === folder)?.[1].sources;
+    capture(donor === "walk" ? walked(linked) : repository.readers.at(root)?.state.observed, strings);
+    if (recipient === "walk") {
+      capture(walked(receiver), strings);
     } else {
-      const second = createBridge(linked, codeRules, options);
+      const second = createBridge(receiver, codeRules, options);
       await second.openWorkspace("second");
       await second.settleWalk();
-      capture(repository.readers.at(linked)?.state.observed, strings);
+      capture(repository.readers.at(receiver)?.state.observed, strings);
     }
   }
   expect(strings[2]).toBe(strings[5]);
-  expect(await retainedCopies(strings)).toBe(2);
+  const { copies, slices } = await retainedStrings(strings);
+  expect(copies).toBe(2);
+  expect(slices).toBe(0);
 }, 30_000);
