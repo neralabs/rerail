@@ -52,6 +52,7 @@ import { containsSecret, scrubSecrets } from "../secret-scrub.js";
 import { IgnoreRuleFiles, type IgnoreRulesChange, shownIgnoreFile } from "./ignore-rule-files.js";
 import { leftOutOn, type LinkedFiles, type NoticedRead, SessionNotices, type SessionReads, type WorktreeRead } from "./worktree-notices.js";
 import { WorktreeLooks } from "./worktree-look.js";
+import { type ObservedFiles, shareObservation } from "./attribution/observation-strings.js";
 import { CheckoutReaders, type CheckoutReader } from "./attribution/checkout-reader.js";
 import { FolderPaths, folderAuditor } from "./attribution/folder-auditor.js";
 import { type CallOutcome, type ClaimingCall, RepositoryClaims } from "./attribution/claims.js";
@@ -827,6 +828,7 @@ interface WorktreeDiscovery {
   baselineRoots: Set<string>;
   /** The session's watch of the shared walk, from its first request on. */
   watch: WorktreeWatch | undefined;
+  walks: WorktreeWalks | undefined;
   /** What the last walk could not check, reported at each boundary as the session walk's `gaps` are. */
   gaps: readonly WalkGap[];
   /** The files the last walk found too large to read, as `SourceDiscovery.unread`. */
@@ -851,7 +853,7 @@ const UNCHECKED_BEFORE_FIRST_READ =
 
 function worktreeDiscovery(): WorktreeDiscovery {
   return {
-    roots: new Set(), fresh: new Set(), taking: new Set(), baselineRoots: new Set(), watch: undefined, gaps: [], unread: new Map(),
+    roots: new Set(), fresh: new Set(), taking: new Set(), baselineRoots: new Set(), watch: undefined, walks: undefined, gaps: [], unread: new Map(),
     walkedFrom: undefined,
     listed: new Map(),
     unchecked: new Map(),
@@ -1131,6 +1133,8 @@ interface SourceDiscovery {
   /** Filesystem-clock reading taken as the session folder's last finished walk began; `startedAt` until one finishes. */
   walkedFrom: number;
   readonly root: string;
+  /** The physical Git directory shared by this checkout and its linked worktrees. */
+  readonly commonGit: string | undefined;
   /** Set once the last session reading the folder left it. */
   cancelled: boolean;
   /** Resolves once every requested pass has run; undefined while no walk is in flight. */
@@ -2827,7 +2831,7 @@ export class CodeRuleBridge {
       }
       this.#forgetSession();
       await left;
-      const { root, folder, held, from } = await this.#openEvaluator(sessionId, startedAt);
+      const { root, folder, held, from, commonGit } = await this.#openEvaluator(sessionId, startedAt);
       this.#sessionId = sessionId;
       // The session works where it started: its calls in that checkout outrank those of agents that reached in.
       this.#sharedClaims().home({ sessionId }, folder);
@@ -2837,7 +2841,7 @@ export class CodeRuleBridge {
       this.#lastResponse = emptyResponse(0);
       this.#readToldGaps(sessionId);
       const reading = this.#readers.at(root)?.members[0];
-      const { reader, opened } = this.#readers.join(root, this, () => this.#newReading(root, from));
+      const { reader, opened } = this.#readers.join(root, this, () => this.#newReading(root, commonGit, from));
       this.#detached = { observed: new Map(), view: new WorktreeView() };
       this.#reader = reader;
       this.#readers.enter(sessionId, this);
@@ -2901,9 +2905,9 @@ export class CodeRuleBridge {
    * What a reader of the folder at `root` holds as the first session there opens it: nothing read yet, from where `from`
    * says the session's walks stood, with what it observed of the sources it held before a suspension.
    */
-  #newReading(root: string, from: Pick<SessionWalkResume, "since" | "gitSeen">): SourceDiscovery {
+  #newReading(root: string, commonGit: string | undefined, from: Pick<SessionWalkResume, "since" | "gitSeen">): SourceDiscovery {
     return {
-      startedAt: from.since, walkedFrom: from.since, root, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
+      startedAt: from.since, walkedFrom: from.since, root, commonGit, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
       wholeAsked: false, wholeFrom: undefined, wholeStarting: false, observed: this.#detached.observed, view: this.#detached.view,
       versions: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
       heads: new Map(from.gitSeen.heads), git: new GitReads(), unmerged: new Map(from.gitSeen.unmerged), passedCheckouts: new Set(from.gitSeen.passedCheckouts),
@@ -2990,10 +2994,11 @@ export class CodeRuleBridge {
       this.#folder = folder;
       this.#rerailState = await Promise.all(this.#rerailStateGiven.map(physicalPath));
       const held = this.#resume?.held;
+      const commonGit = await gitCommonFolder(root);
       // Before the evaluator opens, which takes seconds: a shell write the agent makes meanwhile finds the text it left.
       const from = await this.#takeResume(root, startedAt);
       await this.#auditor.openWorkspace(sessionId);
-      return { root, folder, held, from };
+      return { root, folder, held, from, commonGit };
     } catch (error) {
       this.#releaseClaims(await this.#toolCallClock());
       throw error;
@@ -4370,6 +4375,7 @@ export class CodeRuleBridge {
    */
   #watchWorktrees(discovery: SourceDiscovery): WorktreeWatch {
     const walks = this.#sharedWorktreeWalks();
+    discovery.worktrees.walks = walks;
     discovery.notices.use(walks.sessionWatch());
     // Through the session reading the folder as each walk begins: the one that made the watch may have left.
     return walks.watch({
@@ -4641,16 +4647,19 @@ export class CodeRuleBridge {
     const abandoned = (): boolean => this.#abandoned(discovery);
     const scope: WalkScope = { root: request.root, startedAt: request.startedAt, get cancelled() { return abandoned(); } };
     const seen = { folders: new Set<string>(), leftOut: new Set<string>() };
+    const gitCommon = once(() => gitCommonFolder(request.root));
     const scan = await this.#observeSources({
       discovery: scope, checkoutOf: path => this.#owningCheckout(discovery.root, named(path)), view,
       observedAt: request.observedAt, previousSources: request.previous, captureChanges: request.captureChanges,
       baselineRoots: request.baselineRoots, buffers: new WalkReadBuffers(MAX_SOURCE_BYTES + 1),
-      scan: { ...emptyScan(), seen }, stack: [request.root], roots: request.skip, gitCommon: once(() => gitCommonFolder(request.root)),
+      scan: { ...emptyScan(), seen }, stack: [request.root], roots: request.skip, gitCommon,
       // Its findings serve every session watching the worktree, so only the records of them all spare a refusal its look.
       held: request.held,
       withdrawn: request.withdrawn,
     });
-    return abandoned() ? undefined : { ...scan, seen };
+    const commonGit = await gitCommon();
+    const strings = commonGit === undefined ? undefined : { commonGit, peers: () => this.#peerSources(request.root, commonGit) };
+    return abandoned() ? undefined : { ...scan, seen, strings };
   }
 
   /**
@@ -5882,10 +5891,36 @@ export class CodeRuleBridge {
    * of its own for the files no tool call of it saw.
    */
   #observe(source: Source): void {
-    const observed = observation(source);
+    const observed = this.#readerObservation(source);
     this.#worktreeView.unhide(observed.path);
     if (this.#worktreeView.holds(observed.path, observed)) this.#observed.delete(observed.path);
     else this.#observed.set(observed.path, observed);
+  }
+
+  #readerObservation(source: Source): ObservedSource {
+    const discovery = this.#discovery;
+    if (discovery?.commonGit === undefined) return observation(source);
+    const earlier = discovery.observed.get(source.path);
+    return shareObservation(source, earlier, this.#peerSources(discovery.root, discovery.commonGit));
+  }
+
+  /** Read through the existing holders. The lookup takes no ownership of any observation map. */
+  *#peerSources(root: string, commonGit: string | undefined): Iterable<ObservedFiles> {
+    if (commonGit === undefined) return;
+    for (const reader of this.#readers.active()) {
+      if (reader.root !== root && reader.state.commonGit === commonGit) yield reader.state.observed;
+    }
+    for (const walks of this.#activeWalks()) yield* walks.peerSources(root, commonGit);
+  }
+
+  *#activeWalks(): Iterable<WorktreeWalks> {
+    const seen = new Set<WorktreeWalks>();
+    for (const { state } of this.#readers.active()) {
+      const walks = state.worktrees.walks;
+      if (walks === undefined || seen.has(walks)) continue;
+      seen.add(walks);
+      yield walks;
+    }
   }
 
   /**
