@@ -82,6 +82,22 @@ function noConsolePolicy(pattern = String.raw`console\.log`) {
   };
 }
 
+function typescriptKindPolicy(kind: string) {
+  return {
+    format: "rerail.policy/v1",
+    id: "local:invalid-kind",
+    title: "Check TypeScript declarations",
+    revision: 1,
+    mode: "steer",
+    scope: { include: ["**/*.ts"], exclude: [] },
+    clauses: [{
+      id: "check-kind",
+      forbid: { ast: { language: "typescript", rule: { kind } } },
+      violation: { anchor: "witness.span", code: "DEMO001", message: "Review this declaration." },
+    }],
+  };
+}
+
 function writeDraft(root: string, draft: unknown): string {
   const file = join(root, "draft.json");
   writeFileSync(file, JSON.stringify(draft));
@@ -168,7 +184,7 @@ function setUpEmpty(repo: string): void {
 }
 
 /** Seed an existing machine-local JSON code rule in `library_rules` so `rules add` can update or attach it. */
-function seedCodeLibraryRule(rule: ReturnType<typeof noConsolePolicy>): void {
+function seedCodeLibraryRule(rule: Record<string, unknown>): void {
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
     upsertLibraryRule(database, loadRuleCatalog(), rule, "code");
@@ -270,6 +286,30 @@ describe("rerail rules test", () => {
     expect(exit).toBe(1);
     expect(report).toMatchObject({ ok: false, valid: false, cases: [], repository: null });
     expect(report.error).toContain("acme:no-console-log does not compile");
+  });
+
+  it("reports an invalid AST kind whose name contains language-not-supported: as not valid with the full reason", async () => {
+    const repo = await repository({ "a.ts": "const n = 1;\n" });
+    const file = writeDraft(repo, {
+      kind: "code",
+      rule: typescriptKindPolicy("language-not-supported: typo"),
+      cases: {
+        caught: [{ path: "a.ts", content: "const n = 1;\n" }],
+        passed: [{ path: "a.ts", content: "export {};\n" }],
+      },
+    });
+
+    const { exit, report, stdout } = await testReportText(file, repo);
+
+    expect(exit).toBe(1);
+    expect(report).toMatchObject({
+      ok: false,
+      valid: false,
+      error: expect.stringMatching(/^policy rule local:invalid-kind does not compile: \/clauses\/0\/forbid\/ast\/rule\/kind: Kind `language-not-supported: typo` is invalid\./u),
+      cases: [],
+      repository: null,
+    });
+    expect(stdout).toMatch(/^● The rule is not valid: policy rule local:invalid-kind does not compile: \/clauses\/0\/forbid\/ast\/rule\/kind: Kind `language-not-supported: typo` is invalid\./u);
   });
 
   it("reports a rule body that does not match its kind as not valid", async () => {
@@ -1014,6 +1054,30 @@ describe("rerail rules add", () => {
       setUp: true,
       repository: [{ id: "acme:no-console-log", kind: "library_rule", folder: "", on: true }],
     });
+  });
+
+  it("refuses a library edit whose invalid AST kind contains language-not-supported: and keeps the stored rule intact", async () => {
+    const repo = await repository({ "a.ts": "const n = 1;\n" });
+    setUpEmpty(repo);
+    const validRule = typescriptKindPolicy("lexical_declaration");
+    seedCodeLibraryRule(validRule);
+    const file = writeDraft(repo, {
+      kind: "code",
+      rule: typescriptKindPolicy("language-not-supported: typo"),
+      cases: {
+        caught: [{ path: "a.ts", content: "const n = 1;\n" }],
+        passed: [{ path: "a.ts", content: "export {};\n" }],
+      },
+    });
+
+    const added = await run("add", [file, "--repo", repo]);
+
+    expect(added.exit).toBe(1);
+    expect(added.stdout).toBe("");
+    expect(added.stderr).toMatch(
+      /^● The rule was not added: policy rule local:invalid-kind does not compile: \/clauses\/0\/forbid\/ast\/rule\/kind: Kind `language-not-supported: typo` is invalid\./u,
+    );
+    expect(getLibraryRuleDocument("local:invalid-kind")).toEqual(validRule);
   });
 
   it("keeps a Rerail home a person made with mkdir private, as a daemon start keeps it", async ({ skip }) => {

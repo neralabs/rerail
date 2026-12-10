@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { sql } from "drizzle-orm";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -243,6 +244,54 @@ describe("checkout code-rule catalog", () => {
       ]);
     } finally {
       catalogs.close();
+    }
+  });
+
+  it("quarantines a stored library rule with an invalid kind naming language-not-supported as invalid with the full reason", () => {
+    const { root, databasePath } = checkout();
+    const validTsRule = codeRuleSchema.parse({
+      format: "rerail.policy/v1", id: "local:invalid-kind", revision: 1, mode: "steer", title: "Check TypeScript declarations",
+      scope: { include: ["**/*.ts"], exclude: [] },
+      clauses: [{
+        id: "check-kind",
+        violation: { anchor: "witness.span", code: "DEMO001", message: "Review this declaration." },
+        forbid: { ast: { language: "typescript", rule: { kind: "lexical_declaration" } } },
+      }],
+    });
+    setUpTestRepository(root, { library: [{ kind: "code", rule: validTsRule }] }, databasePath);
+    const database = openRerailDatabase(databasePath);
+    try {
+      const invalidDocument = {
+        kind: "code",
+        rule: {
+          ...validTsRule,
+          clauses: [{
+            ...validTsRule.clauses[0],
+            forbid: { ast: { language: "typescript", rule: { kind: "language-not-supported: typo" } } },
+          }],
+        },
+      };
+      database.run(sql`UPDATE library_rules SET document_json = ${JSON.stringify(invalidDocument)} WHERE rule_id = ${validTsRule.id}`);
+    } finally {
+      database.$client.close();
+    }
+    const warnings = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const catalogs = new CheckoutCatalogs(databasePath);
+    try {
+      const catalog = catalogs.catalog(root);
+      expect(catalog.snapshot().codeRules).toEqual([]);
+      expect(catalog.quarantined()).toEqual([
+        {
+          ruleId: "local:invalid-kind",
+          kind: "code",
+          owner: "library",
+          reason: expect.stringMatching(/^\/clauses\/0\/forbid\/ast\/rule\/kind: Kind `language-not-supported: typo` is invalid\./u),
+        },
+      ]);
+      expect(warnings).toHaveBeenCalled();
+    } finally {
+      catalogs.close();
+      warnings.mockRestore();
     }
   });
 
