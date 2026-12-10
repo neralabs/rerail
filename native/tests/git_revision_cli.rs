@@ -493,7 +493,7 @@ Seen(n, s) :- marker(s), kind(n, "identifier").
             .into_iter()
             .filter(|(key, lists)| {
                 key.split(':').count() == 4
-                    && lists.iter().any(|list| list.chunks_exact(3).any(|c| c[0] == "file" && c[1] == "marker"))
+                    && lists.iter().any(|list| list.as_chunks::<3>().0.iter().any(|c| c[0] == "file" && c[1] == "marker"))
             })
             .count() as u32
     };
