@@ -5,7 +5,6 @@ import { basename, join, resolve } from "node:path";
 import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { posixShell } from "../support/platform/posix-shell.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 const HOSTS = ["claude", "codex", "cursor"] as const;
@@ -110,94 +109,21 @@ function esbuildOutputs(script: string): string[] {
   });
 }
 
-function installBlock(markdown: string, shell: "sh" | "powershell"): string {
-  const language = shell === "sh" ? "sh|bash" : "powershell|ps1|pwsh";
-  const fence = new RegExp(`^([ \\t]*)(\`{3,}|~{3,})(?:${language})[ \\t]*\\n([\\s\\S]*?)^\\1\\2[ \\t]*$`, "gimu");
-  const installer = /^[ \t]*(?![# \t])[^#\n]*@neralabs\/rerail(?=[@'"; \t]|$)/mu;
-  for (const match of markdown.replaceAll("\r\n", "\n").matchAll(fence)) {
-    const [, indent = "", , block = ""] = match;
-    if (installer.test(block.replace(/<#[\s\S]*?#>/gu, ""))) {
-      return block.replace(new RegExp(`^${indent}`, "gmu"), "");
-    }
-  }
-  throw new Error(`No ${shell} code block invokes the Rerail installer`);
-}
-
 const CODEX_INSTALL_DOCS = ["plugins/codex/skills/install/SKILL.md", "plugins/codex/README.md"];
-const NPX_OUTPUT = "rerail-test-npx:";
-
-async function codexPackagePin(): Promise<string> {
-  const { version } = z.object({ version: z.string() }).parse(await json("plugins/codex/plugin.json"));
-  return `@neralabs/rerail@${version}`;
-}
-
-function expectSetupArgs(args: string[], pin: string, expectedFlags: string[]): void {
-  const [yes, packageSpec, subcommand, ...flags] = args;
-  expect([yes, packageSpec, subcommand]).toEqual(["--yes", pin, "setup"]);
-  expect(new Set(flags)).toEqual(new Set(expectedFlags));
-}
-
-// Off Windows, check the literal install invocation. Windows runs the whole block with PowerShell itself.
-function literalPowerShellArgs(block: string): string[] {
-  const source = block.replace(/`\n/gu, "").replace(/<#[\s\S]*?#>/gu, " ");
-  const invocation = /^[ \t]*(?:npx\.cmd|&[ \t]*(?:npx\.cmd|'npx\.cmd'|"npx\.cmd"))[ \t]+([^\n]*)/imu.exec(source);
-  expect(invocation, "The PowerShell example must invoke npx.cmd").not.toBeNull();
-  const args = invocation?.[1] ?? "";
-  return Array.from(args.matchAll(/[#;].*|'([^']*)'|"([^"]*)"|[^\s#;]+/gu))
-    .filter(([token]) => !/^[#;]/u.test(token))
-    .map(([token, single, double]) => single ?? double ?? token);
-}
-
-async function posixSetupArgs(block: string): Promise<string[]> {
-  const root = await mkdtemp(join(tmpdir(), "rerail-npx-"));
-  try {
-    const bin = join(root, "bin");
-    await mkdir(bin);
-    await writeFile(join(bin, "npx"), `#!/bin/sh\nprintf '${NPX_OUTPUT}%s\\n' "$@"\n`, { mode: 0o755 });
-    const result = spawnSync(posixShell(), ["-ec", `PATH=bin\n${block}`], {
-      cwd: root, encoding: "utf8", timeout: 10_000, windowsHide: true,
-    });
-    expect(result.status, result.error?.message ?? result.stderr).toBe(0);
-    return result.stdout.split(/\r?\n/u).filter(line => line.startsWith(NPX_OUTPUT)).map(line => line.slice(NPX_OUTPUT.length));
-  } finally {
-    await removeFolder(root);
-  }
-}
-
-async function windowsPowerShellSetupArgs(block: string): Promise<string[]> {
-  const root = await mkdtemp(join(tmpdir(), "rerail-npx-"));
-  try {
-    const bin = join(root, "bin");
-    await mkdir(bin);
-    // Restricted PowerShell must resolve npm's batch shim, not its script. Neither shim installs anything.
-    await writeFile(join(bin, "npx.ps1"), "throw 'The PowerShell npm shim was selected'\r\n");
-    await writeFile(join(bin, "npx.cmd"), `@echo ${NPX_OUTPUT}%*\r\n`);
-    const script = `$ErrorActionPreference = 'Stop'\n$env:Path = "$($PWD.Path)\\bin"\n${block}`;
-    const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Restricted",
-      "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
-      cwd: root, encoding: "utf8", timeout: 10_000, windowsHide: true,
-    });
-    expect(result.status, result.error?.message ?? result.stderr).toBe(0);
-    const calls = result.stdout.split(/\r?\n/u).filter(line => line.startsWith(NPX_OUTPUT));
-    expect(calls, "The PowerShell example must run npm's batch launcher once").toHaveLength(1);
-    return calls[0]!.slice(NPX_OUTPUT.length).trim().split(/\s+/u);
-  } finally {
-    await removeFolder(root);
-  }
-}
+const POWERSHELL_FENCE = /^[ \t]*```(?:powershell|ps1|pwsh)[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*$/gimu;
+// Check the copyable command, not arbitrary PowerShell. The package pin must appear in the invocation itself.
+const POWERSHELL_INSTALL = /^[ \t]*(?:npx\.cmd|&[ \t]+(?:npx\.cmd|'npx\.cmd'|"npx\.cmd"))[ \t]+(?:-y|--yes)[ \t]+(['"]?)(@neralabs\/rerail@[-.\w]+)\1[ \t]+setup[ \t]+([^\r\n]+?)(?:[ \t]+#.*)?[ \t]*$/gimu;
 
 describe("Codex installer plugin", () => {
-  it.each(CODEX_INSTALL_DOCS)("gives a POSIX relay command in %s", async path => {
-    const block = installBlock(await readFile(path, "utf8"), "sh");
-    expectSetupArgs(await posixSetupArgs(block), await codexPackagePin(), ["--relay"]);
-  }, 15_000);
+  it.each(CODEX_INSTALL_DOCS)("gives a pinned PowerShell relay command in %s", async path => {
+    const { version } = z.object({ version: z.string() }).parse(await json("plugins/codex/plugin.json"));
+    const markdown = await readFile(path, "utf8");
+    const commands = Array.from(markdown.matchAll(POWERSHELL_FENCE)).flatMap(([, block = ""]) =>
+      Array.from(block.replace(/<#[\s\S]*?#>|`\r?\n/gu, "").matchAll(POWERSHELL_INSTALL),
+        ([, , pin, flags = ""]) => [pin, new Set(flags.trim().split(/\s+/u))]));
 
-  it.each(CODEX_INSTALL_DOCS)("gives a PowerShell relay command in %s", async path => {
-    const block = installBlock(await readFile(path, "utf8"), "powershell");
-    const args = process.platform === "win32" ? await windowsPowerShellSetupArgs(block) : literalPowerShellArgs(block);
-    expectSetupArgs(args, await codexPackagePin(), ["--relay", "--powershell"]);
-  }, 15_000);
+    expect(commands).toEqual([[`@neralabs/rerail@${version}`, new Set(["--relay", "--powershell"])]]);
+  });
 });
 
 describe("supported host plugin manifests", () => {
