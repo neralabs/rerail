@@ -299,10 +299,10 @@ const isInteractiveTerminal = (io: RepositorySetupIo): boolean =>
   io.lane === "terminal" && (io.choose !== undefined || io.ask !== undefined);
 
 /** Read `root`'s start state without creating the database or failing on a transient read error. */
-function safeWorkspaceStartState(root: string, databasePath: string): RepositoryStartState {
+function safeWorkspaceStartState(root: string, databasePath: string): RepositoryStartState | undefined {
   const probe = createWorkspaceStartProbe(databasePath, root);
   try {
-    return probe.state() ?? "stopped";
+    return probe.state();
   } finally {
     probe.close();
   }
@@ -311,9 +311,11 @@ function safeWorkspaceStartState(root: string, databasePath: string): Repository
 /** Remember `repository`'s starting state for external-start detection while set-up asks questions about it. */
 function watchingRepository(run: Run, repository: Repository): Run {
   if (!isInteractiveTerminal(run.io) || run.watched?.root === repository.root) return run;
+  const initialState = safeWorkspaceStartState(repository.root, run.databasePath);
+  if (initialState === undefined) return run;
   return {
     ...run,
-    watched: { root: repository.root, initialState: safeWorkspaceStartState(repository.root, run.databasePath) },
+    watched: { root: repository.root, initialState },
   };
 }
 
@@ -326,12 +328,14 @@ function withObservedState(run: Run, repository: Repository, initialState: Repos
  * Watches `databasePath` for another process (the dashboard, another CLI, a coding agent) starting or setting up
  * `root` while a terminal prompt waits. Calls `onExternal` once when `root` becomes `started`, or transitions from
  * `stopped` (initially, or seen while watching) to `not-set-up` (as `POST /api/repository/start` leaves a
- * recorded-but-not-set-up repository). Returns the stop function that closes the feed and any read-only DB handle.
+ * recorded-but-not-set-up repository). When `initialState` is undefined (unreadable baseline), starts with `sawStopped`
+ * false so only `started` (or a later observed `stopped` → `not-set-up`) resolves the prompt. Returns the stop function
+ * that closes the feed and any read-only DB handle.
  */
 export function watchRepositoryStart(
   root: string,
   databasePath: string,
-  initialState: RepositoryStartState,
+  initialState: RepositoryStartState | undefined,
   onExternal: (state: ExternalStartState) => void,
   options: ExternalStartWatchOptions = {},
 ): () => void {
@@ -501,15 +505,17 @@ async function choose<K extends string>(run: Run, form: QuestionForm, keys: read
   // The no-repo question stands where the read-repo question would: a folder typed there is read without asking.
   const index = run.steps.indexOf(form.id === "no-repo" ? "read-repo" : form.id);
   const step: QuestionStep | undefined = index < 0 ? undefined : { index: index + 1, total: run.steps.length };
-  if (io.lane === "terminal" && io.choose !== undefined) {
+  const chooseMenu = io.choose;
+  if (io.lane === "terminal" && chooseMenu !== undefined) {
     const result = await promptWhileWatching(run, repository, async signal => {
       say(io, renderQuestionHead(form, step));
-      return await io.choose!({ count: keys.length, frame: highlight => renderMenu(form, highlight) }, signal);
+      return await chooseMenu({ count: keys.length, frame: highlight => renderMenu(form, highlight) }, signal);
     });
     if (result.kind === "external") return result;
     return result.value === undefined ? { kind: "halted" } : { kind: "picked", key: keys[result.value]! };
   }
-  if (io.ask === undefined) {
+  const askLine = io.ask;
+  if (askLine === undefined) {
     say(io, renderQuestion(form, io.lane, step));
     if (io.lane === "json") run.request.onQuestion?.(setupQuestion(form, run.request.nextArgs ?? DEFAULT_NEXT_ARGS));
     return { kind: "halted" };
@@ -517,7 +523,7 @@ async function choose<K extends string>(run: Run, form: QuestionForm, keys: read
   const result = await promptWhileWatching(run, repository, async signal => {
     say(io, renderQuestion(form, io.lane, step));
     for (;;) {
-      const line = await io.ask!(renderAnswerPrompt(), signal);
+      const line = await askLine(renderAnswerPrompt(), signal);
       if (line === undefined) return undefined;
       const picked = pickAnswer(line, keys);
       if (picked !== undefined) return picked;
@@ -593,10 +599,11 @@ export function pickPacks(line: string, available: readonly AvailablePack[]): Pa
 
 async function askPacks(run: Run, repository: Repository, available: readonly AvailablePack[]): Promise<PacksResult> {
   const { io } = run;
-  if (io.ask === undefined) return { kind: "halted" };
+  const askLine = io.ask;
+  if (askLine === undefined) return { kind: "halted" };
   const result = await promptWhileWatching(run, repository, async signal => {
     for (;;) {
-      const line = await io.ask!(renderPacksPrompt({ available }), signal);
+      const line = await askLine(renderPacksPrompt({ available }), signal);
       if (line === undefined) return undefined;
       const picked = pickPacks(line, available);
       if (typeof picked !== "string") return picked;
@@ -816,7 +823,7 @@ const externalFinishingMessage = (repoName: string): string =>
 
 async function externalAlreadySetUp(run: Run, repository: Repository): Promise<SetupOutcome> {
   say(run.io, `Rerail was started in ${repository.name} outside this terminal.`);
-  return alreadySetUp(run, repository);
+  return alreadySetUp(run, repository, await connect(run, repository));
 }
 
 /** Resolve a prompt where the person has not approved scanning: keep an external set-up, or finish with no packs without reading code. */

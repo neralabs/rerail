@@ -269,13 +269,17 @@ export function createWorkspaceStartProbe(databasePath: string, workspace: strin
   const open = (): RerailDatabase | undefined => {
     if (database !== undefined) return database;
     if (!existsSync(databasePath)) return undefined;
+    let opened: RerailDatabase | undefined;
     try {
-      const opened = openRerailDatabase(databasePath, { readonly: true });
+      opened = openRerailDatabase(databasePath, { readonly: true });
+      const stmt = opened.$client.prepare<[], number>("PRAGMA data_version").pluck();
+      const resolver = createCheckoutResolver(opened);
       database = opened;
-      versionStmt = opened.$client.prepare<[], number>("PRAGMA data_version").pluck();
-      resolveCheckout = createCheckoutResolver(opened);
+      versionStmt = stmt;
+      resolveCheckout = resolver;
       return opened;
     } catch {
+      opened?.$client.close();
       return undefined;
     }
   };

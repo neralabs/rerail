@@ -1,7 +1,7 @@
 /** Set-up in a terminal: the person answers each question there. */
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, type FSWatcher } from "node:fs";
+import { basename, join } from "node:path";
 import { setImmediate as setImmediatePromise } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -13,7 +13,7 @@ vi.mock("../../src/engine/catalog/rule-pack-matcher.js", async (importOriginal) 
   return { ...actual, scanRepository: (root: string) => (readsRepository(root), actual.scanRepository(root)) };
 });
 import { createRerailApi, DatabaseApiStores, operations } from "../../src/api/index.js";
-import { runSetup, startRerail } from "../../src/cli/repository-setup.js";
+import { runSetup, startRerail, watchRepositoryStart } from "../../src/cli/repository-setup.js";
 import { TerminalInput, type TerminalInputStream } from "../../src/cli/setup-menu.js";
 import { openRerailDatabase, recordCheckout, setUpRepository } from "../../src/engine/index.js";
 import { setRepositoryStarted, stopRerail, workspaceStartState } from "../../src/runtime/index.js";
@@ -400,6 +400,7 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
     expect(readsRepository).not.toHaveBeenCalled();
     expect(selected(setup)).toEqual([]);
     expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+    expect(environment.connections).toEqual([{ agents: ["claude-code", "cursor"], repoRoot: setup.repo }]);
     expect(stripAnsi(io.text())).toContain("Rerail was started in acme-api outside this terminal.");
     expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: "link" }]);
   });
@@ -451,6 +452,19 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
     expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("not-set-up");
 
     const other = gitRepository(join(setup.root, "other-repo"));
+    const listeners: Array<(event: string, filename: string | null) => void> = [];
+    const fakeWatch = ((_path: unknown, _options: unknown, listener?: (event: string, filename: string | null) => void) => {
+      if (listener !== undefined) listeners.push(listener);
+      return Object.assign(new EventEmitter(), { close() {} }) as unknown as FSWatcher;
+    }) as unknown as typeof import("node:fs").watch;
+    const notifyDatabase = async (): Promise<void> => {
+      const wal = `${basename(setup.databasePath)}-wal`;
+      for (const listener of listeners) listener("change", wal);
+      // Let `databaseChangeFeed`'s `setImmediate` flush run `check()`.
+      await setImmediatePromise();
+      await setImmediatePromise();
+    };
+
     const promptWaiting = Promise.withResolvers<AbortSignal | undefined>();
     const said: string[] = [];
     const io: Recorded = {
@@ -465,10 +479,14 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
       text: () => said.join("\n"),
     };
     const environment = fakeSetupEnvironment();
-    const pending = startRerail(setup.repo, io, { databasePath: setup.databasePath, environment });
+    const pending = startRerail(setup.repo, io, {
+      databasePath: setup.databasePath,
+      environment,
+      externalStartWatch: { watch: fakeWatch, beatMs: 60_000 },
+    });
     const signal = await promptWaiting.promise;
 
-    // Starting a different repository does not resolve acme-api's prompt.
+    // Starting a different repository does not resolve acme-api's prompt, even after the watcher handles the commit.
     const writer = openRerailDatabase(setup.databasePath);
     try {
       const otherCheckout = recordCheckout(writer, other, "person");
@@ -477,7 +495,7 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
     } finally {
       writer.$client.close();
     }
-    await setImmediatePromise();
+    await notifyDatabase();
     expect(signal?.aborted).toBe(false);
 
     // Completing set-up for acme-api itself (while already started) transitions it to "started" and resolves the prompt.
@@ -487,9 +505,44 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
     } finally {
       setUpWriter.$client.close();
     }
+    await notifyDatabase();
 
     const report = await pending;
     expect(report).toMatchObject({ previous: "not-set-up", setUpRan: true, cancelled: false, status: "started" });
     expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+  });
+
+  it("does not fire on not-set-up when the baseline state could not be read, firing only once started", async () => {
+    const setup = await fixture();
+    const database = openRerailDatabase(setup.databasePath);
+    const { repositoryKey } = recordCheckout(database, setup.repo, "person");
+    setRepositoryStarted(database, repositoryKey, true);
+    database.$client.close();
+
+    const listeners: Array<(event: string, filename: string | null) => void> = [];
+    const fakeWatch = ((_path: unknown, _options: unknown, listener?: (event: string, filename: string | null) => void) => {
+      if (listener !== undefined) listeners.push(listener);
+      return Object.assign(new EventEmitter(), { close() {} }) as unknown as FSWatcher;
+    }) as unknown as typeof import("node:fs").watch;
+    const seen: string[] = [];
+    const stop = watchRepositoryStart(setup.repo, setup.databasePath, undefined, state => { seen.push(state); }, {
+      watch: fakeWatch,
+      beatMs: 60_000,
+    });
+    try {
+      expect(seen).toEqual([]);
+      const writer = openRerailDatabase(setup.databasePath);
+      try {
+        setUpRepository(writer, repositoryKey, { packs: [] });
+      } finally {
+        writer.$client.close();
+      }
+      for (const listener of listeners) listener("change", `${basename(setup.databasePath)}-wal`);
+      await setImmediatePromise();
+      await setImmediatePromise();
+      expect(seen).toEqual(["started"]);
+    } finally {
+      stop();
+    }
   });
 });
