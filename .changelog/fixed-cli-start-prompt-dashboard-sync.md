@@ -1,0 +1,1 @@
+Starting Rerail from the dashboard while `rerail start` or `rerail setup` is waiting at a terminal prompt now resolves the prompt cleanly instead of leaving it waiting for a key. For a recorded repository that is not set up yet, the waiting start finishes set-up so rules and the session footer turn on without further input.

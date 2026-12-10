@@ -1,6 +1,8 @@
 /** Set-up in a terminal: the person answers each question there. */
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate as setImmediatePromise } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Set-up fetches rule packs through the fake environment's store: this repository's TypeScript pack.
@@ -10,8 +12,11 @@ vi.mock("../../src/engine/catalog/rule-pack-matcher.js", async (importOriginal) 
   const actual = await importOriginal<{ scanRepository: (root: string) => unknown }>();
   return { ...actual, scanRepository: (root: string) => (readsRepository(root), actual.scanRepository(root)) };
 });
+import { createRerailApi, DatabaseApiStores, operations } from "../../src/api/index.js";
 import { runSetup, startRerail } from "../../src/cli/repository-setup.js";
-import { stopRerail, workspaceStartState } from "../../src/runtime/index.js";
+import { TerminalInput, type TerminalInputStream } from "../../src/cli/setup-menu.js";
+import { openRerailDatabase, recordCheckout, setUpRepository } from "../../src/engine/index.js";
+import { setRepositoryStarted, stopRerail, workspaceStartState } from "../../src/runtime/index.js";
 import { installedPackVersion } from "../../src/setup/index.js";
 import { removeInstalledPacks } from "../support/installed-packs.js";
 import { fakeSetupEnvironment } from "../support/fake-setup-environment.js";
@@ -286,5 +291,205 @@ describe("set-up in a terminal", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(await runSetup(io, request(setup, fakeSetupEnvironment()))).toMatchObject({ status: "stopped" });
     expect(io.text()).toContain("Rerail is set up in acme-api, and stopped there. Start it again with rerail start.");
     expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("stopped");
+  });
+});
+
+/** A minimal silent TTY stream for driving `TerminalInput` while an external start resolves its menu. */
+function silentTty(): TerminalInputStream & { raw: boolean[] } {
+  const stream = Object.assign(new EventEmitter(), {
+    raw: [] as boolean[],
+    setRawMode(raw: boolean) { stream.raw.push(raw); },
+    setEncoding() {},
+    pause() {},
+    resume() {},
+  });
+  return stream;
+}
+
+describe("external start resolves a waiting terminal prompt", { timeout: SETUP_TIMEOUT_MS }, () => {
+  it("resolves a waiting confirm menu when POST /api/repository/start starts a recorded-but-not-set-up repository", async () => {
+    const setup = await fixture();
+    // Recorded but not set up, and stopped (review offered lands straight on "Start Rerail in acme-api?").
+    const { repositoryKey } = offerReview(setup);
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("stopped");
+
+    const stores = new DatabaseApiStores(setup.databasePath, {
+      health: () => ({ pid: process.pid, database: { path: setup.databasePath, exists: true }, native: { ok: true } }),
+      origin: () => "http://127.0.0.1:4737",
+    });
+    const app = createRerailApi(stores, operations, { version: "0.0.0-test" });
+
+    const tty = silentTty();
+    const written: string[] = [];
+    const said: string[] = [];
+    const menuDrawn = Promise.withResolvers<void>();
+    const input = new TerminalInput(tty, text => {
+      written.push(text);
+      if (text.includes("Yes, start Rerail")) menuDrawn.resolve();
+    }, () => {}, () => 80, async () => { await setImmediatePromise(); });
+    const io: Recorded = {
+      lane: "terminal",
+      said,
+      say: text => { said.push(text); },
+      ask: (prompt, signal) => input.line(prompt, signal),
+      choose: (menu, signal) => input.choose(menu, signal),
+      text: () => said.join("\n"),
+    };
+    const environment = fakeSetupEnvironment();
+    try {
+      const pending = startRerail(setup.repo, io, { databasePath: setup.databasePath, environment });
+      await menuDrawn.promise;
+
+      const response = await app.request("/api/repository/start", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ repository: repositoryKey, scope: "repository" }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ repository: { state: "not-set-up", started: true, setUp: false } });
+
+      const report = await pending;
+      expect(report).toMatchObject({ previous: "stopped", setUpRan: true, cancelled: false, status: "started" });
+      expect(tty.raw.at(-1)).toBe(false);
+      expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+      expect(selected(setup)).toEqual(TS_PACKS);
+      expect(stripAnsi(io.text())).toContain("Rerail was started in acme-api outside this terminal");
+      expect(stripAnsi(io.text())).toContain("Rerail is on in acme-api");
+      // Started from the dashboard, so the CLI prints the link without popping open a second browser tab.
+      expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: "link" }]);
+    } finally {
+      input.close();
+      stores.close();
+    }
+  });
+
+  it("keeps an external set-up's packs when the repository is set up and started from outside while waiting on read-repo", async () => {
+    const setup = await fixture();
+    const database = openRerailDatabase(setup.databasePath);
+    const { repositoryKey } = recordCheckout(database, setup.repo, "person");
+    database.$client.close();
+
+    const promptWaiting = Promise.withResolvers<void>();
+    const said: string[] = [];
+    const io: Recorded = {
+      lane: "terminal",
+      said,
+      say: text => { said.push(text); },
+      choose: (_menu, signal) => new Promise(resolve => {
+        promptWaiting.resolve();
+        if (signal?.aborted) { resolve(undefined); return; }
+        signal?.addEventListener("abort", () => resolve(undefined), { once: true });
+      }),
+      text: () => said.join("\n"),
+    };
+    const environment = fakeSetupEnvironment();
+    const pending = startRerail(setup.repo, io, { databasePath: setup.databasePath, environment });
+    await promptWaiting.promise;
+
+    // Dashboard (or another terminal) sets up the repo with no packs and starts it.
+    const writer = openRerailDatabase(setup.databasePath);
+    try {
+      setUpRepository(writer, repositoryKey, { packs: [] });
+      setRepositoryStarted(writer, repositoryKey, true);
+    } finally {
+      writer.$client.close();
+    }
+
+    const report = await pending;
+    expect(report).toMatchObject({ setUpRan: true, cancelled: false, status: "started" });
+    expect(readsRepository).not.toHaveBeenCalled();
+    expect(selected(setup)).toEqual([]);
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+    expect(stripAnsi(io.text())).toContain("Rerail was started in acme-api outside this terminal.");
+    expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: "link" }]);
+  });
+
+  it("resolves a waiting read-repo prompt without scanning when started without set-up from outside", async () => {
+    const setup = await fixture();
+    const database = openRerailDatabase(setup.databasePath);
+    const { repositoryKey } = recordCheckout(database, setup.repo, "person");
+    database.$client.close();
+
+    const promptWaiting = Promise.withResolvers<void>();
+    const said: string[] = [];
+    const io: Recorded = {
+      lane: "terminal",
+      said,
+      say: text => { said.push(text); },
+      choose: (_menu, signal) => new Promise(resolve => {
+        promptWaiting.resolve();
+        if (signal?.aborted) { resolve(undefined); return; }
+        signal?.addEventListener("abort", () => resolve(undefined), { once: true });
+      }),
+      text: () => said.join("\n"),
+    };
+    const environment = fakeSetupEnvironment();
+    const pending = startRerail(setup.repo, io, { databasePath: setup.databasePath, environment });
+    await promptWaiting.promise;
+
+    const writer = openRerailDatabase(setup.databasePath);
+    try {
+      setRepositoryStarted(writer, repositoryKey, true);
+    } finally {
+      writer.$client.close();
+    }
+
+    const report = await pending;
+    expect(report).toMatchObject({ setUpRan: true, cancelled: false, status: "started", ruleCount: 0 });
+    expect(readsRepository).not.toHaveBeenCalled();
+    expect(selected(setup)).toEqual([]);
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+    expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: "link" }]);
+  });
+
+  it("does not auto-resolve a repository that was already not-set-up before start ran, until it is set up externally", async () => {
+    const setup = await fixture();
+    const database = openRerailDatabase(setup.databasePath);
+    const { repositoryKey } = recordCheckout(database, setup.repo, "person");
+    setRepositoryStarted(database, repositoryKey, true);
+    database.$client.close();
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("not-set-up");
+
+    const other = gitRepository(join(setup.root, "other-repo"));
+    const promptWaiting = Promise.withResolvers<AbortSignal | undefined>();
+    const said: string[] = [];
+    const io: Recorded = {
+      lane: "terminal",
+      said,
+      say: text => { said.push(text); },
+      choose: (_menu, signal) => new Promise(resolve => {
+        promptWaiting.resolve(signal);
+        if (signal?.aborted) { resolve(undefined); return; }
+        signal?.addEventListener("abort", () => resolve(undefined), { once: true });
+      }),
+      text: () => said.join("\n"),
+    };
+    const environment = fakeSetupEnvironment();
+    const pending = startRerail(setup.repo, io, { databasePath: setup.databasePath, environment });
+    const signal = await promptWaiting.promise;
+
+    // Starting a different repository does not resolve acme-api's prompt.
+    const writer = openRerailDatabase(setup.databasePath);
+    try {
+      const otherCheckout = recordCheckout(writer, other, "person");
+      setUpRepository(writer, otherCheckout.repositoryKey, { packs: [] });
+      setRepositoryStarted(writer, otherCheckout.repositoryKey, true);
+    } finally {
+      writer.$client.close();
+    }
+    await setImmediatePromise();
+    expect(signal?.aborted).toBe(false);
+
+    // Completing set-up for acme-api itself (while already started) transitions it to "started" and resolves the prompt.
+    const setUpWriter = openRerailDatabase(setup.databasePath);
+    try {
+      setUpRepository(setUpWriter, repositoryKey, { packs: [] });
+    } finally {
+      setUpWriter.$client.close();
+    }
+
+    const report = await pending;
+    expect(report).toMatchObject({ previous: "not-set-up", setUpRan: true, cancelled: false, status: "started" });
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
   });
 });
