@@ -19,6 +19,7 @@ import {
   type CheckoutContext,
   type EffectiveRule,
   type LibraryRule,
+  type RepositoryKey,
   type RepositoryStatus,
   type RuleAttachment,
   type RuleCatalog,
@@ -59,14 +60,14 @@ import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
-import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
+import { recordedRuleFiles, ruleFilesRecordedFor } from "../engine/catalog/repository-rules/recorded-rules.js";
 import {
   checkoutBranchName,
   cleanMigratedLibraryRules,
   migrateLibraryRulesToCheckout,
   retireMergedLibraryRules,
 } from "../engine/catalog/migration/rule-migration.js";
-import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
+import { recordedRuleCatalog, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, RULE_KINDS } from "../engine/storage/schema.js";
 import { ruleKindOf, type RuleDocument } from "../engine/catalog/rule-store.js";
 import { ApiError, defineOperation, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
@@ -228,14 +229,18 @@ function guardAgentRepository(stores: RerailApiStores, caller: ApiCaller, target
 }
 
 /**
- * The catalog an operation on `checkout` reads: the installed packs, plus, when it names one, the packs its
- * `.rerail/packs.json` keeps in the repository and its own rules, with those its repository's other checkouts hold
- * (`sessionRuleCatalog`).
+ * The catalog an operation reads. On `checkout`: the installed packs, the packs its `.rerail/packs.json` keeps in the
+ * repository and its own rules, with those its repository's other checkouts hold (`sessionRuleCatalog`). On the
+ * repository `repositoryKey` alone: the installed packs and the rules recorded from its checkouts
+ * (`recordedRuleCatalog`). Neither: the installed packs.
  */
-export function checkoutRuleCatalog(stores: RerailApiStores, checkout: CheckoutContext | undefined): RuleCatalog {
-  if (checkout === undefined) return stores.ruleCatalog();
+export function checkoutRuleCatalog(stores: RerailApiStores, checkout: CheckoutContext | undefined, repositoryKey?: RepositoryKey): RuleCatalog {
   const installed = stores.ruleCatalog();
-  return sessionRuleCatalog(installed, checkout.checkoutPath, recordedRuleFiles(stores.database(), installed, checkout));
+  if (checkout !== undefined) {
+    return sessionRuleCatalog(installed, checkout.checkoutPath, recordedRuleFiles(stores.database(), installed, checkout));
+  }
+  if (repositoryKey === undefined) return installed;
+  return recordedRuleCatalog(installed, repositoryKey, ruleFilesRecordedFor(stores.database(), repositoryKey));
 }
 
 /**
@@ -733,7 +738,8 @@ export const repositoryOperations: readonly Operation[] = [
           checkoutPath: target.checkout!.checkoutPath,
         }).catch(() => undefined);
       }
-      const view = listRepositoryRules(db, checkoutRuleCatalog(stores, target.checkout), target.repository.repositoryKey, target.checkout === undefined ? {} : {
+      const catalog = checkoutRuleCatalog(stores, target.checkout, target.repository.repositoryKey);
+      const view = listRepositoryRules(db, catalog, target.repository.repositoryKey, target.checkout === undefined ? {} : {
         checkoutPath: target.checkout.checkoutPath,
         parentCheckoutPaths: parentCheckouts(db, target.checkout).map(parent => parent.checkoutPath),
       });
@@ -776,7 +782,7 @@ export const repositoryOperations: readonly Operation[] = [
         on: input.on, mode: input.mode, suppressions: input.suppressions, config: input.config,
       }));
       refuseExperimentsOff(changes.map(change => settingModeWrite(db, owner, change)));
-      const catalog = checkoutRuleCatalog(stores, target.checkout);
+      const catalog = checkoutRuleCatalog(stores, target.checkout, target.repository.repositoryKey);
       for (const change of changes) checkSetting(stores, catalog, change);
       // Merged over the settings as the database holds them once the write lock is free, and saved in that transaction.
       const settings = await writtenWhenFree(stores, database => {
@@ -811,7 +817,7 @@ export const repositoryOperations: readonly Operation[] = [
       const owner = { kind: "repository" as const, repositoryKey };
       const changes = foldedChanges((input.settings ?? []).map(change => ({ ...change, folder: folderOf(change.folder ?? "") })));
       refuseExperimentsOff(changes.map(change => settingModeWrite(db, owner, change)));
-      const catalog = checkoutRuleCatalog(stores, target.checkout);
+      const catalog = checkoutRuleCatalog(stores, target.checkout, target.repository.repositoryKey);
       for (const change of changes) checkSetting(stores, catalog, change);
       // The attachments and the settings that go with them are one change: nobody sees a pack before its settings.
       db.transaction(tx => {

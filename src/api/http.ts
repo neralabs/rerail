@@ -437,7 +437,8 @@ export function createRerailApi(
         if (DATABASE_ETAG_OPERATIONS.has(operation.id)) {
           // `dataVersion()` is a `PRAGMA data_version` read plus a local write counter, so it
           // catches commits from other processes as well as this daemon's own, at constant cost. A read for one
-          // checkout also depends on that checkout's own rules (`.rerail/rules`).
+          // checkout also depends on that checkout's own rules (`.rerail/rules`), which the digest reads after recording
+          // them; a read of the repository alone runs on the rules recorded from its checkouts, rows `dataVersion()` covers.
           const checkout = typeof input.checkout === "string" ? checkoutAt(stores, input.checkout, false).checkout : undefined;
           const digest = checkoutRuleCatalog(stores, checkout).digest;
           const unchanged = conditional(entityTag(operation.id, instanceSalt, normalizedInput(input), stores.dataVersion(), digest));

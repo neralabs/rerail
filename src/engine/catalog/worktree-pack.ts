@@ -484,3 +484,26 @@ export function worktreeRuleCatalog(
   worktreeCatalogs.set(key, { installed, stamp: stampOf(catalog), catalog });
   return catalog;
 }
+
+/** Each repository's catalog of its recorded rules alone, as last built (`recordedRuleCatalog`). */
+const recordedCatalogs = new Map<string, { readonly installed: RuleCatalog; readonly stamp: string; readonly catalog: RuleCatalog }>();
+
+/**
+ * The catalog of the repository `repositoryKey` read with no checkout (the dashboard's repository view, the repository
+ * list's counts): `installed` plus the rules recorded from its checkouts (`recorded`, `recorded-rules.ts`) as the pack
+ * `worktree`; `installed` itself when none is recorded. The same object is returned until `installed` or `recorded`
+ * changes.
+ */
+export function recordedRuleCatalog(installed: RuleCatalog, repositoryKey: string, recorded: readonly RuleFile[], describe: RerailDescriber = describeKept): RuleCatalog {
+  if (recorded.length === 0) {
+    recordedCatalogs.delete(repositoryKey);
+    return installed;
+  }
+  const stamp = recorded.map(file => `${file.name}\0${file.path}\0${file.text ?? ""}`).join("\n");
+  const cached = recordedCatalogs.get(repositoryKey);
+  if (cached !== undefined && cached.installed === installed && cached.stamp === stamp) return cached.catalog;
+  const read = readFolderPack(installed, WORKTREE_RULES_FOLDER, recorded, describe, WORKTREE_IDENTITY);
+  const catalog = withFolderPack(installed, read.loaded, read.skipped);
+  recordedCatalogs.set(repositoryKey, { installed, stamp, catalog });
+  return catalog;
+}

@@ -297,7 +297,7 @@ describe("a worktree's own rules", () => {
     });
   });
 
-  it("place a rule written in .rerail for the runner in the linked worktree that holds it, and in the main checkout as recorded, and refuse options for it", { timeout: CHILD_TIMEOUT }, async () => {
+  it("place a rule written in .rerail for the runner in the linked worktree that holds it only, and refuse options for it", { timeout: CHILD_TIMEOUT }, async () => {
     const root = await realpath(await temporaryDirectory());
     const databasePath = join(root, "rerail.sqlite");
     const main = join(root, "main");
@@ -318,7 +318,7 @@ describe("a worktree's own rules", () => {
 
     const placed = (checkoutRoot: string) => catalogs.catalog(checkoutRoot).snapshot().rerailRules.map(({ id, documents, placement }) => ({ id, path: documents[0]!.path, placement }));
     expect(placed(feature)).toEqual([{ id: "worktree-no-print", path: join(feature, ".rerail", "rules", "no-print.rerail"), placement: [{ folder: "", mode: "steer" }] }]);
-    expect(placed(await realpath(main))).toEqual([{ id: "worktree-no-print", path: expect.stringContaining("created-rules"), placement: [{ folder: "", mode: "steer" }] }]);
+    expect(placed(await realpath(main))).toEqual([]);
 
     setRuleSetting(database, { owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: "worktree-no-print", on: null, mode: null, config: { ceiling: 3 } });
     const catalog = catalogs.catalog(feature);
@@ -330,7 +330,7 @@ describe("a worktree's own rules", () => {
     })]);
   });
 
-  it("steer edits in the linked worktree that holds them, and in the repository's main checkout, which runs them as recorded", async () => {
+  it("steer edits in the linked worktree that holds them, and not in the repository's main checkout", async () => {
     const root = await realpath(await temporaryDirectory());
     const databasePath = join(root, "rerail.sqlite");
     const main = join(root, "main");
@@ -377,7 +377,7 @@ describe("a worktree's own rules", () => {
     const inMain = routerAt(await realpath(main));
     await inMain.openWorkspace("main");
     await edit(inMain, "main", 1);
-    expect(found()).toEqual([{ checkout: feature, code: "NEEDLE", mode: "steer" }, { checkout: await realpath(main), code: "NEEDLE", mode: "steer" }]);
+    expect(found()).toEqual([{ checkout: feature, code: "NEEDLE", mode: "steer" }]);
 
     // An edit to the rule applies at the next edit, with nothing else touched.
     writeRules(feature, { "needle.json": needle("worktree-needle", "NEEDLE", "log", "Remove NEEDLE; it is deprecated") });

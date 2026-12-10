@@ -192,7 +192,7 @@ The exact reading rules (what counts as data in a flat config, the order each li
 Rules come from three sources; attachments make them present in a folder, and settings decide how they run.
 
 - **By Rerail**: rules of the rule packs installed from npm (`$RERAIL_HOME/packs`). The dashboard labels a third party's pack's rules **By** its publisher instead (`By @acme`; [third parties' packs](rule-packs.md#third-parties-packs)).
-- **Custom rules, in the repo**: rule documents in the repository's own `.rerail/rules/`, where `/rerail-create` writes a rule you ask for; a file runs in every checkout of the repository on this computer (its worktrees and other clones), committed or not, and once committed, on every computer whose checkout has the commit ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
+- **Custom rules, in the repo**: rule documents in the repository's own `.rerail/rules/`, where `/rerail-create` writes a rule you ask for; a file in a main checkout runs in every checkout of the repository on this computer (its worktrees and other clones), committed or not, a file in a linked worktree in that worktree alone, and once committed, on every computer whose checkout has the commit ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
 - **Custom rules, on this computer**: the library, rules people wrote, stored once per machine. Rules made before new rules went to `.rerail/rules/` stay here until `rerail rules move` moves them into a repository.
 
 <details>
@@ -200,7 +200,7 @@ Rules come from three sources; attachments make them present in a folder, and se
 
 - **By Rerail** rules are read from the installed packs and never copied into the database. A third party's pack is installed and read the same way, and everything below applies to it.
 - **Custom rules, on this computer:** a library rule can't take a By Rerail rule's id, and an id keeps one kind (`code` or `conversation`). If an installed pack later ships a rule with a library rule's id, the library rule wins and the By Rerail rule is reported as unavailable.
-- **Custom rules, in the repo:** the documents are read from the checkout's working tree as the pack `worktree`. They are present in that whole checkout without an attachment. Rerail records each one it reads, and every other checkout of the repository on this computer runs the recorded copy, unless its own `.rerail/rules/` holds a rule with that id. Settings apply to them as to any pack's rules.
+- **Custom rules, in the repo:** the documents are read from the checkout's working tree as the pack `worktree`. They are present in that whole checkout without an attachment. Rerail records each one a main checkout holds, and every other checkout of the repository on this computer runs the recorded copy, unless its own `.rerail/rules/` names that id; a linked worktree's own stay in it. Settings apply to them as to any pack's rules.
 
 </details>
 

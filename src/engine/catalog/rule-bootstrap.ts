@@ -20,7 +20,7 @@ import { stderrRowLog } from "./rule-quarantine.js";
 import { RULE_MODES } from "./rule-mode.js";
 import type { RuleDocument } from "./rule-store.js";
 import { createdRulesDirectory, readCreatedRerailRule, storedRerailRuleOf, storedRerailRuleSchema } from "./rerail-rules/created-rerail-rule.js";
-import { recordedRepositoryRules, recordRepositoryRules, repositoryCheckoutsOnDisk, writeRuleIntoCheckout } from "./repository-rules/recorded-rules.js";
+import { mainCheckoutsOnDisk, recordedRepositoryRules, recordRepositoryRules, writeRuleIntoCheckout } from "./repository-rules/recorded-rules.js";
 import { parseJsonWithoutDuplicateKeys } from "../json-duplicate-keys.js";
 import { clearSetupReview } from "./setup-review.js";
 
@@ -297,7 +297,7 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
     const keys = importRepositories(tx, db, dump.repositories, copiedFrom, now);
     for (const { at, entry, document } of ownRules) {
       const repositoryKey = keys[at]!;
-      const checkoutPath = repositoryCheckoutsOnDisk(tx, repositoryKey)[0];
+      const checkoutPath = mainCheckoutsOnDisk(tx, repositoryKey)[0];
       if (checkoutPath !== undefined) {
         toCheckouts.push({ repositoryKey, checkoutPath, entry });
         continue;

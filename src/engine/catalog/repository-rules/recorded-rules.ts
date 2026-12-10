@@ -1,19 +1,22 @@
 /**
  * A repository's own rules (`.rerail/rules/`) in every checkout of it on this machine, committed or not (#1568). Rerail
- * records each rule file a checkout holds (`repository_rule_files`), and every other checkout of the repository runs it
- * as recorded, unless its own folder holds a rule with that id (`worktreeRuleCatalog`).
+ * records each rule file a main checkout holds (`repository_rule_files`): a clone's own checkout, not a linked worktree.
+ * Every other checkout of the repository runs it as recorded, unless its own folder names that id (`worktreeRuleCatalog`).
+ * A linked worktree's own files run in it alone, as a branch's do, until they reach a main checkout (merged and pulled):
+ * a coding agent's worktree never spreads a rule to the other sessions.
  *
- * The checkouts' files are what counts, and the recorded copy follows them. Each rule id is recorded from the checkouts
- * that hold a file of it which loads: the main checkout first, then the checkout recorded first, so two worktrees with
- * different copies of a rule never take turns. A row goes when no checkout holds a file of it any more. It stays while
- * its file is there but does not load (the last copy that loaded keeps running elsewhere while the file is fixed), and
- * while the checkout it came from is gone from disk (a removed worktree takes no rule with it).
+ * The main checkouts' files are what counts, and the recorded copy follows them. Each rule id is recorded from the main
+ * checkouts that hold a file of it which loads, the one recorded first first, so two clones with different copies of a
+ * rule never take turns. A row goes when no main checkout holds a file of it any more, and when the checkout it came
+ * from is gone from disk. It stays while its file is there but does not load: the last copy that loaded keeps running
+ * in the other checkouts while the file is fixed.
  */
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
-import type { RerailDatabase } from "../../storage/database.js";
+import { withoutBusyWait, type RerailDatabase } from "../../storage/database.js";
+import { isBusy } from "../../storage/sqlite-wal.js";
 import { checkouts, repositoryRuleFiles } from "../../storage/schema.js";
 import { compareDeterministicStrings, stableJsonText } from "../../stable-json.js";
 import type { CheckoutContext, RepositoryKey, RuleCatalog } from "../repository-model.js";
@@ -48,7 +51,7 @@ export interface RecordedRepositoryRule {
   readonly document: RecordedRuleDocument;
 }
 
-/** A recorded checkout of the repository whose folder is on disk, in the order its files are recorded from. */
+/** A main checkout of the repository whose folder is on disk, in the order its files are recorded from. */
 interface Holder {
   readonly checkoutPath: string;
   readonly catalog: RuleCatalog;
@@ -67,22 +70,31 @@ function isDirectory(path: string): boolean {
 }
 
 /**
- * The accepted checkouts of `repositoryKey` whose folders are on disk, main checkouts (a `.git` folder, not a file)
- * first, then by when they were recorded: the order their rule files are recorded from, and the first is where a rules
- * dump's import writes them (`rule-bootstrap.ts`).
+ * Whether the checkout at `checkoutPath` is a clone's own checkout: its `.git` is a folder, or it has none (a folder
+ * outside Git). A linked worktree's (or a submodule's) `.git` is a file naming the clone's.
  */
-export function repositoryCheckoutsOnDisk(db: Pick<RerailDatabase, "select">, repositoryKey: RepositoryKey): string[] {
-  const rows = db.select({ checkoutPath: checkouts.checkoutPath, createdAt: checkouts.createdAt }).from(checkouts)
-    .where(and(eq(checkouts.repositoryKey, repositoryKey), eq(checkouts.accepted, true))).all()
-    .filter(row => isDirectory(row.checkoutPath))
-    .map(row => ({ ...row, main: isDirectory(join(row.checkoutPath, ".git")) }));
-  rows.sort((left, right) => Number(right.main) - Number(left.main) || left.createdAt - right.createdAt
-    || compareDeterministicStrings(left.checkoutPath, right.checkoutPath));
-  return rows.map(row => row.checkoutPath);
+function isMainCheckout(checkoutPath: string): boolean {
+  try {
+    return !lstatSync(join(checkoutPath, ".git")).isFile();
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The accepted main checkouts of `repositoryKey` whose folders are on disk, by when they were recorded: the ones whose
+ * rule files are recorded, in that order, and the first is where a rules dump's import writes them (`rule-bootstrap.ts`).
+ */
+export function mainCheckoutsOnDisk(db: Pick<RerailDatabase, "select">, repositoryKey: RepositoryKey): string[] {
+  return db.select({ checkoutPath: checkouts.checkoutPath }).from(checkouts)
+    .where(and(eq(checkouts.repositoryKey, repositoryKey), eq(checkouts.accepted, true)))
+    .orderBy(asc(checkouts.createdAt), asc(checkouts.checkoutPath)).all()
+    .map(row => row.checkoutPath)
+    .filter(checkoutPath => isDirectory(checkoutPath) && isMainCheckout(checkoutPath));
 }
 
 function holdersOf(db: RerailDatabase, installed: RuleCatalog, repositoryKey: RepositoryKey): Holder[] {
-  return repositoryCheckoutsOnDisk(db, repositoryKey).map(checkoutPath => ({ checkoutPath, catalog: worktreeRuleCatalog(installed, checkoutPath) }));
+  return mainCheckoutsOnDisk(db, repositoryKey).map(checkoutPath => ({ checkoutPath, catalog: worktreeRuleCatalog(installed, checkoutPath) }));
 }
 
 /** A rule file a checkout's folder holds that can be read, with its text and the id it names. */
@@ -160,14 +172,19 @@ function rowStands(row: Pick<RecordedRepositoryRule, "ruleId" | "fileName">, fol
   return id === undefined || id === row.ruleId;
 }
 
+/** What a recording did: changed rows, found nothing to change, or found the database's write lock held and wrote nothing. */
+export type Recording = "wrote" | "unchanged" | "busy";
+
 /**
- * Records what the checkouts `read` (all of the repository's when undefined) hold now, against the rows of
+ * Records what the main checkouts `read` (all of the repository's when undefined) hold now, against the rows of
  * `repositoryKey` (see the module's comment): a checkout not read keeps what it gave, except where a checkout read
- * before it in order gives the id. Only a read of every checkout removes a row, since a checkout not read may hold its
- * id too. Writes only where a row changes; returns whether it wrote.
+ * before it in order gives the id. Only a read of every main checkout removes a row, since one not read may hold its id
+ * too; it removes the rows of a checkout no longer a main checkout on disk. Writes only where a row changes. It runs on
+ * reads (an event's checks, the dashboard), so it never waits for the write lock another process holds: it writes
+ * nothing then (`busy`), and the rows already recorded serve until a later call records.
  */
-function reconcile(db: RerailDatabase, installed: RuleCatalog, repositoryKey: RepositoryKey, read: ReadonlySet<string> | undefined, now: number): boolean {
-  const ranked = repositoryCheckoutsOnDisk(db, repositoryKey);
+function reconcile(db: RerailDatabase, installed: RuleCatalog, repositoryKey: RepositoryKey, read: ReadonlySet<string> | undefined, now: number): Recording {
+  const ranked = mainCheckoutsOnDisk(db, repositoryKey);
   const rank = (checkoutPath: string): number => {
     const at = ranked.indexOf(checkoutPath);
     return at < 0 ? ranked.length : at;
@@ -199,40 +216,49 @@ function reconcile(db: RerailDatabase, installed: RuleCatalog, repositoryKey: Re
     if (row !== undefined && !folders.has(row.checkoutPath) && rank(row.checkoutPath) < rank(rule.checkoutPath)) return [];
     return [{ ruleId, ...rule, payloadHash }];
   });
-  // A row whose checkout was not read or is gone from disk stands; so does one whose file still names its id.
+  const mains = new Set(ranked);
+  // A row stands while its file still names its id, or its main checkout's folder cannot be listed now; it goes with
+  // its checkout once that is gone from disk (a removed clone takes its rules with it).
   const removals = read !== undefined ? [] : rows.filter(row => {
     if (desired.has(row.ruleId) || held.has(row.ruleId)) return false;
+    if (!mains.has(row.checkoutPath)) return true;
     const folder = folders.get(row.checkoutPath);
     return folder !== undefined && !rowStands(row, folder);
   }).map(row => row.ruleId);
-  if (writes.length === 0 && removals.length === 0) return false;
-  db.transaction(tx => {
-    for (const ruleId of removals) {
-      tx.delete(repositoryRuleFiles).where(and(eq(repositoryRuleFiles.repositoryKey, repositoryKey), eq(repositoryRuleFiles.ruleId, ruleId))).run();
-    }
-    for (const write of writes) {
-      const values = { fileName: write.fileName, checkoutPath: write.checkoutPath, document: write.document, payloadHash: write.payloadHash, recordedAt: now };
-      tx.insert(repositoryRuleFiles).values({ repositoryKey, ruleId: write.ruleId, ...values })
-        .onConflictDoUpdate({ target: [repositoryRuleFiles.repositoryKey, repositoryRuleFiles.ruleId], set: values }).run();
-    }
-  }, { behavior: "immediate" });
-  return true;
+  if (writes.length === 0 && removals.length === 0) return "unchanged";
+  try {
+    withoutBusyWait(db, () => db.transaction(tx => {
+      for (const ruleId of removals) {
+        tx.delete(repositoryRuleFiles).where(and(eq(repositoryRuleFiles.repositoryKey, repositoryKey), eq(repositoryRuleFiles.ruleId, ruleId))).run();
+      }
+      for (const write of writes) {
+        const values = { fileName: write.fileName, checkoutPath: write.checkoutPath, document: write.document, payloadHash: write.payloadHash, recordedAt: now };
+        tx.insert(repositoryRuleFiles).values({ repositoryKey, ruleId: write.ruleId, ...values })
+          .onConflictDoUpdate({ target: [repositoryRuleFiles.repositoryKey, repositoryRuleFiles.ruleId], set: values }).run();
+      }
+    }, { behavior: "immediate" }));
+  } catch (error) {
+    if (isBusy(error)) return "busy";
+    throw error;
+  }
+  return "wrote";
 }
 
 /**
  * Records the rule files every checkout of `repositoryKey` holds now (see the module's comment), reading every
- * checkout's folder as its catalog does; nothing in a database opened read-only. Returns whether it wrote.
+ * checkout's folder as its catalog does; nothing in a database opened read-only. A recording the write lock kept out
+ * (`busy`) is tried again at the next call.
  */
-export function recordRepositoryRules(db: RerailDatabase, installed: RuleCatalog, repositoryKey: RepositoryKey, now: number = Date.now()): boolean {
-  if (db.$client.readonly) return false;
+export function recordRepositoryRules(db: RerailDatabase, installed: RuleCatalog, repositoryKey: RepositoryKey, now: number = Date.now()): Recording {
+  if (db.$client.readonly) return "unchanged";
   const holders = holdersOf(db, installed, repositoryKey);
   const memoKey = `${db.$client.name}\0${repositoryKey}`;
   const last = lastRecorded.get(memoKey);
   if (last !== undefined && last.length === holders.length
-    && last.every((holder, at) => holder.checkoutPath === holders[at]!.checkoutPath && holder.catalog === holders[at]!.catalog)) return false;
-  const wrote = reconcile(db, installed, repositoryKey, undefined, now);
-  lastRecorded.set(memoKey, holders);
-  return wrote;
+    && last.every((holder, at) => holder.checkoutPath === holders[at]!.checkoutPath && holder.catalog === holders[at]!.catalog)) return "unchanged";
+  const recording = reconcile(db, installed, repositoryKey, undefined, now);
+  if (recording !== "busy") lastRecorded.set(memoKey, holders);
+  return recording;
 }
 
 /** The rules recorded for `repositoryKey`, by file name. */
@@ -268,8 +294,13 @@ function ruleFileOf(db: RerailDatabase, rule: RecordedRepositoryRule & { readonl
   return { name: rule.fileName, path, regular: true, size: Buffer.byteLength(rule.document.stored.source), recorded: { from } };
 }
 
-/** The rules recorded for `repositoryKey` as files of the worktree pack, read in one statement. */
-function readRuleFiles(db: RerailDatabase, repositoryKey: RepositoryKey): RuleFile[] {
+/**
+ * The rules recorded for `repositoryKey` as files of the worktree pack, read in one statement and nothing else: what a
+ * read of the whole repository with no checkout runs on (`recordedRuleCatalog`), at one cost however many checkouts it
+ * has. A file edited since the last recording shows once a checkout's read records it (an event's checks, at most
+ * {@link SIBLING_READ_INTERVAL_MS} later).
+ */
+export function ruleFilesRecordedFor(db: RerailDatabase, repositoryKey: RepositoryKey): RuleFile[] {
   return db.select({
     ruleId: repositoryRuleFiles.ruleId,
     fileName: repositoryRuleFiles.fileName,
@@ -289,7 +320,7 @@ function readRuleFiles(db: RerailDatabase, repositoryKey: RepositoryKey): RuleFi
  */
 export function recordedRuleFiles(db: RerailDatabase, installed: RuleCatalog, checkout: Pick<CheckoutContext, "repositoryKey">): RuleFile[] {
   recordRepositoryRules(db, installed, checkout.repositoryKey);
-  return readRuleFiles(db, checkout.repositoryKey);
+  return ruleFilesRecordedFor(db, checkout.repositoryKey);
 }
 
 /** How long the checks of one connection go without reading every checkout of a repository for its rule files. */
@@ -317,12 +348,12 @@ export class RecordedRuleCache {
     this.#now = now;
   }
 
-  files(installed: RuleCatalog, checkout: Pick<CheckoutContext, "repositoryKey" | "checkoutPath">): RuleFile[] {
+  files(installed: RuleCatalog, checkout: Pick<CheckoutContext, "repositoryKey" | "checkoutPath" | "main">): RuleFile[] {
     const key = checkout.repositoryKey;
     if (!this.#db.$client.readonly && this.#record(installed, checkout)) this.#files.delete(key);
     let files = this.#files.get(key);
     if (files === undefined) {
-      files = readRuleFiles(this.#db, key);
+      files = ruleFilesRecordedFor(this.#db, key);
       this.#files.set(key, files);
     }
     return files;
@@ -332,19 +363,25 @@ export class RecordedRuleCache {
     this.#files.delete(repositoryKey);
   }
 
-  /** Records what the checkout holds, or every checkout of its repository when they are due; whether it wrote. */
-  #record(installed: RuleCatalog, checkout: Pick<CheckoutContext, "repositoryKey" | "checkoutPath">): boolean {
+  /**
+   * Records what the checkout holds, when it is a main checkout, or every main checkout of its repository when they are
+   * due; whether it wrote. One the write lock kept out is tried again at the next call.
+   */
+  #record(installed: RuleCatalog, checkout: Pick<CheckoutContext, "repositoryKey" | "checkoutPath" | "main">): boolean {
     const now = this.#now();
     const own = worktreeRuleCatalog(installed, checkout.checkoutPath);
     const siblingsReadAt = this.#siblingsReadAt.get(checkout.repositoryKey);
-    if (siblingsReadAt === undefined || now - siblingsReadAt >= SIBLING_READ_INTERVAL_MS) {
-      this.#siblingsReadAt.set(checkout.repositoryKey, now);
-      this.#recorded.set(checkout.checkoutPath, own);
-      return recordRepositoryRules(this.#db, installed, checkout.repositoryKey, now);
-    }
-    if (this.#recorded.get(checkout.checkoutPath) === own) return false;
+    const everyCheckout = siblingsReadAt === undefined || now - siblingsReadAt >= SIBLING_READ_INTERVAL_MS;
+    // A linked worktree's own rules are recorded from nowhere: it has nothing to record between the reads of them all.
+    if (!everyCheckout && (!checkout.main || this.#recorded.get(checkout.checkoutPath) === own)) return false;
+    const recording = everyCheckout
+      ? recordRepositoryRules(this.#db, installed, checkout.repositoryKey, now)
+      : reconcile(this.#db, installed, checkout.repositoryKey, new Set([checkout.checkoutPath]), now);
+    // Every checkout is read at most once per interval even while the lock is held; the checkout's own retries each call.
+    if (everyCheckout) this.#siblingsReadAt.set(checkout.repositoryKey, now);
+    if (recording === "busy") return false;
     this.#recorded.set(checkout.checkoutPath, own);
-    return reconcile(this.#db, installed, checkout.repositoryKey, new Set([checkout.checkoutPath]), now);
+    return recording === "wrote";
   }
 }
 

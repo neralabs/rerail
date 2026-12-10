@@ -276,10 +276,11 @@ acme-web/                 the repository
 <details>
 <summary>How a repository's own rules run</summary>
 
-- **Scope.** Each rule is on, in its own mode, for every folder in the repository, in every checkout of it on this
-  computer (its worktrees and other clones), committed or not.
+- **Scope.** Each rule is on, in its own mode, for every folder in the repository. A rule in a main checkout (a clone's
+  own, not a linked worktree) runs in every checkout of the repository on this computer, committed or not; one in a
+  linked worktree runs there alone until it is merged and reaches a main checkout.
 - **Edits.** A changed file applies at the agent's next edit, with nothing else to do. So does a changed file a
-  `.rerail` rule includes. Another checkout of the repository picks the change up within seconds.
+  `.rerail` rule includes. The repository's other checkouts pick up a main checkout's change within seconds.
 - **Setup.** Nothing to install or add, but Rerail must be started and the repository set up, as for any rule.
 - **Git.** A committed `.rerail/rules/` runs in every checkout of that branch on any computer with Rerail started, and
   its messages reach the coding agent there. `rerail rules export` carries the files of a repository that keeps them out

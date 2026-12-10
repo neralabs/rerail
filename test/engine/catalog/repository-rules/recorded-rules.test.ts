@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { removeFolder } from "../../../support/platform/remove-folder.js";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
@@ -78,36 +79,46 @@ describe("a repository's own rules in every checkout of it", () => {
     expect(modeIn(db, main, "no-print")).toBeUndefined();
   });
 
-  it("runs a checkout's own file over the copy another checkout holds, and the main checkout's copy everywhere else", async () => {
+  it("runs a checkout's own file over the main checkout's copy, and keeps a linked worktree's own rule in it alone", async () => {
     const db = await temporaryDatabase();
     const { main, addWorktree } = await repository(db);
     const first = addWorktree("first");
     const second = addWorktree("second");
     writeRule(first, "no-print.json", jsonRule("no-print", "log"));
+    writeRule(first, "no-input.json", jsonRule("no-input", "steer"));
     writeRule(main, "no-print.json", jsonRule("no-print", "steer"));
 
     expect(modeIn(db, first, "no-print")).toBe("log");
     expect(modeIn(db, second, "no-print")).toBe("steer");
+    // A worktree's own rule is its branch's until it reaches a main checkout.
+    expect(modeIn(db, first, "no-input")).toBe("steer");
+    expect(modeIn(db, second, "no-input")).toBeUndefined();
+    expect(modeIn(db, main, "no-input")).toBeUndefined();
   });
 
-  it("keeps running the last copy that loaded while its file is broken, and a removed worktree's rule in the others", async () => {
+  it("keeps running the last copy that loaded while its file is broken, in the other checkouts only", async () => {
     const db = await temporaryDatabase();
     const { main, addWorktree } = await repository(db);
     const linked = addWorktree("linked");
-    const gone = addWorktree("gone");
     writeRule(main, "no-print.json", jsonRule("no-print", "steer"));
-    writeRule(gone, "no-input.json", jsonRule("no-input", "log"));
     expect(modeIn(db, linked, "no-print")).toBe("steer");
-    expect(modeIn(db, linked, "no-input")).toBe("log");
 
     writeRule(main, "no-print.json", "{ not json");
-    git(main, "worktree", "remove", "--force", gone);
-
     expect(modeIn(db, linked, "no-print")).toBe("steer");
-    expect(modeIn(db, linked, "no-input")).toBe("log");
-    expect(modeIn(db, main, "no-input")).toBe("log");
     // Its own checkout leaves the broken file's rule out, as it did before rules were recorded.
     expect(modeIn(db, main, "no-print")).toBeUndefined();
+  });
+
+  it("drops a clone's rules once the clone is gone from disk", async () => {
+    const remote = await bareRemote();
+    const db = await temporaryDatabase();
+    const kept = await cloneOn(db, remote, "kept");
+    const gone = await cloneOn(db, remote, "gone");
+    writeRule(gone.path, "no-input.json", jsonRule("no-input", "log"));
+    expect(modeIn(db, kept.path, "no-input")).toBe("log");
+
+    await removeFolder(gone.path);
+    expect(modeIn(db, kept.path, "no-input")).toBeUndefined();
   });
 
   it("drops the old id everywhere once a file names another one", async () => {
@@ -129,13 +140,13 @@ describe("a repository's own rules in every checkout of it", () => {
     const db = await temporaryDatabase();
     const { main, addWorktree } = await repository(db);
     const linked = addWorktree("linked");
-    writeRule(linked, "no-print.json", jsonRule("no-print", "steer"));
-    expect(modeIn(db, main, "no-print")).toBe("steer");
+    writeRule(main, "no-print.json", jsonRule("no-print", "steer"));
+    expect(modeIn(db, linked, "no-print")).toBe("steer");
 
-    const folder = join(linked, ".rerail", "rules");
+    const folder = join(main, ".rerail", "rules");
     chmodSync(folder, 0o000);
     try {
-      expect(modeIn(db, main, "no-print")).toBe("steer");
+      expect(modeIn(db, linked, "no-print")).toBe("steer");
     } finally {
       chmodSync(folder, 0o755);
     }
