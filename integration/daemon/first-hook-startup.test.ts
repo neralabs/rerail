@@ -116,7 +116,7 @@ test("a cold Claude Code hook gets context after loading one daemon entry", { ti
 });
 
 /** Fail the native binding only in the daemon and the probe. Simulate the rebuild without replacing a mapped DLL. */
-async function brokenSqlite(root: string) {
+async function brokenSqlite(root: string, home: string) {
   const trace = join(root, "sqlite-repair.txt");
   const repaired = join(root, "sqlite-rebuilt");
   const preload = join(root, "broken-sqlite.cjs");
@@ -131,12 +131,14 @@ async function brokenSqlite(root: string) {
     const runnable = process.argv[1] && pathToFileURL(process.argv[1]).href;
     const log = line => appendFileSync(${JSON.stringify(trace)}, line + "\\n");
     const receipt = ${JSON.stringify(repaired)};
+    const holder = ${JSON.stringify(join(home, "locks", "daemon.json"))};
     const { dlopen } = process;
     process.dlopen = function (module, file, ...args) {
       if (isMainThread && !launchers.includes(runnable) && extname(file) === ".node" && file.split(sep).includes("better-sqlite3")) {
         const processName = runnable === entry ? "daemon" : "probe";
         const ready = existsSync(receipt);
-        log(processName + (ready ? " loaded SQLite" : " could not load SQLite"));
+        const claimed = processName === "daemon" && existsSync(holder) ? " after claiming its home" : "";
+        log(processName + (ready ? " loaded SQLite" : " could not load SQLite") + claimed);
         if (!ready) throw Object.assign(new Error("test binding built for another Node ABI"), { code: "ERR_DLOPEN_FAILED" });
       }
       return dlopen.call(this, module, file, ...args);
@@ -158,7 +160,7 @@ async function brokenSqlite(root: string) {
 
 test("a cold hook repairs an incompatible SQLite binding after the daemon exits", { timeout: 60_000 }, async () => {
   await coldRepository(async ({ root, home, repo, env }) => {
-    const { nodeOptions, trace } = await brokenSqlite(root);
+    const { nodeOptions, trace } = await brokenSqlite(root, home);
     sessionStart(repo, { ...env, NODE_OPTIONS: nodeOptions });
     expect((await readFile(trace, "utf8")).trim().split("\n")).toEqual([
       "daemon could not load SQLite", "probe could not load SQLite", "requested SQLite rebuild", "probe loaded SQLite", "daemon loaded SQLite",
