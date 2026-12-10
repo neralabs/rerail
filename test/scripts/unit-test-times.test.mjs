@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { parseUnitLog, unitJob, unitTestTimes } from "../../scripts/generate/tests/unit-test-times.mjs";
+import { describe, expect, it, vi } from "vitest";
+import { jobLog, main, parseUnitLog, runJobs, unitJob, unitTestTimes } from "../../scripts/generate/tests/unit-test-times.mjs";
 
 /** A unit test job's log as the Actions API returns it: a timestamp before each line, vitest's colours kept. */
 function actionsLog(lines) {
@@ -39,7 +39,77 @@ const WINDOWS_SHARD_ONE = actionsLog([
   "\u001b[2m   Duration \u001b[22m 60.00s\u001b[2m (tests 98%)\u001b[22m",
 ]);
 
+const JOB_LOG = "repos/{owner}/{repo}/actions/jobs/7/logs";
+
+function jobsListing(...jobs) {
+  return `${jobs.map((job) => JSON.stringify(job)).join("\n")}\n`;
+}
+
 describe("unit-test-times", () => {
+  it("allows escape sequences when reading a job log", () => {
+    const gh = vi.fn().mockReturnValue("log");
+
+    expect(jobLog(7, gh)).toBe("log");
+    expect(gh).toHaveBeenCalledExactlyOnceWith([JOB_LOG, "--allow-escape-sequences"], { stdio: "pipe" });
+  });
+
+  it("retries a job log without the flag when gh reports it as unknown", () => {
+    const gh = vi.fn().mockImplementationOnce(() => {
+      throw { stderr: "unknown flag: --allow-escape-sequences\n\nUsage:  gh api <endpoint> [flags]\n" };
+    }).mockReturnValueOnce("log");
+
+    expect(jobLog(7, gh)).toBe("log");
+    expect(gh.mock.calls).toEqual([
+      [[JOB_LOG, "--allow-escape-sequences"], { stdio: "pipe" }],
+      [[JOB_LOG]],
+    ]);
+  });
+
+  it("rethrows a job log HTTP 403 without retrying", () => {
+    expect.assertions(2);
+    const forbidden = { stderr: "gh: HTTP 403" };
+    const gh = vi.fn(() => { throw forbidden; });
+
+    try {
+      jobLog(7, gh);
+    } catch (error) {
+      expect(error).toBe(forbidden);
+    }
+    expect(gh).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists jobs with gh pagination and a one-record-per-line projection", () => {
+    const gh = vi.fn().mockReturnValue(jobsListing(
+      { id: 7, name: "Unit tests (1/1)", conclusion: "success" },
+      { id: 9, name: "Unit tests (Windows, 1/1)", conclusion: "success" },
+    ));
+
+    expect(runJobs(42, gh)).toEqual([
+      { id: 7, unit: { platform: "linux", shard: 1 } },
+      { id: 9, unit: { platform: "win32", shard: 1 } },
+    ]);
+    expect(gh).toHaveBeenCalledExactlyOnceWith([
+      "--paginate", "repos/{owner}/{repo}/actions/runs/42/jobs", "--jq", ".jobs[] | tojson",
+    ]);
+  });
+
+  it("keeps only successful unit jobs", () => {
+    const gh = () => jobsListing(
+      { id: 7, name: "Unit tests (1/2)", conclusion: "success" },
+      { id: 8, name: "Unit tests (2/2)", conclusion: "failure" },
+      { id: 9, name: "Build", conclusion: "success" },
+    );
+
+    expect(runJobs(42, gh)).toEqual([{ id: 7, unit: { platform: "linux", shard: 1 } }]);
+  });
+
+  it("rejects a nonnumeric run ID before calling gh", () => {
+    const gh = vi.fn().mockReturnValue("");
+
+    expect(() => main(["42", "43/jobs"], gh)).toThrow("expected numeric CI run IDs");
+    expect(gh).not.toHaveBeenCalled();
+  });
+
   it("knows the unit test jobs by name, and each one's platform and shard", () => {
     expect(unitJob("Unit tests (2/3)")).toEqual({ platform: "linux", shard: 2 });
     expect(unitJob("Unit tests (Windows, 1/5)")).toEqual({ platform: "win32", shard: 1 });

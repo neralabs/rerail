@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import Database from "better-sqlite3";
 import { z } from "zod/v4";
 import {
   ADAPTER_CAPABILITIES,
@@ -138,7 +139,7 @@ function rulesWaitWhileOpening(host: RerailHost): RulesWait {
  * that runs longer goes out at the next hook (with the experimental missed-steer digest, in the digest the turn's end
  * carries instead), and the hook never waits past this.
  */
-const HOOK_EDIT_CHECK_MS = 1_000;
+export const HOOK_EDIT_CHECK_MS = 1_000;
 /**
  * How long an OMP or Pi tool result or turn end waits for the audits of the session's generated edits. An edit's audit
  * takes milliseconds, so its steer still reaches the agent before the next model call; a shell command that wrote
@@ -1398,6 +1399,16 @@ function leftToAnother({ kind }: FoundGitignore): boolean {
   return kind === "missing" || kind === "another account's" || (kind === "unreadable" && process.platform === "win32");
 }
 
+/**
+ * What makes two errors of the control timer one cause, which the daemon's log names once: the error's class and, for a
+ * SQLite error, its result code (`SQLITE_CORRUPT`, `SQLITE_IOERR`). Never its message, whose text names the row, column
+ * or page it met and is SQLite's or the library's to word.
+ */
+function controlErrorCause(error: unknown): string {
+  if (error instanceof Database.SqliteError) return `${Database.SqliteError.name} ${error.code}`;
+  return error instanceof Error ? error.constructor.name : typeof error;
+}
+
 /** Whether a file operation failed because this account may not do it there (EACCES, or EPERM as Windows reports it). */
 function accessRefused(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException).code;
@@ -1661,6 +1672,14 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #controls: SqliteAuditControlStore;
   /** The control timer (`#pollControlsWhileSessionsOpen`): set only while some session is open here. */
   #controlTimer: NodeJS.Timeout | undefined;
+  /**
+   * The cause (`controlErrorCause`) of each error the control timer met since its last tick in which nothing threw,
+   * each written to the daemon's log once by its writer (`#controlsUnread` for a read, `#controlsNotApplied` for what
+   * applies the settings read): a cause that stands writes one line, not four a second.
+   */
+  readonly #controlErrors = new Set<string>();
+  /** The folder this runtime's sessions work in, which the control timer's lines in the daemon's log name. */
+  readonly #workspaceRoot: string;
   /** Set as `dispose` begins: the sessions it closes start no control timer again. */
   #disposing = false;
   readonly #autostart: boolean;
@@ -1714,6 +1733,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     else throw new Error("RerailRuntime requires embedder or modelPath");
     const databasePath = options.databasePath ?? defaultRerailDatabasePath();
     const workspaceRoot = resolve(options.workspaceRoot);
+    this.#workspaceRoot = workspaceRoot;
     let catalogs: CheckoutCatalogs | undefined;
     let sessionStore: SqliteSessionStore | undefined;
     let audits: SqliteAuditStore | undefined;
@@ -1768,12 +1788,79 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * commit by another connection (`rerail settings`, `rerail scan`, the daemon's API), so a session read at the
    * database's current `data_version` is not read again until it moves: an idle daemon then makes one pragma call per
    * tick, however many sessions it holds open.
+   *
+   * An error thrown from a timer reaches Node uncaught and ends the daemon, with every session it holds. A read that
+   * throws here (a damaged page, say) goes to the daemon's log instead, and the tick goes on with the next session. That
+   * session keeps the settings it last read and its queued scans, and its `controlsVersion`, left as it was, has the
+   * next tick read it again. A tick in which nothing threw clears every cause the log named (`#controlsReadAgain`).
    */
   #pollAuditControls(): void {
-    const version = this.#controls.dataVersion();
-    for (const [sessionId, state] of this.#sessions) {
-      if (state.controlsVersion !== version) this.#scheduleAuditRequests(sessionId, version);
+    let version: number;
+    try {
+      version = this.#controls.dataVersion();
+    } catch (error) {
+      this.#controlsUnread(error);
+      return;
     }
+    const read = [...this.#sessions]
+      .filter(([, state]) => state.controlsVersion !== version)
+      .map(([sessionId, state]) => this.#readControls(sessionId, state, version));
+    if (read.every(Boolean)) this.#controlsReadAgain();
+  }
+
+  /**
+   * `#scheduleAuditRequests` for the control timer, the read and what applies its settings each under its own catch:
+   * false when either threw, with the error in the daemon's log, else true, for a session that takes none now too.
+   */
+  #readControls(sessionId: string, state: RuntimeSessionState, version: number): boolean {
+    if (state.closed || state.ownerClaim === undefined) return true;
+    let settings: CheckoutAuditSettings;
+    try {
+      settings = this.#workspaceSettings(state);
+    } catch (error) {
+      this.#controlsUnread(error);
+      return false;
+    }
+    try {
+      this.#applyControls(sessionId, state, settings, version);
+      return true;
+    } catch (error) {
+      this.#controlsNotApplied(error);
+      return false;
+    }
+  }
+
+  /** Writes why the control timer could not read to the daemon's log, once for each cause until a tick in which nothing threw. */
+  #controlsUnread(error: unknown): void {
+    const cause = controlErrorCause(error);
+    if (this.#controlErrors.has(cause)) return;
+    this.#controlErrors.add(cause);
+    const message = error instanceof Error ? error.message : String(error);
+    // On one line: a validation error's message spans several.
+    process.stderr.write(`rerail daemon: could not read the scan settings for ${this.#workspaceRoot}: ${message.replace(/\s*\n\s*/gu, " ")}. `
+      + "Its sessions keep the settings they had, and scans asked for there wait; each later check reads them again.\n");
+  }
+
+  /**
+   * Writes an error thrown as a session took the settings it read (its steer strategy, its evaluator's settings) to the
+   * daemon's log in its own words and with its stack, once for each cause until a tick in which nothing threw: the read
+   * worked, so the fault is this build's, and its stack locates it.
+   */
+  #controlsNotApplied(error: unknown): void {
+    const cause = `applying ${controlErrorCause(error)}`;
+    if (this.#controlErrors.has(cause)) return;
+    this.#controlErrors.add(cause);
+    process.stderr.write(`rerail daemon: could not apply the scan settings for ${this.#workspaceRoot}: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  }
+
+  /**
+   * After a tick in which nothing threw: clears every cause the daemon's log named, and says once that the scan settings
+   * are read again, so the next failure of any cause is written again.
+   */
+  #controlsReadAgain(): void {
+    if (this.#controlErrors.size === 0) return;
+    this.#controlErrors.clear();
+    process.stderr.write(`rerail daemon: the scan settings for ${this.#workspaceRoot} are read again.\n`);
   }
 
   /** Stopped repositories record and steer nothing, even in sessions that attached before the stop. */
@@ -3824,19 +3911,30 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     state.eventDeliveries.set(sample.eventId, [...state.eventDeliveries.get(sample.eventId) ?? [], delivery]);
   }
 
-  /**
-   * Internal testing: explicit audit requests, the work behind `rerail scan` and `audit_requests_create`. `version` is
-   * the database's `data_version` the control timer read; the session counts as read at it once its queue is claimed
-   * from, and a session busy with a request is read again on the next tick.
-   */
-  #scheduleAuditRequests(sessionId: string, version?: number): void {
+  /** Internal testing: explicit audit requests, the work behind `rerail scan` and `audit_requests_create`. */
+  #scheduleAuditRequests(sessionId: string): void {
     const state = this.#sessions.get(sessionId);
     if (state === undefined || state.closed || state.ownerClaim === undefined) return;
-    // Read by the folder as the session spelt it and the repository it was recorded in, the facts its row holds, never
-    // through the row: another program can remove a running session's row (a database put back from a copy), and
-    // neither the control timer nor the session's events need it. The session's next recorded event puts the row back,
-    // and this runtime's claim on the session with it (`#claimAgain`).
-    const settings = this.#controls.getWorkspaceSettings(state.descriptor.cwd, this.#repositoryKey(state.checkout)) ?? this.#auditSettings;
+    this.#applyControls(sessionId, state, this.#workspaceSettings(state));
+  }
+
+  /**
+   * The scan settings saved for the session's folder, else the runtime's. Read by the folder as the session spelt it and
+   * the repository it was recorded in, the facts its row holds, never through the row: another program can remove a
+   * running session's row (a database put back from a copy), and neither the control timer nor the session's events
+   * need it. The session's next recorded event puts the row back, and this runtime's claim on the session with it
+   * (`#claimAgain`).
+   */
+  #workspaceSettings(state: RuntimeSessionState): CheckoutAuditSettings {
+    return this.#controls.getWorkspaceSettings(state.descriptor.cwd, this.#repositoryKey(state.checkout)) ?? this.#auditSettings;
+  }
+
+  /**
+   * Hands `settings` to the session and starts its queued audit requests. `version` is the database's `data_version` the
+   * control timer read; the session counts as read at it once its queue is claimed from, and a session busy with a
+   * request is read again on the next tick.
+   */
+  #applyControls(sessionId: string, state: RuntimeSessionState, settings: CheckoutAuditSettings, version?: number): void {
     state.steerStrategy = effectiveSteerStrategy(settings);
     state.codeRuleBridge?.updateSettings(settings);
     if (state.auditRequestWork !== undefined) return;
