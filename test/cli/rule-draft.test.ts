@@ -85,11 +85,22 @@ function noConsolePolicy(pattern = String.raw`console\.log`) {
   };
 }
 
-const languageWithoutScope = LANGUAGE_REGISTRY.find(entry => entry.status === "supported" && entry.capabilities.scope === "not-supported-yet")?.id;
+type LanguageEntry = (typeof LANGUAGE_REGISTRY)[number];
 
-function unsupportedDraft(id: string, relational = false) {
-  if (languageWithoutScope === undefined) throw new Error("Every supported language reads scope");
-  const query = { ast: { language: languageWithoutScope, rule: { kind: "identifier", resolves: { unresolved: true } } } };
+function lacksCapability(language: LanguageEntry, capability: "scope" | "calls"): boolean {
+  return language.status === "supported" && language.capabilities[capability] === "not-supported-yet";
+}
+
+const languageWithoutScope = LANGUAGE_REGISTRY.find(entry => lacksCapability(entry, "scope"))?.id;
+const javaWithoutCalls = LANGUAGE_REGISTRY.find(entry => entry.id === "java" && lacksCapability(entry, "calls"))?.id;
+
+function unsupportedDraft(id: string, relational = false, capability: "scope" | "calls" = "scope") {
+  const language = capability === "scope" ? languageWithoutScope : javaWithoutCalls;
+  if (language === undefined) throw new Error(`No fixture language lacks ${capability}`);
+  const rule = capability === "scope"
+    ? { kind: "identifier", resolves: { unresolved: true } }
+    : { kind: "method_invocation", calls: { kind: "method_invocation" } };
+  const query = { ast: { language, rule } };
   const clause = relational ? { relational: {
     inputs: { ast: { evidence: { as: "file", query, project: { path: "file.path" } } } },
     query: "SELECT __path path,__start start_byte,__end end_byte FROM ast", key: ["path"],
@@ -113,7 +124,7 @@ function compilerReason(rule: object): string {
     if (error instanceof Error && error.message.startsWith(marker)) return error.message.slice(marker.length);
     throw error;
   }
-  throw new Error("Expected the draft to use unsupported name resolution");
+  throw new Error("Expected the draft to use an unsupported language feature");
 }
 
 function writeDraft(root: string, draft: unknown): string {
@@ -1069,19 +1080,41 @@ describe("rerail rules add", () => {
     });
   });
 
-  it.skipIf(languageWithoutScope === undefined)("gives the compiler's reason when Add updates a library rule that cannot run", async () => {
-    const id = "local:sem-add";
+  /** `repo` set up with the complexity pack at `folder`. */
+  function setUpWithComplexity(repo: string, folder = ""): void {
+    const database = openRerailDatabase(defaultRerailDatabasePath());
+    try {
+      setUpRepository(database, recordCheckout(database, repo, "person").repositoryKey, { packs: [{ packId: "complexity", folder }] });
+    } finally {
+      database.$client.close();
+    }
+  }
+
+  it.for([
+    { source: "library update", id: "local:sem-add", capability: "scope", language: languageWithoutScope },
+    { source: "pack copy", id: "complexity-cyclomatic-java", capability: "calls", language: javaWithoutCalls },
+  ] as const)("gives the compiler's reason when Add stores an inactive $source", async ({ source, id, capability, language }, { skip }) => {
+    skip(language === undefined, `No fixture language lacks ${capability}`);
     const repo = await repository();
-    setUpEmpty(repo);
-    seedCodeLibraryRule({ ...noConsolePolicy(), id });
-    const draft = unsupportedDraft(id);
-    const reason = compilerReason(draft.rule);
+    const copy = source === "pack copy";
+    if (copy) {
+      setUpWithComplexity(repo);
+    } else {
+      setUpEmpty(repo);
+      seedCodeLibraryRule({ ...noConsolePolicy(), id });
+    }
+    const storedId = copy ? `${id}-copy` : id;
+    const draft = unsupportedDraft(id, false, capability);
+    const reason = compilerReason({ ...draft.rule, id: storedId });
+    const placement = copy
+      ? `● Saved your copy of ${id} as ${storedId}, added to ${basename(repo)} where ${id} is, and turned ${id} off there.\n`
+      : `● Added ${id} to ${basename(repo)}.\n  ${LEGACY_MOVE_NOTE}\n`;
 
     const added = await run("add", [writeDraft(repo, draft), "--repo", repo]);
 
     expect(added.exit).toBe(0);
-    expect(added.stdout).toBe(`● Added ${id} to ${basename(repo)}.\n  ${LEGACY_MOVE_NOTE}\n`);
-    expect(added.stderr.split("\n")[0]).toBe(`● ${id} is stored but does not run: ${reason}`);
+    expect(added.stdout).toBe(placement);
+    expect(added.stderr.split("\n")[0]).toBe(`● ${storedId} is stored but does not run: ${reason}`);
   });
 
   it("keeps a Rerail home a person made with mkdir private, as a daemon start keeps it", async ({ skip }) => {
@@ -1294,16 +1327,6 @@ describe("rerail rules add", () => {
   describe("a draft that keeps a By Rerail rule's id", () => {
     // Each test copies its own rule: the library is shared by this file's tests, and a second copy takes `-copy-2`.
     const SHIPPED = "complexity-cyclomatic-python";
-
-    /** `repo` set up with the complexity pack at `folder`. */
-    function setUpWithComplexity(repo: string, folder = ""): void {
-      const database = openRerailDatabase(defaultRerailDatabasePath());
-      try {
-        setUpRepository(database, recordCheckout(database, repo, "person").repositoryKey, { packs: [{ packId: "complexity", folder }] });
-      } finally {
-        database.$client.close();
-      }
-    }
 
     async function show(repo: string, id: string): Promise<{ exit: number; draft: { kind: string; rule: Record<string, unknown> }; stderr: string }> {
       const { exit, stdout, stderr } = await run("show", [id, "--repo", repo]);
