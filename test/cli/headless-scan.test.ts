@@ -2195,40 +2195,43 @@ process.stdout.write(JSON.stringify(visited));`,
     mkdirPrivate(mount, true);
     const original = join(mount, "first.sqlite"), second = join(home, "second.sqlite"), unrelated = join(home, "unused.sqlite");
     const members = (store: string) => queryContentStore(store, "SELECT scan_id FROM analysis_scope_run WHERE scope='named:review'");
-    const remove = (...args: string[]) => spawnSync(process.execPath, ["--import", "tsx", "src/cli/cli.ts", "--rerail-managed-child", "scope", "delete", "review", ...args], {
-      env: { ...process.env, RERAIL_HOME: home, RERAIL_CONTENT_STORE_PATH: unrelated }, encoding: "utf8",
-    });
+    // In this process, as `rerail scope delete review [--store <file>]` runs it: five CLI processes, each compiling the CLI
+    // through tsx, took the case past its limit on Windows (45 s). The CLI's own words are its other case's (`named-owner`).
+    const remove = async (store?: string): Promise<{ store?: string; hadMembers?: boolean; error?: string }> => {
+      vi.stubEnv("RERAIL_CONTENT_STORE_PATH", unrelated);
+      try { return await deleteNamedAnalysisScope(databasePath, "review", store); }
+      catch (error) { return { error: String(error) }; }
+      finally { vi.unstubAllEnvs(); }
+    };
     for (const store of [original, second]) {
       vi.stubEnv("RERAIL_CONTENT_STORE_PATH", store);
       try { expect((await scan(root, { databasePath, revision: "HEAD", analysisScope: "review" })).cache.publication).toBe("published"); }
       finally { vi.unstubAllEnvs(); }
     }
-    const ambiguous = remove();
-    expect(ambiguous.status).not.toBe(0);
-    expect(ambiguous.stderr).toContain("--store");
+    const ambiguous = await remove();
+    expect(ambiguous.error).toContain("--store");
     for (const store of [original, second]) {
-      expect(ambiguous.stderr).toContain(store);
+      expect(ambiguous.error).toContain(store);
       expect(members(store)).toHaveLength(1);
     }
-    const selected = remove("--store", second);
-    expect(selected.status, selected.stderr).toBe(0);
-    expect(selected.stdout).toContain(second);
+    const selected = await remove(second);
+    expect(selected.error).toBeUndefined();
+    expect(selected.store).toContain(second);
     expect(members(original)).toHaveLength(1);
     expect(members(second)).toEqual([]);
     loadNativeBinding().retireUpkeepUnder?.(mount);
     renameSync(mount, offline);
-    const missing = remove();
-    expect(missing.status).not.toBe(0);
-    expect(missing.stderr).toContain(original);
+    const missing = await remove();
+    expect(missing.error).toContain(original);
     expect(existsSync(mount)).toBe(false);
     renameSync(offline, mount);
-    const routed = remove();
-    expect(routed.status, routed.stderr).toBe(0);
-    expect(routed.stdout).toContain(original);
+    const routed = await remove();
+    expect(routed.error).toBeUndefined();
+    expect(routed.store).toContain(original);
     expect(members(original)).toEqual([]);
-    const repeated = remove("--store", original);
-    expect(repeated.status, repeated.stderr).toBe(0);
-    expect(repeated.stdout).toContain("No published ownership");
+    const repeated = await remove(original);
+    expect(repeated.error).toBeUndefined();
+    expect(repeated.hadMembers).toBe(false);
     expect(existsSync(unrelated)).toBe(false);
   }, 30_000);
 
