@@ -92,6 +92,9 @@ Environment=XDG_RUNTIME_DIR=/run/user/$uid
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus
 EOF
 systemctl daemon-reload
-systemctl enable --now "$service"
+# One start, after the drop-in is in place: `enable --now` and then a restart would cut short a job the runner took
+# between the two (a registered runner takes a queued job within seconds). A re-run restarts a running service, so
+# run it again only while the runner is idle.
+systemctl enable "$service"
 systemctl restart "$service"
 echo "runner-setup: $service running"
