@@ -388,24 +388,21 @@ const declinedDeliveredViolationCount = (session: SQL, scope: Scope) => sql`(
     INTERSECT
     SELECT violation FROM ${violationsOfSteerSet(deliveredSteersOf(session), scope)}))`;
 
-/** Filter by the given IDs and match receipts and notes as the row badges do. */
-export function violationOutcomeQuery(input: {
+/** Match receipts and notes using the same rule and session IDs the audit store uses to select findings. */
+export function violationOutcomeQuery({ outcome }: {
   outcome?: ViolationHistoryOutcomeFilter["kind"] | undefined;
-  ruleId?: string | undefined;
-  sessionId?: string | undefined;
 }): Pick<ViolationHistoryQuery, "outcomeFilter"> {
-  const { outcome, ruleId, sessionId } = input;
   if (outcome === undefined) return {};
   if (outcome === "logged") return { outcomeFilter: () => ({ kind: outcome }) };
-  const outcomeFilter: NonNullable<ViolationHistoryQuery["outcomeFilter"]> = repositoryIds => {
+  const outcomeFilter: NonNullable<ViolationHistoryQuery["outcomeFilter"]> = (repositoryIds, { ruleId, sessionId }) => {
     const scoped = (session: SQL) => and(
-      sessionId === undefined ? undefined : sql`${session} = ${sessionId}`,
+      sessionId === null ? undefined : sql`${session} = ${sessionId}`,
       repositoryIds === undefined ? undefined : sql`${session} IN (${sessionsOfRepository(repositoryIds)})`,
     );
-    const notes = and(scoped(sql`note.session_id`), ruleId ? sql`note.rule_id = ${ruleId}` : undefined) ?? sql`1 = 1`;
+    const notes = and(scoped(sql`note.session_id`), ruleId === null ? undefined : sql`note.rule_id = ${ruleId}`) ?? sql`1 = 1`;
     const declined = sql`SELECT ${DECLINED_AUDIT} AS auditId, note.rule_id AS ruleId FROM ${steerFeedback} note WHERE ${notes}`;
     if (outcome === "declined") return { kind: outcome, declined };
-    const receipts = and(eq(events.kind, "steering-delivered"), scoped(sql`${events.sessionId}`), ruleId ? sql`rule.value = ${ruleId}` : undefined);
+    const receipts = and(eq(events.kind, "steering-delivered"), scoped(sql`${events.sessionId}`), ruleId === null ? undefined : sql`rule.value = ${ruleId}`);
     return { kind: outcome, declined, delivered: deliveredAudits(receipts, sql`json_valid(${events.payloadJson})`) };
   };
   return { outcomeFilter };
