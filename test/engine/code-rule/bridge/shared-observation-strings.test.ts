@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { getHeapSnapshot } from "node:v8";
 import { expect, it, vi } from "vitest";
 import { type ObservedSource } from "../../../../src/engine/code-rule/code-rule-bridge.js";
@@ -100,7 +100,7 @@ it.each([
     await first.openWorkspace("first");
     await first.settleWalk();
     await first.settleWorktreeWalk();
-    const walked = (folder: string) => take.mock.calls.find(([checkout]) => checkout === folder)?.[1].sources;
+    const walked = (folder: string) => take.mock.calls.findLast(([checkout]) => checkout === basename(folder))?.[1].sources;
     capture(donor === "walk" ? walked(linked) : repository.readers.at(root)?.state.observed, strings);
     if (recipient === "walk") {
       capture(walked(receiver), strings);
