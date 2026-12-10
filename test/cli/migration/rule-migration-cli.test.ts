@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,9 +13,12 @@ import {
 import { usage } from "../../../src/cli/usage/usage.js";
 import {
   addAttachment,
+  bundledCodeRuleDslDirectory,
   createdRulesDirectory,
   getLibraryRule,
+  LANGUAGE_REGISTRY,
   libraryRules,
+  loadNativeBinding,
   loadRuleCatalog,
   openRerailDatabase,
   readCreatedRerailRule,
@@ -189,6 +192,60 @@ describe("rerail rules move CLI", () => {
     expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "no-print-rr-2.rerail"))).toBe(false);
     expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "no-print-json-2.json"))).toBe(false);
   }, CHILD_TIMEOUT);
+
+  it("prints the compiler's reason on stderr when moving a stored JSON code rule that uses an unsupported capability", async ({ skip }) => {
+    const language = LANGUAGE_REGISTRY.find(entry => entry.status === "supported" && entry.capabilities.scope === "not-supported-yet")?.id;
+    skip(language === undefined, "No fixture language lacks scope");
+    const home = await makeTempDir("rerail-mig-cli-unsupported-home-");
+    const repo = await initGitRepo({ branch: "main" });
+    const rule = {
+      format: "rerail.policy/v1" as const,
+      id: "local:sem",
+      revision: 1,
+      mode: "steer" as const,
+      title: "Flag unresolved names",
+      scope: { include: ["**/*"], exclude: [] },
+      clauses: [{
+        id: "sem",
+        forbid: { ast: { language, rule: { kind: "identifier", resolves: { unresolved: true } } } },
+        violation: { anchor: "witness.span" as const, code: "SEM", message: "Resolve this name." },
+      }],
+    };
+    const capabilities = readFileSync(join(bundledCodeRuleDslDirectory(), "capabilities.json"), "utf8");
+    let reason = "";
+    try {
+      loadNativeBinding().CodeRuleDslRuntime.compile(JSON.stringify(rule), "json", capabilities);
+    } catch (error) {
+      const marker = "language-not-supported: ";
+      if (error instanceof Error && error.message.startsWith(marker)) reason = error.message.slice(marker.length);
+    }
+    expect(reason).not.toBe("");
+
+    const db = openHomeDb(home);
+    try {
+      const checkout = recordCheckout(db, repo, "person");
+      setUpRepository(db, checkout.repositoryKey, { packs: [], rules: [], settings: [] });
+      upsertLibraryRule(db, loadRuleCatalog(home), rule, "code");
+      addAttachment(db, { repositoryKey: checkout.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:sem" });
+    } finally {
+      db.$client.close();
+    }
+
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const io: RuleMigrationIo = {
+      interactive: false,
+      say: text => stdout.push(text),
+      warn: text => stderr.push(text),
+    };
+    const exit = await runRuleMigrationCommand(["--repo", repo, "--rule", "local:sem", "--no-prompt"], usage, io, humanEnv(home));
+
+    expect(exit).toBe(0);
+    expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "sem.json"))).toBe(true);
+    expect(stdout.join("\n")).toContain(".rerail/rules/sem.json (local:sem)");
+    expect(stdout.join("\n")).not.toContain("does not run");
+    expect(stderr).toEqual([`● local:sem is stored but does not run: ${reason}`]);
+  });
 
   it("auto-retires already-merged local copies before moving remaining rules in single-repo mode", async () => {
     const home = await makeTempDir("rerail-mig-cli-retire-home-");

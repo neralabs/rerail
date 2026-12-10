@@ -140,3 +140,26 @@ export function storableCodeRule(input: unknown): StorableCodeRule {
   }
   return { rule };
 }
+
+/**
+ * The compiler's `language-not-supported` reason for `rule`, or undefined when the rule compiles, fails for another
+ * reason, or the engine is unavailable.
+ */
+export function compiledCodeRuleLanguageNotSupported(rule: CodeRule): CodeRuleLanguageNotSupported | undefined {
+  const sourceText = stableJsonText(rule);
+  if (sourceText === undefined) return undefined;
+  let binding: NativeBinding;
+  let capabilities: string;
+  try {
+    binding = loadNativeBinding();
+    capabilities = capabilitiesJson();
+  } catch {
+    return undefined;
+  }
+  try {
+    binding.CodeRuleDslRuntime.compile(sourceText, "json", capabilities);
+    return undefined;
+  } catch (error) {
+    return languageNotSupportedOf(error instanceof Error ? error.message : String(error));
+  }
+}
