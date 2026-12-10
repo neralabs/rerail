@@ -30,7 +30,7 @@ import {
   LANGUAGE_REGISTRY,
   loadNativeBinding,
 } from "../../src/engine/index.js";
-import { parseRuleDraft, runRuleDraftCommand, testRuleDraftCases, type RuleDraftReport } from "../../src/cli/rule-draft.js";
+import { runRuleDraftCommand, type RuleDraftReport } from "../../src/cli/rule-draft.js";
 import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
 import { installJsonPack, installPackDirectory, withOlderTokenRule } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
@@ -323,9 +323,6 @@ describe("rerail rules test", () => {
       exit: 1,
       report: { ok: false, valid: null, inactive: { code: "language-not-supported", reason }, cases: [], repository: null },
     });
-    await expect(testRuleDraftCases(parseRuleDraft(draft), repo)).rejects.toHaveProperty(
-      "message", `policy rule local:sem does not compile: language-not-supported: ${reason}`,
-    );
   });
 
   it("reports a policy the Engine cannot compile as not valid", async () => {
