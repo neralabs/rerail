@@ -100,6 +100,33 @@ describe("rerail rules import", () => {
     expect(() => runRulesCommand(["import", dump, "--approve"], () => "usage", io)).toThrow("Unknown rules import option: --approve");
   });
 
+  it.each([
+    ["a missing .json dump", "nope.json", "does not exist; pass a rules dump file from rerail rules export", false],
+    ["a missing .rerail path", "nope.rerail", "does not exist; pass a rules dump file from rerail rules export", false],
+    ["a directory", "dumps", "is a directory, not a file; pass a rules dump file from rerail rules export", true],
+  ])("reports %s in Rerail's own words without raw Node errors", async (_label, name, reason, makeDirectory) => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-rules-import-"));
+    directories.push(root);
+    const target = join(root, name);
+    if (makeDirectory) mkdirSync(target);
+
+    expect(() => runRulesCommand(["import", target], () => "usage")).toThrow(`${target} ${reason}`);
+  });
+
+  it("reports an unreadable dump file without Node's raw EACCES error", async ({ skip }) => {
+    skip(!POSIX_MODES || process.getuid?.() === 0, NO_POSIX_MODES);
+    const root = await mkdtemp(join(tmpdir(), "rerail-rules-import-"));
+    directories.push(root);
+    const file = join(root, "unreadable.json");
+    writeFileSync(file, "{}\n");
+    chmodSync(file, 0o000);
+    try {
+      expect(() => runRulesCommand(["import", file], () => "usage")).toThrow(`${file} cannot be read: permission denied`);
+    } finally {
+      chmodSync(file, 0o600);
+    }
+  });
+
   // Reading a `.rerail` rule starts the runner's child, which reads core's library; on a loaded machine that takes seconds.
   it("carries a rule written in .rerail, with the files it includes, to another Rerail home, where it is shown as its file", { timeout: 120_000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), "rerail-rules-import-"));

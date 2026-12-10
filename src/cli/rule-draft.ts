@@ -75,6 +75,10 @@ import { physicalPath, withinCheckout } from "../engine/catalog/checkout-control
 import type { CodeRuleSourceLanguage } from "../engine/code-rule/code-rule.js";
 import { UNLISTED_TEXT_LANGUAGE } from "../engine/code-rule/code-rule-languages.js";
 import { clean } from "../harness/setup-screens.js";
+import { readCliFile } from "./project-cli.js";
+
+const TEST_FILE_EXPECTED = "a draft JSON file, a rule JSON file, or a .rerail file";
+const ADD_FILE_EXPECTED = "a draft JSON file or a .rerail rule file";
 
 /** How many repository matches and unchecked files the text report shows; the JSON report lists every one. */
 const REPOSITORY_SHOWN = 5;
@@ -295,7 +299,7 @@ function storedLibraryMode(id: string): RuleMode | undefined {
 
 /** The draft in `file`; with `bareRule`, a rule document on its own is read as a draft with no cases (`asDraft`), marked `bare`. */
 export function readRuleDraft(file: string, options: { readonly bareRule?: boolean } = {}): RuleDraft {
-  const text = readFileSync(resolve(file), "utf8");
+  const text = readRuleFile(file, options.bareRule === true ? TEST_FILE_EXPECTED : ADD_FILE_EXPECTED);
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -306,6 +310,14 @@ export function readRuleDraft(file: string, options: { readonly bareRule?: boole
   const wrapped = asDraft(value);
   const draft = parseRuleDraft(wrapped);
   return wrapped === value ? draft : { ...draft, bare: true };
+}
+
+function readRuleFile(file: string, expected: string): string {
+  try {
+    return readCliFile(file, expected);
+  } catch (error) {
+    throw new RuleDraftError(errorMessage(error));
+  }
 }
 
 function errorMessage(error: unknown): string {
@@ -899,7 +911,7 @@ export async function testRerailRuleFile(file: string, repo: string): Promise<Ru
  */
 function readRerailTest(file: string, directory: string): { rerail: RerailFile; rule: RerailRule; tests: AddedRuleTests; binding: NativeBinding } | RuleDraftReport {
   try {
-    const rerail = readRerailFile(file);
+    const rerail = readRerailFile(file, TEST_FILE_EXPECTED);
     const rule = rerail.described.ok ? rerailRuleOf([{ described: rerail.described, source: rerail.source }]) : editedRule(rerail, directory);
     return { rerail, rule, tests: engineTests(rerail, rule), binding: loadNativeBinding() };
   } catch (error) {
@@ -1188,14 +1200,9 @@ interface RerailFile {
 }
 
 /** The `.rerail` rule file `file`, read by the engine where it is; refused where it cannot be read or names no `.policy` id. */
-function readRerailFile(file: string): RerailFile {
+function readRerailFile(file: string, expected: string): RerailFile {
   const path = resolve(file);
-  let source: string;
-  try {
-    source = readFileSync(path, "utf8");
-  } catch (error) {
-    throw new RuleDraftError(`${file} cannot be read: ${errorMessage(error)}`);
-  }
+  const source = readRuleFile(file, expected);
   let described: RrDescription;
   try {
     [described] = describeRerailRules([path]) as [RrDescription];
@@ -1362,7 +1369,7 @@ export function addRerailRuleFile(
   session: AgentSession | undefined = agentSession(),
   cwd: string = process.cwd(),
 ): AddedRule {
-  const read = readRerailFile(file);
+  const read = readRerailFile(file, ADD_FILE_EXPECTED);
   const database = openRerailDatabase(databasePath);
   try {
     const checkout = addTarget(database, repo, session, cwd);

@@ -898,18 +898,39 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
     }
   });
 
-  it("reports a .rerail path that is not there, with --json too, as no pass", async () => {
+  it.each([
+    ["a missing .json draft", "nonexist.json", "does not exist; pass a draft JSON file, a rule JSON file, or a .rerail file", false],
+    ["a missing .rerail file", "nonexist.rerail", "does not exist; pass a draft JSON file, a rule JSON file, or a .rerail file", false],
+    ["a directory", "drafts", "is a directory, not a file; pass a draft JSON file, a rule JSON file, or a .rerail file", true],
+  ])("reports %s in Rerail's own words, with --json too, as no pass", async (_label, name, reason, makeDirectory) => {
     const repo = await repository();
-    const file = join(repo, "nonexist.rerail");
+    const target = join(repo, name);
+    if (makeDirectory) mkdirSync(target);
 
-    const { exit, report } = await testReport(file, repo);
-    const text = await run("test", [file, "--repo", repo]);
+    const { exit, report } = await testReport(target, repo);
+    const text = await run("test", [target, "--repo", repo]);
+    const expected = `${target} ${reason}`;
 
     expect(exit).toBe(1);
-    expect(report).toMatchObject({ ok: false, valid: false, repository: null });
-    // In the words rules add gives a file it cannot read.
-    expect(report.error).toContain(`${file} cannot be read: `);
-    expect(text.stdout).toContain(`● The rule is not valid: ${file} cannot be read: `);
+    expect(text.exit).toBe(1);
+    expect(report).toEqual({ ok: false, valid: false, error: expected, cases: [], repository: null });
+    expect(text.stdout).toBe(`● The rule is not valid: ${expected}\n`);
+    expect(report.error).not.toMatch(/ENOENT|EISDIR|no such file or directory/u);
+  });
+
+  it("reports an unreadable rule file without Node's raw EACCES error", async ({ skip }) => {
+    skip(!POSIX_MODES || process.getuid?.() === 0, NO_POSIX_MODES);
+    const repo = await repository({ "unreadable.json": "{}\n" });
+    const file = join(repo, "unreadable.json");
+    chmodSync(file, 0o000);
+    try {
+      const { exit, report } = await testReport(file, repo);
+      expect(exit).toBe(1);
+      expect(report).toEqual({ ok: false, valid: false, error: `${file} cannot be read: permission denied`, cases: [], repository: null });
+      expect(report.error).not.toContain("EACCES");
+    } finally {
+      chmodSync(file, 0o600);
+    }
   });
 
   it("reports a .rerail file that does not parse, though it holds no test, as no pass", async () => {
@@ -959,6 +980,25 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
 });
 
 describe("rerail rules add", () => {
+  it.each([
+    ["a missing .json draft", "nonexist.json", "does not exist; pass a draft JSON file or a .rerail rule file", false],
+    ["a missing .rerail file", "nonexist.rerail", "does not exist; pass a draft JSON file or a .rerail rule file", false],
+    ["a directory", "drafts", "is a directory, not a file; pass a draft JSON file or a .rerail rule file", true],
+  ])("refuses %s in Rerail's own words without printing raw Node errors", async (_label, name, reason, makeDirectory) => {
+    const repo = await repository();
+    const target = join(repo, name);
+    if (makeDirectory) mkdirSync(target);
+
+    const added = await run("add", [target, "--repo", repo]);
+
+    expect(added).toEqual({
+      exit: 1,
+      stdout: "",
+      stderr: `● The rule was not added: ${target} ${reason}\n`,
+    });
+    expect(added.stderr).not.toMatch(/ENOENT|EISDIR|no such file or directory/u);
+  });
+
   it("refuses a brand-new JSON custom rule and directs the user to .rerail/rules/<slug>.json without writing to library_rules", async () => {
     const home = await mkdtemp(join(tmpdir(), "rerail-rule-draft-new-refusal-"));
     directories.push(home);
