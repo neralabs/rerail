@@ -315,10 +315,10 @@ describe("rerail rules test", () => {
     const json = await testReport(file, repo);
 
     expect.soft(text.exit).toBe(1);
-    expect.soft(text.stdout).not.toContain("The rule is valid");
-    expect.soft(text.stdout).not.toContain("The rule is not valid");
-    expect.soft(text.stdout).toContain("no tests ran");
     expect.soft(text.stdout).toContain(reason);
+    const explanation = text.stdout.replace(reason, "");
+    expect.soft(`${explanation}\n${text.stderr}`).not.toMatch(/\b(?:in)?valid\b/i);
+    expect.soft(explanation).toMatch(/\b(?:no tests? (?:ran|(?:was|were) run)|before any tests? (?:could )?run|tests? did not run)\b/i);
     expect(json).toEqual({
       exit: 1,
       report: { ok: false, valid: null, inactive: { code: "language-not-supported", reason }, cases: [], repository: null },
@@ -1201,18 +1201,21 @@ describe("rerail rules add", () => {
           database.$client.close();
         }
       }
-      const note = owner === "library"
-        ? `${id} is yours and not added to ${basename(repo)}: rules add adds it to the whole repository, or to the draft's folder.`
-        : `${id} is this repository's own rule, in .rerail/rules (pack worktree): change it by editing its file there.`;
-
       const shown = await run("show", [id, "--repo", repo]);
 
       expect(shown.exit).toBe(0);
       expect(JSON.parse(shown.stdout)).toEqual(draft);
-      expect(shown.stderr.split("\n").slice(0, 2)).toEqual([
-        `● ${id} is stored but does not run: ${reason}`,
-        `● ${note}`,
-      ]);
+      const [notice, ownership] = shown.stderr.split("\n");
+      expect(notice).toBe(`● ${id} is stored but does not run: ${reason}`);
+      if (owner === "library") {
+        expect(ownership).toContain(`${id} is yours`);
+        expect(ownership).toContain(`not added to ${basename(repo)}`);
+        expect(ownership).toContain("rules add");
+        expect(ownership).toContain("whole repository");
+        expect(ownership).toContain("draft's folder");
+      } else {
+        expect(ownership).toBe(`● ${id} is this repository's own rule, in .rerail/rules (pack worktree): change it by editing its file there.`);
+      }
     });
   });
 

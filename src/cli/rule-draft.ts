@@ -987,9 +987,12 @@ export interface AddedRule {
   mode: RuleMode;
   /** What else the person should know: for a `.rerail` rule, that its `.test` blocks could not run, and why. */
   notes: readonly string[];
-  /** The compiler's reason an updated library rule does not run, printed separately on stderr. */
-  inactiveNotes?: readonly string[];
+  /** The compiler's reason the stored rule does not run, printed separately on stderr. */
+  inactiveNotes: readonly string[];
 }
+
+/** An Add result before checking the document as the library stored it. */
+type StoredLibraryEdit = Omit<AddedRule, "inactiveNotes"> & { document: RuleDocument };
 
 function libraryWriteError(error: unknown, ruleId: string): RuleDraftError {
   if (error instanceof EngineUnavailableError) return new RuleDraftError(`the Engine is unavailable, so rule ${ruleId} cannot be checked`);
@@ -1031,7 +1034,7 @@ function copyRefusal(database: RerailDatabase, ruleCatalog: RuleCatalog, checkou
  */
 function addRerailRuleCopy(
   database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, sourceId: string, folder: string | undefined, edited: unknown, changedByAgent: boolean,
-): AddedRule {
+): StoredLibraryEdit {
   const refusal = copyRefusal(database, ruleCatalog, checkout, sourceId, folder);
   if (refusal !== undefined) throw new RuleDraftError(refusal);
   let copied: CopiedRule;
@@ -1040,9 +1043,11 @@ function addRerailRuleCopy(
   } catch (error) {
     throw libraryWriteError(error, sourceId);
   }
-  const ruleId = copied.rule.document.rule.id;
-  const name = repositoryName(checkout.checkoutPath);
-  return { ruleId, repositoryName: name, folders: copied.folders, copiedFromRuleId: sourceId, setUp: false, mode: copied.rule.document.rule.mode, notes: [] };
+  const document = copied.rule.document;
+  return {
+    document, ruleId: document.rule.id, repositoryName: repositoryName(checkout.checkoutPath),
+    folders: copied.folders, copiedFromRuleId: sourceId, setUp: false, mode: document.rule.mode, notes: [],
+  };
 }
 
 /** An edit `rules add` stores as your rule `id`: a draft's rule, or a `.rerail` rule file. */
@@ -1167,6 +1172,11 @@ export function addRuleDraft(
  * session runs it, so the rule as stored runs on no secret-like file.
  */
 function addLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, edit: LibraryEdit, changedByAgent: boolean): AddedRule {
+  const { document, ...added } = storeLibraryEdit(database, ruleCatalog, checkout, edit, changedByAgent);
+  return { ...added, inactiveNotes: storedCodeRuleNotes(document) };
+}
+
+function storeLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, edit: LibraryEdit, changedByAgent: boolean): StoredLibraryEdit {
   // An existing library rule wins even if a later release bundles the same id.
   if (!libraryHoldsId(database, edit.id)) {
     if (ruleCatalog.documents.has(edit.id)) {
@@ -1186,8 +1196,8 @@ function addLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, chec
     ? ["This rule is still kept on this computer. Run `rerail rules move` in a terminal to move it into .rerail/rules/."]
     : [];
   return {
-    ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders, copiedFromRuleId: null,
-    setUp, mode: stored.document.rule.mode, notes, inactiveNotes: storedCodeRuleNotes(stored.document),
+    document: stored.document, ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders,
+    copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes,
   };
 }
 
@@ -1565,7 +1575,7 @@ function storedCodeRuleNotes(document: RuleDocument): string[] {
     if (error instanceof UnsupportedRuleDraftError) {
       return [`${document.rule.id} is stored but does not run: ${clean(error.inactive.reason)}`];
     }
-    // Show still prints the editable draft when the compiler cannot give an unsupported-language reason.
+    // Keep the success output when the compiler cannot give an unsupported-language reason.
     if (!(error instanceof RuleDraftError)) throw error;
   }
   return [];
@@ -1864,7 +1874,7 @@ async function runAdd(file: string, repo: string, stdout: CommandOutput, stderr:
     stderr.write(`● The rule was not added: ${error.message}\n`);
     return 1;
   }
-  for (const note of added.inactiveNotes ?? []) stderr.write(`● ${note}\n`);
+  for (const note of added.inactiveNotes) stderr.write(`● ${note}\n`);
   for (const line of addedLines(added)) stdout.write(`${line}\n`);
   // The same dashboard the footer and steers link to, scoped to this checkout's repository when the daemon knows it.
   const dashboard = await readRulesDashboard({ cwd: repo });
