@@ -161,8 +161,9 @@ export function runRulesCommand(
     }
     mkdirSync(dirname(output), { recursive: true, mode: 0o700 });
     replaceFileSync(output, `${JSON.stringify(dump, null, 2)}\n`, { mode: 0o600 });
+    stdout.write(`Exported ${dump.library.length} rules created by you and ${dump.repositories.length} repositories from ${database} to ${output}\n`);
     const own = dump.repositories.reduce((count, repository) => count + (repository.rules?.length ?? 0), 0);
-    stdout.write(`Exported ${dump.library.length} rules created by you, ${own} ${plural(own, "rule")} in repositories' .rerail/rules and ${dump.repositories.length} repositories from ${database} to ${output}\n`);
+    if (own > 0) stdout.write(`Exported ${own} ${plural(own, "rule")} from repositories' .rerail/rules\n`);
     for (const file of leftOut) stdout.write(`Left out ${file.path}: ${file.reason}\n`);
     return 0;
   }

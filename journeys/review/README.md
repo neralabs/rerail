@@ -37,8 +37,13 @@ within optimal. +2 only from a person.
 
 ## Reading a page
 
-The index is a grid: a row per journey, a column per platform (Linux x64, macOS arm64, Windows x64), and a square per
-step coloured by its score there, linking to the step. On a journey's page, the platform switch picks whose arc, output
+The index is one table: a block of rows per journey in the overall flow's order, a row per platform in it (Linux x64,
+macOS arm64, Windows x64), and a column per run: this run's first, then up to ten earlier runs, newest first. A cell is
+the platform's steps in that run, a square each coloured by its score, so the steps line up from platform to platform
+and from run to run. A square links to its step's card in this run's column and to the run's page in the others.
+Earlier runs are judged with this run's budgets, so a column reads alike whenever its run was, and a square that reads
+worse than the nearest earlier run that reached the step is ringed: a regression. A run with no record of a journey on
+a platform shows its steps there as no data. On a journey's page, the platform switch picks whose arc, output
 and scores show; the measures table under each step always has every platform, with the picked one marked. A step's
 card puts its input beside Rerail's output, then what was expected beside what happened. Off Linux x64, where response times are
 not judged, a step's score never reads happier than Linux x64's response time for it allows (`capToReference`); the
@@ -50,12 +55,18 @@ page read from the downloaded artifact needs no script.
 
 Nothing here fails a job or touches the pass that gates promotion. A screenshot, redaction or write that fails is only
 warned about, never failing the step or hiding why it failed, and the `summary` job's build runs even after an earlier
-step failed and continues on error. Where set-up is a reviewed step (fresh-install), a set-up that fails is recorded on
+step failed and continues on error. Where set-up is a reviewed step (first-day, team, update-and-leave's set-up again), a set-up that fails is recorded on
 the step it failed in. Where it is not, a set-up that fails leaves the journey with no data, and the run summary says
 so. Response times move with the runner's load, so they
 are compared with the budgets on Linux x64 only (`REFERENCE_PLATFORM`); the other platforms' times show beside them.
 Interactions and steers are compared everywhere. The run summary lists each step that needs attention on Linux x64, and
 each reviewed journey with no Linux x64 data, so it never reads clean without it.
+
+The history comes from main's nightly runs (`journeys-nightly.yml`). Each run's `summary` job uploads its review data
+as the artifact `journeys-review-data` (`build.ts --data`: which run it is, and its records without screenshots or
+output, kept 90 days), and downloads the data of main's latest nightly runs before it builds the pages (`--history`).
+Listing those runs needs `actions: read`, which every caller of `journeys.yml` grants. A run whose data is gone, or a
+download that fails, only leaves that run out.
 
 The nightly run (`journeys-nightly.yml`) links the review from its tracking issue: `journeys.yml` gives the uploaded
 artifact's address and the summary's head line as its `review-url` and `review-headline` outputs, and each text the
@@ -64,24 +75,29 @@ link.
 
 ## Which journeys are reviewed
 
-`steps.ts` lists them in the overall flow's order, which is the index page's: fresh-install, teammate-clone, day-two,
-rule-creation, agent-skills, pack-creation, pack-upgrade, noisy-rule, feedback, old-violations, shell-writes,
-two-sessions, worktree, move-rules, upgrade and uninstall. Each records its main path only; a regression case of an
-issue inside it is not a step. agent-skills is the agent tier's: a real Claude Code, so a step's response time is the
+The flows (`manifest.ts`'s `suite: "flow"`, which the coverage check holds equal to `steps.ts`'s list), in the order a
+person meets them, which is the index page's: first-day, own-rules, agent-skills, packs, team, working-day and
+update-and-leave. Each records its happy path only; a regression case of an issue is not a step, and is tested outside
+the journeys. A flow that runs a step for several coding agents or several starts records one of them (Claude Code,
+the update from today's `latest`); the others run the same step unrecorded. agent-skills is the agent tier's: a real Claude Code, so a step's response time is the
 whole task the person waits for, on Linux only, where the agent job blanks the provider keys in its data before the
 upload. Its interactions are what the skill asks for today: a skill that asks one more question shows over budget.
 
 Two session starts are measured with the daemon's start in them, against the hook's budget, since the person waits
-for it: day-two's, the first after the daemon stopped, and upgrade's, which replaces the old release's daemon.
+for it: working-day's `morning-start`, the first after the daemon stopped, and update-and-leave's `updated-session`,
+which replaces the old release's daemon.
 
 A journey that retries an attempt (agent-skills, whose Claude Code runs can fail for reasons outside Rerail) calls
 `review.forget(ids)` as each attempt starts, so the page shows the last attempt's steps alone, not an earlier
 attempt's later steps beside a retry that failed sooner.
 
-Not reviewed, since no person walks them as a flow: api-routes (the daemon's routes called one by one),
-registry-faults (npm made slow or failing), real-agents (one steer per coding agent, a transport check), the generated
-`commands` and `packs` journeys (one case per command and per pack) and slash-commands (each command file read and run
-in its CLI form).
+Not reviewed: the checks, which no person walks as a flow. api-routes (the daemon's routes called one by one),
+registry-faults (npm made slow or failing), real-agents (one steer per coding agent, a transport check),
+pack-recommendations (set-up's packs for Python, ESLint and a repository with no pack), and the generated `commands`
+and `published-packs` checks (one case per command and per pack).
+
+The history of a step is kept by its journey and step id. A renamed journey or step starts its history again from the
+first run that recorded the new id; earlier runs keep their records under the old one, which the index does not show.
 
 The index page names the release candidate the records are of: the version tag that published it (`v0.2.6`), or, for a
 nightly build of main (`0.2.6-main.g74e8119`), which is never published, the tag of the release expected to publish
