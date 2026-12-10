@@ -6,7 +6,7 @@ import { RULE_KINDS } from "../engine/storage/schema.js";
 import { inactiveRuleSchema } from "./repository-contracts.js";
 
 const packLanguagesSchema = z.array(z.string())
-  .describe("The languages the pack is for, by their ids in the language registry (languages/*.json), the one it is filed under first; empty when its pack.json does not say (a pack from before the field, a folder of rules without pack.json).");
+  .describe("The languages the pack is for, by their ids in the language registry (languages/*.json), the one it is filed under first. When its pack.json does not say (a pack from before the field, a folder of rules without pack.json), the languages its rules read, as each rule's languages on GET /api/repository/rules; empty for a pack whose rules read none.");
 
 const ruleExampleSchema = z.object({
   path: z.string().optional(),

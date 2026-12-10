@@ -31,6 +31,7 @@ import { mergeAssistOperations } from "./merge-assist-operations.js";
 import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyScope, repositoryOperations, resolveTarget, within } from "./repository-operations.js";
 import { inactiveField, inactiveOf, targetShape } from "./repository-contracts.js";
 import { agentRefSchema, presentationDaemonSchema, presentationResponseSchema, sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
+import { ruleLanguages } from "../engine/rr/rr-rule-scope.js";
 
 /** How many of a session's `source-discovery-gap` places `sessions_get` lists: what the dashboard shows of them. */
 const DISCOVERY_GAP_PLACES = 20;
@@ -796,7 +797,9 @@ export const operations: readonly Operation[] = [
             ...rest,
             ...(localSource === undefined ? {} : { installedFrom: localSource.kind }),
             ...(listedPath === undefined ? {} : { repositoryPath: listedPath }),
-            languages: [...pack.languages],
+            // A pack.json from before the field, or a folder without one, says none: its rules' languages stand in.
+            languages: pack.languages.length > 0 ? [...pack.languages]
+              : [...new Set(rules.flatMap(rule => { const document = catalog.documents.get(rule.id); return document === undefined ? [] : ruleLanguages(document); }))],
             rules: rules.map(({ tags, ...rule }) => ({
               ...rule, ...(tags === undefined ? {} : { tags: [...tags] }), ...inactiveOf(rule.kind, catalog.documents.get(rule.id)?.rule, catalog.notRun.get(rule.id)),
             })),

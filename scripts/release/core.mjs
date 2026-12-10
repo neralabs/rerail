@@ -325,7 +325,9 @@ export function shippedTags(directory, since = TAG_SINCE) {
   const rerail = existsSync(rules) ? readdirSync(rules, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".rerail")) : [];
   for (const entry of rerail) {
     for (const line of readFileSync(join(entry.parentPath, entry.name), "utf8").split("\n")) {
-      if (/^\.tags\s/u.test(line)) for (const [, tag] of line.matchAll(/"([^"]*)"/gu)) named.add(tag);
+      // The engine reads a setting's quoted texts and bare words alike (`words` in rr_host/describe.rs).
+      const setting = /^\.tags\s(.*)$/u.exec(line)?.[1];
+      if (setting !== undefined) for (const [, quoted, bare] of setting.matchAll(/"([^"]*)"|([A-Za-z_][\w-]*)/gu)) named.add(quoted ?? bare);
     }
   }
   return [...named].filter((tag) => since.has(tag)).sort();

@@ -1049,16 +1049,17 @@ describe("tagRangeFailure", () => {
   const since = new Map([["observability", "0.4.0"]]);
 
   it("finds a new tag wherever a pack's rules name it: pack.json, a JSON rule and a .rerail rule's .tags line", ({ onTestFinished }) => {
-    const pack = (where: "pack.json" | "json" | "rerail") => {
+    const pack = (where: "pack.json" | "json" | "rerail" | "rerail, unquoted") => {
       const directory = mkdtempSync(join(tmpdir(), "rerail-pack-tags-"));
       onTestFinished(() => removeFolderSync(directory));
       mkdirSync(join(directory, "rules"));
       writeFileSync(join(directory, "pack.json"), JSON.stringify({ rules: [{ id: "a", tags: where === "pack.json" ? ["logging", "observability"] : ["logging"] }] }));
       if (where === "json") writeFileSync(join(directory, "rules", "a.json"), JSON.stringify({ id: "a", tags: ["observability"] }));
       if (where === "rerail") writeFileSync(join(directory, "rules", "a.rerail"), '.id a\n.tags "logging", "observability"\n');
+      if (where === "rerail, unquoted") writeFileSync(join(directory, "rules", "a.rerail"), ".id a\n.tags logging, observability\n");
       return directory;
     };
-    for (const where of ["pack.json", "json", "rerail"] as const) expect(shippedTags(pack(where), since), where).toEqual(["observability"]);
+    for (const where of ["pack.json", "json", "rerail", "rerail, unquoted"] as const) expect(shippedTags(pack(where), since), where).toEqual(["observability"]);
   });
 
   it.each([

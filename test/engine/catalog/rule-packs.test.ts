@@ -814,11 +814,12 @@ describe("rule pack API", () => {
       expect(listed.skipped, JSON.stringify(listed.skipped)).toEqual([]);
       const shown = listed.packs.map(({ id, publisher, repositoryPath, languages, rules }) => ({ id, publisher, repositoryPath, languages, tags: rules.map(rule => [rule.id, rule.tags]) }));
       expect(shown).toEqual(expect.arrayContaining([
-        // A folder of rules: its documents' tags. A folder with pack.json: the pack's, which pack.json gives in place of the document's.
-        { id: "api-rerail", publisher: "folder", repositoryPath: "api/.rerail", languages: [], tags: [["api-rule", ["http", "error-handling"]]] },
+        // A folder of rules: its documents' tags, and the languages its rules read, as it states none. A folder with
+        // pack.json: the pack's tags and languages, which pack.json gives in place of the document's.
+        { id: "api-rerail", publisher: "folder", repositoryPath: "api/.rerail", languages: ["python"], tags: [["api-rule", ["http", "error-handling"]]] },
         { id: "house", publisher: expect.any(String) as string, repositoryPath: "tools/house", languages: ["python"], tags: [["house-rule", ["secrets"]]] },
         // The checkout's own rules are no pack the file lists.
-        { id: "worktree", publisher: "worktree", repositoryPath: undefined, languages: [], tags: [["own", ["naming"]]] },
+        { id: "worktree", publisher: "worktree", repositoryPath: undefined, languages: ["python"], tags: [["own", ["naming"]]] },
       ]));
       expect(listed.packs).toHaveLength(3);
     } finally {
