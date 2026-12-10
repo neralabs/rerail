@@ -22,9 +22,10 @@ Terms:
 | On the page | Where it comes from |
 | --- | --- |
 | Who, goal, the mistake; each step's title, where, what was done, what was expected | Authored in `steps/<journey>.ts` |
+| Each step's input: the command, set-up answer, prompt, agent call or dashboard control, as it is typed | Authored in `steps/<journey>.ts` (`input`), from the journey's code |
 | Budgets | Authored in `steps/<journey>.ts` and `budgets.ts`; design and product own the values |
-| Response time, interactions, where a steer came | Captured by `recorder.ts` during the run |
-| Exact product text | Captured, then redacted |
+| Response time, interactions, where a steer came, on each platform | Captured by `recorder.ts` during the run |
+| Rerail's output: a command's output, or a hook's answers split into what the person is shown (`systemMessage`) and what the agent is told (`additionalContext`), with the hooks that said nothing counted | Captured, then redacted |
 | Dashboard screenshots and their pins | Captured with Playwright: a viewport shot, each pin beside the element the step names |
 | Score and feeling | Derived (`compare.ts`); a person's score in `steps/<journey>.ts` replaces it |
 | The fix | Authored in `steps/<journey>.ts`; a step that needs one and has none says so |
@@ -33,6 +34,17 @@ Terms:
 The derived score: −2 when the step's checks failed or it runs into an open known bug; −1 when a measure is over
 budget; 0 when a measure is only within acceptable, was not measured, or the step never ran; +1 when every measure is
 within optimal. +2 only from a person.
+
+## Reading a page
+
+The index is a grid: a row per journey, a column per platform (Linux x64, macOS arm64, Windows x64), and a square per
+step coloured by its score there, linking to the step. On a journey's page, the platform switch picks whose arc, output
+and scores show; the measures table under each step always has every platform, with the picked one marked. A step's
+card puts its input beside Rerail's output, then what was expected beside what happened. Off Linux x64, where response times are
+not judged, a step's score never reads happier than Linux x64's response time for it allows (`capToReference`); the
+platform's own checks, steer and interactions still lower it, and Linux x64's failures stay Linux x64's. Hooks that said nothing are
+named as silence: right where nothing breaks a rule, a failure where a steer was expected. The switch is CSS alone, so a
+page read from the downloaded artifact needs no script.
 
 ## Informational only
 
@@ -77,7 +89,7 @@ what main holds (`v0.2.6`), with the build's version beside it.
 
 ## Adding a step, or a journey
 
-1. Add the step to the journey's file in `steps/`, with its budget. A new journey gets a file there and a place in
+1. Add the step to the journey's file in `steps/`, with its budget and its `input` as the journey gives it. A new journey gets a file there and a place in
    `steps.ts`'s list.
 2. In the journey, wrap what the person or agent does in `review.step("<id>", async (step) => …)`, and time it with
    `step.typed`, `step.agentCall`, `step.click`, `step.sessionEvent` or `step.acted`. Keep the checks of what the action

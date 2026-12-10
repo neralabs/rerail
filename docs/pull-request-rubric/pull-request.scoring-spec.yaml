@@ -1,5 +1,5 @@
 # A scoring spec: lenses hold criteria, a criterion holds pass, fail or not-applicable predicates.
-version: 0.3.0
+version: 0.4.0
 status: draft
 target_reader: >-
   A Rerail maintainer with ten minutes, who must decide from the pull request's page whether the
@@ -23,12 +23,12 @@ identity:
   title: Rerail pull request rubric
   status: draft
   summary: >-
-    A checklist rubric for one pull request on Rerail: 11 criteria in 7 lenses, 60 pass, fail or
+    A checklist rubric for one pull request on Rerail: 11 criteria in 7 lenses, 62 pass, fail or
     not-applicable predicates. Each predicate is either mechanical (a command, CI or GitHub's own
     state decides it) or judged (a reader decides it from the page, the diff and the linked issue).
     Scored per criterion as passes over applicable predicates.
   created: '2026-11-30'
-  last_changed: '2026-12-07'
+  last_changed: '2026-12-09'
 
 subject:
   noun: pull request
@@ -94,6 +94,18 @@ judge:
     you need to decide, the answer is fail, since a maintainer would have to ask.
 
 changelog:
+  - version: 0.4.0
+    date: '2026-12-09'
+    compatibility: MODEL
+    summary: >-
+      Tightens scope, helper reuse, and test restraint without promoting follow-up pull requests.
+      New: one_purpose.7 (smallest fix and helper reuse instead of bespoke machinery), tests.7
+      (minimal right-layer tests without real-clock waits, redundant permutations, synthetic
+      internal budgets, or tests of test fakes). Updated: one_purpose.2 (carry only what stops
+      the bug and omit unasked extras; a tiny fix to an adjacent instance of the same bug is
+      allowed without splitting a second pull request), conduct.2 (close blockers and real
+      follow-ups in the pull request; close nits concisely or decline in one line when fixing
+      would add bloat).
   - version: 0.3.0
     date: '2026-12-07'
     compatibility: MODEL
@@ -195,12 +207,15 @@ lenses:
             tier: judged
           - id: one_purpose.2
             text: >-
-              A bug fix carries only what stops the bug, and says in one line what stays as it was
-              until a follow-up. What else the author found is another pull request.
+              A bug fix carries only what stops the bug and omits unasked new behaviour,
+              speculative hardening, new CI workflows, or unrelated test scaffolding.
             judge_instruction: >-
-              For a bug fix, fail when the diff also moves, renames, cleans up or adds behaviour the
-              issue does not ask for, or when the description does not say in one line what stays
-              as it was until a follow-up. n/a for other kinds.
+              For a bug fix, fail when the diff adds unrequested user-visible or lifecycle
+              behaviour, speculative hardening, new CI workflows, or unrelated test scaffolding
+              without maintainer agreement on the issue. A tiny fix to an adjacent instance of the
+              exact same bug does not fail this; do not ask to split it into a second pull request.
+              The remedy for unasked extras is to omit them or agree on them in the issue first,
+              never to spin up speculative follow-up pull requests. n/a for other kinds.
             tier: judged
             na_allowed: true
             applies_to:
@@ -241,6 +256,19 @@ lenses:
               Read the diff. Fail for logic or a sequence written twice, a branch on a message's
               text, a wait or delay that stands in for a fact the code can read, or two states one
               type cannot tell apart.
+            tier: judged
+          - id: one_purpose.7
+            text: >-
+              The fix is the smallest change that solves the problem and reuses existing helpers
+              instead of hand-rolling bespoke machinery.
+            judge_instruction: >-
+              Fail when the diff introduces bespoke multi-part state, bookkeeping, or helper layers
+              where an existing repository helper or a direct, plain implementation already solves
+              the problem (for example, hand-rolling error-deduplication or recovery state around a
+              simple catch when a shared helper or a single log line would do). Pass when the added
+              state is genuinely required by the behaviour (such as backoff, retry budgeting, or
+              connection recovery) and no existing helper covers it. The remedy is to simplify in
+              place or reuse the existing helper, never to split into a follow-up pull request.
             tier: judged
 
   - id: proof
@@ -317,6 +345,32 @@ lenses:
               the check, or the test that passes the platform (`"win32"`) or an object standing for
               the machine, and read that it fails with the Windows branch reverted
               (docs/windows.md, "Where Windows is tested").
+            tier: judged
+            na_allowed: true
+          - id: tests.7
+            text: >-
+              Tests follow `docs/testing.md`: they prove the behaviour once, at the lowest layer
+              that exercises it, without multi-tick real-clock polling, redundant uniform
+              permutations, synthetic structural ceilings, or tests of ad-hoc fakes.
+            judge_instruction: >-
+              n/a when the diff touches no test file. Read `docs/testing.md` and fail when a test
+              runs an unnecessarily heavy layer (booting a full daemon, spawning `dist/` CLI
+              binaries, or making external network calls when a direct module call proves the same
+              logic, or duplicating unit branches across many integration cases); polls multiple
+              real timer ticks or uses blind `delay(ms)` sleeps where scoped fake timers or
+              callbacks would work; repeats uniform per-permutation cases sharing the same setup
+              and assertion shape that belong in one `it.each` table (or a shared-setup loop);
+              asserts arbitrary structural ceilings, reimplemented library internals, or noisy
+              wall-clock timing ratios instead of the contract; tests an ad-hoc fake written for a
+              single feature or fix rather than product code; or adds disproportionate scaffolding
+              solely to answer a minor nit. Pass for loopback/in-process layer tests, setup
+              subprocesses (`git` via `runProgram`), deterministic resource-cost guards (SQL
+              queries, FS syscalls, subprocess spawns), justified crash/lock-race reproductions,
+              shared `test/support/` infrastructure tests, hard coverage gates (`CONTRIBUTING.md`,
+              `docs/windows.md`), real-seam proofs paired with fakes (`tests.2`), and a small
+              number of focused integration or e2e cases where real process, host, or UI wiring
+              needs verification. The remedy is to simplify or collapse in place, never to defer
+              tests to a later pull request.
             tier: judged
             na_allowed: true
       - id: runs
@@ -707,12 +761,18 @@ lenses:
             na_allowed: true
           - id: conduct.2
             text: >-
-              Every finding of the automated reviewer is closed in this pull request before a
-              maintainer is asked to read it, nits included.
+              Every blocker and real follow-up of the automated reviewer is closed in this pull
+              request before a maintainer is asked to read it; nits and redundant already-covered
+              test follow-ups are closed concisely or declined in one line when fixing them would
+              add bloat.
             judge_instruction: >-
               n/a for a pull request from a fork, which the automated reviewer never reviews. Pass
-              when the reviewer's newest review at the head lists no blocker, follow-up or nit, or
-              each one is answered by a commit the author's reply names.
+              when the reviewer's newest review at the head lists no blocker or real follow-up (or
+              each is answered by a commit the author's reply names), and each nit or redundant
+              test follow-up is either answered by a small commit or declined in one line citing
+              the simpler code or existing covering test (and marked `moot` on re-review when
+              needed). Never defer a real finding to a later pull request, and never add large code
+              or test scaffolding solely to silence a nit or redundant test ask.
             tier: judged
             na_allowed: true
           - id: conduct.3

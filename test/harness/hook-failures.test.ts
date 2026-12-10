@@ -73,6 +73,13 @@ describe("what rerail status says of hook failures", () => {
     expect(hookFailureLines(whole(failure(2_000)), null)[0]).toMatch(/^Hooks run but nothing was recorded since /u);
   });
 
+  it.each([null, 5_000])("quotes the daemon's advice without a second period when the last event was at %s", lastRecordedAt => {
+    const advice = "Pointing RERAIL_HOME (or TMPDIR) at a shorter folder shortens it.";
+    const log = whole({ ...failure(2_000, "SessionStart"), reason: `Daemon startup refused:\n- ${advice}` });
+    const [line] = hookFailureLines(log, lastRecordedAt);
+    expect(line?.split("\n").at(-1)).toBe(`- ${advice}`);
+  });
+
   it("names the failures without that lead when events were recorded after all of them, and says nothing without any", () => {
     expect(hookFailureLines(whole(failure(2_000), failure(4_000, "Stop")), 5_000)).toEqual([
       "Hooks: 2 hook events could not be recorded in the last 24 hours; the last, Stop from claude-code_2-1-311_harness "

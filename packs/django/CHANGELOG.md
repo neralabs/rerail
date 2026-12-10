@@ -4,6 +4,23 @@ Every notable change to this rule pack, latest first. Each release says how many
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 a version's minor follows the Rerail line it needs (0.2.x needs Rerail 0.2 or newer), and a patch can add, change or remove rules, so read the notes before you update.
 
+## 0.2.4 (2026-12-09)
+
+28 rules, all on by default.
+
+### Added
+
+- `drf-practice-declared-field-meta-ignored` (starts in Steer): Put options on a DRF serializer's declared field itself, not in Meta's read_only_fields or extra_kwargs, which DRF ignores for declared fields.
+- `drf-practice-object-permission-skipped` (starts in Steer): Call check_object_permissions on the row a DRF handler reads or changes by its URL id when the view's permission classes check objects.
+- `drf-practice-page-size-uncapped` (starts in Steer): Cap the page size a client can request from a DRF paginator, so one request cannot load and serialise a whole table.
+- `drf-practice-validate-returns-value` (starts in Steer): Return the validated value from every path of a DRF serializer's validate_<field>() and validate() that does not raise.
+- `drf-practice-view-without-permission` (starts in Steer): Give every DRF view its permission classes when the project's settings leave the default permission open to everyone.
+- `drf-practice-related-field-not-prefetched` (starts in Log): Load every relation a DRF list view's serializer reads in the view's queryset (select or prefetch it), so a list request does not run one extra query per row.
+
+### Changed
+
+- Now ships the rules of the retired Django REST framework pack (`drf`), under the same rule ids, so each rule's settings and history carry over. They stay silent in a project that does not use DRF. `rerail packs update` removes the `drf` pack.
+
 ## 0.2.3 (2026-12-08)
 
 22 rules, all on by default. No change to its rules.
