@@ -306,6 +306,28 @@ function silentTty(): TerminalInputStream & { raw: boolean[] } {
   return stream;
 }
 
+/** A fake `fs.watch` for deterministic `externalStartWatch` tests: `notify()` delivers a `-wal` notice and flushes it. */
+function fakeDatabaseWatch(databasePath: string): {
+  readonly externalStartWatch: { readonly watch: typeof import("node:fs").watch; readonly beatMs: number };
+  notify(): Promise<void>;
+} {
+  const listeners: Array<(event: string, filename: string | null) => void> = [];
+  const watch = ((_path: unknown, _options: unknown, listener?: (event: string, filename: string | null) => void) => {
+    if (listener !== undefined) listeners.push(listener);
+    return Object.assign(new EventEmitter(), { close() {} }) as unknown as FSWatcher;
+  }) as unknown as typeof import("node:fs").watch;
+  const wal = `${basename(databasePath)}-wal`;
+  return {
+    externalStartWatch: { watch, beatMs: 60_000 },
+    async notify() {
+      for (const listener of listeners) listener("change", wal);
+      // Let `databaseChangeFeed`'s `setImmediate` flush run `check()`.
+      await setImmediatePromise();
+      await setImmediatePromise();
+    },
+  };
+}
+
 describe("external start resolves a waiting terminal prompt", { timeout: SETUP_TIMEOUT_MS }, () => {
   it("resolves a waiting confirm menu when POST /api/repository/start starts a recorded-but-not-set-up repository", async () => {
     const setup = await fixture();
@@ -405,66 +427,13 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
     expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: "link" }]);
   });
 
-  it("resolves a waiting read-repo prompt without scanning when started without set-up from outside", async () => {
+  it("leaves a waiting read-repo prompt open when started without set-up from outside, resolving only once set up", async () => {
     const setup = await fixture();
     const database = openRerailDatabase(setup.databasePath);
     const { repositoryKey } = recordCheckout(database, setup.repo, "person");
     database.$client.close();
 
-    const promptWaiting = Promise.withResolvers<void>();
-    const said: string[] = [];
-    const io: Recorded = {
-      lane: "terminal",
-      said,
-      say: text => { said.push(text); },
-      choose: (_menu, signal) => new Promise(resolve => {
-        promptWaiting.resolve();
-        if (signal?.aborted) { resolve(undefined); return; }
-        signal?.addEventListener("abort", () => resolve(undefined), { once: true });
-      }),
-      text: () => said.join("\n"),
-    };
-    const environment = fakeSetupEnvironment();
-    const pending = startRerail(setup.repo, io, { databasePath: setup.databasePath, environment });
-    await promptWaiting.promise;
-
-    const writer = openRerailDatabase(setup.databasePath);
-    try {
-      setRepositoryStarted(writer, repositoryKey, true);
-    } finally {
-      writer.$client.close();
-    }
-
-    const report = await pending;
-    expect(report).toMatchObject({ setUpRan: true, cancelled: false, status: "started", ruleCount: 0 });
-    expect(readsRepository).not.toHaveBeenCalled();
-    expect(selected(setup)).toEqual([]);
-    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
-    expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: "link" }]);
-  });
-
-  it("does not auto-resolve a repository that was already not-set-up before start ran, until it is set up externally", async () => {
-    const setup = await fixture();
-    const database = openRerailDatabase(setup.databasePath);
-    const { repositoryKey } = recordCheckout(database, setup.repo, "person");
-    setRepositoryStarted(database, repositoryKey, true);
-    database.$client.close();
-    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("not-set-up");
-
-    const other = gitRepository(join(setup.root, "other-repo"));
-    const listeners: Array<(event: string, filename: string | null) => void> = [];
-    const fakeWatch = ((_path: unknown, _options: unknown, listener?: (event: string, filename: string | null) => void) => {
-      if (listener !== undefined) listeners.push(listener);
-      return Object.assign(new EventEmitter(), { close() {} }) as unknown as FSWatcher;
-    }) as unknown as typeof import("node:fs").watch;
-    const notifyDatabase = async (): Promise<void> => {
-      const wal = `${basename(setup.databasePath)}-wal`;
-      for (const listener of listeners) listener("change", wal);
-      // Let `databaseChangeFeed`'s `setImmediate` flush run `check()`.
-      await setImmediatePromise();
-      await setImmediatePromise();
-    };
-
+    const dbWatch = fakeDatabaseWatch(setup.databasePath);
     const promptWaiting = Promise.withResolvers<AbortSignal | undefined>();
     const said: string[] = [];
     const io: Recorded = {
@@ -482,7 +451,69 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
     const pending = startRerail(setup.repo, io, {
       databasePath: setup.databasePath,
       environment,
-      externalStartWatch: { watch: fakeWatch, beatMs: 60_000 },
+      externalStartWatch: dbWatch.externalStartWatch,
+    });
+    const signal = await promptWaiting.promise;
+
+    // Starting without set-up (`not-set-up`) must not write agent config or mark the repo set up from read-repo.
+    const startWriter = openRerailDatabase(setup.databasePath);
+    try {
+      setRepositoryStarted(startWriter, repositoryKey, true);
+    } finally {
+      startWriter.$client.close();
+    }
+    await dbWatch.notify();
+    expect(signal?.aborted).toBe(false);
+    expect(readsRepository).not.toHaveBeenCalled();
+    expect(environment.connections).toEqual([]);
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("not-set-up");
+
+    // Once set up externally, state becomes `started` and the prompt resolves cleanly.
+    const setUpWriter = openRerailDatabase(setup.databasePath);
+    try {
+      setUpRepository(setUpWriter, repositoryKey, { packs: [] });
+    } finally {
+      setUpWriter.$client.close();
+    }
+    await dbWatch.notify();
+
+    const report = await pending;
+    expect(report).toMatchObject({ setUpRan: true, cancelled: false, status: "started", ruleCount: 0 });
+    expect(readsRepository).not.toHaveBeenCalled();
+    expect(selected(setup)).toEqual([]);
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+    expect(environment.connections).toEqual([{ agents: ["claude-code", "cursor"], repoRoot: setup.repo }]);
+    expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: "link" }]);
+  });
+
+  it("does not auto-resolve a repository that was already not-set-up before start ran, until it is set up externally", async () => {
+    const setup = await fixture();
+    const database = openRerailDatabase(setup.databasePath);
+    const { repositoryKey } = recordCheckout(database, setup.repo, "person");
+    setRepositoryStarted(database, repositoryKey, true);
+    database.$client.close();
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("not-set-up");
+
+    const other = gitRepository(join(setup.root, "other-repo"));
+    const dbWatch = fakeDatabaseWatch(setup.databasePath);
+    const promptWaiting = Promise.withResolvers<AbortSignal | undefined>();
+    const said: string[] = [];
+    const io: Recorded = {
+      lane: "terminal",
+      said,
+      say: text => { said.push(text); },
+      choose: (_menu, signal) => new Promise(resolve => {
+        promptWaiting.resolve(signal);
+        if (signal?.aborted) { resolve(undefined); return; }
+        signal?.addEventListener("abort", () => resolve(undefined), { once: true });
+      }),
+      text: () => said.join("\n"),
+    };
+    const environment = fakeSetupEnvironment();
+    const pending = startRerail(setup.repo, io, {
+      databasePath: setup.databasePath,
+      environment,
+      externalStartWatch: dbWatch.externalStartWatch,
     });
     const signal = await promptWaiting.promise;
 
@@ -495,7 +526,7 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
     } finally {
       writer.$client.close();
     }
-    await notifyDatabase();
+    await dbWatch.notify();
     expect(signal?.aborted).toBe(false);
 
     // Completing set-up for acme-api itself (while already started) transitions it to "started" and resolves the prompt.
@@ -505,7 +536,7 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
     } finally {
       setUpWriter.$client.close();
     }
-    await notifyDatabase();
+    await dbWatch.notify();
 
     const report = await pending;
     expect(report).toMatchObject({ previous: "not-set-up", setUpRan: true, cancelled: false, status: "started" });
@@ -519,15 +550,11 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
     setRepositoryStarted(database, repositoryKey, true);
     database.$client.close();
 
-    const listeners: Array<(event: string, filename: string | null) => void> = [];
-    const fakeWatch = ((_path: unknown, _options: unknown, listener?: (event: string, filename: string | null) => void) => {
-      if (listener !== undefined) listeners.push(listener);
-      return Object.assign(new EventEmitter(), { close() {} }) as unknown as FSWatcher;
-    }) as unknown as typeof import("node:fs").watch;
+    const dbWatch = fakeDatabaseWatch(setup.databasePath);
     const seen: string[] = [];
     const stop = watchRepositoryStart(setup.repo, setup.databasePath, undefined, state => { seen.push(state); }, {
-      watch: fakeWatch,
-      beatMs: 60_000,
+      ...dbWatch.externalStartWatch,
+      resolveOnNotSetUp: true,
     });
     try {
       expect(seen).toEqual([]);
@@ -537,9 +564,7 @@ describe("external start resolves a waiting terminal prompt", { timeout: SETUP_T
       } finally {
         writer.$client.close();
       }
-      for (const listener of listeners) listener("change", `${basename(setup.databasePath)}-wal`);
-      await setImmediatePromise();
-      await setImmediatePromise();
+      await dbWatch.notify();
       expect(seen).toEqual(["started"]);
     } finally {
       stop();
