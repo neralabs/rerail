@@ -449,6 +449,8 @@ describe("Rerail API over HTTP", () => {
     const url = `/api/violations?since=0&outcome=${outcome}&limit=1`;
     const page = await getJson(`${url}&ruleId=${flagged.ruleId}`);
     expect(page).toMatchObject({ total: 1, violations: [expected], nextCursor: null });
+    const padded = new URLSearchParams({ ruleId: ` ${flagged.ruleId} `, sessionId: ` ${SESSION.sessionId} ` });
+    expect(await getJson(`${url}&${padded}`)).toMatchObject({ total: 1, violations: [{ id: expected.id }], nextCursor: null });
   });
 
   it("refuses an unknown violation outcome as a negative control", async () => {

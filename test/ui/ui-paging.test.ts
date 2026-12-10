@@ -245,11 +245,18 @@ describe("the first page of a rule's History", () => {
     ui.actRule = "r";
     const outcomes = () => requested.filter(url => url.pathname === "/api/violations").map(url => url.searchParams.get("outcome"));
 
-    warmHistoryOutcomes("r");
-    expect(outcomes()).toEqual([]);
-
-    await readHistoryRule();
+    const reply = Promise.withResolvers<unknown>();
+    answer = () => reply.promise;
+    const loading = readHistoryRule();
     requested = [];
+    try {
+      warmHistoryOutcomes("r");
+      expect(outcomes()).toEqual([]);
+    } finally {
+      reply.resolve(firstPage(1));
+      await loading;
+    }
+
     warmHistoryOutcomes("r");
     expect(outcomes()).toEqual(["logged", "steered", "declined"]);
   });
