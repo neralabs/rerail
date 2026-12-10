@@ -1,0 +1,91 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { PACKAGE_ROOT as packageRoot } from "../../engine/package-root.js";
+import { internalTesting } from "../../engine/internal-testing.js";
+import { ENGINE_USAGE } from "../engine-cli.js";
+
+export interface PackageManifest {
+  name: string;
+  version: string;
+}
+
+export function packageManifest(root: string): PackageManifest {
+  const value = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Record<string, unknown>;
+  if (typeof value.name !== "string" || typeof value.version !== "string") {
+    throw new TypeError(`Invalid Rerail package manifest: ${join(root, "package.json")}`);
+  }
+  return { name: value.name, version: value.version };
+}
+
+/** The text `rerail help` prints, and what every refused command appends. */
+export function usage(): string {
+  return [
+    "Usage:",
+    "  rerail setup [--answer <answer>] [--allow-sessions] [--repo <dir>] [--agents omp,pi,claude-code,codex,cursor] [--repository] [--port <n>] [--json] [--relay] [--database <file>]",
+    "  rerail install [--root <package>] [--agents <list>] [--remove [--delete-data]] [--dry-run]",
+    "  rerail install --refresh",
+    "  rerail start [--repo <dir>] [--repository] [--agents <list>] [--answer <answer>] [--json] [--relay] [--database <file>] [--cursor-cloud]",
+    "  rerail stop [<host> [<session-id>]] [--repo <dir>] [--repository] [--database <file>]",
+    "  rerail state [--set-up | --never-started] [--repo <dir>] [--database <file>]",
+    "  rerail status",
+    "  rerail version",
+    "  rerail daemon start [--dev] [--port <port>] [--host <host>] [--allow-remote] [--public-host <name,...>] [--tls-cert <pem> --tls-key <pem>] [--insecure-http] [--workspace-root <dir>] [--open]",
+    "  rerail daemon stop",
+    "  rerail session [<host> [<session-id>]] [--open]",
+    "  rerail manage [--print]",
+    "  rerail seed",
+    "  rerail reset",
+    "  rerail scrub",
+    "  rerail packs [list]",
+    "  rerail packs add <id[@version] | package[@version] | tarball | folder>...",
+    "  rerail packs remove <id | package>...",
+    "  rerail packs update",
+    "  rerail packs recommend [--repo <dir>]",
+    "  rerail packs calibrate [--repo <dir>] [--dry-run] [--json]",
+    "  rerail rules export [--output <rules.json>]",
+    "  rerail rules import <rules.json>",
+    "  rerail rules show <rule id> [--repo <dir>]",
+    "  rerail rules test <draft.json | rule.json | rule.rerail> [--repo <dir>] [--json]",
+    "  rerail rules add <draft.json | rule.rerail> [--repo <dir>]",
+    "  rerail rules evidence [--repo <dir>] [--days <n>] [--limit <n>] [--json]",
+    "  rerail rules move [--repo <dir>] [--rule <id>] [--remove-local [--force]] [--all] [--no-prompt]",
+    "  rerail show-me [--cleanup] [--repo <dir>] [--json]",
+    "  rerail feedback <rule-id> <reason>",
+    "  rerail feedback list [--rule <rule-id>]",
+    "  rerail support-bundle [--session <id>] [--repo <dir>] [--output <file>] [--json]",
+    "  rerail settings --session <id> [--scope repository|touched-files|ai-output] [--mode log|steer] [--json]",
+    "  rerail provenance claim [--session <id>] [--agent <id>] [--until <epoch-ms>] <path>...",
+    "  rerail provenance dispatch --session <id> [--by <session-id>] [--by-agent <id>]",
+    "  rerail update",
+    "  rerail update check [--channel <tag>]",
+    "  rerail update status",
+    "  rerail update --channel <tag>",
+    "",
+    internalTesting(`Not part of the ${packageManifest(packageRoot).version} release:`),
+    "  rerail scan --session <id> [--scope repository|git-diff] [--wait] [--json]   experimental: the daemon needs RERAIL_EXPERIMENTAL_REPOSITORY_SCAN=1",
+    "  rerail scan [--repo <dir>] [--scope repository|git-diff] [--base <ref>] [--rules-ref <ref>] [--pack <id>]... [--path <p>]... [--paths-from <file>] [--json] [--fail-on-violations] [--no-send]",
+    "  rerail remote add <url> [--name <name>] [--label <machine label>] (--token-stdin | --token-file <file>) [--no-content]   experimental: add and push need RERAIL_EXPERIMENTAL_REMOTE_SINK=1",
+    "  rerail remote list|status [--json]",
+    "  rerail remote remove <name|url>",
+    "  rerail remote push [--json]",
+    "  rerail remote exclude|include [--repo <dir>]",
+    ...ENGINE_USAGE,
+    "  rerail settings --session <id> --steer-strategy message|rewind|subagent   experimental: takes effect with RERAIL_EXPERIMENTAL_STEER_STRATEGIES=1",
+    "  rerail merge-assist [status|on|off|scan|conflicts|dismiss <conflict-id>] [--repo <dir>] [--json]   experimental: needs RERAIL_EXPERIMENTAL_MERGE_ASSIST=1",
+    "  rerail merge-assist settings [--hook-command '<json argv>' | --no-hook] [--hook-timeout <seconds>] [--repo <dir>] [--json]   experimental: needs RERAIL_EXPERIMENTAL_MERGE_ASSIST=1",
+    "  rerail [--profile <name>] events   experimental: needs RERAIL_EXPERIMENTAL_EVENT_STREAM=1",
+    "  rerail [--profile <name>] activate --file <profile.jws> --trust-root <roots.json>   experimental: activate, activation, profile select and --profile need RERAIL_EXPERIMENTAL_ACTIVATION_PROFILES=1",
+    "  rerail [--profile <name>] activate --code <code> --activation-url <url> --trust-root <roots.json>",
+    "  rerail [--profile <name>] activation request --deployment <id> --output <file>",
+    "  rerail [--profile <name>] profile [status|select|remove]",
+    "  rerail --profile <name> update [check [--channel <tag>]]",
+  ].join("\n");
+}
+
+/**
+ * Each command line of `usage()` without its indent, one per `rerail …` line. The public list of commands the
+ * journeys check against, so it cannot drift from what `rerail help` prints.
+ */
+export function usageLines(): string[] {
+  return usage().split("\n").filter(line => line.startsWith("  rerail ")).map(line => line.trim());
+}

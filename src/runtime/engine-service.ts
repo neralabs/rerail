@@ -36,7 +36,7 @@ import { memoryRoom } from "./memory/memory-room.js";
 import { checkoutStatus } from "./repository-start.js";
 import { nativeTreeWatch, type TreeWatch } from "../engine/code-rule/tree-watch.js";
 import { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
-import { NO_UNTAKEN_EVENTS, untakenEventTaker, type UntakenEventTaker, type UntakenPass } from "../engine/storage/untaken-events.js";
+import { NO_UNTAKEN_EVENTS, untakenEventTaker, type UntakenEventTaker, type UntakenPass } from "../engine/storage/hook-records/untaken-events.js";
 import { GitIgnoreMatchers } from "../engine/native/git-ignore-matchers.js";
 import { askGitWithoutBlocking, gitAsksEnded } from "../engine/native/git-access.js";
 import {
@@ -102,7 +102,7 @@ export interface EngineService {
  * asked for it opens it again to run (`resumeSession`), and its next event opens it again from
  * its ledger, where its source walks stood (`RerailRuntime.closeIdleSession`). A session waiting on a tool call, holding
  * a steer or a finding for its agent, or running a check stays as it is for up to a day (`OWING_SESSION_IDLE_MS`). A
- * reopened session's first edit or command waits for its rules to open again (`REOPENED_RULES_WAIT_MS` in runtime.ts),
+ * reopened session's first edit or command waits for its rules to open again (`RULES_OPEN_WAIT_MS` in runtime.ts),
  * so that edit is still steered at its own result.
  */
 export const IDLE_SESSION_MS = 30 * 60_000;
@@ -113,7 +113,7 @@ export const IDLE_SESSION_MS = 30 * 60_000;
  * kept its source walk, its evaluator and its checkout's runtime until the daemon stopped. The bound is a day, not
  * `IDLE_SESSION_MS`, because an agent waiting on a person at a permission prompt can be left for hours while they are
  * away, and the session its next event opened again would hold the agent's next edit or command while its rules compile
- * again (`REOPENED_RULES_WAIT_MS` in runtime.ts), or check its edit a turn later in a host that does not wait. Past the
+ * again (`RULES_OPEN_WAIT_MS` in runtime.ts), or check its edit a turn later in a host that does not wait. Past the
  * bound, the steers and findings the session holds wait in its ledger for its next event, and the edit of the call it
  * waited on is checked once its rules are open again (`#takeOwed`, `#checkWhenOpen` in runtime.ts).
  */
@@ -205,6 +205,15 @@ export async function preparePrivateDirectory(directory: string, uid: number | u
   }
 }
 
+const UNIX_SOCKET_PATH_LIMITS: Partial<Record<NodeJS.Platform, number>> = { linux: 107, android: 107 };
+
+function socketRefusalHeading(tooLong: number, candidates: number, limit: number): string {
+  if (tooLong > 0 && tooLong === candidates) {
+    return `Rerail's engine socket paths are too long. Use a shorter TMPDIR or RERAIL_HOME (the path limit is ${limit} bytes):`;
+  }
+  return "Rerail found nowhere to put its engine socket, which needs a directory only this user can open (mode 700):";
+}
+
 /**
  * The first of `candidates` that can carry the engine socket: a Windows named pipe as it is, a Unix socket path that
  * fits `sun_path` and whose directory `preparePrivateDirectory` accepts (and has made). Anyone can make a directory at a
@@ -217,13 +226,15 @@ export async function chooseEngineSocketPath(
   platform: NodeJS.Platform = process.platform,
 ): Promise<string> {
   const refused: string[] = [];
+  let tooLong = 0;
   // The longest Unix socket path in bytes, the terminating NUL aside: `sun_path` holds 108 on Linux, 104 on macOS and
   // the BSDs. A longer path fails to bind, or on some systems binds a truncated name no client finds.
-  const limit = platform === "linux" || platform === "android" ? 107 : 103;
+  const limit = UNIX_SOCKET_PATH_LIMITS[platform] ?? 103;
   for (const candidate of candidates) {
     if (isNamedPipe(candidate)) return candidate;
     const bytes = Buffer.byteLength(candidate);
     if (bytes > limit) {
+      tooLong++;
       refused.push(`${candidate} is ${bytes} bytes, longer than the ${limit} a socket path may be here. Pointing RERAIL_HOME (or TMPDIR) at a shorter folder shortens it.`);
       continue;
     }
@@ -232,7 +243,7 @@ export async function chooseEngineSocketPath(
     if (refusal === undefined) return candidate;
     refused.push(`${directory}: it ${refusal.problem}. ${refusal.remedy}`);
   }
-  throw new Error(`Rerail found nowhere to put its engine socket, which needs a directory only this user can open (mode 700):\n${refused.map(line => `- ${line}`).join("\n")}`);
+  throw new Error(`${socketRefusalHeading(tooLong, candidates.length, limit)}\n${refused.map(line => `- ${line}`).join("\n")}`);
 }
 
 type EngineServiceOptions = Omit<RerailRuntimeOptions, "workspaceRoot"> & {

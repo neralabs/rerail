@@ -176,8 +176,9 @@ function createBody(agent: CommandFileAgent, { cli, packageRoot, shell }: AgentC
   return {
     text: createRuleInstructions({ cli, packageRoot, request: typedWords(agent, "rerail-create"), shell }),
     // `rules export --output` writes any path, so Claude Code asks before it runs. `rules evidence`, `rules show` and
-    // `rules test` only read; `rules add` adds or changes a rule that runs at once (a copy turns its original off), and
-    // is pre-approved as the risk the threat model accepts (T1). `rules import` replaces the person's rules and is
+    // `rules test` only read; `rules add` changes a rule kept on this computer or makes an edited copy of a By Rerail
+    // rule, which runs at once (a copy turns its original off), and is pre-approved as the risk the threat model accepts
+    // (T1); it refuses a new rule, which the agent writes as a file in `.rerail/rules/`. `rules import` replaces the person's rules and is
     // refused in a coding agent's session, so it is not listed.
     allowed: [`${cli} rules evidence *`, `${cli} rules show *`, `${cli} rules test *`, `${cli} rules add *`],
   };
@@ -206,10 +207,10 @@ const COMMAND_BODIES: Record<RerailCommandName, BodyBuilder> = {
     allowed: [`${cli} show-me --json`, `${cli} show-me --cleanup`],
   }),
   // `--output` writes any path and `rules add` changes a rule, so both are left out; reading and editing the bundle, and
-  // filing an issue, go through the agent's own permissions.
+  // filing or commenting on an issue, go through the agent's own permissions.
   "rerail-bug-report": (agent, { cli, packageRoot, shell }) => ({
     text: bugReportInstructions({ cli, packageRoot, request: typedWords(agent, "rerail-bug-report"), shell }),
-    allowed: [`${cli} support-bundle --json`, `${cli} support-bundle --json --session *`, `${cli} update check`, `${cli} rules test *`],
+    allowed: [`${cli} support-bundle --json`, `${cli} support-bundle --json --session *`, `${cli} update check`, `${cli} version`, `${cli} rules test *`],
   }),
 };
 

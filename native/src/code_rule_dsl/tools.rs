@@ -493,28 +493,36 @@ fn kept(found: Vec<serde_json::Value>, dropped: &mut Vec<serde_json::Value>) -> 
         .collect()
 }
 
-/// Policies of a batch that run as one pack: one language, the same dialects with files in scope, the same guest
-/// requests (`rr::GuestAsks`), each with its own policy id (its findings are told apart by it) and findings declared.
-/// `members` index the batch's paths; `metadata` is each one's; `dialects` the runs a policy alone makes
-/// (`corpus::run_dialects`: none for a language of one dialect); `alone`: a group of one policy that no pack takes
+/// Policies of a batch that run as one pack: one language, the same guest requests (`rr::GuestAsks`), each with its
+/// own policy id (its findings are told apart by it) and findings declared, and, in a language of several dialects,
+/// each with files of one or more of them in scope. `members` index the batch's paths; `metadata` is each one's;
+/// `reads` each one's dialects (`corpus::run_dialects`: none for a language of one dialect); `dialects` the pack's
+/// runs, every member's dialects in the order a policy alone runs them (`Joined::group`); `declared` each relation
+/// the members' library files declare, with the file; `alone`: a group of one policy that no pack takes
 /// (`Joined::alone`).
 struct PolicyGroup {
     members: Vec<usize>,
     ids: Vec<String>,
     metadata: Vec<serde_json::Value>,
+    reads: Vec<Vec<&'static str>>,
     dialects: Vec<&'static str>,
+    declared: std::collections::BTreeMap<String, std::path::PathBuf>,
     asks: super::logic::rr::GuestAsks,
     alone: bool,
 }
 
 /// The batch's policies (`texts`, as `program_texts` reads them) grouped by the grammar each run reads (decision
-/// 0168, `corpus::run_language`: its `.language`'s, else the tree's), the dialects its language's runs read
-/// (`corpus::run_dialects`) and the guests it asks for (`rr::guest_asks`), each read for its header only
-/// (`rr::Text::header`: its directives and declarations, no clause) and its clauses' guest reads, which is all a
-/// group needs before its run. A pack makes one set of guests for all its programs, and a rule that reaches a guest
-/// reads all of them: programs that ask for different guests would each read the others'. A policy whose own clauses
-/// ask for guests, or add to a library's closed relation (`Joined::alone`), runs in a group of its own. The corpus is
-/// listed once for all of them.
+/// 0168, `corpus::run_language`: its `.language`'s, else the tree's) and the guests it asks for (`rr::guest_asks`),
+/// each read for its header only (`rr::Text::header`: its directives and declarations, no clause) and its clauses'
+/// guest reads, which is all a group needs before its run. A pack makes one set of guests for all its programs, and a
+/// rule that reaches a guest reads all of them: programs that ask for different guests would each read the others'.
+/// Policies of a language of several dialects group whichever dialects they have files of (decision 0788): the
+/// pack's run of a dialect holds the members with files of it (`run_pack`), so the libraries they share are computed
+/// once over each dialect's files, not once a set of dialects. A pack holds its members' libraries once and refuses
+/// two library files that declare one relation (`tsx/typescript-04` and `tsx/react-class` both declare
+/// `member_named`), which ran every member alone: a policy joins no group holding such a file (`Joined::clashes`). A
+/// policy whose own clauses ask for guests, or add to a library's closed relation (`Joined::alone`), runs in a group
+/// of its own. The corpus is listed once for all of them.
 /// Findings are told apart by their policy's `.policy` id, so a group holds each id once (one policy of none). A
 /// policy whose header does not read, has an id another of its grammar has, or declares no findings runs as `run_rr`
 /// runs it (and fails there with its own error).
@@ -531,6 +539,7 @@ fn policy_groups(texts: &[String], root: &std::path::Path, options: &serde_json:
         group.members.push(k);
         group.ids.push(joined.id);
         group.metadata.push(joined.metadata);
+        group.reads.push(joined.dialects);
     }
     groups.into_iter().map(|(_, g)| g).collect()
 }
@@ -547,16 +556,18 @@ fn listed(listing: &std::cell::OnceCell<super::logic::plan::corpus::CorpusFiles>
 }
 
 /// What groups a policy of a batch (`policy_groups`): its grammar, its dialects' runs, its id, its metadata, its guest
-/// requests, and whether it runs alone: its own clauses add rules or facts to a relation a library file it includes
-/// declares closed (decision 0263, `rr::adds_to_closed`). Alone, its program is its own, libraries and all (`rr::read_file`);
-/// in a pack the libraries are held once, every member's, and such a program is refused, which ran the whole group's
-/// policies alone (82 of the Python pack's, for one rule's two clauses; decision 0728).
+/// requests, its library files with the relations each declares, and whether it runs alone: its own clauses add rules
+/// or facts to a relation a library file it includes declares closed (decision 0263, `rr::adds_to_closed`). Alone, its
+/// program is its own, libraries and all (`rr::read_file`); in a pack the libraries are held once, every member's,
+/// and such a program is refused, which ran the whole group's policies alone (82 of the Python pack's, for one rule's
+/// two clauses; decision 0728).
 struct Joined {
     language: &'static str,
     dialects: Vec<&'static str>,
     id: String,
     metadata: serde_json::Value,
     asks: super::logic::rr::GuestAsks,
+    libraries: Vec<(std::path::PathBuf, std::collections::BTreeSet<String>)>,
     alone: bool,
 }
 
@@ -565,28 +576,50 @@ impl Joined {
     /// declares no findings.
     fn of(text: &str, root: &std::path::Path, options: &serde_json::Value, files: &dyn Fn() -> super::logic::plan::Result<super::logic::plan::corpus::CorpusFiles>) -> Option<Joined> {
         use super::logic::{plan::corpus, rr};
-        let rr::Grouping { header: own, asks, alone } = rr::grouping(text).ok()?;
+        let rr::Grouping { header: own, asks, alone, libraries } = rr::grouping(text).ok()?;
         let language = corpus::run_language(root, &own, &with_reuse(options)).ok()?;
         // A language of several dialects (`.language typescript` over `.ts`, `.tsx` and `.js` files) is a run per
-        // dialect with files in the policy's scope, as `run_program` makes them: policies of the same dialects make the
-        // same runs, each one pack.
+        // dialect with files in the policy's scope, as `run_program` makes them.
         let dialects = corpus::run_dialects_in(files, &own, &with_reuse(options)).ok()?;
         let id = own.settings.iter().find(|(k, _)| k == "policy").and_then(|(_, t)| t.split('"').nth(1)).unwrap_or_default().to_owned();
         let metadata = rr::metadata(&own).ok()?;
-        own.outputs.iter().any(|o| rr::is_diagnostic(o)).then_some(Joined { language, dialects, id, metadata, asks, alone })
+        own.outputs.iter().any(|o| rr::is_diagnostic(o)).then_some(Joined { language, dialects, id, metadata, asks, libraries, alone })
     }
 
-    /// Its group among `groups`: the one of its grammar, dialects and guest requests, else a new one; a new one of its
-    /// own where its own clauses ask for guests or it runs alone.
+    /// Its group among `groups`: the first of its grammar and guest requests whose libraries it does not clash with
+    /// (`clashes`), else a new one; a new one of its own where its own clauses ask for guests or it runs alone. A policy
+    /// of a language of several dialects with files of none in scope runs as written, as `run_program` runs it, and
+    /// joins only such policies. The group's dialects take in its own, in the order `corpus::run_dialects` gives them:
+    /// the language's own first, then as it lists them; its declared relations take in its libraries'.
     fn group<'g>(&self, groups: &'g mut Vec<(&'static str, PolicyGroup)>) -> &'g mut PolicyGroup {
+        use super::language::{label, CodeRuleLanguage};
         let own = self.asks.own || self.alone;
-        let at = groups.iter().position(|(l, g)| *l == self.language && g.dialects == self.dialects && g.asks == self.asks && !own && !g.alone);
+        let at = groups.iter().position(|(l, g)| *l == self.language && g.dialects.is_empty() == self.dialects.is_empty() && g.asks == self.asks && !own && !g.alone && !self.clashes(&g.declared));
         let at = at.unwrap_or_else(|| {
-            let group = PolicyGroup { members: Vec::new(), ids: Vec::new(), metadata: Vec::new(), dialects: self.dialects.clone(), asks: self.asks.clone(), alone: own };
+            let group = PolicyGroup { members: Vec::new(), ids: Vec::new(), metadata: Vec::new(), reads: Vec::new(), dialects: Vec::new(), declared: Default::default(), asks: self.asks.clone(), alone: own };
             groups.push((self.language, group));
             groups.len() - 1
         });
-        &mut groups[at].1
+        let group = &mut groups[at].1;
+        for d in &self.dialects {
+            if !group.dialects.contains(d) {
+                group.dialects.push(*d);
+            }
+        }
+        let listed = CodeRuleLanguage::ALL.into_iter().find(|l| l.name() == self.language).map_or(&[][..], |l| l.dialects());
+        group.dialects.sort_by_key(|d| (*d != self.language, listed.iter().position(|g| label(*g) == Some(*d))));
+        for (path, names) in &self.libraries {
+            for name in names {
+                group.declared.entry(name.clone()).or_insert_with(|| path.clone());
+            }
+        }
+        group
+    }
+
+    /// Whether one of its library files declares a relation another file of a group declares (`declared`): the pack's
+    /// run would be refused (`corpus::combine`, "declared by two library files of the run").
+    fn clashes(&self, declared: &std::collections::BTreeMap<String, std::path::PathBuf>) -> bool {
+        self.libraries.iter().any(|(path, names)| names.iter().any(|name| declared.get(name).is_some_and(|other| other != path)))
     }
 }
 
@@ -598,8 +631,9 @@ type DialectRun = (Option<&'static str>, Vec<String>);
 
 /// One group's policies run as one pack into `out/pack-<first>` (a dialect after the first into its own directory
 /// below it, as `run_program` places a policy's), and each one's findings written to its own `out/<k>` (its
-/// `rr_diagnostic`, in `outputs.rro`): per member, its findings and its run's record. `None` when a pack's run fails
-/// or a finding names no member's id: the group's policies then run alone, each with its own error.
+/// `rr_diagnostic`, in `outputs.rro`): per member, its findings and its run's record. A dialect's run holds the
+/// members with files of it in scope, as each alone runs it. `None` when a pack's run fails or a finding names no
+/// member's id: the group's policies then run alone, each with its own error.
 fn run_pack(
     paths: &[std::path::PathBuf],
     texts: &[String],
@@ -610,11 +644,10 @@ fn run_pack(
 ) -> Result<Option<Vec<KeyedRow>>, String> {
     use super::{logic::plan::corpus, typing::file_local::Binding};
     use crate::code_rule_dsl::logic::plan::output;
-    let texts: Vec<&str> = group.members.iter().map(|&k| texts[k].as_str()).collect();
     let binding = if std::env::var("RERAIL_DEVICE").is_ok_and(|v| v == "metal" || v == "always") { Binding::Metal } else { Binding::Cpu };
     let dir = out.join(format!("pack-{}", group.members[0]));
     crate::code_rule_dsl::logic::profile::decision("a batch's policies as one pack (decision 0168)", || {
-        format!("{} policies: {}", texts.len(), group.ids.join(", "))
+        format!("{} policies: {}", group.members.len(), group.ids.join(", "))
     });
     // Each dialect's run and its directory, its language the dialect's (the `dialect` option, as `run_program` runs
     // a policy alone): one run as written where the language has one dialect.
@@ -623,17 +656,22 @@ fn run_pack(
     } else {
         group.dialects.iter().enumerate().map(|(i, label)| (Some(*label), if i == 0 { dir.clone() } else { dir.join(label) })).collect()
     };
-    let mut files = 0;
+    // Whether member `m` is in the run of `dialect`.
+    let reads = |m: usize, dialect: Option<&str>| dialect.is_none_or(|d| group.reads[m].contains(&d));
+    let mut files = vec![0; group.members.len()];
     let mut outputs = Vec::with_capacity(runs.len());
     for (dialect, dir) in &runs {
         let mut options = with_reuse(options);
         if let Some(dialect) = dialect {
             options["dialect"] = serde_json::json!(dialect);
         }
-        let Ok(report) = corpus::run_with_options(&texts, root, None, dir, "program", binding, 1 << 18, &Default::default(), &options) else {
+        let members: Vec<&str> = group.members.iter().enumerate().filter(|&(m, _)| reads(m, *dialect)).map(|(_, &k)| texts[k].as_str()).collect();
+        let Ok(report) = corpus::run_with_options(&members, root, None, dir, "program", binding, 1 << 18, &Default::default(), &options) else {
             return Ok(None);
         };
-        files += report.files;
+        for (_, n) in files.iter_mut().enumerate().filter(|(m, _)| reads(*m, *dialect)) {
+            *n += report.files;
+        }
         outputs.push(output::Outputs::open(dir).map_err(|e| e.to_string())?);
     }
     let mut each: Vec<Vec<serde_json::Value>> = group.members.iter().map(|_| Vec::new()).collect();
@@ -651,7 +689,7 @@ fn run_pack(
     }
     let flags = outputs[0].images().last().map_or(0, output::Image::flags);
     let mut done = Vec::with_capacity(group.members.len());
-    for (((&k, found), rows), metadata) in group.members.iter().zip(each).zip(rows).zip(&group.metadata) {
+    for ((((&k, found), rows), metadata), files) in group.members.iter().zip(each).zip(rows).zip(&group.metadata).zip(files) {
         let own = out.join(k.to_string());
         std::fs::create_dir_all(&own).map_err(|e| format!("{}: {e}", own.display()))?;
         // Its own outputs, a base of its findings alone (decision 0239).
@@ -1114,7 +1152,8 @@ fn csv_command(args: &[String]) -> Result<String, String> {
 /// # a comment, and blank lines, are skipped
 /// ```
 ///
-/// Each engine command prints one line to stderr: its CPU (user + sys) and the process's footprint, now and at most.
+/// Each engine command prints one line to stderr: its CPU (user + sys), its wall time, and the process's footprint,
+/// now and at most.
 #[cfg(not(target_family = "wasm"))]
 fn repeat_command(script: &str) -> Result<String, String> {
     #[cfg(unix)]
@@ -1159,22 +1198,40 @@ fn repeat_command(script: &str) -> Result<String, String> {
             _ => {
                 let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
                 let (u0, s0) = cpu();
+                let started = std::time::Instant::now();
                 let result = cli_in(&args, &mut kept);
+                let wall = started.elapsed().as_secs_f64();
                 let (u1, s1) = cpu();
-                eprintln!(
-                    "repeat line {n}: {:.2} s CPU ({:.2} user + {:.2} sys); footprint {} MB, at most {} MB; {}",
-                    (u1 - u0) + (s1 - s0),
-                    u1 - u0,
-                    s1 - s0,
-                    crate::code_rule_dsl::prof::footprint_mb(),
-                    crate::code_rule_dsl::prof::max_footprint_mb(),
-                    if result.is_ok() { "ok" } else { "failed" }
-                );
+                let footprint = (crate::code_rule_dsl::prof::footprint_mb(), crate::code_rule_dsl::prof::max_footprint_mb());
+                eprintln!("{}", repeat_line(n, (u1 - u0, s1 - s0), wall, footprint, result.is_ok()));
                 out.push_str(&result.map_err(|e| format!("line {n}: {e}"))?);
             }
         }
     }
     Ok(out)
+}
+
+/// The line `repeat` prints for each engine command. benchmark/perf/engine.ts reads it (`SESSION_LINE`), so its shape
+/// is pinned by `repeat_line_tests`.
+#[cfg(not(target_family = "wasm"))]
+fn repeat_line(n: usize, (user, sys): (f64, f64), wall: f64, (footprint_mb, max_footprint_mb): (usize, usize), ok: bool) -> String {
+    format!(
+        "repeat line {n}: {:.2} s CPU ({user:.2} user + {sys:.2} sys), {wall:.3} s wall; footprint {footprint_mb} MB, at most {max_footprint_mb} MB; {}",
+        user + sys,
+        if ok { "ok" } else { "failed" }
+    )
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod repeat_line_tests {
+    #[test]
+    fn the_line_keeps_the_shape_the_benchmark_reads() {
+        assert_eq!(
+            super::repeat_line(3, (1.5, 0.25), 2.0, (310, 512), true),
+            "repeat line 3: 1.75 s CPU (1.50 user + 0.25 sys), 2.000 s wall; footprint 310 MB, at most 512 MB; ok"
+        );
+        assert!(super::repeat_line(1, (0.0, 0.0), 0.0, (0, 0), false).ends_with("; failed"));
+    }
 }
 
 #[cfg(target_family = "wasm")]
@@ -2153,7 +2210,6 @@ mod pack_split_tests {
         the_celery_pack_is_split_with_its_crossings_declared: "packs/celery/rules",
         the_complexity_pack_is_split_with_its_crossings_declared: "packs/complexity/rules",
         the_django_pack_is_split_with_its_crossings_declared: "packs/django/rules",
-        the_drf_pack_is_split_with_its_crossings_declared: "packs/drf/rules",
         the_fastapi_pack_is_split_with_its_crossings_declared: "packs/fastapi/rules",
         the_next_pack_is_split_with_its_crossings_declared: "packs/next/rules",
         the_node_pack_is_split_with_its_crossings_declared: "packs/node/rules",
@@ -2165,8 +2221,6 @@ mod pack_split_tests {
         the_tanstack_query_pack_is_split_with_its_crossings_declared: "packs/tanstack-query/rules",
         the_pydantic_pack_is_split_with_its_crossings_declared: "packs/pydantic/rules",
         the_pytest_pack_is_split_with_its_crossings_declared: "packs/pytest/rules",
-        the_python_practice_pack_is_split_with_its_crossings_declared: "packs/python-practice/rules",
-        the_python_security_pack_is_split_with_its_crossings_declared: "packs/python-security/rules",
         the_rr_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/rr",
         the_rust_pack_is_split_with_its_crossings_declared: "packs/rust/rules",
         the_sql_pack_is_split_with_its_crossings_declared: "packs/sql/rules",

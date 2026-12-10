@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawn } from "../engine/child-process.js";
 import { requireExperiment } from "../engine/experimental-features.js";
 import { ADAPTER_CAPABILITIES, type RerailHost } from "../engine/adapter-contract.js";
 import { ENTRY_POINTS, PACKAGE_ROOT as packageRoot, RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
-import { internalTesting } from "../engine/internal-testing.js";
 import { claudeWorkspace } from "../hosts/claude/claude-event-adapter.js";
 import { readRerailSummary, readRulesDashboard, type RerailSummaryRead } from "../presentation/session-presentation.js";
 import { renderRerailSummary, type RerailSummaryInput } from "../harness/rerail-summary.js";
+import { rerailNeverStartedHere } from "../harness/off-here.js";
 import {
   assertLocalEngineEntitlement,
   authorizedUpdateChannel,
@@ -22,7 +22,7 @@ import {
 } from "./activation-cli.js";
 import { CustomerActivationManager, CustomerProfileStore } from "../activation/customer-profile.js";
 import {
-  idRefusedStatus, onRuleCount, readOnlyStartState, stopRerail, unacceptedStatus, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
+  idRefusedStatus, onRuleCount, readOnlyStartState, startedRepositories, stopRerail, unacceptedStatus, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
 } from "../runtime/repository-start.js";
 import { repositoryFolderName, repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import { gitExecutable, GitUnavailableError } from "../engine/git.js";
@@ -56,13 +56,13 @@ import {
   NOT_HOME_DAEMON_NOTE,
   olderDaemonMessage,
   olderDaemonReplacedMessage,
-  openDashboard,
   openDashboardFromCommand,
   startDaemon,
   startingDaemonNoticeTo,
   upgradingWords,
   HOOK_EVENTS_KEPT,
   STOP_ANSWERS,
+  recordPersonPathAtStop,
   stopDaemon,
   keepAutostartClaim,
   DAEMON_LOG_FILE,
@@ -86,7 +86,9 @@ import { describeRemoteStatus, runRemoteCommand } from "./remote-cli.js";
 import { RemoteOutbox } from "../runtime/remote-outbox.js";
 import { runRuleDraftCommand } from "./rule-draft.js";
 import { runRuleEvidenceCommand } from "./rule-evidence.js";
-import { ENGINE_USAGE, runEngineCommand } from "./engine-cli.js";
+import { libraryRuleMigrationStatusLines, runRuleMigrationCommand } from "./migration/rule-migration-cli.js";
+import { runEngineCommand } from "./engine-cli.js";
+import { packageManifest, type PackageManifest, usage } from "./usage/usage.js";
 import { runShowMeCommand } from "./show-me.js";
 import { endOnceWritten, runMergeAssistCommand } from "./merge-assist-cli.js";
 import { runSupportBundleCommand } from "./support-bundle.js";
@@ -99,8 +101,8 @@ import {
 import { checkNodeVersion } from "../setup/node-version.js";
 import { codingAgentHome, codingAgentStates, managedInstall, registrationRoot, type CodingAgentState, type ManagedInstall } from "../setup/coding-agents.js";
 import { missingClaudeHookScripts } from "../setup/registered-hooks.js";
-import { HOOK_FAILURE_WINDOW_MS, hookFailureLines, lateCheckLines, readHookFailures, untakenWaitingLines } from "../harness/hook-failures.js";
-import { lastObservedEventAt } from "../runtime/session-store.js";
+import { HOOK_FAILURE_WINDOW_MS, hookFailureLines, lateCheckLines, readHookFailures, untakenWaitingLines } from "../engine/storage/hook-records/hook-failures.js";
+import { hostsWithSessions, lastObservedEventAt } from "../runtime/session-store.js";
 import { modelStatusLine } from "../engine/native/model-status.js";
 import { andList, SETUP_FLAGS } from "../harness/setup-screens.js";
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
@@ -120,19 +122,6 @@ const MANAGED_CHILD_ARGUMENT = "--rerail-managed-child";
  * `<home>/current` and fails while that holds no install. Set-up installs a version and points `current` at it.
  */
 const SETUP_STEP = `npx ${RERAIL_PACKAGE_NAME} setup`;
-
-interface PackageManifest {
-  name: string;
-  version: string;
-}
-
-function packageManifest(root: string): PackageManifest {
-  const value = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Record<string, unknown>;
-  if (typeof value.name !== "string" || typeof value.version !== "string") {
-    throw new TypeError(`Invalid Rerail package manifest: ${join(root, "package.json")}`);
-  }
-  return { name: value.name, version: value.version };
-}
 
 async function runChild(command: string, args: readonly string[], environment = process.env): Promise<number> {
   const { promise, resolve: resolveExit, reject } = Promise.withResolvers<number>();
@@ -207,69 +196,6 @@ function selectedChannel(args: readonly string[]): string | undefined {
   const value = args[index + 1];
   if (value === undefined || value.startsWith("--")) throw new Error("--channel requires an npm dist-tag");
   return value;
-}
-
-function usage(): string {
-  return [
-    "Usage:",
-    "  rerail setup [--answer <answer>] [--allow-sessions] [--repo <dir>] [--agents omp,pi,claude-code,codex,cursor] [--repository] [--port <n>] [--json] [--relay] [--database <file>]",
-    "  rerail install [--root <package>] [--agents <list>] [--remove [--delete-data]] [--dry-run]",
-    "  rerail install --refresh",
-    "  rerail start [--repo <dir>] [--repository] [--agents <list>] [--answer <answer>] [--json] [--relay] [--database <file>] [--cursor-cloud]",
-    "  rerail stop [<host> [<session-id>]] [--repo <dir>] [--repository] [--database <file>]",
-    "  rerail state [--set-up] [--repo <dir>] [--database <file>]",
-    "  rerail status",
-    "  rerail version",
-    "  rerail daemon start [--dev] [--port <port>] [--host <host>] [--allow-remote] [--public-host <name,...>] [--tls-cert <pem> --tls-key <pem>] [--insecure-http] [--workspace-root <dir>] [--open]",
-    "  rerail daemon stop",
-    "  rerail session [<host> [<session-id>]] [--open]",
-    "  rerail manage [--print]",
-    "  rerail seed",
-    "  rerail reset",
-    "  rerail scrub",
-    "  rerail packs [list]",
-    "  rerail packs add <id[@version] | package[@version] | tarball | folder>...",
-    "  rerail packs remove <id | package>...",
-    "  rerail packs update",
-    "  rerail packs recommend [--repo <dir>]",
-    "  rerail packs calibrate [--repo <dir>] [--dry-run] [--json]",
-    "  rerail rules export [--output <rules.json>]",
-    "  rerail rules import <rules.json>",
-    "  rerail rules show <rule id> [--repo <dir>]",
-    "  rerail rules test <draft.json | rule.json | rule.rerail> [--repo <dir>] [--json]",
-    "  rerail rules add <draft.json | rule.rerail> [--repo <dir>]",
-    "  rerail rules evidence [--repo <dir>] [--days <n>] [--limit <n>] [--json]",
-    "  rerail show-me [--cleanup] [--repo <dir>] [--json]",
-    "  rerail feedback <rule-id> <reason>",
-    "  rerail feedback list [--rule <rule-id>]",
-    "  rerail support-bundle [--session <id>] [--repo <dir>] [--output <file>] [--json]",
-    "  rerail settings --session <id> [--scope repository|touched-files|ai-output] [--mode log|steer] [--json]",
-    "  rerail provenance claim [--session <id>] [--agent <id>] [--until <epoch-ms>] <path>...",
-    "  rerail provenance dispatch --session <id> [--by <session-id>] [--by-agent <id>]",
-    "  rerail update",
-    "  rerail update check [--channel <tag>]",
-    "  rerail update status",
-    "  rerail update --channel <tag>",
-    "",
-    internalTesting(`Not part of the ${packageManifest(packageRoot).version} release:`),
-    "  rerail scan --session <id> [--scope repository|git-diff] [--wait] [--json]   experimental: the daemon needs RERAIL_EXPERIMENTAL_REPOSITORY_SCAN=1",
-    "  rerail scan [--repo <dir>] [--scope repository|git-diff] [--base <ref>] [--rules-ref <ref>] [--pack <id>]... [--path <p>]... [--paths-from <file>] [--json] [--fail-on-violations] [--no-send]",
-    "  rerail remote add <url> [--name <name>] [--label <machine label>] (--token-stdin | --token-file <file>) [--no-content]   experimental: add and push need RERAIL_EXPERIMENTAL_REMOTE_SINK=1",
-    "  rerail remote list|status [--json]",
-    "  rerail remote remove <name|url>",
-    "  rerail remote push [--json]",
-    "  rerail remote exclude|include [--repo <dir>]",
-    ...ENGINE_USAGE,
-    "  rerail settings --session <id> --steer-strategy message|rewind|subagent   experimental: takes effect with RERAIL_EXPERIMENTAL_STEER_STRATEGIES=1",
-    "  rerail merge-assist [status|on|off|scan|conflicts|dismiss <conflict-id>] [--repo <dir>] [--json]   experimental: needs RERAIL_EXPERIMENTAL_MERGE_ASSIST=1",
-    "  rerail merge-assist settings [--hook-command '<json argv>' | --no-hook] [--hook-timeout <seconds>] [--repo <dir>] [--json]   experimental: needs RERAIL_EXPERIMENTAL_MERGE_ASSIST=1",
-    "  rerail [--profile <name>] events   experimental: needs RERAIL_EXPERIMENTAL_EVENT_STREAM=1",
-    "  rerail [--profile <name>] activate --file <profile.jws> --trust-root <roots.json>   experimental: activate, activation, profile select and --profile need RERAIL_EXPERIMENTAL_ACTIVATION_PROFILES=1",
-    "  rerail [--profile <name>] activate --code <code> --activation-url <url> --trust-root <roots.json>",
-    "  rerail [--profile <name>] activation request --deployment <id> --output <file>",
-    "  rerail [--profile <name>] profile [status|select|remove]",
-    "  rerail --profile <name> update [check [--channel <tag>]]",
-  ].join("\n");
 }
 
 function printDaemon(daemon: RunningDaemon): void {
@@ -396,6 +322,7 @@ async function runStatusCommand(home: string): Promise<number> {
   process.stdout.write(workspaceStatusBesideUpgrade(process.cwd()));
   const code = printStartingDaemon(home, lookup) ?? printDaemonStatus(lookup);
   for (const line of hookHealthLines(home, lookup, install, agents)) process.stdout.write(`${line}\n`);
+  for (const line of ruleMigrationStatusLines(home, process.cwd())) process.stdout.write(`${line}\n`);
   printRemoteStatus(home);
   printCodingAgentDataAccess(agents);
   return code;
@@ -469,6 +396,23 @@ function noRepoStatus(workspace: string): string {
     : `Rerail needs Git to tell whether this is a repo, and found none where it looks: ${git.looked.join(", ")}. Install Git, then run rerail status again.\n`;
 }
 
+/** Concise status lines for machine-local library rules attached to `workspace`'s repository; empty when clean or unreadable. */
+function ruleMigrationStatusLines(home: string, workspace: string): string[] {
+  const databasePath = join(home, RERAIL_DATABASE_FILE);
+  if (!existsSync(databasePath)) return [];
+  let database;
+  try {
+    database = openRerailDatabase(databasePath, { readonly: true });
+    const checkout = lookupCheckout(database, workspace);
+    if (checkout === undefined) return [];
+    return libraryRuleMigrationStatusLines(database, loadRuleCatalog(home), checkout.checkoutPath, checkout.repositoryKey);
+  } catch {
+    return [];
+  } finally {
+    database?.$client.close();
+  }
+}
+
 /** Internal testing: the remote sink, only when a remote is added. */
 function printRemoteStatus(home: string): void {
   try {
@@ -489,8 +433,9 @@ function printCodingAgentDataAccess(agents: readonly CodingAgentState[]): void {
 
 /**
  * What `rerail status` says of the hooks: Claude Code's registration naming Rerail scripts that are gone, where every
- * hook fails before Rerail runs, the hook events Rerail could not record in the last day, with why, those that wait now
- * for the daemon `lookup` found, and those it checked late.
+ * hook fails before Rerail runs, the connected coding agents no session of which ever reached Rerail, the hook events
+ * Rerail could not record in the last day, with why, those that wait now for the daemon `lookup` found, and those it
+ * checked late.
  */
 function hookHealthLines(home: string, lookup: DaemonLookup, install: ManagedInstall, agents: readonly CodingAgentState[]): string[] {
   const log = readHookFailures(home, Date.now() - HOOK_FAILURE_WINDOW_MS);
@@ -498,8 +443,46 @@ function hookHealthLines(home: string, lookup: DaemonLookup, install: ManagedIns
   // A daemon in its start has no daemon.json yet, but takes the events left for it once it answers.
   const daemonPid = lookup.status === "absent" ? homeDaemonInStart(home) : lookup.state.pid;
   const waiting = daemonPid === undefined ? [] : untakenWaitingLines(home, daemonPid);
-  return [...claudeScriptLines(install, agents), ...hookFailureLines(log, recorded), ...waiting, ...lateCheckLines(log)];
+  return [
+    ...claudeScriptLines(install, agents), ...neverRecordedLines(home, install, agents),
+    ...hookFailureLines(log, recorded), ...waiting, ...lateCheckLines(log),
+  ];
 }
+
+/**
+ * A connected coding agent can still run nothing of Rerail's: Codex runs no hook the person has not trusted, and every
+ * agent loads hooks or extensions only as a session (Cursor: the app) starts, and none of that fails anywhere Rerail
+ * could see. Rerail does not read the agents' own settings or records: it goes by its own, and names each connected
+ * agent it never recorded a session of while Rerail is on in a repo, each with the step that makes it run Rerail. An
+ * agent's first recorded session takes it off the line for good. Silent once the install is gone (the line `rerail
+ * status` printed first says nothing runs) or the database cannot be read.
+ */
+function neverRecordedLines(home: string, install: ManagedInstall, agents: readonly CodingAgentState[]): string[] {
+  const connected = agents.filter(agent => agent.connected);
+  if (install === "gone" || connected.length === 0) return [];
+  const databasePath = join(home, RERAIL_DATABASE_FILE);
+  const recorded = hostsWithSessions(databasePath, connected.map(agent => agent.id));
+  if (recorded === undefined) return [];
+  const missing = connected.filter(agent => !recorded.has(agent.id));
+  if (missing.length === 0 || (startedRepositories(databasePath)?.length ?? 0) === 0) return [];
+  return [
+    `Rerail has recorded no session yet from ${andList(missing.map(agent => agent.name))}, though Rerail is on in a repo. `
+      + `To have ${missing.length === 1 ? "it" : "each"} run Rerail:`,
+    ...missing.map(agent => `  ${agent.name}: ${RUN_RERAIL_STEP[agent.id]}`),
+  ];
+}
+
+/**
+ * What makes each coding agent run Rerail, as `neverRecordedLines` gives it: a step, not a diagnosis, since Rerail
+ * cannot see why an agent never ran it. Codex's app keeps hook trust under Settings > Hooks, its CLI under `/hooks`.
+ */
+const RUN_RERAIL_STEP: Readonly<Record<RerailHost, string>> = {
+  "claude-code": "start a new session in a repo where Rerail is on. Claude Code loads hooks as a session starts; /hooks lists them.",
+  codex: "trust Rerail's hooks (in the Codex app, Settings > Hooks lists them as needing review; in the Codex CLI, run /hooks), then start a new session in a repo where Rerail is on.",
+  cursor: "restart Cursor, then open a repo where Rerail is on.",
+  omp: "start a new session in a repo where Rerail is on. OMP loads Rerail's extension as a session starts.",
+  pi: "start a new session in a repo where Rerail is on. Pi loads Rerail's extension as a session starts.",
+};
 
 /**
  * Claude Code's registration naming Rerail scripts that are missing, with the step that brings them back. `install
@@ -742,7 +725,7 @@ function summaryCounts({ presentation, repositoryState }: RerailSummaryRead, cwd
 async function openSessionPage({ presentation, rulesUrl }: RerailSummaryRead, cwd: string): Promise<number> {
   const page = presentation?.url ?? rulesUrl ?? (await readRulesDashboard({ cwd })).url;
   if (page === null) return 3;
-  reportOpening({ opening: await openDashboard(page) }, page);
+  reportOpening(await openDashboardFromCommand(page, process.stdout), page);
   return 0;
 }
 
@@ -772,6 +755,7 @@ async function runDaemonVerb(args: readonly string[], home: string): Promise<num
   const [verb, ...rest] = args;
   if (verb === "start") return await runDaemonStartCommand(rest, home);
   if (verb === "stop" && rest.length === 0) {
+    await recordPersonPathAtStop(home);
     process.stdout.write(STOP_ANSWERS[await stopDaemon(home)]);
     return 0;
   }
@@ -910,19 +894,34 @@ function startOptions(
 
 /**
  * `rerail state`: started, stopped or not-set-up for the checkout, for callers that cannot open SQLite (OMP runs on
- * Bun). `--database` names the database file when a caller configured one other than the home's default.
+ * Bun). With `--set-up`, whether its repository is set up (`set-up` or `not-set-up`); with `--never-started`, whether
+ * nobody ever started, stopped or set up Rerail in this Git checkout (`never-started`, else `not-never-started`, also
+ * where Git or the database cannot be read), which OMP's session-start note asks. The two ask different questions, so
+ * both at once is a usage error rather than an answer to one of them. `--database` names the database file when a
+ * caller configured one other than the home's default. It reads only, and starts nothing.
  */
-/** `rerail state`: this checkout's start state; with `--set-up`, whether its repository is set up (`set-up` or `not-set-up`). */
 function runStateCommand(args: readonly string[]): number {
-  const { flags, options } = parseArguments(args, { flags: ["--set-up"], options: ["--repo", "--database"] }, argument => `Unknown state option: ${argument}\n\n${usage()}`);
+  const { flags, options } = parseArguments(args, { flags: ["--set-up", "--never-started"], options: ["--repo", "--database"] }, argument => `Unknown state option: ${argument}\n\n${usage()}`);
+  if (flags.has("--set-up") && flags.has("--never-started")) throw new Error(`rerail state takes --set-up or --never-started, not both\n\n${usage()}`);
   const databasePath = options.get("--database");
   const database = databasePath === undefined ? undefined : resolve(databasePath);
   const workspace = resolve(options.get("--repo") ?? process.cwd());
-  const answer = flags.has("--set-up")
-    ? (workspaceSetUp(workspace, database) ? "set-up" : "not-set-up")
-    : workspaceStartState(workspace, database);
+  const answer = flags.has("--never-started")
+    ? (neverStartedQuietly(workspace, database) ? "never-started" : "not-never-started")
+    : flags.has("--set-up")
+      ? (workspaceSetUp(workspace, database) ? "set-up" : "not-set-up")
+      : workspaceStartState(workspace, database);
   process.stdout.write(`${answer}\n`);
   return 0;
+}
+
+/** {@link rerailNeverStartedHere}, false where Git or the database cannot be read: OMP then shows no note. */
+function neverStartedQuietly(workspace: string, database: string | undefined): boolean {
+  try {
+    return rerailNeverStartedHere(workspace, database);
+  } catch {
+    return false;
+  }
 }
 
 /** `rerail version`, or the flags people try first. */
@@ -1018,12 +1017,18 @@ function keepClaimOfLauncher(rawArgs: readonly string[], home: string): void {
   if (commandArgs[0] === "daemon" && commandArgs[1] === "start") keepAutostartClaim(home);
 }
 
+/**
+ * What bare `rerail` says: often the first thing a person types after installing, so it points at `rerail setup`
+ * rather than burying it in the whole usage, which `rerail help` prints. Still a missing command, so it fails.
+ */
+const MISSING_COMMAND = "Missing command.\nTo get started, run rerail setup inside one of your repositories.\nrerail help lists every command.";
+
 /** Runs the command `args` name, in this package. */
 async function runCommand(args: readonly string[], base: Omit<CommandContext, "profile">): Promise<number> {
   const profileOption = takeOption(args, "--profile");
   const commandArgs = profileOption.args;
   const command = commandArgs[0];
-  if (command === undefined) throw new Error(`Missing command\n\n${usage()}`);
+  if (command === undefined) throw new Error(MISSING_COMMAND);
   if (needsActivationProfiles(command, commandArgs.slice(1), profileOption.value)) requireExperiment("ACTIVATION_PROFILES");
   const context: CommandContext = { ...base, profile: profileOption.value };
   const commandArguments = commandArgs.slice(1);
@@ -1066,6 +1071,7 @@ async function runRulesFamilyCommand(args: readonly string[]): Promise<number> {
   const [subcommand] = args;
   if (subcommand === "show" || subcommand === "test" || subcommand === "add") return await runRuleDraftCommand(subcommand, args.slice(1), usage);
   if (subcommand === "evidence") return await runRuleEvidenceCommand(args.slice(1), usage);
+  if (subcommand === "move") return await runRuleMigrationCommand(args.slice(1), usage);
   return runRulesCommand(args, usage);
 }
 

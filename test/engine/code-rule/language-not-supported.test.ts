@@ -14,6 +14,8 @@ import {
 } from "../../../src/engine/code-rule/code-rule-language-support.js";
 import { EXEMPLAR } from "../support/exemplar-registry.js";
 import { codeRuleSchema, type CodeRule } from "../../../src/engine/code-rule/code-rule-schema.js";
+import { loadRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
+import { upsertLibraryRule } from "../../../src/engine/catalog/rule-library.js";
 import { setUpTestRepository, testCodeRuleCatalog } from "../../support/repository-rules.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -122,10 +124,15 @@ describe("a rule for a planned language", () => {
         headers: { "content-type": "application/json", host: "127.0.0.1:4737" },
         body: JSON.stringify({ kind: "code", rule, checkout: workspace, attach: true }),
       });
-      const stored = await put(astCodeRule(`planned:${EXEMPLAR}`, EXEMPLAR));
+      const plannedRule = astCodeRule(`planned:${EXEMPLAR}`, EXEMPLAR);
+      const pythonRule = astCodeRule("supported:python", "python");
+      const catalog = loadRuleCatalog();
+      upsertLibraryRule(stores.database(), catalog, plannedRule, "code");
+      upsertLibraryRule(stores.database(), catalog, pythonRule, "code");
+      const stored = await put(plannedRule);
       expect(stored.status).toBe(200);
       expect(((await stored.json()) as { rule: { inactive?: unknown } }).rule.inactive).toEqual(inactive);
-      expect((await put(astCodeRule("supported:python", "python"))).status).toBe(200);
+      expect((await put(pythonRule)).status).toBe(200);
 
       const get = async <T>(path: string) => (await (await app.request(path, { headers: { host: "127.0.0.1:4737" } })).json()) as T;
       const library = await get<{ rules: { rule: { id: string }; inactive?: unknown }[]; quarantined: unknown[] }>("/api/library-rules");

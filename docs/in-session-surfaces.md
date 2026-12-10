@@ -216,19 +216,23 @@ A steer never becomes your message, before or after the agent compacts its conte
 
 ### Edits made by shell commands and before rules are ready
 
-Rerail checks shell-written files when the command finishes. Edits made while a large repository indexes are checked in the first pass after. So is the first edit of a session that opens again after 30 quiet minutes, in OMP and Pi, and in Claude Code, Codex and Cursor when its rules take more than 20 seconds to open (below).
+Rerail checks shell-written files when the command finishes. In OMP and Pi, edits made while a session's code rules open are checked in the first pass after. So are a session's first edits in Claude Code, Codex and Cursor when its rules take more than 20 seconds to open (below).
 
 <details>
 <summary>Shell edits and indexing</summary>
 
 - A shell result, or a turn end, waits up to 10 seconds for Rerail to find what the shell wrote. Later finds are steered at a later step, and the dashboard timeline says rules had not yet seen shell edits there.
 - A shell result reads the files Rerail's engine watch reported changed since the last look; a turn end reads every file. On Linux and Windows, three kinds of write get no change report: a write through a hard link whose other name is outside the folder, made after Rerail last read every file; a write through a memory map the program still holds (Linux); and a write that keeps the file's size by a program that still holds it open (Windows). Rerail finds them at the first shell result 10 minutes after it last read every file, or at the turn end if that comes first. Where the folder can't be watched, every shell result reads every file.
-- A turn end whose walks of the session's folder and the repository's other worktrees could not check part of them (a folder or file Rerail cannot read; a file over 1,000,000 bytes that a rule would read; a source or text file holding binary data, such as UTF-16 text; a walk that fails; another worktree whose first read found a file changed since the session opened that Git did not write and none of the session's calls ran there to write, which no rule checked, as that read is the worktree's baseline, under the code `UNCHECKED_FIRST_READ`) goes on the session's record: each place once (`source-discovery-gap`), with its path and the reason, however many turn ends meet it, in whatever order, after the session reopens and after a daemon restart. A place is its path and its error's code, so one that heals and breaks again for the same reason is not recorded again; another reason is. Shell writes in a place Rerail could not read are not checked. A file or folder removed before the walk reached it, or being removed as it looks, is no gap. On Windows a path refuses the walk with EPERM both while its delete is pending (a delete that is not POSIX, as on FAT, exFAT and network volumes, while another program holds the file open) and when the user is denied it; after the walk, Rerail looks once more at its attributes and its lstat, reading none of it, and only a path still there whose attributes Windows gives, as it gives a denied one's, is a gap; a file the walk found that was removed and made again by then, another file by its device and file id read whole, is none. A walk looks at most at 100 such paths, the first in path order with those an earlier walk found being deleted last, and not at one the record already holds; in another worktree, whose walk serves every session watching it, not at one every such session's record holds. A turn end records at most 100 new places, in path order on every system, and later turn ends record the next, the places an earlier turn end could not record among them. Past 1,000 places in one session, one more record says the walks met more, and no other is recorded. `sessions_get` counts the places recorded in `gaps.discoveryGaps`, says in `gaps.discoveryGapsMore` whether the walks met more, and lists the first 20 in `gaps.discoveryGapPlaces`. The dashboard's session timeline says rules could not fully check part of the repository, with the count (past the bound: more than 1,000 places, 1,000 recorded), and lists those places, each path with its reason. The coding agent is not told of them and reads no place: `session_events` withholds the events' payload, and `sessions_get` gives it the count and whether the walks met more, never a place.
+- A turn end whose walks of the session's folder and the repository's other worktrees could not check part of them (a folder or file Rerail cannot read; a file over 1,000,000 bytes that a rule would read, whatever its language, which no audit fails for, as a committed generated file in each new worktree; a source or text file holding binary data, such as UTF-16 text; a walk that fails; another worktree whose first read found a file changed since the session opened that Git did not write and none of the session's calls ran there to write, which no rule checked, as that read is the worktree's baseline, under the code `UNCHECKED_FIRST_READ`) goes on the session's record: each place once (`source-discovery-gap`), with its path and the reason, however many turn ends meet it, in whatever order, after the session reopens and after a daemon restart. A place is its path and its error's code, so one that heals and breaks again for the same reason is not recorded again; another reason is. Shell writes in a place Rerail could not read are not checked. A file or folder removed before the walk reached it, or being removed as it looks, is no gap. On Windows a path refuses the walk with EPERM both while its delete is pending (a delete that is not POSIX, as on FAT, exFAT and network volumes, while another program holds the file open) and when the user is denied it; after the walk, Rerail looks once more at its attributes and its lstat, reading none of it, and only a path still there whose attributes Windows gives, as it gives a denied one's, is a gap; a file the walk found that was removed and made again by then, another file by its device and file id read whole, is none. A walk looks at most at 100 such paths, the first in path order with those an earlier walk found being deleted last, and not at one the record already holds; in another worktree, whose walk serves every session watching it, not at one every such session's record holds. A turn end records at most 100 new places, in path order on every system, and later turn ends record the next, the places an earlier turn end could not record among them. Past 1,000 places in one session, one more record says the walks met more, and no other is recorded. `sessions_get` counts the places recorded in `gaps.discoveryGaps`, says in `gaps.discoveryGapsMore` whether the walks met more, and lists the first 20 in `gaps.discoveryGapPlaces`. The dashboard's session timeline says rules could not fully check part of the repository, with the count (past the bound: more than 1,000 places, 1,000 recorded), and lists those places, each path with its reason. The coding agent is not told of them and reads no place: `session_events` withholds the events' payload, and `sessions_get` gives it the count and whether the walks met more, never a place.
 - A file the shell deleted is reported only if Rerail had seen it.
 
-In a large repository, Rerail indexes at session start before code rules can run; nothing waits for it.
+When a session starts, Rerail opens its code rules before they can run: it attaches the repository's file store and, for a pack with `.rerail` rules, waits up to 5 seconds for their first run over the checkout when no other `.rerail` run is going on, so the first edit is checked warm. That usually takes a few seconds.
 
-- Edits made meanwhile are not checked at their own result; the first pass after indexing checks every changed file.
+In Claude Code, Codex and Cursor, the session's edits, shell commands and turn end wait up to 20 seconds for its rules, so its first edit is checked and steered at its own result as every later one is; a tool call that writes nothing Rerail checks at its result, such as a read or a search, does not wait. Rules still not open after 20 seconds are not waited for further by that tool call or any later one, so the agent is held once, not at every call; those edits are checked by the first pass once they open, and the dashboard timeline counts each step that went without them. Each turn's end still waits for them, so the turn's steers reach the agent before the turn is over.
+
+In OMP and Pi nothing waits for the rules to open:
+
+- Edits made meanwhile are not checked at their own result; the first pass once the rules open checks every changed file.
 - OMP's footer shows ` · indexing` while it lasts, only if it takes over half a second.
 - The dashboard timeline says code rules were not yet running at those steps.
 
@@ -240,13 +244,9 @@ collection, the daemon holding over a quarter of the machine's memory, or under 
 always on macOS, whose free memory the daemon does not read) or the checkout's folder is removed. All of them are freed
 before the daemon restarts at its heap limit. A session that opens after its checkout's rules were freed compiles them
 again (about 12 s of CPU for a TypeScript repository's five packs on a Windows laptop). In Claude Code, Codex and
-Cursor, a reopened session's edits, shell commands and turn end wait up to 20 seconds for its rules, so its first edit
-is checked and steered at its own result as every later one is; a tool call that writes nothing Rerail checks at its
-result, such as a read or a search, does not wait. A daemon restart or a resumed session reopens the same way. Rules
-still not open after 20 seconds are not waited for further by that tool call or any later one, so the agent is held
-once, not at every call; those edits are checked by the first pass once they open, and the dashboard timeline counts
-each step that went without them. Each turn's end still waits for them, so the turn's steers reach the agent before the
-turn is over.
+Cursor, a reopened session waits for its rules as a new one does (above), up to 20 seconds at its edits, shell commands
+and turn end, so its first edit is checked and steered at its own result as every later one is. A daemon restart or a
+resumed session reopens the same way.
 
 - A command that rewrites a file the agent edited before the quiet is measured from the text the agent left there, so
   a rule that judges only the agent's lines judges only those.
@@ -358,7 +358,7 @@ R E R A I L ● 26 rules · steered 3×
 | `R E R A I L ● starting` | Session not recorded yet: Rerail is still starting it |
 | `R E R A I L ● session unavailable` | The session could not be read |
 
-Where Rerail is not started, or was stopped, there is no footer; `/rerail` says `not on here`.
+Where Rerail is not started, or was stopped, there is no footer; `/rerail` says `not on here`. A session that starts in a Git repository where Rerail was never started, stopped or set up says `Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note` once, in every coding agent (Codex: `$rerail-start`, `$rerail-stop`), so a session there shows some sign of Rerail; nothing later in the session repeats it. Cursor shows you nothing from a hook, so its session start asks the model to begin its first reply with the line. `/rerail-stop` hides the note: it records the repository as stopped, and a repository you stopped Rerail in shows nothing. Nor does a folder outside Git, your home folder, or a session where Rerail's database cannot be read.
 
 It only reads: it never starts a daemon, runs a check or writes anything. OMP and Pi draw it inside the agent and refresh it every five seconds. Claude Code can only run a command for its status line, on its own events ([below](#how-claude-code-draws-it)).
 
@@ -368,8 +368,9 @@ It only reads: it never starts a daemon, runs a check or writes anything. OMP an
 - ` · worktree` after the rule count, while the checkout runs its own rules from `.rerail/rules` ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)). Links to their pack page: `R E R A I L ● 27 rules · worktree · steered 3×`.
 - ` · indexing` in OMP, not Pi, during indexing ([above](#edits-made-by-shell-commands-and-before-rules-are-ready)).
 - `engine unavailable` if the rule engine could not load, or this Rerail has no [content store](how-setup-works.md#the-content-store) for code rules; `rerail status` gives the reason.
-- `audit failed (N failures)` if the latest audit failed; N counts every failure, including any beyond its list of at most 20.
-- For a completed audit with gaps: `N files not checked`, `N rules ran out of work`, `N rules stopped by file work`.
+- `audit failed (N failures)` if the latest audit failed; N counts every failure, including any beyond its list of at most 20. An audit with one failure says it instead: `audit failed: <file>: <reason>`, or `audit failed: <reason>` when it names no file, its reason cut to 120 characters.
+- For a completed audit with gaps: `N files not checked`, `N rules over budget in this checkout` (`.rerail` rules whose run over the checkout passed its deadline or memory, or never got its turn: [troubleshooting](troubleshooting.md#the-status-line-says-n-rules-over-budget-in-this-checkout-or-a-rerail-check-says-not-checked-)), `N rules ran out of work`, `N rules stopped by file work`.
+- `N hook events not recorded` last, where the session's coding agent could not hand Rerail some of its hook events since its newest recorded one.
 - ` · ◐ <summary>` after the steering count where Merge Assist is on, while any in-flight conflict in the session's checkout is open and not quiet. Links to that conflict's card on the Merge Assist page. It is the newest such conflict's line, cut to 90 characters, with ` (+N)` when N more are open: the conflict hook command's `status` when it gave one ([the conflict hook](merge-assist-v1-build.md#the-conflict-hook)), else the conflict's summary, `<their label> (<author>) is changing <symbol or file>` (without the author when none is known).
 
 The footer never animates. Full audits and rule lists are on the dashboard.
@@ -413,7 +414,7 @@ On macOS and Linux, where you had no status line of your own, a refresh starts n
 
 ### Links and colour
 
-`R E R A I L` and the steer count link to this session on the dashboard; the rule count links to the rules page. Each linked item is underlined.
+`R E R A I L` links to this session on the dashboard; the rule count and the steer count (`steered N×`, or `steering unavailable`) link to the repository's dashboard, which opens on its Overview. Each linked item is underlined.
 
 <details>
 <summary>Colours</summary>

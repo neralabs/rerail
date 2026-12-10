@@ -17,8 +17,15 @@ export function coreBeforeFloor(coreVersion: string, floor: string | undefined):
 export function isOpenRange(range: string): boolean;
 export const FIRST_CHECKING_CORE: string;
 export function releasedCoreVersions(published: readonly string[]): string[];
-export function publishedPackDocuments(packs: readonly { id: string; private?: boolean }[], root: string): Record<string, Record<string, unknown>>;
-export function releasedCoreRefusals(documents: Record<string, Record<string, unknown>>): Record<string, Record<string, string[]>>;
+export interface PackToCheck {
+  directory: string;
+  listed: number;
+  rules: Record<string, unknown>;
+}
+export const PACK_LOADER: string;
+export function packToCheck(directory: string): PackToCheck;
+export function publishedPacksToCheck(packs: readonly { id: string; private?: boolean }[], root: string): Record<string, PackToCheck>;
+export function releasedCoreRefusals(packs: Record<string, PackToCheck>): Record<string, Record<string, string[]>>;
 export function acceptedFloor(
   versions: readonly string[],
   refusedBy: (version: string) => readonly string[],
@@ -26,5 +33,18 @@ export function acceptedFloor(
 ): { floor: string | undefined; refusals: { version: string; rules: readonly string[] }[] };
 export function newerFloor(a: string | undefined, b: string | undefined): string | undefined;
 export function packRuleDocuments(directory: string): Record<string, unknown>;
-export function coreRefusals(version: string, documents: Record<string, Record<string, unknown>>): Record<string, string[]>;
+export function coreRefusals(version: string, packs: Record<string, PackToCheck>): Record<string, string[]>;
+export function admittedCores(range: string, published: readonly string[]): string[];
+export function unpublishedFloorRefusal(
+  range: string,
+  published: readonly string[],
+  context: { coreVersion: string; commit: string; tagCommitOf: (version: string) => string | undefined },
+): string | null;
+export function packedPackRefusals(
+  folder: string,
+  context: { commit: string; coreVersion: string; published?: readonly string[]; tagCommitOf?: (version: string) => string | undefined },
+): string[];
 export function raisedCoreRange(floor: string): string;
+// The installer plugins' pins of core's version, for the release journeys (journeys/agent/skills.journey.ts).
+export const PLUGIN_PINS: string[];
+export function setPluginVersion(text: string, version: string): string;

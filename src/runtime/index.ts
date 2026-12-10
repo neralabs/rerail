@@ -7,6 +7,7 @@
 export {
   AUTOSTART_CLAIM_FILE,
   AutostartOffError,
+  DAEMON_ACCESS_HEADER,
   DAEMON_ACCESS_TOKEN_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
@@ -24,6 +25,7 @@ export {
   openDashboardThroughDaemon,
   probeDaemon,
   readDaemonState,
+  SESSION_LAUNCH_VARIABLE,
   START_LOCK_DIR,
   startDaemon,
   stopDaemon,
@@ -63,6 +65,7 @@ export {
 } from "./repository-start.js";
 export { RerailRuntime, type RerailRuntimeOptions } from "./runtime.js";
 export { resolveModelPath, sessionDirectory } from "./session-paths.js";
+export { HELD_STEERS, SESSION_RECORD_STORES, type RecordStore } from "./session-records.js";
 export { EVENTS_DROPPED_ENTRY_TYPE, MATCH_ENTRY_TYPE, MUTATION_ENTRY_TYPE, TURN_ENTRY_TYPE, type DroppedEvents } from "./session-state.js";
 export {
   SESSION_EVENT_PAGE_LIMIT,

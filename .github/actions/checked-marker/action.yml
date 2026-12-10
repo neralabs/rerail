@@ -1,0 +1,116 @@
+name: Checked marker
+description: >-
+  Lets a CI job skip its work when a trusted earlier run on `ref` (main by default: a push, schedule or dispatch of a
+  commit in `ref`'s history, scripts/check/ci/trusted-artifact.mjs) already passed on the exact same inputs. `find`
+  hashes every input the job reads and the job's own YAML block(s) in `.github/workflows/ci.yml`
+  (scripts/check/ci/job-inputs.mjs) and looks for an unexpired passed marker; any lookup failure is a miss so the job
+  runs. `upload`, after the job passes on non-PR runs (pushes to main), uploads the marker under `name` for later runs
+  (7 days on main, 3 days elsewhere). The job needs `actions: read` for `find`.
+
+inputs:
+  job:
+    description: Job key in scripts/check/ci/job-inputs.mjs (required for mode=find).
+    required: false
+    default: ""
+  mode:
+    description: '"find" before the job runs, "upload" after it passes.'
+    required: true
+  ref:
+    description: The branch whose passed markers `find` reads besides this run's own branch.
+    required: false
+    default: main
+  variant:
+    description: Optional matrix discriminator (e.g. runner OS), included in the marker artifact name.
+    required: false
+    default: ""
+  scope:
+    description: >-
+      Optional subset scope (e.g. `rust-cargo-args`). When non-empty and not `--workspace`, `find` checks the universal
+      marker first, then the scope-specific marker, and outputs the scoped name so a subset run never uploads a
+      universal marker.
+    required: false
+    default: ""
+  name:
+    description: Marker artifact name to upload (from `find`'s `name` output; required for mode=upload).
+    required: false
+    default: ""
+
+outputs:
+  found:
+    description: '"true" when `find` found a trusted passed marker matching these exact inputs.'
+    value: ${{ steps.find.outputs.found }}
+  name:
+    description: The marker artifact name to upload on pass.
+    value: ${{ steps.find.outputs.name }}
+
+runs:
+  using: composite
+  steps:
+    - id: find
+      name: Find a passed check of these inputs
+      if: inputs.mode == 'find'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        JOB: ${{ inputs.job }}
+        REF: ${{ inputs.ref }}
+        VARIANT: ${{ inputs.variant }}
+        SCOPE: ${{ inputs.scope }}
+      run: |
+        set -euo pipefail
+        if [ -z "$JOB" ]; then
+          echo "::error::checked-marker: mode=find requires input 'job'"
+          exit 1
+        fi
+        args=("$JOB" --marker)
+        if [ -n "$VARIANT" ]; then args+=(--variant "$VARIANT"); fi
+        if [ -n "$SCOPE" ]; then args+=(--scope "$SCOPE"); fi
+        info="$(node scripts/check/ci/job-inputs.mjs "${args[@]}")"
+        universal="$(node -e 'console.log(JSON.parse(process.argv[1]).universal)' "$info")"
+        scoped="$(node -e 'console.log(JSON.parse(process.argv[1]).scoped)' "$info")"
+        read -r _ run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$universal" "$REF")" || true
+        if [ -n "$run_id" ]; then
+          echo "$universal from run $run_id: skipping"
+          printf 'found=true\nname=%s\n' "$universal" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if [ -n "$scoped" ]; then
+          read -r _ run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$scoped" "$REF")" || true
+          if [ -n "$run_id" ]; then
+            echo "$scoped from run $run_id: skipping"
+            printf 'found=true\nname=%s\n' "$scoped" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "No $universal or $scoped on $REF: running"
+          printf 'found=false\nname=%s\n' "$scoped" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        echo "No $universal on $REF: running"
+        printf 'found=false\nname=%s\n' "$universal" >> "$GITHUB_OUTPUT"
+
+    - name: Record the passed check for later runs
+      if: inputs.mode == 'upload' && github.event_name != 'pull_request'
+      shell: bash
+      env:
+        MARKER: ${{ inputs.name }}
+      run: |
+        set -euo pipefail
+        if [ -z "$MARKER" ]; then
+          echo "::error::checked-marker: mode=upload requires input 'name'"
+          exit 1
+        fi
+        mkdir -p "$RUNNER_TEMP/checked-marker"
+        printf '%s passed on %s in %s/%s/actions/runs/%s\n' \
+          "$MARKER" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" \
+          > "$RUNNER_TEMP/checked-marker/marker.txt"
+
+    # A week on main, where later pull requests read it.
+    - name: Upload the marker
+      if: inputs.mode == 'upload' && github.event_name != 'pull_request'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ runner.temp }}/checked-marker/marker.txt
+        if-no-files-found: error
+        overwrite: true
+        retention-days: ${{ github.ref == 'refs/heads/main' && 7 || 3 }}

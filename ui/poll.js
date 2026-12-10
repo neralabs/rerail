@@ -238,6 +238,7 @@ async function loadRules() {
   // A rule the toast's Undo put back keeps the date it was first added.
   data.rules = keepRestoredDates(toStoredRules(body.rules), scopeTarget().repository ?? "", sentAt);
   data.attachedPacks = attachedPacksOf(body.rules, body.unavailable);
+  data.checkoutBranch = body.checkoutBranch ?? null;
   return true;
 }
 
@@ -552,13 +553,25 @@ async function loadFirstPage(name, field, key, owner = null) {
 
 /**
  * The page after `data[name]`'s cursor, appended without duplicates. `false` when there is none, or when the list
- * moved on meanwhile (another key or scope, or this page already appended by an earlier click).
+ * moved on meanwhile (another key or scope, or this page already appended by an earlier click). A cursor the daemon
+ * refuses (`invalid-cursor`: one an older daemon handed out, kept across an upgrade) starts the list over from its
+ * first page, as a fresh visit reads it; the rows already shown stay until that page replaces them.
  */
 async function loadNextPage(name, field) {
-  const { key, next } = data[name];
+  const { key, next, owner } = data[name];
   if (key === null || next === null) return false;
   const started = generation;
-  const { body } = await get(`${key}&cursor=${encodeURIComponent(next)}`);
+  let body;
+  try {
+    ({ body } = await get(`${key}&cursor=${encodeURIComponent(next)}`));
+  } catch (error) {
+    if (error.code !== "invalid-cursor") throw error;
+    if (started !== generation || data[name].key !== key || data[name].next !== next) return false;
+    // One page and no cursor: the first page's answer replaces the rows, and a render meanwhile keeps showing them.
+    etags.delete(name);
+    data[name] = { ...data[name], next: null, pages: 1 };
+    return loadFirstPage(name, field, key, owner);
+  }
   const current = data[name];
   if (started !== generation || current.key !== key || current.next !== next) return false;
   const id = ROW_ID[field], have = new Set(current.rows.map(id));
@@ -645,7 +658,8 @@ async function refreshSession(id, detail) {
 /** The session's head from the daemon; null when a session already loaded is gone (it is dropped). */
 async function sessionHead(id, detail) {
   try {
-    return (await get(`/api/sessions/${encodeURIComponent(id)}`)).body;
+    // In one repository's dashboard the session's declined count is that repository's, as its row and list are.
+    return (await get(`/api/sessions/${encodeURIComponent(id)}${repositoryFilter().replace(/^&/u, "?")}`)).body;
   } catch (error) {
     if (!detail.loaded || !/answered 404$/u.test(error.message)) throw error;
     dropSession(id);
@@ -1195,7 +1209,7 @@ export function changeScope(scope) {
   ui.mergeSwitching = false;
   ui.mergeScanning = false;
   Object.assign(data, {
-    repository: null, checkout: null, rules: new Map(), attachedPacks: new Map(), activity: {}, activityAll: {},
+    repository: null, checkout: null, checkoutBranch: null, rules: new Map(), attachedPacks: new Map(), activity: {}, activityAll: {},
     activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
     sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, missing: false,
     mergeAssist: null, mergeAssistError: null, behindSince: 0,

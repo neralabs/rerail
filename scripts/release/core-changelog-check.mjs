@@ -5,8 +5,10 @@
 // Release pull request adds; and no entry is written into CHANGELOG.md's first section, unreleased or dated, where every pull request would edit the same lines
 // (or a published release's notes). On the Release pull request, whose first section is a dated heading new against
 // the base and holds the entries it moved out of .changelog/ (checked when they were added), the section leads with a
-// paragraph for the people who upgrade, written under `## Unreleased` on main. ci.yml's lint job runs it, and so does
-// the release-prep run, from a trusted copy of this script, on the work tree it edits (ROOT).
+// paragraph for the people who upgrade, written under `## Unreleased` on main. No section of CHANGELOG.md may hold one
+// `### ` heading twice (repeatedHeadings): on the Release pull request that is release prep's stored edits adding a
+// heading the rebuilt Release commit already has. ci.yml's lint job runs it, and so does the release-prep run, from a
+// trusted copy of this script, on the work tree it edits (ROOT).
 //
 //   node scripts/release/core-changelog-check.mjs BASE [ROOT]   (BASE: the base branch's tip, `origin/main`, fetched;
 //                                                                ROOT: the checkout to check, default this script's)
@@ -14,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CHANGELOG_ENTRIES, changelogEntryFileRefusal, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, firstChangelogSection, handWrittenChangelogEntries, readChangelogEntries, unreleasedChangelogEntries } from "./core.mjs";
-import { releaseNoteRefusal } from "./release-notes.mjs";
+import { releaseNoteRefusal, repeatedHeadingRefusals } from "./release-notes.mjs";
 import { ROOT } from "./packs.mjs";
 
 const [base, root = ROOT] = process.argv.slice(2);
@@ -62,6 +64,8 @@ if (section !== null) {
     failures.push({ file: "CHANGELOG.md", title: "Changelog entry", text: `the entry ${quote(entry)} ${refusal}` });
   }
 }
+
+for (const refusal of repeatedHeadingRefusals("CHANGELOG.md", after)) failures.push({ file: "CHANGELOG.md", title: "Release notes heading", text: refusal });
 
 // An entry the base holds already, in a file under any name (renaming one to give it a type changes no word of it) or
 // as a whole entry of CHANGELOG.md's unreleased section (moved out of it), is not this pull request's. Its type is

@@ -60,15 +60,12 @@ export const SETUP = ["test/support/setup-rerail-home.ts", "test/support/tempora
 export const WINDOWS_EXTRA = ["integration/claude-hook-rules.test.ts"];
 
 /** The shards each unit job runs when it runs every test file (ci.yml's matrices before selection). */
-export const SHARDS = { linux: 3, windows: 5 };
+export const SHARDS = { linux: 8, windows: 12 };
 
 /** The platform whose recorded times each unit job's shards are counted by, as the times file names it. */
 const PLATFORMS = { linux: "linux", windows: "win32" };
 
-/**
- * The longest list of selected paths a job takes on its command line, which node gets whole from bash (Windows'
- * CreateProcess takes 32,767 characters; every test file's path together is about 20,000). Past it, everything.
- */
+/** Select every test past this list length to stay below Windows' command-line limit. */
 const MOST_CHARACTERS = 30_000;
 
 const CODE = /\.(?:[cm]?[jt]sx?)$/u;
@@ -257,36 +254,29 @@ function pathNamer(ts, root) {
   };
 }
 
+/** Limit entries per build because esbuild holds their bundled output in memory. */
+const ENTRIES_PER_BUILD = 64;
+
 /** Bundles `pending` and records each one's import closure in `imports`: esbuild's inputs for it, or itself alone. */
 async function bundle(build, root, pending, imports) {
-  const { metafile } = await build({
-    absWorkingDir: root,
-    entryPoints: pending,
-    bundle: true,
-    packages: "external",
-    platform: "node",
-    format: "esm",
-    metafile: true,
-    write: false,
-    outdir: "out",
-    logLevel: "silent",
-  });
-  for (const output of Object.values(metafile.outputs)) {
-    if (output.entryPoint !== undefined) imports.set(output.entryPoint, new Set(Object.keys(output.inputs)));
+  for (let at = 0; at < pending.length; at += ENTRIES_PER_BUILD) {
+    const { metafile } = await build({
+      absWorkingDir: root,
+      entryPoints: pending.slice(at, at + ENTRIES_PER_BUILD),
+      bundle: true,
+      packages: "external",
+      platform: "node",
+      format: "esm",
+      metafile: true,
+      write: false,
+      outdir: "out",
+      logLevel: "silent",
+    });
+    for (const output of Object.values(metafile.outputs)) {
+      if (output.entryPoint !== undefined) imports.set(output.entryPoint, new Set(Object.keys(output.inputs)));
+    }
   }
   for (const file of pending) if (!imports.has(file)) imports.set(file, new Set([file]));
-}
-
-/**
- * The most entries one build bundles. Each entry's bundle holds its whole closure, and a build returns every bundle at
- * once: one build of every test file returned about 480 MB of code, and its service peaked near 6 GB. Built 50 at a
- * time, each closure is the same and the service peaked near 1.3 GB, in as long.
- */
-const ENTRIES_A_BUILD = 50;
-
-/** Bundles `pending` as `bundle` does, ENTRIES_A_BUILD entries a build. */
-async function bundleInParts(build, root, pending, imports) {
-  for (let at = 0; at < pending.length; at += ENTRIES_A_BUILD) await bundle(build, root, pending.slice(at, at + ENTRIES_A_BUILD), imports);
 }
 
 /** Whether `path` is a code file under `root` that is not bundled yet (not in `imports`). */
@@ -307,16 +297,15 @@ function unbundled(root, imports, nameOf) {
 
 /**
  * Each code file's import closure (file -> Set): bundles `entries`, then every code file they name by path that is
- * not bundled yet, until none is left. esbuild's service is a process of its own that keeps its memory after a build,
- * and a later build starts it again, so it is stopped once the builds end, also when one fails: on Windows, left
- * running in a test worker, it held about 7 GB beside the next selection's own service.
+ * not bundled yet, until none is left.
  */
 async function importClosures(root, entries, nameOf) {
   const { build, stop } = await import("esbuild");
   const imports = new Map();
   try {
-    for (let pending = entries; pending.length > 0; pending = unbundled(root, imports, nameOf)) await bundleInParts(build, root, pending, imports);
+    for (let pending = entries; pending.length > 0; pending = unbundled(root, imports, nameOf)) await bundle(build, root, pending, imports);
   } finally {
+    // Stop the service because it keeps memory after builds end (#1280).
     await stop();
   }
   return imports;

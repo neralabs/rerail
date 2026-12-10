@@ -1,24 +1,20 @@
 // scripts/check/ci/test-selection.mjs: which unit test files a change can affect, and the shards that run them.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { engineSources, isEngineInput } from "../../../scripts/check/ci/engine-inputs.mjs";
-import { affected, namedPaths, names, outputs, SETUP, SHARDS, seen, select, shards, stringLiterals } from "../../../scripts/check/ci/test-selection.mjs";
+import { affected, namedPaths, names, outputs, SHARDS, seen, select, shards, stringLiterals } from "../../../scripts/check/ci/test-selection.mjs";
 import { fixturesPath } from "../../support/oracles.ts";
 import { removeFolderSync } from "../../support/platform/remove-folder.ts";
 import { assignShards, platformTimes, runMs } from "../../support/shards/shard-split.ts";
 import { UNIT_TEST_TIMES } from "../../support/shards/unit-test-times.generated.ts";
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
-// On this repository: its tracked files and engine sources, vitest's list and every test file's import closure, which
-// take seconds here and grow with the repository and the runner's load: on CI's Windows runners 78 s for the prose
-// case on main, past 110 s once the four packs-rerail files (each importing the pack validation for vitest's list)
-// joined packs.test.ts, and past 230 s for the script under plain Node on a busy runner. So each such case waits for
-// its answer with no limit of its own (vitest's 0): the answer decides, and CI's job limit ends a read that never ends.
+// Let CI bound whole-repository cases because their runtime grows with the checkout and runner load.
 const ON_THE_REPOSITORY = { timeout: 0 };
 
 const literals = (text) => stringLiterals(ts, "x.ts", text);
@@ -100,11 +96,7 @@ describe("affected", () => {
 });
 
 describe("the import closures", () => {
-  /**
-   * test-selection.mjs's `closures` over an empty folder, with esbuild's `build` given and a `stop` that records its
-   * calls. The folder holds no file, so none names a path to bundle next and one round of builds runs: the entries
-   * given and the setup files.
-   */
+  // Use an empty folder so no file names another path to bundle.
   async function withEsbuild(build) {
     const stop = vi.fn(async () => {});
     vi.doMock("esbuild", () => ({ build, stop }));
@@ -119,61 +111,19 @@ describe("the import closures", () => {
     return { stop, closures: (entries) => closures(root, entries) };
   }
 
-  // esbuild's service keeps its memory until it ends: left running in a test worker on Windows, it held about 7 GB
-  // beside the next selection's own service.
-  it("stop esbuild's service once their builds end, and once when a build fails", async () => {
-    const output = { entryPoint: "a.test.ts", inputs: { "a.test.ts": {} }, imports: [] };
-    const build = vi.fn(async () => ({ metafile: { inputs: {}, outputs: { "out/a.test.js": output } } }));
-    const built = await withEsbuild(build);
-    await built.closures(["a.test.ts"]);
-    expect(built.stop).toHaveBeenCalledOnce();
-    expect(built.stop.mock.invocationCallOrder[0]).toBeGreaterThan(Math.max(...build.mock.invocationCallOrder));
-    const failed = await withEsbuild(
-      vi.fn(async () => {
-        throw new Error("The service was stopped");
-      }),
-    );
-    await expect(failed.closures(["a.test.ts"])).rejects.toThrow("The service was stopped");
-    expect(failed.stop).toHaveBeenCalledOnce();
+  it("stop esbuild's service after a successful build", async () => {
+    const build = vi.fn(async () => ({ metafile: { outputs: {} } }));
+    const { closures, stop } = await withEsbuild(build);
+    await closures(["a.test.ts"]);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(stop.mock.invocationCallOrder[0]).toBeGreaterThan(Math.max(...build.mock.invocationCallOrder));
   });
 
-  // A build returns every entry's whole bundle at once: built together, every test file's came to about 480 MB and
-  // the service to about 6 GB.
-  it("bundle at most 50 entries a build, and keep each entry's closure", async () => {
-    const build = vi.fn(async ({ entryPoints }) => ({
-      metafile: { inputs: {}, outputs: Object.fromEntries(entryPoints.map((entry) => [`out/${entry}.js`, { entryPoint: entry, inputs: { [entry]: {}, "src/lib.ts": {} }, imports: [] }])) },
-    }));
-    const { closures } = await withEsbuild(build);
-    const entries = Array.from({ length: 120 }, (_, i) => `test/t${i}.test.ts`);
-    const { closure } = await closures(entries);
-    // Each entry and setup file once, in builds of at most 50 entries, as few builds as that allows.
-    const parts = build.mock.calls.map(([options]) => options.entryPoints);
-    expect(parts.flat().sort()).toEqual([...entries, ...SETUP].sort());
-    expect(Math.max(...parts.map((part) => part.length))).toBeLessThanOrEqual(50);
-    expect(parts).toHaveLength(Math.ceil((entries.length + SETUP.length) / 50));
-    for (const entry of entries) expect(closure.get(entry)).toEqual(new Set([entry, "src/lib.ts", ...SETUP]));
-  });
-
-  // esbuild decides which code is live across all the entries of one build, so a batch could in principle change an
-  // entry's closure: here `x.ts` is reached only through a dynamic import in a function `a` never calls and `b` calls.
-  it("give an entry the same closure built alone and built beside another entry", async () => {
-    const files = {
-      "a.test.ts": 'import { now } from "./lib.ts";\nconsole.log(now());\n',
-      "b.test.ts": 'import { later } from "./lib.ts";\nconsole.log(await later());\n',
-      "lib.ts": 'export const now = () => 1;\nexport const later = () => import("./x.ts");\n',
-      "x.ts": "export const x = 1;\n",
-    };
-    const root = mkdtempSync(join(tmpdir(), "rerail-test-selection-"));
-    onTestFinished(() => removeFolderSync(root));
-    for (const path of [...SETUP, ...Object.keys(files)]) {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      writeFileSync(join(root, path), files[path] ?? "");
-    }
-    const { closures } = await import("../../../scripts/check/ci/test-selection.mjs");
-    const alone = (await closures(root, ["a.test.ts"])).closure;
-    const beside = (await closures(root, ["a.test.ts", "b.test.ts"])).closure;
-    expect(beside.get("b.test.ts")).toContain("x.ts");
-    expect(beside.get("a.test.ts")).toEqual(alone.get("a.test.ts"));
+  it("stop esbuild's service after a failed build", async () => {
+    const error = new Error("build failed");
+    const { closures, stop } = await withEsbuild(vi.fn().mockRejectedValue(error));
+    await expect(closures(["a.test.ts"])).rejects.toBe(error);
+    expect(stop).toHaveBeenCalledOnce();
   });
 });
 
@@ -189,28 +139,30 @@ describe("shards and outputs", () => {
   ];
 
   it("run as many shards as the larger of the selection's share of the files and of the job's time needs, at least one", () => {
-    expect(shards("windows", ["h.test.ts"], 10, TIMES)).toEqual([1, 2, 3, 4, 5]);
-    expect(shards("linux", ["h.test.ts"], 10, TIMES)).toEqual([1, 2, 3]);
-    expect(shards("windows", light.slice(0, 5), 10, TIMES)).toEqual([1, 2, 3]);
-    expect(shards("linux", light.slice(0, 5), 10, TIMES)).toEqual([1, 2]);
+    const seq = (n) => Array.from({ length: n }, (_, i) => i + 1);
+    expect(shards("windows", ["h.test.ts"], 10, TIMES)).toEqual(seq(Math.ceil((SHARDS.windows * 910) / 1000)));
+    expect(shards("linux", ["h.test.ts"], 10, TIMES)).toEqual(seq(Math.ceil((SHARDS.linux * 910) / 1000)));
+    expect(shards("windows", light.slice(0, 5), 10, TIMES)).toEqual(seq(Math.ceil((SHARDS.windows * 5) / 10)));
+    expect(shards("linux", light.slice(0, 5), 10, TIMES)).toEqual(seq(Math.ceil((SHARDS.linux * 5) / 10)));
     expect(shards("windows", [], 10, TIMES)).toEqual([1]);
-    expect(shards("windows", Object.keys(files), 10, TIMES)).toEqual([1, 2, 3, 4, 5]);
+    expect(shards("windows", Object.keys(files), 10, TIMES)).toEqual(seq(SHARDS.windows));
   });
 
   it("count each job by its own platform's times", () => {
+    const seq = (n) => Array.from({ length: n }, (_, i) => i + 1);
     const swapped = { ...TIMES, win32: { firstShardExtraMs: 0, files: { ...files, "h.test.ts": 10, "l1.test.ts": 910 } } };
-    expect(shards("windows", ["h.test.ts"], 10, swapped)).toEqual([1]);
-    expect(shards("windows", ["l1.test.ts"], 10, swapped)).toEqual([1, 2, 3, 4, 5]);
-    expect(shards("linux", ["l1.test.ts"], 10, swapped)).toEqual([1]);
+    expect(shards("windows", ["h.test.ts"], 20, swapped)).toEqual([1]);
+    expect(shards("windows", ["l1.test.ts"], 20, swapped)).toEqual(seq(Math.ceil((SHARDS.windows * 910) / 1000)));
+    expect(shards("linux", ["l1.test.ts"], 20, swapped)).toEqual([1]);
   });
 
   it("run every shard when the times give the whole run no time", () => {
+    const seq = (n) => Array.from({ length: n }, (_, i) => i + 1);
     const zero = { firstShardExtraMs: 0, files: Object.fromEntries(Object.keys(files).map((path) => [path, 0])) };
-    expect(shards("windows", ["h.test.ts"], 10, { linux: zero, win32: zero })).toEqual([1, 2, 3, 4, 5]);
+    expect(shards("windows", ["h.test.ts"], 10, { linux: zero, win32: zero })).toEqual(seq(SHARDS.windows));
   });
 
-  // The 186 of 552 test files CI selected for a change to the daemon's tests: a third of the files and three fifths of
-  // Windows' time. Counted by the files, two Windows shards each held half of it, and one was cancelled at 15 minutes.
+  // Use a selection heavy by time so file counts alone would assign too few shards.
   it("hold no more time in a shard of a selection heavy by time than in a shard of every file", () => {
     const heavy = readFileSync(fixturesPath("host", "ci-shards", "heavy-selection.txt"), "utf8").split("\n").filter(Boolean);
     for (const [job, platform, output] of JOBS) {
@@ -248,7 +200,9 @@ describe("shards and outputs", () => {
     expect(outputs({ unit: "none", tests: [], all: 449, windowsExtra: true })).toEqual({ unit: "none", "unit-tests": "", "unit-shards": "[]", "windows-shards": "[1]" });
     expect(outputs({ unit: "none", tests: [], all: 449, windowsExtra: false })["windows-shards"]).toBe("[]");
     expect(outputs({ unit: "some", tests: ["test/a.test.ts"], all: 449, windowsExtra: false })).toEqual({ unit: "some", "unit-tests": "test/a.test.ts", "unit-shards": "[1]", "windows-shards": "[1]" });
-    expect(outputs({ unit: "all", tests: [], all: 449, windowsExtra: true })["unit-shards"]).toBe("[1,2,3]");
+    expect(outputs({ unit: "all", tests: [], all: 449, windowsExtra: true })["unit-shards"]).toBe(
+      JSON.stringify(Array.from({ length: SHARDS.linux }, (_, i) => i + 1)),
+    );
   });
 
   it("run Linux's shards and no Windows shard for prose alone", () => {

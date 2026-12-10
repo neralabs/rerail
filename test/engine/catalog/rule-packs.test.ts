@@ -19,6 +19,7 @@ import { fileEndings, globPattern, nearMiss, packLooksFor, scanRepository, signa
 import {
   cachedRecommendRulePacks,
   RECOMMENDATION_CACHE_MS,
+  readRulePack,
   readRulePacks,
   recommendRulePacks,
   type PublishedRulePacks,
@@ -109,6 +110,33 @@ describe("rule pack definitions", () => {
   const definition = (id: string, ruleId: string, rule: object = {}) => ({
     format: "rerail.rule-pack/v1", id, name: id, category: "language", covers: "c", reason: "r", match: { any: [{ files: ["**/*.ts"], label: "*.ts files" }] },
     rules: [{ id: ruleId, document: `rules/${ruleId}.json`, title: "t", group: "g", ...rule }],
+  });
+
+  it("names the schema error when reading an invalid pack", async () => {
+    const folder = await temporaryDirectory("rerail-rule-pack-def-");
+    writeFileSync(join(folder, "pack.json"), "{}");
+
+    expect(() => readRulePack(folder)).toThrow(expect.objectContaining({ name: "PackSchemaError" }));
+  });
+
+  it("quotes the duplicate clause ID where an option spreads into several clauses", async () => {
+    const root = await temporaryDirectory("rerail-rule-pack-def-");
+    const clause = {
+      id: "pass  statement.",
+      forbid: { ast: { language: "python", rule: { kind: "pass_statement" } } },
+      violation: { anchor: "witness.span", code: "PASS", message: "Remove this pass statement." },
+    };
+    const folder = writePack(root, definition("one", "cyclomatic"), { "rules/cyclomatic.json": {
+      ...codeRule,
+      clauses: [
+        { id: "options", define: { options: { on: { type: "boolean", default: true } } } },
+        { $option: "on", cases: { true: [clause, clause] }, spread: true },
+      ],
+    } });
+
+    expect(() => readRulePack(folder)).toThrow(expect.objectContaining({
+      installReason: 'Rule pack one: rules/cyclomatic.json clauses.2.id Duplicate clause id: "pass  statement.".',
+    }));
   });
 
   it("reject a rule listed by two packs", async () => {

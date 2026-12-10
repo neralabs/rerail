@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { realpathSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
@@ -22,6 +22,10 @@ import {
   type CodeRule,
   type StoredLibraryDocument,
   libraryRules,
+  createdRulesDirectory,
+  readCreatedRerailRule,
+  storeLibraryRule,
+  setUpRepository,
 } from "../../src/engine/index.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -167,6 +171,111 @@ describe("quarantined code rule rows", () => {
       expect(conversationOnly.quarantined).toEqual([]);
     } finally {
       stores.close();
+    }
+  });
+});
+
+/** A rule created by you written in `.rerail`, as `rerail rules add` stores it. */
+const RERAIL_RULE = {
+  id: "mine-no-needle",
+  source: [
+    '.policy "mine-no-needle" revision 1', '.description "No NEEDLE."', ".language python", ".mode steer", '.scope include "api/**/*.py"',
+    '.violation N(at: node) code "N1" "no NEEDLE"', 'N(c) :- kind(c, "identifier"), text(c, "NEEDLE").', "",
+  ].join("\n"),
+  files: {},
+};
+
+/**
+ * A set-up repository whose library holds {@link RERAIL_RULE}, added to it, as a command stores it; then the reading
+ * that command kept beside the rule's folder removed, as for a daemon of another engine build, which has none of its own.
+ */
+function repositoryWithRerailRule(): { checkout: string; databasePath: string; repositoryKey: string; rulePath: string } {
+  const checkout = realpathSync(root);
+  execFileSync("git", ["init", "--quiet"], { cwd: checkout });
+  const databasePath = join(checkout, ".rerail", "rerail.sqlite");
+  const repositoryKey = setUpTestRepository(checkout, {}, databasePath);
+  const database = openRerailDatabase(databasePath);
+  try {
+    const read = readCreatedRerailRule(createdRulesDirectory(databasePath), RERAIL_RULE);
+    if (!read.ok) throw new Error(read.reason);
+    storeLibraryRule(database, loadRuleCatalog(), { kind: "rerail", rule: read.rule });
+    setUpRepository(database, repositoryKey, { packs: [], rules: [{ sourceKind: "library_rule", sourceId: RERAIL_RULE.id, folder: "" }] });
+    rmSync(`${dirname(read.rule.path)}.readings.json`);
+    return { checkout, databasePath, repositoryKey, rulePath: read.rule.path };
+  } finally {
+    database.$client.close();
+  }
+}
+
+/**
+ * This process as the daemon starts it: it has read no rule file yet, and reads them off its thread from now on
+ * (`readRuleFilesInBackground`). Imported afresh after `vi.resetModules`, as that state is the modules' own.
+ */
+async function daemonModules() {
+  vi.resetModules();
+  const engine = await import("../../src/engine/index.js");
+  engine.readRuleFilesInBackground();
+  return {
+    engine,
+    api: { ...await import("../../src/api/http.js"), ...await import("../../src/api/operations.js"), ...await import("../../src/api/stores.js") },
+  };
+}
+
+describe("a .rerail rule created by you that the daemon is still reading", { timeout: 120_000 }, () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("fails no check and is listed as being read, not as broken or missing, then runs once read", async () => {
+    const { checkout, databasePath, repositoryKey, rulePath } = repositoryWithRerailRule();
+    await mkdir(join(checkout, "api"));
+    // The engine's child is held before it reads anything (a preload it inherits) until `release` is there, so the
+    // read is still running at every step until the test lets it go.
+    const release = join(checkout, "release");
+    const preload = join(checkout, "hold-rr-child.cjs");
+    writeFileSync(preload, `if (process.argv.some(arg => /rr-child\\.[jt]s$/u.test(arg))) { const cell = new Int32Array(new SharedArrayBuffer(4)); while (!require("node:fs").existsSync(${JSON.stringify(release)})) Atomics.wait(cell, 0, 0, 20); }\n`);
+    vi.stubEnv("NODE_OPTIONS", [process.env.NODE_OPTIONS, `--require ${JSON.stringify(preload)}`].filter(Boolean).join(" "));
+    const { engine, api } = await daemonModules();
+
+    const catalogs = new engine.CheckoutCatalogs(databasePath);
+    const { recorder, audits } = recordingAudits();
+    const catalog = catalogs.catalog(checkout);
+    const enforcer = new engine.NativeCodeRuleEnforcer(catalog, {
+      workspaceRoot: checkout,
+      steerDelivery: { requestSteer: async () => undefined },
+      audits: recorder,
+      mode: "log",
+    });
+    const stores = new api.DatabaseApiStores(databasePath, {
+      health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
+      origin: () => "http://127.0.0.1:4737",
+    });
+    try {
+      expect(catalog.snapshot().rerailRules).toEqual([]);
+      expect(catalog.quarantined()).toEqual([]);
+      await enforcer.openWorkspace("session");
+      enforcer.refreshCodeRules();
+      expect(enforcer.snapshotStatus().failures).toEqual([]);
+      expect([...audits.values()].filter(audit => audit.result?.status === "failed")).toEqual([]);
+
+      const app = api.createRerailApi(stores, api.operations, { version: "0.0.0-test" });
+      const library = await (await app.request("/api/library-rules")).json() as { quarantined: unknown[] };
+      expect(library.quarantined).toEqual([{ ruleId: RERAIL_RULE.id, kind: "code", owner: "library", reason: engine.READING_IN_BACKGROUND, code: "being-read" }]);
+      const rules = await (await app.request(`/api/repository/rules?${new URLSearchParams({ repository: repositoryKey })}`)).json() as { unavailable: unknown[] };
+      expect(rules.unavailable).toEqual([{ sourceKind: "library_rule", sourceId: RERAIL_RULE.id, folder: "", reason: "being-read" }]);
+
+      writeFileSync(release, "");
+      await engine.withRuleFilesRead(() => engine.describeRuleFiles([rulePath]));
+      // The next event after the read landed reads the rules again.
+      expect(catalog.refresh()).toBe(true);
+      expect(catalog.snapshot().rerailRules.map(rule => rule.id)).toEqual([RERAIL_RULE.id]);
+      expect(catalog.quarantined()).toEqual([]);
+      const after = await (await app.request(`/api/repository/rules?${new URLSearchParams({ repository: repositoryKey })}`)).json() as { unavailable: unknown[] };
+      expect(after.unavailable).toEqual([]);
+    } finally {
+      stores.close();
+      await enforcer.close();
+      catalogs.close();
     }
   });
 });
