@@ -327,7 +327,7 @@ describe("Move to repo and Remove local copy model helpers", () => {
   });
 });
 
-describe("rule sheet rendering for Move to repo and Remove local copy", () => {
+describe("rule sheet rendering", () => {
   class PanelStubNode {
     tag: string;
     className = "";
@@ -455,6 +455,24 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     sheetState.movingId = null;
     sheetState.cleaningId = null;
     sheetState.cleanWait = null;
+  });
+
+  it("says only the selected rule is off when another rule is on", () => {
+    const root = installDom();
+    data.rules = new Map([
+      ["local:off", ruleEntry("local:off", {
+        enabled: false,
+        folderStates: ["", "packages/web"].map(folder => ({ ...folderState(folder, "library_rule", "local:off"), on: false })),
+      })],
+      ["local:on", ruleEntry("local:on")],
+    ]);
+    ui.panel = { kind: "rule", id: "local:off" };
+
+    renderPanel(root);
+
+    const body = root.firstChild?.children.find(node => node.className === "pbody");
+    const note = body?.children.find(node => node.className === "pstats-none" && !node.hidden);
+    expect(note?.textContent).toBe("This rule is off. It finds and steers nothing.");
   });
 
   it("renders Move to repo when scoped to a checkout with target checkout and branch, and explains why edited copies, turned-off rules, or repo-only scope cannot move", () => {
