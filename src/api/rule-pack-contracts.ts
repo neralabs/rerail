@@ -1,8 +1,12 @@
 import { z } from "zod";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
-import { RULE_PACK_CATEGORIES, ruleDimensionsSchema } from "../engine/catalog/rule-packs.js";
+import { RULE_PACK_CATEGORIES, RULE_RISKS, ruleDimensionsSchema } from "../engine/catalog/rule-packs.js";
+import { RULE_TAGS } from "../engine/catalog/rule-schema.js";
 import { RULE_KINDS } from "../engine/storage/schema.js";
 import { inactiveRuleSchema } from "./repository-contracts.js";
+
+const packLanguagesSchema = z.array(z.string())
+  .describe("The languages the pack is for, by their ids in the language registry (languages/*.json), the one it is filed under first; empty when its pack.json does not say (a pack from before the field, a folder of rules without pack.json).");
 
 const ruleExampleSchema = z.object({
   path: z.string().optional(),
@@ -21,7 +25,10 @@ export const rulePackSchema = z.object({
     .describe("Who publishes the pack: rerail for Rerail's own; else the npm scope (@acme), or the package name when it has no scope. Rerail has not reviewed a third party's pack."),
   installedFrom: z.enum(["folder", "tarball"]).optional()
     .describe("Set when the pack was installed from a folder or a tarball on this computer (rerail packs add <folder>), not from the npm registry: its package.json names it, and no one published it."),
+  repositoryPath: z.string().optional()
+    .describe("Set for a pack the repository keeps and lists in its .rerail/packs.json (a custom pack), with a checkout: the path the file's entry gives, relative to the repository's root (api/.rerail), whether the folder has its own pack.json or not. Absent for every other pack, a published pack the file lists by id included."),
   category: z.enum(RULE_PACK_CATEGORIES),
+  languages: packLanguagesSchema,
   covers: z.string(),
   reason: z.string().describe("The pack's own summary of what makes it fit; the reason for a repository comes from the recommendations."),
   honourSuppressionComments: z.boolean().describe("Whether the pack's rules honour their linters' suppression comments (# noqa, eslint-disable)."),
@@ -37,6 +44,8 @@ export const rulePackSchema = z.object({
       .describe("One example the rule catches and one it lets pass, where the pack has them."),
     dimensions: ruleDimensionsSchema.optional()
       .describe("Where the pack gives them: what goes wrong when the rule is broken (risk), where its code lives (layer), the worst realistic outcome (severity), and the hazard id packs share when they catch the same thing in different stacks."),
+    tags: z.array(z.enum(RULE_TAGS)).optional()
+      .describe("The topics a person looks for the rule by, from Rerail's fixed list, where its pack or its document gives them."),
     inactive: inactiveRuleSchema.optional(),
   }).strict()),
 }).strict();
@@ -64,11 +73,14 @@ export const publishedRulePacksSchema = z.object({
     id: z.string(),
     name: z.string(),
     category: z.enum(RULE_PACK_CATEGORIES),
+    languages: packLanguagesSchema,
     covers: z.string(),
     publisher: z.string().describe("As for an installed pack: rerail for Rerail's own, else the npm scope or package name."),
     packageName: z.string(),
     version: z.string().describe("The version offered: npm's under the update channel's tag, or the installed one where it stands in (npm cannot give the pack, or the one installed is newer)."),
     ruleCount: z.number().int().positive().describe("The rules on once the pack is added."),
+    risks: z.partialRecord(z.enum(RULE_RISKS), z.number().int().positive())
+      .describe("How many of the rules on once the pack is added guard against each risk (their dimensions), by risk; a risk none of them has is left out, and a pack whose rules give no dimensions has {}."),
     installedVersion: z.string().nullable().describe("The version of this package this Rerail loads now; null when it is not installed."),
     reason: z.string().optional().describe("Why the pack is suggested for the checkout; absent when it does not fit it."),
     folder: z.string().optional().describe("Folder to add the pack in, as for the recommendations; absent when it does not fit."),

@@ -149,8 +149,7 @@ export function ruleLanguages(document: RuleDocument): readonly CodeRuleAstLangu
   if (document.kind === "conversation" || (document.kind === "rerail" && document.rule.toolCalls)) return [];
   let languages = KNOWN_LANGUAGES.get(document.rule);
   if (languages === undefined) {
-    const documents = document.kind === "rerail" ? [document.rule, ...document.rule.parts] : jsonRuleDocuments(document.rule);
-    languages = [...new Set(documents.flatMap(languagesInScope))];
+    languages = document.kind === "rerail" ? documentsLanguages([document.rule, ...document.rule.parts]) : codeRuleLanguages(document.rule);
     KNOWN_LANGUAGES.set(document.rule, languages);
   }
   return languages;
@@ -159,11 +158,19 @@ export function ruleLanguages(document: RuleDocument): readonly CodeRuleAstLangu
 /** Each rule body's languages once worked out: the catalog keeps one body per rule until it is read again, and the dashboard asks for them at every poll. */
 const KNOWN_LANGUAGES = new WeakMap<object, readonly CodeRuleAstLanguage[]>();
 
-/** A JSON code rule as the documents {@link languagesInScope} reads: one per language its queries name. */
-function jsonRuleDocuments(rule: Extract<RuleDocument, { kind: "code" }>["rule"]): Pick<RerailRunDocument, "scope" | "language">[] {
+/** The languages whose files the documents of one rule read, each once ({@link languagesInScope}). */
+export function documentsLanguages(documents: readonly Pick<RerailRunDocument, "scope" | "language">[]): CodeRuleAstLanguage[] {
+  return [...new Set(documents.flatMap(languagesInScope))];
+}
+
+/**
+ * The languages whose files a JSON code rule reads: its scope read as one document per language its queries name, or as
+ * one of no language where they name none.
+ */
+export function codeRuleLanguages(rule: Extract<RuleDocument, { kind: "code" }>["rule"]): CodeRuleAstLanguage[] {
   const scope = { include: rule.scope?.include ?? [], exclude: rule.scope?.exclude ?? [], text: [] };
   const languages = [...namedLanguages(rule.clauses)];
-  return languages.length === 0 ? [{ scope, language: null }] : languages.map(language => ({ scope, language }));
+  return documentsLanguages(languages.length === 0 ? [{ scope, language: null }] : languages.map(language => ({ scope, language })));
 }
 
 /** Whether `path` lies inside one of `folders` (relative to the same checkout): a checkout nested in it, for instance. */

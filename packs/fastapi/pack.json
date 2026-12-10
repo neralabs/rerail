@@ -3,6 +3,7 @@
   "id": "fastapi",
   "name": "FastAPI",
   "category": "framework",
+  "languages": ["python"],
   "covers": "Rerail's own FastAPI rules, from the FastAPI docs and maintainers' review advice, for safe dependencies, routes, lifespans and async endpoints.",
   "reason": "matches FastAPI",
   "match": {

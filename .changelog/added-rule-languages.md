@@ -1,0 +1,1 @@
+`GET /api/repository/rules` lists the languages whose files each rule reads (`languages`), worked out from the rule's scope the way Rerail routes files to languages, so a rule over `**/*.tsx` is TypeScript's alone and one over every file of TypeScript's rules is JavaScript's too.

@@ -3,6 +3,7 @@
   "id": "django",
   "name": "Django",
   "category": "framework",
+  "languages": ["python"],
   "covers": "Rerail's own Django and Django REST framework rules, from the Django and DRF docs and maintainers' review advice, for safe and efficient models, querysets, transactions, views, settings, serializers, permissions and pagination.",
   "reason": "matches Django",
   "match": {

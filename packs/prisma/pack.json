@@ -3,6 +3,7 @@
   "id": "prisma",
   "name": "Prisma",
   "category": "framework",
+  "languages": ["javascript", "typescript"],
   "covers": "Rerail's own Prisma rules, from the Prisma docs: one PrismaClient per process, request bodies parsed before they reach a write, and mail, payments and requests kept out of interactive transactions.",
   "reason": "matches Prisma",
   "match": {

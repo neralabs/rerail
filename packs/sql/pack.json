@@ -3,6 +3,7 @@
   "id": "sql",
   "name": "SQL",
   "category": "language",
+  "languages": ["sql"],
   "covers": "Linter-equivalent to SQLFluff 4.4.0, for correct, consistent SQL.",
   "reason": "matches SQL",
   "match": {

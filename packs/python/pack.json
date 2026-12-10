@@ -3,6 +3,7 @@
   "id": "python",
   "name": "Python",
   "category": "language",
+  "languages": ["python"],
   "covers": "Linter-equivalent to Ruff 0.16.9 and Bandit 1.9.4, for correct, clean and secure Python, with Rerail's own rules for HTTP timeouts, request data run as code and unverified JWTs.",
   "reason": "matches Python",
   "match": {

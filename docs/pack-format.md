@@ -97,8 +97,10 @@ packs/<id>/
 - **`peerDependencies`**: the core range. A pack has no `dependencies`. A pack that ships a rule in a language core first
   reads in a later release (`LANGUAGE_SINCE` in `scripts/release/core.mjs`), whose ast rule uses a key core first
   reads in a later release (`RULE_KEY_SINCE` there), that ships a rule written in `.rerail` (`RERAIL_DOCUMENTS_SINCE`:
-  0.2.1), or that gives a rule `dimensions` (`DIMENSIONS_SINCE`: 0.2.2), leaves older cores out from that release on,
-  as for `heldOff` below: they refuse the document, or `pack.json` for `dimensions`, and would drop the whole pack.
+  0.2.1), that gives a rule `dimensions` (`DIMENSIONS_SINCE`: 0.2.2), or that names a `pack.json` field core first
+  reads in a later release (`PACK_FIELD_SINCE`: the pack's `languages` and a rule's `tags`, 0.2.7), leaves older cores
+  out from that release on, as for `heldOff` below: they refuse the document, or `pack.json` for a field, and would
+  drop the whole pack.
   Once core is at that release the pack validation fails a range that admits them, and the Release pull
   request raises the range of each such pack it releases ([release](release.md#release-pull-request)). The Release pull
   request also has each released core from 0.1.5 load the pack, so a rule an older core refuses for any other reason
@@ -170,6 +172,8 @@ packs/<id>/
 - **`name`**: the title on the dashboard, in set-up and in a steer's note.
 - **`covers`**: the dashboard's one-sentence line under the pack's name.
 - **`category`**: `language`, `framework` or `repository`.
+- **`languages`** (optional): the languages the pack is for, by their ids in the
+  [language registry](../languages/README.md), the one it is filed under first.
 - **`match`** (required): `{ "any": [signal, …] }`, what set-up recommends the pack for. A signal is file globs or
   package dependencies.
 - **`reason`**: the pack's own summary.
@@ -177,7 +181,7 @@ packs/<id>/
   comments.
 - **`rules`**: the pack's rules. Each entry has an `id` ([Rule ids](#rule-ids)), a `document` (required,
   `rules/<id>.json` or `rules/<id>.rerail`), a `title` and `group`, and optional `parts` (a `.rerail` rule's other
-  documents), `mode`, `on`, `heldOff`, `examples` and `dimensions`.
+  documents), `mode`, `on`, `heldOff`, `examples`, `dimensions` and `tags`.
 
 <details>
 <summary>Field details</summary>
@@ -193,6 +197,14 @@ packs/<id>/
   test checks that every pinned version (`upstream/<tool>/gates.yaml`) appears.
 - **`category`** drives the kind chips of the dashboard's rule pack catalog, which lists languages, then frameworks,
   then repository packs.
+- **`languages`** is what the dashboard files the pack under, and which languages' rule lists offer its rules. Each id
+  appears once. A framework pack names its language's ids: a React pack is `["javascript", "typescript"]`, and Blade's
+  is `["php", "blade"]`, filed under PHP. A pack that states them must name every language whose files one of its
+  rules reads, as the engine works that out from the rule's scope and `.language` (check 1); the rule packs API also
+  returns each rule's own languages. A pack that leaves the field out is filed by its rules alone. Every pack Rerail
+  publishes states it. Cores before 0.2.7 refuse the field, so once core is at 0.2.7 the pack validation fails a pack
+  using it whose core range admits an older core, and the Release pull request raises the range of each such pack it
+  releases to `>=0.2.7-0`.
 - **`match` signals:**
   - `{ "files", "exclude"?, "label" }`: repository-relative globs. `**` crosses folders, `*` and `?` stay within one,
     `{a,b}` gives alternatives.
@@ -236,6 +248,11 @@ packs/<id>/
     rules by risk, and the rule packs API returns them. Rerail's own rules give it; a port may. Cores before 0.2.2
     refuse the field, so once core is at 0.2.2 the pack validation fails a pack using it whose core range admits an
     older core, and the Release pull request raises the range of each such pack it releases to `>=0.2.2-0`.
+  - `tags` is a list of topics a person looks for the rule by, from Rerail's fixed list
+    ([rule dimensions](rule-dimensions.md#tags), which lists them), each once: `["error-handling", "logging"]`.
+    The dashboard searches and filters rules by them across packs, and the rule packs API returns them. A rule's
+    document may give its own instead (`.tags` in `.rerail`, `tags` in JSON), which `pack.json`'s replace. Cores before
+    0.2.7 refuse the field, as for `languages`.
 
 **Conversation rules.** A pack may also ship a conversation rule: the rule object of
 [rule-schema.ts](../src/engine/catalog/rule-schema.ts) (`id`, `mode`, `match`, `sample`, `action`, optional `repeat`)
@@ -294,8 +311,8 @@ A rule may be a `.rerail` file instead of a JSON document: `"document": "rules/<
 rule. Its `.policy` id is its file name and the entry's `id`. Core asks the engine to read it, with every file it
 includes, and takes from it what it says: its revision, `.description`, `.mode`, `.language`, `.scope`, the
 violation codes it reports, the options its rules read and each violation's `suppress` and `fix` lines. `pack.json`
-restates none of it; `title`, `group`, `mode`, `on`, `heldOff`, `examples` and `dimensions` are given there as for
-every rule. A rule that reads files is a code rule; one that reads the coding agent's tool calls (`.scope
+restates none of it; `title`, `group`, `mode`, `on`, `heldOff`, `examples`, `dimensions` and `tags` are given there as
+for every rule. A rule that reads files is a code rule; one that reads the coding agent's tool calls (`.scope
 tool_calls`) is a conversation rule (below).
 
 Every pack Rerail ships writes its rules in `.rerail`
@@ -768,7 +785,7 @@ To see every false positive and false negative of one ported rule:
 
 | # | Check | Fails when |
 |---|---|---|
-| 1 | Rules | A rule document or candidate is unlisted, missing, misnamed or doesn't compile (a conversation rule: doesn't parse, or has a pattern the engine refuses; a `.rerail` rule: the engine refuses it or one of its parts, a part carries another id, revision or mode, or it does what a pack's `.rerail` rule cannot do yet); an id breaks the [id rule](#packjson) |
+| 1 | Rules | A rule document or candidate is unlisted, missing, misnamed or doesn't compile (a conversation rule: doesn't parse, or has a pattern the engine refuses; a `.rerail` rule: the engine refuses it or one of its parts, a part carries another id, revision or mode, or it does what a pack's `.rerail` rule cannot do yet); an id breaks the [id rule](#packjson); a rule reads a language's files that the pack's stated `languages` leave out |
 | 2 | Proof | A rule has neither `examples` nor a port entry in `conformance.json`; an id in `own` isn't a rule `pack.json` ships, or its document sets `violation.suppress`; a `.rerail` rule names a linter's comments without a port entry, or another tool's than its port's, or ports no tool and a document of it has no `.test` block |
 | 3 | Examples | An example isn't caught, or doesn't pass, as it says (a conversation rule: doesn't fire, or fires; a `.rerail` tool-call rule: gives no finding at its command, or one); a `.rerail` rule's `.test` block fails |
 | 4 | Ports | A shipped port disagrees with its expected findings outside `divergences.json`; suppression data is missing or stale |
@@ -922,7 +939,8 @@ conformance check (`npm run test:conformance`), not here.
    - `files` publishes `pack.json`, `rules`, `LICENSE` and, when present, `licenses`. No entry may cover
      `conformance.json`, `divergences.json`, `upstream` or `candidates`.
    - Once core is at the release that first reads what the pack ships (`heldOff`, a language added since 0.1.0, a rule
-     written in `.rerail`, `dimensions`, the core `rerail.core` states), the core range leaves every older core out.
+     written in `.rerail`, `dimensions`, `languages` or `tags`, the core `rerail.core` states), the core range leaves
+     every older core out.
    - `rerail`, where present, is `{ "core": "<major>.<minor>.<patch>" }`; `rerail.core`, where the pack's `.rerail` rules
      offer fixes, name linters' comments, read tool calls or have `parts`, is 0.2.3 (`RERAIL_RULE_FEATURES_SINCE`) or
      later.

@@ -120,7 +120,7 @@ function withListedPacks(installed: RuleCatalog, declared: RuleCatalog, director
       skipped.push({ path: checkoutPath!, packageName: loaded.packageName, version: loaded.version, reason: taken });
       continue;
     }
-    added.push({ ...loaded, checkoutFolders: packAttachmentFolders(pack) });
+    added.push({ ...loaded, checkoutFolders: packAttachmentFolders(pack), ...(pack.kind === "repository" ? { listedPath: pack.path } : {}) });
   }
   if (added.length === 0) return skipped.length === 0 ? installed : { ...installed, skipped: [...installed.skipped, ...skipped] };
   const ruleIds = added.flatMap(pack => pack.rules.map(rule => [rule.id, pack.id] as const));

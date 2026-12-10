@@ -1,0 +1,1 @@
+A rule pack can say which languages it is for in a new `languages` field of `pack.json`, and every pack Rerail publishes now does. `GET /api/rule-packs` and `GET /api/rule-packs/published` return it, the language the pack is filed under first.

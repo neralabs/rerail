@@ -22,10 +22,14 @@ import {
   readRulePack,
   readRulePacks,
   recommendRulePacks,
+  rulesStartingOn,
+  startingRisks,
+  type PublishedRulePack,
   type PublishedRulePacks,
   type RulePack,
 } from "../../../src/engine/catalog/rule-packs.js";
 import { installedPacksPrefix } from "../../../src/engine/catalog/rule-catalog.js";
+import { RULE_TAGS } from "../../../src/engine/catalog/rule-schema.js";
 import { readRuleDocument } from "../../../src/engine/catalog/rule-documents.js";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
@@ -100,7 +104,7 @@ async function withTestPacks(repository = false): Promise<readonly RulePack[]> {
 describe("rule pack definitions", () => {
   const conversation = { ...MOCK_CONVERSATION_RULES[0]!, id: "talk" };
   const codeRule = { ...typescriptRule.rule, id: "cyclomatic" };
-  async function packFolder(definitions: readonly { id: string; rules: readonly { id: string; document: string }[] }[]): Promise<string[]> {
+  async function packFolder(definitions: readonly { id: string; languages?: readonly string[]; rules: readonly { id: string; document: string }[] }[]): Promise<string[]> {
     const directory = await temporaryDirectory("rerail-rule-pack-def-");
     const documents: Record<string, object> = { cyclomatic: codeRule, talk: conversation };
     return definitions.map(definition =>
@@ -219,6 +223,54 @@ describe("rule pack definitions", () => {
   ])("reject dimensions with %s", async (_, dimensions, message) => {
     const directories = await packFolder([definition("one", "cyclomatic", { dimensions })]);
     expect(() => readRulePacks(directories)).toThrow(message);
+  });
+  it("list a rule with the tags its pack gives it, and none where it gives none", async () => {
+    const directories = await packFolder([definition("one", "cyclomatic", { tags: ["error-handling", "logging"] }), definition("two", "talk")]);
+    const loaded = readRulePacks(directories);
+    expect(loaded.find(found => found.id === "one")!.rules[0]).toMatchObject({ tags: ["error-handling", "logging"] });
+    expect(loaded.find(found => found.id === "two")!.rules[0]).not.toHaveProperty("tags");
+  });
+
+  it.each([
+    ["a tag outside the list", ["style"], "rules.0.tags.0"],
+    ["a tag twice", ["logging", "logging"], "names a tag twice"],
+    ["an empty list", [], "rules.0.tags"],
+  ])("reject tags with %s", async (_, tags, message) => {
+    const directories = await packFolder([definition("one", "cyclomatic", { tags })]);
+    expect(() => readRulePacks(directories)).toThrow(message);
+  });
+
+  it("offer the same tags in /rerail-create and in the rule dimensions guide as Rerail accepts", () => {
+    const quoted = (text: string) => new Set([...text.matchAll(/`([a-z-]+)`/gu)].map(match => match[1]));
+    const skill = readFileSync(repositoryPath("skills", "rerail-create", "SKILL.md"), "utf8");
+    const offered = /fixed list only: (?<list>[^.]+)\./u.exec(skill)?.groups?.list ?? "";
+    expect([...quoted(offered)]).toEqual([...RULE_TAGS]);
+    const guide = readFileSync(repositoryPath("docs", "rule-dimensions.md"), "utf8").split("## Tags")[1] ?? "";
+    expect([...guide.matchAll(/^\| `([a-z-]+)` \|/gmu)].map(match => match[1])).toEqual([...RULE_TAGS]);
+  });
+
+  it("list the languages a pack says it is for, in its order, and none for a pack that does not say", async () => {
+    const [said, unsaid] = await packFolder([{ ...definition("one", "cyclomatic"), languages: ["php", "blade"] }, definition("two", "talk")]);
+    expect(readRulePacks([said!])[0]!.languages).toEqual(["php", "blade"]);
+    expect(readRulePacks([unsaid!])[0]!.languages).toEqual([]);
+  });
+
+  it.each([
+    ["a language the registry does not name", ["cobol"], "languages.0"],
+    ["a language twice", ["python", "python"], "names a language twice"],
+    ["an empty list", [], "languages"],
+  ])("reject a pack's languages with %s", async (_, languages, message) => {
+    const directories = await packFolder([{ ...definition("one", "cyclomatic"), languages }]);
+    expect(() => readRulePacks(directories)).toThrow(message);
+  });
+
+  it("counts the risks of the rules a pack starts on and runs, as its rule count counts them", () => {
+    const rule = (id: string, on: boolean, risk?: "security" | "performance") =>
+      ({ id, on, ...(risk === undefined ? {} : { dimensions: { risk, layer: "code", severity: "low" } }) });
+    const pack = { rules: [rule("a", true, "security"), rule("b", false, "security"), rule("c", true, "performance"), rule("d", true, "performance"), rule("e", true)] } as unknown as RulePack;
+    const notRun = new Map([["d", "its language is not supported here"]]);
+    expect(startingRisks(pack, notRun)).toEqual({ security: 1, performance: 1 });
+    expect(rulesStartingOn(pack, notRun)).toBe(3);
   });
 });
 
@@ -643,7 +695,7 @@ describe("rule pack API", () => {
       const version = (id: string): string => (JSON.parse(readFileSync(repositoryPath("packs", id, "package.json"), "utf8")) as { version: string }).version;
 
       const listed = await get("/api/rule-packs", rulePackListSchema);
-      expect(listed.skipped).toEqual([]);
+      expect(listed.skipped, JSON.stringify(listed.skipped)).toEqual([]);
       expect(listed.packs.map(found => [found.id, found.version, found.rules.length]))
         .toEqual([["complexity", version("complexity"), complexity!.rules.length], ["typescript", version("typescript"), typescript!.rules.length]]);
       const cyclomatic = complexity!.rules.find(rule => rule.id === "complexity-cyclomatic-typescript")!;
@@ -681,9 +733,9 @@ describe("rule pack API", () => {
       database.$client.close();
     }
     const [complexity, react, vue] = ["complexity", "react", "vue"].map(id => readRulePacks([repositoryPath("packs", id)])[0]!);
-    const listed = (pack: RulePack, version: string, ruleCount: number) => ({ pack, packageName: `@neralabs/rerail-pack-${pack.id}`, version, ruleCount });
+    const listed = (pack: RulePack, version: string, ruleCount: number, risks: PublishedRulePack["risks"] = {}) => ({ pack, packageName: `@neralabs/rerail-pack-${pack.id}`, version, ruleCount, risks });
     const refreshes: boolean[] = [];
-    let npm: PublishedRulePacks = { packs: [listed(complexity!, "9.0.0", 7), listed(react!, "0.1.12", 32), listed(vue!, "0.1.8", 21)], readAt: 1_000 };
+    let npm: PublishedRulePacks = { packs: [listed(complexity!, "9.0.0", 7), listed(react!, "0.1.12", 32, { correctness: 3, performance: 2 }), listed(vue!, "0.1.8", 21)], readAt: 1_000 };
     const stores = new DatabaseApiStores(databasePath, {
       health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
       origin: () => "http://127.0.0.1:4737",
@@ -694,14 +746,16 @@ describe("rule pack API", () => {
     const get = async (url: string) => publishedRulePacksSchema.parse(await (await app.request(url)).json());
     try {
       installPack("complexity");
-      const pack = (found: RulePack) => ({ id: found.id, name: found.name, category: found.category, covers: found.covers, publisher: "rerail", packageName: `@neralabs/rerail-pack-${found.id}` });
+      const pack = (found: RulePack) => ({
+        id: found.id, name: found.name, category: found.category, languages: [...found.languages], covers: found.covers, publisher: "rerail", packageName: `@neralabs/rerail-pack-${found.id}`,
+      });
       expect(await get(published)).toEqual({
         repositoryKey, checkoutPath: checkout, readAt: 1_000,
         packs: [
           // Installed at this repository's version, so not the one npm has.
-          { ...pack(complexity!), version: "9.0.0", ruleCount: 7, installedVersion: JSON.parse(readFileSync(repositoryPath("packs", "complexity", "package.json"), "utf8")).version, reason: "matches *.ts files in src", folder: "src" },
-          { ...pack(react!), version: "0.1.12", ruleCount: 32, installedVersion: null, reason: "matches the react dependency in package.json", folder: "" },
-          { ...pack(vue!), version: "0.1.8", ruleCount: 21, installedVersion: null },
+          { ...pack(complexity!), version: "9.0.0", ruleCount: 7, risks: {}, installedVersion: JSON.parse(readFileSync(repositoryPath("packs", "complexity", "package.json"), "utf8")).version, reason: "matches *.ts files in src", folder: "src" },
+          { ...pack(react!), version: "0.1.12", ruleCount: 32, risks: { correctness: 3, performance: 2 }, installedVersion: null, reason: "matches the react dependency in package.json", folder: "" },
+          { ...pack(vue!), version: "0.1.8", ruleCount: 21, risks: {}, installedVersion: null },
         ],
       });
 
@@ -723,6 +777,54 @@ describe("rule pack API", () => {
       stores.close();
     }
   }, 120_000);
+
+  it("marks each pack a checkout's .rerail/packs.json lists by path with that path, with or without its own pack.json, and returns its rules' tags", async () => {
+    const root = realpathSync(await temporaryDirectory("rerail-rule-pack-api-listed-"));
+    const checkout = join(root, "web-app");
+    const tagged = (id: string, tags: string[]) => JSON.stringify({
+      format: "rerail.policy/v1", id, revision: 1, mode: "steer", description: `Keep ${id} out.`, tags, scope: { include: ["**/*.py"], exclude: [] },
+      clauses: [{ id: "needle", violation: { code: "N", anchor: "witness.span", message: "No" }, forbid: { regex: { pattern: "NEEDLE", source: "file.content" } } }],
+    });
+    writeFiles(checkout, {
+      ".rerail/packs.json": JSON.stringify({ schema: "rerail.packs/1", packs: [{ path: "api/.rerail" }, { path: "tools/house", folders: ["tools"] }] }),
+      ".rerail/rules/own.json": tagged("own", ["naming"]),
+      "api/.rerail/rules/api-rule.json": tagged("api-rule", ["http", "error-handling"]),
+      "tools/house/pack.json": JSON.stringify({
+        format: "rerail.rule-pack/v1", id: "house", name: "House", category: "repository", languages: ["python"], covers: "c", reason: "r",
+        match: { any: [{ files: ["**/*.py"], label: "*.py files" }] }, rules: [{ id: "house-rule", document: "rules/house-rule.json", title: "t", group: "g", tags: ["secrets"] }],
+      }),
+      "tools/house/rules/house-rule.json": tagged("house-rule", ["logging"]),
+      "tools/house/package.json": JSON.stringify({ name: "rerail-pack-house", version: "0.1.0", files: ["pack.json", "rules"], peerDependencies: { "@neralabs/rerail": ">=0.0.0-0" } }),
+    });
+    execFileSync("git", ["init", "-q", checkout]);
+    const databasePath = join(root, "rerail.sqlite");
+    const database = openRerailDatabase(databasePath);
+    try {
+      recordCheckout(database, checkout, "person");
+    } finally {
+      database.$client.close();
+    }
+    const stores = new DatabaseApiStores(databasePath, {
+      health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
+      origin: () => "http://127.0.0.1:4737",
+    });
+    try {
+      const app = createRerailApi(stores, operations, { version: "0.0.0-test" });
+      const listed = rulePackListSchema.parse(await (await app.request(`/api/rule-packs?checkout=${encodeURIComponent(checkout)}`)).json());
+      expect(listed.skipped, JSON.stringify(listed.skipped)).toEqual([]);
+      const shown = listed.packs.map(({ id, publisher, repositoryPath, languages, rules }) => ({ id, publisher, repositoryPath, languages, tags: rules.map(rule => [rule.id, rule.tags]) }));
+      expect(shown).toEqual(expect.arrayContaining([
+        // A folder of rules: its documents' tags. A folder with pack.json: the pack's, which pack.json gives in place of the document's.
+        { id: "api-rerail", publisher: "folder", repositoryPath: "api/.rerail", languages: [], tags: [["api-rule", ["http", "error-handling"]]] },
+        { id: "house", publisher: expect.any(String) as string, repositoryPath: "tools/house", languages: ["python"], tags: [["house-rule", ["secrets"]]] },
+        // The checkout's own rules are no pack the file lists.
+        { id: "worktree", publisher: "worktree", repositoryPath: undefined, languages: [], tags: [["own", ["naming"]]] },
+      ]));
+      expect(listed.packs).toHaveLength(3);
+    } finally {
+      stores.close();
+    }
+  });
 
   it("names each pack left out by a list of installed packs that is no JSON with a fixed reason, to the dashboard's API and to an agent's rule_packs_list", async () => {
     const root = realpathSync(await temporaryDirectory("rerail-rule-pack-api-list-"));

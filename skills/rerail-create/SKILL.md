@@ -156,6 +156,11 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      words as its `title`.
    - Set its mode (`.mode`). Use `steer` when you are sure of the rule. Use `log` when the repo pass or the meaning leaves
      doubt. Never use `block`.
+   - Give it the tags that fit, one to three, from Rerail's fixed list only: `accessibility`, `async`, `authentication`,
+     `authorization`, `caching`, `concurrency`, `dependencies`, `deprecated-api`, `error-handling`, `http`, `injection`,
+     `input-validation`, `logging`, `naming`, `queries`, `resource-cleanup`, `secrets`, `transactions`, `typing`.
+     Write them as `.tags "logging", "error-handling"` (a JSON rule: `"tags": [...]`). `rules add` refuses any other
+     word; where none fits, give none.
 3. **Write the tests before the rule.** A code rule's cases are its `.test` blocks
    ([Tests](references/code-rules.md#tests)); a JSON rule's are its `cases`. You need at least two places the rule must
    report and at least two it must let through.
@@ -206,6 +211,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    Here is the rule as I understand it.
 
      Listed as        <the description, as the dashboard will list it>
+     Tags             <its tags, comma-separated, or None>
      What it checks   <in plain words>
      Where it runs    When I edit a file under <folder> | When I run <command> | When you or I say <…>
      Where it lives   In the repo, in .rerail/rules/<file name>
@@ -221,7 +227,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    ```
 
    - **Rows.** Listed as is the rule's `.description` word for word (a JSON rule's `title`), so the person sees the name
-     they will find in the dashboard.
+     they will find in the dashboard. Tags are the ones you gave it; when the person asks to change them under Change
+     something, offer the whole list above and take only words from it.
      Where it lives is always `In the repo, in .rerail/rules/<file name>`, named for what it checks: new rules go in the
      repo's `.rerail/rules/` folder, and the dashboard lists them in Custom rules. Where it runs names the
      excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)", "When I edit any .py file (not

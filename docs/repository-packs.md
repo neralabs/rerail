@@ -65,6 +65,10 @@ the packs.
 as a pack: its own `packs.json`, if it has one, is never read. A folder of rules the file lists judges the whole
 repository unless its entry gives `folders`, as any pack does (`{ "path": "web/.rerail", "folders": ["web"] }`).
 
+**The rule packs API marks them.** With a checkout, `GET /api/rule-packs` gives each pack this file lists by `path` a
+`repositoryPath`, the entry's `path`, whether its folder holds `pack.json` or not; the dashboard lists those as the
+repository's own. A published pack the file lists by `id` has none: it is installed on this computer as any other.
+
 The file is refused, with the reason, when it is a symbolic link, not a regular file or larger than 1 MiB, is not
 JSON, has a key it does not define, names a pack twice, gives a published pack no exact version, lists a folder that
 is empty, repeated, outside the repository or not a folder, or gives `config` that is not an object of options. Once

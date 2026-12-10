@@ -34,7 +34,7 @@ export type PublishedPacksMessage =
 /** What a discovery for no repository offers: the packs it found, or why npm gave none (offline, no access). */
 export function publishedPacksOf(discovery: Pick<PackDiscovery, "available" | "problems" | "downloadFailures">): PublishedPacksMessage {
   if (discovery.downloadFailures !== undefined) return { unread: discovery.downloadFailures.join("; ") };
-  return { packs: discovery.available.map(({ pack, packageName, version, ruleCount }) => ({ pack, packageName, version, ruleCount })), problems: discovery.problems };
+  return { packs: discovery.available.map(({ pack, packageName, version, ruleCount, risks }) => ({ pack, packageName, version, ruleCount, risks })), problems: discovery.problems };
 }
 
 /** What the worker is started with. */

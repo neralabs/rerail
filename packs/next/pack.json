@@ -3,6 +3,7 @@
   "id": "next",
   "name": "Next.js",
   "category": "framework",
+  "languages": ["javascript", "typescript"],
   "covers": "Linter-equivalent to @next/eslint-plugin-next 16.3.8, for pages, images, fonts and scripts. Also Rerail's own App Router checks for redirect() and notFound() swallowed by a catch, and revalidatePath targets the app does not have.",
   "reason": "matches Next.js",
   "match": {

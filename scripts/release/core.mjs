@@ -294,6 +294,22 @@ export function dimensionedRules(packJson) {
   return (packJson?.rules ?? []).filter((rule) => rule.dimensions !== undefined).map((rule) => rule.id);
 }
 
+/**
+ * The first core release that reads each field of `pack.json` added after `dimensions`, a pack's or a rule's: an older
+ * core refuses a `pack.json` naming one. 0.2.6 is released and reads neither a pack's `languages` nor a rule's `tags`,
+ * so the first is the release after it.
+ */
+export const PACK_FIELD_SINCE = new Map([
+  ["languages", "0.2.7"],
+  ["tags", "0.2.7"],
+]);
+
+/** The fields of PACK_FIELD_SINCE that a parsed `pack.json` names, on the pack or on one of its rules, sorted. */
+export function packFieldsUsed(packJson) {
+  const rules = packJson?.rules ?? [];
+  return [...PACK_FIELD_SINCE.keys()].filter((field) => packJson?.[field] !== undefined || rules.some((rule) => rule[field] !== undefined)).sort();
+}
+
 /** Every rule document under `<directory>/rules`, parsed. A document that is not JSON is left out: check 1 reports it. */
 function ruleDocuments(directory) {
   const rules = join(directory, "rules");
@@ -403,15 +419,16 @@ export function shippedRuleKeys(directory) {
 
 /**
  * The oldest core release that loads a pack holding the rules `heldOff` off, shipping rules in `languages` whose ast
- * rules use `ruleKeys`, shipping the rules `rerail` written in `.rerail`, giving the rules `dimensioned` dimensions
- * and stating the core `stated` (`statedCore`): the newest of the releases that first read each. Undefined when every
- * core loads it.
+ * rules use `ruleKeys`, shipping the rules `rerail` written in `.rerail`, giving the rules `dimensioned` dimensions,
+ * naming the `pack.json` fields `fields` (`packFieldsUsed`) and stating the core `stated` (`statedCore`): the newest of
+ * the releases that first read each. Undefined when every core loads it.
  */
-export function coreFloor(heldOff, languages, ruleKeys, rerail, dimensioned, stated) {
+export function coreFloor(heldOff, languages, ruleKeys, rerail, dimensioned, fields, stated) {
   const since = [
     ...(heldOff.length > 0 ? [HELD_OFF_SINCE] : []),
     ...(rerail.length > 0 ? [RERAIL_DOCUMENTS_SINCE] : []),
     ...(dimensioned.length > 0 ? [DIMENSIONS_SINCE] : []),
+    ...fields.flatMap((field) => PACK_FIELD_SINCE.get(field) ?? []),
     ...(stated === undefined ? [] : [stated]),
     ...languages.flatMap((language) => LANGUAGE_SINCE.get(language) ?? []),
     ...ruleKeys.flatMap((key) => RULE_KEY_SINCE.get(key) ?? []),

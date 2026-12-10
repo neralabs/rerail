@@ -3,6 +3,7 @@
   "id": "celery",
   "name": "Celery",
   "category": "framework",
+  "languages": ["python"],
   "covers": "Rerail's own Celery rules, from the Celery docs and maintainers' review advice, for idempotent, serializable tasks dispatched after commit.",
   "reason": "matches Celery",
   "match": {

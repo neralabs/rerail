@@ -16,7 +16,7 @@ import { installPackDirectory } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
-const listed = (id: string, version = "0.1.0") => ({ pack: { id } as RulePack, packageName: `@neralabs/rerail-pack-${id}`, version, ruleCount: 3 });
+const listed = (id: string, version = "0.1.0") => ({ pack: { id } as RulePack, packageName: `@neralabs/rerail-pack-${id}`, version, ruleCount: 3, risks: { security: 1 } });
 
 /** npm as the reader asks it: each read takes the next answer, given when the test settles it. */
 function npm() {

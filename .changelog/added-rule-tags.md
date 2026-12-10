@@ -1,0 +1,1 @@
+A rule can carry tags from a fixed list of topics, such as `logging`, `secrets` and `error-handling`: in `pack.json`, as `tags` in a JSON rule or as a `.tags` line in a `.rerail` rule. Rerail refuses a tag outside the list, the rule packs API returns them, and `/rerail-create` offers the list when it writes a rule.

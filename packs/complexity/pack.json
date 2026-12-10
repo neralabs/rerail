@@ -3,6 +3,7 @@
   "id": "complexity",
   "name": "Function complexity",
   "category": "language",
+  "languages": ["python", "typescript", "javascript", "php", "blade", "rust", "vue", "java"],
   "covers": "Keeps functions small enough to read, test and change: flags any function with more than 6 paths through it (cyclomatic complexity, counted as lizard 1.24.0 does). For Python, TypeScript, JavaScript, PHP, Blade, Rust, Vue and Java.",
   "reason": "matches Python, TypeScript, JavaScript, PHP, Blade, Rust, Vue or Java source",
   "match": {

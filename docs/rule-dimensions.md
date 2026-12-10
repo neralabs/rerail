@@ -103,3 +103,36 @@ What building it takes:
 - Enough tagged rules for each side pack to be worth adding. Today: Data safety has 5 Django rules, 2 Celery and 1
   each from FastAPI, Pydantic, SQLAlchemy and Prisma; Security 3 Django (all DRF), 2 Python, 2 `rerail` and 1 each
   from Celery, FastAPI, Pydantic and Prisma; Zero-downtime Postgres 4 Postgres migrations, 3 Alembic and 1 Django.
+
+## Tags
+
+Dimensions sort a rule by what it guards against; tags name what it is about, the topics a person searches for across
+packs and languages. A rule's `tags` are some of this fixed list, each once, so one topic is one tag in every pack and
+every repository (`RULE_TAGS` in `src/engine/catalog/rule-schema.ts`):
+
+| Tag | A rule about |
+|---|---|
+| `accessibility` | markup and UI that assistive technology can read |
+| `async` | promises, `await`, coroutines and callbacks |
+| `authentication` | who a caller is: logins, sessions, tokens |
+| `authorization` | what a caller may do: permissions and access checks |
+| `caching` | caches and memoization, and keeping them fresh |
+| `concurrency` | threads, locks, races and shared state |
+| `dependencies` | packages, imports and versions |
+| `deprecated-api` | an API its library has deprecated or replaced |
+| `error-handling` | raising, catching, wrapping and reporting errors |
+| `http` | requests, responses, clients and timeouts |
+| `injection` | untrusted input reaching SQL, a shell, HTML or a template |
+| `input-validation` | checking input before it is used |
+| `logging` | log calls, their levels and what they record |
+| `naming` | names of files, functions, variables and types |
+| `queries` | database queries: N+1, filters, loading |
+| `resource-cleanup` | closing files, connections and handles |
+| `secrets` | credentials and keys in code, logs or settings |
+| `transactions` | database transactions, commits and side effects around them |
+| `typing` | type annotations, `any` and casts |
+
+A pack gives them in `pack.json` ([pack format](pack-format.md#packjson)); a rule of a repository's own gives them in
+its document, a `.tags "logging", "error-handling"` line in `.rerail` or `"tags"` in JSON. Rerail refuses a rule
+naming a tag outside the list, with the list. `GET /api/rule-packs` returns each rule's tags, and the dashboard's
+search finds a rule by them.

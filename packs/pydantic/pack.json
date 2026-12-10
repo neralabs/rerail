@@ -3,6 +3,7 @@
   "id": "pydantic",
   "name": "Pydantic",
   "category": "framework",
+  "languages": ["python"],
   "covers": "Rerail's own Pydantic rules, from the Pydantic v2 docs and migration guide, for correct models, validators and serialization.",
   "reason": "matches Pydantic",
   "match": {

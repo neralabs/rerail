@@ -3,6 +3,7 @@
   "id": "rust",
   "name": "Rust",
   "category": "language",
+  "languages": ["rust"],
   "covers": "Linter-equivalent to Clippy 0.1.99 (Rust 1.99.0), for readable, idiomatic Rust.",
   "reason": "matches Rust",
   "match": {

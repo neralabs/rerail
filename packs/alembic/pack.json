@@ -3,6 +3,7 @@
   "id": "alembic",
   "name": "Alembic",
   "category": "framework",
+  "languages": ["python"],
   "covers": "Rerail's own Alembic rules, from the PostgreSQL, Alembic and SQLAlchemy docs, for migrations that deploy and roll back cleanly: concurrent index builds left in the migration's transaction, forked revision histories, ORM models imported into migrations and empty downgrades.",
   "reason": "matches Alembic",
   "match": {

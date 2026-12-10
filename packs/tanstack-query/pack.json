@@ -3,6 +3,7 @@
   "id": "tanstack-query",
   "name": "TanStack Query",
   "category": "framework",
+  "languages": ["javascript", "typescript"],
   "covers": "Rerail's own TanStack Query rules for query data read from the cache instead of copied into state, query functions that throw on failed responses, and browser queries that use a Route Handler instead of a Server Action.",
   "reason": "matches TanStack Query",
   "match": {

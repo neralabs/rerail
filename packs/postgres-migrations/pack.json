@@ -3,6 +3,7 @@
   "id": "postgres-migrations",
   "name": "Postgres migrations",
   "category": "framework",
+  "languages": ["sql"],
   "covers": "Rerail's own rules for SQL migrations run on PostgreSQL (Prisma, Drizzle and plain SQL), from the PostgreSQL docs and migration linters' advice, for a SET NOT NULL, foreign key or CHECK that scans an existing table under lock, an index built on an existing table without CONCURRENTLY, and a migration that locks an existing table with no lock_timeout set.",
   "reason": "matches Postgres migrations",
   "match": {

@@ -73,6 +73,7 @@ const nonEmpty = z.string().refine(value => value.trim().length > 0, "must be a 
  * in the same order (`RISK_LABELS` in ui/derive.js).
  */
 export const RULE_RISKS = ["security", "data-safety", "availability", "correctness", "performance", "maintainability", "test-quality"] as const;
+export type RuleRisk = (typeof RULE_RISKS)[number];
 const RULE_LAYERS = ["ui", "server", "data-access", "jobs", "migrations", "tests", "config", "code"] as const;
 const RULE_SEVERITIES = ["critical", "high", "medium", "low"] as const;
 
@@ -384,6 +385,8 @@ export interface RulePack {
    * at there without an attachment row, as a checkout's own rules are, `""` for the whole checkout.
    */
   readonly checkoutFolders?: readonly string[];
+  /** For a pack a checkout's `.rerail/packs.json` keeps in the repository: the `path` its entry gives (`api/.rerail`). */
+  readonly listedPath?: string;
   readonly category: RulePackCategory;
   /** The languages the pack is for, by registry id, the one it is filed under first; empty when its `pack.json` does not say. */
   readonly languages: readonly CodeRuleLanguageId[];
@@ -755,7 +758,25 @@ export function rulePackIdOf(ruleId: string, packs: readonly RulePack[] = loadRu
 
 /** How many of `pack`'s rules start on and run: those this Rerail does not run (`RuleCatalog.notRun`) are left out. */
 export function rulesStartingOn(pack: RulePack, notRun: ReadonlyMap<string, unknown>): number {
-  return pack.rules.filter(rule => rule.on && !notRun.has(rule.id)).length;
+  return startingOn(pack, notRun).length;
+}
+
+/** The rules of `pack` that start on when it is added and that this Rerail runs (`notRun` leaves the rest out). */
+const startingOn = (pack: RulePack, notRun: ReadonlyMap<string, unknown>): readonly RulePackRule[] =>
+  pack.rules.filter(rule => rule.on && !notRun.has(rule.id));
+
+/**
+ * How many of the rules `rulesStartingOn` counts guard against each risk (their `dimensions`), by risk in
+ * `RULE_RISKS`' order; a risk none of them has is left out.
+ */
+export function startingRisks(pack: RulePack, notRun: ReadonlyMap<string, unknown>): Partial<Record<RuleRisk, number>> {
+  const rules = startingOn(pack, notRun);
+  const counts: Partial<Record<RuleRisk, number>> = {};
+  for (const risk of RULE_RISKS) {
+    const count = rules.filter(rule => rule.dimensions?.risk === risk).length;
+    if (count > 0) counts[risk] = count;
+  }
+  return counts;
 }
 
 /**
@@ -820,6 +841,8 @@ export interface PublishedRulePack {
   readonly version: string;
   /** The rules on once the pack is added. */
   readonly ruleCount: number;
+  /** How many of those guard against each risk (`startingRisks`). */
+  readonly risks: Partial<Record<RuleRisk, number>>;
 }
 
 /** The published packs and when npm gave them (epoch ms), or why there are none. */
