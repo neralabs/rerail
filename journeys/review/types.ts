@@ -33,8 +33,11 @@ export interface Budget {
   steer?: true;
 }
 
-/** A score on the emotion arc, from −2 (stuck) to +2 (delighted). */
-export type Score = -2 | -1 | 0 | 1 | 2;
+/**
+ * A step's score: the sum of its measures' points (`compare.ts`), from −2 (it failed, or every measure is over budget)
+ * up to a point for each measure its budget has; or a person's score.
+ */
+export type Score = number;
 
 /**
  * What the person or coding agent gave the product at a step, as it is typed: a command, a set-up question's answer, a
@@ -69,6 +72,9 @@ export interface StepSpec {
 export interface JourneySpec {
   /** The manifest's journey id (`manifest.ts`). */
   id: string;
+  /** A short name, in a few words, that the index lists the journey by and its page heads with: `Rule Creation`. */
+  name: string;
+  /** What the journey covers, in a line, under its name on its page. */
   title: string;
   /** Who the person is. */
   who: string;
