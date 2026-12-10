@@ -10,8 +10,8 @@
  * while the checkout it came from is gone from disk (a removed worktree takes no rule with it).
  */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import type { RerailDatabase } from "../../storage/database.js";
 import { checkouts, repositoryRuleFiles } from "../../storage/schema.js";
@@ -20,15 +20,14 @@ import type { CheckoutContext, RepositoryKey, RuleCatalog } from "../repository-
 import { readRuleFileText } from "../rule-documents.js";
 import {
   createdRulesDirectory,
-  policyIdOf,
   storedRerailRuleOf,
   writtenRerailRule,
   type StoredRerailRule,
 } from "../rerail-rules/created-rerail-rule.js";
-import { RERAIL_DOCUMENT_EXTENSION } from "../rerail-rules/rerail-rule.js";
 import {
   isWorktreePack,
   ruleFilesIn,
+  ruleIdOfText,
   WORKTREE_PACK_ID,
   WORKTREE_RULES_FOLDER,
   worktreeRuleCatalog,
@@ -86,18 +85,6 @@ function holdersOf(db: RerailDatabase, installed: RuleCatalog, repositoryKey: Re
   return repositoryCheckoutsOnDisk(db, repositoryKey).map(checkoutPath => ({ checkoutPath, catalog: worktreeRuleCatalog(installed, checkoutPath) }));
 }
 
-/** The id a rule file's text names, or undefined where it names none that can be read. */
-function idOfText(name: string, text: string): string | undefined {
-  if (name.endsWith(RERAIL_DOCUMENT_EXTENSION)) return policyIdOf(text);
-  try {
-    const parsed: unknown = JSON.parse(text);
-    const id = typeof parsed === "object" && parsed !== null && "id" in parsed ? parsed.id : undefined;
-    return typeof id === "string" && id.trim() !== "" ? id : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** A rule file a checkout's folder holds that can be read, with its text and the id it names. */
 interface HeldFile {
   readonly file: RuleFile;
@@ -105,17 +92,38 @@ interface HeldFile {
   readonly id: string;
 }
 
-function filesHeld(checkoutPath: string): HeldFile[] {
-  return (ruleFilesIn(worktreeRulesDirectory(checkoutPath)) ?? []).flatMap(file => {
-    if (!file.regular) return [];
+/**
+ * A checkout's rules folder as one read found it: each file that names an id (`held`), and what each file name names
+ * (`ruleIdOfText`): an id, `null` for none, `undefined` where it cannot be told now (unreadable, or broken mid-edit).
+ */
+interface FolderRead {
+  readonly held: readonly HeldFile[];
+  readonly ids: ReadonlyMap<string, string | null | undefined>;
+}
+
+/**
+ * The rules folder of the checkout at `checkoutPath` (`FolderRead`): empty where there is none, undefined where it is
+ * there but cannot be listed now (no access, or a file removed between listing and reading it), so the checkout counts
+ * as not read and the rows it gave stand.
+ */
+function readFolder(checkoutPath: string): FolderRead | undefined {
+  const directory = worktreeRulesDirectory(checkoutPath);
+  const files = ruleFilesIn(directory);
+  if (files === undefined) return isDirectory(directory) ? undefined : { held: [], ids: new Map() };
+  const held: HeldFile[] = [];
+  const ids = new Map<string, string | null | undefined>();
+  for (const file of files) {
+    let text: string | undefined;
     try {
-      const text = readRuleFileText(file.path);
-      const id = idOfText(file.name, text);
-      return id === undefined ? [] : [{ file, text, id }];
+      text = file.regular ? readRuleFileText(file.path) : undefined;
     } catch {
-      return [];
+      text = undefined;
     }
-  });
+    const id = text === undefined ? undefined : ruleIdOfText(file.name, text);
+    ids.set(file.name, id);
+    if (typeof id === "string") held.push({ file, text: text!, id });
+  }
+  return { held, ids };
 }
 
 /** What the checkout's own rules give to record, by rule id: each that loaded, from the file of `held` it loaded from. */
@@ -142,9 +150,21 @@ function payloadHashOf(rule: Omit<RecordedRepositoryRule, "ruleId" | "checkoutPa
 }
 
 /**
+ * Whether the row stands after its checkout's folder was read as `folder`: its file is still there and names its id,
+ * or cannot be told now (broken mid-edit: the last copy that loaded keeps running in the other checkouts). A file that
+ * now names another id, or none, or is gone, takes its row with it.
+ */
+function rowStands(row: Pick<RecordedRepositoryRule, "ruleId" | "fileName">, folder: FolderRead): boolean {
+  if (!folder.ids.has(row.fileName)) return false;
+  const id = folder.ids.get(row.fileName);
+  return id === undefined || id === row.ruleId;
+}
+
+/**
  * Records what the checkouts `read` (all of the repository's when undefined) hold now, against the rows of
  * `repositoryKey` (see the module's comment): a checkout not read keeps what it gave, except where a checkout read
- * before it in order gives the id. Writes only where a row changes; returns whether it wrote.
+ * before it in order gives the id. Only a read of every checkout removes a row, since a checkout not read may hold its
+ * id too. Writes only where a row changes; returns whether it wrote.
  */
 function reconcile(db: RerailDatabase, installed: RuleCatalog, repositoryKey: RepositoryKey, read: ReadonlySet<string> | undefined, now: number): boolean {
   const ranked = repositoryCheckoutsOnDisk(db, repositoryKey);
@@ -152,17 +172,17 @@ function reconcile(db: RerailDatabase, installed: RuleCatalog, repositoryKey: Re
     const at = ranked.indexOf(checkoutPath);
     return at < 0 ? ranked.length : at;
   };
-  const holders = ranked.filter(checkoutPath => read === undefined || read.has(checkoutPath))
-    .map(checkoutPath => ({ checkoutPath, catalog: worktreeRuleCatalog(installed, checkoutPath) }));
   const desired = new Map<string, Omit<RecordedRepositoryRule, "ruleId">>();
   const held = new Set<string>();
-  // Each checkout's rule file names, so a row whose own file no longer reads (no id can be read from it) stays too.
-  const names = new Map<string, ReadonlySet<string>>();
-  for (const holder of holders) {
-    const files = filesHeld(holder.checkoutPath);
-    for (const [id, rule] of recordable(holder, files)) if (!desired.has(id)) desired.set(id, rule);
-    for (const { id } of files) held.add(id);
-    names.set(holder.checkoutPath, new Set((ruleFilesIn(worktreeRulesDirectory(holder.checkoutPath)) ?? []).map(file => file.name)));
+  // Each checkout read, by its path; a checkout whose folder could not be listed is not among them.
+  const folders = new Map<string, FolderRead>();
+  for (const checkoutPath of ranked.filter(path => read === undefined || read.has(path))) {
+    const folder = readFolder(checkoutPath);
+    if (folder === undefined) continue;
+    folders.set(checkoutPath, folder);
+    const holder = { checkoutPath, catalog: worktreeRuleCatalog(installed, checkoutPath) };
+    for (const [id, rule] of recordable(holder, folder.held)) if (!desired.has(id)) desired.set(id, rule);
+    for (const { id } of folder.held) held.add(id);
   }
   const rows = db.select({
     ruleId: repositoryRuleFiles.ruleId,
@@ -176,12 +196,15 @@ function reconcile(db: RerailDatabase, installed: RuleCatalog, repositoryKey: Re
     const row = stored.get(ruleId);
     if (row !== undefined && row.payloadHash === payloadHash && row.checkoutPath === rule.checkoutPath) return [];
     // A row another checkout gave that comes first, and that was not read now, stands.
-    if (row !== undefined && !names.has(row.checkoutPath) && rank(row.checkoutPath) < rank(rule.checkoutPath)) return [];
+    if (row !== undefined && !folders.has(row.checkoutPath) && rank(row.checkoutPath) < rank(rule.checkoutPath)) return [];
     return [{ ruleId, ...rule, payloadHash }];
   });
-  // A row whose checkout was not read or is gone from disk (no `names`) stays; so does one whose file is still there.
-  const removals = rows.filter(row => !desired.has(row.ruleId) && !held.has(row.ruleId)
-    && names.get(row.checkoutPath)?.has(row.fileName) === false).map(row => row.ruleId);
+  // A row whose checkout was not read or is gone from disk stands; so does one whose file still names its id.
+  const removals = read !== undefined ? [] : rows.filter(row => {
+    if (desired.has(row.ruleId) || held.has(row.ruleId)) return false;
+    const folder = folders.get(row.checkoutPath);
+    return folder !== undefined && !rowStands(row, folder);
+  }).map(row => row.ruleId);
   if (writes.length === 0 && removals.length === 0) return false;
   db.transaction(tx => {
     for (const ruleId of removals) {
@@ -275,7 +298,9 @@ export const SIBLING_READ_INTERVAL_MS = 10_000;
 /**
  * {@link recordedRuleFiles} for the checks a session's every event asks (`CheckoutCatalogs`), at one cost however many
  * checkouts the repository has: each call records what the checkout asked about holds, when its folder changed; every
- * checkout of the repository is read at the first call and then at most once per {@link SIBLING_READ_INTERVAL_MS}. The
+ * checkout of the repository is read at the first call and then at most once per {@link SIBLING_READ_INTERVAL_MS}. A
+ * read of the one checkout adds and changes rows, never removes one, since another checkout not read may hold its id:
+ * a rule file deleted there stops running in that checkout at once, and in the others at the next read of them all. The
  * recorded files are kept until this connection records a change or {@link forget} is called, which a change of the
  * repository's rule configuration signature (it hashes the recorded rows, `ruleConfigurationSignature`) asks for.
  */
@@ -347,23 +372,45 @@ export function recordEveryRepositoryRules(db: RerailDatabase, installed: RuleCa
 /** What writing a rule into a checkout's `.rerail/rules/` did: the files it wrote, or why it wrote none. */
 export type CheckoutRuleWrite = { readonly written: readonly string[] } | { readonly refused: string };
 
+/** Why `path` cannot take a file of ours: it, or a folder between `root` and it, is a link or not a folder; undefined where it can. */
+function pathRefusal(root: string, path: string): string | undefined {
+  const parts = relative(root, path).split(sep);
+  for (let at = 1; at <= parts.length; at += 1) {
+    const step = join(root, ...parts.slice(0, at));
+    let info;
+    try {
+      info = lstatSync(step);
+    } catch {
+      return undefined;
+    }
+    if (info.isSymbolicLink()) return `${step} is a symbolic link, which Rerail does not follow`;
+    if (at < parts.length && !info.isDirectory()) return `${step} is not a folder`;
+    if (at === parts.length && !info.isFile()) return `${step} is not a regular file`;
+  }
+  return undefined;
+}
+
 /**
  * Writes `rule` into `checkoutPath`'s `.rerail/rules/` as its file, with the files a `.rerail` rule includes from beside
  * it, without replacing a file: one already there with the same text is left as it is, and a rule is refused whole where
- * a file of another text is at one of its paths, the folder already holds a file with its id, or `.rerail` or the folder
- * is not a folder (a link is never followed).
+ * a file of another text is at one of its paths, the folder already holds a file with its id or cannot be listed, or a
+ * folder on the way or a file is a link or not what it should be (a link is never followed). The included files are
+ * written before the rule's own, and a write that fails takes back what this call wrote, so no rule is left half there.
  */
 export function writeRuleIntoCheckout(checkoutPath: string, rule: Pick<RecordedRepositoryRule, "ruleId" | "fileName" | "document">): CheckoutRuleWrite {
   const directory = worktreeRulesDirectory(checkoutPath);
-  for (const folder of [join(checkoutPath, ".rerail"), directory]) {
-    if (existsSync(folder) && !isDirectory(folder)) return { refused: `${folder} is not a folder` };
-  }
-  const holder = filesHeld(checkoutPath).find(held => held.id === rule.ruleId && held.file.name !== rule.fileName);
-  if (holder !== undefined) return { refused: `${holder.file.path} already holds rule ${rule.ruleId}` };
   const texts: Array<readonly [string, string]> = rule.document.kind === "json"
     ? [[rule.fileName, rule.document.text]]
-    : [[rule.fileName, rule.document.stored.source], ...Object.entries(rule.document.stored.files)];
+    : [...Object.entries(rule.document.stored.files), [rule.fileName, rule.document.stored.source]];
   const targets = texts.map(([path, text]) => ({ path: join(directory, ...path.split("/")), text }));
+  for (const target of targets) {
+    const refusal = pathRefusal(checkoutPath, target.path);
+    if (refusal !== undefined) return { refused: refusal };
+  }
+  const folder = readFolder(checkoutPath);
+  if (folder === undefined) return { refused: `${directory} cannot be listed now` };
+  const holder = folder.held.find(held => held.id === rule.ruleId && held.file.name !== rule.fileName);
+  if (holder !== undefined) return { refused: `${holder.file.path} already holds rule ${rule.ruleId}` };
   for (const target of targets) {
     if (!existsSync(target.path)) continue;
     let same = false;
@@ -375,10 +422,15 @@ export function writeRuleIntoCheckout(checkoutPath: string, rule: Pick<RecordedR
     if (!same) return { refused: `${target.path} is already there with other content` };
   }
   const written: string[] = [];
-  for (const target of targets.filter(target => !existsSync(target.path))) {
-    mkdirSync(dirname(target.path), { recursive: true });
-    writeFileSync(target.path, target.text, { flag: "wx" });
-    written.push(target.path);
+  try {
+    for (const target of targets.filter(target => !existsSync(target.path))) {
+      mkdirSync(dirname(target.path), { recursive: true });
+      writeFileSync(target.path, target.text, { flag: "wx" });
+      written.push(target.path);
+    }
+  } catch (error) {
+    for (const path of written) rmSync(path, { force: true });
+    return { refused: `could not write it: ${error instanceof Error ? error.message : String(error)}` };
   }
   return { written };
 }

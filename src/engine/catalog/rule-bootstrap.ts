@@ -5,6 +5,7 @@ import { parseRuleDocument } from "./rule-documents.js";
 import { validateCodeRule } from "../rules.js";
 import { codeRuleValueSchema } from "../code-rule/code-rule-schema.js";
 import {
+  libraryRules,
   repositories,
   RULE_KINDS,
   ruleAttachments,
@@ -14,7 +15,7 @@ import type { RerailDatabase } from "../storage/database.js";
 import { normalizeFolder, RULE_SETTING_ORIGINS, RULE_SETTING_TARGET_KINDS, RULE_SOURCE_KINDS, RULE_SUPPRESSIONS, type RuleCatalog } from "./repository-model.js";
 import { aliasesAfter, readableRepositoryRows } from "./repository-registry.js";
 import { readSettings } from "./rule-configuration.js";
-import { listLibraryRules, quarantinedLibraryRules, validateLibraryDocument, writeLibraryRule } from "./rule-library.js";
+import { libraryRuleDigest, listLibraryRules, quarantinedLibraryRules, validateLibraryDocument, writeLibraryRule } from "./rule-library.js";
 import { stderrRowLog } from "./rule-quarantine.js";
 import { RULE_MODES } from "./rule-mode.js";
 import type { RuleDocument } from "./rule-store.js";
@@ -257,7 +258,9 @@ function repositoryRuleDocument(db: RerailDatabase, entry: z.infer<typeof reposi
  * no JSON array (a damaged file or a hand edit): the import leaves that text as it is, so the dump's keys are not
  * stored for it. A repository's own rules are written into its main checkout's `.rerail/rules/` on this machine, after
  * the database is written, without replacing a file there (`writeRuleIntoCheckout`); where the repository has no
- * checkout here, they are kept on this computer and added to it, with the rest of the import.
+ * checkout here, they are kept on this computer and added to it, with the rest of the import, unless a rule kept on this
+ * computer (one of the dump's included) or a By Rerail rule already has the id: those are refused, never replaced, as is
+ * one that the same rule of another repository in the dump already took with other content.
  */
 export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, value: unknown, options: RulesDumpImportOptions = {}): RulesDumpImportReport {
   const now = options.now ?? Date.now();
@@ -277,6 +280,8 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
   ]);
   const toCheckouts: Array<{ readonly repositoryKey: string; readonly checkoutPath: string; readonly entry: (typeof ownRules)[number]["entry"] }> = [];
   const onThisComputer: Array<{ readonly repositoryKey: string; readonly ruleId: string }> = [];
+  const written: Array<RulesDumpImportReport["repositoryRules"]["written"][number]> = [];
+  const refused: Array<RulesDumpImportReport["repositoryRules"]["refused"][number]> = [];
   db.transaction(tx => {
     for (const { document, entry } of documents) {
       writeLibraryRule(tx, ruleCatalog, document, {
@@ -297,14 +302,25 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
         toCheckouts.push({ repositoryKey, checkoutPath, entry });
         continue;
       }
-      writeLibraryRule(tx, ruleCatalog, document, { now });
-      tx.insert(ruleAttachments).values({ repositoryKey, folder: "", sourceKind: "library_rule", sourceId: document.rule.id, createdAt: now })
+      const id = document.rule.id;
+      if (ruleCatalog.documents.has(id)) {
+        refused.push({ repositoryKey, ruleId: id, reason: `a By Rerail rule has the id ${id}` });
+        continue;
+      }
+      // A library row with the id: one this computer had, one of the dump's library, or one another repository's own rule took just now.
+      const kept = tx.select({ payloadHash: libraryRules.payloadHash, copiedFromRuleId: libraryRules.copiedFromRuleId }).from(libraryRules)
+        .where(eq(libraryRules.ruleId, id)).get();
+      if (kept !== undefined && (kept.payloadHash !== libraryRuleDigest(document) || kept.copiedFromRuleId !== null)) {
+        refused.push({ repositoryKey, ruleId: id, reason: `a rule kept on this computer already has the id ${id}, with other content` });
+        continue;
+      }
+      // A repository's own rule runs on no secret-like file (`rule-configuration.ts`); kept on this computer, it still does not.
+      if (kept === undefined) writeLibraryRule(tx, ruleCatalog, document, { now, changedByAgent: true });
+      tx.insert(ruleAttachments).values({ repositoryKey, folder: "", sourceKind: "library_rule", sourceId: id, createdAt: now })
         .onConflictDoNothing().run();
-      onThisComputer.push({ repositoryKey, ruleId: entry.ruleId });
+      onThisComputer.push({ repositoryKey, ruleId: id });
     }
   }, { behavior: "immediate" });
-  const written: Array<RulesDumpImportReport["repositoryRules"]["written"][number]> = [];
-  const refused: Array<RulesDumpImportReport["repositoryRules"]["refused"][number]> = [];
   for (const { repositoryKey, checkoutPath, entry } of toCheckouts) {
     const wrote = writeRuleIntoCheckout(checkoutPath, entry);
     if ("refused" in wrote) refused.push({ repositoryKey, ruleId: entry.ruleId, reason: wrote.refused });

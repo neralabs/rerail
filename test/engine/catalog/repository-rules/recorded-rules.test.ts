@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
@@ -13,6 +13,8 @@ import { runProgram } from "../../../support/processes/run-program.js";
 import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
 import { codeRule, RUNNING, temporaryDatabase, temporaryDirectory, testBundle } from "../../../support/rule-configuration-builders.js";
+import { getLibraryRule, upsertLibraryRule } from "../../../../src/engine/catalog/rule-library.js";
+import { symlinkOrSkip } from "../../../support/platform/links.js";
 
 /** Reading `.rerail` rules starts the runner child; allow generous time on loaded machines. */
 const CHILD_TIMEOUT = 120_000;
@@ -104,6 +106,39 @@ describe("a repository's own rules in every checkout of it", () => {
     expect(modeIn(db, linked, "no-print")).toBe("steer");
     expect(modeIn(db, linked, "no-input")).toBe("log");
     expect(modeIn(db, main, "no-input")).toBe("log");
+    // Its own checkout leaves the broken file's rule out, as it did before rules were recorded.
+    expect(modeIn(db, main, "no-print")).toBeUndefined();
+  });
+
+  it("drops the old id everywhere once a file names another one", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const linked = addWorktree("linked");
+    writeRule(main, "no-print.json", jsonRule("no-print", "steer"));
+    expect(modeIn(db, linked, "no-print")).toBe("steer");
+
+    writeRule(main, "no-print.json", jsonRule("no-console-print", "steer"));
+    for (const checkout of [main, linked]) {
+      expect(modeIn(db, checkout, "no-print")).toBeUndefined();
+      expect(modeIn(db, checkout, "no-console-print")).toBe("steer");
+    }
+  });
+
+  it("keeps what a checkout gave while its rules folder cannot be listed", async context => {
+    if (process.platform === "win32" || process.getuid?.() === 0) context.skip("folder permissions do not refuse a listing here");
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const linked = addWorktree("linked");
+    writeRule(linked, "no-print.json", jsonRule("no-print", "steer"));
+    expect(modeIn(db, main, "no-print")).toBe("steer");
+
+    const folder = join(linked, ".rerail", "rules");
+    chmodSync(folder, 0o000);
+    try {
+      expect(modeIn(db, main, "no-print")).toBe("steer");
+    } finally {
+      chmodSync(folder, 0o755);
+    }
   });
 
   it("runs a .rerail rule and the file it includes from beside it in another checkout", { timeout: CHILD_TIMEOUT }, async () => {
@@ -228,5 +263,58 @@ describe("a rules dump carries a repository's own rules", () => {
       { folder: "", sourceKind: "library_rule", sourceId: "no-input" },
       { folder: "", sourceKind: "library_rule", sourceId: "no-print" },
     ]);
+  });
+});
+
+describe("a rules dump's import of a repository's own rules", () => {
+  it("refuses, never replaces, a rule kept on this computer with the id, and adds one with the same content", async () => {
+    const remote = await bareRemote();
+    const a = await temporaryDatabase();
+    const source = await cloneOn(a, remote, "a");
+    writeRule(source.path, "no-print.json", jsonRule("no-print", "steer"));
+    writeRule(source.path, "no-input.json", jsonRule("no-input", "log"));
+    recordEveryRepositoryRules(a, testBundle());
+    const dump = JSON.parse(JSON.stringify(exportRulesDump(a))) as RulesDump;
+
+    const b = await temporaryDatabase();
+    upsertLibraryRule(b, testBundle(), codeRule("no-print", { mode: "log", message: "mine" }), "code");
+    upsertLibraryRule(b, testBundle(), codeRule("no-input", { mode: "log" }), "code");
+    const { repositoryRules } = importRulesDump(b, testBundle(), dump);
+
+    expect(repositoryRules.refused).toEqual([{ repositoryKey: source.repositoryKey, ruleId: "no-print", reason: "a rule kept on this computer already has the id no-print, with other content" }]);
+    expect(repositoryRules.onThisComputer).toEqual([{ repositoryKey: source.repositoryKey, ruleId: "no-input" }]);
+    expect(getLibraryRule(b, "no-print")?.document).toMatchObject({ rule: { mode: "log" } });
+  });
+
+  it("writes nothing through a link in the checkout's rules folder", { timeout: CHILD_TIMEOUT }, async context => {
+    const remote = await bareRemote();
+    const a = await temporaryDatabase();
+    const source = await cloneOn(a, remote, "a");
+    writeRule(source.path, "lib/named-call.rerail",
+      '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n');
+    writeRule(source.path, "no-input.rerail", [
+      '.policy "no-input" revision 1',
+      '.description "Read input through the CLI parser."',
+      ".language python",
+      ".mode log",
+      '#include "lib/named-call.rerail"',
+      '.violation P(at: node) code "P1" "no input"',
+      'P(c) :- named_call(c, "input").',
+      "",
+    ].join("\n"));
+    recordEveryRepositoryRules(a, testBundle());
+    const dump = JSON.parse(JSON.stringify(exportRulesDump(a))) as RulesDump;
+
+    const b = await temporaryDatabase();
+    const target = await cloneOn(b, remote, "b");
+    const elsewhere = physicalPath(await temporaryDirectory());
+    mkdirSync(join(target.path, ".rerail", "rules"), { recursive: true });
+    symlinkOrSkip(context, elsewhere, join(target.path, ".rerail", "rules", "lib"), "dir");
+    const { repositoryRules } = importRulesDump(b, testBundle(), dump);
+
+    expect(repositoryRules.written).toEqual([]);
+    expect(repositoryRules.refused).toEqual([{ repositoryKey: target.repositoryKey, ruleId: "no-input", reason: expect.stringContaining("is a symbolic link") }]);
+    expect(readdirSync(elsewhere)).toEqual([]);
+    expect(existsSync(join(target.path, ".rerail", "rules", "no-input.rerail"))).toBe(false);
   });
 });

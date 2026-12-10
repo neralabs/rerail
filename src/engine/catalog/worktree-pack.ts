@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, type Dirent, type Stats } from "node:fs";
 import { lstat, opendir } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ZodError } from "zod";
 import { CodeRuleCompileError, EngineUnavailableError, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import { compareDeterministicStrings } from "../stable-json.js";
@@ -26,7 +26,7 @@ import {
   type EntryBudget,
 } from "./rule-documents.js";
 import { compareRulePacks, type LoadedRulePack, type RulePack, type RulePackLocalSource, type RulePackRule } from "./rule-packs.js";
-import { createdRerailRuleOf, describeKept } from "./rerail-rules/created-rerail-rule.js";
+import { createdRerailRuleOf, describeKept, policyIdOf } from "./rerail-rules/created-rerail-rule.js";
 import { RERAIL_DOCUMENT_EXTENSION, type RerailDescriber } from "./rerail-rules/rerail-rule.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
 
@@ -254,10 +254,37 @@ function readProblem(read: ReadFile, installed: RuleCatalog, fileOf: ReadonlyMap
 }
 
 /**
+ * The id the rule file `name` names in `text`: its id, `null` where it parses and names none, `undefined` where it does
+ * not parse (a JSON file mid-edit) or a `.rerail` file names no `.policy` id.
+ */
+export function ruleIdOfText(name: string, text: string): string | null | undefined {
+  if (name.endsWith(RERAIL_DOCUMENT_EXTENSION)) return policyIdOf(text);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const id = typeof parsed === "object" && parsed !== null && "id" in parsed ? parsed.id : undefined;
+  return typeof id === "string" && id.trim() !== "" ? id : null;
+}
+
+/** The id the folder's own file `file` names, read again for one that did not load; undefined where it names none. */
+function namedId(file: RuleFile): string | undefined {
+  try {
+    const id = ruleIdOfText(file.name, file.text ?? readRuleFileText(file.path));
+    return typeof id === "string" ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The documents of `files`, each read and checked on its own (`readFolderPack`), in file name order, with a JSON code
  * rule's document as written by its id; each that fails is given to `leaveOut` with why. `described`: the engine's
  * reading of each `.rerail` file among them that is read. A recorded file (`RuleFile.recorded`) comes after the folder's
- * own and is passed over where one of them holds its id.
+ * own and is passed over where one of them names its id, whether that one loaded or not: a file broken mid-edit leaves
+ * its rule out of its own checkout, as before, instead of running the copy recorded elsewhere.
  */
 function readDocuments(
   installed: RuleCatalog,
@@ -268,11 +295,18 @@ function readDocuments(
   const documents: RuleDocument[] = [];
   const sources = new Map<string, unknown>();
   const fileOf = new Map<string, string>();
+  // The ids the folder's own files name, those that did not load included.
+  const ownIds = new Set<string>();
   let compile = true;
   for (const file of files) {
     const unread = fileProblem(file);
     const read = unread === undefined ? readRuleFile(file, described) : { problem: unread };
-    if (file.recorded !== undefined && "document" in read && fileOf.has(read.document.rule.id)) continue;
+    if (file.recorded !== undefined) {
+      if ("document" in read && ownIds.has(read.document.rule.id)) continue;
+    } else {
+      const id = "document" in read ? read.document.rule.id : namedId(file);
+      if (id !== undefined) ownIds.add(id);
+    }
     const problem = readProblem(read, installed, fileOf, compile);
     if (problem === ENGINE_UNAVAILABLE) compile = false;
     else if (problem !== undefined) {
@@ -440,8 +474,11 @@ export function worktreeRuleCatalog(
   const stampOf = (catalog: RuleCatalog): string => `${folderStamp}\n${recordedStamp}\n${includesStamp(catalog)}`;
   const cached = worktreeCatalogs.get(key);
   if (cached !== undefined && cached.installed === installed && cached.stamp === stampOf(cached.catalog)) return cached.catalog;
+  const ownDirectory = worktreeRulesDirectory(checkoutRoot);
   const own = directory === undefined || tooMany !== undefined ? [] : ruleFilesIn(directory) ?? [];
-  const read = readFolderPack(installed, directory ?? worktreeRulesDirectory(checkoutRoot), [...own, ...recorded], describe, WORKTREE_IDENTITY);
+  // A row the checkout itself gave stays recorded while its file is broken, for the other checkouts; never for its own.
+  const fromElsewhere = recorded.filter(file => file.recorded === undefined || dirname(file.recorded.from) !== ownDirectory);
+  const read = readFolderPack(installed, directory ?? ownDirectory, [...own, ...fromElsewhere], describe, WORKTREE_IDENTITY);
   const skipped = tooMany === undefined ? read.skipped : [{ path: directory!, packageName: null, version: null, reason: tooMany }, ...read.skipped];
   const catalog = withFolderPack(installed, read.loaded, skipped);
   worktreeCatalogs.set(key, { installed, stamp: stampOf(catalog), catalog });
