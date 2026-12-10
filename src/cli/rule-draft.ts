@@ -6,7 +6,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { resolveModelPath } from "../runtime/session-paths.js";
 import { z } from "zod";
 import { libraryUpsertBodySchema } from "../api/repository-contracts.js";
-import { LANGUAGE_NOT_SUPPORTED, type CodeRuleLanguageNotSupported } from "../engine/code-rule/code-rule-language-support.js";
+import { languageNotSupportedOf, type CodeRuleLanguageNotSupported } from "../engine/code-rule/code-rule-language-support.js";
 import { parseArguments } from "../daemon/daemon.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
@@ -213,8 +213,8 @@ export class RuleDraftError extends Error {
 }
 
 class UnsupportedRuleDraftError extends RuleDraftError {
-  constructor(readonly inactive: CodeRuleLanguageNotSupported) {
-    super(inactive.reason);
+  constructor(message: string, readonly inactive: CodeRuleLanguageNotSupported) {
+    super(message);
   }
 }
 
@@ -340,12 +340,11 @@ function compileCodeRule(rule: CodeRule): { binding: NativeBinding; compiled: Na
   try {
     return { binding, compiled: binding.CodeRuleDslRuntime.compile(sourceText, "json", capabilities) };
   } catch (error) {
-    const message = errorMessage(error);
-    const prefix = `${LANGUAGE_NOT_SUPPORTED}: `;
-    if (message.startsWith(prefix)) {
-      throw new UnsupportedRuleDraftError({ code: LANGUAGE_NOT_SUPPORTED, reason: message.slice(prefix.length) });
-    }
-    throw new RuleDraftError(new CodeRuleCompileError(rule.id, message).message);
+    const reason = errorMessage(error);
+    const inactive = languageNotSupportedOf(reason);
+    const message = new CodeRuleCompileError(rule.id, reason).message;
+    if (inactive !== undefined) throw new UnsupportedRuleDraftError(message, inactive);
+    throw new RuleDraftError(message);
   }
 }
 
@@ -1711,7 +1710,7 @@ function verdictLine(report: RuleDraftReport): string {
 
 export function formatRuleDraftReport(report: RuleDraftReport): string {
   if (report.valid === null) return `● Could not finish validating the rule; no tests ran: ${clean(report.inactive.reason)}`;
-  if (!report.valid) return `● The rule is not valid: ${report.error ?? "unknown error"}`;
+  if (!report.valid) return `● The rule is not valid: ${report.error}`;
   return [
     "● The rule is valid.",
     ...report.cases.map(caseLine),

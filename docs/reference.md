@@ -1017,6 +1017,7 @@ A draft is `{ kind, rule, folder?, cases: { caught: [...], passed: [...] } }`. `
 <summary>Test output and add details</summary>
 
 - When a JSON code rule in `.rerail/rules/` or your library uses an unsupported language feature, `rules show` gives the reason on stderr and keeps the draft on stdout.
+- After updating a library rule or saving an edited pack copy that uses an unsupported language feature, `rules add` gives the same reason on stderr. Stdout and the exit status stay the same.
 - If the compiler stops at an unsupported language or feature in a JSON code rule, `rules test` says why no tests ran and exits 1. With `--json`, `ok` is `false`, `valid` is `null`, and `inactive` gives the code and reason. The compiler stops at its first error, so this report does not say whether the rest of the draft is valid.
 - A case some clause couldn't check (say, unparseable) shows `not checked (<reason>)`, never passed.
 - The pass lists files the rule couldn't check and counts in-scope binary files, which no rule reads.
