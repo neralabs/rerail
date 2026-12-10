@@ -14,7 +14,11 @@ import { assignShards, platformTimes, runMs } from "../../support/shards/shard-s
 import { UNIT_TEST_TIMES } from "../../support/shards/unit-test-times.generated.ts";
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
-// Let CI bound whole-repository cases because their runtime grows with the checkout and runner load.
+// On this repository: its tracked files and engine sources, vitest's list and every test file's import closure, which
+// take seconds here and grow with the repository and the runner's load: on CI's Windows runners 78 s for the prose
+// case on main, past 110 s once the four packs-rerail files (each importing the pack validation for vitest's list)
+// joined packs.test.ts, and past 230 s for the script under plain Node on a busy runner. So each such case waits for
+// its answer with no limit of its own (vitest's 0): the answer decides, and CI's job limit ends a read that never ends.
 const ON_THE_REPOSITORY = { timeout: 0 };
 
 const literals = (text) => stringLiterals(ts, "x.ts", text);
@@ -162,7 +166,8 @@ describe("shards and outputs", () => {
     expect(shards("windows", ["h.test.ts"], 10, { linux: zero, win32: zero })).toEqual(seq(SHARDS.windows));
   });
 
-  // Use a selection heavy by time so file counts alone would assign too few shards.
+  // The 186 of 552 test files CI selected for a change to the daemon's tests: a third of the files and three fifths of
+  // Windows' time. Counted by the files, two Windows shards each held half of it, and one was cancelled at 15 minutes.
   it("hold no more time in a shard of a selection heavy by time than in a shard of every file", () => {
     const heavy = readFileSync(fixturesPath("host", "ci-shards", "heavy-selection.txt"), "utf8").split("\n").filter(Boolean);
     for (const [job, platform, output] of JOBS) {

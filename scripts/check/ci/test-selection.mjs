@@ -65,7 +65,10 @@ export const SHARDS = { linux: 8, windows: 12 };
 /** The platform whose recorded times each unit job's shards are counted by, as the times file names it. */
 const PLATFORMS = { linux: "linux", windows: "win32" };
 
-/** Select every test past this list length to stay below Windows' command-line limit. */
+/**
+ * The longest list of selected paths a job takes on its command line, which node gets whole from bash (Windows'
+ * CreateProcess takes 32,767 characters; every test file's path together is about 20,000). Past it, everything.
+ */
 const MOST_CHARACTERS = 30_000;
 
 const CODE = /\.(?:[cm]?[jt]sx?)$/u;
@@ -305,7 +308,7 @@ async function importClosures(root, entries, nameOf) {
   try {
     for (let pending = entries; pending.length > 0; pending = unbundled(root, imports, nameOf)) await bundle(build, root, pending, imports);
   } finally {
-    // Stop the service because it keeps memory after builds end (#1280).
+    // Release the memory the service keeps after builds end (#1280). `stop()` ends every esbuild build in this process, so callers must not overlap.
     await stop();
   }
   return imports;
