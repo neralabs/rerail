@@ -42,6 +42,8 @@ import {
   type RerailDescription,
 } from "./rerail-rules/rerail-rule.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
+import { documentTags, type RuleTag, ruleTagsSchema, withTags } from "./rule-schema.js";
+import { CODE_RULE_LANGUAGE_IDS, type CodeRuleLanguageId } from "../code-rule/code-rule-languages.js";
 import type { RuleKind } from "../storage/schema.js";
 import type { RrDescription } from "../rr/rr-runner.js";
 import { isBeingRead } from "../rr/rr-rule-reads.js";
@@ -172,6 +174,8 @@ const packRuleFields = {
   examples: z.object({ caught: exampleSchema, passes: exampleSchema }).strict().optional(),
   /** What goes wrong when the rule is broken, where its code lives and how badly: slices rules across packs. */
   dimensions: ruleDimensionsSchema.optional(),
+  /** The topics a person looks for the rule by (`RULE_TAGS`); default: the tags its document gives, if any. */
+  tags: ruleTagsSchema.optional(),
 };
 
 const signalSchema: z.ZodType<RulePackSignal> = z.union([
@@ -193,6 +197,12 @@ export const rulePackFileSchema = z
     category: z.enum(RULE_PACK_CATEGORIES),
     covers: nonEmpty,
     reason: nonEmpty,
+    /**
+     * The languages the pack is for, by their ids in the language registry, the one it is filed under first: the
+     * languages whose code its rules read, and any its users would look for it under (Blade's pack is PHP's too).
+     */
+    languages: z.array(z.enum(CODE_RULE_LANGUAGE_IDS)).min(1)
+      .refine(languages => new Set(languages).size === languages.length, "names a language twice").optional(),
     /** Which repositories the pack fits: set-up runs it against a repository to recommend the pack. */
     match: matchSchema,
     /** Whether the pack's rules honour their linters' suppression comments (`# noqa`, `eslint-disable`); default yes. */
@@ -344,6 +354,8 @@ export interface RulePackRule {
   readonly examples?: { readonly caught: RuleExample; readonly passes: RuleExample };
   /** The rule's risk, layer, severity and hazard, where the pack gives them (`docs/rule-dimensions.md`). */
   readonly dimensions?: RuleDimensions;
+  /** The topics a person looks for the rule by, where its pack or its document gives them (`RULE_TAGS`). */
+  readonly tags?: readonly RuleTag[];
 }
 
 /** Where a pack installed from disk came from: a folder, or a tarball, by its absolute path. */
@@ -373,6 +385,8 @@ export interface RulePack {
    */
   readonly checkoutFolders?: readonly string[];
   readonly category: RulePackCategory;
+  /** The languages the pack is for, by registry id, the one it is filed under first; empty when its `pack.json` does not say. */
+  readonly languages: readonly CodeRuleLanguageId[];
   /** What the pack covers, in one sentence. */
   readonly covers: string;
   /** What makes the pack fit, in general terms; the reason shown for a repository is built from what matched. */
@@ -458,6 +472,7 @@ function packRuleOf(rule: RulePackFile["rules"][number], document: RuleDocument)
     ...(rule.heldOff === undefined ? {} : { heldOff: rule.heldOff }),
     ...(rule.examples === undefined ? {} : { examples: rule.examples }),
     ...(rule.dimensions === undefined ? {} : { dimensions: rule.dimensions }),
+    ...withTags(rule.tags ?? documentTags(document)),
   };
 }
 
@@ -696,6 +711,7 @@ export function readRulePack(directory: string, describe: RerailDescriber = desc
     packageName: packageJson?.name ?? null,
     publisher: rulePackPublisher(packageJson?.name ?? null),
     category: file.category,
+    languages: file.languages ?? [],
     covers: file.covers,
     reason: file.reason,
     match,

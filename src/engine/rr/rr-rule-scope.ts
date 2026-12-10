@@ -6,8 +6,19 @@
 import { globPattern } from "../catalog/rule-pack-matcher.js";
 import { type CodeRulePlacement, folderContains } from "../catalog/repository-model.js";
 import type { RuleMode } from "../catalog/rule-mode.js";
+import type { RuleDocument } from "../catalog/rule-store.js";
 import type { RerailRuleEntry, RerailRunDocument } from "../code-rule/code-rule-dsl-catalog.js";
-import { codeRuleDialectForPath, codeRuleLanguageDialects, isCodeRuleAstLanguage } from "../code-rule/code-rule-languages.js";
+import {
+  CODE_RULE_DIALECT_LABELS,
+  CODE_RULE_DIALECTS,
+  type CodeRuleAstLanguage,
+  type CodeRuleDialectLabel,
+  codeRuleDialectForPath,
+  codeRuleDialectLanguage,
+  codeRuleHostLanguage,
+  codeRuleLanguageDialects,
+  isCodeRuleAstLanguage,
+} from "../code-rule/code-rule-languages.js";
 
 /**
  * The rule's mode at `path` (relative to the checkout): the deepest placement folder holding the path decides, as for
@@ -65,6 +76,94 @@ export function inRuleScope(document: Pick<RerailRunDocument, "scope" | "languag
 /** Whether a write of `path` is one for `rule` to judge: its placement turns it on there and one of its documents takes the file. */
 export function takes(rule: RerailRuleEntry, path: string): boolean {
   return modeAt(rule.placement, path) !== undefined && rule.documents.some(document => inRuleScope(document, path));
+}
+
+/**
+ * Paths `glob` may take, to ask whether it takes a file named with `suffix` (`.ts`): each alternative of its braces
+ * with its wildcards filled, as written (`src/**\/*.ts` is `src/x.ts`) and with its last `*` standing for a name that
+ * ends in `suffix` (`**\/*` is `x.ts`, `**\/*.test.*` is `x.test.x.ts`, `**\/*.php` is `x.blade.php` for `.blade.php`).
+ * The caller tries each with the glob itself, so a path made here that the glob does not take decides nothing.
+ */
+function probePaths(glob: string, suffix: string): string[] {
+  const brace = /\{([^{}]*)\}/u.exec(glob);
+  if (brace !== null) return brace[1]!.split(",").flatMap(choice => probePaths(glob.slice(0, brace.index) + choice + glob.slice(brace.index + brace[0].length), suffix));
+  const fill = (text: string): string => text.replace(/(?:^|\/)\*\*\//gu, match => match.slice(0, -3)).replace(/\*\*|[*?]/gu, "x");
+  const last = glob.lastIndexOf("*");
+  if (last < 0) return [fill(glob)];
+  // What follows the last `*` may be the suffix's own end: `*.php` names a `.blade.php` file as `x.blade` and `.php`.
+  const tail = glob.slice(last + 1);
+  const names = [suffix, ...(tail.length > 0 && suffix.endsWith(tail) ? [suffix.slice(0, -tail.length)] : [])];
+  return [fill(glob), ...names.map(name => fill(`${glob.slice(0, last)}x${name}${tail}`))];
+}
+
+/**
+ * Whether `document` reads, in `dialect`, a file its scope takes ({@link inRuleScope}): a path one of its `include`
+ * globs takes (any, when it has none), named with one of the dialect's suffixes, that no `exclude` glob takes.
+ */
+function takesDialect(document: Pick<RerailRunDocument, "scope" | "language">, dialect: CodeRuleDialectLabel): boolean {
+  const include = document.scope.include.length === 0 ? ["**/*"] : document.scope.include;
+  return CODE_RULE_DIALECTS[dialect].suffixes.some(suffix => include.some(glob => probePaths(glob, suffix)
+    .some(path => codeRuleDialectForPath(path) === dialect && inRuleScope(document, path))));
+}
+
+/** The dialects a file is read in by its name: every one but a guest language's, which is read only inside another's files. */
+const FILE_DIALECTS = CODE_RULE_DIALECT_LABELS.filter(dialect => codeRuleHostLanguage(codeRuleDialectLanguage(dialect)) === codeRuleDialectLanguage(dialect));
+
+/**
+ * The languages whose files `document` reads, as {@link inRuleScope} selects them, in the registry's order: those of
+ * the dialects its `.language` runs on (the registry's `runsOn`: a `typescript` document reads `.tsx` and `.js` files
+ * too) whose files its scope takes. So a `typescript` document that takes every file is TypeScript and JavaScript, and
+ * one scoped to `**\/*.ts` is TypeScript. A document in a guest language counts as one in the language it is read
+ * inside (an `eslint-directive` document reads the comments of TypeScript and JavaScript files). A document of no
+ * language, or of one the engine does not read, counts for the languages its `include` globs take files of, and for
+ * none when it has none: it reads every file, of no language in particular. A file read only as text (`.scope text`)
+ * makes no language: the rule reads it as text, whatever it is.
+ */
+export function languagesInScope(document: Pick<RerailRunDocument, "scope" | "language">): CodeRuleAstLanguage[] {
+  const language = document.language;
+  if (language !== null && isCodeRuleAstLanguage(language) && codeRuleHostLanguage(language) !== language) {
+    return languagesInScope({ ...document, language: codeRuleHostLanguage(language) });
+  }
+  const dialects = language !== null && isCodeRuleAstLanguage(language) ? codeRuleLanguageDialects(language)
+    : document.scope.include.length === 0 ? [] : FILE_DIALECTS;
+  return [...new Set(dialects.filter(dialect => takesDialect(document, dialect)).map(codeRuleDialectLanguage))];
+}
+
+/** Every language a JSON code rule's queries name (each `language` key below its clauses), each once. */
+function namedLanguages(value: unknown, into = new Set<string>()): Set<string> {
+  if (typeof value !== "object" || value === null) return into;
+  for (const [key, child] of Object.entries(value)) {
+    if (key === "language" && typeof child === "string") into.add(child);
+    else namedLanguages(child, into);
+  }
+  return into;
+}
+
+/**
+ * The languages whose files a rule reads ({@link languagesInScope}), each once: a `.rerail` rule's over all its
+ * documents (its `parts` too), a JSON code rule's over the languages its queries name, with its scope (a rule whose
+ * queries name none, a text rule, counts as a document of no language). A rule that reads the coding agent's tool calls
+ * reads no file, and has none.
+ */
+export function ruleLanguages(document: RuleDocument): readonly CodeRuleAstLanguage[] {
+  if (document.kind === "conversation" || (document.kind === "rerail" && document.rule.toolCalls)) return [];
+  let languages = KNOWN_LANGUAGES.get(document.rule);
+  if (languages === undefined) {
+    const documents = document.kind === "rerail" ? [document.rule, ...document.rule.parts] : jsonRuleDocuments(document.rule);
+    languages = [...new Set(documents.flatMap(languagesInScope))];
+    KNOWN_LANGUAGES.set(document.rule, languages);
+  }
+  return languages;
+}
+
+/** Each rule body's languages once worked out: the catalog keeps one body per rule until it is read again, and the dashboard asks for them at every poll. */
+const KNOWN_LANGUAGES = new WeakMap<object, readonly CodeRuleAstLanguage[]>();
+
+/** A JSON code rule as the documents {@link languagesInScope} reads: one per language its queries name. */
+function jsonRuleDocuments(rule: Extract<RuleDocument, { kind: "code" }>["rule"]): Pick<RerailRunDocument, "scope" | "language">[] {
+  const scope = { include: rule.scope?.include ?? [], exclude: rule.scope?.exclude ?? [], text: [] };
+  const languages = [...namedLanguages(rule.clauses)];
+  return languages.length === 0 ? [{ scope, language: null }] : languages.map(language => ({ scope, language }));
 }
 
 /** Whether `path` lies inside one of `folders` (relative to the same checkout): a checkout nested in it, for instance. */

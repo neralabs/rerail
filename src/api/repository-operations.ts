@@ -59,6 +59,7 @@ import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
+import { ruleLanguages } from "../engine/rr/rr-rule-scope.js";
 import {
   checkoutBranchName,
   cleanMigratedLibraryRules,
@@ -381,6 +382,7 @@ function effectiveRuleRecord(rule: EffectiveRule, dates: RuleDates): z.infer<typ
     copiedFromRuleId: rule.source.kind === "library_rule" ? dates.copiedFrom.get(rule.source.id) ?? null : null,
     ...(hasLocalFallback ? { hasLocalFallback: true } : {}),
     source: { ...rule.source },
+    languages: [...ruleLanguages(rule.document)],
     folder: rule.attachmentFolder,
     on: rule.on,
     mode: rule.mode,

@@ -171,6 +171,7 @@ const ruleConfigSchema = z.record(z.string(), codeRuleValueSchema);
 
 const effectiveRuleBase = {
   source: ruleSourceSchema.describe("Where the rule comes from; a rule in an added pack belongs to the pack."),
+  languages: z.array(z.string()).describe("The languages whose files the rule reads, by their ids in the language registry (languages/*.json), in its order: those of the dialects its document's language runs on whose files its scope takes, over all its documents. TypeScript and JavaScript are two: a typescript rule over every file reads both. Empty for a rule that reads tool calls or no language's files in particular."),
   folder: z.string().describe("Folder of the attachment that makes the rule present."),
   on: z.boolean(),
   mode: z.enum(RULE_MODES),
