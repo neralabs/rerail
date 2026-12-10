@@ -186,6 +186,7 @@ declare module "*/ui/state.js" {
     rulesAnswered: boolean;
     packsAnswered: boolean;
     packsPending: boolean;
+    missingPacks: Set<string>;
     rules: Map<string, unknown>;
     findings: PagedList<Violation>;
     ruleFindings: PagedList<Violation>;

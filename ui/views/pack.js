@@ -23,14 +23,20 @@ export const needs = ["rules", "packs", "activity"];
 
 /** The pack whose page this is: null on Custom rules, which no pack holds, and undefined for a pack Rerail does not know. */
 const pagePack = () => (onCustomRules() ? null : packById(ui.pack));
+/** Whether a pack page has its pack definition or knows it is absent (not waiting on an in-flight read for a newly attached pack). */
+function packPageReady() {
+  if (packById(ui.pack) !== undefined || !data.attachedPacks.has(ui.pack)) return true;
+  return !data.packsPending || data.missingPacks.has(ui.pack);
+}
+
 /**
  * Whether this page has the rule list and pack definitions it needs: both initial replies must have answered,
- * and Custom rules also waits while an in-flight pack read may still define a rule's pack (e.g. `.rerail/rules`).
- * Once both replies have answered, an unavailable attached pack is an answer ("No rule pack by that name.").
+ * Custom rules waits for any newly-pending pack definition, and a pack page waits for an in-flight packs read
+ * for a newly attached pack (while an unavailable pack already known missing resolves to "No rule pack by that name.").
  */
 function pageReady() {
   if (rulesAnswer() === null || packsAnswer() === null) return false;
-  return onCustomRules() ? !hasPendingPackDefinitions() : true;
+  return onCustomRules() ? !hasPendingPackDefinitions() : packPageReady();
 }
 /** The page's rules: Custom rules', or the pack's; `null` while waiting for replies or when the pack is not added here. */
 const pageAll = () => (pageReady() ? pageRules(pageKey(onCustomRules() ? "created" : ui.view, ui.pack)) : null);

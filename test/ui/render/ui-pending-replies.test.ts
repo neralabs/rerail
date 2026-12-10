@@ -71,6 +71,7 @@ afterEach(() => {
   data.packsSkipped = [];
   data.packsAnswered = false;
   data.packsPending = false;
+  data.missingPacks = new Set();
   data.recommendations = null;
   data.publishedPacks = null;
   data.loaded = false;
@@ -295,8 +296,9 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
     expect(panelRoot.textContent).toContain("Added to Custom rules as your edited copy. This one turns off. Reaches open sessions once your agent saves it.");
   });
 
-  it("shows 'No rule pack by that name.' for an attached unavailable pack and keeps unknown-pack fallbacks reachable once both replies settle", () => {
+  it("shows 'No rule pack by that name.' for an attached unavailable pack, keeps Custom rules stable during later refreshes, and waits for a newly attached pack", () => {
     const pageRoot = installDom();
+    const navRoot = new StubDomNode("div");
     const panelRoot = new StubDomNode("div");
     setScope({ repository: "repo-1", checkout: "/work/repo" });
     data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront", state: "started" };
@@ -305,6 +307,7 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
     data.rulesAnswered = true;
     data.packsAnswered = true;
     data.packsPending = false;
+    data.missingPacks = new Set(["gone"]);
     data.loaded = true;
 
     ui.view = "pack";
@@ -316,7 +319,10 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
 
     // Once /api/rule-packs has settled, a pack rule whose pack is missing falls back rather than staying pending forever.
     const orphanRule = storedRule("gone:rule", "pack", "gone");
-    data.rules = new Map([["gone:rule", orphanRule]]);
+    data.rules = new Map([
+      ["local:one", storedRule("local:one", "library_rule", "local:one")],
+      ["gone:rule", orphanRule],
+    ]);
     expect(packDefinitionPending(orphanRule)).toBe(false);
     expect(editIsCopy(orphanRule)).toBe(true);
     expect(historyOrigin("gone:rule")).toBe("From a rule pack");
@@ -324,9 +330,26 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
     ui.panel = { kind: "rule", id: "gone:rule" };
     renderPanel(panelRoot);
     expect(panelRoot.textContent).toContain("From a rule pack, added on its own");
+
+    // During a later refresh (packsPending = true), a pack already known missing does not blank Custom rules or its count.
+    data.packsPending = true;
+    expect(packDefinitionPending(orphanRule)).toBe(false);
+    renderSidenav(navRoot);
+    expect(navRoot.findAll(n => n.getAttribute("data-i") === "created")[0]!.textContent).toContain("1/1");
+    ui.view = "created";
+    renderPackPage(pageRoot);
+    expect(pageRoot.textContent).toContain("1 steer");
+    expect(pageRoot.textContent).not.toContain("Loading…");
+
+    // A newly attached pack not yet in missingPacks still waits while packsPending is true.
+    data.attachedPacks = new Map([["gone", [""]], ["fresh-pack", [""]]]);
+    ui.view = "pack";
+    ui.pack = "fresh-pack";
+    renderPackPage(pageRoot);
+    expect(pageRoot.textContent).toContain("Loading…");
   });
 
-  it("tracks rulesAnswered, packsAnswered, and packsPending across initial and subsequent polls and resets on changeScope", async () => {
+  it("tracks rulesAnswered, packsAnswered, packsPending, and missingPacks across initial and subsequent polls and resets on changeScope", async () => {
     vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
     const pending = new Map<string, (body: unknown) => void>();
     vi.stubGlobal("fetch", (input: URL | string) => {
@@ -360,27 +383,29 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
     expect(data.packsPending).toBe(false);
     expect(data.rulesAnswered).toBe(false);
 
-    pending.get("/api/repository/rules")!({ rules: [], unavailable: [] });
+    pending.get("/api/repository/rules")!({ rules: [], unavailable: [{ sourceKind: "pack", sourceId: "gone", folder: "" }] });
     await firstPoll;
     expect(data.rulesAnswered).toBe(true);
 
-    // On a subsequent refresh, packsPending is true while /api/rule-packs is in flight and clears once it resolves.
+    // On a subsequent refresh, packsPending is true while /api/rule-packs is in flight and records missingPacks on settle.
     pending.clear();
     const secondPoll = refresh();
     await vi.waitFor(() => expect(pending.has("/api/rule-packs")).toBe(true));
     await vi.waitFor(() => expect(pending.has("/api/repository/rules")).toBe(true));
     expect(data.packsAnswered).toBe(true);
     expect(data.packsPending).toBe(true);
-    pending.get("/api/repository/rules")!({ rules: [], unavailable: [] });
+    pending.get("/api/repository/rules")!({ rules: [], unavailable: [{ sourceKind: "pack", sourceId: "gone", folder: "" }] });
     pending.get("/api/rule-packs")!({ packs: [tsPack], skipped: [] });
     await secondPoll;
     expect(data.packsPending).toBe(false);
+    expect(data.missingPacks.has("gone")).toBe(true);
 
     // Switching scopes clears all flags and drops the previous scope's pack definitions.
     changeScope({ repository: "repo-2" });
     expect(data.rulesAnswered).toBe(false);
     expect(data.packsAnswered).toBe(false);
     expect(data.packsPending).toBe(false);
+    expect(data.missingPacks.size).toBe(0);
     expect(data.packs).toEqual([]);
   });
 });
