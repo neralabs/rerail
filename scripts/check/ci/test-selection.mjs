@@ -308,9 +308,14 @@ function unbundled(root, imports, nameOf) {
  * not bundled yet, until none is left.
  */
 async function importClosures(root, entries, nameOf) {
-  const { build } = await import("esbuild");
+  const { build, stop } = await import("esbuild");
   const imports = new Map();
-  for (let pending = entries; pending.length > 0; pending = unbundled(root, imports, nameOf)) await bundle(build, root, pending, imports);
+  try {
+    for (let pending = entries; pending.length > 0; pending = unbundled(root, imports, nameOf)) await bundle(build, root, pending, imports);
+  } finally {
+    // Release the memory the service keeps after builds end (#1280). `stop()` ends every esbuild build in this process, so callers must not overlap.
+    await stop();
+  }
   return imports;
 }
 
