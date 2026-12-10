@@ -28,7 +28,7 @@ import {
   type FileDigests, type OwedEntry, type OwedSteer,
 } from "./owed-ledger.js";
 import {
-  BOUNDARY_DISCOVERY_WAIT_MS, CodeRuleBridge, UNSEEN_START, type HeldCall, type Preimage, type RewoundEdit,
+  BOUNDARY_DISCOVERY_WAIT_MS, CodeRuleBridge, UNSEEN_START, filesystemClock, type HeldCall, type Preimage, type RewoundEdit,
   type SessionWalkResume, checkAtResult, type SourceObservationCache,
 } from "../engine/code-rule/code-rule-bridge.js";
 import type { SessionOwner, UnheldSteer } from "../engine/code-rule/attribution/checkout-reader.js";
@@ -222,9 +222,10 @@ function whileRulesOpen(wait: RulesWait, event: AdapterEvent, pending: readonly 
  * How a boundary's wait for its session's rules (`workspace`, opening) ends: `open` once they have opened, `late` once
  * `RULES_OPEN_WAIT_MS` has passed, `gone` as soon as its hook gives up (`signal` aborted). Nothing waits for that
  * boundary's answer any more, and a tool call's tool may run before the rules open: it goes on without them, its window
- * opened now, as one is while they open (`CodeRuleBridge.unwatchedCall`), so the session's first walk, which the open
- * starts, takes what that tool writes for the session's own. Begun once the rules opened, it would have no window
- * until then, and a walk that finds its write first would take it for another writer's.
+ * opened from when it began to wait, as one is while they open (`CodeRuleBridge.unwatchedCall`), so the session's first
+ * walk, which the open starts, takes what that tool writes for the session's own. Begun once the rules opened, it would
+ * have no window until then, and opened as it goes on, none until its hook's give-up has been noticed and the call
+ * recorded, which its tool can beat: a walk that finds its write first would take it for another writer's.
  */
 async function rulesOpenWithin(workspace: Promise<unknown>, signal: AbortSignal | undefined): Promise<"open" | "late" | "gone"> {
   if (signal?.aborted === true) return "gone";
@@ -1998,13 +1999,15 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
     await withRuleFilesRead(() => state.ruleSync?.refresh());
     // A code-rule boundary reached while the session's evaluator is still opening (indexing) goes on without code rules.
-    const bridge = CODE_RULE_BOUNDARIES[event.kind] === true ? await this.#codeRuleWorkspaceNow(state, event, signal) : state.codeRuleBridge;
+    const { bridge, since } = CODE_RULE_BOUNDARIES[event.kind] === true
+      ? await this.#codeRuleWorkspaceNow(state, event, signal)
+      : { bridge: state.codeRuleBridge, since: undefined };
     // A rule file the daemon reads off its thread (`withRuleFilesRead`): this event waits for the readings its own
     // checkout's rules asked for, and no other session waits with it.
     await withRuleFilesRead(() => bridge?.refreshCodeRules());
     if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
     await this.#noteTurnWindow(state, event);
-    await this.#ingestEventWork(state, bridge, event, yields, signal);
+    await this.#ingestEventWork(state, bridge, event, yields, signal, since);
   }
 
   /**
@@ -2043,10 +2046,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * The event's own work around the host router's: a call's record, a session end's settling of the calls still waiting
-   * (no result comes after it), a result's edit check, a turn end's waits.
+   * (no result comes after it), a result's edit check, a turn end's waits. `since` is when a call that waited for the
+   * rules while its hook gave up was taken up (`#codeRuleWorkspaceNow`).
    */
-  async #ingestEventWork(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: AdapterEvent, yields: boolean, signal: AbortSignal | undefined): Promise<void> {
-    if (event.kind === "call") await this.#recordCall(state, bridge, event, signal);
+  async #ingestEventWork(
+    state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: AdapterEvent, yields: boolean, signal: AbortSignal | undefined, since: number | undefined,
+  ): Promise<void> {
+    if (event.kind === "call") await this.#recordCall(state, bridge, event, signal, since);
     if (event.kind === "agent-start" && state.codeRuleReady) await state.codeRuleBridge?.agentStarted(event.agentId, event.cwd);
     if (event.kind === "background-ended" && state.codeRuleReady) await state.codeRuleBridge?.backgroundEnded(event.toolCallId);
     if (event.kind === "session-end") await this.#settleUnresolvedCalls(state, true);
@@ -2262,10 +2268,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * Begins a tool call on the open evaluator. One answered while the evaluator opens is never begun, but what it writes
-   * is the session's own, so it opens only its window, which names the files its effect writes (`CodeRuleBridge.unwatchedCall`).
-   * One no one waited for as it began (`signal` aborted: its hook gave up, or left it while the daemon did not read) may
-   * have run already, so what its files hold now is no "before": it captures none, and its edit is read against the text
-   * it was made on where its own text edits make that certain, else whole (`UNSEEN_START`).
+   * is the session's own, so it opens only its window, which names the files its effect writes (`CodeRuleBridge.unwatchedCall`),
+   * from `since` where it waited for the rules while its hook gave up. One no one waited for as it began (`signal`
+   * aborted: its hook gave up, or left it while the daemon did not read) may have run already, so what its files hold now
+   * is no "before": it captures none, and its edit is read against the text it was made on where its own text edits make
+   * that certain, else whole (`UNSEEN_START`).
    */
   async #beginCall(
     state: RuntimeSessionState,
@@ -2273,10 +2280,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     event: Extract<AdapterEvent, { kind: "call" }>,
     effect: CallEffect,
     signal: AbortSignal | undefined,
+    since: number | undefined,
   ): Promise<Readonly<Record<string, Preimage>> | undefined> {
     const unseen = signal?.aborted === true ? UNSEEN_START : undefined;
     if (bridge !== undefined) return await bridge.begin(event.toolCallId, effect, event.input, unseen, event.cwd, event.agentId);
-    await state.codeRuleBridge?.unwatchedCall(event.toolCallId, { effect, input: event.input, cwd: event.cwd, agentId: event.agentId });
+    await state.codeRuleBridge?.unwatchedCall(event.toolCallId, { effect, input: event.input, cwd: event.cwd, agentId: event.agentId, since });
     return undefined;
   }
 
@@ -2286,11 +2294,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * An edit is marked for Merge Assist's detection at its result. A call from an adapter that gave no effect may write
    * anything (`UNKNOWN_EFFECT`). The ledger keeps the files it writes as `paths` too, for a daemon that reads no effect.
    */
-  async #recordCall(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: Extract<AdapterEvent, { kind: "call" }>, signal: AbortSignal | undefined): Promise<void> {
+  async #recordCall(
+    state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: Extract<AdapterEvent, { kind: "call" }>, signal: AbortSignal | undefined, since: number | undefined,
+  ): Promise<void> {
     const id = event.toolCallId;
     const agent = event.agentId === undefined ? {} : { agentId: event.agentId };
     const effect = event.effect ?? UNKNOWN_EFFECT;
-    const preimages = await this.#beginCall(state, bridge, event, effect, signal);
+    const preimages = await this.#beginCall(state, bridge, event, effect, signal, since);
     const paths = [...writtenFiles(effect)];
     await this.#append(state, {
       type: "policy-call", toolCallId: id, toolName: event.toolName, paths, effect,
@@ -2381,18 +2391,25 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * turn ends still wait. A boundary that goes on without them is answered so and recorded in the session's history; the
    * file stays checked: the first pass once the evaluator is open finds the edit and checks it, so its steer can arrive
    * a turn later. OMP and Pi wait at no boundary. A boundary that needs no rules goes on at once and is not recorded: it
-   * skipped no check.
+   * skipped no check. A tool call that waits is taken up as it begins to wait (`since`, on the filesystem's clock): where
+   * its hook gives up meanwhile, its tool may write before the call goes on, and its window opens from then.
    */
-  async #codeRuleWorkspaceNow(state: RuntimeSessionState, event: AdapterEvent, signal?: AbortSignal): Promise<CodeRuleBridge | undefined> {
-    if (!state.codeRuleOpening) return await state.codeRuleWorkspace;
+  async #codeRuleWorkspaceNow(
+    state: RuntimeSessionState, event: AdapterEvent, signal?: AbortSignal,
+  ): Promise<{ bridge: CodeRuleBridge | undefined; since?: number | undefined }> {
+    if (!state.codeRuleOpening) return { bridge: await state.codeRuleWorkspace };
     const step = whileRulesOpen(state.rulesWait, event, state.pendingCodeRuleCalls);
+    let since: number | undefined;
     if (step === "wait") {
+      // Only a hook that can give up needs it; an event that happened earlier opens its window then (`eventTime`).
+      const takenUp = event.kind === "call" && signal !== undefined && state.observedAt === undefined ? await filesystemClock() : undefined;
       const waited = await rulesOpenWithin(state.codeRuleWorkspace, signal);
-      if (waited === "open") return await state.codeRuleWorkspace;
+      if (waited === "open") return { bridge: await state.codeRuleWorkspace };
       if (waited === "late") state.rulesWait = "turn-end";
+      else since = takenUp;
     }
     if (step !== "pass") this.#recordRulesPending(state, event);
-    return undefined;
+    return { bridge: undefined, since };
   }
 
   /** Records in the session's history that a code-rule boundary was answered without code rules; best-effort. */

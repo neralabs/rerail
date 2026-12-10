@@ -245,6 +245,10 @@ describe("an engine service beside the events hooks left while its daemon did no
 
   it("checks an edit left untaken against what the session last saw of its file, not against the edit already made", async () => {
     const held = await serviceWithUntaken();
+    // What the session last saw of a.py is what its first walk read, so that walk ends before the tool writes. Run beside
+    // the write, it can read the text before it and stamp that read with the write's time (or, on Linux's coarse clock,
+    // with the session's start), so it takes the text before the edit as a change, the late call's once that call begins.
+    await firstView(held);
     const tool = { sessionId: SESSION, toolCallId: "edit-1", toolName: "Edit" } as const;
     // The hook left the call and gave the agent its answer; the tool ran; then the hook left the result.
     const ran = Date.now();

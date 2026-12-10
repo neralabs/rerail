@@ -153,6 +153,20 @@ function stagedFiles(trace: string): number {
   return files;
 }
 
+/**
+ * An older complexity pack in `copy` that ships `rule` alone, as a JSON rule testing a token parsed files now leave out
+ * (`withOlderTokenRule`). The pack's other rules are left out: they are `.rerail` rules, which the scan reads from the
+ * copy's new paths and runs over the checkout in child processes, 1 to 2 s on CI and past the 5 s limit on a busy
+ * runner, while the cases that install it are about the one rule this Rerail does not run.
+ */
+function olderPackOnly(rule: string, copy: string): string {
+  withOlderTokenRule(repositoryPath("packs", "complexity"), copy, rule);
+  const manifest = join(copy, "pack.json");
+  const pack = JSON.parse(readFileSync(manifest, "utf8")) as { rules: Array<{ id: string }> };
+  writeFileSync(manifest, JSON.stringify({ ...pack, rules: pack.rules.filter(entry => entry.id === rule) }));
+  return copy;
+}
+
 describe("headless rerail scan", () => {
   const suiteStore = process.env.RERAIL_CONTENT_STORE_PATH;
   afterAll(() => {
@@ -5033,7 +5047,7 @@ Needle(n) :- kind(n, "identifier"), text(n, "NEEDLE").
     const home = realpathSync(mkdtempSync(join(tmpdir(), "rerail-headless-home-")));
     roots.push(home);
     const rule = "complexity-cyclomatic-python";
-    installPackDirectory(withOlderTokenRule(repositoryPath("packs", "complexity"), join(home, "older-pack"), rule), "complexity");
+    installPackDirectory(olderPackOnly(rule, join(home, "older-pack")), "complexity");
     try {
       const databasePath = join(home, "rerail.sqlite");
       setUpTestRepository(root, { packs: ["complexity"] }, databasePath);
@@ -5057,7 +5071,7 @@ Needle(n) :- kind(n, "identifier"), text(n, "NEEDLE").
     const home = realpathSync(mkdtempSync(join(tmpdir(), "rerail-headless-home-")));
     roots.push(home);
     const rule = "complexity-cyclomatic-python";
-    installPackDirectory(withOlderTokenRule(repositoryPath("packs", "complexity"), join(home, "older-pack"), rule), "complexity");
+    installPackDirectory(olderPackOnly(rule, join(home, "older-pack")), "complexity");
     try {
       const databasePath = join(home, "rerail.sqlite");
       setUpTestRepository(root, {}, databasePath);

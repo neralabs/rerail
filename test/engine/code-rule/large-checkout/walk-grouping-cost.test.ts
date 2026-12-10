@@ -152,6 +152,16 @@ function response(batch: CodeRuleEditBatch) {
   return { revision: batch.revision, disposition: "continue" as const, violations: [], failures: [] };
 }
 
+/**
+ * The time limits of the two tests that commit thousands of files: twice the slowest run seen. Their counts, not their
+ * time, are what they check. A Windows runner takes about 6 times as long as a Linux one for this file (71 s against
+ * 12 s, the medians CI balances its shards by), and the shard's other files share its 4 workers: the 4,000-file test
+ * took 19 s alone in its job, 15 to 59 s in `main`'s shards, and 150 s beside heavy pack tests (CI run 48590300456);
+ * the 2,000-file one up to 47 s (48360078662).
+ */
+const FOUR_THOUSAND_FILES_MS = 300_000;
+const TWO_THOUSAND_FILES_MS = 120_000;
+
 describe("a walk of a large checkout costs in proportion to its files", () => {
   it("groups the files a first walk sees, and the changes a later one finds, without copying a group per file", async () => {
     const count = 4_000;
@@ -170,7 +180,7 @@ describe("a walk of a large checkout costs in proportion to its files", () => {
     // of the walk is a few hundred a file.
     expect.soft(firstWalk, "array elements read at the first walk").toBeLessThan((count * count) / 4);
     expect.soft(laterWalk, "array elements read at the command's walk").toBeLessThan((count * count) / 4);
-  }, 120_000);
+  }, FOUR_THOUSAND_FILES_MS);
 
   it("sorts only the changes a walk finds, not every file it sees", async () => {
     const count = 2_000;
@@ -193,7 +203,7 @@ describe("a walk of a large checkout costs in proportion to its files", () => {
     comparisons.count = 0;
     await bridge.checkpoint("turn");
     expect(comparisons.count).toBeLessThan(count / 10);
-  }, 60_000);
+  }, TWO_THOUSAND_FILES_MS);
 
   it("asks the disk for the checkout of each folder a walk found once, not for each file it groups", async () => {
     const count = 400;
