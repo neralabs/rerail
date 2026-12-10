@@ -685,10 +685,14 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/review-history"
           # Only this repository's own scheduled or dispatched runs: a fork's pull request can run its copy of the workflow
-          # on a branch it names main.
-          trusted=".head_repository.full_name == \"$GITHUB_REPOSITORY\" and (.event == \"schedule\" or .event == \"workflow_dispatch\")"
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/journeys-nightly.yml/runs?branch=main&status=completed&per_page=30" \
-            --jq "[.workflow_runs[] | select($trusted)][:12][] | .id" |
+          # on a branch it names main. Each event is listed apart, filtered by the API, so such runs never push this
+          # repository's runs out of the list.
+          runs=""
+          for event in schedule workflow_dispatch; do
+            runs+="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/journeys-nightly.yml/runs?branch=main&status=completed&event=$event&per_page=12" \
+              --jq ".workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\") | \"\(.created_at) \(.id)\"")"$'\n'
+          done
+          printf '%s' "$runs" | sort -r | awk 'NF && n++ < 12 { print $2 }' |
             while read -r id; do
               if [ "$id" = "$GITHUB_RUN_ID" ]; then continue; fi
               if ! error="$(gh run download "$id" --repo "$GITHUB_REPOSITORY" --name journeys-review-data --dir "$RUNNER_TEMP/review-history/$id" 2>&1)"; then

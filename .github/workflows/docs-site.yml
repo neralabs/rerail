@@ -90,7 +90,8 @@ jobs:
       # The newest of main's last ten nightly runs that has a journey review: one cancelled before its summary has none.
       # The review is found the same way whichever event started the build, never from the event's own run. Only this
       # repository's own scheduled or dispatched runs count: a fork's pull request can run its copy of the workflow on a
-      # branch it names main, and its artifact must never reach the site. A listing or download that fails for any other
+      # branch it names main, and its artifact must never reach the site. Each event is listed apart, filtered by the API,
+      # so however many such runs there are, they never push this repository's runs out of the list. A listing or download that fails for any other
       # reason than a run without the review fails the step, so the site already deployed stays as it is.
       - name: Add the journey review
         env:
@@ -98,9 +99,12 @@ jobs:
         run: |
           set -euo pipefail
           review="$RUNNER_TEMP/journeys-review"
-          trusted=".head_repository.full_name == \"$GITHUB_REPOSITORY\" and (.event == \"schedule\" or .event == \"workflow_dispatch\")"
-          ids="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/journeys-nightly.yml/runs?branch=main&status=completed&per_page=30" \
-            --jq "[.workflow_runs[] | select($trusted)][:10][] | .id")"
+          runs=""
+          for event in schedule workflow_dispatch; do
+            runs+="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/journeys-nightly.yml/runs?branch=main&status=completed&event=$event&per_page=10" \
+              --jq ".workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\") | \"\(.created_at) \(.id)\"")"$'\n'
+          done
+          ids="$(printf '%s' "$runs" | sort -r | awk 'NF && n++ < 10 { print $2 }')"
           for id in $ids; do
             if error="$(gh run download "$id" --repo "$GITHUB_REPOSITORY" --name journeys-review --dir "$review" 2>&1)"; then
               if [ -f "$review/index.html" ]; then
