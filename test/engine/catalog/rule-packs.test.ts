@@ -149,7 +149,7 @@ describe("rule pack definitions", () => {
     expect(() => readRulePacks(missing)).toThrow("Rule pack one lists missing, whose document rules/missing.json does not exist");
     const otherId = await packFolder([definition("one", "cyclomatic")]);
     writeFileSync(join(otherId[0]!, "rules", "cyclomatic.json"), JSON.stringify(conversation));
-    expect(() => readRulePacks(otherId)).toThrow("Rule pack one lists cyclomatic, but rules/cyclomatic.json has id talk");
+    expect(() => readRulePacks(otherId)).toThrow('Rule pack one lists cyclomatic, but rules/cyclomatic.json has id "talk"');
   });
 
   it("reject a rule id in another style, or a document not named for its id", async () => {

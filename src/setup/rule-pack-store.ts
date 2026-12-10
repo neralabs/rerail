@@ -23,7 +23,7 @@ import {
   readRuleCatalog,
 } from "../engine/catalog/rule-catalog.js";
 import { packInstallReason, type RuleCatalog, type SkippedRulePack } from "../engine/catalog/repository-model.js";
-import { sentence } from "../engine/diagnostics/sentence.js";
+import { joinReasons, sentence } from "../engine/diagnostics/sentence.js";
 import { scanRepository, type RepositoryScan } from "../engine/catalog/rule-pack-matcher.js";
 import {
   explainNoFit,
@@ -167,7 +167,8 @@ function npmFailureReason(packageName: string, error: unknown): string {
   if (unreachable !== undefined) return unreachable;
   const lines = message.split("\n").map(line => line.trim()).filter(line => line !== "");
   const npmLine = lines.find(line => line.startsWith("npm error ") && !line.startsWith("npm error code"));
-  return npmLine?.slice("npm error ".length) ?? lines[0] ?? "npm failed";
+  const line = npmLine?.slice("npm error ".length) ?? lines[0] ?? "npm failed";
+  return line.replace(/(?<!\.)\.$/u, "");
 }
 
 /** Removes the staging folders runs left that never finished; one in use is younger than `STALE_STAGING_MS`. */
@@ -676,7 +677,7 @@ async function restorePrefix(store: PackStore, before: ReadonlyMap<string, Prefi
     const names = remove.join(", ");
     undone.push(`removing ${names} failed: ${fetchProblemReason(names, error)}`);
   }
-  return undone.length === 0 ? "Nothing was changed." : `Then ${undone.join("; ")}. \`rerail packs list\` shows what is installed now.`;
+  return undone.length === 0 ? "Nothing was changed." : `Then ${joinReasons(undone)} \`rerail packs list\` shows what is installed now.`;
 }
 
 /**
@@ -723,20 +724,10 @@ async function removeMerged(store: PackStore, merged: readonly MergedPack[]): Pr
  */
 export type PackInstall = { readonly installed: readonly PackVersion[]; readonly merged: readonly MergedPack[] } | { readonly problem: string };
 
-type InstallRefusal = { readonly text: string; readonly fromSchema: boolean };
-
-function whyPackInstallFailed(catalog: RuleCatalog, packageName: string | null, lead: string): InstallRefusal {
+function whyPackInstallFailed(catalog: RuleCatalog, packageName: string | null, lead: string): string {
   const skipped = catalog.skipped.find(entry => entry.packageName === packageName);
-  if (skipped === undefined) return { text: `${lead}: the catalog does not load it`, fromSchema: false };
-  const installReason = skipped[packInstallReason];
-  return { text: `${lead}: ${installReason ?? skippedReason(skipped)}`, fromSchema: installReason !== undefined };
-}
-
-function installRefusalText(problems: readonly InstallRefusal[]): string {
-  // Drop a schema reason's closing period before a semicolon, but keep dots in unquoted names in other reasons.
-  const reason = problems.map(({ text, fromSchema }) =>
-    fromSchema ? text.replace(/\.\s*$/u, "") : text).join("; ");
-  return problems.at(-1)?.fromSchema === true ? sentence(reason) : `${reason}.`;
+  if (skipped === undefined) return `${lead}: the catalog does not load it`;
+  return `${lead}: ${skipped[packInstallReason] ?? skippedReason(skipped)}`;
 }
 
 /**
@@ -763,7 +754,7 @@ async function installChecked(
         await store.install(specs, options);
       } catch (error) {
         // npm usually undoes a failed install itself; one that stopped partway (a full disk) may not have.
-        return { problem: `${fetchProblemReason(specs.join(", "), error)}. ${await restorePrefix(store, before)}` };
+        return { problem: `${sentence(fetchProblemReason(specs.join(", "), error))} ${await restorePrefix(store, before)}` };
       }
     }
     const expected = expectedOf(changedPacks(before, prefixState(home)));
@@ -781,7 +772,7 @@ async function installChecked(
         .map(pack => whyPackInstallFailed(catalog, pack.packageName, `${pack.packageName ?? pack.id} would stop loading`)),
     ];
     if (problems.length === 0) return { installed: expected, merged: await removeMerged(store, merged) };
-    return { problem: `${installRefusalText(problems)} ${await restorePrefix(store, before)}` };
+    return { problem: `${joinReasons(problems)} ${await restorePrefix(store, before)}` };
   });
 }
 
@@ -866,8 +857,8 @@ export async function updatePacks(store: PackStore, progress: Progress = NO_PROG
       // Not a failure of this pack's own, which installChecked returns: the packs lock stayed held past its wait, or the
       // catalog could not be read, possibly after npm installed it. Every pack after it would meet the same, so none is
       // tried, and the packs already moved are still reported.
-      const why = (error instanceof Error ? error.message : String(error)).replace(/\.+$/u, "");
-      failed.push({ update, problem: `${why}. \`rerail packs list\` shows what is installed now.` });
+      const why = error instanceof Error ? error.message : String(error);
+      failed.push({ update, problem: `${sentence(why)} \`rerail packs list\` shows what is installed now.` });
       failed.push(...check.updates.slice(index + 1).map(next => ({ update: next, problem: `not tried, since updating ${update.packageName} stopped` })));
       stopped = true;
       break;

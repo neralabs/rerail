@@ -320,7 +320,7 @@ describe("a pack's .rerail rule written as several documents", { timeout: CHILD_
     const php = (change: (text: string) => string) => changed(PARTS, pack => edit(join(pack, "rules", `${PLACEMENT}.php.rerail`), change));
     const reasons = (directory: string) => readRuleCatalog([directory]).skipped.map(entry => entry.reason);
     expect(reasons(php(text => text.replace(`.policy "${PLACEMENT}"`, '.policy "rerail-generator-elsewhere"')))).toEqual([
-      `Rule pack rr-parts lists ${PLACEMENT}, whose document rules/${PLACEMENT}.php.rerail has id rerail-generator-elsewhere; every document of a rule carries the rule's id, ${PLACEMENT}`,
+      `Rule pack rr-parts lists ${PLACEMENT}, whose document rules/${PLACEMENT}.php.rerail has id "rerail-generator-elsewhere"; every document of a rule carries the rule's id, "${PLACEMENT}"`,
     ]);
     expect(reasons(php(text => text.replace(".mode steer", ".mode log")))).toEqual([
       `Rule pack rr-parts lists ${PLACEMENT}, whose document rules/${PLACEMENT}.php.rerail is on .mode log and the rule's first document on steer; a rule's documents carry one mode`,
@@ -378,7 +378,7 @@ describe("the pack validation on a tool-call rule and a rule of several document
       "a part whose .policy id is another rule's",
       PARTS,
       pack => edit(join(pack, "rules", `${PLACEMENT}.php.rerail`), text => text.replace(`.policy "${PLACEMENT}"`, '.policy "rerail-generator-elsewhere"')),
-      { rules: [`${PLACEMENT}: rules/${PLACEMENT}.php.rerail has id rerail-generator-elsewhere; every document of a rule carries the rule's id, ${PLACEMENT}`] },
+      { rules: [`${PLACEMENT}: rules/${PLACEMENT}.php.rerail has id "rerail-generator-elsewhere"; every document of a rule carries the rule's id, "${PLACEMENT}"`] },
     ],
     [
       "a part on another mode",

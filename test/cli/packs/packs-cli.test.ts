@@ -421,6 +421,18 @@ describe("rerail packs add in a checkout", () => {
     expect(addedPacks(home, second.checkout, second.repositoryKey).packs).toEqual([]);
   });
 
+  it("does not add a second period when a database refusal already ends with one", async () => {
+    const home = temporaryHome();
+    const { checkout } = recordedCheckout(home);
+    writeFileSync(join(home, "rerail.sqlite"), "not a sqlite database");
+
+    const error = await addIn(checkout, [thirdPartyPack(join(home, "copies"), "rerail-pack-demo", "demo")], linkingPackStore(home, {}))
+      .catch((caught: unknown) => caught);
+    const message = error instanceof Error ? error.message : String(error);
+    expect(message).toMatch(/^Not added to a repository: .+\. The pack is installed: run `rerail packs add` again/u);
+    expect(message).not.toContain(".. The pack is installed:");
+  });
+
   it("adds a pack kept in a checkout outside Git that Rerail knows to its repository, run from a folder it does not know", async () => {
     const home = temporaryHome();
     const checkout = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-notes-")));
