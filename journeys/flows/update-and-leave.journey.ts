@@ -23,9 +23,9 @@
  *    Codex and Cursor, a rule kept on this computer (`keepOnThisComputer`: from the release that keeps a new rule in the
  *    repository's `.rerail/rules/`, one a person brought from an earlier release) and a session it steered, the removal
  *    the installed `rerail-uninstall` command file names takes Rerail out of every coding agent and the Rerail home and
- *    backs the rules and history up. `npx @neralabs/rerail setup` sets it up again and the rules and history are back
- *    (they are not: #732, closed as not planned, so this step fails), the backup holds them, and the rule read out of it
- *    steers a new session;
+ *    backs the rules and history up. `npx @neralabs/rerail setup` sets it up again, and the journey asserts the rules and
+ *    history are back; they are not (#732, closed as not planned), so that step fails. The backup holds them, and the
+ *    rule read out of it steers a new session;
  * 3. leaves for good: in a sandbox of its own, with the Rerail home where a person has it, the removal that deletes
  *    everything leaves no Rerail file in the home, the Rerail home or any coding agent's configuration, apart from the
  *    `<file>.<timestamp>.bak` copies of the agents' own configuration, which the removal keeps for the person

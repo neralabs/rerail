@@ -357,9 +357,10 @@ promotion is refused unless the release journeys passed on what it would promote
   run, or a core release after the packs' run, moves `next` and makes the earlier pass stale.
 
   **Where to read a failure:** the run's summary lists only failures (job, journey, test, error) and the passed count,
-  any agent journey that passed only on its retry, and the packs left out of the candidate set, so not tested, with why. Each job uploads `journeys-results-<job>`: vitest's report, the run's log, and the `artifacts`
-  folder of every sandbox a failed journey kept (set-up's steps, the agents' transcripts, the dashboard's traces, and
-  the daemon's, the hooks' and npm's logs, with the dashboard's access token blanked; never the database).
+  any agent journey that passed only on its retry, and the packs left out of the candidate set, so not tested, with
+  why. Each job uploads `journeys-results-<job>`: vitest's report, the run's log, and the `artifacts` folder of every
+  sandbox a failed journey kept (set-up's steps, the agents' transcripts, the dashboard's traces, and the daemon's, the
+  hooks' and npm's logs, with the dashboard's access token blanked; never the database).
 
   **To run them again on the set as it stands,** after a failure is fixed and released, or after `next` moved:
 

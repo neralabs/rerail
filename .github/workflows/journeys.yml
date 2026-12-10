@@ -29,8 +29,9 @@ name: Release journeys
 # journey on macOS arm64 and Windows x64 too. Only when every job passed does `record` upload the set as the artifact
 # `journeys-pass-<hash>`, kept 90 days, after checking that npm still holds that set, so a pass never names a set that
 # moved during the run. `summary` writes the run summary: failures only (a journey whose set-up failed among them), the
-# passed count, the agent journeys that passed on their retry, and the packs the set left out. It also builds the journey review, the artifact `journeys-review`: a page per reviewed
-# journey with each step's response time and interactions against its budget (journeys/review/README.md).
+# passed count, the agent journeys that passed on their retry, and the packs the set left out. It also builds the
+# journey review, the artifact `journeys-review`: a page per reviewed journey with each step's response time and
+# interactions against its budget (journeys/review/README.md).
 #
 # No job runs in the `release` environment, so the run starts without an approval. The agent jobs get only the
 # provider variables CI's provider-smoke and real-sessions jobs use, and only on the step that runs the journeys. They
@@ -683,8 +684,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/review-history"
-          gh run list --repo "$GITHUB_REPOSITORY" --workflow journeys-nightly.yml --branch main --status completed --limit 12 \
-            --json databaseId --jq '.[].databaseId' |
+          # Only this repository's own scheduled or dispatched runs: a fork's pull request can run its copy of the workflow
+          # on a branch it names main.
+          trusted=".head_repository.full_name == \"$GITHUB_REPOSITORY\" and (.event == \"schedule\" or .event == \"workflow_dispatch\")"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/journeys-nightly.yml/runs?branch=main&status=completed&per_page=30" \
+            --jq "[.workflow_runs[] | select($trusted)][:12][] | .id" |
             while read -r id; do
               if [ "$id" = "$GITHUB_RUN_ID" ]; then continue; fi
               if ! error="$(gh run download "$id" --repo "$GITHUB_REPOSITORY" --name journeys-review-data --dir "$RUNNER_TEMP/review-history/$id" 2>&1)"; then

@@ -365,6 +365,18 @@ describe("the review page", () => {
 });
 
 describe("building the review", () => {
+  it("reads a step an earlier run recorded as running into a known bug as failed", () => {
+    const input = scratch();
+    const steps = [ran({ id: "a" }), { ...ran({ id: "b" }), knownBug: "#732" }];
+    writeFileSync(join(input, "first-day.linux-x64.json"), JSON.stringify(record(steps as StepRecord[])));
+    const [read] = readRecords(input);
+    expect(read!.steps).toEqual([ran({ id: "a" }), { ...ran({ id: "b" }), passed: false, failure: "known bug #732" }]);
+  });
+
+  it("asks search engines not to index a page", () => {
+    expect(renderIndex([], [JOURNEY], RUN)).toContain('<meta name="robots" content="noindex">');
+  });
+
   it("reads records at any depth, skips other JSON, writes a page per journey and the index, and summarizes the reference platform", () => {
     const input = scratch();
     mkdirSync(join(input, "journeys-results-scripted-linux", "review"), { recursive: true });
