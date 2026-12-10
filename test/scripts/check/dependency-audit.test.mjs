@@ -158,15 +158,16 @@ function expectOneFetchFirst(result) {
 }
 
 describe("the dependency audit CLI", () => {
-  it("checks tracked build lockfiles without a base, except the two upstream copies", () => {
+  it("checks tracked build lockfiles without a base, except the upstream copies the root lockfile resolves", () => {
     auditCheckout(({ reported, commit, audit }) => {
       const generatorLockfile = "fixtures/tools/generator/Cargo.lock";
       const toolLockfile = "native/vendor/new tool/Cargo.lock";
       reported("Cargo.lock");
       reported(generatorLockfile);
       reported(toolLockfile);
-      reported("native/vendor/ast-grep-core-0.51.0/Cargo.lock");
-      reported("native/vendor/tree-sitter-0.27.1/Cargo.lock");
+      for (const copy of ["ast-grep-core-0.51.0", "tree-sitter-0.27.1", "cranelift-assembler-x64-meta-0.125.4", "cranelift-codegen-0.125.4", "cranelift-codegen-meta-0.125.4", "cranelift-native-0.125.4"]) {
+        reported(`native/vendor/${copy}/Cargo.lock`);
+      }
       commit();
       reported("untracked/Cargo.lock");
 
