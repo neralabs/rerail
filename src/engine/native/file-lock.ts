@@ -19,7 +19,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { readFileSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { heldOnWindows, removeWithRetry, renameWithRetry, replaceFile } from "../file-replace.js";
 import { processState } from "../process-liveness.js";
@@ -195,7 +195,9 @@ function runningHolder(record: string): LockHolder | undefined {
  * takers that find one dead holder can both win:
  *
  * - The folder appears whole, its owner inside, by one rename of a folder made beside it, so a taker never finds a
- *   folder being made. The rename fails onto a folder with an owner in it; on Windows it fails onto any folder.
+ *   folder being made. The rename fails onto a folder with an owner in it; on Windows it fails onto any folder. The
+ *   owner is written by `replaceFile`, which syncs it to the disk first: a power cut just after the rename could
+ *   otherwise leave it empty, which every taker reads as an unknown holder's, so none would take the lock again.
  * - A taker clears a dead holder's folder by removing that holder's owner file, named by its token, so it never removes
  *   a later holder's; one that finds the file gone tries again. It then removes the folder only if it is empty.
  * - A folder with no owner in it has no holder, and any taker may remove it.
@@ -211,7 +213,7 @@ async function takeFolderLock(folder: string): Promise<Taken> {
   const staged = `${folder}.${token}.tmp`;
   await mkdir(staged, { mode: 0o700 });
   try {
-    await writeFile(join(staged, owner), holderText(), { mode: 0o600 });
+    await replaceFile(join(staged, owner), holderText(), { mode: 0o600 });
     for (;;) {
       // Letting go removes the folder, so there is nothing to remove before.
       if (await moveIn(staged, folder)) return { kind: "held", release: () => { letGo(folder, owner); }, forget: async () => {} };

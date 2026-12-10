@@ -144,11 +144,15 @@ describe("the page's rule setting writes", () => {
     await saving;
     expect(toast).toHaveBeenCalledWith("Log only.");
 
-    const failing = page().setMode(["eslint:no-var"], "steer", "Steer.");
+    const failure = vi.fn((_error: unknown, saved: number) => `Couldn’t, after ${saved}.`);
+    const failing = page().setMode(["eslint:no-var"], "steer", "Steer.", failure);
     await vi.waitFor(() => expect(writes()).toHaveLength(3));
     writes()[2]!.answer(503, { error: "daemon restarting" });
     await failing;
     expect(stored("eslint:no-var").rule.mode).toBe("log");
+    // A failure worded by a function is given the error and how many writes saved before it.
+    expect(failure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringMatching(/answered 503/u) }), 0);
+    expect(toast).toHaveBeenLastCalledWith("Couldn’t, after 0.");
   });
 
   it("keeps a later mode when an earlier mode write fails after it was chosen", async () => {

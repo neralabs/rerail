@@ -14,7 +14,7 @@ import { openRerailDatabase } from "../../src/engine/index.js";
 import { listRepositoryRules, loadRuleCatalog, lookupCheckout, recordCheckout, ruleSettings } from "../../src/engine/index.js";
 import { folderFromAnswer, runSetup, setupPacks, startRerail, startRerailStep } from "../../src/cli/repository-setup.js";
 import { workspaceStartState } from "../../src/runtime/index.js";
-import { noBrowserReason, runSetupCommand, type SetupIo } from "../../src/cli/setup-cli.js";
+import { remoteSessionReason, runSetupCommand, type SetupIo } from "../../src/cli/setup-cli.js";
 import { ManagedUpdater } from "../../src/setup/index.js";
 import { directoryPackStore, repositoryPackVersions } from "../support/directory-pack-store.js";
 import { installPack, installPackDirectory, removeInstalledPacks } from "../support/installed-packs.js";
@@ -205,12 +205,12 @@ describe("rerail setup", () => {
     expect(existsSync(home)).toBe(false);
   });
 
-  it("opens no browser over SSH, without a display, or when BROWSER is none", () => {
-    expect(noBrowserReason({ SSH_CONNECTION: "10.0.0.1 22 10.0.0.2 22" }, "darwin")).toBe("this looks like a remote session");
-    expect(noBrowserReason({}, "linux")).toBe("there is no display here");
-    expect(noBrowserReason({ BROWSER: "none", DISPLAY: ":0" }, "linux")).toBe("BROWSER is set to none");
-    expect(noBrowserReason({ DISPLAY: ":0" }, "linux")).toBeUndefined();
-    expect(noBrowserReason({}, "darwin")).toBeUndefined();
+  // Over SSH the daemon runs on that remote machine too, so set-up asks it to open nothing there; a display and BROWSER
+  // are the daemon's to judge.
+  it("asks the daemon to open no browser over SSH", () => {
+    expect(remoteSessionReason({ SSH_CONNECTION: "10.0.0.1 22 10.0.0.2 22" })).toBe("this looks like a remote session");
+    expect(remoteSessionReason({ SSH_TTY: "/dev/ttys001" })).toBe("this looks like a remote session");
+    expect(remoteSessionReason({})).toBeUndefined();
   });
 });
 

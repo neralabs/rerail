@@ -17,9 +17,8 @@ import {
   type Installation,
   type PackageRegistry,
 } from "../../src/setup/updater.js";
-import { ENTRY_POINTS, nativePlatformSuffix, resolveNativeBindingPath } from "../../src/engine/index.js";
+import { ENTRY_POINTS, nativePlatformSuffix, pinnedNodePath, resolveNativeBindingPath } from "../../src/engine/index.js";
 import type { NpmRunner, Progress } from "../../src/runtime/index.js";
-import { pinnedNodePath } from "../../src/setup/node-path.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { raceForLock, raceSize, sourceModule } from "../support/processes/lock-race.js";
 

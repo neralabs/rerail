@@ -673,22 +673,24 @@ impl<'a> Texts<'a> {
 
 /// How many programs the process keeps combined, prepared and planned (`combine_keyed`, `keep_prepared`,
 /// `choices::keep`): every program a resident session's check runs (decision 0727), its phases' and its constants' runs
-/// among them, so that a check after an edit combines, prepares and plans none again. A cache past its bound is cleared
-/// whole: at 32 and 16 the Python pack's check, about 60 programs, cleared them at every check (decision 0728).
-pub(in crate::code_rule_dsl) const PROGRAMS_KEPT: usize = 128;
+/// among them, so that a check after an edit combines, prepares and plans none again. At 32 and 16 the Python pack's
+/// check, about 60 programs, cleared them at every check (decision 0728); at 128 the four TypeScript-tree packs', 163
+/// programs, did. Past the bound, a program the latest check did not use goes, else the new one is not kept
+/// (`session::ProgramsKept`, decision 0786).
+pub(in crate::code_rule_dsl) const PROGRAMS_KEPT: usize = 256;
 
 /// `combine`, the texts' include graphs' digests given (`Texts::graphs`), each program given the rows `extra` adds
 /// (`added::Added`), with the digest of its texts, messages masked (`masked`, decision 0225 §3), and those rows
 /// (`texts_digest`) it is kept by: a run keys what it prepares by the same digest. `read` is the program the one text
 /// prints from, already lowered (`Texts::read`): the program itself, not its text lowered again.
 fn combine_keyed(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32]>], extra: &added::Added, read: Option<&front::Program>, lists: &front::Lists) -> Result<(front::Program, [u8; 32])> {
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{LazyLock, Mutex};
     // A function of the texts alone (`rr::parse` reads no file), so kept for the process by their digest: a session or
     // a test that runs one program over many roots parses and hides it once.
-    static COMBINED: OnceLock<Mutex<HashMap<[u8; 32], front::Program>>> = OnceLock::new();
+    static COMBINED: LazyLock<Mutex<session::ProgramsKept<front::Program>>> = LazyLock::new(|| Mutex::new(session::ProgramsKept::new(PROGRAMS_KEPT)));
     let key = texts_digest(masked, graphs, extra);
-    let cache = COMBINED.get_or_init(Default::default);
-    if let Some(program) = cache.lock().expect("the combined programs").get(&key) {
+    let cache = &*COMBINED;
+    if let Some(program) = cache.lock().expect("the combined programs").used(&key) {
         crate::code_rule_dsl::prof::count("corpus.combined_reused", 1);
         return Ok((program.clone(), key));
     }
@@ -697,11 +699,7 @@ fn combine_keyed(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32]>]
     // run adds (decision 0249) are in the key.
     let one = read.filter(|_| programs.len() == 1);
     let program = combine_stored(programs, extra, &key, lists, one)?;
-    let mut kept = cache.lock().expect("the combined programs");
-    if kept.len() >= PROGRAMS_KEPT {
-        kept.clear();
-    }
-    kept.insert(key, program.clone());
+    cache.lock().expect("the combined programs").keep(key, program.clone());
     Ok((program, key))
 }
 
@@ -1166,18 +1164,18 @@ fn dump_split(path: &std::path::Path, split: &crate::code_rule_dsl::typing::file
 
 /// The prepared programs kept in the process, by program key, given to `f`: a few of each, one per store whose atoms
 /// it holds (`interned`), so a process serving two stores (a session's and another run's) does not prepare again on
-/// each switch. A test's are its own thread's: tests run side by side, and one filling the cache clears it
-/// (`PROGRAMS_KEPT`) under another that expects its program kept (`prepared::tests`).
-pub fn with_prepared<R>(f: impl FnOnce(&mut HashMap<[u8; 32], Vec<Arc<Prepared>>>) -> R) -> R {
+/// each switch. A test's are its own thread's: tests run side by side, and one filling the cache (`PROGRAMS_KEPT`)
+/// would leave no room for another's program (`prepared::tests`).
+pub fn with_prepared<R>(f: impl FnOnce(&mut session::ProgramsKept<Vec<Arc<Prepared>>>) -> R) -> R {
     #[cfg(not(any(test, feature = "test-hooks")))]
     {
-        static PREPARED: std::sync::LazyLock<std::sync::Mutex<HashMap<[u8; 32], Vec<Arc<Prepared>>>>> = std::sync::LazyLock::new(Default::default);
+        static PREPARED: std::sync::LazyLock<std::sync::Mutex<session::ProgramsKept<Vec<Arc<Prepared>>>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(session::ProgramsKept::new(PROGRAMS_KEPT)));
         f(&mut PREPARED.lock().expect("the prepared programs"))
     }
     #[cfg(any(test, feature = "test-hooks"))]
     {
         thread_local! {
-            static PREPARED: std::cell::RefCell<HashMap<[u8; 32], Vec<Arc<Prepared>>>> = std::cell::RefCell::default();
+            static PREPARED: std::cell::RefCell<session::ProgramsKept<Vec<Arc<Prepared>>>> = std::cell::RefCell::new(session::ProgramsKept::new(PROGRAMS_KEPT));
         }
         PREPARED.with(|kept| f(&mut kept.borrow_mut()))
     }
@@ -1189,13 +1187,11 @@ const PREPARED_STORES: usize = 4;
 /// Keeps `p`, prepared under `key`, first among that key's.
 fn keep_prepared(key: [u8; 32], p: Arc<Prepared>) {
     with_prepared(|kept| {
-        if !kept.contains_key(&key) && kept.len() >= PROGRAMS_KEPT {
-            kept.clear();
-        }
-        let all = kept.entry(key).or_default();
+        let mut all = kept.used(&key).map(std::mem::take).unwrap_or_default();
         all.retain(|q| q.interned != p.interned);
         all.insert(0, p);
         all.truncate(PREPARED_STORES);
+        kept.keep(key, all);
     });
 }
 
@@ -3581,7 +3577,7 @@ fn run_observed(
         })
     };
     drop(section.take()); section = Some(crate::code_rule_dsl::logic::profile::span(|| "the prepared program, kept or stored".into()));
-    let kept = with_prepared(|kept| kept.get(&prepared_key).and_then(|all| all.iter().find(|p| holds(p)).cloned()));
+    let kept = with_prepared(|kept| kept.used(&prepared_key).and_then(|all| all.iter().find(|p| holds(p)).cloned()));
     // Kept across processes in the persistent store, under the programs' text (decision 0073); a session's or T's run
     // keeps it in memory only.
     // `Some(None)`: kept, under a source the store does not hold yet, which the store's writer stores with the
@@ -4902,6 +4898,9 @@ fn run_observed(
                     Ok(source) => source,
                     // A text file that is not UTF-8 (an image, an archive) is no document: its wave finds it so.
                     Err(e) if e.kind() == std::io::ErrorKind::InvalidData && text_document(path, label) => return Ok(None),
+                    // A file gone since the run listed it (or under a folder now a file) has left the corpus
+                    // (decision 0785): its wave finds it so.
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
                     Err(e) => return Err(Error::Plan(format!("{path}: {e}"))),
                 };
                 crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, source.len() as u64);
@@ -5277,6 +5276,9 @@ fn run_observed(
                             Ok(text) => text,
                             // A text file that is not UTF-8 (an image, an archive) is no document.
                             Err(e) if e.kind() == std::io::ErrorKind::InvalidData && text_document(path, label) => return Ok(None),
+                            // A file gone since the run listed it (or under a folder now a file) has left the corpus
+                            // (decision 0785).
+                            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
                             Err(e) => return Err(Error::Plan(format!("{path}: {e}"))),
                         };
                         crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, text.len() as u64);
@@ -9223,9 +9225,16 @@ fn run_observed(
     }
     let mut rows = BTreeMap::new();
     // An output with no rows is written empty: a run whose files all came from the memo replays only the lines
-    // there are.
+    // there are. One no part holds is written of the columns an evaluated run types it with (`decoded_outputs`: its
+    // domains'), so a reader that takes an output's columns from one run's image and its rows from another's (a pack
+    // member's findings, `tools::run_pack`) reads each row whole. The findings form of `finding` is not one: an
+    // evaluated run writes it as `finding_at`.
     for rel in &prog.outputs {
-        outputs.entry(rel.clone()).or_default();
+        let parts = outputs.entry(rel.clone()).or_default();
+        let findings_form = rel == "finding" && prog.decls.get(rel.as_str()).is_none_or(|cols| cols.len() == 2);
+        if parts.is_empty() && !findings_form && let Some(domains) = lowered.domains.get(rel) {
+            parts.push(Arc::new(output::Rows::new(domains.iter().map(|d| d.column()).collect())));
+        }
         node_columns.entry(rel.clone()).or_default();
     }
     let templates: std::cell::OnceCell<HashMap<(String, String), String>> = std::cell::OnceCell::new();

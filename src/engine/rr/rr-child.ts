@@ -4,10 +4,10 @@
  * runs it reports its resident memory to its parent, which kills it past its budget, and it ends itself when its
  * parent is gone. It runs in the checkout it reads.
  *
- * `node rr-child.js --session <directory>` is a checkout's resident session child (`rr-session.ts`, decision 0727): it
- * runs in `directory`, never in the checkout, opens an engine session with its store there and answers each run its
- * parent sends over the IPC channel as a run of that session (each run names the checkout it reads), until its parent
- * is gone.
+ * `node rr-child.js --session <directory>` is a repository's resident session child (`rr-session.ts`, decisions 0727,
+ * 0790): it runs in `directory`, never in a checkout, opens an engine session with its store there and answers each run
+ * its parent sends over the IPC channel as a run of that session (each run names the checkout it reads, one of the
+ * repository's), until its parent is gone.
  */
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -107,9 +107,10 @@ function messageOf(error: unknown): string {
 
 /**
  * The session's answer to `request`: its run's result, parsed, or why there is none. The run writes its outputs in
- * `out`, made here where missing: the session gives a run of another rule set an outputs directory of its own
- * (`rr-session.ts`), so the earlier ones beside it, which no run reads again, are removed, as every temporary folder
- * Rerail made is (`removeScratch`): a removal Windows holds up costs nothing but the folder, never the run.
+ * `out`, made here where missing, in its checkout's folder (`rr-session.ts`): the session gives a run of another rule
+ * set over the checkout an outputs directory of its own there, so the earlier ones beside it, which no run reads again,
+ * are removed, as every temporary folder Rerail made is (`removeScratch`), and the other checkouts' folders are kept.
+ * A removal Windows holds up costs nothing but the folder, never the run.
  */
 async function sessionAnswer(session: NativeRrSession, request: RrSessionRequest): Promise<RrSessionAnswer> {
   const { out } = request.run;

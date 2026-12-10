@@ -39,9 +39,9 @@ export function bundledCodeRuleDslDirectory(): string {
 }
 
 /**
- * Experimental: `relational` clauses, which carry SQL over the engine's relations (internal testing). Off, a rule that
- * has one is refused where it is written and does not run where it is stored, with this reason; undefined when `rule`
- * may run. `RERAIL_EXPERIMENTAL_RELATIONAL_RULES`.
+ * Internal testing: `relational` clauses, which carry SQL over the engine's relations. Off, a rule that has one is
+ * refused where it is written and does not run where it is stored, with this reason; undefined when `rule` may run.
+ * `RERAIL_EXPERIMENTAL_RELATIONAL_RULES`.
  */
 export function relationalRulesOff(rule: Pick<CodeRule, "clauses">): string | undefined {
   if (experimentEnabled("RELATIONAL_RULES") || !rule.clauses.some(clause => "relational" in clause)) return undefined;
@@ -75,13 +75,22 @@ export function readsLeftOutToken(reason: string): boolean {
  */
 export const READS_LEFT_OUT_TOKEN_CODE = "reads-left-out-token";
 
-/** Why a code rule is kept but never evaluated: the engine does not read its language yet, or no longer reads its form. */
+/**
+ * The stable code of a `.rerail` rule whose file the daemon is still reading off its thread (`rr-rule-reads.ts`): left
+ * out until that read lands, then run. Not a broken rule, so no check fails for it.
+ */
+export const BEING_READ_CODE = "being-read";
+
+/**
+ * Why a code rule is kept but never evaluated: the engine does not read its language yet, no longer reads its form, or
+ * has not read its `.rerail` file yet.
+ */
 export interface InactiveCodeRule {
-  code: typeof LANGUAGE_NOT_SUPPORTED | typeof READS_LEFT_OUT_TOKEN_CODE;
+  code: typeof LANGUAGE_NOT_SUPPORTED | typeof READS_LEFT_OUT_TOKEN_CODE | typeof BEING_READ_CODE;
   reason: string;
 }
 
-export const INACTIVE_CODE_RULE_CODES = [LANGUAGE_NOT_SUPPORTED, READS_LEFT_OUT_TOKEN_CODE] as const;
+export const INACTIVE_CODE_RULE_CODES = [LANGUAGE_NOT_SUPPORTED, READS_LEFT_OUT_TOKEN_CODE, BEING_READ_CODE] as const;
 
 /**
  * Compile a schema-valid code rule exactly as the live catalog will (same source text, same bundled capabilities),

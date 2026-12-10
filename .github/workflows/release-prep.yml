@@ -86,14 +86,11 @@ jobs:
       pull-requests: read
       actions: read
       id-token: write
-    # neralabs/reviewer#26's merge commit on main (the run turns off Claude Code's built-in plugins), until Reviewer's
-    # release: both refs then move to the release tag's commit, with a `# vX.Y.Z` comment, and sync-pins.mjs marks this
-    # caller versioned. Dependabot moves no pin without that comment. They stay equal (docs/task.md, "Pin a release"):
-    # npm run check:pins checks it, and npm run deps:sync brings reviewer_ref along after Dependabot moves `uses:`
-    # (scripts/deps/sync-pins.mjs).
-    uses: neralabs/reviewer/.github/workflows/task.yml@32442c1a763dde50fed602d7b3018341ab38326b
+    # Both refs stay on the same release commit (docs/task.md, "Pin a release"): npm run check:pins checks it, and
+    # npm run deps:sync brings reviewer_ref along after Dependabot moves `uses:` (scripts/deps/sync-pins.mjs).
+    uses: neralabs/reviewer/.github/workflows/task.yml@37d8d09f5dc7449dcc99ec71e346e7778d43c105 # v0.2.0
     with:
-      reviewer_ref: 32442c1a763dde50fed602d7b3018341ab38326b
+      reviewer_ref: 37d8d09f5dc7449dcc99ec71e346e7778d43c105
       task_file: .github/release-prep.md
       app_client_id: ${{ vars.REVIEWER_APP_CLIENT_ID }}
       provider: bedrock

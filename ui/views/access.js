@@ -14,7 +14,7 @@ export function render(root) {
   setContent(root, "access", () => h("div.list.access", null,
     h("div.empty", { role: "status" },
       h("h3", null, "Connect this browser to Rerail"),
-      h("p", null, "Rerail shows this computer’s rules and sessions only in a browser you’ve connected."),
+      h("p", null, "Rerail shows this computer’s rules and sessions only in a browser you’ve connected, and remembers one you have."),
       h("p", null, "Run this in a terminal on this computer. It connects your default browser and prints a link that connects any other. Once this browser is connected, this page continues on its own."),
       commandBlock("rerail manage"))));
 }

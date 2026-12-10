@@ -156,7 +156,7 @@ describe("rerail setup --json", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(environment.connections).toEqual([{ agents: ["claude-code", "cursor"], repoRoot: setup.repo }]);
   });
 
-  it("never opens a browser, since a coding agent runs it, and ends on the dashboard's link instead", async () => {
+  it("has the daemon open the dashboard, since a coding agent runs it, and ends on the dashboard's plain link", async () => {
     const setup = await fixture();
     const environment = fakeSetupEnvironment();
     const packs = await runSetupStep(request(setup, environment, { answer: "yes", repo: setup.repo }));
@@ -164,9 +164,9 @@ describe("rerail setup --json", { timeout: SETUP_TIMEOUT_MS }, () => {
     const done = await runSetupStep(requestFrom(start.next.args, setup, environment));
     expect(done).toMatchObject({ step: "done", question: null });
     // Set-up ends on the active install's daemon, replacing one of another package.
-    expect(environment.pages).toEqual([expect.objectContaining({ page: "rules", open: false, daemon: "active" })]);
+    expect(environment.pages).toEqual([expect.objectContaining({ page: "rules", open: "open", daemon: "active" })]);
     expect(done.screen).toContain("http://127.0.0.1:4737/#rules");
-    expect(done.screen).not.toContain("Opening in your browser.");
+    expect(done.screen).toContain("Opening in your browser.");
   });
 
   it("installs, connects and turns on nothing when the person answers not now", async () => {
@@ -235,7 +235,7 @@ describe("rerail start --json", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(step).toMatchObject({ step: "done", question: null });
     expect(step.screen.split("\n").at(-1)).toBe("  http://127.0.0.1:4737/#rules");
     // From whichever daemon runs, as `rerail start` without `--json` ends.
-    expect(environment.pages.at(-1)).toEqual({ repoRoot: setup.repo, repositoryKey, page: "rules", open: false, daemon: "running" });
+    expect(environment.pages.at(-1)).toEqual({ repoRoot: setup.repo, repositoryKey, page: "rules", open: "link", daemon: "running" });
   });
 
   // A daemon that refused or failed its start, or under RERAIL_AUTOSTART=0 one that runs but does not answer: the link
@@ -391,6 +391,23 @@ describe("rerail setup, the command", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(reinstall).not.toHaveBeenCalled();
     expect(installed.said.join("\n")).not.toContain("Rerail is installed");
     expect(installed.said.join("\n")).toContain("Find rule packs for acme api?");
+  });
+
+  it("names the repo Rerail is on in already when it installs where no repo is, instead of saying nothing is on", async () => {
+    const { setup, context, said, io } = await commandFixture();
+    vi.spyOn(context.updater, "install").mockResolvedValue(undefined as never);
+    expect(await runSetupCommand(["--answer", "pick-myself", "--repo", setup.repo, "--packs", `typescript@${TYPESCRIPT[0]!.version}`], context, io)).toBe(0);
+    expect(workspaceStartState(setup.repo, join(context.home, "rerail.sqlite"))).toBe("started");
+
+    // An update run from a folder that is no repo, the home folder say: the install line names where Rerail is on.
+    const plain = join(setup.root, "downloads");
+    mkdirSync(plain);
+    vi.spyOn(process, "cwd").mockReturnValue(plain);
+    said.length = 0;
+    expect(await runSetupCommand(["--json"], context, io)).toBe(0);
+    const step = JSON.parse(said[0]!) as SetupStep;
+    expect(step.step).toBe("no-repo");
+    expect(step.screen.split("\n")[0]).toBe("Rerail is installed. It is already on in acme api.");
   });
 
   it("installs a version again once the managed install's version folders are gone, so Claude Code's scripts are back", async () => {

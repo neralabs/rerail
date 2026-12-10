@@ -115,6 +115,7 @@ fn described(path: &Path) -> Result<Value, String> {
     Ok(json!({
         "path": path, "ok": true, "id": header.id, "revision": header.revision, "description": header.description,
         "mode": header.mode, "language": header.language,
+        "fileLocal": is_file_local(&program, &header),
         "scope": scope(&program, &header),
         "codes": codes(&program, &header.id).map_err(|e| format!("{}: {e}", path.display()))?,
         "tests": tests(path)?,
@@ -123,6 +124,75 @@ fn described(path: &Path) -> Result<Value, String> {
         "optionTakes": takes,
         "files": read_files(path, &files)?,
     }))
+}
+
+/// Whether the policy's findings for a file depend only on that file (plus options and repository settings, which
+/// `inputFiles` still populates from the checkout): reads documents, is not `.scope tool_calls`, reaches no phase
+/// export (`phases::is_phased`), and every reachable derived relation is file-local or constant under the engine's
+/// version split (`file_local::FileLocal`, after `strings::as_relations`, matching `corpus.rs`).
+fn is_file_local(program: &Program, header: &Header) -> bool {
+    use crate::code_rule_dsl::logic::plan::corpus::phases;
+    use crate::code_rule_dsl::logic::program_image::{Builder, manager};
+    use crate::code_rule_dsl::logic::strings;
+    use crate::code_rule_dsl::typing::file_local::FileLocal;
+    if header.tool_calls || program.outputs.is_empty() {
+        return false;
+    }
+    let reachable = reachable_relations(program);
+    let derived: std::collections::BTreeSet<&str> = program.rules.iter().map(|rule| rule.head.rel.as_str()).collect();
+    if reachable.iter().any(|rel| {
+        !derived.contains(rel.as_str())
+            && phases::is_phased(rel)
+            && (program.decls.contains_key(rel.as_str()) || program.inputs.iter().any(|input| input == rel))
+    }) {
+        return false;
+    }
+    let mut prepared = program.clone();
+    if strings::as_relations(&mut prepared).is_err() {
+        return false;
+    }
+    let Ok((version, _)) = Builder::of_program(&prepared).and_then(|builder| builder.finish()) else {
+        return false;
+    };
+    let Ok(split) = manager::analysis::<FileLocal>(&version) else {
+        return false;
+    };
+    reachable.iter().all(|rel| !derived.contains(rel.as_str()) || split.local.contains(rel.as_str()) || split.constants.contains(rel.as_str()))
+}
+
+/// Every relation name reachable backwards from the policy's finding and fix outputs through `program.rules` and
+/// `program.natives`. Skips the synthetic `violation` summary index when `.violation` / diagnostic outputs exist,
+/// since `violation` alone attaches the lowering's `rr_scope_drop` path filter (stripped at run time by `doc_scopes`).
+fn reachable_relations(program: &Program) -> std::collections::BTreeSet<String> {
+    let mut by_head: std::collections::HashMap<&str, Vec<&Rule>> = std::collections::HashMap::new();
+    for rule in &program.rules {
+        by_head.entry(rule.head.rel.as_str()).or_default().push(rule);
+    }
+    let has_own_outputs = program.outputs.iter().any(|output| output != "violation");
+    let roots: Vec<String> = program.outputs.iter().filter(|output| !has_own_outputs || output.as_str() != "violation").cloned().collect();
+    let mut visited: std::collections::BTreeSet<String> = roots.iter().cloned().collect();
+    let mut queue: std::collections::VecDeque<String> = roots.into_iter().collect();
+    while let Some(rel) = queue.pop_front() {
+        if let Some(rules) = by_head.get(rel.as_str()) {
+            for rule in rules {
+                for literal in &rule.body {
+                    if let Literal::Atom(atom) | Literal::Agg { atom, .. } = literal
+                        && visited.insert(atom.rel.as_str().to_owned())
+                    {
+                        queue.push_back(atom.rel.as_str().to_owned());
+                    }
+                }
+            }
+        }
+        if let Some(native) = program.natives.get(rel.as_str()) {
+            for dep in native.reads() {
+                if visited.insert(dep.to_owned()) {
+                    queue.push_back(dep.to_owned());
+                }
+            }
+        }
+    }
+    visited
 }
 
 /// What the policy states an option of it takes: core.rerail's `option_takes(name, pattern, what)` facts, its

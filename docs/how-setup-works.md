@@ -129,7 +129,7 @@ agents already connected, to bring the new version's commands and skills.
   `~/.claude/commands/`. Windows hooks run without Git Bash. Set-up then runs the SessionStart hook once, as Claude
   Code will, from an empty temporary folder: a hook that does not exit 0 with a JSON answer within 30 seconds makes the
   connection a failed one, named in the summary ([troubleshooting](troubleshooting.md#couldnt-connect-claude-code-claude-codes-rerail-hook-)).
-- **Codex:** hooks in `~/.codex/hooks.json` (trusted once with `/hooks` in Codex); one skill per command in
+- **Codex:** hooks in `~/.codex/hooks.json` (trusted once in the Codex app's Settings > Hooks, or with `/hooks` in the Codex CLI); one skill per command in
   `~/.codex/skills/<name>/SKILL.md`, invoked as `$rerail`, `$rerail-manage` and so on.
 - **Cursor:** hooks in `~/.cursor/hooks.json`, commands in `~/.cursor/commands/`, permission denies in
   `~/.cursor/cli-config.json` if the Cursor CLI has written that file.
@@ -147,8 +147,9 @@ agents already connected, to bring the new version's commands and skills.
 
 </details>
 
-**6. Summary.** Set-up lists the packs and rules added, the dashboard link, and agents it could not connect. In a
-terminal it then opens the browser; run by a coding agent (`--relay`, `--json`), it shows the link alone.
+**6. Summary.** Set-up lists the packs and rules added, the dashboard link, and agents it could not connect. The run
+that starts the repository then has Rerail's daemon open the dashboard, in a terminal and when a coding agent runs it
+(`--relay`, `--json`); the link set-up shows is the plain one.
 
 <details>
 <summary>What the summary shows</summary>
@@ -157,12 +158,15 @@ terminal it then opens the browser; run by a coding agent (`--relay`, `--json`),
   the dashboard link (`#rules`, its Overview, scoped to repository and checkout), and agents that could not be
   connected.
 - Commands show as `$rerail-show-me` when Codex is the only agent, and in Codex's form beside the others' when it is
-  one of several. Once Codex's hooks are written, a line says to trust them with `/hooks` in Codex.
+  one of several. Once Codex's hooks are written, a line says to trust them in the Codex app's Settings > Hooks, or with `/hooks` in the Codex CLI: the app asks nothing in the chat.
 - With no agent found, it says so, names the supported ones, and says to rerun `rerail setup` once one is installed.
 - The daemon is the active install's and serves every repository; one from another version or port is replaced
   (`--port` picks the port).
-- In a terminal the browser opens unless `BROWSER=none`, the session is over SSH, or Linux has no display. A coding
-  agent's run opens none: it may run where no one watches the screen, or in a sandbox.
+- The daemon mints the link's one-time code and hands the link to its own opener, so it reaches neither set-up's
+  output nor a program set-up's environment chose, and the browser it connects is remembered across daemon restarts;
+  in Orca it opens as a tab in the Orca window, as `/rerail-manage` does. Set-up asks it to open nothing over SSH or
+  under `BROWSER=none`; whether a display or an opener is there is the daemon's to say. Where no browser opened, the
+  summary says to run `rerail manage` in a terminal.
 
 </details>
 
@@ -242,7 +246,9 @@ Starting one that is not set up runs steps 2 to 6 for it.
 <details>
 <summary>Details</summary>
 
-- **"Skip for now"** (no repository) connects the agents found and starts Rerail nowhere.
+- **"Skip for now"** (no repository) connects the agents found and starts Rerail nowhere. Its summary, and the
+  install line of a run that installed a new version, name the repository Rerail is already on in (or how many),
+  rather than saying nothing is on.
 - **In a set-up repository**, it connects the agents found since ("Now also connected" in the summary), then shows the
   summary, or says Rerail is stopped there.
 - **`~/.rerail/coding-agents.json`** lists every agent set-up or `rerail install` has seen, except one that could not
@@ -271,7 +277,11 @@ On macOS and Linux, a block between `# >>> rerail >>>` and `# <<< rerail <<<` go
 | other | `~/.profile` |
 
 The block adds the directory only when `PATH` lacks it, so a file sourced twice adds it once. On Windows the
-directory is appended to the user `Path` (`HKCU\Environment`), keeping that value's registry kind. The Windows
+directory goes first in the user `Path` (`HKCU\Environment`), keeping that value's registry kind and its `%VAR%`
+entries unexpanded. First, so PowerShell runs Rerail's `rerail.cmd` before the `rerail.ps1` an
+`npm install -g @neralabs/rerail` puts in `%APPDATA%\npm`, which PowerShell's default execution policy refuses to load
+([Troubleshooting](troubleshooting.md#windows-powershell-npxps1-or-rerailps1-cannot-be-loaded)). An entry already
+there, in any spelling, stays where it is. The Windows
 launcher is `rerail.cmd`, with an sh launcher `rerail` beside it for Git Bash, which runs neither `.cmd` nor `.bat`
 files by bare name. In Git Bash's own window (mintty), which gives Windows programs pipes instead of a console, that
 launcher starts node through winpty, so set-up shows a person its menu.
@@ -421,6 +431,14 @@ With none on `PATH`, it falls back to the usual install locations: Homebrew, Lin
 Git for Windows and scoop on Windows. On macOS the `/usr/bin/git` stub counts only with the Command Line Tools or
 Xcode installed.
 
+The daemon serves every session, so its `PATH` is yours, not that of the coding agent's session whose hook started it:
+a session can put a Git of its own first on `PATH`. A daemon start or stop you make yourself, in a terminal and not
+through a coding agent (`rerail daemon start`, `rerail daemon stop`, or set-up or `rerail update` where they start the
+daemon), records its `PATH` entries that pass the checks above in `~/.rerail/daemon-path.json`, owner-only and holding
+nothing else. A daemon a session starts runs with that `PATH`, or with the session's while no such start or stop has
+recorded one, and with none of the session's Git variables (`GIT_*`): every Git call the daemon makes, for any
+session, inherits its environment.
+
 </details>
 
 <details>
@@ -488,11 +506,12 @@ rerail install --remove --delete-data  # the same, deleting the database, backup
 In a repository set up before, `rerail start` ends on the dashboard link, with or without `--json`. The link is the
 running daemon's, even one of another installed version, which a coding agent's next hook replaces. In OMP and Pi
 that comes as soon as `/rerail-start` ends, when the extension attaches its session again. The new daemon tries the
-port the old one had first, so the link still points at it unless another program took that port; each start has a
-new access capability, so a browser that opens it after that restart is asked to run `rerail manage` first. Where no
-daemon runs, `rerail start` starts the active version's, unless `RERAIL_AUTOSTART` is `0` or `false`; then it says,
-in place of the link, that the daemon is not running and how to start it, as a session's start does. Where no daemon
-could be had for another reason, it shows the link with the reason after it.
+port the old one had first, so the link still points at it unless another program took that port. Each start has a
+new access capability; a browser the daemon opened the dashboard in on that port before gets it by itself, and any
+other is asked to run `rerail manage` first. Where no daemon runs, `rerail start` starts the active version's, unless
+`RERAIL_AUTOSTART` is `0` or `false`; then it says, in place of the link, that the daemon is not running and how to
+start it, as a session's start does. Where no daemon could be had for another reason, it shows the link with the
+reason after it.
 
 Every coding agent also gets slash commands, from `/rerail` to `/rerail-bug-report`. Restart the coding agent after
 installing or rebuilding to load them.
@@ -502,9 +521,8 @@ installing or rebuilding to load them.
 
 The commands are `/rerail`, `/rerail-manage`, `/rerail-create`, `/rerail-start`, `/rerail-stop`, `/rerail-update`,
 `/rerail-uninstall`, `/rerail-help`, `/rerail-show-me` and `/rerail-bug-report` (`$rerail`, `$rerail-manage`, and so
-on in Codex). In Claude Code, Cursor and Codex, `/rerail-manage` has the daemon open the dashboard; in OMP and
-Pi, Rerail's extension opens it itself. Either opens it as a tab in the Orca window when running under Orca, else in the
-system browser.
+on in Codex). In every coding agent `/rerail-manage` has the daemon open the dashboard (in OMP and Pi, Rerail's
+extension asks it): as a tab in the Orca window when running under Orca, else in the system browser.
 
 After activating a version, `rerail update` runs that version's `rerail install --refresh`: each connected agent gets
 its commands, skills and hooks and loses retired ones; an agent never connected is left alone. Generated command

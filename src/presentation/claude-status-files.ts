@@ -11,14 +11,15 @@
  * Only names Rerail gives are touched in the folder: a session's file and the sidecar a write of it cut short leaves
  * (`isStatusFileEntry`). Anything else in it is someone else's, and stays.
  */
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { invokeOperation, type RerailApiStores } from "../api/operation.js";
 import { operations } from "../api/operations.js";
 import { presentationReadSchema } from "../api/presentation-contracts.js";
 import type { RepositoryStartState } from "../engine/catalog/repository-model.js";
 import { replaceFile } from "../engine/file-replace.js";
 import { keepFolderPrivate } from "../engine/storage/private-files.js";
+import { HOOK_FAILURES_FILE } from "../engine/storage/hook-records/hook-failures.js";
 import type { DrawnSession, SqliteSessionReader } from "../runtime/session-store.js";
 import type { TerminalEnv } from "./rerail-mark.js";
 import {
@@ -147,7 +148,10 @@ class StatusFileKeeper implements ClaudeStatusFiles {
   #stopped = false;
   #folderMade = false;
   #swept = false;
-  /** The database's change counter at the last pass that drew every session it set out to, and when the next pass may and must run. */
+  /**
+   * What the last pass that drew every session it set out to drew from ({@link #changes}), and when the next pass may
+   * and must run.
+   */
   #version: string | undefined;
   #notBefore = 0;
   #drawAnywayAt = 0;
@@ -169,11 +173,21 @@ class StatusFileKeeper implements ClaudeStatusFiles {
     const now = Date.now();
     if (this.#busy || now < this.#notBefore) return false;
     try {
-      return now >= this.#drawAnywayAt || this.#stores.historyVersion() !== this.#version;
+      return now >= this.#drawAnywayAt || this.#changes() !== this.#version;
     } catch {
       // A database that cannot be read now is read by the pass, which reports why.
       return true;
     }
+  }
+
+  /**
+   * What a session's line is drawn from changing: the database's change counter, and the size and change time of the
+   * hook failure log beside this folder, since a hook that fails records nothing in the database and its session's line
+   * counts it (`presentation_get`'s `hookFailures`).
+   */
+  #changes(): string {
+    const log = statSync(join(dirname(this.#folder), HOOK_FAILURES_FILE), { throwIfNoEntry: false });
+    return `${this.#stores.historyVersion()}:${log?.size}:${log?.mtimeMs}`;
   }
 
   refresh(): Promise<void> {
@@ -187,7 +201,7 @@ class StatusFileKeeper implements ClaudeStatusFiles {
     const started = Date.now();
     const everySession = started >= this.#drawAnywayAt;
     try {
-      const version = this.#stores.historyVersion();
+      const version = this.#changes();
       // A session that could not be written makes the next check draw again.
       const kept = await this.#drawAll(started, everySession);
       this.#version = kept ? version : undefined;

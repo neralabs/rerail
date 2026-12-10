@@ -1,0 +1,638 @@
+#!/usr/bin/env node
+// The release journeys' pass record (docs/release.md, "Before promoting"). journeys.yml tests one candidate set (core,
+// and each published pack at the version `rerail update --channel next` installs with it) and, when every journey
+// passes, uploads that set as the artifact `journeys-pass-<hash>`. Both promotions read it back once approved:
+//
+//   resolve --core <version|next|latest> [--out <file>]
+//     Resolves the candidate set now, writes it with its hash to <file> (candidate-set.json), prints the hash, and,
+//     in a workflow, sets the step outputs `hash` and `core` (core's version, a dist-tag resolved). The packs are those
+//     main publishes as origin holds it then, whichever checkout runs this, so every job and every rerun on main names
+//     the same set for the same npm; a pack not on npm yet is left out, with that reason.
+//   check --core <version|next|latest>
+//     Resolves the set now and looks up `journeys-pass-<hash>` (GET /repos/{owner}/{repo}/actions/artifacts), then
+//     each record's run (GET .../actions/runs/{id}). Exits 0 when a record has not expired and its run is a push or
+//     dispatch run of this repository's code, of journeys.yml, release.yml or release-packs.yml, that succeeded (or is
+//     the run checking, whose promote job starts only once its journeys passed), on main or a release tag still at the
+//     run's commit, with that commit on main and no tag named main. Any run can upload an artifact of any name, so no
+//     other counts. With `--promote` (the packs' promote plan), whether each promotion is a put-back is read from npm
+//     as this runs, not taken from the plan: a hold at or below the pack's `latest` now. A promotion of put-backs alone
+//     needs no pass, so exits 0; otherwise it first refuses a promotion, other than a put-back, to a version the set
+//     does not hold, since no pass covers it. The refusal is the whole promotion's: no pack moves. Exits 1 otherwise,
+//     naming the set, its hash, why each record does not count and the command that runs the journeys on it: a pass on
+//     another set is stale, since `next` moved after it ran. Exits 2 when the GitHub API cannot be read.
+//   summary --results <folder> --jobs <job,...> [--set <candidate-set.json>] [--run-url <url>] [--recorded <result>]
+//     The run summary, in Markdown: the failures of each job (one folder `journeys-results-<job>` holding vitest's
+//     JSON report `results.json` and the run's log `journeys.log`), among them a journey whose set-up (`beforeAll`)
+//     failed, which vitest reports as skipped tests in a failed file, or whose teardown (`afterAll`) failed after its
+//     tests passed; a job that wrote no report; each known bug whose
+//     check found it fixed ("fixed: switch on"); each known bug still open, as its check found it; each agent journey
+//     that passed only on its retry (from the `Agent journey retried` annotations in the log); the packs the set left
+//     out, and why; and the passed count. Passing tests are not listed. `--recorded` is the record job's result: any
+//     but `success` says no pass was recorded, so jobs that all passed never read as a pass the promotion will find. It
+//     never fails: a report it cannot read is named in the summary.
+//   ran --report <results.json>
+//     Fails unless vitest's JSON report exists and says at least one journey ran (passed or failed): a job that ran
+//     nothing, every journey skipped, must not count as passed.
+//   redact --folder <folder> --variables <NAME,...>
+//     Replaces the value of each named environment variable with `***` in every file under <folder>, before the agent
+//     jobs upload their transcripts and logs: the repository is public, and an agent can print a key it was given.
+//
+// The set comes from candidate-set.mjs, the one implementation the journeys themselves resolve with. The GitHub API is
+// read with GH_TOKEN (or GITHUB_TOKEN) for GITHUB_REPOSITORY (or GH_REPO), at GITHUB_API_URL when set.
+//
+//   node scripts/release/candidates/journeys-record.mjs resolve --core next --out candidate-set.json
+//   node scripts/release/candidates/journeys-record.mjs check --core 0.2.3
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
+import { CORE_PACKAGE, candidateSetHash, npmView, resolveCandidateSet } from "./candidate-set.mjs";
+import { compareVersions } from "../dist-tags.mjs";
+
+/** The artifact a passing run uploads for the set whose hash is `hash`. */
+export function passArtifactName(hash) {
+  return `journeys-pass-${hash}`;
+}
+
+/** The command that runs the journeys on the candidate set of `core` as it stands, from main. */
+export function rerunCommand(core) {
+  return `gh workflow run journeys.yml --ref main -f core=${core}`;
+}
+
+const USAGE = [
+  "usage: node scripts/release/candidates/journeys-record.mjs resolve --core <version|next|latest> [--out <file>]",
+  "       node scripts/release/candidates/journeys-record.mjs check --core <version|next|latest> [--promote <plan JSON>]",
+  "       node scripts/release/candidates/journeys-record.mjs summary --results <folder> --jobs <job,...> [--set <candidate-set.json>] [--run-url <url>] [--recorded <result>]",
+  "       node scripts/release/candidates/journeys-record.mjs redact --folder <folder> --variables <NAME,...>",
+  "       node scripts/release/candidates/journeys-record.mjs ran --report <results.json>",
+].join("\n");
+
+class UsageError extends Error {}
+
+/** `--name value` pairs after the command; each of `names` may be given once. */
+function options(argv, names) {
+  const found = {};
+  for (let index = 0; index < argv.length; index += 2) {
+    const name = argv[index]?.replace(/^--/u, "");
+    const value = argv[index + 1];
+    if (!argv[index]?.startsWith("--") || !names.includes(name)) throw new UsageError(`unknown argument ${argv[index]}`);
+    if (value === undefined || value.startsWith("--")) throw new UsageError(`--${name} needs a value`);
+    found[name] = value;
+  }
+  return found;
+}
+
+function required(found, name) {
+  if (found[name] === undefined || found[name] === "") throw new UsageError(`--${name} is required`);
+  return found[name];
+}
+
+/** The set's lines for a person: core, then each pack with its version, then each pack left out and why. */
+function describeSet(set) {
+  const lines = [`  ${CORE_PACKAGE} ${set.core}`, ...Object.entries(set.packs).sort(([a], [b]) => a.localeCompare(b)).map(([name, version]) => `  ${name} ${version}`)];
+  for (const [name, reason] of Object.entries(set.leftOut ?? {})) lines.push(`  left out: ${name} (${reason})`);
+  return lines.join("\n");
+}
+
+async function resolveCommand(argv, io) {
+  const found = options(argv, ["core", "out"]);
+  const set = await resolveCandidateSet({ core: required(found, "core") }, io.view, io.packNames);
+  const hash = candidateSetHash(set);
+  writeFileSync(resolvePath(io.cwd, found.out ?? "candidate-set.json"), `${JSON.stringify({ ...set, hash }, null, 2)}\n`);
+  if (io.env.GITHUB_OUTPUT) appendFileSync(io.env.GITHUB_OUTPUT, `hash=${hash}\ncore=${set.core}\n`);
+  io.print(hash);
+  return 0;
+}
+
+/** The workflows whose runs record a pass: journeys.yml run by hand, or as release.yml and release-packs.yml call it. */
+export const RECORDING_WORKFLOWS = [".github/workflows/journeys.yml", ".github/workflows/release.yml", ".github/workflows/release-packs.yml"];
+
+/** The refs a recording run may be on: main, or a release tag, `v<version>` with an optional prerelease. */
+const RECORDING_REF = /^(?:main|v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$/u;
+
+/** The repository the pass records are read from, and the GitHub API's address and request headers. */
+function githubApi(env) {
+  const repository = env.GITHUB_REPOSITORY || env.GH_REPO;
+  if (!repository) throw new Error("GITHUB_REPOSITORY (or GH_REPO) must name the repository whose runs recorded the pass");
+  const token = env.GH_TOKEN || env.GITHUB_TOKEN;
+  const headers = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", ...(token ? { authorization: `Bearer ${token}` } : {}) };
+  return { repository, api: env.GITHUB_API_URL || "https://api.github.com", headers };
+}
+
+/** A read of the GitHub API that failed: `check` cannot tell whether a pass exists, so it fails closed with exit 2. */
+class ApiError extends Error {}
+
+/**
+ * GETs `path` of the repository's API and answers its JSON, or undefined for a 404 when `missingOk` (a tag or a commit
+ * that does not exist). Any other failure throws an ApiError.
+ */
+async function getJson(path, io, { missingOk = false } = {}) {
+  const { repository, api, headers } = githubApi(io.env);
+  const url = `${api}/repos/${repository}/${path}`;
+  const response = await io.fetch(url, { headers });
+  if (response.status === 404 && missingOk) return undefined;
+  if (!response.ok) throw new ApiError(`GET ${url} answered ${response.status} ${await response.text()}`);
+  return response.json();
+}
+
+/** The commit the tag `name` points at, or undefined when there is no such tag (an annotated tag is followed). */
+async function taggedCommit(name, io) {
+  const ref = await getJson(`git/ref/tags/${encodeURIComponent(name)}`, io, { missingOk: true });
+  if (ref?.object?.type !== "tag") return ref?.object?.sha;
+  return (await getJson(`git/tags/${ref.object.sha}`, io)).object?.sha;
+}
+
+/** Whether `sha` is on main: main is the commit or descends from it (GET compare/main...{sha}). */
+async function onMain(sha, io) {
+  const comparison = await getJson(`compare/main...${encodeURIComponent(sha)}`, io, { missingOk: true });
+  return comparison?.status === "behind" || comparison?.status === "identical";
+}
+
+/**
+ * Why `run`'s ref cannot record a pass, or undefined when it can: main, or a release tag (`v<version>`, an optional
+ * prerelease) that still points at the run's commit. A branch can carry a tag's name, and a tag can be named `main`;
+ * head_branch tells neither apart, so a tag named `main` refuses every run.
+ */
+async function refRefusal(run, io) {
+  const refusal = `a run on ${run.head_branch}, not main or a release tag`;
+  if (!RECORDING_REF.test(run.head_branch ?? "")) return refusal;
+  if ((await taggedCommit("main", io)) !== undefined) return "a run on main while a tag named main exists, so its ref cannot be told from the branch";
+  if (run.head_branch === "main") return undefined;
+  const commit = await taggedCommit(run.head_branch, io);
+  // A missing tag must never match a run that names no commit.
+  return commit !== undefined && commit === run.head_sha ? undefined : `a run on ${run.head_branch}, which is not a release tag at the run's commit`;
+}
+
+/** The events of the runs that record a pass: release.yml's and release-packs.yml's, and journeys.yml run by hand. */
+const RECORDING_EVENTS = ["push", "workflow_dispatch"];
+
+/** Why `run` is not a successful run of the journeys' own workflows in this repository, or undefined when it is. */
+function workflowRefusal(run, io) {
+  if (run.head_repository?.full_name !== githubApi(io.env).repository) return `a run of ${run.head_repository?.full_name ?? "another repository"}'s code`;
+  if (!RECORDING_EVENTS.includes(run.event)) return `a ${run.event} run`;
+  if (!RECORDING_WORKFLOWS.includes(run.path)) return `a run of ${run.path}, which does not run the journeys`;
+  if (run.conclusion !== "success" && String(run.id) !== io.env.GITHUB_RUN_ID) return `a run that did not succeed (${run.conclusion ?? run.status})`;
+  return undefined;
+}
+
+/**
+ * Why the workflow run `run` cannot have recorded a pass, or undefined when it can: a push or dispatch run of this
+ * repository's code, of one of RECORDING_WORKFLOWS, that succeeded, on main or a release tag, at a commit on main. The
+ * run checking is the exception to "succeeded": a release run's promote job starts only after its own journeys passed,
+ * while the run itself still waits for approval.
+ */
+async function runRefusal(run, io) {
+  const refusal = workflowRefusal(run, io) ?? (await refRefusal(run, io));
+  if (refusal !== undefined) return refusal;
+  return (await onMain(run.head_sha, io)) ? undefined : `a run at ${run.head_sha}, which is not on main`;
+}
+
+/** The first of `artifacts` a run that may record a pass uploaded, and why each other one does not count. */
+async function findPass(artifacts, io) {
+  const refusals = [];
+  for (const artifact of artifacts) {
+    if (artifact.expired) {
+      refusals.push(`run ${artifact.workflow_run?.id}: its record has expired`);
+      continue;
+    }
+    const refusal = await runRefusal(await getJson(`actions/runs/${artifact.workflow_run?.id}`, io), io);
+    if (refusal === undefined) return { pass: artifact, refusals };
+    refusals.push(`run ${artifact.workflow_run?.id}: ${refusal}`);
+  }
+  return { refusals };
+}
+
+/** The message of a check that found no pass: why, the set, and the command that runs the journeys on it. */
+function noPassMessage(hash, set, core, refusals) {
+  const why = refusals.length === 0 ? "no run of the release journeys passed on it: none ran since npm last moved, or the last one failed" : "no record of it counts";
+  return [
+    `::error::No release journeys pass for the candidate set npm holds now (${hash}): ${why}.`,
+    ...refusals.map((refusal) => `  not counted: ${refusal}`),
+    describeSet(set),
+    "Run the journeys on it, and promote once they pass:",
+    `  ${rerunCommand(core)}`,
+  ].join("\n");
+}
+
+const REPOSITORY_ROOT = resolvePath(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+
+/**
+ * The pack promotions in `promotions` (the packs' promote plan: `{ id, version, hold }`) that move `latest` forward,
+ * each with its npm name: all but the put-backs, a hold at or below the pack's `latest` as npm holds it now. The plan's
+ * own `putBack` is not trusted: `latest` can move between the plan and the approval, and a hold above it then moves
+ * `latest` forward like any promotion.
+ */
+async function forwardPromotions(promotions, io) {
+  const root = io.root ?? REPOSITORY_ROOT;
+  const forward = [];
+  for (const { id, version, hold } of promotions) {
+    const name = JSON.parse(readFileSync(join(root, "packs", id, "package.json"), "utf8")).name;
+    if (hold === true) {
+      const latest = (await io.view(name))?.["dist-tags"]?.latest;
+      if (latest !== undefined && compareVersions(version, latest) <= 0) continue;
+    }
+    forward.push({ name, version });
+  }
+  return forward;
+}
+
+/** Each of `forward` that moves `latest` to a version the set does not hold: a pass vouches only for what it tested. */
+function untestedPromotions(forward, set) {
+  return forward.filter(({ name, version }) => set.packs[name] !== version).map(({ name, version }) => `${name} ${version}: the set holds ${set.packs[name] ?? "no version of it"}`);
+}
+
+/** Answers `promote` read as the plan's JSON list, throwing a usage error on anything else. */
+function promotionsOption(promote) {
+  if (promote === undefined) return [];
+  try {
+    const promotions = JSON.parse(promote);
+    if (Array.isArray(promotions)) return promotions;
+  } catch {
+    // Reported below.
+  }
+  throw new UsageError("--promote takes the promote plan's JSON list");
+}
+
+/** The pass record for `hash`, and why each other record does not count; undefined, once said, when the API cannot be read. */
+async function readPass(hash, io) {
+  const name = passArtifactName(hash);
+  try {
+    const listed = await getJson(`actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`, io);
+    // Only the first 100 records are read; a pass beyond them fails closed, as a missing one.
+    return await findPass((listed.artifacts ?? []).filter((artifact) => artifact.name === name), io);
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    io.print(`::error::Reading the journeys' pass records failed: ${error.message}`);
+    return undefined;
+  }
+}
+
+/** Whether a promotion of `forward` moves a version the set does not hold, having said which; such a promotion moves nothing. */
+function refusedUntested(forward, set, hash, io) {
+  const untested = untestedPromotions(forward, set);
+  if (untested.length === 0) return false;
+  io.print([`::error::This promotion moves versions the candidate set npm holds now (${hash}) does not hold, so no journeys pass covers them, and no pack is promoted:`, ...untested.map((line) => `  ${line}`), describeSet(set)].join("\n"));
+  return true;
+}
+
+/** Whether every promotion is a put-back, having said so: a promotion of put-backs alone needs no pass. */
+function onlyPutBacks(promotions, forward, io) {
+  if (promotions.length === 0 || forward.length > 0) return false;
+  io.print("Every pack this promotes is put back to a version at or below its latest, so no journeys pass is needed.");
+  return true;
+}
+
+/** What a check that found `pass` prints: the set, and the run that recorded it. */
+function passMessage(hash, set, pass, env) {
+  const server = env.GITHUB_SERVER_URL || "https://github.com";
+  return `The release journeys passed on this candidate set (${hash}):\n${describeSet(set)}\nRecorded by ${server}/${githubApi(env).repository}/actions/runs/${pass.workflow_run.id}`;
+}
+
+async function checkCommand(argv, io) {
+  const found = options(argv, ["core", "promote"]);
+  const core = required(found, "core");
+  const promotions = promotionsOption(found.promote);
+  const forward = await forwardPromotions(promotions, io);
+  if (onlyPutBacks(promotions, forward, io)) return 0;
+  const set = await resolveCandidateSet({ core }, io.view, io.packNames);
+  const hash = candidateSetHash(set);
+  if (refusedUntested(forward, set, hash, io)) return 1;
+  const pass = await readPass(hash, io);
+  if (pass === undefined) return 2;
+  if (pass.pass === undefined) {
+    io.print(noPassMessage(hash, set, core, pass.refusals));
+    return 1;
+  }
+  io.print(passMessage(hash, set, pass.pass, io.env));
+  return 0;
+}
+
+/** `ran --report <file>`: fails unless vitest's JSON report exists and says at least one test ran (passed or failed). */
+function ranCommand(argv, io) {
+  const report = resolvePath(io.cwd, required(options(argv, ["report"]), "report"));
+  let counts;
+  try {
+    const json = JSON.parse(readFileSync(report, "utf8"));
+    counts = { passed: json.numPassedTests ?? 0, failed: json.numFailedTests ?? 0, skipped: (json.numPendingTests ?? 0) + (json.numTodoTests ?? 0) };
+  } catch (error) {
+    io.print(`::error::The journeys wrote no readable report at ${report}: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+  if (counts.passed + counts.failed === 0) {
+    io.print(`::error::No journey ran (${counts.skipped} skipped): a job that runs nothing must not count as passed.`);
+    return 1;
+  }
+  io.print(`${counts.passed + counts.failed} journeys ran: ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped.`);
+  return 0;
+}
+
+/** Decodes a workflow command's data (`%25`, `%0D`, `%0A`). */
+function unescapeAnnotation(text) {
+  return text.replaceAll("%0A", "\n").replaceAll("%0D", "\r").replaceAll("%25", "%");
+}
+
+const RETRIED = /^::warning title=Agent journey retried::(.*?): attempt \d+ of \d+ failed, so another runs in a fresh sandbox: (.*)$/u;
+const KNOWN_BUG_FIXED = /^(?:Error: )?(known bug #\d+|the known bug) no longer holds: its assertion passed/u;
+/** The title `knownBug` and `unfiledBug` give a check (journeys/support/known-bugs.ts). */
+const KNOWN_BUG_TITLE = /^known bug(?: #(\d+)|, not filed yet): (.*)$/u;
+/** A colour or style sequence of a terminal; GitHub's runners get vitest's coloured output in the log. */
+const TERMINAL_STYLE = /\u001b\[[0-9;]*m/gu;
+
+/** The first line of `text` that is not blank; a lone carriage return ends a line too, as it does for GitHub's Markdown. */
+const firstLine = (text) => String(text).split(/\r\n|\r|\n/u).find((line) => line.trim() !== "")?.trim() ?? "";
+/** A table cell's text: one line, with no pipe to end the cell early. */
+const cell = (text) => text.replaceAll("|", "\\|");
+/** A failure's row of the summary's table; a failure of no one journey or test leaves those cells empty. */
+const failureRow = ({ job, file, test, error }) => `| ${[job, file === "" ? "" : `\`${file}\``, cell(test), cell(error)].map((text) => (text === "" ? "" : `${text} `)).join("| ")}|`;
+
+/** A journey file's path from the repository root, whichever checkout ran it. */
+function journeyPath(path) {
+  const normal = path.replaceAll("\\", "/");
+  return /(?:^|\/)(journeys\/.*)$/u.exec(normal)?.[1] ?? normal;
+}
+
+/**
+ * The tests of vitest's JSON report (file, title, full name, status and first failure message), and its files that
+ * failed with no failed test: a file that did not load; one whose set-up (`beforeAll`) threw, after which vitest
+ * reports each of its tests skipped; or one whose teardown (`afterAll`) threw after its tests passed. Its `message`
+ * holds the error only for a load failure or a file-level hook; for a `describe`'s hook it is empty, and the error is
+ * only in the run's log.
+ */
+function readReport(report) {
+  const tests = [];
+  const setUpFailed = [];
+  for (const file of report.testResults ?? []) {
+    const path = journeyPath(file.name);
+    const results = file.assertionResults ?? [];
+    for (const result of results) tests.push({ file: path, title: result.title ?? "", name: result.fullName ?? result.title, status: result.status, failure: result.failureMessages?.[0] ?? "" });
+    if (file.status === "failed" && !results.some((result) => result.status === "failed")) {
+      const suites = results.map((result) => ({ suite: (result.ancestorTitles ?? []).join(" > "), ran: result.status === "passed" }));
+      setUpFailed.push({ file: path, loaded: results.length > 0, tests: suites, message: file.message ?? "" });
+    }
+  }
+  return { tests, setUpFailed, success: report.success !== false, ran: (report.numPassedTests ?? 0) + (report.numFailedTests ?? 0) };
+}
+
+/**
+ * The failed suites the run's log names, by file: each "FAIL <file> > <suite>" (or "FAIL <file> [ <file> ]" for the
+ * file itself) of vitest's "Failed Suites" section, with the first line of the error under it.
+ */
+function readFailedSuites(log) {
+  const lines = log.replace(TERMINAL_STYLE, "").split(/\r?\n/u);
+  const suites = new Map();
+  for (const [index, line] of lines.entries()) {
+    const match = /^\s*FAIL\s+(\S+)\s*(?:>\s*(.*?)|\[.*\])?\s*$/u.exec(line);
+    if (match === null) continue;
+    const file = journeyPath(match[1]);
+    const error = lines.slice(index + 1).find((next) => next.trim() !== "")?.trim() ?? "";
+    suites.set(file, [...(suites.get(file) ?? []), { suite: match[2] ?? "", error }]);
+  }
+  return suites;
+}
+
+/** The agent journeys a run's log says were retried, named as vitest's JSON report names them, with the first failure. */
+function readRetries(log) {
+  const retried = [];
+  for (const line of log.split(/\r?\n/u)) {
+    const match = RETRIED.exec(line.trim());
+    if (match !== null) retried.push({ name: unescapeAnnotation(match[1]).split(" > ").join(" "), failure: firstLine(unescapeAnnotation(match[2])) });
+  }
+  return retried;
+}
+
+/** One job's results (vitest's report and the run's log), or undefined when the job wrote no report. */
+function readJob(results, job) {
+  const folder = join(results, `journeys-results-${job}`);
+  if (!existsSync(join(folder, "results.json"))) return undefined;
+  const logPath = join(folder, "journeys.log");
+  const log = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
+  return { ...readReport(JSON.parse(readFileSync(join(folder, "results.json"), "utf8"))), retried: readRetries(log), failedSuites: readFailedSuites(log) };
+}
+
+/** Files a failed test under `part`: a known bug's check that found the bug fixed, or a failure. */
+function addFailure(part, job, test) {
+  const bug = KNOWN_BUG_FIXED.exec(firstLine(test.failure));
+  if (bug === null) part.failures.push({ job, file: test.file, test: test.name, error: firstLine(test.failure) });
+  else part.fixed.push({ job, file: test.file, test: test.name, bug: bug[1] });
+}
+
+/**
+ * Files under `part` a file that failed with no failed test, one row per failed suite the log names (the test column
+ * names what failed: its set-up, or the file's load), each counted as a failure. The error is the report's message, or
+ * the log's; when neither has it, the row says where to look.
+ */
+function addSetUpFailure(part, job, failed, suites) {
+  const named = suites.length > 0 ? suites : [{ suite: "", error: "" }];
+  for (const { suite, error } of named) {
+    const why = firstLine(failed.message) || firstLine(error) || "the error is in the job's log";
+    part.failures.push({ job, file: failed.file, test: setUpWhat(failed, suite), error: why });
+  }
+}
+
+/** What failed in a file with no failed test: its load, a suite's set-up, or a suite's teardown. */
+function setUpWhat(failed, suite) {
+  if (!failed.loaded) return "the file did not load";
+  const where = suite === "" ? "" : ` in ${suite}`;
+  // The suite's own tests (every test, when the log names no suite): skipped after a failed set-up, run before a failed
+  // teardown. Some of each, with no suite to tell them apart, is a hook of one or the other.
+  const own = failed.tests.filter((test) => suite === "" || test.suite === suite || test.suite.startsWith(`${suite} > `));
+  if (own.every((test) => !test.ran)) return `set-up failed (beforeAll)${where}, so its tests did not run`;
+  if (own.every((test) => test.ran)) return `teardown failed (afterAll)${where}, after its tests passed`;
+  return `a set-up or teardown hook failed${where}, so some of its tests did not run`;
+}
+
+/**
+ * The failure of a job whose vitest failed with no failure to show for it, an error outside every test or no journey
+ * run at all; undefined when the job has a failure, or vitest did not fail.
+ */
+function unexplainedFailure(job, read, part) {
+  if (part.failures.length + part.fixed.length > 0 || (read.success && read.ran > 0)) return undefined;
+  return { job, file: "", test: "", error: `${read.ran === 0 ? "no journey ran: every one was skipped" : "vitest failed outside any test (an unhandled error)"}; see the job's log` };
+}
+
+/** The open known bugs whose checks passed, which they do while the bug holds. */
+function openBugs(job, passed) {
+  return passed.flatMap((test) => {
+    const bug = KNOWN_BUG_TITLE.exec(test.title);
+    return bug === null ? [] : [{ issue: bug[1], name: bug[2], job }];
+  });
+}
+
+/**
+ * A job's part of the summary: passed count, failures (each its job, journey file, test and error's first line), known
+ * bugs found fixed and those still open, retries that passed, and no report.
+ */
+function summarizeJob(job, read) {
+  const part = { passed: 0, failures: [], fixed: [], open: [], retriedPasses: [], unreported: [] };
+  if (read === undefined) {
+    part.unreported.push({ job, file: "", test: "", error: "no results: the job ended before the journeys wrote their report; see its log" });
+    return part;
+  }
+  const passed = read.tests.filter((test) => test.status === "passed");
+  part.passed = passed.length;
+  for (const test of read.tests.filter((one) => one.status === "failed")) addFailure(part, job, test);
+  for (const failed of read.setUpFailed) addSetUpFailure(part, job, failed, read.failedSuites.get(failed.file) ?? []);
+  part.failures.push(...[unexplainedFailure(job, read, part)].filter((failure) => failure !== undefined));
+  part.open = openBugs(job, passed);
+  const passedNames = new Set(passed.map((test) => test.name));
+  for (const retry of read.retried.filter((one) => passedNames.has(one.name))) part.retriedPasses.push(`- ${job}: ${retry.name} (first attempt: ${retry.failure})`);
+  return part;
+}
+
+/** The open known bugs the jobs' checks found still there, each once, with the jobs that found it. */
+function openBugLines(open) {
+  const byBug = new Map();
+  for (const { issue, name, job } of open) {
+    const key = `${issue ?? ""}\u0000${name}`;
+    byBug.set(key, { issue, name, jobs: [...(byBug.get(key)?.jobs ?? []), job] });
+  }
+  return [...byBug.values()].map(({ issue, name, jobs }) => `- known: ${issue === undefined ? "not filed yet," : `#${issue}`} ${name} (${[...new Set(jobs)].join(", ")})`);
+}
+
+/** The packs the candidate set left out, and why, from its `candidate-set.json`; a line saying so when it cannot be read. */
+function leftOutLines(setPath) {
+  if (setPath === undefined) return [];
+  try {
+    return Object.entries(JSON.parse(readFileSync(setPath, "utf8")).leftOut ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([name, reason]) => `- ${name}: ${reason}`);
+  } catch (error) {
+    return [`- the candidate set could not be read: ${firstLine(error instanceof Error ? error.message : String(error))}`];
+  }
+}
+
+/** A known bug whose check found it fixed, as the summary lists it. */
+const fixedLine = ({ job, file, test, bug }) => `- fixed: switch on. ${job}: \`${file}\` › ${test}: ${bug} no longer reproduces. Make the check a plain test and take the issue out of \`KNOWN_BUGS\`.`;
+
+/** A heading and its lines, or nothing when it has none. */
+const section = (heading, lines) => (lines.length === 0 ? [] : ["", `### ${heading}`, "", ...lines]);
+
+/** The summary's first line: the passed count, the failed count, and the jobs that wrote no report. */
+export function countsLine(passed, failed, unreported) {
+  const counts = [`**${passed} passed**`, failed === 0 ? "none failed" : `${failed} failed`];
+  if (unreported > 0) counts.push(`${unreported} ${unreported === 1 ? "job" : "jobs"} wrote no results`);
+  return `${counts.join(", ")}.`;
+}
+
+/** The summary's Markdown from a run's results ({@link summarizeRun}): the counts, then only what needs a person's attention. */
+function renderSummary(run, runUrl, leftOut, recorded) {
+  const failed = run.failures.length + run.fixed.length;
+  const unreported = run.unreported.length;
+  const failures = [...run.failures, ...run.unreported].map(failureRow);
+  const table = failures.length === 0 ? [] : ["| Job | Journey | Test | Error |", "|---|---|---|---|", ...failures];
+  const link = failed + unreported > 0 && runUrl ? ["", `Each job's kept sandboxes (their \`artifacts\` folders) are in the run's artifacts: ${runUrl}`] : [];
+  return [
+    "## Release journeys",
+    "",
+    countsLine(run.passed, failed, unreported),
+    ...(recorded === undefined || recorded === "success" ? [] : ["", `**No pass was recorded** (the record job: ${recorded}), so no promotion counts this run.`]),
+    ...section("Failures", table),
+    ...section("Known bugs fixed", run.fixed.map(fixedLine)),
+    ...section("Known bugs still open", openBugLines(run.open)),
+    ...section("Agent journeys that passed on retry", run.retriedPasses),
+    ...section("Packs left out of the candidate set, so not tested", leftOut),
+    ...link,
+  ].join("\n");
+}
+
+/** A job's part of the summary; a report it cannot read (a truncated file, say) is a failure naming why, never a throw. */
+function summarizeJobSafely(results, job) {
+  try {
+    return summarizeJob(job, readJob(results, job));
+  } catch (error) {
+    const part = summarizeJob(job, undefined);
+    part.unreported = [{ job, file: "", test: "", error: `its results could not be read: ${firstLine(error instanceof Error ? error.message : String(error))}` }];
+    return part;
+  }
+}
+
+/**
+ * A run's results, from each of `jobs`' folder `journeys-results-<job>` under `results`: the passed count; `failures`
+ * and `unreported` (a job that wrote no report it could read), each `{ job, file, test, error }` with `file` and `test`
+ * empty when the failure is of no one journey or test; the known bugs whose checks found them `fixed`, which count as
+ * failures (each `{ job, file, test, bug }`), and those still `open`; and the agent journeys that passed only on their
+ * retry. It never throws.
+ */
+export function summarizeRun(results, jobs) {
+  const parts = jobs.map((job) => summarizeJobSafely(results, job));
+  const all = (key) => parts.flatMap((part) => part[key]);
+  return { passed: parts.reduce((sum, part) => sum + part.passed, 0), failures: all("failures"), unreported: all("unreported"), fixed: all("fixed"), open: all("open"), retriedPasses: all("retriedPasses") };
+}
+
+// The summary never fails its job: the recording run must conclude successfully for its pass to count, so a summary
+// that threw would block a promotion whose journeys passed. Anything it cannot read is named in the summary instead.
+function summaryCommand(argv, io) {
+  const found = options(argv, ["results", "jobs", "set", "run-url", "recorded"]);
+  const results = resolvePath(io.cwd, required(found, "results"));
+  const jobs = required(found, "jobs").split(",").map((job) => job.trim()).filter((job) => job !== "");
+  try {
+    io.print(renderSummary(summarizeRun(results, jobs), found["run-url"], leftOutLines(found.set === undefined ? undefined : resolvePath(io.cwd, found.set)), found.recorded));
+  } catch (error) {
+    io.print(`## Release journeys\n\nThe summary could not be written: ${error instanceof Error ? error.message : String(error)}. Each job's log and its \`journeys-results-*\` artifact hold the results.`);
+  }
+  return 0;
+}
+
+/** `bytes` with each of `secrets` replaced by `***`, or undefined when none occurs. */
+function blanked(bytes, secrets) {
+  let text = bytes.toString("latin1");
+  let changed = false;
+  for (const secret of secrets) {
+    if (!text.includes(secret)) continue;
+    text = text.replaceAll(secret, "***");
+    changed = true;
+  }
+  return changed ? Buffer.from(text, "latin1") : undefined;
+}
+
+/** The files under `folder`, at any depth. */
+function filesUnder(folder) {
+  if (!existsSync(folder)) return [];
+  return readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+}
+
+function redactCommand(argv, io) {
+  const found = options(argv, ["folder", "variables"]);
+  const folder = resolvePath(io.cwd, required(found, "folder"));
+  // A value this short would blank ordinary text; no provider key is. Compared as latin1, so any file's bytes survive.
+  const names = required(found, "variables").split(",").map((name) => name.trim());
+  const secrets = names.map((name) => io.env[name] ?? "").filter((value) => value.length >= 8).map((value) => Buffer.from(value, "utf8").toString("latin1"));
+  let files = 0;
+  for (const path of secrets.length === 0 ? [] : filesUnder(folder)) {
+    const replaced = blanked(readFileSync(path), secrets);
+    if (replaced === undefined) continue;
+    writeFileSync(path, replaced);
+    files += 1;
+  }
+  if (files > 0) io.print(`::warning::Blanked a provider key in ${files} file(s) under ${folder} before the upload.`);
+  return 0;
+}
+
+const COMMANDS = { resolve: resolveCommand, check: checkCommand, summary: summaryCommand, redact: redactCommand, ran: ranCommand };
+
+/**
+ * Runs `argv` (the command and its options) and answers the exit code. `io` stands in for npm (`view`), main's list of
+ * published packs (`packNames`), the GitHub API (`fetch`), the environment, the repository root whose packs/ names a
+ * promotion's pack ids, the working folder and the output, so the tests reach no network.
+ */
+export async function main(argv, io = {}) {
+  const resolved = {
+    view: io.view ?? npmView,
+    packNames: io.packNames,
+    fetch: io.fetch ?? globalThis.fetch,
+    env: io.env ?? process.env,
+    root: io.root,
+    cwd: io.cwd ?? process.cwd(),
+    print: io.print ?? ((line) => console.log(line)),
+  };
+  const [command, ...rest] = argv;
+  try {
+    if (!Object.hasOwn(COMMANDS, command ?? "")) throw new UsageError(command === undefined ? "a command is required" : `unknown command ${command}`);
+    return await COMMANDS[command](rest, resolved);
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    resolved.print(`${error.message}\n${USAGE}`);
+    return 2;
+  }
+}
+
+if (process.argv[1] !== undefined && resolvePath(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main(process.argv.slice(2));
+}

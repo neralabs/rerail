@@ -345,6 +345,8 @@ export interface RerailRuleEntry {
   readonly id: string;
   /** The rule's file, then each of its parts (decision 0721): each a policy of a run, whose findings are the rule's. */
   readonly documents: readonly RerailRunDocument[];
+  /** Whether every document of this rule is single-file (`inputFiles`-safe), so edits can run in the local fast lane. */
+  readonly fileLocal?: boolean | undefined;
   /**
    * Each of the rule's files, then every file they include, each with the SHA-256 of the bytes the catalog read: a run
    * checks them first, since the runner reads the files from disk.
@@ -693,9 +695,11 @@ function rerailBuilt(
   document: RerailRule,
 ): BuiltRerailRule {
   const { repositoryKey, checkoutPath } = ruleSet.checkout;
+  const documents = rerailRuleDocuments(document);
+  const fileLocal = documents.length > 0 && documents.every(entry => entry.fileLocal === true);
   return {
     rerail: {
-      id, documents: rerailRuleDocuments(document).map(({ path, scope, language }) => ({ path, scope, language })), placement,
+      id, documents: documents.map(({ path, scope, language }) => ({ path, scope, language })), ...(fileLocal ? { fileLocal: true } : {}), placement,
       files: rerailRuleFiles(document),
       config: rule.config,
       provenance: { ruleId: id, revision: rule.revision, payloadHash: rule.payloadHash, source: { ...rule.source }, repositoryKey, checkoutPath, placement: decisions },

@@ -46,6 +46,8 @@ export const skippedRulePackSchema = z.object({
   packageName: z.string().nullable(),
   version: z.string().nullable(),
   reason: z.string().describe("Why the pack was left out, e.g. a core range that excludes this Rerail, or a rule the engine rejects."),
+  beingRead: z.literal(true).optional()
+    .describe("Set when it is left out only while Rerail reads a .rerail rule file of it: nothing is wrong with it, and it loads once that read is done (seconds)."),
 }).strict();
 
 export const rulePackListSchema = z.object({

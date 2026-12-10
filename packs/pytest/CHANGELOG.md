@@ -4,6 +4,14 @@ Every notable change to this rule pack, latest first. Each release says how many
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 a version's minor follows the Rerail line it needs (0.2.x needs Rerail 0.2 or newer), and a patch can add, change or remove rules, so read the notes before you update.
 
+## 0.2.1 (2026-12-09)
+
+2 rules, all on by default.
+
+### Changed
+
+- The pack and its rule group are named Pytest now, capitalized like the other packs.
+
 ## 0.2.0 (2026-12-02)
 
 2 rules, all on by default.

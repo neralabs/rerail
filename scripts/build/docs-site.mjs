@@ -86,6 +86,7 @@ const unpublished = (path) => UNPUBLISHED.some((entry) => (entry.endsWith("/") ?
 
 /** The header's links after the docs index, each shown when the site has its page. */
 const NAV = [
+  ["getting-started.html", "Getting started"],
   ["architecture-rule-examples.html", "Architecture examples"],
   [REFERENCE, "DSL reference"],
 ];

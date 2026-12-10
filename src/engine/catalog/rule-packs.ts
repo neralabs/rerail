@@ -1,6 +1,8 @@
 import { existsSync, lstatSync } from "node:fs";
 import { basename, extname, join, posix, win32 } from "node:path";
 import { z } from "zod";
+import { CodeRuleOptionError, resolveCodeRuleOptions } from "../code-rule/code-rule-options.js";
+import { duplicateClauseIdMessage } from "../code-rule/code-rule-schema.js";
 import { loadRuleCatalog } from "./rule-catalog.js";
 import {
   entryBudget,
@@ -42,6 +44,7 @@ import {
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
 import type { RuleKind } from "../storage/schema.js";
 import type { RrDescription } from "../rr/rr-runner.js";
+import { isBeingRead } from "../rr/rr-rule-reads.js";
 import { RULE_MODES, type RuleMode } from "./rule-mode.js";
 
 export type { RulePackMatch, RulePackSignal } from "./rule-pack-matcher.js";
@@ -237,6 +240,26 @@ export const rulePackPackageName = (id: string): string => `${RERAIL_PACK_SCOPE}
 export const packIdOfPackage = (packageName: string): string | undefined => RULE_PACK_PACKAGE_NAME.exec(packageName)?.[2];
 
 /**
+ * Rerail's own packs it no longer publishes, by id, each with the pack its rules moved into under the same rule ids.
+ * Once that pack holds them, the retired pack loads no rule (the catalog gives each rule id to one pack), so installing
+ * and updating packs take it out (`src/setup/rule-pack-store.ts`).
+ */
+export const MERGED_RULE_PACKS: ReadonlyMap<string, string> = new Map([
+  ["drf", "django"],
+  ["python-practice", "python"],
+  ["python-security", "python"],
+]);
+
+/**
+ * The id of the pack whose rules `packageName` now are: Rerail's own package of a pack in `MERGED_RULE_PACKS`, never a
+ * third party's that happens to take the same id. Undefined for any other package.
+ */
+export function mergedPackSuccessor(packageName: string): string | undefined {
+  const id = packIdOfPackage(packageName);
+  return id !== undefined && packageName === rulePackPackageName(id) ? MERGED_RULE_PACKS.get(id) : undefined;
+}
+
+/**
  * Who publishes the pack in package `packageName`: `rerail` for `@neralabs/*`, else the npm scope (`@acme`), else the
  * package name (`rerail-pack-foo`). A pack directory without a package (null) is a Rerail checkout's `packs/<id>/`.
  */
@@ -402,7 +425,7 @@ function readPackageJson(directory: string, id: string): RulePackPackage | undef
     return undefined;
   }
   const parsed = parseRulePackPackage(readJsonDocument(path));
-  if (!parsed.success) throw new Error(`Rule pack ${id}: package.json ${parsed.error.issues[0]?.path.join(".") ?? ""} ${parsed.error.issues[0]?.message ?? "is invalid"}`.replace(/\s+/gu, " "));
+  if (!parsed.success) throw packSchemaRefusal(`Rule pack ${id}: package.json`, parsed.error.issues[0]);
   if (packIdOfPackage(parsed.data.name) !== id) throw new Error(`Rule pack ${id} must be the package rerail-pack-${id} or @<scope>/rerail-pack-${id}, not ${parsed.data.name}`);
   return parsed.data;
 }
@@ -438,6 +461,52 @@ function packRuleOf(rule: RulePackFile["rules"][number], document: RuleDocument)
   };
 }
 
+/** Keep schema reasons distinct for install formatting without changing the catalog's message. */
+export class PackSchemaError extends Error {
+  override readonly name = "PackSchemaError";
+
+  constructor(message: string, readonly installReason = message) {
+    super(message);
+  }
+}
+
+function clauseIdIndex(path: readonly PropertyKey[]): number | undefined {
+  const [field, index, key] = path;
+  return path.length === 3 && field === "clauses" && typeof index === "number" && key === "id" ? index : undefined;
+}
+
+function resolvedClauseId(source: unknown, index: number): string | undefined {
+  let document: unknown;
+  try {
+    // An option can spread into several clauses. The issue indexes the resolved document.
+    document = resolveCodeRuleOptions(source);
+  } catch (error) {
+    if (error instanceof CodeRuleOptionError) return undefined;
+    throw error;
+  }
+  const clauses = z.object({ clauses: z.array(z.unknown()) }).safeParse(document).data?.clauses;
+  return z.object({ id: z.string() }).safeParse(clauses?.[index]).data?.id;
+}
+
+function duplicateIdOf(issue: z.core.$ZodIssue | undefined, source: unknown): string | undefined {
+  if (issue?.code !== "custom") return undefined;
+  const index = clauseIdIndex(issue.path);
+  if (index === undefined) return undefined;
+  const id = resolvedClauseId(source, index);
+  return id !== undefined && issue.message === duplicateClauseIdMessage(id) ? id : undefined;
+}
+
+function packSchemaRefusal(prefix: string, issue: z.core.$ZodIssue | undefined, installPrefix = prefix, duplicateId?: string): PackSchemaError {
+  const field = issue?.path.join(".") ?? "";
+  const reasonAt = (where: string): string => `${where} ${field} ${issue?.message ?? "is invalid"}`.replace(/\s+/gu, " ");
+  const reason = reasonAt(prefix);
+  if (duplicateId !== undefined) {
+    const where = `${installPrefix} ${field}`.replace(/\s+/gu, " ");
+    return new PackSchemaError(reason, `${where} ${duplicateClauseIdMessage(JSON.stringify(duplicateId))}`);
+  }
+  return new PackSchemaError(reason, reasonAt(installPrefix));
+}
+
 /**
  * The rule document `source`, read from `documentPath`. One the schema refuses is reported like a refused `pack.json`:
  * the pack, the document and its first issue, in a sentence, where the schema's own error is every issue as JSON.
@@ -448,7 +517,7 @@ function parsePackDocument(id: string, document: string, source: unknown, docume
   } catch (error) {
     if (!(error instanceof z.ZodError)) throw error;
     const issue = error.issues[0];
-    throw new Error(`Rule pack ${id}: ${document} ${issue?.path.join(".") ?? ""} ${issue?.message ?? "is invalid"}`.replace(/\s+/gu, " "));
+    throw packSchemaRefusal(`Rule pack ${id}: ${document}`, issue, undefined, duplicateIdOf(issue, source));
   }
 }
 
@@ -476,10 +545,20 @@ export function listedDocumentPaths(rule: Pick<RulePackFile["rules"][number], "d
 const withoutQuotedSource = (error: string): string => error.replace(/, got .*? near "(?:[^"\\]|\\.)*"/gsu, "");
 
 /**
+ * A pack left out only while the daemon reads one of its `.rerail` documents off its thread (`isBeingRead`): nothing
+ * is wrong with it, and it loads once that read lands.
+ */
+export class RulePackBeingReadError extends Error {}
+
+/**
  * The engine's reading `described` of `document`, one of the `.rerail` documents `rule` lists: one the engine refuses,
- * or that does what a pack's `.rerail` rule cannot do yet (`unsupportedRerailRule`), fails the pack.
+ * or that does what a pack's `.rerail` rule cannot do yet (`unsupportedRerailRule`), fails the pack. One still being
+ * read leaves the pack out for that read ({@link RulePackBeingReadError}).
  */
 function describedDocument(id: string, rule: RulePackFile["rules"][number], document: string, described: RrDescription | undefined): RerailDescription {
+  if (described !== undefined && isBeingRead(described)) {
+    throw new RulePackBeingReadError(`Rule pack ${id} lists ${rule.id}, whose document ${document} Rerail is still reading; the pack loads once that read is done`);
+  }
   if (described === undefined || !described.ok) {
     throw new Error(`Rule pack ${id} lists ${rule.id}, whose document ${document} the engine refuses: ${described === undefined ? "it was not read" : withoutQuotedSource(described.error)}`);
   }
@@ -604,10 +683,7 @@ export function readRulePack(directory: string, describe: RerailDescriber = desc
   if (!existsSync(path)) throw new Error(`${directory} has no pack.json`);
   const packJson = readJsonDocument(path);
   const parsed = rulePackFileSchema.safeParse(packJson);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    throw new Error(`${path}: ${issue?.path.join(".") ?? ""} ${issue?.message ?? "is invalid"}`.replace(/\s+/gu, " "));
-  }
+  if (!parsed.success) throw packSchemaRefusal(`${path}:`, parsed.error.issues[0], "pack.json:");
   const file = parsed.data;
   const packageJson = readPackageJson(directory, file.id);
   const match = checkedMatch(file.id, file.match);

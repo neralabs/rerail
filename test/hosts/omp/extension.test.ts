@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -28,6 +29,18 @@ vi.mock("../../../src/harness/host-commands.js", async () => {
     },
   };
 });
+/**
+ * Under Node the extension reads where Rerail was never started through the built package, loaded at run time; with no
+ * build here it loads the source instead, and the check is watched, so a test can wait for it to answer.
+ */
+vi.mock("../../../src/engine/package-root.js", async () => {
+  const actual = await vi.importActual<typeof import("../../../src/engine/package-root.js")>("../../../src/engine/package-root.js");
+  return { ...actual, ENTRY_POINTS: { ...actual.ENTRY_POINTS, offHere: "src/harness/off-here.ts" } };
+});
+vi.mock("../../../src/harness/off-here.js", async () => {
+  const actual = await vi.importActual<typeof import("../../../src/harness/off-here.js")>("../../../src/harness/off-here.js");
+  return { ...actual, offHereNote: vi.fn(actual.offHereNote) };
+});
 import Database from "better-sqlite3";
 import type { CustomMessagePayload, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { z } from "zod";
@@ -48,12 +61,12 @@ import {
   agentSession,
 } from "../../../src/engine/index.js";
 import { createConversationRulesExtension } from "../../../src/hosts/omp/extension.js";
-import { NativeSessionClient } from "../../../src/harness/index.js";
+import { NativeSessionClient, offHereLine, offHereNote } from "../../../src/harness/index.js";
 import { EVENTS_DROPPED_ENTRY_TYPE, SqliteSessionReader, isRerailStarted } from "../../../src/runtime/index.js";
 import { steerDashboard } from "../../../src/presentation/index.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../../support/native-daemon.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
-import { startTestRepository } from "../../support/started-repository.js";
+import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 import { withAutostartOn } from "../../support/environment/autostart.js";
 import { withExperiments } from "../../support/environment/experiments.js";
@@ -114,13 +127,14 @@ interface RegisteredTool {
 }
 
 /**
- * A checkout whose repository is started and set up with `rules` added, unless `started` is false. Only rules a
- * repository adds run.
+ * A checkout whose repository is started and set up with `rules` added, unless `started` is false; a Git repository
+ * with `git`. Only rules a repository adds run.
  */
-async function createHarness({ started = true, rules = [] }: { started?: boolean; rules?: readonly ConversationRule[] } = {}) {
+async function createHarness({ started = true, git = false, rules = [] }: { started?: boolean; git?: boolean; rules?: readonly ConversationRule[] } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "rerail-omp-extension-"));
   process.env.RERAIL_HOME = join(cwd, "home");
   temporaryDirectories.push(cwd);
+  if (git) execFileSync("git", ["init", "--quiet", cwd]);
   const repositoryKey = started ? setUpTestRepository(cwd, { library: rules.map(rule => ({ kind: "conversation" as const, rule })) }) : undefined;
   await startNativeTestDaemon(cwd);
   const handlers = new Map<string, Handler>();
@@ -522,6 +536,80 @@ describe("OMP conversation-rules extension", () => {
     } finally {
       reader.close();
     }
+  });
+
+  describe("at the start of a session where Rerail is off", () => {
+    /** What these tests use of a harness: OMP's handlers, the extension API and the session's context. */
+    interface OffHarness { handlers: Map<string, Handler>; pi: ExtensionAPI; context: ExtensionContext }
+    /** The harness's OMP, with the notifications it shows the person collected in `notes`. */
+    function install(harness: OffHarness): string[] {
+      const notes: string[] = [];
+      Object.assign(harness.context, { ui: { notify: (message: string) => { notes.push(message); } } });
+      createConversationRulesExtension({ modelPath: resolve("model"), registerTool: false, registerCommand: false })(harness.pi);
+      return notes;
+    }
+    /** Starts the session, then waits for the off-here check it starts, which nothing else waits for, to answer. */
+    async function startSession(harness: OffHarness): Promise<void> {
+      vi.mocked(offHereNote).mockClear();
+      await harness.handlers.get("session_start")?.({ type: "session_start" }, harness.context);
+      await vi.waitFor(() => expect(offHereNote).toHaveReturned());
+      await settleIo();
+    }
+
+    it("says once per session that Rerail is off in a Git repository it was never started in, and how to turn it on", async () => {
+      const harness = await createHarness({ started: false, git: true });
+      const notes = install(harness);
+      await startSession(harness);
+      expect(notes).toEqual([offHereLine("omp")]);
+      expect(notes).toEqual(["Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note"]);
+
+      // A turn, and OMP initialising the same session again, do not repeat it.
+      await harness.handlers.get("before_agent_start")?.({ type: "before_agent_start", prompt: "Hello." }, harness.context);
+      await harness.handlers.get("session_start")?.({ type: "session_start" }, harness.context);
+      await harness.handlers.get("session_tree")?.({ type: "session_tree" }, harness.context);
+      await settleIo();
+      expect(notes).toHaveLength(1);
+    });
+
+    it("says nothing in a repository the person stopped Rerail in, and checks only once per session", async () => {
+      const harness = await createHarness({ started: false, git: true });
+      startTestRepository(harness.context.cwd);
+      stopTestRepository(harness.context.cwd);
+      const notes = install(harness);
+      await startSession(harness);
+      expect(notes).toEqual([]);
+
+      // The answer holds for the session: OMP initialising it again (on Bun, a CLI run each time) does not ask again.
+      vi.mocked(offHereNote).mockClear();
+      await harness.handlers.get("session_start")?.({ type: "session_start" }, harness.context);
+      await harness.handlers.get("session_tree")?.({ type: "session_tree" }, harness.context);
+      await settleIo();
+      expect(offHereNote).not.toHaveBeenCalled();
+    });
+
+    it("says nothing in a folder outside Git, and checks only once per session", async () => {
+      const harness = await createHarness({ started: false });
+      const notes = install(harness);
+      await startSession(harness);
+      expect(notes).toEqual([]);
+      vi.mocked(offHereNote).mockClear();
+      await harness.handlers.get("session_start")?.({ type: "session_start" }, harness.context);
+      await settleIo();
+      expect(offHereNote).not.toHaveBeenCalled();
+    });
+
+    it("says nothing where Rerail is started, and attaches as before", async () => {
+      const harness = await createHarness({ git: true, rules: [sentenceRule] });
+      const notes = install(harness);
+      vi.mocked(offHereNote).mockClear();
+      await harness.handlers.get("session_start")?.({ type: "session_start" }, harness.context);
+      // Attached: the first prompt carries the session-start note, hidden from the person.
+      await expect(harness.handlers.get("before_agent_start")?.({ type: "before_agent_start", prompt: "Hello." }, harness.context))
+        .resolves.toMatchObject({ message: { display: false } });
+      await settleIo();
+      expect(offHereNote).not.toHaveBeenCalled();
+      expect(notes).toEqual([]);
+    });
   });
 
   it("retires the live owner before rebuilding the same OMP session through a conversation rules reload", async () => {

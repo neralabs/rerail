@@ -1,14 +1,14 @@
 /**
  * History, by session (`#sessions`, `?sessionId=<id>&host=<agent>` selects one): the repository's coding agent
- * sessions by day (All · With violations · Declined steers, `?filter=`), and the selected one's
+ * sessions by the day each was last active (All · With violations · Declined steers, `?filter=`), and the selected one's
  * transcript with the violations Rerail logged and steered in it and the steers the coding agent declined with its
  * reasons, filtered to one rule from its dropdown in either Show all events state.
  */
 import { h, setAttr, setText, setClass, chevron, searchIcon, syncChildren } from "../dom.js";
-import { fmt, plural, ago, clock, stamp, dayLabel, daysAgo, shortSessionId, startOfDay, truncate } from "../format.js";
+import { fmt, plural, ago, clock, stamp, daysAgo, shortSessionId, startOfDay, truncate, SHARED_COUNT_TITLE } from "../format.js";
 import { data, ui, repoName, titleOf as ruleTitle, packRuleOf } from "../state.js";
 import { ensureTitle, loadSession, loadSessionFindings, loadMoreSessions, loadEarlier } from "../poll.js";
-import { sessionTurns, sessionCorrections, sessionViolationTotal, sessionDeclinedTotal, loadedFrom, placeCorrections, resumeCommand, openState, lastEventAt, violationCounts } from "../sessions-model.js";
+import { sessionTurns, sessionCorrections, sessionViolationTotal, sessionDeclinedTotal, loadedFrom, placeCorrections, resumeCommand, openState, lastEventAt, violationCounts, dayKey, groupByDay, rowWhen, sessionEnd } from "../sessions-model.js";
 import { copyText, invalidate, loadMore, renderNow, toast } from "../shell.js";
 import { renderTimeline, jumpTo, placeTicks } from "../render/timeline.js";
 
@@ -83,11 +83,6 @@ let revealed = null;
 /** The session list is shown by default; hiding it lasts for the visit. */
 let listHidden = false;
 
-function dayKey(d) {
-  if (d < 7) return `d${d}`;
-  if (d < 30) return `w${Math.floor(d / 7)}`;
-  return "older";
-}
 const titleOf = id => data.titles.get(id) ?? "Untitled session";
 
 function build() {
@@ -111,7 +106,8 @@ function build() {
   el.stateText = h("span");
   el.state = h("span.state", null, h("i.dot", { "aria-hidden": "true" }), el.stateText);
   el.started = h("span"); el.last = h("span", { hidden: true });
-  el.events = h("span"); el.violations = h("span"); el.steered = h("span", { hidden: true }); el.declined = h("span", { hidden: true });
+  el.events = h("span"); el.violations = h("span"); el.steered = h("span", { hidden: true }); el.steers = h("span", { hidden: true }); el.declined = h("span", { hidden: true });
+  el.shared = h("span", { hidden: true, title: SHARED_COUNT_TITLE });
   el.resume = h("button.btn.sm.solid", { "data-act": "resumetoggle", "aria-expanded": "false" });
   el.resumeLbl = h("p.lbl");
   el.resumeText = h("textarea.one", { id: "resumeText", readonly: true, "aria-label": "Resume command" });
@@ -139,7 +135,7 @@ function build() {
       h("div.shead", null,
         h("div.l1", null, el.title, el.hpickWrap, h("span.acts", null, el.resume)),
         h("div.l2.when", null, el.started, el.state, el.last),
-        h("div.l2.stats", null, el.events, el.violations, el.steered, el.declined),
+        h("div.l2.stats", null, el.events, el.violations, el.steered, el.steers, el.declined, el.shared),
         el.resumeBox),
       h("div.tfilter", null, el.ruleCtl, h("label.tall", null, el.showAll, " Show all events")),
       el.scroll)));
@@ -153,7 +149,8 @@ function createListItem(item) {
   }
   const s = item.s;
   return h("button.srow", { "data-act": "ssel", "data-i": s.sessionId, "aria-current": "false" },
-    h("span.l", null, h("span.t"), h("span.m", null, h("span.state"), h("span.vc", null, h("span.st"), h("span.dc")))),
+    h("span.l", null, h("span.t"), h("span.when", null, h("span.wi", null, h("span.started"), h("span.end", null, h("span.state")))),
+      h("span.m", null, h("span.vc", null, h("span.st"), h("span.dc"), h("span.sh", { title: SHARED_COUNT_TITLE })))),
     h("span.c.num", null, h("b")));
 }
 
@@ -174,23 +171,33 @@ function updateListItem(node, item) {
   const t = node.querySelector(".t");
   setText(t, title); setAttr(t, "title", title);
   const st = openState(s), state = node.querySelector(".state");
-  setAttr(state, "class", `state ${st ?? ""}`);
-  setText(state, rowState(st, s));
-  setAttr(state, "title", "Last event");
-  // The meta line reads "<state>  N steered · N declined"; the count column is the violations alone.
+  // "Started Dec 3, 2:02 PM · Ended 2:47 PM", "· ● In progress" or "· No end recorded"; the hover adds the year and
+  // the last event of a session still open.
+  const when = rowWhen(s);
+  setText(node.querySelector(".started"), when.started);
+  setAttr(state, "class", `state ${st ?? "ended"}`);
+  setText(state, when.ended);
+  setAttr(node.querySelector(".when"), "title", `Started ${stamp(s.startedAt)} · ${st === null ? `Ended ${stamp(sessionEnd(s))}` : `last event ${stamp(lastEventAt(s))}`}`);
+  // The meta line reads "N steers · N declined"; the count column is the violations alone. Steers are events
+  // (decision 0793), so one violation steered at three edits is three; an older daemon's row says how many it steered.
   const c = node.querySelector(".c"), { logged, steered, declined } = violationCounts(s);
   setClass(c, "zero", logged === 0);
   setText(c.querySelector("b"), fmt(logged));
-  setText(node.querySelector(".m .st"), logged === 0 ? "" : `${fmt(steered)} steered`);
+  setText(node.querySelector(".m .st"), steersLabel(s, logged, steered));
   setText(node.querySelector(".m .dc"), declined === 0 ? "" : `${fmt(declined)} declined`);
+  const shared = s.sharedViolations ?? 0;
+  setText(node.querySelector(".m .sh"), shared === 0 ? "" : `${fmt(shared)} shared`);
+  setAttr(node.querySelector(".m"), "hidden", node.querySelector(".m").textContent === "");
   const ofDeclined = declined === 0 ? "" : `, ${fmt(declined)} of them declined by the coding agent`;
-  setAttr(c, "title", `${fmt(logged)} ${plural(logged, "violation")} logged, ${fmt(steered)} steered${ofDeclined}`);
+  const ofShared = shared === 0 ? "" : `, ${fmt(shared)} shared with another session`;
+  const bySteers = s.steers === undefined ? "" : ` by ${fmt(s.steers)} ${plural(s.steers, "steer")}`;
+  setAttr(c, "title", `${fmt(logged)} ${plural(logged, "violation")} logged, ${fmt(steered)} steered${bySteers}${ofDeclined}${ofShared}`);
 }
 
-function rowState(st, s) {
-  if (st === "live") return `in progress · ${ago(lastEventAt(s))}`;
-  if (st === "stale") return `no end recorded · ${ago(lastEventAt(s))}`;
-  return ago(lastEventAt(s));
+/** A row's steers ("7 steers"), or from an older daemon's row its steered violations ("3 steered"); empty for neither. */
+function steersLabel(s, logged, steered) {
+  if (s.steers !== undefined) return s.steers === 0 ? "" : `${fmt(s.steers)} ${plural(s.steers, "steer")}`;
+  return logged === 0 ? "" : `${fmt(steered)} steered`;
 }
 
 /**
@@ -226,18 +233,6 @@ function passesFilter(s) {
 
 const matchesQuery = (s, q) => !q || titleOf(s.sessionId).toLowerCase().includes(q) || shortSessionId(s.sessionId, s.host).includes(q) || s.sessionId.includes(q);
 
-/** Consecutive runs of sessions (already newest first) that started on the same day bucket. */
-function groupByDay(sessions) {
-  const groups = [];
-  for (const s of sessions) {
-    const d = daysAgo(s.startedAt), key = dayKey(d);
-    let g = groups.at(-1);
-    if (!g || g.key !== key) { g = { key, name: dayLabel(d), rows: [] }; groups.push(g); }
-    g.rows.push(s);
-  }
-  return groups;
-}
-
 /** The list items one day group contributes: its header, then (when open) its loaded rows. */
 function groupItems(g, forceOpen) {
   const open = forceOpen || ui.openDays.has(g.key);
@@ -265,7 +260,7 @@ function renderList(all, sess) {
 
 /** The lead's count, the search box (left alone while the person types in it) and which chip is pressed. */
 function renderListControls(shown, total, narrowed) {
-  setText(v.lead, narrowed ? `${fmt(shown)} of ${fmt(total)} sessions, newest first.` : `${fmt(total)} ${plural(total, "session")}, newest first.`);
+  setText(v.lead, `${narrowed ? `${fmt(shown)} of ${fmt(total)} sessions` : `${fmt(total)} ${plural(total, "session")}`}, most recently active first.`);
   if (v.search.value !== ui.sessQuery && document.activeElement !== v.search) v.search.value = ui.sessQuery;
   for (const c of v.chips.children) setAttr(c, "aria-pressed", String(c.dataset.i === ui.sessFilter));
 }
@@ -274,7 +269,7 @@ function renderListControls(shown, total, narrowed) {
 function revealSelectedDay(sess) {
   if (sess.sessionId === revealed) return;
   revealed = sess.sessionId;
-  ui.openDays.add(dayKey(daysAgo(sess.startedAt)));
+  ui.openDays.add(dayKey(daysAgo(lastEventAt(sess))));
 }
 
 /** Load more, while the daemon has more pages, with how many of the sessions are loaded. */
@@ -339,7 +334,7 @@ function renderWhen(sess) {
   setText(v.last, `last event ${ago(lastEventAt(sess))}`);
 }
 
-/** "6 events · 5 violations · 3 steered · 1 declined", over the whole session; a count the daemon has not given is left out. */
+/** "6 events · 5 violations · 3 steered · 7 steers · 1 declined · 1 shared", over the whole session; a count the daemon has not given is left out. */
 function renderStats(sess) {
   setCount(v.events, sess.eventCount, "events");
   // The violation count sits here; the controls row below is only the rule filter and Show all events.
@@ -347,8 +342,12 @@ function renderStats(sess) {
   setCount(v.violations, violations, plural(violations, "violation"));
   // A deep-linked session past the loaded list has no list row, so no steered count to show.
   setCount(v.steered, violationCounts(sess).steered, "steered", true);
+  // Steers are events, as the session's status line counts them (decision 0793): they can outnumber its violations.
+  setCount(v.steers, sess.steers ?? 0, plural(sess.steers ?? 0, "steer"), true);
+  setAttr(v.steers, "title", "Steers that reached the coding agent, as its status line counts them: one violation steered at three edits is three.");
   setCount(v.declined, sessionDeclinedTotal(sess), "declined", true);
   setAttr(v.declined, "title", "Steered violations whose steer the coding agent declined, with its reason on each card.");
+  setCount(v.shared, sess.sharedViolations ?? 0, "shared", true);
 }
 
 function resumeLabel(rc, st) {

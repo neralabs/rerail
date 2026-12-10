@@ -311,8 +311,10 @@ interface CompiledRule {
   rule: PackRule;
   /** The code rule document's `id`, which every violation and failure of the rule carries as `ruleId`. */
   policyId: string;
-  /** The code rule document's text (a `.rerail` rule's: its first document's), for its applicability probe (`applicabilityProbe`) and its jobs' weight. */
+  /** The code rule document's text (a `.rerail` rule's: its first document's), for its applicability probe (`applicabilityProbe`). */
   document: string;
+  /** Total text length of the rule's document(s) (all parts for `.rerail`), used to estimate evaluation weight. */
+  documentBytes: number;
   /** A rule written in `.rerail`, which the `.rerail` runner runs (`evaluateRerail`); undefined for a JSON document. */
   rerail?: RerailEntry;
   /** A JSON document's executable; a `.rerail` rule has none. */
@@ -341,10 +343,10 @@ function jsonRule(rule: PackRule, path: string, seen: Map<string, string>, compi
     if (clause.violation !== undefined && clause.violation.code !== rule.upstream.rule)
       throw new Error(`clause ${clause.id} reports code ${clause.violation.code}, not the upstream rule ${rule.upstream.rule}`);
   }
-  if (compiles === undefined) return [{ rule, policyId: document.id, document: text, compiled: runtime.compile(text, "json", capabilitiesJson()) }];
+  if (compiles === undefined) return [{ rule, policyId: document.id, document: text, documentBytes: text.length, compiled: runtime.compile(text, "json", capabilitiesJson()) }];
   if (!compiles.has(rule.id)) return [];
   let compiled: NativeCompiledCodeRuleDsl | undefined;
-  return [{ rule, policyId: document.id, document: text, get compiled() { return (compiled ??= runtime.compile(text, "json", capabilitiesJson())); } }];
+  return [{ rule, policyId: document.id, document: text, documentBytes: text.length, get compiled() { return (compiled ??= runtime.compile(text, "json", capabilitiesJson())); } }];
 }
 
 /**
@@ -365,7 +367,9 @@ function rerailRule(rule: PackRule, documents: readonly string[], seen: Map<stri
   const code = read.flatMap(row => row.codes).find(other => other !== rule.upstream.rule);
   if (code !== undefined) throw new Error(`it reports code ${code}, not the upstream rule ${rule.upstream.rule}`);
   const rerail = { documents, readings: read.map(({ scope, language }) => ({ scope, language })) };
-  return [{ rule, policyId: first.id, document: readFileSync(first.path, "utf8"), rerail, get compiled(): NativeCompiledCodeRuleDsl { throw new Error(`${rule.id} is written in .rerail: it is run, not compiled`); } }];
+  const firstText = readFileSync(first.path, "utf8");
+  const documentBytes = documents.reduce((sum, path) => sum + (path === first.path ? firstText.length : readFileSync(path, "utf8").length), 0);
+  return [{ rule, policyId: first.id, document: firstText, documentBytes, rerail, get compiled(): NativeCompiledCodeRuleDsl { throw new Error(`${rule.id} is written in .rerail: it is run, not compiled`); } }];
 }
 
 /** A rule's documents (absolute paths): those `documents` gives it, else its `policy` with the parts pack.json lists for it. */
@@ -570,7 +574,7 @@ function unitLanguageRules(oneLanguage: boolean): InUnitLanguage {
           return [entry];
         }
         try {
-          compiled = { rule: entry.rule, policyId: entry.policyId, document: entry.document, compiled: loadNativeBinding().CodeRuleDslRuntime.compile(document, "json", capabilitiesJson()) };
+          compiled = { rule: entry.rule, policyId: entry.policyId, document: entry.document, documentBytes: entry.documentBytes, compiled: loadNativeBinding().CodeRuleDslRuntime.compile(document, "json", capabilitiesJson()) };
         } catch (error) {
           compiled = error instanceof Error ? error.message : String(error);
         }
@@ -823,7 +827,7 @@ const sourceBytes = (files: readonly SourceFile[]): number => files.reduce((byte
 
 /** The weight of evaluating `rules` over a unit's files: the rules' documents stand for their clauses' work; the unit's own bytes add a little to each. */
 const unitWeight = (rules: readonly CompiledRule[], unit: UnitFiles): number =>
-  rules.reduce((size, entry) => size + entry.document.length, 0) * (1 + sourceBytes([...unit.manifests, ...unit.files]) / 1024);
+  rules.reduce((size, entry) => size + entry.documentBytes, 0) * (1 + sourceBytes([...unit.manifests, ...unit.files]) / 1024);
 
 /** A unit to plan: its tool, its key and upstream origin, and its files. */
 interface FixtureUnit extends UnitFiles {
@@ -854,9 +858,10 @@ function jsonUnitJob(loaded: LoadedPack, unit: FixtureUnit, covering: readonly C
 
 /**
  * The most fixture units one `.rerail` run reads. A run reads its policies once, which is most of a small unit's cost,
- * so the units a set of `.rerail` rules covers are run together, this many at a time.
+ * so the units a set of `.rerail` rules covers are run together, this many at a time: large enough to amortize policy
+ * startup while fine enough to balance across CI shards and worker processes.
  */
-const RERAIL_BATCH_UNITS = 500;
+const RERAIL_BATCH_UNITS = 100;
 
 /**
  * Fixture units whose `.rerail` rules run together: the rules (one group of `shippedApart`), the option values their
@@ -1167,6 +1172,19 @@ function packSamples(loaded: LoadedPack, tool: string, tree: string, log: ErrorL
   });
 }
 
+/**
+ * Estimated work of evaluating a rule over its labelled samples: JSON rules run an applicability probe when clean
+ * samples exist (2x). `.rerail` rules check applicability in JS (`rerailSelects`), are ~4x denser per byte than JSON,
+ * span all of their part documents (`documentBytes`), and pay a per-rule subprocess floor (`RERAIL_SAMPLE_MIN_BYTES`).
+ */
+const RERAIL_DENSITY_FACTOR = 4;
+const RERAIL_SAMPLE_MIN_BYTES = 16 * 1024;
+function sampleWeight(entry: CompiledRule, all: readonly SourceFile[], cleanCount: number): number {
+  const bytes = sourceBytes(all);
+  if (entry.rerail !== undefined) return RERAIL_DENSITY_FACTOR * entry.documentBytes * Math.max(bytes, RERAIL_SAMPLE_MIN_BYTES);
+  return (cleanCount > 0 ? 2 : 1) * entry.documentBytes * bytes;
+}
+
 /** Each rule of `rules` with samples labelled for it in `tree`, planned as one job: the rule alone over those samples, their context files first. */
 function planToolSamples(loaded: LoadedPack, rules: readonly CompiledRule[], tree: string, samples: readonly Sample[], judged: SamplesRun["judged"], log: ErrorLog, jobs: Job[]): PlannedSampleRule[] {
   const texts = new Map<string, string>();
@@ -1190,8 +1208,7 @@ function planToolSamples(loaded: LoadedPack, rules: readonly CompiledRule[], tre
     log.push({ job });
     jobs.push({
       source: SAMPLES_SOURCE,
-      // The rule's document stands for its clauses' work over the files; its applicability probe reads them again.
-      weight: (clean.length > 0 ? 2 : 1) * entry.document.length * sourceBytes(all),
+      weight: sampleWeight(entry, all, clean.length),
       group: "",
       run: async () => {
         const errors: string[] = [];

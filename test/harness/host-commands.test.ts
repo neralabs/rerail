@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ summary: vi.fn(), rulesDashboard: vi.fn(), openDashboard: vi.fn() }));
+const mocks = vi.hoisted(() => ({ summary: vi.fn(), rulesDashboard: vi.fn(), openDashboardThroughDaemon: vi.fn() }));
 // `readRerailSummary` stays real unless a test gives its answer once: with an empty Rerail home no daemon answers.
 vi.mock("../../src/presentation/session-presentation.js", async () => {
   const actual = await vi.importActual<typeof import("../../src/presentation/session-presentation.js")>("../../src/presentation/session-presentation.js");
@@ -11,7 +11,7 @@ vi.mock("../../src/presentation/session-presentation.js", async () => {
 });
 vi.mock("../../src/runtime/daemon-control.js", async () => ({
   ...await vi.importActual<Record<string, unknown>>("../../src/runtime/daemon-control.js"),
-  openDashboard: mocks.openDashboard,
+  openDashboardThroughDaemon: mocks.openDashboardThroughDaemon,
 }));
 import { shellWord } from "../../src/engine/index.js";
 import { RERAIL_COMMANDS } from "../../src/harness/rerail-commands.js";
@@ -28,7 +28,7 @@ import { removeFolder } from "../support/platform/remove-folder.js";
 const temporaryDirectories: string[] = [];
 
 beforeEach(() => {
-  mocks.openDashboard.mockResolvedValue("system-browser");
+  mocks.openDashboardThroughDaemon.mockResolvedValue({ opening: "system-browser" });
 });
 
 afterEach(async () => {
@@ -207,18 +207,18 @@ describe("/rerail", () => {
 describe("/rerail-manage", () => {
   const scoped = "http://127.0.0.1:4737/?repository=remote%3Agithub.com%2Facme%2Fapp&checkout=%2Fworkspace#rules";
 
-  it("opens the rules page scoped to this checkout in the browser", async () => {
+  it("has the daemon open the rules page scoped to this checkout in the browser", async () => {
     mocks.rulesDashboard.mockResolvedValue({ url: scoped, reason: null });
     const { run, notices } = commandHarness();
     await run("rerail-manage");
     expect(mocks.rulesDashboard).toHaveBeenCalledWith({ cwd: "/workspace/acme-web" });
-    expect(mocks.openDashboard).toHaveBeenCalledWith(scoped);
+    expect(mocks.openDashboardThroughDaemon).toHaveBeenCalledWith(scoped, expect.any(String));
     expect(notices).toEqual([{ message: "Opening the dashboard in your browser", level: "info" }]);
   });
 
   it("says so when the page opened as a tab in the Orca window", async () => {
     mocks.rulesDashboard.mockResolvedValue({ url: scoped, reason: null });
-    mocks.openDashboard.mockResolvedValue("orca-tab");
+    mocks.openDashboardThroughDaemon.mockResolvedValue({ opening: "orca-tab" });
     const { run, notices } = commandHarness();
     await run("rerail-manage");
     expect(notices).toEqual([{ message: "Opening the dashboard in the Orca window", level: "info" }]);
@@ -226,17 +226,25 @@ describe("/rerail-manage", () => {
 
   it("gives the link to open by hand when BROWSER=none kept the browser shut", async () => {
     mocks.rulesDashboard.mockResolvedValue({ url: scoped, reason: null });
-    mocks.openDashboard.mockResolvedValue("not-opened");
+    mocks.openDashboardThroughDaemon.mockResolvedValue({ opening: "not-opened" });
     const { run, notices } = commandHarness();
     await run("rerail-manage");
     expect(notices).toEqual([{ message: `BROWSER is set to none, so no browser opened. Open ${scoped}`, level: "info" }]);
+  });
+
+  it("says the daemon did not open the page, and how to open it, when it did not answer", async () => {
+    mocks.rulesDashboard.mockResolvedValue({ url: scoped, reason: null });
+    mocks.openDashboardThroughDaemon.mockResolvedValue({ opening: "unanswered" });
+    const { run, notices } = commandHarness();
+    await run("rerail-manage");
+    expect(notices).toEqual([{ message: "The Rerail daemon did not open the dashboard; run rerail manage in a terminal to open it.", level: "info" }]);
   });
 
   it("reports why there is no dashboard instead of opening nothing", async () => {
     mocks.rulesDashboard.mockResolvedValue({ url: null, reason: "daemon unavailable" });
     const { run, notices } = commandHarness();
     await run("rerail-manage");
-    expect(mocks.openDashboard).not.toHaveBeenCalled();
+    expect(mocks.openDashboardThroughDaemon).not.toHaveBeenCalled();
     expect(notices).toEqual([{ message: "/rerail-manage: no dashboard to open: daemon unavailable", level: "error" }]);
   });
 });
@@ -253,6 +261,12 @@ describe("/rerail-create", () => {
     expect(sent[0]).toContain(`${cli} rules test <rule.rerail | draft.json> --json`);
     expect(sent[0]).toContain("Add this rule?");
     expect(sent[0]).toContain(`${cli} rules add <rule.rerail | draft.json>`);
+    // `rules add` refuses a new rule, so a new rule goes into the repo's .rerail/rules/, as the skill's Write and Suggest do.
+    expect(sent[0]).toContain("write it into this repo's `.rerail/rules/` only after they say yes");
+    expect(sent[0]).toContain("A new rule is a file in `.rerail/rules/`, never `rules add`");
+    expect(sent[0]).toContain("Rules from Suggest: list the ones that pass and ask once before writing them there.");
+    expect(sent[0]).toContain("list the ones that pass, and write them into `.rerail/rules/` once the person says yes.");
+    expect(sent[0]).not.toContain("run `rules add` once it passes");
     expect(sent[0]).toContain(`${cli} rules evidence --json`);
     expect(sent[0]).toContain(`Read ${resolve(".")}/skills/rerail-create/SKILL.md and follow it.`);
   });

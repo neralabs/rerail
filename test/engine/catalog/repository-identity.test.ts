@@ -10,15 +10,25 @@ import {
   readRemoteAddress,
   resolveCloneId,
 } from "../../../src/engine/catalog/repository-identity.js";
+import { refuseFileOperation, watchPublication } from "../../support/platform/durable-writes.js";
 import { linkFolder, symlinkOrSkip } from "../../support/platform/links.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 /** When set, the next `mkdirSync` of a `.rerail` folder loses a race: another process creates it first. */
 const race = vi.hoisted(() => ({ armed: false }));
-/** When set, the next `openSync` or `readSync` throws this error, as the system (a code) or a fault (none) would. */
-const failing = vi.hoisted(() => ({ next: undefined as { readonly call: "openSync" | "readSync"; readonly error: Error } | undefined }));
+/** A call a case can make fail once. */
+type FailingCall = "openSync" | "readSync";
+/** When set, the next call it names throws this error, as the system (a code) or a fault (none) would. */
+const failing = vi.hoisted(() => ({ next: undefined as { readonly call: FailingCall; readonly error: Error } | undefined }));
 vi.mock("node:fs", async importOriginal => {
-  const fs = await importOriginal<typeof import("node:fs")>();
+  const { observingFs } = await import("../../support/platform/durable-writes.js");
+  const fs = observingFs(await importOriginal<typeof import("node:fs")>());
+  const fail = (call: FailingCall): void => {
+    const next = failing.next;
+    if (next?.call !== call) return;
+    failing.next = undefined;
+    throw next.error;
+  };
   const mkdirSync = ((path: Parameters<typeof fs.mkdirSync>[0], options?: Parameters<typeof fs.mkdirSync>[1]) => {
     if (race.armed && String(path).endsWith(".rerail")) {
       race.armed = false;
@@ -27,12 +37,6 @@ vi.mock("node:fs", async importOriginal => {
     }
     return fs.mkdirSync(path, options);
   }) as typeof fs.mkdirSync;
-  const fail = (call: "openSync" | "readSync"): void => {
-    const next = failing.next;
-    if (next?.call !== call) return;
-    failing.next = undefined;
-    throw next.error;
-  };
   const openSync = ((...parameters: Parameters<typeof fs.openSync>) => {
     fail("openSync");
     return fs.openSync(...parameters);
@@ -41,7 +45,8 @@ vi.mock("node:fs", async importOriginal => {
     fail("readSync");
     return fs.readSync(...parameters);
   }) as typeof fs.readSync;
-  return { ...fs, mkdirSync, openSync, readSync, default: { ...fs, mkdirSync, openSync, readSync } };
+  const own = { mkdirSync, openSync, readSync };
+  return { ...fs, ...own, default: { ...fs, ...own } };
 });
 
 describe("normalizeRemoteAddress", () => {
@@ -106,6 +111,7 @@ describe("readRemoteAddress", () => {
 describe("clone identity files", () => {
   const roots: string[] = [];
   afterEach(() => {
+    failing.next = undefined;
     for (const root of roots.splice(0)) removeFolderSync(root);
   });
   const folder = (): string => {
@@ -113,6 +119,38 @@ describe("clone identity files", () => {
     roots.push(root);
     return root;
   };
+
+  it.each([
+    ["a Git clone", [".git", "rerail-repository-id"]],
+    ["a folder outside Git", [".rerail", "repository-id"]],
+  ] as const)("makes the whole id durable before its name appears for %s", (kind, parts) => {
+    const root = folder();
+    if (kind === "a Git clone") execFileSync("git", ["init", "-q"], { cwd: root });
+    const target = join(root, ...parts);
+    const crash = watchPublication(root, target);
+
+    const { cloneId } = resolveCloneId(root);
+
+    expect(crash.publication()?.hadTarget).toBe(false);
+    expect(crash.publication()?.recovered?.toString()).toBe(`${cloneId}\n`);
+    expect(readCloneId(root)).toBe(cloneId);
+  });
+
+  // Nothing in Rerail removes a file left beside the id file later.
+  it.for([
+    ["writing", "ENOSPC: no space left on device", "write"],
+    ["making durable", "EIO: i/o error", "flush"],
+  ] as const)("throws a failure while %s a clone's new id and leaves no file of it in .git", ([, message, operation]) => {
+    const root = folder();
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    const gitDir = join(root, ".git");
+    const before = readdirSync(gitDir).sort();
+    const error = Object.assign(new Error(message), { code: message.slice(0, message.indexOf(":")) });
+    refuseFileOperation(gitDir, operation, error);
+
+    expect(() => resolveCloneId(root)).toThrow(error);
+    expect(readdirSync(gitDir).sort()).toEqual(before);
+  });
 
   it("refuses an identity that is a symlink, malformed, or kept in a symlinked .rerail, and never follows one", context => {
     const outside = folder();

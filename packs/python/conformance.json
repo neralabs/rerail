@@ -9153,5 +9153,10 @@
       ],
       "match": "line+column"
     }
+  ],
+  "own": [
+    "python-practice-requests-session-without-timeout",
+    "python-security-code-injection",
+    "python-security-jwt-unverified"
   ]
 }

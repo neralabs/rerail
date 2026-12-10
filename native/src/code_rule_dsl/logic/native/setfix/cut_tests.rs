@@ -2,6 +2,12 @@
 use super::spec::hex;
 use super::*;
 
+/// Serializes tests that trigger cuts or read the process-global `left_read_in_order` / `morsels_walked` counters.
+fn serial_cut_counter() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn connection() -> Connection {
     let path = crate::code_rule_dsl::fixtures::temp();
     drop(crate::code_rule_dsl::fixtures::open(&path));
@@ -19,6 +25,7 @@ fn pairs(db: &Connection, sql: &str) -> Vec<(i64, i64)> {
 /// unlimited run's, and the cut row is the only one read twice.
 #[test]
 fn a_probe_cut_at_its_budget_hands_its_rows_left_to_another_order() {
+    let _guard = serial_cut_counter();
     let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
     let setup = |db: &Connection| {
         db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
@@ -87,6 +94,7 @@ fn a_probe_cut_at_its_budget_hands_its_rows_left_to_another_order() {
 /// unlimited run's.
 #[test]
 fn a_whole_plan_is_cut_and_a_finished_trial_keeps_its_rows() {
+    let _guard = serial_cut_counter();
     closure::semi_naive_here(true);
     let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
     let setup = |db: &Connection| {
@@ -154,6 +162,7 @@ fn a_whole_plans_step_histograms_are_read_in_its_whole_join() {
 /// row it passed over as reached: the cut left one row, and the fixpoint lost what the rest derive.
 #[test]
 fn a_fused_first_step_cut_leaves_the_rows_after_its_row() {
+    let _guard = serial_cut_counter();
     let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
     let setup = |db: &Connection| {
         db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
@@ -194,6 +203,7 @@ fn a_fused_first_step_cut_leaves_the_rows_after_its_row() {
 /// fixpoint short of rows: typescript-eslint's no-shadow flagged valid code, its `count : { … } = 0` missing them).
 #[test]
 fn a_cut_inside_a_fused_chunk_leaves_the_rows_it_did_not_run() {
+    let _guard = serial_cut_counter();
     let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
     let setup = |db: &Connection| {
         db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
@@ -240,6 +250,7 @@ fn a_scan_walked_in_morsels_makes_one_walks_rows_and_cuts_within_its_budget() {
     if crate::threads::max() < 2 {
         return;
     }
+    let _guard = serial_cut_counter();
     // Chains of three: 0 → 1 → 2, 3 → 4 → 5, …: 40,000 edges, each node reaching at most two others.
     let edges: Vec<String> = (0..60_000).filter(|i| i % 3 != 2).map(|i| format!("({i}, {})", i + 1)).collect();
     let setup = |db: &Connection| {
@@ -307,6 +318,7 @@ fn a_join_that_reads_texts_or_makes_atoms_walks_in_morsels_and_makes_one_walks_a
     if crate::threads::max() < 2 {
         return;
     }
+    let _guard = serial_cut_counter();
     let setup = |db: &Connection| {
         register_symbols(db).unwrap();
         let w: Vec<String> = (0..40_000).map(|i| format!("('m{i}.x{}')", i % 50)).collect();

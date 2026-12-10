@@ -13,9 +13,10 @@ import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits } from "../../scripts/release/prep/edits.mjs";
 import { entriesComplete, exportFolders, exportInputs, listedEntries, modelFileText, overlapBullets, prsComplete, readExportPlan, staleLines, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
-import { capped, changelogBullets, commitList, copyGroups, entriesTotal, entryHistory, entryList, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
+import { capped, changelogBullets, commitList, copyGroups, entriesTotal, entryHistory, entryList, firstParentCommits, noteKey, overlapContext, prContext, shippingLines, unreleasedLines } from "../../scripts/release/prep/context.mjs";
 import { readChangelogEntries, releaseChangelog } from "../../scripts/release/core.mjs";
 import { releasedPackChangelog } from "../../scripts/release/pack-changelog.mjs";
+import { repeatedHeadings } from "../../scripts/release/release-notes.mjs";
 import { changesetNotes, readChangesets } from "../../scripts/release/packs.mjs";
 import { copiesRefusals, LEAD_WORDS, leadWords, notesCheck, notesRefusals, publishedChanged } from "../../scripts/release/prep/notes-check.mjs";
 
@@ -37,6 +38,19 @@ describe("shippingLines", () => {
     const files = [...Array.from({ length: 7 }, (_, index) => `src/f${index}.ts`), "packs/php/a.json", "packs/php/b.json"];
     const [line] = shippingLines([{ sha: "eeeeeeeeee", subject: "Big (#9)", files }]);
     expect(line).toBe("- #9 eeeeeeeeee Big: src/f0.ts, src/f1.ts, src/f2.ts, src/f3.ts, src/f4.ts, 2 more core paths, pack php");
+  });
+});
+
+describe("unreleasedLines", () => {
+  it("lists only the pull requests no release tag has yet: a fix that shipped in a release candidate with the change that brought its bug is not owed an entry in the next release", () => {
+    const commits = [
+      { sha: "aaaaaaaaaa", subject: "Rules: a new flag (#1418)", files: ["src/cli/a.ts"], tag: "" },
+      { sha: "db3c8b57ae", subject: "Sessions: a held ask whose client is gone leaves nothing behind in the daemon (#1276)", files: ["src/daemon/daemon.ts"], tag: "v0.2.3" },
+      { sha: "018144abe3", subject: "Sessions: an idle OMP or Pi session asks the daemon nothing until it has a steer (#1235)", files: ["src/daemon/daemon.ts"], tag: "v0.2.3" },
+    ];
+    expect(unreleasedLines(commits)).toEqual(["- #1418 aaaaaaaaaa Rules: a new flag: src/cli/a.ts"]);
+    expect(shippingLines(commits)).toHaveLength(3);
+    expect(unreleasedLines(commits.slice(1))).toEqual([]);
   });
 });
 
@@ -413,6 +427,27 @@ describe("notesCheck", () => {
     expect(notesCheck({ diff: "", changelog: lead, changed: ["context7.json"], context7: null }).refusals).toEqual(["context7.json: is not a JSON object"]);
     expect(notesCheck({ diff: "", changelog: lead, changed: ["context7.json"], context7: JSON.stringify({ description: "Rerail checks code.", rules: ["Fine."] }) })).toMatchObject({ ok: true });
   });
+  it("refuses a section of CHANGELOG.md or of a changed pack changelog that holds one heading twice, wherever the run made it", () => {
+    // 0.2.5's second `### Changed`: a stored edit added the heading with its bullet when the section had none, and the
+    // rebuilt Release commit gained one since. The diff adds no bullet the run wrote that a release note may not say.
+    const twice = "# Changelog\n\n## 0.2.5 (2026-12-08)\n\n0.2.5 fixes things.\n\n### Changed\n\n- A.\n\n### Changed\n\n- B.\n\n## 0.2.4 (2026-12-04)\n\n### Changed\n\n- C.\n";
+    expect(notesCheck({ diff: "", changelog: twice, changed: ["CHANGELOG.md"] })).toMatchObject({
+      ok: false,
+      refusals: ["CHANGELOG.md: the 0.2.5 (2026-12-08) section has `### Changed` 2 times (lines 7, 11): keep one, with every bullet of that type under it"],
+    });
+    const pack = { path: "packs/php/CHANGELOG.md", text: "# @neralabs/php\n\n## 0.3.0\n\n### Fixed\n\n- a\n\n### Fixed\n\n- b\n" };
+    expect(notesCheck({ diff: "", changelog: changelog("0.2.3 fixes things."), changed: [pack.path], packChangelogs: [pack] }).refusals).toEqual([
+      "packs/php/CHANGELOG.md: the 0.3.0 section has `### Fixed` 2 times (lines 5, 9): keep one, with every bullet of that type under it",
+    ]);
+  });
+});
+
+describe("repeatedHeadings", () => {
+  it("names each `### ` heading a `## ` section holds more than once, with the line of each copy; the same heading in two sections is no repeat", () => {
+    const text = "# Changelog\n\n### Intro\n\n### Intro\n\n## 0.2.5 (2026-12-08)\n\n### Fixed\n\n- a\n\n### Changed\n\n### Fixed\n\n### Fixed \n\n## 0.2.4 (2026-12-04)\n\n### Changed\n";
+    expect(repeatedHeadings(text)).toEqual([{ section: "0.2.5 (2026-12-08)", heading: "### Fixed", lines: [9, 15, 17] }]);
+    expect(repeatedHeadings("# Changelog\n\n## 0.1.0\n\n### Added\n\n### Fixed\n")).toEqual([]);
+  });
 });
 
 describe("outsideRunFolder", () => {
@@ -677,7 +712,7 @@ describe("prsComplete", () => {
 
   it("is true when every pull request the plan step listed has a finding for each check and each overlapping entry", () => {
     expect(complete({})).toBe(true);
-    // lead-impact is not required; another batch's file, an entry batch's here, says nothing of the pull requests.
+    // Another batch's file, the lead's here, says nothing of the pull requests.
     expect(complete({ findings: [...done, file("lead.json", [finding("lead", "needs-you", "not checked: cut short")])] })).toBe(true);
   });
 
@@ -831,7 +866,7 @@ describe("release-prep subagents", () => {
     const sonnet = "us.anthropic.claude-sonnet-5-5";
     const expected = {
       "release-prep-lead": { model: "opus", maxTurns: 40 },
-      "release-prep-docs": { model: "opus", maxTurns: 80 },
+      "release-prep-docs": { model: "opus", maxTurns: 200 },
       "release-prep-entry": { model: sonnet, maxTurns: 100 },
       "release-prep-pr": { model: sonnet, maxTurns: 80 },
       "release-prep-checklist": { model: sonnet, maxTurns: 60 },
@@ -903,7 +938,29 @@ describe("release-prep subagents", () => {
     expect(skill).toContain("Unless `kind` is `incremental`, `entries` or `full`");
     expect(skill).toContain("- **Every entry** (`kind` is `full` or `entries`): the entries since stable in batches of up to six consecutive ones");
     expect(skill).toContain("- **Full pass** (`kind` is `full`): one `release-prep-docs`");
-    expect(skill).toContain("on a full pass or an entries run.");
+    expect(skill).toContain("Every run that reaches this step writes and updates the lead in the same run");
+  });
+
+  it("scrubs for no internal ticket id, and drops a previous scrub line that reports one but keeps a notes check failure", () => {
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
+    expect(skill).toContain("every previous scrub line that reports an internal ticket id in pull request text or");
+    expect(skill).toContain("is a failed check, not a scrub line: it stays while it holds.");
+    for (const name of ["release-prep-pr.md", "release-prep-entry.md", "release-prep-checklist.md"]) {
+      expect(readFileSync(join(agents, name), "utf8"), name).not.toContain("`TICKET` pattern");
+    }
+  });
+
+  it("reports a lead the run kept as an earlier run's, not as written again, with no word count", () => {
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
+    expect(skill).toContain("lead finding is `ok` and the previous `CHANGELOG.md` line says what a run did to the lead");
+    expect(skill).toContain("\"`<version>`'s lead is the one an earlier run wrote, unchanged since:");
+    expect(skill).toContain("Never copy an `ok` lead finding's evidence into it");
+  });
+
+  it("starts the lead on every run, with no lead-impact check in another agent to trigger it", () => {
+    const files = { "SKILL.md": join(agents, "..", "skills", "release-prep", "SKILL.md") };
+    for (const name of ["release-prep-pr.md", "release-prep-entry.md", "release-prep-lead.md"]) files[name] = join(agents, name);
+    for (const [name, path] of Object.entries(files)) expect(readFileSync(path, "utf8"), name).not.toMatch(/lead-impact|upgrader:/u);
   });
 
   it("has a pull request agent give a verdict on each earlier entry its overlap file lists, which the skill counts", () => {

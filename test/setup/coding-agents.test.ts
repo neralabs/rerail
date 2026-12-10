@@ -6,7 +6,7 @@ import {
   codingAgentStates, connectCodingAgents, forgetSeenCodingAgents, managedInstall, recordSeenCodingAgents, refreshCodingAgents, registrationRoot,
   seenCodingAgents, type DataAccessOptions,
 } from "../../src/setup/coding-agents.js";
-import { pinnedNodePath } from "../../src/setup/node-path.js";
+import { pinnedNodePath } from "../../src/engine/index.js";
 import { CODEX_HOOK_EVENTS, NODE_HOOK_FALLBACK_NOTE, registerHarnesses, unregisterHarnesses, type Harness } from "../../src/setup/harness-registration.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { removeFolder } from "../support/platform/remove-folder.js";

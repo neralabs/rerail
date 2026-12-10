@@ -193,7 +193,7 @@ Rules come from three sources; attachments make them present in a folder, and se
 
 - **By Rerail**: rules of the rule packs installed from npm (`$RERAIL_HOME/packs`). The dashboard labels a third party's pack's rules **By** its publisher instead (`By @acme`; [third parties' packs](rule-packs.md#third-parties-packs)).
 - **Custom rules, in the repo**: rule documents in the repository's own `.rerail/rules/`, where `/rerail-create` writes a rule you ask for; a file runs in the checkout that holds it, and once committed, in every checkout of the branch ([a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
-- **Custom rules, on this computer**: the library, rules people wrote, stored once per machine. `/rerail-create` keeps a rule here when you ask for that, and the rules it suggests on its own.
+- **Custom rules, on this computer**: the library, rules people wrote, stored once per machine. Rules made before new rules went to `.rerail/rules/` stay here until `rerail rules move` moves them into a repository.
 
 <details>
 <summary>Source details</summary>

@@ -10,7 +10,7 @@
 //
 //   node scripts/release/packs-changesets.mjs BASE   (BASE: the base branch's tip, `origin/main`, its history fetched)
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { changesetRuleRefusal, changesetSummary, changesetTypeRefusal, listPacks, manifestChanged, missingChangesets, privateChangesetFailures, readChangesets, ROOT } from "./packs.mjs";
 import { releaseNoteRefusal } from "./release-notes.mjs";
@@ -32,9 +32,13 @@ const before = (path) => {
     return undefined;
   }
 };
-// A package.json whose only change is publishConfig changes nothing a release would ship (manifestChanged).
+// A package.json whose only change is publishConfig changes nothing a release would ship (manifestChanged). One the
+// pull request deletes, with its pack, stays a change: no pack is left to need a changeset (missingChangesets).
 const changed = paths(["--name-only", "--no-renames", range, "--", "packs/"]).filter(
-  (path) => !/^packs\/[^/]+\/package\.json$/u.test(path) || manifestChanged(before(path), readFileSync(join(ROOT, path), "utf8")),
+  (path) =>
+    !/^packs\/[^/]+\/package\.json$/u.test(path) ||
+    !existsSync(join(ROOT, path)) ||
+    manifestChanged(before(path), readFileSync(join(ROOT, path), "utf8")),
 );
 const changesets = paths(["--name-only", "--no-renames", "--diff-filter=AM", range, "--", ".changeset/"])
   .filter((path) => path.endsWith(".md") && path !== ".changeset/README.md")

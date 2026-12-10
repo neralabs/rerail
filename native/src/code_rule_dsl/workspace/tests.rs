@@ -769,50 +769,110 @@ fn tape_test_apply(workspace: &CodeRuleDslWorkspace, revision: u32, files: Vec<V
     serde_json::from_str(&task.compute().unwrap()).unwrap()
 }
 
+/// A buffer request's sources reach the workspace byte for byte as a JSON request's do: the same
+/// files (multibyte text, several languages, a removal of a file the workspace holds) give the
+/// same result, spans included. A source that is not UTF-8, or a length that does not add up, is
+/// refused.
 #[test]
 fn binary_workspace_request_matches_json_and_rejects_malformed_lengths() {
     let _slot = WORKSPACE_TEST_SLOT.lock();
-    let source = "print('binary')\n";
+    let files = [
+        ("binary.py", "python", "x = 'é漢😀'\nprint('binary')\n"),
+        ("second.py", "python", "# 漢字\nprint(\"😀\")\nprint(1)\n"),
+        ("web/app.ts", "typescript", "const s = \"é\";\nprint(s);\n"),
+    ];
+    // Each workspace holds `gone.py`, with a violation, before the request removes it.
+    let removed = ["gone.py"];
+    let json_request = json!({
+        "revision": 2,
+        "files": files.iter().map(|(path, language, source)|
+            json!({ "path": path, "language": language, "source": source })).collect::<Vec<_>>(),
+        "removed": removed,
+    })
+    .to_string();
     let metadata = json!({
-        "revision": 1,
-        "files": [{"path": "binary.py", "language": "python", "sourceBytes": source.len()}],
-        "removed": []
+        "revision": 2,
+        "files": files.iter().map(|(path, language, source)|
+            json!({ "path": path, "language": language, "sourceBytes": source.len() })).collect::<Vec<_>>(),
+        "removed": removed,
     })
     .to_string();
     let mut buffer = Vec::new();
     buffer.extend_from_slice(BINARY_REQUEST_MAGIC);
     buffer.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
     buffer.extend_from_slice(metadata.as_bytes());
-    buffer.extend_from_slice(source.as_bytes());
-    let mut workspace = CodeRuleDslWorkspace::new();
-    workspace
-        .add_code_rule(&tape_test_code_rule(), None)
-        .unwrap();
-    let mut task = WorkspaceApplyTask {
-        state: Arc::clone(&workspace.state),
-        closed: Arc::clone(&workspace.closed),
-        request_json: String::new(),
-        request_buffer: Some(buffer.clone()),
-        request_direct: None,
+    for (_, _, source) in &files {
+        buffer.extend_from_slice(source.as_bytes());
+    }
+    let apply = |request_json: String, request_buffer: Option<Vec<u8>>| {
+        let mut workspace = CodeRuleDslWorkspace::new();
+        workspace
+            .add_code_rule(&tape_test_code_rule(), None)
+            .unwrap();
+        let seeded = tape_test_apply(
+            &workspace,
+            1,
+            vec![json!({ "path": "gone.py", "language": "python", "source": "print('gone')\n" })],
+        );
+        assert_eq!(seeded["evaluation"]["violations"][0]["path"], "gone.py");
+        let mut task = WorkspaceApplyTask {
+            state: Arc::clone(&workspace.state),
+            closed: Arc::clone(&workspace.closed),
+            request_json,
+            request_buffer,
+            request_direct: None,
+        };
+        let mut result: Value = serde_json::from_str(&task.compute().unwrap()).unwrap();
+        workspace.close();
+        // Timings, under `profile` only where profiling is on; the metrics' counts stay compared.
+        result["evaluation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("profile");
+        result
     };
-    let result: Value = serde_json::from_str(&task.compute().unwrap()).unwrap();
-    assert_eq!(result["evaluation"]["violations"][0]["path"], "binary.py");
+    let from_buffer = apply(String::new(), Some(buffer.clone()));
+    let from_json = apply(json_request, None);
+    // The result is complete (no store is attached): `gone.py`'s violation went with the file.
+    let violations = from_buffer["evaluation"]["violations"].as_array().unwrap();
+    assert_eq!(
+        violations
+            .iter()
+            .map(|violation| violation["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["binary.py", "second.py", "second.py", "web/app.ts"]
+    );
+    assert_eq!(from_buffer, from_json);
+
+    let mut not_utf8 = buffer.clone();
+    let first_source = BINARY_REQUEST_MAGIC.len() + 4 + metadata.len();
+    // The first byte of binary.py's `é`, replaced by 0xFF, which no UTF-8 text holds.
+    let lead = first_source + files[0].2.find('é').unwrap();
+    not_utf8[lead] = 0xFF;
+    let Err(error) = decode_buffer_request(&not_utf8) else {
+        panic!("a source that is not UTF-8 was accepted");
+    };
+    assert_eq!(error.reason, "workspace buffer source is not UTF-8");
 
     buffer.pop();
     let Err(error) = decode_buffer_request(&buffer) else {
         panic!("truncated workspace buffer was accepted");
     };
     assert_eq!(error.reason, "workspace buffer source length is invalid");
-    workspace.close();
 }
 
-#[test]
-fn stored_workspace_releases_source_and_returns_changed_file_deltas() {
-    let _slot = WORKSPACE_TEST_SLOT.lock();
-    let database = std::env::temp_dir().join(format!(
-        "rerail-policy-storage-{}.sqlite",
-        std::process::id()
-    ));
+/// A content store in the temp folder, named for `name` and this process, attached to `workspace`
+/// as the host's storage attach attaches one; the store, the workspace's id in it, and its file.
+fn attach_test_store(
+    workspace: &CodeRuleDslWorkspace,
+    name: &str,
+) -> (
+    StdArc<ContentStore>,
+    crate::content_store::WorkspaceId,
+    std::path::PathBuf,
+) {
+    let database =
+        std::env::temp_dir().join(format!("rerail-{name}-{}.sqlite", std::process::id()));
     for suffix in ["", "-shm", "-wal"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", database.display()));
     }
@@ -833,13 +893,16 @@ fn stored_workspace_releases_source_and_returns_changed_file_deltas() {
             i64::from(tape::formats::stored_version()),
         )
         .unwrap();
-    let owner = "stored-workspace-test";
+    let owner = format!("{name}-test");
     let workspace_id = store
-        .open_workspace("/stored-test", "repository", owner, snapshot, 1, i64::MAX)
-        .unwrap();
-    let mut workspace = CodeRuleDslWorkspace::new();
-    workspace
-        .add_code_rule(&tape_test_code_rule(), None)
+        .open_workspace(
+            &format!("/{name}"),
+            "repository",
+            &owner,
+            snapshot,
+            1,
+            i64::MAX,
+        )
         .unwrap();
     workspace.state.lock().unwrap().storage = Some(StorageContext {
         store: StdArc::clone(&store),
@@ -847,10 +910,92 @@ fn stored_workspace_releases_source_and_returns_changed_file_deltas() {
         repository_prefix: String::new(),
         workspace_id,
         snapshot_id: snapshot,
-        owner: owner.to_owned(),
+        owner,
         secret_names: Default::default(),
         _maintenance: None,
     });
+    (store, workspace_id, database)
+}
+
+/// With a store, a deferred request answers for its paths without the global clauses it defers,
+/// and a later request reports a global clause only where its answer changed. A deferred request
+/// that carries its paths (`carryReplaced`) has the next request that does not defer replace them
+/// too, so its delta reports them whole: a global finding the apply left unchanged included.
+#[test]
+fn a_carried_deferred_request_has_the_next_request_report_its_paths_whole() {
+    let _slot = WORKSPACE_TEST_SLOT.lock();
+    let gate = compile_clauses(vec![json!({
+        "id": "gate",
+        "forbid": { "select_when": {
+            "select": { "regex": { "source": "file.content", "pattern": "NEEDLE" } },
+            "exists": { "regex": { "source": "file.content", "pattern": "ANCHOR" } },
+        } },
+        "violation": { "anchor": "witness.span", "code": "GATE", "message": "gate" },
+    })]);
+    let file =
+        |path: &str, source: &str| json!({ "path": path, "language": "python", "source": source });
+    for carry in [true, false] {
+        let mut workspace = CodeRuleDslWorkspace::new();
+        workspace.add_code_rule(&gate, None).unwrap();
+        let (store, _, database) =
+            attach_test_store(&workspace, &format!("carried-deferred-{carry}"));
+        let run = |request: Value| -> Value {
+            let mut task = WorkspaceApplyTask {
+                state: Arc::clone(&workspace.state),
+                closed: Arc::clone(&workspace.closed),
+                request_json: request.to_string(),
+                request_buffer: None,
+                request_direct: None,
+            };
+            serde_json::from_str(&task.compute().unwrap()).unwrap()
+        };
+        let paths = |result: &Value| -> Vec<String> {
+            result["evaluation"]["violations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|violation| violation["path"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let first = run(json!({ "revision": 1, "removed": [],
+            "files": [file("needle.py", "NEEDLE\n"), file("anchor.py", "ANCHOR\n")] }));
+        assert_eq!(paths(&first), ["needle.py"]);
+        // The part of a larger apply: `needle.py` again, unchanged, and a new file.
+        run(
+            json!({ "revision": 2, "removed": [], "deferGlobal": true, "quiet": true,
+            "carryReplaced": carry,
+            "files": [file("needle.py", "NEEDLE\n"), file("other.py", "other = 1\n")] }),
+        );
+        let last =
+            run(json!({ "revision": 3, "removed": [], "files": [file("own.py", "own = 1\n")] }));
+        if carry {
+            assert_eq!(
+                last["replacedPaths"],
+                json!(["needle.py", "other.py", "own.py"])
+            );
+            assert_eq!(paths(&last), ["needle.py"]);
+            assert!(workspace.state.lock().unwrap().carried_replaced.is_empty());
+        } else {
+            // Without it, the last delta leaves `needle.py` out: the host would keep the deferred
+            // request's answer there, which had no global finding.
+            assert_eq!(last["replacedPaths"], json!(["own.py"]));
+        }
+        workspace.close();
+        drop(store);
+        for suffix in ["", "-shm", "-wal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", database.display()));
+        }
+    }
+}
+
+#[test]
+fn stored_workspace_releases_source_and_returns_changed_file_deltas() {
+    let _slot = WORKSPACE_TEST_SLOT.lock();
+    let mut workspace = CodeRuleDslWorkspace::new();
+    workspace
+        .add_code_rule(&tape_test_code_rule(), None)
+        .unwrap();
+    let (store, workspace_id, database) = attach_test_store(&workspace, "policy-storage");
 
     let first = tape_test_apply(
         &workspace,
@@ -1515,6 +1660,7 @@ fn apply(state: &mut WorkspaceState, files: &[(&str, &str, &str)], removed: &[&s
             removed: removed.iter().map(|path| (*path).to_owned()).collect(),
             defer_global: false,
             quiet: false,
+            carry_replaced: false,
         },
     )
     .unwrap();

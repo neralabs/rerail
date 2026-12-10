@@ -39,9 +39,9 @@ r01_held(g) :- r01_up(g, l), rc_later_slot(l).
 .decl r01_up(g: node, x: node)  // x is an object, array, pair, spread or parentheses around function g, or around one
 r01_up(g, x) :- function_node(g), child(x, g, _), r01_literal(x).
 r01_up(g, x) :- r01_up(g, y), child(x, y, _), r01_literal(x).
-.decl r01_literal(x: node)
+.decl r01_literal(x: node)  // in a file of react_code (tsx/react-hooks), the only place a literal is handed to React
 r01_literal(x) :- kind(x, k), (k = "object" ; k = "array" ; k = "pair" ; k = "spread_element" ;
-    k = "parenthesized_expression").
+    k = "parenthesized_expression"), docof(x, d), react_code(d).
 .decl r01_held_ref(r: node)
 r01_held_ref(r) :- r01_ref_up(r, l), rc_later_slot(l).
 .decl r01_ref_up(r: node, x: node)  // as r01_up, from a reference: `onClick` in `{ onClick }`, `[onClick]`, `{ a: onClick }`

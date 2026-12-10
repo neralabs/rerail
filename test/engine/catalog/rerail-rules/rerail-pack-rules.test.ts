@@ -20,6 +20,7 @@ import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl
 import { openRerailDatabase } from "../../../../src/engine/storage/database.js";
 import { ruleDocumentDigest } from "../../../../src/engine/stable-json.js";
 import type { RrDescription } from "../../../../src/engine/rr/rr-runner.js";
+import { READING_IN_BACKGROUND } from "../../../../src/engine/rr/rr-rule-reads.js";
 import { installPackDirectory } from "../../../support/installed-packs.js";
 import { fixturesPath } from "../../../support/oracles.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
@@ -169,6 +170,20 @@ describe("a pack's rules written in .rerail", { timeout: CHILD_TIMEOUT }, () => 
     expect(readRuleCatalog([directory], { coreVersion: "0.1.5" }).skipped.map(entry => entry.reason)).toEqual([
       "it needs a newer Rerail (>=9.0.0-0) than this one (0.1.5); `rerail update` installs the newest",
     ]);
+  });
+
+  it("leaves out a pack whose .rerail rule the daemon is still reading as being read, not as refused", () => {
+    const directory = samplePack();
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "rerail-rr-home-")));
+    temporary.push(home);
+    // The row the daemon answers for a file it reads off its thread (`describeRuleFiles`).
+    const beingRead = (paths: readonly string[]): RrDescription[] => paths.map(path => {
+      const row: RrDescription & { beingRead: true } = { path, ok: false, error: READING_IN_BACKGROUND, beingRead: true };
+      return row;
+    });
+    const { packs, skipped } = readRuleCatalog([directory], { compileChecks: { ...packCompileChecks(home), describe: beingRead } });
+    expect(packs.size).toBe(0);
+    expect(skipped).toEqual([expect.objectContaining({ path: directory, beingRead: true, reason: expect.stringMatching(/^Rule pack rr-sample lists \S+, whose document \S+ Rerail is still reading; the pack loads once that read is done$/u) })]);
   });
 });
 

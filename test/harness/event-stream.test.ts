@@ -34,7 +34,7 @@ import type { AdapterDelivery, AdapterEvent, RerailEventLoop } from "../../src/e
 import { editSteer } from "../support/steers.js";
 import { encodeRerailEventResult, InactiveSessionError, RERAIL_EVENT_PROTOCOL_PREFACE } from "../../src/runtime/index.js";
 import { runRerailEventStream, serveRerailEventStream } from "../../src/harness/event-stream.js";
-import { HOOK_FAILURES_FILE, readHookFailures } from "../../src/harness/hook-failures.js";
+import { HOOK_FAILURES_FILE, readHookFailures } from "../../src/engine/index.js";
 import { testEngineEndpoint } from "../support/platform/engine-endpoint.js";
 import { startTestRepository } from "../support/started-repository.js";
 import { countingDaemon } from "../support/hook-events.js";
@@ -181,10 +181,15 @@ async function fakeEngineService(socketPath: string): Promise<EngineRequestBody[
 
 /** Stands in for a daemon's engine service that refuses each event in turn with HTTP 400 and the body `refusals` gives. */
 async function refusingEngineService(socketPath: string, refusals: readonly string[]): Promise<void> {
-  const left = [...refusals];
+  await answeringEngineService(socketPath, 400, refusals);
+}
+
+/** Stands in for a daemon's engine service that answers each event in turn with HTTP `status` and the body `bodies` gives. */
+async function answeringEngineService(socketPath: string, status: number, bodies: readonly string[]): Promise<void> {
+  const left = [...bodies];
   const server: Server = createServer((request, response) => {
     request.resume();
-    request.once("end", () => response.writeHead(400).end(left.shift()));
+    request.once("end", () => response.writeHead(status).end(left.shift()));
   });
   await new Promise<void>(resolve => server.listen(socketPath, resolve));
   cleanups.push(async () => await new Promise<void>(resolve => server.close(() => resolve())));
@@ -413,6 +418,37 @@ describe("rerail events in a main build", () => {
     expect.soft(readHookFailures(home, 0).failures.map(({ event }) => event)).toEqual(["session-start", "user-prompt"]);
     // A start for the next event, as when the lookup finds no daemon; none for the daemon that answered.
     expect(routing.launchAutostart).toHaveBeenCalledOnce();
+  });
+
+  // An answer that does not parse throws the parser's error, whose message quotes the answer's text: the event is
+  // written to the hook failure log by the error's kind in fixed words, as a hook's is (`runHostHook`).
+  it("records an event whose daemon answer does not parse by the parser's kind, never the answer's text", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-events-unparsed-"));
+    cleanups.push(async () => await removeFolder(root));
+    const home = join(root, "home");
+    const mark = ["Vb9Qm7", "Tz8Rk4"].join("");
+    vi.stubEnv("RERAIL_HOME", home);
+    vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
+    vi.stubEnv("RERAIL_AUTOSTART", "0");
+    cleanups.push(async () => { vi.unstubAllEnvs(); });
+    routing.isMainRerailBuild.mockReturnValue(true);
+    const socketPath = testEngineEndpoint(root);
+    await answeringEngineService(socketPath, 200, [`#${mark}`]);
+    routing.daemonEngineEndpoint.mockResolvedValue({ socketPath });
+    startTestRepository(root, join(root, "rerail.sqlite"));
+    const [start] = sessionOfTen(root);
+
+    await runRerailEventStream({
+      workspaceRoot: root,
+      storageRoot: join(root, "sessions"),
+      databasePath: join(root, "rerail.sqlite"),
+      input: Readable.from([RERAIL_EVENT_PROTOCOL_PREFACE, JSON.stringify({ event: start })].map(line => `${line}\n`)),
+      output: new PassThrough(),
+    });
+
+    expect(readHookFailures(home, 0).failures.map(({ event, reason }) => ({ event, reason }))).toEqual([
+      { event: "session-start", reason: "SyntaxError: Rerail could not parse a text it read (the parser's message is omitted because it quotes that text)" },
+    ]);
   });
 
   // A start brings up the home's daemon, not the engine a socket named outright stands for: as at its lookup, none starts.

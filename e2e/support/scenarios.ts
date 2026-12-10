@@ -515,6 +515,67 @@ interface RepositoryPlan {
   readonly declines?: readonly Decline[];
   /** Merge Assist turned on by a person, with the checkout's in-flight conflicts; off when absent. */
   readonly mergeAssist?: MergeAssistPlan;
+  /** Violations found in a change that held edits from more than one session's agent; none when absent. */
+  readonly sharedViolations?: readonly SharedViolation[];
+}
+
+/**
+ * A violation of `ruleId` found in a change two or more sessions' agents made (attribution `tie`), ten minutes after
+ * the last of them started, and found again by each later check, five minutes apart; each check's steer reaches the
+ * sessions in `steered` only. Checking it again adds a finding, not a violation (decision 0793).
+ */
+interface SharedViolation {
+  /** The sessions' indexes in their repository's plan (0-based, oldest first). */
+  readonly claimants: readonly number[];
+  readonly steered: readonly number[];
+  readonly ruleId: string;
+  readonly path: string;
+  /** How many checks find it; one when absent. */
+  readonly checks?: number;
+  /** How long after each check the next one runs; five minutes when absent. */
+  readonly checkEvery?: number;
+  /** A steered session that declines the first check's steer, with its reason; none when absent. */
+  readonly declined?: { readonly index: number; readonly reason: string };
+}
+
+function sharedViolationSteps(context: HistoryContext, plans: readonly SessionPlan[], shared: readonly SharedViolation[]): Array<{ at: number; run: () => void }> {
+  return shared.map(planned => {
+    const claimants = planned.claimants.map(index => plans.find(plan => plan.index === index)!);
+    const at = Math.max(...claimants.map(plan => plan.startedAt)) + 10 * MINUTE;
+    return { at, run: () => {
+      for (let check = 0; check < (planned.checks ?? 1); check += 1) recordSharedViolation(context, claimants, planned, at + check * (planned.checkEvery ?? 5 * MINUTE), check);
+    } };
+  });
+}
+
+function recordSharedViolation(context: HistoryContext, claimants: readonly SessionPlan[], planned: SharedViolation, at: number, check: number): void {
+  const { audits, sessions, repositoryKey, checkoutPath } = context;
+  const rule = listRepositoryRules(context.db, context.catalog, repositoryKey, { checkoutPath }).rules.find(entry => entry.document.rule.id === planned.ruleId);
+  if (rule === undefined) throw new Error(`${planned.ruleId} is not on in ${repositoryKey}`);
+  const provenance = ruleProvenance([rule], repositoryKey, checkoutPath);
+  const auditId = atTime(at, () => audits.start({
+    sessionId: claimants[0]!.sessionId,
+    workspaceRoot: checkoutPath,
+    scope: "touched-files",
+    mode: "steer",
+    revision: 1,
+    catalogRevision: context.catalog.digest,
+    ruleRevisions: provenance.map(({ ruleId, revision }) => ({ ruleId, revision })),
+    paths: [planned.path],
+    ruleProvenance: provenance,
+    attribution: "tie",
+    claimants: claimants.map(plan => ({ sessionId: plan.sessionId })),
+  }));
+  const violation = scheduledViolation(claimants[0]!, rule, planned.path, 0);
+  atTime(at + 2_000, () => audits.finish(auditId, { status: "completed", violations: [violation] }));
+  for (const index of planned.steered) {
+    const plan = claimants.find(claimant => claimant.index === index)!;
+    const steer = check === 0 ? `${plan.sessionId}-shared-steer` : `${plan.sessionId}-shared-steer-${check}`;
+    atTime(at + 3_000, () => sessions.recordSteer({ host: plan.host, sessionId: plan.sessionId, cwd: checkoutPath }, steer, [planned.ruleId]));
+    if (check === 0 && planned.declined?.index === index) {
+      recordDeclines(context, plan, [{ index, ruleId: planned.ruleId, reason: planned.declined.reason }], at + MINUTE);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -743,6 +804,20 @@ function plansFor(scenario: ScenarioName, catalog: () => RuleCatalog, now: numbe
         // Recorded by a session hook, never set up or started.
         { checkout: DOCS_SITE, recordedAt: dayAt(2, 16), changes: [], ...noSessions },
       ];
+    case "shared-violation":
+      // Two sessions with one violation each of their own, and one found in a change both made by two checks a day apart,
+      // steered to the newer only, which declined the first steer.
+      return [{
+        checkout: STOREFRONT,
+        recordedAt: dayAt(1, 9),
+        changes: [{ at: dayAt(1, 9), apply: setUpAndStart(["typescript", "javascript"]) }],
+        sessions: sessionPlans(dayAt, "session", [1, 1], [9, 9.5], false),
+        schedules: [{ ruleId: "typescript-eslint-no-unused-expressions", count: () => 1 }],
+        sharedViolations: [{
+          claimants: [0, 1], steered: [1], ruleId: "typescript-eslint-no-unused-expressions", path: "src/cart/shared.ts",
+          checks: 2, checkEvery: DAY, declined: { index: 1, reason: "The expression is a deliberate side effect." },
+        }],
+      }];
     case "merge-assist":
       return [
         {
@@ -793,6 +868,7 @@ export async function seedScenario(scenario: ScenarioName, folder: string, now: 
         ...plan.changes.map(change => ({ at: change.at, run: () => atTime(change.at, () => change.apply(db, recorded.repositoryKey, change.at)) })),
         ...plan.sessions.map(session => ({ at: session.startedAt, run: () => recordSession(context, session, plan.schedules, plan.declines ?? [], violating) })),
         ...walkGapSteps(scenario, context, plan.sessions),
+        ...sharedViolationSteps(context, plan.sessions, plan.sharedViolations ?? []),
       ].sort((left, right) => left.at - right.at);
       for (const step of steps) step.run();
       const listing = listRepositories(db).find(repository => repository.repositoryKey === recorded.repositoryKey)!;

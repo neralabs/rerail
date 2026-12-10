@@ -74,6 +74,8 @@ export const RERAIL_SUPPRESS_KEYS: Readonly<Record<string, "eslint" | "noqa" | "
 export interface RerailRuleDocument {
   readonly language: string | null;
   readonly scope: RerailScope;
+  /** Whether the engine reported this document as single-file (`inputFiles`-safe, `describeRr`). */
+  readonly fileLocal?: boolean | undefined;
   /** The file's text. */
   readonly source: string;
   /** The absolute path of the file the engine read: in an installed pack, under `created-rules/`, or in a worktree's `.rerail/rules/`. */
@@ -174,7 +176,15 @@ export interface ReadRerailDocument {
 function documentOf({ described, source }: ReadRerailDocument): RerailRuleDocument {
   const { include, exclude, text } = described.scope;
   // The engine lists the rule file first, then every file it included.
-  return { language: described.language, scope: { include, exclude, text }, source, path: described.path, sha256: described.files[0]!.sha256, includes: described.files.slice(1) };
+  return {
+    language: described.language,
+    scope: { include, exclude, text },
+    ...(described.fileLocal === true ? { fileLocal: true } : {}),
+    source,
+    path: described.path,
+    sha256: described.files[0]!.sha256,
+    includes: described.files.slice(1),
+  };
 }
 
 /**

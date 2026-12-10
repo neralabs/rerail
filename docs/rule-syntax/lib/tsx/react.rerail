@@ -218,13 +218,15 @@ superclass(k, s) :- (kind(k, "class_declaration") ; kind(k, "class") ; kind(k, "
 component_base(s) :- kind(s, "identifier"), (text(s, "Component") ; text(s, "PureComponent")).
 component_base(s) :- pragma_member(s, x), (x = "Component" ; x = "PureComponent").
 // pragma_member(s, x): s is `React.x` or `React[x]` with React the pragma (an optional `React?.x` is a ChainExpression).
+// It starts from the identifiers that name their file's pragma (pragma_object), so a file that never names it derives
+// nothing here (decision 0787).
 .decl pragma_member(s: node, x: symbol)
-pragma_member(s, x) :- kind(s, "member_expression"), !field(s, "optional_chain", _), field(s, "property", p),
-    kind(p, "property_identifier"), text(p, x), field(s, "object", w), deparen(w, o), kind(o, "identifier"),
-    docof(s, d), pragma(d, y), text(o, y).
-pragma_member(s, x) :- kind(s, "subscript_expression"), !field(s, "optional_chain", _), field(s, "index", i),
-    deparen(i, p), kind(p, "identifier"), text(p, x), field(s, "object", w), deparen(w, o), kind(o, "identifier"),
-    docof(s, d), pragma(d, y), text(o, y).
+pragma_member(s, x) :- pragma_object(w), field(s, "object", w), kind(s, "member_expression"),
+    !field(s, "optional_chain", _), field(s, "property", p), kind(p, "property_identifier"), text(p, x).
+pragma_member(s, x) :- pragma_object(w), field(s, "object", w), kind(s, "subscript_expression"),
+    !field(s, "optional_chain", _), field(s, "index", i), deparen(i, p), kind(p, "identifier"), text(p, x).
+.decl pragma_object(w: node)  // w is the identifier naming its file's pragma, maybe in parentheses: (React)
+pragma_object(w) :- pragma(d, y), text(o, y), kind(o, "identifier"), docof(o, d), deparen(w, o).
 // isExplicitComponent: ESLint's getJSDocComment finds a `/** … */` right before the class's target, ending at most a
 // line above it; the target is a declaration's export statement, else the declaration, and a class expression's
 // ESTree grandparent (`const A = class {}`: the declaration). doctrine must read an `@extends` or `@augments` tag at

@@ -19,7 +19,9 @@
 // the watermark, which the export step checks the findings against). plan.json's `stableMoved` says the stable release
 // moved since the last run, so the model checks the lead again. For a model run ("incremental", "entries" or "full") it
 // also writes what the model would otherwise fetch, since the model runs no git, gh or npm (context.mjs): <out>/context/
-// holds commits.md (every commit on main since the stable release), shipping-prs.md, diffs/<sha>.diff for each of
+// holds commits.md (every commit on main since the stable release), shipping-prs.md, unreleased-prs.md (those of
+// shipping-prs.md's pull requests that no release tag has yet, whose entries the Release notes check holds complete:
+// unreleasedLines), diffs/<sha>.diff for each of
 // those commits, prs/<n>.json for the pull requests the run checks (every one since stable on a full pass or an
 // entries run), overlap/<n>.md for each pull request in `prs`, found by its commit on main's first parent (the entries
 // since stable whose pull requests changed a file it changed later, no Markdown or lockfile, docs and tests only when
@@ -56,7 +58,12 @@
 // afresh from an empty set, already on main, and the model writes the new lead. An edit of a path the task file does
 // not let release prep edit, or one the work tree cannot take (a symbolic link on the way, an ancestor that is not a
 // directory), is dropped rather than stopping the run, and plan.json's `refusedPrevious` names each, for the status to
-// report. A full pass (RELEASE_PREP_FULL) reads no previous edit set or status at all. RELEASE_PREP_FULL=true asks for
+// report. When the stable release is no longer the one the status comment's stable mark records (a promotion), each
+// edit to a section of CHANGELOG.md that the new stable release or an older one published is dropped without a model
+// call (previousOnStable), and plan.json's `droppedPublished` names the sections each changed, for the export step's
+// notes. A previous edit that would leave a section of a changelog holding a `### ` heading twice, such as one that
+// added a heading the rebuilt Release commit has since gained, counts as stale (addsRepeatedHeading), so the model
+// redoes it. A full pass (RELEASE_PREP_FULL) reads no previous edit set or status at all. RELEASE_PREP_FULL=true asks for
 // a full pass (workflow_dispatch's `full`), RELEASE_PREP_ENTRIES=true for an entries run (workflow_dispatch's
 // `entries`), and RELEASE_PREP_PROMOTE names a version being promoted whose lead the model checks too
 // (workflow_dispatch's `promote`; plan.json's `promote`): the task file's `env` gives these the same names on Actions.
@@ -70,12 +77,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyEdits, editPath, runDigest } from "./edits.mjs";
+import { addsRepeatedHeading, applyEdits, editPath, publishedEdits, runDigest } from "./edits.mjs";
 import { headCommits, mergedSince, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
 import { carriedEntriesMark, planKind, prepPathRefusal, readDigest, readEntriesMark, readPullMark, readStableMark, readWatermark, relevantPullRequests, shown } from "./rules.mjs";
 import { releasePrepTask } from "./task-file.mjs";
 import { BEFORE_MERGING } from "./before-merging.mjs";
-import { capped, commitList, copyGroups, entryList, firstParentCommits, overlapContext, prContext, shippingLines } from "./context.mjs";
+import { capped, commitList, copyGroups, entryList, firstParentCommits, overlapContext, prContext, shippingLines, unreleasedLines } from "./context.mjs";
 
 /**
  * The previous run's `{ edits, status }` from the text of the two files the workflow downloaded (null: none), when the
@@ -303,6 +310,16 @@ export function previousRefusals(edits, lstat, task = releasePrepTask()) {
   return { kept: edits.filter((edit) => !reasons.has(editPath(edit))), refused: [...reasons].map(([path, reason]) => ({ path, reason })) };
 }
 
+/**
+ * The previous run's `edits` (the ones previousRefusals kept) the plan applies to the Release commit, whose files `read`
+ * gives, as `{ kept, dropped }`: all of them while the stable release is the `lastSeen` one the status comment's stable
+ * mark records; once it moved to `stable` (a promotion), less the edits to sections of CHANGELOG.md that `stable` or an
+ * older release published (publishedEdits), which `dropped` names with the versions of the sections each changed.
+ */
+export function previousOnStable(read, edits, { lastSeen, stable }) {
+  return lastSeen === stable ? { kept: edits, dropped: [] } : publishedEdits(read, edits, stable);
+}
+
 /** The error code a failed `npm view --json` printed on stdout (`{ "error": { "code" } }`), or null. */
 function jsonErrorCode(stdout) {
   try {
@@ -438,20 +455,23 @@ function releasePlan(folders, pull, commits, { full, entries, promote }) {
   const previousDigest = fresh ? "" : readDigest(body);
   if (start.status !== null) writeFileSync(join(folders.out, "previous-status.md"), start.status);
   git(["checkout", "--quiet", "--detach", commits.release]);
+  const stable = npmStable(run);
+  const lastSeen = lastStable(stable);
   const { kept, refused } = previousRefusals(previous ?? [], workTreeStat);
-  const { files, stale } = applyEdits(textIn(commits.release), kept);
+  const { kept: applied, dropped } = previousOnStable(textIn(commits.release), kept, { lastSeen, stable });
+  const { files, stale } = applyEdits(textIn(commits.release), applied, addsRepeatedHeading);
   writeFiles(files);
   const viewed = memoized(gh);
   const merged = since === null ? [] : mergedSince({ git, gh: viewed }, since, commits.watermark);
-  const stable = npmStable(run);
   // In the stable release already: the commit is the stable tag's or an ancestor of it.
   const shipped = (sha) => gitOk(["merge-base", "--is-ancestor", sha, `refs/tags/v${stable}`]);
-  const planned = planRun({ commits, since, lastStable: lastStable(stable), stable, full, entries, previous, previousDigest, merged, stale, fresh, promote, shipped });
+  const planned = planRun({ commits, since, lastStable: lastSeen, stable, full, entries, previous, previousDigest, merged, stale, fresh, promote, shipped });
   const checked = carriedEntriesMark(body, { stable, watermark: commits.watermark, isAncestor });
   const count = () => relevantPullRequests(mergedSince({ git, gh: viewed }, checked, commits.watermark)).length;
   const warn = (message) => console.log(process.env.GITHUB_ACTIONS === "true" ? `::warning::${message}` : message);
   const comment = { previousBody: body === "" ? null : body, bodyPull };
-  return { ...planned, ...comment, entriesChecked: checked, entriesBehind: entriesBehind({ kind: planned.kind, checked, count, warn }), refusedPrevious: refused, mergedTree: git(["rev-parse", `${commits.release}^{tree}`]) };
+  const droppedPublished = dropped.map(({ versions }) => ({ path: "CHANGELOG.md", versions }));
+  return { ...planned, ...comment, entriesChecked: checked, entriesBehind: entriesBehind({ kind: planned.kind, checked, count, warn }), refusedPrevious: refused, droppedPublished, mergedTree: git(["rev-parse", `${commits.release}^{tree}`]) };
 }
 
 /**
@@ -497,14 +517,17 @@ function packageNames() {
 }
 
 /**
- * Writes context/commits.md, shipping-prs.md and diffs/ for the commits on main since the stable release; returns those
- * commits (firstParentCommits, full shas, a rename's two paths listed) and shipping-prs.md's lines.
+ * Writes context/commits.md, shipping-prs.md, unreleased-prs.md and diffs/ for the commits on main since the stable
+ * release; returns those commits (firstParentCommits, full shas, a rename's two paths listed) and shipping-prs.md's
+ * lines.
  */
 function writeHistory(context, plan) {
   const commits = firstParentCommits(output("git", ["log", "--first-parent", "--no-renames", "--name-only", "--format=@%H%x09%s", `v${plan.stable}..${plan.watermark}`]));
   const fresh = new Set(plan.since === "" ? [] : run("git", ["rev-list", "--first-parent", `${plan.since}..${plan.watermark}`]).split("\n"));
-  const short = commits.map((commit) => ({ ...commit, sha: commit.sha.slice(0, 10), full: commit.sha }));
-  writeFileSync(join(context, "commits.md"), commitList(short.map((commit) => ({ ...commit, tag: firstTag(commit.full), fresh: fresh.has(commit.full) }))));
+  const short = commits.map((commit) => ({ ...commit, sha: commit.sha.slice(0, 10), full: commit.sha, tag: firstTag(commit.sha) }));
+  writeFileSync(join(context, "commits.md"), commitList(short.map((commit) => ({ ...commit, fresh: fresh.has(commit.full) }))));
+  const unreleased = unreleasedLines(short);
+  writeFileSync(join(context, "unreleased-prs.md"), `# Pull requests merged since the stable release that no release has yet, and what each ships\n\n${unreleased.length === 0 ? "None." : unreleased.join("\n")}\n`);
   for (const { sha, full } of short) {
     const message = output("git", ["log", "-1", "--format=%B", full]);
     writeFileSync(join(context, "diffs", `${sha}.diff`), capped(`${message}\n${output("git", ["diff", "--no-renames", `${full}^1`, full, "--"])}`, DIFF_LIMIT));

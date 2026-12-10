@@ -6,7 +6,7 @@
 //!   `"false"`; nested objects are flattened with `/`. An ESLint-style array (`["all", {…}]`) gives `option`,
 //!   `option2`, … for its strings, and merges its objects.
 //! - `file(path)`: every file under the root, the host's ignored directories (`git_workspace::ignored_directories`:
-//!   `.git`, `node_modules`, `target`, …) skipped.
+//!   `.git`, `node_modules`, `target`, …) and nested checkouts (`tree`) skipped.
 //! - `package(dir, name)`, `package_field(dir, key, v)`: each `package.json`'s name and string-valued members, keys
 //!   as paths from the root (`engines/node`); `package_for(path, dir)`: a document's nearest `package.json`;
 //!   `package_export(name, subpath, target)`: a named `package.json`'s `exports`, one row per target string.
@@ -171,11 +171,19 @@ fn strings(prefix: &str, v: &Value, out: &mut Vec<(String, String)>) {
 
 /// `file`, `package`, `package_field` and `package_for` rows of the tree under `root`, for documents `docs` (paths
 /// relative to it). A language's own project files are its registered reader's (`project_rows`, decision 0710).
+///
+/// A folder below the root that holds a `.git` entry is a checkout of its own (a worktree, a clone, a submodule's)
+/// and is not entered (decision 0789), as Git's listing of the corpus does not enter it: a worktree added inside the
+/// checkout (`.claude/worktrees/…`) leaves these rows as they were. Files Git ignores stay, as an import may name one.
 pub(crate) fn tree(root: &Path, docs: &[String], rows: &mut Rows) -> BTreeMap<String, Option<Value>> {
     let mut packages: BTreeMap<String, Option<Value>> = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        for entry in sorted_entries(&dir) {
+        let entries = sorted_entries(&dir);
+        if dir != root && entries.iter().any(|entry| entry.file_name() == ".git") {
+            continue;
+        }
+        for entry in entries {
             tree_entry(root, &entry, &mut stack, &mut packages, rows);
         }
     }
@@ -369,6 +377,39 @@ pub mod tests {
         assert!(rows.package_field.contains(&("web".to_owned(), "engines/node".to_owned(), ">=18".to_owned())));
         assert!(!rows.package_field.iter().any(|(_, k, _)| k == "n"));
         assert_eq!(rows.package_for, [("web/src/a.ts".to_owned(), "web".to_owned())]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Decision 0789: the walk does not enter a folder below the root that holds a `.git` entry (a worktree's `.git`
+    /// file, a clone's `.git` folder), so adding one inside the checkout leaves the rows as they were; the root's own
+    /// `.git` does not stop it.
+    #[test]
+    fn the_tree_skips_nested_checkouts() {
+        let root = std::env::temp_dir().join(format!("rerail-repo-nested-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |files: &[(&str, &str)]| {
+            for (p, t) in files {
+                let p = root.join(p);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, t).unwrap();
+            }
+        };
+        write(&[(".git/HEAD", "ref: refs/heads/main\n"), ("package.json", r#"{"name": "app"}"#), ("src/a.ts", ""), (".claude/settings.json", "{}")]);
+        let walked = || {
+            let mut rows = Rows::default();
+            tree(&root, &["src/a.ts".to_owned()], &mut rows);
+            rows
+        };
+        let before = walked();
+        assert_eq!(before.file, [".claude/settings.json", "package.json", "src/a.ts"]);
+        write(&[
+            (".claude/worktrees/agent-1/.git", "gitdir: ../../../.git/worktrees/agent-1\n"),
+            (".claude/worktrees/agent-1/package.json", r#"{"name": "app"}"#),
+            (".claude/worktrees/agent-1/src/a.ts", ""),
+            ("vendor-clone/.git/HEAD", "ref: refs/heads/main\n"),
+            ("vendor-clone/package.json", r#"{"name": "lib"}"#),
+        ]);
+        assert_eq!(walked(), before);
         let _ = std::fs::remove_dir_all(&root);
     }
 

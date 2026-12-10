@@ -192,20 +192,23 @@ describe("rule settings: suppressions and config", () => {
     expect(attached).toMatchObject({ status: 200, body: { note: BLOCK_STEERS_NOTE } });
 
     const rule = {
-      format: "rerail.policy/v1", id: "acme:no-eval", revision: 1, mode: "block", title: "No eval", description: "No eval.",
+      format: "rerail.policy/v1" as const, id: "acme:no-eval", revision: 1, mode: "block" as const, title: "No eval", description: "No eval.",
       scope: { include: ["**/*.ts"], exclude: [] },
-      clauses: [{ id: "no-eval", forbid: { regex: { pattern: String.raw`\beval\(`, source: "file.content" } }, violation: { anchor: "witness.span", code: "NO_EVAL", message: "No eval." } }],
+      clauses: [{ id: "no-eval", forbid: { regex: { pattern: String.raw`\beval\(`, source: "file.content" as const } }, violation: { anchor: "witness.span" as const, code: "NO_EVAL", message: "No eval." } }],
     };
+    upsertLibraryRule(stores.database(), typescriptPack, { ...rule, mode: "steer" }, "code");
     const upserted = await put("/api/library-rules/acme:no-eval", { kind: "code", rule });
     expect(upserted).toMatchObject({ status: 200, body: { rule: { rule: { mode: "block" } }, note: BLOCK_STEERS_NOTE } });
   });
 
   it("refuses every write that puts a rule on Block while Block mode is off, and keeps a rule already on Block through edits", async () => {
-    const rule = (id: string, message: string) => ({
-      format: "rerail.policy/v1", id, revision: 1, mode: "block", title: "No eval", description: "No eval.",
+    const rule = (id: string, message: string, mode: "block" | "steer" = "block") => ({
+      format: "rerail.policy/v1" as const, id, revision: 1, mode, title: "No eval", description: "No eval.",
       scope: { include: ["**/*.ts"], exclude: [] },
-      clauses: [{ id: "no-eval", forbid: { regex: { pattern: String.raw`\beval\(`, source: "file.content" } }, violation: { anchor: "witness.span", code: "NO_EVAL", message } }],
+      clauses: [{ id: "no-eval", forbid: { regex: { pattern: String.raw`\beval\(`, source: "file.content" as const } }, violation: { anchor: "witness.span" as const, code: "NO_EVAL", message } }],
     });
+    upsertLibraryRule(stores.database(), typescriptPack, rule("acme:on-block", "No eval.", "steer"), "code");
+    upsertLibraryRule(stores.database(), typescriptPack, rule("acme:no-eval", "No eval.", "steer"), "code");
     expect((await setting({ mode: "block" })).status).toBe(200);
     expect((await put("/api/library-rules/acme:on-block", { kind: "code", rule: rule("acme:on-block", "No eval.") })).status).toBe(200);
     vi.stubEnv("RERAIL_EXPERIMENTAL_BLOCK_MODE", "0");

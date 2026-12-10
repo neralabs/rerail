@@ -19,6 +19,7 @@ import { dashboardOrigin, presentedSessionNoteRules } from "../../../src/present
 import { answering, countingDaemon, type CountingDaemon, hookOptions, scriptedLoop, serveText, temporaryDirectories, sessionDatabaseQuery, eventRows } from "../../support/hook-events.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
+import { gitRepository } from "../../support/repository-setup.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { startChurn } from "../../support/processes/churn.js";
 import { denyAccess, restoreAccess } from "../../support/platform/deny-access.js";
@@ -893,6 +894,32 @@ describe("Claude Code one-shot hook", () => {
     expect(sessionDatabaseQuery(root, "SELECT session_id FROM sessions")).toEqual([]);
   });
 
+  it("says once, at a session's start, that Rerail is off in a Git repository nobody ever started it in, writing nothing", async () => {
+    const root = await temporaryDirectory({ started: false });
+    const { databasePath } = hookOptions(root);
+    const repository = gitRepository(join(root, "acme-api"));
+    const nested = join(repository, "src");
+    await mkdir(nested);
+    const common = { session_id: "claude-session", cwd: nested };
+    const start = { ...common, hook_event_name: "SessionStart" as const, source: "startup" };
+
+    expect(await runClaudeHook(start, hookOptions(root))).toEqual({ systemMessage: "Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note" });
+    await expect(readFile(databasePath!)).rejects.toMatchObject({ code: "ENOENT" });
+    // Only the start says it: every later hook of the session stays silent.
+    expect(await runClaudeHook({ ...common, hook_event_name: "UserPromptSubmit", prompt_id: "p1", prompt: "Refactor auth" }, hookOptions(root))).toEqual({});
+    // A resumed or compacted session starts again without saying it again; a cleared one, or one with no source, says it.
+    expect(await runClaudeHook({ ...start, source: "compact" }, hookOptions(root))).toEqual({});
+    expect(await runClaudeHook({ ...start, source: "resume" }, hookOptions(root))).toEqual({});
+    expect(await runClaudeHook({ ...start, source: "clear" }, hookOptions(root))).toEqual({ systemMessage: "Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note" });
+    expect(await runClaudeHook({ ...common, hook_event_name: "SessionStart" }, hookOptions(root))).toEqual({ systemMessage: "Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note" });
+
+    // A repository the person stopped stays silent at its start too.
+    startTestRepository(repository, databasePath);
+    stopTestRepository(repository, databasePath);
+    expect(await runClaudeHook(start, hookOptions(root))).toEqual({});
+    expect(sessionDatabaseQuery(root, "SELECT session_id FROM sessions")).toEqual([]);
+  });
+
   it("answers {} on stdout and exits cleanly when stdin is malformed or the runtime fails", async () => {
     const root = await temporaryDirectory();
     // The runtime failure below reads the default database, so the repository is started there too.
@@ -1118,7 +1145,7 @@ describe("Claude Code one-shot hook", () => {
     expect(await serve({ ...common, ...subagent, hook_event_name: "SubagentStop", last_assistant_message: "Fixed.", stop_hook_active: true }, scriptedLoop({ "agent-stop": [forSubagent] })))
       .toEqual({});
     const log = await readFile(join(process.env.RERAIL_HOME!, "hook-failures.jsonl"), "utf8");
-    const reason = `${held}, where Rerail holds steers for the coding agent's next turn, is no JSON: the steers it held are dropped`;
+    const reason = `Damaged file ${held} (steers held for the coding agent's next turn) is not valid JSON. Rerail removed it; the steers it held are lost`;
     expect(log.split("\n").filter(line => line !== "").map(line => JSON.parse(line) as unknown))
       .toEqual([expect.objectContaining({ host: "claude-code", event: "SubagentStop", reason })]);
     expect(await serve({ ...common, ...subagent, hook_event_name: "PreToolUse", tool_name: "Read", tool_use_id: "tool-1", tool_input: {} }, scriptedLoop({}))).toEqual({
@@ -1340,15 +1367,18 @@ describe("a Claude Code hook while the daemon is not reading", () => {
 // process ended at once: a request still connecting was lost, and a failure that came later was recorded nowhere. Real
 // time throughout: the wait under test is the hook's own against a real socket, which fake timers would not drive.
 describe.skipIf(process.platform === "win32")("a Claude Code session's end handed to the daemon", () => {
-  /** An engine socket at `root` that answers each event 500 `answerMs` after its request is read, and the requests read. */
-  async function slowEngine(root: string, answerMs: number) {
+  /**
+   * An engine socket at `root` that answers each event `answer`, a failure of the daemon's unless given, `answerMs` after
+   * its request is read, and the requests read.
+   */
+  async function slowEngine(root: string, answerMs: number, answer = { status: 500, text: "the daemon broke" }) {
     const socketPath = join(root, "engine.sock");
     const read: string[] = [];
     const server = createHttpServer((request, response) => {
       request.resume();
       request.on("end", () => {
         read.push(request.url ?? "");
-        void delay(answerMs).then(() => response.writeHead(500).end("the daemon broke"));
+        void delay(answerMs).then(() => response.writeHead(answer.status).end(answer.text));
       });
     });
     server.listen(socketPath);
@@ -1378,6 +1408,23 @@ describe.skipIf(process.platform === "win32")("a Claude Code session's end hande
       await vi.waitFor(async () => expect(await failures()).toContainEqual(
         expect.objectContaining({ event: "SessionEnd", reason: expect.stringContaining("the daemon broke") }),
       ), { timeout: 5_000, interval: 20 });
+    } finally {
+      await engine.close();
+    }
+  });
+
+  // A late answer that does not parse throws the parser's error, whose message quotes the answer's text: the log names
+  // the error's kind in fixed words, as for a hook that waited for its answer (`runHostHook`).
+  it("records a late answer that does not parse by the parser's kind, never the answer's text", async () => {
+    const root = await temporaryDirectory();
+    const mark = ["Lx2Wp3", "Hs8Qm7"].join("");
+    const engine = await slowEngine(root, 600, { status: 200, text: `#${mark}` });
+    try {
+      expect(await runClaudeHook({ session_id: "ending", cwd: root, hook_event_name: "SessionEnd", reason: "exit" }, engine.options)).toEqual({});
+      await vi.waitFor(async () => expect((await failures()).map(({ event }) => event)).toContain("SessionEnd"), { timeout: 5_000, interval: 20 });
+      expect((await failures()).filter(({ event }) => event === "SessionEnd").map(({ reason }) => reason)).toEqual([
+        "SyntaxError: Rerail could not parse a text it read (the parser's message is omitted because it quotes that text)",
+      ]);
     } finally {
       await engine.close();
     }

@@ -134,7 +134,7 @@ class Machine {
     const kept = Object.entries(process.env).filter(([name]) => !/^(?:RERAIL_|NPM_|VITEST|NODE_OPTIONS$|NODE_ENV$|CLAUDE_)/iu.test(name));
     this.env = {
       ...Object.fromEntries(kept), RERAIL_HOME: this.home, HOME: this.user, USERPROFILE: this.user, BROWSER: "none",
-      RERAIL_DEVICE_SECRET_STORE: "file", RERAIL_MODIFY_PATH: "0", RERAIL_EXPERIMENTAL_TRAY_ICON: "0",
+      RERAIL_DEVICE_SECRET_STORE: "file", RERAIL_MODIFY_PATH: "0", RERAIL_TRAY: "0",
       // npm as the updater runs it: on Windows the script `npm_execpath` names, elsewhere the `npm` first on PATH.
       ...(WINDOWS ? { npm_execpath: join(this.bin, "npm-cli.js") } : { PATH: `${this.bin}:${process.env.PATH ?? ""}` }),
     };

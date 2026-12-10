@@ -137,6 +137,13 @@ export function isFileWorkStopped(failure: AuditFailure): boolean {
 }
 
 /**
+ * The clause a failure of a whole `.rerail` rule names (`rr-violations.ts`): the rule did not run, so no clause of it
+ * did. Its `budget-exceeded` failure with no path is a rule whose run over the checkout a budget stopped, or that never
+ * got the turn to run (decision 0781): a rule out of work, counted apart (`AuditSummary.outOfBudgetRuleCount`).
+ */
+export const RERAIL_RUN_CLAUSE = "run";
+
+/**
  * The head of the message every AST clause fails with (`source-incomplete`) on a file the parser did not read: its
  * syntax-error regions cover half of its bytes or more. The full message follows it with `: error regions cover N% of
  * it, first at line L, column C` (`native/src/code_rule_dsl/soundness.rs` `UNREAD`).
@@ -312,8 +319,15 @@ export interface AuditSummary {
   gapCount: number;
   /** The rules that ran out of work on some file without leaving it blind; each keeps a listed failure. */
   outOfWorkRuleCount: number;
+  /**
+   * Of `outOfWorkRuleCount`, the `.rerail` rules a budget kept from the whole checkout (`RERAIL_RUN_CLAUSE`): their run
+   * passed its deadline or memory cap, or never got its turn within its wait.
+   */
+  outOfBudgetRuleCount: number;
   /** The rules the file's work stopped (`file-budget-exceeded`) on some file without leaving it blind. */
   fileWorkStoppedRuleCount: number;
+  /** The audit's one failure, where it had exactly one and lists it: the file it names (null for none) and why. */
+  onlyFailure: { path: string | null; message: string } | null;
 }
 
 /** Audit bookkeeping is separate from code-rule violations. */

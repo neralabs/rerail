@@ -79,6 +79,14 @@ const SCAN_DIFF = ["diff", "--name-only", "--no-renames", "--relative", "--diff-
 /** The session walk's listing of changed files (`gitModifiedOrUntrackedPaths`). */
 const WALK_LISTING = ["ls-files", "-z", "--modified", "--others", "--exclude-standard"];
 
+/**
+ * The limit of a call whose answer is checked, compared with Git's own or for the listing it prints, not timed: on a
+ * loaded Windows runner such calls ran past the 10 s default, and the answer was a timeout's, not a listing. Each test
+ * that passes it, itself or through {@link rerailListings}, has a timeout above its calls' limits together, the walk's
+ * 10 s and that of each call left on the default among them, so a slow call fails as itself, not as the test's.
+ */
+const UNTIMED = { timeout: 30_000 };
+
 describe("Rerail's Git calls start no filter program only a repository's own config names", () => {
   it("the audit's and the scan's diff list a file rewritten at the same size without starting its filter program", async () => {
     const root = await folder();
@@ -91,13 +99,13 @@ describe("Rerail's Git calls start no filter program only a repository's own con
     await writeFile(join(work, "notes.txt"), "two\n");
     await writeFile(join(work, "read.md"), "bb\n");
 
-    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF);
-    const scan = await runGitWithoutBlocking(work, SCAN_DIFF);
+    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED);
+    const scan = await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED);
 
     expect(runs(marker)).toBe(0);
     expect([audit.status, scan.status]).toEqual([0, 0]);
     expect([listed(audit.stdout), listed(scan.stdout)]).toEqual([["notes.txt", "read.md"], ["notes.txt", "read.md"]]);
-  }, 60_000);
+  }, 90_000);
 
   it("the session walk's listing of changed files starts no filter program", async () => {
     const root = await folder();
@@ -119,12 +127,12 @@ describe("Rerail's Git calls start no filter program only a repository's own con
     await appendFile(join(work, ".git", "config"), `[filter ""]\n\tclean = ${configValue(recording(marker))}\n`);
     await writeFile(join(work, "notes.txt"), "two\n");
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
     const walk = await gitModifiedOrUntrackedPaths(work);
 
     expect(runs(marker)).toBe(0);
     expect([...answers.map(answer => [answer.status, listed(answer.stdout)]), walk]).toEqual([[0, ["notes.txt"]], [0, ["notes.txt"]], ["notes.txt"]]);
-  }, 60_000);
+  }, 120_000);
 
   it("nor in a `git status`, which would look into submodules and is no name-only diff", async () => {
     const root = await folder();
@@ -133,7 +141,7 @@ describe("Rerail's Git calls start no filter program only a repository's own con
     git(work, "config", "filter.probe.clean", recording(marker));
     await writeFile(join(work, "notes.txt"), "two\n");
 
-    const status = runGit(work, ["status", "--porcelain=2", "-z"]);
+    const status = runGit(work, ["status", "--porcelain=2", "-z"], UNTIMED);
 
     expect(runs(marker)).toBe(0);
     expect([status.status, status.stdout.split("\0").filter(entry => entry !== "").map(entry => entry.split(" ").at(-1))]).toEqual([0, ["notes.txt"]]);
@@ -146,7 +154,7 @@ describe("Rerail's Git calls start no filter program only a repository's own con
     git(work, "config", "filter.probe.clean", recording(marker));
     await writeFile(join(work, "notes.txt"), "two\n");
 
-    const modified = await runGitWithoutBlocking(work, ["ls-files", "-z", "--modified"]);
+    const modified = await runGitWithoutBlocking(work, ["ls-files", "-z", "--modified"], UNTIMED);
 
     expect(runs(marker)).toBe(0);
     expect([modified.status, modified.stdout]).toEqual([0, "notes.txt\0"]);
@@ -163,7 +171,7 @@ describe("Rerail's Git calls start no filter program only a repository's own con
     await touch(join(work, "notes.txt"));
     const ownBefore = runs(own);
 
-    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF);
+    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED);
 
     expect(runs(repositorys)).toBe(0);
     expect(runs(own)).toBeGreaterThan(ownBefore);
@@ -180,15 +188,15 @@ describe("Rerail's Git calls start no filter program only a repository's own con
     await writeFile(other, "[core]\n\tquotepath = false\n");
 
     vi.stubEnv("GIT_CONFIG", other);
-    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF);
+    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED);
     const firstSeen = await gitModifiedOrUntrackedPaths(work);
     vi.stubEnv("GIT_CONFIG", join(root, "missing.gitconfig"));
-    const scan = await runGitWithoutBlocking(work, SCAN_DIFF);
+    const scan = await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED);
 
     expect(runs(marker)).toBe(0);
     expect([audit.status, scan.status]).toEqual([0, 0]);
     expect([listed(audit.stdout), firstSeen, listed(scan.stdout)]).toEqual([["notes.txt"], ["notes.txt"], ["notes.txt"]]);
-  }, 60_000);
+  }, 120_000);
 
   it("keeps the command-line config the person's environment gives Git, and adds its own after it", async () => {
     const root = await folder();
@@ -221,7 +229,7 @@ describe("Rerail's Git calls start no filter program only a repository's own con
     await writeFile(excludes, "*.log\n");
     const env = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.excludesFile", GIT_CONFIG_VALUE_0: excludes };
 
-    const listing = await runGitWithoutBlocking(work, ["ls-files", "-z", "--modified", "--others", "--exclude-standard"], { env });
+    const listing = await runGitWithoutBlocking(work, ["ls-files", "-z", "--modified", "--others", "--exclude-standard"], { ...UNTIMED, env });
 
     expect(runs(marker)).toBe(0);
     expect([listing.status, listing.stdout]).toEqual([0, "notes.txt\0"]);
@@ -267,11 +275,11 @@ describe("Rerail's Git calls start no filter program only a repository's own con
       await writeFile(join(work, "notes.txt"), "two\n");
       const env = { [name]: join(other, ".git") };
 
-      const answers = [runGit(work, AUDIT_DIFF, { env }), await runGitWithoutBlocking(work, AUDIT_DIFF, { env })];
+      const answers = [runGit(work, AUDIT_DIFF, { ...UNTIMED, env }), await runGitWithoutBlocking(work, AUDIT_DIFF, { ...UNTIMED, env })];
 
       expect(runs(marker)).toBe(0);
       expect(answers.map(answer => [answer.status, answer.stdout])).toEqual([[0, "notes.txt\0"], [0, "notes.txt\0"]]);
-    }, 60_000);
+    }, 90_000);
 
   it("asks the submodules of the index GIT_INDEX_FILE names, in a checkout whose own index records none", async () => {
     const root = await folder();
@@ -283,7 +291,7 @@ describe("Rerail's Git calls start no filter program only a repository's own con
     git(work, "rm", "--quiet", "--cached", "sub");
     await writeFile(join(work, "sub", "inner.txt"), "two\n");
 
-    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF, { env: { GIT_INDEX_FILE: index } });
+    const audit = await runGitWithoutBlocking(work, AUDIT_DIFF, { ...UNTIMED, env: { GIT_INDEX_FILE: index } });
 
     expect([audit.status, audit.stdout]).toEqual([0, "sub\0"]);
   }, 60_000);
@@ -328,12 +336,12 @@ describe("Rerail's Git calls read a repository's own config to tell that it defi
     await define(work, recording(marker));
     await writeFile(join(work, "notes.txt"), "two\n");
 
-    const answers = [runGit(work, AUDIT_DIFF), await runGitWithoutBlocking(work, AUDIT_DIFF)];
+    const answers = [runGit(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED)];
     const walk = await gitModifiedOrUntrackedPaths(work);
 
     expect(runs(marker)).toBe(0);
     expect([...answers.map(answer => [answer.status, answer.stdout]), walk]).toEqual([[0, "notes.txt\0"], [0, "notes.txt\0"], ["notes.txt"]]);
-  }, 60_000);
+  }, 120_000);
 });
 
 /** Where a test repository's filter driver `upper` is defined: the person's own config, Git's system config or the repository's. */
@@ -386,7 +394,11 @@ async function settle(work: string): Promise<void> {
 
 /** What Rerail's three listings answer in `cwd`: the audit's diff, the scan's, and the session walk's changed files. */
 async function rerailListings(cwd: string): Promise<string[][]> {
-  return [listed((await runGitWithoutBlocking(cwd, AUDIT_DIFF)).stdout), listed((await runGitWithoutBlocking(cwd, SCAN_DIFF)).stdout), sorted(await gitModifiedOrUntrackedPaths(cwd) ?? [])];
+  return [
+    listed((await runGitWithoutBlocking(cwd, AUDIT_DIFF, UNTIMED)).stdout),
+    listed((await runGitWithoutBlocking(cwd, SCAN_DIFF, UNTIMED)).stdout),
+    sorted(await gitModifiedOrUntrackedPaths(cwd) ?? []),
+  ];
 }
 
 /** What Git's own three listings answer in `cwd`, running every driver the config names. */
@@ -404,7 +416,7 @@ describe("Rerail's listings of changed files answer as the person's Git does", (
     expect(rerailRuns).toBeGreaterThan(0);
     expect(rerail).toEqual(gitListings(work));
     expect(rerail[0]).toEqual(["resized.txt", "same.txt"]);
-  }, 60_000);
+  }, 120_000);
 
   it("with a driver only the repository defines, which starts no program: a touched file under it is listed as changed", async () => {
     const { work, marker } = await driverRepository("repository");
@@ -417,7 +429,7 @@ describe("Rerail's listings of changed files answer as the person's Git does", (
     // index's; with no program run they differ from it.
     const touched = ["sub/inner.txt", "touched.txt"];
     expect(rerail).toEqual(gitListings(work).map(list => sorted([...list, ...touched])));
-  }, 60_000);
+  }, 120_000);
 
   it("from a folder below the top, in a linked worktree and before the first commit", async () => {
     const { work } = await driverRepository("person");
@@ -438,9 +450,9 @@ describe("Rerail's listings of changed files answer as the person's Git does", (
     expect(below).toEqual(gitListings(join(work, "sub")));
     expect(below[0]).toEqual(["inner.txt"]);
     expect(inLinked).toEqual(gitListings(linked));
-    expect(listed((await runGitWithoutBlocking(unborn, AUDIT_DIFF)).stdout)).toEqual(listed(git(unborn, ...AUDIT_DIFF)));
+    expect(listed((await runGitWithoutBlocking(unborn, AUDIT_DIFF, UNTIMED)).stdout)).toEqual(listed(git(unborn, ...AUDIT_DIFF)));
     expect(sorted(await gitModifiedOrUntrackedPaths(unborn) ?? [])).toEqual(listed(git(unborn, ...WALK_LISTING)));
-  }, 60_000);
+  }, 210_000);
 
   it("with Git LFS set up as the person sets it up, which cleans and smudges as their Git runs it", async ({ skip }) => {
     skip(spawnSync("git", ["lfs", "version"]).status !== 0, "Git LFS is not installed here");
@@ -469,7 +481,7 @@ describe("Rerail's listings of changed files answer as the person's Git does", (
     expect(rerail[0]).toEqual(["resized.bin", "same.bin"]);
     expect(stored).toMatch(/^version https:\/\/git-lfs\.github\.com\/spec\/v1\n/u);
     expect(readFileSync(join(work, "untouched.bin"), "utf8")).toBe("one\n");
-  }, 60_000);
+  }, 120_000);
 });
 
 /**
@@ -530,7 +542,7 @@ describe.skipIf(process.platform === "win32")("on a Git older than the guard wor
     const said = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const git = (...args: string[]) => execFileSync("git", ["-c", "core.fsmonitor=false", ...args], { cwd: work, encoding: "utf8" });
 
-    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF), await runGitWithoutBlocking(work, SCAN_DIFF)];
+    const answers = [await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), await runGitWithoutBlocking(work, SCAN_DIFF, UNTIMED)];
     const walk = await gitModifiedOrUntrackedPaths(work);
 
     expect(standInDiffs(root)).toBe(2);
@@ -538,7 +550,7 @@ describe.skipIf(process.platform === "win32")("on a Git older than the guard wor
     expect(walk).toEqual(git("ls-files", "-z", "--modified", "--others", "--exclude-standard").split("\0").filter(path => path !== ""));
     const notice = `Git ${version} is older than 2.31, so Rerail's Git calls run the filter programs a repository's own config names, as that Git runs them. Update Git to 2.31 or later.`;
     expect(said.mock.calls.map(([text]) => String(text)).filter(text => text.startsWith("rerail:"))).toEqual([`rerail: ${notice}\n`]);
-  }, 60_000);
+  }, 120_000);
 
   it("on Git 2.31 the guard covers each call", async () => {
     const root = await folder();
@@ -548,7 +560,7 @@ describe.skipIf(process.platform === "win32")("on a Git older than the guard wor
     const { work, marker } = await checkoutWithDriver(root);
     const said = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    expect((await runGitWithoutBlocking(work, AUDIT_DIFF)).stdout).toBe("notes.txt\0");
+    expect((await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED)).stdout).toBe("notes.txt\0");
     expect([standInDiffs(root), existsSync(marker)]).toEqual([1, false]);
     expect(said.mock.calls.map(([text]) => String(text)).filter(text => text.startsWith("rerail:"))).toEqual([]);
   }, 60_000);
@@ -560,7 +572,7 @@ describe.skipIf(process.platform === "win32")("on a Git older than the guard wor
     const { runGitWithoutBlocking } = await import("../../../src/engine/git.js");
     const { work, marker } = await checkoutWithDriver(root);
 
-    expect((await runGitWithoutBlocking(work, AUDIT_DIFF)).stdout).toBe("notes.txt\0");
+    expect((await runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED)).stdout).toBe("notes.txt\0");
     expect(existsSync(marker)).toBe(false);
   }, 60_000);
 
@@ -575,11 +587,11 @@ describe.skipIf(process.platform === "win32")("on a Git older than the guard wor
     const { work } = await checkoutWithDriver(root);
     const said = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    const answers = await Promise.all([runGitWithoutBlocking(work, AUDIT_DIFF), runGitWithoutBlocking(work, AUDIT_DIFF)]);
+    const answers = await Promise.all([runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED)]);
 
     expect(answers.map(answer => [answer.status, answer.stdout])).toEqual([[0, "notes.txt\0"], [0, "notes.txt\0"]]);
     expect(said.mock.calls.map(([text]) => String(text)).filter(text => text.startsWith("rerail:"))).toHaveLength(1);
-  }, 60_000);
+  }, 90_000);
 
   /** git.ts as the daemon loads it, with `first` then `second` first on `PATH`; then `first` found gone and `second` kept. */
   async function replacedGit(root: string, first: string, second: string): Promise<{ git: typeof import("../../../src/engine/git.js"); replace: () => Promise<void> }> {
@@ -603,16 +615,16 @@ describe.skipIf(process.platform === "win32")("on a Git older than the guard wor
     const root = await folder();
     const { git, replace } = await replacedGit(root, "2.53.0", "2.25.1");
     const { work } = await checkoutWithDriver(root);
-    expect((await git.runGitWithoutBlocking(work, AUDIT_DIFF)).stdout).toBe("notes.txt\0");
+    expect((await git.runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED)).stdout).toBe("notes.txt\0");
     await replace();
     const said = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    const answers = [await git.runGitWithoutBlocking(work, AUDIT_DIFF), git.runGit(work, AUDIT_DIFF)];
+    const answers = [await git.runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), git.runGit(work, AUDIT_DIFF, UNTIMED)];
 
     expect(git.gitExecutable()).toBe(join(root, "two", "bin", "git"));
     expect(answers.map(answer => [answer.status, answer.stdout])).toEqual([[0, "notes.txt\0"], [0, "notes.txt\0"]]);
     expect(said.mock.calls.map(([text]) => String(text)).filter(text => text.startsWith("rerail: Git 2.25.1 is older than 2.31"))).toHaveLength(1);
-  }, 60_000);
+  }, 150_000);
 
   it("a daemon whose Git is replaced by one the guard works with guards each call from then on", async () => {
     const root = await folder();
@@ -623,11 +635,11 @@ describe.skipIf(process.platform === "win32")("on a Git older than the guard wor
     await replace();
     await rm(marker, { force: true });
 
-    const answers = [await git.runGitWithoutBlocking(work, AUDIT_DIFF), git.runGit(work, AUDIT_DIFF)];
+    const answers = [await git.runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), git.runGit(work, AUDIT_DIFF, UNTIMED)];
 
     expect(answers.map(answer => [answer.status, answer.stdout])).toEqual([[0, "notes.txt\0"], [0, "notes.txt\0"]]);
     expect(existsSync(marker)).toBe(false);
-  }, 60_000);
+  }, 120_000);
 
   it("a daemon whose Git is replaced while the Git kept answers its version asks the one found again", async () => {
     const root = await folder();
@@ -652,12 +664,12 @@ describe.skipIf(process.platform === "win32")("on a Git older than the guard wor
     await writeFile(answer, "");
     await first;
 
-    const answers = [await git.runGitWithoutBlocking(work, AUDIT_DIFF), git.runGit(work, AUDIT_DIFF)];
+    const answers = [await git.runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED), git.runGit(work, AUDIT_DIFF, UNTIMED)];
 
     expect(git.gitExecutable()).toBe(join(two, "bin", "git"));
     expect(answers.map(result => [result.status, result.stdout])).toEqual([[0, "notes.txt\0"], [0, "notes.txt\0"]]);
     expect(said.mock.calls.map(([text]) => String(text)).filter(text => text.startsWith("rerail: Git 2.25.1 is older than 2.31"))).toHaveLength(1);
-  }, 60_000);
+  }, 120_000);
 
   it("a daemon whose Git is replaced while a Git before 2.56 answers its version decides a scan from a folder as that Git does", async () => {
     const root = await folder();
@@ -714,11 +726,11 @@ describe.skipIf(process.platform === "win32")("on a Git older than the guard wor
     await git.runGitAsync(root, ["--version"]);
     await rm(marker, { force: true });
 
-    const answer = await git.runGitWithoutBlocking(work, AUDIT_DIFF);
+    const answer = await git.runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED);
 
     expect([git.gitExecutable(), answer.status, answer.stdout]).toEqual([first, 0, "notes.txt\0"]);
     expect(existsSync(marker)).toBe(false);
-  }, 60_000);
+  }, 90_000);
 
   it("a daemon whose Git is found gone as a blocking call asks its version keeps that answer for the Git found again", async () => {
     const root = await folder();
@@ -733,12 +745,12 @@ describe.skipIf(process.platform === "win32")("on a Git older than the guard wor
     expect(git.gitExecutable()).toBe(first);
     // The Git kept is gone when the call asks its version: the Git found again answers it, and nothing runs meanwhile.
     await rename(first, `${first}.away`);
-    const answers = [git.runGit(work, AUDIT_DIFF), git.runGit(work, AUDIT_DIFF)];
+    const answers = [git.runGit(work, AUDIT_DIFF, UNTIMED), git.runGit(work, AUDIT_DIFF, UNTIMED)];
 
     const asked = readFileSync(join(two, "bin", "ran"), "utf8").split("\n").filter(line => line.endsWith(" version"));
     expect([git.gitExecutable(), asked.length, existsSync(marker)]).toEqual([join(two, "bin", "git"), 1, false]);
     expect(answers.map(answer => [answer.status, answer.stdout])).toEqual([[0, "notes.txt\0"], [0, "notes.txt\0"]]);
-  }, 60_000);
+  }, 90_000);
 
   it("a config listing of 300 MiB, under Node's longest string, guards the call as a short one does", async () => {
     const root = await folder();
@@ -748,7 +760,7 @@ describe.skipIf(process.platform === "win32")("on a Git older than the guard wor
     const git = await import("../../../src/engine/git.js");
     const { work, marker } = await checkoutWithDriver(root);
 
-    const answers = [git.runGit(work, AUDIT_DIFF), await git.runGitWithoutBlocking(work, AUDIT_DIFF)];
+    const answers = [git.runGit(work, AUDIT_DIFF, UNTIMED), await git.runGitWithoutBlocking(work, AUDIT_DIFF, UNTIMED)];
     const walk = await git.gitModifiedOrUntrackedPaths(work);
 
     expect(answers.map(answer => [answer.status, answer.stdout])).toEqual([[0, "notes.txt\0"], [0, "notes.txt\0"]]);

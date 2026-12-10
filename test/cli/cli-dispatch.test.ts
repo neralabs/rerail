@@ -141,6 +141,13 @@ describe("rerail's command dispatch", () => {
     refuses(args, message, false);
   }, 60_000);
 
+  it("bare rerail points a newcomer at rerail setup and rerail help, without the usage, and exits 1", () => {
+    const run = rerail([]);
+    expect(run.stderr).toBe("rerail: Missing command.\nTo get started, run rerail setup inside one of your repositories.\nrerail help lists every command.\n");
+    expect(run.stdout).toBe("");
+    expect(run.status).toBe(1);
+  }, 60_000);
+
   it("scan asks for a Git checkout first, then refuses --base outside --scope git-diff", () => {
     refuses(["scan", "--repo", folder, "--scope", "repository", "--base", "x"], `${folder} is not inside a Git checkout`, false);
     refuses(["scan", "--repo", checkout, "--scope", "repository", "--base", "x"], "--base applies only to --scope git-diff", false);

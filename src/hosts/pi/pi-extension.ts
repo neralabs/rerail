@@ -10,6 +10,7 @@ import {
 } from "../../engine/adapter-contract.js";
 import { LiveConversationRules } from "../../engine/catalog/conversation-rule-sync.js";
 import { isRerailStarted, sessionNoteRules } from "../../runtime/repository-start.js";
+import { offHereNote } from "../../harness/off-here.js";
 import { PACKAGE_ROOT } from "../../engine/package-root.js";
 import { resolveSessionPaths, type SessionPaths } from "../../runtime/session-paths.js";
 import type { SessionDatabaseOptions } from "../../harness/session-database-options.js";
@@ -84,6 +85,22 @@ export function createPiConversationRulesExtension(options: PiConversationRulesO
     const inherited: NodeJS.ProcessEnv = { ...process.env };
     // A Merge Assist note shows the person its conflict's line rather than Pi's card of the agent's note.
     registerPiConflictRenderer(pi);
+    // The sessions whose start already asked whether Rerail is off there (`noteOffHere`), so each asks, and shows it, once.
+    const offHereNoted = new Set<string>();
+    /**
+     * Tells the person, once per session, that Rerail is off in the repository the session started in and how to turn
+     * it on, where Rerail was never started there (`offHereNote`). Without it a session there shows no sign of Rerail,
+     * which records nothing, though the person installed it to run there. It is a notification rather than the footer,
+     * which a repository Rerail is off in leaves empty (#298). The answer holds for the session, note or not, so a later
+     * turn or a re-initialisation of it neither repeats the note nor reads the database again.
+     */
+    const noteOffHere = (ctx: ExtensionContext): void => {
+      const sessionId = ctx.sessionManager.getSessionId();
+      if (offHereNoted.has(sessionId)) return;
+      offHereNoted.add(sessionId);
+      const note = offHereNote("pi", ctx.cwd, configuredDatabasePath(options, ctx.cwd));
+      if (note !== undefined) ctx.ui.notify(note, "info");
+    };
 
     const activeRegistry = (): ConversationRuleRegistry => {
       if (registry === undefined) throw new Error("cosine-rules extension received an event before session_start");
@@ -266,6 +283,7 @@ export function createPiConversationRulesExtension(options: PiConversationRulesO
         currentContext = ctx;
         // Nothing runs here, and nothing autostarts, so the footer says so without asking a daemon (as OMP does).
         presentation.start(ctx, { off: true });
+        noteOffHere(ctx);
         return;
       }
       const session = piSession(ctx.sessionManager.getSessionId(), ctx.cwd, inherited);

@@ -9,7 +9,7 @@ import { nameOnce } from "../storage/stored-list.js";
 import {
   readStoredCodeRule, stderrRowLog, storedObject, unknownRuleKind, type QuarantinedRule, type StoredRowLog,
 } from "./rule-quarantine.js";
-import { storableCodeRule } from "../code-rule/code-rule-compile.js";
+import { BEING_READ_CODE, storableCodeRule, type InactiveCodeRule } from "../code-rule/code-rule-compile.js";
 import type { RuleCatalog, LibraryRule, RepositoryKey } from "./repository-model.js";
 import { assertEngineRegexes } from "./rule-regexes.js";
 import { parseConversationRule, type ConversationRule } from "./rule-schema.js";
@@ -224,20 +224,22 @@ export function readLibraryRow(row: StoredLibraryRow, databaseFile: string, name
   if (unknown !== undefined) return quarantine(row, unknown.reason, unknown.kind);
   const document = validDocument(row.kind, stored, databaseFile);
   if (typeof document === "string") return quarantine(row, document);
+  if ("code" in document) return quarantine(row, document.reason, row.kind, document.code);
   const { revision, payloadHash, copiedFromRuleId, createdAt, updatedAt, changedByAgent } = row;
   return { ok: true, rule: { document, revision, payloadHash, copiedFromRuleId, createdAt, updatedAt, changedByAgent } };
 }
 
-/** `row` quarantined for `reason`, under its own kind unless `kind` says another. */
-function quarantine(row: StoredLibraryRow, reason: string, kind: RuleKind = row.kind): LibraryRowRead {
-  return { ok: false, quarantined: { ruleId: row.ruleId, kind, owner: LIBRARY_OWNER, reason } };
+/** `row` quarantined for `reason`, under its own kind unless `kind` says another, with `code` where it is inactive by design. */
+function quarantine(row: StoredLibraryRow, reason: string, kind: RuleKind = row.kind, code?: InactiveCodeRule["code"]): LibraryRowRead {
+  return { ok: false, quarantined: { ruleId: row.ruleId, kind, owner: LIBRARY_OWNER, reason, ...(code === undefined ? {} : { code }) } };
 }
 
 /**
  * A stored document of `kind` as a rule document, validated as a write validates it, or why it is not one. A code rule
- * stored as written in `.rerail` is read by the engine from its files beside `databaseFile`.
+ * stored as written in `.rerail` is read by the engine from its files beside `databaseFile`; one whose file the daemon
+ * is still reading is inactive for now (`being-read`), not refused.
  */
-function validDocument(kind: RuleKind, stored: Record<string, unknown>, databaseFile: string): RuleDocument | string {
+function validDocument(kind: RuleKind, stored: Record<string, unknown>, databaseFile: string): RuleDocument | InactiveCodeRule | string {
   const rule = stored.rule;
   if (kind === "code" && stored.kind === "rerail") return validRerailDocument(rule, databaseFile);
   if (kind === "code") {
@@ -256,12 +258,13 @@ function validConversationDocument(rule: unknown): RuleDocument | string {
   }
 }
 
-/** A stored `.rerail` rule read by the engine from its files beside `databaseFile`, or why it does not run. */
-function validRerailDocument(rule: unknown, databaseFile: string): RuleDocument | string {
+/** A stored `.rerail` rule read by the engine from its files beside `databaseFile`, or why it does not run (yet). */
+function validRerailDocument(rule: unknown, databaseFile: string): RuleDocument | InactiveCodeRule | string {
   const parsed = storedRerailRuleSchema.safeParse(rule);
   if (!parsed.success) return `its .rerail rule is not stored as Rerail stores one: ${parsed.error.issues[0]?.message ?? "invalid"}`;
   const read = readCreatedRerailRule(createdRulesDirectory(databaseFile), parsed.data);
-  return read.ok ? { kind: "rerail", rule: read.rule } : read.reason;
+  if (read.ok) return { kind: "rerail", rule: read.rule };
+  return read.beingRead === true ? { code: BEING_READ_CODE, reason: read.reason } : read.reason;
 }
 
 /** Names, once in `named`'s log, the library rule whose stored document is no JSON object, and why. */

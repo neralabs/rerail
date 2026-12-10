@@ -132,6 +132,11 @@ export interface DaemonStartOptions {
   readonly port?: number;
   /** Write the daemon's output to the terminal instead of `<root>/daemon.log`. */
   readonly inheritOutput?: boolean;
+  /**
+   * Run the daemon with an opener that appends each link it is handed to this file and opens nothing
+   * (`opener-daemon.ts`), for a spec that opens that link in its own browser as the person's would.
+   */
+  readonly openedFile?: string;
 }
 
 /** The daemon's origin and capability once it wrote its state file and answers `/healthz`; throws when it exits or times out first. */
@@ -169,10 +174,12 @@ async function terminate(child: ChildProcess): Promise<void> {
 export async function startScenarioDaemon(manifest: ScenarioManifest, options: DaemonStartOptions = {}): Promise<RunningScenario> {
   const logPath = join(manifest.root, "daemon.log");
   const stateFile = join(manifest.rerailHome, "daemon.json");
-  const args = ["--import", REGISTER_TSX, DAEMON_ENTRY, "--dev", "--port", String(options.port ?? 0), "--state-file", stateFile];
+  const entry = options.openedFile === undefined ? DAEMON_ENTRY : join(SUPPORT, "opener-daemon.ts");
+  const args = ["--import", REGISTER_TSX, entry, "--dev", "--port", String(options.port ?? 0), "--state-file", stateFile];
+  const environment = scenarioEnvironment(manifest.root, manifest.scenario);
   const child = spawn(process.execPath, args, {
     cwd: manifest.primary.checkoutPath,
-    env: scenarioEnvironment(manifest.root, manifest.scenario),
+    env: options.openedFile === undefined ? environment : { ...environment, RERAIL_E2E_OPENED: options.openedFile },
     stdio: options.inheritOutput === true ? ["ignore", "inherit", "inherit"] : ["ignore", "pipe", "pipe"],
   });
   if (options.inheritOutput !== true) {

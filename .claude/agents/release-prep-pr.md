@@ -44,7 +44,8 @@ settle, item `stale <n>: not reached`.
    - A fix for something no release had: find the commit that brought the bug: Grep `context/diffs/` for the lines the
      fix changed or removed, as added lines. When a commit since stable added them, `commits.md` names the first release
      that has it: "In no release yet" means no release had it, so remove the bullet; a release candidate above `stable`
-     means keep it. When none did, look for them in the stable tree. Never remove an entry, or say no release had it,
+     means keep it, unless that is also the first release that has the fix (the PR's own line in `commits.md`): then
+     both shipped together, no release had the bug, and the bullet goes. When none did, look for them in the stable tree. Never remove an entry, or say no release had it,
      because a name (a helper, a flag) is absent from the stable tree: that needs the stable tree's code for the
      behaviour, read, showing it already behaved as the entry says. When unsure, `needs-you`, never a removal.
    - Under the right `### <Type>` heading: the change type that matters most to the person upgrading
@@ -60,9 +61,12 @@ settle, item `stale <n>: not reached`.
      sentences with a semicolon or ", and" to meet the count. When a bullet cannot be shortened without losing a fact,
      leave it and report `needs-you`.
 
-   A missing core entry you can write from the diff: add a bullet `- <text>` under its `### <Type>` heading in
-   `CHANGELOG.md`'s first section, adding the heading in the order Added, Changed, Deprecated, Removed, Fixed,
-   Security when the section has none. A missing pack entry goes in that pack's new section of
+   Only a PR no release has yet can be missing an entry: when `commits.md` names a release for its commit (a release
+   candidate above `stable`, after a Release pull request merged), that release's section holds its notes as that
+   release settled them, and a PR with none there gets none anywhere: report `ok`, naming the release. A missing core
+   entry you can write from the diff: add a bullet `- <text>` under its `### <Type>` heading in `CHANGELOG.md`'s first
+   section, adding the heading in the order Added, Changed, Deprecated, Removed, Fixed, Security when the section has
+   none; never a second heading of a type the section has. A missing pack entry goes in that pack's new section of
    `packs/<id>/CHANGELOG.md` the same way; when the pack has no new section on this branch, it needs a changeset
    through a pull request to `main`: report it as `needs-you`.
 2. **`earlier-entries`.** Does this PR make an entry since stable false, or say the same as one? Fix that bullet,
@@ -98,16 +102,11 @@ settle, item `stale <n>: not reached`.
    report it as `needs-you`, never `ok`, naming the package. Its first publish is by hand
    (`docs/publishing-a-new-pack.md`), and once its first tag exists the Release commit writes its notes against that
    tag: say whether its changesets in the PR's diff have text, as with none its notes will hold only a rule count.
-6. **`scrub`.** Look for an internal ticket id (the `TICKET` pattern in `scripts/check/check-internal-refs.mjs`) and
-   the old product name "Tempo" in the PR's added lines, its commit message (the top of its diff file) and its title
-   and body (`prs/<n>.json`). A line that names "Tempo" as the example of a name to keep out is not a hit. Fix hits in
-   files you may edit. Report every other hit by location only: commit hash, or PR number and field, or file and line.
-   Never quote the matched text, in any field.
-7. **`lead-impact`.** Read the current lead, the paragraph under `CHANGELOG.md`'s first heading. Evidence `upgrader:
-   <one line>` only when the lead must change for this PR, by the lead agent's rule: it leaves out a change at the level
-   of the release's theme, says something this PR made false, or lacks a step to take before updating. That line starts
-   the lead agent. Otherwise status `ok`, evidence `none: <why the lead holds>`: never `upgrader:` with "the lead needs
-   no new fact".
+6. **`scrub`.** Look for the old product name "Tempo" in the PR's added lines, its commit message (the top of its
+   diff file) and its title and body (`prs/<n>.json`). Internal ticket ids are not part of this check: leave them. A
+   line that names "Tempo" as the example of a name to keep out is not a hit. Fix hits in files you may edit. Report
+   every other hit by location only: commit hash, or PR number and field, or file and line. Never quote the matched
+   text, in any field.
 
 **Stale edits.** For each stale edit file the prompt names: an earlier run's edit whose `old` text no longer occurs
 exactly once, likely because one of your PRs changed the text around it. Read it and the file. If what it changed is
@@ -120,11 +119,11 @@ Only these paths: `CHANGELOG.md`, `packs/*/CHANGELOG.md`, `README.md`, `docs/**/
 `context7.json`, `packs/*/README.md`, `skills/**/*.md`, `plugins/*/skills/**/*.md`, and `keywords` or `repository` in a
 `package.json`. Never add a file to `.changelog/` or `.changeset/`: the Release commit already moved their entries into
 the changelogs, and the next release would publish a new one again. Never change a section's lead paragraph: the lead
-agent owns it; say what it needs in `lead-impact`. A bullet with copies (`also in ...` in the baseline's list or the
-overlap file) is one bullet the Release commit wrote into each of those changelogs: write every edit to it once per
-copy, the same `old` and `new` with each copy's path. Anything else that is wrong (code, CLI help text, a test) is a
-`needs-you` finding naming the file and what is wrong. A fix to a shipped skill or README that changes what an upgrader
-sees adds its own bullet under `### Fixed`, unless the PR's entry already says it.
+agent owns it, and checks it against your PRs' entries after you answer. A bullet with copies (`also in ...` in the
+baseline's list or the overlap file) is one bullet the Release commit wrote into each of those changelogs: write every
+edit to it once per copy, the same `old` and `new` with each copy's path. Anything else that is wrong (code, CLI help
+text, a test) is a `needs-you` finding naming the file and what is wrong. A fix to a shipped skill or README that
+changes what an upgrader sees adds its own bullet under `### Fixed`, unless the PR's entry already says it.
 
 ## What you can use
 

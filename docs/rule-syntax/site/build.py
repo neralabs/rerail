@@ -232,16 +232,12 @@ def main():
     packs, totals = build_packs(a.out)
 
     hand_meta, hand_data = [], {}
-    router_path = os.path.join(RS, "nested-routers.json")
-    router_json = json.loads(read(router_path))
     b1, b2 = read(os.path.join(RS, "nested-routers.b1.rerail")), read(os.path.join(RS, "nested-routers.b2.rerail"))
-    hand_data["router"] = {"json": compact(router_json), "gen": display([router_path])["nested-routers"][0], "b1": b1, "b2": b2}
+    hand_data["router"] = {"b1": b1, "b2": b2}
     hand_meta.append({"key": "router", "title": "no-nested-routers", "tags": ["worked example", "typescript"],
-                      "summary": "A react-router router nested inside another. Today's JSON, its generated form, the same meaning written by hand, and a more accurate version that follows components across files.",
+                      "summary": "A react-router router nested inside another. The single-file version in .rerail beside a more accurate version that follows components across files.",
                       "views": [
-                          {"label": "More accurate", "panes": [{"title": "Accurate version .rerail", "src": "b2", "lang": "rr"}, {"title": "Same meaning as the JSON .rerail", "src": "b1", "lang": "rr"}]},
-                          {"label": "Today vs .rerail", "panes": [{"title": "Today: JSON", "src": "json", "lang": "json"}, {"title": "Same meaning .rerail", "src": "b1", "lang": "rr"}]},
-                          {"label": "Today vs generated", "panes": [{"title": "Today: JSON", "src": "json", "lang": "json"}, {"title": "Generated .rerail", "src": "gen", "lang": "rr"}]},
+                          {"label": "More accurate", "panes": [{"title": "Accurate version .rerail", "src": "b2", "lang": "rr"}, {"title": "Single-file .rerail", "src": "b1", "lang": "rr"}]},
                       ]})
 
     fli1, fli2 = read(os.path.join(RS, "function-level-imports.b1.rerail")), read(os.path.join(RS, "function-level-imports.b2.rerail"))
@@ -263,9 +259,8 @@ def main():
 
     dl_py, dl_rr = data_layer_sizes(hand_data)
     lib_lines = lambda fam: sum(code_lines(l["src"]) for m, l in libs.items() if m.startswith(fam))
-    router_pretty = json.dumps(router_json, indent=2, ensure_ascii=False)
     stats = {"rules": f"{totals.n_rules:,}", "hand_rules": f"{totals.hand_rules:,}", "hand_mb": f"{totals.hand_rr / 1e6:.1f} MB",
-             "router_json_lines": str(router_pretty.count("\n") + 1), "router_b1_code": str(code_lines(b1)),
+             "router_b1_code": str(code_lines(b1)),
              "dl_py_lines": f"{dl_py:,}", "dl_rr_code": f"{dl_rr:,}",
              "lib_py_lines": f"{lib_lines('python/'):,}", "lib_tsx_lines": f"{lib_lines('tsx/'):,}", "json_mb": f"{totals.total_json / 1e6:.1f} MB", "rr_mb": f"{totals.total_rr / 1e6:.1f} MB",
              "atom_rules": f"{totals.atom_rules:,}", "ungrounded": f"{totals.ungrounded:,}", "lib_native": str(n_native), "lib_datalog": str(n_datalog)}
@@ -277,7 +272,7 @@ def main():
     page = (page.replace("__LIBS__", embed(libs)).replace("__HAND__", embed(hand_meta)).replace("__PACKS__", embed(packs))
             .replace("__STATS__", embed(stats)).replace("__SYNTAX__", read(os.path.join(HERE, "syntax.html")))
             .replace("__INTRO__", read(os.path.join(HERE, "intro.html"))
-                     .replace("@@router_json@@", html.escape(router_pretty)).replace("@@router_b1@@", html.escape(b1.rstrip("\n")))))
+                     .replace("@@router_b1@@", html.escape(b1.rstrip("\n")))))
     with open(os.path.join(a.out, "index.html"), "w", encoding="utf-8") as fh:
         fh.write(page)
     print(json.dumps({"rules": totals.n_rules, "packs": len(packs), "hand": len(hand_meta), **stats}))

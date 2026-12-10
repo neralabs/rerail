@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { isAbsolute, sep } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -35,17 +36,24 @@ export function mcpToolRegistration(operation: Operation) {
  */
 const listings = new WeakMap<Operation, Tool>();
 
+/** Share definitions only within one tool. The SDK can reuse its validator when the tool and schema both match. */
+function toolOutputJsonSchema(name: string, output: z.ZodObject): Record<string, unknown> {
+  const schema = z.toJSONSchema(output, { target: "draft-7", io: "output", reused: "ref" });
+  const digest = createHash("sha256").update(JSON.stringify(schema)).digest("hex");
+  return { ...schema, $id: `urn:rerail:mcp:output:${encodeURIComponent(name)}:${digest}` };
+}
+
 /**
  * The operation's tool as the SDK's own `tools/list` writes it from the same registration: the input and output schemas
  * as draft-7 JSON Schema in their input and output forms, an output schema only for an object, and the task support
- * `registerTool` gives.
+ * `registerTool` gives. Output schemas also have IDs and share repeated parts within the tool.
  */
 function toolListing(operation: Operation): Tool {
   let listing = listings.get(operation);
   if (listing !== undefined) return listing;
   const { description, inputSchema, outputSchema, annotations } = mcpToolRegistration(operation);
   const input = z.toJSONSchema(z.object(inputSchema), { target: "draft-7", io: "input" });
-  const output = outputSchema instanceof z.ZodObject ? z.toJSONSchema(outputSchema, { target: "draft-7", io: "output" }) : undefined;
+  const output = outputSchema instanceof z.ZodObject ? toolOutputJsonSchema(operation.id, outputSchema) : undefined;
   // Both are written from object schemas, so each is the object JSON Schema a tool's listing declares.
   listing = {
     name: operation.id,

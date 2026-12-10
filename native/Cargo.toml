@@ -272,7 +272,7 @@ rerail-w = { path = "crates/w", default-features = false, features = ["test-hook
 # Tier 1's test hooks (the relocations' recording) for the engine's tests.
 rerail-compiler = { path = "crates/compiler", features = ["test-hooks"] }
 # The parsers' tests, and every executor of a block program (`regex_block`'s tests).
-rerail-parser-tests = { path = "crates/parser_tests" }
+rerail-parser-tests = { path = "crates/parser_tests", features = ["test-hooks"] }
 # The test-only dialects' grammars: `builtin-parser` without tree-sitter-python,
 # tree-sitter-typescript and tree-sitter-javascript, which Rerail vendors.
 ast-grep-language = { version = "=0.51.0", default-features = false, features = ["tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-c-sharp", "tree-sitter-css", "tree-sitter-go", "tree-sitter-html", "tree-sitter-java", "tree-sitter-json", "tree-sitter-kotlin", "tree-sitter-lua", "tree-sitter-php", "tree-sitter-ruby", "tree-sitter-rust", "tree-sitter-scala", "tree-sitter-swift"] }
@@ -288,7 +288,7 @@ napi-build = "2.2"
 sha2 = "0.11"
 # The vendored grammars' build (`src/build_grammars.rs`), which the build script mounts; it runs in rerail-lang's
 # once the crate split gives it there (`BUILDS_GRAMMARS`).
-cc = "=1.11.3"
+cc = "=1.12.0"
 tree-sitter-generate = { version = "=0.27.2", default-features = false }
 flate2 = "=1.1.11"
 # Reads and validates the language registry (`languages/*.json`) the build generates tables from.

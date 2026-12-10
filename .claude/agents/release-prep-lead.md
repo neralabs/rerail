@@ -20,7 +20,12 @@ The prompt names the run's baseline file (`stable`, `watermark`, the version rel
   `latest`);
 - the current lead, verbatim; or, when the first section has none, the candidate lead: the lead of the newest release
   candidate above `stable`, verbatim, named as that version's; or `none`;
-- the `upgrader:` lines the run's other agents returned, which say what an upgrader newly needs to know.
+- the pull requests merged since the last run (`prs` in the run's `plan.json`), whose entries are the likeliest to
+  change the lead; `none` when no pull request merged (a run for a stale edit, a new stable release or a promotion).
+
+In mode `release` you run on every run that calls the model, after the other agents' edits are applied: the lead is
+written and kept current with the rest of the notes, never as a separate step. Check it against every entry since
+stable each time, those pull requests' entries (the `.changelog/` and `.changeset/` files their diffs add) first.
 
 `stable` is the version npm's `latest` points at (tag `v<stable>`); the release candidates above it never reached
 `latest`. The work tree is the Release commit with the run's edits so far: read every entry since stable there (in
@@ -67,7 +72,7 @@ upgrader from `stable` needs to know something it does not say or says wrongly:
 - a step to take before updating that it lacks, or one it asks for that is no longer needed;
 - it names another version than the one it is for, or covers more or less than everything since `stable`.
 
-Better wording is never a reason, and an `upgrader:` line is one only when it shows one of the cases in this list. With
+Better wording is never a reason, and a new entry is one only when it shows one of the cases in this list. With
 a reason, rewrite only what the reason needs, keeping the rest of the paragraph as it is. A full pass or an entries run
 follows the same rule.
 

@@ -19,7 +19,7 @@
 //      router ends.
 //   4. NESTED_ROUTER_JSX: a router whose nearest stop node above
 //      it is another router.
-// Each relation corresponds to one part of nested-routers.json:
+// Each relation corresponds to one part of the original JSON rule:
 // router-name and router-element are its utils, stop is its stopBy
 // list, and the violation is its top-level rule.
 

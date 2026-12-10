@@ -172,3 +172,19 @@ describe("the .rerail children's folders", () => {
     expect(removeLeftoverChildFolders(join(root, "no-home"), temp)).toEqual({ removed: [], inUse: [], failed: [] });
   });
 });
+
+describe("the Node a .rerail child starts with", () => {
+  // Homebrew's cleanup after `brew upgrade` deletes the versioned keg a running daemon's `process.execPath` names.
+  it("is the one this process started on, by the path its upgrade keeps, once the binary this process runs is gone", { timeout: 60_000 }, async () => {
+    const rule = join(root, "works.rerail");
+    writeFileSync(rule, '.policy "works" revision 1\n.description "A rule."\n.language python\n.mode log\n.scope include "**/*.py"\n');
+    const execPath = process.execPath;
+    process.execPath = join(root, "Cellar", "node@24", "24.21.0", "bin", "node");
+    try {
+      expect(await runChild(() => ({ kind: "describe", paths: [rule] }), { cwd: PACKAGE_ROOT, budgets: { deadlineMs: 60_000, threads: 1, memoryBytes: 2 ** 31, store: false } }))
+        .toMatchObject({ status: "completed" });
+    } finally {
+      process.execPath = execPath;
+    }
+  });
+});

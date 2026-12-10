@@ -77,7 +77,9 @@ describe("reading .rerail rule files", { timeout: 30_000 }, () => {
     const before = reads.ruleFilesGeneration();
 
     const started = performance.now();
-    expect(reads.describeRuleFiles([path])).toEqual([{ path, ok: false, error: reads.READING_IN_BACKGROUND }]);
+    const [row] = reads.describeRuleFiles([path]);
+    expect(row).toEqual({ path, ok: false, error: reads.READING_IN_BACKGROUND, beingRead: true });
+    expect(reads.isBeingRead(row!)).toBe(true);
     expect(performance.now() - started).toBeLessThan(1_000);
 
     let rows: RrDescription[] = [];

@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { realpath as realpathAsync } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** True when `candidate` is `root` or below it; canonicalize both first when symlinked identity matters. */
@@ -49,6 +50,14 @@ export function earlierRealpath(path: string): string {
  */
 export function physicalPath(path: string, platform: NodeJS.Platform = process.platform): string {
   return resolvedThrough(path, realpathOn(platform));
+}
+
+/**
+ * Whether `root` is the home folder, by any path that leads to it: compared as stored, since Windows paths ignore case
+ * and a home spelled `c:\users\me` is still the home folder, and through links.
+ */
+export function isHomeFolder(root: string, home: string = homedir()): boolean {
+  return physicalPath(root) === physicalPath(home);
 }
 
 /** {@link physicalPath} as Rerail 0.1.4 and earlier gave it, through {@link earlierRealpath}: the key they recorded a checkout under. */

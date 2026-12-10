@@ -1,0 +1,128 @@
+/**
+ * What a candidate does by its core version. A journey decides which behaviour to expect from the version alone, never
+ * by probing for the behaviour, so a release that loses it fails instead of being skipped. Each feature names the first
+ * core release that has it; a prerelease of that release counts as that release, since it is cut from main once the
+ * feature is there (0.2.3-next.1 is 0.2.3 here).
+ *
+ * A hand-written journey of a feature that main has and no release yet does gates its checks on a `FIRST_CORE_*`
+ * constant here (journeys/README.md, "A journey for a feature not released yet").
+ */
+import { lt, parse } from "semver";
+import type { Sandbox } from "./sandbox.js";
+
+/**
+ * Whether core `version` is older than `first`, comparing only the release (major.minor.patch): a prerelease of `first`
+ * is not older, and a prerelease of an earlier release is.
+ */
+export function predatesRelease(version: string, first: string): boolean {
+  const parsed = parse(version);
+  if (parsed === null) throw new Error(`${version} is not a core version`);
+  return lt(`${parsed.major}.${parsed.minor}.${parsed.patch}`, first);
+}
+
+/** The core version of the candidate installed in the sandbox (`rerail version` prints `rerail <version>`). */
+export async function candidateCoreVersion(sandbox: Pick<Sandbox, "rerail">): Promise<string> {
+  const printed = await sandbox.rerail(["version"]);
+  const version = /^rerail (\S+)/u.exec(printed.stdout.trim())?.[1];
+  if (printed.status !== 0 || version === undefined) throw new Error(`rerail version printed ${JSON.stringify(printed.stdout.trim())} (exit ${printed.status})\n${printed.stderr}`);
+  return version;
+}
+
+/**
+ * The first core release whose engine ships in its own npm packages, one per system and processor, which core pins as
+ * optional dependencies (PR #1009, 9574674c5f; v0.2.0 lacks it, and 0.2.0 never reached npm). An older core bundles
+ * every system's engine in its own `native/` folder.
+ */
+export const FIRST_CORE_WITH_ENGINE_PACKAGES = "0.2.1";
+
+// TODO(PR 1174): set to the first core release that contains 6b2fc78906 (PR #1174, #1157) once one is tagged.
+/**
+ * The first core release whose upgrade of an older release's database survives one damaged scan request or audit: it
+ * leaves the damaged row out and names it, where an older release stops every open of the database. The fix was made
+ * for a database of 0.1.4 or earlier; the upgrade journey checks it from its own older release.
+ */
+export const FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS = "0.2.3";
+
+// TODO(PR 1045): set to the first core release that contains 31b8c5d4e5 (PR #1045) once one is tagged.
+/** The first core release with `GET /api/rule-packs/published`, the packs Add rule packs offers; an older core answers 404. */
+export const FIRST_CORE_WITH_PUBLISHED_PACKS = "0.2.3";
+
+// TODO(PR 1298): set to the first core release that contains c7a6039437 (PR 1298, the approval guard's removal) once one is tagged.
+/** The first core release without the approval guard: nothing asks for an approval, and every rule and pack runs as set. */
+export const FIRST_CORE_WITHOUT_APPROVAL_GUARD = "0.2.3";
+
+// TODO(PR 1376): set to the first core release that contains 757d95f219 (PR 1376, #1324) once one is tagged.
+/** The first core release whose `--delete-data` also deletes the coding agents' recovery records in `~/.rerail` when `RERAIL_HOME` is elsewhere. */
+export const FIRST_CORE_DELETING_HOME_RECOVERY_RECORDS = "0.2.3";
+
+// TODO(PR 1295): set to the first core release that contains 348c37acfc (PR 1295) once one is tagged.
+/**
+ * The first core release that reads each change once and gives it to the agent that made it: a write in another
+ * worktree, by a Cursor session running there (#1325) or a `cd <worktree> && …` command (#1030), is its writer's; a
+ * write during another session's shell call is not that session's too (#1028); and `git stash pop` steers no one (#1326).
+ * It also reads Codex's edit tool (`apply_patch`) and has `rerail provenance claim` and `dispatch`.
+ */
+export const FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT = "0.2.3";
+
+// TODO(PR 1232): set to the first core release that contains cee2bdc297 (PR 1232) once one is tagged.
+/** The first core release whose `rerail rules add` takes a `.rerail` rule; an older one takes a draft's JSON alone. */
+export const FIRST_CORE_ADDING_RERAIL_RULES = "0.2.3";
+
+/**
+ * The first core release whose status line draws a session's latest audit when it ran outside the session's own
+ * folder (another worktree, a submodule, another repository); an older one reads "audit unavailable" there (PR 1427,
+ * aed154016a, #642, first tagged in v0.2.4).
+ */
+export const FIRST_CORE_DRAWING_AN_AUDIT_ELSEWHERE = "0.2.4";
+
+/**
+ * The first core release whose dashboard link carries a one-time code the daemon issues (`POST /access/code`), which
+ * the page exchanges once for the access token; an older one's link carries the token itself, and has no such route
+ * (741e8e5d2c, first tagged in v0.2.4).
+ */
+export const FIRST_CORE_WITH_DASHBOARD_LINK_CODES = "0.2.4";
+
+/**
+ * The first core release that files a checkout a coding agent's session reaches first, by its remote alone, under the
+ * repository Rerail already knows by that remote without running its rules there, until a person accepts it
+ * (`rerail start` there, or `POST /api/checkouts/accept`). An older one runs the repository's rules there at once, and
+ * has no such route (741e8e5d2c, first tagged in v0.2.4).
+ */
+export const FIRST_CORE_ACCEPTING_RECORDED_CHECKOUTS = "0.2.4";
+
+/**
+ * The first core release whose daemon reads `.rerail` rule files in a child process, and answers a file it has no
+ * reading of yet as still being read (741e8e5d2c, first tagged in v0.2.4). From it, `rerail rules add` returns before
+ * a `.rerail` rule is listed (#1440); an older one lists the rule by then.
+ */
+export const FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS = "0.2.4";
+
+/**
+ * The first core release that keeps the engine's reading of a rule created by you beside its folder, so its daemon lists
+ * a `.rerail` rule as soon as `rerail rules add` returns (7019dd95ce, decision 0784, first tagged in v0.2.5). From
+ * FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS until it, the rule is listed a second or two late (#1440).
+ */
+export const FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED = "0.2.5";
+
+/**
+ * The first core release whose rule sheet on the dashboard sets a rule's mode (its Steer · Log only choice), as
+ * set-up's tips say it does; an older one's sheet shows the mode read-only and hands the change to the coding agent
+ * (PR #1428, 47e8f97d0e, #731, first tagged in v0.2.4).
+ */
+export const FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD = "0.2.4";
+
+// TODO(PR 1198): set to the first core release that includes PR 1198 (packs add attaches the pack) once it ships.
+/**
+ * The first core release whose `rerail packs add` adds the pack to the repository of the checkout it runs in. From it,
+ * `rerail packs recommend` says which suggested packs are added here and ends with the command for the others, or
+ * with none; an older one always ends `Install them with: rerail packs add …`.
+ */
+export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";
+
+// TODO(rule-home-migration): set to the first core release that ships `rerail rules move`, the library-rule move/remove-local routes, and `409 new-rules-in-repo` once tagged.
+/**
+ * The first core release with `rerail rules move`, `POST /api/library-rules/{id}/move`,
+ * `POST /api/library-rules/{id}/remove-local`, and `409 new-rules-in-repo` on `PUT /api/library-rules/{id}`; an older
+ * core lacks those routes and answers 404.
+ */
+export const FIRST_CORE_WITH_RULE_MIGRATION = "0.2.5";

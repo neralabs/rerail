@@ -32,9 +32,9 @@ const GUESTS: std::ops::Range<i64> = (1 << 30)..(1 << 31);
 pub(in crate::code_rule_dsl) type Docs = HashMap<String, (Content, i64)>;
 
 /// The documents that differ between two runs: each one's entry before and after (`None`: not read in that run).
-/// `None` when an entry is not in the memo (it was emptied, or a chunk's rows were not attributable).
+/// `None` when an entry is not in the memo (its program's were let go or not held, or a chunk's rows were not
+/// attributable).
 pub(super) fn changed(old: &Docs, new: &Docs, held: &memo::Held, program: &[u8; 32]) -> Option<Vec<(Option<Entry>, Option<Entry>)>> {
-    let held = held.lock().expect("the session memo");
     let live = std::env::var_os("RERAIL_STRATA_LIVE").is_some();
     let entry = |path: &str, (content, key): (Content, i64)| -> Option<Entry> {
         let Content::Held(digest) = content else {
@@ -43,11 +43,11 @@ pub(super) fn changed(old: &Docs, new: &Docs, held: &memo::Held, program: &[u8; 
             }
             return None;
         };
-        let found = held.get(&(digest, path.to_owned(), *program));
-        if live && found.is_none_or(|e| e.key != key) {
-            eprintln!("RERAIL_STRATA_LIVE changed documents: {path} has no memo entry (held {}, key {key} vs {:?})", held.len(), found.map(|e| e.key));
+        let found = held.get(&digest, path, program);
+        if live && found.as_ref().is_none_or(|e| e.key != key) {
+            eprintln!("RERAIL_STRATA_LIVE changed documents: {path} has no memo entry (key {key} vs {:?})", found.as_ref().map(|e| e.key));
         }
-        found.filter(|e| e.key == key).cloned()
+        found.filter(|e| e.key == key).map(|e| Entry::clone(&e))
     };
     let mut out = Vec::new();
     for (path, &now) in new {

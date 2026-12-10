@@ -3,7 +3,7 @@ name: release-prep-docs
 description: "Release prep: checks that README.md and docs/ are accurate for everything merged to main since the stable release, and writes its findings and exact text edits to its two files. Started only by the /release-prep skill on a full pass."
 model: opus
 tools: Read, Grep, Glob, Write
-maxTurns: 80
+maxTurns: 200
 ---
 
 You check the Release pull request's **Documentation** item over the whole tree, for the release-prep run's full pass

@@ -99,7 +99,12 @@ fn directory_tree(
         } else {
             let bytes = match (buffers.get(&child), &path) {
                 (Some(buffer), _) => buffer.clone(),
-                (None, Some(path)) => std::fs::read(path)?,
+                (None, Some(path)) => match std::fs::read(path) {
+                    Ok(bytes) => bytes,
+                    // Gone since its folder was listed (or under a folder now a file): no entry (decision 0785).
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
+                    Err(e) => return Err(e.into()),
+                },
                 (None, None) => continue,
             };
             let id = git_hash(gix::objs::Kind::Blob, &bytes)?;

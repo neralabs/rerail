@@ -305,8 +305,15 @@ export class NativeSessionServer {
     for (const deferred of this.#deferred.values()) clearTimeout(deferred.expiry);
     this.#deferred.clear();
     await this.#sweepTask;
-    await Promise.all([...this.#sessions.keys()].map(async sessionId =>
+    // Every session closes before the server's close ends, and one whose end fails costs only its own record: over a
+    // damaged settings page, the end of each session whose folder has saved settings fails on its settings read, and a
+    // close that failed with the first would end the daemon's close there, before the engine service's.
+    const sessionIds = [...this.#sessions.keys()];
+    const ends = await Promise.allSettled(sessionIds.map(async sessionId =>
       this.#lanes.run(sessionId, () => this.#close(sessionId))));
+    ends.forEach((end, index) => {
+      if (end.status === "rejected") process.stderr.write(`Rerail native session ${sessionIds[index]} could not end as the server closed: ${String(end.reason)}\n`);
+    });
     await Promise.all(this.#disposals);
   }
 

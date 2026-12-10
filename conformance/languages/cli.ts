@@ -16,9 +16,9 @@ import { summarize, writeSummary } from "./summary.js";
 const USAGE = `Language-pack rule conformance (T4).
 
   node --import tsx conformance/languages/cli.ts --pack <name> [options]
-  node --import tsx conformance/languages/cli.ts --check [--pack <name>] [--base <sha>] [--out <dir>]
-  node --import tsx conformance/languages/cli.ts --check [--pack <name>] --shard <k>/<n> --results-out <dir>
-  node --import tsx conformance/languages/cli.ts --check [--pack <name>] --results <dir> [--base <sha>] [--out <dir>]
+  node --import tsx conformance/languages/cli.ts --check [--pack <name>] [--base <sha>] [--out <dir>] [--request-limit <minutes>]
+  node --import tsx conformance/languages/cli.ts --check [--pack <name>] --shard <k>/<n> --results-out <dir> [--request-limit <minutes>]
+  node --import tsx conformance/languages/cli.ts --check [--pack <name>] --results <dir> [--base <sha>] [--out <dir>] [--request-limit <minutes>]
 
   --pack <name>         pack under packs/<name>/ (or --pack-dir <dir>)
   --fixtures            score the upstream rule fixtures
@@ -40,7 +40,13 @@ const USAGE = `Language-pack rule conformance (T4).
   --shard <k>/<n>       with --check and --results-out: evaluate shard k of n of every pack's scoring, write the
                         results to <dir>, and judge nothing
   --results <dir>       with --check: report and judge from the results every shard wrote to <dir>, evaluating
-                        nothing`;
+                        nothing
+  --request-limit <minutes>
+                        with --check: fail, naming the request, when a worker has not answered one in this long (a
+                        hung worker otherwise holds the run until something outside stops it)`;
+
+/** The longest `--request-limit`: a Node timer of more than 2^31 - 1 ms fires at once. */
+const MAX_REQUEST_LIMIT_MINUTES = Math.floor((2 ** 31 - 1) / 60_000);
 
 function formatRatio(value: number | null): string {
   return (value === null ? "-" : value.toFixed(3)).padStart(5);
@@ -122,10 +128,11 @@ export function parseCli(args: readonly string[]) {
       shard: { type: "string" },
       "results-out": { type: "string" },
       results: { type: "string" },
+      "request-limit": { type: "string" },
       help: { type: "boolean", default: false },
     },
   });
-  if (values.help) return { values, directories: [], shard: undefined };
+  if (values.help) return { values, directories: [], shard: undefined, requestLimitMs: undefined };
   if (values.check && values["pack-dir"] !== undefined) throw new Error("--check judges the repository's packs/; it does not take --pack-dir (use --pack <name>)");
   const directories =
     values["pack-dir"] !== undefined
@@ -138,12 +145,20 @@ export function parseCli(args: readonly string[]) {
   if (directories.length === 0) throw new Error(`--pack, --pack-dir or --check is required\n\n${USAGE}`);
   if (values.check && values.write) throw new Error("--check runs the fixtures and the samples; it does not take --write");
   if (values.check && values.rule !== undefined) throw new Error("--check judges every rule; it does not take --rule");
-  if (!values.check && (values.base !== undefined || values.out !== undefined || values.shard !== undefined || values.results !== undefined))
-    throw new Error("--base, --out, --shard and --results go with --check");
+  if (!values.check && (values.base !== undefined || values.out !== undefined || values.shard !== undefined || values.results !== undefined || values["request-limit"] !== undefined))
+    throw new Error("--base, --out, --shard, --results and --request-limit go with --check");
   if ((values.shard === undefined) !== (values["results-out"] === undefined)) throw new Error("--shard and --results-out go together");
   if (values.shard !== undefined && (values.results !== undefined || values.base !== undefined || values.out !== undefined))
     throw new Error("--shard only evaluates; --results, --base and --out go with the run that reports");
-  return { values, directories, shard: values.shard === undefined ? undefined : parseShard(values.shard) };
+  const requestLimit = values["request-limit"] === undefined ? undefined : Number(values["request-limit"]);
+  if (requestLimit !== undefined && !(requestLimit > 0 && requestLimit <= MAX_REQUEST_LIMIT_MINUTES))
+    throw new Error(`--request-limit takes a number of minutes above 0 and at most ${MAX_REQUEST_LIMIT_MINUTES}, not ${values["request-limit"]}`);
+  return {
+    values,
+    directories,
+    shard: values.shard === undefined ? undefined : parseShard(values.shard),
+    requestLimitMs: requestLimit === undefined ? undefined : requestLimit * 60_000,
+  };
 }
 
 /** Where `--check` reads and writes, beyond the packs and the options. */
@@ -154,6 +169,8 @@ interface CheckPaths {
   results?: string;
   base?: string;
   out?: string;
+  /** `--request-limit`, in milliseconds. */
+  requestLimitMs?: number;
 }
 
 /**
@@ -161,7 +178,7 @@ interface CheckPaths {
  * `--results` names them), printed in order, then the gate; or, with `--shard`, only that shard's results.
  */
 async function check(directories: readonly string[], options: PlanOptions, paths: CheckPaths): Promise<boolean> {
-  const pool = new WorkerPool();
+  const pool = new WorkerPool(paths.requestLimitMs === undefined ? {} : { requestLimitMs: paths.requestLimitMs });
   const temporary = paths.results === undefined && paths.shard === undefined ? mkdtempSync(join(tmpdir(), "rerail-conformance-")) : undefined;
   try {
     if (paths.shard !== undefined) {
@@ -188,7 +205,7 @@ async function check(directories: readonly string[], options: PlanOptions, paths
 }
 
 async function main(): Promise<void> {
-  const { values, directories, shard } = parseCli(process.argv.slice(2));
+  const { values, directories, shard, requestLimitMs } = parseCli(process.argv.slice(2));
   if (values.help) {
     console.log(USAGE);
     return;
@@ -207,6 +224,7 @@ async function main(): Promise<void> {
       ...(values.results === undefined ? {} : { results: values.results }),
       ...(values.base === undefined ? {} : { base: values.base }),
       ...(values.out === undefined ? {} : { out: values.out }),
+      ...(requestLimitMs === undefined ? {} : { requestLimitMs }),
     };
     if (!(await check(directories, options, paths))) process.exitCode = 1;
     return;

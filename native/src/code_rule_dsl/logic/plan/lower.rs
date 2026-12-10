@@ -31,6 +31,15 @@ impl Domain {
     fn symbolic(self) -> bool {
         matches!(self, Domain::Kind | Domain::Field | Domain::Name)
     }
+    /// How an output's column of this domain is typed (`output::col`): a node; a text (a name, a kind, a field); else
+    /// an integer.
+    pub fn column(self) -> u8 {
+        match self {
+            Domain::Node => super::output::col::NODE,
+            Domain::Name | Domain::Kind | Domain::Field => super::output::col::TEXT,
+            Domain::Int => super::output::col::INT,
+        }
+    }
 }
 
 /// The domains of a functor's arguments and of its value, where it fixes them: `@cat`'s parts and whole are names,

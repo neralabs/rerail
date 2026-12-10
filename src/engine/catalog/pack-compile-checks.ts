@@ -21,10 +21,10 @@ import { describeRerailRules, type RerailDescriber, type RerailDescription } fro
 export const PACK_COMPILE_CHECKS_FILE = "pack-compile-checks.json";
 
 /**
- * Engine builds whose verdicts are kept, the latest first: a Git checkout's build and the managed installation can
- * share one home, and neither should drop the other's.
+ * Engine builds whose verdicts and readings are kept, the latest first: a Git checkout's build and the managed
+ * installation can share one home, and neither should drop the other's.
  */
-const KEPT_BUILDS = 4;
+export const KEPT_BUILDS = 4;
 
 /**
  * Per engine build, each pack's verdict: null when every rule compiled, else why the pack is left out; under `notRun`,
@@ -57,10 +57,10 @@ export interface PackCompileChecks {
 }
 
 /**
- * The engine build verdicts hold for: the native addon this process runs, by path and by its time and size as it was
- * loaded (`loadedEngineFile`), and the capabilities rules compile against.
+ * The engine build verdicts and kept readings hold for: the native addon this process runs, by path and by its time and
+ * size as it was loaded (`loadedEngineFile`), and the capabilities rules compile against. Undefined without an engine.
  */
-function engineBuild(): string | undefined {
+export function engineBuild(): string | undefined {
   try {
     const { path: addon, mtimeMs, size } = loadedEngineFile();
     const capabilities = readFileSync(resolve(bundledCodeRuleDslDirectory(), "capabilities.json"));

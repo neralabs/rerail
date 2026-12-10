@@ -8,7 +8,7 @@ const rules = "http://127.0.0.1:4737/#rules";
 /** The footer's states (plan §3), as `readPresentation` builds them: the brand first, then the items with their links. */
 const STATES: Record<string, Pick<SessionPresentation, "status" | "parts">> = {
   "on": { status: "on", parts: [{ text: "", url: session }, { text: "26 rules", url: rules }] },
-  "on-steered": { status: "on", parts: [{ text: "", url: session }, { text: "26 rules", url: rules }, { text: "steered 3×", url: session }] },
+  "on-steered": { status: "on", parts: [{ text: "", url: session }, { text: "26 rules", url: rules }, { text: "steered 3×", url: rules }] },
   "not-on-here": { status: "not-on-here", parts: [{ text: "", url: null }, { text: "not on here", url: null }] },
   "not-running": { status: "not-running", parts: [{ text: "", url: null }, { text: "not running", url: null }] },
   "not-set-up": { status: "not-set-up", parts: [{ text: "", url: null }, { text: "not set up", url: rules }, { text: "rerail start", url: null }] },

@@ -1,7 +1,8 @@
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { launcherRecordedNode, olderNodeStep } from "../../src/harness/index.js";
+import { launcherRecordedNode } from "../../src/engine/index.js";
+import { olderNodeStep } from "../../src/harness/index.js";
 import { launcherShim } from "../../src/setup/updater.js";
 import { temporaryDirectories } from "../support/hook-events.js";
 

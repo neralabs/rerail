@@ -4,7 +4,8 @@ import {
   answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts, type RerailEventLoop,
 } from "../../engine/adapter-contract.js";
 import { shellWord } from "../../engine/command-line.js";
-import { readLedgerFile, writeLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { readLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { CLAUDE_BACKGROUND_MARK, writeFixedRecord } from "../../runtime/session-records.js";
 import { claudeHookEvents, claudeWorkspace } from "./claude-event-adapter.js";
 import {
   deliveryConflicts,
@@ -147,7 +148,7 @@ function backgroundPath(storageRoot: string, sessionId: string): string {
  */
 async function withBackgroundKnown(events: readonly AdapterEvent[], path: string): Promise<readonly AdapterEvent[]> {
   if (events.some(event => event.kind === "call" && event.effect?.kind === "command" && event.effect.background)) {
-    await writeLedgerFile(path, dirname(path), "").catch(() => undefined);
+    await writeFixedRecord(CLAUDE_BACKGROUND_MARK, path).catch(() => undefined);
   }
   if (!events.some(event => event.kind === "background-ended")) return events;
   if (await readLedgerFile(path, dirname(path)) === undefined) return events.filter(event => event.kind !== "background-ended");

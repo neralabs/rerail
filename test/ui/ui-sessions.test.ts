@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { violationOutcome } from "../../ui/derive.js";
 import { cardOutcome, coverageGaps, outcomeBadge, placesHeading } from "../../ui/render/timeline.js";
-import { discoveryGapPlaces, lastEventAt, openState, sessionCorrections, sessionDeclinedTotal, STALE_MIN, violationCounts, type SessionRow } from "../../ui/sessions-model.js";
+import { shortClock, shortStamp } from "../../ui/format.js";
+import { discoveryGapPlaces, groupByDay, lastEventAt, openState, rowWhen, sessionCorrections, sessionDeclinedTotal, STALE_MIN, violationCounts, type SessionRow } from "../../ui/sessions-model.js";
 import { data, pagedList } from "../../ui/state.js";
 
 const MIN = 60_000;
@@ -50,6 +51,74 @@ describe("live or idle, from the list row's lastEventAt", () => {
 
   it("has no live state once the session ended, however recent its last event", () => {
     expect(openState(row({ endedAt: NOW - MIN, lastEventAt: NOW - MIN }), NOW)).toBeNull();
+  });
+});
+
+describe("the list's day groups", () => {
+  const DAY = 24 * 60 * MIN;
+  // Local midday, so "today" and the days before it are the same in every timezone the tests run in.
+  const NOON = new Date(2027, 0, 15, 12).getTime();
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("files a session under the day it was last active, so one started days ago and still running is today's", () => {
+    vi.useFakeTimers({ now: NOON });
+    const groups = groupByDay([
+      // As a page from before the long-running session's newest event left them: newest start first.
+      row({ sessionId: "yesterday", startedAt: NOON - DAY - 60 * MIN, endedAt: NOON - DAY - 30 * MIN, lastEventAt: NOON - DAY - 30 * MIN }),
+      row({ sessionId: "ended-today", startedAt: NOON - 3 * DAY, endedAt: NOON - 30 * MIN, lastEventAt: null }),
+      row({ sessionId: "running", startedAt: NOON - 5 * DAY, lastEventAt: NOON - 2 * MIN }),
+      row({ sessionId: "untouched", startedAt: NOON - 5 * DAY - 60 * MIN, endedAt: NOON - 5 * DAY, lastEventAt: NOON - 5 * DAY }),
+    ]);
+    expect(groups.map(g => [g.name, g.rows.map(s => s.sessionId)])).toEqual([
+      ["Today", ["running", "ended-today"]],
+      ["Yesterday", ["yesterday"]],
+      ["5 days ago", ["untouched"]],
+    ]);
+  });
+
+  it("leaves a session with no end recorded under the day of its last event, not today", () => {
+    vi.useFakeTimers({ now: NOON });
+    const silent = row({ sessionId: "silent", startedAt: NOON - 4 * DAY - 60 * MIN, endedAt: null, lastEventAt: NOON - 4 * DAY });
+    expect(openState(silent, NOON)).toBe("stale");
+    expect(groupByDay([silent]).map(g => g.name)).toEqual(["4 days ago"]);
+  });
+
+  it("dates a session by its loaded transcript's newest event when the row lags a poll", () => {
+    vi.useFakeTimers({ now: NOON });
+    loadTranscript("s1", NOON - MIN);
+    const groups = groupByDay([row({ sessionId: "s1", startedAt: NOON - 2 * DAY, lastEventAt: NOON - 2 * DAY })]);
+    expect(groups.map(g => g.name)).toEqual(["Today"]);
+  });
+});
+
+describe("rowWhen: a list row's start and end", () => {
+  const NOON = new Date(2027, 0, 15, 12).getTime(), DAY = 24 * 60 * MIN;
+
+  it("gives the end as a time alone when it is on the start's day", () => {
+    const s = row({ startedAt: NOON - 3 * DAY, endedAt: NOON - 3 * DAY + 41 * MIN });
+    expect(rowWhen(s, NOON)).toEqual({ started: `Started ${shortStamp(s.startedAt, NOON)}`, ended: `Ended ${shortClock(s.endedAt!)}` });
+  });
+
+  it("gives the end its own date when the session ran past midnight", () => {
+    const s = row({ startedAt: NOON - 2 * DAY, endedAt: NOON - DAY - 3 * 60 * MIN });
+    expect(rowWhen(s, NOON).ended).toBe(`Ended ${shortStamp(s.endedAt!, NOON)}`);
+    expect(shortStamp(s.endedAt!, NOON)).not.toBe(shortClock(s.endedAt!));
+  });
+
+  it("names the year only for a session from another year than now's, whatever the clock says", () => {
+    // The clock reads a third year, so a year taken from it rather than from now shows on both rows.
+    vi.useFakeTimers({ now: new Date(2030, 5, 1).getTime() });
+    try {
+      expect(rowWhen(row({ startedAt: NOON - DAY, endedAt: NOON - DAY + MIN }), NOON).started).not.toContain("2027");
+      expect(rowWhen(row({ startedAt: NOON - 30 * DAY, endedAt: NOON - 30 * DAY + MIN }), NOON).started).toContain("2026");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads In progress while open and live, and No end recorded once silent", () => {
+    expect(rowWhen(row({ startedAt: NOON - 5 * DAY, lastEventAt: NOON - 2 * MIN }), NOON).ended).toBe("In progress");
+    expect(rowWhen(row({ startedAt: NOON - 5 * DAY, lastEventAt: NOON - 4 * DAY }), NOON).ended).toBe("No end recorded");
   });
 });
 
@@ -124,7 +193,8 @@ describe("a timeline card's outcome badge", () => {
 
   it("reads Steered, Rerail told the coding agent, only for a steer that reached it", () => {
     expect(badgeOf({ logged: false, delivered: true })).toEqual(["Steered", "Rerail told the coding agent."]);
-    expect(badgeOf({ logged: true, delivered: false })).toEqual(["Logged", "Rerail recorded it; the coding agent wasn’t told."]);
+    // As History's row reads it: every violation is logged, and this one was told to no agent.
+    expect(badgeOf({ logged: true, delivered: false })).toEqual(["Log only", "Logged. Its rule was on Log, so the coding agent wasn’t told."]);
   });
 
   it("reads Not sent, never Steered, for a Steer-mode finding whose steer Rerail dropped or has yet to send", () => {

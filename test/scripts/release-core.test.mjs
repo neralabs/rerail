@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { changesPackage, coreChanges, lockChangesCore, matrixChanges, publishRetryRefusal, retrySummary, shipsWithCore } from "../../scripts/release/core-paths.mjs";
 import { admitsRefusingCore, CHANGE_TYPES, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, setLockVersion, setPackageVersion, setPluginVersion, shippedLanguages, shippedRuleKeys, statedCore, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
 import { RELEASE_NOTE_WORDS, releaseNoteRefusal } from "../../scripts/release/release-notes.mjs";
@@ -316,37 +316,47 @@ describe("release notes: the lead, the entries, and what a note may say", () => 
     }
   });
 
-  describe("core-changelog-check.mjs", () => {
+  // One checkout for every case, built once: each case only rewrites .changelog/ and moves `base`. A checkout of its own
+  // for each check (copying the scripts, git init) took a case past vitest's 5 s default on a slow runner (#1471); the
+  // timeout is the Windows one, which the checks' process starts need on any slow runner.
+  describe("core-changelog-check.mjs", { timeout: 30_000 }, () => {
     const LONG = `${"word ".repeat(RELEASE_NOTE_WORDS + 1).trim()}\n`;
+    let root = "";
 
-    /** The check's result on a checkout whose base holds `base` in .changelog/ and that holds `after` there. */
+    /** Git in the checkout, quiet. */
+    const git = (...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd: root, stdio: "ignore" });
+
+    /** .changelog/ holding `files` and its README, and nothing else. */
+    const write = (files) => {
+      removeFolderSync(join(root, ".changelog"));
+      mkdirSync(join(root, ".changelog"));
+      writeFileSync(join(root, ".changelog", "README.md"), "# Changelog entries\n");
+      for (const [file, text] of Object.entries(files)) writeFileSync(join(root, ".changelog", file), text);
+    };
+
+    beforeAll(() => {
+      root = mkdtempSync(join(tmpdir(), "rerail-changelog-check-"));
+      // A copy of the scripts, since the check reads the checkout that holds it.
+      cpSync(join(ROOT, "scripts", "release"), join(root, "scripts", "release"), { recursive: true });
+      cpSync(join(ROOT, "scripts", "check", "check-internal-refs.mjs"), join(root, "scripts", "check", "check-internal-refs.mjs"));
+      // core.mjs installs a released core beside its engine package, whose table reaches the build's npm command.
+      cpSync(join(ROOT, "scripts", "build", "ensure-sqlite.mjs"), join(root, "scripts", "build", "ensure-sqlite.mjs"));
+      linkFolder(join(ROOT, "node_modules"), join(root, "node_modules"));
+      writeFileSync(join(root, "CHANGELOG.md"), "# Changelog\n\n## 0.1.0 (2026-10-27)\n\nA lead.\n");
+      git("init", "-q");
+    }, 30_000);
+    afterAll(() => {
+      if (root !== "") removeFolderSync(root);
+    });
+
+    /** The check's result on the checkout whose `base` holds `base` in .changelog/ and that holds `after` there. */
     function check(base, after) {
-      const root = mkdtempSync(join(tmpdir(), "rerail-changelog-check-"));
-      try {
-        // A copy of the scripts, since the check reads the checkout that holds it.
-        cpSync(join(ROOT, "scripts", "release"), join(root, "scripts", "release"), { recursive: true });
-        cpSync(join(ROOT, "scripts", "check", "check-internal-refs.mjs"), join(root, "scripts", "check", "check-internal-refs.mjs"));
-        // core.mjs installs a released core beside its engine package, whose table reaches the build's npm command.
-        cpSync(join(ROOT, "scripts", "build", "ensure-sqlite.mjs"), join(root, "scripts", "build", "ensure-sqlite.mjs"));
-        linkFolder(join(ROOT, "node_modules"), join(root, "node_modules"));
-        const git = (...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd: root, stdio: "ignore" });
-        const write = (files) => {
-          removeFolderSync(join(root, ".changelog"));
-          mkdirSync(join(root, ".changelog"));
-          writeFileSync(join(root, ".changelog", "README.md"), "# Changelog entries\n");
-          for (const [file, text] of Object.entries(files)) writeFileSync(join(root, ".changelog", file), text);
-        };
-        writeFileSync(join(root, "CHANGELOG.md"), "# Changelog\n\n## 0.1.0 (2026-10-27)\n\nA lead.\n");
-        write(base);
-        git("init", "-q");
-        git("add", "CHANGELOG.md", ".changelog");
-        git("commit", "-q", "-m", "base");
-        git("branch", "base");
-        write(after);
-        return spawnSync(process.execPath, [join("scripts", "release", "core-changelog-check.mjs"), "base"], { cwd: root, encoding: "utf8" });
-      } finally {
-        removeFolderSync(root);
-      }
+      write(base);
+      git("add", "-A", "CHANGELOG.md", ".changelog");
+      git("commit", "-q", "--allow-empty", "-m", "base");
+      git("branch", "-f", "base");
+      write(after);
+      return spawnSync(process.execPath, [join("scripts", "release", "core-changelog-check.mjs"), "base"], { cwd: root, encoding: "utf8" });
     }
 
     it("does not read an entry as new for being renamed to give it a type, or to change its type", () => {
@@ -371,6 +381,19 @@ describe("release notes: the lead, the entries, and what a note may say", () => 
 
     it("passes a new entry with a type", () => {
       expect(check({}, { "added-new.md": "A new entry.\n" }).status).toBe(0);
+    });
+
+    it("refuses a section that holds one change type's heading twice, as a stored edit reapplied on a rebuilt Release commit leaves it", () => {
+      const changelog = join(root, "CHANGELOG.md");
+      const before = readFileSync(changelog, "utf8");
+      try {
+        writeFileSync(changelog, "# Changelog\n\n## 0.1.1 (2026-10-28)\n\nA lead.\n\n### Changed\n\n- One.\n\n### Changed\n\n- Two.\n\n## 0.1.0 (2026-10-27)\n\nA lead.\n");
+        const result = check({}, {});
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain("the 0.1.1 (2026-10-28) section has `### Changed` 2 times (lines 7, 11)");
+      } finally {
+        writeFileSync(changelog, before);
+      }
     });
   });
 

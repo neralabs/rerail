@@ -42,13 +42,18 @@ const reviewer = (uses, ref, comment = " # v0.2.0", called = "review.yml") =>
     "      allow_approve: false",
     "",
   ].join("\n");
-const [reviewCaller, taskCaller] = REVIEWER_CALLERS;
-const taskWorkflow = (uses, ref, comment = "") => reviewer(uses, ref, comment, "task.yml");
-const files = ({ sdk = "18.12.2", cli = "0.51.0", host = sdk, reference = cli, uses = commitA, ref = uses, taskUses = commitA, taskRef = taskUses } = {}) => ({
+const [reviewCaller, taskCaller, checkCaller] = REVIEWER_CALLERS;
+const taskWorkflow = (uses, ref, comment = " # v0.2.0") => reviewer(uses, ref, comment, "task.yml");
+const checkWorkflow = (uses, ref, comment = " # v0.2.0") => reviewer(uses, ref, comment, "check.yml");
+const files = ({ sdk = "18.12.2", cli = "0.51.0", host = sdk, reference = cli, uses = commitA, ref = uses, taskUses = commitA, taskRef = taskUses, checkUses = commitA, checkRef = checkUses } = {}) => ({
   manifest: { devDependencies: { "@oh-my-pi/pi-coding-agent": sdk, "@ast-grep/cli": cli } },
   ompHost: ompHost(host, { "omp-darwin-arm64": hex("a") }),
   differentialTest: test(reference),
-  reviewerCallers: { [reviewCaller.file]: reviewer(uses, ref), [taskCaller.file]: taskWorkflow(taskUses, taskRef) },
+  reviewerCallers: {
+    [reviewCaller.file]: reviewer(uses, ref),
+    [taskCaller.file]: taskWorkflow(taskUses, taskRef),
+    [checkCaller.file]: checkWorkflow(checkUses, checkRef),
+  },
 });
 
 describe("pinDrift", () => {
@@ -84,15 +89,23 @@ describe("pinDrift", () => {
     ]);
   });
 
+  it("names reviewer-check.yml's reviewer_ref left behind too", () => {
+    expect(pinDrift(files({ checkUses: commitB, checkRef: commitA }))).toEqual([
+      { file: ".github/workflows/reviewer-check.yml", pin: "reviewer_ref", has: commitA, wants: commitB },
+    ]);
+  });
+
   it("refuses a reviewer workflow pinned by tag, which a tag move would change under it", () => {
     const pinned = (text, file = reviewCaller.file) => ({ ...files(), reviewerCallers: { ...files().reviewerCallers, [file]: text } });
     expect(() => pinDrift(pinned(reviewer("v0.1.0", "v0.1.0", "")))).toThrow(/full commit SHA/u);
     expect(() => pinDrift(pinned(taskWorkflow("v0.1.0", "v0.1.0"), taskCaller.file))).toThrow(/release-prep\.yml.*full commit SHA/u);
+    expect(() => pinDrift(pinned(checkWorkflow("v0.1.0", "v0.1.0"), checkCaller.file))).toThrow(/reviewer-check\.yml.*full commit SHA/u);
   });
 
-  it("asks reviewer.yml's pin for its version comment, and lets release-prep.yml's go without one until it pins a release", () => {
+  it("asks each versioned caller's pin for its version comment, and lets an unversioned caller go without one", () => {
     expect(() => reviewerPin(reviewer(commitA, commitA, ""), reviewCaller)).toThrow(/# vX\.Y\.Z/u);
-    expect(reviewerPin(taskWorkflow(commitA, commitA), taskCaller)).toEqual({ uses: commitA, ref: commitA });
+    expect(() => reviewerPin(taskWorkflow(commitA, commitA, ""), taskCaller)).toThrow(/# vX\.Y\.Z/u);
+    expect(() => reviewerPin(checkWorkflow(commitA, commitA, ""), checkCaller)).toThrow(/reviewer-check\.yml.*# vX\.Y\.Z/u);
     expect(reviewerPin(taskWorkflow(commitA, commitA, " # v0.3.0"), taskCaller)).toEqual({ uses: commitA, ref: commitA });
   });
 
@@ -138,6 +151,10 @@ describe("withReviewerRef", () => {
 
   it("sets release-prep.yml's reviewer_ref the same way", () => {
     expect(withReviewerRef(taskWorkflow(commitB, commitA), commitB, taskCaller)).toBe(taskWorkflow(commitB, commitB));
+  });
+
+  it("sets reviewer-check.yml's reviewer_ref the same way", () => {
+    expect(withReviewerRef(checkWorkflow(commitB, commitA), commitB, checkCaller)).toBe(checkWorkflow(commitB, commitB));
   });
 });
 

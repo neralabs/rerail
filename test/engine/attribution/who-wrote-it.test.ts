@@ -253,6 +253,37 @@ describe("a change made by a command", () => {
     expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: "b", attribution: "writer" })]);
   });
 
+  // #1459: a session's call made while its rules still open was claimed only once they had, so another session's reader
+  // that found the write first recorded it as no agent's, and no session was steered. OMP waits at no boundary for its
+  // rules, as a hook host's call that waited its bound out does not.
+  after("claims", "oneReader", "figures")("made while its session's rules still open, found first by another session, steers that session once", { timeout: 90_000 }, async () => {
+    const s = await opened();
+    const a = await s.session("a", s.main);
+    const file = join(s.main, "src", "early.py");
+    // The new session's evaluator stays opening until the other session's turn has found the change.
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const openRouter = CheckoutCodeRuleRouter.prototype.openWorkspace;
+    const held = vi.spyOn(CheckoutCodeRuleRouter.prototype, "openWorkspace").mockImplementationOnce(async function (this: CheckoutCodeRuleRouter, sessionId: string) {
+      entered.resolve();
+      await gate.promise;
+      await openRouter.call(this, sessionId);
+    });
+    try {
+      const b = await s.session("b", s.main, { host: "omp", firstTurn: false, rulesOpen: false });
+      await entered.promise;
+      expect((await b.write(file, BREAKS)).steers).toEqual([]);
+      expect([...(await a.turnEnd()).steers, ...(await a.next()).steers]).toEqual([]);
+      expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: "b", attribution: "writer", mode: "steer" })]);
+      gate.resolve();
+      expect([...(await b.next()).steers, ...(await b.turnEnd()).steers, ...(await b.next()).steers]).toHaveLength(1);
+    } finally {
+      gate.resolve();
+      held.mockRestore();
+    }
+    expect(s.auditsOf(file)).toHaveLength(1);
+  });
+
   // The session back from a suspension joins the reader still open, which handed meanwhile what another writer did to
   // a file the session holds: the session takes that text, and its next command is measured from it.
   after("oneReader", "unattributed")("of a session back from a suspension is measured from what another writer left in the file meanwhile", { timeout: 90_000 }, async () => {

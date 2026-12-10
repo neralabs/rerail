@@ -66,7 +66,7 @@ jobs:
   # secret, installed fresh from npm (which checks each tarball's integrity) and never from a cache. Only the JSON
   # result goes on to the pull-request job.
   core-refusals:
-    name: Check the packs' rules with each released core
+    name: Load the packs with each released core
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -83,17 +83,17 @@ jobs:
       - uses: ./.github/actions/node-deps
 
       - id: check
-        name: Check every published pack's rules with each released core
+        name: Load every published pack with each released core
         env:
           RERAIL_RELEASE_CORES: ${{ runner.temp }}/release-cores
         run: |
           node --input-type=module --eval '
             import { appendFileSync } from "node:fs";
-            import { publishedPackDocuments, releasedCoreRefusals } from "./scripts/release/core.mjs";
+            import { publishedPacksToCheck, releasedCoreRefusals } from "./scripts/release/core.mjs";
             import { listPacks, ROOT } from "./scripts/release/packs.mjs";
-            const refusals = releasedCoreRefusals(publishedPackDocuments(listPacks(), ROOT));
+            const refusals = releasedCoreRefusals(publishedPacksToCheck(listPacks(), ROOT));
             for (const [version, packs] of Object.entries(refusals)) {
-              for (const [pack, rules] of Object.entries(packs)) if (rules.length > 0) console.log(`core ${version} refuses ${rules.length} of ${pack}: ${rules.join(", ")}`);
+              for (const [pack, refused] of Object.entries(packs)) if (refused.length > 0) console.log(`core ${version} refuses ${pack}: ${refused.join("; ")}`);
             }
             appendFileSync(process.env.GITHUB_OUTPUT, `refusals=${JSON.stringify(refusals)}\n`);
           '

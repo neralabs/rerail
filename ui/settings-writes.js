@@ -23,7 +23,7 @@ const WRITE_TIMEOUT = 30_000;
 /** One setting write, given up after `WRITE_TIMEOUT`. */
 async function put(body) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error(`the daemon did not answer within ${WRITE_TIMEOUT / 1000} s`)), WRITE_TIMEOUT);
+  const timer = setTimeout(() => controller.abort(Object.assign(new Error(`the daemon did not answer within ${WRITE_TIMEOUT / 1000} s`), { name: "WriteTimeout" })), WRITE_TIMEOUT);
   try {
     return await send("PUT", SETTINGS, body, { signal: controller.signal });
   } finally {
@@ -99,8 +99,9 @@ export function settingWrites({ toast, invalidate, owner }) {
    * the change on `rules` at once with `show`. The repository, owner and rows are fixed when the action starts:
    * switching repository mid-save writes nothing there.
    * `label` is the toast once saved, the daemon's words once a change was made but not confirmed on the disk
-   * (`sendAll`); `failed` begins the toast when a write fails, before the error. `packId` is the one pack the change is
-   * to, which decides its owner.
+   * (`sendAll`); `failed` begins the toast when a write fails, before the error, or is a function that words the whole
+   * toast from the error and how many writes `saved` before it. `packId` is the one pack the change is to, which decides
+   * its owner.
    */
   async function save(puts, rules, show, label, failed = SAVE_FAILED, packId = undefined) {
     if (puts.length === 0) return;
@@ -130,7 +131,7 @@ export function settingWrites({ toast, invalidate, owner }) {
       // A write that saved may decide folders below it: only the reload says what holds where.
       if (saved === 0) for (const r of rules) undo(r, before.get(r), shown.get(r));
       refetch("rules");
-      toast(failedText(failed, failure));
+      toast(typeof failed === "function" ? failed(failure, saved) : failedText(failed, failure));
     }
     invalidate();
     refreshNow();

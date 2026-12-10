@@ -3,7 +3,8 @@
 The browser view the daemon serves (`rerail manage`, `/rerail-manage`, `rerail daemon start --open`). It is plain
 JavaScript and CSS with no build step and no framework. `npm run build:ui` (`scripts/build/copy-ui.mjs`) copies it
 into `dist/`, and the daemon serves it with client-side routes falling back to `index.html`. It reads only the
-daemon's `/api` operations and `/healthz` (`api.js`).
+daemon's `/api` operations and `/healthz` (`api.js`), after the access routes that connect the browser: the link's
+code, and after a daemon restart the challenge this browser's key signs.
 
 - `index.html` is the frame: the top bar over both columns, the sidebar (`#sidenav`), the content column (`#content`)
   and the sheet (`#panel`). `app.js` renders it and routes clicks to the region's actions.
@@ -54,7 +55,7 @@ daemon's `/api` operations and `/healthz` (`api.js`).
   each answers the checkout's status, which replaces the page's unless a later write was sent, and a read sent before
   the write answered is dropped.
 - Pure derivations, without the DOM: `derive.js` (a rule's title, mode, scope and how a pack's rules treat suppression comments),
-  `first-open.js` (the Overview: the repository's first-open state, the Violations steered tally, the Most violations
+  `first-open.js` (the Overview: the repository's first-open state, the Steers tally, the Most violations
   logged ranking, whether a session is live), `pack-model.js` (a pack page's rules as filtered and sorted, the
   whole-pack switch's state, the catalog's kinds, entries and order and the packs suggested for the repository, a pack
   sheet's rules, and what the message after adding a pack says it turns on), `history-model.js` (which rules History by rule lists under

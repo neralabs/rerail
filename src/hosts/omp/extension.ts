@@ -9,6 +9,8 @@ import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@oh-my-pi
 import { execFile } from "../../engine/child-process.js";
 import { markAgentShell, OMP_AGENT_VARIABLE } from "../../engine/agent-session.js";
 import type * as RepositoryStart from "../../runtime/repository-start.js";
+import type * as OffHere from "../../harness/off-here.js";
+import { offHereLine } from "../../harness/off-here-line.js";
 import {
   assistantAbortEvent,
   assistantAborted,
@@ -62,14 +64,14 @@ const execFileAsync = promisify(execFile);
 const STATE_CHECK_TIMEOUT_MS = 15_000;
 
 /**
- * The built package's start module under Node, loaded at run time so this bundle never links the SQLite binding;
- * undefined on Bun (OMP), which cannot load that binding, and without a built `dist/`.
+ * The built package's module at `entryPoint` under Node, loaded at run time so this bundle never links the SQLite
+ * binding; undefined on Bun (OMP), which cannot load that binding, and without a built `dist/`.
  */
-async function databaseReader(): Promise<typeof RepositoryStart | undefined> {
-  const readerPath = join(PACKAGE_ROOT, ENTRY_POINTS.repositoryStart);
+async function builtReader<T>(entryPoint: string): Promise<T | undefined> {
+  const readerPath = join(PACKAGE_ROOT, entryPoint);
   if (process.versions.bun !== undefined || !existsSync(readerPath)) return undefined;
   // Runtime-selected on purpose: a static import would link better-sqlite3 into the Bun-loaded bundle.
-  return await import(pathToFileURL(readerPath).href) as typeof RepositoryStart;
+  return await import(pathToFileURL(readerPath).href) as T;
 }
 
 /**
@@ -78,7 +80,7 @@ async function databaseReader(): Promise<typeof RepositoryStart | undefined> {
  * is given. Without a built CLI, Rerail is off.
  */
 async function rerailStarted(cwd: string, databasePath: string | undefined): Promise<boolean> {
-  const reader = await databaseReader();
+  const reader = await builtReader<typeof RepositoryStart>(ENTRY_POINTS.repositoryStart);
   if (reader !== undefined) return reader.isRerailStarted(cwd, databasePath);
   if (databasePath === undefined) {
     const answered = await readRepositoryState(cwd, "omp");
@@ -97,7 +99,7 @@ async function rerailStarted(cwd: string, databasePath: string | undefined): Pro
  * so with a configured one the CLI answers under Node instead (set up or not; the count is left out).
  */
 async function sessionNoteRulesFor(session: AdapterSession, databasePath: string | undefined): Promise<SessionNoteRules> {
-  const reader = await databaseReader();
+  const reader = await builtReader<typeof RepositoryStart>(ENTRY_POINTS.repositoryStart);
   if (reader !== undefined) return reader.sessionNoteRules(session.cwd, databasePath);
   if (databasePath === undefined) return presentedSessionNoteRules(session);
   const cli = join(PACKAGE_ROOT, ENTRY_POINTS.cli);
@@ -106,6 +108,22 @@ async function sessionNoteRulesFor(session: AdapterSession, databasePath: string
     cwd: session.cwd, timeout: STATE_CHECK_TIMEOUT_MS,
   });
   return stdout.trim() === "set-up" ? { setUp: true, ruleCount: null } : { setUp: false };
+}
+
+/**
+ * The note a session starting in `cwd` shows where Rerail was never started (`offHereNote`), else undefined. Under Node
+ * the built package reads the database itself; on Bun the CLI does under Node (`rerail state --never-started`), since a
+ * daemon answers only a start state, in which never started and stopped are both stopped. Without a built CLI the
+ * person is told nothing.
+ */
+async function offHereNoteFor(cwd: string, databasePath: string | undefined): Promise<string | undefined> {
+  const reader = await builtReader<typeof OffHere>(ENTRY_POINTS.offHere);
+  if (reader !== undefined) return reader.offHereNote("omp", cwd, databasePath);
+  const cli = join(PACKAGE_ROOT, ENTRY_POINTS.cli);
+  if (!existsSync(cli)) return undefined;
+  const databaseArgs = databasePath === undefined ? [] : ["--database", databasePath];
+  const { stdout } = await execFileAsync(nodeExecutable(), [cli, "state", "--never-started", "--repo", cwd, ...databaseArgs], { cwd, timeout: STATE_CHECK_TIMEOUT_MS });
+  return stdout.trim() === "never-started" ? offHereLine("omp") : undefined;
 }
 
 function streamId(message: AgentMessage): string {
@@ -323,6 +341,34 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
       return attachRetry.attach(ctx);
     };
 
+    // The sessions whose start already asked whether Rerail is off there (`noteOffHere`), so each asks, and shows it, once.
+    const offHereNoted = new Set<string>();
+    /**
+     * Tells the person, once per session, that Rerail is off in the repository the session started in and how to turn
+     * it on, where Rerail was never started there (`offHereNoteFor`). Without it a session there shows no sign of
+     * Rerail, which records nothing, though the person installed it to run there. It is a notification rather than the
+     * footer, which a repository Rerail is off in leaves empty (#298). An answer holds for the session, note or not, a
+     * database that could not be read included (it answers no note), so a later turn or a re-initialisation of it (a
+     * branch, a tree move, a switch back) neither repeats the note nor checks again, which on Bun would run the CLI each
+     * time. Nothing waits for the check: only one whose run failed, or that answered after OMP moved on to another
+     * session, is asked again at that session's next start.
+     */
+    const noteOffHere = (ctx: ExtensionContext, databasePath: string | undefined): void => {
+      const sessionId = ctx.sessionManager.getSessionId();
+      if (offHereNoted.has(sessionId)) return;
+      offHereNoted.add(sessionId);
+      void offHereNoteFor(ctx.cwd, databasePath).then(note => {
+        const current = currentContext;
+        if (current?.sessionManager.getSessionId() !== sessionId || current.cwd !== ctx.cwd) {
+          offHereNoted.delete(sessionId);
+          return;
+        }
+        if (note !== undefined) current.ui.notify(note, "info");
+      }).catch(() => {
+        offHereNoted.delete(sessionId);
+      });
+    };
+
     /**
      * The session an event belongs to, or undefined when this extension instance owns no session.
      * OMP loads the extension once per agent; a secondary agent (the one that carries a steer
@@ -409,6 +455,7 @@ export function createConversationRulesExtension(options: ConversationRulesOptio
         await closeRuntimeNow();
         currentContext = ctx;
         presentation.start(ctx, { off: true });
+        noteOffHere(ctx, databasePath);
         return;
       }
       const activation = await createNativeSession(nativeHost, ctx, session, options_.rebuild === true, {

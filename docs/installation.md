@@ -271,7 +271,7 @@ In short: macOS, glibc Linux and Windows 11 on arm64 or x64, with Node.js 24+, f
   - Claude Code 2.1.196 or newer: the CLI, the VS Code extension (its panel shows no status line) and the JetBrains
     plugin. Older versions do not tell hooks which prompt they belong to, so Rerail records none of their prompts or
     turn ends and steers nothing as a turn ends.
-  - Codex CLI; trust the hook once with `/hooks`.
+  - Codex CLI or the Codex app; trust the hooks once, with `/hooks` in the CLI or in the app's Settings > Hooks.
   - Cursor's IDE agent and its CLI (`cursor-agent`).
   - OMP and Pi.
   - On Windows, Claude Code runs Rerail's commands in Git Bash, and Codex and Cursor in PowerShell; set-up writes each

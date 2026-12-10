@@ -1,6 +1,9 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./dashboard-test.js";
-import { oneTimeLink } from "./support/scenario-daemon.js";
+import { oneTimeLink, type RunningScenario, scenarioDashboardUrl, seedScenarioFolder, startScenarioDaemon } from "./support/scenario-daemon.js";
 
 /** A rule of a pack the `mature` scenario has added. */
 const RULE = "eslint-no-console";
@@ -102,4 +105,58 @@ test("a browser that loses the capability shows only the page that asks to conne
   await expect(page.locator("#panel")).toBeVisible(NEXT_POLL);
   await expect(page.locator("#panel")).toContainText(RULE);
   await expect(page.locator("#content .access")).toHaveCount(0);
+});
+
+/** Has the daemon open `page` (`POST /access/open`, as `rerail manage` does) and answers the link it handed its opener. */
+async function openedByDaemon(running: RunningScenario, page: string, openedFile: string): Promise<string> {
+  const answer = await fetch(`${running.origin}/access/open`, {
+    method: "POST", headers: { "x-rerail-access": running.accessToken, "content-type": "application/json" }, body: JSON.stringify({ page }),
+  });
+  expect(await answer.json()).toEqual({ opening: "system-browser" });
+  return readFileSync(openedFile, "utf8").trim().split("\n").at(-1)!;
+}
+
+// As 0.2.3's kept capability did: a browser connected once stays connected when the daemon restarts, though each start
+// has a new capability. The open tab carries on without a link or a reload, and the plain link set-up prints opens the
+// page. Only a browser the daemon's own opener connected is remembered: one connected from a printed link, whose code
+// a caller saw, asks again. Its own daemon, since a restart takes every other test's capability away.
+test("a browser the daemon opened stays connected across a restart, from the plain link too, and one a printed link connected does not", async ({ browser }) => {
+  test.setTimeout(240_000);
+  const root = mkdtempSync(join(tmpdir(), "rerail-e2e-restart-"));
+  const openedFile = join(root, "opened.txt");
+  const manifest = await seedScenarioFolder("mature", join(root, "mature"));
+  let running = await startScenarioDaemon(manifest, { openedFile });
+  const remembered = await browser.newContext();
+  const printed = await browser.newContext();
+  try {
+    const dashboard = scenarioDashboardUrl(running.origin, manifest.primary, `rule/${RULE}`);
+    const page = await remembered.newPage();
+    await page.goto(await openedByDaemon(running, dashboard, openedFile));
+    await expect(page.locator("#panel")).toContainText(RULE);
+    const other = await printed.newPage();
+    await other.goto(await oneTimeLink(running.origin, running.accessToken, dashboard));
+    await expect(other.locator("#panel")).toContainText(RULE);
+
+    const before = running.accessToken;
+    await running.stop();
+    running = await startScenarioDaemon(manifest, { port: Number(new URL(dashboard).port), openedFile });
+    expect(running.accessToken).not.toBe(before);
+
+    await expect.poll(async () => await page.evaluate(() => localStorage.getItem("rerail-access")), NEXT_POLL).toBe(running.accessToken);
+    await expect(page.locator("#panel")).toContainText(RULE);
+    await expect(page.locator("#content .access")).toHaveCount(0);
+
+    const plain = await remembered.newPage();
+    await plain.goto(dashboard);
+    await expect(plain.locator("#panel")).toContainText(RULE);
+    await expect(plain.locator("#content .access")).toHaveCount(0);
+
+    await expect(other.locator("#content .access")).toBeVisible(NEXT_POLL);
+    await expectConnectPage(other, "printed link after a restart");
+  } finally {
+    await remembered.close();
+    await printed.close();
+    await running.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -4,9 +4,8 @@
 // file's time (` ✓ test/… (12 tests) 3456ms`), and keeps each file's median over the runs. The first shard also runs a
 // step after the suite (the coverage gate, the hook integration test); its time is kept as `firstShardExtraMs`, scaled
 // to test-file time by how many files that shard's suite ran side by side. Files no longer in the checkout are left
-// out. Needs the GitHub CLI, signed in; run it in this checkout, not in CI:
+// out. Needs the GitHub CLI, signed in. With no run ids it reads the latest successful CI runs on main.
 //   node scripts/generate/tests/unit-test-times.mjs [<run id>...]
-// With no run ids it reads the latest successful CI runs on main.
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -133,36 +132,55 @@ export function unitTestTimes(jobs, exists) {
   );
 }
 
-const gh = (...args) => execFileSync("gh", ["api", ...args], { cwd: ROOT, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+const callGh = (args, options) => execFileSync("gh", ["api", ...args], {
+  cwd: ROOT, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, ...options,
+});
 
-/** A run's jobs, a page of the API's default size at a time: it has answered a page of 100 with a server error. */
-function runJobs(run) {
-  const lines = gh("--paginate", `repos/{owner}/{repo}/actions/runs/${run}/jobs`, "--jq", ".jobs[] | tojson");
-  return lines.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+export function jobLog(id, gh = callGh) {
+  const path = `repos/{owner}/{repo}/actions/jobs/${id}/logs`;
+  try {
+    // Pipe stderr so an older gh's unknown flag error can be read without echoing it.
+    return gh([path, "--allow-escape-sequences"], { stdio: "pipe" });
+  } catch (error) {
+    // Older versions of gh accept colour logs but don't know the flag. Other errors must still fail the read.
+    if (!/^unknown flag: --allow-escape-sequences$/mu.test(error.stderr ?? "")) throw error;
+    return gh([path]);
+  }
 }
 
-function latestRuns(count) {
-  const runs = JSON.parse(gh(`repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=${count}`));
-  return runs.workflow_runs.map((run) => String(run.id));
-}
-
-/** The successful unit test jobs of the runs, each with its platform, shard and parsed log. */
-function unitJobs(runs) {
-  const jobs = runs.flatMap((run) => runJobs(run).filter((job) => job.conclusion === "success"));
-  return jobs.flatMap((job) => {
-    const unit = unitJob(job.name);
-    return unit === undefined ? [] : [{ ...unit, log: parseUnitLog(gh(`repos/{owner}/{repo}/actions/jobs/${job.id}/logs`)) }];
+/** Select successful unit jobs from all API pages. Keep the default page size: pages of 100 have failed. */
+export function runJobs(run, gh = callGh) {
+  const lines = gh(["--paginate", `repos/{owner}/{repo}/actions/runs/${run}/jobs`, "--jq", ".jobs[] | tojson"]);
+  return lines.split("\n").filter(Boolean).map((line) => JSON.parse(line)).flatMap(({ id, name, conclusion }) => {
+    if (conclusion !== "success") return [];
+    const unit = unitJob(name);
+    return unit === undefined ? [] : [{ id, unit }];
   });
 }
 
-function main() {
-  const runs = process.argv.length > 2 ? process.argv.slice(2) : latestRuns(DEFAULT_RUNS);
-  const jobs = unitJobs(runs);
-  if (jobs.length === 0) throw new Error(`no successful unit test job in runs ${runs.join(", ")}`);
-  const times = unitTestTimes(jobs, (path) => existsSync(join(ROOT, path)));
+function latestRuns(count, gh) {
+  const runs = JSON.parse(gh([`repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=${count}`]));
+  return runs.workflow_runs.map((run) => String(run.id));
+}
+
+/** The successful unit test jobs of a run, each with its platform, shard and parsed log. */
+function unitJobs(run, gh) {
+  return runJobs(run, gh).map(({ id, unit }) => ({ ...unit, log: parseUnitLog(jobLog(id, gh)) }));
+}
+
+function writeTimes(times, runs, jobCount) {
   writeFileSync(join(ROOT, OUTPUT), timesModule(times, runs));
   const counts = Object.entries(times).map(([platform, { files }]) => `${platform} ${Object.keys(files).length} files`);
-  console.log(`wrote ${OUTPUT} from ${jobs.length} jobs of runs ${runs.join(", ")}: ${counts.join(", ")}`);
+  console.log(`wrote ${OUTPUT} from ${jobCount} jobs of runs ${runs.join(", ")}: ${counts.join(", ")}`);
+}
+
+export function main(ids, gh = callGh) {
+  if (ids.some((id) => !/^\d+$/u.test(id))) throw new Error("expected numeric CI run IDs");
+  const runs = ids.length === 0 ? latestRuns(DEFAULT_RUNS, gh) : ids;
+  const jobs = runs.flatMap((run) => unitJobs(run, gh));
+  if (jobs.length === 0) throw new Error(`no successful unit test jobs in runs ${runs.join(", ")}`);
+  const times = unitTestTimes(jobs, (path) => existsSync(join(ROOT, path)));
+  writeTimes(times, runs, jobs.length);
 }
 
 /** The times file's text: a module of the times, saying which runs they come from. */
@@ -178,4 +196,4 @@ function timesModule(times, runs) {
   ].join("\n");
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2));

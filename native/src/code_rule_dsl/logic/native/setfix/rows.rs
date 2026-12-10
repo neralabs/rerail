@@ -39,6 +39,8 @@ const MARGIN: usize = 1 << 20;
 /// A block of relations: shared by every segment and tail in it, given back (to the pool) with the last.
 pub struct Facts {
     pub block: Block,
+    /// Whether it holds one relation alone (`Part::apart`), given back when that one goes.
+    apart: bool,
 }
 
 /// The block new relations go in, while it has room.
@@ -75,7 +77,7 @@ impl Part {
             let facts = match &*open {
                 Some(f) if !fresh && f.block.reserved().saturating_sub(f.block.used()) >= need + MARGIN => f.clone(),
                 _ => {
-                    let f = Arc::new(Facts { block: lease(2 * need + MARGIN) });
+                    let f = Arc::new(Facts { block: lease(2 * need + MARGIN), apart: false });
                     *open = Some(f.clone());
                     f
                 }
@@ -88,6 +90,25 @@ impl Part {
             }
         }
         unreachable!("a new block of {} bytes holds a relation of {need}", 2 * need + MARGIN)
+    }
+
+    /// A copy of `from`'s rows in a block of its own, reserved anonymously: given back as soon as the copy goes,
+    /// whatever else the run put in `from`'s block (decision 0786). The block is reserved twice the rows' bytes and
+    /// more as their chunks' alignment needs; pages never written are never resident.
+    fn apart(from: &Part) -> Part {
+        let (k, rows) = (from.rel().rows.ncols as usize, from.len());
+        let spec = Spec { widths: vec![8; k], order: Vec::new(), indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG };
+        let mut bytes = 2 * (rows as usize * k * 8) + (k + 1) * (size_of::<rerail_blocks::rows::ColDir>() + (64 << 10));
+        loop {
+            let facts = Arc::new(Facts { block: Block::anon(kind::FACTS, bytes), apart: true });
+            let made = Relation::try_create(&facts.block, &spec, None).filter(|rel| rel.rows.try_reserve(&facts.block, u64::from(rows))).map(std::ptr::from_ref);
+            if let Some(rel) = made {
+                let mut part = Part { facts, rel };
+                part.copy_from(from, 0, rows);
+                return part;
+            }
+            bytes *= 2;
+        }
     }
 
     #[inline]
@@ -300,6 +321,24 @@ impl Rows {
         Rows { segs, from: n as u32, tail: None, k: self.k, hint: 0, merged: Default::default() }
     }
 
+    /// Whether every part lies in a block of its own (`Part::apart`).
+    pub(super) fn lies_apart(&self) -> bool {
+        self.segs.iter().all(|(_, p)| p.facts.apart) && self.tail.as_ref().is_none_or(|t| t.facts.apart)
+    }
+
+    /// These rows with each part that lies in a shared block copied into a block of its own (`Part::apart`), ids as
+    /// they were (an empty tail dropped): a relation a session keeps past its run holds none of the run's blocks, which
+    /// hold every other relation the run made too (decision 0786). `None` when they already lie apart.
+    pub(super) fn apart(&self) -> Option<Rows> {
+        if self.lies_apart() {
+            return None;
+        }
+        let moved = |p: &Part| if p.facts.apart { p.clone() } else { Part::apart(p) };
+        let segs = self.segs.iter().map(|(at, p)| (*at, moved(p))).collect();
+        let tail = self.tail.as_ref().filter(|t| t.len() > 0).map(moved);
+        Some(Rows { segs, from: self.from, tail, k: self.k, hint: self.hint, merged: Default::default() })
+    }
+
     /// The rows as one relation in one block, ids from 0: the one part, or every part merged into one (made once,
     /// and kept while these rows are). `None` for no rows.
     pub(super) fn in_block(&self) -> Option<InBlock> {
@@ -310,10 +349,11 @@ impl Rows {
             (segs, tail) => self.merged.get_or_init(|| {
                 let parts: Vec<&Part> = segs.iter().map(|(_, p)| p).chain(tail.iter()).collect();
                 let mut one = Part::new(self.k, parts.iter().map(|p| p.len() as usize).sum());
-                for p in parts {
+                for p in &parts {
                     one.copy_from(p, 0, p.len());
                 }
-                one
+                // Rows kept apart are merged apart too: kept as long as they are, the merge would hold this run's block.
+                if parts.iter().all(|p| p.facts.apart) { Part::apart(&one) } else { one }
             }),
         };
         Some(InBlock { facts: one.facts.clone(), at: one.facts.block.offset_of(one.rel), rows: one.len() })
@@ -488,5 +528,32 @@ mod tests {
         assert_eq!(*rows.row(12, k), [1000, 2000]);
         assert_eq!(*rows.row(31, k), [1019, 2019]);
         assert_eq!(rows.len(), n * k);
+    }
+
+    /// Rows a session keeps past its run lie apart (decision 0786): copied by id into blocks of their own, so none of
+    /// the run's blocks, which hold every other relation the run made, is kept with them. A relation started from them
+    /// shares them; kept in turn, only the rows it added are copied, and a merge of rows apart lies apart.
+    #[test]
+    fn kept_rows_lie_apart_from_the_run_s_blocks() {
+        let k = 2;
+        let run = Rows::frozen((0..20).collect(), k, 10).shared(10);
+        let mut grown = run;
+        grown.extend_from_slice(&[7, 8]);
+        let closed = grown.freeze(11);
+        let kept = closed.apart().expect("rows in the run's block");
+        for ((_, p), (_, was)) in kept.segs.iter().zip(&closed.segs) {
+            assert!(p.facts.apart, "a kept segment in a block of its own");
+            assert!(!Arc::ptr_eq(p.facts(), was.facts()), "none in the run's block");
+        }
+        assert_eq!(kept.to_vec(0, 11, k), closed.to_vec(0, 11, k));
+        assert!(kept.apart().is_none(), "kept apart once");
+        let mut next = kept.shared(11);
+        next.extend_from_slice(&[9, 10]);
+        let next = next.freeze(12);
+        let again = next.apart().expect("the rows it added lie in a run's block");
+        assert!(again.shares(&kept), "the kept segments are not copied again");
+        assert_eq!(*again.row(11, k), [9, 10]);
+        assert_eq!(*again.row(3, k), [6, 7]);
+        assert!(again.in_block().expect("rows").facts.apart, "their merge lies apart");
     }
 }

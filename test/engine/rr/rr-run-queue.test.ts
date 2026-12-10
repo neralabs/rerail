@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { editRunTiming } from "../../../src/engine/rr/rr-edit-runs.js";
 import { type RrClaim, type RrRunOwner, RrRunQueue } from "../../../src/engine/rr/rr-run-queue.js";
-import { NOTHING_RUN, type RrRunEnd, RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
+import { NOTHING_RUN, type RrRunEnd, RrRunSlots, type RrWaited } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrBudgets, RrRun, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 
 const QUIET_MS = 10_000;
@@ -20,12 +20,13 @@ function heldRunner() {
   return { runs, run, slots: new RrRunSlots(run) };
 }
 
-/** An owner that hands over the files written since its last claim, and keeps each claim's outcome. */
+/** An owner that hands over the files written since its last claim, and keeps each claim's outcome and each run it missed. */
 class Owner implements RrRunOwner {
   readonly #policy: string;
   #written: string[] = [];
   readonly claimed: string[][] = [];
   readonly outcomes: RrRunEnd[] = [];
+  readonly missedRuns: RrWaited[] = [];
 
   constructor(policy: string) {
     this.#policy = policy;
@@ -41,6 +42,11 @@ class Owner implements RrRunOwner {
     this.claimed.push(this.#written);
     this.#written = [];
     return { policies: [this.#policy], options: {}, settle: outcome => this.outcomes.push(outcome) };
+  }
+
+  missed(waited: RrWaited): void {
+    this.#written = [];
+    this.missedRuns.push(waited);
   }
 }
 
@@ -174,13 +180,31 @@ describe("a checkout's queue of .rerail runs after edits", () => {
     expect(owner.outcomes).toEqual([]);
     expect(runner.runs).toHaveLength(1);
   });
+
+  it("waits for its turn no longer than its deadline: past it, each waiting owner records its writes as not run, and the next write runs", async () => {
+    const runner = heldRunner();
+    const queue = new RrRunQueue("/repo", { deadlineMs: 60_000, quietMs: QUIET_MS }, runner.slots);
+    const owner = new Owner("/rules/a.rerail");
+    // Another checkout's cold run holds the turn past this run's whole wait.
+    void runner.slots.run({ start: () => ({ root: "/other", policies: ["/rules/b.rerail"] }) });
+    owner.write(queue, "a.py");
+    queue.flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(owner.missedRuns).toEqual([{ status: "waited", waitedMs: 60_000, waitMs: 60_000, behind: 1 }]);
+    expect([owner.claimed, runner.runs.length]).toEqual([[], 1]);
+    runner.runs[0]!.end(COMPLETED);
+    owner.write(queue, "b.py");
+    queue.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(owner.claimed).toEqual([["b.py"]]);
+  });
 });
 
 describe("a checkout's queue when an owner fails", () => {
   it("settles every other owner's claim when one owner's settle throws, and leaves no rejection unhandled", async () => {
     const runner = heldRunner();
     const queue = new RrRunQueue("/repo", { deadlineMs: 60_000, quietMs: QUIET_MS }, runner.slots);
-    const failing: RrRunOwner = { claim: () => ({ policies: ["/rules/a.rerail"], options: {}, settle: () => { throw new Error("the audit store is closed"); } }) };
+    const failing: RrRunOwner = { claim: () => ({ policies: ["/rules/a.rerail"], options: {}, settle: () => { throw new Error("the audit store is closed"); } }), missed: () => undefined };
     const other = new Owner("/rules/b.rerail");
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);
@@ -244,6 +268,41 @@ describe("the .rerail runs of one process", () => {
     const runner = heldRunner();
     expect(await runner.slots.run({ start: () => undefined })).toEqual(NOTHING_RUN);
     expect(runner.runs).toEqual([]);
+  });
+
+  it("give a check of a ready session its turn after the turn going on, ahead of cold runs asked before it", async () => {
+    const runner = heldRunner();
+    const made: string[] = [];
+    const cold = runner.slots.run(turn("/a", made));
+    const otherCold = runner.slots.run(turn("/b", made));
+    const check = runner.slots.run({ ...turn("/c", made), priority: "check" });
+    expect([runner.slots.ahead("check"), runner.slots.ahead("run")]).toEqual([2, 3]);
+    await vi.advanceTimersByTimeAsync(0);
+    runner.runs[0]!.end(COMPLETED);
+    await cold;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(made).toEqual(["/a", "/c"]);
+    runner.runs[1]!.end(COMPLETED);
+    await check;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(made).toEqual(["/a", "/c", "/b"]);
+    runner.runs[2]!.end(COMPLETED);
+    await otherCold;
+  });
+
+  it("end a turn not begun within its wait as waited, starting no child for it, and run the turns behind it", async () => {
+    const runner = heldRunner();
+    const made: string[] = [];
+    void runner.slots.run(turn("/a", made));
+    const bounded = runner.slots.run({ ...turn("/b", made), waitMs: 1_000 });
+    const behind = runner.slots.run(turn("/c", made));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await bounded).toEqual({ status: "waited", waitedMs: 1_000, waitMs: 1_000, behind: 2 });
+    runner.runs[0]!.end(COMPLETED);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(made).toEqual(["/a", "/c"]);
+    runner.runs[1]!.end(COMPLETED);
+    expect(await behind).toEqual(COMPLETED);
   });
 });
 

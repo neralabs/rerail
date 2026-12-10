@@ -1,4 +1,5 @@
 import {
+  cursorOffHereLine,
   cursorRelayedLine,
   cursorSession,
   cursorWorkspace,
@@ -7,6 +8,7 @@ import {
   type CursorHookOutput,
 } from "./cursor-hook-adapter.js";
 import { serveHookEntry } from "../../harness/hook-adapter.js";
+import { offHereNote } from "../../harness/off-here.js";
 import { answerAutostartOff, hookRerailStarted, runHostHook, withDaemonDeadline, type HookOptions } from "../../harness/hook-host.js";
 import { isCursorCloud } from "./cursor-cloud.js";
 
@@ -15,7 +17,8 @@ export { CURSOR_FOLLOWUP_LOOP_LIMIT, cursorHookEvent, cursorHookOutput, handleCu
 /**
  * A session that starts while no daemon it may use runs, because `RERAIL_AUTOSTART` kept the hook from starting or
  * replacing one, says so through the model, which Cursor asks to relay the line (`answerAutostartOff`,
- * `cursorRelayedLine`).
+ * `cursorRelayedLine`). One that starts where Rerail was never started says the same way that it is off there
+ * (`offHereNote`, `cursorOffHereLine`); every later hook answers nothing.
  *
  * On a Cursor cloud agent's VM (`isCursorCloud`, the marker `rerail start --cursor-cloud` leaves beside the database),
  * Cursor fires no `sessionStart`, so a hook that finds no daemon starts one and waits for it as a session's start does
@@ -30,8 +33,11 @@ export async function runCursorHook(
 ): Promise<CursorHookOutput> {
   const waiting = withDaemonDeadline(options);
   const workspace = cursorWorkspace(input);
-  if (!await hookRerailStarted("cursor", workspace, options.databasePath)) return {};
   const startsSession = input.hook_event_name === "sessionStart";
+  if (!await hookRerailStarted("cursor", workspace, options.databasePath)) {
+    const note = startsSession ? offHereNote("cursor", workspace, options.databasePath) : undefined;
+    return note === undefined ? {} : cursorOffHereLine(note);
+  }
   const cloud = isCursorCloud(options.databasePath);
   return await runHostHook("cursor", workspace, cursorSession(input).sessionId, startsSession, { ...waiting, waitsForDaemon: cloud }, (runtime, storageRoot, lock) =>
     handleCursorEvent(input, runtime, storageRoot, lock, cloud), String(input.hook_event_name))

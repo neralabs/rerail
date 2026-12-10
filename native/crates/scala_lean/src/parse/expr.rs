@@ -176,9 +176,9 @@ impl P<'_> {
                     }
                     self.t.unmark(o);
                     let n = self.close(n);
-                    let r = self.suffixes(m, n);
+                    let n = self.suffixes(m, n)?;
                     self.t.unmark(m);
-                    return r;
+                    return Ok(n);
                 }
                 _ => {}
             }

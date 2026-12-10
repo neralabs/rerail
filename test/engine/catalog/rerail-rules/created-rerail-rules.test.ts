@@ -4,10 +4,10 @@
  * held to the limits a pack's `.rerail` rule has.
  */
 import { createHash } from "node:crypto";
-import { chmodSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   coreRerailLibrary,
   createdRerailRuleOf,
@@ -87,6 +87,33 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
     const again = readCreatedRerailRule(directory, STORED);
     expect(again.ok && again.rule.path).toBe(read.rule.path);
     expect(readFileSync(read.rule.path, "utf8")).toBe(STORED.source);
+  });
+
+  it("keeps the engine's reading beside its folder, so the daemon has it at once, and is only being read where it has none", async () => {
+    const directory = createdRulesDirectory(join(await temporaryDirectory(), "rerail.sqlite"));
+    const read = readCreatedRerailRule(directory, STORED);
+    if (!read.ok) throw new Error(read.reason);
+    const kept = `${dirname(read.rule.path)}.readings.json`;
+    if (POSIX_MODES) expect(modeOf(kept)).toBe(0o600);
+
+    // The daemon, as it starts: a process with no reading of its own, which reads rule files off its thread. Its modules
+    // are imported afresh (`vi.resetModules`), as that state is theirs.
+    const daemon = async () => {
+      vi.resetModules();
+      const reads = await import("../../../../src/engine/rr/rr-rule-reads.js");
+      reads.readRuleFilesInBackground();
+      return { reads, created: await import("../../../../src/engine/catalog/rerail-rules/created-rerail-rule.js") };
+    };
+    const first = await daemon();
+    expect(first.created.readCreatedRerailRule(directory, STORED)).toEqual(read);
+
+    // A daemon of another engine build has no reading kept for it: the rule is being read, not refused, until its own
+    // read lands, which it keeps.
+    rmSync(kept);
+    const other = await daemon();
+    expect(other.created.readCreatedRerailRule(directory, STORED)).toEqual({ ok: false, reason: other.reads.READING_IN_BACKGROUND, beingRead: true });
+    expect(await other.reads.withRuleFilesRead(() => other.created.readCreatedRerailRule(directory, STORED))).toEqual(read);
+    expect(existsSync(kept)).toBe(true);
   });
 
   it("is written in folders 0700 as files 0600, as every other file of the Rerail home, under a folder others can list", async ({ skip }) => {

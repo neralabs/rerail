@@ -1,0 +1,249 @@
+name: Performance
+
+# Rerail's performance, every night on main (benchmark/README.md, "Performance records"). Two slices, each its own
+# step and records file:
+#   engine  one process over one repository (benchmark/perf/engine.ts): edits, packs (against the npm `latest` release,
+#           measured the same night: the drift anchor), sql;
+#   daemon  one daemon over many worktrees and concurrent sessions (benchmark/perf/worktrees.ts): the worktrees suite,
+#           and the realistic suite (two real repositories, short-lived sessions, CPU load) in a step and timeout of
+#           its own, so neither suite's run can cut the other's short.
+# Both run on the dedicated performance runner (`perf-linux`: the rerail-perf stack's machine,
+# scripts/perf/perf-runner.yml, kept free of other load), so the numbers of one night compare with another's.
+# It stops itself when idle; the wake job starts it. It takes only this workflow's runs, never one a pull request
+# triggers: scheduled runs measure main, and a manual run builds whatever ref and baseline the person who started it
+# chose. It reads the pack test data with its own read-only role. The records then go to the history in S3
+# (append-only; main's alone), are compared with it (benchmark/perf/compare.ts), and a regression two nights in a row
+# opens or updates an issue labelled `performance`. Report-only: nothing here fails a pull request or a release.
+#
+# Repository variables: PERF_AWS_ROLE_ARN (the stack's GitHub role: wakes the runner, reads and appends the history;
+# trusted for main only), PERF_AWS_REGION, PERF_BUCKET, PERF_INSTANCE_ID, PERF_MACHINE_CLASS (the runner's series name:
+# model only, never its host name) and PERF_CPUS (the CPUs runs are pinned to, one per physical core).
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: >-
+          The branch, tag or commit to measure; it must include benchmark/perf/ (no release up to v0.2.4 does: measure
+          one of those as the baseline instead). Only main's records join the history; another ref's are compared with main's.
+        default: main
+      baseline:
+        description: The packs suite's baseline (release:<version>, a ref); empty for npm's latest release.
+        default: ""
+
+permissions:
+  contents: read
+
+# The single perf-linux runner takes one job at a time, so measurements never overlap. A group per event keeps a manual
+# run from replacing a scheduled run that waits (GitHub keeps one pending run per group).
+concurrency:
+  group: perf-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  # On a hosted runner: refuses a ref the harness can't measure, then starts the performance runner.
+  wake:
+    name: Wake the runner
+    if: github.repository == 'neralabs/rerail'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # The measure job runs the slices from the checked-out ref, so a ref from before them (every release up to
+      # v0.2.4) would fail there with nothing recorded: refuse it before the runner wakes.
+      - name: Check the ref carries the harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref || github.ref }}
+        run: |
+          for file in benchmark/perf/engine.ts benchmark/perf/worktrees.ts; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=$REF" --silent 2> /dev/null || {
+              echo "::error::$REF has no $file: it predates the performance harness. Measure main or a ref that includes it; to measure an older release, run main with baseline=release:<version>."
+              exit 1
+            }
+          done
+
+      - name: Assume the performance role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.PERF_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.PERF_AWS_REGION }}
+
+      - name: Start the performance runner
+        env:
+          INSTANCE_ID: ${{ vars.PERF_INSTANCE_ID }}
+        run: aws ec2 start-instances --instance-ids "$INSTANCE_ID" --output text > /dev/null
+
+  measure:
+    name: Measure
+    needs: wake
+    runs-on: [self-hosted, linux, perf-linux]
+    timeout-minutes: 330
+    env:
+      RERAIL_PERF_REF: ${{ inputs.ref || github.ref_name }}
+      RERAIL_PERF_MACHINE_CLASS: ${{ vars.PERF_MACHINE_CLASS }}
+      PERF_CPUS: ${{ vars.PERF_CPUS }}
+    steps:
+      # Full history: the packs suite's real-code corpora are `git archive`s of pinned commits (scripts/ship/corpora.json).
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/lfs
+
+      - name: Node.js and dependencies
+        uses: ./.github/actions/node-deps
+        with:
+          npm-cache: "false"
+
+      - name: Check the runner's set-up
+        run: |
+          set -euo pipefail
+          for v in RERAIL_PERF_MACHINE_CLASS PERF_CPUS; do
+            [ -n "${!v}" ] || { echo "::error::repository variable for $v is not set"; exit 1; }
+          done
+
+      # The release-profile addon the packs suite's product path loads, the profiling-profile engine and SQL driver the
+      # edits and sql suites run, and the hooks the daemon slice replays.
+      - name: Build
+        run: |
+          set -euo pipefail
+          nice -n 19 npm run build:native
+          (cd native && nice -n 19 cargo build --locked --profile profiling --example sql-executor-bench --bin rerail-engine)
+          nice -n 19 npm run build:ts
+          nice -n 19 npm run build:claude
+
+      - id: baseline
+        name: Resolve the baseline release
+        env:
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASELINE" ]; then BASELINE="release:$(npm view @neralabs/rerail dist-tags.latest)"; fi
+          echo "baseline=$BASELINE" >> "$GITHUB_OUTPUT"
+
+      - name: Engine slice
+        timeout-minutes: 90
+        env:
+          BASELINE: ${{ steps.baseline.outputs.baseline }}
+        run: |
+          set -euo pipefail
+          npm run fixtures:pull -- --pack typescript
+          npm run fixtures:pull -- --pack rust
+          node --import tsx benchmark/perf/engine.ts --out "$RUNNER_TEMP/perf/engine" \
+            --engine target/profiling/rerail-engine --sql-runner target/profiling/examples/sql-executor-bench \
+            --baseline "$BASELINE" --packs typescript,rust --cpus "$PERF_CPUS" --repeats 3
+
+      # Each worktree count's records are written as it finishes, so a timeout keeps the earlier ones'.
+      - name: Daemon slice
+        if: ${{ !cancelled() }}
+        timeout-minutes: 120
+        run: |
+          set -euo pipefail
+          node --import tsx benchmark/perf/worktrees.ts --out "$RUNNER_TEMP/perf/daemon" \
+            --suites worktrees --worktrees 1,10,50 --sessions 8 --edits 20 --repeats 3
+
+      # 2 workloads (quiet, CPU-loaded) x 3 repetitions, each over two real repositories: its own records file, so a
+      # timeout here never costs the worktrees suite's records.
+      - name: Daemon slice, realistic suite
+        if: ${{ !cancelled() }}
+        timeout-minutes: 90
+        run: |
+          set -euo pipefail
+          node --import tsx benchmark/perf/worktrees.ts --out "$RUNNER_TEMP/perf/daemon-realistic" \
+            --suites realistic --realistic-sessions 12 --realistic-edits 8 --repeats 3
+
+      - name: Keep the records
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-records-${{ github.run_id }}
+          path: ${{ runner.temp }}/perf/*/records.jsonl
+          if-no-files-found: error
+          retention-days: 30
+
+  # On a hosted runner: the performance runner holds no history or write credentials. Runs whatever the slices wrote,
+  # also when one of them failed.
+  history:
+    name: History
+    needs: measure
+    if: ${{ !cancelled() && needs.measure.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    env:
+      BUCKET: ${{ vars.PERF_BUCKET }}
+      MACHINE_CLASS: ${{ vars.PERF_MACHINE_CLASS }}
+      # Only runs of main against the default baseline join the history; any other is compared with it and kept out.
+      JOINS_HISTORY: ${{ (inputs.ref || github.ref_name) == 'main' && github.ref_name == 'main' && (inputs.baseline || '') == '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Node.js and dependencies
+        uses: ./.github/actions/node-deps
+
+      - name: Download the records
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: perf-records-${{ github.run_id }}
+          path: ${{ runner.temp }}/records
+
+      - name: Assume the performance history role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.PERF_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.PERF_AWS_REGION }}
+
+      - name: Compare with the history
+        run: |
+          set -euo pipefail
+          aws s3 sync --only-show-errors "s3://$BUCKET/rerail/perf/$MACHINE_CLASS/" "$RUNNER_TEMP/history/"
+          mapfile -t current < <(find "$RUNNER_TEMP/records" -name records.jsonl)
+          node --import tsx benchmark/perf/compare.ts --history "$RUNNER_TEMP/history" \
+            "${current[@]/#/--current=}" --slo default --out "$RUNNER_TEMP/compare"
+          cat "$RUNNER_TEMP/compare/compare.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # Append-only: one object per night and slice, never overwritten.
+      - name: Add the records to the history
+        if: env.JOINS_HISTORY == 'true'
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          day="$(date -u +%Y/%m/%Y-%m-%d)"
+          for file in "$RUNNER_TEMP"/records/*/records.jsonl; do
+            slice="$(basename "$(dirname "$file")")"
+            aws s3api put-object --bucket "$BUCKET" --if-none-match '*' \
+              --key "rerail/perf/$MACHINE_CLASS/$day-$RUN_ID-$slice.jsonl" --body "$file" > /dev/null
+          done
+
+      # One open issue per slice and metric: a new confirmed regression comments on it, else opens it.
+      - name: File the confirmed regressions
+        if: env.JOINS_HISTORY == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          jq -c '.[]' "$RUNNER_TEMP/compare/issues.json" | while read -r issue; do
+            title="$(jq -r .title <<<"$issue")"
+            body="$(jq -r .body <<<"$issue")"$'\n\n'"Run: $RUN_URL"
+            number="$(gh issue list --state open --label performance --search "in:title \"$title\"" --json number,title \
+              | jq -r --arg t "$title" 'map(select(.title == $t))[0].number // empty')"
+            if [ -n "$number" ]; then gh issue comment "$number" --body "$body"
+            else gh issue create --title "$title" --label performance --body "$body"; fi
+          done
