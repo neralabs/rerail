@@ -1,6 +1,6 @@
 # Keep relative file paths without their checkout prefixes
 
-For the pull request of branch `JeanFrancoisGagne/a-kept-path-holds-only-its-own-text`, not opened yet, head 7750fe6fa6c0. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-kept-path-holds-only-its-own-text`, not opened yet, head 04acb6ccb286. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
