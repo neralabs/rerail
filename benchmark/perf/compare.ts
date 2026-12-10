@@ -26,9 +26,13 @@
 // Independently of relative change against history, when --slo is passed (`default` for benchmark/perf/slos.ts, or a
 // JSON file path), each ref series matching an SLO ceiling is checked against `max`:
 //
-//   breached    tonight's median exceeds the SLO ceiling (catches an already-slow baseline that relative comparison
-//               would mark `steady`);
-//   confirmed   main's record breached tonight and its record of the UTC day before breached too (two nights in a row).
+//   breached    tonight's observed value exceeds the SLO ceiling: the median, or the largest sample for
+//               `aggregate: "max"` (the default for zero-ceiling count rules); catches an already-slow baseline that
+//               relative comparison would mark `steady`;
+//   confirmed   main's record breached tonight and its record of the UTC day before breached too (two nights in a
+//               row), for the first time: the night before was not confirmed itself;
+//   standing    confirmed, and the night before was confirmed (or standing) already: still over, reported in compare.md
+//               but filed no more, so a breach expected to last does not comment on its issue every night.
 //
 // A line of the history that is not a whole rerail-perf/v1 record is skipped with a warning naming it, so one bad
 // object never stops the comparison.
@@ -37,8 +41,8 @@
 // A suspect release series means the machine drifted, and the night's ref figures are not to be trusted on their own.
 //
 // Writes <out>/compare.json (every series and its status), <out>/compare.md (the summary), and <out>/issues.json (one
-// entry per confirmed regression or confirmed SLO breach of a ref series, slice and metric: title and body, for the
-// workflow to file).
+// entry per confirmed regression or newly confirmed SLO breach of a ref series, slice and metric: title and body, for
+// the workflow to file).
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -52,7 +56,7 @@ import { DEFAULT_SLOS, SloFileSchema, type SloRule, SloRuleSchema } from "./slos
 export { DEFAULT_SLOS, type SloRule, SloRuleSchema };
 
 export type Status = "confirmed" | "suspect" | "faster" | "steady" | "new";
-export type SloStatus = "ok" | "breached" | "confirmed";
+export type SloStatus = "ok" | "breached" | "confirmed" | "standing";
 export type FailOn = "none" | "confirmed" | "slo" | "any";
 
 export interface SloResult {
@@ -164,7 +168,7 @@ export function unmatchedSlos(current: readonly PerfRecord[], slos: readonly Slo
 export function shouldFail(results: readonly SeriesResult[], failOn: FailOn): boolean {
   if (failOn === "none") return false;
   const confirmed = results.some((r) => r.status === "confirmed" && r.subject.startsWith("ref"));
-  const sloOver = results.some((r) => r.slo?.status === "confirmed" || r.slo?.status === "breached");
+  const sloOver = results.some((r) => r.slo !== null && r.slo.status !== "ok");
   if (failOn === "confirmed") return confirmed;
   if (failOn === "slo") return sloOver;
   return confirmed || sloOver;
@@ -221,8 +225,18 @@ export function compare(
       const aggregate = sloAggregate(rule);
       const value = sloObserved(r, rule);
       const breachedTonight = value > rule.max;
-      const breachedBefore = previous !== null && nightBefore && sloObserved(previous, rule) > rule.max;
-      const sloStatus: SloStatus = !breachedTonight ? "ok" : ownSeries(r) && breachedBefore ? "confirmed" : "breached";
+      const breachedBefore = nightBefore && sloObserved(previous!, rule) > rule.max;
+      // Confirmed the night before as well: the two nights before tonight, back to back, both breached.
+      const twoBefore = earlier.at(-2);
+      const confirmedBefore =
+        breachedBefore && twoBefore !== undefined && day(twoBefore) === dayBefore(day(previous!)) && sloObserved(twoBefore, rule) > rule.max;
+      const sloStatus: SloStatus = !breachedTonight
+        ? "ok"
+        : ownSeries(r) && breachedBefore
+          ? confirmedBefore
+            ? "standing"
+            : "confirmed"
+          : "breached";
       slo = { max: rule.max, aggregate, value, status: sloStatus, reason: rule.reason };
     }
 
@@ -297,8 +311,10 @@ export function summary(results: readonly SeriesResult[], repository: string | n
     lines.push("**The machine drifted:** a release, measured again tonight, moved. Read tonight's figures with that in mind.", "", ...table(drift, repository), "");
   }
   const sloConfirmed = results.filter((r) => r.slo?.status === "confirmed");
+  const sloStanding = results.filter((r) => r.slo?.status === "standing");
   const sloBreached = results.filter((r) => r.slo?.status === "breached");
   if (sloConfirmed.length > 0) lines.push("## Over SLO two nights in a row", "", ...sloTable(sloConfirmed, repository), "");
+  if (sloStanding.length > 0) lines.push("## Over SLO three nights or more (issue already filed)", "", ...sloTable(sloStanding, repository), "");
   if (sloBreached.length > 0) lines.push("## Over SLO tonight", "", ...sloTable(sloBreached, repository), "");
   for (const [status, title] of [
     ["confirmed", `Slower two nights in a row (over ${threshold}%)`],
@@ -310,14 +326,16 @@ export function summary(results: readonly SeriesResult[], repository: string | n
   }
   const counts = (["confirmed", "suspect", "faster", "steady", "new"] as const).map((s) => `${results.filter((r) => r.status === s).length} ${s}`).join(", ");
   const checkedSlos = results.filter((r) => r.slo !== null).length;
-  const sloLine = checkedSlos > 0 ? `; ${sloConfirmed.length + sloBreached.length} over SLO (${sloConfirmed.length} confirmed)` : "";
+  const sloLine =
+    checkedSlos > 0 ? `; ${sloConfirmed.length + sloStanding.length + sloBreached.length} over SLO (${sloConfirmed.length} confirmed, ${sloStanding.length} standing)` : "";
   lines.push(`${counts}${sloLine}`, "");
   return lines.join("\n");
 }
 
 /**
- * One issue per confirmed regression's slice and metric (ref series only), plus one issue per confirmed SLO breach's
- * slice and metric so an already-slow baseline still alerts instead of staying green.
+ * One issue per confirmed regression's slice and metric (ref series only), plus one issue per newly confirmed SLO
+ * breach's slice, suite and metric so an already-slow baseline still alerts instead of staying green. A standing breach
+ * (confirmed the night before already) files nothing.
  */
 export function issues(results: readonly SeriesResult[], repository: string | null): { title: string; body: string }[] {
   const byMetric = new Map<string, SeriesResult[]>();
@@ -394,10 +412,10 @@ function main(): void {
   writeFileSync(join(out, "issues.json"), `${JSON.stringify(issues(results, repository), null, 1)}\n`);
   const confirmed = results.filter((r) => r.status === "confirmed" && r.subject.startsWith("ref")).length;
   const sloConfirmed = results.filter((r) => r.slo?.status === "confirmed").length;
-  const sloBreached = results.filter((r) => r.slo?.status === "breached").length;
-  const sloOver = sloConfirmed + sloBreached;
+  const sloStanding = results.filter((r) => r.slo?.status === "standing").length;
+  const sloOver = results.filter((r) => r.slo !== null && r.slo.status !== "ok").length;
   console.log(
-    `compare: ${results.length} series, ${confirmed} confirmed regressions${slos.length > 0 ? `, ${sloOver} over SLO (${sloConfirmed} confirmed)` : ""}; ${join(out, "compare.md")}`,
+    `compare: ${results.length} series, ${confirmed} confirmed regressions${slos.length > 0 ? `, ${sloOver} over SLO (${sloConfirmed} confirmed, ${sloStanding} standing)` : ""}; ${join(out, "compare.md")}`,
   );
   if (shouldFail(results, failOn)) process.exitCode = 1;
 }

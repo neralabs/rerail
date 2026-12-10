@@ -113,30 +113,35 @@ describe("benchmark/perf/compare SLOs", () => {
     expect(unmatchedSlos([makeRecord()], slos).map((r) => r.metric)).toContain("nonexistent-metric");
   });
 
-  it("alerts on an already-slow steady baseline via absolute SLOs and groups issues by suite", () => {
+  it("alerts once on an already-slow steady baseline, then reports it as standing without filing again", () => {
     const slos = DEFAULT_SLOS;
-    const history: PerfRecord[] = [
-      makeRecord({ started_at: "2026-12-05T03:17:00.000Z", samples: [4000, 4100, 4200], median: 4100 }),
-      makeRecord({ started_at: "2026-12-06T03:17:00.000Z", samples: [4050, 4100, 4150], median: 4100 }),
-      makeRecord({ started_at: "2026-12-07T03:17:00.000Z", samples: [4000, 4100, 4200], median: 4100 }),
-      makeRecord({ started_at: "2026-12-08T03:17:00.000Z", samples: [4000, 4100, 4200], median: 4100 }),
-    ];
+    const slow = (day: string): PerfRecord => makeRecord({ started_at: `2026-12-${day}T03:17:00.000Z`, samples: [4000, 4100, 4200], median: 4100 });
     const current = [makeRecord({ started_at: "2026-12-09T03:17:00.000Z", samples: [4050, 4100, 4150], median: 4100 })];
 
-    const results = compare(history, current, { window: 7, minHistory: 3, threshold: 10, slos });
-    expect(results).toHaveLength(1);
-    expect(results[0]!.status).toBe("steady");
-    expect(results[0]!.slo?.status).toBe("confirmed");
-    expect(results[0]!.slo?.max).toBe(HOOK_EDIT_CHECK_MS);
-
-    const md = summary(results, "neralabs/rerail", 10);
+    // 12-07 missing: the night before (12-08) breached, but was not itself confirmed, so tonight confirms first.
+    const first = compare([slow("05"), slow("06"), slow("08")], current, { window: 7, minHistory: 3, threshold: 10, slos });
+    expect(first[0]!.status).toBe("steady");
+    expect(first[0]!.slo?.status).toBe("confirmed");
+    expect(first[0]!.slo?.max).toBe(HOOK_EDIT_CHECK_MS);
+    const md = summary(first, "neralabs/rerail", 10);
     expect(md).toContain("## Over SLO two nights in a row");
     expect(md).toContain("4.1× ceiling");
-    expect(md).toContain("1 over SLO (1 confirmed)");
+    expect(md).toContain("1 over SLO (1 confirmed, 0 standing)");
+    expect(issues(first, "neralabs/rerail").map((i) => i.title)).toEqual(["Performance SLO: daemon/realistic verdict-p95 over ceiling"]);
 
-    const filed = issues(results, "neralabs/rerail");
-    expect(filed).toHaveLength(1);
-    expect(filed[0]!.title).toBe("Performance SLO: daemon/realistic verdict-p95 over ceiling");
+    // Every night over: confirmed the night before already, so it stays reported and failing but files nothing.
+    const standing = compare([slow("05"), slow("06"), slow("07"), slow("08")], current, { window: 7, minHistory: 3, threshold: 10, slos });
+    expect(standing[0]!.slo?.status).toBe("standing");
+    expect(summary(standing, null, 10)).toContain("1 over SLO (0 confirmed, 1 standing)");
+    expect(issues(standing, null)).toHaveLength(0);
+    expect(shouldFail(standing, "slo")).toBe(true);
+  });
+
+  it("applies the hook-budget ceilings to the realistic suite only", () => {
+    const worktrees = makeRecord({ suite: "worktrees", workload: "n50-k50", samples: [90_000, 95_000, 99_000], median: 95_000 });
+    expect(matchSlo(worktrees, DEFAULT_SLOS)).toBeNull();
+    expect(matchSlo({ ...worktrees, metric: "verdicts-over-hook-budget", unit: "count" }, DEFAULT_SLOS)).toBeNull();
+    expect(matchSlo({ ...worktrees, metric: "verdicts-missing", unit: "count" }, DEFAULT_SLOS)?.max).toBe(0);
   });
 
   it("judges zero-tolerance count SLOs on the max sample so a single bad repetition breaches", () => {

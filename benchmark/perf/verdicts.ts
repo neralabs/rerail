@@ -38,7 +38,10 @@ export interface Check {
 }
 
 export interface VerdictSummary {
-  /** Per-edit verdict latency in ms from PostToolUse start. */
+  /**
+   * Per-edit verdict latency in ms from PostToolUse start. An edit with no clean verdict (`missing`) counts until
+   * `until`, when the harness stopped waiting, so a lost check never reads faster than a slow one.
+   */
   ms: number[];
   /** Per-edit timestamp when a clean completed check first finished (or PostToolUse end if later), else null. */
   checked: (number | null)[];
@@ -163,9 +166,10 @@ export function firstCoverageGapMessage(checks: readonly Check[]): string | unde
  * begun after it, which checks the edit's content or a newer one. In ms from the PostToolUse's start.
  *
  * A check that ended `completed` with a coverage gap (`hasCoverageGap`: waited, deadline/memory kill, or over-budget
- * lockout) is NOT a clean verdict: it increments `coverageGap`, `missing`, and `overHookBudget`.
+ * lockout) is NOT a clean verdict: it increments `coverageGap`, `missing`, and `overHookBudget`. A missing edit's latency
+ * is `until` (the end of the drain) less its PostToolUse start, not the time its check was dropped.
  */
-export function verdicts(edits: readonly Edit[], checks: readonly Check[], hookBudgetMs = HOOK_EDIT_CHECK_MS): VerdictSummary {
+export function verdicts(edits: readonly Edit[], checks: readonly Check[], until: number, hookBudgetMs = HOOK_EDIT_CHECK_MS): VerdictSummary {
   const ms: number[] = [];
   const checked: (number | null)[] = [];
   let missing = 0;
@@ -190,7 +194,8 @@ export function verdicts(edits: readonly Edit[], checks: readonly Check[], hookB
     if (isInterrupted) interrupted += 1;
     if (isMissing) missing += 1;
     if (check === undefined) unmatched += 1;
-    const latencyMs = check === undefined || check.finished! <= e.postEnd ? e.postMs : check.finished! - e.postStart;
+    const answered = check === undefined || check.finished! <= e.postEnd ? e.postMs : check.finished! - e.postStart;
+    const latencyMs = isMissing ? Math.max(answered, until - e.postStart) : answered;
     if (isMissing || latencyMs > hookBudgetMs) overHookBudget += 1;
     ms.push(latencyMs);
     checked.push(cleanCompleted.length === 0 ? null : Math.max(e.postEnd, Math.min(...cleanCompleted.map((c) => c.finished!))));

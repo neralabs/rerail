@@ -337,6 +337,7 @@ async function repetition(o: Options, launch: Launch, n: number): Promise<Repeti
     await healthSampler.stop();
     const edits = sessions.flatMap((s) => s.edits);
     await awaitChecks(databasePath, edits, since, CHECKS_TIMEOUT_MS);
+    const drained = Date.now();
     const steady = await settledRss(d.pid);
     end();
     const replayed = await replays;
@@ -364,7 +365,7 @@ async function repetition(o: Options, launch: Launch, n: number): Promise<Repeti
     }
 
     const checks = editChecks(databasePath, since);
-    const v = verdicts(edits, checks);
+    const v = verdicts(edits, checks, drained);
     if (v.coverageGap > 0) {
       const gap = firstCoverageGapMessage(checks);
       failures.push(`${v.coverageGap} of ${edits.length} edits ended with a coverage gap${gap === undefined ? "" : ` (${gap})`}`);

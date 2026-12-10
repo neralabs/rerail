@@ -5,10 +5,16 @@
 // missing, coverage-gap, or interrupted verdicts — so main alerts whenever it stays over budget even without a new
 // regression.
 //
+// The hook-budget ceilings (`verdict-p95`, `verdicts-over-hook-budget`) apply to the `realistic` suite only: the
+// `worktrees` suite measures cold checks of up to 50 fresh worktrees, which take minutes by design, so a 1 s ceiling
+// there would breach every night. The zero ceilings on missing, coverage-gap and interrupted verdicts apply to both;
+// the `worktrees` suite already fails its run on any of them.
+//
 // On main today, the `realistic` suite is expected to breach these target ceilings as a standing state until file-local
 // `.rerail` checks run outside the serial whole-checkout queue (once edits finish inside PostToolUse, even ephemeral
 // subagents finish before SessionEnd with zero interruptions). `compare.ts` files SLO issues per (slice, suite, metric)
-// so a standing breach on `realistic` never masks a new breach on `worktrees`.
+// so a standing breach on `realistic` never masks a new breach on `worktrees`, and files or comments only on the night a
+// breach is first confirmed: a breach still standing after that stays in `compare.md`.
 
 import { z } from "zod";
 
@@ -39,6 +45,7 @@ export const SloFileSchema = z
 export const DEFAULT_SLOS: readonly SloRule[] = [
   {
     slice: "daemon",
+    suite: "realistic",
     metric: "verdict-p95",
     max: HOOK_EDIT_CHECK_MS,
     unit: "ms",
@@ -47,6 +54,7 @@ export const DEFAULT_SLOS: readonly SloRule[] = [
   },
   {
     slice: "daemon",
+    suite: "realistic",
     metric: "verdicts-over-hook-budget",
     max: 0,
     unit: "count",

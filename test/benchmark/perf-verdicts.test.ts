@@ -19,6 +19,8 @@ import type { AuditFailure } from "../../src/engine/index.js";
 import { HOOK_EDIT_CHECK_MS } from "../../src/runtime/index.js";
 
 const WORKTREE = "/tmp/wt/w0";
+/** When the harness stopped waiting for checks: 45 s after the default edit's PostToolUse began. */
+const DRAINED = 46_010;
 
 function makeEdit(overrides: Partial<Edit> = {}): Edit {
   return {
@@ -89,7 +91,7 @@ describe("benchmark/perf/verdicts", () => {
   it("passes fast clean edits within HOOK_EDIT_CHECK_MS", () => {
     const edit = makeEdit({ postStart: 1_010, postEnd: 1_100, postMs: 90 });
     const check = makeCheck({ started: 1_020, finished: 1_250 });
-    const summary = verdicts([edit], [check], HOOK_EDIT_CHECK_MS);
+    const summary = verdicts([edit], [check], DRAINED, HOOK_EDIT_CHECK_MS);
     expect(summary.missing).toBe(0);
     expect(summary.coverageGap).toBe(0);
     expect(summary.interrupted).toBe(0);
@@ -101,7 +103,7 @@ describe("benchmark/perf/verdicts", () => {
   it("counts slow clean checks exceeding HOOK_EDIT_CHECK_MS as overHookBudget", () => {
     const edit = makeEdit({ postStart: 1_010, postEnd: 2_010, postMs: 1_000 });
     const check = makeCheck({ started: 1_020, finished: 31_010 });
-    const summary = verdicts([edit], [check], HOOK_EDIT_CHECK_MS);
+    const summary = verdicts([edit], [check], DRAINED, HOOK_EDIT_CHECK_MS);
     expect(summary.missing).toBe(0);
     expect(summary.coverageGap).toBe(0);
     expect(summary.interrupted).toBe(0);
@@ -112,23 +114,26 @@ describe("benchmark/perf/verdicts", () => {
   it("flags completed checks with coverage gaps as coverageGap, missing, and overHookBudget", () => {
     const edit = makeEdit();
     const check = makeCheck({ status: "completed", finished: 1_150, failures: [RERAIL_BUDGET_GAP] });
-    const summary = verdicts([edit], [check], HOOK_EDIT_CHECK_MS);
+    const summary = verdicts([edit], [check], DRAINED, HOOK_EDIT_CHECK_MS);
     expect(summary.coverageGap).toBe(1);
     expect(summary.missing).toBe(1);
     expect(summary.overHookBudget).toBe(1);
     expect(summary.interrupted).toBe(0);
     expect(summary.checked).toEqual([null]);
+    // Dropped at 140 ms, but never checked: counts to the end of the drain.
+    expect(summary.ms).toEqual([45_000]);
   });
 
   it("flags checks interrupted by session close or worktree removal", () => {
     const edit = makeEdit();
     const check = makeCheck({ status: "interrupted", finished: 1_300 });
-    const summary = verdicts([edit], [check], HOOK_EDIT_CHECK_MS);
+    const summary = verdicts([edit], [check], DRAINED, HOOK_EDIT_CHECK_MS);
     expect(summary.interrupted).toBe(1);
     expect(summary.missing).toBe(1);
     expect(summary.coverageGap).toBe(0);
     expect(summary.overHookBudget).toBe(1);
     expect(summary.checked).toEqual([null]);
+    expect(summary.ms).toEqual([45_000]);
   });
 
   it("follows superseded checks to the next non-superseded check", () => {
@@ -136,7 +141,7 @@ describe("benchmark/perf/verdicts", () => {
     const edit1 = makeEdit({ preStart: 1_100, postStart: 1_110, postEnd: 1_150, postMs: 40 });
     const superseded = makeCheck({ started: 1_020, finished: 1_120, status: "superseded" });
     const clean = makeCheck({ started: 1_125, finished: 1_300, status: "completed" });
-    const summary = verdicts([edit0, edit1], [superseded, clean], HOOK_EDIT_CHECK_MS);
+    const summary = verdicts([edit0, edit1], [superseded, clean], DRAINED, HOOK_EDIT_CHECK_MS);
     expect(summary.missing).toBe(0);
     expect(summary.coverageGap).toBe(0);
     expect(summary.overHookBudget).toBe(0);

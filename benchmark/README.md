@@ -127,8 +127,11 @@ findings hash the (rule, worktree-relative path, line) findings the edit checks 
 every repetition and for every N. A run also fails when the daemon's process changes under it, as its memory ceiling
 restarts it. `--keep` leaves each repetition's folder (homes, store, repository, `daemon.log`) in place. The exit
 status is 1 when any worktree count failed; the records of the others are still written, `verdicts-missing` among
-them. The memory figures are the daemon's and every process below it (the `.rerail` children that run the rules), from
-`ps`; on macOS `ps` leaves out compressed memory, so only Linux's figures compare.
+them. The `realistic` suite fails only on harness faults (the daemon restarting, failed hooks or sessions, runtimes left
+open): it loses checks on purpose, so its missing, coverage-gap and interrupted verdicts are measurements, judged by
+the SLOs, not failures. A missing edit's verdict time counts to the end of the drain, so lost checks never lower
+`verdict-p95`. The memory figures are the daemon's and every process below it (the `.rerail` children that run the
+rules), from `ps`; on macOS `ps` leaves out compressed memory, so only Linux's figures compare.
 
 `perf/compare.ts` compares a night's records with the history: main's with main's earlier records, a release's with that
 release's (the packs suite's baseline, the drift anchor), and any other ref's (a manual run's) with main's. The history
@@ -139,12 +142,14 @@ main's or a release's and its record of the UTC day before was suspect too, and 
 findings hash changed is marked. Independently of relative change, `--slo default` (the target ceilings in
 `perf/slos.ts`) or `--slo <path.json>` (schema `SloFileSchema` in `perf/slos.ts`) checks each matching ref series
 against an absolute `max` ceiling — using `Math.max(...samples)` for zero-ceiling count rules and `median` otherwise —
-reporting `breached` tonight or `confirmed` after two consecutive nights on main so an already-slow baseline still
-alerts (the `realistic` suite is expected to breach these target ceilings on main until file-local `.rerail` checks
-leave the serial queue; SLO issues are filed per slice, suite and metric so `realistic` breaches never hide a new
-`worktrees` breach). `--fail-on` exits 1 on `confirmed` relative regressions, `slo` breaches, `any` of either, or `none`
-(the default). A history line that is not a whole record is skipped with a warning. It writes `compare.json`,
-`compare.md` and `issues.json`.
+reporting `breached` tonight, `confirmed` the first time it breached two consecutive nights on main, and `standing`
+once it stays over after that, so an already-slow baseline still alerts once without commenting every night. The
+hook-budget ceilings apply to the `realistic` suite only (the `worktrees` suite's cold checks take minutes by design);
+`realistic` is expected to breach its ceilings on main until file-local `.rerail` checks leave the serial queue, and
+SLO issues are filed per slice, suite and metric so its breaches never hide a new `worktrees` one. `--fail-on` exits 1
+on `confirmed` relative regressions, `slo` breaches (any status but `ok`), `any` of either, or `none` (the default). A
+history line that is not a whole record is skipped with a warning. It writes `compare.json`, `compare.md` and
+`issues.json`.
 
 ```sh
 node --import tsx benchmark/perf/compare.ts --history <dir of .jsonl> --current <records.jsonl>... --out <dir> \
@@ -156,9 +161,10 @@ node --import tsx benchmark/perf/compare.ts --history <dir of .jsonl> --current 
 `.github/workflows/perf-nightly.yml` runs both slices on main every night, and by hand on whatever ref and baseline
 the person who starts it chooses (`workflow_dispatch` from main, with `ref` and `baseline`: the role and the runner
 group trust only main's workflow). The engine slice measures the TypeScript and Rust packs against npm's `latest`
-release by default. Then a hosted job compares the records with the history (the run's summary), adds them to it when
-the run measured main against the default baseline, and opens or comments on an issue labelled `performance` for each
-confirmed regression. It is report-only.
+release by default. The daemon slice's `worktrees` and `realistic` suites run as two steps with their own timeouts and
+records files. Then a hosted job compares the records with the history and the default SLOs (the run's summary), adds
+them to it when the run measured main against the default baseline, and opens or comments on an issue labelled
+`performance` for each confirmed regression and each newly confirmed SLO breach. It is report-only.
 
 The slices run from the measured ref's own checkout, so the ref must include `benchmark/perf/`: no release up to v0.2.4
 does. The `wake` job refuses such a ref before the runner starts. An older release is measured as the packs suite's
