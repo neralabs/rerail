@@ -85,6 +85,15 @@ leaves their computer until they say so.
      (`rerail packs add <id>`).
    - The rule is right and the person does not want it here. That is a choice, not a bug: offer Log or off from the dashboard
      (`rerail manage --print` gives the link), and never change it yourself.
+   - Rerail 0.3.0 changed the `.rerail` rule language, and what was written for an earlier Rerail does not load:
+     - A pack in `rerail.skippedPacks` whose reason says it was written for an earlier Rerail, before 0.3.0's
+       rule-language changes: `rerail packs update` installs its 0.3.0 version.
+     - A rule refused with `.engine "<version>" requires Rerail engine <version>`: it was written for a newer Rerail than
+       this one. `/rerail-update` updates Rerail.
+     - The person's own `.rerail` rule (`rerail packs list` names its file under `left out:`, or `rerail rules test`
+       refuses it) uses what 0.3.0 removed: `guest`, `doc_role`, `doc_root`, `.guests`, `src_line_lf`, `tape_line`,
+       `split_line`, `lf_line`, a `loc` or `span` column, or a file column typed `number`. It is an **own rule bug**:
+       go to [Fix their own rule](#fix-their-own-rule).
    - [Troubleshooting](https://github.com/neralabs/rerail/blob/main/docs/troubleshooting.md) describes it: follow that.
 
    **Engine bug**, when no rule is at fault:
@@ -123,7 +132,10 @@ rule, test it, read it back, and add it only after the person says yes. Never ch
 
 If reproducing it shows the rule is right and Rerail is not, this is an engine bug: a case marked `not checked` by
 `rerail rules test`, or code the [rule language](../rerail-create/references/code-rules.md) says should match and does not. Tell
-the person, and go to [Report](#report).
+the person, and go to [Report](#report). `valid: null` from `rerail rules test --json` is not that: the rule was not
+checked at all, and `error` says why (the engine is unavailable, or a feature is experimental and off). An engine that
+stays unavailable is an engine bug. A rule refused for a construct 0.3.0 removed is the rule's to fix:
+[Rules written before 0.3.0](../rerail-create/references/code-rules.md#rules-written-before-030) says how.
 
 A fixed rule needs no issue. If the person still wants to raise something with the Rerail team, go to [Report](#report).
 

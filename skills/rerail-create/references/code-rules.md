@@ -33,6 +33,9 @@ ConsoleLog(c) :- c ~ `console.log($$$ARGS)`.
 
 - **`.policy`** names the rule's id, `local:<short-kebab-name>`, and its revision. **Raise the revision** every time you
   change a rule that has been added.
+- **`.engine "0.3.0"`** is the Rerail version the rule is written for. Rerail refuses a rule that declares a newer one
+  than it runs, and runs one that declares an older one with a warning. Write the rule in 0.3.0's language: see
+  [Rules written before 0.3.0](#rules-written-before-030).
 - **`.description`** is how the dashboard lists the rule: a `.rerail` rule has no separate title, and `rules add` refuses
   one without a description. See [Writing the description](#writing-the-description).
 - **`.language`** is the grammar its files are parsed with: one of the values under [Languages](#languages).
@@ -480,6 +483,27 @@ draft format, with an example. In a JSON draft:
   pass is its proof, so read every match in `repository.matches`, and put both sides' counts in the Tested row.
 - **The repo pass** reports in `--json`: every match in `repository.matches`, and in `repository.unchecked.files` the files
   the rule could not finish checking within its work budget. Those files have no matches whatever they hold.
+
+## Rules written before 0.3.0
+
+Rerail 0.3.0 changed the rule language, and refuses a rule that still uses what it removed. Never copy those constructs
+from an older rule. To bring one up to 0.3.0 (a rule in `.rerail/rules/` that `rules test` refuses or `rerail packs
+list` leaves out), raise its revision and:
+
+- Add `.engine "0.3.0"` below `.policy`.
+- Type every column: a file is `doc`, never `number`; a place is `node`, `line`, `token`, `match` or `place`, never `loc`
+  or `span`.
+- Declare a relation that gathers facts across files `cross_file`, and `staged` too when a per-file rule reads it, as
+  [Rules across files](#rules-across-files) says.
+- Replace `guest`, `doc_role` and `doc_root` with `parsed`, `guest_of`, `guest_place` and `doc_grammar`, and drop
+  `.guests` (`.embedded on` reads the programs other languages' files hold).
+- Replace `src_line_lf`, `tape_line`, `split_line` and `lf_line` with `document_line` (or `document_line_by_number`) and
+  `line_text`, and the untyped place reads with their typed forms: `line` with `node_line_number`, `col` with
+  `node_start_column`, `source` with `document_source`, `first_token` with `node_to_first_token`.
+
+[Writing rules](https://github.com/neralabs/rerail/blob/main/docs/writing-rules.md#engine-version-header-and-migrating-02x-rerail-rules-to-030)
+lists every change. Where the `rerail` pack is installed (`rerail packs list` lists it; `rerail packs add rerail` adds
+it), its `rr-*` rules check the repository's `.rerail` files and name each removed construct with its replacement.
 
 ## More
 

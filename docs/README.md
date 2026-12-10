@@ -15,7 +15,8 @@ Install Rerail, write rules, and see what it does in a session.
 - [reference.md](reference.md): rules and their configuration, the database, updates, the daemon and its API, audits
 - [distribution-model.md](distribution-model.md): how the package is distributed and updated
 - [writing-rules.md](writing-rules.md): which rules are worth having; suggesting, writing, testing and tuning one with
-  `/rerail-create` and `rerail rules evidence|test|add`; keeping a rule to one worktree with `.rerail/rules/`
+  `/rerail-create` and `rerail rules evidence|test|add`; the `.engine` header and bringing `.rerail` rules up to 0.3.0;
+  keeping a rule to one worktree with `.rerail/rules/`
 - [rule-scoping.md](rule-scoping.md): global, project and repository rules
 - [tool-call-rules.md](tool-call-rules.md): rules over the commands an agent runs
 - [path-and-text-rules.md](path-and-text-rules.md): code rules over file text and paths, which files they read, and
