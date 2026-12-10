@@ -1,6 +1,6 @@
 # Keep relative file paths without their checkout prefixes
 
-For [pull request #1572](https://github.com/neralabs/rerail/pull/1572), head 26453857e59a. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-kept-path-holds-only-its-own-text`, not opened yet, head 7750fe6fa6c0. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -12,7 +12,7 @@ For [pull request #1572](https://github.com/neralabs/rerail/pull/1572), head 264
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 127 lines in 3 files: 6 ship, 121 are tests and text | Performance. The paths Rerail uses and shows stay the same. | Nothing. The copy does not depend on another change. | 1 |
+| 133 lines in 3 files: 6 ship, 127 are tests and text | Performance. The paths Rerail uses and shows stay the same. | Nothing. The copy does not depend on another change. | 1 |
 
 ## 2. Intent, and the gap
 
@@ -74,7 +74,7 @@ Check whether the relative path keeps the full path alive.
 
 The change stands alone on main. Its copy does not change how main handles large unread files or claims early edits.
 
-**Shared bridge file.** Git reports a conflict with the held draft that also changes the bridge. If this lands first, that draft can use the copy from main. If that draft lands first with the same copy, this fix is redundant.
+**Shared bridge file.** No open pull request changes the same lines of the bridge. The draft that carried the same copy, #1186, was closed on 10 December.
 
 </details>
 
