@@ -502,8 +502,11 @@ fn a_device_hands_back_a_submission_that_ran_as_it_began_before_the_next() {
     assert_eq!(kinds, ["ran", "read", "ran"], "the first's outputs came back before the second ended");
 }
 
-/// A program of the caller's (`Kernel::Program`): its result says which lane's form ran it.
+/// A program of the caller's (`Kernel::Program`): its result says which lane's form ran it. Named by its test: the
+/// rates a price learns are the machine's, by kernel name (`price::observe`), and every test of the binary shares the
+/// machine, so two tests that learn a rate of one name in parallel read each other's.
 struct Where {
+    name: &'static str,
     units: f64,
     cpu: Option<f64>,
     gpu: Option<f64>,
@@ -511,7 +514,7 @@ struct Where {
 
 impl rerail_accel::kernel::Program for Where {
     fn name(&self) -> &'static str {
-        "a test's program"
+        self.name
     }
     fn units(&self) -> f64 {
         self.units
@@ -528,8 +531,8 @@ impl rerail_accel::kernel::Program for Where {
     }
 }
 
-fn program(units: f64, cpu: Option<f64>, gpu: Option<f64>) -> Kernel {
-    Kernel::Program(rerail_accel::kernel::ProgramKernel(Arc::new(Where { units, cpu, gpu })))
+fn program(name: &'static str, units: f64, cpu: Option<f64>, gpu: Option<f64>) -> Kernel {
+    Kernel::Program(rerail_accel::kernel::ProgramKernel(Arc::new(Where { name, units, cpu, gpu })))
 }
 
 fn ran_on(out: &rerail_accel::kernel::Output) -> Lane {
@@ -544,10 +547,10 @@ fn a_program_is_placed_by_its_own_prices_and_runs_the_lanes_form() {
     let ex = Executor::new();
     let gpu = ex.lanes().contains(&Lane::Gpu);
     // Only a cores' form; only a device's (where there is one); both, the device's far cheaper on a large one.
-    let mut ks = vec![program(1e3, Some(1e-9), None)];
+    let mut ks = vec![program("a placed program", 1e3, Some(1e-9), None)];
     if gpu {
-        ks.push(program(1e3, None, Some(1e-9)));
-        ks.push(program(1e9, Some(1e-8), Some(1e-12)));
+        ks.push(program("a placed program", 1e3, None, Some(1e-9)));
+        ks.push(program("a placed program", 1e9, Some(1e-8), Some(1e-12)));
     }
     let (done, _) = ex.run(Batch(ks.into_iter().map(Launch::new).collect())).unwrap();
     for d in &done {
@@ -795,15 +798,15 @@ fn a_rate_is_a_launchs_fixed_cost_and_a_units() {
 /// rate is the unloaded one.
 #[test]
 fn a_cores_rate_is_fitted_net_of_the_load_it_ran_under() {
-    // The run's prices: a test's run of its own (decision 0442; the learned rates are the run's).
+    // A program of its own name: the samples are the run's, the rates fitted from them the machine's (`Where`).
     let _run = rerail_context::test_run();
     use rerail_accel::price::{Prices, RUN_MIN_SAMPLES, observe};
-    let k = program(1e6, Some(1e-6), None);
+    let k = program("a loaded program", 1e6, Some(1e-6), None);
     let prices = Prices::default();
     let fixed = prices.fixed[Lane::Cpu.index()];
     for _ in 0..RUN_MIN_SAMPLES {
         // 4e-8 s a unit of wall, run under a slowdown of 4.
-        observe(one_launch(Lane::Cpu, "a test's program", 1e6, fixed.submission + fixed.launch + 4e-8 * 1e6, 0.0, 4.0));
+        observe(one_launch(Lane::Cpu, "a loaded program", 1e6, fixed.submission + fixed.launch + 4e-8 * 1e6, 0.0, 4.0));
     }
     let wall = prices.wall(&k, Lane::Cpu).unwrap();
     assert!((wall - (fixed.launch + 1e-8 * 1e6)).abs() < 1e-9, "the unloaded rate: {wall}");
@@ -815,7 +818,7 @@ fn a_cores_rate_is_fitted_net_of_the_load_it_ran_under() {
 /// prior's slope or that sample's own rate a unit, the less.
 #[test]
 fn a_rate_past_its_samples_takes_the_priors_slope() {
-    // The run's prices: a test's run of its own (decision 0442; the learned rates are the run's).
+    // A program of its own name: the samples are the run's, the rates fitted from them the machine's (`Where`).
     let _run = rerail_context::test_run();
     use rerail_accel::price::{Prices, RUN_MIN_SAMPLES, learned_rates, observe};
     let prices = Prices::default();
@@ -823,16 +826,16 @@ fn a_rate_past_its_samples_takes_the_priors_slope() {
     // Small launches at 1e-8 s a unit, with noise that leaves their line flat: 0.7 to 0.8 ms each.
     let small = [(7.0e4, 7.6e-4), (7.5e4, 7.0e-4), (8.0e4, 7.4e-4), (7.2e4, 7.8e-4), (7.8e4, 7.2e-4)];
     for (units, busy) in small.iter().take(RUN_MIN_SAMPLES.max(4)) {
-        observe(one_launch(Lane::Cpu, "a test's program", *units, fixed.submission + fixed.launch + busy, 0.0, 1.0));
+        observe(one_launch(Lane::Cpu, "a narrow program", *units, fixed.submission + fixed.launch + busy, 0.0, 1.0));
     }
-    let rate = learned_rates().into_iter().find(|l| l.name == "a test's program" && l.lane == Lane::Cpu).expect("a rate");
+    let rate = learned_rates().into_iter().find(|l| l.name == "a narrow program" && l.lane == Lane::Cpu).expect("a rate");
     assert!(!rate.spread && rate.largest == 8e4, "the samples span under SPREAD: {rate:?}");
     // A prior steeper than the samples: the samples' own rate a unit, about 1e-8, through the origin.
-    let k = program(6e6, Some(4e-8), None);
+    let k = program("a narrow program", 6e6, Some(4e-8), None);
     let wall = prices.wall(&k, Lane::Cpu).unwrap() - fixed.launch;
     assert!((wall - 6e6 * 1e-8).abs() < 0.2 * 6e-2, "the samples' rate: {wall}");
     // A prior gentler than the samples: the fixed part the samples leave over the prior's slope, then that slope.
-    let k = program(6e6, Some(2e-9), None);
+    let k = program("a narrow program", 6e6, Some(2e-9), None);
     let wall = prices.wall(&k, Lane::Cpu).unwrap() - fixed.launch;
     let want = (7.6e-4 - 2e-9 * 8e4) + 2e-9 * 6e6;
     assert!((wall - want).abs() < 0.1 * want, "the prior's slope past the anchor: {wall} against {want}");
@@ -842,7 +845,7 @@ fn a_rate_past_its_samples_takes_the_priors_slope() {
 /// sample grows from the largest by the prior's slope where the line's is steeper (the GPU's first small waves).
 #[test]
 fn a_spread_line_prices_within_its_reach() {
-    // The run's prices: a test's run of its own (decision 0442; the learned rates are the run's).
+    // A program of its own name: the samples are the run's, the rates fitted from them the machine's (`Where`).
     let _run = rerail_context::test_run();
     use rerail_accel::price::{Prices, RUN_MIN_SAMPLES, SPREAD, observe};
     let prices = Prices::default();
@@ -850,13 +853,13 @@ fn a_spread_line_prices_within_its_reach() {
     // 1 ms a launch and 3e-8 s a unit, from 5e4 to 1.5e5 units.
     let units = [5e4, 7.5e4, 1e5, 1.25e5, 1.5e5];
     for u in units.iter().take(RUN_MIN_SAMPLES.max(5)) {
-        observe(one_launch(Lane::Cpu, "a test's program", *u, fixed.submission + fixed.launch + 1e-3 + 3e-8 * u, 0.0, 1.0));
+        observe(one_launch(Lane::Cpu, "a spread program", *u, fixed.submission + fixed.launch + 1e-3 + 3e-8 * u, 0.0, 1.0));
     }
-    let within = prices.wall(&program(SPREAD * 1.5e5, Some(1e-8), None), Lane::Cpu).unwrap() - fixed.launch;
+    let within = prices.wall(&program("a spread program", SPREAD * 1.5e5, Some(1e-8), None), Lane::Cpu).unwrap() - fixed.launch;
     let want = 1e-3 + 3e-8 * SPREAD * 1.5e5;
     assert!((within - want).abs() < 1e-6, "within reach, the line: {within} against {want}");
     // Far past it: from the largest sample (5.5 ms) by the prior's 1e-8 a unit.
-    let far = prices.wall(&program(3e7, Some(1e-8), None), Lane::Cpu).unwrap() - fixed.launch;
+    let far = prices.wall(&program("a spread program", 3e7, Some(1e-8), None), Lane::Cpu).unwrap() - fixed.launch;
     let want = (1e-3 + 3e-8 * 1.5e5 - 1e-8 * 1.5e5) + 1e-8 * 3e7;
     assert!((far - want).abs() < 1e-6, "past reach, the prior's slope: {far} against {want}");
 }
