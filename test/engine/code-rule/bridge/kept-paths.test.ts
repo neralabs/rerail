@@ -48,28 +48,53 @@ function session(root: string, watched: string, walks: WorktreeWalks): CodeRuleB
 }
 
 interface HeapSnapshot {
-  readonly snapshot: { readonly meta: { readonly node_fields: string[]; readonly node_types: [string[], ...unknown[]] } };
+  readonly snapshot: { readonly meta: {
+    readonly node_fields: string[];
+    readonly node_types: [string[], ...unknown[]];
+    readonly edge_fields: string[];
+    readonly edge_types: [string[], ...unknown[]];
+  } };
   readonly nodes: number[];
+  readonly edges: number[];
   readonly strings: string[];
 }
 
-async function keptAbsolutePaths(checkout: string): Promise<number> {
+function countPathSlices(heap: HeapSnapshot, absolute: ReadonlySet<string>): number {
+  const { node_fields: nodes, node_types: [nodeKinds], edge_fields: edges, edge_types: [edgeKinds] } = heap.snapshot.meta;
+  const type = nodes.indexOf("type");
+  const name = nodes.indexOf("name");
+  const edgeCount = nodes.indexOf("edge_count");
+  const slice = nodeKinds.indexOf("sliced string");
+  const edgeType = edges.indexOf("type");
+  const edgeName = edges.indexOf("name_or_index");
+  const target = edges.indexOf("to_node");
+  const internal = edgeKinds.indexOf("internal");
+  const parent = heap.strings.indexOf("parent");
+  expect(Math.min(type, name, edgeCount, slice, edgeType, edgeName, target, internal, parent)).toBeGreaterThanOrEqual(0);
+
+  let kept = 0;
+  let edge = 0;
+  for (let node = 0; node < heap.nodes.length; node += nodes.length) {
+    const end = edge + heap.nodes[node + edgeCount]! * edges.length;
+    if (heap.nodes[node + type] === slice) {
+      for (; edge < end; edge += edges.length) {
+        if (heap.edges[edge + edgeType] !== internal || heap.edges[edge + edgeName] !== parent) continue;
+        const text = heap.strings[heap.nodes[heap.edges[edge + target]! + name]!]!;
+        kept += Number(absolute.has(text.replaceAll(sep, "/")));
+      }
+    }
+    edge = end;
+  }
+  return kept;
+}
+
+async function keptPathSlices(checkout: string): Promise<number> {
   const chunks: Buffer[] = [];
   for await (const chunk of getHeapSnapshot()) chunks.push(chunk);
   const heap: HeapSnapshot = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  const { node_fields: fields, node_types: [kinds] } = heap.snapshot.meta;
-  const type = fields.indexOf("type");
-  const name = fields.indexOf("name");
-  const string = kinds.indexOf("string");
-  expect(Math.min(type, name, string)).toBeGreaterThanOrEqual(0);
-  // The snapshot runs a collection first. Build the expected absolute paths afterwards so the test cannot keep them.
-  const absolute = new Set(paths.map(path => join(checkout, path)));
-  let kept = 0;
-  for (let node = 0; node < heap.nodes.length; node += fields.length) {
-    // V8 flattens a string before slicing it. The parent of a slice is a plain string with the full path.
-    if (heap.nodes[node + type] === string && absolute.has(heap.strings[heap.nodes[node + name]!]!)) kept += 1;
-  }
-  return kept;
+  // Build the expected paths after the snapshot. Match only backing strings of slices, in either spelling.
+  const absolute = new Set(paths.map(path => join(checkout, path).replaceAll(sep, "/")));
+  return countPathSlices(heap, absolute);
 }
 
 it("does not keep absolute file paths behind a watched checkout's relative paths", async () => {
@@ -85,7 +110,7 @@ it("does not keep absolute file paths behind a watched checkout's relative paths
     await bridge.settleWorktreeWalk();
     await walks.idle();
     expect(walks.observations()).toBe(paths.length);
-    expect(await keptAbsolutePaths(watched)).toBe(0);
+    expect(await keptPathSlices(watched)).toBe(0);
   } finally {
     await bridge.close();
     await removeFolder(folder);
