@@ -129,8 +129,9 @@ fn graphs_line(graphs: &[Option<[u8; 32]>]) -> String {
 /// The record's entry of the program's parts the check reads (`corpus::Summary`), as JSON.
 const SUMMARY: &str = "program";
 
-/// The record's entry of a file's syntax or parse gap (`path`, `code\tmessage`), kept across whole-run cutoffs.
-const SOURCE_GAP: &str = "source-gap";
+/// The record's entries of a file's syntax or parse gap (`path`, `message`), kept across whole-run cutoffs.
+const SOURCE_GAP_INCOMPLETE: &str = "source-gap:incomplete";
+const SOURCE_GAP_PARTIAL: &str = "source-gap:partial";
 
 /// The root's settings (`<root>/rerail.env`, the `env` option), as the rows the run adds (decision 0249).
 fn settings(root: &Path, options: &serde_json::Value) -> Result<super::added::Added> {
@@ -274,7 +275,7 @@ pub(super) fn reused(given: &super::Texts<'_>, root: &Path, out: &Path, modes: &
     let (plans, consulted): (Vec<_>, Vec<_>) = consulted.into_iter().partition(|c| c.0 == "plan");
     let (graphs, consulted): (Vec<_>, Vec<_>) = consulted.into_iter().partition(|c| c.0 == GRAPHS);
     let (summary, consulted): (Vec<_>, Vec<_>) = consulted.into_iter().partition(|c| c.0 == SUMMARY);
-    let (gaps, consulted): (Vec<_>, Vec<_>) = consulted.into_iter().partition(|c| c.0 == SOURCE_GAP);
+    let (gaps, consulted): (Vec<_>, Vec<_>) = consulted.into_iter().partition(|c| c.0 == SOURCE_GAP_INCOMPLETE || c.0 == SOURCE_GAP_PARTIAL);
     let plans: Vec<[u8; 32]> = plans.iter().filter_map(|c| crate::content_store::observe::unhex(&c.2)).collect();
     let Some(outputs) = decode_outputs(&outputs) else {
         miss("the record's outputs do not decode");
@@ -336,7 +337,10 @@ pub(super) fn reused(given: &super::Texts<'_>, root: &Path, out: &Path, modes: &
     report.consulted = rest;
     report.source_gaps = gaps
         .into_iter()
-        .filter_map(|(_, path, value)| value.split_once('\t').map(|(code, message)| (path, (code.to_owned(), message.to_owned()))))
+        .map(|(kind, path, message)| {
+            let code = if kind == SOURCE_GAP_INCOMPLETE { "source-incomplete" } else { "source-partial" };
+            (path, (code.to_owned(), message))
+        })
         .collect();
     Ok(Some(report))
 }
@@ -381,7 +385,8 @@ pub(super) fn record(given: &super::Texts<'_>, root: &Path, out: &Path, modes: &
         consulted.push((SUMMARY.to_owned(), String::new(), summary));
     }
     for (path, (code, message)) in &report.source_gaps {
-        consulted.push((SOURCE_GAP.to_owned(), path.clone(), format!("{code}\t{message}")));
+        let kind = if code == "source-incomplete" { SOURCE_GAP_INCOMPLETE } else { SOURCE_GAP_PARTIAL };
+        consulted.push((kind.to_owned(), path.clone(), message.clone()));
     }
     let outputs = encode_outputs(&outputs_of(out,report.rows.keys().map(String::as_str)));
     if std::env::var_os("RERAIL_REUSE_TRACE").is_some() {

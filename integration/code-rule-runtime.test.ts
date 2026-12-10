@@ -424,7 +424,7 @@ describe("Rerail code rule runtime", () => {
     }
   }, 60_000);
 
-  it("lists once a file whose syntax kept every rule out: a repository audit completes, a touched-files scan fails", async () => {
+  it("lists once a file whose syntax kept every rule out and completes in both repository and touched-files audits", async () => {
     const root = await rootDirectory();
     await writeFile(join(root, "api", "broken.py"), "print(3)\ndef (:\n");
     await writeFile(join(root, "api", "route.py"), "print('checked')\n");
@@ -456,7 +456,7 @@ describe("Rerail code rule runtime", () => {
         failures: blind,
         violations: [expect.objectContaining({ path: "api/route.py", code: "CALL" })],
       });
-      expect(audits[1]?.result).toMatchObject({ status: "failed", failures: blind });
+      expect(audits[1]?.result).toMatchObject({ status: "completed", failures: blind });
     } finally {
       await enforcer.close();
     }
@@ -616,24 +616,31 @@ describe("Rerail code rule runtime", () => {
 
   it("lists a failure that fails the audit ahead of coverage gaps, however many gaps come before it", async () => {
     const root = await rootDirectory();
-    // `first` runs out on 25 files; `second` fails on a later file with syntax errors, which fails a scan of touched
-    // files (a repository audit lists it as a file read in part).
+    // `first` runs out of work on 25 files (coverage gaps); `second` hits the witness limit on a later file, which
+    // fails the audit and must still be listed ahead of the gaps.
     await mkdir(join(root, "api", "first"));
     await mkdir(join(root, "api", "second"));
     const integers = `x = [${Array.from({ length: 200 }, (_, index) => index).join(", ")}]\n`;
     await Promise.all([
       ...Array.from({ length: 25 }, (_, index) => writeFile(join(root, "api", "first", `f${String(index).padStart(2, "0")}.py`), integers)),
-      writeFile(join(root, "api", "second", "z.py"), "x = 1\ndef (\n"),
+      writeFile(join(root, "api", "second", "z.py"), "NEEDLE\n".repeat(10_001)),
     ]);
-    // A regex clause that finishes keeps each file from being blind.
-    const rule = (id: string, folder: string) => ({
-      format: "rerail.policy/v1", id, revision: 1, mode: "log",
-      scope: { include: [`api/${folder}/**`], exclude: [] },
+    // A regex clause that finishes keeps each `first` file from being blind.
+    const firstRule = {
+      format: "rerail.policy/v1", id: "test:first", revision: 1, mode: "log",
+      scope: { include: ["api/first/**"], exclude: [] },
       clauses: [
         { id: "integers", violation: { code: "INT", anchor: "witness.span", message: "int" }, forbid: { ast: { language: "python", rule: { kind: "integer" } } } },
         { id: "marker", violation: { code: "MARK", anchor: "witness.span", message: "mark" }, forbid: { regex: { source: "file.content", pattern: "NEVER_PRESENT" } } },
       ],
-    });
+    };
+    const secondRule = {
+      format: "rerail.policy/v1", id: "test:second", revision: 1, mode: "log",
+      scope: { include: ["api/second/**"], exclude: [] },
+      clauses: [
+        { id: "needle", violation: { code: "NEEDLE", anchor: "witness.span", message: "needle" }, forbid: { regex: { source: "file.content", pattern: "NEEDLE" } } },
+      ],
+    };
     const store = new SqliteAuditStore(join(root, "audits.sqlite"));
     const direct: AuditRecorder = {
       start: (input) => store.start(input),
@@ -643,8 +650,7 @@ describe("Rerail code rule runtime", () => {
     };
     try {
       for (const [sessionId, audits] of [["direct", direct], ["paged", store]] as const) {
-        const { enforcer } = await fixture(root, { audits }, { maxVisitedNodes: 50, maxVisitsPerNode: 0 },
-          rule("test:first", "first"), rule("test:second", "second"));
+        const { enforcer } = await fixture(root, { audits }, { maxVisitedNodes: 50, maxVisitsPerNode: 0 }, firstRule, secondRule);
         const paths = [...Array.from({ length: 25 }, (_, index) => `api/first/f${String(index).padStart(2, "0")}.py`), "api/second/z.py"];
         try {
           await enforcer.openWorkspace(sessionId);
@@ -655,7 +661,7 @@ describe("Rerail code rule runtime", () => {
         const [audit] = store.list({ scope: "touched-files", sessionId }).audits;
         expect(audit?.status, sessionId).toBe("failed");
         expect(audit?.failures.filter((failure) => failure.ruleId === "test:second"), sessionId).toEqual([
-          expect.objectContaining({ path: "api/second/z.py", code: expect.stringMatching(/^source-/) }),
+          expect.objectContaining({ path: "api/second/z.py", code: "witness-limit" }),
         ]);
       }
     } finally {
