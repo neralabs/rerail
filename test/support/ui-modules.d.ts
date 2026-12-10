@@ -185,6 +185,7 @@ declare module "*/ui/state.js" {
   export const data: {
     rulesAnswered: boolean;
     packsAnswered: boolean;
+    packsPending: boolean;
     rules: Map<string, unknown>;
     findings: PagedList<Violation>;
     ruleFindings: PagedList<Violation>;

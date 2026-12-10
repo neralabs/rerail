@@ -246,12 +246,18 @@ async function loadRules() {
 /** The installed packs, and the scoped checkout's own rules (`.rerail/rules`) as the pack `worktree`. */
 async function loadPacks() {
   const checkout = ui.scope?.checkout;
-  const body = await fetchFresh(checkout === undefined ? "/api/rule-packs" : `/api/rule-packs?${new URLSearchParams({ checkout })}`, "packs");
-  if (body === undefined) return false;
-  data.packs = body.packs;
-  data.packsSkipped = body.skipped;
-  data.packsAnswered = true;
-  return true;
+  const started = generation;
+  data.packsPending = true;
+  try {
+    const body = await fetchFresh(checkout === undefined ? "/api/rule-packs" : `/api/rule-packs?${new URLSearchParams({ checkout })}`, "packs");
+    if (body === undefined) return false;
+    data.packs = body.packs;
+    data.packsSkipped = body.skipped;
+    data.packsAnswered = true;
+    return true;
+  } finally {
+    if (started === generation) data.packsPending = false;
+  }
 }
 
 /** The daemon's health. Its experiment list gates reads and resets that gate when the daemon restarts. */
@@ -1212,7 +1218,7 @@ export function changeScope(scope) {
   ui.mergeScanning = false;
   Object.assign(data, {
     repository: null, checkout: null, checkoutBranch: null, rules: new Map(), attachedPacks: new Map(), rulesAnswered: false,
-    packs: [], packsSkipped: [], packsAnswered: false, activity: {}, activityAll: {},
+    packs: [], packsSkipped: [], packsAnswered: false, packsPending: false, activity: {}, activityAll: {},
     activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
     sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, missing: false,
     mergeAssist: null, mergeAssistError: null, behindSince: 0,

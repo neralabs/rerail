@@ -1,107 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { changeScope, refresh, setNeeds } from "../../../ui/poll.js";
+import { attachedPacksOf, changeScope, refresh, setNeeds } from "../../../ui/poll.js";
 import { data, editIsCopy, hasPendingPackDefinitions, packDefinitionPending, setScope, ui } from "../../../ui/state.js";
+import { historyOrigin } from "../../../ui/history-model.js";
 import { render as renderCatalog } from "../../../ui/views/packs.js";
 import { render as renderPackPage } from "../../../ui/views/pack.js";
 import { renderPackPanel } from "../../../ui/render/pack-panel.js";
 import { renderPanel } from "../../../ui/render/panel.js";
 import { sheetState } from "../../../ui/render/rule-sheet-actions.js";
 import { renderSidenav } from "../../../ui/frame/sidenav.js";
-
-class DomNode {
-  tag: string;
-  className = "";
-  hidden = false;
-  value = "";
-  placeholder = "";
-  oninput: (() => void) | null = null;
-  dataset: Record<string, string> = {};
-  children: DomNode[] = [];
-  parentNode: DomNode | null = null;
-  #text = "";
-  readonly #attrs = new Map<string, string>();
-  readonly #classes = new Set<string>();
-  classList = {
-    contains: (c: string) => this.#classes.has(c),
-    toggle: (c: string, force?: boolean) => {
-      const next = force === undefined ? !this.#classes.has(c) : force;
-      if (next) this.#classes.add(c); else this.#classes.delete(c);
-      return next;
-    },
-  };
-  constructor(tag = "div", text = "") { this.tag = tag; this.#text = text; }
-  get firstChild(): DomNode | null { return this.children[0] ?? null; }
-  get lastChild(): DomNode | null { return this.children.at(-1) ?? null; }
-  get nextSibling(): DomNode | null {
-    if (this.parentNode === null) return null;
-    const index = this.parentNode.children.indexOf(this);
-    return index === -1 ? null : (this.parentNode.children[index + 1] ?? null);
-  }
-  remove(): void {
-    if (this.parentNode === null) return;
-    const index = this.parentNode.children.indexOf(this);
-    if (index !== -1) this.parentNode.children.splice(index, 1);
-    this.parentNode = null;
-  }
-  before(node: DomNode): void {
-    if (this.parentNode === null) return;
-    node.remove();
-    const index = this.parentNode.children.indexOf(this);
-    if (index !== -1) {
-      this.parentNode.children.splice(index, 0, node);
-      node.parentNode = this.parentNode;
-    }
-  }
-  get textContent(): string {
-    if (this.hidden) return "";
-    return this.children.length ? this.children.map(c => c.textContent).join("") : this.#text;
-  }
-  set textContent(v: string) { this.#text = v; this.children = []; }
-  append(...nodes: Array<DomNode | string>): void {
-    for (const item of nodes) {
-      const node = typeof item === "string" ? new DomNode("#text", item) : item;
-      node.parentNode = this;
-      this.children.push(node);
-    }
-  }
-  replaceChildren(...nodes: Array<DomNode | string>): void {
-    for (const c of this.children) c.parentNode = null;
-    this.children = [];
-    this.append(...nodes);
-  }
-  getAttribute(k: string): string | null { return this.#attrs.get(k) ?? null; }
-  hasAttribute(k: string): boolean { return this.#attrs.has(k); }
-  setAttribute(k: string, v: string): void {
-    this.#attrs.set(k, v);
-    if (k.startsWith("data-")) this.dataset[k.slice(5)] = v;
-  }
-  removeAttribute(k: string): void {
-    this.#attrs.delete(k);
-    if (k.startsWith("data-")) delete this.dataset[k.slice(5)];
-  }
-  findAll(predicate: (node: DomNode) => boolean): DomNode[] {
-    const out: DomNode[] = [];
-    const walk = (node: DomNode): void => {
-      if (node.hidden) return;
-      if (predicate(node)) out.push(node);
-      for (const child of node.children) walk(child);
-    };
-    walk(this);
-    return out;
-  }
-}
-
-function installDom(): DomNode {
-  const body = new DomNode("body");
-  vi.stubGlobal("Node", DomNode);
-  vi.stubGlobal("document", {
-    body,
-    createElement: (tag: string) => new DomNode(tag),
-    createElementNS: (_ns: string, tag: string) => new DomNode(tag),
-    createTextNode: (text: string) => new DomNode("#text", text),
-  });
-  return new DomNode("div");
-}
+import { installDom, StubDomNode } from "../support/dom-stub.js";
 
 const tsPack = {
   id: "typescript",
@@ -163,6 +70,7 @@ afterEach(() => {
   data.packs = [];
   data.packsSkipped = [];
   data.packsAnswered = false;
+  data.packsPending = false;
   data.recommendations = null;
   data.publishedPacks = null;
   data.loaded = false;
@@ -184,7 +92,7 @@ afterEach(() => {
 describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", () => {
   it("keeps pack links and the pack sheet open without offering Add pack or Start on while rules membership is pending", () => {
     const catalogRoot = installDom();
-    const sheetRoot = new DomNode("div");
+    const sheetRoot = new StubDomNode("div");
     setScope({ repository: "repo-1", checkout: "/work/repo" });
     data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront", state: "started" };
     data.packs = [tsPack];
@@ -278,18 +186,19 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
   });
 
   it.each([
-    ["initial load with /api/rule-packs held", "repo:checkout-initial", [], false],
-    ["refresh after adding the first checkout rule while /api/rule-packs is held", "repo:checkout-refresh", [tsPack], true],
-  ])("waits for pack definitions before showing Custom rules count or edit-is-copy for a checkout rule (%s)", (_label, ruleId, initialPacks, packsAnswered) => {
+    ["initial load with /api/rule-packs held", "repo:checkout-initial", [], false, false],
+    ["refresh after adding the first checkout rule while /api/rule-packs is in flight", "repo:checkout-refresh", [tsPack], true, true],
+  ])("waits for pack definitions before showing Custom rules count or edit-is-copy for a checkout rule (%s)", (_label, ruleId, initialPacks, packsAnswered, packsPending) => {
     const navRoot = installDom();
-    const pageRoot = new DomNode("div");
-    const panelRoot = new DomNode("div");
+    const pageRoot = new StubDomNode("div");
+    const panelRoot = new StubDomNode("div");
     setScope({ repository: "repo-1", checkout: "/work/repo" });
     data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront", state: "started" };
     data.loaded = packsAnswered;
     data.rulesAnswered = true;
     data.packs = initialPacks;
     data.packsAnswered = packsAnswered;
+    data.packsPending = packsPending;
     const checkoutRule = storedRule(ruleId, "pack", "worktree");
     data.rules = new Map([
       ["local:one", storedRule("local:one", "library_rule", "local:one")],
@@ -336,6 +245,7 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
       rules: [{ id: ruleId, title: "Checkout rule", group: "Other", mode: "steer", on: true }],
     }];
     data.packsAnswered = true;
+    data.packsPending = false;
     data.loaded = true;
 
     expect(packDefinitionPending(checkoutRule)).toBe(false);
@@ -385,7 +295,38 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
     expect(panelRoot.textContent).toContain("Added to Custom rules as your edited copy. This one turns off. Reaches open sessions once your agent saves it.");
   });
 
-  it("marks rulesAnswered and packsAnswered independently as each reply arrives and resets both on changeScope", async () => {
+  it("shows 'No rule pack by that name.' for an attached unavailable pack and keeps unknown-pack fallbacks reachable once both replies settle", () => {
+    const pageRoot = installDom();
+    const panelRoot = new StubDomNode("div");
+    setScope({ repository: "repo-1", checkout: "/work/repo" });
+    data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront", state: "started" };
+    data.attachedPacks = attachedPacksOf([], [{ sourceKind: "pack", sourceId: "gone", folder: "" }]);
+    data.packs = [tsPack];
+    data.rulesAnswered = true;
+    data.packsAnswered = true;
+    data.packsPending = false;
+    data.loaded = true;
+
+    ui.view = "pack";
+    ui.pack = "gone";
+    renderPackPage(pageRoot);
+    expect(pageRoot.textContent).toContain("No rule pack by that name.");
+    expect(pageRoot.textContent).toContain("gone");
+    expect(pageRoot.textContent).not.toContain("Loading…");
+
+    // Once /api/rule-packs has settled, a pack rule whose pack is missing falls back rather than staying pending forever.
+    const orphanRule = storedRule("gone:rule", "pack", "gone");
+    data.rules = new Map([["gone:rule", orphanRule]]);
+    expect(packDefinitionPending(orphanRule)).toBe(false);
+    expect(editIsCopy(orphanRule)).toBe(true);
+    expect(historyOrigin("gone:rule")).toBe("From a rule pack");
+
+    ui.panel = { kind: "rule", id: "gone:rule" };
+    renderPanel(panelRoot);
+    expect(panelRoot.textContent).toContain("From a rule pack, added on its own");
+  });
+
+  it("tracks rulesAnswered, packsAnswered, and packsPending across initial and subsequent polls and resets on changeScope", async () => {
     vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
     const pending = new Map<string, (body: unknown) => void>();
     vi.stubGlobal("fetch", (input: URL | string) => {
@@ -406,25 +347,40 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
 
     setNeeds(() => ["rules", "packs"]);
     setScope({ repository: "repo-1" });
-    const polling = refresh();
+    const firstPoll = refresh();
 
     await vi.waitFor(() => expect(pending.has("/api/rule-packs")).toBe(true));
     await vi.waitFor(() => expect(pending.has("/api/repository/rules")).toBe(true));
     expect(data.packsAnswered).toBe(false);
+    expect(data.packsPending).toBe(true);
     expect(data.rulesAnswered).toBe(false);
 
     pending.get("/api/rule-packs")!({ packs: [tsPack], skipped: [] });
     await vi.waitFor(() => expect(data.packsAnswered).toBe(true));
+    expect(data.packsPending).toBe(false);
     expect(data.rulesAnswered).toBe(false);
 
     pending.get("/api/repository/rules")!({ rules: [], unavailable: [] });
-    await polling;
+    await firstPoll;
     expect(data.rulesAnswered).toBe(true);
 
-    // Switching scopes clears both flags and drops the previous scope's pack definitions.
+    // On a subsequent refresh, packsPending is true while /api/rule-packs is in flight and clears once it resolves.
+    pending.clear();
+    const secondPoll = refresh();
+    await vi.waitFor(() => expect(pending.has("/api/rule-packs")).toBe(true));
+    await vi.waitFor(() => expect(pending.has("/api/repository/rules")).toBe(true));
+    expect(data.packsAnswered).toBe(true);
+    expect(data.packsPending).toBe(true);
+    pending.get("/api/repository/rules")!({ rules: [], unavailable: [] });
+    pending.get("/api/rule-packs")!({ packs: [tsPack], skipped: [] });
+    await secondPoll;
+    expect(data.packsPending).toBe(false);
+
+    // Switching scopes clears all flags and drops the previous scope's pack definitions.
     changeScope({ repository: "repo-2" });
     expect(data.rulesAnswered).toBe(false);
     expect(data.packsAnswered).toBe(false);
+    expect(data.packsPending).toBe(false);
     expect(data.packs).toEqual([]);
   });
 });

@@ -233,13 +233,8 @@ test.describe("rule pack pages and the catalog over mature", () => {
     await expect(row.getByRole("button", { name: "Add pack" })).toBeVisible();
   });
 
-  test("waits for pending rules and pack replies before offering Add pack, Not installed, Custom rules count, or edit-is-copy (#1526)", async ({ page, rerail }) => {
+  test("pack sheet waits for a held /api/repository/rules reply before showing Add pack or Start on, then updates to Remove pack (#1526)", async ({ page, rerail }) => {
     const packsUrl = await rerail.dashboard("mature", { hash: "packs" });
-    const overviewUrl = await rerail.dashboard("mature", { hash: "overview" });
-    const tsPack = (await installedPacks(rerail, packsUrl)).find(pack => pack.id === "typescript")!;
-    const tsVersion = (tsPack as Pack & { version?: string }).version ?? "0.2.2";
-
-    // 1. Hold /api/repository/rules while /api/rule-packs answers: TypeScript sheet stays open without Add pack or Start on.
     const rulesGate = Promise.withResolvers<void>();
     const rulesHeld = Promise.withResolvers<void>();
     const packsDone = Promise.withResolvers<void>();
@@ -271,118 +266,6 @@ test.describe("rule pack pages and the catalog over mature", () => {
       await page.locator("#navToggle").click();
     } finally {
       rulesGate.resolve();
-      await page.unrouteAll({ behavior: "ignoreErrors" });
-    }
-
-    // 2. Hold /api/rule-packs while /api/rule-packs/published answers with TypeScript's installedVersion: no Not installed.
-    const installedGate = Promise.withResolvers<void>();
-    const installedHeld = Promise.withResolvers<void>();
-    const publishedDone = Promise.withResolvers<void>();
-    try {
-      await page.route(url => url.pathname === "/api/rule-packs", async route => {
-        installedHeld.resolve();
-        await installedGate.promise;
-        await route.continue().catch(() => undefined);
-      });
-      await page.route(url => url.pathname === "/api/rule-packs/published", async route => {
-        await route.fulfill({
-          json: {
-            repositoryKey: "unused", checkoutPath: "/unused", readAt: 1,
-            packs: [{
-              id: "typescript", name: "TypeScript", category: "language", covers: "TypeScript rules.",
-              publisher: "rerail", packageName: "@neralabs/rerail-pack-typescript",
-              version: tsVersion, ruleCount: tsPack.rules.length, installedVersion: tsVersion,
-            }],
-          },
-        });
-        publishedDone.resolve();
-      });
-      await page.reload();
-      await Promise.all([installedHeld.promise, publishedDone.promise]);
-      await page.locator('#content .viewctl [data-i="list"]').click();
-      await expect(page.locator("#content")).not.toContainText("Not installed");
-      await expect(page.locator("#content")).not.toContainText(`rerail packs add typescript@${tsVersion}`);
-
-      installedGate.resolve();
-      const tsRow = page.locator("#content .prow2").filter({ has: page.locator("b", { hasText: /^TypeScript$/u }) });
-      await expect(tsRow).toBeVisible();
-      await expect(page.locator("#content")).not.toContainText("Not installed");
-    } finally {
-      installedGate.resolve();
-      await page.unrouteAll({ behavior: "ignoreErrors" });
-    }
-
-    // 3. Hold /api/rule-packs while /api/repository/rules returns the first checkout rule: Custom rules waits on 3/3 and editor waits on copy hint.
-    const checkoutRuleId = "storefront-pending-checkout-rule";
-    const packsGate3 = Promise.withResolvers<void>();
-    const packsHeld3 = Promise.withResolvers<void>();
-    const rulesDone3 = Promise.withResolvers<void>();
-    try {
-      await page.route(url => url.pathname === "/api/repository/rules", async route => {
-        const response = await route.fetch();
-        if (response.status() === 304) { await route.fulfill({ response }); return; }
-        const body = await response.json() as { rules: Array<Record<string, unknown>> };
-        body.rules.push({
-          kind: "file",
-          rule: {
-            id: checkoutRuleId,
-            title: "Pending checkout rule",
-            description: "Rule living in .rerail/rules.",
-            mode: "steer",
-            clauses: [{ id: "c", violation: { message: "Keep this checkout rule in place." } }],
-          },
-          folder: "",
-          on: true,
-          mode: "steer",
-          source: { kind: "pack", id: "worktree" },
-          onSource: { by: "pack-start", packId: "worktree" },
-          modeSource: { by: "pack-start", packId: "worktree" },
-          suppressions: "honour",
-          suppressionsSource: { by: "pack-start", packId: "worktree" },
-          config: null,
-          configSource: {},
-          revision: 1,
-        });
-        await route.fulfill({ response, json: body });
-        rulesDone3.resolve();
-      });
-      await page.route(url => url.pathname === "/api/rule-packs", async route => {
-        packsHeld3.resolve();
-        await packsGate3.promise;
-        const response = await route.fetch();
-        if (response.status() === 304) { await route.fulfill({ response }); return; }
-        const body = await response.json() as { packs: Array<Record<string, unknown>> };
-        body.packs.push({
-          id: "worktree",
-          name: "This repository's own rules",
-          category: "repository",
-          covers: "Checkout rules.",
-          publisher: "worktree",
-          rules: [{ id: checkoutRuleId, title: "Pending checkout rule", group: "Other", mode: "steer", on: true }],
-        });
-        await route.fulfill({ response, json: body });
-      });
-      await page.goto("about:blank");
-      await page.goto(overviewUrl);
-      await Promise.all([rulesDone3.promise, packsHeld3.promise]);
-      await page.locator("#navToggle").click();
-      await page.locator("#navToggle").click();
-      const customItem = page.locator('#sidenav [data-i="created"]');
-      await expect(customItem).toBeVisible();
-      await expect(customItem).toHaveText("Custom rules");
-
-      await page.evaluate(id => { location.hash = `#rule/${id}`; }, checkoutRuleId);
-      const sheet = page.locator("#panel");
-      await expect(sheet).toContainText(checkoutRuleId);
-      await sheet.locator('.sees [data-act="promptedit"]').click();
-      await expect(sheet.locator("#agentDraft")).toBeVisible();
-      await expect(sheet).not.toContainText("Added to Custom rules as your edited copy.");
-
-      packsGate3.resolve();
-      await expect(customItem).toContainText("3/3");
-      await expect(sheet.locator(".sees .why")).toHaveText("Reaches open sessions once your agent saves it.");
-    } finally {
-      packsGate3.resolve();
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
   });

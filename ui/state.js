@@ -33,6 +33,8 @@ export const data = {
   /** Whether `/api/repository/rules` and `/api/rule-packs` have answered for the current scope. */
   rulesAnswered: false,
   packsAnswered: false,
+  /** Whether a `/api/rule-packs` read is in flight (a refresh may still bring a newly added pack or `.rerail/rules`). */
+  packsPending: false,
   /** The scoped repository (`repository_context_get`): name, key, set up, started; `null` until loaded. */
   repository: null,
   /** The scoped checkout as the daemon resolved it (`{checkoutPath, folder, state}`), or `null`. */
@@ -257,11 +259,15 @@ export const packRuleOf = id => packs().rules.get(id);
 export const packOfRule = stored => packRuleOf(stored.rule.id)?.pack;
 /** The added pack a rule is present through; `undefined` for a rule added on its own. */
 export const attachedPackOf = stored => (stored.source?.kind === "pack" ? packById(stored.source.id) : undefined);
+/** Whether a `/api/rule-packs` reply is still awaited (not yet answered for this scope, or a refresh is in flight). */
+const awaitingPacks = () => !data.packsAnswered || data.packsPending;
 /**
  * Whether a rule present through a pack is still waiting for its pack definition (`/api/rule-packs`),
- * which says whether it is the checkout's own (`.rerail/rules`) or an installed pack's.
+ * which says whether it is the checkout's own (`.rerail/rules`) or an installed pack's. Once `/api/rule-packs`
+ * has answered and none is in flight, a missing pack is an answer rather than pending.
  */
-export const packDefinitionPending = stored => stored.source?.kind === "pack" && attachedPackOf(stored) === undefined;
+export const packDefinitionPending = stored =>
+  awaitingPacks() && stored.source?.kind === "pack" && attachedPackOf(stored) === undefined;
 /** Whether any rule in the repository is still waiting for its pack definition (`/api/rule-packs`). */
 export const hasPendingPackDefinitions = () => [...data.rules.values()].some(packDefinitionPending);
 /** Whether a rule is one of the checkout's own (`.rerail/rules`): in the repo, where everyone who has the file gets it. */
