@@ -108,6 +108,16 @@ step "engine:pull" npm run engine:pull
 step "pack" pack
 step "rule" rule
 step "set-up and start" env RERAIL_PR_BUNDLE="$STATE/bundle" RERAIL_PACKS=complexity@0.1.9 scripts/dev/cursor-cloud/install.sh
+# Record what `rerail start --cursor-cloud` wrote under .cursor/commands/ and excluded in Git, for check-run.mjs.
+{
+  echo "--- commands ---"
+  ls -1 .cursor/commands 2>/dev/null | sort || true
+  echo "--- exclude ---"
+  exclude="$(git rev-parse --git-path info/exclude)"
+  [ -f "$exclude" ] && grep -E '^\.cursor/(hooks\.json|commands/)' "$exclude" | sort || true
+  echo "--- rerail-create ---"
+  head -n 5 .cursor/commands/rerail-create.md 2>/dev/null || true
+} >"$STATE/cloud-commands.txt"
 # What set-up left in `git status` (nothing, check-run.mjs checks), before the agent edits.
 git status --short >"$STATE/git-status.txt"
 echo "$(date -u +%H:%M:%S) ready" >>"$TIMES"

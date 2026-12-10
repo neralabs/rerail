@@ -54,7 +54,8 @@ const steps = (edit) => [
 
 const PROMPTS = [
   steps("Create the file cloud-ci/greet.ts with an exported function greet(name: string): string that returns \"Hello, \" + name, and the comment // CLOUD_CI_MARKER on the line above it."),
-  steps("Add the line // CLOUD_CI_MARKER again at the top of cloud-ci/greet.ts, creating the file if it is missing."),
+  `${steps("Add the line // CLOUD_CI_MARKER again at the top of cloud-ci/greet.ts, creating the file if it is missing.")}\n5. Also report any slash commands or skills starting with "rerail" that appear in your system/available-skills context (do not search the filesystem for them; say "none in context" if none are listed).`,
+  "/rerail",
 ];
 
 const { values } = parseArgs({
@@ -254,9 +255,9 @@ console.log(`agent ${agentId}: ${created.agent.url}`);
 const runs = [];
 try {
   runs.push(await finished(agentId, created.run.id, "run-1"));
-  if (runs[0].status === "FINISHED") {
-    const run = await followUp(agentId, runs[0].id, PROMPTS[1]);
-    runs.push(await finished(agentId, run.id, "run-2"));
+  for (let index = 1; index < PROMPTS.length && runs.at(-1)?.status === "FINISHED"; index += 1) {
+    const run = await followUp(agentId, runs.at(-1).id, PROMPTS[index]);
+    runs.push(await finished(agentId, run.id, `run-${index + 1}`));
   }
   await downloadArtifacts(agentId);
   await saveEnvironments().catch(error => console.error(`environments: ${error.message}`));

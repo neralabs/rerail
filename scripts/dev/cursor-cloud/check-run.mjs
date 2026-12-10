@@ -19,6 +19,20 @@ const RULE = "cloud-ci-marker";
 const RULE_MESSAGE = "No CLOUD_CI_MARKER in TypeScript.";
 const EDITED = "cloud-ci/greet.ts";
 
+/** The 10 Cursor project command files `rerail start --cursor-cloud` writes into `.cursor/commands/`. */
+const EXPECTED_COMMANDS = [
+  "rerail.md",
+  "rerail-bug-report.md",
+  "rerail-create.md",
+  "rerail-help.md",
+  "rerail-manage.md",
+  "rerail-show-me.md",
+  "rerail-start.md",
+  "rerail-stop.md",
+  "rerail-uninstall.md",
+  "rerail-update.md",
+];
+
 const ENFORCE_STEER = process.env.RERAIL_CLOUD_ENFORCE_STEER === "1";
 
 const out = process.argv[2];
@@ -237,6 +251,44 @@ function checkGitStatus(vm) {
     `after set-up: ${show(setUp)}; at the last turn's end: ${show(turnEnd)}${foreign.length === 0 ? "" : ` (not the test's: ${foreign.join(", ")})`}`);
 }
 
+/** Checks that `rerail start --cursor-cloud` wrote all 10 `.cursor/commands/rerail*.md` files and excluded each in Git. */
+function checkCommands(vm) {
+  const text = vm === undefined ? undefined : readText(join(vm, "cloud-commands.txt"));
+  if (text === undefined) return check("commands", false, "no cloud-commands.txt in the artifacts");
+  const sections = new Map();
+  let current;
+  for (const raw of text.split("\n")) {
+    const header = /^--- (.+) ---$/u.exec(raw.trim());
+    if (header !== null) {
+      current = [];
+      sections.set(header[1], current);
+    } else if (current !== undefined && raw.trim() !== "") {
+      current.push(raw.trim());
+    }
+  }
+  const files = new Set(sections.get("commands") ?? []);
+  const excludes = new Set(sections.get("exclude") ?? []);
+  const missingFiles = EXPECTED_COMMANDS.filter(name => !files.has(name));
+  const missingExcludes = EXPECTED_COMMANDS.map(name => `.cursor/commands/${name}`).filter(entry => !excludes.has(entry));
+  check("commands", missingFiles.length === 0 && missingExcludes.length === 0,
+    `${files.size} file(s) in .cursor/commands/ (${missingFiles.length === 0 ? "all 10 present" : `missing: ${missingFiles.join(", ")}`}); `
+    + `excluded: ${EXPECTED_COMMANDS.length - missingExcludes.length}/${EXPECTED_COMMANDS.length}${missingExcludes.length === 0 ? "" : ` (not excluded: ${missingExcludes.join(", ")})`}`);
+}
+
+/** Reports what happened on turn 3 when `/rerail` was sent as a follow-up prompt (command expansion / execution). */
+function reportSlashCommand(log) {
+  const reply = readText(join(out, "run-3-reply.md"));
+  const submitted = (log?.payloads ?? []).filter(payload => payload.hook_event_name === "beforeSubmitPrompt" && typeof payload.prompt === "string");
+  const turn3Prompt = submitted.at(-1)?.prompt;
+  const sessionCalls = (log?.payloads ?? []).filter(payload => payload.hook_event_name === "preToolUse"
+    && JSON.stringify(payload.tool_input ?? {}).includes("session cursor"));
+  const commandReads = (log?.payloads ?? []).filter(payload => payload.hook_event_name === "preToolUse"
+    && JSON.stringify(payload.tool_input ?? {}).includes(".cursor/commands/rerail"));
+  report("slash command", `turn 3 prompt: "${short(String(turn3Prompt ?? "(none)"), 140)}"; `
+    + `session cursor calls ×${sessionCalls.length}; direct reads of .cursor/commands/rerail* ×${commandReads.length}; `
+    + `reply: "${short(String(reply ?? "(none)").trim(), 160)}"`);
+}
+
 function checkSteer(agentId, db, ledgerSteers) {
   const enforcedNote = ENFORCE_STEER ? "" : " [reported, not enforced until CC-8 is fixed: RERAIL_CLOUD_ENFORCE_STEER=1]";
   const problem = databaseProblem(db);
@@ -276,8 +328,10 @@ function checkAgent(summary) {
   checkWrites(log, db);
   checkTurnTwo(summary.agentId, log, db);
   checkSetup(vm);
+  checkCommands(vm);
   checkGitStatus(vm);
   checkSteer(summary.agentId, db, readLedgerSteers(vm));
+  reportSlashCommand(log);
   reportReplies();
 }
 
