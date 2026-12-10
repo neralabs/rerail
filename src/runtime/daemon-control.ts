@@ -810,7 +810,7 @@ async function probeAnswer(response: Response): Promise<DaemonProbe> {
 export interface StartedChild {
   readonly pid?: number | undefined;
   once(event: "error", listener: (error: Error) => void): unknown;
-  once(event: "exit", listener: (code: number | null) => void): unknown;
+  once(event: "exit", listener: (code: number | null, signal?: NodeJS.Signals | null) => void): unknown;
   unref(): void;
 }
 
@@ -2082,8 +2082,8 @@ export function launchDetached(launch: DetachedLaunch, machine: DaemonMachine = 
   child.once("error", error => {
     exited = { code: null, reason: `could not start: ${error.message}` };
   });
-  child.once("exit", code => {
-    exited = { code, reason: `exited with code ${code ?? "signal"}` };
+  child.once("exit", (code, signal) => {
+    exited = { code, reason: code === null ? `was ended by ${signal ?? "a signal"}` : `exited with code ${code}` };
   });
   child.unref();
   return { pid: child.pid, exitReason: () => exited?.reason, exitCode: () => exited?.code };
