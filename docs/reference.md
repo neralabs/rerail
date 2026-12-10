@@ -926,7 +926,7 @@ one and each worktree) share.
   session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since
   no agent waits for it.
   `RERAIL_RR_DEADLINE_MS` replaces all of them. The daemon's `.rerail` children share half the machine: every run
-  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time.
+  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time. Rules whose findings depend only on the edited file are the exception: they are checked on that file alone, in single-thread workers of their own outside this queue (a quarter of the cores, at least 1 and at most 4; `RERAIL_RR_LOCAL_WORKERS` replaces that). They wait for no whole-checkout run and no other checkout's check, and a cross-file pack that passes its budget does not stop them.
   A session's check after a completed run of its rules goes before every run that reads a checkout cold (a first run,
   a run over the whole checkout after edits, a scan's run), so a ready checkout's check waits only for the turn going
   on. No run waits in the queue longer than its own deadline: one whose turn has not come by then starts no process

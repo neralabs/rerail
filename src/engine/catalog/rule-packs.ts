@@ -1,6 +1,8 @@
 import { existsSync, lstatSync } from "node:fs";
 import { basename, extname, join, posix, win32 } from "node:path";
 import { z } from "zod";
+import { CodeRuleOptionError, resolveCodeRuleOptions } from "../code-rule/code-rule-options.js";
+import { duplicateClauseIdMessage } from "../code-rule/code-rule-schema.js";
 import { loadRuleCatalog } from "./rule-catalog.js";
 import {
   entryBudget,
@@ -423,7 +425,7 @@ function readPackageJson(directory: string, id: string): RulePackPackage | undef
     return undefined;
   }
   const parsed = parseRulePackPackage(readJsonDocument(path));
-  if (!parsed.success) throw new Error(`Rule pack ${id}: package.json ${parsed.error.issues[0]?.path.join(".") ?? ""} ${parsed.error.issues[0]?.message ?? "is invalid"}`.replace(/\s+/gu, " "));
+  if (!parsed.success) throw packSchemaRefusal(`Rule pack ${id}: package.json`, parsed.error.issues[0]);
   if (packIdOfPackage(parsed.data.name) !== id) throw new Error(`Rule pack ${id} must be the package rerail-pack-${id} or @<scope>/rerail-pack-${id}, not ${parsed.data.name}`);
   return parsed.data;
 }
@@ -459,6 +461,52 @@ function packRuleOf(rule: RulePackFile["rules"][number], document: RuleDocument)
   };
 }
 
+/** Keep schema reasons distinct for install formatting without changing the catalog's message. */
+export class PackSchemaError extends Error {
+  override readonly name = "PackSchemaError";
+
+  constructor(message: string, readonly installReason = message) {
+    super(message);
+  }
+}
+
+function clauseIdIndex(path: readonly PropertyKey[]): number | undefined {
+  const [field, index, key] = path;
+  return path.length === 3 && field === "clauses" && typeof index === "number" && key === "id" ? index : undefined;
+}
+
+function resolvedClauseId(source: unknown, index: number): string | undefined {
+  let document: unknown;
+  try {
+    // An option can spread into several clauses. The issue indexes the resolved document.
+    document = resolveCodeRuleOptions(source);
+  } catch (error) {
+    if (error instanceof CodeRuleOptionError) return undefined;
+    throw error;
+  }
+  const clauses = z.object({ clauses: z.array(z.unknown()) }).safeParse(document).data?.clauses;
+  return z.object({ id: z.string() }).safeParse(clauses?.[index]).data?.id;
+}
+
+function duplicateIdOf(issue: z.core.$ZodIssue | undefined, source: unknown): string | undefined {
+  if (issue?.code !== "custom") return undefined;
+  const index = clauseIdIndex(issue.path);
+  if (index === undefined) return undefined;
+  const id = resolvedClauseId(source, index);
+  return id !== undefined && issue.message === duplicateClauseIdMessage(id) ? id : undefined;
+}
+
+function packSchemaRefusal(prefix: string, issue: z.core.$ZodIssue | undefined, installPrefix = prefix, duplicateId?: string): PackSchemaError {
+  const field = issue?.path.join(".") ?? "";
+  const reasonAt = (where: string): string => `${where} ${field} ${issue?.message ?? "is invalid"}`.replace(/\s+/gu, " ");
+  const reason = reasonAt(prefix);
+  if (duplicateId !== undefined) {
+    const where = `${installPrefix} ${field}`.replace(/\s+/gu, " ");
+    return new PackSchemaError(reason, `${where} ${duplicateClauseIdMessage(JSON.stringify(duplicateId))}`);
+  }
+  return new PackSchemaError(reason, reasonAt(installPrefix));
+}
+
 /**
  * The rule document `source`, read from `documentPath`. One the schema refuses is reported like a refused `pack.json`:
  * the pack, the document and its first issue, in a sentence, where the schema's own error is every issue as JSON.
@@ -469,7 +517,7 @@ function parsePackDocument(id: string, document: string, source: unknown, docume
   } catch (error) {
     if (!(error instanceof z.ZodError)) throw error;
     const issue = error.issues[0];
-    throw new Error(`Rule pack ${id}: ${document} ${issue?.path.join(".") ?? ""} ${issue?.message ?? "is invalid"}`.replace(/\s+/gu, " "));
+    throw packSchemaRefusal(`Rule pack ${id}: ${document}`, issue, undefined, duplicateIdOf(issue, source));
   }
 }
 
@@ -635,10 +683,7 @@ export function readRulePack(directory: string, describe: RerailDescriber = desc
   if (!existsSync(path)) throw new Error(`${directory} has no pack.json`);
   const packJson = readJsonDocument(path);
   const parsed = rulePackFileSchema.safeParse(packJson);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    throw new Error(`${path}: ${issue?.path.join(".") ?? ""} ${issue?.message ?? "is invalid"}`.replace(/\s+/gu, " "));
-  }
+  if (!parsed.success) throw packSchemaRefusal(`${path}:`, parsed.error.issues[0], "pack.json:");
   const file = parsed.data;
   const packageJson = readPackageJson(directory, file.id);
   const match = checkedMatch(file.id, file.match);
