@@ -310,6 +310,31 @@ describe("Load more on a paged list", () => {
     expect(data.findings.total).toBe(4);
   });
 
+  it("refreshes two loaded Steered pages after a steer is declined", async () => {
+    ui.view = "history";
+    ui.actRule = "r";
+    ui.histOutcome = "steered";
+    let steered = Array.from({ length: 27 }, (_, n) => ({ ...violation(n + 1), delivered: true }));
+    answer = url => {
+      if (url.pathname !== "/api/violations") return emptyDaemon(url);
+      const start = url.searchParams.has("cursor") ? 25 : 0;
+      const end = start + Number(url.searchParams.get("limit"));
+      return { violations: steered.slice(start, end), total: steered.length, nextCursor: end < steered.length ? "c25" : null };
+    };
+    await refresh();
+    await loadMoreFindings();
+    expect(data.findings.rows).toHaveLength(27);
+
+    steered = steered.slice(1);
+    requested.length = 0;
+    await refresh();
+
+    expect(data.findings.total).toBe(26);
+    expect(data.findings.rows).toHaveLength(data.findings.total);
+    expect(ids(data.findings.rows)).toEqual(ids(steered));
+    expect(requested.filter(url => url.pathname === "/api/violations")).toHaveLength(1);
+  });
+
   it("starts over from the fresh first page when more rows arrived than it reaches, and takes a complete page whole", async () => {
     ui.view = "history";
     ui.actRule = "r";
