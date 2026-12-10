@@ -1839,6 +1839,37 @@ unit(x, s) :- def_digest(n, s), field(n, "name", i), text(i, x).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `clone_line` and `@window_key` run through the engine: two documents sharing a 3-line run get equal window keys
+/// despite indentation, blank lines and `#` comments (resolved from Python's adapter via the language registry),
+/// a non-`#`-comment language keeps `#` lines, and a guest document yields no `clone_line` rows.
+#[test]
+fn clone_line_and_window_key_run_through_the_engine() {
+    let a_py = "x: \"int\" = 0\nfirst = 1\nsecond = 2\nthird = 3\n";
+    let b_py = "prefix = 9\n\n    first   = 1\n# skipped in python\nsecond = 2\nthird = 3\n";
+    let rule = r#"
+.decl win(p: symbol, l: number, k: number)
+win(p, l, k) :- clone_line(d, i, l, b, _), j = i + 2, clone_line(d, j, _, _, a), k = @window_key(b, a, 3), doc(d, p, _).
+.decl shared(p1: symbol, l1: number, p2: symbol, l2: number)
+shared(p1, l1, p2, l2) :- win(p1, l1, k), win(p2, l2, k), p1 < p2.
+.decl guest_doc(g: number)
+guest_doc(g) :- kind(s, "string"), parsed(s, "annotation", _), guest(g, _, s, _).
+.decl guest_clone(g: number)
+guest_clone(g) :- guest_doc(g), clone_line(g, _, _, _, _).
+.output shared, guest_doc, guest_clone
+"#;
+    let [shared, guest_doc, guest_clone] = <[Vec<Vec<String>>; 3]>::try_from(
+        guests_run("clonelines", &[("a.py", a_py), ("b.py", b_py)], rule, &["shared", "guest_doc", "guest_clone"]),
+    ).unwrap();
+    assert_eq!(shared, [shown_row(&["a.py", "2", "b.py", "3"])]);
+    assert_eq!(guest_doc.len(), 1, "guest annotation document exists");
+    assert!(guest_clone.is_empty(), "a guest document yields no clone_line rows: {guest_clone:?}");
+    // Registry-driven hash-comment resolution is case-insensitive and adapter-owned.
+    assert!(crate::code_rule_dsl::language::hash_comments(None, "src/A.PY"));
+    assert!(crate::code_rule_dsl::language::hash_comments(None, "src/a.pyi"));
+    assert!(!crate::code_rule_dsl::language::hash_comments(None, "src/c.ts"));
+    assert!(!crate::code_rule_dsl::language::hash_comments(None, "README.txt"));
+}
+
 /// Node ids per definition (decision 0083 §3, `RERAIL_NODE_IDS=definition`): a line added in one function's body
 /// renumbers that function's nodes only, where preorder ids renumber every node after it. Counted over `kind` and
 /// `parent` rows as output (`path:id`); run once under each scheme (the scheme is the process's).

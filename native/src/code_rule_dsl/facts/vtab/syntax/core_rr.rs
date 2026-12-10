@@ -854,9 +854,9 @@ impl CoreRows {
 
     /// A file's `clone_line` rows: its lines as `split_line` splits them, those a duplicate-code check counts, each with
     /// its index among them and the rolling hash before and after it (`logic::strings::clone_lines`).
-    pub(super) fn clone_lines(&mut self, p: &Projected, path: &str) {
+    pub(super) fn clone_lines(&mut self, p: &Projected, hash_comments: bool) {
         let key = i64::from(p.key);
-        let rows = crate::code_rule_dsl::logic::strings::clone_lines::clone_lines(path, Lines::split_python(&p.facts.source));
+        let rows = crate::code_rule_dsl::logic::strings::clone_lines::clone_lines(hash_comments, Lines::split_python(&p.facts.source));
         self.clone_line.extend(rows.into_iter().map(|[i, l, before, after]| [key, i, l, before, after]));
     }
 

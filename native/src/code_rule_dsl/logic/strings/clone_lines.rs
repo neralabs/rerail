@@ -4,8 +4,9 @@
 //!
 //! A line is normalised as `dupsa` normalises it (Jeremy's spike, `native/lab/dupsa/src/lines.rs`, on
 //! `jeremybarnes/duplicated-code-spike`), which is `no-duplicate-blocks.rerail`'s rule: its whitespace runs become one
-//! space and it is trimmed; it counts unless it is blank, or starts with `//`, `/*` or `*`, or with `#` in a file
-//! whose comments start with `#`. dupsa then finds the repeated runs with one suffix array over every file. A relation
+//! space and it is trimmed; it counts unless it is blank, or starts with `//`, `/*` or `*`, or with `#` when the
+//! document's language adapter marks `#` as a line comment (`Adapter::HASH_COMMENTS`). dupsa then finds the repeated
+//! runs with one suffix array over every file. A relation
 //! here is one document's rows, kept until that document changes, so the corpus-wide step stays the rule's: each
 //! file gives a key per run of counted lines, and the rule's cross-file part counts the keys.
 //!
@@ -21,9 +22,6 @@ use sha2::Digest;
 const MODULUS: u64 = (1 << 61) - 1;
 /// The hash's base: a fixed value below `MODULUS` (the keys must be the same on every machine and in every run).
 const BASE: u64 = 0x0BAD_C0DE_5EED_F00D % MODULUS;
-
-/// The extensions of files whose comments start with `#` (dupsa's `hash_comments`).
-const HASH_COMMENTS: &[&str] = &["py", "pyi", "sh", "bash", "zsh", "yml", "yaml", "toml", "rb", "pl", "r", "cfg", "ini", "conf", "properties"];
 
 /// `a * b mod MODULUS`.
 fn mul(a: u64, b: u64) -> u64 {
@@ -50,11 +48,6 @@ fn pow(mut base: u64, mut e: u64) -> u64 {
     out
 }
 
-/// Whether the file at `path` has comments that start with `#`, by its extension.
-pub fn hash_comments(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, ext)| HASH_COMMENTS.contains(&ext))
-}
-
 /// `raw` normalised into `into` (whitespace runs one space, trimmed); whether the line counts.
 fn normalise(raw: &str, hash: bool, into: &mut String) -> bool {
     into.clear();
@@ -78,13 +71,13 @@ fn line_hash(text: &str) -> u64 {
     u64::from_be_bytes(digest[..8].try_into().expect("a SHA-256 has 32 bytes")) % MODULUS
 }
 
-/// The counted lines of the document at `path`, from its `lines` (numbered from 1): each `[i, l, before, after]`, its
-/// index among the counted lines from 0, its line number, and the prefix hashes before and after it.
-pub fn clone_lines<'a>(path: &str, lines: impl Iterator<Item = &'a str>) -> Vec<[i64; 4]> {
-    let hash = hash_comments(path);
+/// The counted lines of a document from its `lines` (numbered from 1), skipping `#` lines when `hash_comments` is
+/// set: each `[i, l, before, after]`, its index among the counted lines from 0, its line number, and the prefix hashes
+/// before and after it.
+pub fn clone_lines<'a>(hash_comments: bool, lines: impl Iterator<Item = &'a str>) -> Vec<[i64; 4]> {
     let (mut text, mut prefix, mut out) = (String::new(), 0u64, Vec::new());
     for (l, raw) in lines.enumerate() {
-        if normalise(raw, hash, &mut text) {
+        if normalise(raw, hash_comments, &mut text) {
             let after = add(mul(prefix, BASE), line_hash(&text));
             out.push([out.len() as i64, (l + 1) as i64, prefix as i64, after as i64]);
             prefix = after;
@@ -112,23 +105,23 @@ mod tests {
     /// indented, and with blank and comment lines between its lines; one changed line, or one line more, changes it.
     #[test]
     fn a_runs_key_is_its_lines_alone() {
-        let key = |path: &str, text: &str, from: usize, n: usize| {
-            let rows = clone_lines(path, text.lines());
+        let key = |hash_comments: bool, text: &str, from: usize, n: usize| {
+            let rows = clone_lines(hash_comments, text.lines());
             window_key(rows[from][2], rows[from + n - 1][3], n as i64).unwrap()
         };
         let run = "let a = 1;\nlet b = 2;\nlet c = 3;\n";
-        let here = key("a.ts", run, 0, 3);
-        assert_eq!(here, key("b.ts", &format!("fn f() {{\nx();\n{run}}}\n"), 2, 3));
-        assert_eq!(here, key("b.ts", "    let   a = 1;\n\n// note\nlet b = 2;\n  /* c */\n\tlet c = 3;\n", 0, 3));
-        assert_ne!(here, key("b.ts", "let a = 1;\nlet b = 2;\nlet c = 4;\n", 0, 3));
-        assert_ne!(here, key("b.ts", "let a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;\n", 0, 4));
+        let here = key(false, run, 0, 3);
+        assert_eq!(here, key(false, &format!("fn f() {{\nx();\n{run}}}\n"), 2, 3));
+        assert_eq!(here, key(false, "    let   a = 1;\n\n// note\nlet b = 2;\n  /* c */\n\tlet c = 3;\n", 0, 3));
+        assert_ne!(here, key(false, "let a = 1;\nlet b = 2;\nlet c = 4;\n", 0, 3));
+        assert_ne!(here, key(false, "let a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;\n", 0, 4));
     }
 
-    /// `#` starts a comment only in the files whose comments start with it: a `#` line counts in TypeScript.
+    /// `#` starts a comment only when `hash_comments` is set.
     #[test]
     fn a_hash_line_counts_where_hash_is_no_comment() {
-        assert_eq!(clone_lines("a.py", ["x = 1", "# note", "y = 2"].into_iter()).len(), 2);
-        assert_eq!(clone_lines("a.ts", ["#field = 1;", "y = 2;"].into_iter()).len(), 2);
+        assert_eq!(clone_lines(true, ["x = 1", "# note", "y = 2"].into_iter()).len(), 2);
+        assert_eq!(clone_lines(false, ["#field = 1;", "y = 2;"].into_iter()).len(), 2);
     }
 
     /// Arguments no prefix can hold, and an empty run, give no key.

@@ -14,8 +14,8 @@
 //
 // Which lines count is core's clone_line (dupsa's normalisation): each line's whitespace runs become one space, and
 // the line is trimmed; it counts unless it is blank, or a comment's line: it starts with `//`, `/*` or `*` (a JSDoc
-// block's inner and closing lines), or, in a language whose comments start with `#` (Python, shell, YAML, TOML,
-// Ruby), with `#`. So a copy that was re-indented, or had blank lines or comments added, is still the same block. A
+// block's inner and closing lines), or, in a language whose adapter marks `#` as a line comment (such as Python),
+// with `#`. So a copy that was re-indented, or had blank lines or comments added, is still the same block. A
 // line inside a block comment that does not start with `*` counts, as the text alone cannot tell it from code.
 //
 // How it works:

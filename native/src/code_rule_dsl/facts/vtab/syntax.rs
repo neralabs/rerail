@@ -3061,7 +3061,8 @@ impl Batch {
                 c.document(&p, dialect, &mut string, wants_text, wants_tokens && !withheld, wants_split_lines, wants_lf_lines, wants_source_text, wants_line_text, guest.is_none(), projection);
                 // A file's own lines, as `split_line`'s: a guest's text is part of its file's.
                 if wants_clone_lines && guest.is_none() {
-                    c.clone_lines(&p, &d.path);
+                    let hash = crate::code_rule_dsl::language::hash_comments(from_tape_tag(tag), &d.path);
+                    c.clone_lines(&p, hash);
                 }
                 if let Some(dialect) = dialect
                     && wants_digests
