@@ -7,7 +7,10 @@ vi.mock("../../src/presentation/session-presentation.js", async () => ({
   readPresentation: vi.fn(),
   formatTerminalStatus: (presentation: SessionPresentation) => presentation.text,
 }));
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
 
 it("never repaints a previous session or a closed widget after an outstanding read completes", async () => {
   const first = Promise.withResolvers<SessionPresentation>();
@@ -116,5 +119,111 @@ it("keeps a silent footer silent while session events are being dropped", async 
   await vi.waitFor(() => expect(painted).toBe(true));
   hud.dropped(2);
   expect(visible).toBeUndefined();
+  hud.stop();
+});
+
+it("shows indexing after 500 ms while opening, skips it on a quick open, and clears it on settle or failure", async () => {
+  vi.useFakeTimers();
+  const read = Promise.withResolvers<SessionPresentation>();
+  vi.mocked(readPresentation).mockReturnValueOnce(read.promise);
+  let visible: string[] | undefined;
+  const context = {
+    cwd: "/workspace", hasUI: true,
+    sessionManager: { getSessionId: () => "indexing" },
+    ui: { setWidget: (_key: string, lines: string[] | undefined) => { visible = lines; } },
+    setInterval: () => 1,
+    clearTimer: () => undefined,
+  } as unknown as ExtensionContext;
+  const hud = createOmpPresentation("pi");
+  hud.start(context);
+
+  // Quick open: settles before the grace period, so the footer never flickers `indexing`.
+  const quick = Promise.withResolvers<void>();
+  hud.watchIndexing({}, () => quick.promise);
+  await vi.advanceTimersByTimeAsync(499);
+  expect(visible).toBeUndefined();
+  quick.resolve();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(visible).toBeUndefined();
+
+  // Slow open before the first status read: shows `Rerail · indexing`, then appends to the status once read.
+  const slow = Promise.withResolvers<void>();
+  hud.watchIndexing({}, () => slow.promise);
+  await vi.advanceTimersByTimeAsync(499);
+  expect(visible).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(visible).toEqual(["Rerail · indexing"]);
+  read.resolve({ status: "on", text: "Rerail ● 3 rules", parts: [], url: null, presence: "compact", repositoryState: "started", counts: null });
+  await read.promise;
+  expect(visible).toEqual(["Rerail ● 3 rules · indexing"]);
+  slow.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(visible).toEqual(["Rerail ● 3 rules"]);
+
+  // A failed wait clears the indicator rather than leaving it stuck.
+  const failing = Promise.withResolvers<void>();
+  hud.watchIndexing({}, () => failing.promise);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(visible).toEqual(["Rerail ● 3 rules · indexing"]);
+  failing.reject(new Error("daemon closed"));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(visible).toEqual(["Rerail ● 3 rules"]);
+  hud.stop();
+});
+
+it("skips re-watching the same owner unless rebuilt, and clears indexing on clearIndexing or off", async () => {
+  vi.useFakeTimers();
+  vi.mocked(readPresentation).mockResolvedValue({ status: "on", text: "Rerail ● 3 rules", parts: [], url: null, presence: "compact", repositoryState: "started", counts: null });
+  let visible: string[] | undefined;
+  const context = {
+    cwd: "/workspace", hasUI: true,
+    sessionManager: { getSessionId: () => "owner" },
+    ui: { setWidget: (_key: string, lines: string[] | undefined) => { visible = lines; } },
+    setInterval: () => 1,
+    clearTimer: () => undefined,
+  } as unknown as ExtensionContext;
+  const hud = createOmpPresentation("pi");
+  hud.start(context);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const owner = {};
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  const wait = vi.fn<() => Promise<void>>()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  hud.watchIndexing(owner, wait);
+  hud.watchIndexing(owner, wait);
+  expect(wait).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(visible).toEqual(["Rerail ● 3 rules · indexing"]);
+  first.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(visible).toEqual(["Rerail ● 3 rules"]);
+
+  // Already settled for the same owner: re-watching without rebuild does not ask again.
+  hud.watchIndexing(owner, wait);
+  expect(wait).toHaveBeenCalledTimes(1);
+
+  // Rebuilding the same owner watches again; clearIndexing cancels it before the grace period elapses.
+  hud.watchIndexing(owner, wait, { rebuild: true });
+  expect(wait).toHaveBeenCalledTimes(2);
+  hud.clearIndexing();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(visible).toEqual(["Rerail ● 3 rules"]);
+
+  // Starting in an off checkout clears an active indicator and draws nothing.
+  const third = Promise.withResolvers<void>();
+  hud.watchIndexing({}, () => third.promise);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(visible).toEqual(["Rerail ● 3 rules · indexing"]);
+  hud.start(context, { off: true });
+  expect(visible).toBeUndefined();
+  second.resolve();
+  third.resolve();
   hud.stop();
 });
