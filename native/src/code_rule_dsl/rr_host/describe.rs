@@ -455,7 +455,7 @@ struct Header {
 impl Header {
     fn of(settings: &[(String, String)]) -> Result<Header, String> {
         let (id, revision) = policy(setting(settings, "policy").ok_or("no `.policy \"id\" revision N`")?)?;
-        let (description, tags, language) = stated_texts(settings)?;
+        let StatedTexts { description, tags, language } = stated_texts(settings)?;
         Ok(Header { id, revision, description, tags, mode: mode(settings)?, language, tool_calls: reads_tool_calls(settings) })
     }
 }
@@ -565,8 +565,18 @@ fn first_text(text: &str) -> Result<Option<String>, String> {
 }
 
 /// The rule's `.description`, the words of its `.tags` lines and its `.language`, where it states them.
-fn stated_texts(settings: &[(String, String)]) -> Result<(Option<String>, Vec<String>, Option<String>), String> {
-    Ok((first_text_of(settings, "description")?, tags(settings)?, first_text_of(settings, "language")?))
+struct StatedTexts {
+    description: Option<String>,
+    tags: Vec<String>,
+    language: Option<String>,
+}
+
+fn stated_texts(settings: &[(String, String)]) -> Result<StatedTexts, String> {
+    Ok(StatedTexts {
+        description: first_text_of(settings, "description")?,
+        tags: tags(settings)?,
+        language: first_text_of(settings, "language")?,
+    })
 }
 
 /// The first word or text of the setting `key`, if the rule states it.

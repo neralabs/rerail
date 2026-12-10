@@ -159,8 +159,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - Give it the tags that fit, one to three, from Rerail's fixed list only: `accessibility`, `async`, `authentication`,
      `authorization`, `caching`, `concurrency`, `dependencies`, `deprecated-api`, `error-handling`, `http`, `injection`,
      `input-validation`, `logging`, `naming`, `queries`, `resource-cleanup`, `secrets`, `transactions`, `typing`.
-     Write them as `.tags "logging", "error-handling"` (a JSON rule: `"tags": [...]`). `rules add` refuses any other
-     word; where none fits, give none.
+     Write them as `.tags "logging", "error-handling"` (a JSON rule: `"tags": [...]`). `rerail rules test` refuses any
+     other word, and Rerail leaves out a rule in `.rerail/rules/` that names one; where none fits, give none.
 3. **Write the tests before the rule.** A code rule's cases are its `.test` blocks
    ([Tests](references/code-rules.md#tests)); a JSON rule's are its `cases`. You need at least two places the rule must
    report and at least two it must let through.

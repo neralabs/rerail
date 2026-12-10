@@ -9,7 +9,7 @@ import { codeRuleLanguageNotSupported } from "../engine/code-rule/code-rule-lang
 import { codeRuleSchema, codeRuleValueSchema } from "../engine/code-rule/code-rule-schema.js";
 import { RULE_SETTING_OWNER_KINDS, RULE_SETTING_TARGET_KINDS, RULE_SOURCE_KINDS, RULE_SUPPRESSIONS } from "../engine/catalog/repository-model.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
-import { conversationRuleSchema } from "../engine/catalog/rule-schema.js";
+import { conversationRuleSchema, isRuleTag, RULE_TAGS } from "../engine/catalog/rule-schema.js";
 import { engineRegexIssues, type RegexIssue } from "../engine/catalog/rule-regexes.js";
 import { EngineUnavailableError } from "../engine/code-rule/code-rule-compile.js";
 import { RULE_KINDS } from "../engine/storage/schema.js";
@@ -128,6 +128,7 @@ export const rerailRuleBodySchema = z.object({
   revision: z.number().int(),
   mode: z.enum(RULE_MODES).describe("The mode the file's .mode names; the effective mode is the record's own mode."),
   description: z.string().nullable(),
+  tags: z.array(z.enum(RULE_TAGS)).describe("The topics a person looks for the rule by, from Rerail's fixed list, as its .tags lines give them; empty when it gives none."),
   ...rerailDocumentBodyShape,
   codes: z.array(z.string()).describe("The violation codes the rule reports."),
   options: z.array(z.string()).describe("The options the rule reads, by name: a setting's config gives a pack rule's values."),
@@ -141,8 +142,8 @@ function rerailDocumentBody({ language, scope, source }: RerailRuleDocument): z.
 
 /** `rule` as the API returns it: everything but where its files and their includes are on this computer. */
 export function rerailRuleBody(rule: RerailRule): z.infer<typeof rerailRuleBodySchema> {
-  const { id, revision, mode, description, codes, options, parts } = rule;
-  return { id, revision, mode, description, ...rerailDocumentBody(rule), codes: [...codes], options: [...options], parts: parts.map(rerailDocumentBody) };
+  const { id, revision, mode, description, tags, codes, options, parts } = rule;
+  return { id, revision, mode, description, tags: tags.filter(isRuleTag), ...rerailDocumentBody(rule), codes: [...codes], options: [...options], parts: parts.map(rerailDocumentBody) };
 }
 
 /**
@@ -171,7 +172,7 @@ const ruleConfigSchema = z.record(z.string(), codeRuleValueSchema);
 
 const effectiveRuleBase = {
   source: ruleSourceSchema.describe("Where the rule comes from; a rule in an added pack belongs to the pack."),
-  languages: z.array(z.string()).describe("The languages whose files the rule reads, by their ids in the language registry (languages/*.json), in its order: those of the dialects its document's language runs on whose files its scope takes, over all its documents. TypeScript and JavaScript are two: a typescript rule over every file reads both. Empty for a rule that reads tool calls or no language's files in particular."),
+  languages: z.array(z.string()).describe("The languages whose files the rule reads, by their ids in the language registry (languages/*.json), in its order: those of the dialects its document's language runs on whose files its scope takes, over all its documents. Each is a registry id (typescript and javascript are separate ids); how a client groups them for people is its own. Empty for a rule that reads tool calls or no language's files in particular."),
   folder: z.string().describe("Folder of the attachment that makes the rule present."),
   on: z.boolean(),
   mode: z.enum(RULE_MODES),
