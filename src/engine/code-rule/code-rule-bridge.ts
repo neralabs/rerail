@@ -2045,7 +2045,7 @@ async function wholeListing(walk: SourceWalk, folder: string, listing: AsyncIter
   }
   const git = entries.find(entry => mayBeGitEntry(entry.name));
   walk.view.folderListed?.(folder, git !== undefined);
-  if (folder === "") walk.rootGitEntry?.(git?.name === ".git" ? git : undefined);
+  if (folder === "") walk.rootGitEntry?.(git);
   return entries;
 }
 
@@ -2073,7 +2073,9 @@ function once<T>(read: () => Promise<T>): () => Promise<T> {
 async function gitCommonFolder(top: string, listed?: Dirent): Promise<string | undefined> {
   try {
     const entry = join(top, ".git");
-    if ((listed ?? await lstat(entry)).isDirectory()) return await realpath(entry);
+    // A case variant in the listing may be a different entry on a case-sensitive volume.
+    const exact = listed?.name === ".git" ? listed : undefined;
+    if ((exact ?? await lstat(entry)).isDirectory()) return await realpath(entry);
     const named = /^gitdir: (.+)/u.exec(await readFile(entry, "utf8"))?.[1]?.trim();
     if (named === undefined) return undefined;
     const gitFolder = resolve(top, named);
@@ -2911,7 +2913,7 @@ export class CodeRuleBridge {
   #newReading(root: string, from: Pick<SessionWalkResume, "since" | "gitSeen"> & { readonly commonGit: string | undefined }): SourceDiscovery {
     return {
       startedAt: from.since, walkedFrom: from.since, root, commonGit: from.commonGit, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
-      wholeAsked: false, wholeFrom: undefined, wholeStarting: false, observed: this.#detached.observed, view: this.#detached.view,
+      wholeAsked: false, wholeFrom: undefined, wholeStarting: false, observed: this.#resumedObservations(root, from.commonGit), view: this.#detached.view,
       versions: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
       heads: new Map(from.gitSeen.heads), git: new GitReads(), unmerged: new Map(from.gitSeen.unmerged), passedCheckouts: new Set(from.gitSeen.passedCheckouts),
       readUnmerged: gitUnmergedReader(), toolCalls: this.#unwatched,
@@ -2924,6 +2926,20 @@ export class CodeRuleBridge {
       quiet: new Map(),
       passes: 0,
     };
+  }
+
+  /** Share the saved strings when the reader joins, after any peer that opened during the evaluator's wait. */
+  #resumedObservations(root: string, commonGit: string | undefined): Map<string, ObservedSource> {
+    const saved = this.#detached.observed;
+    if (saved.size === 0 || commonGit === undefined) return saved;
+    const peers = [...this.#peerSources(root, commonGit)];
+    if (peers.length === 0) return saved;
+    const observed = new Map<string, ObservedSource>();
+    for (const source of saved.values()) {
+      const shared = shareObservation(source, undefined, peers);
+      observed.set(shared.path, shared);
+    }
+    return observed;
   }
 
   /**
