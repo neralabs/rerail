@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { engineSources, isEngineInput } from "../../../scripts/check/ci/engine-inputs.mjs";
 import { affected, namedPaths, names, outputs, SHARDS, seen, select, shards, stringLiterals } from "../../../scripts/check/ci/test-selection.mjs";
 import { fixturesPath } from "../../support/oracles.ts";
@@ -96,6 +96,46 @@ describe("affected", () => {
     expect(affected(tests, graph, ["tools/bitlex/src/z.rs"], SOURCES)).toEqual(["test/b.test.ts"]);
     expect(affected(tests, graph, ["scripts/helper.mjs"], SOURCES)).toEqual(["test/c.test.ts"]);
     expect(affected(tests, graph, ["docs/readme.md"], SOURCES)).toEqual([]);
+  });
+});
+
+describe("the import closures", () => {
+  // Use an empty folder so no file names another path to bundle.
+  async function withEsbuild(build) {
+    const stop = vi.fn(async () => {});
+    vi.doMock("esbuild", () => ({ build, stop }));
+    vi.resetModules();
+    onTestFinished(() => {
+      vi.doUnmock("esbuild");
+      vi.resetModules();
+    });
+    const { closures } = await import("../../../scripts/check/ci/test-selection.mjs");
+    const root = mkdtempSync(join(tmpdir(), "rerail-test-selection-"));
+    onTestFinished(() => removeFolderSync(root));
+    return { stop, closures: (entries) => closures(root, entries) };
+  }
+
+  it("stop esbuild's service after a successful build", async () => {
+    const { promise: started, resolve: start } = Promise.withResolvers();
+    const { promise: built, resolve: finish } = Promise.withResolvers();
+    const build = vi.fn(() => {
+      start();
+      return built;
+    });
+    const { closures, stop } = await withEsbuild(build);
+    const selection = closures(["a.test.ts"]);
+    await started;
+    expect.soft(stop).not.toHaveBeenCalled();
+    finish({ metafile: { outputs: {} } });
+    await selection;
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("stop esbuild's service after a failed build", async () => {
+    const error = new Error("build failed");
+    const { closures, stop } = await withEsbuild(vi.fn().mockRejectedValue(error));
+    await expect(closures(["a.test.ts"])).rejects.toThrow(error.message);
+    expect(stop).toHaveBeenCalledOnce();
   });
 });
 

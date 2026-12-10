@@ -56,6 +56,9 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     expect([...observations.get(root)?.keys() ?? []].sort()).toEqual(own);
   });
 
+  // Two sessions one after the other, each walking every worktree: about 76 Git processes started one at a time. On a
+  // Linux runner whose shard also runs the engine-heavy pack files it took 1.8 s, and 5.9 s once, past the 5 s default
+  // (run 48594481795), with every step slow alike and the timer itself firing late. Its Git-heavy siblings here take 30 s.
   it("checks a later session's edits in its folder, in a worktree and outside the folder as it did before an earlier session there closed", async () => {
     const root = await twoBranches();
     const { worktree, roots } = await withWorktree(root, join(await workspace(), "w"));
@@ -128,7 +131,7 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
       [[edit("src/a.py", "old\nbetween\n", "old\nbetween\nmine\n")], undefined],
       [[edit(named(join(sibling, "x.py")), "outside\nfirst\nbetween\n", "outside\nfirst\nbetween\nmine\n")], undefined],
     ]);
-  });
+  }, 30_000);
 
   it("keeps its own sources, and none of the worktrees inside its folder, in the observations it shares once it closes", async () => {
     const root = await twoBranches();

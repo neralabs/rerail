@@ -38,6 +38,7 @@ import {
 } from "../../engine/storage/database.js";
 import { defaultRerailHome } from "../../engine/storage/rerail-home.js";
 import { libraryRules, repositories, ruleAttachments, ruleSettings } from "../../engine/storage/schema.js";
+import { clean } from "../../harness/setup-screens.js";
 
 /** Maximum number of rule IDs printed inline before truncating with `(+N more)`. */
 const MAX_INLINE_RULES = 5;
@@ -278,6 +279,11 @@ function printWriteResult(
   if (written.length > 0) {
     io.say(`Commit and push the new files in ${WORKTREE_RULES_FOLDER}/ so teammates and every checkout share them.`);
     io.say("Matching local copies retire automatically once merged and fetched, or you can remove them with `rerail rules move --remove-local`.");
+    for (const item of written) {
+      if (item.inactive !== undefined) {
+        io.warn?.(`● ${item.ruleId} is stored but does not run: ${clean(item.inactive.reason)}`);
+      }
+    }
   } else if (alreadyInRepo.length > 0) {
     io.say("Matching local copies retire automatically once merged and fetched, or you can remove them with `rerail rules move --remove-local`.");
   }

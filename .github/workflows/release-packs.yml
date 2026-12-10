@@ -650,6 +650,10 @@ jobs:
     name: Release journeys
     needs: promote-plan
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.promote-plan.outputs.promote != '' && needs.promote-plan.outputs.journeys != 'false' }}
+    # journeys.yml's summary reads main's nightly runs for the review's history.
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/journeys.yml
     with:
       core: latest

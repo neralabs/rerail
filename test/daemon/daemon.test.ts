@@ -7,14 +7,16 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv-provider.js";
 import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { mcpToolRegistration, publicHostSet, operations, presentationResponseSchema } from "../../src/api/index.js";
+import { createRerailMcpHandler, DatabaseApiStores, mcpToolRegistration, publicHostSet, operations, presentationResponseSchema } from "../../src/api/index.js";
 import {
   assertHostBindable,
   DEFAULT_DAEMON_PORT,
@@ -1480,11 +1482,9 @@ describe("Rerail daemon", () => {
   const MCP_CASE_CHECKED_TOOLS = { upsert: "library_rules_upsert", list: "library_rules_list" } as const;
 
   // Set-up, not what a case checks: the first tools/list in a process writes every tool's schemas as JSON Schema, about
-  // a quarter of a second at rest and over 3 s on a fifth of one core, and an SDK client compiles a check of each
-  // answer against its tool's output schema, over 3 s more there for the two tools the MCP case checks, whose answers
-  // hold the rule document. The file lists the tools once before its cases, through an SDK client that compiles those
-  // two checks, so each case's listing is a later one whichever of them runs first, the MCP case's client finds the
-  // checks by their schema's text, and a case's limit holds only what that case checks.
+  // a quarter of a second at rest and over 3 s on a fifth of one core. Before the cases, an SDK client lists the tools
+  // and compiles the two reply checks the MCP case uses. Each case then gets a later listing, the MCP case's client
+  // finds its checks by schema text, and a case's time limit covers only what that case checks.
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     try {
@@ -1558,20 +1558,99 @@ describe("Rerail daemon", () => {
     }
   });
 
-  it("lists each MCP tool as the SDK itself writes it from the operation's schemas", async () => {
-    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
-    const daemon = await start();
-    const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
+  const MCP_URL = "http://localhost/mcp";
+  const ruleGet = operations.find(operation => operation.id === "library_rules_get")!;
+
+  function listInProcess(offered: readonly (typeof operations)[number][]): Promise<Tool[]> {
+    // Listing tools does not open the database.
+    const stores = new DatabaseApiStores(":memory:", { health: () => { throw new Error("not listing health"); }, origin: () => MCP_URL });
+    const mcp = createRerailMcpHandler(stores, offered, { version: "0.0.0-test" });
+    const request = toolsListRequest(MCP_URL);
+    request.headers.set("host", "localhost");
+    return mcp(request).then(listedTools);
+  }
+
+  it("lists each MCP tool as the SDK writes it, with shared output definitions", async () => {
+    const tools = await listInProcess(operations);
     const sdk = new McpServer({ name: "rerail", version: "0.0.0-test" });
-    for (const tool of tools) {
-      sdk.registerTool(tool.name, mcpToolRegistration(operations.find(operation => operation.id === tool.name)!), () => ({ content: [] }));
+    for (const operation of operations) {
+      sdk.registerTool(operation.id, mcpToolRegistration(operation), () => ({ content: [] }));
     }
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
     await sdk.connect(transport);
     try {
-      expect(tools).toEqual(await listedTools(await transport.handleRequest(toolsListRequest("http://127.0.0.1/mcp"))));
+      const sdkTools = await listedTools(await transport.handleRequest(toolsListRequest(MCP_URL)));
+      const withoutOutput = ({ outputSchema, ...tool }: Tool) => tool;
+      const withoutId = ({ $id, ...schema }: NonNullable<Tool["outputSchema"]>) => schema;
+      expect(tools.map(withoutOutput)).toStrictEqual(sdkTools.map(withoutOutput));
+      for (const tool of tools) {
+        const output = operations.find(operation => operation.id === tool.name)!.output;
+        const expected = output instanceof z.ZodObject ? z.toJSONSchema(output, { target: "draft-7", io: "output", reused: "ref" }) : undefined;
+        const schema = tool.outputSchema;
+        expect(schema && withoutId(schema), tool.name).toStrictEqual(expected);
+      }
     } finally {
       await sdk.close();
+    }
+  });
+
+  it("lists a repeated output part once and refers to it from both fields", async () => {
+    const entry = z.object({ label: z.string() });
+    const output = z.object({ first: entry, second: entry });
+    const [tool] = await listInProcess([{ ...ruleGet, output }]);
+    const first = z.object({ $ref: z.string() }).safeParse(tool?.outputSchema?.properties?.["first"]);
+    expect(first.success).toBe(true);
+    if (!first.success) throw first.error;
+    const ref = first.data.$ref;
+    expect(ref).toMatch(/^#\/definitions\/[^/]+$/u);
+    expect(tool?.outputSchema?.properties?.["second"]).toEqual({ $ref: ref });
+    expect(tool?.outputSchema).toHaveProperty(["definitions", ref.slice("#/definitions/".length)], {
+      type: "object", properties: { label: { type: "string" } }, required: ["label"], additionalProperties: false,
+    });
+  });
+
+  it("lists each output schema with an ID stable across listings and distinct for another tool or schema", async () => {
+    const output = z.object({ label: z.string() });
+    const first = { ...ruleGet, output };
+    const offered = [first, { ...first, id: "other_tool" }];
+    const ids = (tools: Tool[]): unknown[] => tools.map(tool => tool.outputSchema?.["$id"]);
+    const original = ids(await listInProcess(offered));
+    expect(original).toEqual([
+      expect.stringMatching(/^urn:rerail:mcp:output:library_rules_get:[0-9a-f]{64}$/u),
+      expect.stringMatching(/^urn:rerail:mcp:output:other_tool:[0-9a-f]{64}$/u),
+    ]);
+    const relisted = await listInProcess(offered.map(operation => ({ ...operation })));
+    expect(ids(relisted)).toEqual(original);
+    expect(original[0]).not.toBe(original[1]);
+    const changed = { ...first, output: z.object({ label: z.number() }) };
+    expect(ids(await listInProcess([changed]))[0]).not.toBe(original[0]);
+  });
+
+  it("lets an MCP client accept a valid code rule and reject a broken rule in a reply", async () => {
+    const tools = await listInProcess([ruleGet]);
+    const rule = MOCK_CODE_RULES[0]!;
+    const record = { kind: "code", revision: 1, payloadHash: "hash", copiedFromRuleId: null, createdAt: 0, updatedAt: 0, rule };
+    const valid = { rule: record };
+    let reply: Record<string, unknown> = valid;
+    // Send both replies without server-side validation so only the client's listed check can refuse the broken one.
+    const server = new Server({ name: "rerail-test", version: "0.0.0" }, { capabilities: { tools: {} } });
+    server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
+    server.setRequestHandler(CallToolRequestSchema, () => ({ content: [], structuredContent: reply }));
+    const client = new Client({ name: "rerail-test", version: "0.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    try {
+      await client.connect(clientTransport);
+      await client.listTools();
+      const call = { name: ruleGet.id, arguments: { id: rule.id } };
+      expect((await client.callTool(call)).structuredContent).toEqual(reply);
+      const broken = { ...rule, id: 42 };
+      // A malformed wire reply is intentionally outside CodeRule's TypeScript type.
+      reply = { rule: { ...record, rule: broken } };
+      await expect(client.callTool(call)).rejects.toThrow(/structured content does not match.*\/rule\/rule\/id/iu);
+    } finally {
+      await client.close();
+      await server.close();
     }
   });
 
