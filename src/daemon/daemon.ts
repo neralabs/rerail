@@ -11,12 +11,13 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { PACKAGE_ROOT } from "../engine/package-root.js";
 import { spawn } from "../engine/child-process.js";
+import { nodeForChildren } from "../engine/node/node-path.js";
 import { replaceFile } from "../engine/file-replace.js";
 import { prepareDaemonGit } from "../engine/git.js";
 import { stopAskingSubmodules } from "../engine/catalog/checkouts/declared-submodules.js";
 import type { CodingAgentState } from "../engine/adapter-contract.js";
 import {
-  DAEMON_ACCESS_CODE_PATH, DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE, DAEMON_OPEN_PATH, dashboardLink, dashboardOpenRequest, lookupDaemon, openLinkForCommand, readDaemonState,
+  DAEMON_ACCESS_CODE_PATH, DAEMON_ACCESS_TOKEN_FILE, DAEMON_BROWSER_KEYS_FILE, DAEMON_LOG_FILE, DAEMON_OPEN_PATH, dashboardLink, dashboardOpenRequest, lookupDaemon, openLinkForCommand, readDaemonState,
   relaunchDaemon, sameSecret, type DaemonHealth, type DaemonLaunchOptions, type DaemonState, type DaemonTlsFiles, type LinkOpening, type NativeStatus,
 } from "../runtime/daemon-control.js";
 import { daemonExit } from "./daemon-exit.js";
@@ -26,8 +27,9 @@ import { watchResidentMemory } from "./memory-ceiling.js";
 import { startRemoteSink, type RemoteSinkLoop } from "../runtime/remote-outbox.js";
 import { chooseEngineSocketPath, engineWorktreeWalks, startEngineService, type EngineService } from "../runtime/engine-service.js";
 import { engineIdentity, enginePipeName, fallbackPipe } from "../runtime/daemon/engine-pipe.js";
+import { readTlsPem } from "../runtime/daemon/tls-startup.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
-import type { UntakenPass } from "../engine/storage/untaken-events.js";
+import type { UntakenPass } from "../engine/storage/hook-records/untaken-events.js";
 import { createMergeAssistService, type MergeAssistRuntime } from "../runtime/merge-assist/service.js";
 import { NativeSessionServer } from "./native-session-server.js";
 import { startCheckoutPruning, type CheckoutPruning } from "./checkout-pruning.js";
@@ -37,6 +39,7 @@ import { getRequestListener } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { accessCapability, createRerailApi, DashboardAccessCodes, hostAllowlist, publicHostSet, requestBodyLimit } from "../api/http.js";
+import { RememberedBrowsers } from "../api/remembered-browsers.js";
 import { createRerailMcpHandler } from "../api/mcp.js";
 import type { RerailApiStores } from "../api/operation.js";
 import type { PublishedRulePackReader } from "../engine/catalog/rule-packs.js";
@@ -144,6 +147,11 @@ export interface RerailDaemonOptions {
    * written. Every start mints a new capability either way.
    */
   accessTokenFile?: string;
+  /**
+   * Where a loopback daemon keeps the browsers a person connected (`RememberedBrowsers`), which get each start's
+   * capability without a new link. Omitted, or for a daemon reachable from other machines, it remembers none.
+   */
+  browserKeysFile?: string;
   /** The access capability to require, in place of a recorded or minted one; embedding and tests pass their own. */
   accessToken?: string;
   /**
@@ -153,7 +161,10 @@ export interface RerailDaemonOptions {
   openPage?: (link: string, orcaTabId: string | undefined) => Promise<LinkOpening>;
   /** Directory holding the page. Omit to serve `/api` and `/healthz` alone. */
   uiRoot?: string;
-  /** `uiRoot` is the committed `ui/` source rather than the packaged copy; reported as `ui: "dev"`. */
+  /**
+   * `uiRoot` is the committed `ui/` source rather than the packaged copy; reported as `ui: "dev"`. A checkout's daemon
+   * started so also serves `DEV_CLOSE_UNUSED_RUNTIMES_PATH`; a managed install's never does.
+   */
   dev?: boolean;
   /** Written once the server is listening and removed on close, while it still holds what this daemon wrote. */
   stateFile?: string;
@@ -465,7 +476,8 @@ function daemonHosts(options: RerailDaemonOptions): { bindHost: string; publicHo
  * loopback another user of the machine, or a sandboxed process allowed localhost, reaches the socket as the person
  * would. Every start mints a new one, so a capability another process captured (an open dashboard tab sends it to
  * whatever listens on the daemon's old port once the daemon stops) stops working with the daemon that minted it; open
- * tabs then need a fresh link. A loopback daemon records its capability in the home's access-token file; one reachable
+ * tabs of a browser the daemon remembers get the new one by signing a challenge (`RememberedBrowsers`), and others need
+ * a fresh link. A loopback daemon records its capability in the home's access-token file; one reachable
  * off loopback (`--allow-remote`, or a `--public-host` a reverse proxy forwards) leaves that file alone.
  *
  * `earlier`: the capabilities the home's earlier starts recorded, read before this start replaces them: the access-token
@@ -519,34 +531,46 @@ function addressedBody(body: unknown): body is { workspaceRoot: string } {
   return body !== null && typeof body === "object" && !Array.isArray(body) && "workspaceRoot" in body && typeof body.workspaceRoot === "string";
 }
 
-/** What the HTTP app serves. `health` asks the daemon the app ends up behind. */
-function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, nativeToken, sessions, workspaceRoot, uiRoot, health }: {
+/**
+ * A dev daemon's (`--dev`, from a checkout) request that closes every checkout runtime no session uses now
+ * (`EngineService.closeUnusedRuntimes`), as the heap watch does before a restart, and answers how many runtimes are
+ * still open: a benchmark (benchmark/perf/worktrees.ts) then reads the memory closed sessions' runtimes held without
+ * waiting out their keep (`kept-runtimes.ts`). It carries the capability every request does; no daemon of a managed
+ * install, nor one started without `--dev`, serves it.
+ */
+export const DEV_CLOSE_UNUSED_RUNTIMES_PATH = "/dev/close-unused-runtimes";
+
+/** What the HTTP app serves. `health` asks the daemon the app ends up behind; `browsers`, a loopback daemon's alone. */
+function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, browsers, nativeToken, sessions, workspaceRoot, uiRoot, health, closeUnusedRuntimes }: {
   stores: DatabaseApiStores; options: RerailDaemonOptions; publicHosts: ReturnType<typeof publicHostSet>; accessToken: string;
-  accessCodes: DashboardAccessCodes; nativeToken: string; sessions: NativeSessionServer; workspaceRoot: string; uiRoot: string | undefined;
-  health: () => ReturnType<RerailDaemon["health"]>;
+  accessCodes: DashboardAccessCodes; browsers: RememberedBrowsers | undefined; nativeToken: string; sessions: NativeSessionServer;
+  workspaceRoot: string; uiRoot: string | undefined; health: () => ReturnType<RerailDaemon["health"]>; closeUnusedRuntimes: () => Promise<number>;
 }): Hono {
   const mcp = createRerailMcpHandler(stores, operations, { version: options.version, publicHosts });
   const app = new Hono();
   app.use("*", hostAllowlist(publicHosts));
-  app.use("*", accessCapability(accessToken, accessCodes));
+  // The access routes read their bodies before the capability is checked, so their limit comes first.
+  app.use("/access/*", requestBodyLimit(API_BODY_LIMIT_BYTES));
+  app.use("*", accessCapability(accessToken, accessCodes, browsers === undefined ? undefined : { browsers, origin: () => stores.dashboardOrigin() }));
   app.use("/api/*", requestBodyLimit(API_BODY_LIMIT_BYTES));
   app.use("/mcp", requestBodyLimit(API_BODY_LIMIT_BYTES));
   app.use("/native/*", requestBodyLimit(NATIVE_BODY_LIMIT_BYTES));
   app.get("/healthz", context => context.json(health()));
-  // A Rerail process holding the capability asks for a dashboard link's one-time code here; the link never carries the
-  // capability itself.
+  // A Rerail process holding the capability asks for a dashboard link's one-time code here, for a link it prints; the
+  // link never carries the capability itself. Such a code connects a browser until this daemon stops and remembers
+  // none: the caller saw it, and anything that holds the capability can ask for one.
   app.post(DAEMON_ACCESS_CODE_PATH, (context) => {
     context.header("cache-control", "no-store");
     return context.json({ code: accessCodes.issue() });
   });
-  // A command whose output a coding agent reads has the daemon open its dashboard: the link's code is minted and used
-  // here, so it never reaches that output, and the daemon's own opener and environment open it.
-  app.use(DAEMON_OPEN_PATH, requestBodyLimit(API_BODY_LIMIT_BYTES));
+  // A Rerail command asks the daemon to open its dashboard: the link's code is minted and used here, so it never
+  // reaches the command or its output, and the daemon's own opener and environment open it. No caller sees that code,
+  // so the browser it connects is remembered (`RememberedBrowsers`).
   app.post(DAEMON_OPEN_PATH, async (context) => {
     const state = { url: stores.dashboardOrigin() };
     const request = dashboardOpenRequest(state, await context.req.json().catch(() => undefined));
     if (request === undefined) return context.json({ error: "invalid-request", message: "Give the page of this daemon's dashboard to open." }, 400);
-    const link = dashboardLink(state, accessCodes.issue(), request.page);
+    const link = dashboardLink(state, accessCodes.issue({ remember: true }), request.page);
     const { opening, reason } = await (options.openPage ?? openLinkForCommand)(link, request.orcaTabId);
     return context.json(reason === undefined ? { opening } : { opening, reason });
   });
@@ -562,6 +586,12 @@ function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, nat
       // After the answer is on its way: closing the server ends this connection too.
       setImmediate(requestShutdown);
       return context.json({ stopping: true }, 202);
+    });
+  }
+  if (options.dev === true && !isMainRerailBuild()) {
+    app.post(DEV_CLOSE_UNUSED_RUNTIMES_PATH, async (context) => {
+      if (context.req.header("origin") !== undefined) return context.json({ error: "dev-origin-forbidden" }, 403);
+      return context.json({ openRuntimes: await closeUnusedRuntimes() });
     });
   }
 
@@ -782,6 +812,8 @@ export class RerailDaemon {
     // Before anything is opened or bound: a file that holds no certificate is the start's whole failure.
     const tlsFingerprint256 = options.tls === undefined ? undefined : certificateFingerprint(options.tls.cert);
     const { bindHost, publicHosts, remote } = daemonHosts(options);
+    // A daemon reachable off loopback remembers no browser: it does not keep its capability in the home either.
+    const browsers = remote || options.browserKeysFile === undefined ? undefined : new RememberedBrowsers(options.browserKeysFile);
     const { accessToken, earlier: earlierTokens } = await daemonAccessToken(options, remote);
     const { uiRoot, ui } = daemonUi(options);
     // A main build's entry point (`runRerailDaemon`) takes the main-instance lease before this start; a checkout or npx
@@ -844,7 +876,13 @@ export class RerailDaemon {
       const sessions = new NativeSessionServer({ workspaceRoot, modelPath, databasePath, worktreeWalks, ...sharedMergeAssist });
       started.nativeServer = sessions;
       const accessCodes = new DashboardAccessCodes();
-      const app = daemonApp({ stores, options, publicHosts, accessToken, accessCodes, nativeToken, sessions, workspaceRoot, uiRoot, health: () => daemon!.health() });
+      const app = daemonApp({
+        stores, options, publicHosts, accessToken, accessCodes, browsers, nativeToken, sessions, workspaceRoot, uiRoot, health: () => daemon!.health(),
+        closeUnusedRuntimes: async () => {
+          await engineService.closeUnusedRuntimes();
+          return engineService.openRuntimes();
+        },
+      });
       const server = createDaemonServer(options, app);
       started.server = server;
       const remembered = options.portFile === undefined ? undefined : await readRememberedPort(options.portFile);
@@ -1026,9 +1064,12 @@ export class RerailDaemon {
     };
   }
 
-  /** A one-time code for a dashboard link to this daemon (`dashboardLink`), for a browser of the person's own. */
+  /**
+   * A one-time code for a dashboard link to this daemon (`dashboardLink`) that this process opens itself (the tray),
+   * for a browser of the person's own: no other process sees it, so it remembers the browser it connects.
+   */
   dashboardCode(): string {
-    return this.#accessCodes.issue();
+    return this.#accessCodes.issue({ remember: true });
   }
 
   health(): DaemonHealth {
@@ -1336,7 +1377,8 @@ export class TlsKeyUnparsedError extends Error {
  * larger than any key) or that the certificate would not serve with, a key whose readers cannot be read (a missing or
  * misspelled one), and a key only its owner reads that cannot be read (a folder, a file this account may not read), is
  * a mistake in the command and stops the start within seconds. So does a certificate that is empty or does not parse
- * (`refuseUnparsed`), in a line that names the file. `access` is for tests.
+ * (`refuseUnparsed`), in a line that names the file. On Unix, `readTlsPem` also refuses an input that is not a regular
+ * file or pipe, a pipe with no writer, or a pipe whose writer does not finish within the read deadline. `access` is for tests.
  */
 export async function loadDaemonTls(tls: DaemonTlsFiles, access: AccessReader = {}): Promise<DaemonTlsMaterial> {
   let others: string | undefined;
@@ -1351,7 +1393,7 @@ export async function loadDaemonTls(tls: DaemonTlsFiles, access: AccessReader = 
     const hint = privateKeyHint(access.platform ?? process.platform).replace("key.pem", () => `"${tls.keyFile}"`);
     throw await refusedKey(tls, `${tls.keyFile} ${others}; a TLS private key must be readable by its owner only: ${hint}`);
   }
-  const [cert, key] = await Promise.all([readFile(tls.certFile, "utf8"), readFile(tls.keyFile, "utf8")]);
+  const [cert, key] = await readTlsPem([{ file: tls.certFile, kind: CERTIFICATE_FILE }, { file: tls.keyFile, kind: PRIVATE_KEY_FILE }]);
   // The certificate first: one the start would refuse beside a good key is refused now, not once the key is fixed.
   refuseUnparsed(CERTIFICATE_FILE, tls.certFile, cert);
   refuseUnparsed(PRIVATE_KEY_FILE, tls.keyFile, key);
@@ -1529,10 +1571,12 @@ const CHILD_OPEN = `const fs = require('node:fs'); fs.writeSync(${CHILD_PIPE_FD}
  * acknowledged, and the daemon's own open does not wait.
  */
 async function openedInChild(files: readonly string[]): Promise<ChildOpen> {
+  const found = nodeForChildren();
+  if ("missing" in found) return unstarted(`could not start: ${found.missing}`);
   let child: ReturnType<typeof spawn>;
   try {
     // Its stdin, stdout and stderr go nowhere; the pipe at index `CHILD_PIPE_FD` is what it says.
-    child = spawn(process.execPath, ["-e", CHILD_OPEN, ...files], { stdio: ["ignore", "ignore", "ignore", "pipe"] });
+    child = spawn(found.node, ["-e", CHILD_OPEN, ...files], { stdio: ["ignore", "ignore", "ignore", "pipe"] });
   } catch (error) {
     return unstarted(`could not start: ${errorText(error)}`);
   }
@@ -1674,11 +1718,12 @@ async function packageVersion(): Promise<string> {
  * from the layers above the daemon, the record check of the home's one daemon, which only `runHomeDaemon` sets, and why
  * it serves this computer alone, which only `serveRerailDaemon`'s loopback restart sets. `tray` starts the tray icon
  * for the daemon once it listens (`startDaemonTray`), and is closed with it: the process's daemon alone has one, never
- * a `RerailDaemon` a test or a check constructs.
+ * a `RerailDaemon` a test or a check constructs. `openPage` is the dashboard's browser specs' alone
+ * (`e2e/support/opener-daemon.ts`); the product's entry point passes none, and the daemon opens with its own opener.
  */
 type RerailDaemonServices = Pick<
   RerailDaemonOptions,
-  "codingAgents" | "publishedRulePacks" | "lateChecked" | "updateChecks" | "statusLines" | "recordCheck" | "homeLease" | "remoteRefused"
+  "codingAgents" | "publishedRulePacks" | "lateChecked" | "updateChecks" | "statusLines" | "recordCheck" | "homeLease" | "remoteRefused" | "openPage"
 > & { tray?: (daemon: TrayDaemon) => TrayHandle | undefined };
 
 /**
@@ -1847,7 +1892,7 @@ function reportStart(daemon: RerailDaemon, leftovers: LeftoverChildFolders): voi
 /**
  * Says in daemon.log which rule packs the daemon runs, and which it left out. Their rule files are read off the
  * daemon's thread (`withRuleFilesRead`), so it says so once those it has not read before are read, and the daemon
- * answers meanwhile.
+ * answers meanwhile. A pack whose files are still being read then is said to be so, not left out: it loads once read.
  */
 async function reportRulePacks(): Promise<void> {
   const catalog = await withRuleFilesRead(() => loadRuleCatalog());
@@ -1855,7 +1900,8 @@ async function reportRulePacks(): Promise<void> {
   process.stdout.write(`rule packs: ${packs.length === 0 ? "none installed" : packs.join(", ")}\n`);
   // A pack left out is otherwise only visible to someone who asks (`rerail packs list`, `GET /api/rule-packs`).
   for (const skipped of catalog.skipped) {
-    process.stdout.write(`rule pack left out: ${skipped.packageName ?? skipped.path}${skipped.version === null ? "" : `@${skipped.version}`}: ${skipped.reason}\n`);
+    const pack = `${skipped.packageName ?? skipped.path}${skipped.version === null ? "" : `@${skipped.version}`}`;
+    process.stdout.write(skipped.beingRead === true ? `rule pack still being read: ${pack}; it loads once that read is done\n` : `rule pack left out: ${pack}: ${skipped.reason}\n`);
   }
 }
 
@@ -1894,6 +1940,7 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
     publicHosts: arguments_.publicHosts,
     portFile: join(defaultRerailHome(), DAEMON_PORT_FILE),
     accessTokenFile: join(defaultRerailHome(), DAEMON_ACCESS_TOKEN_FILE),
+    browserKeysFile: join(defaultRerailHome(), DAEMON_BROWSER_KEYS_FILE),
     uiRoot,
     dev,
     ...daemonServices,

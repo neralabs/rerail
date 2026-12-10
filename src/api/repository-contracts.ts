@@ -87,7 +87,7 @@ export const EXPERIMENTAL_OFF_CODE = "experimental-off";
 export const inactiveRuleSchema = z
   .object({ code: z.enum([...INACTIVE_CODE_RULE_CODES, EXPERIMENTAL_OFF_CODE]), reason: z.string() })
   .strict()
-  .describe("The rule is kept but never evaluated, whatever on says. language-not-supported: its language, or a capability it reads, is not supported yet. reads-left-out-token: this Rerail no longer runs the rule as its installed pack writes it; the pack's next version runs it again. experimental-off: a conversation rule, while the daemon runs without conversation rules (internal testing).");
+  .describe("The rule is kept but never evaluated, whatever on says. language-not-supported: its language, or a capability it reads, is not supported yet. reads-left-out-token: this Rerail no longer runs the rule as its installed pack writes it; the pack's next version runs it again. being-read: Rerail is still reading its .rerail file; it runs once that read is done, no broken rule. experimental-off: a conversation rule, while the daemon runs without conversation rules (internal testing).");
 
 export type InactiveRule = z.infer<typeof inactiveRuleSchema>;
 
@@ -189,6 +189,8 @@ const effectiveRuleBase = {
   updatedAt: z.number().int().nullable().describe("Epoch milliseconds a rule created by you was last edited; null for rules by Rerail."),
   copiedFromRuleId: z.string().nullable()
     .describe("The By Rerail rule a rule created by you is an edited copy of; making the copy turned that rule off where the copy is added. Null for any other rule."),
+  hasLocalFallback: z.boolean().optional()
+    .describe("Set to true when a rule loaded from .rerail/rules/ also still has a movable local fallback copy in this computer's library; omitted otherwise."),
 };
 export const effectiveRuleSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("code"), rule: codeRuleSchema, ...effectiveRuleBase, ...inactiveField }).strict(),
@@ -200,12 +202,14 @@ export const unavailableReferenceSchema = z.object({
   sourceKind: z.enum(RULE_SOURCE_KINDS),
   sourceId: z.string(),
   folder: z.string(),
-  reason: z.enum(["missing", "conflicts-with-library"]),
+  reason: z.enum(["missing", "being-read", "conflicts-with-library"])
+    .describe("missing: the pack or rule is not there (removed, or a rule created by you that does not read). being-read: a rule created by you whose .rerail file Rerail is still reading; it runs once that read is done. conflicts-with-library: a rule created by you takes its id."),
 }).strict();
 
 export const repositoryRulesSchema = z.object({
   repositoryKey: z.string(),
   checkoutPath: z.string().nullable().describe("Checkout whose own settings (and its parents') are applied; null for the repository alone."),
+  checkoutBranch: z.string().optional().describe("Current Git branch of checkoutPath (or detached at <short-sha>), included when the repository has library rules."),
   setUp: z.boolean(),
   rules: z.array(effectiveRuleSchema),
   unavailable: z.array(unavailableReferenceSchema),
@@ -282,7 +286,8 @@ export const quarantinedRuleSchema = z.object({
   kind: z.enum(RULE_KINDS),
   owner: z.string(),
   reason: z.string(),
-  code: z.enum(INACTIVE_CODE_RULE_CODES).optional(),
+  code: z.enum(INACTIVE_CODE_RULE_CODES).optional()
+    .describe("Set when the rule is left out by design, not broken: language-not-supported, reads-left-out-token, or being-read (Rerail is still reading its .rerail file; it runs once that read is done)."),
 }).strict();
 
 export const libraryUpsertBodySchema = z.object({
@@ -325,6 +330,37 @@ export const libraryUpsertResultSchema = z.object({
   attached: z.object({ repositoryKey: z.string(), folders: z.array(z.string()) }).strict().nullable()
     .describe("Where the rule (or the copy) was added; a copy switches the original off there."),
   ...blockNoteShape,
+}).strict();
+
+export const libraryRuleMoveBodySchema = z.object({
+  ...targetShape,
+}).strict();
+
+export const libraryRuleMoveResultSchema = z.object({
+  ruleId: z.string(),
+  checkoutPath: z.string(),
+  branch: z.string().nullable().optional(),
+  filePath: z.string(),
+  relativePath: z.string(),
+  alreadyInRepo: z.boolean(),
+  warnings: z.array(z.string()),
+}).strict();
+
+export const libraryRuleRemoveLocalBodySchema = z.object({
+  ...targetShape,
+  force: z.boolean().optional()
+    .describe("Remove the local copy as long as the rule is in this checkout's .rerail/rules/, without waiting for it to appear on the repository's default branch."),
+}).strict();
+
+export const libraryRuleRemoveLocalResultSchema = z.object({
+  ruleId: z.string(),
+  cleaned: z.boolean(),
+  waitingForMerge: z.object({
+    defaultBranch: z.string().nullable(),
+    reason: z.string(),
+    diverged: z.boolean().optional(),
+  }).strict().optional(),
+  detachedOnly: z.boolean().optional(),
 }).strict();
 
 export const rerailRuleSchema = z.discriminatedUnion("kind", [

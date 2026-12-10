@@ -29,7 +29,7 @@ npx @neralabs/rerail setup
 
 That needs Node.js 24 or later; `npx` comes with Node. Check with `node --version`: `command not found` means Node is not installed, so set-up cannot start to say so. Install it from [nodejs.org](https://nodejs.org) or with Homebrew (`brew install node`), nvm, fnm or Volta, then run the command in a new terminal.
 
-In Windows PowerShell, if that says `npx.ps1 cannot be loaded`, run `npx.cmd @neralabs/rerail setup` ([why](docs/troubleshooting.md#windows-powershell-npxps1-cannot-be-loaded)).
+In Windows PowerShell, if that says `npx.ps1 cannot be loaded`, run `npx.cmd @neralabs/rerail setup`; if `rerail` says `rerail.ps1 cannot be loaded` (after `npm install -g @neralabs/rerail`), run `rerail.cmd`, or open a new terminal after set-up ([why](docs/troubleshooting.md#windows-powershell-npxps1-or-rerailps1-cannot-be-loaded)).
 
 Then, in a new terminal, which has `rerail` on its `PATH`, open the dashboard with `rerail manage`.
 
@@ -63,7 +63,7 @@ The agent drafts the rule from your description, tests it against the repository
 
 ![An OMP session: the agent writes isGuest(user) with user == null; under the edit, the line "◆ R E R A I L · eslint-eqeqeq steered · why?" shows the steer, and the agent rewrites the check with === null and === undefined and says why. Below, the Rerail footer reads "R E R A I L ● 25 rules · steered 1×"; each part links to Rerail's dashboard.](docs/images/session-steer.png)
 
-A session in OMP: Rerail steers the agent on `eslint-eqeqeq` from the `javascript` pack, and the line under the edit says so, with `why?` opening the rule on your local dashboard. The agent fixes its edit in the same turn, and the footer counts the steer; `R E R A I L`, the rule count and the steer count link to the session and the rules on the dashboard.
+A session in OMP: Rerail steers the agent on `eslint-eqeqeq` from the `javascript` pack, and the line under the edit says so, with `why?` opening the rule on your local dashboard. The agent fixes its edit in the same turn, and the footer counts the steer; `R E R A I L` links to the session on the dashboard, and the rule count and the steer count to the dashboard's Overview.
 
 In short:
 
@@ -107,7 +107,7 @@ Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equiv
 
 | Pack | Linter-equivalent to |
 | --- | --- |
-| `python` | Ruff v0.16, Bandit v1 |
+| `python` | Ruff v0.16, Bandit v1; also Rerail's own rules for HTTP calls without a timeout, request data run as code and JWTs trusted without verification |
 | `javascript` | ESLint v10, eslint-plugin-unicorn v76 |
 | `typescript` | typescript-eslint v8, @vitest/eslint-plugin v1 |
 | `next` | @next/eslint-plugin-next v16; also Rerail's own App Router rules for swallowed redirects and revalidation paths |
@@ -119,19 +119,16 @@ Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equiv
 | `blade` | Bladestan v0.11, tlint v9, stillat/blade-parser v2 |
 | `php` | PHP_CodeSniffer v4, PHPStan v2, Psalm v6 |
 | `complexity` | none: counts like lizard v1, for cyclomatic complexity above 6 in Python, TypeScript, JavaScript, PHP, Blade, Rust, Vue and Java |
-| `django` | none: Rerail's own rules for Django models, querysets, transactions, views and settings, from the Django docs and maintainers' review advice |
+| `django` | none: Rerail's own rules for Django models, querysets, transactions, views and settings, and Django REST framework serializers, permissions, querysets and pagination, from the Django and DRF docs and maintainers' review advice |
 | `tanstack-query` | none: Rerail's own rules for copied query state, unchecked fetch responses and Server Actions used as query functions |
 | `prisma` | none: Rerail's own rules for client reuse, unchecked request data and side effects in transactions |
 | `postgres-migrations` | none: Rerail's own rules for scans and blocking indexes on existing PostgreSQL tables, and missing lock timeouts |
-| `drf` | none: Rerail's own rules for Django REST framework serializers, permissions, querysets and pagination |
 | `fastapi` | none: Rerail's own rules for FastAPI dependencies, sessions, routes, lifespans and async endpoints |
 | `pydantic` | none: Rerail's own rules for Pydantic 2 models, validators, settings and serialization |
 | `sqlalchemy` | none: Rerail's own rules for SQLAlchemy sessions, transactions and relationship loading |
 | `alembic` | none: Rerail's own rules for Alembic migrations that deploy and roll back cleanly |
 | `celery` | none: Rerail's own rules for Celery tasks dispatched after commit, serializable, retry-safe and registered |
 | `pytest` | none: Rerail's own rules for mocks that patch what the code uses |
-| `python-practice` | none: Rerail's own rules for timeouts on HTTP calls made through a requests Session |
-| `python-security` | none: Rerail's own rules for request data run as code and JWTs trusted without verification |
 
 A ported rule ships only once it passes the conformance check: it is scored against the original tool's own findings on the tool's tests, at the exact release the pack pins, and on real-code samples. Ports that are not ready yet sit in each pack's `candidates/`, scored but never shipped. Each pack is versioned with changesets and released separately from core. See [Rule packs](docs/rule-packs.md), the [pack format](docs/pack-format.md) and [the conformance check](conformance/README.md#the-gate).
 
@@ -167,7 +164,7 @@ Every agent gets the same commands; Codex has them as `$rerail-*` skills:
 | `/rerail-update` | Update Rerail to the newest version |
 | `/rerail-uninstall` | Remove Rerail from this computer, keeping your rules and history in a backup or deleting everything |
 
-Everything else is a `rerail` terminal command: `rerail status`, `rerail version`, `rerail update check`, `rerail reset`. Run `rerail --help` for the full list. In Claude Code, OMP and Pi the status line shows `R E R A I L ● <n> rules`, and how many times Rerail steered, while Rerail is on; see [In-session surfaces](docs/in-session-surfaces.md).
+Everything else is a `rerail` terminal command: `rerail status`, `rerail version`, `rerail update check`, `rerail reset`. Run `rerail --help` for the full list; `rerail` on its own only points you to `rerail setup` and `rerail help`. In Claude Code, OMP and Pi the status line shows `R E R A I L ● <n> rules`, and how many times Rerail steered, while Rerail is on; see [In-session surfaces](docs/in-session-surfaces.md).
 
 When the agent decides not to follow a steer, it records its one-line reason with `rerail feedback`. Rerail keeps the note on your machine and sends it nowhere; to tell us a rule keeps getting pushed back on, attach the output of `rerail feedback list --rule <rule-id>` to a [Rule misfire](https://github.com/neralabs/rerail/issues/new?template=2-rule-misfire.yml) issue. See [Steer feedback](docs/reference.md#steer-feedback).
 

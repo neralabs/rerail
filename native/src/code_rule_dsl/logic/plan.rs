@@ -12342,20 +12342,13 @@ fn decoded_outputs(
         // A value as the row holds it: an integer as it is; a kind or a field by its name; NULL as none
         // (`output::NULL`, shown `None`); a text as it is, in a text column. No integer column holds a text, a real
         // or a blob: the engine has no such value there.
-        // Each column typed by its domain (a node; a text: a name, a kind, a field; else an integer), or where the run
-        // was not lowered, by its declared type. A table's rows are a set; a row seeded from SQL may also be one the
-        // engine derived: each row is once where it is read (the image).
+        // Each column typed by its domain (`Domain::column`), or where the run was not lowered, by its declared type. A
+        // table's rows are a set; a row seeded from SQL may also be one the engine derived: each row is once where it
+        // is read (the image).
         let types: Vec<u8> = if findings_form {
             vec![output::col::TEXT, output::col::TEXT, output::col::INT]
         } else if lowered.is_some() {
-            domains
-                .iter()
-                .map(|d| match d {
-                    lower::Domain::Node => output::col::NODE,
-                    lower::Domain::Name | lower::Domain::Kind | lower::Domain::Field => output::col::TEXT,
-                    _ => output::col::INT,
-                })
-                .collect()
+            domains.iter().map(|d| d.column()).collect()
         } else {
             declared
                 .as_ref()

@@ -5,9 +5,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CheckoutOwners } from "../../../src/engine/catalog/checkout-owner.js";
 import type { RuleCatalog } from "../../../src/engine/catalog/repository-model.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
-import { loadCheckoutRuleSet, setRuleSetting } from "../../../src/engine/catalog/rule-configuration.js";
+import { addAttachment, listRepositoryRules, loadCheckoutRuleSet, setRuleSetting } from "../../../src/engine/catalog/rule-configuration.js";
+import { writeLibraryRule } from "../../../src/engine/catalog/rule-library.js";
 import { WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesStamp } from "../../../src/engine/catalog/worktree-pack.js";
 import type { RrDescription } from "../../../src/engine/rr/rr-runner.js";
+import { READING_IN_BACKGROUND } from "../../../src/engine/rr/rr-rule-reads.js";
 import type { AuditInput, AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
 import { CheckoutCodeRuleRouter } from "../../../src/engine/code-rule/checkout-code-rule-router.js";
 import { CheckoutCatalogs, startingCheckout } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
@@ -16,6 +18,7 @@ import { setUpTestRepository } from "../../support/repository-rules.js";
 import {
   addRepository,
   checkout,
+  codeRule,
   REPOSITORY,
   RUNNING,
   temporaryDatabase,
@@ -169,6 +172,21 @@ describe("a worktree's own rules", () => {
     ]);
   });
 
+  it("leave out a rule written in .rerail that the daemon is still reading as being read, not as broken", async () => {
+    const root = await realpath(await temporaryDirectory());
+    const directory = writeRules(root, { "local.rerail": printRule("worktree-no-print") });
+    // The row the daemon answers for a file it reads off its thread (`describeRuleFiles`).
+    const describe = (paths: readonly string[]): RrDescription[] => paths.map(path => {
+      const row: RrDescription & { beingRead: true } = { path, ok: false, error: READING_IN_BACKGROUND, beingRead: true };
+      return row;
+    });
+
+    const catalog = worktreeRuleCatalog(testBundle(), root, describe);
+
+    expect(catalog.packs.get(WORKTREE_PACK_ID)).toBeUndefined();
+    expect(catalog.skipped).toEqual([{ path: join(directory, "local.rerail"), packageName: null, version: null, reason: READING_IN_BACKGROUND, beingRead: true }]);
+  });
+
   it("read a rule written in .rerail again when a file it includes from beside it changes", { timeout: CHILD_TIMEOUT }, async () => {
     const root = await realpath(await temporaryDirectory());
     const installed = testBundle();
@@ -241,6 +259,42 @@ describe("a worktree's own rules", () => {
 
     setRuleSetting(db, { owner: { kind: "checkout", checkoutPath: own }, folder: "", targetKind: "pack", targetId: WORKTREE_PACK_ID, on: false, mode: null });
     expect(rulesIn(own, "deep/x.py")).toMatchObject([{ id: "worktree-needle", on: false }]);
+  });
+
+  it("win over a library_rules row with the same id in checkouts that have them, while other checkouts fall back to the library", async () => {
+    const db = await temporaryDatabase();
+    addRepository(db, REPOSITORY, 1);
+    const own = await temporaryDirectory();
+    const other = await temporaryDirectory();
+    const installed: RuleCatalog = testBundle();
+    writeLibraryRule(db, installed, { kind: "code", rule: codeRule("migrated-rule", { mode: "block", message: "from library" }) });
+    addAttachment(db, { repositoryKey: REPOSITORY, folder: "web", sourceKind: "library_rule", sourceId: "migrated-rule" });
+    writeRules(own, { "migrated-rule.json": needle("migrated-rule", "NEEDLE", "steer", "from worktree") });
+
+    const ownCatalog = worktreeRuleCatalog(installed, own);
+    const ownLoaded = loadCheckoutRuleSet(db, ownCatalog, checkout(own), RUNNING, []);
+    expect(ownLoaded.unavailable).toEqual([]);
+    const ownRules = ownLoaded.rulesFor("web/x.py");
+    expect(ownRules).toHaveLength(1);
+    expect(ownRules[0]).toMatchObject({
+      source: { kind: "pack", id: WORKTREE_PACK_ID, packId: WORKTREE_PACK_ID },
+      attachmentFolder: "",
+      mode: "steer",
+    });
+    expect(ownRules[0]?.document.kind === "code" && ownRules[0].document.rule.clauses[0]?.violation?.message).toBe("from worktree");
+    expect(listRepositoryRules(db, ownCatalog, REPOSITORY, { checkoutPath: own }).rules.map(rule => [rule.document.rule.id, rule.source.kind, rule.attachmentFolder]))
+      .toEqual([["migrated-rule", "pack", ""]]);
+
+    // A checkout without `.rerail/rules/` falls back to the library rule at its attached folder.
+    const otherLoaded = loadCheckoutRuleSet(db, worktreeRuleCatalog(installed, other), checkout(other), RUNNING, []);
+    expect(otherLoaded.unavailable).toEqual([]);
+    expect(otherLoaded.rulesFor("api/x.py")).toEqual([]);
+    expect(otherLoaded.rulesFor("web/x.py")).toHaveLength(1);
+    expect(otherLoaded.rulesFor("web/x.py")[0]).toMatchObject({
+      source: { kind: "library_rule", id: "migrated-rule", packId: null },
+      attachmentFolder: "web",
+      mode: "block",
+    });
   });
 
   it("place a rule written in .rerail for the runner in the linked worktree that holds it only, and refuse options for it", { timeout: CHILD_TIMEOUT }, async () => {

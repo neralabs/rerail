@@ -301,7 +301,12 @@ pub(in crate::code_rule_dsl) fn inputs_digest(root: &Path, globs: &[String]) -> 
     let set = input_globs(globs)?;
     let mut hash = sha2::Sha256::new();
     for path in inputs(root, &set).map_err(|e| format!("{}: {e}", root.display()))? {
-        let bytes = std::fs::read(root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
+        let bytes = match std::fs::read(root.join(&path)) {
+            Ok(bytes) => bytes,
+            // Gone since the walk saw it (or under a folder now a file): no input (decision 0785).
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
+            Err(e) => return Err(format!("{path}: {e}")),
+        };
         hash.update(path.as_bytes());
         hash.update([0]);
         hash.update(blob_id(&bytes).as_bytes());

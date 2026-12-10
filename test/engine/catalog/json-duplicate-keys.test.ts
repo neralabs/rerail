@@ -78,6 +78,8 @@ describe("rule documents with repeated keys are rejected on write", () => {
     expect(await rejected.json()).toEqual({ error: "duplicate-key", message: "request body: duplicate key `id` at /rule/clauses/0" });
     expect(stored()).toBe(false);
 
+    // Seed the existing library rule so a clean JSON PUT updates it in place.
+    upsertLibraryRule(stores.database(), loadRuleCatalog(), codeRule, "code");
     expect((await put(JSON.stringify({ kind: "code", rule: codeRule }))).status).toBe(200);
   });
 

@@ -426,11 +426,11 @@ rg '\bgit\s+push\b[^\n]*\s--force(?:\s|=|$)' scripts .github docs
 Keep `mode: "steer"`, not `"block"`, while it still matches sanctioned commands, such as `rm -rf` in a cleanup
 script.
 
-**4. Install it.** `rerail rules add` stores the rule in your library and adds it to the current checkout's
+**4. Install it.** `rerail rules add` refuses a new rule. Copy the draft's `rule` object alone, without `kind` or `cases`, to `.rerail/rules/no-force-push.json` in the current checkout's
 repository:
 
 ```sh
-rerail rules add no-force-push.draft.json
+rerail rules test .rerail/rules/no-force-push.json
 ```
 
 It runs at once, in the mode the draft sets.

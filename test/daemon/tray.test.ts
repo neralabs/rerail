@@ -62,7 +62,7 @@ function repository(name: string, overrides: Partial<TrayRepository> = {}): Tray
 }
 
 describe("trayGate", () => {
-  /** The facts of a main build on a Mac desktop, with the experiment on unless `overrides.env` says otherwise. */
+  /** The facts of a main build on a Mac desktop. */
   const facts = (overrides: Partial<TrayGateFacts> = {}): TrayGateFacts => ({
     platform: "darwin",
     architecture: "arm64",
@@ -71,7 +71,7 @@ describe("trayGate", () => {
     trayPath: "/rerail/native/rerail-tray.darwin-arm64",
     sessionBusExists: false,
     ...overrides,
-    env: { RERAIL_EXPERIMENTAL_TRAY_ICON: "1", ...overrides.env },
+    env: { ...overrides.env },
   });
   const linux = (env: NodeJS.ProcessEnv, overrides: Partial<TrayGateFacts> = {}): TrayGateFacts =>
     facts({ platform: "linux", architecture: "x64", trayPath: "/rerail/native/rerail-tray.linux-x64-gnu", env, ...overrides });
@@ -83,13 +83,12 @@ describe("trayGate", () => {
     expect(trayGate(facts({ platform: "win32", architecture: "x64", trayPath: "C:\\rerail\\rerail-tray.exe" })).start).toBe(true);
   });
 
-  it("is internal testing: off unless RERAIL_EXPERIMENTAL_TRAY_ICON or RERAIL_EXPERIMENTAL turns it on", () => {
-    expect(trayGate(facts({ env: { RERAIL_EXPERIMENTAL_TRAY_ICON: undefined } }))).toEqual({ start: false });
-    expect(trayGate(facts({ env: { RERAIL_EXPERIMENTAL_TRAY_ICON: "0" } }))).toEqual({ start: false });
-    expect(trayGate(facts({ env: { RERAIL_EXPERIMENTAL_TRAY_ICON: undefined, RERAIL_EXPERIMENTAL: "1" } })).start).toBe(true);
-    expect(trayGate(facts({ env: { RERAIL_EXPERIMENTAL_TRAY_ICON: "0", RERAIL_EXPERIMENTAL: "1" } }))).toEqual({ start: false });
-    // A missing binary is not looked for while the experiment is off.
-    expect(trayGate(facts({ env: { RERAIL_EXPERIMENTAL_TRAY_ICON: undefined }, trayPath: undefined }))).toEqual({ start: false });
+  it("RERAIL_TRAY=0 or false turns it off", () => {
+    expect(trayGate(facts({ env: { RERAIL_TRAY: "0" } }))).toEqual({ start: false });
+    expect(trayGate(facts({ env: { RERAIL_TRAY: "false" } }))).toEqual({ start: false });
+    expect(trayGate(facts({ mainBuild: false, env: { RERAIL_TRAY: "0" } }))).toEqual({ start: false });
+    // A missing binary is not looked for while it is off.
+    expect(trayGate(facts({ env: { RERAIL_TRAY: "0" }, trayPath: undefined }))).toEqual({ start: false });
   });
 
   it("CI turns it off", () => {
@@ -138,7 +137,7 @@ describe("startDaemonTray", () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it("starts nothing when a gate fails", () => {
-    vi.stubEnv("RERAIL_EXPERIMENTAL_TRAY_ICON", "0");
+    vi.stubEnv("RERAIL_TRAY", "0");
     const daemon: TrayDaemon = { health: () => health(), repositories: () => [], dashboardLink: () => "", loopback: true, restart: () => undefined, stop: () => undefined };
     expect(startDaemonTray(daemon, { isNewer: () => false })).toBeUndefined();
   });
@@ -818,7 +817,7 @@ describe("runRerailUpdate", () => {
   });
 
   it("resolves non-zero, and says why, for an update ended by a signal or never started", async () => {
-    await expect(runRerailUpdate(home, {}, ended({ exit: null }))).resolves.toEqual({ code: 1, reason: "exited with code signal" });
+    await expect(runRerailUpdate(home, {}, ended({ exit: null }))).resolves.toEqual({ code: 1, reason: "was ended by a signal" });
     // The update wrote nothing to daemon.log: only this reason says why.
     await expect(runRerailUpdate(home, {}, ended({ error: new Error("spawn ENOENT") }))).resolves.toEqual({
       code: 1,

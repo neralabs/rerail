@@ -18,7 +18,7 @@ Pins (refuses anything else):
 - toolchain 1.99.0: rustc 1.99.0 (b940084d7 2026-09-28), rust-analyzer 1.99.0 (b940084d 2026-09-28),
   clippy 0.1.99 (b940084d7e 2026-09-28) (lint and group names, `-W help`)
 - rust-clippy source rust-1.99.0 = 49e2f89a2605a9a340e04955fdbefa9803e6027a (renamed/deprecated lint names)
-- the scanner beside this file (main.rs; syn 2.0.119, proc-macro2 1.0.107, serde_json 1.0.151, Cargo.lock)
+- the scanner beside this file (main.rs; syn 2.0.119, proc-macro2 1.0.107, serde_json 1.0.157, Cargo.lock)
 - corpora (gitignored shallow clones under <checkout>/.rerail/corpora/rust/, HEAD verified):
   ripgrep https://github.com/BurntSushi/ripgrep 3fce3b5bb0236da2df6d99672afb8a719642eca7
   tokio   https://github.com/tokio-rs/tokio     b2636752450484955e7ad334bac678424d51bc4a
@@ -72,7 +72,7 @@ VERSIONS = {
     "clippy-driver": "clippy 0.1.99 (b940084d7e 2026-09-28)",
 }
 CLIPPY_COMMIT = "49e2f89a2605a9a340e04955fdbefa9803e6027a"
-SCANNER = {"syn": "2.0.119", "proc-macro2": "1.0.107", "serde_json": "1.0.151"}
+SCANNER = {"syn": "2.0.119", "proc-macro2": "1.0.107", "serde_json": "1.0.157"}
 CORPORA = {
     "ripgrep": {"repository": "https://github.com/BurntSushi/ripgrep",
                 "commit": "3fce3b5bb0236da2df6d99672afb8a719642eca7"},

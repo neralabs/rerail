@@ -9,20 +9,20 @@ Rerail installs with its own set-up, run through `npx` at the version this plugi
 questions; your job is to relay them and run the command for each answer. Never answer a question for the person.
 
 1. Check that this is Codex with a terminal you can run commands in. If it is not (ChatGPT chat),
-   tell the person to run `npx @neralabs/rerail@0.2.4 setup` in a terminal, in their repository, and stop.
+   tell the person to run `npx @neralabs/rerail@0.2.6 setup` in a terminal, in their repository, and stop.
    In Windows PowerShell, tell them to use `npx.cmd` in place of `npx`.
 2. Check `node --version` is 24 or later and `git --version` works. If not, say which is missing and stop.
 3. From the repository's root folder, pick the command for the shell the terminal runs. In Windows PowerShell, use
    `npx.cmd` to select npm's batch launcher and `--powershell` so set-up prints answers for PowerShell:
 
    ```powershell
-   npx.cmd --yes @neralabs/rerail@0.2.4 setup --relay --powershell
+   npx.cmd --yes @neralabs/rerail@0.2.6 setup --relay --powershell
    ```
 
    In a POSIX shell, including Git Bash on Windows, run:
 
    ```sh
-   npx --yes @neralabs/rerail@0.2.4 setup --relay
+   npx --yes @neralabs/rerail@0.2.6 setup --relay
    ```
 
 4. Set-up prints one question at a time, with one command per answer, and exits. Show the person the question and its

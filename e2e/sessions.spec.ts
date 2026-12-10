@@ -22,14 +22,24 @@ test.describe("History by session", () => {
     const row = rowOf(page, open);
     await expect(row).toHaveAttribute("aria-current", "true");
     await expect(row.locator(".state")).toHaveClass(/\blive\b/);
+    // The row reads its start and end together: "Started Dec 3, 2:02 PM · In progress", on one line in the 360px list.
+    await expect(row.locator(".started")).toHaveText(/^Started \S+ \d{1,2}, \d{1,2}:\d{2}/u);
+    await expect(row.locator(".state")).toHaveText("In progress");
+    const [started, end] = await Promise.all([row.locator(".started").boundingBox(), row.locator(".end").boundingBox()]);
+    // Centred on one line, the status dot can shift the end a fraction of a pixel; a wrapped end sits a line lower.
+    expect(Math.abs(end!.y - started!.y)).toBeLessThan(started!.height / 2);
+    // An ended row gives its end after its start.
+    await expect(page.locator("#content .srow .state.ended").first()).toHaveText(/^Ended /u);
     await expect(page.locator('#content .shead .state[data-state="live"]')).toBeVisible();
     // The lead counts the sessions the daemon reports.
-    await expect(page.locator("#content .hhead p")).toContainText(`${manifest.sessionIds.length} sessions, newest first.`);
-    // Every row with violations logged says on its meta line how many of them were steered; the row shows no event
-    // count or session id.
+    await expect(page.locator("#content .hhead p")).toContainText(`${manifest.sessionIds.length} sessions, most recently active first.`);
+    // A row with violations logged says on its meta line how many steers reached its agent (events, so they can
+    // outnumber its violations), and nothing where none did; the row shows no event count or session id.
     const withViolations = page.locator("#content .srow").filter({ has: page.locator(".c:not(.zero)") });
     await expect(withViolations.first()).toBeVisible();
-    await expect(withViolations.first().locator(".m .st")).toHaveText(/^\d+ steered$/);
+    const steers = await withViolations.locator(".m .st").allTextContents();
+    expect(steers.filter(text => !/^(\d+ steers?)?$/u.test(text))).toEqual([]);
+    expect(steers.some(text => text !== "")).toBe(true);
     await expect(row.locator(".m")).not.toContainText("events");
     await expect(row.locator(".sid, .ev")).toHaveCount(0);
   });
@@ -313,10 +323,11 @@ test.describe("History by session", () => {
     await page.goto(await rerail.dashboard("mature", { hash: "sessions" }));
     const message = page.locator("#content .msgrow.u .msg").first();
     await expect(message).toBeVisible();
-    // 901 to 1180px once left the transcript a column about 20px wide beside the sidebar and the list (#301).
-    for (const width of [800, 960, 1100, 1180, 1181, 1440]) {
+    // 901 to 1180px once left the transcript a column about 20px wide beside the sidebar and the list (#301); the 360px
+    // list folds up to 1240px, so the transcript keeps the room the 300px list left it.
+    for (const width of [800, 960, 1100, 1240, 1241, 1440]) {
       await page.setViewportSize({ width, height: 900 });
-      await expect(page.locator("#content .spick")).toBeVisible({ visible: width <= 1180 });
+      await expect(page.locator("#content .spick")).toBeVisible({ visible: width <= 1240 });
       expect((await message.boundingBox())!.width, `message width at ${width}px`).toBeGreaterThan(200);
     }
     // Long unbroken tokens (paths) still break; `anywhere` would let the box's min-content shrink to one character.
