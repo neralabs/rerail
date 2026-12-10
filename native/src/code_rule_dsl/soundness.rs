@@ -294,26 +294,7 @@ pub struct SyntaxErrors {
     pub regions: Vec<Range<usize>>,
 }
 
-/// The share of a file's bytes, in percent, its error regions must cover for the file to count as
-/// not read at all. Below it, sound clauses run around the regions (`source-partial`); at it or
-/// above, what the parser recovered is mostly guesswork (a tree-sitter grammar that gave up
-/// returns one ERROR over the whole file), so no AST clause runs there.
-const UNREAD_PERCENT: usize = 50;
-
-/// The failure message an AST clause gets on a file the parser did not read; persisted results
-/// store it, and `SyntaxReading::Unread` carries the detail reported in its place.
-pub const UNREAD: &str = "file did not parse";
-/// The `source-incomplete` failure of an AST clause a file's syntax errors kept out.
-pub const SYNTAX_ERRORS: &str = "file has syntax errors";
-
-/// How much of a file with syntax errors its AST clauses read, with the message to report.
-pub enum SyntaxReading {
-    /// Sound clauses ran outside the error regions (`source-partial`).
-    Partial(String),
-    /// The regions cover at least `UNREAD_PERCENT` of the file: no AST clause ran there
-    /// (`source-incomplete`, `UNREAD`).
-    Unread(String),
-}
+pub use super::lines::{SYNTAX_ERRORS, SyntaxReading, UNREAD};
 
 /// A document's error regions as ranges of the file, unmerged: its ERROR and MISSING nodes', and
 /// the file bytes a guest cannot be read through.
@@ -352,18 +333,10 @@ impl SyntaxErrors {
     }
 
     /// Regions from ERROR and MISSING node ranges, in any order.
-    pub fn from_ranges(mut found: Vec<Range<usize>>) -> Self {
-        found.sort_by_key(|range| (range.start, range.end));
-        let mut regions: Vec<Range<usize>> = Vec::with_capacity(found.len());
-        for range in found {
-            match regions.last_mut() {
-                Some(last) if range.start < last.end || *last == range => {
-                    last.end = last.end.max(range.end);
-                }
-                _ => regions.push(range),
-            }
+    pub fn from_ranges(found: Vec<Range<usize>>) -> Self {
+        Self {
+            regions: super::lines::merge_error_ranges(found),
         }
-        Self { regions }
     }
 
     /// The regions of a restored document, as ranges of the file.
@@ -426,37 +399,13 @@ impl SyntaxErrors {
     }
 
     pub fn partial_message(&self, lines: &LineTable) -> String {
-        let (line, column) = lines.point(self.regions[0].start);
-        format!(
-            "file has syntax errors; AST clauses ran outside {} error region(s), first at line {}, column {}",
-            self.regions.len(),
-            line + 1,
-            column + 1
-        )
-    }
-
-    /// Bytes inside some region; merged regions never overlap.
-    fn covered_bytes(&self) -> usize {
-        self.regions
-            .iter()
-            .map(|region| region.end - region.start)
-            .sum()
+        super::lines::partial_syntax_message(&self.regions, lines)
     }
 
     /// How a file of `source_len` bytes with these (non-empty) regions is read. An empty file's
     /// regions (zero-width MISSING tokens) cover none of it.
     pub fn reading(&self, lines: &LineTable, source_len: usize) -> SyntaxReading {
-        let covered = self.covered_bytes();
-        if source_len == 0 || covered * 100 < source_len * UNREAD_PERCENT {
-            return SyntaxReading::Partial(self.partial_message(lines));
-        }
-        let (line, column) = lines.point(self.regions[0].start);
-        SyntaxReading::Unread(format!(
-            "{UNREAD}: error regions cover {}% of it, first at line {}, column {}",
-            covered * 100 / source_len,
-            line + 1,
-            column + 1
-        ))
+        super::lines::syntax_reading(&self.regions, lines, source_len)
     }
 }
 

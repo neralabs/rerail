@@ -589,6 +589,22 @@ function withBlindFiles(failures: readonly AuditFailure[], blindFiles: readonly 
     })),
   ];
 }
+/** Key for deduplicating exact file-level source-gap failures across read, JSON, and `.rerail` passes. */
+function fileGapKey(item: AuditFailure): string | undefined {
+  return item.ruleId === undefined && item.clauseId === "source" && item.path !== undefined
+    ? `${item.path}\0${item.code}\0${item.message}`
+    : undefined;
+}
+/** Filters `incoming` to drop exact file-level source-gap duplicates already in `seen`, recording each new key. */
+function dedupFileGaps(seen: Set<string>, incoming: readonly AuditFailure[]): AuditFailure[] {
+  return incoming.filter((item) => {
+    const key = fileGapKey(item);
+    if (key === undefined) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 /**
  * Whether a failure is something the audit reports and still completes: a coverage gap (`isCoverageGap`), or a file
  * read only in part (`isSourceGap`).
@@ -2170,10 +2186,27 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
 
   /** `streamed` with the audit's `.rerail` run's results once that run has ended; a paged audit gets them as a page more. */
-  async #withRerailResults<T extends StreamedAuditResults>(auditId: string | undefined, streamed: T): Promise<T> {
+  async #withRerailResults<
+    T extends StreamedAuditResults & {
+      cap: (failures: readonly AuditFailure[]) => AuditFailure[];
+      seenFileGaps: Set<string>;
+      listedFailureCount: number;
+    },
+  >(auditId: string | undefined, streamed: T): Promise<T> {
     if (this.#rerail === undefined) return streamed;
-    return await this.#rerail.withAuditResults(auditId, streamed, (pageIndex, page) =>
-      this.#record(() => this.#audits.appendResultPage?.(auditId!, pageIndex, page)));
+    let listedFailureCount = streamed.listedFailureCount;
+    const merged = await this.#rerail.withAuditResults(
+      auditId,
+      streamed,
+      (pageIndex, page) => this.#record(() => this.#audits.appendResultPage?.(auditId!, pageIndex, page)),
+      (addedFailures) => {
+        const unbounded = dedupFileGaps(streamed.seenFileGaps, addedFailures);
+        const listed = streamed.paged ? streamed.cap(unbounded) : unbounded;
+        if (streamed.paged) listedFailureCount += listed.length;
+        return { unbounded, listed };
+      },
+    );
+    return { ...merged, listedFailureCount };
   }
 
   /** Applies a scope audit's last request and keeps its index for reuse; false when the evaluator closes meanwhile. */
@@ -2197,7 +2230,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   /** A scope audit's result from its pages, recorded as the audit's end. */
   #recordScopeAuditResult(
     { auditId, failures }: ScopeAuditCompletion,
-    streamed: Pick<Evaluation, "violations" | "failures"> & { paged: boolean },
+    streamed: Pick<Evaluation, "violations" | "failures"> & { paged: boolean; listedFailureCount: number },
   ) {
     // Coverage gaps and per-file source gaps are listed and do not fail the audit.
     const result: Evaluation = {
@@ -2206,20 +2239,14 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       failures: streamed.failures,
       metrics: { files: 0, visitedNodes: 0, witnesses: streamed.violations.length },
     };
-    const seenFileGaps = new Set(
-      failures
-        .filter((item) => item.ruleId === undefined && item.clauseId === "source" && item.path !== undefined)
-        .map((item) => `${item.path}\0${item.code}\0${item.message}`),
-    );
     const unboundedFailures = [
       ...failures,
-      ...result.failures
-        .filter((item) => item.ruleId !== undefined || item.clauseId !== "source" || item.path === undefined || !seenFileGaps.has(`${item.path}\0${item.code}\0${item.message}`))
-        .map((item) => ({ ...item, stage: item.stage ?? ("evaluate" as const) })),
+      ...result.failures.map((item) => ({ ...item, stage: item.stage ?? ("evaluate" as const) })),
     ];
     const allFailures = auditFailureCap()(unboundedFailures);
-    // The paged list is capped by the same rule over the same failures, so it leaves out as many.
-    const unlisted = unboundedFailures.length - allFailures.length;
+    const unlisted = streamed.paged
+      ? unboundedFailures.length - streamed.listedFailureCount
+      : unboundedFailures.length - allFailures.length;
     const status: AuditResult["status"] = failsAudit(unboundedFailures) ? "failed" : "completed";
     if (streamed.paged && auditId !== undefined) {
       this.#record(() => this.#audits.finishResultPages?.(auditId, status, unlisted));
@@ -2408,7 +2435,16 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     auditId: string | undefined,
     allowPersistentPaging: boolean,
     precedingFailures: readonly AuditFailure[],
-  ): Promise<Pick<Evaluation, "violations" | "failures"> & { paged: boolean; pageCount: number; violationCount: number }> {
+  ): Promise<
+    Pick<Evaluation, "violations" | "failures"> & {
+      paged: boolean;
+      pageCount: number;
+      violationCount: number;
+      cap: (failures: readonly AuditFailure[]) => AuditFailure[];
+      seenFileGaps: Set<string>;
+      listedFailureCount: number;
+    }
+  > {
     const paged =
       allowPersistentPaging &&
       auditId !== undefined &&
@@ -2419,9 +2455,15 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const failures: AuditFailure[] = [];
     // A paged audit keeps no violations in memory; the count is all the timing line needs.
     let violationCount = 0;
-    // One cap across the preceding failures and every page (`auditFailureCap`).
+    // One cap and file-gap dedup set across the preceding failures, native pages, and `.rerail` page.
     const cap = auditFailureCap();
+    const seenFileGaps = new Set<string>();
+    for (const item of precedingFailures) {
+      const key = fileGapKey(item);
+      if (key !== undefined) seenFileGaps.add(key);
+    }
     const preceding = cap(precedingFailures);
+    let listedFailureCount = preceding.length;
     let cursor = 0;
     let pageIndex = 0;
     if (paged && precedingFailures.length > 0) {
@@ -2436,9 +2478,13 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     while (true) {
       const page = resultPageSchema.parse(JSON.parse(await workspace.resultPageAsync(cursor, RESULT_PAGE_BYTES)));
       violationCount += page.violations.length;
-      const pageFailures = withBlindFiles(page.failures, page.blindFiles).map((item) => ({ ...item, stage: "evaluate" as const }));
+      const pageFailures = dedupFileGaps(
+        seenFileGaps,
+        withBlindFiles(page.failures, page.blindFiles).map((item) => ({ ...item, stage: "evaluate" as const })),
+      );
       if (paged) {
         const listed = cap(pageFailures);
+        listedFailureCount += listed.length;
         this.#record(() =>
           this.#audits.appendResultPage?.(auditId!, pageIndex, {
             violations: page.violations,
@@ -2450,7 +2496,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       }
       failures.push(...pageFailures);
       pageIndex += 1;
-      if (page.done) return { violations: violations, failures, paged, pageCount: pageIndex, violationCount };
+      if (page.done) {
+        return { violations, failures, paged, pageCount: pageIndex, violationCount, cap, seenFileGaps, listedFailureCount };
+      }
       if (page.cursor <= cursor) throw new Error("Native result stream did not advance");
       cursor = page.cursor;
       await yieldToHost();

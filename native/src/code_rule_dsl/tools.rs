@@ -328,7 +328,7 @@ fn diagnostic(row: &crate::code_rule_dsl::logic::plan::output::Row<'_>) -> Resul
 }
 
 /// Merges per-file source gaps into `into`, keeping `source-incomplete` over `source-partial` for the same path.
-fn merge_source_gaps(
+pub(crate) fn merge_source_gaps(
     into: &mut std::collections::BTreeMap<String, (String, String)>,
     from: impl IntoIterator<Item = (String, (String, String))>,
 ) {
@@ -340,14 +340,14 @@ fn merge_source_gaps(
 }
 
 /// Serializes per-file source gaps as `[{"path", "code", "message"}]`.
-fn source_gaps_json(gaps: &std::collections::BTreeMap<String, (String, String)>) -> Vec<serde_json::Value> {
+pub(crate) fn source_gaps_json(gaps: &std::collections::BTreeMap<String, (String, String)>) -> Vec<serde_json::Value> {
     gaps.iter()
         .map(|(path, (code, message))| serde_json::json!({"path": path, "code": code, "message": message}))
         .collect()
 }
 
 /// Reads `"sourceGaps"` JSON entries into `(path, (code, message))`.
-fn read_source_gaps(value: &serde_json::Value) -> Vec<(String, (String, String))> {
+pub(crate) fn read_source_gaps(value: &serde_json::Value) -> Vec<(String, (String, String))> {
     value
         .as_array()
         .into_iter()

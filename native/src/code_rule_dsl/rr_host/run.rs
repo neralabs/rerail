@@ -49,7 +49,7 @@ pub fn run(request: &str) -> Result<String, String> {
     crate::code_rule_dsl::logic::plan::joins::drain_at_end(true);
     let request = read(request)?;
     let ran = ran(&request)?;
-    serde_json::to_string(&json!({"findings": ran.findings, "failures": ran.failures, "sourceGaps": source_gaps_json(&ran.source_gaps), "files": ran.files})).map_err(|e| e.to_string())
+    serde_json::to_string(&json!({"findings": ran.findings, "failures": ran.failures, "sourceGaps": crate::tools::source_gaps_json(&ran.source_gaps), "files": ran.files})).map_err(|e| e.to_string())
 }
 
 /// [`run`] in a process that runs again after it (an `RrSession`'s, decision 0727): its run's end leaves the join
@@ -68,7 +68,7 @@ pub fn run_kept(request: &str) -> Result<String, String> {
         }
     };
     let ran = ran(&request)?;
-    serde_json::to_string(&json!({"findings": ran.findings, "failures": ran.failures, "sourceGaps": source_gaps_json(&ran.source_gaps), "files": ran.files, "paths": paths})).map_err(|e| e.to_string())
+    serde_json::to_string(&json!({"findings": ran.findings, "failures": ran.failures, "sourceGaps": crate::tools::source_gaps_json(&ran.source_gaps), "files": ran.files, "paths": paths})).map_err(|e| e.to_string())
 }
 
 /// The request `request` holds.
@@ -99,21 +99,6 @@ struct Outcome {
     files: u64,
 }
 
-fn merge_source_gaps(into: &mut BTreeMap<String, (String, String)>, value: &Value) {
-    for item in value.as_array().into_iter().flatten() {
-        let Some((path, code, message)) = item["path"].as_str().zip(item["code"].as_str()).and_then(|(p, c)| Some((p, c, item["message"].as_str()?))) else {
-            continue;
-        };
-        if !matches!(into.get(path), Some((existing, _)) if existing == "source-incomplete") {
-            into.insert(path.to_owned(), (code.to_owned(), message.to_owned()));
-        }
-    }
-}
-
-fn source_gaps_json(gaps: &BTreeMap<String, (String, String)>) -> Vec<Value> {
-    gaps.iter().map(|(path, (code, message))| json!({"path": path, "code": code, "message": message})).collect()
-}
-
 /// The request's policies grouped by their option values, in the order of `policies`: one run a group, each into its
 /// own `out/<k>`. A policy given a value it cannot take does not run (`refused`).
 fn run_groups(request: &Request, made: &Recording) -> Result<Outcome, String> {
@@ -124,7 +109,7 @@ fn run_groups(request: &Request, made: &Recording) -> Result<Outcome, String> {
         let ran = run_each(&policies, &request.root, &request.out.join(k.to_string()), &run_options(request, options))?;
         outcome.findings.extend(findings::of(&request.root, &ran.out, &ran.report, made)?);
         outcome.failures.extend(ran.failures);
-        merge_source_gaps(&mut outcome.source_gaps, &ran.report["sourceGaps"]);
+        crate::tools::merge_source_gaps(&mut outcome.source_gaps, crate::tools::read_source_gaps(&ran.report["sourceGaps"]));
         let files = ran.report["runs"].as_array().into_iter().flatten().filter_map(|run| run["files"].as_u64()).max();
         outcome.files = outcome.files.max(files.unwrap_or(0));
     }

@@ -177,8 +177,8 @@ export interface RuleDraftReport {
     /** Every place the rule matches in those folders, in path, line and column order. */
     matches: RuleDraftRepositoryMatch[];
     /**
-     * Every file some clause could not check, and the messages of such failures that name no file. The `.rerail`
-     * runner names no file: what it could not run is in `unattributed`, for the rule as a whole.
+     * Every file some clause could not check, and the messages of such failures that name no file. For `.rerail`
+     * rules, `files` lists `source-incomplete` gaps reported by the runner, and `unattributed` holds rule-level failures.
      */
     unchecked: { files: RuleDraftUncheckedFile[]; unattributed: string[] };
     /** Files in the rule's scope the pass skipped as binary: they hold a NUL byte. */
@@ -831,8 +831,16 @@ async function rerailRepositoryPass(
   const read = new Set(files.map(file => file.path));
   // The run reads only the files it was given; a finding elsewhere is none of this pass's.
   const found = outcome.findings.filter(finding => read.has(finding.path)).map(finding => ({ path: finding.path, span: finding.span ?? undefined }));
+  const uncheckedFiles = new Map<string, string>();
+  for (const gap of outcome.sourceGaps ?? []) {
+    if (gap.code === "source-partial" || !read.has(gap.path) || uncheckedFiles.has(gap.path)) continue;
+    uncheckedFiles.set(gap.path, gap.message);
+  }
+  const unchecked = [...uncheckedFiles]
+    .map(([filePath, message]) => ({ path: filePath, message }))
+    .sort((left, right) => left.path.localeCompare(right.path));
   const unattributed = outcome.failures.map(failure => `the .rerail engine could not run the rule: ${failure.message}`);
-  return { ...pass, matches: repositoryMatches(found, files), unchecked: { files: [], unattributed } };
+  return { ...pass, matches: repositoryMatches(found, files), unchecked: { files: unchecked, unattributed } };
 }
 
 /** Why a `.rerail` run gave no findings, and the setting that raises the budget it passed. */

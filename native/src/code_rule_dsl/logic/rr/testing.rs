@@ -411,6 +411,12 @@ pub fn run(path: &Path, test: &Test, work: &Path) -> Result<Outcome, String> {
     // The run's outputs, read where they are.
     let outputs = Outputs::open(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut outcome = Outcome { failures: Vec::new(), findings: findings.iter().map(ToString::to_string).collect() };
+    let fixture_paths: BTreeSet<&str> = test.fixtures.iter().map(|(name, _)| name.as_str()).collect();
+    for (gap_path, (code, message)) in crate::code_rule_dsl::tools::read_source_gaps(&report["sourceGaps"]) {
+        if code == "source-incomplete" && fixture_paths.contains(gap_path.as_str()) {
+            outcome.failures.push(format!("{gap_path}: {message}"));
+        }
+    }
     expectations(test, &findings, &declared, &outputs, &mut outcome.failures);
     Ok(outcome)
 }

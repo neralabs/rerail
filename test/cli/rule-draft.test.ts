@@ -864,6 +864,24 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
     expect(text.stdout).toContain("● Every .test block passed.");
   });
 
+  it("lists unparseable repository files in unchecked.files for a .rerail pass and skips source-partial files", async () => {
+    const repo = await repository({
+      "a.py": "print(1)\n",
+      "broken.py": "def (((( = = =\n",
+      "partial.py": "x = 1\ny = 2\nz = 3\na = 4\nb = 5\nc = 6\nd = 7\ne = 8\nf = 9\ng = 10\ndef broken(:\n    pass\n",
+    });
+    const file = join(repo, "no-print.rerail");
+    writeFileSync(file, RR_PASSING);
+
+    const { exit, report } = await testReport(file, repo);
+
+    expect(exit).toBe(0);
+    expect(report.repository?.matches).toEqual([{ path: "a.py", line: 1, column: 1, text: "print(1)" }]);
+    expect(report.repository?.unchecked.files).toEqual([
+      { path: "broken.py", message: expect.stringContaining("file did not parse") },
+    ]);
+  });
+
   it("covers the folders rules add of the file would have the rule run at", async () => {
     const repo = await repository({ "a.py": "print(1)\n", "api/b.py": "print(2)\n" });
     const file = join(repo, "no-print.rerail");

@@ -1739,6 +1739,71 @@ describe("mechanical code rule regressions", () => {
     } finally { await enforcer.close(); }
   });
 
+  it("caps and deduplicates .rerail source gaps on a paged audit store without overcounting failureCount", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-paged-gaps-"));
+    roots.push(root);
+    const dbDir = await mkdtemp(join(tmpdir(), "rerail-paged-gaps-db-"));
+    roots.push(dbDir);
+    const audits = new SqliteAuditStore(join(dbDir, "rerail.sqlite"));
+    const capabilitiesPath = join(dbDir, "capabilities.json");
+    await writeFile(capabilitiesPath, await readFile(join(bundledCodeRuleDslDirectory(), "capabilities.json")));
+    const rulePath = join(dbDir, "no-debugger.rerail");
+    await writeFile(rulePath, [
+      '.policy "rr-no-debugger" revision 1',
+      ".language typescript",
+      ".mode log",
+      '.scope include "web/**/*.js"',
+      '.violation Hit(at: node) code "NO_DEBUGGER" "no debugger"',
+      'Hit(n) :- kind(n, "debugger_statement").',
+      "",
+    ].join("\n"));
+    const binaryOnlyJson = codeRuleSchema.parse({
+      format: "rerail.policy/v1", id: "test:binary-only", revision: 1, mode: "log",
+      scope: { include: ["web/binary.js"], exclude: [] },
+      clauses: [{
+        id: "needle", violation: { code: "N", anchor: "witness.span", message: "No NEEDLE" },
+        forbid: { regex: { pattern: "NEEDLE", source: "file.content" } },
+      }],
+    });
+    const json = testCodeRuleCatalog([binaryOnlyJson], capabilitiesPath);
+    const rerailRule: RerailRuleEntry = {
+      id: "rr-no-debugger", placement: [{ folder: "", mode: "log" }], files: [], config: null,
+      documents: [{ path: rulePath, scope: { include: ["web/**/*.js"], exclude: [], text: [] }, language: "javascript" }],
+      provenance: { ruleId: "rr-no-debugger", revision: 1, payloadHash: "hash", source: { kind: "pack", id: "rr", packId: "rr" }, repositoryKey: "repository", checkoutPath: root, placement: [] },
+    };
+    const catalog: CodeRuleDslCatalog = {
+      get status() { return json.status; },
+      snapshot: () => ({ ...json.snapshot(), rerailRules: [rerailRule] }),
+      provenance: () => json.provenance(),
+      quarantined: () => json.quarantined(),
+      refresh: () => json.refresh(),
+    };
+    const enforcer = new NativeCodeRuleEnforcer(catalog, {
+      workspaceRoot: root, steerDelivery: { requestSteer: async () => undefined }, audits, scope: "repository", mode: "log",
+    });
+    try {
+      await mkdir(join(root, "web"));
+      for (let index = 0; index < 25; index += 1) {
+        await writeFile(join(root, "web", `broken${String(index).padStart(2, "0")}.js`), "const x = = = ;;; }} {{\n");
+      }
+      await writeFile(join(root, "web", "binary.js"), "const x = 1;\0\n");
+      execFileSync("git", ["init", "--quiet"], { cwd: root });
+      execFileSync("git", ["add", "web"], { cwd: root });
+      execFileSync("git", gitCommit, { cwd: root });
+      await enforcer.openWorkspace("paged-rerail-gaps");
+      const [auditId] = await enforcer.audit("paged-rerail-gaps", { scope: "repository", mode: "log" });
+      const record = audits.get(auditId!);
+      expect(record?.status).toBe("completed");
+      expect(record?.failures).toHaveLength(20);
+      expect(record?.unlistedFailureCount).toBe(6);
+      expect(record?.failureCount).toBe(26);
+      expect(record?.failures.filter((item) => item.path === "web/binary.js")).toHaveLength(1);
+    } finally {
+      await enforcer.close();
+      audits.close();
+    }
+  });
+
   it("completes both touched-files and repository audits of a file with syntax errors, reporting the per-file source gap", async () => {
     const { recorder, audits } = recordingAudits();
     const { root, enforcer } = await fixture({ audits: recorder, codeRules: [consoleCodeRule(1)] });
