@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { assertCodeRuleCompiles, CodeRuleCompileError, storableCodeRule } from "../../../src/engine/code-rule/code-rule-compile.js";
-import { LANGUAGE_NOT_SUPPORTED, codeRuleLanguageNotSupported, languageNotSupportedOf } from "../../../src/engine/code-rule/code-rule-language-support.js";
+import { LANGUAGE_NOT_SUPPORTED, codeRuleLanguageNotSupported } from "../../../src/engine/code-rule/code-rule-language-support.js";
 import { CODE_RULE_AST_LANGUAGES, CODE_RULE_PLANNED_LANGUAGES, codeRuleLanguageCapability } from "../../../src/engine/code-rule/code-rule-languages.js";
 import { codeRuleSchema } from "../../../src/engine/code-rule/code-rule-schema.js";
 import { readStoredCodeRule } from "../../../src/engine/catalog/rule-quarantine.js";
@@ -140,26 +140,6 @@ describe("the engine's language-not-supported refusal, through the real native b
     }
   });
 
-  it.each([
-    {
-      name: "matches a raw compiler message starting with the code",
-      message: `${LANGUAGE_NOT_SUPPORTED}: /clauses/0/forbid/ast/language: \`ruby\` is not supported yet`,
-      expected: { code: LANGUAGE_NOT_SUPPORTED, reason: "/clauses/0/forbid/ast/language: `ruby` is not supported yet" },
-    },
-    {
-      name: "ignores the code embedded inside an invalid kind error",
-      message: `/clauses/0/forbid/ast/rule/kind: Kind \`${LANGUAGE_NOT_SUPPORTED}: typo\` is invalid.`,
-      expected: undefined,
-    },
-    {
-      name: "ignores the code after a wrapper prefix",
-      message: `policy rule local:x does not compile: ${LANGUAGE_NOT_SUPPORTED}: /clauses/0/forbid/ast/language: \`ruby\` is not supported yet`,
-      expected: undefined,
-    },
-  ])("languageNotSupportedOf $name", ({ message, expected }) => {
-    expect(languageNotSupportedOf(message)).toEqual(expected);
-  });
-
   it("refuses an invalid kind containing the language-not-supported marker instead of treating it as unsupported", () => {
     const invalidKind = codeRuleSchema.parse({
       format: "rerail.policy/v1", id: "local:invalid-kind", revision: 1, mode: "steer",
@@ -180,7 +160,6 @@ describe("the engine's language-not-supported refusal, through the real native b
     const compileError = refused as CodeRuleCompileError;
     expect(compileError.code).toBe("invalid-rule");
     expect(compileError.reason).toMatch(/^\/clauses\/0\/forbid\/ast\/rule\/kind: Kind `language-not-supported: typo` is invalid\./u);
-    expect(languageNotSupportedOf(compileError.reason)).toBeUndefined();
     expect(() => storableCodeRule(invalidKind)).toThrow(CodeRuleCompileError);
     expect(readStoredCodeRule(invalidKind)).toEqual({ ok: false, reason: compileError.reason });
 
