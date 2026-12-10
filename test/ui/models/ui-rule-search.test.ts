@@ -4,7 +4,7 @@ import {
   alsoRules, applied, appliedSets, carryToSearch, choices, clearCriteria, comeFrom, criteria, customPackLabel, customPacksCount, homeOf, languageCount, languageRules, languagesOf,
   matches, menuCustomPacks, menuGroups, offeredChoices, openGroup, packLanguage, pageShown, recentSearches, rememberSearch, searchCount, sourceOf, stateOf, tableRows, tick,
 } from "../../../ui/models/rule-search.js";
-import { languageName, languagesFor, packsByLanguage } from "../../../ui/models/languages.js";
+import { filedLanguage, languageName, languagesShown, packsByLanguage } from "../../../ui/models/languages.js";
 
 type SourceKind = "pack" | "library_rule";
 
@@ -14,24 +14,27 @@ interface StoredRule {
   source: { kind: SourceKind; id: string; packId: string | null };
   folders: string[];
   enabled: boolean;
+  languages: string[];
   rule: { id: string; mode: string; clauses: unknown[]; scope?: { include: string[]; exclude: string[] }; language?: string };
 }
 
 /** A rule as `poll.js` stores it: present through pack `packId`, or kept on this computer when `packId` is null. */
-const rule = (id: string, packId: string | null, fields: { include?: string[]; language?: string; enabled?: boolean; mode?: string } = {}): StoredRule => ({
+const rule = (id: string, packId: string | null, fields: { include?: string[]; languages?: string[]; language?: string; enabled?: boolean; mode?: string } = {}): StoredRule => ({
   kind: "file",
   origin: packId === null ? "user" : "pack",
   source: { kind: packId === null ? "library_rule" : "pack", id: packId ?? id, packId },
   folders: [""],
   enabled: fields.enabled ?? true,
+  // The languages whose files it reads, as the daemon sends them on each rule of GET /api/repository/rules.
+  languages: fields.languages ?? [],
   rule: {
     id, mode: fields.mode ?? "steer", clauses: [{ id: "c", violation: { message: id } }],
     ...(fields.include ? { scope: { include: fields.include, exclude: [] } } : {}), ...(fields.language ? { language: fields.language } : {}),
   },
 });
 
-const pack = (id: string, name: string, category: string, publisher: string, rules: Array<{ id: string; dimensions?: object; tags?: string[]; group?: string }>) => ({
-  id, name, category, publisher, covers: `${name} rules.`,
+const pack = (id: string, name: string, category: string, publisher: string, rules: Array<{ id: string; dimensions?: object; tags?: string[]; group?: string }>, more: { repositoryPath?: string; languages?: string[] } = {}) => ({
+  id, name, category, publisher, covers: `${name} rules.`, languages: [], ...more,
   rules: rules.map(r => ({ title: `Title of ${r.id}`, group: name, mode: "steer", on: true, ...r })),
 });
 
@@ -51,7 +54,7 @@ function addPack(id: string, name: string, n: number, category = "framework") {
   const rules = Array.from({ length: n }, (_, i) => `${id}:rule-${String(i + 1).padStart(2, "0")}`);
   (data.packs as unknown[]).push(pack(id, name, category, "rerail", rules.map(rid => ({ id: rid }))));
   (data.attachedPacks as Map<string, string[]>).set(id, [""]);
-  for (const rid of rules) (data.rules as Map<string, StoredRule>).set(rid, rule(rid, id, { include: ["**/*.py"] }));
+  for (const rid of rules) (data.rules as Map<string, StoredRule>).set(rid, rule(rid, id, { include: ["**/*.py"], languages: ["python"] }));
 }
 
 let kept: Record<string, string>;
@@ -61,19 +64,19 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", { getItem: (key: string) => kept[key] ?? null, setItem: (key: string, value: string) => { kept[key] = value; } });
   data.packs = [
     pack("python", "Python", "language", "rerail", [{ id: "py:bare-except", dimensions: { risk: "correctness", layer: "server", severity: "high" } }, { id: "py:timeout" }]),
-    pack("django", "Django", "framework", "rerail", [{ id: "dj:n-plus-one", dimensions: { risk: "performance", layer: "server", severity: "medium" }, tags: ["Database"] }]),
+    pack("django", "Django", "framework", "rerail", [{ id: "dj:n-plus-one", dimensions: { risk: "performance", layer: "server", severity: "medium" }, tags: ["database-queries"] }]),
     pack("acme", "Acme platform", "repository", "@acme", [{ id: "acme:logger" }]),
-    pack("api-rerail", "api/.rerail", "repository", "folder", [{ id: "api:paginate" }]),
+    pack("api-rerail", "api/.rerail", "repository", "folder", [{ id: "api:paginate" }], { repositoryPath: "api/.rerail" }),
     pack("worktree", "This repository's own rules", "repository", "worktree", [{ id: "money-as-decimal" }]),
   ];
   data.attachedPacks = new Map(["python", "django", "acme", "api-rerail", "worktree"].map(id => [id, [""]]));
   data.rules = new Map([
-    rule("py:bare-except", "python", { include: ["**/*.py"] }),
-    rule("py:timeout", "python", { include: ["**/*.py"], enabled: false }),
-    rule("dj:n-plus-one", "django", { include: ["**/*.py"], mode: "log" }),
+    rule("py:bare-except", "python", { include: ["**/*.py"], languages: ["python"] }),
+    rule("py:timeout", "python", { include: ["**/*.py"], languages: ["python"], enabled: false }),
+    rule("dj:n-plus-one", "django", { include: ["**/*.py"], languages: ["python"], mode: "log" }),
     rule("acme:logger", "acme"),
-    rule("api:paginate", "api-rerail", { include: ["api/**/*.py"] }),
-    rule("money-as-decimal", "worktree", { include: ["**/*.py", "**/*.sql"] }),
+    rule("api:paginate", "api-rerail", { include: ["api/**/*.py"], languages: ["python"] }),
+    rule("money-as-decimal", "worktree", { include: ["**/*.py", "**/*.sql"], languages: ["python", "sql"] }),
     rule("local:todo", null),
   ].map(r => [r.rule.id, r]));
   open("overview");
@@ -100,35 +103,25 @@ describe("what a rule answers to", () => {
     expect(home("local:todo").key).toBe("custom");
   });
 
-  it("reads a rule's languages from the files its scope takes, else from the grammar its document names", () => {
+  it("reads a rule's languages from the daemon, each as the dashboard shows it", () => {
     const languages = (id: string) => languagesOf(all().find(r => r.rule.id === id)!);
     expect(languages("dj:n-plus-one")).toEqual(["python"]);
     expect(languages("money-as-decimal")).toEqual(["python", "sql"]);
+    // A rule that reads tool calls, or no language's files in particular, runs on none.
     expect(languages("local:todo")).toEqual([]);
-    expect(languagesFor({ language: "python" })).toEqual(["python"]);
-    expect(languagesFor({ scope: { include: ["resources/**/*.blade.php"] } })).toEqual(["blade"]);
-  });
-
-  it("reads a scope's language as the engine routes a file, for every language the registry has", () => {
-    const of = (include: string[] | undefined, language?: string) => languagesOf(rule("r", "acme", { ...(include ? { include } : {}), ...(language ? { language } : {}) }));
-    expect(of(["**/*.go"])).toEqual(["go"]);
-    expect(of(["src/**/*.cs", "**/*.cpp"])).toEqual(["csharp", "cpp"]);
-    // The longest suffix wins: a Blade view is no PHP file.
-    expect(of(["resources/**/*.blade.php"])).toEqual(["blade"]);
-    expect(of(["**/*.php"])).toEqual(["php"]);
-    // A rule that takes every file counts for the languages its rules run on. A TypeScript rule runs on JavaScript
-    // too, and the two are shown as one language.
-    expect(of(["**/*"], "typescript")).toEqual(["javascript"]);
-    expect(of(undefined, "rust")).toEqual(["rust"]);
+    // A Blade view is no PHP file: the daemon says so, and the dashboard keeps them apart.
+    expect(languagesOf(rule("views", "acme", { languages: ["blade"] }))).toEqual(["blade"]);
   });
 
   it("counts JavaScript and TypeScript as one language, with one name", () => {
-    expect(languagesFor({ scope: { include: ["**/*.ts", "**/*.tsx", "**/*.js"] } })).toEqual(["javascript"]);
-    expect(languagesFor({ language: "typescript" })).toEqual(["javascript"]);
+    expect(languagesShown(["typescript", "javascript"])).toEqual(["javascript"]);
+    expect(languagesShown(["typescript"])).toEqual(["javascript"]);
     expect(languageName("javascript")).toBe("JavaScript and TypeScript");
     expect(languageName("typescript")).toBeUndefined();
-    expect(packLanguage({ id: "typescript", category: "language" })).toBe("javascript");
-    expect(packLanguage({ id: "django", category: "framework" })).toBeNull();
+    expect(packLanguage({ id: "typescript", category: "language", languages: ["typescript", "javascript"] })).toBe("javascript");
+    expect(packLanguage({ id: "django", category: "framework", languages: ["python"] })).toBeNull();
+    // Function complexity is a language-category pack for many languages: it is no one language's.
+    expect(packLanguage({ id: "complexity", category: "language", languages: ["python", "typescript", "javascript", "php", "rust"] })).toBeNull();
   });
 
   it("says where a rule comes from, never who wrote it: Rerail, the repo, or another publisher", () => {
@@ -171,7 +164,7 @@ describe("the filters", () => {
     // A filter's own ticks do not narrow its choices.
     expect(offered.state).toEqual([["", [["steer", "Steer", 5], ["log", "Log only", 1], ["off", "Off", 1]]]]);
     expect(offered.source).toEqual([["", [["rerail", "By Rerail", 1], ["by:@acme", "By @acme", 1], ["repo", "In the repo", 3]]]]);
-    expect(offered.tag).toEqual([["", [["Database", "Database", 0]]]]);
+    expect(offered.tag).toEqual([["", [["database-queries", "Database queries", 0]]]]);
   });
 
   it("lists a language's packs under it once the language is ticked, the pack named after it as “Python pack”", () => {
@@ -198,8 +191,8 @@ describe("the filters", () => {
   it("lists a pack for two of the languages once, with the other packs, and its tick takes no language's tick away", () => {
     (data.packs as unknown[]).push(pack("complexity", "Function complexity", "language", "rerail", [{ id: "cx:python" }, { id: "cx:sql" }]));
     (data.attachedPacks as Map<string, string[]>).set("complexity", [""]);
-    (data.rules as Map<string, StoredRule>).set("cx:python", rule("cx:python", "complexity", { include: ["**/*.py"] }));
-    (data.rules as Map<string, StoredRule>).set("cx:sql", rule("cx:sql", "complexity", { include: ["**/*.sql"] }));
+    (data.rules as Map<string, StoredRule>).set("cx:python", rule("cx:python", "complexity", { include: ["**/*.py"], languages: ["python"] }));
+    (data.rules as Map<string, StoredRule>).set("cx:sql", rule("cx:sql", "complexity", { include: ["**/*.sql"], languages: ["sql"] }));
     open("search");
     tick("pack:l:python");
     tick("pack:l:sql");
@@ -219,9 +212,9 @@ describe("the filters", () => {
     // Three languages, so the pack brings none of them in by itself: Rust and Go have a row only while they are ticked.
     (data.packs as unknown[]).push(pack("complexity", "Function complexity", "language", "rerail", [{ id: "cx:python" }, { id: "cx:rust" }, { id: "cx:go" }]));
     (data.attachedPacks as Map<string, string[]>).set("complexity", [""]);
-    (data.rules as Map<string, StoredRule>).set("cx:python", rule("cx:python", "complexity", { include: ["**/*.py"] }));
-    (data.rules as Map<string, StoredRule>).set("cx:rust", rule("cx:rust", "complexity", { include: ["**/*.rs"] }));
-    (data.rules as Map<string, StoredRule>).set("cx:go", rule("cx:go", "complexity", { include: ["**/*.go"] }));
+    (data.rules as Map<string, StoredRule>).set("cx:python", rule("cx:python", "complexity", { include: ["**/*.py"], languages: ["python"] }));
+    (data.rules as Map<string, StoredRule>).set("cx:rust", rule("cx:rust", "complexity", { include: ["**/*.rs"], languages: ["rust"] }));
+    (data.rules as Map<string, StoredRule>).set("cx:go", rule("cx:go", "complexity", { include: ["**/*.go"], languages: ["go"] }));
     open("search");
     const under = (language: string) => {
       const rows = choices(all()).pack[0]![1].map(choice => choice[0]), at = rows.indexOf(`l:${language}`), next = rows.findIndex((row, i) => i > at && row.startsWith("l:"));
@@ -260,6 +253,19 @@ describe("the filters", () => {
     tick("risk:performance");
     expect(ids(all().filter(matches))).toEqual(["dj:n-plus-one"]);
     expect(applied()).toEqual([["word", "“datab”"], ["risk:performance", "Performance", "performance"]]);
+  });
+
+  it("names a tag in words, finds a rule by either spelling, and says the tag's name where it is applied", () => {
+    open("search");
+    (data.packs as Array<{ id: string; rules: Array<{ id: string; tags?: string[] }> }>).find(p => p.id === "python")!.rules[0]!.tags = ["error-handling", "http"];
+    expect(choices(all()).tag).toEqual([["", [["database-queries", "Database queries", 1], ["error-handling", "Error handling", 1], ["http", "HTTP", 1]]]]);
+    ui2.query = "error handling";
+    expect(ids(all().filter(matches))).toEqual(["py:bare-except"]);
+    ui2.query = "error-handling";
+    expect(ids(all().filter(matches))).toEqual(["py:bare-except"]);
+    ui2.query = "";
+    tick("tag:http");
+    expect(applied()).toEqual([["tag:http", "HTTP"]]);
   });
 
   it("reads what is applied as sets: the ticks of one filter together, one filter after another", () => {
@@ -419,8 +425,8 @@ describe("a language's page", () => {
   });
 
   it("counts the rules for a language pack's language that live elsewhere, and lists the pack “See them” came from last", () => {
-    expect(ids(alsoRules({ id: "python", category: "language" }))).toEqual(["dj:n-plus-one", "api:paginate", "money-as-decimal"]);
-    expect(alsoRules({ id: "django", category: "framework" })).toEqual([]);
+    expect(ids(alsoRules({ id: "python", category: "language", languages: ["python"] }))).toEqual(["dj:n-plus-one", "api:paginate", "money-as-decimal"]);
+    expect(alsoRules({ id: "django", category: "framework", languages: ["python"] })).toEqual([]);
     open("pack", "python");
     // "See them" shows as many rules as its line counts: the page's word and ticks stay behind.
     ui2.query = "bare";
@@ -430,7 +436,7 @@ describe("a language's page", () => {
     open("language", "python");
     expect([...criteria.risk, ...criteria.tag, ...criteria.state]).toEqual([]);
     expect(ui2.query).toBe("");
-    expect((languageRules("python") as StoredRule[]).filter(matches).length).toBe(alsoRules({ id: "python", category: "language" }).length + 2);
+    expect((languageRules("python") as StoredRule[]).filter(matches).length).toBe(alsoRules({ id: "python", category: "language", languages: ["python"] }).length + 2);
     expect(ids(tableRows(languageRules("python") as StoredRule[])).filter(id => id.startsWith("group:"))).toEqual(["group:custom", "group:api-rerail", "group:django", "group:python"]);
     // Only for that visit.
     open("overview");
@@ -463,7 +469,7 @@ describe("the menu", () => {
 
   it("has one row per language the rule packs bring in, with the rules for it that are on, and a pack for no language under its kind", () => {
     addPack("sqlfluff", "SQL", 2, "language");
-    for (const id of ["sqlfluff:rule-01", "sqlfluff:rule-02"]) (data.rules as Map<string, StoredRule>).get(id)!.rule.scope = { include: ["**/*.sql"], exclude: [] };
+    for (const id of ["sqlfluff:rule-01", "sqlfluff:rule-02"]) { const stored = (data.rules as Map<string, StoredRule>).get(id)!; stored.rule.scope = { include: ["**/*.sql"], exclude: [] }; stored.languages = ["sql"]; }
     const groups = menuGroups(menuItems());
     expect(groups.map(g => [g.label, g.items.map(i => i.label)])).toEqual([["Languages", ["Python", "SQL"]], ["Repository", ["Acme platform"]]]);
     expect(groups[0]!.items[0]).toMatchObject({ hash: "language/python", n: { short: "4/5", long: "4 of 5 rules on, in every rule pack for Python" } });
@@ -478,7 +484,7 @@ describe("the menu", () => {
 
   it("lists the open language's packs under it: on its page, and on the page of one of its packs", () => {
     addPack("sqlfluff", "SQL", 2, "language");
-    for (const id of ["sqlfluff:rule-01", "sqlfluff:rule-02"]) (data.rules as Map<string, StoredRule>).get(id)!.rule.scope = { include: ["**/*.sql"], exclude: [] };
+    for (const id of ["sqlfluff:rule-01", "sqlfluff:rule-02"]) { const stored = (data.rules as Map<string, StoredRule>).get(id)!; stored.rule.scope = { include: ["**/*.sql"], exclude: [] }; stored.languages = ["sql"]; }
     expect(labels()[0]).toEqual(["Languages", ["Python", "SQL"]]);
     open("language", "python");
     expect(labels()[0]).toEqual(["Languages", ["Python", "Python pack", "Django", "SQL"]]);
@@ -513,11 +519,18 @@ describe("the menu", () => {
 });
 
 describe("Add rule packs", () => {
-  it("files the packs under their language, in the catalog's order, the rest under More; one group has no titles", () => {
-    const packs = ["react", "django", "acme", "python", "sql"].map(id => ({ id }));
+  it("files the packs under the first language each says it is for, in the catalog's order, the rest under More; one group has no titles", () => {
+    const languages: Record<string, string[]> = {
+      react: ["javascript", "typescript"], typescript: ["typescript", "javascript"], django: ["python"], acme: [], python: ["python"], sql: ["sql"],
+      blade: ["php", "blade"], complexity: ["python", "typescript", "javascript", "php", "blade", "rust", "vue", "java"],
+    };
+    const packs = ["react", "typescript", "django", "acme", "python", "sql", "blade", "complexity"].map(id => ({ id, languages: languages[id]! }));
     expect(packsByLanguage(packs)!.map(([name, list]) => [name, list.map(p => p.id)])).toEqual([
-      ["Python", ["django", "python"]], ["JavaScript and TypeScript", ["react"]], ["SQL", ["sql"]], ["More", ["acme"]],
+      ["Python", ["django", "python"]], ["JavaScript and TypeScript", ["react", "typescript"]], ["PHP", ["blade"]], ["SQL", ["sql"]], ["More", ["acme", "complexity"]],
     ]);
-    expect(packsByLanguage([{ id: "django" }, { id: "python" }])).toBeNull();
+    expect(filedLanguage({ languages: ["typescript", "javascript"] })).toBe("javascript");
+    // A pack that says no languages, as a third party's may, or that is for many, is no one language's.
+    expect(filedLanguage({})).toBeNull();
+    expect(packsByLanguage([{ id: "django", languages: ["python"] }, { id: "python", languages: ["python"] }])).toBeNull();
   });
 });

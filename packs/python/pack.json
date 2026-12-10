@@ -40,92 +40,107 @@
       "id": "ruff-async100-cancel-scope-no-checkpoint",
       "document": "rules/ruff-async100-cancel-scope-no-checkpoint.rerail",
       "title": "Ruff ASYNC100: Cancel scope no checkpoint",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["async"]
     },
     {
       "id": "ruff-async105-trio-sync-call",
       "document": "rules/ruff-async105-trio-sync-call.rerail",
       "title": "Ruff ASYNC105: Trio sync call",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["async"]
     },
     {
       "id": "ruff-async115-async-zero-sleep",
       "document": "rules/ruff-async115-async-zero-sleep.rerail",
       "title": "Ruff ASYNC115: Async zero sleep",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["async", "idioms"]
     },
     {
       "id": "ruff-async116-long-sleep-not-forever",
       "document": "rules/ruff-async116-long-sleep-not-forever.rerail",
       "title": "Ruff ASYNC116: Long sleep not forever",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["async", "idioms"]
     },
     {
       "id": "ruff-async210-blocking-http-call-in-async-function",
       "document": "rules/ruff-async210-blocking-http-call-in-async-function.rerail",
       "title": "Ruff ASYNC210: Blocking http call in async function",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["async", "http"]
     },
     {
       "id": "ruff-async221-run-process-in-async-function",
       "document": "rules/ruff-async221-run-process-in-async-function.rerail",
       "title": "Ruff ASYNC221: Run process in async function",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["async", "processes"]
     },
     {
       "id": "ruff-async222-wait-for-process-in-async-function",
       "document": "rules/ruff-async222-wait-for-process-in-async-function.rerail",
       "title": "Ruff ASYNC222: Wait for process in async function",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["async", "processes"]
     },
     {
       "id": "ruff-async230-blocking-open-call-in-async-function",
       "document": "rules/ruff-async230-blocking-open-call-in-async-function.rerail",
       "title": "Ruff ASYNC230: Blocking open call in async function",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["async", "filesystem"]
     },
     {
       "id": "ruff-async250-blocking-input-in-async-function",
       "document": "rules/ruff-async250-blocking-input-in-async-function.rerail",
       "title": "Ruff ASYNC250: Blocking input in async function",
       "group": "Ruff",
+      "tags": ["async"],
       "on": false
     },
     {
       "id": "ruff-async251-blocking-sleep-in-async-function",
       "document": "rules/ruff-async251-blocking-sleep-in-async-function.rerail",
       "title": "Ruff ASYNC251: Blocking sleep in async function",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["async"]
     },
     {
       "id": "ruff-b002-unary-prefix-increment-decrement",
       "document": "rules/ruff-b002-unary-prefix-increment-decrement.rerail",
       "title": "Ruff B002: Unary prefix increment decrement",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["numbers"]
     },
     {
       "id": "ruff-b003-assignment-to-os-environ",
       "document": "rules/ruff-b003-assignment-to-os-environ.rerail",
       "title": "Ruff B003: Assignment to os environ",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["mutability"]
     },
     {
       "id": "ruff-b004-unreliable-callable-check",
       "document": "rules/ruff-b004-unreliable-callable-check.rerail",
       "title": "Ruff B004: Unreliable callable check",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms"]
     },
     {
       "id": "ruff-b005-strip-with-multi-characters",
       "document": "rules/ruff-b005-strip-with-multi-characters.rerail",
       "title": "Ruff B005: Strip with multi characters",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-b007-unused-loop-control-variable",
       "document": "rules/ruff-b007-unused-loop-control-variable.rerail",
       "title": "Ruff B007: Unused loop control variable",
       "group": "Ruff",
+      "tags": ["dead-code", "naming"],
       "on": false
     },
     {
@@ -133,6 +148,7 @@
       "document": "rules/ruff-b009-get-attr-with-constant.rerail",
       "title": "Ruff B009: Get attr with constant",
       "group": "Ruff",
+      "tags": ["idioms"],
       "on": false,
       "heldOff": "it cannot see types: under mypy or pyright, getattr() is the usual way to read an attribute the type does not declare, and obj.name there fails type checking"
     },
@@ -141,6 +157,7 @@
       "document": "rules/ruff-b010-set-attr-with-constant.rerail",
       "title": "Ruff B010: Set attr with constant",
       "group": "Ruff",
+      "tags": ["idioms"],
       "on": false,
       "heldOff": "it cannot see types: under mypy or pyright, setattr() is the usual way to set an attribute the type does not declare, and agents told to swap it for an assignment added # type: ignore[attr-defined]"
     },
@@ -149,111 +166,129 @@
       "document": "rules/ruff-b011-assert-false.rerail",
       "title": "Ruff B011: Assert false",
       "group": "Ruff",
+      "tags": ["error-handling"],
       "on": false
     },
     {
       "id": "ruff-b013-redundant-tuple-in-exception-handler",
       "document": "rules/ruff-b013-redundant-tuple-in-exception-handler.rerail",
       "title": "Ruff B013: Redundant tuple in exception handler",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling", "dead-code"]
     },
     {
       "id": "ruff-b014-duplicate-handler-exception",
       "document": "rules/ruff-b014-duplicate-handler-exception.rerail",
       "title": "Ruff B014: Duplicate handler exception",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling", "dead-code"]
     },
     {
       "id": "ruff-b016-raise-literal",
       "document": "rules/ruff-b016-raise-literal.rerail",
       "title": "Ruff B016: Raise literal",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling"]
     },
     {
       "id": "ruff-b020-loop-variable-overrides-iterator",
       "document": "rules/ruff-b020-loop-variable-overrides-iterator.rerail",
       "title": "Ruff B020: Loop variable overrides iterator",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["scope", "control-flow"]
     },
     {
       "id": "ruff-b021-f-string-docstring",
       "document": "rules/ruff-b021-f-string-docstring.rerail",
       "title": "Ruff B021: F string docstring",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["documentation", "strings"]
     },
     {
       "id": "ruff-b022-useless-contextlib-suppress",
       "document": "rules/ruff-b022-useless-contextlib-suppress.rerail",
       "title": "Ruff B022: Useless contextlib suppress",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling", "dead-code"]
     },
     {
       "id": "ruff-b023-function-uses-loop-variable",
       "document": "rules/ruff-b023-function-uses-loop-variable.rerail",
       "title": "Ruff B023: Function uses loop variable",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["scope", "control-flow"]
     },
     {
       "id": "ruff-b025-duplicate-try-block-exception",
       "document": "rules/ruff-b025-duplicate-try-block-exception.rerail",
       "title": "Ruff B025: Duplicate try block exception",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling", "dead-code"]
     },
     {
       "id": "ruff-b026-star-arg-unpacking-after-keyword-arg",
       "document": "rules/ruff-b026-star-arg-unpacking-after-keyword-arg.rerail",
       "title": "Ruff B026: Star arg unpacking after keyword arg",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms"]
     },
     {
       "id": "ruff-b028-no-explicit-stacklevel",
       "document": "rules/ruff-b028-no-explicit-stacklevel.rerail",
       "title": "Ruff B028: No explicit stacklevel",
       "group": "Ruff",
+      "tags": ["error-handling"],
       "on": false
     },
     {
       "id": "ruff-b029-except-with-empty-tuple",
       "document": "rules/ruff-b029-except-with-empty-tuple.rerail",
       "title": "Ruff B029: Except with empty tuple",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling"]
     },
     {
       "id": "ruff-b030-except-with-non-exception-classes",
       "document": "rules/ruff-b030-except-with-non-exception-classes.rerail",
       "title": "Ruff B030: Except with non exception classes",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling"]
     },
     {
       "id": "ruff-b032-unintentional-type-annotation",
       "document": "rules/ruff-b032-unintentional-type-annotation.rerail",
       "title": "Ruff B032: Unintentional type annotation",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types"]
     },
     {
       "id": "ruff-b033-duplicate-value",
       "document": "rules/ruff-b033-duplicate-value.rerail",
       "title": "Ruff B033: Duplicate value",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "dead-code"]
     },
     {
       "id": "ruff-b034-re-sub-positional-args",
       "document": "rules/ruff-b034-re-sub-positional-args.rerail",
       "title": "Ruff B034: Re sub positional args",
       "group": "Ruff",
+      "tags": ["strings"],
       "on": false
     },
     {
       "id": "ruff-b039-mutable-contextvar-default",
       "document": "rules/ruff-b039-mutable-contextvar-default.rerail",
       "title": "Ruff B039: Mutable contextvar default",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["mutability", "concurrency"]
     },
     {
       "id": "ruff-b904-raise-without-from-inside-except",
       "document": "rules/ruff-b904-raise-without-from-inside-except.rerail",
       "title": "Ruff B904: Raise without from inside except",
       "group": "Ruff",
+      "tags": ["error-handling"],
       "on": false
     },
     {
@@ -261,6 +296,7 @@
       "document": "rules/ruff-b905-zip-without-explicit-strict.rerail",
       "title": "Ruff B905: Zip without explicit strict",
       "group": "Ruff",
+      "tags": ["collections", "compatibility"],
       "on": false
     },
     {
@@ -268,6 +304,7 @@
       "document": "rules/ruff-e711-none-comparison.rerail",
       "title": "Ruff E711: None comparison",
       "group": "Ruff",
+      "tags": ["comparisons", "null-handling"],
       "on": false
     },
     {
@@ -275,6 +312,7 @@
       "document": "rules/ruff-e721-type-comparison.rerail",
       "title": "Ruff E721: Type comparison",
       "group": "Ruff",
+      "tags": ["comparisons", "types"],
       "on": false
     },
     {
@@ -282,6 +320,7 @@
       "document": "rules/ruff-e722-bare-except.rerail",
       "title": "Ruff E722: Bare except",
       "group": "Ruff",
+      "tags": ["error-handling"],
       "examples": {
         "caught": {
           "path": "app/jobs.py",
@@ -298,6 +337,7 @@
       "document": "rules/ruff-e742-ambiguous-class-name.rerail",
       "title": "Ruff E742: Ambiguous class name",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -305,6 +345,7 @@
       "document": "rules/ruff-e743-ambiguous-function-name.rerail",
       "title": "Ruff E743: Ambiguous function name",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -312,6 +353,7 @@
       "document": "rules/ruff-f403-undefined-local-with-import-star.rerail",
       "title": "Ruff F403: Undefined local with import star",
       "group": "Ruff",
+      "tags": ["imports"],
       "on": false
     },
     {
@@ -319,6 +361,7 @@
       "document": "rules/ruff-f405-undefined-local-with-import-star-usage.rerail",
       "title": "Ruff F405: Undefined local with import star usage",
       "group": "Ruff",
+      "tags": ["imports"],
       "on": false
     },
     {
@@ -326,229 +369,267 @@
       "document": "rules/ruff-f406-undefined-local-with-nested-import-star-usage.rerail",
       "title": "Ruff F406: Undefined local with nested import star usage",
       "group": "Ruff",
+      "tags": ["imports"],
       "on": false
     },
     {
       "id": "ruff-f407-future-feature-not-defined",
       "document": "rules/ruff-f407-future-feature-not-defined.rerail",
       "title": "Ruff F407: Future feature not defined",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["imports"]
     },
     {
       "id": "ruff-f501-percent-format-invalid-format",
       "document": "rules/ruff-f501-percent-format-invalid-format.rerail",
       "title": "Ruff F501: Percent format invalid format",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f502-percent-format-expected-mapping",
       "document": "rules/ruff-f502-percent-format-expected-mapping.rerail",
       "title": "Ruff F502: Percent format expected mapping",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f503-percent-format-expected-sequence",
       "document": "rules/ruff-f503-percent-format-expected-sequence.rerail",
       "title": "Ruff F503: Percent format expected sequence",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f504-percent-format-extra-named-arguments",
       "document": "rules/ruff-f504-percent-format-extra-named-arguments.rerail",
       "title": "Ruff F504: Percent format extra named arguments",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f505-percent-format-missing-argument",
       "document": "rules/ruff-f505-percent-format-missing-argument.rerail",
       "title": "Ruff F505: Percent format missing argument",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f506-percent-format-mixed-positional-and-named",
       "document": "rules/ruff-f506-percent-format-mixed-positional-and-named.rerail",
       "title": "Ruff F506: Percent format mixed positional and named",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f507-percent-format-positional-count-mismatch",
       "document": "rules/ruff-f507-percent-format-positional-count-mismatch.rerail",
       "title": "Ruff F507: Percent format positional count mismatch",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f508-percent-format-star-requires-sequence",
       "document": "rules/ruff-f508-percent-format-star-requires-sequence.rerail",
       "title": "Ruff F508: Percent format star requires sequence",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f509-percent-format-unsupported-format-character",
       "document": "rules/ruff-f509-percent-format-unsupported-format-character.rerail",
       "title": "Ruff F509: Percent format unsupported format character",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f521-string-dot-format-invalid-format",
       "document": "rules/ruff-f521-string-dot-format-invalid-format.rerail",
       "title": "Ruff F521: String dot format invalid format",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f522-string-dot-format-extra-named-arguments",
       "document": "rules/ruff-f522-string-dot-format-extra-named-arguments.rerail",
       "title": "Ruff F522: String dot format extra named arguments",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f523-string-dot-format-extra-positional-arguments",
       "document": "rules/ruff-f523-string-dot-format-extra-positional-arguments.rerail",
       "title": "Ruff F523: String dot format extra positional arguments",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f524-string-dot-format-missing-arguments",
       "document": "rules/ruff-f524-string-dot-format-missing-arguments.rerail",
       "title": "Ruff F524: String dot format missing arguments",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f525-string-dot-format-mixing-automatic",
       "document": "rules/ruff-f525-string-dot-format-mixing-automatic.rerail",
       "title": "Ruff F525: String dot format mixing automatic",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-f541-f-string-missing-placeholders",
       "document": "rules/ruff-f541-f-string-missing-placeholders.rerail",
       "title": "Ruff F541: F string missing placeholders",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings", "idioms"]
     },
     {
       "id": "ruff-f601-multi-value-repeated-key-literal",
       "document": "rules/ruff-f601-multi-value-repeated-key-literal.rerail",
       "title": "Ruff F601: Multi value repeated key literal",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections"]
     },
     {
       "id": "ruff-f602-multi-value-repeated-key-variable",
       "document": "rules/ruff-f602-multi-value-repeated-key-variable.rerail",
       "title": "Ruff F602: Multi value repeated key variable",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections"]
     },
     {
       "id": "ruff-f622-multiple-starred-expressions",
       "document": "rules/ruff-f622-multiple-starred-expressions.rerail",
       "title": "Ruff F622: Multiple starred expressions",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections"]
     },
     {
       "id": "ruff-f632-is-literal",
       "document": "rules/ruff-f632-is-literal.rerail",
       "title": "Ruff F632: Is literal",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["comparisons"]
     },
     {
       "id": "ruff-f633-invalid-print-syntax",
       "document": "rules/ruff-f633-invalid-print-syntax.rerail",
       "title": "Ruff F633: Invalid print syntax",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["deprecation", "compatibility"]
     },
     {
       "id": "ruff-f701-break-outside-loop",
       "document": "rules/ruff-f701-break-outside-loop.rerail",
       "title": "Ruff F701: Break outside loop",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["control-flow"]
     },
     {
       "id": "ruff-f702-continue-outside-loop",
       "document": "rules/ruff-f702-continue-outside-loop.rerail",
       "title": "Ruff F702: Continue outside loop",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["control-flow"]
     },
     {
       "id": "ruff-f706-return-outside-function",
       "document": "rules/ruff-f706-return-outside-function.rerail",
       "title": "Ruff F706: Return outside function",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["control-flow"]
     },
     {
       "id": "ruff-f707-default-except-not-last",
       "document": "rules/ruff-f707-default-except-not-last.rerail",
       "title": "Ruff F707: Default except not last",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling"]
     },
     {
       "id": "ruff-f822-undefined-export",
       "document": "rules/ruff-f822-undefined-export.rerail",
       "title": "Ruff F822: Undefined export",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["imports"]
     },
     {
       "id": "ruff-f823-undefined-local",
       "document": "rules/ruff-f823-undefined-local.rerail",
       "title": "Ruff F823: Undefined local",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["scope"]
     },
     {
       "id": "ruff-f842-unused-annotation",
       "document": "rules/ruff-f842-unused-annotation.rerail",
       "title": "Ruff F842: Unused annotation",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["dead-code", "types"]
     },
     {
       "id": "ruff-f901-raise-not-implemented",
       "document": "rules/ruff-f901-raise-not-implemented.rerail",
       "title": "Ruff F901: Raise not implemented",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling"]
     },
     {
       "id": "ruff-pie794-duplicate-class-field-definition",
       "document": "rules/ruff-pie794-duplicate-class-field-definition.rerail",
       "title": "Ruff PIE794: Duplicate class field definition",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["dead-code"]
     },
     {
       "id": "ruff-pie796-non-unique-enums",
       "document": "rules/ruff-pie796-non-unique-enums.rerail",
       "title": "Ruff PIE796: Non unique enums",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections"]
     },
     {
       "id": "ruff-pie800-unnecessary-spread",
       "document": "rules/ruff-pie800-unnecessary-spread.rerail",
       "title": "Ruff PIE800: Unnecessary spread",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms", "collections"]
     },
     {
       "id": "ruff-pie804-unnecessary-dict-kwargs",
       "document": "rules/ruff-pie804-unnecessary-dict-kwargs.rerail",
       "title": "Ruff PIE804: Unnecessary dict kwargs",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms"]
     },
     {
       "id": "ruff-pie807-reimplemented-container-builtin",
       "document": "rules/ruff-pie807-reimplemented-container-builtin.rerail",
       "title": "Ruff PIE807: Reimplemented container builtin",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms"]
     },
     {
       "id": "ruff-pie810-multiple-starts-ends-with",
       "document": "rules/ruff-pie810-multiple-starts-ends-with.rerail",
       "title": "Ruff PIE810: Multiple starts ends with",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms", "strings"]
     },
     {
       "id": "ruff-ret501-unnecessary-return-none",
       "document": "rules/ruff-ret501-unnecessary-return-none.rerail",
       "title": "Ruff RET501: Unnecessary return none",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["control-flow", "idioms"]
     },
     {
       "id": "ruff-ret502-implicit-return-value",
       "document": "rules/ruff-ret502-implicit-return-value.rerail",
       "title": "Ruff RET502: Implicit return value",
       "group": "Ruff",
+      "tags": ["control-flow", "null-handling"],
       "on": false
     },
     {
@@ -556,6 +637,7 @@
       "document": "rules/ruff-ret505-superfluous-else-return.rerail",
       "title": "Ruff RET505: Superfluous else return",
       "group": "Ruff",
+      "tags": ["control-flow", "idioms"],
       "on": false
     },
     {
@@ -563,6 +645,7 @@
       "document": "rules/ruff-ret506-superfluous-else-raise.rerail",
       "title": "Ruff RET506: Superfluous else raise",
       "group": "Ruff",
+      "tags": ["control-flow", "idioms"],
       "on": false
     },
     {
@@ -570,6 +653,7 @@
       "document": "rules/ruff-ret507-superfluous-else-continue.rerail",
       "title": "Ruff RET507: Superfluous else continue",
       "group": "Ruff",
+      "tags": ["control-flow", "idioms"],
       "on": false
     },
     {
@@ -577,25 +661,29 @@
       "document": "rules/ruff-ret508-superfluous-else-break.rerail",
       "title": "Ruff RET508: Superfluous else break",
       "group": "Ruff",
+      "tags": ["control-flow", "idioms"],
       "on": false
     },
     {
       "id": "ruff-sim101-duplicate-isinstance-call",
       "document": "rules/ruff-sim101-duplicate-isinstance-call.rerail",
       "title": "Ruff SIM101: Duplicate isinstance call",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms", "types"]
     },
     {
       "id": "ruff-sim107-return-in-try-except-finally",
       "document": "rules/ruff-sim107-return-in-try-except-finally.rerail",
       "title": "Ruff SIM107: Return in try except finally",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["control-flow", "error-handling"]
     },
     {
       "id": "ruff-sim109-compare-with-tuple",
       "document": "rules/ruff-sim109-compare-with-tuple.rerail",
       "title": "Ruff SIM109: Compare with tuple",
       "group": "Ruff",
+      "tags": ["idioms", "comparisons"],
       "on": false
     },
     {
@@ -603,37 +691,43 @@
       "document": "rules/ruff-sim112-uncapitalized-environment-variables.rerail",
       "title": "Ruff SIM112: Uncapitalized environment variables",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
       "id": "ruff-sim113-enumerate-for-loop",
       "document": "rules/ruff-sim113-enumerate-for-loop.rerail",
       "title": "Ruff SIM113: Enumerate for loop",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms", "collections"]
     },
     {
       "id": "ruff-sim208-double-negation",
       "document": "rules/ruff-sim208-double-negation.rerail",
       "title": "Ruff SIM208: Double negation",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms"]
     },
     {
       "id": "ruff-sim210-if-expr-with-true-false",
       "document": "rules/ruff-sim210-if-expr-with-true-false.rerail",
       "title": "Ruff SIM210: If expr with true false",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms"]
     },
     {
       "id": "ruff-sim211-if-expr-with-false-true",
       "document": "rules/ruff-sim211-if-expr-with-false-true.rerail",
       "title": "Ruff SIM211: If expr with false true",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms"]
     },
     {
       "id": "ruff-sim212-if-expr-with-twisted-arms",
       "document": "rules/ruff-sim212-if-expr-with-twisted-arms.rerail",
       "title": "Ruff SIM212: If expr with twisted arms",
       "group": "Ruff",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -641,32 +735,37 @@
       "document": "rules/ruff-sim300-yoda-conditions.rerail",
       "title": "Ruff SIM300: Yoda conditions",
       "group": "Ruff",
+      "tags": ["comparisons", "idioms"],
       "on": false
     },
     {
       "id": "ruff-sim905-split-static-string",
       "document": "rules/ruff-sim905-split-static-string.rerail",
       "title": "Ruff SIM905: Split static string",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings", "idioms"]
     },
     {
       "id": "ruff-sim910-dict-get-with-none-default",
       "document": "rules/ruff-sim910-dict-get-with-none-default.rerail",
       "title": "Ruff SIM910: Dict get with none default",
       "group": "Ruff",
+      "tags": ["idioms", "collections"],
       "on": false
     },
     {
       "id": "ruff-t100-debugger",
       "document": "rules/ruff-t100-debugger.rerail",
       "title": "Ruff T100: Debugger",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["debug-code"]
     },
     {
       "id": "bandit-b101-assert-used",
       "document": "rules/bandit-b101-assert-used.rerail",
       "title": "Bandit B101: Assert used",
       "group": "Bandit",
+      "tags": ["validation"],
       "examples": {
         "caught": {
           "path": "app/checks.py",
@@ -682,301 +781,351 @@
       "id": "bandit-b102-exec-used",
       "document": "rules/bandit-b102-exec-used.rerail",
       "title": "Bandit B102: Exec used",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["injection"]
     },
     {
       "id": "bandit-b110-try-except-pass",
       "document": "rules/bandit-b110-try-except-pass.rerail",
       "title": "Bandit B110: Try except pass",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["error-handling"]
     },
     {
       "id": "bandit-b112-try-except-continue",
       "document": "rules/bandit-b112-try-except-continue.rerail",
       "title": "Bandit B112: Try except continue",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["error-handling"]
     },
     {
       "id": "bandit-b113-request-without-timeout",
       "document": "rules/bandit-b113-request-without-timeout.rerail",
       "title": "Bandit B113: Request without timeout",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["http"]
     },
     {
       "id": "bandit-b301-pickle",
       "document": "rules/bandit-b301-pickle.rerail",
       "title": "Bandit B301: Pickle",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization"]
     },
     {
       "id": "bandit-b302-marshal",
       "document": "rules/bandit-b302-marshal.rerail",
       "title": "Bandit B302: Marshal",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization"]
     },
     {
       "id": "bandit-b303-md5",
       "document": "rules/bandit-b303-md5.rerail",
       "title": "Bandit B303: Md5",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography"]
     },
     {
       "id": "bandit-b305-cipher-modes",
       "document": "rules/bandit-b305-cipher-modes.rerail",
       "title": "Bandit B305: Cipher modes",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography"]
     },
     {
       "id": "bandit-b306-mktemp-q",
       "document": "rules/bandit-b306-mktemp-q.rerail",
       "title": "Bandit B306: Mktemp q",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["filesystem"]
     },
     {
       "id": "bandit-b307-eval",
       "document": "rules/bandit-b307-eval.rerail",
       "title": "Bandit B307: Eval",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["injection"]
     },
     {
       "id": "bandit-b308-mark-safe",
       "document": "rules/bandit-b308-mark-safe.rerail",
       "title": "Bandit B308: Mark safe",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["injection"]
     },
     {
       "id": "bandit-b310-urllib-urlopen",
       "document": "rules/bandit-b310-urllib-urlopen.rerail",
       "title": "Bandit B310: Urllib urlopen",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["http", "validation"]
     },
     {
       "id": "bandit-b311-random",
       "document": "rules/bandit-b311-random.rerail",
       "title": "Bandit B311: Random",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography"]
     },
     {
       "id": "bandit-b312-telnetlib",
       "document": "rules/bandit-b312-telnetlib.rerail",
       "title": "Bandit B312: Telnetlib",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography", "http"]
     },
     {
       "id": "bandit-b313-xml-bad-celementtree",
       "document": "rules/bandit-b313-xml-bad-celementtree.rerail",
       "title": "Bandit B313: Xml bad cElementTree",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization"]
     },
     {
       "id": "bandit-b314-xml-bad-elementtree",
       "document": "rules/bandit-b314-xml-bad-elementtree.rerail",
       "title": "Bandit B314: Xml bad ElementTree",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization"]
     },
     {
       "id": "bandit-b315-xml-bad-expatreader",
       "document": "rules/bandit-b315-xml-bad-expatreader.rerail",
       "title": "Bandit B315: Xml bad expatreader",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization"]
     },
     {
       "id": "bandit-b316-xml-bad-expatbuilder",
       "document": "rules/bandit-b316-xml-bad-expatbuilder.rerail",
       "title": "Bandit B316: Xml bad expatbuilder",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization"]
     },
     {
       "id": "bandit-b317-xml-bad-sax",
       "document": "rules/bandit-b317-xml-bad-sax.rerail",
       "title": "Bandit B317: Xml bad sax",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization"]
     },
     {
       "id": "bandit-b318-xml-bad-minidom",
       "document": "rules/bandit-b318-xml-bad-minidom.rerail",
       "title": "Bandit B318: Xml bad minidom",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization"]
     },
     {
       "id": "bandit-b319-xml-bad-pulldom",
       "document": "rules/bandit-b319-xml-bad-pulldom.rerail",
       "title": "Bandit B319: Xml bad pulldom",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization"]
     },
     {
       "id": "bandit-b321-ftplib",
       "document": "rules/bandit-b321-ftplib.rerail",
       "title": "Bandit B321: Ftplib",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography"]
     },
     {
       "id": "bandit-b323-unverified-context",
       "document": "rules/bandit-b323-unverified-context.rerail",
       "title": "Bandit B323: Unverified context",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography", "http"]
     },
     {
       "id": "bandit-b401-import-telnetlib",
       "document": "rules/bandit-b401-import-telnetlib.rerail",
       "title": "Bandit B401: Import telnetlib",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography", "imports"]
     },
     {
       "id": "bandit-b402-import-ftplib",
       "document": "rules/bandit-b402-import-ftplib.rerail",
       "title": "Bandit B402: Import ftplib",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography", "imports"]
     },
     {
       "id": "bandit-b405-import-xml-etree",
       "document": "rules/bandit-b405-import-xml-etree.rerail",
       "title": "Bandit B405: Import xml etree",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization", "imports"]
     },
     {
       "id": "bandit-b407-import-xml-expat",
       "document": "rules/bandit-b407-import-xml-expat.rerail",
       "title": "Bandit B407: Import xml expat",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization", "imports"]
     },
     {
       "id": "bandit-b408-import-xml-minidom",
       "document": "rules/bandit-b408-import-xml-minidom.rerail",
       "title": "Bandit B408: Import xml minidom",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization", "imports"]
     },
     {
       "id": "bandit-b409-import-xml-pulldom",
       "document": "rules/bandit-b409-import-xml-pulldom.rerail",
       "title": "Bandit B409: Import xml pulldom",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization", "imports"]
     },
     {
       "id": "bandit-b411-import-xmlrpclib",
       "document": "rules/bandit-b411-import-xmlrpclib.rerail",
       "title": "Bandit B411: Import xmlrpclib",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization", "imports"]
     },
     {
       "id": "bandit-b413-import-pycrypto",
       "document": "rules/bandit-b413-import-pycrypto.rerail",
       "title": "Bandit B413: Import pycrypto",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography", "dependencies"]
     },
     {
       "id": "bandit-b415-import-pyghmi",
       "document": "rules/bandit-b415-import-pyghmi.rerail",
       "title": "Bandit B415: Import pyghmi",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography", "imports"]
     },
     {
       "id": "bandit-b502-ssl-with-bad-version",
       "document": "rules/bandit-b502-ssl-with-bad-version.rerail",
       "title": "Bandit B502: Ssl with bad version",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography"]
     },
     {
       "id": "bandit-b505-weak-cryptographic-key",
       "document": "rules/bandit-b505-weak-cryptographic-key.rerail",
       "title": "Bandit B505: Weak cryptographic key",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography"]
     },
     {
       "id": "bandit-b507-ssh-no-host-key-verification",
       "document": "rules/bandit-b507-ssh-no-host-key-verification.rerail",
       "title": "Bandit B507: Ssh no host key verification",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography", "authentication"]
     },
     {
       "id": "bandit-b606-start-process-with-no-shell",
       "document": "rules/bandit-b606-start-process-with-no-shell.rerail",
       "title": "Bandit B606: Start process with no shell",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["processes", "injection"]
     },
     {
       "id": "bandit-b615-huggingface-unsafe-download",
       "document": "rules/bandit-b615-huggingface-unsafe-download.rerail",
       "title": "Bandit B615: Huggingface unsafe download",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["dependencies"]
     },
     {
       "id": "bandit-b103-set-bad-file-permissions",
       "document": "rules/bandit-b103-set-bad-file-permissions.rerail",
       "title": "Bandit B103: Set bad file permissions",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["filesystem", "authorization"]
     },
     {
       "id": "bandit-b201-flask-debug-true",
       "document": "rules/bandit-b201-flask-debug-true.rerail",
       "title": "Bandit B201: Flask debug true",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["debug-code"]
     },
     {
       "id": "bandit-b304-ciphers",
       "document": "rules/bandit-b304-ciphers.rerail",
       "title": "Bandit B304: Ciphers",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography"]
     },
     {
       "id": "bandit-b406-import-xml-sax",
       "document": "rules/bandit-b406-import-xml-sax.rerail",
       "title": "Bandit B406: Import xml sax",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization"]
     },
     {
       "id": "bandit-b508-snmp-insecure-version",
       "document": "rules/bandit-b508-snmp-insecure-version.rerail",
       "title": "Bandit B508: Snmp insecure version",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography", "authentication"]
     },
     {
       "id": "bandit-b509-snmp-weak-cryptography",
       "document": "rules/bandit-b509-snmp-weak-cryptography.rerail",
       "title": "Bandit B509: Snmp weak cryptography",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["cryptography", "authentication"]
     },
     {
       "id": "bandit-b609-linux-commands-wildcard-injection",
       "document": "rules/bandit-b609-linux-commands-wildcard-injection.rerail",
       "title": "Bandit B609: Linux commands wildcard injection",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["processes", "injection"]
     },
     {
       "id": "bandit-b610-django-extra-used",
       "document": "rules/bandit-b610-django-extra-used.rerail",
       "title": "Bandit B610: Django extra used",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["database-queries", "injection"]
     },
     {
       "id": "bandit-b612-logging-config-insecure-listen",
       "document": "rules/bandit-b612-logging-config-insecure-listen.rerail",
       "title": "Bandit B612: Logging config insecure listen",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["logging", "authentication"]
     },
     {
       "id": "bandit-b614-pytorch-load",
       "document": "rules/bandit-b614-pytorch-load.rerail",
       "title": "Bandit B614: Pytorch load",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["serialization"]
     },
     {
       "id": "bandit-b702-use-of-mako-templates",
       "document": "rules/bandit-b702-use-of-mako-templates.rerail",
       "title": "Bandit B702: Use of mako templates",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["templates", "injection"]
     },
     {
       "id": "bandit-b105-hardcoded-password-string",
       "document": "rules/bandit-b105-hardcoded-password-string.rerail",
       "title": "Bandit B105: Hardcoded password string",
-      "group": "Bandit"
+      "group": "Bandit",
+      "tags": ["secrets"]
     },
     {
       "id": "ruff-air001-airflow-variable-name-task-id-mismatch",
       "document": "rules/ruff-air001-airflow-variable-name-task-id-mismatch.rerail",
       "title": "Ruff AIR001: Airflow variable name task id mismatch",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -984,6 +1133,7 @@
       "document": "rules/ruff-air002-airflow-dag-no-schedule-argument.rerail",
       "title": "Ruff AIR002: Airflow dag no schedule argument",
       "group": "Ruff",
+      "tags": ["compatibility"],
       "on": false
     },
     {
@@ -991,6 +1141,7 @@
       "document": "rules/ruff-air301-airflow3-removal.rerail",
       "title": "Ruff AIR301: Airflow3 removal",
       "group": "Ruff",
+      "tags": ["compatibility", "deprecation"],
       "on": false
     },
     {
@@ -998,6 +1149,7 @@
       "document": "rules/ruff-air302-airflow3-moved-to-provider.rerail",
       "title": "Ruff AIR302: Airflow3 moved to provider",
       "group": "Ruff",
+      "tags": ["compatibility", "imports"],
       "on": false
     },
     {
@@ -1005,6 +1157,7 @@
       "document": "rules/ruff-air303-airflow3-incompatible-function-signature.rerail",
       "title": "Ruff AIR303: Airflow3 incompatible function signature",
       "group": "Ruff",
+      "tags": ["compatibility"],
       "on": false
     },
     {
@@ -1012,6 +1165,7 @@
       "document": "rules/ruff-air311-airflow3-suggested-update.rerail",
       "title": "Ruff AIR311: Airflow3 suggested update",
       "group": "Ruff",
+      "tags": ["deprecation"],
       "on": false
     },
     {
@@ -1019,6 +1173,7 @@
       "document": "rules/ruff-air312-airflow3-suggested-to-move-to-provider.rerail",
       "title": "Ruff AIR312: Airflow3 suggested to move to provider",
       "group": "Ruff",
+      "tags": ["deprecation", "imports"],
       "on": false
     },
     {
@@ -1026,6 +1181,7 @@
       "document": "rules/ruff-ann001-missing-type-function-argument.rerail",
       "title": "Ruff ANN001: Missing type function argument",
       "group": "Ruff",
+      "tags": ["types"],
       "on": false
     },
     {
@@ -1033,6 +1189,7 @@
       "document": "rules/ruff-ann002-missing-type-args.rerail",
       "title": "Ruff ANN002: Missing type args",
       "group": "Ruff",
+      "tags": ["types"],
       "on": false
     },
     {
@@ -1040,6 +1197,7 @@
       "document": "rules/ruff-ann003-missing-type-kwargs.rerail",
       "title": "Ruff ANN003: Missing type kwargs",
       "group": "Ruff",
+      "tags": ["types"],
       "on": false
     },
     {
@@ -1047,6 +1205,7 @@
       "document": "rules/ruff-ann201-missing-return-type-undocumented-public-function.rerail",
       "title": "Ruff ANN201: Missing return type undocumented public function",
       "group": "Ruff",
+      "tags": ["types"],
       "on": false
     },
     {
@@ -1054,6 +1213,7 @@
       "document": "rules/ruff-ann202-missing-return-type-private-function.rerail",
       "title": "Ruff ANN202: Missing return type private function",
       "group": "Ruff",
+      "tags": ["types"],
       "on": false
     },
     {
@@ -1061,6 +1221,7 @@
       "document": "rules/ruff-ann204-missing-return-type-special-method.rerail",
       "title": "Ruff ANN204: Missing return type special method",
       "group": "Ruff",
+      "tags": ["types"],
       "on": false
     },
     {
@@ -1068,6 +1229,7 @@
       "document": "rules/ruff-ann205-missing-return-type-static-method.rerail",
       "title": "Ruff ANN205: Missing return type static method",
       "group": "Ruff",
+      "tags": ["types"],
       "on": false
     },
     {
@@ -1075,6 +1237,7 @@
       "document": "rules/ruff-ann206-missing-return-type-class-method.rerail",
       "title": "Ruff ANN206: Missing return type class method",
       "group": "Ruff",
+      "tags": ["types"],
       "on": false
     },
     {
@@ -1082,6 +1245,7 @@
       "document": "rules/ruff-ann401-any-type.rerail",
       "title": "Ruff ANN401: Any type",
       "group": "Ruff",
+      "tags": ["types"],
       "on": false
     },
     {
@@ -1089,6 +1253,7 @@
       "document": "rules/ruff-arg002-unused-method-argument.rerail",
       "title": "Ruff ARG002: Unused method argument",
       "group": "Ruff",
+      "tags": ["dead-code"],
       "on": false
     },
     {
@@ -1096,6 +1261,7 @@
       "document": "rules/ruff-arg003-unused-class-method-argument.rerail",
       "title": "Ruff ARG003: Unused class method argument",
       "group": "Ruff",
+      "tags": ["dead-code"],
       "on": false
     },
     {
@@ -1103,6 +1269,7 @@
       "document": "rules/ruff-arg004-unused-static-method-argument.rerail",
       "title": "Ruff ARG004: Unused static method argument",
       "group": "Ruff",
+      "tags": ["dead-code"],
       "on": false
     },
     {
@@ -1110,116 +1277,135 @@
       "document": "rules/ruff-arg005-unused-lambda-argument.rerail",
       "title": "Ruff ARG005: Unused lambda argument",
       "group": "Ruff",
+      "tags": ["dead-code"],
       "on": false
     },
     {
       "id": "ruff-c400-unnecessary-generator-list",
       "document": "rules/ruff-c400-unnecessary-generator-list.rerail",
       "title": "Ruff C400: Unnecessary generator list",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c401-unnecessary-generator-set",
       "document": "rules/ruff-c401-unnecessary-generator-set.rerail",
       "title": "Ruff C401: Unnecessary generator set",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c402-unnecessary-generator-dict",
       "document": "rules/ruff-c402-unnecessary-generator-dict.rerail",
       "title": "Ruff C402: Unnecessary generator dict",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c403-unnecessary-list-comprehension-set",
       "document": "rules/ruff-c403-unnecessary-list-comprehension-set.rerail",
       "title": "Ruff C403: Unnecessary list comprehension set",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c404-unnecessary-list-comprehension-dict",
       "document": "rules/ruff-c404-unnecessary-list-comprehension-dict.rerail",
       "title": "Ruff C404: Unnecessary list comprehension dict",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c405-unnecessary-literal-set",
       "document": "rules/ruff-c405-unnecessary-literal-set.rerail",
       "title": "Ruff C405: Unnecessary literal set",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c406-unnecessary-literal-dict",
       "document": "rules/ruff-c406-unnecessary-literal-dict.rerail",
       "title": "Ruff C406: Unnecessary literal dict",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c408-unnecessary-collection-call",
       "document": "rules/ruff-c408-unnecessary-collection-call.rerail",
       "title": "Ruff C408: Unnecessary collection call",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c409-unnecessary-literal-within-tuple-call",
       "document": "rules/ruff-c409-unnecessary-literal-within-tuple-call.rerail",
       "title": "Ruff C409: Unnecessary literal within tuple call",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c410-unnecessary-literal-within-list-call",
       "document": "rules/ruff-c410-unnecessary-literal-within-list-call.rerail",
       "title": "Ruff C410: Unnecessary literal within list call",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c411-unnecessary-list-call",
       "document": "rules/ruff-c411-unnecessary-list-call.rerail",
       "title": "Ruff C411: Unnecessary list call",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c413-unnecessary-call-around-sorted",
       "document": "rules/ruff-c413-unnecessary-call-around-sorted.rerail",
       "title": "Ruff C413: Unnecessary call around sorted",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c414-unnecessary-double-cast-or-process",
       "document": "rules/ruff-c414-unnecessary-double-cast-or-process.rerail",
       "title": "Ruff C414: Unnecessary double cast or process",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c415-unnecessary-subscript-reversal",
       "document": "rules/ruff-c415-unnecessary-subscript-reversal.rerail",
       "title": "Ruff C415: Unnecessary subscript reversal",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c416-unnecessary-comprehension",
       "document": "rules/ruff-c416-unnecessary-comprehension.rerail",
       "title": "Ruff C416: Unnecessary comprehension",
       "group": "Ruff",
+      "tags": ["collections", "idioms"],
       "on": false
     },
     {
       "id": "ruff-c417-unnecessary-map",
       "document": "rules/ruff-c417-unnecessary-map.rerail",
       "title": "Ruff C417: Unnecessary map",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c418-unnecessary-literal-within-dict-call",
       "document": "rules/ruff-c418-unnecessary-literal-within-dict-call.rerail",
       "title": "Ruff C418: Unnecessary literal within dict call",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-c419-unnecessary-comprehension-in-call",
       "document": "rules/ruff-c419-unnecessary-comprehension-in-call.rerail",
       "title": "Ruff C419: Unnecessary comprehension in call",
       "group": "Ruff",
+      "tags": ["collections", "idioms"],
       "on": true
     },
     {
@@ -1227,6 +1413,7 @@
       "document": "rules/ruff-c420-unnecessary-dict-comprehension-for-iterable.rerail",
       "title": "Ruff C420: Unnecessary dict comprehension for iterable",
       "group": "Ruff",
+      "tags": ["collections", "idioms"],
       "on": false
     },
     {
@@ -1234,6 +1421,7 @@
       "document": "rules/ruff-c901-complex-structure.rerail",
       "title": "Ruff C901: Complex structure",
       "group": "Ruff",
+      "tags": ["complexity"],
       "on": false
     },
     {
@@ -1241,6 +1429,7 @@
       "document": "rules/ruff-com818-trailing-comma-on-bare-tuple.rerail",
       "title": "Ruff COM818: Trailing comma on bare tuple",
       "group": "Ruff",
+      "tags": ["collections", "formatting"],
       "on": false
     },
     {
@@ -1248,6 +1437,7 @@
       "document": "rules/ruff-d101-undocumented-public-class.rerail",
       "title": "Ruff D101: Undocumented public class",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1255,6 +1445,7 @@
       "document": "rules/ruff-d102-undocumented-public-method.rerail",
       "title": "Ruff D102: Undocumented public method",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1262,6 +1453,7 @@
       "document": "rules/ruff-d103-undocumented-public-function.rerail",
       "title": "Ruff D103: Undocumented public function",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1269,6 +1461,7 @@
       "document": "rules/ruff-d104-undocumented-public-package.rerail",
       "title": "Ruff D104: Undocumented public package",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1276,6 +1469,7 @@
       "document": "rules/ruff-d105-undocumented-magic-method.rerail",
       "title": "Ruff D105: Undocumented magic method",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1283,6 +1477,7 @@
       "document": "rules/ruff-d106-undocumented-public-nested-class.rerail",
       "title": "Ruff D106: Undocumented public nested class",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1290,6 +1485,7 @@
       "document": "rules/ruff-d107-undocumented-public-init.rerail",
       "title": "Ruff D107: Undocumented public init",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1297,6 +1493,7 @@
       "document": "rules/ruff-d200-unnecessary-multiline-docstring.rerail",
       "title": "Ruff D200: Unnecessary multiline docstring",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1304,6 +1501,7 @@
       "document": "rules/ruff-d205-missing-blank-line-after-summary.rerail",
       "title": "Ruff D205: Missing blank line after summary",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1311,6 +1509,7 @@
       "document": "rules/ruff-d209-new-line-after-last-paragraph.rerail",
       "title": "Ruff D209: New line after last paragraph",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1318,6 +1517,7 @@
       "document": "rules/ruff-d212-multi-line-summary-first-line.rerail",
       "title": "Ruff D212: Multi line summary first line",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1325,6 +1525,7 @@
       "document": "rules/ruff-d215-overindented-section-underline.rerail",
       "title": "Ruff D215: Overindented section underline",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1332,6 +1533,7 @@
       "document": "rules/ruff-d300-triple-single-quotes.rerail",
       "title": "Ruff D300: Triple single quotes",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1339,6 +1541,7 @@
       "document": "rules/ruff-d301-escape-sequence-in-docstring.rerail",
       "title": "Ruff D301: Escape sequence in docstring",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1346,6 +1549,7 @@
       "document": "rules/ruff-d402-signature-in-docstring.rerail",
       "title": "Ruff D402: Signature in docstring",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1353,6 +1557,7 @@
       "document": "rules/ruff-d403-first-word-uncapitalized.rerail",
       "title": "Ruff D403: First word uncapitalized",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1360,6 +1565,7 @@
       "document": "rules/ruff-d404-docstring-starts-with-this.rerail",
       "title": "Ruff D404: Docstring starts with this",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1367,6 +1573,7 @@
       "document": "rules/ruff-d406-missing-new-line-after-section-name.rerail",
       "title": "Ruff D406: Missing new line after section name",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1374,6 +1581,7 @@
       "document": "rules/ruff-d408-missing-section-underline-after-name.rerail",
       "title": "Ruff D408: Missing section underline after name",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1381,6 +1589,7 @@
       "document": "rules/ruff-d409-mismatched-section-underline-length.rerail",
       "title": "Ruff D409: Mismatched section underline length",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1388,6 +1597,7 @@
       "document": "rules/ruff-d411-no-blank-line-before-section.rerail",
       "title": "Ruff D411: No blank line before section",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1395,6 +1605,7 @@
       "document": "rules/ruff-d412-blank-lines-between-header-and-content.rerail",
       "title": "Ruff D412: Blank lines between header and content",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1402,79 +1613,92 @@
       "document": "rules/ruff-d418-overload-with-docstring.rerail",
       "title": "Ruff D418: Overload with docstring",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
       "id": "ruff-d419-empty-docstring",
       "document": "rules/ruff-d419-empty-docstring.rerail",
       "title": "Ruff D419: Empty docstring",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["documentation"]
     },
     {
       "id": "ruff-dtz001-call-datetime-without-tzinfo",
       "document": "rules/ruff-dtz001-call-datetime-without-tzinfo.rerail",
       "title": "Ruff DTZ001: Call datetime without tzinfo",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["datetime"]
     },
     {
       "id": "ruff-dtz002-call-datetime-today",
       "document": "rules/ruff-dtz002-call-datetime-today.rerail",
       "title": "Ruff DTZ002: Call datetime today",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["datetime"]
     },
     {
       "id": "ruff-dtz003-call-datetime-utcnow",
       "document": "rules/ruff-dtz003-call-datetime-utcnow.rerail",
       "title": "Ruff DTZ003: Call datetime utcnow",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["datetime"]
     },
     {
       "id": "ruff-dtz004-call-datetime-utcfromtimestamp",
       "document": "rules/ruff-dtz004-call-datetime-utcfromtimestamp.rerail",
       "title": "Ruff DTZ004: Call datetime utcfromtimestamp",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["datetime"]
     },
     {
       "id": "ruff-dtz005-call-datetime-now-without-tzinfo",
       "document": "rules/ruff-dtz005-call-datetime-now-without-tzinfo.rerail",
       "title": "Ruff DTZ005: Call datetime now without tzinfo",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["datetime"]
     },
     {
       "id": "ruff-dtz006-call-datetime-fromtimestamp",
       "document": "rules/ruff-dtz006-call-datetime-fromtimestamp.rerail",
       "title": "Ruff DTZ006: Call datetime fromtimestamp",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["datetime"]
     },
     {
       "id": "ruff-dtz007-call-datetime-strptime-without-zone",
       "document": "rules/ruff-dtz007-call-datetime-strptime-without-zone.rerail",
       "title": "Ruff DTZ007: Call datetime strptime without zone",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["datetime"]
     },
     {
       "id": "ruff-dtz011-call-date-today",
       "document": "rules/ruff-dtz011-call-date-today.rerail",
       "title": "Ruff DTZ011: Call date today",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["datetime"]
     },
     {
       "id": "ruff-dtz012-call-date-fromtimestamp",
       "document": "rules/ruff-dtz012-call-date-fromtimestamp.rerail",
       "title": "Ruff DTZ012: Call date fromtimestamp",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["datetime"]
     },
     {
       "id": "ruff-dtz901-datetime-min-max",
       "document": "rules/ruff-dtz901-datetime-min-max.rerail",
       "title": "Ruff DTZ901: Datetime min max",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["datetime"]
     },
     {
       "id": "ruff-e401-multiple-imports-on-one-line",
       "document": "rules/ruff-e401-multiple-imports-on-one-line.rerail",
       "title": "Ruff E401: Multiple imports on one line",
       "group": "Ruff",
+      "tags": ["imports", "formatting"],
       "on": false
     },
     {
@@ -1482,6 +1706,7 @@
       "document": "rules/ruff-em101-raw-string-in-exception.rerail",
       "title": "Ruff EM101: Raw string in exception",
       "group": "Ruff",
+      "tags": ["error-handling"],
       "on": false
     },
     {
@@ -1489,6 +1714,7 @@
       "document": "rules/ruff-em102-f-string-in-exception.rerail",
       "title": "Ruff EM102: F string in exception",
       "group": "Ruff",
+      "tags": ["error-handling"],
       "on": false
     },
     {
@@ -1496,6 +1722,7 @@
       "document": "rules/ruff-em103-dot-format-in-exception.rerail",
       "title": "Ruff EM103: Dot format in exception",
       "group": "Ruff",
+      "tags": ["error-handling"],
       "on": false
     },
     {
@@ -1503,25 +1730,29 @@
       "document": "rules/ruff-era001-commented-out-code.rerail",
       "title": "Ruff ERA001: Commented out code",
       "group": "Ruff",
+      "tags": ["dead-code"],
       "on": false
     },
     {
       "id": "ruff-f631-assert-tuple",
       "document": "rules/ruff-f631-assert-tuple.rerail",
       "title": "Ruff F631: Assert tuple",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["comparisons", "testing"]
     },
     {
       "id": "ruff-f634-if-tuple",
       "document": "rules/ruff-f634-if-tuple.rerail",
       "title": "Ruff F634: If tuple",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["comparisons", "control-flow"]
     },
     {
       "id": "ruff-f722-forward-annotation-syntax-error",
       "document": "rules/ruff-f722-forward-annotation-syntax-error.rerail",
       "title": "Ruff F722: Forward annotation syntax error",
       "group": "Ruff",
+      "tags": ["types"],
       "on": false
     },
     {
@@ -1529,6 +1760,7 @@
       "document": "rules/ruff-fast001-fast-api-redundant-response-model.rerail",
       "title": "Ruff FAST001: Fast api redundant response model",
       "group": "Ruff",
+      "tags": ["types", "dead-code"],
       "on": false
     },
     {
@@ -1536,6 +1768,7 @@
       "document": "rules/ruff-fast002-fast-api-non-annotated-dependency.rerail",
       "title": "Ruff FAST002: Fast api non annotated dependency",
       "group": "Ruff",
+      "tags": ["types", "idioms"],
       "on": false
     },
     {
@@ -1543,6 +1776,7 @@
       "document": "rules/ruff-fast003-fast-api-unused-path-parameter.rerail",
       "title": "Ruff FAST003: Fast api unused path parameter",
       "group": "Ruff",
+      "tags": ["http"],
       "on": false
     },
     {
@@ -1550,6 +1784,7 @@
       "document": "rules/ruff-fbt001-boolean-type-hint-positional-argument.rerail",
       "title": "Ruff FBT001: Boolean type hint positional argument",
       "group": "Ruff",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -1557,6 +1792,7 @@
       "document": "rules/ruff-fbt002-boolean-default-value-positional-argument.rerail",
       "title": "Ruff FBT002: Boolean default value positional argument",
       "group": "Ruff",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -1564,6 +1800,7 @@
       "document": "rules/ruff-fbt003-boolean-positional-value-in-call.rerail",
       "title": "Ruff FBT003: Boolean positional value in call",
       "group": "Ruff",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -1571,6 +1808,7 @@
       "document": "rules/ruff-fix001-line-contains-fixme.rerail",
       "title": "Ruff FIX001: Line contains fixme",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1578,6 +1816,7 @@
       "document": "rules/ruff-fix002-line-contains-todo.rerail",
       "title": "Ruff FIX002: Line contains todo",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1585,6 +1824,7 @@
       "document": "rules/ruff-fix003-line-contains-xxx.rerail",
       "title": "Ruff FIX003: Line contains xxx",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -1592,19 +1832,22 @@
       "document": "rules/ruff-fix004-line-contains-hack.rerail",
       "title": "Ruff FIX004: Line contains hack",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
       "id": "ruff-fly002-static-join-to-f-string",
       "document": "rules/ruff-fly002-static-join-to-f-string.rerail",
       "title": "Ruff FLY002: Static join to f string",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings", "idioms"]
     },
     {
       "id": "ruff-g001-logging-string-format",
       "document": "rules/ruff-g001-logging-string-format.rerail",
       "title": "Ruff G001: Logging string format",
       "group": "Ruff",
+      "tags": ["logging", "strings"],
       "on": false
     },
     {
@@ -1612,6 +1855,7 @@
       "document": "rules/ruff-g002-logging-percent-format.rerail",
       "title": "Ruff G002: Logging percent format",
       "group": "Ruff",
+      "tags": ["logging", "strings"],
       "on": false
     },
     {
@@ -1619,6 +1863,7 @@
       "document": "rules/ruff-g003-logging-string-concat.rerail",
       "title": "Ruff G003: Logging string concat",
       "group": "Ruff",
+      "tags": ["logging", "strings"],
       "on": false
     },
     {
@@ -1626,6 +1871,7 @@
       "document": "rules/ruff-g004-logging-f-string.rerail",
       "title": "Ruff G004: Logging f string",
       "group": "Ruff",
+      "tags": ["logging", "strings"],
       "on": false
     },
     {
@@ -1633,6 +1879,7 @@
       "document": "rules/ruff-g010-logging-warn.rerail",
       "title": "Ruff G010: Logging warn",
       "group": "Ruff",
+      "tags": ["logging", "deprecation"],
       "on": true
     },
     {
@@ -1640,6 +1887,7 @@
       "document": "rules/ruff-g101-logging-extra-attr-clash.rerail",
       "title": "Ruff G101: Logging extra attr clash",
       "group": "Ruff",
+      "tags": ["logging"],
       "on": true
     },
     {
@@ -1647,6 +1895,7 @@
       "document": "rules/ruff-g201-logging-exc-info.rerail",
       "title": "Ruff G201: Logging exc info",
       "group": "Ruff",
+      "tags": ["logging", "error-handling"],
       "on": true
     },
     {
@@ -1654,6 +1903,7 @@
       "document": "rules/ruff-g202-logging-redundant-exc-info.rerail",
       "title": "Ruff G202: Logging redundant exc info",
       "group": "Ruff",
+      "tags": ["logging", "error-handling", "dead-code"],
       "on": true
     },
     {
@@ -1661,31 +1911,36 @@
       "document": "rules/ruff-icn001-unconventional-import-alias.rerail",
       "title": "Ruff ICN001: Unconventional import alias",
       "group": "Ruff",
+      "tags": ["imports", "naming"],
       "on": false
     },
     {
       "id": "ruff-int001-f-string-in-get-text-func-call",
       "document": "rules/ruff-int001-f-string-in-get-text-func-call.rerail",
       "title": "Ruff INT001: F string in get text func call",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-int002-format-in-get-text-func-call",
       "document": "rules/ruff-int002-format-in-get-text-func-call.rerail",
       "title": "Ruff INT002: Format in get text func call",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-int003-printf-in-get-text-func-call",
       "document": "rules/ruff-int003-printf-in-get-text-func-call.rerail",
       "title": "Ruff INT003: Printf in get text func call",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings"]
     },
     {
       "id": "ruff-isc001-single-line-implicit-string-concatenation",
       "document": "rules/ruff-isc001-single-line-implicit-string-concatenation.rerail",
       "title": "Ruff ISC001: Single line implicit string concatenation",
       "group": "Ruff",
+      "tags": ["strings"],
       "on": false
     },
     {
@@ -1693,31 +1948,36 @@
       "document": "rules/ruff-isc003-explicit-string-concatenation.rerail",
       "title": "Ruff ISC003: Explicit string concatenation",
       "group": "Ruff",
+      "tags": ["strings", "idioms"],
       "on": false
     },
     {
       "id": "ruff-isc004-implicit-string-concatenation-in-collection-literal",
       "document": "rules/ruff-isc004-implicit-string-concatenation-in-collection-literal.rerail",
       "title": "Ruff ISC004: Implicit string concatenation in collection literal",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings", "collections"]
     },
     {
       "id": "ruff-log001-direct-logger-instantiation",
       "document": "rules/ruff-log001-direct-logger-instantiation.rerail",
       "title": "Ruff LOG001: Direct logger instantiation",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["logging"]
     },
     {
       "id": "ruff-log002-invalid-get-logger-argument",
       "document": "rules/ruff-log002-invalid-get-logger-argument.rerail",
       "title": "Ruff LOG002: Invalid get logger argument",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["logging"]
     },
     {
       "id": "ruff-log004-log-exception-outside-except-handler",
       "document": "rules/ruff-log004-log-exception-outside-except-handler.rerail",
       "title": "Ruff LOG004: Log exception outside except handler",
       "group": "Ruff",
+      "tags": ["logging"],
       "on": false
     },
     {
@@ -1725,31 +1985,36 @@
       "document": "rules/ruff-log007-exception-without-exc-info.rerail",
       "title": "Ruff LOG007: Exception without exc info",
       "group": "Ruff",
+      "tags": ["logging"],
       "on": false
     },
     {
       "id": "ruff-log009-undocumented-warn",
       "document": "rules/ruff-log009-undocumented-warn.rerail",
       "title": "Ruff LOG009: Undocumented warn",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["logging"]
     },
     {
       "id": "ruff-log014-exc-info-outside-except-handler",
       "document": "rules/ruff-log014-exc-info-outside-except-handler.rerail",
       "title": "Ruff LOG014: Exc info outside except handler",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["logging"]
     },
     {
       "id": "ruff-log015-root-logger-call",
       "document": "rules/ruff-log015-root-logger-call.rerail",
       "title": "Ruff LOG015: Root logger call",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["logging"]
     },
     {
       "id": "ruff-n801-invalid-class-name",
       "document": "rules/ruff-n801-invalid-class-name.rerail",
       "title": "Ruff N801: Invalid class name",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -1757,6 +2022,7 @@
       "document": "rules/ruff-n802-invalid-function-name.rerail",
       "title": "Ruff N802: Invalid function name",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -1764,6 +2030,7 @@
       "document": "rules/ruff-n803-invalid-argument-name.rerail",
       "title": "Ruff N803: Invalid argument name",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -1771,6 +2038,7 @@
       "document": "rules/ruff-n804-invalid-first-argument-name-for-class-method.rerail",
       "title": "Ruff N804: Invalid first argument name for class method",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -1778,6 +2046,7 @@
       "document": "rules/ruff-n805-invalid-first-argument-name-for-method.rerail",
       "title": "Ruff N805: Invalid first argument name for method",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -1785,6 +2054,7 @@
       "document": "rules/ruff-n806-non-lowercase-variable-in-function.rerail",
       "title": "Ruff N806: Non lowercase variable in function",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -1792,6 +2062,7 @@
       "document": "rules/ruff-n807-dunder-function-name.rerail",
       "title": "Ruff N807: Dunder function name",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -1799,6 +2070,7 @@
       "document": "rules/ruff-n811-constant-imported-as-non-constant.rerail",
       "title": "Ruff N811: Constant imported as non constant",
       "group": "Ruff",
+      "tags": ["naming", "imports"],
       "on": false
     },
     {
@@ -1806,6 +2078,7 @@
       "document": "rules/ruff-n812-lowercase-imported-as-non-lowercase.rerail",
       "title": "Ruff N812: Lowercase imported as non lowercase",
       "group": "Ruff",
+      "tags": ["naming", "imports"],
       "on": false
     },
     {
@@ -1813,6 +2086,7 @@
       "document": "rules/ruff-n813-camelcase-imported-as-lowercase.rerail",
       "title": "Ruff N813: Camelcase imported as lowercase",
       "group": "Ruff",
+      "tags": ["naming", "imports"],
       "on": false
     },
     {
@@ -1820,6 +2094,7 @@
       "document": "rules/ruff-n814-camelcase-imported-as-constant.rerail",
       "title": "Ruff N814: Camelcase imported as constant",
       "group": "Ruff",
+      "tags": ["naming", "imports"],
       "on": false
     },
     {
@@ -1827,6 +2102,7 @@
       "document": "rules/ruff-n815-mixed-case-variable-in-class-scope.rerail",
       "title": "Ruff N815: Mixed case variable in class scope",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -1834,6 +2110,7 @@
       "document": "rules/ruff-n816-mixed-case-variable-in-global-scope.rerail",
       "title": "Ruff N816: Mixed case variable in global scope",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -1841,6 +2118,7 @@
       "document": "rules/ruff-n817-camelcase-imported-as-acronym.rerail",
       "title": "Ruff N817: Camelcase imported as acronym",
       "group": "Ruff",
+      "tags": ["naming", "imports"],
       "on": false
     },
     {
@@ -1848,6 +2126,7 @@
       "document": "rules/ruff-n818-error-suffix-on-exception-name.rerail",
       "title": "Ruff N818: Error suffix on exception name",
       "group": "Ruff",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -1855,6 +2134,7 @@
       "document": "rules/ruff-npy001-numpy-deprecated-type-alias.rerail",
       "title": "Ruff NPY001: Numpy deprecated type alias",
       "group": "Ruff",
+      "tags": ["deprecation"],
       "on": false
     },
     {
@@ -1862,6 +2142,7 @@
       "document": "rules/ruff-npy002-numpy-legacy-random.rerail",
       "title": "Ruff NPY002: Numpy legacy random",
       "group": "Ruff",
+      "tags": ["deprecation"],
       "on": false
     },
     {
@@ -1869,6 +2150,7 @@
       "document": "rules/ruff-npy003-numpy-deprecated-function.rerail",
       "title": "Ruff NPY003: Numpy deprecated function",
       "group": "Ruff",
+      "tags": ["deprecation"],
       "on": false
     },
     {
@@ -1876,6 +2158,7 @@
       "document": "rules/ruff-npy201-numpy2-deprecation.rerail",
       "title": "Ruff NPY201: Numpy2 deprecation",
       "group": "Ruff",
+      "tags": ["deprecation", "dependencies"],
       "on": false
     },
     {
@@ -1883,6 +2166,7 @@
       "document": "rules/ruff-pd002-pandas-use-of-inplace-argument.rerail",
       "title": "Ruff PD002: Pandas use of inplace argument",
       "group": "Ruff",
+      "tags": ["mutability", "idioms"],
       "on": false
     },
     {
@@ -1890,6 +2174,7 @@
       "document": "rules/ruff-pd012-pandas-use-of-dot-read-table.rerail",
       "title": "Ruff PD012: Pandas use of dot read table",
       "group": "Ruff",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -1897,25 +2182,29 @@
       "document": "rules/ruff-pd101-pandas-nunique-constant-series-check.rerail",
       "title": "Ruff PD101: Pandas nunique constant series check",
       "group": "Ruff",
+      "tags": ["idioms"],
       "on": false
     },
     {
       "id": "ruff-perf101-unnecessary-list-cast",
       "document": "rules/ruff-perf101-unnecessary-list-cast.rerail",
       "title": "Ruff PERF101: Unnecessary list cast",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-perf102-incorrect-dict-iterator",
       "document": "rules/ruff-perf102-incorrect-dict-iterator.rerail",
       "title": "Ruff PERF102: Incorrect dict iterator",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-perf203-try-except-in-loop",
       "document": "rules/ruff-perf203-try-except-in-loop.rerail",
       "title": "Ruff PERF203: Try except in loop",
       "group": "Ruff",
+      "tags": ["error-handling"],
       "on": false
     },
     {
@@ -1923,19 +2212,22 @@
       "document": "rules/ruff-perf401-manual-list-comprehension.rerail",
       "title": "Ruff PERF401: Manual list comprehension",
       "group": "Ruff",
+      "tags": ["collections", "idioms"],
       "on": false
     },
     {
       "id": "ruff-perf402-manual-list-copy",
       "document": "rules/ruff-perf402-manual-list-copy.rerail",
       "title": "Ruff PERF402: Manual list copy",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-perf403-manual-dict-comprehension",
       "document": "rules/ruff-perf403-manual-dict-comprehension.rerail",
       "title": "Ruff PERF403: Manual dict comprehension",
       "group": "Ruff",
+      "tags": ["collections", "idioms"],
       "on": false
     },
     {
@@ -1943,6 +2235,7 @@
       "document": "rules/ruff-pgh003-blanket-type-ignore.rerail",
       "title": "Ruff PGH003: Blanket type ignore",
       "group": "Ruff",
+      "tags": ["suppressions", "types"],
       "on": false
     },
     {
@@ -1950,19 +2243,22 @@
       "document": "rules/ruff-pgh004-blanket-noqa.rerail",
       "title": "Ruff PGH004: Blanket noqa",
       "group": "Ruff",
+      "tags": ["suppressions"],
       "on": false
     },
     {
       "id": "ruff-pgh005-invalid-mock-access",
       "document": "rules/ruff-pgh005-invalid-mock-access.rerail",
       "title": "Ruff PGH005: Invalid mock access",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["testing"]
     },
     {
       "id": "ruff-pt001-pytest-fixture-incorrect-parentheses-style",
       "document": "rules/ruff-pt001-pytest-fixture-incorrect-parentheses-style.rerail",
       "title": "Ruff PT001: Pytest fixture incorrect parentheses style",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -1970,6 +2266,7 @@
       "document": "rules/ruff-pt002-pytest-fixture-positional-args.rerail",
       "title": "Ruff PT002: Pytest fixture positional args",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -1977,6 +2274,7 @@
       "document": "rules/ruff-pt003-pytest-extraneous-scope-function.rerail",
       "title": "Ruff PT003: Pytest extraneous scope function",
       "group": "Ruff",
+      "tags": ["testing", "dead-code"],
       "on": false
     },
     {
@@ -1984,6 +2282,7 @@
       "document": "rules/ruff-pt006-pytest-parametrize-names-wrong-type.rerail",
       "title": "Ruff PT006: Pytest parametrize names wrong type",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -1991,6 +2290,7 @@
       "document": "rules/ruff-pt007-pytest-parametrize-values-wrong-type.rerail",
       "title": "Ruff PT007: Pytest parametrize values wrong type",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -1998,6 +2298,7 @@
       "document": "rules/ruff-pt008-pytest-patch-with-lambda.rerail",
       "title": "Ruff PT008: Pytest patch with lambda",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -2005,19 +2306,22 @@
       "document": "rules/ruff-pt009-pytest-unittest-assertion.rerail",
       "title": "Ruff PT009: Pytest unittest assertion",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
       "id": "ruff-pt010-pytest-raises-without-exception",
       "document": "rules/ruff-pt010-pytest-raises-without-exception.rerail",
       "title": "Ruff PT010: Pytest raises without exception",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["testing"]
     },
     {
       "id": "ruff-pt011-pytest-raises-too-broad",
       "document": "rules/ruff-pt011-pytest-raises-too-broad.rerail",
       "title": "Ruff PT011: Pytest raises too broad",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -2025,6 +2329,7 @@
       "document": "rules/ruff-pt012-pytest-raises-with-multiple-statements.rerail",
       "title": "Ruff PT012: Pytest raises with multiple statements",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -2032,19 +2337,22 @@
       "document": "rules/ruff-pt013-pytest-incorrect-pytest-import.rerail",
       "title": "Ruff PT013: Pytest incorrect pytest import",
       "group": "Ruff",
+      "tags": ["testing", "imports"],
       "on": false
     },
     {
       "id": "ruff-pt014-pytest-duplicate-parametrize-test-cases",
       "document": "rules/ruff-pt014-pytest-duplicate-parametrize-test-cases.rerail",
       "title": "Ruff PT014: Pytest duplicate parametrize test cases",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["testing", "dead-code"]
     },
     {
       "id": "ruff-pt015-pytest-assert-always-false",
       "document": "rules/ruff-pt015-pytest-assert-always-false.rerail",
       "title": "Ruff PT015: Pytest assert always false",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -2052,6 +2360,7 @@
       "document": "rules/ruff-pt016-pytest-fail-without-message.rerail",
       "title": "Ruff PT016: Pytest fail without message",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -2059,6 +2368,7 @@
       "document": "rules/ruff-pt017-pytest-assert-in-except.rerail",
       "title": "Ruff PT017: Pytest assert in except",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -2066,6 +2376,7 @@
       "document": "rules/ruff-pt018-pytest-composite-assertion.rerail",
       "title": "Ruff PT018: Pytest composite assertion",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -2073,19 +2384,22 @@
       "document": "rules/ruff-pt019-pytest-fixture-param-without-value.rerail",
       "title": "Ruff PT019: Pytest fixture param without value",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
       "id": "ruff-pt020-pytest-deprecated-yield-fixture",
       "document": "rules/ruff-pt020-pytest-deprecated-yield-fixture.rerail",
       "title": "Ruff PT020: Pytest deprecated yield fixture",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["testing", "deprecation"]
     },
     {
       "id": "ruff-pt021-pytest-fixture-finalizer-callback",
       "document": "rules/ruff-pt021-pytest-fixture-finalizer-callback.rerail",
       "title": "Ruff PT021: Pytest fixture finalizer callback",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -2093,6 +2407,7 @@
       "document": "rules/ruff-pt022-pytest-useless-yield-fixture.rerail",
       "title": "Ruff PT022: Pytest useless yield fixture",
       "group": "Ruff",
+      "tags": ["testing", "idioms"],
       "on": false
     },
     {
@@ -2100,6 +2415,7 @@
       "document": "rules/ruff-pt023-pytest-incorrect-mark-parentheses-style.rerail",
       "title": "Ruff PT023: Pytest incorrect mark parentheses style",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -2107,25 +2423,29 @@
       "document": "rules/ruff-pt024-pytest-unnecessary-asyncio-mark-on-fixture.rerail",
       "title": "Ruff PT024: Pytest unnecessary asyncio mark on fixture",
       "group": "Ruff",
+      "tags": ["testing", "dead-code"],
       "on": false
     },
     {
       "id": "ruff-pt025-pytest-erroneous-use-fixtures-on-fixture",
       "document": "rules/ruff-pt025-pytest-erroneous-use-fixtures-on-fixture.rerail",
       "title": "Ruff PT025: Pytest erroneous use fixtures on fixture",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["testing", "dead-code"]
     },
     {
       "id": "ruff-pt026-pytest-use-fixtures-without-parameters",
       "document": "rules/ruff-pt026-pytest-use-fixtures-without-parameters.rerail",
       "title": "Ruff PT026: Pytest use fixtures without parameters",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["testing", "dead-code"]
     },
     {
       "id": "ruff-pt027-pytest-unittest-raises-assertion",
       "document": "rules/ruff-pt027-pytest-unittest-raises-assertion.rerail",
       "title": "Ruff PT027: Pytest unittest raises assertion",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -2133,6 +2453,7 @@
       "document": "rules/ruff-pt028-pytest-parameter-with-default-argument.rerail",
       "title": "Ruff PT028: Pytest parameter with default argument",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
@@ -2140,19 +2461,22 @@
       "document": "rules/ruff-pt030-pytest-warns-too-broad.rerail",
       "title": "Ruff PT030: Pytest warns too broad",
       "group": "Ruff",
+      "tags": ["testing"],
       "on": false
     },
     {
       "id": "ruff-pt031-pytest-warns-with-multiple-statements",
       "document": "rules/ruff-pt031-pytest-warns-with-multiple-statements.rerail",
       "title": "Ruff PT031: Pytest warns with multiple statements",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["testing"]
     },
     {
       "id": "ruff-pth100-os-path-abspath",
       "document": "rules/ruff-pth100-os-path-abspath.rerail",
       "title": "Ruff PTH100: Os path abspath",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2160,6 +2484,7 @@
       "document": "rules/ruff-pth101-os-chmod.rerail",
       "title": "Ruff PTH101: Os chmod",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2167,6 +2492,7 @@
       "document": "rules/ruff-pth102-os-mkdir.rerail",
       "title": "Ruff PTH102: Os mkdir",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2174,6 +2500,7 @@
       "document": "rules/ruff-pth103-os-makedirs.rerail",
       "title": "Ruff PTH103: Os makedirs",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2181,6 +2508,7 @@
       "document": "rules/ruff-pth104-os-rename.rerail",
       "title": "Ruff PTH104: Os rename",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2188,6 +2516,7 @@
       "document": "rules/ruff-pth105-os-replace.rerail",
       "title": "Ruff PTH105: Os replace",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2195,6 +2524,7 @@
       "document": "rules/ruff-pth106-os-rmdir.rerail",
       "title": "Ruff PTH106: Os rmdir",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2202,6 +2532,7 @@
       "document": "rules/ruff-pth107-os-remove.rerail",
       "title": "Ruff PTH107: Os remove",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2209,6 +2540,7 @@
       "document": "rules/ruff-pth108-os-unlink.rerail",
       "title": "Ruff PTH108: Os unlink",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2216,6 +2548,7 @@
       "document": "rules/ruff-pth109-os-getcwd.rerail",
       "title": "Ruff PTH109: Os getcwd",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2223,6 +2556,7 @@
       "document": "rules/ruff-pth110-os-path-exists.rerail",
       "title": "Ruff PTH110: Os path exists",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2230,6 +2564,7 @@
       "document": "rules/ruff-pth111-os-path-expanduser.rerail",
       "title": "Ruff PTH111: Os path expanduser",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2237,6 +2572,7 @@
       "document": "rules/ruff-pth112-os-path-isdir.rerail",
       "title": "Ruff PTH112: Os path isdir",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2244,6 +2580,7 @@
       "document": "rules/ruff-pth113-os-path-isfile.rerail",
       "title": "Ruff PTH113: Os path isfile",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2251,6 +2588,7 @@
       "document": "rules/ruff-pth114-os-path-islink.rerail",
       "title": "Ruff PTH114: Os path islink",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2258,6 +2596,7 @@
       "document": "rules/ruff-pth115-os-readlink.rerail",
       "title": "Ruff PTH115: Os readlink",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2265,6 +2604,7 @@
       "document": "rules/ruff-pth116-os-stat.rerail",
       "title": "Ruff PTH116: Os stat",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2272,6 +2612,7 @@
       "document": "rules/ruff-pth117-os-path-isabs.rerail",
       "title": "Ruff PTH117: Os path isabs",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2279,6 +2620,7 @@
       "document": "rules/ruff-pth118-os-path-join.rerail",
       "title": "Ruff PTH118: Os path join",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2286,6 +2628,7 @@
       "document": "rules/ruff-pth119-os-path-basename.rerail",
       "title": "Ruff PTH119: Os path basename",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2293,6 +2636,7 @@
       "document": "rules/ruff-pth120-os-path-dirname.rerail",
       "title": "Ruff PTH120: Os path dirname",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2300,6 +2644,7 @@
       "document": "rules/ruff-pth121-os-path-samefile.rerail",
       "title": "Ruff PTH121: Os path samefile",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2307,6 +2652,7 @@
       "document": "rules/ruff-pth122-os-path-splitext.rerail",
       "title": "Ruff PTH122: Os path splitext",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2314,19 +2660,22 @@
       "document": "rules/ruff-pth123-builtin-open.rerail",
       "title": "Ruff PTH123: Builtin open",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
       "id": "ruff-pth124-py-path",
       "document": "rules/ruff-pth124-py-path.rerail",
       "title": "Ruff PTH124: Py path",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["filesystem", "deprecation"]
     },
     {
       "id": "ruff-pth201-path-constructor-current-directory",
       "document": "rules/ruff-pth201-path-constructor-current-directory.rerail",
       "title": "Ruff PTH201: Path constructor current directory",
       "group": "Ruff",
+      "tags": ["filesystem", "dead-code"],
       "on": false
     },
     {
@@ -2334,6 +2683,7 @@
       "document": "rules/ruff-pth202-os-path-getsize.rerail",
       "title": "Ruff PTH202: Os path getsize",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2341,6 +2691,7 @@
       "document": "rules/ruff-pth203-os-path-getatime.rerail",
       "title": "Ruff PTH203: Os path getatime",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2348,6 +2699,7 @@
       "document": "rules/ruff-pth204-os-path-getmtime.rerail",
       "title": "Ruff PTH204: Os path getmtime",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2355,6 +2707,7 @@
       "document": "rules/ruff-pth205-os-path-getctime.rerail",
       "title": "Ruff PTH205: Os path getctime",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2362,6 +2715,7 @@
       "document": "rules/ruff-pth206-os-sep-split.rerail",
       "title": "Ruff PTH206: Os sep split",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2369,6 +2723,7 @@
       "document": "rules/ruff-pth207-glob.rerail",
       "title": "Ruff PTH207: Glob",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2376,19 +2731,22 @@
       "document": "rules/ruff-pth208-os-listdir.rerail",
       "title": "Ruff PTH208: Os listdir",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
       "id": "ruff-pth210-invalid-pathlib-with-suffix",
       "document": "rules/ruff-pth210-invalid-pathlib-with-suffix.rerail",
       "title": "Ruff PTH210: Invalid pathlib with suffix",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["filesystem", "strings"]
     },
     {
       "id": "ruff-pth211-os-symlink",
       "document": "rules/ruff-pth211-os-symlink.rerail",
       "title": "Ruff PTH211: Os symlink",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -2396,6 +2754,7 @@
       "document": "rules/ruff-pyi001-unprefixed-type-param.rerail",
       "title": "Ruff PYI001: Unprefixed type param",
       "group": "Ruff",
+      "tags": ["types", "naming"],
       "on": true
     },
     {
@@ -2403,6 +2762,7 @@
       "document": "rules/ruff-pyi002-complex-if-statement-in-stub.rerail",
       "title": "Ruff PYI002: Complex if statement in stub",
       "group": "Ruff",
+      "tags": ["types", "compatibility"],
       "on": true
     },
     {
@@ -2410,6 +2770,7 @@
       "document": "rules/ruff-pyi003-unrecognized-version-info-check.rerail",
       "title": "Ruff PYI003: Unrecognized version info check",
       "group": "Ruff",
+      "tags": ["types", "compatibility"],
       "on": true
     },
     {
@@ -2417,6 +2778,7 @@
       "document": "rules/ruff-pyi004-patch-version-comparison.rerail",
       "title": "Ruff PYI004: Patch version comparison",
       "group": "Ruff",
+      "tags": ["types", "compatibility"],
       "on": true
     },
     {
@@ -2424,19 +2786,22 @@
       "document": "rules/ruff-pyi005-wrong-tuple-length-version-comparison.rerail",
       "title": "Ruff PYI005: Wrong tuple length version comparison",
       "group": "Ruff",
+      "tags": ["types", "compatibility"],
       "on": true
     },
     {
       "id": "ruff-pyi006-bad-version-info-comparison",
       "document": "rules/ruff-pyi006-bad-version-info-comparison.rerail",
       "title": "Ruff PYI006: Bad version info comparison",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "compatibility"]
     },
     {
       "id": "ruff-pyi007-unrecognized-platform-check",
       "document": "rules/ruff-pyi007-unrecognized-platform-check.rerail",
       "title": "Ruff PYI007: Unrecognized platform check",
       "group": "Ruff",
+      "tags": ["types", "compatibility"],
       "on": true
     },
     {
@@ -2444,6 +2809,7 @@
       "document": "rules/ruff-pyi008-unrecognized-platform-name.rerail",
       "title": "Ruff PYI008: Unrecognized platform name",
       "group": "Ruff",
+      "tags": ["types", "compatibility"],
       "on": true
     },
     {
@@ -2451,6 +2817,7 @@
       "document": "rules/ruff-pyi009-pass-statement-stub-body.rerail",
       "title": "Ruff PYI009: Pass statement stub body",
       "group": "Ruff",
+      "tags": ["types", "dead-code"],
       "on": true
     },
     {
@@ -2458,6 +2825,7 @@
       "document": "rules/ruff-pyi010-non-empty-stub-body.rerail",
       "title": "Ruff PYI010: Non empty stub body",
       "group": "Ruff",
+      "tags": ["types", "dead-code"],
       "on": true
     },
     {
@@ -2465,6 +2833,7 @@
       "document": "rules/ruff-pyi011-typed-argument-default-in-stub.rerail",
       "title": "Ruff PYI011: Typed argument default in stub",
       "group": "Ruff",
+      "tags": ["types"],
       "on": false
     },
     {
@@ -2472,19 +2841,22 @@
       "document": "rules/ruff-pyi012-pass-in-class-body.rerail",
       "title": "Ruff PYI012: Pass in class body",
       "group": "Ruff",
+      "tags": ["types", "dead-code"],
       "on": true
     },
     {
       "id": "ruff-pyi013-ellipsis-in-non-empty-class-body",
       "document": "rules/ruff-pyi013-ellipsis-in-non-empty-class-body.rerail",
       "title": "Ruff PYI013: Ellipsis in non empty class body",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "dead-code"]
     },
     {
       "id": "ruff-pyi014-argument-default-in-stub",
       "document": "rules/ruff-pyi014-argument-default-in-stub.rerail",
       "title": "Ruff PYI014: Argument default in stub",
       "group": "Ruff",
+      "tags": ["types"],
       "on": false
     },
     {
@@ -2492,6 +2864,7 @@
       "document": "rules/ruff-pyi015-assignment-default-in-stub.rerail",
       "title": "Ruff PYI015: Assignment default in stub",
       "group": "Ruff",
+      "tags": ["types"],
       "on": true
     },
     {
@@ -2499,25 +2872,29 @@
       "document": "rules/ruff-pyi017-complex-assignment-in-stub.rerail",
       "title": "Ruff PYI017: Complex assignment in stub",
       "group": "Ruff",
+      "tags": ["types"],
       "on": true
     },
     {
       "id": "ruff-pyi018-unused-private-type-var",
       "document": "rules/ruff-pyi018-unused-private-type-var.rerail",
       "title": "Ruff PYI018: Unused private type var",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "dead-code"]
     },
     {
       "id": "ruff-pyi019-custom-type-var-for-self",
       "document": "rules/ruff-pyi019-custom-type-var-for-self.rerail",
       "title": "Ruff PYI019: Custom type var for self",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "idioms"]
     },
     {
       "id": "ruff-pyi020-quoted-annotation-in-stub",
       "document": "rules/ruff-pyi020-quoted-annotation-in-stub.rerail",
       "title": "Ruff PYI020: Quoted annotation in stub",
       "group": "Ruff",
+      "tags": ["types"],
       "on": true
     },
     {
@@ -2525,6 +2902,7 @@
       "document": "rules/ruff-pyi021-docstring-in-stub.rerail",
       "title": "Ruff PYI021: Docstring in stub",
       "group": "Ruff",
+      "tags": ["types", "documentation"],
       "on": false
     },
     {
@@ -2532,19 +2910,22 @@
       "document": "rules/ruff-pyi024-collections-named-tuple.rerail",
       "title": "Ruff PYI024: Collections named tuple",
       "group": "Ruff",
+      "tags": ["types", "idioms"],
       "on": false
     },
     {
       "id": "ruff-pyi025-unaliased-collections-abc-set-import",
       "document": "rules/ruff-pyi025-unaliased-collections-abc-set-import.rerail",
       "title": "Ruff PYI025: Unaliased collections abc set import",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "imports"]
     },
     {
       "id": "ruff-pyi026-type-alias-without-annotation",
       "document": "rules/ruff-pyi026-type-alias-without-annotation.rerail",
       "title": "Ruff PYI026: Type alias without annotation",
       "group": "Ruff",
+      "tags": ["types"],
       "on": true
     },
     {
@@ -2552,108 +2933,125 @@
       "document": "rules/ruff-pyi029-str-or-repr-defined-in-stub.rerail",
       "title": "Ruff PYI029: Str or repr defined in stub",
       "group": "Ruff",
+      "tags": ["types", "dead-code"],
       "on": true
     },
     {
       "id": "ruff-pyi030-unnecessary-literal-union",
       "document": "rules/ruff-pyi030-unnecessary-literal-union.rerail",
       "title": "Ruff PYI030: Unnecessary literal union",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "idioms"]
     },
     {
       "id": "ruff-pyi032-any-eq-ne-annotation",
       "document": "rules/ruff-pyi032-any-eq-ne-annotation.rerail",
       "title": "Ruff PYI032: Any eq ne annotation",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types"]
     },
     {
       "id": "ruff-pyi033-legacy-type-comment",
       "document": "rules/ruff-pyi033-legacy-type-comment.rerail",
       "title": "Ruff PYI033: Legacy type comment",
       "group": "Ruff",
+      "tags": ["types", "deprecation"],
       "on": true
     },
     {
       "id": "ruff-pyi034-non-self-return-type",
       "document": "rules/ruff-pyi034-non-self-return-type.rerail",
       "title": "Ruff PYI034: Non self return type",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types"]
     },
     {
       "id": "ruff-pyi035-unassigned-special-variable-in-stub",
       "document": "rules/ruff-pyi035-unassigned-special-variable-in-stub.rerail",
       "title": "Ruff PYI035: Unassigned special variable in stub",
       "group": "Ruff",
+      "tags": ["types"],
       "on": true
     },
     {
       "id": "ruff-pyi036-bad-exit-annotation",
       "document": "rules/ruff-pyi036-bad-exit-annotation.rerail",
       "title": "Ruff PYI036: Bad exit annotation",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types"]
     },
     {
       "id": "ruff-pyi041-redundant-numeric-union",
       "document": "rules/ruff-pyi041-redundant-numeric-union.rerail",
       "title": "Ruff PYI041: Redundant numeric union",
       "group": "Ruff",
+      "tags": ["types", "dead-code"],
       "on": true
     },
     {
       "id": "ruff-pyi042-snake-case-type-alias",
       "document": "rules/ruff-pyi042-snake-case-type-alias.rerail",
       "title": "Ruff PYI042: Snake case type alias",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "naming"]
     },
     {
       "id": "ruff-pyi043-t-suffixed-type-alias",
       "document": "rules/ruff-pyi043-t-suffixed-type-alias.rerail",
       "title": "Ruff PYI043: T suffixed type alias",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "naming"]
     },
     {
       "id": "ruff-pyi044-future-annotations-in-stub",
       "document": "rules/ruff-pyi044-future-annotations-in-stub.rerail",
       "title": "Ruff PYI044: Future annotations in stub",
       "group": "Ruff",
+      "tags": ["types", "imports", "dead-code"],
       "on": true
     },
     {
       "id": "ruff-pyi045-iter-method-return-iterable",
       "document": "rules/ruff-pyi045-iter-method-return-iterable.rerail",
       "title": "Ruff PYI045: Iter method return iterable",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types"]
     },
     {
       "id": "ruff-pyi046-unused-private-protocol",
       "document": "rules/ruff-pyi046-unused-private-protocol.rerail",
       "title": "Ruff PYI046: Unused private protocol",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "dead-code"]
     },
     {
       "id": "ruff-pyi047-unused-private-type-alias",
       "document": "rules/ruff-pyi047-unused-private-type-alias.rerail",
       "title": "Ruff PYI047: Unused private type alias",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "dead-code"]
     },
     {
       "id": "ruff-pyi048-stub-body-multiple-statements",
       "document": "rules/ruff-pyi048-stub-body-multiple-statements.rerail",
       "title": "Ruff PYI048: Stub body multiple statements",
       "group": "Ruff",
+      "tags": ["types"],
       "on": true
     },
     {
       "id": "ruff-pyi049-unused-private-typed-dict",
       "document": "rules/ruff-pyi049-unused-private-typed-dict.rerail",
       "title": "Ruff PYI049: Unused private typed dict",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "dead-code"]
     },
     {
       "id": "ruff-pyi050-no-return-argument-annotation-in-stub",
       "document": "rules/ruff-pyi050-no-return-argument-annotation-in-stub.rerail",
       "title": "Ruff PYI050: No return argument annotation in stub",
       "group": "Ruff",
+      "tags": ["types"],
       "on": true
     },
     {
@@ -2661,6 +3059,7 @@
       "document": "rules/ruff-pyi051-redundant-literal-union.rerail",
       "title": "Ruff PYI051: Redundant literal union",
       "group": "Ruff",
+      "tags": ["types", "dead-code"],
       "on": false
     },
     {
@@ -2668,6 +3067,7 @@
       "document": "rules/ruff-pyi052-unannotated-assignment-in-stub.rerail",
       "title": "Ruff PYI052: Unannotated assignment in stub",
       "group": "Ruff",
+      "tags": ["types"],
       "on": true
     },
     {
@@ -2675,6 +3075,7 @@
       "document": "rules/ruff-pyi053-string-or-bytes-too-long.rerail",
       "title": "Ruff PYI053: String or bytes too long",
       "group": "Ruff",
+      "tags": ["types", "strings"],
       "on": false
     },
     {
@@ -2682,68 +3083,79 @@
       "document": "rules/ruff-pyi054-numeric-literal-too-long.rerail",
       "title": "Ruff PYI054: Numeric literal too long",
       "group": "Ruff",
+      "tags": ["types", "numbers"],
       "on": false
     },
     {
       "id": "ruff-pyi055-unnecessary-type-union",
       "document": "rules/ruff-pyi055-unnecessary-type-union.rerail",
       "title": "Ruff PYI055: Unnecessary type union",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "idioms"]
     },
     {
       "id": "ruff-pyi056-unsupported-method-call-on-all",
       "document": "rules/ruff-pyi056-unsupported-method-call-on-all.rerail",
       "title": "Ruff PYI056: Unsupported method call on all",
       "group": "Ruff",
+      "tags": ["types", "imports"],
       "on": false
     },
     {
       "id": "ruff-pyi057-byte-string-usage",
       "document": "rules/ruff-pyi057-byte-string-usage.rerail",
       "title": "Ruff PYI057: Byte string usage",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "deprecation"]
     },
     {
       "id": "ruff-pyi058-generator-return-from-iter-method",
       "document": "rules/ruff-pyi058-generator-return-from-iter-method.rerail",
       "title": "Ruff PYI058: Generator return from iter method",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types"]
     },
     {
       "id": "ruff-pyi059-generic-not-last-base-class",
       "document": "rules/ruff-pyi059-generic-not-last-base-class.rerail",
       "title": "Ruff PYI059: Generic not last base class",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "idioms"]
     },
     {
       "id": "ruff-pyi061-redundant-none-literal",
       "document": "rules/ruff-pyi061-redundant-none-literal.rerail",
       "title": "Ruff PYI061: Redundant none literal",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "idioms"]
     },
     {
       "id": "ruff-pyi062-duplicate-literal-member",
       "document": "rules/ruff-pyi062-duplicate-literal-member.rerail",
       "title": "Ruff PYI062: Duplicate literal member",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "dead-code"]
     },
     {
       "id": "ruff-pyi063-pep484-style-positional-only-parameter",
       "document": "rules/ruff-pyi063-pep484-style-positional-only-parameter.rerail",
       "title": "Ruff PYI063: Pep484 style positional only parameter",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "idioms"]
     },
     {
       "id": "ruff-pyi064-redundant-final-literal",
       "document": "rules/ruff-pyi064-redundant-final-literal.rerail",
       "title": "Ruff PYI064: Redundant final literal",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "idioms"]
     },
     {
       "id": "ruff-pyi066-bad-version-info-order",
       "document": "rules/ruff-pyi066-bad-version-info-order.rerail",
       "title": "Ruff PYI066: Bad version info order",
       "group": "Ruff",
+      "tags": ["types", "compatibility"],
       "on": true
     },
     {
@@ -2751,6 +3163,7 @@
       "document": "rules/ruff-rse102-unnecessary-paren-on-raise-exception.rerail",
       "title": "Ruff RSE102: Unnecessary paren on raise exception",
       "group": "Ruff",
+      "tags": ["error-handling", "idioms"],
       "on": false
     },
     {
@@ -2758,6 +3171,7 @@
       "document": "rules/ruff-ruf001-ambiguous-unicode-character-string.rerail",
       "title": "Ruff RUF001: Ambiguous unicode character string",
       "group": "Ruff",
+      "tags": ["strings"],
       "on": false
     },
     {
@@ -2765,6 +3179,7 @@
       "document": "rules/ruff-ruf002-ambiguous-unicode-character-docstring.rerail",
       "title": "Ruff RUF002: Ambiguous unicode character docstring",
       "group": "Ruff",
+      "tags": ["strings", "documentation"],
       "on": false
     },
     {
@@ -2772,6 +3187,7 @@
       "document": "rules/ruff-ruf003-ambiguous-unicode-character-comment.rerail",
       "title": "Ruff RUF003: Ambiguous unicode character comment",
       "group": "Ruff",
+      "tags": ["strings", "documentation"],
       "on": false
     },
     {
@@ -2779,6 +3195,7 @@
       "document": "rules/ruff-ruf005-collection-literal-concatenation.rerail",
       "title": "Ruff RUF005: Collection literal concatenation",
       "group": "Ruff",
+      "tags": ["collections", "idioms"],
       "on": false
     },
     {
@@ -2786,19 +3203,22 @@
       "document": "rules/ruff-ruf006-asyncio-dangling-task.rerail",
       "title": "Ruff RUF006: Asyncio dangling task",
       "group": "Ruff",
+      "tags": ["async", "resource-management"],
       "on": false
     },
     {
       "id": "ruff-ruf007-zip-instead-of-pairwise",
       "document": "rules/ruff-ruf007-zip-instead-of-pairwise.rerail",
       "title": "Ruff RUF007: Zip instead of pairwise",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-ruf008-mutable-dataclass-default",
       "document": "rules/ruff-ruf008-mutable-dataclass-default.rerail",
       "title": "Ruff RUF008: Mutable dataclass default",
       "group": "Ruff",
+      "tags": ["mutability"],
       "on": true
     },
     {
@@ -2806,19 +3226,22 @@
       "document": "rules/ruff-ruf009-function-call-in-dataclass-default-argument.rerail",
       "title": "Ruff RUF009: Function call in dataclass default argument",
       "group": "Ruff",
+      "tags": ["mutability"],
       "on": true
     },
     {
       "id": "ruff-ruf010-explicit-f-string-type-conversion",
       "document": "rules/ruff-ruf010-explicit-f-string-type-conversion.rerail",
       "title": "Ruff RUF010: Explicit f string type conversion",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings", "idioms"]
     },
     {
       "id": "ruff-ruf012-mutable-class-default",
       "document": "rules/ruff-ruf012-mutable-class-default.rerail",
       "title": "Ruff RUF012: Mutable class default",
       "group": "Ruff",
+      "tags": ["mutability"],
       "on": true
     },
     {
@@ -2826,178 +3249,207 @@
       "document": "rules/ruff-ruf013-implicit-optional.rerail",
       "title": "Ruff RUF013: Implicit optional",
       "group": "Ruff",
+      "tags": ["types", "null-handling"],
       "on": true
     },
     {
       "id": "ruff-ruf015-unnecessary-iterable-allocation-for-first-element",
       "document": "rules/ruff-ruf015-unnecessary-iterable-allocation-for-first-element.rerail",
       "title": "Ruff RUF015: Unnecessary iterable allocation for first element",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-ruf016-invalid-index-type",
       "document": "rules/ruff-ruf016-invalid-index-type.rerail",
       "title": "Ruff RUF016: Invalid index type",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "types"]
     },
     {
       "id": "ruff-ruf017-quadratic-list-summation",
       "document": "rules/ruff-ruf017-quadratic-list-summation.rerail",
       "title": "Ruff RUF017: Quadratic list summation",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-ruf018-assignment-in-assert",
       "document": "rules/ruff-ruf018-assignment-in-assert.rerail",
       "title": "Ruff RUF018: Assignment in assert",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["testing"]
     },
     {
       "id": "ruff-ruf019-unnecessary-key-check",
       "document": "rules/ruff-ruf019-unnecessary-key-check.rerail",
       "title": "Ruff RUF019: Unnecessary key check",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-ruf020-never-union",
       "document": "rules/ruff-ruf020-never-union.rerail",
       "title": "Ruff RUF020: Never union",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "dead-code"]
     },
     {
       "id": "ruff-ruf021-parenthesize-chained-operators",
       "document": "rules/ruff-ruf021-parenthesize-chained-operators.rerail",
       "title": "Ruff RUF021: Parenthesize chained operators",
       "group": "Ruff",
+      "tags": ["formatting"],
       "on": false
     },
     {
       "id": "ruff-ruf022-unsorted-dunder-all",
       "document": "rules/ruff-ruf022-unsorted-dunder-all.rerail",
       "title": "Ruff RUF022: Unsorted dunder all",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["formatting", "imports"]
     },
     {
       "id": "ruff-ruf023-unsorted-dunder-slots",
       "document": "rules/ruff-ruf023-unsorted-dunder-slots.rerail",
       "title": "Ruff RUF023: Unsorted dunder slots",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["formatting"]
     },
     {
       "id": "ruff-ruf024-mutable-fromkeys-value",
       "document": "rules/ruff-ruf024-mutable-fromkeys-value.rerail",
       "title": "Ruff RUF024: Mutable fromkeys value",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["mutability", "collections"]
     },
     {
       "id": "ruff-ruf026-default-factory-kwarg",
       "document": "rules/ruff-ruf026-default-factory-kwarg.rerail",
       "title": "Ruff RUF026: Default factory kwarg",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections"]
     },
     {
       "id": "ruff-ruf028-invalid-formatter-suppression-comment",
       "document": "rules/ruff-ruf028-invalid-formatter-suppression-comment.rerail",
       "title": "Ruff RUF028: Invalid formatter suppression comment",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["formatting", "documentation"]
     },
     {
       "id": "ruff-ruf030-assert-with-print-message",
       "document": "rules/ruff-ruf030-assert-with-print-message.rerail",
       "title": "Ruff RUF030: Assert with print message",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["testing", "debug-code"]
     },
     {
       "id": "ruff-ruf032-decimal-from-float-literal",
       "document": "rules/ruff-ruf032-decimal-from-float-literal.rerail",
       "title": "Ruff RUF032: Decimal from float literal",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["numbers"]
     },
     {
       "id": "ruff-ruf033-post-init-default",
       "document": "rules/ruff-ruf033-post-init-default.rerail",
       "title": "Ruff RUF033: Post init default",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms"]
     },
     {
       "id": "ruff-ruf034-useless-if-else",
       "document": "rules/ruff-ruf034-useless-if-else.rerail",
       "title": "Ruff RUF034: Useless if else",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["dead-code", "control-flow"]
     },
     {
       "id": "ruff-ruf037-unnecessary-empty-iterable-within-deque-call",
       "document": "rules/ruff-ruf037-unnecessary-empty-iterable-within-deque-call.rerail",
       "title": "Ruff RUF037: Unnecessary empty iterable within deque call",
       "group": "Ruff",
+      "tags": ["collections", "dead-code"],
       "on": false
     },
     {
       "id": "ruff-ruf040-invalid-assert-message-literal-argument",
       "document": "rules/ruff-ruf040-invalid-assert-message-literal-argument.rerail",
       "title": "Ruff RUF040: Invalid assert message literal argument",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["testing"]
     },
     {
       "id": "ruff-ruf041-unnecessary-nested-literal",
       "document": "rules/ruff-ruf041-unnecessary-nested-literal.rerail",
       "title": "Ruff RUF041: Unnecessary nested literal",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "idioms"]
     },
     {
       "id": "ruff-ruf043-pytest-raises-ambiguous-pattern",
       "document": "rules/ruff-ruf043-pytest-raises-ambiguous-pattern.rerail",
       "title": "Ruff RUF043: Pytest raises ambiguous pattern",
       "group": "Ruff",
+      "tags": ["testing", "strings"],
       "on": false
     },
     {
       "id": "ruff-ruf046-unnecessary-cast-to-int",
       "document": "rules/ruff-ruf046-unnecessary-cast-to-int.rerail",
       "title": "Ruff RUF046: Unnecessary cast to int",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["numbers", "dead-code"]
     },
     {
       "id": "ruff-ruf048-map-int-version-parsing",
       "document": "rules/ruff-ruf048-map-int-version-parsing.rerail",
       "title": "Ruff RUF048: Map int version parsing",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["numbers", "strings"]
     },
     {
       "id": "ruff-ruf049-dataclass-enum",
       "document": "rules/ruff-ruf049-dataclass-enum.rerail",
       "title": "Ruff RUF049: Dataclass enum",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms"]
     },
     {
       "id": "ruff-ruf051-if-key-in-dict-del",
       "document": "rules/ruff-ruf051-if-key-in-dict-del.rerail",
       "title": "Ruff RUF051: If key in dict del",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-ruf057-unnecessary-round",
       "document": "rules/ruff-ruf057-unnecessary-round.rerail",
       "title": "Ruff RUF057: Unnecessary round",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["numbers", "dead-code"]
     },
     {
       "id": "ruff-ruf058-starmap-zip",
       "document": "rules/ruff-ruf058-starmap-zip.rerail",
       "title": "Ruff RUF058: Starmap zip",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-ruf059-unused-unpacked-variable",
       "document": "rules/ruff-ruf059-unused-unpacked-variable.rerail",
       "title": "Ruff RUF059: Unused unpacked variable",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["dead-code", "naming"]
     },
     {
       "id": "ruff-ruf060-in-empty-collection",
       "document": "rules/ruff-ruf060-in-empty-collection.rerail",
       "title": "Ruff RUF060: In empty collection",
       "group": "Ruff",
+      "tags": ["collections", "comparisons"],
       "on": false
     },
     {
@@ -3005,32 +3457,37 @@
       "document": "rules/ruff-ruf061-legacy-form-pytest-raises.rerail",
       "title": "Ruff RUF061: Legacy form pytest raises",
       "group": "Ruff",
+      "tags": ["testing", "idioms"],
       "on": false
     },
     {
       "id": "ruff-ruf063-access-annotations-from-class-dict",
       "document": "rules/ruff-ruf063-access-annotations-from-class-dict.rerail",
       "title": "Ruff RUF063: Access annotations from class dict",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types"]
     },
     {
       "id": "ruff-ruf064-non-octal-permissions",
       "document": "rules/ruff-ruf064-non-octal-permissions.rerail",
       "title": "Ruff RUF064: Non octal permissions",
       "group": "Ruff",
+      "tags": ["filesystem", "numbers"],
       "on": false
     },
     {
       "id": "ruff-ruf068-duplicate-entry-in-dunder-all",
       "document": "rules/ruff-ruf068-duplicate-entry-in-dunder-all.rerail",
       "title": "Ruff RUF068: Duplicate entry in dunder all",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["imports", "dead-code"]
     },
     {
       "id": "ruff-slf001-private-member-access",
       "document": "rules/ruff-slf001-private-member-access.rerail",
       "title": "Ruff SLF001: Private member access",
       "group": "Ruff",
+      "tags": ["encapsulation"],
       "on": false
     },
     {
@@ -3038,6 +3495,7 @@
       "document": "rules/ruff-slot000-no-slots-in-str-subclass.rerail",
       "title": "Ruff SLOT000: No slots in str subclass",
       "group": "Ruff",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -3045,6 +3503,7 @@
       "document": "rules/ruff-slot001-no-slots-in-tuple-subclass.rerail",
       "title": "Ruff SLOT001: No slots in tuple subclass",
       "group": "Ruff",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -3052,6 +3511,7 @@
       "document": "rules/ruff-slot002-no-slots-in-namedtuple-subclass.rerail",
       "title": "Ruff SLOT002: No slots in namedtuple subclass",
       "group": "Ruff",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -3059,6 +3519,7 @@
       "document": "rules/ruff-t201-print.rerail",
       "title": "Ruff T201: Print",
       "group": "Ruff",
+      "tags": ["debug-code", "logging"],
       "on": false
     },
     {
@@ -3066,32 +3527,37 @@
       "document": "rules/ruff-t203-p-print.rerail",
       "title": "Ruff T203: P print",
       "group": "Ruff",
+      "tags": ["debug-code", "logging"],
       "on": false
     },
     {
       "id": "ruff-tc005-empty-type-checking-block",
       "document": "rules/ruff-tc005-empty-type-checking-block.rerail",
       "title": "Ruff TC005: Empty type checking block",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "dead-code"]
     },
     {
       "id": "ruff-tc006-runtime-cast-value",
       "document": "rules/ruff-tc006-runtime-cast-value.rerail",
       "title": "Ruff TC006: Runtime cast value",
       "group": "Ruff",
+      "tags": ["types"],
       "on": false
     },
     {
       "id": "ruff-tc010-runtime-string-union",
       "document": "rules/ruff-tc010-runtime-string-union.rerail",
       "title": "Ruff TC010: Runtime string union",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types"]
     },
     {
       "id": "ruff-td001-invalid-todo-tag",
       "document": "rules/ruff-td001-invalid-todo-tag.rerail",
       "title": "Ruff TD001: Invalid todo tag",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -3099,6 +3565,7 @@
       "document": "rules/ruff-td002-missing-todo-author.rerail",
       "title": "Ruff TD002: Missing todo author",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -3106,6 +3573,7 @@
       "document": "rules/ruff-td003-missing-todo-link.rerail",
       "title": "Ruff TD003: Missing todo link",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -3113,6 +3581,7 @@
       "document": "rules/ruff-td004-missing-todo-colon.rerail",
       "title": "Ruff TD004: Missing todo colon",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -3120,6 +3589,7 @@
       "document": "rules/ruff-td005-missing-todo-description.rerail",
       "title": "Ruff TD005: Missing todo description",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -3127,6 +3597,7 @@
       "document": "rules/ruff-td006-invalid-todo-capitalization.rerail",
       "title": "Ruff TD006: Invalid todo capitalization",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -3134,6 +3605,7 @@
       "document": "rules/ruff-td007-missing-space-after-todo-colon.rerail",
       "title": "Ruff TD007: Missing space after todo colon",
       "group": "Ruff",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -3141,44 +3613,51 @@
       "document": "rules/ruff-tid252-relative-imports.rerail",
       "title": "Ruff TID252: Relative imports",
       "group": "Ruff",
+      "tags": ["imports"],
       "on": false
     },
     {
       "id": "ruff-try002-raise-vanilla-class",
       "document": "rules/ruff-try002-raise-vanilla-class.rerail",
       "title": "Ruff TRY002: Raise vanilla class",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling"]
     },
     {
       "id": "ruff-try003-raise-vanilla-args",
       "document": "rules/ruff-try003-raise-vanilla-args.rerail",
       "title": "Ruff TRY003: Raise vanilla args",
       "group": "Ruff",
+      "tags": ["error-handling"],
       "on": false
     },
     {
       "id": "ruff-try004-type-check-without-type-error",
       "document": "rules/ruff-try004-type-check-without-type-error.rerail",
       "title": "Ruff TRY004: Type check without type error",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling", "types"]
     },
     {
       "id": "ruff-try201-verbose-raise",
       "document": "rules/ruff-try201-verbose-raise.rerail",
       "title": "Ruff TRY201: Verbose raise",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling", "idioms"]
     },
     {
       "id": "ruff-try203-useless-try-except",
       "document": "rules/ruff-try203-useless-try-except.rerail",
       "title": "Ruff TRY203: Useless try except",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling", "dead-code"]
     },
     {
       "id": "ruff-try300-try-consider-else",
       "document": "rules/ruff-try300-try-consider-else.rerail",
       "title": "Ruff TRY300: Try consider else",
       "group": "Ruff",
+      "tags": ["error-handling", "control-flow"],
       "on": false
     },
     {
@@ -3186,6 +3665,7 @@
       "document": "rules/ruff-try301-raise-within-try.rerail",
       "title": "Ruff TRY301: Raise within try",
       "group": "Ruff",
+      "tags": ["error-handling", "control-flow"],
       "on": false
     },
     {
@@ -3193,161 +3673,187 @@
       "document": "rules/ruff-try400-error-instead-of-exception.rerail",
       "title": "Ruff TRY400: Error instead of exception",
       "group": "Ruff",
+      "tags": ["logging", "error-handling"],
       "on": false
     },
     {
       "id": "ruff-try401-verbose-log-message",
       "document": "rules/ruff-try401-verbose-log-message.rerail",
       "title": "Ruff TRY401: Verbose log message",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["logging", "error-handling"]
     },
     {
       "id": "ruff-up001-useless-metaclass-type",
       "document": "rules/ruff-up001-useless-metaclass-type.rerail",
       "title": "Ruff UP001: Useless metaclass type",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["deprecation", "dead-code"]
     },
     {
       "id": "ruff-up003-type-of-primitive",
       "document": "rules/ruff-up003-type-of-primitive.rerail",
       "title": "Ruff UP003: Type of primitive",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms"]
     },
     {
       "id": "ruff-up004-useless-object-inheritance",
       "document": "rules/ruff-up004-useless-object-inheritance.rerail",
       "title": "Ruff UP004: Useless object inheritance",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["dead-code", "idioms"]
     },
     {
       "id": "ruff-up005-deprecated-unittest-alias",
       "document": "rules/ruff-up005-deprecated-unittest-alias.rerail",
       "title": "Ruff UP005: Deprecated unittest alias",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["deprecation", "testing"]
     },
     {
       "id": "ruff-up006-non-pep585-annotation",
       "document": "rules/ruff-up006-non-pep585-annotation.rerail",
       "title": "Ruff UP006: Non pep585 annotation",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "deprecation"]
     },
     {
       "id": "ruff-up007-non-pep604-annotation-union",
       "document": "rules/ruff-up007-non-pep604-annotation-union.rerail",
       "title": "Ruff UP007: Non pep604 annotation union",
       "group": "Ruff",
+      "tags": ["types", "idioms"],
       "on": true
     },
     {
       "id": "ruff-up008-super-call-with-parameters",
       "document": "rules/ruff-up008-super-call-with-parameters.rerail",
       "title": "Ruff UP008: Super call with parameters",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms"]
     },
     {
       "id": "ruff-up009-utf8-encoding-declaration",
       "document": "rules/ruff-up009-utf8-encoding-declaration.rerail",
       "title": "Ruff UP009: Utf8 encoding declaration",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["dead-code", "compatibility"]
     },
     {
       "id": "ruff-up010-unnecessary-future-import",
       "document": "rules/ruff-up010-unnecessary-future-import.rerail",
       "title": "Ruff UP010: Unnecessary future import",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["dead-code", "imports"]
     },
     {
       "id": "ruff-up011-lru-cache-without-parameters",
       "document": "rules/ruff-up011-lru-cache-without-parameters.rerail",
       "title": "Ruff UP011: Lru cache without parameters",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms", "caching"]
     },
     {
       "id": "ruff-up012-unnecessary-encode-utf8",
       "document": "rules/ruff-up012-unnecessary-encode-utf8.rerail",
       "title": "Ruff UP012: Unnecessary encode utf8",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings", "idioms"]
     },
     {
       "id": "ruff-up013-convert-typed-dict-functional-to-class",
       "document": "rules/ruff-up013-convert-typed-dict-functional-to-class.rerail",
       "title": "Ruff UP013: Convert typed dict functional to class",
       "group": "Ruff",
+      "tags": ["types", "idioms"],
       "on": false
     },
     {
       "id": "ruff-up014-convert-named-tuple-functional-to-class",
       "document": "rules/ruff-up014-convert-named-tuple-functional-to-class.rerail",
       "title": "Ruff UP014: Convert named tuple functional to class",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "idioms"]
     },
     {
       "id": "ruff-up015-redundant-open-modes",
       "document": "rules/ruff-up015-redundant-open-modes.rerail",
       "title": "Ruff UP015: Redundant open modes",
       "group": "Ruff",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
       "id": "ruff-up018-native-literals",
       "document": "rules/ruff-up018-native-literals.rerail",
       "title": "Ruff UP018: Native literals",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms"]
     },
     {
       "id": "ruff-up019-typing-text-str-alias",
       "document": "rules/ruff-up019-typing-text-str-alias.rerail",
       "title": "Ruff UP019: Typing text str alias",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["types", "deprecation"]
     },
     {
       "id": "ruff-up020-open-alias",
       "document": "rules/ruff-up020-open-alias.rerail",
       "title": "Ruff UP020: Open alias",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms", "filesystem"]
     },
     {
       "id": "ruff-up021-replace-universal-newlines",
       "document": "rules/ruff-up021-replace-universal-newlines.rerail",
       "title": "Ruff UP021: Replace universal newlines",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["processes", "deprecation"]
     },
     {
       "id": "ruff-up022-replace-stdout-stderr",
       "document": "rules/ruff-up022-replace-stdout-stderr.rerail",
       "title": "Ruff UP022: Replace stdout stderr",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["processes", "idioms"]
     },
     {
       "id": "ruff-up023-deprecated-c-element-tree",
       "document": "rules/ruff-up023-deprecated-c-element-tree.rerail",
       "title": "Ruff UP023: Deprecated c element tree",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["deprecation", "imports"]
     },
     {
       "id": "ruff-up024-os-error-alias",
       "document": "rules/ruff-up024-os-error-alias.rerail",
       "title": "Ruff UP024: Os error alias",
       "group": "Ruff",
+      "tags": ["error-handling", "deprecation"],
       "on": true
     },
     {
       "id": "ruff-up025-unicode-kind-prefix",
       "document": "rules/ruff-up025-unicode-kind-prefix.rerail",
       "title": "Ruff UP025: Unicode kind prefix",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings", "dead-code"]
     },
     {
       "id": "ruff-up026-deprecated-mock-import",
       "document": "rules/ruff-up026-deprecated-mock-import.rerail",
       "title": "Ruff UP026: Deprecated mock import",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["deprecation", "imports", "testing"]
     },
     {
       "id": "ruff-up028-yield-in-for-loop",
       "document": "rules/ruff-up028-yield-in-for-loop.rerail",
       "title": "Ruff UP028: Yield in for loop",
       "group": "Ruff",
+      "tags": ["control-flow", "idioms"],
       "on": true
     },
     {
@@ -3355,6 +3861,7 @@
       "document": "rules/ruff-up029-unnecessary-builtin-import.rerail",
       "title": "Ruff UP029: Unnecessary builtin import",
       "group": "Ruff",
+      "tags": ["imports", "dead-code"],
       "on": true
     },
     {
@@ -3362,195 +3869,227 @@
       "document": "rules/ruff-up030-format-literals.rerail",
       "title": "Ruff UP030: Format literals",
       "group": "Ruff",
+      "tags": ["strings", "idioms"],
       "on": true
     },
     {
       "id": "ruff-up031-printf-string-formatting",
       "document": "rules/ruff-up031-printf-string-formatting.rerail",
       "title": "Ruff UP031: Printf string formatting",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["strings", "idioms"]
     },
     {
       "id": "ruff-up032-f-string",
       "document": "rules/ruff-up032-f-string.rerail",
       "title": "Ruff UP032: F string",
       "group": "Ruff",
+      "tags": ["strings", "idioms"],
       "on": true
     },
     {
       "id": "ruff-up033-lru-cache-with-maxsize-none",
       "document": "rules/ruff-up033-lru-cache-with-maxsize-none.rerail",
       "title": "Ruff UP033: Lru cache with maxsize none",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["caching", "idioms"]
     },
     {
       "id": "ruff-up034-extraneous-parentheses",
       "document": "rules/ruff-up034-extraneous-parentheses.rerail",
       "title": "Ruff UP034: Extraneous parentheses",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["formatting"]
     },
     {
       "id": "ruff-up035-deprecated-import",
       "document": "rules/ruff-up035-deprecated-import.rerail",
       "title": "Ruff UP035: Deprecated import",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["imports", "deprecation"]
     },
     {
       "id": "ruff-up036-outdated-version-block",
       "document": "rules/ruff-up036-outdated-version-block.rerail",
       "title": "Ruff UP036: Outdated version block",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["compatibility", "dead-code"]
     },
     {
       "id": "ruff-up039-unnecessary-class-parentheses",
       "document": "rules/ruff-up039-unnecessary-class-parentheses.rerail",
       "title": "Ruff UP039: Unnecessary class parentheses",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["formatting"]
     },
     {
       "id": "ruff-up041-timeout-error-alias",
       "document": "rules/ruff-up041-timeout-error-alias.rerail",
       "title": "Ruff UP041: Timeout error alias",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["error-handling", "deprecation"]
     },
     {
       "id": "ruff-up043-unnecessary-default-type-args",
       "document": "rules/ruff-up043-unnecessary-default-type-args.rerail",
       "title": "Ruff UP043: Unnecessary default type args",
       "group": "Ruff",
+      "tags": ["types", "dead-code"],
       "on": true
     },
     {
       "id": "ruff-up049-private-type-parameter",
       "document": "rules/ruff-up049-private-type-parameter.rerail",
       "title": "Ruff UP049: Private type parameter",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["naming", "types"]
     },
     {
       "id": "ruff-up050-useless-class-metaclass-type",
       "document": "rules/ruff-up050-useless-class-metaclass-type.rerail",
       "title": "Ruff UP050: Useless class metaclass type",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["dead-code", "idioms"]
     },
     {
       "id": "ruff-ytt101-sys-version-slice3",
       "document": "rules/ruff-ytt101-sys-version-slice3.rerail",
       "title": "Ruff YTT101: Sys version slice3",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["compatibility", "strings"]
     },
     {
       "id": "ruff-ytt102-sys-version2",
       "document": "rules/ruff-ytt102-sys-version2.rerail",
       "title": "Ruff YTT102: Sys version2",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["compatibility"]
     },
     {
       "id": "ruff-ytt103-sys-version-cmp-str3",
       "document": "rules/ruff-ytt103-sys-version-cmp-str3.rerail",
       "title": "Ruff YTT103: Sys version cmp str3",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["compatibility", "comparisons"]
     },
     {
       "id": "ruff-ytt201-sys-version-info0-eq3",
       "document": "rules/ruff-ytt201-sys-version-info0-eq3.rerail",
       "title": "Ruff YTT201: Sys version info0 eq3",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["compatibility", "comparisons"]
     },
     {
       "id": "ruff-ytt202-six-py3",
       "document": "rules/ruff-ytt202-six-py3.rerail",
       "title": "Ruff YTT202: Six py3",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["compatibility"]
     },
     {
       "id": "ruff-ytt203-sys-version-info1-cmp-int",
       "document": "rules/ruff-ytt203-sys-version-info1-cmp-int.rerail",
       "title": "Ruff YTT203: Sys version info1 cmp int",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["compatibility", "comparisons"]
     },
     {
       "id": "ruff-ytt204-sys-version-info-minor-cmp-int",
       "document": "rules/ruff-ytt204-sys-version-info-minor-cmp-int.rerail",
       "title": "Ruff YTT204: Sys version info minor cmp int",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["compatibility", "comparisons"]
     },
     {
       "id": "ruff-ytt301-sys-version0",
       "document": "rules/ruff-ytt301-sys-version0.rerail",
       "title": "Ruff YTT301: Sys version0",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["compatibility"]
     },
     {
       "id": "ruff-ytt302-sys-version-cmp-str10",
       "document": "rules/ruff-ytt302-sys-version-cmp-str10.rerail",
       "title": "Ruff YTT302: Sys version cmp str10",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["compatibility", "comparisons"]
     },
     {
       "id": "ruff-ytt303-sys-version-slice1",
       "document": "rules/ruff-ytt303-sys-version-slice1.rerail",
       "title": "Ruff YTT303: Sys version slice1",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["compatibility"]
     },
     {
       "id": "ruff-b015-useless-comparison",
       "document": "rules/ruff-b015-useless-comparison.rerail",
       "title": "Ruff B015: Useless comparison",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["dead-code", "comparisons"]
     },
     {
       "id": "ruff-f402-import-shadowed-by-loop-var",
       "document": "rules/ruff-f402-import-shadowed-by-loop-var.rerail",
       "title": "Ruff F402: Import shadowed by loop var",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["scope", "imports"]
     },
     {
       "id": "ruff-f704-yield-outside-function",
       "document": "rules/ruff-f704-yield-outside-function.rerail",
       "title": "Ruff F704: Yield outside function",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["control-flow", "async"]
     },
     {
       "id": "ruff-sim102-collapsible-if",
       "document": "rules/ruff-sim102-collapsible-if.rerail",
       "title": "Ruff SIM102: Collapsible if",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["control-flow", "idioms"]
     },
     {
       "id": "ruff-sim103-needless-bool",
       "document": "rules/ruff-sim103-needless-bool.rerail",
       "title": "Ruff SIM103: Needless bool",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["control-flow", "idioms"]
     },
     {
       "id": "ruff-sim117-multiple-with-statements",
       "document": "rules/ruff-sim117-multiple-with-statements.rerail",
       "title": "Ruff SIM117: Multiple with statements",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["idioms", "resource-management"]
     },
     {
       "id": "ruff-sim118-in-dict-keys",
       "document": "rules/ruff-sim118-in-dict-keys.rerail",
       "title": "Ruff SIM118: In dict keys",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["collections", "idioms"]
     },
     {
       "id": "ruff-sim222-expr-or-true",
       "document": "rules/ruff-sim222-expr-or-true.rerail",
       "title": "Ruff SIM222: Expr or true",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["dead-code", "comparisons"]
     },
     {
       "id": "ruff-sim223-expr-and-false",
       "document": "rules/ruff-sim223-expr-and-false.rerail",
       "title": "Ruff SIM223: Expr and false",
-      "group": "Ruff"
+      "group": "Ruff",
+      "tags": ["dead-code", "comparisons"]
     },
     {
       "id": "python-practice-requests-session-without-timeout",
       "document": "rules/python-practice-requests-session-without-timeout.rerail",
       "title": "Python practice: an HTTP call on a requests Session without a timeout",
       "group": "Python practice",
+      "tags": ["http"],
       "dimensions": {
         "risk": "availability",
         "layer": "code",
@@ -3575,6 +4114,7 @@
       "document": "rules/python-security-code-injection.rerail",
       "title": "Don't run request data as code: eval, pickle, unsafe YAML or template source",
       "group": "Python security",
+      "tags": ["injection", "serialization"],
       "dimensions": {
         "risk": "security",
         "layer": "server",
@@ -3598,6 +4138,7 @@
       "document": "rules/python-security-jwt-unverified.rerail",
       "title": "Don't trust a JWT you didn't verify",
       "group": "Python security",
+      "tags": ["authentication", "cryptography"],
       "dimensions": {
         "risk": "security",
         "layer": "server",

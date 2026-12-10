@@ -28,6 +28,7 @@
       "document": "rules/tanstack-query-practice-query-data-copied-to-state.rerail",
       "title": "TanStack Query practice: read query data from the query, never copy it into useState",
       "group": "TanStack Query practice",
+      "tags": ["component-state", "caching"],
       "on": true,
       "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
@@ -46,6 +47,7 @@
       "document": "rules/tanstack-query-practice-fetch-without-ok-check.rerail",
       "title": "TanStack Query practice: a queryFn or mutationFn that calls fetch() throws when the response is not ok",
       "group": "TanStack Query practice",
+      "tags": ["http", "error-handling"],
       "on": true,
       "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
@@ -70,6 +72,7 @@
       "document": "rules/tanstack-query-practice-server-action-as-query-fn.rerail",
       "title": "TanStack Query practice: a queryFn that runs in the browser never calls a Server Action",
       "group": "TanStack Query practice",
+      "tags": ["http"],
       "on": true,
       "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {

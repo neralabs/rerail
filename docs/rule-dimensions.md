@@ -76,7 +76,7 @@ without `CONCURRENTLY` is the same hazard in a Prisma `migration.sql`, an Alembi
 
 - **Dashboard.** A pack's page, a language's page and Search rules offer each risk their rules have in the Risk filter, with how many
   rules have it; several can be ticked at once. Each row shows the rule's risk as a label; what the risk means and
-  the rule's severity, layer and hazard show on hover. A rule's details show the same label first under Source. Add rule packs shows which risks an installed pack's rules have. The
+  the rule's severity, layer and hazard show on hover. A rule's details show the same label first under Source. Add rule packs shows which risks each pack's rules have, published packs too (`risks` on each pack of `GET /api/rule-packs/published`). The
   search box finds a rule by its risk
   (its name or its value: `data safety` or `data-safety`), severity, layer or hazard.
 - **API.** `GET /api/rule-packs` (`rule_packs_list`) returns each rule's `dimensions` where its pack gives them.
@@ -137,6 +137,7 @@ A tag never repeats what a rule states elsewhere: its risk, its layer, its langu
 | `dependencies` | third-party packages and their versions |
 | `deprecation` | deprecated or legacy APIs and syntax |
 | `documentation` | docstrings, doc comments, comments and TODOs |
+| `encapsulation` | what a module, class or struct exposes: public and private members |
 | `error-handling` | raising, catching and propagating errors |
 | `filesystem` | paths, files, directories and temporary files |
 | `formatting` | whitespace, layout, quotes, braces and ordering |
@@ -152,10 +153,12 @@ A tag never repeats what a rule states elsewhere: its risk, its layer, its langu
 | `processes` | subprocesses and shell commands |
 | `rendering` | what a component renders and when it renders again |
 | `resource-management` | files, connections and handles opened and closed |
+| `scope` | where a name is declared and seen: shadowing, redeclaring, use before definition |
 | `secrets` | credentials and keys in code, logs or settings |
 | `serialization` | JSON, YAML, XML and pickle, and parsing them |
 | `side-effects` | effects, and side effects in render or computed values |
 | `strings` | building, formatting and encoding text, and regular expressions |
+| `suppressions` | comments and attributes that silence a linter or type checker: `noqa`, `@ts-ignore`, `#[allow]` |
 | `templates` | markup syntax: Blade, Vue templates, JSX |
 | `testing` | assertions, fixtures, mocks and test structure |
 | `transactions` | database transactions, commits, and the work done around them |

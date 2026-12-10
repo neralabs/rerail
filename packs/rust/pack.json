@@ -21,120 +21,139 @@
       "id": "clippy-needless-arbitrary-self-type",
       "document": "rules/clippy-needless-arbitrary-self-type.rerail",
       "title": "Clippy needless_arbitrary_self_type: Type of `self` parameter is already by default `Self`",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["idioms", "types"]
     },
     {
       "id": "clippy-redundant-at-rest-pattern",
       "document": "rules/clippy-redundant-at-rest-pattern.rerail",
       "title": "Clippy redundant_at_rest_pattern: Checks for `[all @ ..]` where `all` would suffice",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["idioms"]
     },
     {
       "id": "clippy-needless-else",
       "document": "rules/clippy-needless-else.rerail",
       "title": "Clippy needless_else: Empty else branch",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["dead-code", "control-flow"]
     },
     {
       "id": "clippy-octal-escapes",
       "document": "rules/clippy-octal-escapes.rerail",
       "title": "Clippy octal_escapes: String escape sequences looking like octal characters",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["strings", "numbers"]
     },
     {
       "id": "clippy-needless-raw-string-hashes",
       "document": "rules/clippy-needless-raw-string-hashes.rerail",
       "title": "Clippy needless_raw_string_hashes: Suggests reducing the number of hashes around a raw string literal",
       "group": "Clippy",
+      "tags": ["strings", "idioms"],
       "on": false
     },
     {
       "id": "clippy-single-component-path-imports",
       "document": "rules/clippy-single-component-path-imports.rerail",
       "title": "Clippy single_component_path_imports: Imports with single component path are redundant",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["imports", "dead-code"]
     },
     {
       "id": "clippy-many-single-char-names",
       "document": "rules/clippy-many-single-char-names.rerail",
       "title": "Clippy many_single_char_names: Too many single character bindings",
       "group": "Clippy",
+      "tags": ["naming"],
       "on": false
     },
     {
       "id": "clippy-builtin-type-shadow",
       "document": "rules/clippy-builtin-type-shadow.rerail",
       "title": "Clippy builtin_type_shadow: Shadowing a builtin type",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["scope", "types"]
     },
     {
       "id": "clippy-inconsistent-digit-grouping",
       "document": "rules/clippy-inconsistent-digit-grouping.rerail",
       "title": "Clippy inconsistent_digit_grouping: Integer literals with digits grouped inconsistently",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["numbers", "formatting"]
     },
     {
       "id": "clippy-int-plus-one",
       "document": "rules/clippy-int-plus-one.rerail",
       "title": "Clippy int_plus_one: Instead of using `x >= y + 1`, use `x > y`",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["comparisons", "idioms"]
     },
     {
       "id": "clippy-large-digit-groups",
       "document": "rules/clippy-large-digit-groups.rerail",
       "title": "Clippy large_digit_groups: Grouping digits into groups that are too large",
       "group": "Clippy",
+      "tags": ["numbers", "formatting"],
       "on": false
     },
     {
       "id": "clippy-mixed-case-hex-literals",
       "document": "rules/clippy-mixed-case-hex-literals.rerail",
       "title": "Clippy mixed_case_hex_literals: Hex literals whose letter digits are not consistently upper- or lowercased",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["numbers", "formatting"]
     },
     {
       "id": "clippy-partial-pub-fields",
       "document": "rules/clippy-partial-pub-fields.rerail",
       "title": "Clippy partial_pub_fields: Partial fields of a struct are public",
       "group": "Clippy",
+      "tags": ["encapsulation"],
       "on": false
     },
     {
       "id": "clippy-precedence",
       "document": "rules/clippy-precedence.rerail",
       "title": "Clippy precedence: Operations where precedence may be unclear",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["numbers", "formatting"]
     },
     {
       "id": "clippy-precedence-bits",
       "document": "rules/clippy-precedence-bits.rerail",
       "title": "Clippy precedence_bits: Operations mixing bit shifting with bit combining/masking",
       "group": "Clippy",
+      "tags": ["numbers", "formatting"],
       "on": false
     },
     {
       "id": "clippy-unneeded-wildcard-pattern",
       "document": "rules/clippy-unneeded-wildcard-pattern.rerail",
       "title": "Clippy unneeded_wildcard_pattern: Tuple and struct patterns with a wildcard pattern (`_`) is next to a rest pattern (`..`)",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["dead-code", "idioms"]
     },
     {
       "id": "clippy-unusual-byte-groupings",
       "document": "rules/clippy-unusual-byte-groupings.rerail",
       "title": "Clippy unusual_byte_groupings: Binary or hex literals that aren't grouped by four",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["numbers", "formatting"]
     },
     {
       "id": "clippy-zero-prefixed-literal",
       "document": "rules/clippy-zero-prefixed-literal.rerail",
       "title": "Clippy zero_prefixed_literal: Integer literals starting with `0`",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["numbers"]
     },
     {
       "id": "clippy-allow-attributes-without-reason",
       "document": "rules/clippy-allow-attributes-without-reason.rerail",
       "title": "Clippy allow_attributes_without_reason: Ensures that all `allow` and `expect` attributes have a reason",
       "group": "Clippy",
+      "tags": ["suppressions", "documentation"],
       "on": false
     },
     {
@@ -142,6 +161,7 @@
       "document": "rules/clippy-allow-attributes.rerail",
       "title": "Clippy allow_attributes: `#[allow]` will not trigger if a warning isn't found. `#[expect]` triggers if there are no warnings",
       "group": "Clippy",
+      "tags": ["suppressions"],
       "on": false
     },
     {
@@ -149,6 +169,7 @@
       "document": "rules/clippy-decimal-literal-representation-threshold.rerail",
       "title": "Clippy decimal_literal_representation: Using decimal representation when hexadecimal would be better (literal-representation-threshold = 0xFFFFFF)",
       "group": "Clippy",
+      "tags": ["numbers", "idioms"],
       "on": false
     },
     {
@@ -156,32 +177,37 @@
       "document": "rules/clippy-decimal-literal-representation.rerail",
       "title": "Clippy decimal_literal_representation: Using decimal representation when hexadecimal would be better",
       "group": "Clippy",
+      "tags": ["numbers", "idioms"],
       "on": false
     },
     {
       "id": "clippy-double-parens",
       "document": "rules/clippy-double-parens.rerail",
       "title": "Clippy double_parens: Warn on unnecessary double parentheses",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["dead-code", "idioms"]
     },
     {
       "id": "clippy-else-if-without-else",
       "document": "rules/clippy-else-if-without-else.rerail",
       "title": "Clippy else_if_without_else: `if` expression with an `else if`, but without a final `else` branch",
       "group": "Clippy",
+      "tags": ["control-flow"],
       "on": false
     },
     {
       "id": "clippy-inconsistent-digit-grouping-no-fractions",
       "document": "rules/clippy-inconsistent-digit-grouping-no-fractions.rerail",
       "title": "Clippy inconsistent_digit_grouping: Integer literals with digits grouped inconsistently (unreadable-literal-lint-fractions = false)",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["numbers", "formatting"]
     },
     {
       "id": "clippy-needless-raw-string-hashes-one-allowed",
       "document": "rules/clippy-needless-raw-string-hashes-one-allowed.rerail",
       "title": "Clippy needless_raw_string_hashes: Suggests reducing the number of hashes around a raw string literal (allow-one-hash-in-raw-strings = true)",
       "group": "Clippy",
+      "tags": ["strings", "idioms"],
       "on": false
     },
     {
@@ -189,25 +215,29 @@
       "document": "rules/clippy-needless-raw-strings.rerail",
       "title": "Clippy needless_raw_strings: Suggests using a string literal when a raw string literal is unnecessary",
       "group": "Clippy",
+      "tags": ["strings", "idioms"],
       "on": false
     },
     {
       "id": "clippy-redundant-field-names",
       "document": "rules/clippy-redundant-field-names.rerail",
       "title": "Clippy redundant_field_names: Checks for fields in struct literals where shorthands could be used",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["idioms"]
     },
     {
       "id": "clippy-redundant-static-lifetimes",
       "document": "rules/clippy-redundant-static-lifetimes.rerail",
       "title": "Clippy redundant_static_lifetimes: Using explicit `'static` lifetime for constants or statics when elision rules would allow omitting them",
-      "group": "Clippy"
+      "group": "Clippy",
+      "tags": ["idioms", "dead-code"]
     },
     {
       "id": "clippy-single-char-lifetime-names",
       "document": "rules/clippy-single-char-lifetime-names.rerail",
       "title": "Clippy single_char_lifetime_names: Warns against single-character lifetime names",
       "group": "Clippy",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -215,6 +245,7 @@
       "document": "rules/clippy-unnested-or-patterns.rerail",
       "title": "Clippy unnested_or_patterns: Unnested or-patterns, e.g., `Foo(Bar) | Foo(Baz)` instead of `Foo(Bar | Baz)`",
       "group": "Clippy",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -222,6 +253,7 @@
       "document": "rules/clippy-unreadable-literal-no-fractions.rerail",
       "title": "Clippy unreadable_literal: Long literal without underscores (unreadable-literal-lint-fractions = false)",
       "group": "Clippy",
+      "tags": ["numbers", "formatting"],
       "on": false
     },
     {
@@ -229,6 +261,7 @@
       "document": "rules/clippy-unreadable-literal.rerail",
       "title": "Clippy unreadable_literal: Long literal without underscores",
       "group": "Clippy",
+      "tags": ["numbers", "formatting"],
       "on": false
     }
   ]

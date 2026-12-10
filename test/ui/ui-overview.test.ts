@@ -99,7 +99,7 @@ describe("violations Most violations logged leaves out", () => {
 });
 
 describe("the packs the welcome names", () => {
-  const pack = (name: string, publisher = "rerail") => ({ name, publisher });
+  const pack = (name: string, publisher = "rerail", repositoryPath?: string) => ({ name, publisher, ...(repositoryPath === undefined ? {} : { repositoryPath }) });
 
   it("names the added packs by name, and the repo's own rules apart, since the menu lists them in Custom rules", () => {
     const sources = welcomeSources([pack("TypeScript"), pack("This repository's own rules", "worktree"), pack("complexity")]);
@@ -108,7 +108,7 @@ describe("the packs the welcome names", () => {
   });
 
   it("keeps the repo's custom packs apart from the rule packs, since the menu lists them under Custom", () => {
-    const sources = welcomeSources([pack("TypeScript"), pack("billing/.rerail", "folder"), pack("api/.rerail", "folder")]);
+    const sources = welcomeSources([pack("TypeScript"), pack("billing/.rerail", "folder", "billing/.rerail"), pack("api/.rerail", "folder", "api/.rerail")]);
     expect(sources.packs.map(p => p.name)).toEqual(["TypeScript"]);
     expect(sources.customPacks.map(p => p.name)).toEqual(["api/.rerail", "billing/.rerail"]);
   });

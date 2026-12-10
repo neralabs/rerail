@@ -700,7 +700,7 @@ describe("rule pack API", () => {
         .toEqual([["complexity", version("complexity"), complexity!.rules.length], ["typescript", version("typescript"), typescript!.rules.length]]);
       const cyclomatic = complexity!.rules.find(rule => rule.id === "complexity-cyclomatic-typescript")!;
       expect(listed.packs[0]!.rules.find(rule => rule.id === "complexity-cyclomatic-typescript"))
-        .toEqual({ id: "complexity-cyclomatic-typescript", kind: "code", title: cyclomatic.title, group: "Complexity", mode: "steer", on: true, examples: cyclomatic.examples });
+        .toEqual({ id: "complexity-cyclomatic-typescript", kind: "code", title: cyclomatic.title, group: "Complexity", mode: "steer", on: true, examples: cyclomatic.examples, tags: ["complexity"] });
 
       expect(await get(recommendations, rulePackRecommendationsSchema)).toEqual({
         repositoryKey, checkoutPath: checkout,

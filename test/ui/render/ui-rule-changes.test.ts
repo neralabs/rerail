@@ -103,7 +103,7 @@ describe("an edited copy", () => {
     // Two entries of `GET /api/repository/rules`, as the daemon sends them: an edited copy names its original, any other rule null.
     const entry = (id: string, copiedFromRuleId: string | null) => ({
       kind: "code", rule: { id, mode: "steer", clauses: [] }, folder: "", on: true, mode: "steer",
-      source: { kind: "library_rule", id, packId: null }, onSource: { by: "rule-default" }, modeSource: { by: "rule-default" },
+      source: { kind: "library_rule", id, packId: null }, languages: [], onSource: { by: "rule-default" }, modeSource: { by: "rule-default" },
       suppressions: "honour", suppressionsSource: { by: "rule-default" }, config: null, configSource: {}, configError: null,
       revision: 2, payloadHash: "sha256:0", addedAt: 1, updatedAt: 1, copiedFromRuleId,
     });

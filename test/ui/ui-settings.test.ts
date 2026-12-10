@@ -19,7 +19,7 @@ const agent = (over: Partial<{ found: boolean; connected: boolean; problem: stri
 
 /** One entry of `GET /api/repository/rules`, as `toStoredRules` reads it. */
 const entry = (id: string, { on = true, folder = "", configError = null as string | null } = {}) => ({
-  kind: "code", rule: { id }, folder, on, mode: "log", source: { kind: "pack", id: "typescript", packId: "typescript" },
+  kind: "code", rule: { id }, folder, on, mode: "log", source: { kind: "pack", id: "typescript", packId: "typescript" }, languages: ["typescript", "javascript"],
   onSource: "default", modeSource: "default", suppressions: "honour", suppressionsSource: "default",
   config: null, configSource: {}, configError, revision: 1, payloadHash: "x", addedAt: null, updatedAt: null,
 });

@@ -197,10 +197,10 @@ packs/<id>/
   test checks that every pinned version (`upstream/<tool>/gates.yaml`) appears.
 - **`category`** drives the kind chips of the dashboard's rule pack catalog, which lists languages, then frameworks,
   then repository packs.
-- **`languages`** is what the dashboard files the pack under, and which languages' rule lists offer its rules. Each id
-  appears once. A framework pack names its language's ids: a React pack is `["javascript", "typescript"]`, and Blade's
+- **`languages`** is what the dashboard's Add rule packs files the pack under: the first, as the dashboard shows it
+  (TypeScript under JavaScript and TypeScript), or More for a pack of three languages or more. Each id appears once. A framework pack names its language's ids: a React pack is `["javascript", "typescript"]`, and Blade's
   is `["php", "blade"]`, filed under PHP. A pack that states them must name every language whose files one of its
-  rules reads, as the engine works that out from the rule's scope and `.language` (check 1). A pack that leaves the field out is filed by its rules alone. Every pack Rerail
+  rules reads, as the engine works that out from the rule's scope and `.language` (check 1). A pack that leaves the field out is filed under More. Every pack Rerail
   publishes states it. Cores before 0.3.0 refuse the field, so once core is at 0.3.0 the pack validation fails a pack
   using it whose core range admits an older core, and the Release pull request raises the range of each such pack it
   releases to `>=0.3.0-0`.

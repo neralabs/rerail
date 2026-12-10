@@ -18,6 +18,7 @@ const entry = (id: string, folder: string, fields: Record<string, unknown> = {})
   on: true,
   mode: "steer",
   source: { kind: "pack", id: "eslint", packId: "eslint" },
+  languages: ["javascript"],
   onSource: packStart,
   modeSource: packStart,
   suppressions: "honour",

@@ -1,1 +1,1 @@
-`GET /api/rule-packs/published` counts, for each pack, how many of the rules it turns on guard against each risk (`risks`), so the dashboard can show what a pack covers before you add it.
+Add rule packs shows which risks a pack's rules guard against before you add it, not only once it is added. `GET /api/rule-packs/published` counts them for each pack (`risks`).

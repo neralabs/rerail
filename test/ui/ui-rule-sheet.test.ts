@@ -436,6 +436,7 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
       enabled: true,
       origin: "user",
       source: { kind: "library_rule", id, packId: null },
+      languages: [],
       folders: [""],
       folderStates: [{ folder: "", on: true, mode: "steer", suppressions: "honour", suppressionsSource: { by: "rule-default" }, source: { kind: "library_rule", id, packId: null } }],
       mixed: false,

@@ -31,6 +31,7 @@
       "document": "rules/prisma-practice-one-client.rerail",
       "title": "Prisma practice: create PrismaClient once per process, never per call in a route handler or server action, and in a Next.js app cache the module-level client on globalThis",
       "group": "Prisma practice",
+      "tags": ["resource-management", "architecture"],
       "on": true,
       "dimensions": { "risk": "availability", "layer": "data-access", "severity": "medium" },
       "examples": {
@@ -49,6 +50,7 @@
       "document": "rules/prisma-practice-request-body-as-data.rerail",
       "title": "Prisma practice: parse a request body or a Server Action's argument with a schema, or pick its fields, before passing it to a Prisma write as data",
       "group": "Prisma practice",
+      "tags": ["validation", "database-queries"],
       "on": true,
       "dimensions": { "risk": "security", "layer": "server", "severity": "high", "hazard": "input.mass-assignment" },
       "examples": {
@@ -75,6 +77,7 @@
       "document": "rules/prisma-practice-side-effect-in-transaction.rerail",
       "title": "Prisma practice: send mail, charge payments, call HTTP APIs, enqueue jobs and revalidate caches before or after an interactive $transaction, not inside its callback",
       "group": "Prisma practice",
+      "tags": ["transactions", "side-effects"],
       "on": true,
       "dimensions": { "risk": "data-safety", "layer": "data-access", "severity": "high", "hazard": "tx.side-effect-before-commit" },
       "examples": {

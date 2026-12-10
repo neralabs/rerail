@@ -173,6 +173,7 @@
       "document": "rules/complexity-cyclomatic-python.rerail",
       "title": "Keep Python functions to 6 or fewer paths",
       "group": "Complexity",
+      "tags": ["complexity"],
       "examples": {
         "caught": {
           "path": "src/grade.py",
@@ -189,6 +190,7 @@
       "document": "rules/complexity-cyclomatic-typescript.rerail",
       "title": "Keep TypeScript functions to 6 or fewer paths",
       "group": "Complexity",
+      "tags": ["complexity"],
       "examples": {
         "caught": {
           "path": "src/grade.ts",
@@ -205,6 +207,7 @@
       "document": "rules/complexity-cyclomatic-javascript.rerail",
       "title": "Keep JavaScript functions to 6 or fewer paths",
       "group": "Complexity",
+      "tags": ["complexity"],
       "examples": {
         "caught": {
           "path": "src/grade.js",
@@ -221,6 +224,7 @@
       "document": "rules/complexity-cyclomatic-php.rerail",
       "title": "Keep PHP functions to 6 or fewer paths",
       "group": "Complexity",
+      "tags": ["complexity"],
       "examples": {
         "caught": {
           "path": "src/Grade.php",
@@ -237,6 +241,7 @@
       "document": "rules/complexity-cyclomatic-blade.rerail",
       "title": "Keep the functions in Blade templates to 6 or fewer paths",
       "group": "Complexity",
+      "tags": ["complexity"],
       "examples": {
         "caught": {
           "path": "resources/views/grade.blade.php",
@@ -253,6 +258,7 @@
       "document": "rules/complexity-cyclomatic-rust.rerail",
       "title": "Keep Rust functions to 6 or fewer paths",
       "group": "Complexity",
+      "tags": ["complexity"],
       "examples": {
         "caught": {
           "path": "src/grade.rs",
@@ -269,6 +275,7 @@
       "document": "rules/complexity-cyclomatic-vue.rerail",
       "title": "Keep Vue component functions to 6 or fewer paths",
       "group": "Complexity",
+      "tags": ["complexity"],
       "examples": {
         "caught": {
           "path": "src/components/Grade.vue",
@@ -285,6 +292,7 @@
       "document": "rules/complexity-cyclomatic-java.rerail",
       "title": "Keep Java methods and constructors to 6 or fewer paths",
       "group": "Complexity",
+      "tags": ["complexity"],
       "examples": {
         "caught": {
           "path": "src/main/java/com/example/Grade.java",

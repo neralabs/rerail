@@ -1,1 +1,1 @@
-`GET /api/rule-packs` with a checkout marks each pack the repository keeps and lists in `.rerail/packs.json` with the path its entry gives (`repositoryPath`), whether or not the folder has its own `pack.json`.
+The dashboard lists every folder of rules your repository lists in `.rerail/packs.json` under Custom, now also one that has its own `pack.json`. `GET /api/rule-packs` with a checkout marks each such pack with the path its entry gives (`repositoryPath`).

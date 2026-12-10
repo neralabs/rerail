@@ -258,8 +258,8 @@ export function dashboardLanguages(entries: readonly LanguageEntry[]) {
 
 /**
  * `ui/models/languages.generated.js`: the dashboard's languages (`dashboardLanguages`), so it keeps no table of the
- * languages themselves. The one table left there is `PACK_LANGUAGE` in `ui/models/languages.js` (the language each of
- * Rerail's packs is filed under on Add rule packs), until a pack says its languages.
+ * languages themselves. Which languages a rule reads and a pack is for come from the daemon (`languages` on each rule
+ * of `GET /api/repository/rules` and on each pack of `GET /api/rule-packs`).
  */
 export function renderDashboardLanguagesModule(entries: readonly LanguageEntry[] = readLanguageRegistry()): string {
   return [

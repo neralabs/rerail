@@ -25,6 +25,7 @@
       ],
       "title": "Run programs in conformance through its runner, and keep authoring code out of it",
       "group": "Layering",
+      "tags": ["architecture", "testing"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "tests",
@@ -46,6 +47,7 @@
       "document": "rules/rerail-conformance-pinned-data.rerail",
       "title": "Read only pinned data in conformance, with no network calls or downloads",
       "group": "Layering",
+      "tags": ["testing", "http"],
       "dimensions": {
         "risk": "test-quality",
         "layer": "tests",
@@ -67,6 +69,7 @@
       "document": "rules/rerail-host-sdk-imports.rerail",
       "title": "Import a coding agent's SDK only in src/hosts",
       "group": "Layering",
+      "tags": ["architecture", "imports"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -91,6 +94,7 @@
       ],
       "title": "Branch on a language or family only in an Engine Adapter",
       "group": "Layering",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -112,6 +116,7 @@
       "document": "rules/rerail-command-sigil.rerail",
       "title": "Take the command sigil from the adapter capabilities",
       "group": "Ownership",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -133,6 +138,7 @@
       "document": "rules/rerail-fixed-value-lists.rerail",
       "title": "Take fixed value lists from their constants",
       "group": "Ownership",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -154,6 +160,7 @@
       "document": "rules/rerail-git-no-lazy-fetch.rerail",
       "title": "Start Git only through the engine's Git module, with lazy fetch off",
       "group": "Ownership",
+      "tags": ["processes"],
       "dimensions": {
         "risk": "availability",
         "layer": "code",
@@ -175,6 +182,7 @@
       "document": "rules/rerail-home-file-names.rerail",
       "title": "Build lists of the Rerail home's files from their writers' constants",
       "group": "Ownership",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -196,6 +204,7 @@
       "document": "rules/rerail-home-file-paths.rerail",
       "title": "Take the Rerail home's install paths from the updater",
       "group": "Ownership",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -217,6 +226,7 @@
       "document": "rules/rerail-no-code-execution.rerail",
       "title": "Read pack matches and repository config as data, and install packs without scripts",
       "group": "Ownership",
+      "tags": ["injection", "dependencies"],
       "dimensions": {
         "risk": "security",
         "layer": "code",
@@ -241,6 +251,7 @@
       ],
       "title": "Classify failures by code, never by their message text",
       "group": "Ownership",
+      "tags": ["error-handling", "strings"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -262,6 +273,7 @@
       "document": "rules/rerail-pack-package-names.rerail",
       "title": "Build pack npm names with the catalog's naming helpers",
       "group": "Ownership",
+      "tags": ["dependencies", "strings"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -283,6 +295,7 @@
       "document": "rules/rerail-session-paths.rerail",
       "title": "Resolve a session's storage root and model path with the session-paths helpers",
       "group": "Ownership",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -304,6 +317,7 @@
       "document": "rules/rerail-start-state.rerail",
       "title": "Turn a checkout's status into a start state only in the repository start module",
       "group": "Ownership",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -325,6 +339,7 @@
       "document": "rules/rerail-table-probes-in-storage.rerail",
       "title": "Keep table and column probes of Rerail's database in storage",
       "group": "Ownership",
+      "tags": ["database-queries", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "data-access",
@@ -346,6 +361,7 @@
       "document": "rules/rerail-walk-limits.rerail",
       "title": "Take repository walk folders and limits from the enforcer",
       "group": "Ownership",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "availability",
         "layer": "code",
@@ -367,6 +383,7 @@
       "document": "rules/rerail-fixtures-root.rerail",
       "title": "Reach the fixtures directory from Rust through fixtures_dir!() and oracle!()",
       "group": "Repository layout",
+      "tags": ["filesystem", "testing"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "tests",
@@ -393,6 +410,7 @@
       ],
       "title": "Keep generators of committed files in scripts/generate",
       "group": "Repository layout",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -414,6 +432,7 @@
       "document": "rules/rerail-pack-rule-test-placement.rerail",
       "title": "Keep tests of single pack rules in the pack-rules test folder",
       "group": "Repository layout",
+      "tags": ["testing", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "tests",
@@ -435,6 +454,7 @@
       "document": "rules/rerail-rule-documents-in-packs.rerail",
       "title": "Add rule documents only inside a pack",
       "group": "Repository layout",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -456,6 +476,7 @@
       "document": "rules/rerail-pack-data-helper-copies.rerail",
       "title": "Import the shared pack-data helpers in upstream generators",
       "group": "Release and pack data",
+      "tags": ["imports", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -477,6 +498,7 @@
       "document": "rules/rerail-pack-data-runtime-names.rerail",
       "title": "Take pack-data runtime names from gates.yaml",
       "group": "Release and pack data",
+      "tags": ["dependencies", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -498,6 +520,7 @@
       "document": "rules/rerail-pack-data-through-publish.rerail",
       "title": "Publish pack data through the publish workflow",
       "group": "Release and pack data",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "security",
         "layer": "config",
@@ -520,6 +543,7 @@
       ],
       "title": "Write licence and provenance records only through their shared writers",
       "group": "Release and pack data",
+      "tags": ["architecture", "filesystem"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -541,6 +565,7 @@
       "document": "rules/rerail-workflow-script-facts.rerail",
       "title": "Take workflow entry paths, shipped paths and tool-pack lists from their owners",
       "group": "Release and pack data",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -562,6 +587,7 @@
       "document": "rules/rerail-workflow-shared-conditions.rerail",
       "title": "Decide a workflow's release pull request skip once",
       "group": "Release and pack data",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "correctness",
         "layer": "config",
@@ -583,6 +609,7 @@
       "document": "rules/rerail-ui-api-precedence.rerail",
       "title": "Show the API's setting deciders instead of ranking them in the dashboard",
       "group": "Dashboard",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "correctness",
         "layer": "ui",
@@ -608,6 +635,7 @@
       ],
       "title": "Take dashboard colours from Nera's design tokens",
       "group": "Dashboard",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "ui",
@@ -629,6 +657,7 @@
       "document": "rules/rerail-ui-pure-modules.rerail",
       "title": "Keep the dashboard's pure modules free of network, storage and DOM work",
       "group": "Dashboard",
+      "tags": ["architecture", "side-effects"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "ui",
@@ -650,6 +679,7 @@
       "document": "rules/rerail-grammar-node-kinds.rerail",
       "title": "Name grammar node kinds on the family's adapter, not in shared engine code",
       "group": "Native engine",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -674,6 +704,7 @@
       ],
       "title": "Take language facts from the language registry",
       "group": "Native engine",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -695,6 +726,7 @@
       "document": "rules/rerail-origin-ranges.rerail",
       "title": "Map byte ranges across documents only through Origin",
       "group": "Native engine",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -716,6 +748,7 @@
       "document": "rules/rerail-store-reads-in-documents.rerail",
       "title": "Read stored source and tape only through workspace/documents.rs",
       "group": "Native engine",
+      "tags": ["architecture", "filesystem"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -737,6 +770,7 @@
       "document": "rules/rerail-walk-limits-native.rerail",
       "title": "Pass Rust repository walks the host's folders and limits",
       "group": "Native engine",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "availability",
         "layer": "code",

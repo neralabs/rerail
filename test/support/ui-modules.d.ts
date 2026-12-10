@@ -380,10 +380,12 @@ declare module "*/ui/models/languages.js" {
   export function languageName(id: string): string | undefined;
   export function languageIds(): string[];
   export function shownLanguage(id: string): string;
-  /** The languages a rule runs on, from the files its scope takes, else the grammar its document names. */
-  export function languagesFor(rule: { scope?: { include?: readonly string[] }; language?: string }): string[];
+  /** Registry language ids as the dashboard shows them, once each (TypeScript's is JavaScript's). */
+  export function languagesShown(ids: readonly string[]): string[];
+  /** The language a pack is filed under: its first, as shown; null for none or for many. */
+  export function filedLanguage(pack: { languages?: readonly string[] }): string | null;
   /** Packs under their language, in the catalog's order; null when there is one group only. */
-  export function packsByLanguage<P extends { id: string }>(packs: readonly P[]): Array<[string, P[]]> | null;
+  export function packsByLanguage<P extends { id: string; languages?: readonly string[] }>(packs: readonly P[]): Array<[string, P[]]> | null;
 }
 
 declare module "*/ui/models/rule-search.js" {
@@ -423,8 +425,8 @@ declare module "*/ui/models/rule-search.js" {
   export function rememberSearch(word: string): void;
   export function searchCount(all: readonly Stored[]): string;
   export function tableRows<R extends Stored>(shown: readonly R[]): Array<R | { extra: "group" | "section" | "rest" | "elsewhere"; rule: { id: string }; [field: string]: unknown }>;
-  export function packLanguage(pack: { id: string; category: string }): string | null;
-  export function alsoRules(pack: { id: string; category: string }): Stored[];
+  export function packLanguage(pack: { id: string; category: string; languages?: readonly string[] }): string | null;
+  export function alsoRules(pack: { id: string; category: string; languages?: readonly string[] }): Stored[];
   type MenuPack = { id: string; name: string; category: string; publisher?: string };
   type MenuItem = { hash: string; label: string; pack: MenuPack; current: boolean };
   /** A row under Rule packs: a pack's item, a language's row, a pack under its language (`sub`), or the line to the rest (`more`). */

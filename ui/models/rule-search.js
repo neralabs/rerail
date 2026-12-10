@@ -16,9 +16,9 @@
  * - The menu's rows under Rule packs (`menuGroups`): one per language, the open language's packs under it.
  */
 import { andList, fmt, plural } from "../format.js";
-import { categoryLabel, CUSTOM_PACK, CUSTOM_RULES, IN_REPO, isCustomPack, isLog, isRerailPack, isRunning, isWorktreePack, publisherLabel, RISK_LABELS } from "../derive.js";
+import { categoryLabel, CUSTOM_PACK, CUSTOM_RULES, IN_REPO, isCustomPack, isLog, isRerailPack, isRunning, isWorktreePack, publisherLabel, RISK_LABELS, tagLabel } from "../derive.js";
 import { data, ui, attachedPackOf, dimensionsOf, fires, isAttached, isCustomRule, onCustomRules, packById, packGroups, packOfRule, packRuleOf, rulesArray, searchText } from "../state.js";
-import { languageIds, languageName, languagesFor } from "./languages.js";
+import { filedLanguage, languageIds, languageName, languagesShown } from "./languages.js";
 
 /* ---------- the pages ---------- */
 
@@ -49,10 +49,10 @@ export function homeOf(stored) {
 export const LANGUAGE_KEY = "l:";
 
 const affects = new WeakMap();
-/** The languages a rule runs on (`languagesFor` in languages.js), read once per rule. */
+/** The languages a rule runs on, as shown (`languagesShown` in languages.js), read once per rule. */
 export function languagesOf(stored) {
   let languages = affects.get(stored);
-  if (languages === undefined) { languages = languagesFor(stored.rule); affects.set(stored, languages); }
+  if (languages === undefined) { languages = languagesShown(stored.languages); affects.set(stored, languages); }
   return languages;
 }
 
@@ -205,10 +205,12 @@ export function criteriaOn() {
 /** Whether the page's list is narrowed: a tick, or a typed word. */
 export const filtering = () => criteriaOn() || ui.query !== "";
 
+/** Whether the typed word is in a tag, as its id (`error-handling`) or as the dashboard names it ("error handling"). */
+const tagHas = (tag, word) => tag.includes(word) || tagLabel(tag).toLowerCase().includes(word);
 /** The typed word finds a rule by its text (`searchText`) or by one of its tags. */
-export const wordFinds = (stored, word) => searchText(stored).includes(word) || tagsOf(stored).some(tag => tag.toLowerCase().includes(word));
+export const wordFinds = (stored, word) => searchText(stored).includes(word) || tagsOf(stored).some(tag => tagHas(tag, word));
 /** The tags that are why the typed word found a rule: the ones it is in, when nothing else in the rule's text has it. */
-export const foundByTags = stored => (ui.query === "" || searchText(stored).includes(ui.query) ? [] : tagsOf(stored).filter(tag => tag.toLowerCase().includes(ui.query)));
+export const foundByTags = stored => (ui.query === "" || searchText(stored).includes(ui.query) ? [] : tagsOf(stored).filter(tag => tagHas(tag, ui.query)));
 
 /** Whether a rule passes the page's filters and the typed word; `skip` leaves one filter out, to count its choices. */
 function keeps(stored, skip = null) {
@@ -255,14 +257,14 @@ export function choices(base) {
     ? [["", packChoices(packsFor(here, per), here)], ["Custom", custom]]
     : [["", nested], ["Other packs", packChoices(addedPacks().filter(p => !homed.has(p.id)))], ["Custom", custom]];
   const risks = RISK_LABELS.filter(([risk]) => criteria.risk.has(risk) || base.some(stored => riskOf(stored) === risk));
-  const tags = [...new Set([...base.flatMap(tagsOf), ...criteria.tag])].sort((a, b) => a.localeCompare(b));
+  const tags = [...new Set([...base.flatMap(tagsOf), ...criteria.tag])].sort((a, b) => tagLabel(a).localeCompare(tagLabel(b)));
   // Source: Rerail first, then other installed packs, then the repo; nothing to choose when every rule has one source.
   const order = source => (source === "rerail" ? 0 : source === "repo" ? 2 : 1);
   const sources = [...new Set([...base.map(sourceOf), ...criteria.source])].sort((a, b) => order(a) - order(b) || a.localeCompare(b));
   return {
     pack,
     risk: [["", risks.map(([risk, label]) => [risk, label, count("risk", stored => riskOf(stored) === risk)])]],
-    tag: [["", tags.map(tag => [tag, tag, count("tag", stored => tagsOf(stored).includes(tag))])]],
+    tag: [["", tags.map(tag => [tag, tagLabel(tag), count("tag", stored => tagsOf(stored).includes(tag))])]],
     source: [["", sources.length < 2 ? [] : sources.map(source => [source, sourceName(source), count("source", stored => sourceOf(stored) === source)])]],
     state: [["", STATE_LABELS.map(([state, label]) => [state, label, count("state", stored => stateOf(stored) === state)])]],
   };
@@ -282,7 +284,7 @@ export function applied() {
     ...(ui.query === "" ? [] : [["word", `“${ui.query}”`]]),
     ...(acrossPacks() ? [...criteria.pack].map(id => [`pack:${id}`, name(id)]) : []),
     ...RISK_LABELS.filter(([risk]) => criteria.risk.has(risk)).map(([risk, label]) => [`risk:${risk}`, label, risk]),
-    ...[...criteria.tag].sort().map(tag => [`tag:${tag}`, tag]),
+    ...[...criteria.tag].map(tag => [`tag:${tag}`, tagLabel(tag)]).sort((a, b) => a[1].localeCompare(b[1])),
     ...[...sourcesHere()].map(source => [`source:${source}`, sourceName(source)]),
     ...STATE_LABELS.filter(([state]) => criteria.state.has(state)).map(([state, label]) => [`state:${state}`, label]),
   ];
@@ -435,7 +437,7 @@ export function tableRows(shown) {
 export const languageRules = language => rulesArray().filter(stored => languagesOf(stored).includes(language));
 
 /** The language a pack is for, when it is a language's own pack (Python, SQL, TypeScript…); null for any other pack. */
-export const packLanguage = pack => (pack.category === "language" ? languagesFor({ language: pack.id })[0] ?? null : null);
+export const packLanguage = pack => (pack.category === "language" ? filedLanguage(pack) : null);
 /** The repository's rules that run on `pack`'s language and live somewhere else: another pack, or Custom rules. */
 export const alsoRules = pack => (packLanguage(pack) === null ? []
   : languageRules(packLanguage(pack)).filter(stored => homeOf(stored).key !== pack.id));

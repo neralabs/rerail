@@ -63,6 +63,7 @@
       "document": "rules/n-callback-return.rerail",
       "title": "eslint-plugin-n callback-return: Require `return` statements after callbacks",
       "group": "eslint-plugin-n",
+      "tags": ["control-flow"],
       "on": false
     },
     {
@@ -70,6 +71,7 @@
       "document": "rules/n-exports-style.rerail",
       "title": "eslint-plugin-n exports-style: Enforce either `module.exports` or `exports`",
       "group": "eslint-plugin-n",
+      "tags": ["imports", "idioms"],
       "on": false
     },
     {
@@ -77,6 +79,7 @@
       "document": "rules/n-global-require.rerail",
       "title": "eslint-plugin-n global-require: Require `require()` calls to be placed at top-level module scope",
       "group": "eslint-plugin-n",
+      "tags": ["imports"],
       "on": false
     },
     {
@@ -84,38 +87,44 @@
       "document": "rules/n-handle-callback-err.rerail",
       "title": "eslint-plugin-n handle-callback-err: Require error handling in callbacks",
       "group": "eslint-plugin-n",
+      "tags": ["error-handling"],
       "on": false
     },
     {
       "id": "n-hashbang",
       "document": "rules/n-hashbang.rerail",
       "title": "eslint-plugin-n hashbang: Require correct usage of hashbang",
-      "group": "eslint-plugin-n"
+      "group": "eslint-plugin-n",
+      "tags": ["filesystem"]
     },
     {
       "id": "n-no-callback-literal",
       "document": "rules/n-no-callback-literal.rerail",
       "title": "eslint-plugin-n no-callback-literal: Enforce Node.js-style error-first callback pattern is followed",
       "group": "eslint-plugin-n",
+      "tags": ["error-handling"],
       "on": false
     },
     {
       "id": "n-no-deprecated-api",
       "document": "rules/n-no-deprecated-api.rerail",
       "title": "eslint-plugin-n no-deprecated-api: Disallow deprecated APIs",
-      "group": "eslint-plugin-n"
+      "group": "eslint-plugin-n",
+      "tags": ["deprecation"]
     },
     {
       "id": "n-no-exports-assign",
       "document": "rules/n-no-exports-assign.rerail",
       "title": "eslint-plugin-n no-exports-assign: Disallow the assignment to `exports`",
-      "group": "eslint-plugin-n"
+      "group": "eslint-plugin-n",
+      "tags": ["imports"]
     },
     {
       "id": "n-no-mixed-requires",
       "document": "rules/n-no-mixed-requires.rerail",
       "title": "eslint-plugin-n no-mixed-requires: Disallow `require` calls to be mixed with regular variable declarations",
       "group": "eslint-plugin-n",
+      "tags": ["imports", "formatting"],
       "on": false
     },
     {
@@ -123,6 +132,7 @@
       "document": "rules/n-no-new-require.rerail",
       "title": "eslint-plugin-n no-new-require: Disallow `new` operators with calls to `require`",
       "group": "eslint-plugin-n",
+      "tags": ["imports"],
       "on": false
     },
     {
@@ -130,6 +140,7 @@
       "document": "rules/n-no-path-concat.rerail",
       "title": "eslint-plugin-n no-path-concat: Disallow string concatenation with `__dirname`, `__filename`, and `import.meta` paths",
       "group": "eslint-plugin-n",
+      "tags": ["filesystem", "idioms"],
       "on": false
     },
     {
@@ -137,19 +148,22 @@
       "document": "rules/n-no-process-env.rerail",
       "title": "eslint-plugin-n no-process-env: Disallow the use of `process.env`",
       "group": "eslint-plugin-n",
+      "tags": ["architecture"],
       "on": false
     },
     {
       "id": "n-no-process-exit",
       "document": "rules/n-no-process-exit.rerail",
       "title": "eslint-plugin-n no-process-exit: Disallow the use of `process.exit()`",
-      "group": "eslint-plugin-n"
+      "group": "eslint-plugin-n",
+      "tags": ["error-handling", "processes"]
     },
     {
       "id": "n-no-sync",
       "document": "rules/n-no-sync.rerail",
       "title": "eslint-plugin-n no-sync: Disallow synchronous methods",
       "group": "eslint-plugin-n",
+      "tags": ["async", "filesystem"],
       "on": false
     },
     {
@@ -157,6 +171,7 @@
       "document": "rules/n-prefer-global-buffer.rerail",
       "title": "eslint-plugin-n prefer-global/buffer: Enforce either `Buffer` or `require(\"buffer\").Buffer`",
       "group": "eslint-plugin-n",
+      "tags": ["imports", "idioms"],
       "on": false
     },
     {
@@ -164,6 +179,7 @@
       "document": "rules/n-prefer-global-console.rerail",
       "title": "eslint-plugin-n prefer-global/console: Enforce either `console` or `require(\"console\")`",
       "group": "eslint-plugin-n",
+      "tags": ["imports", "idioms"],
       "on": false
     },
     {
@@ -171,6 +187,7 @@
       "document": "rules/n-prefer-global-process.rerail",
       "title": "eslint-plugin-n prefer-global/process: Enforce either `process` or `require(\"process\")`",
       "group": "eslint-plugin-n",
+      "tags": ["imports", "idioms"],
       "on": false
     },
     {
@@ -178,6 +195,7 @@
       "document": "rules/n-prefer-global-text-decoder.rerail",
       "title": "eslint-plugin-n prefer-global/text-decoder: Enforce either `TextDecoder` or `require(\"util\").TextDecoder`",
       "group": "eslint-plugin-n",
+      "tags": ["imports", "idioms"],
       "on": false
     },
     {
@@ -185,6 +203,7 @@
       "document": "rules/n-prefer-global-text-encoder.rerail",
       "title": "eslint-plugin-n prefer-global/text-encoder: Enforce either `TextEncoder` or `require(\"util\").TextEncoder`",
       "group": "eslint-plugin-n",
+      "tags": ["imports", "idioms"],
       "on": false
     },
     {
@@ -192,6 +211,7 @@
       "document": "rules/n-prefer-global-url.rerail",
       "title": "eslint-plugin-n prefer-global/url: Enforce either `URL` or `require(\"url\").URL`",
       "group": "eslint-plugin-n",
+      "tags": ["imports", "idioms"],
       "on": false
     },
     {
@@ -199,6 +219,7 @@
       "document": "rules/n-prefer-global-url-search-params.rerail",
       "title": "eslint-plugin-n prefer-global/url-search-params: Enforce either `URLSearchParams` or `require(\"url\").URLSearchParams`",
       "group": "eslint-plugin-n",
+      "tags": ["imports", "idioms"],
       "on": false
     },
     {
@@ -206,6 +227,7 @@
       "document": "rules/n-prefer-node-protocol.rerail",
       "title": "eslint-plugin-n prefer-node-protocol: Enforce using the `node:` protocol when importing Node.js builtin modules",
       "group": "eslint-plugin-n",
+      "tags": ["imports"],
       "on": false
     },
     {
@@ -213,6 +235,7 @@
       "document": "rules/n-prefer-promises-dns.rerail",
       "title": "eslint-plugin-n prefer-promises/dns: Enforce `require(\"dns\").promises`",
       "group": "eslint-plugin-n",
+      "tags": ["async", "idioms"],
       "on": false
     },
     {
@@ -220,6 +243,7 @@
       "document": "rules/n-prefer-promises-fs.rerail",
       "title": "eslint-plugin-n prefer-promises/fs: Enforce `require(\"fs\").promises`",
       "group": "eslint-plugin-n",
+      "tags": ["async", "filesystem"],
       "on": false
     },
     {
@@ -227,6 +251,7 @@
       "document": "rules/n-prefer-global-crypto.rerail",
       "title": "eslint-plugin-n prefer-global/crypto: enforce either `crypto` or `require(\"crypto\").webcrypto`",
       "group": "eslint-plugin-n",
+      "tags": ["imports", "idioms"],
       "on": false
     },
     {
@@ -234,6 +259,7 @@
       "document": "rules/n-prefer-global-timers.rerail",
       "title": "eslint-plugin-n prefer-global/timers: enforce either global timer functions or `require(\"timers\")`",
       "group": "eslint-plugin-n",
+      "tags": ["imports", "idioms"],
       "on": false
     },
     {
@@ -241,6 +267,7 @@
       "document": "rules/n-prefer-import-assert-strict.rerail",
       "title": "eslint-plugin-n prefer-import/assert-strict: enforce using `node:assert/strict` instead of `node:assert`",
       "group": "eslint-plugin-n",
+      "tags": ["testing", "imports"],
       "on": false
     },
     {
@@ -248,25 +275,29 @@
       "document": "rules/n-prefer-process-get-builtin-module.rerail",
       "title": "eslint-plugin-n prefer-process-get-builtin-module: enforce using `process.getBuiltinModule()` to load Node.js built-in modules",
       "group": "eslint-plugin-n",
+      "tags": ["imports"],
       "on": false
     },
     {
       "id": "n-no-unsupported-features-node-builtins",
       "document": "rules/n-no-unsupported-features-node-builtins.rerail",
       "title": "eslint-plugin-n no-unsupported-features/node-builtins: disallow unsupported Node.js built-in APIs on the specified version",
-      "group": "eslint-plugin-n"
+      "group": "eslint-plugin-n",
+      "tags": ["compatibility"]
     },
     {
       "id": "n-no-unsupported-features-es-builtins",
       "document": "rules/n-no-unsupported-features-es-builtins.rerail",
       "title": "eslint-plugin-n no-unsupported-features/es-builtins: disallow unsupported ECMAScript built-ins on the specified version",
-      "group": "eslint-plugin-n"
+      "group": "eslint-plugin-n",
+      "tags": ["compatibility"]
     },
     {
       "id": "n-no-top-level-await",
       "document": "rules/n-no-top-level-await.rerail",
       "title": "eslint-plugin-n no-top-level-await: disallow top-level `await` in published modules",
       "group": "eslint-plugin-n",
+      "tags": ["async", "compatibility"],
       "on": false
     },
     {
@@ -274,37 +305,43 @@
       "document": "rules/n-no-unpublished-bin.rerail",
       "title": "eslint-plugin-n no-unpublished-bin: disallow `bin` files that npm ignores",
       "group": "eslint-plugin-n",
+      "tags": ["dependencies"],
       "on": false
     },
     {
       "id": "n-no-extraneous-require",
       "document": "rules/n-no-extraneous-require.rerail",
       "title": "eslint-plugin-n no-extraneous-require: disallow `require()` expressions which import extraneous modules",
-      "group": "eslint-plugin-n"
+      "group": "eslint-plugin-n",
+      "tags": ["dependencies", "imports"]
     },
     {
       "id": "n-no-missing-import",
       "document": "rules/n-no-missing-import.rerail",
       "title": "eslint-plugin-n no-missing-import: disallow `import` declarations which import missing modules",
-      "group": "eslint-plugin-n"
+      "group": "eslint-plugin-n",
+      "tags": ["imports"]
     },
     {
       "id": "n-no-missing-require",
       "document": "rules/n-no-missing-require.rerail",
       "title": "eslint-plugin-n no-missing-require: disallow `require()` expressions which import missing modules",
-      "group": "eslint-plugin-n"
+      "group": "eslint-plugin-n",
+      "tags": ["imports"]
     },
     {
       "id": "n-no-unpublished-import",
       "document": "rules/n-no-unpublished-import.rerail",
       "title": "eslint-plugin-n no-unpublished-import: disallow `import` declarations which import private modules",
-      "group": "eslint-plugin-n"
+      "group": "eslint-plugin-n",
+      "tags": ["imports", "dependencies"]
     },
     {
       "id": "n-no-unpublished-require",
       "document": "rules/n-no-unpublished-require.rerail",
       "title": "eslint-plugin-n no-unpublished-require: disallow `require()` expressions which import private modules",
-      "group": "eslint-plugin-n"
+      "group": "eslint-plugin-n",
+      "tags": ["imports", "dependencies"]
     }
   ]
 }

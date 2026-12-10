@@ -24,6 +24,7 @@
       "document": "rules/pydantic-practice-v1-api-in-v2.rerail",
       "title": "Pydantic practice: Pydantic 1 API that Pydantic 2 removed or ignores, in a project pinned to Pydantic 2",
       "group": "Pydantic practice",
+      "tags": ["deprecation", "compatibility"],
       "dimensions": {
         "risk": "availability",
         "layer": "code",
@@ -60,6 +61,7 @@
       "document": "rules/pydantic-practice-dump-mode-json.rerail",
       "title": "Pydantic practice: `model_dump()` handed to json.dumps, a JSONResponse or `json=` while the model has a datetime, UUID, Decimal or other field json cannot encode",
       "group": "Pydantic practice",
+      "tags": ["serialization"],
       "dimensions": {
         "risk": "availability",
         "layer": "code",
@@ -96,6 +98,7 @@
       "document": "rules/pydantic-practice-validator-returns-value.rerail",
       "title": "Pydantic practice: a validator that can end without returning the value (or `self`)",
       "group": "Pydantic practice",
+      "tags": ["validation", "control-flow"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -120,6 +123,7 @@
       "document": "rules/pydantic-practice-default-factory.rerail",
       "title": "Pydantic practice: field default computed once at import instead of a default_factory",
       "group": "Pydantic practice",
+      "tags": ["mutability"],
       "dimensions": {
         "risk": "data-safety",
         "layer": "code",
@@ -144,6 +148,7 @@
       "document": "rules/pydantic-practice-before-validator-raw-input.rerail",
       "title": "Pydantic practice: a before, wrap or plain validator that uses its raw input as one type without checking it",
       "group": "Pydantic practice",
+      "tags": ["validation", "types"],
       "dimensions": {
         "risk": "availability",
         "layer": "code",
@@ -168,6 +173,7 @@
       "document": "rules/pydantic-practice-secret-settings-str.rerail",
       "title": "Pydantic practice: secret on a settings class typed str instead of SecretStr",
       "group": "Pydantic practice",
+      "tags": ["secrets", "types"],
       "dimensions": {
         "risk": "security",
         "layer": "config",
@@ -192,6 +198,7 @@
       "document": "rules/pydantic-practice-deprecated-v1-api.rerail",
       "title": "Pydantic practice: Pydantic 1 API that Pydantic 2 deprecates and Pydantic 3 removes, in a project pinned to Pydantic 2",
       "group": "Pydantic practice",
+      "tags": ["deprecation"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",

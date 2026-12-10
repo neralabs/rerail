@@ -1,10 +1,8 @@
 /**
  * The languages as the dashboard shows them, over the Language Registry's (`languages.generated.js`, from
  * languages/*.json): which languages a rule runs on, a language's name, and which language a pack is filed under on
- * Add rule packs. The registry says what a language is; this module only decides how the dashboard groups by it.
- * One table is still the dashboard's own: the language each of Rerail's packs is filed under (`PACK_LANGUAGE`),
- * because a pack does not say its languages and a pack that is not added has no rule here to read. Once a pack says
- * them and the daemon sends them, that table goes. Nothing here touches the DOM.
+ * Add rule packs. The registry says what a language is, and the daemon says which languages a rule reads and a pack is
+ * for; this module only decides how the dashboard groups them. Nothing here touches the DOM.
  */
 import { LANGUAGES } from "./languages.generated.js";
 
@@ -31,45 +29,33 @@ export const shownLanguage = id => shownAs(id);
 /** The ids of the languages shown, in the registry's order. */
 export const languageIds = () => [...NAMES.keys()];
 
-/** Each file suffix and its language, longest first: a glob's language is the one of the longest suffix it ends with. */
-const SUFFIXES = LANGUAGES.flatMap(language => language.suffixes.map(suffix => [suffix, language.id])).sort((a, b) => b[0].length - a[0].length);
-/** The language whose files a scope glob takes, as the engine routes a file by its longest suffix (`.blade.php` is Blade, not PHP). */
-const languageOfGlob = glob => {
-  const lower = glob.toLowerCase();
-  return SUFFIXES.find(([suffix]) => lower.length > suffix.length && lower.endsWith(suffix))?.[1];
-};
+/**
+ * The languages a rule runs on, as the dashboard shows them: the ones whose files it reads, as the daemon works them out
+ * (`languages` on each rule of `GET /api/repository/rules`), each shown as the language it is shown with. So a React
+ * rule, which reads .ts and .js files, runs on JavaScript and TypeScript, and a Django rule on Python. A rule that
+ * reads tool calls, or no language's files in particular, runs on none.
+ */
+export const languagesShown = ids => [...new Set(ids.map(shownAs))];
+
+/** A pack for this many languages shown, or more, is no one language's: Add rule packs files it under More. */
+const MANY_LANGUAGES = 3;
 
 /**
- * The languages a rule runs on, as the dashboard shows them: the ones whose files its scope takes
- * (`rule.scope.include`). A rule that takes every file counts for the languages its rules run on: those of the
- * language its document names (`rule.language`, the grammar Rerail parses it with). So a React rule, which takes .ts
- * and .js files, runs on JavaScript and TypeScript, and a Django rule on Python.
+ * The language a pack is filed under on Add rule packs: the first it says it is for (`languages` in its pack.json,
+ * which the daemon sends), as shown; null for a pack that says none, or that is for many languages (Function complexity,
+ * Rerail's own). So the TypeScript pack is filed under JavaScript and TypeScript, and Blade, which says PHP first, under PHP.
  */
-export function languagesFor(rule) {
-  const found = new Set();
-  for (const glob of rule.scope?.include ?? []) {
-    const language = languageOfGlob(glob);
-    if (language !== undefined) found.add(language);
-  }
-  if (found.size === 0) for (const language of BY_ID.get(rule.language)?.runsOn ?? []) found.add(language);
-  return [...new Set([...found].map(shownAs))];
+export function filedLanguage(pack) {
+  const shown = languagesShown(pack.languages ?? []);
+  return shown.length === 0 || shown.length >= MANY_LANGUAGES ? null : shown[0];
 }
 
-/* The language each of Rerail's packs is filed under on Add rule packs; a pack for several sits under its first. */
-const PACK_LANGUAGE = {
-  python: "python", django: "python", fastapi: "python", pydantic: "python",
-  sqlalchemy: "python", alembic: "python", celery: "python", pytest: "python",
-  javascript: "javascript", typescript: "javascript", react: "javascript", next: "javascript", node: "javascript", "tanstack-query": "javascript", prisma: "javascript",
-  vue: "vue", php: "php", blade: "php", rust: "rust", sql: "sql", "postgres-migrations": "sql",
-};
-
 /**
- * `packs` under the language each is filed under, as `[name, packs]`, the languages in the registry's order, then
- * "More" for the rest (Function complexity, a team's own pack); `null` when that makes fewer than two groups: there is
- * nothing to tell apart.
+ * `packs` under the language each is filed under (`filedLanguage`), as `[name, packs]`, the languages in the registry's
+ * order, then "More" for the rest; `null` when that makes fewer than two groups: there is nothing to tell apart.
  */
 export function packsByLanguage(packs) {
-  const of = pack => (Object.hasOwn(PACK_LANGUAGE, pack.id) ? PACK_LANGUAGE[pack.id] : "more");
+  const of = pack => filedLanguage(pack) ?? "more";
   const groups = [...languageIds().map(id => [NAMES.get(id), packs.filter(pack => of(pack) === id)]), ["More", packs.filter(pack => of(pack) === "more")]]
     .filter(([, list]) => list.length > 0);
   return groups.length < 2 ? null : groups;
