@@ -3410,28 +3410,27 @@ Call(c) :- kind(c, "call").
 }
 
 #[test]
-fn test_fails_when_fixture_is_unparseable_or_binary() {
-    let dir = crate::code_rule_dsl::prefilter::tests::temp().with_extension("rr-unparseable-fixture");
+fn test_fails_when_fixture_is_binary_and_dropped() {
+    let dir = crate::code_rule_dsl::prefilter::tests::temp().with_extension("rr-binary-fixture");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("rule.rerail");
-    std::fs::write(&file, r#".policy "t:unparseable" revision 1
+    std::fs::write(&file, r#".policy "t:binary" revision 1
 .language python
 .scope include "**/*.py"
 .violation Call(at: node) code "C1" "a call"
 Call(c) :- kind(c, "call").
-.test broken_fixture
-    .fixture "broken.py" ```
-        def (((( = = =
-        ```
+.test binary_fixture
+    .fixture "binary.py" from "binary.py"
     .expect count C1 = 0
 .end
 "#).unwrap();
+    std::fs::write(dir.join("binary.py"), b"f()\x00\xff\n").unwrap();
     let tests = super::testing::tests(&file).unwrap();
     let outcome = super::testing::run(&file, &tests[0], &dir.join("work")).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
-        outcome.failures.iter().any(|f| f.contains("broken.py") && f.contains("file did not parse")),
-        "expected source-incomplete failure for unparseable fixture, got {outcome:?}"
+        outcome.failures.iter().any(|f| f.contains("binary.py") && f.contains("Binary source cannot be evaluated")),
+        "expected source-incomplete failure for dropped binary fixture, got {outcome:?}"
     );
 }
 

@@ -411,9 +411,15 @@ pub fn run(path: &Path, test: &Test, work: &Path) -> Result<Outcome, String> {
     // The run's outputs, read where they are.
     let outputs = Outputs::open(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut outcome = Outcome { failures: Vec::new(), findings: findings.iter().map(ToString::to_string).collect() };
+    // Fail when a fixture was dropped from the corpus (binary or `Built::Unparsed`) so a test expecting no match
+    // never passes silently with nothing evaluated; fixtures that tree-sitter parsed with errors still run regex/text rules.
     let fixture_paths: BTreeSet<&str> = test.fixtures.iter().map(|(name, _)| name.as_str()).collect();
     for (gap_path, (code, message)) in crate::code_rule_dsl::tools::read_source_gaps(&report["sourceGaps"]) {
-        if code == "source-incomplete" && fixture_paths.contains(gap_path.as_str()) {
+        let dropped = matches!(
+            message.as_str(),
+            crate::code_rule_dsl::logic::plan::corpus::BINARY_SOURCE_GAP | crate::code_rule_dsl::logic::plan::corpus::UNPARSED_SOURCE_GAP
+        );
+        if code == "source-incomplete" && dropped && fixture_paths.contains(gap_path.as_str()) {
             outcome.failures.push(format!("{gap_path}: {message}"));
         }
     }

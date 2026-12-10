@@ -368,17 +368,22 @@ struct GapTracker {
     doc_gaps: parking_lot::Mutex<HashMap<i64, (String, String)>>,
 }
 
+/// Per-file `source-incomplete` message for a grammar file skipped because it contains a NUL byte.
+pub const BINARY_SOURCE_GAP: &str = "Binary source cannot be evaluated";
+/// Per-file `source-incomplete` message for a file the parser could not produce any tree for (`Built::Unparsed`).
+pub const UNPARSED_SOURCE_GAP: &str = "file did not parse: parser could not parse source";
+
 impl GapTracker {
     fn record_binary(&self, path: &str) {
         self.source_gaps
             .lock()
-            .insert(path.to_owned(), ("source-incomplete".to_owned(), "Binary source cannot be evaluated".to_owned()));
+            .insert(path.to_owned(), ("source-incomplete".to_owned(), BINARY_SOURCE_GAP.to_owned()));
     }
 
     fn record_unparsed(&self, path: &str) {
         self.source_gaps
             .lock()
-            .insert(path.to_owned(), ("source-incomplete".to_owned(), "file did not parse: parser could not parse source".to_owned()));
+            .insert(path.to_owned(), ("source-incomplete".to_owned(), UNPARSED_SOURCE_GAP.to_owned()));
     }
 
     fn record_facts(&self, doc_id: i64, path: &str, facts: &core::Facts) {
