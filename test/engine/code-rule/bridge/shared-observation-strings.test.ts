@@ -1,10 +1,10 @@
 import { Dir, existsSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { getHeapSnapshot } from "node:v8";
 import { expect, it, vi } from "vitest";
 import { type ObservedSource } from "../../../../src/engine/code-rule/code-rule-bridge.js";
-import { RepositoryWorktreeWalks, WorktreeView } from "../../../../src/engine/code-rule/worktree-walks.js";
+import { RepositoryWorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { auditor, checkoutsAt, createBridge, git, registerBridgeCleanup, response, workingIn, workspace } from "./support/bridge-harness.js";
 
@@ -24,10 +24,10 @@ interface HeapSnapshot {
   readonly strings: string[];
 }
 
-// V8 labels sliced strings alike. The marker lets the snapshot identify the exact strings by their array edges.
+// V8 labels sliced strings alike. The marker finds the retained strings; their parent edges show what they keep alive.
 class CheckedStrings extends Array<string> {}
 
-async function retainedStrings(strings: CheckedStrings): Promise<{ copies: number; slices: number }> {
+async function retainedStrings(strings: CheckedStrings): Promise<{ copies: number; absoluteBackings: number }> {
   const chunks: Buffer[] = [];
   for await (const chunk of getHeapSnapshot()) chunks.push(chunk);
   const heap: HeapSnapshot = JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -36,24 +36,31 @@ async function retainedStrings(strings: CheckedStrings): Promise<{ copies: numbe
   const count = nodes.indexOf("edge_count");
   const type = edges.indexOf("type");
   const target = edges.indexOf("to_node");
+  const edgeName = edges.indexOf("name_or_index");
   const element = kinds.indexOf("element");
+  const internal = kinds.indexOf("internal");
+  const parent = heap.strings.indexOf("parent");
   const marker = heap.strings.indexOf(CheckedStrings.name);
+  const typeOf = nodes.indexOf("type");
+  const sliced = nodeKinds.indexOf("sliced string");
   const ids: number[] = [];
+  const absolute = new Set<number>();
   let edge = 0;
   for (let node = 0; node < heap.nodes.length; node += nodes.length) {
     const end = edge + heap.nodes[node + count]! * edges.length;
-    if (heap.nodes[node + name] === marker) {
+    if (heap.nodes[node + name] === marker || heap.nodes[node + typeOf] === sliced) {
       for (; edge < end; edge += edges.length) {
-        if (heap.edges[edge + type] === element) ids.push(heap.edges[edge + target]!);
+        const to = heap.edges[edge + target]!;
+        if (heap.nodes[node + name] === marker && heap.edges[edge + type] === element) ids.push(to);
+        if (heap.edges[edge + type] === internal && heap.edges[edge + edgeName] === parent
+          && isAbsolute(heap.strings[heap.nodes[to + name]!]!)) absolute.add(node);
       }
     }
     edge = end;
   }
   expect(ids).toHaveLength(strings.length);
   const copies = new Set(ids);
-  const typeOf = nodes.indexOf("type");
-  const sliced = nodeKinds.indexOf("sliced string");
-  return { copies: copies.size, slices: [...copies].filter(id => heap.nodes[id + typeOf] === sliced).length };
+  return { copies: copies.size, absoluteBackings: [...copies].filter(id => absolute.has(id)).length };
 }
 
 function capture(observations: ReadonlyMap<string, ObservedSource> | undefined, strings: CheckedStrings): void {
@@ -97,26 +104,24 @@ it.each([
   if (recipient === "walk") visited.add(receiver);
   const first = createBridge(root, codeRules, { ...options, checkouts: workingIn(...visited) });
   const strings = new CheckedStrings();
-  {
-    using take = vi.spyOn(WorktreeView.prototype, "take");
-    await first.openWorkspace("first");
-    await first.settleWalk();
-    await first.settleWorktreeWalk();
-    const walked = (folder: string) => take.mock.calls.findLast(([checkout]) => checkout === basename(folder))?.[1].sources;
-    capture(donor === "walk" ? walked(linked) : repository.readers.at(root)?.state.observed, strings);
-    if (recipient === "walk") {
-      capture(walked(receiver), strings);
-    } else {
-      const second = createBridge(receiver, codeRules, options);
-      await second.openWorkspace("second");
-      await second.settleWalk();
-      capture(repository.readers.at(receiver)?.state.observed, strings);
-    }
+  await first.openWorkspace("first");
+  await first.settleWalk();
+  await first.settleWorktreeWalk();
+  const state = repository.readers.at(root)?.state;
+  const walked = (folder: string) => state?.view.snapshot(basename(folder))?.sources;
+  capture(donor === "walk" ? walked(linked) : state?.observed, strings);
+  if (recipient === "walk") {
+    capture(walked(receiver), strings);
+  } else {
+    const second = createBridge(receiver, codeRules, options);
+    await second.openWorkspace("second");
+    await second.settleWalk();
+    capture(repository.readers.at(receiver)?.state.observed, strings);
   }
   expect(strings[2]).toBe(strings[5]);
-  const { copies, slices } = await retainedStrings(strings);
+  const { copies, absoluteBackings } = await retainedStrings(strings);
   expect(copies).toBe(2);
-  expect(slices).toBe(0);
+  expect(absoluteBackings).toBe(0);
 }, 30_000);
 
 it("shares a resumed reader's held observation with a checkout opened during suspension", async () => {
