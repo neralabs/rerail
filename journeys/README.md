@@ -8,20 +8,56 @@ A journey is one `*.journey.ts` file. It starts in a sandbox with its own home, 
 product as a person or a coding agent would, and asserts what it observes. Journeys reach npm, so they are not part of
 `npm test`: `vitest.config.ts` leaves `*.journey.ts` out, and `vitest.journeys.config.ts` collects only them.
 
-There are two tiers:
+There are two suites:
+
+- **Flows** are user stories, all happy paths: what a person does with Rerail from one day to the next. Each is a
+  sequence of steps the journey review shows (`review/steps.ts`), so a failed step says which part of a person's day
+  broke. There are six, in `flows/`:
+  1. `first-day`: set-up in a React and TypeScript repository with the defaults, for Claude Code, Codex and Cursor;
+     the first session is steered and its fix passes; the slash commands work; the dashboard's Overview shows the
+     repository.
+  2. `own-rules`: a person and an agent each create a rule, and it steers at once; a noisy rule is turned off and to
+     Log on the dashboard; the agent declines a steer with a reason.
+  3. `packs`: a published pack is added, updated and removed; a pack made in the repository is added.
+  4. `team`: a rule committed on one machine steers a teammate's clone; the repository's rule settings move between
+     machines with `rules export` and `rules import`.
+  5. `working-day`: the next morning a session restarts the daemon; edits in a linked worktree and by shell command
+     are steered; two sessions at once are each steered for their own writes; code that already breaks a rule steers
+     no one.
+  6. `update-and-leave`: an update from today's `latest` and from the oldest release tested keeps the rules, history
+     and steering; an uninstall keeping a backup, then a set-up again; an uninstall that deletes everything.
+
+  The agent tier's `agent/skills.journey.ts` plays the first two with a real Claude Code, and is reviewed as a flow.
+- **Checks** are generated or exhaustive coverage that catches drift, and are not reviewed: in `checks/`, every command
+  of the usage text (`commands`), every pack published to the registry (`published-packs`), the dashboard's API routes
+  no flow calls (`api-routes`), the registry's faults (`registry-faults`), the packs set-up recommends for other kinds
+  of repository (`pack-recommendations`); and in `agent/`, each coding agent Rerail supports, driven for real
+  (`real-agents`).
+
+And two tiers:
 
 - `scripted`: a scripted agent sends the hook events a coding agent would, so the run is deterministic.
 - `agent`: a real coding agent drives the session.
 
-## Adding a journey
+## Adding to the journeys
 
-1. Write `journeys/<area>/<name>.journey.ts`.
-2. Add an entry to `JOURNEYS` in `manifest.ts` with its `id`, `file`, `tier` and `covers`: the CLI commands, skills,
-   slash commands, API routes, hosts and situations it exercises, named as `support/inventories.ts` and
-   `support/situations.ts` list them.
+The journeys stay six flows and the checks. A new journey is not added:
+
+- A new behaviour a person meets is a step of one of the six flows, where it falls in a person's day, with its step in
+  `review/steps/<flow>.ts`. A behaviour no flow reaches is a test outside the journeys (`test/`, `integration/` or
+  `e2e/`).
+- A new command, route, pack or coding agent is covered by its check: a case in `checks/commands.ts`, a call in
+  `checks/api-routes.journey.ts`, and so on.
+- A bug's regression test goes in the integration tests (`integration/`), or lower (`docs/testing.md`): never a
+  journey of its own, nor a step that only that bug needs.
+
+Each journey file has an entry in `JOURNEYS` in `manifest.ts`, with its `id`, `file`, `suite`, `tier` and `covers`: the
+CLI commands, skills, slash commands, API routes, hosts and situations it exercises, named as `support/inventories.ts`
+and `support/situations.ts` list them. A step added to a flow adds what it exercises to the flow's `covers`.
 
 The coverage check compares those inventories with every journey's `covers`. It fails an item no journey covers and no
-exemption names, and a journey or exemption that names something that no longer exists.
+exemption names, and a journey or exemption that names something that no longer exists. It also fails a flow the
+review does not show, and a reviewed journey that is not a flow.
 
 ## A journey for a feature not released yet
 
@@ -35,8 +71,8 @@ release losing it):
 2. In the journey, `if (predatesRelease(candidate.core, FIRST_CORE_<FEATURE>)) context.skip("<why>")`. A prerelease of
    that release counts as the release.
 
-The generated journeys need no gate: the command and slash-command journeys, and the agent tier's A4, check what the
-candidate itself ships (its own `rerail help`, the command files its set-up registered). An item `main` has and the
+The generated checks need no gate: the commands check, first-day's slash commands, and the agent tier's A4, check what
+the candidate itself ships (its own `rerail help`, the command files its set-up registered). An item `main` has and the
 candidate lacks is skipped as "not in <version>", unless today's `latest` had it, which fails as a regression
 (`support/inventories.ts`, which reads `latest`'s source at its release tag).
 
@@ -71,7 +107,7 @@ npm run journeys -- [--core <published version | next> | --build <folder>] [--ag
   install's `npm audit signatures` step would refuse it, and getting past that would test another install path than
   the one people take. Publish it to `next`, tag a `-next.N` preview, or give its folder to `--build`.
 - `--agent` runs the agent tier too (`RERAIL_JOURNEY_AGENT=1`); see below.
-- Everything else goes to vitest: `npm run journeys -- --core next journeys/flows/upgrade.journey.ts -t "packs"`.
+- Everything else goes to vitest: `npm run journeys -- --core next journeys/flows/update-and-leave.journey.ts -t "packs"`.
 
 A failed journey keeps its sandbox, and says where: set-up's steps and the dashboard's trace are in its `artifacts`
 folder, and the daemon's, the hooks' and npm's logs in `artifacts/logs`, with the dashboard's access token blanked.
@@ -129,7 +165,7 @@ on every pull request.
 
 ## Journey review
 
-Every journey a person walks as a flow (16 of them, listed in `review/steps.ts`) records each step a person or coding
+Every flow (the six and the agent tier's skills journey, listed in `review/steps.ts`) records each step a person or coding
 agent takes, with its response time and interactions, against a performance budget in `review/steps/`. The `summary`
 job builds a page per journey from them, and an index that names the release candidate, uploaded as the artifact
 `journeys-review`, and lists each step that needs attention. It is informational only. See
@@ -137,6 +173,9 @@ job builds a page per journey from them, and an index that names the release can
 
 ## Layout
 
+- `flows/`: the six scripted flows.
+- `checks/`: the scripted checks; `checks/commands.ts` holds a case for every command.
+- `agent/`: the agent tier, one flow (`skills.journey.ts`) and one check (`real-agents.journey.ts`).
 - `support/`: the inventories, and the helpers the journeys share.
 - `manifest.ts`, `exemptions.ts`: what each journey covers, and what is exempt.
 - `run.ts`: `npm run journeys`, which reads `--core`, `--build` and `--agent` and hands the rest to vitest.

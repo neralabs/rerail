@@ -8,7 +8,7 @@
  */
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
 import type { CodeRuleViolation } from "../../../src/engine/code-rule/code-rule.js";
 import { BREAKS, CLEAN, git, RULE, type Scene, scene } from "./support/attribution-scene.js";
@@ -77,7 +77,10 @@ describe("a change no session made", () => {
   });
 
   // Another checkout the session works in, which no session starts in, is read behind the session's own folder: the
-  // note waits a pass of the reader that found the change there, as it does in the session's own checkout.
+  // note waits a pass of the reader that found the change there, as it does in the session's own checkout. The watch
+  // tells of the person's write, and the walk of the other checkouts its notice calls for reads the change on the
+  // walks' own timer, before or after the turn's end begins its pass: the case waits for that read, so the turn's end
+  // is the pass after it.
   after("unattributed")("to a file a session wrote in another checkout it works in reaches it as a note once the file is quiet", { timeout: 60_000 }, async () => {
     const s = await opened();
     const a = await s.session("a", s.main);
@@ -86,8 +89,9 @@ describe("a change no session made", () => {
     await a.turnEnd();
     await s.settle();
     await s.personWrites(file, BREAKS);
+    await vi.waitFor(() => expect(s.auditsOf(file).map(audit => audit.attribution)).toEqual(["writer", "unattributed"]), { timeout: 30_000, interval: 20 });
+    // The pass after the read finds the file quiet; a note at the turn's end would start another turn.
     expect((await a.turnEnd()).deliveries).toEqual([]);
-    expect((await a.next()).deliveries).toEqual([]);
     const later = await a.next();
     expect(later.steers).toEqual([]);
     expect(later.deliveries).toEqual([expect.objectContaining({ ruleIds: [], content: expect.stringContaining("shared.py") })]);

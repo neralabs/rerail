@@ -1,18 +1,28 @@
 /**
  * The happy path of every CLI command the usage text documents (`.design-release-journeys.md`, "4b. Command happy
- * paths"). `commands.journey.ts` runs each `run` case in one started sandbox, in this order (a later case may rely on an
- * earlier one), and fails for a command with no case here, so a new command is covered or exempted before it ships.
+ * paths"): a check, not a flow. `commands.journey.ts` runs each `run` case in one started sandbox, in this order (a later
+ * case may rely on an earlier one), and fails for a command with no case here, so a new command is covered or exempted
+ * before it ships. A command one of the flows or another check already runs names that journey (`coveredBy`).
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "vitest";
 import { candidatePredatesApprovalRemoval } from "../support/approvals.js";
 import { candidateCoreVersion, FIRST_CORE_ATTACHING_ON_ADD, predatesRelease } from "../support/candidate-features.js";
+import { importToLibrary, keepsNewRulesInTheRepository, type RuleDraft } from "../support/created-rule.js";
+import { daemonClient } from "../support/daemon-client.js";
 import type { Sandbox } from "../support/sandbox.js";
+import { scriptedSession } from "../support/scripted-agent.js";
 import { suggestedPacks } from "../support/state-checks.js";
 
 export type CommandCase =
-  | { run: string[]; status: number; check?: (result: { stdout: string; stderr: string }, sandbox: Sandbox) => Promise<void> }
+  | {
+    run: string[];
+    status: number;
+    /** What the person did before running the command, which its happy path needs. */
+    before?: (sandbox: Sandbox) => Promise<void>;
+    check?: (result: { stdout: string; stderr: string }, sandbox: Sandbox) => Promise<void>;
+  }
   /** A journey that already runs the command: its id in `manifest.ts`. */
   | { coveredBy: string }
   | { exempt: string };
@@ -22,7 +32,7 @@ const INTERNAL = "internal testing, not part of the release";
 /** The rule `rules test` and `rules add` read: a code rule, which needs no experimental switch. Written into the repository before the cases run. */
 export const DRAFT_FILE = "journey-draft.json";
 export const DRAFT_RULE_ID = "local:journey-no-old-tools-path";
-export const DRAFT = {
+export const DRAFT: RuleDraft = {
   kind: "code",
   rule: {
     format: "rerail.policy/v1",
@@ -46,25 +56,29 @@ export const DRAFT = {
   },
 };
 
+/** The sessions `provenance dispatch` names: the one that started the other, and the one it started. */
+const DISPATCHING_SESSION = "journey-dispatching";
+const DISPATCHED_SESSION = "journey-dispatched";
+
 /** The id of a rule `seed` adds, which `feedback` can name. */
 const SEEDED_RULE_ID = "mock-no-console-log";
 
 const parsed = (stdout: string): Record<string, unknown> => JSON.parse(stdout) as Record<string, unknown>;
 
 export const COMMAND_CASES: Record<string, CommandCase> = {
-  setup: { coveredBy: "fresh-install" },
-  status: { coveredBy: "fresh-install" },
-  version: { coveredBy: "fresh-install" },
-  update: { coveredBy: "upgrade" },
-  "update status": { coveredBy: "upgrade" },
-  "update check": { coveredBy: "slash-commands" },
-  packs: { coveredBy: "packs" },
-  "packs add": { coveredBy: "packs" },
-  start: { coveredBy: "slash-commands" },
-  stop: { coveredBy: "slash-commands" },
-  state: { coveredBy: "slash-commands" },
-  manage: { coveredBy: "slash-commands" },
-  "show-me": { coveredBy: "slash-commands" },
+  setup: { coveredBy: "first-day" },
+  status: { coveredBy: "first-day" },
+  version: { coveredBy: "first-day" },
+  update: { coveredBy: "update-and-leave" },
+  "update status": { coveredBy: "update-and-leave" },
+  "update check": { coveredBy: "first-day" },
+  packs: { coveredBy: "published-packs" },
+  "packs add": { coveredBy: "published-packs" },
+  start: { coveredBy: "first-day" },
+  stop: { coveredBy: "first-day" },
+  state: { coveredBy: "first-day" },
+  manage: { coveredBy: "first-day" },
+  "show-me": { coveredBy: "first-day" },
 
   install: {
     run: ["install", "--remove", "--dry-run"],
@@ -128,6 +142,11 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
   "rules add": {
     run: ["rules", "add", DRAFT_FILE],
     status: 0,
+    // From FIRST_CORE_WITH_RULE_MIGRATION `rules add` takes no new rule (test/cli/rule-draft.test.ts checks its
+    // refusal): it edits a rule kept on this computer, one an earlier release created, as `rules import` brings it.
+    before: async (sandbox) => {
+      if (await keepsNewRulesInTheRepository(sandbox)) await importToLibrary(sandbox, DRAFT.rule);
+    },
     check: async ({ stdout }, sandbox) => {
       expect(stdout).toContain(`Added ${DRAFT_RULE_ID}`);
       // Nothing asks for an approval once the guard is removed: the rule is not left waiting for one.
@@ -236,7 +255,23 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
       expect(stdout).toContain("Recorded 1 file.");
     },
   },
-  "provenance dispatch": { coveredBy: "two-sessions" },
+  "provenance dispatch": {
+    run: ["provenance", "dispatch", "--session", DISPATCHED_SESSION, "--by", DISPATCHING_SESSION],
+    status: 0,
+    // Two sessions the person's coding agent ran: one started the other.
+    before: async (sandbox) => {
+      for (const sessionId of [DISPATCHING_SESSION, DISPATCHED_SESSION]) {
+        const session = scriptedSession(sandbox, "claude-code", sessionId);
+        await session.start();
+        await session.stop();
+      }
+    },
+    check: async ({ stdout }, sandbox) => {
+      expect(stdout).toContain(`Recorded who started ${DISPATCHED_SESSION}.`);
+      const { session } = await daemonClient(sandbox).get<{ session: { dispatchedBy: unknown } }>(`/api/sessions/${DISPATCHED_SESSION}`);
+      expect(session.dispatchedBy, `${DISPATCHED_SESSION}'s lineage`).toEqual({ sessionId: DISPATCHING_SESSION });
+    },
+  },
   // The daemon stops, then starts again: the last cases, since the rest need it running.
   "daemon stop": {
     run: ["daemon", "stop"],

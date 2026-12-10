@@ -276,6 +276,9 @@ describe("a change made by a command", () => {
       expect([...(await a.turnEnd()).steers, ...(await a.next()).steers]).toEqual([]);
       expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: "b", attribution: "writer", mode: "steer" })]);
       gate.resolve();
+      // OMP's answers go on without the session's rules while they open, and a steer pending for it rides an answer only
+      // once they have: the case waits for its evaluator to open, which can outlast its next answers.
+      await b.rulesOpened();
       expect([...(await b.next()).steers, ...(await b.turnEnd()).steers, ...(await b.next()).steers]).toHaveLength(1);
     } finally {
       gate.resolve();
