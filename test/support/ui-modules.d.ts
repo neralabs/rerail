@@ -230,6 +230,10 @@ declare module "*/ui/state.js" {
   export function runningCount(): number;
   export function matches(stored: object): boolean;
   export function editIsCopy(stored: object): boolean;
+  /** Whether Custom rules lists a rule: no installed pack's, so the repository's own or one kept on this computer. */
+  export function isCustomRule(stored: object): boolean;
+  /** The pack the page's pack read (`GET /api/rule-packs` for the scope) lists with id `id`. */
+  export function packById(id: string): { id: string; publisher: string } | undefined;
   /** The row title: the rule's own title, else its pack's title, else `ruleTitle`'s fallback. */
   export function titleOf(stored: { kind: string; rule: object }): string;
   export interface RuleGroup { name: string; all: Array<{ rule: { id: string }; enabled: boolean }> }

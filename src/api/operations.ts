@@ -779,15 +779,18 @@ export const operations: readonly Operation[] = [
     id: "rule_packs_list",
     method: "GET",
     path: "/api/rule-packs",
-    summary: "List every rule pack installed on this machine: what it covers, its version, its npm package and publisher (rerail, or a third party Rerail has not reviewed) and its rules, each with a title, a group, the mode it starts in and, where its pack gives them, its dimensions (risk, layer, severity, hazard), and every installed pack left out with the reason. With a checkout (an MCP call defaults to the calling agent's), that checkout's own rules in .rerail/rules are listed too, as the pack worktree (publisher worktree), and every rule document there left out with the reason. Add a pack to a repository with repository_attachments_set.",
-    query: z.object({ checkout: targetShape.checkout }).strict(),
+    summary: "List every rule pack installed on this machine: what it covers, its version, its npm package and publisher (rerail, or a third party Rerail has not reviewed) and its rules, each with a title, a group, the mode it starts in and, where its pack gives them, its dimensions (risk, layer, severity, hazard), and every installed pack left out with the reason. With a checkout (an MCP call defaults to the calling agent's), that checkout's own rules in .rerail/rules are listed too, as the pack worktree (publisher worktree), with those its repository's main checkouts hold, and every rule document there left out with the reason; with a repository and no checkout, the rules recorded from its main checkouts' .rerail/rules, as the pack worktree. Add a pack to a repository with repository_attachments_set.",
+    query: z.object({ ...targetShape }).strict(),
     output: rulePackListSchema,
     handler: (stores, input, caller) => {
-      // A checkout named is one Rerail has seen, and a coding agent's only one it may read (`resolveTarget`); the calling
-      // agent's adds its own rules only when it is one.
-      const checkout = input.checkout !== undefined ? resolveTarget(stores, input, caller, false).checkout
+      // A checkout or repository named is one Rerail has seen, and a coding agent's only one it may read
+      // (`resolveTarget`); the calling agent's adds its own rules only when it is one. A repository alone lists the rules
+      // its main checkouts' `.rerail/rules` hold, as `repository_rules_get` reads them, so the dashboard's repository view
+      // files them under the pack worktree.
+      const named = input.checkout !== undefined || input.repository !== undefined ? resolveTarget(stores, input, caller, false) : undefined;
+      const checkout = named !== undefined ? named.checkout
         : caller.kind === "agent" && caller.checkout !== undefined ? stores.checkouts()(caller.checkout) : undefined;
-      const catalog = checkoutRuleCatalog(stores, checkout);
+      const catalog = checkoutRuleCatalog(stores, checkout, named?.repository.repositoryKey);
       return {
         // Where a pack installed from disk came from is named by its kind; the path stays on this computer's CLI.
         packs: [...catalog.packs.values()].map(pack => {

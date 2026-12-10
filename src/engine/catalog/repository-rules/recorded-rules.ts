@@ -295,10 +295,8 @@ function ruleFileOf(db: RerailDatabase, rule: RecordedRepositoryRule & { readonl
 }
 
 /**
- * The rules recorded for `repositoryKey` as files of the worktree pack, read in one statement and nothing else: what a
- * read of the whole repository with no checkout runs on (`recordedRuleCatalog`), at one cost however many checkouts it
- * has. A file edited since the last recording shows once a checkout's read records it (an event's checks, at most
- * {@link SIBLING_READ_INTERVAL_MS} later).
+ * The rules recorded for `repositoryKey` as files of the worktree pack, read in one statement and nothing else:
+ * {@link recordedRuleFiles} after it records, and {@link RecordedRuleCache} between its recordings.
  */
 export function ruleFilesRecordedFor(db: RerailDatabase, repositoryKey: RepositoryKey): RuleFile[] {
   return db.select({

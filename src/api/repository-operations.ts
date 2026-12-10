@@ -60,7 +60,7 @@ import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
-import { recordedRuleFiles, ruleFilesRecordedFor } from "../engine/catalog/repository-rules/recorded-rules.js";
+import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import {
   checkoutBranchName,
   cleanMigratedLibraryRules,
@@ -230,9 +230,11 @@ function guardAgentRepository(stores: RerailApiStores, caller: ApiCaller, target
 
 /**
  * The catalog an operation reads. On `checkout`: the installed packs, the packs its `.rerail/packs.json` keeps in the
- * repository and its own rules, with those its repository's other checkouts hold (`sessionRuleCatalog`). On the
- * repository `repositoryKey` alone: the installed packs and the rules recorded from its checkouts
- * (`recordedRuleCatalog`). Neither: the installed packs.
+ * repository and its own rules, with those its repository's main checkouts hold (`sessionRuleCatalog`). On the
+ * repository `repositoryKey` alone: the installed packs and the rules its main checkouts hold, as pack `worktree`
+ * (`recordedRuleCatalog`). Either records what the main checkouts hold first, so the dashboard's repository view shows a
+ * file edited there with no session at work; a recording that changes nothing costs a stat of each main checkout's
+ * rules folder. Neither: the installed packs.
  */
 export function checkoutRuleCatalog(stores: RerailApiStores, checkout: CheckoutContext | undefined, repositoryKey?: RepositoryKey): RuleCatalog {
   const installed = stores.ruleCatalog();
@@ -240,7 +242,12 @@ export function checkoutRuleCatalog(stores: RerailApiStores, checkout: CheckoutC
     return sessionRuleCatalog(installed, checkout.checkoutPath, recordedRuleFiles(stores.database(), installed, checkout));
   }
   if (repositoryKey === undefined) return installed;
-  return recordedRuleCatalog(installed, repositoryKey, ruleFilesRecordedFor(stores.database(), repositoryKey));
+  return recordedRuleCatalog(installed, repositoryKey, recordedRuleFiles(stores.database(), installed, { repositoryKey }));
+}
+
+/** The key of the repository `key` (a key or an alias names), or undefined where Rerail knows none. */
+export function repositoryKeyOf(stores: RerailApiStores, key: string): RepositoryKey | undefined {
+  return findRepository(stores.database(), key)?.repositoryKey;
 }
 
 /**

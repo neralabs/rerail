@@ -33,7 +33,7 @@ import {
 import { ApiError, invokeOperation, type Operation, type RerailApiStores } from "./operation.js";
 import { eventRecordSchema, auditRecordSchema, presentationPreferenceSchema } from "./operations.js";
 import { deciderSchema, effectiveRuleSchema, libraryRuleRecordSchema, repositorySummarySchema } from "./repository-contracts.js";
-import { checkoutAt, checkoutRuleCatalog } from "./repository-operations.js";
+import { checkoutAt, checkoutRuleCatalog, repositoryKeyOf } from "./repository-operations.js";
 import { mountChangeStream } from "./change-stream.js";
 import { sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 
@@ -437,10 +437,11 @@ export function createRerailApi(
         if (DATABASE_ETAG_OPERATIONS.has(operation.id)) {
           // `dataVersion()` is a `PRAGMA data_version` read plus a local write counter, so it
           // catches commits from other processes as well as this daemon's own, at constant cost. A read for one
-          // checkout also depends on that checkout's own rules (`.rerail/rules`), which the digest reads after recording
-          // them; a read of the repository alone runs on the rules recorded from its checkouts, rows `dataVersion()` covers.
+          // checkout or one repository also depends on the rules its main checkouts hold (`.rerail/rules`), which the
+          // digest reads after recording them.
           const checkout = typeof input.checkout === "string" ? checkoutAt(stores, input.checkout, false).checkout : undefined;
-          const digest = checkoutRuleCatalog(stores, checkout).digest;
+          const repositoryKey = checkout === undefined && typeof input.repository === "string" ? repositoryKeyOf(stores, input.repository) : undefined;
+          const digest = checkoutRuleCatalog(stores, checkout, repositoryKey).digest;
           const unchanged = conditional(entityTag(operation.id, instanceSalt, normalizedInput(input), stores.dataVersion(), digest));
           if (unchanged !== undefined) return unchanged;
         }

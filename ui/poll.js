@@ -242,10 +242,15 @@ async function loadRules() {
   return true;
 }
 
-/** The installed packs, and the scoped checkout's own rules (`.rerail/rules`) as the pack `worktree`. */
+/**
+ * The installed packs, and the scoped checkout's own rules (`.rerail/rules`) as the pack `worktree`; with a repository
+ * and no checkout in scope, the rules recorded from the repository's main checkouts as that pack, as
+ * `/api/repository/rules` lists them for it, so they are filed under Custom rules.
+ */
 async function loadPacks() {
-  const checkout = ui.scope?.checkout;
-  const body = await fetchFresh(checkout === undefined ? "/api/rule-packs" : `/api/rule-packs?${new URLSearchParams({ checkout })}`, "packs");
+  const target = scopeTarget();
+  const query = target.checkout !== undefined ? { checkout: target.checkout } : target.repository !== undefined ? { repository: target.repository } : undefined;
+  const body = await fetchFresh(query === undefined ? "/api/rule-packs" : `/api/rule-packs?${new URLSearchParams(query)}`, "packs");
   if (body === undefined) return false;
   data.packs = body.packs;
   data.packsSkipped = body.skipped;
