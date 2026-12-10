@@ -258,7 +258,7 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     }
   });
 
-  it("refuses a path that is not there, saying it cannot be read, storing nothing", async () => {
+  it("refuses a path that is not there in Rerail's own words, storing nothing", async () => {
     const repo = repository();
     const file = join(repo, "missing.rerail");
     const before = library();
@@ -266,7 +266,8 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     const added = await run("add", [file, "--repo", repo]);
 
     expect(added.exit).toBe(1);
-    expect(added.stderr).toContain(`● The rule was not added: ${file} cannot be read: `);
+    expect(added.stderr).toBe(`● The rule was not added: ${file} does not exist; pass a draft JSON file or a .rerail rule file\n`);
+    expect(added.stderr).not.toContain("ENOENT");
     expect(library()).toEqual(before);
   });
 

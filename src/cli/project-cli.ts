@@ -129,6 +129,26 @@ function keepSnapshot(staged: string | undefined, databasePath: string): void {
 }
 
 /**
+ * Read a UTF-8 file passed on the command line, turning common filesystem failures into messages in Rerail's own
+ * words (naming `file` and `expected`, what to pass) instead of Node's raw `ENOENT` / `EISDIR` / `EACCES` text.
+ */
+export function readCliFile(file: string, expected: string): string {
+  try {
+    return readFileSync(resolve(file), "utf8");
+  } catch (error) {
+    throw new Error(cliFileReadError(file, error, expected));
+  }
+}
+
+function cliFileReadError(file: string, error: unknown, expected: string): string {
+  const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+  if (code === "ENOENT" || code === "ENOTDIR") return `${file} does not exist; pass ${expected}`;
+  if (code === "EISDIR") return `${file} is a directory, not a file; pass ${expected}`;
+  if (code === "EACCES" || code === "EPERM") return `${file} cannot be read: permission denied`;
+  return `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+/**
  * `rerail rules export|import`: the library and every repository's configuration, as a rules dump. Importing is a
  * person's: it replaces rules created by you, so a coding agent's session (`agent-session.ts`) is refused.
  */
@@ -174,7 +194,7 @@ export function runRulesCommand(
     if (file === undefined || file.startsWith("--")) throw new Error(`rules import needs a dump file\n\n${usage()}`);
     parseArguments(args.slice(2), { flags: [], options: [] }, argument => `Unknown rules import option: ${argument}\n\n${usage()}`);
     const source = resolve(file);
-    const value = parseJsonWithoutDuplicateKeys(readFileSync(source, "utf8"), source);
+    const value = parseJsonWithoutDuplicateKeys(readCliFile(file, "a rules dump file from rerail rules export"), source);
     const db = openRerailDatabase(database);
     try {
       const report = importRulesDump(db, loadRuleCatalog(), value);
