@@ -1,9 +1,11 @@
-import { writeFile } from "node:fs/promises";
+import { Dir, existsSync } from "node:fs";
+import { rename, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { getHeapSnapshot } from "node:v8";
 import { expect, it, vi } from "vitest";
 import { type ObservedSource } from "../../../../src/engine/code-rule/code-rule-bridge.js";
 import { RepositoryWorktreeWalks, WorktreeView } from "../../../../src/engine/code-rule/worktree-walks.js";
+import { effectOf } from "../../../support/engine/tool-effects.js";
 import { auditor, checkoutsAt, createBridge, git, registerBridgeCleanup, response, workingIn, workspace } from "./support/bridge-harness.js";
 
 registerBridgeCleanup();
@@ -115,4 +117,71 @@ it.each([
   const { copies, slices } = await retainedStrings(strings);
   expect(copies).toBe(2);
   expect(slices).toBe(0);
+}, 30_000);
+
+it("shares a resumed reader's held observation with a checkout opened during suspension", async () => {
+  const root = await workspace();
+  const { linked } = await seedCheckouts(root, false);
+  await writeFile(join(root, path), "value = 0\n");
+  const repository = new RepositoryWorktreeWalks({ gapMs: 0 });
+  const options = { readers: repository.readers };
+  const codeRules = auditor(async (_id, batch) => response(batch));
+  const first = createBridge(root, codeRules, options);
+  await first.openWorkspace("first");
+  await first.settleWalk();
+  await first.begin("edit", effectOf("write", { path }), { path });
+  await writeFile(join(root, path), "value = 1184\n");
+  await first.finish("edit");
+  const resume = await first.walkResume();
+  expect(resume?.held.get(path)).toBeDefined();
+  await first.close();
+
+  const peer = createBridge(linked, codeRules, options);
+  await peer.openWorkspace("peer");
+  await peer.settleWalk();
+  const resumed = createBridge(root, codeRules, { ...options, resume: resume! });
+  await resumed.openWorkspace("first");
+  await resumed.settleWalk();
+
+  const strings = new CheckedStrings();
+  capture(repository.readers.at(linked)?.state.observed, strings);
+  capture(repository.readers.at(root)?.state.observed, strings);
+  expect((await retainedStrings(strings)).copies).toBe(2);
+}, 30_000);
+
+// On a case-sensitive test volume, model only the listing spelling. Lookups and Git still use the real .git file.
+async function listUppercaseGit(root: string) {
+  const lower = join(root, ".git");
+  const upper = join(root, ".GIT");
+  await rename(lower, upper);
+  if (existsSync(lower)) return undefined;
+  await rename(upper, lower);
+  const iterate = Dir.prototype[Symbol.asyncIterator];
+  return vi.spyOn(Dir.prototype, Symbol.asyncIterator).mockImplementation(async function* (this: Dir) {
+    for await (const entry of iterate.call(this)) {
+      if (this.path === root && entry.name === ".git") entry.name = ".GIT";
+      yield entry;
+    }
+    return undefined;
+  });
+}
+
+it("shares paths and digests when the linked checkout lists its Git file as .GIT", async () => {
+  const root = await workspace();
+  const { linked } = await seedCheckouts(root, false);
+  using listing = await listUppercaseGit(linked);
+  const repository = new RepositoryWorktreeWalks({ gapMs: 0 });
+  const codeRules = { ...auditor(async (_id, batch) => response(batch)), ...checkoutsAt(root, [linked]) };
+  const reader = createBridge(root, codeRules, {
+    worktreeWalks: () => repository.of(root), readers: repository.readers, checkouts: workingIn(linked),
+  });
+  await reader.openWorkspace("first");
+  await reader.settleWalk();
+  await reader.settleWorktreeWalk();
+
+  const state = repository.readers.at(root)?.state;
+  const strings = new CheckedStrings();
+  capture(state?.observed, strings);
+  capture(state?.view.snapshot(basename(linked))?.sources, strings);
+  expect((await retainedStrings(strings)).copies).toBe(2);
 }, 30_000);
