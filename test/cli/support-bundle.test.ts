@@ -473,9 +473,10 @@ describe("rerail support-bundle", () => {
     const none = await workFor(0);
     const thousand = await workFor(1_000);
     expect(thousand.queries).toBe(none.queries);
-    // Adding 1,000 checkouts adds only O(checkouts) setup passes (pathForms / escapeRegExp), not O(strings * checkouts)
-    // per-text replacement passes (which would add millions across the bundle's events and audit failures).
-    expect(thousand.replacements - none.replacements).toBeLessThan(25_000);
+    // Adding 1,000 checkouts adds only O(checkouts) setup passes (pathForms / escapeRegExp — ~10–30 per checkout across
+    // POSIX and Windows), not O(strings * checkouts) per-text replacement passes (which would add millions across the
+    // bundle's events and audit failures).
+    expect(thousand.replacements - none.replacements).toBeLessThan(50_000);
   });
 
   it("says Rerail is not the managed install when it runs from a package outside the home's versions, and why it has no content store", async () => {
