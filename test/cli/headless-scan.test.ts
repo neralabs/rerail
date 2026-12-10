@@ -527,7 +527,7 @@ describe("headless rerail scan", () => {
     expect(text).not.toContain(".rerail");
     expect(text).not.toContain("node_modules");
 
-    // Passing a directory via --path reports skipped folders under it (including ./ and backslash/redundant-slash forms);
+    // Passing a directory via --path reports skipped folders under it (including ./ and redundant-slash forms);
     // an explicitly passed ignored subfolder is scanned rather than skipped, and file-only scans do not walk unrelated folders.
     const dirScan = await scan(root, { paths: ["src/./pkg//"] });
     expect(dirScan.skippedFolders.map(({ path }) => path)).toEqual(["src/pkg/build", "src/pkg/coverage", "src/pkg/dist", "src/pkg/target", "src/pkg/vendor"]);
