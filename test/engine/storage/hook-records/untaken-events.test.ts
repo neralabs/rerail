@@ -233,12 +233,14 @@ describe("the home's untaken events", () => {
     for (let trial = 0; trial < 3; trial += 1) {
       const rerailHome = await home();
       const followed: Array<string | undefined> = [];
-      const taker = untakenEventTaker(rerailHome, keeper());
+      const sentinel = Promise.withResolvers<UntakenEvent>();
+      const taker = untakenEventTaker(rerailHome, { take: async event => sentinel.resolve(event), passed: () => undefined });
       try {
         const watched = taker.watch(folder => followed.push(folder));
         expect(watched).toBe(untakenFolderId(rerailHome));
-        // The notice comes from macOS on its own clock, and only its absence shows the fix: no fake clock can stand in.
-        await delay(500);
+        // A sentinel written into the watched folder flushes macOS's ordered FSEvents stream past the folder's making.
+        await leaveUntaken(rerailHome, 7, "sentinel", 5_000);
+        expect(await Promise.race([sentinel.promise, delay(4_000, "not taken within 4 s")])).toEqual({ body: "sentinel", arrivedAt: 5_000 });
         expect(followed).toEqual([]);
         expect(untakenFolderId(rerailHome)).toBe(watched);
       } finally {

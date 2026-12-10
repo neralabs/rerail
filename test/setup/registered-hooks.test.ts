@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -117,12 +117,25 @@ describe("running the registered Claude hook as Claude Code will", () => {
   it("gives up on a hook whose stdout stays open past the time limit, and says so", async () => {
     const home = await homeRunning([
       "const { spawn } = require('node:child_process');",
-      "spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'],",
-      "  { cwd: require('node:os').tmpdir(), detached: true, stdio: ['ignore', 'inherit', 'ignore'], windowsHide: true }).unref();",
+      "const { writeFileSync } = require('node:fs');",
+      "const { join } = require('node:path');",
+      "const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'],",
+      "  { cwd: require('node:os').tmpdir(), detached: true, stdio: ['ignore', 'inherit', 'ignore'], windowsHide: true });",
+      "writeFileSync(join(__dirname, 'orphan.pid'), String(child.pid));",
+      "child.unref();",
     ].join("\n"));
-    const started = Date.now();
-    expect(await runRegisteredClaudeHook(home, process.env, 300)).toBe("Claude Code's Rerail hook did not answer within 0.3 s");
-    expect(Date.now() - started).toBeLessThan(4_000);
+    let orphanPid: number | undefined;
+    try {
+      expect(await runRegisteredClaudeHook(home, process.env, 500)).toBe("Claude Code's Rerail hook did not answer within 0.5 s");
+      const pid = Number(readFileSync(join(home, "install", "dist", "hosts", "claude", "orphan.pid"), "utf8").trim());
+      orphanPid = pid;
+      // The detached process is still alive and holding stdout open: the check gave up without waiting for it.
+      expect(() => process.kill(pid, 0)).not.toThrow();
+    } finally {
+      if (orphanPid !== undefined && Number.isInteger(orphanPid) && orphanPid > 0) {
+        try { process.kill(orphanPid, "SIGKILL"); } catch { /* already exited */ }
+      }
+    }
   });
 
   it("finds a bare node on PATH, as the exec form Rerail registers on Windows names it, and never in the current folder", async () => {

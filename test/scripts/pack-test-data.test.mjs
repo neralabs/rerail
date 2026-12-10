@@ -1593,12 +1593,14 @@ describe("pathGlob", () => {
     expect(pathGlob("upstream/a/*.py").test("upstream/a/b/c.py")).toBe(false);
   });
 
-  it("refuses a glob with more than two **, and matches a long path against two quickly", () => {
+  it("refuses a glob with more than two **, and compiles bounded non-backtracking matchers", () => {
+    expect(() => pathGlob("**a**a**a")).toThrow("holds 3 `**`; a glob may hold at most 2");
     expect(() => pathGlob("**a".repeat(12))).toThrow("holds 12 `**`; a glob may hold at most 2");
-    const started = performance.now();
+    expect(pathGlob("**a**a")).toEqual(/^.*a.*a$/u);
+    expect(pathGlob("**/a/**")).toEqual(/^(?:[^/]*\/)*a\/.*$/u);
+    expect(pathGlob("upstream/a/**/**/x")).toEqual(/^upstream\/a\/(?:[^/]*\/)*x$/u);
     expect(pathGlob("**a**a").test(`${"a".repeat(30)}b`)).toBe(false);
     expect(pathGlob("**/a/**").test(`${"x/".repeat(2000)}b`)).toBe(false);
-    expect(performance.now() - started).toBeLessThan(50);
   });
 });
 

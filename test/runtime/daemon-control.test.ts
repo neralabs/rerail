@@ -693,38 +693,49 @@ describe("Rerail daemon control", () => {
 
   it("writes its record back when it is removed, names another process or holds what this daemon did not write, and removes it for good when it closes", async () => {
     const stateFile = join(home, DAEMON_STATE_FILE);
-    const daemon = await RerailDaemon.start({
-      version: "0.0.0-test",
-      databasePath: join(home, "rerail.sqlite"),
-      workspaceRoot: home,
-      port: 0,
-      stateFile,
-      recordCheck: { everyMs: 20, home, holdsHome: () => true },
-      nativeHealth: () => ({ ok: true, kernelVersion: "1" }),
-    });
-    const written = readFileSync(stateFile, "utf8");
-    const restored = (): boolean => {
-      try {
-        return readFileSync(stateFile, "utf8") === written;
-      } catch {
-        return false;
-      }
-    };
+    let checks = 0;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
-      await rm(stateFile);
-      await until(restored);
-      expect(await readDaemonState(stateFile)).toEqual(daemon.state());
-      await writeFile(stateFile, JSON.stringify(stateFor({ pid: DEAD_PID })));
-      await until(restored);
-      // This daemon's pid with a capability it does not accept: every hook and start reading it would be refused (401).
-      await writeFile(stateFile, JSON.stringify({ ...daemon.state(), accessToken: "not-this-daemons" }));
-      await until(restored);
+      const daemon = await RerailDaemon.start({
+        version: "0.0.0-test",
+        databasePath: join(home, "rerail.sqlite"),
+        workspaceRoot: home,
+        port: 0,
+        stateFile,
+        recordCheck: { everyMs: 20, home, holdsHome: () => { checks += 1; return true; } },
+        nativeHealth: () => ({ ok: true, kernelVersion: "1" }),
+      });
+      const written = readFileSync(stateFile, "utf8");
+      const restored = (): boolean => {
+        try {
+          return readFileSync(stateFile, "utf8") === written;
+        } catch {
+          return false;
+        }
+      };
+      try {
+        await rm(stateFile);
+        vi.advanceTimersByTime(20);
+        await until(restored);
+        expect(await readDaemonState(stateFile)).toEqual(daemon.state());
+        await writeFile(stateFile, JSON.stringify(stateFor({ pid: DEAD_PID })));
+        vi.advanceTimersByTime(20);
+        await until(restored);
+        // This daemon's pid with a capability it does not accept: every hook and start reading it would be refused (401).
+        await writeFile(stateFile, JSON.stringify({ ...daemon.state(), accessToken: "not-this-daemons" }));
+        vi.advanceTimersByTime(20);
+        await until(restored);
+      } finally {
+        await daemon.close();
+      }
+      expect(existsSync(stateFile)).toBe(false);
+      const atClose = checks;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(checks).toBe(atClose);
+      expect(existsSync(stateFile)).toBe(false);
     } finally {
-      await daemon.close();
+      vi.useRealTimers();
     }
-    expect(existsSync(stateFile)).toBe(false);
-    await delay(100);
-    expect(existsSync(stateFile)).toBe(false);
   }, 20_000);
 
   // Asking the home's lock loads the engine from the running version's folder, and Windows keeps a loaded DLL from being
@@ -769,13 +780,21 @@ describe("Rerail daemon control", () => {
     await writeFile(join(home, LOCKS_DIR, "daemon.lock"), "");
     // The record a holder killed outright left, naming a pid another process that runs has taken since.
     await writeFile(join(home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: process.pid }));
-    const asked = Date.now();
-    expect(await stopDaemon(home, posix)).toBe("not-running");
+    let lockChecks = 0;
+    const machine: DaemonMachine = {
+      ...posix,
+      homeDaemonLockHeld: asking => {
+        lockChecks += 1;
+        return posix.homeDaemonLockHeld(asking);
+      },
+    };
+    expect(await stopDaemon(home, machine)).toBe("not-running");
+    expect(lockChecks).toBe(1);
     const launching = new Error("the start went on to launch a daemon");
     const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-    await expect(startDaemon({ home, packageRoot, ensureSqlite: async () => { throw launching; } }, { dev: true, port: 0 }, posix))
+    await expect(startDaemon({ home, packageRoot, ensureSqlite: async () => { throw launching; } }, { dev: true, port: 0 }, machine))
       .rejects.toBe(launching);
-    expect(Date.now() - asked).toBeLessThan(5_000);
+    expect(lockChecks).toBe(2);
   }, 40_000);
 
   it("repairs the SQLite binding before spawning, and surfaces an unrepairable binding instead of a daemon crash", async () => {
@@ -3658,9 +3677,12 @@ describe("a record whose live pid is not the home's daemon", () => {
     const signals: Array<string | number | undefined> = [];
     const { spawnSync: runSync } = await vi.importActual<typeof childProcess>("node:child_process");
     const bounds: unknown[] = [];
+    const errorCodes: Array<string | undefined> = [];
     const neverAnswers = ((_program: string, _args: readonly string[], options: childProcess.SpawnSyncOptions) => {
       bounds.push(options.timeout);
-      return runSync(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], options);
+      const result = runSync(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], options);
+      errorCodes.push((result.error as NodeJS.ErrnoException | undefined)?.code);
+      return result;
     }) as unknown as typeof childProcess.spawnSync;
     vi.mocked(childProcess.spawnSync).mockImplementationOnce(neverAnswers).mockImplementationOnce(neverAnswers);
     await writeFile(stateFile, JSON.stringify(state("win32")));
@@ -3668,12 +3690,11 @@ describe("a record whose live pid is not the home's daemon", () => {
     const waitMs = 8_000;
     const arrived = Date.now();
     expect(await runningDaemonEngineEndpoint(arrived + waitMs, machine)).toEqual({ status: "unresponsive", state: state("win32") });
-    // The first lookup's 2 s, then what is left of the hook's wait: no read is given time past it.
+    // The first lookup's 2 s, then what is left of the hook's wait: no read is given time past it, and each timed out.
     expect(bounds).toHaveLength(2);
     expect(Number(bounds[0])).toBeLessThanOrEqual(2_000);
     expect(Number(bounds[0]) + Number(bounds[1])).toBeLessThanOrEqual(waitMs);
-    // Each stand-in is ended at its bound and waited for, which takes a few seconds more on a loaded machine.
-    expect(Date.now() - arrived).toBeLessThan(waitMs + 5_000);
+    expect(errorCodes).toEqual(["ETIMEDOUT", "ETIMEDOUT"]);
     expect(existsSync(stateFile)).toBe(true);
     expect(signals).toEqual([]);
   }, 30_000);
@@ -4506,6 +4527,7 @@ describe("autostartDaemon", () => {
     await writeFile(claims.hung, String(process.pid));
     for (const claim of Object.values(claims)) await utimes(claim, long, long);
     const renewed = async (claim: string): Promise<boolean> => (await stat(claim)).mtimeMs > long.getTime() + 1_000;
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now: Date.now() });
     // A start's waits for the start lock, a holder's record and the daemon run 15 s each: a launcher that started 31 s
     // ago may be in its last one and keeps its claim; one that started 46 s ago has outlived them all, and does not.
     const stops = [
@@ -4515,16 +4537,17 @@ describe("autostartDaemon", () => {
       keepAutostartClaim(hung!, Date.now() - 46_000),
     ];
     try {
-      await until(async () => await renewed(claims.own), 5_000);
-      // Renewed again a second later, not only as it began: the lease of 5 s outlasts no start without it.
+      expect(await renewed(claims.own)).toBe(true);
+      // Renewed again on the renewal interval, not only as it began: the lease of 5 s outlasts no start without it.
       const first = (await stat(claims.own)).mtimeMs;
-      await delay(1_500);
+      vi.advanceTimersByTime(2_000);
       expect((await stat(claims.own)).mtimeMs).toBeGreaterThan(first);
       expect(await renewed(claims.late)).toBe(true);
       expect(await renewed(claims.other)).toBe(false);
       expect(await renewed(claims.hung)).toBe(false);
     } finally {
       for (const stop of stops) stop();
+      vi.useRealTimers();
       await Promise.all([own, other, late, hung].map(async home => await removeFolder(home!)));
     }
   }, 30_000);

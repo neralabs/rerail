@@ -51,6 +51,8 @@ vi.mock("../../src/engine/no-follow.js", async () => {
 
 /** A folder whose listing fails as a failing disk fails it (`EIO`): neither of the refusals the scrub reads past. */
 const failingListing = vi.hoisted(() => ({ folder: undefined as string | undefined }));
+/** Resolves once `acquireLock` hits `EEXIST` on `path`, proving a contender reached the held lock file. */
+const lockContended = vi.hoisted(() => ({ path: undefined as string | undefined, onContended: undefined as (() => void) | undefined }));
 vi.mock("node:fs/promises", async () => {
   const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
   return {
@@ -58,6 +60,14 @@ vi.mock("node:fs/promises", async () => {
     opendir: async (...args: Parameters<typeof actual.opendir>) => {
       if (args[0] !== failingListing.folder) return await actual.opendir(...args);
       throw Object.assign(new Error(`EIO: i/o error, opendir '${failingListing.folder}'`), { code: "EIO" });
+    },
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      try {
+        return await actual.writeFile(...args);
+      } catch (error) {
+        if (args[0] === lockContended.path && (error as NodeJS.ErrnoException).code === "EEXIST") lockContended.onContended?.();
+        throw error;
+      }
     },
   };
 });
@@ -101,6 +111,8 @@ const directories: string[] = [];
 afterEach(async () => {
   erase.failure = undefined;
   failingListing.folder = undefined;
+  lockContended.path = undefined;
+  lockContended.onContended = undefined;
   appendsBetween.waited.clear();
   appendsBetween.stalled = undefined;
   vi.restoreAllMocks();
@@ -936,14 +948,17 @@ describe("rerail scrub alongside running sessions", () => {
       writeFileSync(file, JSON.stringify([steer(`use ${token}`)]));
       const locked = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
+      const contended = Promise.withResolvers<void>();
       const hook = withPendingFileLock(file, async () => {
         locked.resolve();
         await release.promise;
         writeFileSync(file, JSON.stringify([steer(`use ${token}`), steer("a later steer")]));
       });
       await locked.promise;
+      lockContended.path = join(sessions, "claude-code-locks", `${createHash("sha256").update("s1").digest("hex")}.lock`);
+      lockContended.onContended = contended.resolve;
       const scrub = runScrubCommand([], () => "usage");
-      await delay(100);
+      await contended.promise;
       release.resolve();
       await hook;
       expect(await scrub).toBe(0);

@@ -1,7 +1,6 @@
 import { realpathSync } from "node:fs";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import Database from "better-sqlite3";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -128,19 +127,21 @@ describe("The runtime's audit control polling", () => {
   // The daemon holds every open session of the machine; reading each one's settings and queue four times a second
   // kept an idle daemon at about 1.5% of a core with three sessions open, and more with each session.
   it("reads no idle session's settings or audit requests until another connection commits", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const { runtime, databasePath } = await idleRuntime(["a", "b", "c"]);
     try {
       // Every session is read once after it opens.
-      await sleep(600);
+      vi.advanceTimersByTime(250);
       const claims = vi.spyOn(SqliteAuditControlStore.prototype, "claim");
       const settings = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings");
-      await sleep(1_500);
+      vi.advanceTimersByTime(1_500);
       expect(claims.mock.calls.length + settings.mock.calls.length).toBe(0);
 
       // `rerail scan --session` queues through its own connection; the next tick claims it.
       const other = new SqliteAuditControlStore(databasePath);
       try {
         const queued = (await other.requestAudit("b", { scope: "repository" }));
+        vi.advanceTimersByTime(250);
         await vi.waitFor(() => {
           expect(other.listAuditRequests("b").find(request => request.id === queued.id)?.status).not.toBe("queued");
         }, { timeout: 3_000, interval: 50 });
@@ -150,17 +151,26 @@ describe("The runtime's audit control polling", () => {
       }
     } finally {
       await runtime.dispose();
+      vi.useRealTimers();
     }
   }, 20_000);
 
   it("claims a second request queued behind a running one once the first finishes, with no other commit", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const { runtime, databasePath } = await idleRuntime(["a"]);
     const other = new SqliteAuditControlStore(databasePath);
     try {
-      await sleep(600);
+      vi.advanceTimersByTime(250);
       // Both are visible to one tick; that tick claims only the oldest.
       const first = (await other.requestAudit("a", { scope: "repository" }));
       const second = (await other.requestAudit("a", { scope: "repository" }));
+      vi.advanceTimersByTime(250);
+      await vi.waitFor(() => {
+        const status = other.listAuditRequests("a").find(request => request.id === first.id)?.status;
+        expect(status !== "queued" && status !== "running").toBe(true);
+      }, { timeout: 10_000, interval: 50 });
+      // No later commit announces the second; the next tick reads the queue again and claims it.
+      vi.advanceTimersByTime(250);
       await vi.waitFor(() => {
         const statuses = other.listAuditRequests("a").filter(request => [first.id, second.id].includes(request.id)).map(request => request.status);
         expect(statuses.every(status => status !== "queued" && status !== "running")).toBe(true);
@@ -168,6 +178,7 @@ describe("The runtime's audit control polling", () => {
     } finally {
       other.close();
       await runtime.dispose();
+      vi.useRealTimers();
     }
   }, 20_000);
 

@@ -148,11 +148,44 @@ function boundClock(): { pastTheBound(): void } {
   return { pastTheBound: () => { now.mockReturnValue(10_000); } };
 }
 
-/** Milliseconds `run` kept this thread, on a clock the test does not set. */
-function msOf(run: () => void): number {
-  const started = process.hrtime.bigint();
-  run();
-  return Number(process.hrtime.bigint() - started) / 1e6;
+/**
+ * Runs `run` and returns the largest SQLite `busy_timeout` (ms) that any write statement (`Statement#run`,
+ * `Database#exec`) or `PRAGMA busy_timeout = …` used during `run`: 0 proves no synchronous busy-wait occurred.
+ */
+function maxBusyTimeoutDuring(run: () => void): number {
+  const probe = new Database(":memory:");
+  const statementProto = Object.getPrototypeOf(probe.prepare("SELECT 1")) as Database.Statement;
+  probe.close();
+  const originalPragma = Database.prototype.pragma;
+  const originalExec = Database.prototype.exec;
+  const originalRun = statementProto.run;
+  let maxTimeout = 0;
+  const recordConnectionTimeout = (db: Database.Database): void => {
+    const timeout = originalPragma.call(db, "busy_timeout", { simple: true });
+    if (typeof timeout === "number" && timeout > maxTimeout) maxTimeout = timeout;
+  };
+  Database.prototype.pragma = function (this: Database.Database, source: string, options?: Database.PragmaOptions) {
+    const match = /^\s*busy_timeout\s*=\s*(\d+)\s*$/iu.exec(source);
+    if (match !== null) maxTimeout = Math.max(maxTimeout, Number(match[1]));
+    return originalPragma.call(this, source, options);
+  };
+  Database.prototype.exec = function (this: Database.Database, sql: string) {
+    recordConnectionTimeout(this);
+    originalExec.call(this, sql);
+    return this;
+  };
+  statementProto.run = function (this: Database.Statement, ...params: unknown[]) {
+    recordConnectionTimeout(this.database);
+    return originalRun.apply(this, params);
+  };
+  try {
+    run();
+    return maxTimeout;
+  } finally {
+    Database.prototype.pragma = originalPragma;
+    Database.prototype.exec = originalExec;
+    statementProto.run = originalRun;
+  }
 }
 
 function thrown(run: () => void): unknown {
@@ -259,14 +292,13 @@ describe("record writes while another process holds the write lock", () => {
     const holder = await lockHolder(path);
     await holder.hold();
 
-    const ms = msOf(() => {
+    // Every write while the lock is held must use busy_timeout = 0 (never wait out the 5 s bound on this thread).
+    expect(maxBusyTimeoutDuring(() => {
       sessions.openSession(session, 1_000);
       sessions.append({ sessionId: session.sessionId, eventId: "edit-call", kind: "call", payload: { tool: "Write" } }, session);
       const auditId = audits.start(auditInput);
       audits.finish(auditId, { status: "completed", violations: [], failures: [] });
-    });
-    // A write that waited for the lock on this thread would have kept it the 5 s bound.
-    expect(ms).toBeLessThan(1_000);
+    })).toBe(0);
     expect(rows(path, "SELECT session_id FROM sessions")).toEqual([]);
 
     await holder.release();
@@ -456,7 +488,7 @@ describe("record writes while another process holds the write lock", () => {
     clock.pastTheBound();
 
     let links: readonly unknown[] = [];
-    expect(msOf(() => { links = sessions.workLinks(session.sessionId); })).toBeLessThan(1_000);
+    expect(maxBusyTimeoutDuring(() => { links = sessions.workLinks(session.sessionId); })).toBe(0);
     expect(links).toEqual([]);
 
     holder.exec("COMMIT");
@@ -475,7 +507,8 @@ describe("record writes while another process holds the write lock", () => {
     sessions.openSession(session, 1_000);
 
     let claim: PolicyOwnerClaim | undefined;
-    expect(msOf(() => { claim = controls.registerOwner(session.sessionId, "background"); })).toBeLessThan(1_000);
+    expect(maxBusyTimeoutDuring(() => { claim = controls.registerOwner(session.sessionId, "background"); })).toBe(0);
+    expect(rows(path, "SELECT session_id FROM policy_session_owners")).toEqual([]);
 
     holder.exec("COMMIT");
     await settled(path);
@@ -493,7 +526,8 @@ describe("record writes while another process holds the write lock", () => {
     sessions.openSession(session, 1_000);
 
     const claim = controls.registerOwner(session.sessionId, "background");
-    expect(msOf(() => controls.releaseOwner(session.sessionId, claim))).toBeLessThan(1_000);
+    expect(maxBusyTimeoutDuring(() => controls.releaseOwner(session.sessionId, claim))).toBe(0);
+    expect(rows(path, "SELECT session_id FROM policy_session_owners")).toEqual([]);
 
     holder.exec("COMMIT");
     await settled(path);
@@ -508,7 +542,7 @@ describe("record writes while another process holds the write lock", () => {
     sessions.openSession(session, 1_000);
 
     let recorded: string | undefined = "unread";
-    expect(msOf(() => { recorded = sessions.lastRecordedEvent(session.sessionId, new Set(["call"])); })).toBeLessThan(1_000);
+    expect(maxBusyTimeoutDuring(() => { recorded = sessions.lastRecordedEvent(session.sessionId, new Set(["call"])); })).toBe(0);
 
     expect(recorded).toBeUndefined();
     holder.exec("COMMIT");
@@ -524,7 +558,7 @@ describe("record writes while another process holds the write lock", () => {
     sessions.recordDiscoveryGaps(session, [gap]);
 
     let held: readonly unknown[] = ["unread"];
-    expect(msOf(() => { held = sessions.discoveryGaps(session.sessionId, 10); })).toBeLessThan(1_000);
+    expect(maxBusyTimeoutDuring(() => { held = sessions.discoveryGaps(session.sessionId, 10); })).toBe(0);
     expect(held).toEqual([]);
     // Read as not held, the place is told again by the evaluator that read it, which holds it from then on.
     sessions.recordDiscoveryGaps(session, [gap]);
@@ -716,7 +750,7 @@ describe("record writes while another process holds the write lock", () => {
     clock.pastTheBound();
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 
-    expect(msOf(() => { audits.close(); sessions.close(); })).toBeLessThan(1_000);
+    expect(maxBusyTimeoutDuring(() => { audits.close(); sessions.close(); })).toBe(0);
 
     expect(stderr).toHaveBeenCalledWith(expect.stringContaining("1 records not written"));
     holder.exec("COMMIT");
@@ -737,7 +771,7 @@ describe("record writes while another process holds the write lock", () => {
     clock.pastTheBound();
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 
-    expect(msOf(() => { controls.close(); audits.close(); sessions.close(); })).toBeLessThan(1_000);
+    expect(maxBusyTimeoutDuring(() => { controls.close(); audits.close(); sessions.close(); })).toBe(0);
 
     expect(stderr).toHaveBeenCalledWith(expect.stringContaining("2 records not written"));
     await vi.waitFor(() => expect(lost).toHaveBeenCalledWith(claim));
@@ -754,14 +788,14 @@ describe("record writes while another process holds the write lock", () => {
     await holder.hold();
 
     let error: unknown;
-    const ms = msOf(() => {
+    expect(maxBusyTimeoutDuring(() => {
       error = thrown(() => {
         sessions.openSession(session, 1_000);
         sessions.append(callEvent("first-call", 1_000).event, session);
       });
-    });
+    })).toBe(0);
     expect(error).toBeUndefined();
-    expect(ms).toBeLessThan(1_000);
+    expect(rows(path, "SELECT session_id FROM sessions")).toEqual([]);
 
     await holder.release();
     await settled(path);

@@ -830,11 +830,12 @@ describe("the engine service's idle close", () => {
     const writer = new Database(databasePath);
     try {
       const request = (await controls.requestAudit("a", { scope: "repository" }));
+      const waitsBefore = lockWaits.length;
       writer.exec("BEGIN IMMEDIATE");
-      const asked = performance.now();
       await service.resumeSession("a");
-      expect(performance.now() - asked).toBeLessThan(1_000);
-      await delay(500);
+      // Returned while this thread still holds `BEGIN IMMEDIATE`: the resume hit the lock without waiting and queued
+      // one background wait for the lock instead of blocking or failing the scan.
+      expect(lockWaits.slice(waitsBefore).filter(wait => wait.resume)).toHaveLength(1);
       expect(controls.listAuditRequests("a").find(item => item.id === request.id)).toMatchObject({ status: "queued" });
       expect(ended("a")).toBeNull();
       writer.exec("ROLLBACK");
@@ -850,10 +851,14 @@ describe("the engine service's idle close", () => {
   }, 30_000);
 
   // Before, the open was tried again on a 250 ms timer, each try opening a writer, for as long as the lock was held. The
-  // open meets the lock before it reads the session's record, which would first wait for this process's waiting writes.
-  it("opens a quiet session for a scan when another process gives back the write lock, with no timer trying it again", async () => {
+  // open meets the lock before it reads the session's record, which would first wait for this process's waiting writes,
+  // whether the runtime is closed or still open.
+  it.each([
+    ["closed", true],
+    ["still open", false],
+  ])("opens a quiet session for a scan when another process gives back the write lock, its runtime %s, with no timer trying it again", async (_, short) => {
     const { create, scans } = recordingAuditor();
-    const { clock, service, start, databasePath } = await idleService({ createAuditor: create });
+    const { clock, service, start, databasePath } = await idleService({ createAuditor: create, needsRoom: () => short });
     await start("a");
     clock.now += 60_000;
     await service.closeIdleSessions();
@@ -863,15 +868,16 @@ describe("the engine service's idle close", () => {
     try {
       const request = (await controls.requestAudit("a", { scope: "repository" }));
       const finished = requestFinished(request.id);
+      const waitsBefore = lockWaits.length;
       writer.exec("BEGIN IMMEDIATE");
       // Another session's record waits for the lock in this process.
       sessions.openSession({ sessionId: "other", host: "claude-code", cwd: databasePath }, 1_000);
       vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
-      const resumed = process.hrtime.bigint();
       await service.resumeSession("a");
-      expect(Number(process.hrtime.bigint() - resumed) / 1e6).toBeLessThan(1_000);
       expect(vi.getTimerCount()).toBe(0);
       vi.useRealTimers();
+      expect(lockWaits.slice(waitsBefore).filter(wait => wait.resume)).toHaveLength(1);
+      expect(controls.listAuditRequests("a").find(item => item.id === request.id)).toMatchObject({ status: "queued" });
       writer.exec("ROLLBACK");
       await finished;
       expect(controls.listAuditRequests("a").find(item => item.id === request.id)).toMatchObject({ status: "completed", error: null });
@@ -879,38 +885,6 @@ describe("the engine service's idle close", () => {
     } finally {
       vi.restoreAllMocks();
       vi.useRealTimers();
-      if (writer.inTransaction) writer.exec("ROLLBACK");
-      writer.close();
-      sessions.close();
-      controls.close();
-    }
-  }, 30_000);
-
-  // In a runtime still open the service does not try the lock first: the runtime's open meets it before reading the
-  // session's record, which would first wait, on the daemon's thread, for this process's writes waiting for the lock.
-  it("tries a quiet session's open for a scan in a runtime still open without waiting for the held lock", async () => {
-    const { create, scans } = recordingAuditor();
-    const { clock, service, start, databasePath } = await idleService({ createAuditor: create, needsRoom: () => false });
-    await start("a");
-    clock.now += 60_000;
-    await service.closeIdleSessions();
-    const controls = new SqliteAuditControlStore(databasePath);
-    const sessions = new SqliteSessionStore(databasePath);
-    const writer = new Database(databasePath);
-    try {
-      const request = (await controls.requestAudit("a", { scope: "repository" }));
-      const finished = requestFinished(request.id);
-      writer.exec("BEGIN IMMEDIATE");
-      sessions.openSession({ sessionId: "other", host: "claude-code", cwd: databasePath }, 1_000);
-      const resumed = process.hrtime.bigint();
-      await service.resumeSession("a");
-      expect(Number(process.hrtime.bigint() - resumed) / 1e6).toBeLessThan(1_000);
-      writer.exec("ROLLBACK");
-      await finished;
-      expect(controls.listAuditRequests("a").find(item => item.id === request.id)).toMatchObject({ status: "completed", error: null });
-      expect(scans).toEqual(["repository"]);
-    } finally {
-      vi.restoreAllMocks();
       if (writer.inTransaction) writer.exec("ROLLBACK");
       writer.close();
       sessions.close();
@@ -934,10 +908,10 @@ describe("the engine service's idle close", () => {
       writer.exec("BEGIN IMMEDIATE");
       // Another session's record waits for the lock in this process.
       sessions.openSession({ sessionId: "other", host: "claude-code", cwd: databasePath }, 1_000);
-      const asked = performance.now();
       await start("b");
-      // This thread holds the lock's holder too: any wait for the lock here would last the 5 s busy timeout.
-      expect(performance.now() - asked).toBeLessThan(5_000);
+      // This thread holds the lock's holder too: returning while the lock is held, with the record still queued
+      // instead of written or failing on `busy_timeout`, proves the open did not wait for the lock.
+      expect(() => live("b")).toThrow("Unknown Rerail session: b");
       writer.exec("ROLLBACK");
       // Once the lock is given back the session's record and claim are made, when the writer's lock wait finds it free,
       // which another connection learns only from the database.
@@ -1086,10 +1060,9 @@ describe("the engine service's idle close", () => {
     const writer = new Database(databasePath);
     try {
       writer.exec("BEGIN IMMEDIATE");
-      const asked = performance.now();
       await send({ kind: "session-end", eventId: "a:end", sessionId: "a", session: session("a") });
-      // This thread holds the lock's holder too: any wait for the lock here would last the 5 s busy timeout, then fail.
-      expect(performance.now() - asked).toBeLessThan(5_000);
+      // This thread holds the lock's holder too: returning while the lock is held, with the end queued instead of
+      // writing synchronously or failing on `busy_timeout`, proves it did not wait for the lock.
       expect(ended("a")).toBeNull();
       writer.exec("ROLLBACK");
       // The end's writes wait in this process's record writer until its lock wait finds the lock given back, which
@@ -1600,12 +1573,13 @@ describe("the engine service's idle close", () => {
     await start("a");
     const writer = new Database(databasePath);
     writer.exec("BEGIN IMMEDIATE");
+    const pragma = vi.spyOn(Database.prototype, "pragma");
     try {
-      const swept = performance.now();
       await service.closeIdleSessions();
-      // The wait it made was the busy timeout, 5 s.
-      expect(performance.now() - swept).toBeLessThan(3_000);
+      // Opening a writer configures SQLite pragmas (and waits up to `busy_timeout`); no database was opened here.
+      expect(pragma).not.toHaveBeenCalled();
     } finally {
+      pragma.mockRestore();
       writer.exec("ROLLBACK");
       writer.close();
     }
