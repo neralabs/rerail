@@ -42,7 +42,7 @@ import {
   type RerailDescription,
 } from "./rerail-rules/rerail-rule.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
-import { documentTags, type RuleTag, ruleTagsSchema, withTags } from "./rule-schema.js";
+import { isRuleTag, type RuleTag, ruleTagsSchema } from "./rule-schema.js";
 import { CODE_RULE_LANGUAGE_IDS, type CodeRuleLanguageId } from "../code-rule/code-rule-languages.js";
 import type { RuleKind } from "../storage/schema.js";
 import type { RrDescription } from "../rr/rr-runner.js";
@@ -755,6 +755,15 @@ export function loadRulePacks(): readonly RulePack[] {
 export function rulePackIdOf(ruleId: string, packs: readonly RulePack[] = loadRulePacks()): string | null {
   return packs.find(pack => pack.rules.some(rule => rule.id === ruleId))?.id ?? null;
 }
+
+/** The tags `document` gives its rule (`"tags"` in JSON, `.tags` in `.rerail`); none when it gives none. */
+export function documentTags(document: RuleDocument): readonly RuleTag[] {
+  const tags: readonly string[] = document.rule.tags ?? [];
+  return tags.filter(isRuleTag);
+}
+
+/** `{ tags }` for a rule entry that has some, else nothing: an entry without tags carries no empty list. */
+export const withTags = (tags: readonly RuleTag[]): { tags?: readonly RuleTag[] } => (tags.length === 0 ? {} : { tags });
 
 /** How many of `pack`'s rules start on and run: those this Rerail does not run (`RuleCatalog.notRun`) are left out. */
 export function rulesStartingOn(pack: RulePack, notRun: ReadonlyMap<string, unknown>): number {

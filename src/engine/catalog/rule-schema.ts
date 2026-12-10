@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { RULE_MODES } from "./rule-mode.js";
-import type { RuleDocument } from "./rule-store.js";
 
 export const CONVERSATION_RULE_DOCUMENT_VERSION = 1 as const;
 
@@ -72,15 +71,8 @@ export function ruleTagsRefusal(tags: readonly string[]): string | undefined {
   return undefined;
 }
 
-/** The tags `document` gives its rule (`"tags"` in JSON, `.tags` in `.rerail`); none when it gives none. */
-export function documentTags(document: RuleDocument): readonly RuleTag[] {
-  const tags: readonly string[] = document.rule.tags ?? [];
-  return tags.filter((tag): tag is RuleTag => TAGS.has(tag));
-}
-
-/** `{ tags }` for a rule entry that has some, else nothing: an entry without tags carries no empty list. */
-export const withTags = (tags: readonly RuleTag[]): { tags?: readonly RuleTag[] } => (tags.length === 0 ? {} : { tags });
-
+/** Whether `tag` is one of {@link RULE_TAGS}. */
+export const isRuleTag = (tag: string): tag is RuleTag => TAGS.has(tag);
 
 /** Why writing `rule` is refused for want of a title; undefined when it has one. */
 export function untitledRuleRefusal(rule: { readonly title?: string | undefined }): string | undefined {

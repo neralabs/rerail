@@ -25,11 +25,11 @@ import {
   TooManyRuleEntriesError,
   type EntryBudget,
 } from "./rule-documents.js";
-import { compareRulePacks, type LoadedRulePack, type RulePack, type RulePackLocalSource, type RulePackRule } from "./rule-packs.js";
+import { compareRulePacks, documentTags, withTags, type LoadedRulePack, type RulePack, type RulePackLocalSource, type RulePackRule } from "./rule-packs.js";
 import { createdRerailRuleOf, describeKept } from "./rerail-rules/created-rerail-rule.js";
 import { RERAIL_DOCUMENT_EXTENSION, type RerailDescriber } from "./rerail-rules/rerail-rule.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
-import { documentTags, withTags } from "./rule-schema.js";
+
 
 /** Where a checkout keeps its own rules, relative to its top level. */
 export const WORKTREE_RULES_FOLDER = ".rerail/rules";
