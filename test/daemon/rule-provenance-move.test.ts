@@ -155,7 +155,7 @@ describe("the daemon's move of audit rule provenance", () => {
     expect(pragma.mock.calls.map(([source]) => source).filter(source => source.startsWith("wal_checkpoint("))).toEqual([]);
   }, TEST_MS);
 
-  it("stops quietly while a batch waits for the write lock another process holds, and the next start moves the rest", async () => {
+  it("stops quietly while another process holds the write lock between batches, and the next start moves the rest", async () => {
     const { home, databasePath, provenance } = databaseWithInlineAudits({ audits: 500, rules: 20 });
     const log = spyOnStderr();
     const other = new Database(databasePath);

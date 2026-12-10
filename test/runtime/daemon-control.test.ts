@@ -4527,16 +4527,17 @@ describe("autostartDaemon", () => {
     await writeFile(claims.hung, String(process.pid));
     for (const claim of Object.values(claims)) await utimes(claim, long, long);
     const renewed = async (claim: string): Promise<boolean> => (await stat(claim)).mtimeMs > long.getTime() + 1_000;
-    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now: Date.now() });
-    // A start's waits for the start lock, a holder's record and the daemon run 15 s each: a launcher that started 31 s
-    // ago may be in its last one and keeps its claim; one that started 46 s ago has outlived them all, and does not.
-    const stops = [
-      keepAutostartClaim(own!, Date.now()),
-      keepAutostartClaim(other!, Date.now()),
-      keepAutostartClaim(late!, Date.now() - 31_000),
-      keepAutostartClaim(hung!, Date.now() - 46_000),
-    ];
+    let stops: Array<() => void> = [];
     try {
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now: Date.now() });
+      // A start's waits for the start lock, a holder's record and the daemon run 15 s each: a launcher that started 31 s
+      // ago may be in its last one and keeps its claim; one that started 46 s ago has outlived them all, and does not.
+      stops = [
+        keepAutostartClaim(own!, Date.now()),
+        keepAutostartClaim(other!, Date.now()),
+        keepAutostartClaim(late!, Date.now() - 31_000),
+        keepAutostartClaim(hung!, Date.now() - 46_000),
+      ];
       expect(await renewed(claims.own)).toBe(true);
       // Renewed again on the renewal interval, not only as it began: the lease of 5 s outlasts no start without it.
       const first = (await stat(claims.own)).mtimeMs;

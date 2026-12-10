@@ -99,7 +99,7 @@ describe("reading .rerail rule files", { timeout: 30_000 }, () => {
       rows = await reads.withRuleFilesRead(() => reads.describeRuleFiles([path]));
     });
     // The read went on in a child for the whole deadline; this thread answered its timer throughout.
-    expect(ticks).toBeGreaterThan(0);
+    expect(ticks).toBeGreaterThanOrEqual(5);
     expect(rows).toEqual([{ path, ok: false, error: expect.stringContaining(`within ${DEADLINE_MS} ms, the limit for reading rule files`) }]);
     const afterFirst = reads.ruleFilesGeneration();
     expect(afterFirst).toBeGreaterThan(before);
@@ -111,7 +111,7 @@ describe("reading .rerail rule files", { timeout: 30_000 }, () => {
     expect(reads.ruleFilesGeneration()).toBe(afterFirst);
   });
 
-  it("in a command, waits for the engine at most the deadline, and reads a file it was stopped on no more", async () => {
+  it("in a command, stops a stalling engine at the deadline, and reads a file it was stopped on no more", async () => {
     const reads = await ruleReads();
     const path = stallingRule();
 

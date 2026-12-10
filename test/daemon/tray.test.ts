@@ -470,10 +470,10 @@ describe("startTray", () => {
   it("a repository's row opens the dashboard at that repository, and a key the menu does not list opens nothing", async () => {
     const calls = start({
       repositories: () => [repository("web", { on: 3, total: 3 })],
-      replies: [['{"action":"repository","repository":"key:other"}\n', '{"action":"repository"}\n', '{"action":"repository","repository":"key:web"}\n']],
+      replies: [['{"action":"repository","repository":"key:other"}\n', '{"action":"repository"}\n', '{"action":"repository","repository":"key:web"}\n', '{"action":"open"}\n']],
     });
-    await until(() => calls.opened.length === 1, 10_000, "the repository's page");
-    expect(calls.opened).toEqual(["http://127.0.0.1:4737/?access=secret&repository=key%3Aweb"]);
+    await until(() => calls.opened.length === 2, 10_000, "the repository's page and trailing open");
+    expect(calls.opened).toEqual(["http://127.0.0.1:4737/?access=secret&repository=key%3Aweb", "http://127.0.0.1:4737/?access=secret"]);
     expect(JSON.parse(received()[0]!)).toMatchObject({ repositories: { rows: [{ key: "key:web", label: "web · 3 rules on", running: true }], more: null } });
   });
 
@@ -522,8 +522,8 @@ describe("startTray", () => {
   });
 
   it("restart calls daemon.restart once", async () => {
-    const calls = start({ replies: ['{"action":"restart"}\n'] });
-    await until(() => calls.restarted === 1, 10_000, "the restart");
+    const calls = start({ replies: [['{"action":"restart"}\n', '{"action":"open"}\n']] });
+    await until(() => calls.opened.length === 1, 10_000, "the trailing open after restart");
     expect(calls.restarted).toBe(1);
     expect(calls.stopped).toBe(0);
     // daemon.log says why the daemon restarted.

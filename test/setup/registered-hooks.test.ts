@@ -126,7 +126,8 @@ describe("running the registered Claude hook as Claude Code will", () => {
     ].join("\n"));
     let orphanPid: number | undefined;
     try {
-      expect(await runRegisteredClaudeHook(home, process.env, 500)).toBe("Claude Code's Rerail hook did not answer within 0.5 s");
+      // Allow enough time (3 s) for a cold Node start on Windows to spawn the 30 s orphan and write its pid file.
+      expect(await runRegisteredClaudeHook(home, process.env, 3_000)).toBe("Claude Code's Rerail hook did not answer within 3 s");
       const pid = Number(readFileSync(join(home, "install", "dist", "hosts", "claude", "orphan.pid"), "utf8").trim());
       orphanPid = pid;
       // The detached process is still alive and holding stdout open: the check gave up without waiting for it.
@@ -136,7 +137,7 @@ describe("running the registered Claude hook as Claude Code will", () => {
         try { process.kill(orphanPid, "SIGKILL"); } catch { /* already exited */ }
       }
     }
-  });
+  }, 15_000);
 
   it("finds a bare node on PATH, as the exec form Rerail registers on Windows names it, and never in the current folder", async () => {
     const home = await homeRunning("let t='';process.stdin.on('data',c=>t+=c).on('end',()=>{JSON.parse(t);process.stdout.write('{}');});", "node");

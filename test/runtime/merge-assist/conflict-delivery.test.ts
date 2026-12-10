@@ -336,7 +336,8 @@ describe("conflict delivery", { timeout: 60_000 }, () => {
     });
 
     it("answers the edit's result within the session's bound on Merge Assist, though the command still holds the note", async () => {
-      const { ws, service, runtime, hook, sessionId, edit } = await editSession("held", { noteWaitMs: ROOMY, mergeAssistWaitMs: 200 });
+      // `noteWaitMs` exceeds the 60 s describe timeout so waiting on the note bound instead of `mergeAssistWaitMs` fails the test.
+      const { ws, service, runtime, hook, sessionId, edit } = await editSession("held", { noteWaitMs: 120_000, mergeAssistWaitMs: 200 });
       try {
         // The command answers only once released below: the edit's result returned before it answered.
         const deliveries = await edit();

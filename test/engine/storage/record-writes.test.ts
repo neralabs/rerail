@@ -149,8 +149,9 @@ function boundClock(): { pastTheBound(): void } {
 }
 
 /**
- * Runs `run` and returns the largest SQLite `busy_timeout` (ms) that any write statement (`Statement#run`,
- * `Database#exec`) or `PRAGMA busy_timeout = …` used during `run`: 0 proves no synchronous busy-wait occurred.
+ * Runs `run` and returns the largest SQLite `busy_timeout` (ms) that any write statement (`Statement#{run,get,all,iterate}`),
+ * `Database#exec`, `Database#transaction` (including `.deferred`/`.immediate`/`.exclusive`), or `PRAGMA busy_timeout = …`
+ * used during `run`: 0 proves no synchronous busy-wait occurred.
  */
 function maxBusyTimeoutDuring(run: () => void): number {
   const probe = new Database(":memory:");
@@ -158,12 +159,18 @@ function maxBusyTimeoutDuring(run: () => void): number {
   probe.close();
   const originalPragma = Database.prototype.pragma;
   const originalExec = Database.prototype.exec;
+  const originalTransaction = Database.prototype.transaction;
   const originalRun = statementProto.run;
+  const originalGet = statementProto.get;
+  const originalAll = statementProto.all;
+  const originalIterate = statementProto.iterate;
   let maxTimeout = 0;
   const recordConnectionTimeout = (db: Database.Database): void => {
     const timeout = originalPragma.call(db, "busy_timeout", { simple: true });
     if (typeof timeout === "number" && timeout > maxTimeout) maxTimeout = timeout;
   };
+  const isWriteStatement = (stmt: Database.Statement): boolean =>
+    !stmt.reader || /^\s*(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|BEGIN)\b/iu.test(stmt.source);
   Database.prototype.pragma = function (this: Database.Database, source: string, options?: Database.PragmaOptions) {
     const match = /^\s*busy_timeout\s*=\s*(\d+)\s*$/iu.exec(source);
     if (match !== null) maxTimeout = Math.max(maxTimeout, Number(match[1]));
@@ -174,9 +181,36 @@ function maxBusyTimeoutDuring(run: () => void): number {
     originalExec.call(this, sql);
     return this;
   };
+  Database.prototype.transaction = function <F extends (...args: unknown[]) => unknown>(this: Database.Database, fn: F): Database.Transaction<F> {
+    const db = this;
+    const tx = originalTransaction.call(this, fn) as Database.Transaction<F>;
+    const wrapVariant = <T extends (...args: never[]) => unknown>(variant: T): T =>
+      (function (this: unknown, ...args: Parameters<T>) {
+        recordConnectionTimeout(db);
+        return variant.apply(this, args);
+      }) as T;
+    const wrapped = wrapVariant(tx) as unknown as Record<string, unknown>;
+    wrapped.default = wrapped;
+    wrapped.deferred = wrapVariant(tx.deferred);
+    wrapped.immediate = wrapVariant(tx.immediate);
+    wrapped.exclusive = wrapVariant(tx.exclusive);
+    return wrapped as unknown as Database.Transaction<F>;
+  };
   statementProto.run = function (this: Database.Statement, ...params: unknown[]) {
     recordConnectionTimeout(this.database);
     return originalRun.apply(this, params);
+  };
+  statementProto.get = function (this: Database.Statement, ...params: unknown[]) {
+    if (isWriteStatement(this)) recordConnectionTimeout(this.database);
+    return originalGet.apply(this, params);
+  };
+  statementProto.all = function (this: Database.Statement, ...params: unknown[]) {
+    if (isWriteStatement(this)) recordConnectionTimeout(this.database);
+    return originalAll.apply(this, params);
+  };
+  statementProto.iterate = function (this: Database.Statement, ...params: unknown[]) {
+    if (isWriteStatement(this)) recordConnectionTimeout(this.database);
+    return originalIterate.apply(this, params);
   };
   try {
     run();
@@ -184,7 +218,11 @@ function maxBusyTimeoutDuring(run: () => void): number {
   } finally {
     Database.prototype.pragma = originalPragma;
     Database.prototype.exec = originalExec;
+    Database.prototype.transaction = originalTransaction;
     statementProto.run = originalRun;
+    statementProto.get = originalGet;
+    statementProto.all = originalAll;
+    statementProto.iterate = originalIterate;
   }
 }
 

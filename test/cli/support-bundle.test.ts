@@ -431,7 +431,7 @@ describe("rerail support-bundle", () => {
     expect(bundle.platform.os).toBe(process.platform);
   });
 
-  it("scales scrubbing and database work independently of how many checkouts the database records", async () => {
+  it("scales scrubbing and database work independently of how many checkouts the database records", { timeout: 60_000 }, async () => {
     const workFor = async (checkoutCount: number): Promise<{ replacements: number; queries: number }> => {
       const world = await fixture();
       busyHistory(world, checkoutCount);

@@ -14,6 +14,7 @@ import { testCodeRuleCatalog } from "../support/repository-rules.js";
 const temporaryDirectory = temporaryDirectories("rerail-control-polling-");
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
