@@ -40,7 +40,7 @@ import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type ScriptedSession } from "../support/scripted-agent.js";
 import { gitAsPerson, useGitIdentity } from "../support/situations.js";
-import type { EffectiveRule } from "../support/state-checks.js";
+import { PACK_PREFIX, type EffectiveRule } from "../support/state-checks.js";
 
 /** npx downloads core and its engine package, on each of the two machines. */
 const SETUP_TIMEOUT_MS = 2_400_000;
@@ -101,7 +101,7 @@ describe("the team: a teammate's clone of a repository with a committed rule", (
     teammate = await createSandbox({ name: "team-teammate" });
     useGitIdentity(teammate);
     gitAsPerson(teammate, ["remote", "add", "origin", TEAM_REMOTE]);
-    const teamPackVersion = candidate.packs[`@neralabs/rerail-pack-${TEAM_PACK}`];
+    const teamPackVersion = candidate.packs[`${PACK_PREFIX}${TEAM_PACK}`];
     if (teamPackVersion === undefined) throw new Error(`the candidate set has no version of the ${TEAM_PACK} pack`);
     const { rule } = draftOf(RULE) as { rule: object };
     mkdirSync(join(teammate.repo, ".rerail", "rules"), { recursive: true });
