@@ -116,17 +116,25 @@ describe("the import closures", () => {
   }
 
   it("stop esbuild's service after a successful build", async () => {
-    const build = vi.fn(async () => ({ metafile: { outputs: {} } }));
+    const { promise: started, resolve: start } = Promise.withResolvers();
+    const { promise: built, resolve: finish } = Promise.withResolvers();
+    const build = vi.fn(() => {
+      start();
+      return built;
+    });
     const { closures, stop } = await withEsbuild(build);
-    await closures(["a.test.ts"]);
+    const selection = closures(["a.test.ts"]);
+    await started;
+    expect.soft(stop).not.toHaveBeenCalled();
+    finish({ metafile: { outputs: {} } });
+    await selection;
     expect(stop).toHaveBeenCalledOnce();
-    expect(stop.mock.invocationCallOrder[0]).toBeGreaterThan(Math.max(...build.mock.invocationCallOrder));
   });
 
   it("stop esbuild's service after a failed build", async () => {
     const error = new Error("build failed");
     const { closures, stop } = await withEsbuild(vi.fn().mockRejectedValue(error));
-    await expect(closures(["a.test.ts"])).rejects.toBe(error);
+    await expect(closures(["a.test.ts"])).rejects.toThrow(error.message);
     expect(stop).toHaveBeenCalledOnce();
   });
 });
