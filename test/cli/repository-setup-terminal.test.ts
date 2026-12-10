@@ -245,7 +245,7 @@ describe("set-up in a terminal", { timeout: SETUP_TIMEOUT_MS }, () => {
     const environment = fakeSetupEnvironment();
     const io = terminalIo(["2"]);
     expect(await runSetup(io, request(setup, environment, { cwd: plain }))).toEqual({ status: "skipped" });
-    expect(io.text()).toContain("Open a session in one of your repos and type /rerail-start.");
+    expect(io.text()).toContain("Open a new session in one of your repos and type /rerail-start.");
     expect(environment.connections).toEqual([{ agents: ["claude-code", "cursor"], repoRoot: undefined }]);
     expect(existsSync(setup.databasePath)).toBe(false);
   });

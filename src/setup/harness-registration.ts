@@ -1609,6 +1609,69 @@ export async function registerCursorProjectHooks(options: CursorProjectHooksOpti
   return plan.change;
 }
 
+/** One project command file {@link registerCursorProjectCommands} inspected: its change, and whether Rerail owns it. */
+export interface CursorProjectCommandResult {
+  readonly name: string;
+  /** Relative path from the checkout root, using POSIX slashes as Git expects (`.cursor/commands/<name>.md`). */
+  readonly relativePath: string;
+  readonly change: RegistrationChange;
+  /** True when the file on disk belongs to Rerail (created, updated, or already in place); false when user-owned or removed. */
+  readonly managed: boolean;
+}
+
+/**
+ * Writes Rerail's Cursor `/rerail-*` command files into the checkout's own `.cursor/commands/`, for a Cursor cloud
+ * agent: it loads project commands from the checkout rather than `~/.cursor/commands/` (docs/cursor-cloud-agents-prd.md,
+ * R1). The command set and content match local Cursor ({@link planPromptCommand}), with this VM's node and Rerail
+ * install. A command file not written by Rerail is left untouched with no backup file, so a repository's own command
+ * stays as it is and `git status` stays clean. Any retired Rerail command file written by an earlier version is removed.
+ */
+export async function registerCursorProjectCommands(options: CursorProjectHooksOptions): Promise<CursorProjectCommandResult[]> {
+  const checkout = resolve(options.checkout);
+  const context = newContext({ root: options.root, ...(options.nodePath === undefined ? {} : { nodePath: options.nodePath }) }, "register");
+  const results: CursorProjectCommandResult[] = [];
+  for (const { name } of RERAIL_COMMANDS) {
+    const relativePath = `.cursor/commands/${name}.md`;
+    const path = join(checkout, ".cursor", "commands", `${name}.md`);
+    assertInside(path, checkout, "checkout");
+    const existing = await readTextFile(path);
+    if (existing.exists && !(await runsPackageCli(context, existing.text))) {
+      results.push({
+        name, relativePath, managed: false,
+        change: { harness: "cursor", path, action: "unchanged", detail: `/${name} command is not Rerail's: left in place` },
+      });
+      continue;
+    }
+    const text = commandFileText("cursor", name, commandContext(context));
+    if (existing.exists && existing.text === text) {
+      results.push({
+        name, relativePath, managed: true,
+        change: { harness: "cursor", path, action: "unchanged", detail: `/${name} command: already in place` },
+      });
+      continue;
+    }
+    await writeTextFile(path, text, existing, false);
+    results.push({
+      name, relativePath, managed: true,
+      change: { harness: "cursor", path, action: writeAction(existing), detail: `register the /${name} command` },
+    });
+  }
+  for (const name of RETIRED_PROMPT_COMMANDS) {
+    const relativePath = `.cursor/commands/${name}.md`;
+    const path = join(checkout, ".cursor", "commands", `${name}.md`);
+    assertInside(path, checkout, "checkout");
+    const existing = await readTextFile(path);
+    if (!existing.exists || !(await runsPackageCli(context, existing.text))) continue;
+    await unlink(path);
+    await removeIfEmpty(dirname(path));
+    results.push({
+      name, relativePath, managed: false,
+      change: { harness: "cursor", path, action: "updated", detail: `remove the /${name} command` },
+    });
+  }
+  return results;
+}
+
 /**
  * Rerail's own package as a Pi npm source, as Pi's package gallery installs it (`pi install npm:@neralabs/rerail`), at
  * any version, range or tag. Only the core package: a rule pack's `npm:@neralabs/rerail-pack-…` is another package.
@@ -2215,7 +2278,7 @@ async function registrationNotes(changes: readonly RegistrationChange[], context
   const notes: string[] = [];
   const wrote = (change: RegistrationChange): boolean => change.action === "created" || change.action === "updated";
   if (changes.some(wrote)) {
-    notes.push("Harness sessions pick up registration changes when they next start.");
+    notes.push(HARNESS_RESTART_NOTE);
   }
   // Codex asks to trust a hook again only when its command changes.
   const codexHooks = join(context.home, ".codex", "hooks.json");
@@ -2247,6 +2310,12 @@ async function run(options: RegistrationOptions, mode: Mode): Promise<Registrati
   const changes = plans.map((plan) => plan.change);
   return { changes, notes: await registrationNotes(changes, context, selected) };
 }
+
+/**
+ * The note any registration that changed a coding agent's hooks or commands carries: open sessions do not reload
+ * hooks or commands written after they started.
+ */
+export const HARNESS_RESTART_NOTE = "Harness sessions pick up registration changes when they next start.";
 
 /**
  * The note a registration that wrote Codex's hooks carries: Codex runs no hook the person has not trusted, and the

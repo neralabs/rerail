@@ -79,6 +79,7 @@ export function fakeSetupEnvironment(options: {
         codexTrust: changed.includes("codex"),
         ompPlugin: false,
         nodeHookFallback,
+        restartRequired: changed.length > 0,
       };
     },
     sessionsApproved: () => approved,

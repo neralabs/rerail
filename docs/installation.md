@@ -145,8 +145,10 @@ restart OMP. Set-up cannot replace OMP's copy, so both would load; set-up and `r
 ### On Cursor cloud agents
 
 A Cursor cloud agent runs on a VM that Cursor prepares from the repository's `.cursor/environment.json`. It loads only
-the repository's own hooks, never `~/.cursor/hooks.json`, and fires no session start or end, so set-up alone records
-nothing there. Set Rerail up in `install`, and run `rerail start --cursor-cloud` there and in `start`:
+the repository's own `.cursor/` files (`.cursor/hooks.json` and `.cursor/commands/`), never `~/.cursor/hooks.json` or
+`~/.cursor/commands/` from the VM's home folder, and fires no session start or end, so set-up alone records nothing and
+surfaces no `/rerail-*` commands there. Set Rerail up in `install`, and run `rerail start --cursor-cloud` there and in
+`start`:
 
 ```json
 {
@@ -156,15 +158,17 @@ nothing there. Set Rerail up in `install`, and run `rerail start --cursor-cloud`
 ```
 
 Commit this file on the repository's **default branch**: Cursor runs `install` only from there, into a Build that
-every agent's VM boots from. The hooks have to be written in `install`, as above: a cloud agent reads
-`.cursor/hooks.json` once, as its VM boots, and doesn't read a hooks file written after that.
+every agent's VM boots from. Both hooks and commands have to be written in `install`, as above: a cloud agent reads
+`.cursor/hooks.json` once as its VM boots, and an already-running Cursor session does not pick up newly written
+`/rerail-*` commands without starting a new session.
 
-`rerail start --cursor-cloud` writes Rerail's hooks into the repository's `.cursor/hooks.json` on that VM only, and
-keeps the file out of Git there, so an agent's pull request never carries it. It then starts the daemon, before the
-agent's first hook. The agent's session is recorded from its first hook, and the note a session's start gives comes
-with its first tool result. A new agent's opening prompt, and a prompt that boots a new VM, never reach the VM: the
-session shows a placeholder saying Rerail could not record that prompt, and rules on what the person writes don't see
-it; the agent's work on it is recorded. Prompts later in the chat are recorded.
+`rerail start --cursor-cloud` writes Rerail's hooks into `<checkout>/.cursor/hooks.json` and Rerail's `/rerail-*`
+command files into `<checkout>/.cursor/commands/` on that VM only (leaving any non-Rerail command file with the same
+name untouched), and keeps every file it manages out of Git there, so an agent's pull request never carries them. It
+then starts the daemon, before the agent's first hook. The agent's session is recorded from its first hook, and the note
+a session's start gives comes with its first tool result. A new agent's opening prompt, and a prompt that boots a new
+VM, never reach the VM: the session shows a placeholder saying Rerail could not record that prompt, and rules on what
+the person writes don't see it; the agent's work on it is recorded. Prompts later in the chat are recorded.
 
 ## Update
 
@@ -272,7 +276,7 @@ In short: macOS, glibc Linux and Windows 11 on arm64 or x64, with Node.js 24+, f
     plugin. Older versions do not tell hooks which prompt they belong to, so Rerail records none of their prompts or
     turn ends and steers nothing as a turn ends.
   - Codex CLI or the Codex app; trust the hooks once, with `/hooks` in the CLI or in the app's Settings > Hooks.
-  - Cursor's IDE agent and its CLI (`cursor-agent`).
+  - Cursor's IDE agent, its CLI (`cursor-agent`), and its cloud agents (via `rerail start --cursor-cloud`, [above](#on-cursor-cloud-agents)).
   - OMP and Pi.
   - On Windows, Claude Code runs Rerail's commands in Git Bash, and Codex and Cursor in PowerShell; set-up writes each
     agent's commands for its shell. Claude Code there needs Git Bash, from Git for Windows, even though Claude Code
@@ -295,7 +299,7 @@ In short: macOS, glibc Linux and Windows 11 on arm64 or x64, with Node.js 24+, f
 - Node.js 23 or older.
 - No Git, or Git only inside the repository or a `node_modules` folder.
 - Other coding agents and editors: GitHub Copilot, Windsurf, Gemini CLI, Cline, Roo Code, Zed's agent, Aider, Continue,
-  OpenCode, Amp and the rest. Cursor's cloud agents, which run no user hooks.
+  OpenCode, Amp and the rest.
 - Agent config folders moved with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. A config file that is not strict JSON (comments,
   trailing commas) is left alone; that coding agent stays unconnected until the file is fixed.
 - A coding agent on Windows with Rerail in WSL, or the other way round.
