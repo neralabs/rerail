@@ -407,7 +407,8 @@ tested. Approve core's first, then the packs':
 
 1. **Core:** the **Release** run of `v<version>`, job **Point latest at `<version>`**. It points `latest` at that
    version, for core and its six engine packages ([Promotion and put-back](#promotion-and-put-back)), and makes its
-   GitHub Release the repository's latest.
+   GitHub Release the repository's latest. Once the run ends, the docs site (`docs-site.yml`) publishes the docs of the
+   version `latest` points at, so a doc merged to `main` reaches the site with its version's promotion.
 2. **Packs:** the **Release packs** run the release's publish started, job **Promote to latest**. Its first job lists
    the pack versions it will move: exactly those the release published, whatever `main` holds by then, less any pack
    held where it was put back, which it reads again once approved ([pack-format.md](pack-format.md#release)). It makes each one's GitHub Release a full

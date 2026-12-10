@@ -2,7 +2,9 @@
 
 A page per reviewed journey, for design and product: each step a person or coding agent takes, how long the product
 took to answer, how many interactions it needed, and how both compare with the step's performance budget. The pages
-come out of every journeys run, as the workflow artifact `journeys-review`.
+come out of every journeys run, as the workflow artifact `journeys-review`. Main's latest nightly review is also served,
+unlinked and unindexed, at https://neralabs.github.io/rerail/journeys/: the docs site (`.github/workflows/docs-site.yml`)
+builds again each time a nightly run on main ends.
 
 Terms:
 
