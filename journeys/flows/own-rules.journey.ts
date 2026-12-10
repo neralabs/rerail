@@ -21,7 +21,8 @@
  * repository's `.rerail/rules/` (`docs/writing-rules.md`, "A repository's own rules"), saved by the person or written by
  * the agent's session, uncommitted, so it runs in this checkout; `rerail packs list` lists it there. From
  * FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS until FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED a `.rerail` rule
- * added with `rules add` is listed a second or two later (#1440): there the flow waits for the listing.
+ * added with `rules add` is listed a second or two later (#1440); a `.rerail` rule saved in `.rerail/rules/` is listed once
+ * the daemon has read it, which no command waits for. In both the flow waits for the listing.
  *
  * Only a session's own (ongoing) findings count: a scan runs in Log and never steers. A candidate that predates the
  * approval guard's removal still holds a created rule in Log until a person approves it, so the steering and approval
@@ -36,7 +37,7 @@ import { expect as expectPage, type Page } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { auditSettled, type RecordedFinding } from "../support/audit.js";
-import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD, FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, breakingFile, keepsNewRulesInTheRepository, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -209,10 +210,15 @@ describe("making rules your own", () => {
    * The rule `id` as the repository lists it after it is added. A `.rerail` rule added with `rules add` is waited for
    * where the candidate lists it late (#1440).
    */
-  const listedAfterAdd = async (format: Format, id: string): Promise<{ on: boolean; mode: string; source: { kind: string; id: string } } | undefined> => {
-    if (format === "rerail" && (await listsRerailRulesLate())) {
+  /**
+   * The rule as `/api/repository/rules` lists it once it is added. The daemon reads a `.rerail` file in a child process
+   * and lists it once read, so it waits for one: one saved in `.rerail/rules/`, which no command waits for, and one
+   * `rules add` returned before it was read (#1440).
+   */
+  const listedAfterAdd = async (format: Format, id: string, saved: boolean): Promise<{ on: boolean; mode: string; source: { kind: string; id: string } } | undefined> => {
+    if (format === "rerail" && (saved || (await listsRerailRulesLate()))) {
       await vi.waitFor(async () => {
-        if ((await listedRule(id)) === undefined) throw new Error(`${id} is not in /api/repository/rules ${RERAIL_RULE_LISTED_WITHIN_MS / 1000} s after rules add returned`);
+        if ((await listedRule(id)) === undefined) throw new Error(`${id} is not in /api/repository/rules ${RERAIL_RULE_LISTED_WITHIN_MS / 1000} s after it was ${saved ? "saved" : "added"}`);
       }, { timeout: RERAIL_RULE_LISTED_WITHIN_MS, interval: 100 });
     }
     return await listedRule(id);
@@ -269,7 +275,7 @@ describe("making rules your own", () => {
         });
 
         // The rule is on in the checkout, and in Steer at once where nothing holds it in Log.
-        const listed = await listedAfterAdd(format, id);
+        const listed = await listedAfterAdd(format, id, inRepository);
         expect(listed, `${id} in /api/repository/rules`).toMatchObject({ on: true });
         if (predates) await skippedPart(context, `${id} steers at once`, APPROVAL_GUARD_SKIP_REASON);
         else expect(listed, id).toMatchObject({ mode: "steer" });
@@ -419,7 +425,7 @@ describe("making rules your own", () => {
       try {
         const { page } = dashboard;
         await review.step("log-only", async (step) => {
-          await step.click(() => chooseMode(page, "Log only", /is Log only: Rerail records its violations/u));
+          await step.click(() => chooseMode(page, "Log only", modeToast(core, "Log only")));
           await step.screenshot(page, [
             { locator: page.locator("#panel .modechoice"), label: "Log only, chosen" },
             { locator: page.locator("#toast"), label: "What the dashboard says it did" },
@@ -431,7 +437,7 @@ describe("making rules your own", () => {
           expect(logged.output, "the steer of the write after the rule was set to Log only").not.toContain(NOISY.id);
         });
 
-        await chooseMode(page, "Steer", /steers: Rerail tells your coding agent/u);
+        await chooseMode(page, "Steer", modeToast(core, "Steer"));
         const steered = await breakBoth();
         expect(steered.steer, steered.output).toBeDefined();
         expect(steered.output, "the steer of the write after the rule was set to Steer again").toContain(NOISY.id);
@@ -541,6 +547,12 @@ async function flipSwitch(page: Page, to: "true" | "false", toast: RegExp): Prom
   expect(response.ok(), `the dashboard's write answered ${response.status()}: ${await response.text()}`).toBe(true);
   await expectPage(sheetSwitch(page)).toHaveAttribute("aria-checked", to);
   await expectPage(page.locator("#toast")).toContainText(toast);
+}
+
+/** What the dashboard's toast says once a rule's mode changed to `to`, in the words of `core`'s dashboard. */
+function modeToast(core: string, to: "Steer" | "Log only"): RegExp {
+  if (predatesRelease(core, FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE)) return to === "Steer" ? /steers: Rerail tells your coding agent/u : /is Log only: Rerail records its violations/u;
+  return to === "Steer" ? /Changed from Log to Steer/u : /Changed from Steer to Log/u;
 }
 
 /** Presses the sheet's `label` mode choice and waits for the dashboard's write to be answered, the choice to read pressed and the toast. */

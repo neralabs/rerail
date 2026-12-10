@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect as expectPage, type Page } from "@playwright/test";
 import { gt, lt, prerelease, satisfies } from "semver";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { auditSettled } from "../support/audit.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
@@ -93,6 +93,8 @@ const PACKAGE_NAME = "rerail-pack-journey-lint";
 const PACK_VERSION = "1.0.0";
 /** Where the pack lives in the repository, relative to its root. */
 const PACK_FOLDER = "packs/journey-lint";
+/** How soon the daemon's recommendations see a file committed after it last scanned the checkout: its minute, and a margin. */
+const RESCAN_WITHIN_MS = 75_000;
 
 /** A rule of the pack: it forbids a call to one function, and ships the example that calls it and the fix that does not. */
 interface PackRule {
@@ -333,9 +335,13 @@ describe("packs: a published pack updated and removed, and a pack made in the re
       expect(own.map((rule) => rule.rule.id).sort(), `${PACK_ID}'s rules in /api/repository/rules`).toEqual(RULES.map((rule) => rule.id).sort());
       expect(own.filter((rule) => !rule.on || rule.inactive !== undefined || rule.configError !== null).map((rule) => `${rule.rule.id}: ${rule.inactive?.reason ?? rule.configError ?? "off"}`)).toEqual([]);
 
-      // The pack's files match this repository, so it is recommended for it, and the recommendation command runs.
-      const { recommendations } = await api.get<{ recommendations: Array<{ packId: string; ruleCount: number }> }>("/api/rule-packs/recommendations", { repository: repositoryKey, checkout: checkout() });
-      expect(recommendations.find((each) => each.packId === PACK_ID), "the pack among the recommendations").toMatchObject({ ruleCount: RULES.length });
+      // The pack's files match this repository, so it is recommended for it, and the recommendation command runs. The
+      // daemon rescans a checkout's files at most once a minute (RECOMMENDATION_CACHE_MS, src/engine/catalog/rule-packs.ts),
+      // and a read in section 1 may predate src/index.ts: the recommendation can take that long.
+      await vi.waitFor(async () => {
+        const { recommendations } = await api.get<{ recommendations: Array<{ packId: string; ruleCount: number }> }>("/api/rule-packs/recommendations", { repository: repositoryKey, checkout: checkout() });
+        expect(recommendations.find((each) => each.packId === PACK_ID), "the pack among the recommendations").toMatchObject({ ruleCount: RULES.length });
+      }, { timeout: RESCAN_WITHIN_MS, interval: 2_000 });
       const recommended = await rerail.rerail(["packs", "recommend"]);
       expect(recommended.status, `${recommended.stdout}\n${recommended.stderr}`).toBe(0);
 

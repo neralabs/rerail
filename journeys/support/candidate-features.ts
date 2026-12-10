@@ -92,6 +92,13 @@ export const FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED = "0.2.5";
  */
 export const FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD = "0.2.4";
 
+/**
+ * The first core release whose dashboard says a rule's mode change in one line, "Changed from Steer to Log"; an older
+ * one says what the new mode does ("… is Log only: Rerail records its violations …") (#1513, d654e462c6, first tagged
+ * in v0.2.6).
+ */
+export const FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE = "0.2.6";
+
 // TODO(PR 1198): set to the first core release that includes PR 1198 (packs add attaches the pack) once it ships.
 /**
  * The first core release whose `rerail packs add` adds the pack to the repository of the checkout it runs in. From it,
