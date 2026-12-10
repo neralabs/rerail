@@ -258,6 +258,8 @@ export interface WorktreeWatcher {
 
 /** A session's watch of the shared walk. */
 export interface WorktreeWatch {
+  /** The owner's existing snapshots, shared by all its watches. */
+  readonly peerSources: (root: string, commonGit: string) => Iterable<ObservedFiles>;
   /**
    * Asks for a walk, which reads the session's worktrees and those of every session sharing one with them. It starts
    * once the last walk that answered this session's asks has been over for the gap (`WORKTREE_WALK_GAP_MS`), whatever
@@ -544,6 +546,7 @@ export class WorktreeWalks {
   /** Every session watching, in the order they started: a worktree is read through the first that watches it. */
   readonly #watching: Watching[] = [];
   readonly #kept = new Map<string, Kept>();
+  readonly #readPeers = this.#peerSources.bind(this);
   /** Worktrees a walk began to read and has not kept findings of: the next walk reads them whatever the notices say. */
   readonly #owed = new Set<string>();
   /**
@@ -609,6 +612,7 @@ export class WorktreeWalks {
     this.#watching.push(watching);
     if (this.#watching.length === 1) this.#onWatching?.(true);
     return {
+      peerSources: this.#readPeers,
       request: () => this.#request(watching),
       pending: () => !watching.closed && watching.answered < watching.asked,
       settled: () => this.#settled(watching),
@@ -1006,7 +1010,7 @@ export class WorktreeWalks {
   }
 
   /** Observations still held for other linked checkouts of the same repository. */
-  *peerSources(root: string, commonGit: string): Iterable<ObservedFiles> {
+  *#peerSources(root: string, commonGit: string): Iterable<ObservedFiles> {
     for (const [other, kept] of this.#kept) {
       if (other !== root && kept.commonGit === commonGit) yield kept.findings.snapshot.sources;
     }

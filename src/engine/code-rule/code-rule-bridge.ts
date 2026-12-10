@@ -828,7 +828,6 @@ interface WorktreeDiscovery {
   baselineRoots: Set<string>;
   /** The session's watch of the shared walk, from its first request on. */
   watch: WorktreeWatch | undefined;
-  walks: WorktreeWalks | undefined;
   /** What the last walk could not check, reported at each boundary as the session walk's `gaps` are. */
   gaps: readonly WalkGap[];
   /** The files the last walk found too large to read, as `SourceDiscovery.unread`. */
@@ -853,7 +852,7 @@ const UNCHECKED_BEFORE_FIRST_READ =
 
 function worktreeDiscovery(): WorktreeDiscovery {
   return {
-    roots: new Set(), fresh: new Set(), taking: new Set(), baselineRoots: new Set(), watch: undefined, walks: undefined, gaps: [], unread: new Map(),
+    roots: new Set(), fresh: new Set(), taking: new Set(), baselineRoots: new Set(), watch: undefined, gaps: [], unread: new Map(),
     walkedFrom: undefined,
     listed: new Map(),
     unchecked: new Map(),
@@ -1378,6 +1377,8 @@ interface SourceWalk {
    * same repository below the start is a checkout of its own, which the walk leaves out (`linkedWorktreeOf`).
    */
   readonly gitCommon: () => Promise<string | undefined>;
+  /** The root's `.git` entry, from the listing the walk already reads. */
+  readonly rootGitEntry?: (entry: Dirent | undefined) => void;
   /** What the walk asks of each file and folder it finds: the auditor's `walkView` for this walk, or the auditor. */
   readonly view: WalkView;
   /**
@@ -2042,7 +2043,9 @@ async function wholeListing(walk: SourceWalk, folder: string, listing: AsyncIter
     if (walk.discovery.cancelled) return [];
     entries.push(entry);
   }
-  walk.view.folderListed?.(folder, entries.some(entry => mayBeGitEntry(entry.name)));
+  const git = entries.find(entry => mayBeGitEntry(entry.name));
+  walk.view.folderListed?.(folder, git !== undefined);
+  if (folder === "") walk.rootGitEntry?.(git?.name === ".git" ? git : undefined);
   return entries;
 }
 
@@ -2066,11 +2069,11 @@ function once<T>(read: () => Promise<T>): () => Promise<T> {
   return () => (kept ??= read());
 }
 
-/** The common Git folder (physical) of the checkout whose top folder is `top`; undefined where it cannot be read. */
-async function gitCommonFolder(top: string): Promise<string | undefined> {
+/** The physical common Git folder, using the root listing's entry type when the walk has already read it. */
+async function gitCommonFolder(top: string, listed?: Dirent): Promise<string | undefined> {
   try {
     const entry = join(top, ".git");
-    if ((await lstat(entry)).isDirectory()) return await realpath(entry);
+    if ((listed ?? await lstat(entry)).isDirectory()) return await realpath(entry);
     const named = /^gitdir: (.+)/u.exec(await readFile(entry, "utf8"))?.[1]?.trim();
     if (named === undefined) return undefined;
     const gitFolder = resolve(top, named);
@@ -4375,7 +4378,6 @@ export class CodeRuleBridge {
    */
   #watchWorktrees(discovery: SourceDiscovery): WorktreeWatch {
     const walks = this.#sharedWorktreeWalks();
-    discovery.worktrees.walks = walks;
     discovery.notices.use(walks.sessionWatch());
     // Through the session reading the folder as each walk begins: the one that made the watch may have left.
     return walks.watch({
@@ -4647,17 +4649,20 @@ export class CodeRuleBridge {
     const abandoned = (): boolean => this.#abandoned(discovery);
     const scope: WalkScope = { root: request.root, startedAt: request.startedAt, get cancelled() { return abandoned(); } };
     const seen = { folders: new Set<string>(), leftOut: new Set<string>() };
-    const gitCommon = once(() => gitCommonFolder(request.root));
+    let gitEntry: Dirent | undefined;
     const scan = await this.#observeSources({
       discovery: scope, checkoutOf: path => this.#owningCheckout(discovery.root, named(path)), view,
       observedAt: request.observedAt, previousSources: request.previous, captureChanges: request.captureChanges,
       baselineRoots: request.baselineRoots, buffers: new WalkReadBuffers(MAX_SOURCE_BYTES + 1),
-      scan: { ...emptyScan(), seen }, stack: [request.root], roots: request.skip, gitCommon,
+      scan: { ...emptyScan(), seen }, stack: [request.root], roots: request.skip,
+      gitCommon: once(() => gitCommonFolder(request.root)),
+      rootGitEntry: entry => { gitEntry = entry; },
       // Its findings serve every session watching the worktree, so only the records of them all spare a refusal its look.
       held: request.held,
       withdrawn: request.withdrawn,
     });
-    const commonGit = await gitCommon();
+    // Reuse the listing for identity. The late `.git` existence check still follows Git's verdicts.
+    const commonGit = gitEntry === undefined ? undefined : await gitCommonFolder(request.root, gitEntry);
     const strings = commonGit === undefined ? undefined : { commonGit, peers: () => this.#peerSources(request.root, commonGit) };
     return abandoned() ? undefined : { ...scan, seen, strings };
   }
@@ -5910,16 +5915,16 @@ export class CodeRuleBridge {
     for (const reader of this.#readers.active()) {
       if (reader.root !== root && reader.state.commonGit === commonGit) yield reader.state.observed;
     }
-    for (const walks of this.#activeWalks()) yield* walks.peerSources(root, commonGit);
+    for (const peers of this.#walkPeers()) yield* peers(root, commonGit);
   }
 
-  *#activeWalks(): Iterable<WorktreeWalks> {
-    const seen = new Set<WorktreeWalks>();
+  *#walkPeers(): Iterable<WorktreeWatch["peerSources"]> {
+    const seen = new Set<WorktreeWatch["peerSources"]>();
     for (const { state } of this.#readers.active()) {
-      const walks = state.worktrees.walks;
-      if (walks === undefined || seen.has(walks)) continue;
-      seen.add(walks);
-      yield walks;
+      const peers = state.worktrees.watch?.peerSources;
+      if (peers === undefined || seen.has(peers)) continue;
+      seen.add(peers);
+      yield peers;
     }
   }
 
