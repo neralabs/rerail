@@ -154,6 +154,31 @@ test("packs-no-session: the welcome banner, dismissed for good, and rules waitin
   await expect(content(page).locator(".welcome")).toHaveCount(0);
 });
 
+test("quiet-today: a range without violations says so and still lists the sessions active in it", async ({ page, rerail }) => {
+  await page.goto(await rerail.dashboard("quiet-today"));
+  const { manifest } = await rerail.scenario("quiet-today");
+  const [ended, open] = manifest.primary.sessionIds;
+
+  // The open session started two days ago and logged its violation then; today it is active and logs none.
+  await rangeButton(page, 0).click();
+  await expect(rangeButton(page, 0)).toHaveAttribute("aria-pressed", "true");
+  await expect(content(page).locator(".ovempty .empty h3")).toHaveText("No violations logged today.");
+  await expect(content(page).locator(".ovempty .empty p").first()).toHaveText("Rerail logged none in 1 session today.");
+  await expect(content(page).locator(".ovtop")).toBeHidden();
+  await expect(content(page).locator(".ovrecent")).toBeVisible();
+  await expect(recentRows(page)).toHaveCount(1);
+  await expect(recentRows(page).first()).toHaveAttribute("data-i", open!);
+  await expect(recentRows(page).first().locator(".when")).toHaveClass(/live/u);
+  await expect(content(page).locator(".ovrecent .ghead .act button")).toHaveText("View all 1");
+
+  // Since install both sessions logged a violation: the two lists, and no empty block.
+  await rangeButton(page, 9999).click();
+  await expect(content(page).locator(".ovempty")).toBeHidden();
+  await expect(topRows(page)).toHaveCount(1);
+  await expect(recentRows(page)).toHaveCount(2);
+  expect(await recentRows(page).evaluateAll(rows => rows.map(r => r.getAttribute("data-i")))).toEqual([open, ended]);
+});
+
 test("no-packs: no banner; the empty block offers Add rule packs and Create a rule", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("no-packs"));
   const empty = content(page).locator(".ovempty .empty");
