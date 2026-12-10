@@ -660,7 +660,11 @@ figure{margin:14px 0 0}figcaption{font-size:12px;font-weight:600;color:var(--mut
 .history .now{background:var(--brand-subtle)}.history thead th.now{background:color-mix(in srgb,var(--brand) 10%,var(--background))}
 .history tbody th.journey{vertical-align:top;min-width:240px;max-width:340px;font-weight:400}.history th.journey .cellnote{display:block;margin-top:2px}
 .history tbody th.os{font-weight:400;font-size:12px;color:var(--muted-foreground);white-space:nowrap;min-width:0;max-width:none;vertical-align:middle}
-.history .strip{display:flex;gap:3px}.history .strip .sq{width:14px;height:14px;border-radius:3px;flex:none}.history .strip .sq .ico{width:10px;height:10px}.history td.then{padding-left:14px}
+.history .strip{display:flex;gap:3px}.history .strip .sq{width:14px;height:14px;border-radius:3px;flex:none}.history .strip .sq .ico{width:10px;height:10px}
+.history td.then{padding:3px 4px 3px 12px}.history td.then .strip{gap:1px}.history td.then .strip .sq{width:6px;border-radius:1.5px}.history td.then .strip .sq .ico,.history td.then .sq.none::after{display:none}.history td.then .sq.worse{box-shadow:0 4px 0 -1px var(--stuck)}
+.history .frozen{position:sticky;z-index:1;box-sizing:border-box;background:var(--card)}.history thead .frozen{z-index:3;background:var(--background)}
+.history .frozen.journey{left:0;width:250px;min-width:250px;max-width:250px}.history .frozen.os{left:250px;width:96px;min-width:96px;max-width:96px}
+.history .frozen.now{left:346px;background:color-mix(in srgb,var(--brand) 6%,var(--card));box-shadow:inset -1px 0 0 var(--border)}.history thead .frozen.now{background:color-mix(in srgb,var(--brand) 10%,var(--background))}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;color:var(--muted-foreground);margin:0 0 6px}.keynote{font-size:12px;color:var(--muted-foreground);margin:0 0 14px;max-width:90ch}.key span{display:inline-flex;align-items:center;gap:6px}.key .sq{width:14px;height:14px;border-radius:3px}.key .sq .ico{width:10px;height:10px}.key .sq:hover{transform:none;box-shadow:none}
 footer{font-size:12.5px;color:var(--muted-foreground);border-top:1px solid var(--border);padding-top:16px;margin-top:36px;max-width:90ch}
@@ -786,7 +790,7 @@ function columnHead(column: Column): string {
   const commit = column.run.commit === undefined ? "" : column.run.commit.slice(0, 7);
   const branch = column.run.branch === undefined || column.run.branch === "main" ? "" : column.run.branch;
   const under = [column.current ? shortTime(column.run.builtAt) : "", commit, branch].filter((part) => part !== "").map(escapeHtml).join("<br>");
-  return `<th scope="col" class="run${column.current ? " now" : ""}"${branch === "" ? "" : ` title="${escapeHtml(branch)}"`}>${linked}<small>${under}</small></th>`;
+  return `<th scope="col" class="run${column.current ? " now frozen" : ""}"${branch === "" ? "" : ` title="${escapeHtml(branch)}"`}>${linked}<small>${under}</small></th>`;
 }
 
 /** What a square's tooltip says happened at a step. */
@@ -855,15 +859,15 @@ function journeyNote(spec: JourneySpec, columns: readonly Column[], reviewed: bo
 function journeyRows(spec: JourneySpec, platforms: readonly string[], columns: readonly Column[], reviewed: boolean): string {
   const note = journeyNote(spec, columns, reviewed);
   const title = reviewed ? `<a href="${pageFile(spec.id)}">${escapeHtml(spec.title)}</a>` : `<b>${escapeHtml(spec.title)}</b>`;
-  const head = `<th scope="rowgroup" rowspan="${platforms.length}" class="journey">${title}<span class="sub">${spec.steps.length} steps</span><span class="cellnote${note.bad ? " bad" : ""}">${escapeHtml(note.text)}</span></th>`;
+  const head = `<th scope="rowgroup" rowspan="${platforms.length}" class="journey frozen">${title}<span class="sub">${spec.steps.length} steps</span><span class="cellnote${note.bad ? " bad" : ""}">${escapeHtml(note.text)}</span></th>`;
   const rows = platforms.map((platform, row) => {
     const cells = columns
       .map((column, at) => {
         const squares = spec.steps.map((_, index) => historySquare(spec, index, platform, column, verdictIn(column, spec, platform, index), earlierReached(columns, at, spec, platform, index))).join("");
-        return `<td class="${column.current ? "now" : "then"}"><div class="strip">${squares}</div></td>`;
+        return `<td class="${column.current ? "now frozen" : "then"}"><div class="strip">${squares}</div></td>`;
       })
       .join("");
-    return `<tr class="${row === 0 ? "first" : ""}">${row === 0 ? head : ""}<th scope="row" class="os">${escapeHtml(platformName(platform))}</th>${cells}</tr>`;
+    return `<tr class="${row === 0 ? "first" : ""}">${row === 0 ? head : ""}<th scope="row" class="os frozen">${escapeHtml(platformName(platform))}</th>${cells}</tr>`;
   });
   return `<tbody>${rows.join("")}</tbody>`;
 }
@@ -900,7 +904,7 @@ export function renderIndex(reviews: readonly JourneyReview[], specs: readonly J
   const key = `<div class="key"><span>${keySquare(1)}Within budget</span><span>${keySquare(0)}Within acceptable, or not measured</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed or a known bug</span><span><i class="sq unrun"></i>Not reached</span><span><i class="sq none"></i>No data</span><span><i class="sq s-1 worse"></i>Worse than the last run that reached it</span></div><p class="keynote">Response times are judged against the budgets on ${escapeHtml(platformName(REFERENCE_PLATFORM))} only, as they move with the runner's load. On the other platforms a square goes by the step's checks, interactions and steer, and never reads happier than ${escapeHtml(platformName(REFERENCE_PLATFORM))}'s response time for the same step allows. Earlier runs are judged with this run's budgets.</p>`;
   const body = `${candidate}
 ${key}
-<div class="matrix history"><table><thead><tr><th scope="col">Journey</th><th scope="col"><span class="sr">Platform</span></th>${columns.map(columnHead).join("")}</tr></thead>
+<div class="matrix history"><table><thead><tr><th scope="col" class="journey frozen">Journey</th><th scope="col" class="os frozen"><span class="sr">Platform</span></th>${columns.map(columnHead).join("")}</tr></thead>
 ${ordered.map((spec) => journeyRows(spec, rowsOf, columns, reviewed.has(spec.id))).join("\n")}</table></div>
 ${footer(run, reviews[0]?.primary.platform ?? REFERENCE_PLATFORM)}`;
   return page(tags.length === 0 ? "Journey review" : `Journey review · ${tags.join(", ")}`, cores.length === 1 ? cores[0] : undefined, body);

@@ -44,7 +44,9 @@ macOS arm64, Windows x64), and a column per run: this run's first, then up to te
 the platform's steps in that run, a square each coloured by its score, so the steps line up from platform to platform
 and from run to run. A square links to its step's card in this run's column and to the run's page in the others.
 Earlier runs are judged with this run's budgets, so a column reads alike whenever its run was, and a square that reads
-worse than the nearest earlier run that reached the step is ringed: a regression. A run with no record of a journey on
+worse than the nearest earlier run that reached the step is ringed: a regression. Earlier runs show each step as a
+narrow bar without its icon, and a regression as a mark under the bar, so ten runs fit beside this one; the journey,
+platform and this run's columns stay put while the earlier runs scroll. A run with no record of a journey on
 a platform shows its steps there as no data. On a journey's page, the platform switch picks whose arc, output
 and scores show; the measures table under each step always has every platform, with the picked one marked. A step's
 card puts its input beside Rerail's output, then what was expected beside what happened. Off Linux x64, where response times are

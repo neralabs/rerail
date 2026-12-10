@@ -254,7 +254,7 @@ describe("the review page", () => {
     const heads = [...html.matchAll(/<th scope="col" class="run[^"]*"[^>]*>(.*?)<small>(.*?)<\/small>/gu)].map(([, when = "", under = ""]) => `${when.replace(/<[^>]+>/gu, "")} | ${under}`);
     expect(heads).toEqual(["This run | Dec 7, 00:00<br>aaaaaaa", "Dec 6, 07:20 | fedcba9", "Dec 5, 07:20 | 0123456<br>a-branch"]);
     // A row per platform with data in any run, Linux x64 first, each with a square per step in each run.
-    const rows = [...html.matchAll(/<th scope="row" class="os">(.*?)<\/th>(.*?)<\/tr>/gu)];
+    const rows = [...html.matchAll(/<th scope="row" class="os frozen">(.*?)<\/th>(.*?)<\/tr>/gu)];
     expect(rows.map(([, os]) => os)).toEqual(["Linux x64", "Windows x64"]);
     for (const [, , cells = ""] of rows) for (const strip of cells.split('<div class="strip">').slice(1)) expect(strip.match(/class="sq /gu), "a square per step").toHaveLength(JOURNEY.steps.length);
     // Step B went over budget this run after two runs within it: its square is ringed.
