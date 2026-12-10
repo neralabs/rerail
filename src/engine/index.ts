@@ -203,6 +203,7 @@ export {
   presentationPreferences,
   repositories,
   repositoryAudits,
+  repositoryRuleFiles,
   setupReviews,
   ruleAttachments,
   ruleViolationRollup,

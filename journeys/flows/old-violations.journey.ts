@@ -136,10 +136,11 @@ describe("old violations in a repository", () => {
     sandbox = await createSandbox({ name: "old-violations" });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
-    await addCreatedRule(sandbox, RULE);
+    useGitIdentity(sandbox);
+    // Committed before the branches, so every branch the Git commands switch to holds the rule.
+    await addCreatedRule(sandbox, RULE, { commit: true });
 
     // The person's history: files that already break the rule, and the branches, the rebase and the stash that rewrite one.
-    useGitIdentity(sandbox);
     main = currentBranch(sandbox);
     commitFiles(sandbox, { "src/legacyTool.ts": before, "src/legacyShell.ts": before, "src/legacyDirty.ts": before, [MOVED]: MOVED_BASE }, "Code from before the rule");
     gitAsPerson(sandbox, ["checkout", "-q", "-b", "other"]);

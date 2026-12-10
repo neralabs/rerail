@@ -30,6 +30,7 @@ import {
 import { RULE_MODES } from "../catalog/rule-mode.js";
 import type { ConversationRule } from "../catalog/rule-schema.js";
 import type { RuleDocument, StoredLibraryDocument } from "../catalog/rule-store.js";
+import type { RecordedRuleDocument } from "../catalog/repository-rules/recorded-rules.js";
 import { PRESENTATION_PRESENCES } from "./presentation-presence.js";
 
 /**
@@ -302,6 +303,30 @@ export const libraryRules = sqliteTable(
     check("library_rules_kind", sql`${table.kind} IN (${sql.raw(inList(RULE_KINDS))})`),
     check("library_rules_revision", sql`${table.revision} > 0`),
   ],
+);
+
+/**
+ * The rule files of a repository's own rules (`.rerail/rules/`) as Rerail last read them in one of its checkouts on this
+ * machine, one row per rule id, so every checkout of the repository runs them, committed or not (`recorded-rules.ts`).
+ * The checkouts' files are what counts: a row follows its file, from the main checkout first, then the checkout recorded
+ * first, and goes when no checkout holds the file any more. Only a checkout whose folder is gone leaves its row standing.
+ */
+export const repositoryRuleFiles = sqliteTable(
+  "repository_rule_files",
+  {
+    repositoryKey: text("repository_key")
+      .notNull()
+      .references(() => repositories.repositoryKey, { onDelete: "cascade", onUpdate: "cascade" }),
+    ruleId: text("rule_id").notNull(),
+    /** The file's name in `.rerail/rules/`. */
+    fileName: text("file_name").notNull(),
+    /** The checkout whose file the row holds. */
+    checkoutPath: text("checkout_path").notNull(),
+    document: text("document_json", { mode: "json" }).$type<RecordedRuleDocument>().notNull(),
+    payloadHash: text("payload_hash").notNull(),
+    recordedAt: integer("recorded_at").notNull(),
+  },
+  table => [primaryKey({ columns: [table.repositoryKey, table.ruleId] })],
 );
 
 /** What a person approved, while rule approval existed: one rule's content, or one pack's content at one version. */

@@ -45,7 +45,7 @@ const BASELINE_CALLS = 5;
 
 const RULE: CreatedRule = { id: "local:journey-day-two-call", marker: "dayTwoCall", mode: "steer" };
 const BREAKS = `${RULE.marker}();\n`;
-/** The second repository's own rule: `rerail rules add` adds a rule to the repository it runs in. */
+/** The second repository's own rule, created there: it runs in that repository and not the first. */
 const SECOND_RULE: CreatedRule = { id: "local:journey-second-call", marker: "secondCall", mode: "steer" };
 const SECOND_BREAKS = `${SECOND_RULE.marker}();\n`;
 
@@ -137,7 +137,8 @@ describe("Rerail on day two", () => {
       buildRepository(second(), "react-ts");
       const { summary } = await startRerailIn(installed(), second());
       expect(summary, "rerail start's summary in the second repository").toContain(`Rerail is on in ${basename(second())}`);
-      await addCreatedRule(installed(), SECOND_RULE, { cwd: second() });
+      // Committed, so the worktree added from the second repository later holds the rule too.
+      await addCreatedRule(installed(), SECOND_RULE, { cwd: second(), commit: true });
       const firstPacks = await packsOn(installed().repo);
       const onlySecond = [...(await packsOn(second()))].filter((pack) => !firstPacks.has(pack));
       expect(onlySecond.length, `packs on in the second repository and not the first (the first runs ${[...firstPacks].join(", ")})`).toBeGreaterThan(0);

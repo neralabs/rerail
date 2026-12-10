@@ -14,11 +14,11 @@
  *
  * Everything runs in the sandbox: its home is not the real one, and its Rerail home is `RERAIL_HOME`.
  */
-import { existsSync, lstatSync, readdirSync, readFileSync, copyFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, copyFileSync, realpathSync, rmSync } from "node:fs";
 import { join, sep } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { auditSettled } from "../support/audit.js";
-import { FIRST_CORE_DELETING_HOME_RECOVERY_RECORDS, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_DELETING_HOME_RECOVERY_RECORDS, FIRST_CORE_NEW_RULES_IN_REPO, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { installedInvocations } from "../support/command-files.js";
 import { addCreatedRule, breakingFile, type CreatedRule } from "../support/created-rule.js";
@@ -45,6 +45,12 @@ interface Kept {
   candidate: string;
   repositoryKey: string;
 }
+
+/**
+ * Whether core `core` keeps the created rule in the repository's `.rerail/rules/` (FIRST_CORE_NEW_RULES_IN_REPO): a file
+ * of the repository, which no removal touches and no backup holds. An older one keeps it in the library on this computer.
+ */
+const ruleInRepo = (core: string): boolean => !predatesRelease(core, FIRST_CORE_NEW_RULES_IN_REPO);
 
 /** A sandbox with the candidate set up in every coding agent, a created rule, and a session that broke it and was steered. */
 async function sandboxWithData(name: string, rerailHome?: "default"): Promise<{ sandbox: Sandbox; kept: Kept }> {
@@ -195,8 +201,10 @@ describe("uninstall keeping a backup, then reinstall", () => {
     const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions", { limit: "200" });
     await review.step("restored", async (step) => {
       step.knownBug(732);
+      const inRepo = ruleInRepo(kept!.candidate);
       bug.expectFixed(() => {
-        expect(rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(RULE.id);
+        // A rule in the repository's `.rerail/rules/` stayed where it was; only one in the library needs the backup.
+        if (!inRepo) expect(rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(RULE.id);
         expect(sessions.map((each) => each.sessionId), "the sessions").toContain(BEFORE_SESSION);
       });
     });
@@ -217,8 +225,14 @@ describe("uninstall keeping a backup, then reinstall", () => {
     const api = daemonClient(rerail);
     const { repositories } = await api.get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
     expect(repositories.map((each) => each.repositoryKey), "the repository").toEqual([repositoryKey]);
-    const { rules } = await api.get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules");
-    expect(rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(RULE.id);
+    if (ruleInRepo(kept!.candidate)) {
+      // The rule is the repository's file, and the restored repository runs it.
+      const listed = await api.get<{ rules: Array<{ rule: { id: string } }> }>("/api/repository/rules", { repository: repositoryKey, checkout: realpathSync(rerail.repo) });
+      expect(listed.rules.map((each) => each.rule.id), "the repository's rules").toContain(RULE.id);
+    } else {
+      const { rules } = await api.get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules");
+      expect(rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(RULE.id);
+    }
     const shown = await rerail.rerail(["rules", "show", RULE.id]);
     expect(shown.status, `${shown.stdout}\n${shown.stderr}`).toBe(0);
 
@@ -280,15 +294,18 @@ function mentionsRerail(path: string, home: string, except?: string): boolean {
  * (`docs/how-setup-works.md`, "What each removal leaves behind"); the removal names each with the command that deletes it.
  * `except` is a folder of the home the scan leaves out.
  */
-function assertNothingLeft(sandbox: Sandbox, removed: { stdout: string }, except?: string): void {
+function assertNothingLeft(sandbox: Sandbox, removed: { stdout: string }, core: string, except?: string): void {
   const home = sandbox.home;
   expect(daemonRuns(sandbox), "the daemon").toBe(false);
   expect(existsSync(sandbox.rerailHome) ? readdirSync(sandbox.rerailHome) : [], `the Rerail home ${sandbox.rerailHome}`).toEqual([]);
   // No backup, and nothing else of Rerail's at the top of the home, such as `~/.rerail-clean-*`.
   expect(readdirSync(home).filter((name) => /rerail/iu.test(name) && join(home, name) !== except), `entries in ${home}`).toEqual([]);
   expect(commandFilesOf(sandbox).filter(existsSync), "command files left in the coding agents").toEqual([]);
-  // The checkout's session ledgers, which the database recorded, go with the rest.
-  expect(existsSync(join(sandbox.repo, ".rerail")), "the checkout's .rerail folder").toBe(false);
+  // The checkout's session ledgers, which the database recorded, go with the rest. A rule kept in the repository's
+  // `.rerail/rules/` is the repository's, not Rerail's data: the folder stays, holding it alone.
+  const checkoutRerail = join(sandbox.repo, ".rerail");
+  if (ruleInRepo(core)) expect(existsSync(checkoutRerail) ? readdirSync(checkoutRerail) : [], "the checkout's .rerail folder").toEqual(["rules"]);
+  else expect(existsSync(checkoutRerail), "the checkout's .rerail folder").toBe(false);
 
   const mentioning = walk(home).filter((path) => mentionsRerail(path, home, except));
   const copies = mentioning.filter((path) => /\.bak$/u.test(path));
@@ -333,10 +350,11 @@ function deletingEverything(title: string, name: string, rerailHome: "default" |
 }
 
 deletingEverything("uninstall deleting everything, with the Rerail home where a person has it", "uninstall-delete", "default", (sandbox, removed) => {
-  it("leaves no Rerail file in the home, the coding agents' configuration or the checkout, and no backup", () => {
+  it("leaves no Rerail file in the home, the coding agents' configuration or the checkout, and no backup", async () => {
+    const { core } = await journeyCandidate();
     // The Rerail home is `~/.rerail`, which holds the coding agents' recovery records too: all of it goes.
     expect(existsSync(join(sandbox().home, ".rerail")), "~/.rerail").toBe(false);
-    assertNothingLeft(sandbox(), removed());
+    assertNothingLeft(sandbox(), removed(), core);
   });
 });
 
@@ -344,9 +362,10 @@ deletingEverything("uninstall deleting everything, with RERAIL_HOME elsewhere", 
   /** `$HOME/.rerail`, where the coding agents' recovery records are kept whatever `RERAIL_HOME` is (`claude-status-store.ts`). */
   const homeRerail = (): string => join(sandbox().home, ".rerail");
 
-  it("leaves no Rerail file in the Rerail home or any coding agent's configuration, and no backup", () => {
+  it("leaves no Rerail file in the Rerail home or any coding agent's configuration, and no backup", async () => {
+    const { core } = await journeyCandidate();
     // `~/.rerail` is left out here and asserted by the next case.
-    assertNothingLeft(sandbox(), removed(), homeRerail());
+    assertNothingLeft(sandbox(), removed(), core, homeRerail());
   });
 
   it("deletes the coding agents' recovery records in ~/.rerail too", async (context) => {

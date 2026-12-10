@@ -15,7 +15,8 @@ import type { RuleCatalog, SkippedRulePack } from "../repository-model.js";
 import { activeCoreVersion } from "../rule-catalog.js";
 import { entryBudget, listRulesFolder, TooManyRuleEntriesError } from "../rule-documents.js";
 import { compareRulePacks, type RulePack } from "../rule-packs.js";
-import { fileStamp, folderStamps, worktreeRuleCatalog } from "../worktree-pack.js";
+import { describeKept } from "../rerail-rules/created-rerail-rule.js";
+import { fileStamp, folderStamps, worktreeRuleCatalog, type RuleFile } from "../worktree-pack.js";
 import {
   declaredPackCatalog,
   packAttachmentFolders,
@@ -163,8 +164,9 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string):
 
 /**
  * The catalog a session in the checkout at `checkoutRoot` runs on: `installed`, the packs its `.rerail/packs.json` keeps
- * in the repository (`listedPackCatalog`), and its own rules (`worktreeRuleCatalog`).
+ * in the repository (`listedPackCatalog`), and its own rules (`worktreeRuleCatalog`) with `recorded`, those its
+ * repository's other checkouts hold (`recordedRuleFiles`).
  */
-export function sessionRuleCatalog(installed: RuleCatalog, checkoutRoot: string): RuleCatalog {
-  return worktreeRuleCatalog(listedPackCatalog(installed, checkoutRoot), checkoutRoot);
+export function sessionRuleCatalog(installed: RuleCatalog, checkoutRoot: string, recorded: readonly RuleFile[]): RuleCatalog {
+  return worktreeRuleCatalog(listedPackCatalog(installed, checkoutRoot), checkoutRoot, describeKept, recorded);
 }

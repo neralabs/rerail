@@ -14,6 +14,7 @@ import { SqliteSessionReader } from "../runtime/session-store.js";
 import { parseJsonWithoutDuplicateKeys } from "../engine/json-duplicate-keys.js";
 import { listRepositories, lookupCheckout, repositoryHistoryIds } from "../engine/catalog/repository-registry.js";
 import { defaultRulesDumpPath, exportRulesDump, importRulesDump } from "../engine/catalog/rule-bootstrap.js";
+import { recordEveryRepositoryRules } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { agentRunsText, agentSession } from "../engine/agent-session.js";
 
 /** Where `rerail update` leaves a consistent copy of the Rerail database before it switches versions. */
@@ -150,14 +151,19 @@ export function runRulesCommand(
     const output = rawOutput === undefined ? defaultRulesDumpPath(database) : resolve(rawOutput);
     const db = openRerailDatabase(database);
     let dump;
+    let leftOut;
     try {
+      // The rules in every checkout's `.rerail/rules/` as they are now, committed or not, go in the dump.
+      leftOut = recordEveryRepositoryRules(db, loadRuleCatalog());
       dump = exportRulesDump(db);
     } finally {
       db.$client.close();
     }
     mkdirSync(dirname(output), { recursive: true, mode: 0o700 });
     replaceFileSync(output, `${JSON.stringify(dump, null, 2)}\n`, { mode: 0o600 });
-    stdout.write(`Exported ${dump.library.length} rules created by you and ${dump.repositories.length} repositories from ${database} to ${output}\n`);
+    const own = dump.repositories.reduce((count, repository) => count + (repository.rules?.length ?? 0), 0);
+    stdout.write(`Exported ${dump.library.length} rules created by you, ${own} ${plural(own, "rule")} in repositories' .rerail/rules and ${dump.repositories.length} repositories from ${database} to ${output}\n`);
+    for (const file of leftOut) stdout.write(`Left out ${file.path}: ${file.reason}\n`);
     return 0;
   }
   if (action === "import") {
@@ -172,6 +178,15 @@ export function runRulesCommand(
     try {
       const report = importRulesDump(db, loadRuleCatalog(), value);
       stdout.write(`Imported ${report.library} rules created by you and ${report.repositories} repositories from ${source} into ${database}\n`);
+      for (const rule of report.repositoryRules.written) {
+        stdout.write(rule.files.length === 0
+          ? `${rule.ruleId}: already in ${rule.repositoryKey}'s .rerail/rules\n`
+          : `${rule.ruleId}: wrote ${rule.files.join(", ")}\n`);
+      }
+      for (const rule of report.repositoryRules.onThisComputer) {
+        stdout.write(`${rule.ruleId}: kept on this computer for ${rule.repositoryKey}, which has no checkout here; \`rerail rules move\` there moves it into .rerail/rules\n`);
+      }
+      for (const rule of report.repositoryRules.refused) stdout.write(`${rule.ruleId}: not written for ${rule.repositoryKey}: ${rule.reason}\n`);
       if (report.onBlock.length > 0) stdout.write(`On Block: ${report.onBlock.join(", ")}. ${BLOCK_STEERS_NOTE}\n`);
     } finally {
       db.$client.close();

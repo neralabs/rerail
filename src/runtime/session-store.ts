@@ -11,6 +11,7 @@ import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { isWorktreePack, WORKTREE_PACK_ID } from "../engine/catalog/worktree-pack.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
+import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { decodeCursor, encodeCursor } from "../engine/storage/page-cursor.js";
 import { flushRecordWrites, openRecordWriter, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
@@ -754,7 +755,11 @@ function currentCoverage(database: RerailDatabase, catalog: RuleCatalog, coverag
 function hudRules(source: EventSource, sessionId: string): { owners: readonly string[] | null; catalog: RuleCatalog; current: CurrentCoverage | undefined } {
   const coverage = hudCoverage(source, sessionId);
   const owners = coverage?.ownerCheckoutPaths ?? null;
-  const catalog = owners?.[0] === undefined ? loadRuleCatalog() : sessionRuleCatalog(loadRuleCatalog(), owners[0]);
+  const repositoryKey = coverage?.repositoryId;
+  const installed = loadRuleCatalog();
+  const catalog = owners?.[0] === undefined || repositoryKey == null
+    ? installed
+    : sessionRuleCatalog(installed, owners[0], recordedRuleFiles(source.database, installed, { repositoryKey }));
   return { owners, catalog, current: currentCoverage(source.database, catalog, coverage) };
 }
 

@@ -126,3 +126,27 @@ export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";
  * core lacks those routes and answers 404.
  */
 export const FIRST_CORE_WITH_RULE_MIGRATION = "0.2.5";
+
+/**
+ * The first core release whose `rerail rules add` refuses a new rule: new rules created by you live in the repository's
+ * `.rerail/rules/`, as a file a person writes there, and `rules add` only changes a rule kept on this computer or saves
+ * your copy of a By Rerail rule (PR #1545, f1482d03f3, first tagged in v0.2.6). An older one adds a new rule to the
+ * library on this computer.
+ */
+export const FIRST_CORE_NEW_RULES_IN_REPO = "0.2.6";
+
+// TODO(#1568): set to the first core release that runs a repository's recorded `.rerail/rules/` in every checkout once one is tagged.
+/**
+ * The first core release that runs the rules any checkout of a repository holds in `.rerail/rules/`, committed or not,
+ * in every checkout of that repository (its linked worktrees, its other clones), as Rerail recorded them (#1568); an
+ * older one runs a checkout's own rules only in the checkout that holds them.
+ */
+export const FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT = "0.2.7";
+
+// TODO(#1569): set to the first core release whose `rules export` and `rules import` carry `.rerail/rules/` once one is tagged.
+/**
+ * The first core release whose `rerail rules export` writes each repository's recorded `.rerail/rules/` rules into the
+ * dump (the repository's `rules`, by file name), and whose `rerail rules import` writes them into the `.rerail/rules/` of
+ * that repository's main checkout on the importing machine (#1569); an older one exports the library and settings alone.
+ */
+export const FIRST_CORE_MOVING_REPOSITORY_RULES = "0.2.7";

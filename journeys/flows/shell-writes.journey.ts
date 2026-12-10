@@ -93,8 +93,9 @@ describe("files a coding agent writes with a shell command", () => {
     sandbox = await createSandbox({ name: "shell-writes" });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: [...HOSTS, "codex"] });
-    await addCreatedRule(sandbox, RULE);
     useGitIdentity(sandbox);
+    // Committed, so the other worktree added at that commit holds the rule too.
+    await addCreatedRule(sandbox, RULE, { commit: true });
     gitAsPerson(sandbox, ["worktree", "add", "-q", "--detach", join(sandbox.root, "other"), "HEAD"]);
     failed = false;
   }, SETUP_TIMEOUT_MS);

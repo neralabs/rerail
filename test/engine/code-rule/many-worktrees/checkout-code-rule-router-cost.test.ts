@@ -365,7 +365,8 @@ describe("CheckoutCodeRuleRouter in a repository with many worktrees", () => {
     // An event with no tool call, as a message's end is: nothing uses the worktree's lane.
     auditor.refreshCodeRules();
     expect(skippedIn(worktree!)).toEqual([SKIPPED]);
-    expect(skippedIn(main)).toEqual([]);
+    // The main checkout runs the worktree's rule as recorded, so the repository's setting leaves it unrunnable there too.
+    expect(skippedIn(main)).toEqual([SKIPPED]);
     await auditEditIn(auditor, worktree!, 2);
   }, 60_000);
 

@@ -1,0 +1,232 @@
+import { mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
+import { sessionRuleCatalog } from "../../../../src/engine/catalog/packs-file/checkout-packs.js";
+import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
+import { recordedRuleFiles, recordEveryRepositoryRules } from "../../../../src/engine/catalog/repository-rules/recorded-rules.js";
+import { exportRulesDump, importRulesDump, type RulesDump } from "../../../../src/engine/catalog/rule-bootstrap.js";
+import { loadCheckoutRuleSet, setUpRepository } from "../../../../src/engine/catalog/rule-configuration.js";
+import { WORKTREE_PACK_ID } from "../../../../src/engine/catalog/worktree-pack.js";
+import { openRerailDatabase, type RerailDatabase } from "../../../../src/engine/storage/database.js";
+import { runProgram } from "../../../support/processes/run-program.js";
+import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { setUpTestRepository } from "../../../support/repository-rules.js";
+import { codeRule, RUNNING, temporaryDatabase, temporaryDirectory, testBundle } from "../../../support/rule-configuration-builders.js";
+
+/** Reading `.rerail` rules starts the runner child; allow generous time on loaded machines. */
+const CHILD_TIMEOUT = 120_000;
+
+function git(cwd: string, ...args: string[]): string {
+  return runProgram("git", ["-c", "user.name=Rerail", "-c", "user.email=rerail@local", ...args], { cwd }).trim();
+}
+
+/** A set-up repository whose main checkout is recorded, and a function that adds a linked worktree and records it. */
+async function repository(db: RerailDatabase): Promise<{ readonly main: string; readonly addWorktree: (name: string) => string }> {
+  const parent = physicalPath(await temporaryDirectory());
+  const main = join(parent, "main");
+  mkdirSync(main);
+  git(main, "init", "--quiet", "-b", "main");
+  writeFileSync(join(main, "README.md"), "# repo\n");
+  git(main, "add", ".");
+  git(main, "commit", "--quiet", "-m", "init");
+  const { repositoryKey } = recordCheckout(db, main, "person");
+  setUpRepository(db, repositoryKey, { packs: [] });
+  return {
+    main,
+    addWorktree: name => {
+      const path = join(parent, name);
+      git(main, "worktree", "add", "--quiet", "-b", name, path);
+      expect(recordCheckout(db, path, "person").repositoryKey).toBe(repositoryKey);
+      return path;
+    },
+  };
+}
+function writeRule(checkout: string, name: string, text: string): void {
+  const path = join(checkout, ".rerail", "rules", ...name.split("/"));
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+
+const jsonRule = (id: string, mode: "steer" | "log"): string => `${JSON.stringify(codeRule(id, { mode }))}\n`;
+
+/** The rule `id` as the checkout at `path` runs it on `a.py`: its mode, or undefined where it does not run there. */
+function modeIn(db: RerailDatabase, path: string, id: string): string | undefined {
+  const installed = testBundle();
+  const checkout = recordCheckout(db, path, "person");
+  const catalog = sessionRuleCatalog(installed, path, recordedRuleFiles(db, installed, checkout));
+  const rule = loadCheckoutRuleSet(db, catalog, checkout, RUNNING, []).rulesFor("a.py").find(found => found.document.rule.id === id);
+  if (rule === undefined) return undefined;
+  expect(rule.source).toMatchObject({ kind: "pack", id: WORKTREE_PACK_ID });
+  return rule.mode;
+}
+
+describe("a repository's own rules in every checkout of it", () => {
+  it("runs a rule left uncommitted in the main checkout in a worktree added after it, until its file is deleted", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    writeRule(main, "no-print.json", jsonRule("no-print", "steer"));
+    const linked = addWorktree("linked");
+
+    expect(modeIn(db, linked, "no-print")).toBe("steer");
+    expect(modeIn(db, main, "no-print")).toBe("steer");
+
+    rmSync(join(main, ".rerail", "rules", "no-print.json"));
+    expect(modeIn(db, linked, "no-print")).toBeUndefined();
+    expect(modeIn(db, main, "no-print")).toBeUndefined();
+  });
+
+  it("runs a checkout's own file over the copy another checkout holds, and the main checkout's copy everywhere else", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const first = addWorktree("first");
+    const second = addWorktree("second");
+    writeRule(first, "no-print.json", jsonRule("no-print", "log"));
+    writeRule(main, "no-print.json", jsonRule("no-print", "steer"));
+
+    expect(modeIn(db, first, "no-print")).toBe("log");
+    expect(modeIn(db, second, "no-print")).toBe("steer");
+  });
+
+  it("keeps running the last copy that loaded while its file is broken, and a removed worktree's rule in the others", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const linked = addWorktree("linked");
+    const gone = addWorktree("gone");
+    writeRule(main, "no-print.json", jsonRule("no-print", "steer"));
+    writeRule(gone, "no-input.json", jsonRule("no-input", "log"));
+    expect(modeIn(db, linked, "no-print")).toBe("steer");
+    expect(modeIn(db, linked, "no-input")).toBe("log");
+
+    writeRule(main, "no-print.json", "{ not json");
+    git(main, "worktree", "remove", "--force", gone);
+
+    expect(modeIn(db, linked, "no-print")).toBe("steer");
+    expect(modeIn(db, linked, "no-input")).toBe("log");
+    expect(modeIn(db, main, "no-input")).toBe("log");
+  });
+
+  it("runs a .rerail rule and the file it includes from beside it in another checkout", { timeout: CHILD_TIMEOUT }, async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    writeRule(main, "lib/named-call.rerail",
+      '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n');
+    writeRule(main, "no-print.rerail", [
+      '.policy "no-print-rr" revision 1',
+      '.description "Use logging, not print."',
+      ".language python",
+      ".mode steer",
+      '#include "lib/named-call.rerail"',
+      '.violation P(at: node) code "P1" "no print"',
+      'P(c) :- named_call(c, "print").',
+      "",
+    ].join("\n"));
+    const linked = addWorktree("linked");
+
+    expect(modeIn(db, linked, "no-print-rr")).toBe("steer");
+  });
+
+  it("reaches a session's checks in a worktree once another process records the rule from the main checkout", async () => {
+    const parent = physicalPath(await temporaryDirectory());
+    const main = join(parent, "main");
+    const linked = join(parent, "linked");
+    mkdirSync(main);
+    git(main, "init", "--quiet", "-b", "main");
+    git(main, "commit", "--quiet", "--allow-empty", "-m", "init");
+    git(main, "worktree", "add", "--quiet", "-b", "linked", linked);
+    const databasePath = join(parent, "rerail.sqlite");
+    setUpTestRepository(main, {}, databasePath);
+    const database = openRerailDatabase(databasePath);
+    try {
+      recordCheckout(database, linked, "person");
+    } finally {
+      database.$client.close();
+    }
+    const installed = testBundle();
+    const session = new CheckoutCatalogs(databasePath, { ruleCatalog: installed });
+    try {
+      expect(session.catalog(linked).provenance().map(rule => rule.ruleId)).not.toContain("no-print");
+
+      writeRule(main, "no-print.json", jsonRule("no-print", "steer"));
+      const other = new CheckoutCatalogs(databasePath, { ruleCatalog: installed });
+      try {
+        other.catalog(main);
+      } finally {
+        other.close();
+      }
+      session.catalog(linked).refresh();
+      expect(session.catalog(linked).provenance().map(rule => rule.ruleId)).toContain("no-print");
+    } finally {
+      session.close();
+    }
+  });
+});
+
+/**
+ * A clone of `remote` on a machine of its own (`db`), recorded and set up there, whose origin is named by one hosted
+ * address, as every clone of a repository on GitHub is: Rerail knows them as one repository.
+ */
+async function cloneOn(db: RerailDatabase, remote: string, name: string): Promise<{ readonly path: string; readonly repositoryKey: string }> {
+  const path = join(physicalPath(await temporaryDirectory()), name);
+  git(dirname(path), "clone", "--quiet", remote, path);
+  git(path, "remote", "set-url", "origin", "https://github.com/acme/dumped-rules.git");
+  const { repositoryKey } = recordCheckout(db, path, "person");
+  setUpRepository(db, repositoryKey, { packs: [] });
+  return { path, repositoryKey };
+}
+
+async function bareRemote(): Promise<string> {
+  const parent = physicalPath(await temporaryDirectory());
+  const seed = join(parent, "seed");
+  mkdirSync(seed);
+  git(parent, "init", "--quiet", "--bare", "-b", "main", "origin.git");
+  git(seed, "init", "--quiet", "-b", "main");
+  writeFileSync(join(seed, "README.md"), "# repo\n");
+  git(seed, "add", ".");
+  git(seed, "commit", "--quiet", "-m", "init");
+  git(seed, "push", "--quiet", join(parent, "origin.git"), "main");
+  return join(parent, "origin.git");
+}
+
+describe("a rules dump carries a repository's own rules", () => {
+  it("exports uncommitted rules with the files that do not load named, and imports them into the main checkout, or onto this computer without one", { timeout: CHILD_TIMEOUT }, async () => {
+    const remote = await bareRemote();
+    const a = await temporaryDatabase();
+    const source = await cloneOn(a, remote, "a");
+    writeRule(source.path, "no-print.json", jsonRule("no-print", "steer"));
+    writeRule(source.path, "lib/named-call.rerail",
+      '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n');
+    writeRule(source.path, "no-input.rerail", [
+      '.policy "no-input" revision 1',
+      '.description "Read input through the CLI parser."',
+      ".language python",
+      ".mode log",
+      '#include "lib/named-call.rerail"',
+      '.violation P(at: node) code "P1" "no input"',
+      'P(c) :- named_call(c, "input").',
+      "",
+    ].join("\n"));
+    writeRule(source.path, "broken.json", "{ not json");
+
+    const leftOut = recordEveryRepositoryRules(a, testBundle());
+    expect(leftOut.map(file => file.path)).toEqual([join(source.path, ".rerail", "rules", "broken.json")]);
+    const dump = JSON.parse(JSON.stringify(exportRulesDump(a))) as RulesDump;
+    expect(dump.repositories[0]?.rules?.map(rule => [rule.ruleId, rule.fileName])).toEqual([["no-input", "no-input.rerail"], ["no-print", "no-print.json"]]);
+
+    const b = await temporaryDatabase();
+    const target = await cloneOn(b, remote, "b");
+    expect(target.repositoryKey).toBe(source.repositoryKey);
+    const imported = importRulesDump(b, testBundle(), dump);
+    expect(imported.repositoryRules.written.map(rule => rule.ruleId)).toEqual(["no-input", "no-print"]);
+    expect(readFileSync(join(target.path, ".rerail", "rules", "lib", "named-call.rerail"), "utf8")).toContain("named_call");
+    expect(modeIn(b, target.path, "no-print")).toBe("steer");
+    expect(modeIn(b, target.path, "no-input")).toBe("log");
+
+    const c = await temporaryDatabase();
+    expect(importRulesDump(c, testBundle(), dump).repositoryRules.onThisComputer.map(rule => rule.ruleId)).toEqual(["no-input", "no-print"]);
+    expect(exportRulesDump(c).repositories[0]?.attachments).toEqual([
+      { folder: "", sourceKind: "library_rule", sourceId: "no-input" },
+      { folder: "", sourceKind: "library_rule", sourceId: "no-print" },
+    ]);
+  });
+});

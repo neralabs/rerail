@@ -1,8 +1,8 @@
 /**
  * A repository's own rules: the rule documents in `<checkout>/.rerail/rules/`, JSON or `.rerail`, read as one rule pack,
  * `worktree`, that each checkout's catalog holds for its own folder and that runs there for the whole checkout without
- * being added (docs/rule-packs.md, "A repository's own rules"). Another checkout sees a file only once it is committed
- * and reaches that checkout.
+ * being added (docs/rule-packs.md, "A repository's own rules"). The files another checkout of the repository holds reach
+ * it as Rerail recorded them (`recorded-rules.ts`): a rule the checkout's own folder holds is read from there.
  * The folder is read again whenever a file in it is added, removed or changed, so an edit applies on the next event.
  */
 import { createHash } from "node:crypto";
@@ -55,6 +55,13 @@ export interface RuleFile {
   readonly path: string;
   readonly regular: boolean;
   readonly size: number;
+  /** A JSON rule file's text as Rerail recorded it, read instead of `path`. */
+  readonly text?: string;
+  /**
+   * Set for a file another checkout of the repository holds, as Rerail recorded it (`recorded-rules.ts`): `from` is
+   * that file's path, which a reason it is left out names. A rule the checkout's own folder holds is not read from it.
+   */
+  readonly recorded?: { readonly from: string };
 }
 
 /** A file's stamp: it changes when the file is edited, replaced or becomes something other than a regular file. */
@@ -191,8 +198,8 @@ type ReadFile = { readonly document: RuleDocument; readonly source: unknown } | 
 function readRuleFile(file: RuleFile, described: ReadonlyMap<string, RrDescription>): ReadFile {
   try {
     if (!isRerailFile(file)) {
-      const source = readJsonDocument(file.path);
-      return { document: parseRuleDocument(source, file.path), source };
+      const source = readJsonDocument(file.path, file.text);
+      return { document: parseRuleDocument(source, file.recorded?.from ?? file.path), source };
     }
     const read = createdRerailRuleOf(described.get(file.path)!, readRuleFileText(file.path));
     return read.ok ? { document: { kind: "rerail", rule: read.rule }, source: undefined } : { problem: read.reason, beingRead: read.beingRead === true };
@@ -249,7 +256,8 @@ function readProblem(read: ReadFile, installed: RuleCatalog, fileOf: ReadonlyMap
 /**
  * The documents of `files`, each read and checked on its own (`readFolderPack`), in file name order, with a JSON code
  * rule's document as written by its id; each that fails is given to `leaveOut` with why. `described`: the engine's
- * reading of each `.rerail` file among them that is read.
+ * reading of each `.rerail` file among them that is read. A recorded file (`RuleFile.recorded`) comes after the folder's
+ * own and is passed over where one of them holds its id.
  */
 function readDocuments(
   installed: RuleCatalog,
@@ -264,10 +272,11 @@ function readDocuments(
   for (const file of files) {
     const unread = fileProblem(file);
     const read = unread === undefined ? readRuleFile(file, described) : { problem: unread };
+    if (file.recorded !== undefined && "document" in read && fileOf.has(read.document.rule.id)) continue;
     const problem = readProblem(read, installed, fileOf, compile);
     if (problem === ENGINE_UNAVAILABLE) compile = false;
     else if (problem !== undefined) {
-      leaveOut(file.path, problem, "problem" in read && read.beingRead === true);
+      leaveOut(file.recorded?.from ?? file.path, problem, "problem" in read && read.beingRead === true);
       continue;
     }
     const { document, source } = read as Extract<ReadFile, { document: RuleDocument }>;
@@ -373,7 +382,10 @@ export function folderPackCatalog(installed: RuleCatalog, directory: string, ide
   return withFolderPack(installed, loaded, skipped);
 }
 
-/** Each checkout's catalog as last built, with the installed catalog and the folder stamp it was built from. */
+/**
+ * Each checkout's catalog as last built, by its top level and whether recorded files were given (two callers read the
+ * folder alone), with the installed catalog and the stamp it was built from.
+ */
 const worktreeCatalogs = new Map<string, { readonly installed: RuleCatalog; readonly stamp: string; readonly catalog: RuleCatalog }>();
 
 /**
@@ -398,31 +410,40 @@ function includesStamp(catalog: RuleCatalog): string {
 
 /**
  * The catalog of the checkout whose top level is `checkoutRoot`: `installed` plus the checkout's own rules
- * (`.rerail/rules`), or `installed` itself when the checkout has no such folder. The same object is returned until
- * `installed` or a file in the folder or below it changes, so what is derived from a catalog (configured rules) is reused.
- * A folder holding more entries than a read lists is stamped no further and read not at all: it is in `skipped`, with why.
+ * (`.rerail/rules`) and the `recorded` files other checkouts of its repository hold (`recorded-rules.ts`), each one
+ * its own folder holds no rule of; `installed` itself when there is neither. The same object is returned until
+ * `installed`, `recorded` or a file in the folder or below it changes, so what is derived from a catalog (configured
+ * rules) is reused. A folder holding more entries than a read lists is stamped no further and read not at all: it is in
+ * `skipped`, with why.
  */
-export function worktreeRuleCatalog(installed: RuleCatalog, checkoutRoot: string, describe: RerailDescriber = describeKept): RuleCatalog {
+export function worktreeRuleCatalog(
+  installed: RuleCatalog, checkoutRoot: string, describe: RerailDescriber = describeKept, recorded: readonly RuleFile[] = [],
+): RuleCatalog {
+  const key = recorded.length === 0 ? checkoutRoot : `${checkoutRoot}\0recorded`;
   const directory = rulesFolder(checkoutRoot);
-  if (directory === undefined) {
-    worktreeCatalogs.delete(checkoutRoot);
+  if (directory === undefined && recorded.length === 0) {
+    worktreeCatalogs.delete(key);
     return installed;
   }
-  let folderStamp: string;
+  let folderStamp = "";
   let tooMany: string | undefined;
-  try {
-    folderStamp = folderStamps(directory).join("\n");
-  } catch (error) {
-    if (!(error instanceof TooManyRuleEntriesError)) throw error;
-    folderStamp = TOO_MANY_ENTRIES_STAMP;
-    tooMany = `it ${error.message}`;
+  if (directory !== undefined) {
+    try {
+      folderStamp = folderStamps(directory).join("\n");
+    } catch (error) {
+      if (!(error instanceof TooManyRuleEntriesError)) throw error;
+      folderStamp = TOO_MANY_ENTRIES_STAMP;
+      tooMany = `it ${error.message}`;
+    }
   }
-  const cached = worktreeCatalogs.get(checkoutRoot);
-  if (cached !== undefined && cached.installed === installed && cached.stamp === `${folderStamp}\n${includesStamp(cached.catalog)}`) return cached.catalog;
-  const { loaded, skipped } = tooMany === undefined
-    ? readFolderPack(installed, directory, ruleFilesIn(directory) ?? [], describe, WORKTREE_IDENTITY)
-    : { loaded: undefined, skipped: [{ path: directory, packageName: null, version: null, reason: tooMany }] };
-  const catalog = withFolderPack(installed, loaded, skipped);
-  worktreeCatalogs.set(checkoutRoot, { installed, stamp: `${folderStamp}\n${includesStamp(catalog)}`, catalog });
+  const recordedStamp = recorded.map(file => `${file.name}\0${file.path}\0${file.text ?? ""}`).join("\n");
+  const stampOf = (catalog: RuleCatalog): string => `${folderStamp}\n${recordedStamp}\n${includesStamp(catalog)}`;
+  const cached = worktreeCatalogs.get(key);
+  if (cached !== undefined && cached.installed === installed && cached.stamp === stampOf(cached.catalog)) return cached.catalog;
+  const own = directory === undefined || tooMany !== undefined ? [] : ruleFilesIn(directory) ?? [];
+  const read = readFolderPack(installed, directory ?? worktreeRulesDirectory(checkoutRoot), [...own, ...recorded], describe, WORKTREE_IDENTITY);
+  const skipped = tooMany === undefined ? read.skipped : [{ path: directory!, packageName: null, version: null, reason: tooMany }, ...read.skipped];
+  const catalog = withFolderPack(installed, read.loaded, skipped);
+  worktreeCatalogs.set(key, { installed, stamp: stampOf(catalog), catalog });
   return catalog;
 }
