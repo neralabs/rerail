@@ -14,7 +14,7 @@ import { h, setAttr, setText, setContent, syncChildren, icon } from "../dom.js";
 import { checkoutOf, fmt, plural, dayLabel, daysAgo, violationOwner, whenLabel, UNATTRIBUTED_TITLE } from "../format.js";
 import { data, ui, ALL_TIME, rangeLabel, allFires, activityAllOf } from "../state.js";
 import { MODE_LABEL, ruleMode, messageText, violationOutcome } from "../derive.js";
-import { loadMoreFindings, readHistoryRule, refreshNow, warmHistoryOutcomes } from "../poll.js";
+import { loadMoreFindings, readHistoryRule, refreshNow } from "../poll.js";
 import { invalidate, loadMore } from "../shell.js";
 import { rangeControl, syncRange } from "../render/range.js";
 import {
@@ -448,12 +448,11 @@ function readOutcome() {
   void readHistoryRule().then(invalidate, refreshNow);
 }
 
-/** Read the top rule once the ranking picks it; read ahead only after the poll has read the shown rule. */
+/** Read the top rule once the ranking picks it. */
 export function afterPoll() {
   const id = historyRuleId();
   if (id === null) return;
   if (data.findings.owner !== findingsOwner(id)) refreshNow();
-  else warmHistoryOutcomes(id);
 }
 
 /** Show rule `id`, every one of its violations, and fetch them. */

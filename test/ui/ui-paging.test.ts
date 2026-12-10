@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { changeScope, loadEarlier, loadMoreFindings, loadMoreSessions, loadSession, loadSessionFindings, readHistoryRule, refresh, refreshNow, setNeeds, warmHistoryOutcomes } from "../../ui/poll.js";
+import { changeScope, loadEarlier, loadMoreFindings, loadMoreSessions, loadSession, loadSessionFindings, refresh, refreshNow, setNeeds } from "../../ui/poll.js";
 import { placeCorrections, sessionCorrections, sessionTurns } from "../../ui/sessions-model.js";
 import { connectShell, startRouting, syncUrl } from "../../ui/shell.js";
 import { data, pagedList, setScope, ui, type Violation } from "../../ui/state.js";
@@ -184,36 +184,6 @@ describe("the first page of a rule's History", () => {
     await vi.advanceTimersByTimeAsync(0);
   });
 
-  it("shows the refreshed Steered page and the All page on return while their replies are held", async () => {
-    ui.actRule = "r";
-    ui.histOutcome = "steered";
-    answer = () => firstPage(1);
-    await readHistoryRule();
-    warmHistoryOutcomes("r");
-
-    answer = () => firstPage(2);
-    await readHistoryRule();
-    ui.histOutcome = "all";
-    answer = () => firstPage(2, 4);
-    await readHistoryRule();
-    ui.histOutcome = "logged";
-    answer = () => firstPage(4);
-    await readHistoryRule();
-
-    for (const [outcome, rows, fresh] of [["steered", ["v2"], [3]], ["all", ["v2", "v4"], [3, 4]]] as const) {
-      const reply = Promise.withResolvers<unknown>();
-      ui.histOutcome = outcome;
-      answer = () => reply.promise;
-      const loading = readHistoryRule();
-      try {
-        expect(ids(data.findings.rows)).toEqual(rows);
-      } finally {
-        reply.resolve(firstPage(...fresh));
-        await loading;
-      }
-    }
-  });
-
   it("shows the linked outcome even when a render precedes the hash change event", async () => {
     const address = new URL("http://127.0.0.1:4000/?repository=A#history?outcome=logged&rule=r");
     const browser = new EventTarget();
@@ -238,49 +208,6 @@ describe("the first page of a rule's History", () => {
       expect(address.hash).toBe("#history?outcome=steered&rule=r");
     } finally {
       connectShell({ render: () => {}, enter: () => {} });
-    }
-  });
-
-  it("reads the other outcomes only after the selected rule's first page arrives", async () => {
-    ui.actRule = "r";
-    const outcomes = () => requested.filter(url => url.pathname === "/api/violations").map(url => url.searchParams.get("outcome"));
-
-    const reply = Promise.withResolvers<unknown>();
-    answer = () => reply.promise;
-    const loading = readHistoryRule();
-    requested = [];
-    try {
-      warmHistoryOutcomes("r");
-      expect(outcomes()).toEqual([]);
-    } finally {
-      reply.resolve(firstPage(1));
-      await loading;
-    }
-
-    warmHistoryOutcomes("r");
-    expect(outcomes()).toEqual(["logged", "steered", "declined"]);
-  });
-
-  it("drops the remembered first page when the repository changes", async () => {
-    ui.actRule = "r";
-    ui.histOutcome = "steered";
-    answer = url => url.pathname === "/api/violations" ? firstPage(1) : emptyDaemon(url);
-    await readHistoryRule();
-    warmHistoryOutcomes("r");
-
-    changeScope({ repository: "B" });
-    await refresh();
-    changeScope({ repository: "A" });
-    await refresh();
-
-    const reply = Promise.withResolvers<unknown>();
-    answer = () => reply.promise;
-    const loading = readHistoryRule();
-    try {
-      expect(ids(data.findings.rows)).toEqual([]);
-    } finally {
-      reply.resolve(firstPage(2));
-      await loading;
     }
   });
 });

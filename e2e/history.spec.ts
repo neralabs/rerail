@@ -7,33 +7,6 @@ const violationRows = (page: Page) => content(page).locator(".hist .ev");
 const rangeButton = (page: Page, days: number) => content(page).locator(`.rangectl button[data-i="${days}"]`);
 const listedIds = async (page: Page) => ruleRows(page).evaluateAll(rows => rows.map(row => row.getAttribute("data-i")));
 
-function historyPage(rule: string, outcome: string | null) {
-  return (url: URL) => url.pathname === "/api/violations" && url.searchParams.get("ruleId") === rule
-    && url.searchParams.get("outcome") === outcome && !url.searchParams.has("cursor");
-}
-
-async function checkRowsWhileReplyIsHeld(page: Page, matches: (url: URL) => boolean, change: () => Promise<void>, check: () => Promise<void>) {
-  // The alternate page may arrive before the dashboard's first poll has finished.
-  await expect(page.locator("#statusText")).toHaveText("Live");
-  const { promise: released, resolve: release } = Promise.withResolvers<void>();
-  await page.route(matches, async route => {
-    const response = await route.fetch();
-    await released;
-    await route.fulfill({ response });
-  });
-  const pending = page.waitForRequest(request => matches(new URL(request.url())));
-  try {
-    const [request] = await Promise.all([pending, change()]);
-    await check();
-    release();
-    const response = await request.response();
-    expect(await response?.finished()).toBeNull();
-    await check();
-  } finally {
-    release();
-  }
-}
-
 test.describe("History by rule over a mature repository", () => {
   test("the range changes which rules are listed, ranked by violations", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "history" }));
@@ -141,46 +114,6 @@ test.describe("History by rule over a mature repository", () => {
 
     await chips.filter({ hasText: "Log only" }).click();
     await expect(summary).toHaveText("18 Log only violations in the last 7 days");
-  });
-
-  test("a chip change shows the rule's rows without waiting for the server", async ({ page, rerail }) => {
-    const rule = "typescript-eslint-no-non-null-assertion";
-    const matches = historyPage(rule, "steered");
-    const url = await rerail.dashboard("mature", { hash: `history?outcome=logged&rule=${rule}` });
-    await Promise.all([
-      page.waitForEvent("requestfinished", request => matches(new URL(request.url()))),
-      page.goto(url),
-    ]);
-    await expect(content(page).locator('.hchips [data-i="logged"]')).toHaveAttribute("aria-pressed", "true");
-    await expect(content(page).locator(".hist .hdetail")).toContainText(rule);
-
-    await checkRowsWhileReplyIsHeld(page, matches, () => page.evaluate(id => {
-      location.hash = `history?outcome=steered&rule=${id}`;
-    }, rule), async () => {
-      await expect(content(page).locator('.hchips [data-i="steered"]')).toHaveAttribute("aria-pressed", "true");
-      await expect(violationRows(page).locator(".hoc")).toHaveText(Array(5).fill("Steered"));
-    });
-  });
-
-  test("clicking Log only from All shows the same rule's rows without waiting for the server", async ({ page, rerail }) => {
-    const rule = "eslint-no-console";
-    const matches = historyPage(rule, "logged");
-    const url = await rerail.dashboard("mature", { hash: "history" });
-    await Promise.all([
-      page.waitForEvent("requestfinished", request => matches(new URL(request.url()))),
-      page.goto(url),
-    ]);
-    const all = content(page).getByRole("button", { name: "All", exact: true });
-    const logged = content(page).getByRole("button", { name: "Log only", exact: true });
-    const shown = ruleRows(page).and(page.locator(`[data-i="${rule}"]`));
-    await expect(all).toHaveAttribute("aria-pressed", "true");
-    await expect(shown).toHaveAttribute("aria-current", "true");
-
-    await checkRowsWhileReplyIsHeld(page, matches, () => logged.click(), async () => {
-      await expect(logged).toHaveAttribute("aria-pressed", "true");
-      await expect(shown).toHaveAttribute("aria-current", "true");
-      await expect(violationRows(page).locator(".hoc")).toHaveText(Array(18).fill("Log only"));
-    });
   });
 
   test("a legacy #activity?rule= link shows that rule", async ({ page, rerail }) => {
