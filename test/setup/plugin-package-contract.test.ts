@@ -110,19 +110,16 @@ function esbuildOutputs(script: string): string[] {
 }
 
 const CODEX_INSTALL_DOCS = ["plugins/codex/skills/install/SKILL.md", "plugins/codex/README.md"];
-const POWERSHELL_FENCE = /^[ \t]*```(?:powershell|ps1|pwsh)[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*$/gimu;
-// Check the copyable command, not arbitrary PowerShell. The package pin must appear in the invocation itself.
-const POWERSHELL_INSTALL = /^[ \t]*(?:npx\.cmd|&[ \t]+(?:npx\.cmd|'npx\.cmd'|"npx\.cmd"))[ \t]+(?:-y|--yes)[ \t]+(['"]?)(@neralabs\/rerail@[-.\w]+)\1[ \t]+setup[ \t]+([^\r\n]+?)(?:[ \t]+#.*)?[ \t]*$/gimu;
+const POWERSHELL_FENCE = /^([ \t]*)```powershell[ \t]*\r?\n([\s\S]*?)^\1```[ \t]*$/gmu;
 
 describe("Codex installer plugin", () => {
   it.each(CODEX_INSTALL_DOCS)("gives a pinned PowerShell relay command in %s", async path => {
     const { version } = z.object({ version: z.string() }).parse(await json("plugins/codex/plugin.json"));
     const markdown = await readFile(path, "utf8");
-    const commands = Array.from(markdown.matchAll(POWERSHELL_FENCE)).flatMap(([, block = ""]) =>
-      Array.from(block.replace(/<#[\s\S]*?#>|`\r?\n/gu, "").matchAll(POWERSHELL_INSTALL),
-        ([, , pin, flags = ""]) => [pin, new Set(flags.trim().split(/\s+/u))]));
+    const lines = Array.from(markdown.matchAll(POWERSHELL_FENCE)).flatMap(([, indent = "", block = ""]) =>
+      block.replace(/\r?\n$/u, "").split(/\r?\n/u).map(line => line.startsWith(indent) ? line.slice(indent.length) : line));
 
-    expect(commands).toEqual([[`@neralabs/rerail@${version}`, new Set(["--relay", "--powershell"])]]);
+    expect(lines).toEqual([`npx.cmd --yes @neralabs/rerail@${version} setup --relay --powershell`]);
   });
 });
 
