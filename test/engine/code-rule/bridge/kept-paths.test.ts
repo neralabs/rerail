@@ -100,13 +100,21 @@ it("does not keep absolute file paths behind a watched checkout's relative paths
     close: async () => undefined,
     ...checkoutsAt(root, [watched]),
   }, { worktreeWalks: walks, checkouts: workingIn(watched) });
-  using take = vi.spyOn(WorktreeView.prototype, "take");
-  await bridge.openWorkspace("session-1");
-  await bridge.checkpoint("turn");
-  await bridge.settleWorktreeWalk();
-  await walks.idle();
-  const names = new KeptNames(...take.mock.lastCall?.[1].sources.keys() ?? []);
-  expect([...names].sort()).toEqual([...paths].sort());
-  take.mockRestore();
+  const names = new KeptNames();
+  // Drop the spy's recorded calls before taking the heap snapshot.
+  {
+    using take = vi.spyOn(WorktreeView.prototype, "take");
+    await bridge.openWorkspace("session-1");
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    await walks.idle();
+    const sources = take.mock.lastCall?.[1].sources;
+    const keys = [...sources?.keys() ?? []];
+    const valuePaths = Array.from(sources?.values() ?? [], source => source.path);
+    const expected = [...paths].sort();
+    expect(keys.sort()).toEqual(expected);
+    expect(valuePaths.sort()).toEqual(expected);
+    names.push(...keys, ...valuePaths);
+  }
   expect(await keptPathSlices(watched, names)).toBe(0);
 }, 30_000);
