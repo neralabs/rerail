@@ -527,24 +527,26 @@ describe("headless rerail scan", () => {
     expect(text).not.toContain(".rerail");
     expect(text).not.toContain("node_modules");
 
-    // Passing a directory via --path reports skipped folders under it; file-only scans do not walk unrelated folders.
-    const dirScan = await scan(root, { paths: ["src/pkg"] });
+    // Passing a directory via --path reports skipped folders under it (including ./ and backslash/redundant-slash forms);
+    // an explicitly passed ignored subfolder is scanned rather than skipped, and file-only scans do not walk unrelated folders.
+    const dirScan = await scan(root, { paths: ["src/./pkg//"] });
     expect(dirScan.skippedFolders.map(({ path }) => path)).toEqual(["src/pkg/build", "src/pkg/coverage", "src/pkg/dist", "src/pkg/target", "src/pkg/vendor"]);
+    const overlappingDirScan = await scan(root, { paths: ["src/pkg", "src/pkg/build"] });
+    expect(overlappingDirScan.skippedFolders.map(({ path }) => path)).toEqual([
+      "src/pkg/build/nested/target", "src/pkg/coverage", "src/pkg/dist", "src/pkg/target", "src/pkg/vendor",
+    ]);
     const fileScan = await scan(root, { paths: ["a.py"] });
     expect(fileScan.skippedFolders).toEqual([]);
     expect(describeScan(fileScan)).not.toContain("skipped folder");
-  });
 
-  it("caps skipped folder lines in text output while preserving the full list in the report", async () => {
-    const root = checkout();
-    const report = await scan(root);
+    // Text output caps skipped folders at 10 while preserving the full list in the report.
     const many = Array.from({ length: 12 }, (_, index) => ({
       path: `pkg-${String(index + 1).padStart(2, "0")}/build`,
       fileCount: 1,
       reason: "Rerail skips folders named build",
     }));
-    const lines = describeScan({ ...report, skippedFolders: many }).split("\n");
-    expect(lines.filter(line => line.startsWith("skipped folder "))).toHaveLength(10);
-    expect(lines).toContain("skipped folders: +2 more (pass --json to list all)");
+    const cappedLines = describeScan({ ...report, skippedFolders: many }).split("\n");
+    expect(cappedLines.filter(line => line.startsWith("skipped folder "))).toHaveLength(10);
+    expect(cappedLines).toContain("skipped folders: +2 more (pass --json to list all)");
   });
 });

@@ -223,10 +223,10 @@ rerail scan --repo ./head --scope git-diff --base origin/main --rules-ref origin
   that this Rerail does not run, each named once, with why: an installed pack's version writes them in a form it no
   longer runs, and the pack's next version runs them again. They are neither violations nor failures, so they do not
   fail the scan.
-- **`skippedFolders`**: repository walks skip folders named `.git`, `.hg`, `.svn`, `.rerail`, `.venv`, `__pycache__`,
-  `node_modules`, `dist`, `build`, `.next`, `.turbo`, `coverage`, `target` and `vendor` at any depth, including source
-  packages with those names and even when Git does not ignore them. When a walk skips such a folder containing
-  non-ignored files (other than version control and `.rerail`), `skippedFolders` lists each folder's
+- **`skippedFolders`**: repository walks skip built-in ignored folder names (such as `node_modules`, `dist`, `build`,
+  `target`, `vendor`, `coverage` and the rest in the [reference](code-rule-dsl-reference.html#files-read)) at any depth,
+  including source packages with those names and even when Git does not ignore them. When a walk skips such a folder
+  containing non-ignored files (other than version control and `.rerail`), `skippedFolders` lists each folder's
   repository-relative `path`, `fileCount` and `reason`. Text output prints up to 10 skipped folders (with `+N more`
   when capped); `--json` lists all. Skipped folders are neither violations nor failures, so they do not fail the scan.
 

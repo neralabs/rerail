@@ -112,17 +112,27 @@ function gitListing(root: string, flags: readonly string[]): string[] | undefine
 const SKIP_WORKTREE_TAG = "S";
 
 /**
- * Files on disk under Git: tracked, less those deleted from the worktree and those a sparse checkout leaves out
- * (skip-worktree entries, which `--cached` lists and `--deleted` does not report), plus untracked-but-not-ignored;
- * a bounded walk elsewhere. Files under a folder the scan does not enter are left out and counted per folder name.
+ * Non-ignored files on disk that Git lists in `root`: tracked, less those deleted from the worktree and those a sparse
+ * checkout leaves out (skip-worktree entries, which `--cached` lists and `--deleted` does not report), plus
+ * untracked-but-not-ignored, deduplicated. Undefined when Git is unavailable or `ls-files` fails.
  */
-export function listRepositoryFiles(root: string): Pick<RepositoryScan, "files" | "notScanned" | "git" | "stoppedEarly"> {
+export function listGitWorktreeFiles(root: string): string[] | undefined {
   // `-t` prefixes each entry with its status tag and a space: `H` tracked, `S` skip-worktree, `?` untracked, ….
   const tagged = gitListing(root, ["-t", "--cached", "--others", "--exclude-standard"]);
-  const listed = tagged?.filter(entry => !entry.startsWith(`${SKIP_WORKTREE_TAG} `)).map(entry => entry.slice(2));
-  const deleted = new Set(listed === undefined ? [] : gitListing(root, ["--deleted"]) ?? []);
+  if (tagged === undefined) return undefined;
+  const listed = tagged.filter(entry => !entry.startsWith(`${SKIP_WORKTREE_TAG} `)).map(entry => entry.slice(2));
+  const deleted = new Set(gitListing(root, ["--deleted"]) ?? []);
+  return [...new Set(listed)].filter(path => !deleted.has(path));
+}
+
+/**
+ * Files on disk under Git ({@link listGitWorktreeFiles}); a bounded walk elsewhere. Files under a folder the scan does
+ * not enter are left out and counted per folder name.
+ */
+export function listRepositoryFiles(root: string): Pick<RepositoryScan, "files" | "notScanned" | "git" | "stoppedEarly"> {
+  const listed = listGitWorktreeFiles(root);
   const walked = listed === undefined ? walk(root) : undefined;
-  const paths = walked?.files ?? listed!.filter(path => !deleted.has(path));
+  const paths = walked?.files ?? listed!;
   const counts = new Map<string, number>();
   const files = [...new Set(paths)]
     .filter(path => {

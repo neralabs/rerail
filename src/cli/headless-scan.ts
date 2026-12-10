@@ -21,12 +21,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { eq } from "drizzle-orm";
 import type { AuditInput, AuditRecorder, AuditResult, AuditRuleProvenance } from "../engine/audit/audit.js";
 import { CheckoutOwners } from "../engine/catalog/checkout-owner.js";
 import { acceptCheckout, checkoutStatus, cliRecordedBy, createCheckoutResolver, lookupCheckout, placedCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { listGitWorktreeFiles } from "../engine/catalog/rule-pack-matcher.js";
 import { rulePackPackageOf } from "../engine/catalog/rule-packs.js";
 import { setRuleSetting, setUpRepository } from "../engine/catalog/rule-configuration.js";
 import { storeLibraryRule, upsertLibraryRule } from "../engine/catalog/rule-library.js";
@@ -120,7 +121,8 @@ export interface ScanReport {
   notRun: ScanNotRun[];
   /**
    * Non-VCS folders in the checkout whose non-ignored files the scan left out because their name is on Rerail's
-   * built-in ignore list (`IGNORED_DIRECTORIES`), sorted by path. Neither violations nor failures, so they do not fail
+   * built-in ignore list (`IGNORED_DIRECTORIES`), sorted by path. Best-effort: empty when Git does not answer, and a
+   * nested checkout under a skipped folder counts as one entry. Neither violations nor failures, so they do not fail
    * the scan.
    */
   skippedFolders: ScanSkippedFolder[];
@@ -166,8 +168,6 @@ export interface HeadlessScanOptions {
 }
 
 const SCAN_GIT_BUFFER = 256 * 1024 * 1024;
-/** `git ls-files -t` tag of an entry a sparse checkout left off disk (the skip-worktree bit). */
-const SKIP_WORKTREE_TAG = "S";
 /** Maximum skipped folders printed individually in human-readable `rerail scan` output; `--json` lists all. */
 const MAX_DESCRIBED_SKIPPED_FOLDERS = 10;
 
@@ -709,24 +709,24 @@ function homePacks(rules: ReadonlyMap<string, ScanRule>): ScanPack[] {
   });
 }
 
-/** The non-ignored files on disk that Git lists in `root` (tracked, less deleted and skip-worktree, plus untracked). */
-function repositoryFiles(root: string): string[] {
-  const tagged = runGit(root, ["ls-files", "-t", "--cached", "--others", "--exclude-standard", "-z"], { maxBuffer: SCAN_GIT_BUFFER });
-  if (tagged.status !== 0) return [];
-  const listed = nulList(tagged.stdout).filter(entry => !entry.startsWith(`${SKIP_WORKTREE_TAG} `)).map(entry => entry.slice(2));
-  const deletedResult = runGit(root, ["ls-files", "--deleted", "-z"], { maxBuffer: SCAN_GIT_BUFFER });
-  const deleted = new Set(deletedResult.status === 0 ? nulList(deletedResult.stdout) : []);
-  return [...new Set(listed)].filter(path => !deleted.has(path));
+/** Normalized POSIX directory path (`.` for root, no leading `./` or trailing `/`), or undefined if empty. */
+function normalizeWalkDir(path: string): string | undefined {
+  const slashed = path.replace(/\\/gu, "/");
+  if (slashed.length === 0) return undefined;
+  const normalized = posix.normalize(slashed).replace(/^\.\//u, "").replace(/\/+$/u, "");
+  return normalized.length === 0 ? "." : normalized;
 }
 
-/** Non-symlink directories in `paths` under `root`, shallowest first and without trailing slashes. */
+const walkDirDepth = (dir: string): number => (dir === "." ? 0 : dir.split("/").length);
+
+/** Non-symlink directories in `paths` under `root`, deepest first so an explicit subfolder overrides a parent walk. */
 function walkedSubdirectories(root: string, paths: readonly string[]): string[] {
-  return paths
-    .map(path => path.replace(/\\/gu, "/").replace(/\/+$/u, ""))
-    .filter(path => {
-      try { return path.length > 0 && lstatSync(join(root, path)).isDirectory(); } catch { return false; }
-    })
-    .sort((left, right) => left.split("/").length - right.split("/").length);
+  const normalized = paths.flatMap(path => {
+    const dir = normalizeWalkDir(path);
+    if (dir === undefined) return [];
+    try { return lstatSync(join(root, dir)).isDirectory() ? [dir] : []; } catch { return []; }
+  });
+  return [...new Set(normalized)].sort((left, right) => walkDirDepth(right) - walkDirDepth(left));
 }
 
 /**
@@ -745,7 +745,8 @@ function skippedFolderOfFile(file: string, fromSegment: number): { path: string;
 
 /**
  * Segment index where a directory walk checks entries for `file`: `0` for a whole-repository scan (`dirs === null`),
- * the matching walked directory's depth when `file` sits below one of `dirs`, or undefined outside walked directories.
+ * the deepest matching walked directory's depth when `file` sits below one of `dirs` (`.`, depth 0, matched last), or
+ * undefined outside walked directories.
  */
 function walkStartSegment(file: string, dirs: readonly string[] | null): number | undefined {
   if (dirs === null) return 0;
@@ -768,7 +769,8 @@ function recordSkippedFile(file: string, dirs: readonly string[] | null, counts:
 
 /**
  * Folders in `root` whose non-ignored files a repository walk skips because their name is in `IGNORED_DIRECTORIES`
- * (excluding VCS and `.rerail`). File-only scans (`--scope git-diff` or `--path <file>`) do not walk folders, so they
+ * (excluding VCS and `.rerail`). Best-effort: empty when Git does not answer, and a nested checkout under a skipped
+ * folder counts as one entry. File-only scans (`--scope git-diff` or `--path <file>`) do not walk folders, so they
  * report none unless a directory was passed via `--path`.
  */
 function skippedScanFolders(root: string, paths: readonly string[] | null, audited: boolean): ScanSkippedFolder[] {
@@ -776,7 +778,7 @@ function skippedScanFolders(root: string, paths: readonly string[] | null, audit
   const dirs = paths === null ? null : walkedSubdirectories(root, paths);
   if (dirs !== null && dirs.length === 0) return [];
   const counts = new Map<string, { name: string; fileCount: number }>();
-  for (const file of repositoryFiles(root)) recordSkippedFile(file, dirs, counts);
+  for (const file of listGitWorktreeFiles(root) ?? []) recordSkippedFile(file, dirs, counts);
   return [...counts]
     .sort(([left], [right]) => compareDeterministicStrings(left, right))
     .map(([path, { name, fileCount }]) => ({ path, fileCount, reason: `Rerail skips folders named ${name}` }));

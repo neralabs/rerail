@@ -36,9 +36,8 @@ rule made only of `ast` queries reads only its language's files, however wide it
 
 - **Binary files**, with a NUL byte. `rerail rules test` counts those in a rule's scope, so you can see what it passed
   over.
-- **Skipped folders**: `.git`, `.hg`, `.svn`, `.rerail`, `.venv`, `__pycache__`, `node_modules`, `dist`, `build`,
-  `.next`, `.turbo`, `coverage`, `target` and `vendor` at any depth, even when Git does not ignore them
-  ([reference](code-rule-dsl-reference.html#files-read)).
+- **Skipped folders**: `.git`, `node_modules`, `dist`, `build`, `target`, `vendor`, `coverage` and the rest in the
+  [reference](code-rule-dsl-reference.html#files-read) at any depth, even when Git does not ignore them.
 - **Files Git ignores**, while the repository follows `.gitignore`.
 - **Other files named like secrets**: `.env`, `.npmrc`, `id_rsa`, `*.pem`, `*.key`, `*.tfstate`, anything under
   `.ssh/` or `.aws/`, and the rest of `SENSITIVE_FILE_NAMES` in `src/engine/path-boundary.ts`. No rule sees their text

@@ -316,10 +316,9 @@ Scanned acme-api. No rule pack matches what it’s built with.
 ```
 
 A pack fits when the repository has a file or dependency it looks for. **Found** counts the files scanned by ending
-and says how they were listed. **Not scanned** names the folders set-up never reads — `.venv`, `__pycache__`,
-`node_modules`, `dist`, `build`, `.next`, `.turbo`, `coverage`, `target`, `vendor`, and test-data folders
-(`fixtures`, `__fixtures__`, `testdata`, `test-fixtures`) — with the files in each
-([Matching](rule-packs.md#matching)). **Closest** is a pack that looks for files the repository has but excludes
+and says how they were listed. **Not scanned** names the folders set-up never reads (such as `fixtures/`,
+`node_modules/`, `build/` and `vendor/`), with the files in each ([Matching](rule-packs.md#matching)). **Closest** is
+a pack that looks for files the repository has but excludes
 every one of them, by the places it names; a leading `/` means only at the repository's top. **Packs look for** says
 what each pack would match. To add a pack anyway, answer "Change rule packs…", or run `rerail packs add <id>`.
 `rerail packs recommend` prints the same explanation, with what each pack looks for on that pack's line.
