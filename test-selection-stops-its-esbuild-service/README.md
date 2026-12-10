@@ -1,6 +1,6 @@
 # Stop esbuild after test selection
 
-For [pull request #1451](https://github.com/neralabs/rerail/pull/1451), head 5de3ee9bb18a. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1451](https://github.com/neralabs/rerail/pull/1451), head 66096f0c6c30. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1451](https://github.com/neralabs/rerail/pull/1451), head 5de
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 50 lines in 2 files: 0 ship, 16 run in every test run, 34 are tests and text | Fast. CI tooling and its test only. | Nothing. No other open pull request shares these files. | 2 |
+| 58 lines in 2 files: 0 ship, 16 run in every test run, 42 are tests and text | Fast. CI tooling and its test only. | Nothing. No other open pull request shares these files. | 2 |
 
 ## 2. Intent, and the gap
 
@@ -44,8 +44,8 @@ One CI script and its test. #1441's batch loop stays as it is.
 
 | Change | Check | Its limit, or why it does not hold yet |
 |---|---|---|
-| esbuild stop | independent review | The automated reviewer has not reviewed this head. |
-| esbuild stop | users lose nothing | The diff keeps the main branch's bundle loop, import closure computation and shard counts. It changes service cleanup and comments. |
+| esbuild stop | independent review | The automated reviewer has not reviewed this head, and the revised tests have not run on Windows 11. |
+| esbuild stop | users lose nothing | The diff keeps main's bundle loop, import closure computation and shard counts. It changes service cleanup and its tests. |
 | esbuild stop | CI at this head | GitHub has not run the checks at this head. |
 
 </details>
@@ -99,9 +99,10 @@ The description lists the tests and their results.
 | Windows 11 x64 | Test selection file, unmodified revisions | 17 passed on main and 19 with the fix. |
 | Windows 11 x64 | Same process sampler on both revisions | Both passed. The sampler saw two esbuild services at once on main and at most one with the fix. |
 | Windows 11 x64 | 14 files that reach the changed code | 743 passed on main and 745 with the fix, with 22 skipped on both. |
-| Linux x64 | Whole file, three runs per side | 17 cases passed with main's two files and 19 with the fix. Medians were 50.90 s and 57.18 s under variable host load. |
+| Linux x64 | Current test selection file | All 19 cases passed. With an unawaited build loop, the success case failed on an early stop. |
+| Linux x64 | Earlier whole-file runs, three per side | 17 cases passed with main's two files and 19 with the fix. Medians were 50.90 s and 57.18 s under variable host load. |
 | Linux x64 | 14 files that reach the changed code | 765 passed with main's files and 767 with the fix. npm run check also passed. |
 
-**Sources.** Diff of 5de3ee9bb18a against 6bdc64043be1. Windows 11 x64 test runs with Node 24.21.0.
+**Sources.** Diff of 66096f0c6c30 against 6bdc64043be1. Earlier Windows 11 x64 sampler runs used Node 24.21.0.
 
 </details>
