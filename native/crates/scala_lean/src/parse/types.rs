@@ -237,16 +237,20 @@ impl P<'_> {
         Ok(n)
     }
 
-    /// `A with B with C` (`compound_type`: `base`, `extra`), else an annotated type.
+    /// `A with B with C` (`compound_type`: `base`, `extra`), else an annotated type or a literal one. A literal type
+    /// is no simple type: no compound type's part.
     fn compound_type(&mut self) -> R<u32> {
         let m = self.mark();
-        let b = self.annotated_type()?;
+        let b = self.literal_or_annotated_type()?;
         // `{` on the line: a refinement (`A { type T }`); only types reach here (a template's
         // `extends` and `new` read `annotated_type`, the `{` theirs).
         let refined = |p: &mut Self| p.peek() == T::LBrace && !p.tok().nl;
         if !self.is_word(w::WITH) && !refined(self) {
             self.t.unmark(m);
             return Ok(b);
+        }
+        if self.t.kind_at(b) == K::LiteralType {
+            return self.refuse();
         }
         self.t.refield(b, f::BASE);
         let n = self.t.wrap(m, K::CompoundType, f::NONE);
@@ -263,10 +267,32 @@ impl P<'_> {
         Ok(n)
     }
 
-    /// `_annotated_type`: a simple type, its annotations after it (`annotated_type`).
+    /// `_annotated_type`: a simple type, its annotations after it (`annotated_type`). A literal type is one only
+    /// annotated (`"a" @u`).
     pub(super) fn annotated_type(&mut self) -> R<u32> {
+        let n = self.literal_or_annotated_type()?;
+        if self.t.kind_at(n) == K::LiteralType {
+            return self.refuse();
+        }
+        Ok(n)
+    }
+
+    /// `_annotated_type`, or a `literal_type` (`"a"`, `-1`, `true`) alone: where the grammar takes a type (`_type`, an
+    /// infix type's operand, a given's type), not where it takes a simple type (a generic, projected or compound
+    /// type's part, a constructor).
+    pub(super) fn literal_or_annotated_type(&mut self) -> R<u32> {
         let m = self.mark();
-        let n = self.simple_type()?;
+        let t = self.tok();
+        let n = if matches!(t.kind, T::Int | T::Float | T::Char | T::Str)
+            || t.kind == T::Id && matches!(t.code, w::TRUE | w::FALSE)
+            || t.kind == T::Op && t.code == op::MINUS && matches!(self.kind_at(1), T::Int | T::Float) && self.adjacent(0)
+        {
+            let n = self.open(K::LiteralType);
+            self.literal()?;
+            self.close(n)
+        } else {
+            self.simple_type()?
+        };
         if self.is_op(op::AT) && !self.tok().nl {
             let a = self.t.wrap(m, K::AnnotatedType, f::NONE);
             while self.is_op(op::AT) {
@@ -281,7 +307,7 @@ impl P<'_> {
     }
 
     /// `_simple_type`: a name, a path (`a.b.C`, `a.type`), a tuple, `_`, then type arguments and
-    /// projections after it.
+    /// projections after it. No literal type (`literal_or_annotated_type`).
     pub(super) fn simple_type(&mut self) -> R<u32> {
         let m = self.mark();
         let t = self.tok();
@@ -296,21 +322,6 @@ impl P<'_> {
             // A kind projector's `*` (`Map[K, *]`): a type identifier.
             T::Op if t.code == op::STAR && matches!(self.kind_at(1), T::Comma | T::RBracket | T::RParen) => self.leaf(K::TypeIdentifier, f::NONE)?,
             T::LParen => self.tuple_type()?,
-            T::Int | T::Float | T::Char | T::Str => {
-                let n = self.open(K::LiteralType);
-                self.literal()?;
-                self.close(n)
-            }
-            T::Id if matches!(t.code, w::TRUE | w::FALSE) => {
-                let n = self.open(K::LiteralType);
-                self.literal()?;
-                self.close(n)
-            }
-            T::Op if t.code == op::MINUS && matches!(self.kind_at(1), T::Int | T::Float) && self.adjacent(0) => {
-                let n = self.open(K::LiteralType);
-                self.literal()?;
-                self.close(n)
-            }
             _ => return self.refuse(),
         };
         loop {

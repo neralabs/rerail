@@ -108,22 +108,11 @@ impl P<'_> {
         Ok(())
     }
 
-    fn annotation_type(&mut self) -> R<u32> {
-        let next = self.tok();
-        if matches!(next.kind, T::Int | T::Float | T::Char | T::Str)
-            || next.kind == T::Id && matches!(next.code, w::TRUE | w::FALSE)
-            || next.kind == T::Op && next.code == op::MINUS
-        {
-            return self.refuse();
-        }
-        self.simple_type()
-    }
-
     /// `@T(args)` (`annotation`: `name`, `arguments`).
     pub(super) fn annotation(&mut self) -> R<()> {
         let n = self.open(K::Annotation);
         self.tk(K::TAt)?;
-        let t = self.annotation_type()?;
+        let t = self.simple_type()?;
         self.t.refield(t, f::NAME);
         while self.peek() == T::LParen && self.touching() {
             self.arguments(f::ARGUMENTS)?;
@@ -399,7 +388,7 @@ impl P<'_> {
         if self.tok().nl {
             return self.refuse();
         }
-        let t = self.annotation_type()?;
+        let t = self.simple_type()?;
         self.t.refield(t, f::NAME);
         let mut had_parens = false;
         if self.peek() == T::LParen && self.touching() {
@@ -657,15 +646,19 @@ impl P<'_> {
         self.given_type_and_body()
     }
 
-    /// `_given_type_and_body`: the return type, then `= e`, `with` and a body, or none.
+    /// `_given_type_and_body`: the return type (a literal type too), then `= e`, `with` and a body, or none.
     fn given_type_and_body(&mut self) -> R<()> {
-        let t = self.annotated_type()?;
+        let t = self.literal_or_annotated_type()?;
         self.t.refield(t, f::RETURN_TYPE);
         if self.is_op(op::EQ) {
             self.tk(K::TEq)?;
             self.indentable_f(f::BODY)?;
         } else if self.is_word(w::WITH) && !self.tok().nl {
-            // `_structural_instance`: its `with` in the return type's field, then the body.
+            // `_structural_instance`: its `with` in the return type's field, then the body. Its type is a
+            // constructor's: no literal type.
+            if self.t.kind_at(t) == K::LiteralType {
+                return self.refuse();
+            }
             self.tkf(K::TWith, f::RETURN_TYPE)?;
             if self.peek() == T::LBrace && !self.tok().nl {
                 // `with { … }` (`with_template_body`, braced).
