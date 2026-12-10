@@ -1,7 +1,7 @@
 /**
  * Checks of the state a scripted journey reaches, shared with the agent tier, which reaches the same state through a
- * real coding agent: what a fresh install leaves (`flows/fresh-install.journey.ts`, F1), and what each slash command's
- * CLI form does (`flows/slash-commands.journey.ts`, S3). A check reads the daemon's API, files and `rerail state`, or
+ * real coding agent: what a fresh install leaves (`flows/first-day.journey.ts` and `checks/pack-recommendations.journey.ts`), and what each slash command's
+ * CLI form does (`flows/first-day.journey.ts`). A check reads the daemon's API, files and `rerail state`, or
  * what the product printed: the scripted tier runs a form itself, and the agent tier reads what Claude Code's run of it
  * printed in a tool call's result.
  */

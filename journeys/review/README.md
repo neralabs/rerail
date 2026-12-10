@@ -55,7 +55,7 @@ page read from the downloaded artifact needs no script.
 
 Nothing here fails a job or touches the pass that gates promotion. A screenshot, redaction or write that fails is only
 warned about, never failing the step or hiding why it failed, and the `summary` job's build runs even after an earlier
-step failed and continues on error. Where set-up is a reviewed step (fresh-install), a set-up that fails is recorded on
+step failed and continues on error. Where set-up is a reviewed step (first-day, team, update-and-leave's set-up again), a set-up that fails is recorded on
 the step it failed in. Where it is not, a set-up that fails leaves the journey with no data, and the run summary says
 so. Response times move with the runner's load, so they
 are compared with the budgets on Linux x64 only (`REFERENCE_PLATFORM`); the other platforms' times show beside them.
@@ -75,24 +75,30 @@ link.
 
 ## Which journeys are reviewed
 
-`steps.ts` lists them in the overall flow's order, which is the index page's: fresh-install, teammate-clone, day-two,
-rule-creation, agent-skills, pack-creation, pack-upgrade, noisy-rule, feedback, old-violations, shell-writes,
-two-sessions, worktree, move-rules, upgrade and uninstall. Each records its main path only; a regression case of an
-issue inside it is not a step. agent-skills is the agent tier's: a real Claude Code, so a step's response time is the
+The flows (`manifest.ts`'s `suite: "flow"`, which the coverage check holds equal to `steps.ts`'s list), in the order a
+person meets them, which is the index page's: first-day, own-rules, agent-skills, packs, team, working-day and
+update-and-leave. Each records its happy path only; a regression case of an issue is not a step, and is tested outside
+the journeys. A flow that runs a step for several coding agents or several starts records one of them (Claude Code,
+the update from today's `latest`); the others run the same step unrecorded. agent-skills is the agent tier's: a real Claude Code, so a step's response time is the
 whole task the person waits for, on Linux only, where the agent job blanks the provider keys in its data before the
 upload. Its interactions are what the skill asks for today: a skill that asks one more question shows over budget.
 
 Two session starts are measured with the daemon's start in them, against the hook's budget, since the person waits
-for it: day-two's, the first after the daemon stopped, and upgrade's, which replaces the old release's daemon.
+for it: working-day's `morning-start`, the first after the daemon stopped, and update-and-leave's `updated-session`,
+which replaces the old release's daemon.
 
 A journey that retries an attempt (agent-skills, whose Claude Code runs can fail for reasons outside Rerail) calls
 `review.forget(ids)` as each attempt starts, so the page shows the last attempt's steps alone, not an earlier
 attempt's later steps beside a retry that failed sooner.
 
-Not reviewed, since no person walks them as a flow: api-routes (the daemon's routes called one by one),
-registry-faults (npm made slow or failing), real-agents (one steer per coding agent, a transport check), the generated
-`commands` and `packs` journeys (one case per command and per pack) and slash-commands (each command file read and run
-in its CLI form).
+Not reviewed: the checks, which no person walks as a flow. api-routes (the daemon's routes called one by one),
+registry-faults (npm made slow or failing), real-agents (one steer per coding agent, a transport check),
+pack-recommendations (set-up's packs for Python, ESLint and a repository with no pack), and the generated `commands`
+and `published-packs` checks (one case per command and per pack).
+
+The history of a step is kept by its journey and step id. The six flows replaced sixteen reviewed journeys at once
+(December 2026), with new ids, so the index's history starts again from the first nightly run that recorded them; the
+runs before it keep the old journeys' records.
 
 The index page names the release candidate the records are of: the version tag that published it (`v0.2.6`), or, for a
 nightly build of main (`0.2.6-main.g74e8119`), which is never published, the tag of the release expected to publish

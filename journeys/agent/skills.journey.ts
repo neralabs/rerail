@@ -1,14 +1,17 @@
 /**
  * The agent tier's skills and slash commands (`.design-release-journeys.md`, "6. Agent tier"): Claude Code, headless,
- * with the pinned model, runs what a person types, in a sandbox where the candidate set is npm's `latest`.
+ * with the pinned model, runs what a person types, in a sandbox where the candidate set is npm's `latest`. It plays the
+ * first two flows with a real coding agent, and is reviewed as a flow: A1 and A4 are the first day
+ * (`flows/first-day.journey.ts`), A2 and A3 make the rules a person's own (`flows/own-rules.journey.ts`).
  *
  * - A1: the Claude Code plugin's install skill (`--plugin-dir`, the plugin as the candidate's release tagged it), asked
- *   to install Rerail, sets it up as F1's person does: the person answers set-up's questions as the session relays them, and the state is F1's.
+ *   to install Rerail, sets it up as first-day's person does: the person answers set-up's questions as the session relays them, and the
+ *   state is first-day's.
  * - A2: `/rerail-create` adds a repository-wide library rule that runs in Steer; a new session that breaks it is steered
  *   and leaves no `console.log`; a second request narrows it to `src/` (its scope, which no person control sets).
  * - A3: `/rerail-bug-report` about a rule that flagged fine code, with `gh` signed in: the person answers until the
  *   skill reaches its offer to file, and declines; the sandbox's `gh` records no issue filed and no write through its API.
- * - A4: every other slash command the candidate registered reaches the state the scripted tier (S3) checks for it; one
+ * - A4: every other slash command the candidate registered reaches the state first-day's slash commands check for it; one
  *   main has and the candidate lacks is skipped as not in its version, or fails as a regression when `latest` had it.
  *
  * Each journey asserts state: the daemon's API, files, `rerail state`, and what the product printed in a tool call's
@@ -297,7 +300,7 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
     return await body(sandbox, candidate);
   }, options);
 
-  it("A1: the install skill sets Rerail up in the repository, in the state F1 finds", async (context) => {
+  it("A1: the install skill sets Rerail up in the repository, in the state first-day finds", async (context) => {
     requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
     requireDisposableRunner();
     // The plugin of the candidate's own release (or of the build under test), which installs the version it pins: the
@@ -322,7 +325,7 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
           }
         });
 
-        // F1's state: the candidate's core, engine and daemon, on the sandbox's port, with the engine ok; the packs it
+        // first-day's state: the candidate's core, engine and daemon, on the sandbox's port, with the engine ok; the packs it
         // recommends at their candidate versions; the repository started, with every rule as its pack ships it (this
         // repository has no lint config); the repository and its packs on the Overview; and no approval asked for.
         await assertCandidateInstalled(sandbox, candidate.core);
@@ -411,7 +414,7 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
     await withRetry(2, (attempt) => inReviewedSandbox(["report", "decline"])(`agent-bug-report-${attempt}`, "react-ts", async (sandbox, candidate) => {
       await setUpForClaude(sandbox, candidate);
       // A shipped rule flags its own example of what it catches, in an earlier session: the line the person disputes. One
-      // that steers where its example is, in the repository's own language, as fresh-install picks it.
+      // that steers where its example is, in the repository's own language, as set-up picks it (first-day, pack-recommendations).
       const flagged = steeringRuleWithExamples((await repositoryRules(sandbox)).rules, [...(await recommendedPacks(sandbox)).keys()].flatMap((npmName) => installedPack(sandbox, npmName).rules), REACT_TS_LANGUAGE);
       expect(flagged, "a steering pack rule that ships an example of what it catches, in the folder its pack runs at").toBeDefined();
       const earlier = "a3-flagged-session";
@@ -449,7 +452,7 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
     }, { gh: "signed-in" }));
   }, journeyTimeout(2 + MOST_REPORT_REPLIES, true));
 
-  it("A4: each other slash command reaches the state the scripted tier checks for it", async (context) => {
+  it("A4: each other slash command reaches the state first-day checks for it", async (context) => {
     requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
     requireDisposableRunner();
     // The commands main has that the candidate's set-up did not register, and today's `latest` had none of either.

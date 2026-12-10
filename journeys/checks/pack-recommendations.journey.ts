@@ -1,11 +1,12 @@
 /**
- * F1, fresh install (`.design-release-journeys.md`, "5. Hand-written flows"). The candidate registry's `latest` is the
- * candidate set, as npm will be the day after promotion. A person runs `npx @neralabs/rerail setup` in a new repository
- * and accepts the defaults, in each kind of first repository: React and TypeScript, Python, a JavaScript project with
- * its own ESLint config, and a Go module that no rule pack covers. The candidate's core and engine install, the packs
- * set-up recommends install at their candidate versions, set-up's summary says how many it added, the engine is ok, a
- * session in each coding agent is checked by those packs' rules, and the dashboard's Overview shows the repository and
- * its packs. In the repository no pack covers, set-up adds none, says so, and a session is checked by no rule.
+ * A check of set-up's pack recommendations, in the kinds of first repository the first-day flow
+ * (`flows/first-day.journey.ts`, a React and TypeScript repository) does not set up: Python, a JavaScript project with
+ * its own ESLint config, and a Go module that no rule pack covers. A person runs `npx @neralabs/rerail setup` and
+ * accepts the defaults. The packs set-up recommends install at their candidate versions, set-up's summary says how many
+ * it added, the repository runs the rules they start on (as its lint config sets them), a session in each coding agent
+ * is checked by those packs' rules in the repository's own language, and the dashboard's Overview shows the repository
+ * and its packs. In the repository no pack covers, set-up adds none, says so, and a session is checked by no rule. Not
+ * reviewed: the first-day flow is the story.
  *
  * The expectations come from the product: the recommended packs from `rerail packs recommend`, the rules from each
  * installed pack's own `pack.json`, the names from the daemon's API.
@@ -14,10 +15,8 @@ import { basename } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval } from "../support/approvals.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
-import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
+import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail, type SetupScreens } from "../support/install.js";
-import { sandboxReview } from "../review/sandbox-review.js";
-import { reviewedSetUp } from "../review/setup-steps.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type RepositoryKind, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type Host } from "../support/scripted-agent.js";
@@ -26,12 +25,6 @@ import { expectOverviewShowsPacks, expectRecommendedPacksInstalled, expectStarte
 const HOSTS: Host[] = ["claude-code", "codex", "cursor"];
 /** What set-up's summary says in place of the packs' count when it added none. */
 const NO_PACKS_ADDED = "no rule packs on yet";
-
-/** The variant the journey review shows (`journeys/review/steps/fresh-install.ts`): a React and TypeScript repository, in Claude Code. */
-const REVIEWED_KIND: RepositoryKind = "react-ts";
-const REVIEWED_HOST: Host = "claude-code";
-/** Set-up's run and the questions it asks, as the review's steps. */
-const SETUP_STEPS = { install: "install", answers: { sessions: "sessions", "read-repo": "scan", "confirm-packs": "start-packs" } };
 
 /** npx downloads core and its engine package, and set-up then installs the packs. */
 const SETUP_TIMEOUT_MS = 1_200_000;
@@ -43,13 +36,12 @@ const SETUP_TIMEOUT_MS = 1_200_000;
  * starts on.
  */
 const FIRST_REPOSITORIES: Array<{ kind: RepositoryKind; covered: boolean; language: RegExp; lintTurnsOn?: string }> = [
-  { kind: "react-ts", covered: true, language: /\.[jt]sx?$/u },
   { kind: "python", covered: true, language: /\.py$/u },
   { kind: "eslint", covered: true, language: /\.[jt]sx?$/u, lintTurnsOn: "eslint-no-var" },
   { kind: "no-pack", covered: false, language: /\.go$/u },
 ];
 
-describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind repository", ({ kind, covered, language, lintTurnsOn }) => {
+describe.each(FIRST_REPOSITORIES)("set-up's pack recommendations in a $kind repository", ({ kind, covered, language, lintTurnsOn }) => {
   let sandbox: Sandbox | undefined;
   let candidate: CandidateSet;
   let screens: SetupScreens = { questions: {}, summary: "", firstRunStderr: [], firstRunEndedAt: 0 };
@@ -60,13 +52,6 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
     if (sandbox === undefined) throw new Error("the sandbox was not set up");
     return sandbox;
   };
-
-  /** The journey review's steps: recorded for the reviewed variant and coding agent, run unrecorded for the others. */
-  const reviews = {
-    recorded: sandboxReview("fresh-install", () => installed(), () => candidate.core, { record: kind === REVIEWED_KIND }),
-    unrecorded: sandboxReview("fresh-install", () => installed(), () => candidate.core, { record: false }),
-  };
-  const review = (host: Host = REVIEWED_HOST) => (host === REVIEWED_HOST ? reviews.recorded : reviews.unrecorded);
 
   /** The installed copy of a pack's `pack.json`. */
   const installedPack = (npmName: string): { version: string; rules: PackRule[] } => installedPackOf(installed(), npmName);
@@ -79,10 +64,9 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
     // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
     failed = true;
     candidate = await journeyCandidate();
-    sandbox = await createSandbox({ name: `fresh-install-${kind}`, repo: kind });
+    sandbox = await createSandbox({ name: `pack-recommendations-${kind}`, repo: kind });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
-    const settingUp = sandbox;
-    screens = await reviewedSetUp(review(), SETUP_STEPS, (progress) => setUpRerail(settingUp, { version: candidate.core, agents: HOSTS, progress }));
+    screens = await setUpRerail(sandbox, { version: candidate.core, agents: HOSTS });
     failed = false;
   }, SETUP_TIMEOUT_MS);
 
@@ -94,16 +78,9 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
     if (sandbox === undefined) return;
     await sandbox.rerail(["daemon", "stop"]);
     // A failed journey keeps its sandbox: set-up's steps, the daemon's log and database, the dashboard's trace.
-    if (failed) console.error(`fresh-install (${kind}) failed; its sandbox is kept at ${sandbox.root}`);
+    if (failed) console.error(`pack-recommendations (${kind}) failed; its sandbox is kept at ${sandbox.root}`);
     await sandbox.close({ keepFiles: failed });
   }, 120_000);
-
-  it("runs the candidate's daemon on the port set-up was given, and status says the engine is ok", async () => {
-    expect(readDaemonFile(installed()).port).toBe(installed().ports.first);
-    const status = await installed().rerail(["status"]);
-    expect(status.status, status.stderr).toBe(0);
-    expect(status.stdout).toContain("Engine: ok");
-  });
 
   it("installs every pack recommended for the repository at its candidate version, and set-up's summary says how many it added", async () => {
     const packs = await expectRecommendedPacksInstalled(installed(), candidate);
@@ -127,33 +104,28 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
     expect(rule, "a steering rule with examples in the recommended packs").toBeDefined();
     const ownLanguage = examplesIn(rule!, language);
     const ruleLanguage = ownLanguage ? `a rule in the ${kind} repository's own language` : `no rule in the ${kind} repository's own language ships examples, so another language's rule`;
-    if (!ownLanguage) console.warn(`fresh-install: ${ruleLanguage}: ${rule!.id}`);
+    if (!ownLanguage) console.warn(`pack-recommendations: ${ruleLanguage}: ${rule!.id}`);
     const { caught, passes } = rule!.examples!;
 
     for (const host of HOSTS) {
-      const sessionId = `fresh-install-${host}`;
+      const sessionId = `pack-recommendations-${host}`;
       const session = scriptedSession(installed(), host, sessionId);
-      await review(host).step("session-start", (step) => step.sessionEvent(session, () => session.start()));
+      await session.start();
       const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions");
       expect(sessions.map((recorded) => recorded.sessionId), host).toContain(sessionId);
 
-      await review(host).step("first-edit", async (step) => {
-        // The steer comes in the edit's turn, or at the next call when the audit outlasts the hook's wait.
-        const caughtTurn = await step.agentCall(session, () => session.write(caught.path, caught.text));
-        const next = steerFor(caught.path, caughtTurn) === undefined ? await session.shell("git status --short") : undefined;
-        const steer = steerFor(caught.path, caughtTurn, next);
-        if (next !== undefined && steer !== undefined) step.steer("late");
-        expect(steer, `${host} on ${ruleLanguage}, ${rule!.id}'s caught example ${caught.path}:\n${caughtTurn.output}\n${next?.output ?? ""}`).toBeDefined();
-        expect(steer!.text, host).toContain(rule!.id);
-      });
-      await review(host).step("fix", async (step) => {
-        const fixed = await step.agentCall(session, () => session.write(passes.path, passes.text));
-        expect(fixed.steers, `${host} on ${ruleLanguage}, ${rule!.id}'s fix ${passes.path}:\n${fixed.output}`).toEqual([]);
-      });
+      // The steer comes in the edit's turn, or at the next call when the audit outlasts the hook's wait.
+      const caughtTurn = await session.write(caught.path, caught.text);
+      const next = steerFor(caught.path, caughtTurn) === undefined ? await session.shell("git status --short") : undefined;
+      const steer = steerFor(caught.path, caughtTurn, next);
+      expect(steer, `${host} on ${ruleLanguage}, ${rule!.id}'s caught example ${caught.path}:\n${caughtTurn.output}\n${next?.output ?? ""}`).toBeDefined();
+      expect(steer!.text, host).toContain(rule!.id);
+      const fixed = await session.write(passes.path, passes.text);
+      expect(fixed.steers, `${host} on ${ruleLanguage}, ${rule!.id}'s fix ${passes.path}:\n${fixed.output}`).toEqual([]);
       await session.stop();
     }
 
-    const summary = await installed().rerail(["session", "claude-code", "fresh-install-claude-code"]);
+    const summary = await installed().rerail(["session", "claude-code", "pack-recommendations-claude-code"]);
     expect(summary.status, summary.stderr).toBe(0);
     expect(summary.stdout).toContain("Rerail is on in this repo");
   });
@@ -163,7 +135,7 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
     const { rules } = await repositoryRules();
     expect(rules.filter((rule) => rule.on).map((rule) => rule.rule.id), "the rules on in the repository").toEqual([]);
     for (const host of HOSTS) {
-      const sessionId = `fresh-install-${host}`;
+      const sessionId = `pack-recommendations-${host}`;
       const session = scriptedSession(installed(), host, sessionId);
       await session.start();
       const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions");
@@ -172,25 +144,17 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
       expect(written.steers, `${host}'s write in a repository with no rule on:\n${written.output}`).toEqual([]);
       await session.stop();
     }
-    const summary = await installed().rerail(["session", "claude-code", "fresh-install-claude-code"]);
+    const summary = await installed().rerail(["session", "claude-code", "pack-recommendations-claude-code"]);
     expect(summary.status, summary.stderr).toBe(0);
     expect(summary.stdout).toContain("Rerail is on in this repo");
   });
 
   it("shows the repository and each of its packs on the dashboard's Overview", async () => {
-    await review().step("overview", (step) =>
-      expectOverviewShowsPacks(installed(), async ({ page, openedAt }) => {
-        step.acted(Date.now() - openedAt);
-        await step.screenshot(page, [
-          { locator: page.locator("#repopick"), label: "The repository, by the name set-up gave it" },
-          { locator: page.locator("#sidenav"), label: "Each pack set-up added" },
-        ]);
-      }),
-    );
+    await expectOverviewShowsPacks(installed());
   });
 
   it("asks for no approval in the API, the CLI, the steer or the dashboard", async (context) => {
     if (await candidatePredatesApprovalRemoval(installed())) context.skip(APPROVAL_GUARD_SKIP_REASON);
-    await assertNothingAsksForApproval(installed(), "fresh-install-claude-code", context);
+    await assertNothingAsksForApproval(installed(), "pack-recommendations-claude-code", context);
   });
 });

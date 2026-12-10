@@ -133,12 +133,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Everything but the agent tier, on the three platforms the release's install checks use. Each job's results (vitest's
+  # Everything but the agent tier, on the three platforms the release's install checks use: the six scripted flows and
+  # the scripted checks (journeys/README.md, "There are two suites"). Each job's results (vitest's
   # JSON report and the run's log) and the `artifacts` folder of each sandbox a failed journey kept are uploaded; a
   # passing journey keeps no sandbox, and a failed one keeps only its `artifacts` here (RERAIL_JOURNEY_KEEP): its whole
   # sandbox is about 1.5 GB, and the kept ones filled the macOS runner's disk (#1534). The pack journeys, one file run in
   # order, have jobs of their own: on Windows they take about an hour, and with the rest in one job the run passed its
-  # time limit before it finished (#1534).
+  # time limit before it finished (#1534). Those are the published-packs check: the `packs` part; `flows` runs the rest.
   scripted:
     name: Scripted journeys (${{ matrix.name }})
     needs: plan
@@ -226,7 +227,7 @@ jobs:
           RERAIL_JOURNEY_REVIEW_DIR: ${{ runner.temp }}/journeys/review
         run: |
           set -eo pipefail
-          packs=journeys/generated/packs.journey.ts
+          packs=journeys/checks/published-packs.journey.ts
           if [ "$PART" = packs ]; then files=("$packs"); else files=(--exclude 'journeys/agent/**' --exclude "$packs"); fi
           # Two journeys at a time: each runs npx installs and a daemon, and more at once starve the runner, so a daemon
           # comes up after set-up stopped waiting for it (#537).

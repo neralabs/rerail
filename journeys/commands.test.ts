@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EXEMPT } from "./exemptions.js";
-import { COMMAND_CASES } from "./generated/commands.js";
+import { COMMAND_CASES } from "./checks/commands.js";
 import { JOURNEYS } from "./manifest.js";
 import { cliCommands } from "./support/inventories.js";
 

@@ -1,5 +1,5 @@
 /**
- * Command happy paths (`.design-release-journeys.md`, "4b. Command happy paths"): every command of the checkout's usage
+ * The commands check, generated and not reviewed (`.design-release-journeys.md`, "4b. Command happy paths"): every command of the checkout's usage
  * text has a case in `commands.ts` (`commands.test.ts` checks that on every pull request): run here in one started
  * sandbox and checked for its exit status and output, run by a journey that already covers it, or exempt with its
  * reason. A case runs only for a command the installed candidate documents in its own `rerail help`; one it lacks is

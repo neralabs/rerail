@@ -1,6 +1,6 @@
 /**
- * Generated pack journeys (`.design-release-journeys.md`, "4a. Pack accuracy"): one per pack the candidate set
- * publishes, so a new pack is covered with no edit here. Each runs in a sandbox of its own with the candidate
+ * The published-packs check, generated (`.design-release-journeys.md`, "4a. Pack accuracy"), and not reviewed: one case
+ * per pack the candidate set publishes, so a new pack is covered with no edit here. Each runs in a sandbox of its own with the candidate
  * installed from npm and the pack added to a new repository, and checks what can differ between the repository and the
  * published bytes, never what a rule finds (the conformance gate scores that):
  *

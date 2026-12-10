@@ -1,5 +1,5 @@
 /**
- * The daemon routes a person reaches that no other journey drives. A journey never opens a real browser, so the
+ * The api-routes check, not reviewed: the daemon routes a person reaches that no flow drives. A journey never opens a real browser, so the
  * dashboard's page is not driven; each route is called with the access token in the header `daemonClient` sends.
  *
  * Called as the dashboard's page calls it (the body and query its own code builds, `ui/poll.js`, `ui/actions.js`,
