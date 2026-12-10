@@ -17,7 +17,7 @@
 //   2. A run of siblings: consecutive children of one node (statements of a block, members of a class, an object's
 //      properties, an array's elements, a call's arguments), comments left out. Windows of 4 siblings are keyed as
 //      the line rule keys its lines, and consecutive duplicated windows merge into one run.
-// What crosses: a key (a number) and nothing else, as in the line rule; places are named as text.
+// What crosses: a key (a digest) and nothing else, as in the line rule; places are named as text.
 //
 // Limit: it passes RERAIL_STRICT_CROSSINGS and RERAIL_STRICT_NODES, but not RERAIL_STRICT_POSITIONS. Since the rebase
 // onto main, that check follows values made from line, col and ast_depth (`at`) into the cross part, where the
@@ -29,9 +29,9 @@
 // for TypeScript, and the depth tells a node from its first child, which starts where it does.
 .decl at(n: node, v: number)
 at(n, v) :- line(n, a), col(n, c), ast_depth(n, k), v = (a * 65536 + c) * 256 + k.
-.decl sib(d: number, pv: number, i: number, v: number, h: number, a: number, b: number)
+.decl sib(d: number, pv: number, i: number, v: number, h: symbol, a: number, b: number)
 sib(d, pv, i, v, h, a, b) :- child(p, n, i), !kind(n, "comment"), docof(n, d), at(p, pv), at(n, v),
-    h = @hash64(@tree_digest(n)), line(n, a), end_line(n, b).
+    h = @tree_digest(n), line(n, a), end_line(n, b).
 .decl gap(d: number, pv: number, i: number)
 gap(d, pv, i) :- child(p, n, i), kind(n, "comment"), docof(n, d), at(p, pv).
 // after(d, pv, i, w): w is the first sibling after child i (comments skipped).
@@ -43,29 +43,29 @@ after(d, pv, i, w) :- gap(d, pv, j), i = j - 1, i >= 0, after(d, pv, j, w).
 j1(d, v, w) :- sib(d, pv, i, v, _, _, _), after(d, pv, i, w).
 .decl j2(d: number, v: number, w: number)
 j2(d, v, w) :- j1(d, v, x), j1(d, x, w).
-.decl h2(d: number, v: number, h: number)
-h2(d, v, h) :- sib(d, _, _, v, a, _, _), j1(d, v, w), sib(d, _, _, w, b, _, _), h = @hash64_pair(a, b).
+.decl h2(d: number, v: number, h: symbol)
+h2(d, v, h) :- sib(d, _, _, v, a, _, _), j1(d, v, w), sib(d, _, _, w, b, _, _), h = @sha256(cat(a, b)).
 // win(d, v, k, a, b): the 4 siblings from v have key k, and run from line a to line b. The lines are made here, in
 // the file, so that the runs below join nothing of the file's but these rows.
-.decl win(d: number, v: number, k: number, a: number, b: number)
-win(d, v, k, a, b) :- h2(d, v, x), j2(d, v, w), h2(d, w, y), k = @hash64_pair(x, y), sib(d, _, _, v, _, a, _),
+.decl win(d: number, v: number, k: symbol, a: number, b: number)
+win(d, v, k, a, b) :- h2(d, v, x), j2(d, v, w), h2(d, w, y), k = @sha256(cat(x, y)), sib(d, _, _, v, _, a, _),
     j1(d, w, z), sib(d, _, _, z, _, _, b).
 // big(d, v, h, a, b): node v is 30 lines or more (a comment is none).
-.decl big(d: number, v: number, h: number, a: number, b: number)
+.decl big(d: number, v: number, h: symbol, a: number, b: number)
 big(d, v, h, a, b) :- sib(d, _, _, v, h, a, b), b - a >= 29.
 // A file hands on its keys and how many of each it has: no node, no line.
-.decl key_n(d: number, k: number, n: number)
+.decl key_n(d: number, k: symbol, n: number)
 key_n(d, k, n) :- win(d, _, k, _, _), n = count : { win(d, _, k, _, _) }.
 key_n(d, h, n) :- big(d, _, h, _, _), n = count : { big(d, _, h, _, _) }.
 
 // ---- across files -------------------------------------------------------------------------------------------
-.decl dup_key(k: number) cross_file
+.decl dup_key(k: symbol) cross_file
 dup_key(k) :- key_n(_, k, n), n > 1.
 dup_key(k) :- key_n(d, k, _), key_n(e, k, _), d != e.
 
 // ---- the copies ----------------------------------------------------------------------------------------------
 // 1. Runs of duplicated windows, from s; the run's lines are its first sibling's first to its last window's last.
-.decl dup_win(d: number, v: number, k: number, a: number, b: number)
+.decl dup_win(d: number, v: number, k: symbol, a: number, b: number)
 dup_win(d, v, k, a, b) :- win(d, v, k, a, b), dup_key(k).
 .decl win_after_win(d: number, v: number)
 win_after_win(d, v) :- dup_win(d, v, _, _, _), j1(d, u, v), dup_win(d, u, _, _, _).
@@ -73,7 +73,7 @@ win_after_win(d, v) :- dup_win(d, v, _, _, _), j1(d, u, v), dup_win(d, u, _, _, 
 run(d, s, s) :- dup_win(d, s, _, _, _), !win_after_win(d, s).
 run(d, s, w) :- run(d, s, v), j1(d, v, w), dup_win(d, w, _, _, _).
 // copy(d, s, k, a, b): a copy starts at node s, keyed k (its first window's or its node's), lines a to b.
-.decl copy(d: number, s: number, k: number, a: number, b: number)
+.decl copy(d: number, s: number, k: symbol, a: number, b: number)
 copy(d, s, k, a, b) :- dup_win(d, s, k, a, _), !win_after_win(d, s), e = max v : { run(d, s, v) },
     dup_win(d, e, _, _, b), b - a >= 29.
 // 2. One node.
@@ -81,11 +81,11 @@ copy(d, v, h, a, b) :- big(d, v, h, a, b), dup_key(h).
 // A copy inside another copy of its file is part of it.
 .decl inner(d: number, v: number)
 inner(d, v) :- copy(d, v, _, a, b), copy(d, u, _, a2, b2), u != v, a2 <= a, b <= b2, (a2 < a ; b < b2 ; u < v).
-.decl shown(d: number, v: number, k: number, a: number, b: number)
+.decl shown(d: number, v: number, k: symbol, a: number, b: number)
 shown(d, v, k, a, b) :- copy(d, v, k, a, b), !inner(d, v).
 
 // ---- the other places ----------------------------------------------------------------------------------------
-.decl place_of(k: number, w: symbol) cross_file
+.decl place_of(k: symbol, w: symbol) cross_file
 place_of(k, w) :- shown(_, _, k, _, _), copy(e, _, k, a, _), doc(e, p, _), w = cat(p, ":", to_string(a)).
 
 .violation DUPLICATE_CODE(at: loc, a: number, b: number, others: symbol)

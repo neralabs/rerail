@@ -38,9 +38,6 @@ const FUNCTIONS: &[(&str, &[Kind], Kind)] = &[
     ("slice", &[Text, Number, Number], Text),
     ("count_matches", &[Text, Text], Number),
     ("sha256", &[Text], Text),
-    // A key as a number (`core.rerail`'s `@hash64`, `@hash64_pair`): the first 8 bytes of a SHA-256, big-endian.
-    ("hash64", &[Text], Number),
-    ("hash64_pair", &[Number, Number], Number),
     // `core.rerail`'s `@window_key(before, after, n)`: the key of a run of `clone_line`s (`strings::clone_lines`).
     ("window_key", &[Number, Number, Number], Number),
     // Git objects of the repository holding the run's root (`strings::git`): never stale, so never invalidated.
@@ -306,7 +303,6 @@ pub fn eval(name: &str, text: &[&str], numbers: &[i64]) -> Value {
         "qname" | "pkg_up" | "head" | "dir" | "join" | "glob_sub" | "package_of" => text_value(eval_path(name, text, numbers)),
         "replace_all" | "convert" | "slice" | "rx_group" | "rx_extract" | "rx_replace" | "str_between" => text_value(eval_pattern(name, text, numbers)),
         "lower" | "sha256" | "json_str" | "str_concat" | "nfkc" | "py_repr" | "to_precision" => text_value(eval_format(name, text, numbers)),
-        "hash64" | "hash64_pair" => eval_hash(name, text, numbers),
         "window_key" => super::clone_lines::window_key(numbers[0], numbers[1], numbers[2]).map_or(Value::Null, Value::Integer),
         "py_parses" | "py_consecutive_names" | "is_lowercase" | "is_uppercase" | "is_cased_lowercase" | "is_cased_uppercase" | "ed25519_ok" => eval_language(name, text),
         "git_commit" | "git_has" | "git_tracked" | "semver_valid" | "semver_subset" | "count_matches" | "str_cmp" | "to_number" => eval_query(name, text),
@@ -314,17 +310,6 @@ pub fn eval(name: &str, text: &[&str], numbers: &[i64]) -> Value {
         "sql_instr" | "sql_substr" | "sql_substr2" | "sql_substr_bytes" | "sql_length" | "sql_trim" | "sql_trim2" | "sql_ltrim" | "sql_ltrim2" | "sql_rtrim2" | "sql_upper" | "sql_lower" | "sql_replace" | "sql_like" | "sql_cast_int" | "sql_char" => eval_sql(name, text, numbers),
         _ => eval_number(name, text, numbers),
     }
-}
-
-/// `@hash64(s)` and `@hash64_pair(a, b)`: the first 8 bytes of a SHA-256 (of s's UTF-8, or of a's and b's 8-byte
-/// big-endian encodings), as a big-endian signed integer.
-fn eval_hash(name: &str, text: &[&str], numbers: &[i64]) -> Value {
-    use sha2::Digest;
-    let digest = match name {
-        "hash64" => sha2::Sha256::digest(text[0].as_bytes()),
-        _ => sha2::Sha256::digest([numbers[0].to_be_bytes(), numbers[1].to_be_bytes()].concat()),
-    };
-    Value::Integer(i64::from_be_bytes(digest[..8].try_into().expect("a SHA-256 has 32 bytes")))
 }
 
 fn text_value(value: Option<String>) -> Value {
