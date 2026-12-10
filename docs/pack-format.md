@@ -98,7 +98,7 @@ packs/<id>/
   reads in a later release (`LANGUAGE_SINCE` in `scripts/release/core.mjs`), whose ast rule uses a key core first
   reads in a later release (`RULE_KEY_SINCE` there), that ships a rule written in `.rerail` (`RERAIL_DOCUMENTS_SINCE`:
   0.2.1), that gives a rule `dimensions` (`DIMENSIONS_SINCE`: 0.2.2), or that names a `pack.json` field core first
-  reads in a later release (`PACK_FIELD_SINCE`: the pack's `languages` and a rule's `tags`, 0.2.7), leaves older cores
+  reads in a later release (`PACK_FIELD_SINCE`: the pack's `languages` and a rule's `tags`, 0.3.0), leaves older cores
   out from that release on, as for `heldOff` below: they refuse the document, or `pack.json` for a field, and would
   drop the whole pack.
   Once core is at that release the pack validation fails a range that admits them, and the Release pull
@@ -201,9 +201,9 @@ packs/<id>/
   appears once. A framework pack names its language's ids: a React pack is `["javascript", "typescript"]`, and Blade's
   is `["php", "blade"]`, filed under PHP. A pack that states them must name every language whose files one of its
   rules reads, as the engine works that out from the rule's scope and `.language` (check 1). A pack that leaves the field out is filed by its rules alone. Every pack Rerail
-  publishes states it. Cores before 0.2.7 refuse the field, so once core is at 0.2.7 the pack validation fails a pack
+  publishes states it. Cores before 0.3.0 refuse the field, so once core is at 0.3.0 the pack validation fails a pack
   using it whose core range admits an older core, and the Release pull request raises the range of each such pack it
-  releases to `>=0.2.7-0`.
+  releases to `>=0.3.0-0`.
 - **`match` signals:**
   - `{ "files", "exclude"?, "label" }`: repository-relative globs. `**` crosses folders, `*` and `?` stay within one,
     `{a,b}` gives alternatives.
@@ -251,7 +251,7 @@ packs/<id>/
     ([rule dimensions](rule-dimensions.md#tags), which lists them), each once: `["error-handling", "logging"]`.
     The dashboard searches and filters rules by them across packs, and the rule packs API returns them. A rule's
     document may give its own instead (`.tags` in `.rerail`, `tags` in JSON), which `pack.json`'s replace. Cores before
-    0.2.7 refuse the field, as for `languages`.
+    0.3.0 refuse the field, as for `languages`.
 
 **Conversation rules.** A pack may also ship a conversation rule: the rule object of
 [rule-schema.ts](../src/engine/catalog/rule-schema.ts) (`id`, `mode`, `match`, `sample`, `action`, optional `repeat`)

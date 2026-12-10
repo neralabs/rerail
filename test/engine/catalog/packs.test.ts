@@ -1036,7 +1036,7 @@ describe("ruleKeyRangeFailure", () => {
 // (decision 0720): the same hazard once core is at it.
 // A pack.json field core first reads in a later release is the same hazard again: an older core refuses pack.json whole.
 describe("packFieldRangeFailure", () => {
-  const since = "0.2.7";
+  const since = "0.3.0";
 
   it.each([
     ["a core before the release that reads the field passes the old range", ">=0.2.3-0", ["languages"], "0.2.6", false],

@@ -300,8 +300,8 @@ export function dimensionedRules(packJson) {
  * so the first is the release after it.
  */
 export const PACK_FIELD_SINCE = new Map([
-  ["languages", "0.2.7"],
-  ["tags", "0.2.7"],
+  ["languages", "0.3.0"],
+  ["tags", "0.3.0"],
 ]);
 
 /** The fields of PACK_FIELD_SINCE that a parsed `pack.json` names, on the pack or on one of its rules, sorted. */
