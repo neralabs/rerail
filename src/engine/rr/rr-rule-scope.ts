@@ -82,18 +82,24 @@ export function takes(rule: RerailRuleEntry, path: string): boolean {
  * Paths `glob` may take, to ask whether it takes a file named with `suffix` (`.ts`): each alternative of its braces
  * with its wildcards filled, as written (`src/**\/*.ts` is `src/x.ts`) and with its last `*` standing for a name that
  * ends in `suffix` (`**\/*` is `x.ts`, `**\/*.test.*` is `x.test.x.ts`, `**\/*.php` is `x.blade.php` for `.blade.php`).
+ * Each `**\/` is filled both as no folder and as one (`src/x/x.ts`), so an exclude of the top folder's files alone
+ * (`*.ts`, `src/*.ts`) leaves a path the rule reads.
  * The caller tries each with the glob itself, so a path made here that the glob does not take decides nothing.
  */
 function probePaths(glob: string, suffix: string): string[] {
   const brace = /\{([^{}]*)\}/u.exec(glob);
   if (brace !== null) return brace[1]!.split(",").flatMap(choice => probePaths(glob.slice(0, brace.index) + choice + glob.slice(brace.index + brace[0].length), suffix));
-  const fill = (text: string): string => text.replace(/(?:^|\/)\*\*\//gu, match => match.slice(0, -3)).replace(/\*\*|[*?]/gu, "x");
+  const wildcards = (text: string): string => text.replace(/\*\*|[*?]/gu, "x");
+  const fill = (text: string): string[] => [
+    wildcards(text.replace(/(?:^|\/)\*\*\//gu, match => match.slice(0, -3))),
+    ...(text.includes("**/") ? [wildcards(text.replace(/(^|\/)\*\*\//gu, "$1x/"))] : []),
+  ];
   const last = glob.lastIndexOf("*");
-  if (last < 0) return [fill(glob)];
+  if (last < 0) return fill(glob);
   // What follows the last `*` may be the suffix's own end: `*.php` names a `.blade.php` file as `x.blade` and `.php`.
   const tail = glob.slice(last + 1);
   const names = [suffix, ...(tail.length > 0 && suffix.endsWith(tail) ? [suffix.slice(0, -tail.length)] : [])];
-  return [fill(glob), ...names.map(name => fill(`${glob.slice(0, last)}x${name}${tail}`))];
+  return [...fill(glob), ...names.flatMap(name => fill(`${glob.slice(0, last)}x${name}${tail}`))];
 }
 
 /**

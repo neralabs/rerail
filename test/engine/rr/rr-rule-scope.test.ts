@@ -68,6 +68,8 @@ describe("the languages whose files a rule reads, as its .language and .scope se
     ["the longest suffix routes a file: .blade.php is Blade's, not PHP's", scoped("php", []), ["php"]],
     ["a glob ending in .php takes Blade's .blade.php files for a Blade rule", scoped("blade", ["**/*.php"]), ["blade"]],
     ["an exclude glob that takes every file it would read leaves none", scoped("typescript", ["**/*.ts"], { exclude: ["**/*.ts"] }), []],
+    ["an exclude of the top folder's files leaves the files in folders below", scoped("typescript", ["**/*.ts"], { exclude: ["*.ts"] }), ["typescript"]],
+    ["an exclude of a folder's own files leaves the files in its subfolders", scoped("typescript", ["src/**/*.ts"], { exclude: ["src/*.ts"] }), ["typescript"]],
     ["a suffix another language owns is none of the rule's", scoped("python", ["**/*.ts"]), []],
     ["files read only as text make no language", scoped("python", [".github/workflows/**/*.yml"], { text: [".github/workflows/**/*.yml"] }), []],
     ["a rule of no language counts for the languages its globs take", scoped(null, ["**/*.py", "**/*.sql"]), ["python", "sql"]],

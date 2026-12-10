@@ -29,7 +29,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import { acceptedFloor, admittedCores, admitsRefusingCore, changelogEntryTypeRefusal, changelogLead, changelogSection, CORE_NAME, coreBeforeFloor, coreFloor, coreTag, coreTagRefusal, dimensionedRules, heldOffRules, isOpenRange, newerFloor, nextCoreVersion, packFieldsUsed, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, publishedPacksToCheck, releasedCoreRefusals, rerailRules, setLockVersion, setPackageVersion, setPluginVersion, shippedLanguages, shippedRuleKeys, statedCore } from "./core.mjs";
+import { acceptedFloor, admittedCores, admitsRefusingCore, changelogEntryTypeRefusal, changelogLead, changelogSection, CORE_NAME, coreBeforeFloor, coreFloor, coreTag, coreTagRefusal, dimensionedRules, heldOffRules, isOpenRange, newerFloor, nextCoreVersion, packFieldsUsed, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, publishedPacksToCheck, releasedCoreRefusals, rerailRules, setLockVersion, setPackageVersion, setPluginVersion, shippedLanguages, shippedRuleKeys, shippedTags, statedCore } from "./core.mjs";
 import { BEFORE_MERGING } from "./prep/before-merging.mjs";
 import { coreChanges } from "./core-paths.mjs";
 import { packRuleChanges, packRuleNotes, packRules, releasedPackChangelog, rerailRuleHeader } from "./pack-changelog.mjs";
@@ -210,7 +210,7 @@ function packFloor(id) {
   const packJson = existsSync(join(ROOT, directory, "pack.json")) ? JSON.parse(readText(`${directory}/pack.json`)) : {};
   const manifest = JSON.parse(readText(`${directory}/package.json`));
   const stated = statedCore(manifest);
-  const mapped = coreFloor(heldOffRules(packJson), shippedLanguages(join(ROOT, directory)), shippedRuleKeys(join(ROOT, directory)), rerailRules(packJson), dimensionedRules(packJson), packFieldsUsed(packJson), stated);
+  const mapped = coreFloor(heldOffRules(packJson), shippedLanguages(join(ROOT, directory)), shippedRuleKeys(join(ROOT, directory)), rerailRules(packJson), dimensionedRules(packJson), packFieldsUsed(packJson), shippedTags(join(ROOT, directory)), stated);
   const byVersion = coreRefusalsByVersion();
   const checked = acceptedFloor([...byVersion.keys()], (version) => byVersion.get(version)[id] ?? [], JSON.parse(readText("package.json")).version);
   logAdmittedRefusals(id, manifest.peerDependencies?.[CORE_NAME] ?? "*", checked.refusals);

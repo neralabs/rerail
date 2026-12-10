@@ -23,4 +23,4 @@
 "@neralabs/rerail-pack-vue": patch
 ---
 
-The pack now says which languages it is for, so the dashboard files it under them and finds its rules by language. The pack needs Rerail 0.3.0 or newer.
+The pack now says which languages it is for, which the dashboard's Add rule packs files it under, and each of its rules carries tags the dashboard's search and Tag filter find it by. The pack needs Rerail 0.3.0 or newer.

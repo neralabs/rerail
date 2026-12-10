@@ -30,7 +30,6 @@ import { createdRerailRuleOf, describeKept } from "./rerail-rules/created-rerail
 import { RERAIL_DOCUMENT_EXTENSION, type RerailDescriber } from "./rerail-rules/rerail-rule.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
 
-
 /** Where a checkout keeps its own rules, relative to its top level. */
 export const WORKTREE_RULES_FOLDER = ".rerail/rules";
 /** The id of the pack a checkout's own rules form; settings name it as they name any pack. */

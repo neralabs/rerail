@@ -663,8 +663,8 @@ describe("coreFloor", () => {
   });
 
   it("is the core a pack's package.json states its .rerail rules need, where that is the newest", () => {
-    expect(coreFloor([], ["typescript"], [], ["eslint-curly"], [], [], "0.2.3")).toBe("0.2.3");
-    expect(coreFloor(["held"], ["java"], [], [], [], [], "0.1.0")).toBe([HELD_OFF_SINCE, java].sort(semver.compare).at(-1));
+    expect(coreFloor([], ["typescript"], [], ["eslint-curly"], [], [], [], "0.2.3")).toBe("0.2.3");
+    expect(coreFloor(["held"], ["java"], [], [], [], [], [], "0.1.0")).toBe([HELD_OFF_SINCE, java].sort(semver.compare).at(-1));
   });
 });
 

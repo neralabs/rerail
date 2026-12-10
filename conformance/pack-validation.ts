@@ -46,7 +46,7 @@ import { reportFailures, runPack } from "./languages/runner.js";
 import type { PlanOptions } from "./languages/shards.js";
 import { decidingPattern, inToolSubdirectory, licenceAllowed, licenceAlternatives, packFixtureAbsence, pathGlob, PUBLISH_DIRECTORY, readUpstreamSources } from "../scripts/s3/pack-fixtures.mjs";
 import { isPrivatePack } from "../scripts/release/packs.mjs";
-import { admitsRefusingCore, DIMENSIONS_SINCE, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, PACK_FIELD_SINCE, packFieldsUsed, raisedCoreRange, RERAIL_DOCUMENTS_SINCE, RERAIL_RULE_FEATURES_SINCE, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys, statedCore } from "../scripts/release/core.mjs";
+import { admitsRefusingCore, DIMENSIONS_SINCE, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, PACK_FIELD_SINCE, packFieldsUsed, raisedCoreRange, RERAIL_DOCUMENTS_SINCE, RERAIL_RULE_FEATURES_SINCE, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys, shippedTags, statedCore, TAG_SINCE } from "../scripts/release/core.mjs";
 import { describeListed, includedPackFiles, rerailExamplePairFailures, rerailListed, rerailProofFailures, rerailTestFailures, type RerailPort } from "./rerail-pack-rules.js";
 import { capabilitiesJson } from "./engine.js";
 import { BIOME_SAME_SOURCES } from "./biome-same-sources.generated.js";
@@ -622,6 +622,13 @@ export function packFieldRangeFailure(range: string, fields: readonly string[], 
   const refused = refusedSince(range, fields, PACK_FIELD_SINCE, coreVersion);
   if (refused === undefined) return undefined;
   return `package.json: the core range ${range} admits Rerail older than ${refused.since}, which refuses ${refused.names.map(name => `\`${name}\``).join(" and ")} in pack.json; raise it to ${raisedCoreRange(refused.since)}`;
+}
+
+/** Why `range` admits a core that refuses a tag of `tags` (`shippedTags`) the pack's rules name, or undefined. */
+export function tagRangeFailure(range: string, tags: readonly string[], coreVersion: string, since: ReadonlyMap<string, string> = TAG_SINCE): string | undefined {
+  const refused = refusedSince(range, tags, since, coreVersion);
+  if (refused === undefined) return undefined;
+  return `package.json: the core range ${range} admits Rerail older than ${refused.since}, which refuses a rule tagged ${refused.names.map(name => `\`${name}\``).join(" or ")}; raise it to ${raisedCoreRange(refused.since)}`;
 }
 
 /** The SPDX ids an SPDX expression names. */
@@ -1465,6 +1472,7 @@ function checkCoreRange({ directory, options, fail }: Validation, manifest: Pack
     rerailRangeFailure(range, rerailRules(pack), coreVersion),
     dimensionsRangeFailure(range, dimensionedRules(pack), coreVersion),
     packFieldRangeFailure(range, packFieldsUsed(pack), coreVersion),
+    tagRangeFailure(range, shippedTags(directory), coreVersion),
     statedCoreRangeFailure(range, stated, coreVersion),
     rerailFeaturesCoreFailure(stated, rerailDescriptions(compiled)),
     rerailFieldFailure(manifest),

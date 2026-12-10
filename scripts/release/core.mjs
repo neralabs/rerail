@@ -304,6 +304,33 @@ export const PACK_FIELD_SINCE = new Map([
   ["tags", "0.3.0"],
 ]);
 
+/**
+ * The first core release that reads each rule tag added to `RULE_TAGS` (src/engine/catalog/rule-schema.ts) after the
+ * tags 0.3.0 first reads: an older core refuses a `pack.json`, a JSON rule or a `.rerail` rule naming it, so check 5
+ * holds a pack's core range to the release that first reads each tag it ships. None is added yet; a tag added to
+ * `RULE_TAGS` fails test/engine/catalog/rule-schema.test.ts until this names its release.
+ */
+export const TAG_SINCE = new Map([]);
+
+/**
+ * Every tag of `since` (TAG_SINCE) the rules of the pack in `directory` name, sorted: in `pack.json`'s rules, a JSON
+ * rule document's `tags`, or a `.rerail` rule's `.tags` lines.
+ */
+export function shippedTags(directory, since = TAG_SINCE) {
+  const named = new Set();
+  const packJson = existsSync(join(directory, "pack.json")) ? JSON.parse(readFileSync(join(directory, "pack.json"), "utf8")) : undefined;
+  for (const rule of packJson?.rules ?? []) for (const tag of rule.tags ?? []) named.add(tag);
+  for (const document of ruleDocuments(directory)) for (const tag of Array.isArray(document.tags) ? document.tags : []) named.add(tag);
+  const rules = join(directory, "rules");
+  const rerail = existsSync(rules) ? readdirSync(rules, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".rerail")) : [];
+  for (const entry of rerail) {
+    for (const line of readFileSync(join(entry.parentPath, entry.name), "utf8").split("\n")) {
+      if (/^\.tags\s/u.test(line)) for (const [, tag] of line.matchAll(/"([^"]*)"/gu)) named.add(tag);
+    }
+  }
+  return [...named].filter((tag) => since.has(tag)).sort();
+}
+
 /** The fields of PACK_FIELD_SINCE that a parsed `pack.json` names, on the pack or on one of its rules, sorted. */
 export function packFieldsUsed(packJson) {
   const rules = packJson?.rules ?? [];
@@ -420,10 +447,10 @@ export function shippedRuleKeys(directory) {
 /**
  * The oldest core release that loads a pack holding the rules `heldOff` off, shipping rules in `languages` whose ast
  * rules use `ruleKeys`, shipping the rules `rerail` written in `.rerail`, giving the rules `dimensioned` dimensions,
- * naming the `pack.json` fields `fields` (`packFieldsUsed`) and stating the core `stated` (`statedCore`): the newest of
- * the releases that first read each. Undefined when every core loads it.
+ * naming the `pack.json` fields `fields` (`packFieldsUsed`), naming the tags `tags` (`shippedTags`) and stating the core
+ * `stated` (`statedCore`): the newest of the releases that first read each. Undefined when every core loads it.
  */
-export function coreFloor(heldOff, languages, ruleKeys, rerail, dimensioned, fields, stated) {
+export function coreFloor(heldOff, languages, ruleKeys, rerail, dimensioned, fields, tags = [], stated = undefined) {
   const since = [
     ...(heldOff.length > 0 ? [HELD_OFF_SINCE] : []),
     ...(rerail.length > 0 ? [RERAIL_DOCUMENTS_SINCE] : []),
@@ -432,6 +459,7 @@ export function coreFloor(heldOff, languages, ruleKeys, rerail, dimensioned, fie
     ...(stated === undefined ? [] : [stated]),
     ...languages.flatMap((language) => LANGUAGE_SINCE.get(language) ?? []),
     ...ruleKeys.flatMap((key) => RULE_KEY_SINCE.get(key) ?? []),
+    ...tags.flatMap((tag) => TAG_SINCE.get(tag) ?? []),
   ];
   return since.sort(semver.rcompare)[0];
 }

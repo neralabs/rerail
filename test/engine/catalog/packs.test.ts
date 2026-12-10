@@ -13,11 +13,11 @@ import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { dimensionsRangeFailure, heldOffRangeFailure, languageRangeFailure, packedFileFailures, packFieldRangeFailure, rerailRangeFailure, ruleKeyRangeFailure, scorePortFixtures, statedCoreRangeFailure, textFailures, validatePack, type PackCheckName, type PackValidation } from "../../../conformance/pack-validation.js";
+import { dimensionsRangeFailure, heldOffRangeFailure, languageRangeFailure, packedFileFailures, packFieldRangeFailure, rerailRangeFailure, ruleKeyRangeFailure, scorePortFixtures, statedCoreRangeFailure, tagRangeFailure, textFailures, validatePack, type PackCheckName, type PackValidation } from "../../../conformance/pack-validation.js";
 import { gatedToolPacks, readGatesManifest } from "../../../conformance/languages/manifest.js";
 import { runPack } from "../../../conformance/languages/runner.js";
 import type { PlanOptions } from "../../../conformance/languages/shards.js";
-import { coreFloor, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, packFieldsUsed, raisedCoreRange, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys } from "../../../scripts/release/core.mjs";
+import { coreFloor, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SINCE, packFieldsUsed, raisedCoreRange, rerailRules, RULE_KEY_SINCE, shippedLanguages, shippedRuleKeys, shippedTags } from "../../../scripts/release/core.mjs";
 import { compareDeterministicStrings } from "../../../src/engine/stable-json.js";
 import { fixturesPath } from "../../support/oracles.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
@@ -1043,6 +1043,40 @@ describe("ruleKeyRangeFailure", () => {
   });
 });
 
+// A tag added to RULE_TAGS after 0.3.0 is the same hazard again: a core before it refuses a rule naming the tag, and
+// pack.json's whole. TAG_SINCE names none yet, so these tests give their own.
+describe("tagRangeFailure", () => {
+  const since = new Map([["observability", "0.4.0"]]);
+
+  it("finds a new tag wherever a pack's rules name it: pack.json, a JSON rule and a .rerail rule's .tags line", ({ onTestFinished }) => {
+    const pack = (where: "pack.json" | "json" | "rerail") => {
+      const directory = mkdtempSync(join(tmpdir(), "rerail-pack-tags-"));
+      onTestFinished(() => removeFolderSync(directory));
+      mkdirSync(join(directory, "rules"));
+      writeFileSync(join(directory, "pack.json"), JSON.stringify({ rules: [{ id: "a", tags: where === "pack.json" ? ["logging", "observability"] : ["logging"] }] }));
+      if (where === "json") writeFileSync(join(directory, "rules", "a.json"), JSON.stringify({ id: "a", tags: ["observability"] }));
+      if (where === "rerail") writeFileSync(join(directory, "rules", "a.rerail"), '.id a\n.tags "logging", "observability"\n');
+      return directory;
+    };
+    for (const where of ["pack.json", "json", "rerail"] as const) expect(shippedTags(pack(where), since), where).toEqual(["observability"]);
+  });
+
+  it.each([
+    ["a core before the release that reads the tag passes the old range", ">=0.3.0-0", ["observability"], "0.3.2", false],
+    ["the release that reads it fails a range admitting older cores", ">=0.3.0-0", ["observability"], "0.4.0", true],
+    ["a range starting at its prereleases passes", ">=0.4.0-0", ["observability"], "0.4.0", false],
+    ["a pack naming no tag added since passes", ">=0.3.0-0", [], "0.4.0", false],
+  ])("%s", (_, range, tags, core, fails) => {
+    expect(tagRangeFailure(range, tags, core, since) !== undefined).toBe(fails);
+  });
+
+  it("names the tag and the range to raise to", () => {
+    expect(tagRangeFailure(">=0.3.0-0", ["observability"], "0.4.0", since)).toBe(
+      "package.json: the core range >=0.3.0-0 admits Rerail older than 0.4.0, which refuses a rule tagged `observability`; raise it to >=0.4.0-0",
+    );
+  });
+});
+
 // A pack whose .rerail rules need engine work newer than the release that first reads one states that core, rerail.core
 // (decision 0720): the same hazard once core is at it.
 // A pack.json field core first reads in a later release is the same hazard again: an older core refuses pack.json whole.
@@ -1094,7 +1128,7 @@ describe("the core range the release writes", () => {
     const rerail = rerailRules(packJson);
     const dimensioned = dimensionedRules(packJson);
     const fields = packFieldsUsed(packJson);
-    const floor = coreFloor(heldOff, languages, ruleKeys, rerail, dimensioned, fields);
+    const floor = coreFloor(heldOff, languages, ruleKeys, rerail, dimensioned, fields, shippedTags(directory));
     return floor === undefined ? [] : [{ id, heldOff, languages, ruleKeys, rerail, dimensioned, fields, floor }];
   });
 
