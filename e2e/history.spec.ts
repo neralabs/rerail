@@ -94,7 +94,10 @@ test.describe("History by rule over a mature repository", () => {
     await expect(declined).toHaveCount(1);
     await expect(declined.locator(".hoc")).toHaveText("Declined");
     await expect(declined.locator(".hsaid .k")).toHaveText("Agent said");
-    await expect(declined.locator(".hsaid .v")).not.toBeEmpty();
+    await expect(declined.getByText(
+      "The cart is checked for null two lines above; the assertion only narrows a type the compiler cannot follow there.",
+      { exact: true },
+    )).toBeVisible();
     await expect(violationRows(page)).toHaveCount(1);
 
     await chips.filter({ hasText: "Steered" }).click();
@@ -112,10 +115,12 @@ test.describe("History by rule over a mature repository", () => {
     await expect(declined).toHaveCount(1);
     await expect(content(page).locator('.hist .ev[data-outcome="steered"] .hoc').first()).toHaveText("Steered");
 
+    // The same rule also has five Log only violations in the 30-day range.
+    await rangeButton(page, 30).click();
     await chips.filter({ hasText: "Log only" }).click();
-    await expect(summary.locator("b")).toHaveText("18");
-    await expect(summary).toContainText("Log only");
-    await expect(summary).toContainText(/\blast 7 days\b/iu);
+    await rule.click();
+    await expect(summary).toBeVisible();
+    await expect(summary).toHaveText("5 Log only violations in the last 30 days", { useInnerText: true });
   });
 
   test("a legacy #activity?rule= link shows that rule", async ({ page, rerail }) => {

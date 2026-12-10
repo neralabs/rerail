@@ -314,24 +314,26 @@ describe("Load more on a paged list", () => {
     ui.view = "history";
     ui.actRule = "r";
     ui.histOutcome = "steered";
-    let steered = Array.from({ length: 27 }, (_, n) => ({ ...violation(n + 1), delivered: true }));
+    const all: Array<Violation & { delivered: boolean; declinedReasons?: string[] }> =
+      Array.from({ length: 27 }, (_, n) => ({ ...violation(n + 1), delivered: true }));
     answer = url => {
       if (url.pathname !== "/api/violations") return emptyDaemon(url);
+      const rows = url.searchParams.get("outcome") === "steered" ? all.filter(row => !row.declinedReasons?.length) : all;
       const start = url.searchParams.has("cursor") ? 25 : 0;
       const end = start + Number(url.searchParams.get("limit"));
-      return { violations: steered.slice(start, end), total: steered.length, nextCursor: end < steered.length ? "c25" : null };
+      return { violations: rows.slice(start, end), total: rows.length, nextCursor: end < rows.length ? "c25" : null };
     };
     await refresh();
     await loadMoreFindings();
     expect(data.findings.rows).toHaveLength(27);
 
-    steered = steered.slice(1);
+    all[0]!.declinedReasons = ["Already handled"];
     requested.length = 0;
     await refresh();
 
+    expect(ids(data.findings.rows)).toEqual(ids(all.slice(1)));
     expect(data.findings.total).toBe(26);
     expect(data.findings.rows).toHaveLength(data.findings.total);
-    expect(ids(data.findings.rows)).toEqual(ids(steered));
     expect(requested.filter(url => url.pathname === "/api/violations")).toHaveLength(1);
   });
 

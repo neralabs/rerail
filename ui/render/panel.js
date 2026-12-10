@@ -124,7 +124,7 @@ function renderStats(stored, id) {
   setAttr(p.stats, "hidden", none);
   setAttr(p.statsNone, "hidden", !none);
   // Off is off in every folder: `enabled` also reads off for a rule on in only some of them.
-  if (none) { setText(p.statsNone, stored.folderStates.every(state => !state.on) ? "Off: no rules run." : "No violations yet."); return; }
+  if (none) { setText(p.statsNone, stored.folderStates.every(state => !state.on) ? "This rule is off. It finds and steers nothing." : "No violations yet."); return; }
   statCards(id).forEach(([count, caption], i) => {
     const card = p.stats.children[i];
     setText(card.firstChild, count);
