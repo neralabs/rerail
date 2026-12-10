@@ -240,6 +240,7 @@ async function loadRules() {
   data.attachedPacks = attachedPacksOf(body.rules, body.unavailable);
   data.checkoutBranch = body.checkoutBranch ?? null;
   data.rulesAnswered = true;
+  if (data.packsAnswered && !data.packsPending) recordMissingPacks();
   return true;
 }
 

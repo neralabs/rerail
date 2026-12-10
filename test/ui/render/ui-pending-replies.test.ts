@@ -383,17 +383,37 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
     expect(data.packsPending).toBe(false);
     expect(data.rulesAnswered).toBe(false);
 
-    pending.get("/api/repository/rules")!({ rules: [], unavailable: [{ sourceKind: "pack", sourceId: "gone", folder: "" }] });
+    pending.get("/api/repository/rules")!({
+      rules: [
+        {
+          kind: "file",
+          rule: { id: "local:one", title: "Local", mode: "steer", clauses: [] },
+          folder: "", on: true, mode: "steer", source: { kind: "library_rule", id: "local:one", packId: null },
+          onSource: {}, modeSource: {}, suppressions: "honour", suppressionsSource: {}, config: null, configSource: {}, revision: 1,
+        },
+        {
+          kind: "file",
+          rule: { id: "gone:rule", title: "Orphan", mode: "steer", clauses: [] },
+          folder: "", on: true, mode: "steer", source: { kind: "pack", id: "gone", packId: "gone" },
+          onSource: {}, modeSource: {}, suppressions: "honour", suppressionsSource: {}, config: null, configSource: {}, revision: 1,
+        },
+      ],
+      unavailable: [{ sourceKind: "pack", sourceId: "gone", folder: "" }],
+    });
     await firstPoll;
     expect(data.rulesAnswered).toBe(true);
+    // Even when /api/rule-packs settled before /api/repository/rules, missingPacks captures "gone".
+    expect(data.missingPacks.has("gone")).toBe(true);
 
-    // On a subsequent refresh, packsPending is true while /api/rule-packs is in flight and records missingPacks on settle.
+    // On the next refresh, packsPending is true while /api/rule-packs is in flight, without blanking Custom rules for "gone".
     pending.clear();
     const secondPoll = refresh();
     await vi.waitFor(() => expect(pending.has("/api/rule-packs")).toBe(true));
     await vi.waitFor(() => expect(pending.has("/api/repository/rules")).toBe(true));
     expect(data.packsAnswered).toBe(true);
     expect(data.packsPending).toBe(true);
+    expect(packDefinitionPending(data.rules.get("gone:rule") as object)).toBe(false);
+    expect(hasPendingPackDefinitions()).toBe(false);
     pending.get("/api/repository/rules")!({ rules: [], unavailable: [{ sourceKind: "pack", sourceId: "gone", folder: "" }] });
     pending.get("/api/rule-packs")!({ packs: [tsPack], skipped: [] });
     await secondPoll;
