@@ -67,6 +67,7 @@ describe("every command of the usage text", () => {
     if (!("run" in each)) continue;
     it(`rerail ${key} runs and prints what it should`, async (context) => {
       if (!shipped.includes(key)) context.skip(await notShippedReason("command", key, version));
+      await each.before?.(installed());
       const result = await installed().rerail(each.run);
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(each.status);
       await each.check?.(result, installed());

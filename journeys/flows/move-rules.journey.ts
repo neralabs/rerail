@@ -1,6 +1,8 @@
 /**
  * F9, moving rules to another machine (`.design-release-journeys.md`, "5. Hand-written flows"). On machine A a person
- * creates a rule that logs and a rule that steers, and turns one rule of a pack off. `rerail rules export` writes them
+ * keeps a rule that logs and a rule that steers on this computer, and turns one rule of a pack off. From the release that
+ * keeps a new rule in the repository's `.rerail/rules/` (which Git moves, as teammate-clone checks), the rules kept on
+ * this computer are ones a person brought from an earlier release (`keepOnThisComputer`). `rerail rules export` writes them
  * and the repository's rule settings to a file. On machine B, a fresh sandbox with the candidate set up and a clone of
  * the same repository (the same remote, so the same repository), `rerail rules import <file>` brings them: the same
  * rules are there with the same modes and the same on or off, and a session that breaks the created rules is steered by
@@ -14,7 +16,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { auditSettled } from "../support/audit.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
-import { addCreatedRule, approveWhereAsked, breakingFile, type CreatedRule } from "../support/created-rule.js";
+import { approveWhereAsked, breakingFile, keepOnThisComputer, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { sandboxReview } from "../review/sandbox-review.js";
@@ -113,10 +115,10 @@ describe("rules moved to another machine", () => {
     }
   }, 240_000);
 
-  it("on machine A: a created rule that logs, one that steers, and a pack rule turned off, exported", async () => {
+  it("on machine A: a rule that logs and one that steers, kept on this computer, and a pack rule turned off, exported", async () => {
     const { sandbox, repositoryKey } = machine(a);
-    await addCreatedRule(sandbox, LOGS);
-    await addCreatedRule(sandbox, STEERS);
+    await keepOnThisComputer(sandbox, LOGS);
+    await keepOnThisComputer(sandbox, STEERS);
 
     // A rule of a pack set-up started, on: a person turns it off in the dashboard (`PUT /api/repository/settings`).
     const packRule = (await rulesOf(machine(a))).find((each) => each.source.kind === "pack" && each.on);

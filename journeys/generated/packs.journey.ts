@@ -170,9 +170,13 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
 
   /** The examples' files, and the others they read across. */
   const filesOf = (example: ShippedExample): ExampleFile[] => [example.caught, example.passes, ...(example.caught.with ?? []), ...(example.passes.with ?? [])];
+  /** Removes `example`'s files, and the others it reads across. */
+  const removeFilesOf = (example: ShippedExample): void => {
+    for (const file of filesOf(example)) rmSync(join(installed().repo, file.path), { force: true });
+  };
   /** Removes what an earlier session wrote: an edit that changes nothing is not audited. */
   const clean = (): void => {
-    for (const example of examples) for (const file of filesOf(example)) rmSync(join(installed().repo, file.path), { force: true });
+    for (const example of examples) removeFilesOf(example);
   };
   /** The files an example reads across, in the repository before the edit that the session makes. */
   const place = (example: ExampleFile): void => {
@@ -212,6 +216,9 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
         const found = await ongoing(api, sessionId, example.ruleId);
         if (found.total < 1) problems.push(`${example.ruleId}: /api/violations lists none of its own for the session`);
         else if (!found.violations.some((violation) => violation.logged === false)) problems.push(`${example.ruleId}: its violations were logged only, not steered`);
+        // A later example is judged alone: a rule that reads the files beside its own (the newest migration, say) would
+        // otherwise read this example's too.
+        removeFilesOf(example);
       }
     } finally {
       if (started) await session.stop();
@@ -261,6 +268,8 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
             else problems.push(`${example.ruleId}: no steer naming it came back for its caught example ${example.caught.path}, in its turn or the next:\n${caught.output}`);
           }
           await setRules([example.ruleId], false);
+          // A later example is judged alone, as in the loop above.
+          removeFilesOf(example);
         }
       } finally {
         if (started) await session.stop();

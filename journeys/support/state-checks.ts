@@ -63,6 +63,29 @@ export interface EffectiveRule {
   approval?: { approved: boolean };
 }
 
+/** Whether a file at `path`, relative to the repository, is in `folder` (`""` is the whole repository). */
+const inFolder = (path: string, folder: string): boolean => folder === "" || path.startsWith(`${folder}/`);
+
+/** Whether both of `rule`'s examples, what it catches and its fix, are files of `language`, by their paths. */
+export const examplesIn = (rule: PackRule, language: RegExp): boolean =>
+  rule.examples !== undefined && [rule.examples.caught.path, rule.examples.passes.path].every((path) => language.test(path));
+
+/**
+ * The pack rule a session is checked with, of `packRules` (the recommended packs' rules as they ship): one that steers
+ * in the repository (`rules`, as `GET /api/repository/rules` lists them) and ships an example of what it catches and of
+ * its fix, both in the folder its pack was added at, so the rule checks them. One whose examples are in the
+ * repository's own `language` first, then by id; undefined when none does.
+ */
+export function steeringRuleWithExamples(rules: readonly EffectiveRule[], packRules: readonly PackRule[], language: RegExp): PackRule | undefined {
+  const steering = new Map(rules.filter((rule) => rule.source.kind === "pack" && rule.on && rule.mode === "steer" && rule.inactive === undefined).map((rule) => [rule.rule.id, rule.folder]));
+  const checked = (rule: PackRule): boolean => {
+    const folder = steering.get(rule.id);
+    return folder !== undefined && rule.examples !== undefined && inFolder(rule.examples.caught.path, folder) && inFolder(rule.examples.passes.path, folder);
+  };
+  const rank = (rule: PackRule): number => (examplesIn(rule, language) ? 0 : 1);
+  return packRules.filter(checked).sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))[0];
+}
+
 /** The installed copy of a pack's `pack.json`, under the Rerail home's packs, with the version installed. */
 export function installedPack(sandbox: Sandbox, npmName: string): { version: string; rules: PackRule[] } {
   const folder = join(sandbox.rerailHome, "packs", "node_modules", npmName);

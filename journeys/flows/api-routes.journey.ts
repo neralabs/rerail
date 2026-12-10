@@ -15,12 +15,11 @@
  * Each call's answer is asserted, and its effect is read back by a second route or the same one. The published packs
  * Add rule packs lists are read on a candidate that has the route.
  */
-import { readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, realpathSync, rmSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { FIRST_CORE_WITH_PUBLISHED_PACKS, FIRST_CORE_WITH_RULE_MIGRATION, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
-import { draftOf, type CreatedRule } from "../support/created-rule.js";
+import { draftOf, importToLibrary, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
@@ -99,28 +98,8 @@ describe("The daemon's routes, called as the dashboard and the CLI call them", (
   };
   /** Seed a machine-local rule in the library via `rerail rules import` without altering repository config. */
   const seedLibraryRule = async (entry: CreatedRule): Promise<{ id: string; title: string }> => {
-    const { rule } = draftOf(entry) as { rule: { id: string; title: string } };
-    const now = Date.now();
-    const dumpPath = join(installed().root, `${entry.id.slice("local:".length)}-dump.json`);
-    writeFileSync(
-      dumpPath,
-      JSON.stringify(
-        {
-          version: 1,
-          exportedAt: new Date(now).toISOString(),
-          library: [{ kind: "code", rule, revision: 1, copiedFromRuleId: null, createdAt: now, updatedAt: now }],
-          repositories: [],
-        },
-        null,
-        2,
-      ),
-    );
-    try {
-      const imported = await installed().rerail(["rules", "import", dumpPath]);
-      expect(imported.status, `rerail rules import ${dumpPath}\n${imported.stdout}\n${imported.stderr}`).toBe(0);
-    } finally {
-      rmSync(dumpPath, { force: true });
-    }
+    const { rule } = draftOf(entry);
+    await importToLibrary(installed(), rule);
     return rule;
   };
 

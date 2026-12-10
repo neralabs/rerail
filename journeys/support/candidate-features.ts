@@ -119,10 +119,18 @@ export const FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD = "0.2.4";
  */
 export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";
 
-// TODO(rule-home-migration): set to the first core release that ships `rerail rules move`, the library-rule move/remove-local routes, and `409 new-rules-in-repo` once tagged.
 /**
- * The first core release with `rerail rules move`, `POST /api/library-rules/{id}/move`,
- * `POST /api/library-rules/{id}/remove-local`, and `409 new-rules-in-repo` on `PUT /api/library-rules/{id}`; an older
- * core lacks those routes and answers 404.
+ * The first core release that keeps a new custom rule in the repository's `.rerail/rules/` (PR #1545, f1482d03f3, first
+ * tagged in v0.2.6): `rerail rules add` and `PUT /api/library-rules/{id}` refuse a brand-new rule (`409
+ * new-rules-in-repo`) and take only an edit of a rule already kept on this computer or a copy of a By Rerail rule, and
+ * `rerail rules move`, `POST /api/library-rules/{id}/move` and `/remove-local` move a rule kept on this computer into
+ * `.rerail/rules/`. An older core adds a new rule with `rules add`, and lacks those routes (404).
  */
-export const FIRST_CORE_WITH_RULE_MIGRATION = "0.2.5";
+export const FIRST_CORE_WITH_RULE_MIGRATION = "0.2.6";
+
+/**
+ * The first core release whose new session's first edit waits for the session's code rules and is steered in the
+ * answer to its own result (PR #1549, da9ed56bab, first tagged in v0.2.6). On an older one the rules may still be
+ * opening (`code-rules-pending` in the session's events, #623), and the steer comes at the session's next call.
+ */
+export const FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT = "0.2.6";

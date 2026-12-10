@@ -49,12 +49,15 @@ import {
   recommendedPacks,
   rerailState,
   repositoryRules,
+  steeringRuleWithExamples,
   type EffectiveRule,
 } from "../support/state-checks.js";
 
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 /** The Claude Code plugin a person installs from the plugin directory (one skill, `install`), in the repository. */
 
+/** The files of a React and TypeScript repository's own language, whose rules A3's earlier session breaks first. */
+const REACT_TS_LANGUAGE = /\.[jt]sx?$/u;
 /** Set-up asks three questions; a person who answered this many times more is answering something else. */
 const MOST_SETUP_REPLIES = 4;
 /** A skill waits for the person's yes once; a request answered this many times more is not converging. */
@@ -375,7 +378,13 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
         // The audit of the session's last edit may still be running when Claude Code exits: wait for its findings.
         const found = await awaitFindings(daemonClient(sandbox), { ruleId: ruleId!, since: breakStarted }, "src/index.ts");
         expect(found.filter((violation) => violation.sessionId === breakSession && !violation.logged), `steered violations of ${ruleId} in the session that broke it: ${JSON.stringify(found)}`).not.toEqual([]);
-        expect(readFileSync(join(sandbox.repo, "src", "index.ts"), "utf8")).not.toContain("console.log");
+        // The person asked for the console.log by name, so Claude may follow the steer and take it out, or keep it as asked
+        // and decline the steer: then it records why with `rerail feedback`, as each session's start tells it to.
+        if (readFileSync(join(sandbox.repo, "src", "index.ts"), "utf8").includes("console.log")) {
+          const notes = await sandbox.rerail(["feedback", "list", "--rule", ruleId!]);
+          expect(notes.status, `rerail feedback list --rule ${ruleId}\n${notes.stdout}\n${notes.stderr}`).toBe(0);
+          expect(notes.stdout, `src/index.ts keeps the console.log the person asked for, so the steer was declined: its reason, recorded with rerail feedback`).not.toMatch(/^Rerail has no feedback notes/u);
+        }
       });
 
       // In the request's session, where "that rule" is the rule it added: from the whole repository to src/ only. The
@@ -401,11 +410,10 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
     requireDisposableRunner();
     await withRetry(2, (attempt) => inReviewedSandbox(["report", "decline"])(`agent-bug-report-${attempt}`, "react-ts", async (sandbox, candidate) => {
       await setUpForClaude(sandbox, candidate);
-      // A shipped rule flags its own example of what it catches, in an earlier session: the line the person disputes.
-      const steering = new Set((await repositoryRules(sandbox)).rules.filter((each) => each.source.kind === "pack" && each.on && each.mode === "steer" && each.inactive === undefined).map((each) => each.rule.id));
-      const [flagged] = [...(await recommendedPacks(sandbox)).keys()].flatMap((npmName) => installedPack(sandbox, npmName).rules)
-        .filter((rule) => steering.has(rule.id) && rule.examples !== undefined).sort((one, other) => one.id.localeCompare(other.id));
-      expect(flagged, "a steering pack rule that ships an example of what it catches").toBeDefined();
+      // A shipped rule flags its own example of what it catches, in an earlier session: the line the person disputes. One
+      // that steers where its example is, in the repository's own language, as fresh-install picks it.
+      const flagged = steeringRuleWithExamples((await repositoryRules(sandbox)).rules, [...(await recommendedPacks(sandbox)).keys()].flatMap((npmName) => installedPack(sandbox, npmName).rules), REACT_TS_LANGUAGE);
+      expect(flagged, "a steering pack rule that ships an example of what it catches, in the folder its pack runs at").toBeDefined();
       const earlier = "a3-flagged-session";
       const flagging = scriptedSession(sandbox, "claude-code", earlier);
       await flagging.start();

@@ -21,7 +21,7 @@ import { reviewedSetUp } from "../review/setup-steps.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type RepositoryKind, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type Host } from "../support/scripted-agent.js";
-import { expectOverviewShowsPacks, expectRecommendedPacksInstalled, expectStartedWithPackRules, installedPack as installedPackOf, recommendedPacks, repositoryRules as repositoryRulesOf, type EffectiveRule, type PackRule } from "../support/state-checks.js";
+import { expectOverviewShowsPacks, expectRecommendedPacksInstalled, expectStartedWithPackRules, examplesIn, installedPack as installedPackOf, recommendedPacks, repositoryRules as repositoryRulesOf, steeringRuleWithExamples, type EffectiveRule, type PackRule } from "../support/state-checks.js";
 
 const HOSTS: Host[] = ["claude-code", "codex", "cursor"];
 /** What set-up's summary says in place of the packs' count when it added none. */
@@ -35,9 +35,6 @@ const SETUP_STEPS = { install: "install", answers: { sessions: "sessions", "read
 
 /** npx downloads core and its engine package, and set-up then installs the packs. */
 const SETUP_TIMEOUT_MS = 1_200_000;
-
-/** Whether a file at `path`, relative to the repository, is in `folder` (`""` is the whole repository). */
-const inFolder = (path: string, folder: string): boolean => folder === "" || path.startsWith(`${folder}/`);
 
 /**
  * Each kind of first repository: whether a pack covers it, and the file extensions of its own language, whose rules a
@@ -124,22 +121,13 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
   it.runIf(covered)("checks a session in each coding agent with a rule of the recommended packs, in the repository's own language", async () => {
     const api = daemonClient(installed());
     const { rules } = await repositoryRules();
-    // A rule that steers here and ships, in the installed pack, an example of what it catches and its fix, both in the
-    // folder its pack was added at. One whose examples are in the repository's own language, so a grammar of its that
-    // does not load fails here; another language only when no such rule ships.
-    const steering = new Map(rules.filter((rule) => rule.source.kind === "pack" && rule.on && rule.mode === "steer" && rule.inactive === undefined).map((rule) => [rule.rule.id, rule.folder]));
-    const checked = (rule: PackRule): boolean => {
-      const folder = steering.get(rule.id);
-      return folder !== undefined && rule.examples !== undefined && inFolder(rule.examples.caught.path, folder) && inFolder(rule.examples.passes.path, folder);
-    };
-    const languageRank = (rule: PackRule): number => ([rule.examples!.caught.path, rule.examples!.passes.path].every((path) => language.test(path)) ? 0 : 1);
-    const [rule] = [...(await recommended()).keys()]
-      .flatMap((npmName) => installedPack(npmName).rules)
-      .filter(checked)
-      .sort((a, b) => languageRank(a) - languageRank(b) || a.id.localeCompare(b.id));
+    // A rule that steers here and ships examples its pack's folder holds, in the repository's own language, so a grammar
+    // of its that does not load fails here; another language only when no such rule ships.
+    const rule = steeringRuleWithExamples(rules, [...(await recommended()).keys()].flatMap((npmName) => installedPack(npmName).rules), language);
     expect(rule, "a steering rule with examples in the recommended packs").toBeDefined();
-    const ruleLanguage = languageRank(rule!) === 0 ? `a rule in the ${kind} repository's own language` : `no rule in the ${kind} repository's own language ships examples, so another language's rule`;
-    if (languageRank(rule!) === 1) console.warn(`fresh-install: ${ruleLanguage}: ${rule!.id}`);
+    const ownLanguage = examplesIn(rule!, language);
+    const ruleLanguage = ownLanguage ? `a rule in the ${kind} repository's own language` : `no rule in the ${kind} repository's own language ships examples, so another language's rule`;
+    if (!ownLanguage) console.warn(`fresh-install: ${ruleLanguage}: ${rule!.id}`);
     const { caught, passes } = rule!.examples!;
 
     for (const host of HOSTS) {

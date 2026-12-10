@@ -32,8 +32,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { assertNothingAsksForApproval, predatesApprovalRemoval } from "../support/approvals.js";
-import { FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT, FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE, resolveLatestSet, resolveSetFittingCore, type CandidateSet } from "../support/candidate-set.js";
+import { addDraft, type RuleDraft } from "../support/created-rule.js";
 import { apiSnapshot, daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail } from "../support/install.js";
 import { listenerPids } from "../support/port-listeners.js";
@@ -57,7 +58,7 @@ const RULE_ID = "local:no-console-log";
  * The rule a person adds: no `console.log` call in the repository's TypeScript source. The draft envelope is
  * `docs/writing-rules.md`'s ("Testing a draft"), with a case it catches and cases it passes, one of them a near miss.
  */
-const DRAFT = {
+const DRAFT: RuleDraft = {
   kind: "code",
   rule: {
     format: "rerail.policy/v1",
@@ -179,25 +180,24 @@ async function buildStart(rerail: Sandbox, previous: CandidateSet): Promise<void
   rerail.registry.setLatest({ [CORE_PACKAGE]: previous.core, ...previous.packs });
   await setUpRerail(rerail, { version: previous.core, agents: ["claude-code"] });
 
-  // A person adds a rule and checks it first. A release that still has the approval guard holds the rule in Log until a
-  // person approves it; one without runs it in Steer at once.
-  const draft = join(rerail.root, "draft.json");
-  writeFileSync(draft, JSON.stringify(DRAFT, null, 2));
-  const tested = await rerail.rerail(["rules", "test", draft]);
-  expect(tested.status, `${tested.stdout}\n${tested.stderr}`).toBe(0);
-  const added = await rerail.rerail(["rules", "add", draft]);
-  expect(added.status, `${added.stdout}\n${added.stderr}`).toBe(0);
+  // A person adds a rule and checks it first, as that release takes a new rule (`addDraft`). A release that still has
+  // the approval guard holds the rule in Log until a person approves it; one without runs it in Steer at once.
+  await addDraft(rerail, DRAFT);
   if (predatesApprovalRemoval(previous.core)) {
     const approved = await rerail.rerail(["rules", "approve", RULE_ID]);
     expect(approved.status, `${approved.stdout}\n${approved.stderr}`).toBe(0);
   }
 
-  // A session breaks it once, and is steered.
+  // A session breaks it once, and is steered: in the write's own turn from FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT.
+  // An older release may still be opening the new session's rules at its first write (#623), and steers at its next call.
   const session = scriptedSession(rerail, "claude-code", "upgrade-before");
   await session.start();
   const broken = await session.write("src/debug.ts", BREAKS_RULE);
-  expect(steerFor("src/debug.ts", broken), broken.output).toBeDefined();
-  expect(broken.output).toContain(RULE_ID);
+  const steersLate = predatesRelease(previous.core, FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT);
+  const next = steersLate && steerFor("src/debug.ts", broken) === undefined ? await session.shell("git status --short") : undefined;
+  const steer = steerFor("src/debug.ts", broken, next);
+  expect(steer, `${broken.output}\n${next?.output ?? ""}`).toBeDefined();
+  expect(steer!.text).toContain(RULE_ID);
   await session.stop();
 }
 

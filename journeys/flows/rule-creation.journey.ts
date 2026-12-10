@@ -1,9 +1,16 @@
 /**
  * F4 and F6, rule creation (`.design-release-journeys.md`, "5. Hand-written flows"). In a new React and TypeScript
- * repository with the candidate set up, a rule is created in each format `rerail rules add` takes (a JSON draft, and
- * from FIRST_CORE_ADDING_RERAIL_RULES a `.rerail` file), once by a person and once by a coding agent. Each is tested, added, shown, and
- * listed on the dashboard's Created by you page, and a scripted Claude Code session that breaks it is steered at once and
- * not by its fix. Nothing asks for an approval at any point: the API, the CLI, the steer and the dashboard say none.
+ * repository with the candidate set up, a rule is created in each format a rule is written in (a JSON draft, and from
+ * FIRST_CORE_ADDING_RERAIL_RULES a `.rerail` file), once by a person and once by a coding agent. Each is tested, added,
+ * shown, and listed on the dashboard's custom rules page (Created by you), and a scripted Claude Code session that
+ * breaks it is steered at once and not by its fix. Nothing asks for an approval at any point: the API, the CLI, the
+ * steer and the dashboard say none.
+ *
+ * How a rule is added is decided by the candidate's version (`keepsNewRulesInTheRepository`). Before
+ * FIRST_CORE_WITH_RULE_MIGRATION, `rerail rules add` keeps it on this computer. From it, the rule is a file in the
+ * repository's `.rerail/rules/` (`docs/writing-rules.md`, "A repository's own rules"), saved by the person or written by
+ * the agent's session, uncommitted, so it runs in this checkout; `rerail packs list` lists it there, and `rerail rules
+ * add` refuses a new rule, naming the file it goes in.
  *
  * From FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS until FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED a `.rerail`
  * rule is listed a second or two after `rules add` returns (#1440). On such a candidate the `.rerail` cases wait for the
@@ -13,14 +20,15 @@
  * approval guard's removal still holds a created rule in Log until a person approves it, so the steering and approval
  * checks are skipped for it, with the reason; the rest holds on every candidate.
  */
-import { realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { expect as expectPage } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { auditSettled } from "../support/audit.js";
-import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, FIRST_CORE_WITH_RULE_MIGRATION, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
+import { keepsNewRulesInTheRepository } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
 import { setUpRerail } from "../support/install.js";
@@ -67,7 +75,7 @@ async function listsRerailRulesLate(): Promise<boolean> {
  * One rule, in one format, named for the actor that creates it or the check it is for. Its marker, a call to a function
  * nothing else calls, is the one thing it forbids.
  */
-function ruleOf(format: Format, name: string): { id: string; marker: string; file: string; text: string } {
+function ruleOf(format: Format, name: string): { id: string; marker: string; file: string; text: string; saved: string } {
   const id = `local:journey-create-${format}-${name}`;
   const marker = `legacy${format === "json" ? "Json" : "Rerail"}${name.charAt(0).toUpperCase()}${name.slice(1)}`;
   const description = `Do not call ${marker}(): it is gone.`;
@@ -95,7 +103,7 @@ function ruleOf(format: Format, name: string): { id: string; marker: string; fil
         passed: [{ path: "src/a.ts", content: "current();\n" }],
       },
     };
-    return { id, marker, file: `${id.slice("local:".length)}.json`, text: JSON.stringify(draft, null, 2) };
+    return { id, marker, file: `${id.slice("local:".length)}.json`, text: JSON.stringify(draft, null, 2), saved: `${JSON.stringify(draft.rule, null, 2)}\n` };
   }
   const text = [
     `.policy "${id}" revision 1`,
@@ -113,7 +121,7 @@ function ruleOf(format: Format, name: string): { id: string; marker: string; fil
     ".end",
     "",
   ].join("\n");
-  return { id, marker, file: `${id.slice("local:".length)}.rerail`, text };
+  return { id, marker, file: `${id.slice("local:".length)}.rerail`, text, saved: text };
 }
 
 describe("rule creation on the candidate", () => {
@@ -154,9 +162,9 @@ describe("rule creation on the candidate", () => {
   });
 
   /** The rule `id` as the repository lists it for the checkout, or undefined while it is not listed. */
-  const listedRule = async (id: string): Promise<{ on: boolean; mode: string } | undefined> => {
+  const listedRule = async (id: string): Promise<{ on: boolean; mode: string; source: { kind: string; id: string } } | undefined> => {
     const rerail = installed();
-    const { rules } = await daemonClient(rerail).get<{ rules: Array<{ rule: { id: string }; on: boolean; mode: string }> }>("/api/repository/rules", { repository: repositoryKey, checkout: realpathSync(rerail.repo) });
+    const { rules } = await daemonClient(rerail).get<{ rules: Array<{ rule: { id: string }; on: boolean; mode: string; source: { kind: string; id: string } }> }>("/api/repository/rules", { repository: repositoryKey, checkout: realpathSync(rerail.repo) });
     return rules.find((each) => each.rule.id === id);
   };
 
@@ -178,7 +186,7 @@ describe("rule creation on the candidate", () => {
    * The rule `id` as the repository lists it after `rules add`. A `.rerail` rule is waited for where the candidate lists
    * it late (#1440).
    */
-  const listedAfterAdd = async (format: Format, id: string): Promise<{ on: boolean; mode: string } | undefined> => {
+  const listedAfterAdd = async (format: Format, id: string): Promise<{ on: boolean; mode: string; source: { kind: string; id: string } } | undefined> => {
     if (format === "rerail" && (await listsRerailRulesLate())) await rerailRuleListed(id);
     return await listedRule(id);
   };
@@ -188,7 +196,8 @@ describe("rule creation on the candidate", () => {
     const rerail = installed();
     const notTaken = await formatNotTaken(format);
     if (notTaken !== undefined) context.skip(notTaken);
-    const { id, marker, file, text } = ruleOf(format, who);
+    const { id, marker, file, text, saved } = ruleOf(format, who);
+    const inRepository = await keepsNewRulesInTheRepository(rerail);
     const review = reviewOf(format, who);
     const sessionId = `rule-creation-${format}-${who}`;
     const actor: Actor = who === "person" ? "person" : { agent: "claude-code", sessionId };
@@ -208,8 +217,24 @@ describe("rule creation on the candidate", () => {
       writeFileSync(draft, text);
       await review.step("test", async (step) => step.text(await step.typed(() => ran(["rules", "test", draft]))));
       await review.step("add", async (step) => {
-        step.text(await step.typed(() => ran(["rules", "add", draft])));
-        if (format === "rerail" && (await listsRerailRulesLate())) step.knownBug(1440);
+        if (!inRepository) {
+          step.text(await step.typed(() => ran(["rules", "add", draft])));
+          if (format === "rerail" && (await listsRerailRulesLate())) step.knownBug(1440);
+          return;
+        }
+        // The rule's file in the repository's `.rerail/rules/`: the draft's `rule` for a JSON rule, the file itself for a
+        // `.rerail` one. The person saves it; the agent writes it with its edit tool, which Rerail checks like any edit.
+        const ruleFile = `.rerail/rules/${file}`;
+        if (who === "person") {
+          mkdirSync(dirname(join(rerail.repo, ruleFile)), { recursive: true });
+          writeFileSync(join(rerail.repo, ruleFile), saved);
+        } else {
+          const written = await session.write(ruleFile, saved);
+          expect(written.steers, `the agent's write of ${ruleFile}:\n${written.output}`).toEqual([]);
+        }
+        const loaded = await step.typed(() => ran(["packs", "list"]));
+        step.text(loaded);
+        expect(loaded, "rerail packs list, among the repository's own rules").toContain(`${id} (`);
       });
       await review.step("show", async (step) => {
         const shown = await step.typed(() => ran(["rules", "show", id]));
@@ -222,7 +247,9 @@ describe("rule creation on the candidate", () => {
       expect(listed, `${id} in /api/repository/rules`).toMatchObject({ on: true });
       if (predates) await skippedPart(context, `${id} steers at once`, APPROVAL_GUARD_SKIP_REASON);
       else expect(listed, id).toMatchObject({ mode: "steer" });
-      expect((await api.get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules")).rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(id);
+      // Where the rule is kept: the repository's own rules (the `worktree` pack), or the rules kept on this computer.
+      if (inRepository) expect(listed!.source, `where ${id} comes from`).toMatchObject({ kind: "pack", id: "worktree" });
+      else expect((await api.get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules")).rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(id);
 
       // A session that breaks it is steered by it, and the fix is not.
       if (!predates) {
@@ -268,6 +295,7 @@ describe("rule creation on the candidate", () => {
   // FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS until FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED left it out of its
   // rules for a second or two after, reported `unavailable`, as `missing`, while a child process read its file (#1440).
   it("lists a .rerail rule when `rules add` returns (#1440)", async (context) => {
+    if (await keepsNewRulesInTheRepository(installed())) context.skip(`the candidate (${(await journeyCandidate()).core}) takes no new rule with rules add (from ${FIRST_CORE_WITH_RULE_MIGRATION}); the cases above check that a rule saved in .rerail/rules/ is listed at once`);
     if (await listsRerailRulesLate()) context.skip(`the candidate (${(await journeyCandidate()).core}) lists a .rerail rule a second or two after rules add returns (#1440, fixed in ${FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED})`);
     const rerail = installed();
     const { id, file, text } = ruleOf("rerail", "listed");
@@ -277,5 +305,21 @@ describe("rule creation on the candidate", () => {
     const whenAdded = await listedRule(id);
     expect(added.status, `rerail rules add\n${added.stdout}\n${added.stderr}`).toBe(0);
     expect(whenAdded, `${id} in /api/repository/rules when rules add returned`).toMatchObject({ on: true });
+  }, 300_000);
+
+  // From FIRST_CORE_WITH_RULE_MIGRATION, `rules add` keeps no new rule on this computer: it refuses it, names the file in
+  // the repository's `.rerail/rules/` that it goes in, and adds nothing.
+  for (const format of FORMATS) it(`\`rules add\` refuses a new ${format} rule and names the file in .rerail/rules/ it goes in`, async (context) => {
+    const rerail = installed();
+    if (!(await keepsNewRulesInTheRepository(rerail))) context.skip(`the candidate (${(await journeyCandidate()).core}) adds a new rule with rules add (until ${FIRST_CORE_WITH_RULE_MIGRATION})`);
+    const { id, file, text } = ruleOf(format, "refused");
+    const draft = join(rerail.root, file);
+    writeFileSync(draft, text);
+    const refused = await rerail.rerail(["rules", "add", draft]);
+    expect(refused.status, `rerail rules add ${draft}\n${refused.stdout}\n${refused.stderr}`).not.toBe(0);
+    expect(`${refused.stdout}${refused.stderr}`, "where rules add says the rule goes").toMatch(new RegExp(`\\.rerail/rules/[^\\s]+\\.${format}\\b`, "u"));
+    expect(await listedRule(id), `${id} in /api/repository/rules after the refusal`).toBeUndefined();
+    const { rules } = await daemonClient(rerail).get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules");
+    expect(rules.map((each) => each.rule?.id ?? each.id), "the library after the refusal").not.toContain(id);
   }, 300_000);
 });

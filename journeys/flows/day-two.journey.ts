@@ -45,7 +45,7 @@ const BASELINE_CALLS = 5;
 
 const RULE: CreatedRule = { id: "local:journey-day-two-call", marker: "dayTwoCall", mode: "steer" };
 const BREAKS = `${RULE.marker}();\n`;
-/** The second repository's own rule: `rerail rules add` adds a rule to the repository it runs in. */
+/** The second repository's own rule, added to the repository it is added in (`addCreatedRule`). */
 const SECOND_RULE: CreatedRule = { id: "local:journey-second-call", marker: "secondCall", mode: "steer" };
 const SECOND_BREAKS = `${SECOND_RULE.marker}();\n`;
 

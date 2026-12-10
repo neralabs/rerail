@@ -1,7 +1,8 @@
 /**
  * F10, uninstalling and reinstalling (`.design-release-journeys.md`, "5. Hand-written flows"). In a sandbox with the
- * candidate set up in Claude Code, Codex and Cursor, a person creates a rule and a scripted session breaks it and is
- * steered, so the sandbox holds rules and history. Each removal is the command line the installed `rerail-uninstall`
+ * candidate set up in Claude Code, Codex and Cursor, a person keeps a rule on this computer (`keepOnThisComputer`: from
+ * the release that keeps a new rule in the repository's `.rerail/rules/`, one a person brought from an earlier release)
+ * and a scripted session breaks it and is steered, so the sandbox holds rules and history. Each removal is the command line the installed `rerail-uninstall`
  * command file tells the coding agent to run, run as the agent runs it:
  *
  * - keeping a backup (`install --remove`): Rerail leaves every coding agent and the Rerail home's installation, and the
@@ -21,7 +22,7 @@ import { auditSettled } from "../support/audit.js";
 import { FIRST_CORE_DELETING_HOME_RECOVERY_RECORDS, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { installedInvocations } from "../support/command-files.js";
-import { addCreatedRule, breakingFile, type CreatedRule } from "../support/created-rule.js";
+import { breakingFile, keepOnThisComputer, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { knownBug } from "../support/known-bugs.js";
@@ -57,7 +58,7 @@ async function sandboxWithData(name: string, rerailHome?: "default"): Promise<{ 
     const { repositories } = await api.get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
     expect(repositories).toHaveLength(1);
 
-    await addCreatedRule(sandbox, RULE);
+    await keepOnThisComputer(sandbox, RULE);
     const session = scriptedSession(sandbox, "claude-code", BEFORE_SESSION);
     await session.start();
     try {

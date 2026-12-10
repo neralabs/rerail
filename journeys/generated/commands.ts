@@ -8,11 +8,18 @@ import { join } from "node:path";
 import { expect } from "vitest";
 import { candidatePredatesApprovalRemoval } from "../support/approvals.js";
 import { candidateCoreVersion, FIRST_CORE_ATTACHING_ON_ADD, predatesRelease } from "../support/candidate-features.js";
+import { importToLibrary, keepsNewRulesInTheRepository, type RuleDraft } from "../support/created-rule.js";
 import type { Sandbox } from "../support/sandbox.js";
 import { suggestedPacks } from "../support/state-checks.js";
 
 export type CommandCase =
-  | { run: string[]; status: number; check?: (result: { stdout: string; stderr: string }, sandbox: Sandbox) => Promise<void> }
+  | {
+    run: string[];
+    status: number;
+    /** What the person did before running the command, which its happy path needs. */
+    before?: (sandbox: Sandbox) => Promise<void>;
+    check?: (result: { stdout: string; stderr: string }, sandbox: Sandbox) => Promise<void>;
+  }
   /** A journey that already runs the command: its id in `manifest.ts`. */
   | { coveredBy: string }
   | { exempt: string };
@@ -22,7 +29,7 @@ const INTERNAL = "internal testing, not part of the release";
 /** The rule `rules test` and `rules add` read: a code rule, which needs no experimental switch. Written into the repository before the cases run. */
 export const DRAFT_FILE = "journey-draft.json";
 export const DRAFT_RULE_ID = "local:journey-no-old-tools-path";
-export const DRAFT = {
+export const DRAFT: RuleDraft = {
   kind: "code",
   rule: {
     format: "rerail.policy/v1",
@@ -128,6 +135,11 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
   "rules add": {
     run: ["rules", "add", DRAFT_FILE],
     status: 0,
+    // From FIRST_CORE_WITH_RULE_MIGRATION `rules add` takes no new rule (rule-creation checks its refusal): it edits a
+    // rule kept on this computer, one an earlier release created, as `rules import` brings it.
+    before: async (sandbox) => {
+      if (await keepsNewRulesInTheRepository(sandbox)) await importToLibrary(sandbox, DRAFT.rule);
+    },
     check: async ({ stdout }, sandbox) => {
       expect(stdout).toContain(`Added ${DRAFT_RULE_ID}`);
       // Nothing asks for an approval once the guard is removed: the rule is not left waiting for one.

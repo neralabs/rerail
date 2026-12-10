@@ -19,12 +19,14 @@ export const ruleCreation: JourneySpec = {
       budget: typed,
     },
     {
+      // A candidate before the release that keeps new rules in the repository's `.rerail/rules/` adds it with `rerail
+      // rules add journey-create-rerail-person.rerail` instead, timed the same way.
       id: "add",
-      title: "rerail rules add",
+      title: "Save the rule in .rerail/rules/",
       where: "Terminal",
-      input: { kind: "command", text: "rerail rules add journey-create-rerail-person.rerail" },
-      did: "Ran rerail rules add on the draft.",
-      expected: "The rule added and on.",
+      input: { kind: "command", text: "cp journey-create-rerail-person.rerail .rerail/rules/ && rerail packs list" },
+      did: "Saved the rule's file in the repository's .rerail/rules/, then ran rerail packs list.",
+      expected: "The rule listed among the repository's own rules.",
       budget: typed,
     },
     {
