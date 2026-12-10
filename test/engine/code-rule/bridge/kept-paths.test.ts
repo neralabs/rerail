@@ -1,24 +1,17 @@
-import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join, sep } from "node:path";
 import { getHeapSnapshot } from "node:v8";
-import { expect, it } from "vitest";
-import { ownCheckouts } from "../../../../src/engine/code-rule/attribution/registrations.js";
-import { CodeRuleBridge } from "../../../../src/engine/code-rule/code-rule-bridge.js";
-import type { CodeRuleAuditor } from "../../../../src/engine/code-rule/code-rule.js";
-import { WorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
-import { removeFolder } from "../../../support/platform/remove-folder.js";
+import { expect, it, vi } from "vitest";
+import { WorktreeView, WorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
+import { checkoutsAt, createBridge, git, registerBridgeCleanup, workingIn, workspace } from "./support/bridge-harness.js";
+
+registerBridgeCleanup();
 
 // Keep names long enough for V8 to slice them. The root names have no separators for Windows to replace.
 const paths = Array.from({ length: 10 }, (_, file) => [
   `module_at_checkout_root_${file}.py`,
   `src/module_in_a_subdirectory_${file}.py`,
 ]).flat();
-
-function git(cwd: string, ...args: string[]): void {
-  execFileSync("git", ["-c", "user.name=Rerail", "-c", "user.email=rerail@local", ...args], { cwd, stdio: "ignore" });
-}
 
 async function populate(root: string, watched: string): Promise<void> {
   for (const path of paths) {
@@ -30,21 +23,6 @@ async function populate(root: string, watched: string): Promise<void> {
   git(root, "add", ".");
   git(root, "commit", "--quiet", "-m", "seed");
   git(root, "worktree", "add", "--quiet", "--detach", watched);
-}
-
-function session(root: string, watched: string, walks: WorktreeWalks): CodeRuleBridge {
-  const checkoutOf = (path: string): string => resolve(root, path).startsWith(`${watched}${sep}`) ? watched : root;
-  const auditor: CodeRuleAuditor = {
-    openWorkspace: async () => undefined,
-    acceptsPath: path => path.endsWith(".py"),
-    auditGeneratedEdits: async (_session, { revision }) => ({ revision, disposition: "continue", violations: [], failures: [] }),
-    close: async () => undefined,
-    sourceRoot: checkoutOf,
-    workingCheckout: checkoutOf,
-  };
-  const checkouts = ownCheckouts();
-  checkouts.register(watched);
-  return new CodeRuleBridge(root, auditor, { worktreeWalks: walks, checkouts });
 }
 
 interface HeapSnapshot {
@@ -59,60 +37,76 @@ interface HeapSnapshot {
   readonly strings: string[];
 }
 
-function countPathSlices(heap: HeapSnapshot, absolute: ReadonlySet<string>): number {
+// V8 labels every slice "(sliced string)". This array identifies the exact string nodes for the checked names.
+class KeptNames extends Array<string> {}
+
+function countPathSlices(heap: HeapSnapshot, checkout: string, names: KeptNames): number {
   const { node_fields: nodes, node_types: [nodeKinds], edge_fields: edges, edge_types: [edgeKinds] } = heap.snapshot.meta;
   const type = nodes.indexOf("type");
   const name = nodes.indexOf("name");
   const edgeCount = nodes.indexOf("edge_count");
   const slice = nodeKinds.indexOf("sliced string");
+  const object = nodeKinds.indexOf("object");
   const edgeType = edges.indexOf("type");
   const edgeName = edges.indexOf("name_or_index");
   const target = edges.indexOf("to_node");
   const internal = edgeKinds.indexOf("internal");
+  const element = edgeKinds.indexOf("element");
   const parent = heap.strings.indexOf("parent");
-  expect(Math.min(type, name, edgeCount, slice, edgeType, edgeName, target, internal, parent)).toBeGreaterThanOrEqual(0);
+  const arrayName = heap.strings.indexOf(KeptNames.name);
+  expect(Math.min(type, name, edgeCount, slice, object, edgeType, edgeName, target, internal, element, parent, arrayName))
+    .toBeGreaterThanOrEqual(0);
 
-  let kept = 0;
+  const checked: number[] = [];
+  const slices = new Set<number>();
+  const prefix = `${checkout.replaceAll(sep, "/")}/`;
   let edge = 0;
   for (let node = 0; node < heap.nodes.length; node += nodes.length) {
     const end = edge + heap.nodes[node + edgeCount]! * edges.length;
-    if (heap.nodes[node + type] === slice) {
+    const kind = heap.nodes[node + type];
+    const checkedNames = kind === object && heap.nodes[node + name] === arrayName;
+    if (checkedNames || kind === slice) {
       for (; edge < end; edge += edges.length) {
-        if (heap.edges[edge + edgeType] !== internal || heap.edges[edge + edgeName] !== parent) continue;
-        const text = heap.strings[heap.nodes[heap.edges[edge + target]! + name]!]!;
-        kept += Number(absolute.has(text.replaceAll(sep, "/")));
+        const child = heap.edges[edge + target]!;
+        if (checkedNames && heap.edges[edge + edgeType] === element) checked.push(child);
+        if (kind !== slice || heap.edges[edge + edgeType] !== internal || heap.edges[edge + edgeName] !== parent) continue;
+        const text = heap.strings[heap.nodes[child + name]!]!;
+        if (text.replaceAll(sep, "/").includes(prefix)) slices.add(node);
       }
     }
     edge = end;
   }
-  return kept;
+  expect(checked).toHaveLength(names.length);
+  return new Set(checked.filter(node => slices.has(node))).size;
 }
 
-async function keptPathSlices(checkout: string): Promise<number> {
+async function keptPathSlices(checkout: string, names: KeptNames): Promise<number> {
   const chunks: Buffer[] = [];
   for await (const chunk of getHeapSnapshot()) chunks.push(chunk);
   const heap: HeapSnapshot = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  // Build the expected paths after the snapshot. Match only backing strings of slices, in either spelling.
-  const absolute = new Set(paths.map(path => join(checkout, path).replaceAll(sep, "/")));
-  return countPathSlices(heap, absolute);
+  return countPathSlices(heap, checkout, names);
 }
 
 it("does not keep absolute file paths behind a watched checkout's relative paths", async () => {
-  const folder = await realpath(await mkdtemp(join(tmpdir(), "rerail-kept-paths-")));
+  const folder = await workspace();
   const root = join(folder, "main");
   const watched = join(folder, "watched");
+  await populate(root, watched);
   const walks = new WorktreeWalks({ gapMs: 0 });
-  const bridge = session(root, watched, walks);
-  try {
-    await populate(root, watched);
-    await bridge.openWorkspace("session-1");
-    await bridge.checkpoint("turn");
-    await bridge.settleWorktreeWalk();
-    await walks.idle();
-    expect(walks.observations()).toBe(paths.length);
-    expect(await keptPathSlices(watched)).toBe(0);
-  } finally {
-    await bridge.close();
-    await removeFolder(folder);
-  }
+  const bridge = createBridge(root, {
+    openWorkspace: async () => undefined,
+    acceptsPath: path => path.endsWith(".py"),
+    auditGeneratedEdits: async (_session, { revision }) => ({ revision, disposition: "continue", violations: [], failures: [] }),
+    close: async () => undefined,
+    ...checkoutsAt(root, [watched]),
+  }, { worktreeWalks: walks, checkouts: workingIn(watched) });
+  using take = vi.spyOn(WorktreeView.prototype, "take");
+  await bridge.openWorkspace("session-1");
+  await bridge.checkpoint("turn");
+  await bridge.settleWorktreeWalk();
+  await walks.idle();
+  const names = new KeptNames(...take.mock.lastCall?.[1].sources.keys() ?? []);
+  expect([...names].sort()).toEqual([...paths].sort());
+  take.mockRestore();
+  expect(await keptPathSlices(watched, names)).toBe(0);
 }, 30_000);
