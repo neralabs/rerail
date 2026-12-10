@@ -290,6 +290,9 @@ declare module "*/ui/settings-writes.js" {
 }
 
 declare module "*/ui/shell.js" {
+  export function connectShell(page: { render?: () => void; enter?: (route: import("*/ui/routes.js").Route) => void }): void;
+  export function startRouting(): void;
+  export function syncUrl(): void;
   /** Who a change to pack `packId`'s rules belongs to: this worktree for its own rules, else the repository. */
   export function changeOwner(packId?: string): "repository" | "checkout";
 }
@@ -352,6 +355,10 @@ declare module "*/ui/routes.js" {
   export function bootRoute(search: string, hash: string): Route & { view: ViewName };
   export function urlFor(href: string, route: Partial<Route>, session?: string | null): string;
   export function repositoryUrl(href: string, key: string | null): string;
+}
+
+declare module "*/ui/views/history.js" {
+  export function enter(route: import("*/ui/routes.js").Route): void;
 }
 
 declare module "*/ui/views/index.js" {

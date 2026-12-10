@@ -352,6 +352,7 @@ export function startRouting() {
   // A session link is entered once the first sessions list is in, so a missing session can fall back.
   if (route.session !== undefined) pendingSession = route.session; else hooks.enter(route);
   window.addEventListener("popstate", onPopState);
-  window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
+  // A render can replace the address before the browser delivers the hash change.
+  window.addEventListener("hashchange", event => applyRoute(parseRoute(new URL(event.newURL).hash)));
   invalidate();
 }

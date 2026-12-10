@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { changeScope, loadEarlier, loadMoreFindings, loadMoreSessions, loadSession, loadSessionFindings, readHistoryRule, refresh, refreshNow, setNeeds, warmHistoryOutcomes } from "../../ui/poll.js";
 import { placeCorrections, sessionCorrections, sessionTurns } from "../../ui/sessions-model.js";
+import { connectShell, startRouting, syncUrl } from "../../ui/shell.js";
 import { data, pagedList, setScope, ui, type Violation } from "../../ui/state.js";
+import { enter as enterHistory } from "../../ui/views/history.js";
 import { currentNeeds } from "../../ui/views/index.js";
 
 /** How the test daemon answers one GET: the body, a `Response` (another status), or a promise of either. */
@@ -209,6 +211,33 @@ describe("the first page of a rule's History", () => {
         reply.resolve(firstPage(...fresh));
         await loading;
       }
+    }
+  });
+
+  it("shows the linked outcome even when a render precedes the hash change event", async () => {
+    const address = new URL("http://127.0.0.1:4000/?repository=A#history?outcome=logged&rule=r");
+    const browser = new EventTarget();
+    vi.stubGlobal("location", address);
+    vi.stubGlobal("window", browser);
+    vi.stubGlobal("history", { replaceState: (_state: unknown, _title: string, href: string) => { address.href = href; } });
+    data.repository = { setUp: true, repositoryKey: "A" };
+    answer = url => url.searchParams.get("outcome") === "steered" ? firstPage(2) : firstPage(1);
+    connectShell({ render: syncUrl, enter: enterHistory });
+    try {
+      startRouting();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ids(data.findings.rows)).toEqual(["v1"]);
+
+      address.hash = "history?outcome=steered&rule=r";
+      const navigation = Object.assign(new Event("hashchange"), { newURL: address.href });
+      syncUrl();
+      browser.dispatchEvent(navigation);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(ids(data.findings.rows)).toEqual(["v2"]);
+      expect(address.hash).toBe("#history?outcome=steered&rule=r");
+    } finally {
+      connectShell({ render: () => {}, enter: () => {} });
     }
   });
 
