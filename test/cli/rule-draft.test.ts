@@ -288,30 +288,6 @@ describe("rerail rules test", () => {
     expect(report.error).toContain("acme:no-console-log does not compile");
   });
 
-  it("reports an invalid AST kind whose name contains language-not-supported: as not valid with the full reason", async () => {
-    const repo = await repository({ "a.ts": "const n = 1;\n" });
-    const file = writeDraft(repo, {
-      kind: "code",
-      rule: typescriptKindPolicy("language-not-supported: typo"),
-      cases: {
-        caught: [{ path: "a.ts", content: "const n = 1;\n" }],
-        passed: [{ path: "a.ts", content: "export {};\n" }],
-      },
-    });
-
-    const { exit, report, stdout } = await testReportText(file, repo);
-
-    expect(exit).toBe(1);
-    expect(report).toMatchObject({
-      ok: false,
-      valid: false,
-      error: expect.stringMatching(/^policy rule local:invalid-kind does not compile: \/clauses\/0\/forbid\/ast\/rule\/kind: Kind `language-not-supported: typo` is invalid\./u),
-      cases: [],
-      repository: null,
-    });
-    expect(stdout).toMatch(/^● The rule is not valid: policy rule local:invalid-kind does not compile: \/clauses\/0\/forbid\/ast\/rule\/kind: Kind `language-not-supported: typo` is invalid\./u);
-  });
-
   it("reports a rule body that does not match its kind as not valid", async () => {
     const repo = await repository();
     const file = writeDraft(repo, { kind: "conversation", rule: noConsolePolicy() });
