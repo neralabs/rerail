@@ -456,8 +456,9 @@ export function isOpenRange(range) {
 // can be a later commit than the one the Release pull request checked. Each core is installed into a folder of its own
 // ($RERAIL_RELEASE_CORES, else ~/.cache/rerail-release-cores) and runs in a process of its own, so two releases' native
 // engines never load into one process. In CI that happens in jobs that hold no write token (release-pr.yml's
-// core-refusals, release-packs.yml's validate): a core's code never runs beside a token that can push or publish, though
-// in validate it could reach the run's artifact token (release-packs.yml says so at the load step).
+// core-refusals, release-packs.yml's cores): a core's code never runs beside a token that can push or publish. In cores
+// it could reach the run's artifact token, so it runs after the pack job has recorded the tarballs' digests, which the
+// tag and publish jobs check (checkDigests in packs.mjs).
 
 /** The first core release that exports `validateCodeRule` from `@neralabs/rerail/rules`. */
 export const FIRST_CHECKING_CORE = "0.1.5";

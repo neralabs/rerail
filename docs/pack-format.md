@@ -1095,7 +1095,9 @@ The publish gate is:
   (`packedPackRefusals` in `scripts/release/core.mjs`). The Release pull request raised the range for its own commit,
   and a run can pack a later one (one whose run was cancelled is released by the next push's), whose rules a core the
   range admits may refuse. A range whose oldest core is not on npm yet passes only on the commit that releases that
-  core, whose own engine the validation above ran. Only a release runs it: a push, or the Release pull request's dry run;
+  core, whose own engine the validation above ran. Only a release runs it: a push, or the Release pull request's dry run.
+  It runs in a job of its own once the tarballs are packed and their sha256 recorded, and the tag and publish jobs
+  refuse a tarball or manifest that is not the one packed, so a released core's code can't swap what is published;
 - the tag, made as soon as the checks above pass and before anything is published, so a pack's release never
   waits on npm; then, side by side, its GitHub Release and `npm publish --access public --tag next` with npm trusted
   publishing (the `release` environment, so a reviewer approves the run).

@@ -4,6 +4,7 @@
 // but not on npm is planned again by every later run (planPacks), so any re-run or the next push publishes it, which
 // npm's refusal to publish over a version it has makes safe.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -561,4 +562,48 @@ function packedEntry(folder, id) {
   if (manifest.length !== 1 || manifest[0].id !== id) throw new Error(`${folder} holds ${manifest.map((entry) => entry.id).join(", ") || "no pack"}, not ${id} alone`);
   if (!existsSync(join(folder, manifest[0].file))) throw new Error(`${id}: its manifest names ${manifest[0].file}, which ${folder} does not hold`);
   return { folder, entry: manifest[0] };
+}
+
+const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
+
+/**
+ * The sha256 of each file in `folder` by name: the pack job's `rule-packs` folder, its tarballs and the manifest.json
+ * packs-tag.mjs and packs-publish.mjs read. The pack job records it as its output before any released core runs, and
+ * each job that reads the folder back checks it with checkDigests first: any job in a run can replace the run's
+ * artifacts, but only the pack job sets its outputs. Throws on anything in the folder but a file.
+ */
+export function folderDigests(folder) {
+  return Object.fromEntries(
+    readdirSync(folder, { withFileTypes: true })
+      .sort((a, b) => (a.name < b.name ? -1 : 1))
+      .map((entry) => {
+        if (!entry.isFile()) throw new Error(`${join(folder, entry.name)} is not a file`);
+        return [entry.name, sha256(join(folder, entry.name))];
+      }),
+  );
+}
+
+/**
+ * Throws unless `folder` holds exactly the files `pinned` names, each with its sha256: `pinned` is folderDigests's JSON
+ * as the pack job recorded it. Names every file that differs, was not packed or is missing. An empty or unreadable
+ * `pinned` throws too, so a lost job output stops the job instead of passing it.
+ */
+export function checkDigests(folder, pinned) {
+  let digests;
+  try {
+    digests = JSON.parse(pinned);
+  } catch {
+    digests = null;
+  }
+  if (digests === null || typeof digests !== "object" || Array.isArray(digests) || Object.keys(digests).length === 0) {
+    throw new Error(`no digests from the pack job to check ${folder} against`);
+  }
+  const found = readdirSync(folder, { withFileTypes: true });
+  const problems = found.flatMap((entry) => {
+    if (!Object.hasOwn(digests, entry.name)) return [`${entry.name} was not packed by the pack job`];
+    return entry.isFile() && sha256(join(folder, entry.name)) === digests[entry.name] ? [] : [`${entry.name} is not the file the pack job packed`];
+  });
+  const names = new Set(found.map((entry) => entry.name));
+  for (const name of Object.keys(digests)) if (!names.has(name)) problems.push(`${name} is missing`);
+  if (problems.length > 0) throw new Error(`${folder} is not what the pack job packed: ${problems.join("; ")}`);
 }
