@@ -616,13 +616,14 @@ describe("the sandbox", () => {
     }
   });
 
-  it("keeps the whole inherited PATH after the stub folder, and a real gh signed out", async () => {
+  it("keeps the whole inherited PATH after the stub folder and Rerail's launcher folder, and a real gh signed out", async () => {
     const sandbox = await createSandbox({ name: "gh-path", repo: "empty" });
     try {
       const env = sandbox.env("person");
       const folders = (env.PATH ?? "").split(delimiter);
       expect(folders[0]).toBe(join(sandbox.root, "bin"));
-      expect(folders.slice(1)).toEqual((process.env.PATH ?? "").split(delimiter));
+      expect(folders[1], "the launcher folder set-up adds to a person's shell profile").toBe(join(sandbox.rerailHome, "bin"));
+      expect(folders.slice(2)).toEqual((process.env.PATH ?? "").split(delimiter));
       for (const variable of ["GH_CONFIG_DIR", "APPDATA", "LOCALAPPDATA"]) {
         if (variable === "GH_CONFIG_DIR" || process.platform === "win32") expect(env[variable]?.startsWith(sandbox.root)).toBe(true);
       }

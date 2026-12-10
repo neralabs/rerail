@@ -4,7 +4,7 @@
  * runs is the candidate's installed bytes, never the repository checkout's.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FIRST_CORE_WITH_ENGINE_PACKAGES, predatesRelease } from "./candidate-features.js";
 import { CORE_PACKAGE } from "./candidate-set.js";
@@ -148,16 +148,6 @@ export async function setUpRerail(sandbox: Sandbox, options: { version: string; 
   const screens = await answerSetup(sandbox, first, "setup", sandbox.repo, options.progress);
   await assertCandidateInstalled(sandbox, options.version);
   return screens;
-}
-
-/**
- * Starts Rerail in another repository of the sandbox, `repo`, as a person adds one once Rerail is set up: `rerail start`
- * there, which runs set-up's questions in a repository not set up, answered as {@link setUpRerail} answers them.
- * Answers what it showed.
- */
-export async function startRerailIn(sandbox: Sandbox, repo: string): Promise<SetupScreens> {
-  const first = await sandbox.rerail(["start", "--json"], { env: AUTOSTART_ALLOWED, cwd: repo });
-  return await answerSetup(sandbox, first, `start-${basename(repo)}`, repo);
 }
 
 /** Whether the absolute `path` is `folder` or inside it, in either spelling of the folder (`/tmp` is `/private/tmp` on macOS). */
