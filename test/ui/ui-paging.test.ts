@@ -7,7 +7,7 @@ import { enter as enterHistory } from "../../ui/views/history.js";
 import { currentNeeds } from "../../ui/views/index.js";
 
 /** How the test daemon answers one GET: the body, a `Response` (another status), or a promise of either. */
-type Answer = (url: URL, request?: RequestInit) => unknown;
+type Answer = (url: URL) => unknown;
 
 let requested: URL[] = [];
 let answer: Answer = () => ({});
@@ -21,10 +21,10 @@ beforeEach(() => {
   requested = [];
   answer = () => ({});
   vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
-  vi.stubGlobal("fetch", async (input: URL, request?: RequestInit) => {
+  vi.stubGlobal("fetch", async (input: URL) => {
     const url = new URL(input);
     requested.push(url);
-    const answered = await answer(url, request);
+    const answered = await answer(url);
     return answered instanceof Response ? answered : new Response(JSON.stringify(answered), { status: 200 });
   });
   setScope({ repository: "A" });

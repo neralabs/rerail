@@ -448,11 +448,10 @@ function readOutcome() {
   void readHistoryRule().then(invalidate, refreshNow);
 }
 
-/** Read the top rule once the ranking picks it. */
+/** The shown rule follows the ranking (the top one, before any is chosen): fetch its violations once it changes. */
 export function afterPoll() {
   const id = historyRuleId();
-  if (id === null) return;
-  if (data.findings.owner !== findingsOwner(id)) refreshNow();
+  if (id !== null && data.findings.owner !== findingsOwner(id)) refreshNow();
 }
 
 /** Show rule `id`, every one of its violations, and fetch them. */
