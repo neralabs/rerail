@@ -149,6 +149,8 @@ export interface SceneSession extends SceneAgent {
   turnEnd(): Promise<Answer>;
   /** The engine service's idle suspension (30 minutes quiet, here at once); the session's next event resumes it. */
   suspend(): Promise<void>;
+  /** Settles once the session's code rules have opened, or failed to: what a session opened with `rulesOpen: false` did not wait for. */
+  rulesOpened(): Promise<void>;
   end(): Promise<void>;
 }
 
@@ -400,6 +402,9 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
       turnEnd,
       async suspend() {
         await runtimeFor(folder).closeIdleSession(id, { evenIfOwing: true });
+      },
+      async rulesOpened() {
+        await runtimeFor(folder).codeRulesOpened(id);
       },
       async end() {
         await ingest({ kind: "session-end", eventId: nextId("end"), sessionId: id, session: descriptor });

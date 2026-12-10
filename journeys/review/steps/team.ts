@@ -1,13 +1,13 @@
-/** The teammate-clone journey's steps (`journeys/flows/teammate-clone.journey.ts`). */
+/** The team flow's steps (`journeys/flows/team.journey.ts`). */
 import { agentCall, installing, sessionStart, typed } from "../budgets.js";
 import type { JourneySpec } from "../types.js";
 
-export const teammateClone: JourneySpec = {
-  id: "teammate-clone",
-  title: "A teammate's clone runs the rule the team committed",
-  who: "A developer who clones a repository where a teammate committed a Rerail rule.",
-  goal: "Set Rerail up in the clone and have the team's rule steer their coding agent, not the team's older code.",
-  mistake: "The agent writes a call the committed rule forbids.",
+export const team: JourneySpec = {
+  id: "team",
+  title: "The team: a teammate's clone runs the rule the team committed",
+  who: "A developer joining a team whose repository already has Rerail rules committed.",
+  goal: "Clone the repository, set Rerail up, and be steered by the team's rule with the team's settings, never for code from before it.",
+  mistake: "The agent writes a call the team's committed rule forbids.",
   steps: [
     {
       id: "install",
@@ -62,6 +62,15 @@ export const teammateClone: JourneySpec = {
       did: "The agent wrote a call the committed rule forbids.",
       expected: "A steer naming the rule, in the answer to the edit's own result.",
       budget: { ...agentCall, steer: true },
+    },
+    {
+      id: "import",
+      title: "Import the team's rule settings",
+      where: "Terminal",
+      input: { kind: "command", text: "rerail rules import team-settings.json" },
+      did: "Ran rerail rules import with the file the teammate exported with rerail rules export.",
+      expected: "The repository's rule settings as the teammate has them: the pack rule they turned off is off here too.",
+      budget: typed,
     },
   ],
 };

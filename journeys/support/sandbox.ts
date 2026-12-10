@@ -359,8 +359,10 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
     GIT_CONFIG_NOSYSTEM: "1",
     BROWSER: "none",
     // The inherited PATH stays whole (git and node sit beside a real gh); the stub folder goes first. A real gh that
-    // still runs finds no login: no token, and its configuration folder is empty.
-    PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+    // still runs finds no login: no token, and its configuration folder is empty. Then Rerail's launcher folder
+    // (`<Rerail home>/bin`, LAUNCHER_DIR), which set-up adds to a person's shell profile (RERAIL_MODIFY_PATH=0 keeps it
+    // from this machine's), so a coding agent's session runs `rerail feedback` and the like as the steer tells it to.
+    PATH: [bin, join(rerailHome, "bin"), process.env.PATH ?? ""].join(delimiter),
     GH_CONFIG_DIR: join(home, ".config", "gh"),
     GH_PROMPT_DISABLED: "1",
     GH_NO_UPDATE_NOTIFIER: "1",
