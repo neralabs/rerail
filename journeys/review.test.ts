@@ -240,7 +240,7 @@ describe("the review page", () => {
     const now = reviewJourney(JOURNEY, [record([ran({ id: "a" }), ran({ id: "b", responseMs: 20_000 })]), record([ran({ id: "a" })], "win32-x64")]);
     const earlier = (builtAt: string, steps: StepRecord[], extra: Partial<HistoryRun> = {}): HistoryRun => ({ builtAt, runUrl: `https://example.test/runs/${builtAt.slice(8, 10)}`, records: [record(steps)], ...extra });
     const history = [
-      earlier("2026-12-05T07:20:00.000Z", [ran({ id: "a" }), ran({ id: "b" })], { commit: "0123456789abcdef", branch: "a-branch" }),
+      earlier("2026-12-05T07:20:00.000Z", [], { commit: "0123456789abcdef", branch: "a-branch", records: [{ ...record([ran({ id: "a" }), ran({ id: "b" })]), core: "0.2.4-main.g0123456" }] }),
       // A journey the review no longer has keeps its records in earlier runs.
       earlier("2026-12-06T07:20:00.000Z", [], {
         commit: "fedcba9876543210",
@@ -250,9 +250,9 @@ describe("the review page", () => {
     const html = renderIndex([now], [JOURNEY], { ...RUN, commit: "aaaaaaaaaaaa" }, history);
     expect(html.match(/<table>/gu), "one table").toHaveLength(1);
     expect(html, "a row or link for a journey the review no longer has").not.toContain("fresh-install");
-    // The columns: this run's, then Dec 6's, then Dec 5's, whatever order the history came in.
+    // The columns: this run's, then Dec 6's, then Dec 5's, whatever order the history came in, each under the version it tested.
     const heads = [...html.matchAll(/<th scope="col" class="run[^"]*"[^>]*>(.*?)<small>(.*?)<\/small>/gu)].map(([, when = "", under = ""]) => `${when.replace(/<[^>]+>/gu, "")} | ${under}`);
-    expect(heads).toEqual(["This run | Dec 7, 00:00<br>aaaaaaa", "Dec 6, 07:20 | fedcba9", "Dec 5, 07:20 | 0123456<br>a-branch"]);
+    expect(heads).toEqual(["This run | Dec 7, 00:00<br>0.2.4", "Dec 6, 07:20 | 0.2.4", "Dec 5, 07:20 | 0.2.4-main.g0123456<br>a-branch"]);
     // A row per platform with data in any run, Linux x64 first, each with a square per step in each run.
     const rows = [...html.matchAll(/<th scope="row" class="os frozen">(.*?)<\/th>(.*?)<\/tr>/gu)];
     expect(rows.map(([, os]) => os)).toEqual(["Linux x64", "Windows x64"]);

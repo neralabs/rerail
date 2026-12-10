@@ -656,7 +656,7 @@ figure{margin:14px 0 0}figcaption{font-size:12px;font-weight:600;color:var(--mut
 .na{color:var(--subtle-foreground);font-size:12.5px}
 .sq.none{background:transparent;box-shadow:inset 0 0 0 1.5px var(--border)}.sq.none::after{content:"";width:4px;height:4px;border-radius:50%;background:var(--subtle-foreground)}.sq.worse{box-shadow:0 0 0 2px var(--card),0 0 0 3.5px var(--stuck)}
 .history table{width:auto;min-width:100%}.history th,.history td{padding:3px 8px;border-bottom:0}.history tbody tr.first>*{border-top:1px solid var(--border);padding-top:10px}.history tbody tr:last-child>*{padding-bottom:10px}
-.history thead th{white-space:nowrap}.history thead th.run{text-align:left;font-size:12px}.history thead th.run small{display:block;max-width:110px;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:var(--subtle-foreground);font-family:var(--font-mono);font-size:11px}
+.history thead th{white-space:nowrap}.history thead th.run{text-align:left;font-size:12px}.history thead th.run small{display:block;max-width:150px;overflow:hidden;text-overflow:ellipsis;font-weight:400;color:var(--subtle-foreground);font-family:var(--font-mono);font-size:11px}
 .history .now{background:var(--brand-subtle)}.history thead th.now{background:color-mix(in srgb,var(--brand) 10%,var(--background))}
 .history tbody th.journey{vertical-align:top;min-width:240px;max-width:340px;font-weight:400}.history th.journey .cellnote{display:block;margin-top:2px}
 .history tbody th.os{font-weight:400;font-size:12px;color:var(--muted-foreground);white-space:nowrap;min-width:0;max-width:none;vertical-align:middle}
@@ -773,6 +773,8 @@ interface Column {
   /** This run's column links each square to its step's card; an earlier run's to that run's page. */
   current: boolean;
   run: { runUrl?: string; commit?: string; branch?: string; builtAt: string };
+  /** The core version its records are of, such as `0.2.7-main.g4d417f3`; each, should they differ; none without records. */
+  versions: string[];
   verdicts: Map<string, Map<string, StepVerdict[]>>;
 }
 
@@ -780,16 +782,16 @@ function columnOf(reviews: readonly JourneyReview[], platforms: readonly string[
   const verdicts = new Map(
     reviews.map((review) => [review.spec.id, new Map(platformViews(review, platforms).flatMap((view) => (view.verdicts === undefined ? [] : [[view.platform, view.verdicts] as const])))] as const),
   );
-  return { current, run, verdicts };
+  const versions = [...new Set(reviews.flatMap((review) => [review.primary, ...review.others].map((record) => record.core)))];
+  return { current, run, versions, verdicts };
 }
 
-/** A column's heading: when it ran, linking to the run, and its commit, with its branch when that is not main. */
+/** A column's heading: when it ran, linking to the run, and the version it tested, with its branch when that is not main. */
 function columnHead(column: Column): string {
   const when = column.current ? "This run" : shortTime(column.run.builtAt);
   const linked = column.run.runUrl === undefined || column.current ? escapeHtml(when) : `<a href="${escapeHtml(column.run.runUrl)}">${escapeHtml(when)}</a>`;
-  const commit = column.run.commit === undefined ? "" : column.run.commit.slice(0, 7);
   const branch = column.run.branch === undefined || column.run.branch === "main" ? "" : column.run.branch;
-  const under = [column.current ? shortTime(column.run.builtAt) : "", commit, branch].filter((part) => part !== "").map(escapeHtml).join("<br>");
+  const under = [column.current ? shortTime(column.run.builtAt) : "", ...column.versions, branch].filter((part) => part !== "").map(escapeHtml).join("<br>");
   return `<th scope="col" class="run${column.current ? " now frozen" : ""}"${branch === "" ? "" : ` title="${escapeHtml(branch)}"`}>${linked}<small>${under}</small></th>`;
 }
 
