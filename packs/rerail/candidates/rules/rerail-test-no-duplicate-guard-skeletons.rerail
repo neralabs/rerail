@@ -226,15 +226,7 @@ DUPLICATE_ONCE_GUARD(f) :- self_replacing_fn(f), fn_body(f, b), !other_effect(b)
 DUPLICATE_ONCE_GUARD(i) :- kind(cc, "catch_clause"), field(cc, "body", b), report_once_guard(b, i, k), !other_effect(k),
     writes_log(k).
 
-// ---- Tests: the original samples ----
-
-// The copied guard from PR 975.
-
-// The copied guard from PR 979.
-
-// The shared helper's own definition is not a copy.
-
-// A file that calls the shared helper.
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
 
 // ---- Tests: shapes that are reported ----
 
@@ -324,24 +316,6 @@ DUPLICATE_ONCE_GUARD(i) :- kind(cc, "catch_clause"), field(cc, "body", b), repor
     .expect DUPLICATE_ONCE_GUARD at "src/engine/cache-log.ts":3
 .end
 
-// ---- Tests: red-team evasions that are still reported ----
-
-// Negated set test.
-// An exported copy of the guard.
-// Logging through process.emitWarning.
-// Logging through writeSync.
-// A whole-set clear elsewhere does not excuse the guard.
-// A self-replacing function instead of a flag.
-// A guard that reports a reason string.
-// A guard that reports a detail string.
-// Writer injected as a parameter.
-// A reset inside a test hook does not excuse the guard.
-// Function used in a promise `.catch`.
-// Function used in an `.on("error", …)` listener.
-// Flag hidden in an `||` chain with a quiet switch.
-// Flag hidden in an `||` chain with a writable check.
-// A timestamp compared with undefined standing in for the flag.
-
 // ---- Tests: code left alone ----
 
 // A shared helper that callers hand the line to log.
@@ -407,25 +381,3 @@ DUPLICATE_ONCE_GUARD(i) :- kind(cc, "catch_clause"), field(cc, "body", b), repor
         }
         ```
 .end
-
-// ---- Tests: red-team look-alikes that are left alone ----
-
-// Deprecated-option notices.
-// Per-turn notices.
-// Guard that also closes a frame channel.
-// Guard that also stops a worker.
-// Guard that closes a session channel.
-// An announcer.
-// A flush lock.
-// A once-per-outage note.
-// Socket watcher start.
-// Exit handler installation.
-// Schema upgrade.
-// Control server.
-// Session notices.
-// Watched roots.
-// Daemon session notices.
-// Upgrade session.
-// Deprecations.
-// Legacy columns.
-// Event stream.

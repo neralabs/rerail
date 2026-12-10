@@ -193,12 +193,7 @@ copy(c, d) :- pair(c, d, n), sh = count : { same_at(c, d, _) }, sh + 1 = n, swap
 .violation REPEATED_SIBLING_TEST(at: node) "This case repeats two or more sibling cases statement for statement, changing only inputs or expected values. Merge them into one `it.each([...])` (or `test.each`) with a labelled row per case and the shared body written once. Leave them separate if each proves a different behaviour a row label could not name."
 REPEATED_SIBLING_TEST(c) :- copy(c, d), copy(c, e), d != e.
 
-// The samples' marked cases repeat the log-once idea with different steps (extra reads, other mocks), not the same
-// statements; the structural comparison does not reach them, so these runs only check the rule stays sound there.
-
-// Conforming sample: already table-driven.
-
-// Conforming sample: short, distinct behaviours.
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
 
 // Three copies differing only in literal arguments and expected values.
 .test caught_copied_error_cases exactly
@@ -304,22 +299,6 @@ REPEATED_SIBLING_TEST(c) :- copy(c, d), copy(c, e), d != e.
         ```
 .end
 
-// Five three-statement copies: short, but many.
-
-// Four CLI error cases with the same steps.
-
-// An aliased test function, and one case whose last check reads another member.
-
-// Inputs passed in as file-level constants.
-
-// Expected values that are members of an imported enum.
-
-// A swapped fixture helper and an imported expected constant.
-
-// Single cases that repeat a sibling `it.each` case: they belong in its table.
-
-// One differing setup call per case.
-
 // The table-driven form the message asks for.
 .test passed_table_driven exactly
     .fixture "test/parse/parse.test.ts" ```
@@ -398,5 +377,3 @@ REPEATED_SIBLING_TEST(c) :- copy(c, d), copy(c, e), d != e.
         });
         ```
 .end
-
-// Red-team attacks: distinct scenarios that share scaffolding, matchers or step shapes.

@@ -252,12 +252,7 @@ back_on_real_timers(a) :- timing_assertion(a), real_timer_hook(h), nearest(h, g,
 WALL_CLOCK_ASSERT(a) :- timing_assertion(a), !under_fake_timers(a), !polling_deadline(a).
 
 // ---- tests --------------------------------------------------------------------------------------------------
-
-// Reviewer-marked samples: wall-clock bounds and a timing ratio.
-
-// Reviewer-marked samples: SQLite read durations bounded in ms.
-
-// The fixed versions: deterministic work counters.
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
 
 // Other clocks, matchers and assertion styles.
 .test caught_other_spellings exactly
@@ -379,16 +374,3 @@ WALL_CLOCK_ASSERT(a) :- timing_assertion(a), !under_fake_timers(a), !polling_dea
         });
         ```
 .end
-
-// ---- red-team attacks: caught ---------------------------------------------------------------------------------
-// A timing helper imported from another file, named for timing.
-// Fake timers in a sibling test do not exempt this one.
-// hrtime and process.uptime clocks.
-// chai-style upper bounds.
-// Imported helpers named for timing (msOf, runTimed), including a destructured result.
-// A loop that only does work is not a polling wait.
-// A nested describe that restores real timers.
-
-// ---- red-team attacks: left alone (counters, polling waits, deadlines, schedules, fake timers) ------------------
-// Work counts, not times.
-// Each of these is a legitimate deadline, schedule or fake-clock check.

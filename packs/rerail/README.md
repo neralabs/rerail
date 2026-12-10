@@ -650,7 +650,8 @@ sleeps of 100 ms or more followed by an assertion, or clock-only polling loops) 
 accumulating multiple real timer ticks (`>= N` calls on a spy or counter). Use `vi.useFakeTimers()` (scoping `toFake`
 across non-fakeable OS/native seams) or await an explicit event or callback instead (see `docs/testing.md`). Short
 sleeps inside real I/O polling loops, `Promise.race` timeout deadlines, sleeps under 100 ms, and event-driven
-`vi.waitFor` waits on a single state transition or exact count pass.
+`vi.waitFor` waits on a single state transition or a small exact call count (fewer than 3 calls; `toHaveBeenCalledTimes(N)`
+with `N >= 3` counts as tick polling) pass.
 
 History: Built on #667 (`test/daemon/remote-sink.test.ts` 300 ms / 600 ms sleeps), #1327 (`native-session-server.test.ts`
 and `engine-service-runtimes.test.ts` waiting on five real 250 ms timer ticks), and #1520 (`test/daemon/tray.test.ts`

@@ -226,16 +226,7 @@ in_support(x) :- docof(x, d), path_part(d, "support").
 .violation DUPLICATE_TEST_SETUP(at: node) "This multi-line setup repeats one in another test or test file. Move it into one helper and call that instead: a function in test/support/ (or the folder's shared support module) when other test files repeat it, or a local function when only tests in this file do. Pass what differs between copies (names, paths, file contents, mock values) as parameters. Leave it only if the repetition itself is what the test checks."
 DUPLICATE_TEST_SETUP(x) :- reportable(r), !contains_reported_run(r), report_at(r, x), !in_support(x).
 
-// ---- samples -------------------------------------------------------------------------------------------------
-
-// The temp-dir fixture of oxlint-oracle is the one of biome-oracle, apart from the temp-dir prefix; the loop that
-// writes the files is the verbatim part.
-
-// startDaemon() is the one of hook-write-lock.test.ts.
-
-// A focused unit test without repeated setup.
-
-// A concise local setup helper, no copied blocks.
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
 
 // ---- own cases -----------------------------------------------------------------------------------------------
 
@@ -407,37 +398,3 @@ DUPLICATE_TEST_SETUP(x) :- reportable(r), !contains_reported_run(r), report_at(r
         });
         ```
 .end
-
-// ---- red-team attacks ----------------------------------------------------------------------------------------
-
-// Caught: renamed local (home / dir), the same temp-home setup.
-
-// Caught: the same HTTP server harness in two tests, with another response body.
-
-// Caught: the same one-shot mock setup in two tests.
-
-// Caught: the same database setup in two tests.
-
-// Passed: per-test mock scenarios with different values use the same API but are not a copy.
-
-// Caught: the same temp repo, write, environment and spawn inside each test's try block.
-
-// Caught: the same hand-written fake daemon machine in both tests.
-
-// Caught: the same frozen clock and faked platform in both tests.
-
-// Passed: repeated steps inside one test are what that test checks.
-
-// Passed: a daemon restarted within one test.
-
-// Passed: code in a support/ folder is the shared helper itself.
-
-// Passed: tests that only call helpers with per-test data.
-
-// Passed: tests that only call helpers with per-test data.
-
-// Passed: a daemon restarted within one test.
-
-// Passed: tests that only call helpers with per-test data.
-
-// Passed: a per-file hoisted vi.mock at the top level.

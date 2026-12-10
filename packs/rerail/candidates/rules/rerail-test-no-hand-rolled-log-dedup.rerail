@@ -3,7 +3,7 @@
 .language typescript
 .mode log
 .scope include "src/**/*.ts", "src/**/*.tsx"
-.scope exclude "src/engine/storage/stored-list.ts", "**/*.test.ts", "**/*.spec.ts", "**/test/**", "**/tests/**", "**/__tests__/**"
+.scope exclude "src/engine/storage/stored-list.ts", "**/*.d.ts", "**/*.test.ts", "**/*.spec.ts", "**/test/**", "**/tests/**", "**/__tests__/**"
 
 // Reports state whose only job is to make a log line be said once. The state must outlive the call: it is
 // module-level, captured from an enclosing function, a `this.` member or a static class field. Three shapes count:
@@ -231,18 +231,7 @@ LOG_ONCE_FLAG(w) :- dedup_write(w, t, "flag", f), persistent(t, f), !teardown_na
 .violation LOG_ONCE_SET(at: node) "Remove this set or map of already-logged errors. Log the failure with one plain line each time, or, to say it once per process and place, call the shared `nameOnce` helper from src/engine/storage/stored-list.ts with the log, the database file and place, and the line. Leave it when the collection also drives real behaviour, such as a breaker's backoff or dropped-event counts."
 LOG_ONCE_SET(w) :- dedup_write(w, t, "set", f), persistent(t, f), !breaker(f).
 
-// ---- Samples ------------------------------------------------------------------------------------------------------
-// Module-level owner-read flag gating a stderr write.
-
-// Captured `failing` flag with a once-logged error and a recovery line.
-
-// Module-level map of sets deduping stderr messages.
-
-// The shared nameOnce helper itself.
-
-// A caller of nameOnce.
-
-// A genuine outage breaker managing backoff and dropped events.
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
 
 // ---- Own cases ----------------------------------------------------------------------------------------------------
 // An instance flag gate and a module-level seen-set with early return.
@@ -356,36 +345,3 @@ LOG_ONCE_SET(w) :- dedup_write(w, t, "set", f), persistent(t, f), !breaker(f).
         }
         ```
 .end
-
-// ---- Red-team attacks: evasions ---------------------------------------------------------------------------------
-// Seen-set hidden in a check-and-write helper.
-
-// Flag hidden in a check-and-write helper.
-
-// Logging through process.emitWarning.
-
-// Logging through a local `say` wrapper.
-
-// Flag with inverted sense.
-
-// Logging only on a change of state.
-
-// Logging through a method wrapper.
-
-// Check-and-write helper written as a method.
-
-// Logging through an injected notify callback.
-
-// A plain timestamp does not make a breaker.
-
-// A "retrieve" name does not make a breaker.
-
-// Static class field flag.
-
-// Negated snapshot of the flag read by the gate.
-
-// Snapshot of `seen.has(k)` read by the gate.
-
-// Count map whose first hit logs.
-
-// ---- Red-team attacks: misfires (state that does real work; must not be reported) ------------------------------

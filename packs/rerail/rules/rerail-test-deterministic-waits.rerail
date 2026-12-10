@@ -16,13 +16,13 @@
 //    (`until(() => Date.now() >= deadline)`), and a loop of sleeps that only counts or reads the clock. Both are
 //    sleeps spelled as polling. A helper that sleeps for its argument is reported at the call the test asserts on.
 //  * TEST_TICK_POLL: vi.waitFor / vi.waitUntil / expect.poll that waits until a spy or a tick counter reaches at
-//    least N calls. That counts real timer ticks.
+//    least N calls (or `toHaveBeenCalledTimes(N)` with N >= 3). That counts real timer ticks.
 // Not reported, on purpose:
 //  * a sleep that is one step of a loop polling a real condition (a socket, a child process, a file);
 //  * a timer used as a deadline (it rejects) inside a promise that settles on an event;
 //  * a sleep no assertion follows: it plays the duration of a fake's work (a lock holder, a slow endpoint);
 //  * callback setTimeout sleeps where vi.useFakeTimers() is installed: the test drives them;
-//  * sleeps under 100 ms, and polls for an exact count, a state, or "at least N" rows, bytes or lines.
+//  * sleeps under 100 ms, and polls for a small exact call count (< 3), a state, or "at least N" rows, bytes or lines.
 
 #include "tsx/names.rerail"
 #include "tsx/eslint-a-common.rerail"
@@ -272,7 +272,7 @@ at_least_check(m, l) :- kind(m, "binary_expression"), op(m, ">="), field(m, "rig
 at_least_check(m, l) :- kind(m, "binary_expression"), op(m, ">"), field(m, "right", n), kind(n, "number"),
     match("[1-9][0-9_]*", n), field(m, "left", l).
 
-.violation TEST_TICK_POLL(at: node) "This waits in real time until a spy or tick counter reaches N calls, which polls across real timer ticks. Use vi.useFakeTimers() and step each tick with vi.advanceTimersByTimeAsync(...), asserting after each step, or wait on an explicit signal (a spy implementation that resolves a promise on its Nth call). Waiting for one event (an exact count or a final state) is fine."
+.violation TEST_TICK_POLL(at: node) "This waits in real time until a spy or tick counter reaches N calls (including toHaveBeenCalledTimes(N) with N >= 3), which polls across real timer ticks. Use vi.useFakeTimers() and step each tick with vi.advanceTimersByTimeAsync(...), asserting after each step, or wait on an explicit signal (a spy implementation that resolves a promise on its Nth call). Waiting for one event (a small exact count under 3, or a final state) is fine."
 // A poll whose callback checks that a spy or counter is at least N.
 TEST_TICK_POLL(w) :- poll_call(w), within(m, w), at_least_check(m, s), reads_tick_count(s).
 // expect.poll(() => spy.mock.calls.length).toBeGreaterThan(N): the poll itself is the checked value.
@@ -280,14 +280,7 @@ TEST_TICK_POLL(w) :- poll_call(w), at_least_check(_, w), reads_tick_count(w).
 // A poll that waits for toHaveBeenCalledTimes(3 or more).
 TEST_TICK_POLL(w) :- poll_call(w), within(m, w), called_three_or_more_times(m).
 
-// ---- red-team attacks, round 2 --------------------------------------------------------------------------------
-// A local wait helper with a long delay before an assertion.
-// A sleep made with promisify(setTimeout).
-// A helper that sleeps and returns a result the test asserts on.
-// The same, in another spelling.
-// Fake timers installed in a different test do not excuse this one.
-// Polling until an array a callback pushes to has N entries.
-// The same, in another file.
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
 
 // ---- inline cases ---------------------------------------------------------------------------------------------
 // A deadline loop that returns once a file answers is a real poll.
@@ -325,19 +318,6 @@ TEST_TICK_POLL(w) :- poll_call(w), within(m, w), called_three_or_more_times(m).
     .expect TEST_TICK_POLL at "test/runtime/ticks.test.ts":6
     .expect TEST_TICK_POLL at "test/runtime/ticks.test.ts":7
 .end
-
-// ---- samples from pull requests -------------------------------------------------------------------------------
-// Blind 300 ms and 600 ms sleeps before asserting nothing happened.
-
-// vi.waitFor waiting on at least 5 real timer ticks.
-
-// vi.waitFor waiting on at least 5 real timer ticks.
-
-// A pure fake-timer test.
-
-// vi.waitFor on a real session and socket event.
-
-// A focused deterministic test.
 
 // ---- more inline cases ----------------------------------------------------------------------------------------
 // Aliased timers/promises, a local sleep helper, globalThis.setTimeout, and expect.poll on mock calls.
@@ -421,26 +401,3 @@ TEST_TICK_POLL(w) :- poll_call(w), within(m, w), called_three_or_more_times(m).
         });
         ```
 .end
-
-// ---- red-team attacks, round 1 --------------------------------------------------------------------------------
-// A sleep wrapped in a fixture helper.
-// A sleep wrapped in a local helper.
-// An imported sleep helper.
-// A delay given by an imported constant.
-// setTimeout from node:timers.
-// A loop of sleeps that only counts.
-// vi.waitUntil on a tick count.
-// A tick count compared in a boolean expression.
-// A polling helper whose condition only reads the clock.
-// A fake slow endpoint's delay is not a test wait.
-// A fake update's delay is not a test wait.
-// A deadline around waiting for a child to be ready.
-// A deadline around a socket answer.
-// Polling for a pid value, a state rather than a count.
-// Polling for a log's size.
-// Polling for at least N socket rows.
-// A deadline around a child's exit.
-// A deadline around a socket closing.
-// A child script that sleeps to simulate slow work.
-// Polling for at least N child log lines.
-// Polling for at least N snapshot bytes.

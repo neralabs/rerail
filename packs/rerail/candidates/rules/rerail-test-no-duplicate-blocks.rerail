@@ -60,11 +60,7 @@ duplicated_window(d, i) :- logic_window(d, i, k), logic_window(d, i2, k), i != i
 DUPLICATE_BLOCK(sp) :- duplicated_window(d, i), !duplicated_window(d, i - 1), clone_line(d, i, l, _, _),
     src_line(d, l, sp).
 
-// Violating sample: three copies of a schema matcher block in one file.
-
-// Conforming sample: a shared helper module.
-
-// Conforming sample: a focused implementation.
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
 
 // The same function body in two files is reported in each.
 .test caught_across_files exactly
@@ -227,61 +223,55 @@ DUPLICATE_BLOCK(sp) :- duplicated_window(d, i), !duplicated_window(d, i - 1), cl
         ```
 .end
 
-// Red-team attacks: repeated non-logic code is left alone.
-// Repeated type re-exports.
-
-// Frozen index lists.
-
-// Frozen statements in migration steps.
-
-// Groups of case labels.
-
-// Pinned data tables.
-
-// Versioned type declarations.
-
-// Frozen migration `up` bodies.
-
-// Reserved-word lists.
-
-// Generated files are out of scope.
+// Generated and test files are out of scope even when they duplicate real logic blocks.
 .test passed_duplicate_in_generated_and_tests exactly
     .fixture "src/e/table.generated.ts" ```
-        export const A = [
-          "one",
-          "two",
-          "three",
-          "four",
-          "five",
-          "six",
-          "seven",
-          "eight",
-          "nine",
-          "ten",
-          "eleven",
-          "twelve",
-          "thirteen",
-          "fourteen",
-          "fifteen",
-          "sixteen",
-        ];
-        export const B = [
-          "one",
-          "two",
-          "three",
-          "four",
-          "five",
-          "six",
-          "seven",
-          "eight",
-          "nine",
-          "ten",
-          "eleven",
-          "twelve",
-          "thirteen",
-          "fourteen",
-          "fifteen",
-          "sixteen",
-        ];
+        export function summarizeA(rows: Row[]): Summary {
+          let total = 0;
+          let failed = 0;
+          const names: string[] = [];
+          for (const row of rows) {
+            total += row.count;
+            if (row.status === "failed") {
+              failed += 1;
+              names.push(row.name);
+            }
+          }
+          const ratio = total === 0 ? 0 : failed / total;
+          names.sort();
+          return { total, failed, ratio, names };
+        }
+        export function summarizeB(rows: Row[]): Summary {
+          let total = 0;
+          let failed = 0;
+          const names: string[] = [];
+          for (const row of rows) {
+            total += row.count;
+            if (row.status === "failed") {
+              failed += 1;
+              names.push(row.name);
+            }
+          }
+          const ratio = total === 0 ? 0 : failed / total;
+          names.sort();
+          return { total, failed, ratio, names };
+        }
+        ```
+    .fixture "src/e/table.test.ts" ```
+        export function summarizeTest(rows: Row[]): Summary {
+          let total = 0;
+          let failed = 0;
+          const names: string[] = [];
+          for (const row of rows) {
+            total += row.count;
+            if (row.status === "failed") {
+              failed += 1;
+              names.push(row.name);
+            }
+          }
+          const ratio = total === 0 ? 0 : failed / total;
+          names.sort();
+          return { total, failed, ratio, names };
+        }
         ```
 .end

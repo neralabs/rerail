@@ -227,8 +227,7 @@ home_stub(k) :- env_set_from(c, src), kind(src, "identifier"), text(src, px), fn
 STUB_USER_HOME(n) :- home_stub(n), in_test_file(n).
 
 // ---- Tests -------------------------------------------------------------------------------------------------------
-
-// Real pull-request samples: manual stubs are caught, the helper and its callers pass.
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
 
 // Every spelling of a literal process.env / stubEnv set is caught.
 .test caught_process_env_spellings exactly
@@ -284,10 +283,6 @@ STUB_USER_HOME(n) :- home_stub(n), in_test_file(n).
         }
         ```
 .end
-
-// Red-team attacks that must stay quiet (precedence tests, support helpers, unsetting, child env).
-
-// Red-team attacks that must be caught.
 
 // Objects that unset HOME or set home variables to different values (a precedence test) pass.
 .test passed_domain_setup exactly
