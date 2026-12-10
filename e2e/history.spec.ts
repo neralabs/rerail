@@ -115,7 +115,7 @@ test.describe("History by rule over a mature repository", () => {
     await chips.filter({ hasText: "Log only" }).click();
     await expect(summary.locator("b")).toHaveText("18");
     await expect(summary).toContainText("Log only");
-    await expect(summary).toContainText("last 7 days");
+    await expect(summary).toContainText(/\blast 7 days\b/iu);
   });
 
   test("a legacy #activity?rule= link shows that rule", async ({ page, rerail }) => {
