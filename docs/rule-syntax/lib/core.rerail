@@ -154,7 +154,7 @@
 // such as Python). before and after are a rolling hash of d's counted lines up to line i and through it, so
 // @window_key(before of i, after of j, j - i + 1) keys counted lines i..j by their normalised text alone, wherever
 // they stand. A run of 30 lines is one join: clone_line(d, i, _, b, _), clone_line(d, i + 29, _, _, a). Native, from
-// each file's own text (dupsa's normalisation, `logic::strings::clone_lines`); made only when demanded.
+// each file's own text (`logic::strings::clone_lines`); made only when demanded.
 .decl clone_line(d: number, i: number, l: number, before: number, after: number)
 .decl line_count(d: number, k: number)                   // number of physical lines, as src_line counts them
 // end_line(n, l): the line holding n's end offset, as `layout` counts: its last character's, except that a node

@@ -88,20 +88,19 @@ copy(d, v, a, b) :- big(d, v, h, a, b), dup_key(h).
 inner(d, v, b) :- copy(d, v, a, b), copy(d, u, a2, b2), a2 <= a, b <= b2, (a2 < a ; b < b2 ; u < v).
 .decl shown(d: number, v: number, a: number, b: number)
 shown(d, v, a, b) :- copy(d, v, a, b), !inner(d, v, b).
-// copy_key / shown_key: every duplicated window or big-node key covered by a copy, rolled up to its shown copy so
-// overlapping copies that start at different siblings still link through their shared windows.
+// copy_key: every duplicated window or big-node key carried by a copy. place_of names each copy's own start line so a
+// copy nested inside a larger shown copy is still named at its own line (and other_place checks only the shown copy's
+// own keys).
 .decl copy_key(d: number, v: number, a: number, b: number, k: symbol)
 copy_key(d, s, a, b, k) :- run_copy(d, s, a, b), run(d, s, w), dup_win(d, w, k, _, _).
 copy_key(d, v, a, b, h) :- big(d, v, h, a, b), dup_key(h).
-.decl shown_key(d: number, v: number, b: number, k: symbol)
-shown_key(d, v, b, k) :- shown(d, v, a, b), copy_key(d, _, a2, b2, k), a <= a2, b2 <= b.
 
 // ---- the other places ----------------------------------------------------------------------------------------
 .decl place_of(k: symbol, w: symbol) cross_file
-place_of(k, w) :- shown(e, v, a, b), shown_key(e, v, b, k), doc(e, p, _), w = cat(p, ":", to_string(a)).
+place_of(k, w) :- copy_key(e, _, a, _, k), doc(e, p, _), w = cat(p, ":", to_string(a)).
 .decl other_place(d: number, v: number, b: number, w: symbol)
 other_place(d, v, b, w) :- shown(d, v, a, b), doc(d, p, _), own = cat(p, ":", to_string(a)),
-    shown_key(d, v, b, k), place_of(k, w), w != own.
+    copy_key(d, v, a, b, k), place_of(k, w), w != own.
 
 .violation DUPLICATE_CODE(at: loc, a: number, b: number, others: symbol)
     "Lines {a}-{b} are the same code as {others}: extract the shared code"
@@ -935,5 +934,134 @@ DUPLICATE_CODE(@place(p, a), a, b, ws) :- shown(d, v, a, b), doc(d, p, _),
     .expect only reported("src/a.ts", 33, 64, "src/a.ts:1")
     .expect DUPLICATE_CODE at "src/a.ts":1
     .expect DUPLICATE_CODE at "src/a.ts":33
+.end
+
+.test a_nested_copy_names_its_match_line_not_the_enclosing_copy exactly
+    .fixture "src/a.ts" ```
+        export class OnlyA {
+          shared(items: Item[], rate: number) {
+            const part0 = items.filter(item => item.kind === 'k0').map(item => item.price * rate);
+            const part1 = items.filter(item => item.kind === 'k1').map(item => item.price * rate);
+            const part2 = items.filter(item => item.kind === 'k2').map(item => item.price * rate);
+            const part3 = items.filter(item => item.kind === 'k3').map(item => item.price * rate);
+            const part4 = items.filter(item => item.kind === 'k4').map(item => item.price * rate);
+            const part5 = items.filter(item => item.kind === 'k5').map(item => item.price * rate);
+            const part6 = items.filter(item => item.kind === 'k6').map(item => item.price * rate);
+            const part7 = items.filter(item => item.kind === 'k7').map(item => item.price * rate);
+            const part8 = items.filter(item => item.kind === 'k8').map(item => item.price * rate);
+            const part9 = items.filter(item => item.kind === 'k9').map(item => item.price * rate);
+            const part10 = items.filter(item => item.kind === 'k10').map(item => item.price * rate);
+            const part11 = items.filter(item => item.kind === 'k11').map(item => item.price * rate);
+            const part12 = items.filter(item => item.kind === 'k12').map(item => item.price * rate);
+            const part13 = items.filter(item => item.kind === 'k13').map(item => item.price * rate);
+            const part14 = items.filter(item => item.kind === 'k14').map(item => item.price * rate);
+            const part15 = items.filter(item => item.kind === 'k15').map(item => item.price * rate);
+            const part16 = items.filter(item => item.kind === 'k16').map(item => item.price * rate);
+            const part17 = items.filter(item => item.kind === 'k17').map(item => item.price * rate);
+            const part18 = items.filter(item => item.kind === 'k18').map(item => item.price * rate);
+            const part19 = items.filter(item => item.kind === 'k19').map(item => item.price * rate);
+            const part20 = items.filter(item => item.kind === 'k20').map(item => item.price * rate);
+            const part21 = items.filter(item => item.kind === 'k21').map(item => item.price * rate);
+            const part22 = items.filter(item => item.kind === 'k22').map(item => item.price * rate);
+            const part23 = items.filter(item => item.kind === 'k23').map(item => item.price * rate);
+            const part24 = items.filter(item => item.kind === 'k24').map(item => item.price * rate);
+            const part25 = items.filter(item => item.kind === 'k25').map(item => item.price * rate);
+            const part26 = items.filter(item => item.kind === 'k26').map(item => item.price * rate);
+            const part27 = items.filter(item => item.kind === 'k27').map(item => item.price * rate);
+            return part0;
+          }
+        }
+        ```
+    .fixture "src/b.ts" ```
+        export class Box {
+          extra1() { return 1; }
+          extra2() { return 2; }
+          extra3() { return 3; }
+          extra4() { return 4; }
+          extra5() { return 5; }
+          extra6() { return 6; }
+          shared(items: Item[], rate: number) {
+            const part0 = items.filter(item => item.kind === 'k0').map(item => item.price * rate);
+            const part1 = items.filter(item => item.kind === 'k1').map(item => item.price * rate);
+            const part2 = items.filter(item => item.kind === 'k2').map(item => item.price * rate);
+            const part3 = items.filter(item => item.kind === 'k3').map(item => item.price * rate);
+            const part4 = items.filter(item => item.kind === 'k4').map(item => item.price * rate);
+            const part5 = items.filter(item => item.kind === 'k5').map(item => item.price * rate);
+            const part6 = items.filter(item => item.kind === 'k6').map(item => item.price * rate);
+            const part7 = items.filter(item => item.kind === 'k7').map(item => item.price * rate);
+            const part8 = items.filter(item => item.kind === 'k8').map(item => item.price * rate);
+            const part9 = items.filter(item => item.kind === 'k9').map(item => item.price * rate);
+            const part10 = items.filter(item => item.kind === 'k10').map(item => item.price * rate);
+            const part11 = items.filter(item => item.kind === 'k11').map(item => item.price * rate);
+            const part12 = items.filter(item => item.kind === 'k12').map(item => item.price * rate);
+            const part13 = items.filter(item => item.kind === 'k13').map(item => item.price * rate);
+            const part14 = items.filter(item => item.kind === 'k14').map(item => item.price * rate);
+            const part15 = items.filter(item => item.kind === 'k15').map(item => item.price * rate);
+            const part16 = items.filter(item => item.kind === 'k16').map(item => item.price * rate);
+            const part17 = items.filter(item => item.kind === 'k17').map(item => item.price * rate);
+            const part18 = items.filter(item => item.kind === 'k18').map(item => item.price * rate);
+            const part19 = items.filter(item => item.kind === 'k19').map(item => item.price * rate);
+            const part20 = items.filter(item => item.kind === 'k20').map(item => item.price * rate);
+            const part21 = items.filter(item => item.kind === 'k21').map(item => item.price * rate);
+            const part22 = items.filter(item => item.kind === 'k22').map(item => item.price * rate);
+            const part23 = items.filter(item => item.kind === 'k23').map(item => item.price * rate);
+            const part24 = items.filter(item => item.kind === 'k24').map(item => item.price * rate);
+            const part25 = items.filter(item => item.kind === 'k25').map(item => item.price * rate);
+            const part26 = items.filter(item => item.kind === 'k26').map(item => item.price * rate);
+            const part27 = items.filter(item => item.kind === 'k27').map(item => item.price * rate);
+            return part0;
+          }
+        }
+        ```
+    .fixture "src/c.ts" ```
+        export class Box {
+          extra1() { return 1; }
+          extra2() { return 2; }
+          extra3() { return 3; }
+          extra4() { return 4; }
+          extra5() { return 5; }
+          extra6() { return 6; }
+          shared(items: Item[], rate: number) {
+            const part0 = items.filter(item => item.kind === 'k0').map(item => item.price * rate);
+            const part1 = items.filter(item => item.kind === 'k1').map(item => item.price * rate);
+            const part2 = items.filter(item => item.kind === 'k2').map(item => item.price * rate);
+            const part3 = items.filter(item => item.kind === 'k3').map(item => item.price * rate);
+            const part4 = items.filter(item => item.kind === 'k4').map(item => item.price * rate);
+            const part5 = items.filter(item => item.kind === 'k5').map(item => item.price * rate);
+            const part6 = items.filter(item => item.kind === 'k6').map(item => item.price * rate);
+            const part7 = items.filter(item => item.kind === 'k7').map(item => item.price * rate);
+            const part8 = items.filter(item => item.kind === 'k8').map(item => item.price * rate);
+            const part9 = items.filter(item => item.kind === 'k9').map(item => item.price * rate);
+            const part10 = items.filter(item => item.kind === 'k10').map(item => item.price * rate);
+            const part11 = items.filter(item => item.kind === 'k11').map(item => item.price * rate);
+            const part12 = items.filter(item => item.kind === 'k12').map(item => item.price * rate);
+            const part13 = items.filter(item => item.kind === 'k13').map(item => item.price * rate);
+            const part14 = items.filter(item => item.kind === 'k14').map(item => item.price * rate);
+            const part15 = items.filter(item => item.kind === 'k15').map(item => item.price * rate);
+            const part16 = items.filter(item => item.kind === 'k16').map(item => item.price * rate);
+            const part17 = items.filter(item => item.kind === 'k17').map(item => item.price * rate);
+            const part18 = items.filter(item => item.kind === 'k18').map(item => item.price * rate);
+            const part19 = items.filter(item => item.kind === 'k19').map(item => item.price * rate);
+            const part20 = items.filter(item => item.kind === 'k20').map(item => item.price * rate);
+            const part21 = items.filter(item => item.kind === 'k21').map(item => item.price * rate);
+            const part22 = items.filter(item => item.kind === 'k22').map(item => item.price * rate);
+            const part23 = items.filter(item => item.kind === 'k23').map(item => item.price * rate);
+            const part24 = items.filter(item => item.kind === 'k24').map(item => item.price * rate);
+            const part25 = items.filter(item => item.kind === 'k25').map(item => item.price * rate);
+            const part26 = items.filter(item => item.kind === 'k26').map(item => item.price * rate);
+            const part27 = items.filter(item => item.kind === 'k27').map(item => item.price * rate);
+            return part0;
+          }
+        }
+        ```
+    .decl reported(p: symbol, a: number, b: number, ws: symbol)
+    reported(p, a, b, ws) :- shown(d, v, a, b), doc(d, p, _),
+        ws = join w by w sep ", " : { other_place(d, v, b, w) }, ws != "".
+    .expect only reported("src/a.ts", 2, 32, "src/b.ts:8, src/c.ts:8")
+    .expect only reported("src/b.ts", 1, 39, "src/c.ts:1")
+    .expect only reported("src/c.ts", 1, 39, "src/b.ts:1")
+    .expect DUPLICATE_CODE at "src/a.ts":2
+    .expect DUPLICATE_CODE at "src/b.ts":1
+    .expect DUPLICATE_CODE at "src/c.ts":1
 .end
 

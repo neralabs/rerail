@@ -2,13 +2,10 @@
 //! duplicate-code check counts, and a key for any run of them, so a rule finds repeated blocks without building its
 //! windows in Datalog.
 //!
-//! A line is normalised as `dupsa` normalises it (Jeremy's spike, `native/lab/dupsa/src/lines.rs`, on
-//! `jeremybarnes/duplicated-code-spike`), which is `no-duplicate-blocks.rerail`'s rule: its whitespace runs become one
-//! space and it is trimmed; it counts unless it is blank, or starts with `//`, `/*` or `*`, or with `#` when the
-//! document's language adapter marks `#` as a line comment (`Adapter::HASH_COMMENTS`). dupsa then finds the repeated
-//! runs with one suffix array over every file. A relation
-//! here is one document's rows, kept until that document changes, so the corpus-wide step stays the rule's: each
-//! file gives a key per run of counted lines, and the rule's cross-file part counts the keys.
+//! Each line's whitespace runs become one space and it is trimmed; it counts unless it is blank, or starts with `//`,
+//! `/*` or `*`, or with `#` when the document's language adapter marks `#` as a line comment (`Adapter::HASH_COMMENTS`).
+//! A relation here is one document's rows, kept until that document changes, so the corpus-wide step stays the rule's:
+//! each file gives a key per run of counted lines, and the rule's cross-file part counts the keys.
 //!
 //! The keys are a polynomial rolling hash mod the Mersenne prime 2^61 - 1. Each counted line is a coefficient (the
 //! first 8 bytes of its normalised text's SHA-256, reduced), and a document's prefix after line i is

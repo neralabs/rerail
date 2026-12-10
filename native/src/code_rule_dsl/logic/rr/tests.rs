@@ -1839,9 +1839,9 @@ unit(x, s) :- def_digest(n, s), field(n, "name", i), text(i, x).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `clone_line` and `@window_key` run through the engine: two documents sharing a 3-line run get equal window keys
-/// despite indentation, blank lines and `#` comments (resolved from Python's adapter via the language registry),
-/// a non-`#`-comment language keeps `#` lines, and a guest document yields no `clone_line` rows.
+/// `clone_line` and `@window_key` run through the engine: two Python documents sharing a 3-line run get equal window
+/// keys despite indentation, blank lines and `#` comments (resolved from Python's adapter via the language registry),
+/// a guest document yields no `clone_line` rows, and `language::hash_comments` checks `.PY`/`.pyi` vs `.ts`/`.txt`.
 #[test]
 fn clone_line_and_window_key_run_through_the_engine() {
     let a_py = "x: \"int\" = 0\nfirst = 1\nsecond = 2\nthird = 3\n";
