@@ -357,24 +357,27 @@ function build() {
   const root = h("div.ov", null, banner, leftOut, changes, update,
     h("div.rollup", null, h("div.rollhead", null, h("h2", null, "Overview"), range), h("div.tiles", null, tiles)),
     empty, lists);
-  page = { root, banner, leftOut, changes, update, range, tiles, empty, lists, topList, topNote, recent, recentNote, recentAll, recentList };
+  page = { root, banner, leftOut, changes, update, range, tiles, empty, lists, top, topList, topNote, recent, recentNote, recentAll, recentList };
 }
 
-function renderLists(top, repo) {
-  const label = rangeLabel();
+function renderTop(top) {
   const removed = removedRulesNote(removedRuleTally(data.activity, id => data.rules.has(id)));
-  setText(page.topNote, `Rules ranked by violations logged, ${label}.${removed === "" ? "" : ` ${removed}`}`);
+  setText(page.topNote, `Rules ranked by violations logged, ${rangeLabel()}.${removed === "" ? "" : ` ${removed}`}`);
   syncChildren(page.topList, top, item => item.id, ruleRow, updateRuleRow);
+}
 
+/** Recent sessions, hidden without a session in range; how many rows it shows. */
+function renderRecent(repo) {
   const recent = data.recentSessions;
   const rows = (recent?.rows ?? []).slice(0, RECENT_SESSIONS);
   rows.forEach(ensureTitle);
   page.recent.hidden = rows.length === 0;
   // A shared violation is in more than one row, so the rows can add up to more than the tiles: say so where one shows.
   const shared = rows.some(s => (s.sharedViolations ?? 0) > 0) ? " A shared violation counts in each session it was shared by." : "";
-  setText(page.recentNote, `Sessions in ${repo}, most recently active first, ${label}.${shared}`);
+  setText(page.recentNote, `Sessions in ${repo}, most recently active first, ${rangeLabel()}.${shared}`);
   setText(page.recentAll, `View all ${fmt(recent?.total ?? 0)}`);
   syncChildren(page.recentList, rows, s => s.sessionId, sessionRow, updateSessionRow);
+  return rows.length;
 }
 
 export function render(root) {
@@ -392,14 +395,19 @@ export function render(root) {
   renderBody({ ruleCount, sessionsEver }, sources, repo);
 }
 
-/** Below the tiles: the most violations logged and the newest sessions, or the empty block that says what to do next. */
+/**
+ * Below the tiles: the most violations logged and the most recently active sessions, or the empty block that says what
+ * to do next. A range without violations still lists the sessions active in it, under the block that says so.
+ */
 function renderBody({ ruleCount, sessionsEver }, sources, repo) {
   const top = topRules(rulesArray().map(stored => ({ id: stored.rule.id, title: titleOf(stored), fires: fires(stored.rule.id), stored })));
   const body = data.loaded ? overviewBody({ ruleCount, sessionsEver, topCount: top.length }) : "loading";
-  page.lists.hidden = body !== "lists";
+  page.top.hidden = body !== "lists";
+  if (body === "lists") renderTop(top);
+  const recentRows = body === "lists" || body === "no-violations" ? renderRecent(repo) : 0;
+  page.lists.hidden = body !== "lists" && recentRows === 0;
   page.empty.hidden = body === "lists" || body === "loading";
-  if (body === "lists") renderLists(top, repo);
-  else if (body !== "loading") {
+  if (body !== "lists" && body !== "loading") {
     const on = rulesArray().filter(isRunning).length;
     setContent(page.empty, JSON.stringify([body, repo, on, ui.range, rulesOnHash(sources), data.activitySessions]), () => emptyBlock(body));
   }

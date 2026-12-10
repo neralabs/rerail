@@ -346,7 +346,7 @@ async function loadActivity(since, target) {
   return true;
 }
 
-/** Overview's Recent sessions: the range's newest few, and how many started in it. */
+/** Overview's Recent sessions: the range's most recently active few, and how many were active in it. */
 async function loadRecentSessions(since) {
   const body = await fetchFresh(`/api/sessions?since=${since}&limit=${RECENT_SESSIONS}${repositoryFilter()}`, "recentSessions");
   if (body === undefined) return false;
@@ -779,7 +779,7 @@ function pumpTitles() {
  * - `rules`: the repository's rules (`data.rules`, `attachedPacks`).
  * - `packs`: every rule pack installed on this machine, and the scoped checkout's own rules (`data.packs`).
  * - `activity`: each rule's activity in the range and since install (`data.activity`, `activityAll`, their sessions).
- * - `recentSessions`: the range's five newest sessions and how many started in it (`data.recentSessions`).
+ * - `recentSessions`: the range's five most recently active sessions and how many were active in it (`data.recentSessions`).
  * - `findings`: History's shown rule's violations in the range, only its unattributed ones under that filter
  *   (`data.findings`, owner `findingsOwner`); nothing without a rule.
  * - `ruleFindings`: the open rule sheet's violations in the range (`data.ruleFindings`); nothing without one.
