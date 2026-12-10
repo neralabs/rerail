@@ -15,9 +15,8 @@ import {
   newerPackVersions,
   npmPackStore,
   PACK_DISCOVERY_FETCH_TIMEOUT_MS,
-  PACK_DISCOVERY_PROBE_FETCH_TIMEOUT_MS,
   PACK_DISCOVERY_PROBE_TIMEOUT_MS,
-  PACK_DISCOVERY_TIMEOUT_MS,
+  PACK_INSTALL_TIMEOUT_MS,
   packsLeftOutByCore,
   parsePackVersions,
   updatePacks,
@@ -93,7 +92,7 @@ describe("npmPackStore", () => {
 
     expect(fetch.problems).toEqual([]);
     expect(calls[0]![0]).toBe("view");
-    expect(calls[0]).toEqual(expect.arrayContaining(["--no-update-notifier", `--fetch-timeout=${PACK_DISCOVERY_PROBE_FETCH_TIMEOUT_MS}`]));
+    expect(calls[0]).toEqual(expect.arrayContaining(["--no-update-notifier", `--fetch-timeout=${PACK_DISCOVERY_FETCH_TIMEOUT_MS}`]));
     expect(timeouts[0]).toBe(PACK_DISCOVERY_PROBE_TIMEOUT_MS);
     const installs = installCallsOf(calls);
     const run = dirname(prefixOf(installs[0]!));
@@ -110,10 +109,7 @@ describe("npmPackStore", () => {
       expect(args).toEqual(expect.arrayContaining(["--ignore-scripts", "--no-update-notifier", `--fetch-timeout=${PACK_DISCOVERY_FETCH_TIMEOUT_MS}`]));
       expect(specsOf(args)).toEqual([`@neralabs/rerail-pack-${id}@latest`]);
     }
-    expect(timeouts.slice(1)).toEqual([PACK_DISCOVERY_TIMEOUT_MS, PACK_DISCOVERY_TIMEOUT_MS]);
-    // Both the probe and every per-pack install stay well within a minute.
-    expect(PACK_DISCOVERY_PROBE_TIMEOUT_MS + KILL_GRACE_MS).toBeLessThan(60_000);
-    expect(PACK_DISCOVERY_TIMEOUT_MS + KILL_GRACE_MS).toBeLessThan(60_000);
+    expect(timeouts.slice(1)).toEqual([PACK_INSTALL_TIMEOUT_MS, PACK_INSTALL_TIMEOUT_MS]);
     expect(existsSync(run)).toBe(true);
     await fetch.release();
     expect(existsSync(run)).toBe(false);
@@ -183,12 +179,12 @@ describe("npmPackStore", () => {
     {
       name: "child-process timeout",
       failure: new CommandTimeoutError("npm view", PACK_DISCOVERY_PROBE_TIMEOUT_MS),
-      expected: "npm view did not finish within 20 s and was stopped",
+      expected: "npm view did not finish within 35 s and was stopped",
     },
     {
       name: "unauthorized registry",
-      failure: "npm registry credentials are missing or expired. Run `npm login` to refresh them. (npm error code E401)",
-      expected: "npm registry credentials are missing or expired. Run `npm login` to refresh them. (npm error code E401)",
+      failure: "npm error code E401\nnpm error 401 Unauthorized - GET https://registry.npmjs.org/@neralabs%2frerail-pack-typescript",
+      expected: "401 Unauthorized - GET https://registry.npmjs.org/@neralabs%2frerail-pack-typescript",
     },
   ])("short-circuits without spawning per-pack installs or touching staging on $name", async ({ failure, expected }) => {
     const home = temporaryHome();
@@ -209,7 +205,7 @@ describe("npmPackStore", () => {
   it("reports a per-pack timeout as that pack's problem while still returning the other fetched packs", async () => {
     const { npm } = fakeNpm((spec, args) =>
       args[0] === "install" && spec.startsWith("@neralabs/rerail-pack-slow@")
-        ? new CommandTimeoutError("npm install", PACK_DISCOVERY_TIMEOUT_MS, "npm http fetch GET attempt 2 failed")
+        ? new CommandTimeoutError("npm install", PACK_INSTALL_TIMEOUT_MS, "npm http fetch GET attempt 2 failed")
         : undefined);
 
     const { fetched, problems } = await npmPackStore(temporaryHome(), npm).fetch(["typescript", "slow"], "latest");
@@ -217,7 +213,7 @@ describe("npmPackStore", () => {
     expect(fetched.map(pack => pack.id)).toEqual(["typescript"]);
     expect(problems).toEqual([{
       packageName: "@neralabs/rerail-pack-slow",
-      reason: "npm install did not finish within 45 s and was stopped (its last output: npm http fetch GET attempt 2 failed)",
+      reason: "npm install did not finish within 1 min 20 s and was stopped (its last output: npm http fetch GET attempt 2 failed)",
     }]);
   });
 

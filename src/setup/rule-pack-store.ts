@@ -40,7 +40,7 @@ import {
 import { RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
 import { compareDeterministicStrings } from "../engine/stable-json.js";
 import { defaultRerailHome, UPDATE_STATE_FILE } from "../engine/storage/rerail-home.js";
-import { checkRegistry, CommandTimeoutError, outsideAnyProject, prefixInstallNpm, runNpm, unreachableRegistryReason, type NpmRunner } from "../runtime/npm.js";
+import { checkRegistry, CommandTimeoutError, isRegistryUnusable, outsideAnyProject, prefixInstallNpm, runNpm, unreachableRegistryReason, type NpmRunner } from "../runtime/npm.js";
 import { formatDuration, NO_PROGRESS, type Progress } from "../runtime/progress.js";
 import { withPacksLock } from "./packs-lock.js";
 
@@ -49,28 +49,23 @@ export const PACK_FALLBACK_TAG = "next";
 /** A staging folder older than this is left from a run that never finished, and is removed by the next fetch. */
 const STALE_STAGING_MS = 60 * 60 * 1000;
 /**
- * An npm install or uninstall in the packs prefix is stopped at this; a checked install then puts the prefix back. A
- * pack is a few MB (the largest of Rerail's, python, is about 6 MB unpacked): seconds on most lines. The packs lock
- * is held through a stopped install and its put-back, which can be an install and a removal: three npm calls, each
- * stopped at this plus `KILL_GRACE_MS`, about 4 min 15 s in all, under the `PACKS_LOCK_WAIT_MS` another process waits.
+ * An npm install or uninstall in the packs prefix, or one per-pack discovery `npm install` call, is stopped at this; a
+ * checked install then puts the prefix back. A pack is a few MB (the largest of Rerail's, python, is about 6 MB
+ * unpacked): seconds on most lines, and still finishes when every pack downloads in parallel over a slow link. The
+ * packs lock is held through a stopped install and its put-back, which can be an install and a removal: three npm
+ * calls, each stopped at this plus `KILL_GRACE_MS`, about 4 min 15 s in all, under the `PACKS_LOCK_WAIT_MS` another
+ * process waits.
  */
-const PACK_INSTALL_TIMEOUT_MS = 80_000;
+export const PACK_INSTALL_TIMEOUT_MS = 80_000;
 /**
- * npm's own per-request limit for the single reachability probe before pack discovery fans out: a metadata GET is a
- * few KB, so a registry that accepts connections and never answers fails cleanly with npm's `network timeout at: <url>`
- * within ~12–14 s (two attempts under `FETCH_RETRY_OPTIONS`), naming the registry instead of waiting out npm's 5-minute
- * default twice (#633).
+ * npm's own per-request socket-inactivity limit for pack discovery (both the reachability probe and each per-pack
+ * `npm install` call): long enough for a slow but working network, while a registry that accepts connections and never
+ * answers fails cleanly with npm's `network timeout at: <url>` within ~23 s (two attempts under `FETCH_RETRY_OPTIONS`),
+ * naming the registry instead of waiting out npm's 5-minute default twice (#633).
  */
-export const PACK_DISCOVERY_PROBE_FETCH_TIMEOUT_MS = 5_000;
-/** Hard limit on the discovery reachability probe: covers two attempts, retry backoff, and npm startup. */
-export const PACK_DISCOVERY_PROBE_TIMEOUT_MS = 20_000;
-/** npm's own per-request limit on each per-pack discovery `npm install`, catching a stall mid-download. */
-export const PACK_DISCOVERY_FETCH_TIMEOUT_MS = 15_000;
-/**
- * Hard limit on each per-pack discovery `npm install`: covers startup, one request, one quick retry, and unpacking
- * while every pack downloads in parallel, without ever hanging past a minute.
- */
-export const PACK_DISCOVERY_TIMEOUT_MS = 45_000;
+export const PACK_DISCOVERY_FETCH_TIMEOUT_MS = 10_000;
+/** Hard child-process limit on the discovery reachability probe: covers two attempts, retry backoff, and npm startup. */
+export const PACK_DISCOVERY_PROBE_TIMEOUT_MS = 35_000;
 
 /** One pack at an exact version: what set-up shows a person and installs once they confirm. */
 export interface PackVersion {
@@ -155,21 +150,6 @@ export const packSpec = (pack: PackVersion): string => `${pack.packageName}@${pa
 
 const NO_VERSION_UNDER_TAG = /\bETARGET\b|No matching version found|\bnotarget\b/u;
 const NO_ACCESS = /\bE40[34]\b/u;
-const UNAUTHORIZED = /\bE401\b|\b401 Unauthorized\b/u;
-
-/**
- * Whether `error` from the discovery reachability probe means the registry itself cannot be used for any pack
- * (unreachable, timed out, or missing/expired credentials), rather than a per-package answer such as 404 or ETARGET
- * that proves the registry answered and each pack should still be fetched on its own.
- */
-function isRegistryWideFailure(error: unknown): boolean {
-  if (error instanceof CommandTimeoutError) return true;
-  if (!(error instanceof Error)) return false;
-  return unreachableRegistryReason(error.message) !== undefined
-    || error.message.startsWith("could not reach the npm registry")
-    || error.message.startsWith("npm registry credentials are missing or expired")
-    || UNAUTHORIZED.test(error.message);
-}
 
 /**
  * One fast `npm view` with an empty cache before fanning out one `npm install` per pack: against an offline or
@@ -181,12 +161,12 @@ async function probeDiscoveryRegistry(packId: string, tag: string, npm: NpmRunne
   const packageName = rulePackPackageName(packId);
   try {
     await checkRegistry(`${packageName}@${tag}`, npm, {
-      fetchTimeoutMs: PACK_DISCOVERY_PROBE_FETCH_TIMEOUT_MS,
+      fetchTimeoutMs: PACK_DISCOVERY_FETCH_TIMEOUT_MS,
       timeoutMs: PACK_DISCOVERY_PROBE_TIMEOUT_MS,
     });
     return undefined;
   } catch (error) {
-    if (!isRegistryWideFailure(error)) return undefined;
+    if (!isRegistryUnusable(error)) return undefined;
     return fetchProblemReason(packageName, error);
   }
 }
@@ -273,7 +253,7 @@ export function npmPackStore(home: string = defaultRerailHome(), runner: NpmRunn
             "--",
             `${rulePackPackageName(id)}@${at}`,
           ],
-          { timeoutMs: PACK_DISCOVERY_TIMEOUT_MS },
+          { timeoutMs: PACK_INSTALL_TIMEOUT_MS },
         );
         try {
           await install(tag);

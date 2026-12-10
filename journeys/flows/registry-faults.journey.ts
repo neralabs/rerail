@@ -139,7 +139,7 @@ async function setUpOffline(sandbox: Sandbox, repo: string): Promise<{ ended: bo
     asked.push(step.question.id);
     if (step.question.id === "confirm-packs") {
       const notNow = step.question.options.find((option) => option.answer === "not-now");
-      if (notNow === undefined) return { ended: true, elapsedMs: Date.now() - started, output, asked };
+      if (notNow === undefined) throw new Error(`set-up asked confirm-packs, which offers no "not-now" answer:\n${step.screen}`);
       args = [...notNow.next.args];
       continue;
     }

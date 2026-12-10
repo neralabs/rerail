@@ -203,12 +203,30 @@ const FETCH_RETRY_OPTIONS = ["--fetch-retries=1", "--fetch-retry-mintimeout=2000
  */
 export const NPM_QUERY_TIMEOUT_MS = 3 * 60_000;
 
+const REGISTRY_UNUSABLE = Symbol("rerail.npm.registryUnusable");
+
+/** Tags `error` as a registry-wide failure (unreachable or unauthorized), so callers never string-match its wording. */
+function markRegistryUnusable(error: Error): Error {
+  return Object.assign(error, { [REGISTRY_UNUSABLE]: true });
+}
+
+/**
+ * Whether `error` means the npm registry itself cannot be used for any package (timed out, unreachable, or
+ * missing/expired credentials), whether already wrapped by `runNpm` or thrown raw by a runner.
+ */
+export function isRegistryUnusable(error: unknown): boolean {
+  if (error instanceof CommandTimeoutError) return true;
+  if (!(error instanceof Error)) return false;
+  if (REGISTRY_UNUSABLE in error) return true;
+  return NPM_UNAUTHORIZED.test(error.message) || unreachableRegistryReason(error.message) !== undefined;
+}
+
 /** npm's 401 detail is a wall of text; the fix is always the same, so lead with it and keep the one line that proves it. */
 function unauthorizedError(error: unknown): Error | undefined {
   if (!(error instanceof Error)) return undefined;
   const line = error.message.split("\n").find(candidate => NPM_UNAUTHORIZED.test(candidate));
   if (line === undefined) return undefined;
-  return new Error(`npm registry credentials are missing or expired. Run \`npm login\` to refresh them. (${line.trim()})`, { cause: error });
+  return markRegistryUnusable(new Error(`npm registry credentials are missing or expired. Run \`npm login\` to refresh them. (${line.trim()})`, { cause: error }));
 }
 
 /** Why npm could not reach its registry, in one line with what to check; undefined when npm failed for another reason. */
@@ -223,7 +241,7 @@ export function unreachableRegistryReason(message: string): string | undefined {
 function unreachableError(error: unknown): Error | undefined {
   if (!(error instanceof Error)) return undefined;
   const reason = unreachableRegistryReason(error.message);
-  return reason === undefined ? undefined : new Error(reason, { cause: error });
+  return reason === undefined ? undefined : markRegistryUnusable(new Error(reason, { cause: error }));
 }
 
 async function spawnNpm(args: readonly string[], options: NpmOptions): Promise<CommandResult> {
