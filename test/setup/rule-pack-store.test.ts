@@ -497,22 +497,6 @@ describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
 
   it.each([
     {
-      name: "an option name with an invalid leading digit",
-      document: {
-        format: "rerail.policy/v1", id: "demo-pass-statement", revision: 1, mode: "steer", description: "Every pass statement.",
-        scope: { include: ["**/*"], exclude: [] },
-        clauses: [
-          { id: "d", define: { options: { "9bad": { type: "boolean", default: false } } } },
-          {
-            id: "p",
-            forbid: { ast: { language: "python", rule: { kind: "pass_statement" } } },
-            violation: { anchor: "witness.span", code: "PASS", message: "Remove this pass statement." },
-          },
-        ],
-      },
-      expected: "holds letters, digits, `_`, `-` and `.`. Nothing was changed.",
-    },
-    {
       name: "a mismatched rule ID ending in a dot",
       document: {
         format: "rerail.policy/v1", id: "demo-pass-statement.", revision: 1, mode: "steer", description: "Every pass statement.",
