@@ -270,15 +270,27 @@ export async function outsideAnyProject<T>(operation: (directory: string) => Pro
   }
 }
 
+export interface CheckRegistryOptions {
+  /** npm's own per-request fetch timeout (`--fetch-timeout`). Defaults to 30 s. */
+  readonly fetchTimeoutMs?: number;
+  /** Hard limit on the `npm view` child process. Defaults to `NPM_QUERY_TIMEOUT_MS`. */
+  readonly timeoutMs?: number;
+}
+
 /**
  * Fails, as `runNpm` words it, when npm cannot fetch `spec`'s metadata from its registry now. Against a registry that
  * is down npm answers from its cache, however stale, once its retries are spent, so an install waits them out for every
  * package in turn; one request with an empty cache finds out in seconds. npm set to work offline is left to it.
  */
-export async function checkRegistry(spec: string, npm: NpmRunner = runNpm): Promise<void> {
+export async function checkRegistry(spec: string, npm: NpmRunner = runNpm, options: CheckRegistryOptions = {}): Promise<void> {
+  const fetchTimeoutMs = options.fetchTimeoutMs ?? 30_000;
+  const timeoutMs = options.timeoutMs ?? NPM_QUERY_TIMEOUT_MS;
   await outsideAnyProject(async (directory) => {
     try {
-      await npm(["view", spec, "version", "--cache", join(directory, "cache"), "--fetch-timeout=30000"], { cwd: directory, timeoutMs: NPM_QUERY_TIMEOUT_MS });
+      await npm(
+        ["view", spec, "version", "--cache", join(directory, "cache"), "--no-update-notifier", `--fetch-timeout=${fetchTimeoutMs}`],
+        { cwd: directory, timeoutMs },
+      );
     } catch (error) {
       if (!(error instanceof Error) || !/\bENOTCACHED\b/u.test(error.message)) throw error;
     }

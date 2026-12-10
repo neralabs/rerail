@@ -126,3 +126,10 @@ export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";
  * core lacks those routes and answers 404.
  */
 export const FIRST_CORE_WITH_RULE_MIGRATION = "0.2.5";
+
+// TODO(#633): set to the first core release that bounds pack discovery's npm wait once tagged.
+/**
+ * The first core release whose pack discovery bounds its npm wait so an offline or blackholed registry fails cleanly
+ * within a minute and names the registry (#633); an older core waits out npm's 5-minute default twice.
+ */
+export const FIRST_CORE_BOUNDING_PACK_DISCOVERY = "0.2.7";

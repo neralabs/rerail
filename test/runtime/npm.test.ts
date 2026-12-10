@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("node:child_process", { spy: true });
 
-import { cleanCommandError, CommandTimeoutError, environmentForNode, runCommand, runNpm, windowsNpmCliPath } from "../../src/runtime/npm.js";
+import { checkRegistry, cleanCommandError, CommandTimeoutError, environmentForNode, NPM_QUERY_TIMEOUT_MS, runCommand, runNpm, windowsNpmCliPath, type NpmRunner } from "../../src/runtime/npm.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { fromDriveRoot, fullyQualified } from "../support/platform/windows-paths.js";
 
@@ -274,5 +274,29 @@ describe.skipIf(process.platform === "win32")("runNpm", () => {
   it("leaves other npm failures unchanged", async () => {
     const bin = await fakeNpm('echo "npm error code E404" >&2; exit 1');
     await expect(runNpm(["view", "@neralabs/missing"], { env: { PATH: bin } })).rejects.toThrow(/^npm failed \(1\): npm error code E404$/u);
+  });
+});
+
+describe("checkRegistry", () => {
+  it("runs npm view with an empty cache, no update notifier, and default or caller timeouts outside any project", async () => {
+    const calls: Array<{ args: string[]; cwd: string | undefined; timeoutMs: number | undefined }> = [];
+    const npm: NpmRunner = async (args, options = {}) => {
+      calls.push({ args: [...args], cwd: options.cwd, timeoutMs: options.timeoutMs });
+      return { stdout: "1.0.0\n", stderr: "" };
+    };
+
+    await checkRegistry("@neralabs/rerail@latest", npm);
+    await checkRegistry("@neralabs/rerail-pack-typescript@latest", npm, { fetchTimeoutMs: 5_000, timeoutMs: 20_000 });
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.args).toEqual(["view", "@neralabs/rerail@latest", "version", "--cache", join(calls[0]!.cwd!, "cache"), "--no-update-notifier", "--fetch-timeout=30000"]);
+    expect(calls[0]!.timeoutMs).toBe(NPM_QUERY_TIMEOUT_MS);
+    expect(calls[1]!.args).toEqual(["view", "@neralabs/rerail-pack-typescript@latest", "version", "--cache", join(calls[1]!.cwd!, "cache"), "--no-update-notifier", "--fetch-timeout=5000"]);
+    expect(calls[1]!.timeoutMs).toBe(20_000);
+  });
+
+  it("ignores ENOTCACHED (offline mode) and rethrows unreachable or timeout failures", async () => {
+    await expect(checkRegistry("@neralabs/rerail@latest", async () => { throw new Error("npm error code ENOTCACHED"); })).resolves.toBeUndefined();
+    await expect(checkRegistry("@neralabs/rerail@latest", async () => { throw new CommandTimeoutError("npm view", 20_000); })).rejects.toThrow(CommandTimeoutError);
   });
 });
