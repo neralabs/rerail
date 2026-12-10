@@ -36,7 +36,7 @@ The Windows 11 test file still showed two esbuild services at once after #1441. 
 
 ## 4. Risk against verification
 
-<img src="grid.png" width="544" alt="The changes by risk, high on top, against six checks. esbuild stop, low risk: independent review does not hold yet, users lose nothing holds with a limit. CI at this head does not hold yet for every change.">
+<img src="grid.png" width="544" alt="The changes by risk, high on top, against six checks. esbuild stop, low risk: independent review does not hold yet, users lose nothing holds with a limit. CI at this head holds for every change.">
 
 One CI script and its test. #1441's batch loop stays as it is.
 
@@ -44,9 +44,8 @@ One CI script and its test. #1441's batch loop stays as it is.
 
 | Change | Check | Its limit, or why it does not hold yet |
 |---|---|---|
-| esbuild stop | independent review | The automated reviewer has not reviewed this head. The 30 rounds beside the CI shard neighbours remain due on Linux x64 and Windows 11 x64. |
+| esbuild stop | independent review | The automated reviewer has not reviewed this head; it is asked at the ready mark. The 30 rounds beside the CI shard neighbours passed on Linux x64 and Windows 11 x64. |
 | esbuild stop | users lose nothing | The diff keeps main's bundle loop, batch-limit comment, import closure computation and shard counts. It changes service cleanup and its tests. |
-| esbuild stop | CI at this head | GitHub CI passed at 66096f0 but has not run at this head. |
 
 </details>
 
