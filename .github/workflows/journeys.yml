@@ -673,11 +673,13 @@ jobs:
             --jobs "$jobs" "${set[@]}" --run-url "$RUN_URL" --recorded "$RECORDED" >> "$GITHUB_STEP_SUMMARY"
 
       # The review's history: the review data of main's latest nightly runs (journeys-nightly.yml), which the index shows
-      # beside this run's, newest first. Informational: a run whose data cannot be downloaded (from before the artifact,
-      # or past its retention) leaves an empty folder, which build.ts skips, and a failure here only leaves out history.
+      # beside this run's, newest first. Informational: a run without the artifact (from before it, or past its
+      # retention) leaves an empty folder, which build.ts skips; any other download error is a warning; and a failure to
+      # list the runs fails this step (pipefail, from `shell: bash`), which only leaves out history.
       - name: Download the review history
         if: ${{ !cancelled() }}
         continue-on-error: true
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -686,8 +688,12 @@ jobs:
             --json databaseId --jq '.[].databaseId' |
             while read -r id; do
               if [ "$id" = "$GITHUB_RUN_ID" ]; then continue; fi
-              gh run download "$id" --repo "$GITHUB_REPOSITORY" --name journeys-review-data --dir "$RUNNER_TEMP/review-history/$id" ||
-                echo "No review data in run $id"
+              if ! error="$(gh run download "$id" --repo "$GITHUB_REPOSITORY" --name journeys-review-data --dir "$RUNNER_TEMP/review-history/$id" 2>&1)"; then
+                case "$error" in
+                  *"no valid artifacts"*) echo "No review data in run $id" ;;
+                  *) echo "::warning::The review data of run $id could not be downloaded: ${error//$'\n'/ }" ;;
+                esac
+              fi
             done
 
       # The journey review (journeys/review/README.md): a page per reviewed journey, with each step's response time and

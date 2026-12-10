@@ -29,7 +29,8 @@ export const REVIEW_ARTIFACT = "journeys-review";
 function isReviewRecord(value: unknown): value is ReviewRecord {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Partial<ReviewRecord>;
-  return typeof record.journey === "string" && typeof record.platform === "string" && typeof record.core === "string" && Array.isArray(record.steps);
+  const isStep = (step: unknown): boolean => typeof step === "object" && step !== null && typeof (step as { id?: unknown }).id === "string";
+  return typeof record.journey === "string" && typeof record.platform === "string" && typeof record.core === "string" && Array.isArray(record.steps) && record.steps.every(isStep);
 }
 
 /** A review record's file name, `<journey>.<platform>.json`. */
@@ -71,14 +72,18 @@ export const RUN_FILE = "run.json";
 function readHistoryRun(folder: string): HistoryRun | undefined {
   const file = join(folder, RUN_FILE);
   if (!existsSync(file)) return undefined;
-  let run: Partial<HistoryRun>;
+  let parsed: unknown;
   try {
-    run = JSON.parse(readFileSync(file, "utf8")) as Partial<HistoryRun>;
+    parsed = JSON.parse(readFileSync(file, "utf8"));
   } catch (error) {
     console.warn(`journey review: ${file} is left out, as it could not be read as JSON: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   }
-  if (typeof run.builtAt !== "string") return undefined;
+  const run = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  if (typeof run.builtAt !== "string") {
+    console.warn(`journey review: ${file} is left out, as it names no time the run was built (builtAt)`);
+    return undefined;
+  }
   const text = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
   const [runUrl, commit, branch] = [text(run.runUrl), text(run.commit), text(run.branch)];
   return { builtAt: run.builtAt, ...(runUrl === undefined ? {} : { runUrl }), ...(commit === undefined ? {} : { commit }), ...(branch === undefined ? {} : { branch }), records: readRecords(folder) };
@@ -169,9 +174,10 @@ function argument(args: readonly string[], name: string): string | undefined {
   return index === -1 ? undefined : args[index + 1];
 }
 
-/** The run's address, commit and branch, from the variables GitHub Actions and the workflow set. */
+/** The run's address, commit and branch, from the variables GitHub Actions and the workflow set. A run of a tag (a release) names no branch. */
 export function runInfo(env: NodeJS.ProcessEnv, builtAt: string): RunInfo {
-  const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: runId, JOURNEYS_COMMIT: commit, GITHUB_REF_NAME: branch } = env;
+  const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: runId, JOURNEYS_COMMIT: commit } = env;
+  const branch = env.GITHUB_REF_TYPE === "branch" ? env.GITHUB_REF_NAME : undefined;
   const runUrl = server && repository && runId ? `${server}/${repository}/actions/runs/${runId}` : undefined;
   return { builtAt, ...(runUrl === undefined ? {} : { runUrl }), ...(commit ? { commit } : {}), ...(branch ? { branch } : {}) };
 }
@@ -182,10 +188,11 @@ function main(args: readonly string[]): void {
   if (input === undefined || out === undefined) throw new Error("usage: build.ts --in <folder> --out <folder> [--summary <file>] [--output <file>] [--history <folder>] [--data <folder>]");
   const records = readRecords(input);
   const run = runInfo(process.env, new Date().toISOString());
-  const historyFolder = argument(args, "--history");
-  const { summary: lines, headline } = buildReview(records, out, run, historyFolder === undefined ? [] : readHistory(historyFolder));
+  // This run's data is written first, so later runs' history has it whatever the earlier runs' data holds.
   const data = argument(args, "--data");
   if (data !== undefined) writeData(records, data, run);
+  const historyFolder = argument(args, "--history");
+  const { summary: lines, headline } = buildReview(records, out, run, historyFolder === undefined ? [] : readHistory(historyFolder));
   const summary = argument(args, "--summary");
   if (summary !== undefined) appendFileSync(summary, `\n${lines.join("\n")}\n`);
   const output = argument(args, "--output");

@@ -258,7 +258,7 @@ describe("the review page", () => {
     expect(rows.map(([, os]) => os)).toEqual(["Linux x64", "Windows x64"]);
     for (const [, , cells = ""] of rows) for (const strip of cells.split('<div class="strip">').slice(1)) expect(strip.match(/class="sq /gu), "a square per step").toHaveLength(JOURNEY.steps.length);
     // Step B went over budget this run after two runs within it: its square is ringed.
-    expect(html).toMatch(/<a class="sq s-1 worse" href="first-day\.html#step-2" title="2\. Step B \(Linux x64\): 20 s \(acceptable 10 s\), worse than the run before"/u);
+    expect(html).toMatch(/<a class="sq s-1 worse" href="first-day\.html#step-2" title="2\. Step B \(Linux x64\): 20 s \(acceptable 10 s\), worse than the last run that reached it"/u);
     expect(html, "an earlier run's square links to its run").toContain('href="https://example.test/runs/06" title="1. Step A (Linux x64, Dec 6, 07:20): ');
     expect(html, "a step no earlier run recorded is never worse").not.toMatch(/Step C[^"]*worse/u);
     // Windows x64 has no earlier record: no data there.
@@ -439,16 +439,30 @@ describe("building the review", () => {
     writeFileSync(join(history, "8", "first-day.linux-x64.json"), JSON.stringify(record([ran({ id: "a" })])));
     mkdirSync(join(history, "9"));
     writeFileSync(join(history, "9", "run.json"), "{");
+    mkdirSync(join(history, "10"));
+    writeFileSync(join(history, "10", "run.json"), "null");
+    mkdirSync(join(history, "11"));
+    writeFileSync(join(history, "11", "run.json"), JSON.stringify({ runUrl: "https://example.test/runs/11" }));
+    // A record with a step that is no object is left out; the run is kept.
+    writeFileSync(join(history, "7", "first-day.win32-x64.json"), JSON.stringify({ ...record([ran({ id: "a" })]), platform: "win32-x64", steps: [null] }));
     const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const runs = readHistory(history);
-    expect(warned.mock.calls.map(([line]) => String(line))).toEqual([expect.stringMatching(/run\.json is left out, as it could not be read as JSON: /u)]);
+    // Sorted, as the folders are read in no set order: "10" sorts before "7".
+    expect(warned.mock.calls.map(([line]) => String(line)).sort()).toEqual([
+      expect.stringMatching(/10\/run\.json is left out, as it names no time the run was built/u),
+      expect.stringMatching(/11\/run\.json is left out, as it names no time the run was built/u),
+      expect.stringMatching(/7\/first-day\.win32-x64\.json is left out, as it is not a review record/u),
+      expect.stringMatching(/9\/run\.json is left out, as it could not be read as JSON: /u),
+    ]);
     warned.mockRestore();
     expect(runs, "a folder without run.json is no run").toEqual([{ ...RUN, runUrl: "https://example.test/runs/7", branch: "main", records: [record([ran({ id: "a" })])] }]);
     expect(readHistory(join(history, "none"))).toEqual([]);
   });
 
   it("names the run from GitHub's variables", () => {
-    expect(runInfo({ GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "7", JOURNEYS_COMMIT: "abc", GITHUB_REF_NAME: "main" }, RUN.builtAt)).toEqual({ ...RUN, runUrl: "https://github.com/o/r/actions/runs/7", commit: "abc", branch: "main" });
+    const github = { GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "7", JOURNEYS_COMMIT: "abc" };
+    expect(runInfo({ ...github, GITHUB_REF_NAME: "main", GITHUB_REF_TYPE: "branch" }, RUN.builtAt)).toEqual({ ...RUN, runUrl: "https://github.com/o/r/actions/runs/7", commit: "abc", branch: "main" });
+    expect(runInfo({ ...github, GITHUB_REF_NAME: "v0.2.6", GITHUB_REF_TYPE: "tag" }, RUN.builtAt), "a release run's tag is no branch").toEqual({ ...RUN, runUrl: "https://github.com/o/r/actions/runs/7", commit: "abc" });
     expect(runInfo({}, RUN.builtAt)).toEqual(RUN);
   });
 });

@@ -1,7 +1,8 @@
 /**
  * The journey review's HTML: one page per reviewed journey, with its emotion arc, each step's input beside the product's
- * output and its measures on every platform, and an index page that strings the journeys into the overall flow, with a
- * table per platform of a row per step and a column per run, this run's beside earlier runs'. Pure functions of the
+ * output and its measures on every platform, and an index page that strings the journeys into the overall flow in one
+ * table: a block per journey, a row per platform with a square per step, and a column per run, this run's beside
+ * earlier runs'. Pure functions of the
  * review data: no file, clock or network is read, every product text is escaped, and images are inlined, so a page has
  * no external asset. The platform switch is CSS alone, so a page read from a downloaded artifact needs no script.
  */
@@ -808,7 +809,7 @@ function historySquare(spec: JourneySpec, index: number, platform: string, colum
   }
   const ran = verdict.record !== undefined;
   const worse = ran && earlier !== undefined && verdict.score < earlier.score;
-  const name = escapeHtml(`${index + 1}. ${step.title} (${where}): ${squareWhat(verdict)}${worse ? ", worse than the run before" : ""}`);
+  const name = escapeHtml(`${index + 1}. ${step.title} (${where}): ${squareWhat(verdict)}${worse ? ", worse than the last run that reached it" : ""}`);
   const glyph = ran && verdict.score !== 0 ? icon(FEELINGS[verdict.score].icon) : "";
   const classes = `sq ${ran ? `s${verdict.score}` : "unrun"}${worse ? " worse" : ""}`;
   const href = column.current ? `${pageFile(spec.id)}#step-${index + 1}` : column.run.runUrl;
@@ -896,7 +897,7 @@ export function renderIndex(reviews: readonly JourneyReview[], specs: readonly J
       : `<h1>Release candidate ${tags.map(escapeHtml).join(", ")}</h1>
 <p class="lede">${cores.map((core) => escapeHtml(candidateLine(core))).join("<br>")} The journeys in the order a person meets them, a row per platform with a square per step: this run's first${rest}.</p>`;
   const keySquare = (score: Score): string => `<i class="sq s${score}">${score === 0 ? "" : icon(FEELINGS[score].icon)}</i>`;
-  const key = `<div class="key"><span>${keySquare(1)}Within budget</span><span>${keySquare(0)}Within acceptable, or not measured</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed or a known bug</span><span><i class="sq unrun"></i>Not reached</span><span><i class="sq none"></i>No data</span><span><i class="sq s-1 worse"></i>Worse than the run before</span></div><p class="keynote">Response times are judged against the budgets on ${escapeHtml(platformName(REFERENCE_PLATFORM))} only, as they move with the runner's load. On the other platforms a square goes by the step's checks, interactions and steer, and never reads happier than ${escapeHtml(platformName(REFERENCE_PLATFORM))}'s response time for the same step allows. Earlier runs are judged with this run's budgets.</p>`;
+  const key = `<div class="key"><span>${keySquare(1)}Within budget</span><span>${keySquare(0)}Within acceptable, or not measured</span><span>${keySquare(-1)}Over budget</span><span>${keySquare(-2)}Failed or a known bug</span><span><i class="sq unrun"></i>Not reached</span><span><i class="sq none"></i>No data</span><span><i class="sq s-1 worse"></i>Worse than the last run that reached it</span></div><p class="keynote">Response times are judged against the budgets on ${escapeHtml(platformName(REFERENCE_PLATFORM))} only, as they move with the runner's load. On the other platforms a square goes by the step's checks, interactions and steer, and never reads happier than ${escapeHtml(platformName(REFERENCE_PLATFORM))}'s response time for the same step allows. Earlier runs are judged with this run's budgets.</p>`;
   const body = `${candidate}
 ${key}
 <div class="matrix history"><table><thead><tr><th scope="col">Journey</th><th scope="col"><span class="sr">Platform</span></th>${columns.map(columnHead).join("")}</tr></thead>
