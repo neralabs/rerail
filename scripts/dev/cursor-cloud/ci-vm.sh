@@ -115,8 +115,6 @@ step "set-up and start" env RERAIL_PR_BUNDLE="$STATE/bundle" RERAIL_PACKS=comple
   echo "--- exclude ---"
   exclude="$(git rev-parse --git-path info/exclude)"
   [ -f "$exclude" ] && grep -E '^\.cursor/(hooks\.json|commands/)' "$exclude" | sort || true
-  echo "--- rerail-create ---"
-  head -n 5 .cursor/commands/rerail-create.md 2>/dev/null || true
 } >"$STATE/cloud-commands.txt"
 # What set-up left in `git status` (nothing, check-run.mjs checks), before the agent edits.
 git status --short >"$STATE/git-status.txt"

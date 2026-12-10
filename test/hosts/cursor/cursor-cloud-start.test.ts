@@ -148,6 +148,28 @@ describe("rerail start --cursor-cloud", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(io.text()).toContain(`${RERAIL_COMMANDS.length - 1} /rerail commands written; 1 existing non-Rerail file left in place`);
   });
 
+  posixOnly("marks tracked Rerail commands and deleted tracked retired commands skip-worktree so git status stays clean", async () => {
+    const vm = await cloudVm();
+    setUp(vm);
+    const commandsDir = join(vm.repo, ".cursor", "commands");
+    await mkdir(commandsDir, { recursive: true });
+    const oldCli = `${NODE} ${join(vm.install, "dist", "cli", "cli.js")}`;
+    await writeFile(join(commandsDir, "rerail.md"), `Outdated Rerail command.\n\n\`\`\`sh\n${oldCli} session\n\`\`\`\n`);
+    await writeFile(join(commandsDir, "rerail-session.md"), `Retired Rerail command.\n\n\`\`\`sh\n${oldCli} session\n\`\`\`\n`);
+    git(vm.repo, "add", "--", ".cursor/commands/rerail.md", ".cursor/commands/rerail-session.md");
+    git(vm.repo, "-c", "user.name=Rerail", "-c", "user.email=rerail@example.invalid", "commit", "-q", "-m", "committed rerail commands");
+
+    const io = await startInCloud(vm);
+    expect(await readFile(join(commandsDir, "rerail.md"), "utf8")).toContain("session cursor");
+    expect(existsSync(join(commandsDir, "rerail-session.md"))).toBe(false);
+    expect(git(vm.repo, "ls-files", "-v", "--", ".cursor/commands/rerail.md")).toBe("S .cursor/commands/rerail.md\n");
+    expect(git(vm.repo, "ls-files", "-v", "--", ".cursor/commands/rerail-session.md")).toBe("S .cursor/commands/rerail-session.md\n");
+    expect(git(vm.repo, "status", "--porcelain")).toBe("");
+    expect(await excludeLines(vm, ".cursor/commands/rerail.md")).toEqual([]);
+    expect(await excludeLines(vm, ".cursor/commands/rerail-session.md")).toEqual([]);
+    expect(io.text()).toContain("2 tracked command files skipped (git update-index --skip-worktree)");
+  });
+
   posixOnly("marks a hooks file the repository commits skip-worktree, so its own hooks stay and git status stays clean", async () => {
     const vm = await cloudVm();
     setUp(vm);

@@ -92,7 +92,8 @@ export async function startForCursorCloud(options: CursorCloudStartOptions): Pro
   const hooks = await registerCursorProjectHooks(projectOptions);
   const commands = await registerCursorProjectCommands(projectOptions);
   const managedCommands = commands.filter(command => command.managed).map(command => command.relativePath);
-  const kept = await keepProjectFilesOutOfGit(checkout, managedCommands);
+  const removedCommands = commands.filter(command => command.removed === true).map(command => command.relativePath);
+  const kept = await keepProjectFilesOutOfGit(checkout, managedCommands, removedCommands);
   await markCursorCloud(options.databasePath);
   const daemon = await (options.daemon ?? answeringDaemon)();
   say(`● Cursor cloud agents in ${report.repositoryName} reach Rerail now.`);
@@ -124,13 +125,21 @@ function skipIfTracked(checkout: string, relativePath: string): boolean {
  * so a repository's own commands stay tracked). Each tracked file is marked skip-worktree in this checkout's index, so
  * Rerail's changes show in no diff; marking it again changes nothing.
  */
-async function keepProjectFilesOutOfGit(checkout: string, managedCommandFiles: readonly string[]): Promise<KeptFiles> {
+async function keepProjectFilesOutOfGit(
+  checkout: string,
+  managedCommandFiles: readonly string[],
+  removedCommandFiles: readonly string[],
+): Promise<KeptFiles> {
   const hooksTracked = skipIfTracked(checkout, PROJECT_HOOKS_FILE);
   const untrackedCommands: string[] = [];
   let commandsSkipped = 0;
   for (const file of managedCommandFiles) {
     if (skipIfTracked(checkout, file)) commandsSkipped += 1;
     else untrackedCommands.push(file);
+  }
+  // A retired Rerail command the repository committed was unlinked above; skip-worktree hides that deletion from Git too.
+  for (const file of removedCommandFiles) {
+    if (skipIfTracked(checkout, file)) commandsSkipped += 1;
   }
   const untracked = [...(hooksTracked ? [] : [PROJECT_HOOKS_FILE]), ...untrackedCommands];
   if (untracked.length === 0) {

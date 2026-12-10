@@ -19,19 +19,14 @@ const RULE = "cloud-ci-marker";
 const RULE_MESSAGE = "No CLOUD_CI_MARKER in TypeScript.";
 const EDITED = "cloud-ci/greet.ts";
 
-/** The 10 Cursor project command files `rerail start --cursor-cloud` writes into `.cursor/commands/`. */
-const EXPECTED_COMMANDS = [
-  "rerail.md",
-  "rerail-bug-report.md",
-  "rerail-create.md",
-  "rerail-help.md",
-  "rerail-manage.md",
-  "rerail-show-me.md",
-  "rerail-start.md",
-  "rerail-stop.md",
-  "rerail-uninstall.md",
-  "rerail-update.md",
-];
+/** The Cursor project command files `rerail start --cursor-cloud` writes, read from `src/harness/rerail-commands.ts`. */
+function expectedCommands() {
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "src", "harness", "rerail-commands.ts"), "utf8");
+  const block = source.match(/export const RERAIL_COMMANDS[^=]*=\s*\[([\s\S]*?)\];/u)?.[1] ?? "";
+  const names = [...block.matchAll(/\{\s*name:\s*"([^"]+)"/gu)].map(match => `${match[1]}.md`);
+  if (names.length === 0) throw new Error("check-run.mjs could not read RERAIL_COMMANDS from src/harness/rerail-commands.ts");
+  return names;
+}
 
 const ENFORCE_STEER = process.env.RERAIL_CLOUD_ENFORCE_STEER === "1";
 
@@ -251,7 +246,7 @@ function checkGitStatus(vm) {
     `after set-up: ${show(setUp)}; at the last turn's end: ${show(turnEnd)}${foreign.length === 0 ? "" : ` (not the test's: ${foreign.join(", ")})`}`);
 }
 
-/** Checks that `rerail start --cursor-cloud` wrote all 10 `.cursor/commands/rerail*.md` files and excluded each in Git. */
+/** Checks that `rerail start --cursor-cloud` wrote every `.cursor/commands/rerail*.md` file and excluded each in Git. */
 function checkCommands(vm) {
   const text = vm === undefined ? undefined : readText(join(vm, "cloud-commands.txt"));
   if (text === undefined) return check("commands", false, "no cloud-commands.txt in the artifacts");
@@ -266,22 +261,25 @@ function checkCommands(vm) {
       current.push(raw.trim());
     }
   }
+  const expected = expectedCommands();
   const files = new Set(sections.get("commands") ?? []);
   const excludes = new Set(sections.get("exclude") ?? []);
-  const missingFiles = EXPECTED_COMMANDS.filter(name => !files.has(name));
-  const missingExcludes = EXPECTED_COMMANDS.map(name => `.cursor/commands/${name}`).filter(entry => !excludes.has(entry));
+  const missingFiles = expected.filter(name => !files.has(name));
+  const missingExcludes = expected.map(name => `.cursor/commands/${name}`).filter(entry => !excludes.has(entry));
   check("commands", missingFiles.length === 0 && missingExcludes.length === 0,
-    `${files.size} file(s) in .cursor/commands/ (${missingFiles.length === 0 ? "all 10 present" : `missing: ${missingFiles.join(", ")}`}); `
-    + `excluded: ${EXPECTED_COMMANDS.length - missingExcludes.length}/${EXPECTED_COMMANDS.length}${missingExcludes.length === 0 ? "" : ` (not excluded: ${missingExcludes.join(", ")})`}`);
+    `${files.size} file(s) in .cursor/commands/ (${missingFiles.length === 0 ? `all ${expected.length} present` : `missing: ${missingFiles.join(", ")}`}); `
+    + `excluded: ${expected.length - missingExcludes.length}/${expected.length}${missingExcludes.length === 0 ? "" : ` (not excluded: ${missingExcludes.join(", ")})`}`);
 }
 
 /** Verifies turn 3's `/rerail` follow-up was expanded by Cursor Cloud into `cli.js session cursor` without reading the command file. */
 function checkSlashCommand(log) {
-  const submitted = (log?.payloads ?? []).filter(payload => payload.hook_event_name === "beforeSubmitPrompt" && typeof payload.prompt === "string");
-  const turn3Prompt = submitted.at(-1)?.prompt;
-  const sessionCalls = (log?.payloads ?? []).filter(payload => payload.hook_event_name === "preToolUse"
+  const payloads = log?.payloads ?? [];
+  const turn3Start = payloads.findLastIndex(payload => payload.hook_event_name === "beforeSubmitPrompt" && typeof payload.prompt === "string");
+  const turn3Prompt = turn3Start === -1 ? undefined : payloads[turn3Start].prompt;
+  const turn3Payloads = turn3Start === -1 ? [] : payloads.slice(turn3Start);
+  const sessionCalls = turn3Payloads.filter(payload => payload.hook_event_name === "preToolUse"
     && JSON.stringify(payload.tool_input ?? {}).includes("session cursor"));
-  const commandReads = (log?.payloads ?? []).filter(payload => payload.hook_event_name === "preToolUse"
+  const commandReads = turn3Payloads.filter(payload => payload.hook_event_name === "preToolUse"
     && JSON.stringify(payload.tool_input ?? {}).includes(".cursor/commands/rerail"));
   check("slash command", turn3Prompt === "/rerail" && sessionCalls.length > 0 && commandReads.length === 0,
     `turn 3 prompt: "${short(String(turn3Prompt ?? "(none)"), 140)}"; `

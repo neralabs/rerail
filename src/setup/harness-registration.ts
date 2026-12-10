@@ -1617,6 +1617,8 @@ export interface CursorProjectCommandResult {
   readonly change: RegistrationChange;
   /** True when the file on disk belongs to Rerail (created, updated, or already in place); false when user-owned or removed. */
   readonly managed: boolean;
+  /** True when an earlier version's retired Rerail command file was deleted and may need skip-worktree if tracked. */
+  readonly removed?: true;
 }
 
 /**
@@ -1624,7 +1626,8 @@ export interface CursorProjectCommandResult {
  * agent: it loads project commands from the checkout rather than `~/.cursor/commands/` (docs/cursor-cloud-agents-prd.md,
  * R1). The command set and content match local Cursor ({@link planPromptCommand}), with this VM's node and Rerail
  * install. A command file not written by Rerail is left untouched with no backup file, so a repository's own command
- * stays as it is and `git status` stays clean. Any retired Rerail command file written by an earlier version is removed.
+ * stays as it is and `git status` stays clean. Any retired Rerail command file written by an earlier version is removed
+ * through {@link planPromptCommandRemoval}.
  */
 export async function registerCursorProjectCommands(options: CursorProjectHooksOptions): Promise<CursorProjectCommandResult[]> {
   const checkout = resolve(options.checkout);
@@ -1661,13 +1664,12 @@ export async function registerCursorProjectCommands(options: CursorProjectHooksO
     const path = join(checkout, ".cursor", "commands", `${name}.md`);
     assertInside(path, checkout, "checkout");
     const existing = await readTextFile(path);
-    if (!existing.exists || !(await runsPackageCli(context, existing.text))) continue;
-    await unlink(path);
+    if (!existing.exists) continue;
+    const plan = await planPromptCommandRemoval(context, "cursor", name, path, existing);
+    if (plan.change.action === "unchanged") continue;
+    await plan.apply?.();
     await removeIfEmpty(dirname(path));
-    results.push({
-      name, relativePath, managed: false,
-      change: { harness: "cursor", path, action: "updated", detail: `remove the /${name} command` },
-    });
+    results.push({ name, relativePath, managed: false, removed: true, change: plan.change });
   }
   return results;
 }

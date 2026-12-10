@@ -1194,7 +1194,7 @@ const AGENT_TIPS_INTRO = "Only if they ask for tips, tell them this, as written:
 export function renderSummary(input: SummaryInput, lane: SetupLane): string {
   const style = styleFor(lane);
   const summary = summaryLines(input, style);
-  const tips = renderTips(lane, input.agents.connected);
+  const tips = renderTips(lane, input.agents.connected, input.agents.restartRequired === true);
   // In the terminal a blank line first, so the summary stands apart from the answer before it.
   if (lane === "terminal") return lines(["", ...summary]) + tips;
   if (lane === "json") return lines(summary) + tips;
@@ -1204,7 +1204,7 @@ export function renderSummary(input: SummaryInput, lane: SetupLane): string {
 // ── C6b · Tips ─────────────────────────────────────────────────────────────
 
 /** The tips, with Rerail's commands as the coding agents connected type them (`commandIn`). */
-function tipLines(agents: readonly CodingAgent[]): string[] {
+function tipLines(agents: readonly CodingAgent[], restartRequired: boolean): string[] {
   return [
     "  When a rule is broken, Rerail can:",
     `    ${"Steer".padEnd(MODE_WIDTH)}${"tell your agent, so it fixes it".padEnd(MODE_TEXT_WIDTH)}most rules start here`,
@@ -1214,17 +1214,19 @@ function tipLines(agents: readonly CodingAgent[]): string[] {
     `  ${commandIn(agents, "rerail-create").padEnd(COMMAND_WIDTH)}write or change a rule, or get suggestions`,
     `  ${commandIn(agents, "rerail-stop").padEnd(COMMAND_WIDTH)}stop Rerail in this repo`,
     ...otherFormLines(agents, "rerail-create").map(line => `  ${line}`),
-    agents.some(agent => agent.id === "cursor")
-      ? "  Commands appear in a new session (in Cursor, reload the window or restart Cursor first)."
-      : "  Commands appear in a new session; open one after set-up to use them.",
+    ...(restartRequired
+      ? [agents.some(agent => agent.id === "cursor")
+        ? "  Commands appear in a new session (in Cursor, reload the window or restart Cursor first)."
+        : "  Commands appear in a new session; open one after set-up to use them."]
+      : []),
   ];
 }
 
 /** C6b (agent, on request) and the tips below T6's divider (terminal dimmed, json plain). */
-export function renderTips(lane: SetupLane, agents: readonly CodingAgent[] = []): string {
+export function renderTips(lane: SetupLane, agents: readonly CodingAgent[] = [], restartRequired = false): string {
   const style = styleFor(lane);
-  if (lane === "agent") return lines(["A few things for your first session.", ...tipLines(agents)]);
-  return lines([`  ${TIPS_DIVIDER}`, ...tipLines(agents)].map(style.dim));
+  if (lane === "agent") return lines(["A few things for your first session.", ...tipLines(agents, restartRequired)]);
+  return lines([`  ${TIPS_DIVIDER}`, ...tipLines(agents, restartRequired)].map(style.dim));
 }
 
 // ── E1 · The coding agent can't install ────────────────────────────────────
