@@ -108,29 +108,57 @@ What building it takes:
 
 Dimensions sort a rule by what it guards against; tags name what it is about, the topics a person searches for across
 packs and languages. A rule's `tags` are some of this fixed list, each once, so one topic is one tag in every pack and
-every repository (`RULE_TAGS` in `src/engine/catalog/rule-schema.ts`):
+every repository (`RULE_TAGS` in `src/engine/catalog/rule-schema.ts`). Each tag is one topic, broad enough to span packs.
+A tag never repeats what a rule states elsewhere: its risk, its layer, its language or its pack. The one overlap is
+`testing`, since most rules state no layer:
 
 | Tag | A rule about |
 |---|---|
-| `accessibility` | markup and UI that assistive technology can read |
-| `async` | promises, `await`, coroutines and callbacks |
+| `accessibility` | markup that assistive technology can read |
+| `architecture` | which module or layer owns what |
+| `async` | `async` and `await`, promises, and blocking calls in async code |
 | `authentication` | who a caller is: logins, sessions, tokens |
 | `authorization` | what a caller may do: permissions and access checks |
-| `caching` | caches and memoization, and keeping them fresh |
+| `caching` | caches, memoization and revalidation |
+| `collections` | lists, maps and sets, iteration and comprehensions |
+| `comparisons` | equality, identity, `typeof` and checks that are always true |
+| `compatibility` | the language and runtime versions a project supports |
+| `complexity` | size, nesting, branching and parameter count |
+| `component-state` | props, local state and stores |
 | `concurrency` | threads, locks, races and shared state |
-| `dependencies` | packages, imports and versions |
-| `deprecated-api` | an API its library has deprecated or replaced |
-| `error-handling` | raising, catching, wrapping and reporting errors |
-| `http` | requests, responses, clients and timeouts |
-| `injection` | untrusted input reaching SQL, a shell, HTML or a template |
-| `input-validation` | checking input before it is used |
+| `control-flow` | branches, loops, returns and `finally` |
+| `cryptography` | hashing, randomness, TLS and ciphers |
+| `database-queries` | SQL and ORM queries: N+1, filters, loading |
+| `datetime` | dates, times and time zones |
+| `dead-code` | unused, unreachable or redundant code |
+| `debug-code` | prints, `console` calls and `debugger` statements left in |
+| `dependencies` | third-party packages and their versions |
+| `deprecation` | deprecated or legacy APIs and syntax |
+| `documentation` | docstrings, doc comments, comments and TODOs |
+| `error-handling` | raising, catching and propagating errors |
+| `filesystem` | paths, files, directories and temporary files |
+| `formatting` | whitespace, layout, quotes, braces and ordering |
+| `http` | requests, responses, clients, CORS and timeouts |
+| `idioms` | the simpler or idiomatic form of the same code |
+| `imports` | import, require and export statements |
+| `injection` | untrusted input reaching SQL, a shell, HTML or `eval` |
 | `logging` | log calls, their levels and what they record |
-| `naming` | names of files, functions, variables and types |
-| `queries` | database queries: N+1, filters, loading |
-| `resource-cleanup` | closing files, connections and handles |
+| `mutability` | mutable defaults, mutated arguments and props, `const` |
+| `naming` | names of identifiers and files |
+| `null-handling` | `null`, `None`, `undefined` and optional values |
+| `numbers` | numeric literals, parsing and precision |
+| `processes` | subprocesses and shell commands |
+| `rendering` | what a component renders and when it renders again |
+| `resource-management` | files, connections and handles opened and closed |
 | `secrets` | credentials and keys in code, logs or settings |
-| `transactions` | database transactions, commits and side effects around them |
-| `typing` | type annotations, `any` and casts |
+| `serialization` | JSON, YAML, XML and pickle, and parsing them |
+| `side-effects` | effects, and side effects in render or computed values |
+| `strings` | building, formatting and encoding text, and regular expressions |
+| `templates` | markup syntax: Blade, Vue templates, JSX |
+| `testing` | assertions, fixtures, mocks and test structure |
+| `transactions` | database transactions, commits, and the work done around them |
+| `types` | type annotations, casts, `any` and type definitions |
+| `validation` | checking input before it is used |
 
 A pack gives them in `pack.json` ([pack format](pack-format.md#packjson)); a rule of a repository's own gives them in
 its document, a `.tags "logging", "error-handling"` line in `.rerail` or `"tags"` in JSON. Rerail refuses a rule

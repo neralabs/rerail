@@ -156,9 +156,13 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      words as its `title`.
    - Set its mode (`.mode`). Use `steer` when you are sure of the rule. Use `log` when the repo pass or the meaning leaves
      doubt. Never use `block`.
-   - Give it the tags that fit, one to three, from Rerail's fixed list only: `accessibility`, `async`, `authentication`,
-     `authorization`, `caching`, `concurrency`, `dependencies`, `deprecated-api`, `error-handling`, `http`, `injection`,
-     `input-validation`, `logging`, `naming`, `queries`, `resource-cleanup`, `secrets`, `transactions`, `typing`.
+   - Give it the tags that fit, one to three, from Rerail's fixed list only: `accessibility`, `architecture`, `async`,
+     `authentication`, `authorization`, `caching`, `collections`, `comparisons`, `compatibility`, `complexity`,
+     `component-state`, `concurrency`, `control-flow`, `cryptography`, `database-queries`, `datetime`, `dead-code`,
+     `debug-code`, `dependencies`, `deprecation`, `documentation`, `error-handling`, `filesystem`, `formatting`,
+     `http`, `idioms`, `imports`, `injection`, `logging`, `mutability`, `naming`, `null-handling`, `numbers`,
+     `processes`, `rendering`, `resource-management`, `secrets`, `serialization`, `side-effects`, `strings`,
+     `templates`, `testing`, `transactions`, `types`, `validation`.
      Write them as `.tags "logging", "error-handling"` (a JSON rule: `"tags": [...]`). `rerail rules test` refuses any
      other word, and Rerail leaves out a rule in `.rerail/rules/` that names one; where none fits, give none.
 3. **Write the tests before the rule.** A code rule's cases are its `.test` blocks
