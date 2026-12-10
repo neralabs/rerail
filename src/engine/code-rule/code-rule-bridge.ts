@@ -2516,6 +2516,8 @@ export class CodeRuleBridge {
   readonly #pending = new Map<string, PendingEdit>();
   /** Finished edits kept rewindable by their tool call, from `finish` until `release`. */
   readonly #rewindable = new Map<string, RewindableEdit>();
+  /** The files a rollback is writing (`#rollBack`): Rerail's own writes, which no walk takes as a change. */
+  readonly #rollingBack = new Set<string>();
   /** Command tool calls whose results must reconcile shell writes. */
   readonly #commands = new Set<string>();
   /**
@@ -3197,7 +3199,9 @@ export class CodeRuleBridge {
    * agent whose edit tool may run with no hook (`ProvenanceCapabilities.editsHooked`) opens one for each turn the same
    * way, as such writes are seen by no call. `effect` is what the call does, none for a turn's window; the files it
    * writes are the window's, so a later call's capture of one of them knows it holds an edit no walk has checked yet
-   * (`#unobservedOpeningEdit`). `cwd` is the folder it runs in, as its adapter named it.
+   * (`#unobservedOpeningEdit`). `cwd` is the folder it runs in, as its adapter named it. `since` is when the runtime took
+   * the call up, where that was before now: a call that waited for the rules while its hook gave up, so its tool may
+   * have written before the call went on. Its window opens then, now without it.
    */
   async unwatchedCall(
     toolCallId: string,
@@ -3206,9 +3210,10 @@ export class CodeRuleBridge {
       readonly input?: unknown;
       readonly cwd?: string | undefined;
       readonly agentId?: string | undefined;
+      readonly since?: number | undefined;
     } = {},
   ): Promise<void> {
-    const at = await this.#toolCallClock();
+    const at = call.since ?? await this.#toolCallClock();
     const { effect } = call;
     const named = effect === undefined ? [] : await this.#sessionPaths(writtenFiles(effect));
     const root = this.#discovery?.root ?? await this.#readerFolderNow() ?? resolve(this.#cwd);
@@ -3622,8 +3627,9 @@ export class CodeRuleBridge {
    * unfinished, or still rewindable, covers any of them (rolling back over its write would undo it). Each file is
    * replaced whole, so a failed write leaves it as it was; when putting already rolled-back files back fails too, those
    * files stay rolled back and are reported. The rollback is observed as Rerail's own write, so no walk reports it as an
-   * uncaptured edit, and audited in `log` mode, so the evaluator holds the restored source without a steer for it; that
-   * audit failing is logged, never a reason to lose what was rolled back. Undefined when nothing was rolled back.
+   * uncaptured edit, nor what a file held while it was written or put back after a failure, and audited in `log` mode,
+   * so the evaluator holds the restored source without a steer for it; that audit failing is logged, never a reason to
+   * lose what was rolled back. Undefined when nothing was rolled back.
    */
   async rewind(toolCallId: string, revision: number, scope: readonly string[]): Promise<RewoundEdit | undefined> {
     const rewindable = this.#takeRewindable(toolCallId, revision, scope.map(path => this.#folderPaths.toReader(path)));
@@ -3653,9 +3659,24 @@ export class CodeRuleBridge {
     if (this.#abandoned(discovery) || this.#shared(toolCallId, preimages.keys())) return undefined;
     const root = discovery.root;
     const targets = await this.#rollbackTargets(root, preimages, after);
-    const written = targets === undefined ? undefined : await this.#writeRollback(toolCallId, targets);
+    if (targets === undefined) return undefined;
+    // A walk that reads a file while Rerail writes it leaves it alone, and one that began before the writes ended
+    // leaves it to the next walk (`#toolChanges`), which reads it as the rollback left it: put back, or holding the
+    // edit's text again where putting another file back failed. A walk that took the text a file held in between for
+    // another writer's change would audit it at a newer revision, which drops the steer of the edit.
+    const paths = targets.map(target => target.location.path);
+    for (const path of paths) this.#rollingBack.add(path);
+    let written: RollbackTarget[] | undefined;
+    try {
+      written = await this.#writeRollback(toolCallId, targets);
+      if (written !== undefined) await this.#auditRollback(discovery, toolCallId, root, written);
+    } finally {
+      for (const path of paths) {
+        this.#touchSource(discovery, path);
+        this.#rollingBack.delete(path);
+      }
+    }
     if (written === undefined) return undefined;
-    await this.#auditRollback(discovery, toolCallId, root, written);
     return {
       revision: this.#revision,
       restored: written.filter(target => target.preimage.text !== undefined).map(target => this.#folderPaths.toSession(target.location.path)),
@@ -3740,7 +3761,6 @@ export class CodeRuleBridge {
     const edits: CodeRuleEdit[] = [];
     for (const { location, current } of written) {
       const source = await this.#readSource(root, location.path);
-      this.#touchSource(discovery, location.path);
       if (source === undefined) continue;
       this.#updateObservedSource(source);
       const edit = this.#editFromToolSource(source, current.text === undefined ? {} : { text: current.text });
@@ -4626,7 +4646,9 @@ export class CodeRuleBridge {
    * which Git ignores, as the session would name them. Paths are relative to the worktree, so every session watching it
    * takes the same snapshot; undefined when this session closed while it read. The session's rules are refreshed once
    * per walk, before its first read (`rules`): every session watching takes what it reads, and its rules, as of its
-   * last event, may predate a rule another session's event already applies.
+   * last event, may predate a rule another session's event already applies. The worktree's rules are built off the
+   * daemon's thread before the read asks which files they read (`prepareRules`): a call into it may still be compiling
+   * them there, and the read's first question would otherwise compile them again on the thread.
    */
   async #scanWorktree(discovery: SourceDiscovery, request: WorktreeScan, rules: { current: boolean }): Promise<WorktreeScanned | undefined> {
     if (this.#abandoned(discovery)) return undefined;
@@ -4634,6 +4656,8 @@ export class CodeRuleBridge {
       rules.current = true;
       this.refreshCodeRules();
     }
+    await this.#auditor.prepareRules?.([join(request.root, CALL_FOLDER_PROBE)]);
+    if (this.#abandoned(discovery)) return undefined;
     const prefix = sessionPath(discovery.root, request.root);
     const named = (path: string): string => (path === "" ? prefix : `${prefix}/${path}`);
     const asked: WalkView = this.#auditor.walkView?.(request.root) ?? this.#auditor;
@@ -5564,9 +5588,9 @@ export class CodeRuleBridge {
       || (walk.previous.has(path) && commandWriting(current));
   }
 
-  /** The paths a tool call in progress has captured: its finish, not a walk, reports them. */
+  /** The paths a tool call in progress has captured, or a rollback is writing: their finish, not a walk, reports them. */
   #pendingPaths(): Set<string> {
-    const paths = new Set<string>();
+    const paths = new Set<string>(this.#rollingBack);
     for (const pending of this.#pending.values())
       for (const path of pending.preimages.keys()) paths.add(path);
     return paths;

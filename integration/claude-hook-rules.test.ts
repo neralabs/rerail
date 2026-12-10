@@ -404,6 +404,17 @@ async function expectRulesFired(session: Session, files: readonly string[]): Pro
   expect(new Set(logged)).toEqual(new Set(files.map(file => basename(file))));
 }
 
+/** Each audit in the daemon's database that found the rule broken in `file`: the session it is of, and its mode. */
+function auditsOf(file: string): unknown[] {
+  const database = new Database(join(process.env.RERAIL_HOME!, "rerail.sqlite"), { readonly: true });
+  try {
+    return database.prepare(`SELECT audit.session_id AS session, audit.mode AS mode FROM audits audit, json_each(audit.violations_json) violation
+      WHERE json_extract(violation.value, '$.ruleId') = ? AND json_extract(violation.value, '$.path') LIKE ?`).all(RULE, `%${basename(file)}`);
+  } finally {
+    database.close();
+  }
+}
+
 beforeAll(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), "rerail-claude-rules-")));
   repo = join(root, "app");
@@ -520,15 +531,8 @@ describe("the Claude Code hook against a daemon of this build", () => {
     // Once the walks have settled: the writer's history holds what it wrote there, the reader's nothing of either, and
     // the write aimed there from the main checkout is the repository's, recorded once.
     await delay(6_000);
-    const database = new Database(join(process.env.RERAIL_HOME!, "rerail.sqlite"), { readonly: true });
-    try {
-      const recorded = (file: string) => database.prepare(`SELECT audit.session_id AS session, audit.mode AS mode FROM audits audit, json_each(audit.violations_json) violation
-        WHERE json_extract(violation.value, '$.ruleId') = ? AND json_extract(violation.value, '$.path') LIKE ?`).all(RULE, `%${basename(file)}`);
-      expect(recorded(ranThere)).toEqual([expect.objectContaining({ session: writer.id, mode: "steer" })]);
-      expect(recorded(aimedThere)).toEqual([{ session: null, mode: "log" }]);
-    } finally {
-      database.close();
-    }
+    expect(auditsOf(ranThere)).toEqual([expect.objectContaining({ session: writer.id, mode: "steer" })]);
+    expect(auditsOf(aimedThere)).toEqual([{ session: null, mode: "log" }]);
   }, 180_000);
 
   // Two sessions in one checkout whose calls overlap (#1028): the Write names its file, so the session whose command
@@ -548,14 +552,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
     // A slow check's steer rides a later answer of the writer, up to its Stop's (#1336).
     expectSteeredByStop(writer, [written, await endTurn(writer)], [file]);
     expect(told.join("\n")).not.toContain(`[${RULE}]`);
-    const database = new Database(join(process.env.RERAIL_HOME!, "rerail.sqlite"), { readonly: true });
-    try {
-      const recorded = database.prepare(`SELECT audit.session_id AS session, audit.mode AS mode FROM audits audit, json_each(audit.violations_json) violation
-        WHERE json_extract(violation.value, '$.ruleId') = ? AND json_extract(violation.value, '$.path') LIKE ?`).all(RULE, "%named_write.py");
-      expect(recorded).toEqual([expect.objectContaining({ session: writer.id, mode: "steer" })]);
-    } finally {
-      database.close();
-    }
+    expect(auditsOf(file)).toEqual([expect.objectContaining({ session: writer.id, mode: "steer" })]);
   }, 120_000);
 
   // The walk of the other worktrees runs behind the turn's end, which does not wait for it: the last write of a turn
@@ -570,7 +567,10 @@ describe("the Claude Code hook against a daemon of this build", () => {
     await writeFile(file, tooComplex("last_write"));
     told.push(contextOf(await hook({ ...write, hook_event_name: "PostToolUse", tool_response: { stdout: "", stderr: "" } }, repo)));
     told.push(contextOf(await endTurn(writer)));
-    await delay(6_000);
+    // The walk that reads the write starts once the walk before it is `WORKTREE_WALK_GAP_MS` (5 s) past, and its read and
+    // check of the write take seconds more on a slow runner. The steer is queued as that check's audit is recorded, so
+    // the next turn comes once it is.
+    await vi.waitFor(() => expect(auditsOf(file)).toEqual([expect.objectContaining({ session: writer.id, mode: "steer" })]), { timeout: 60_000, interval: 250 });
     await hook({ session_id: writer.id, cwd: worktree, hook_event_name: "UserPromptSubmit", prompt_id: "prompt-2", prompt: "Next." }, repo);
     const next = { session_id: writer.id, cwd: worktree, tool_name: "Bash", tool_use_id: "toolu_last_2", tool_input: { command: "ls" } };
     told.push(contextOf(await hook({ ...next, hook_event_name: "PreToolUse" }, repo)));

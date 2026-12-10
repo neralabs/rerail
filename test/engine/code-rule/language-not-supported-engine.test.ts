@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { assertCodeRuleCompiles, CodeRuleCompileError, storableCodeRule } from "../../../src/engine/code-rule/code-rule-compile.js";
 import { LANGUAGE_NOT_SUPPORTED, codeRuleLanguageNotSupported } from "../../../src/engine/code-rule/code-rule-language-support.js";
 import { CODE_RULE_AST_LANGUAGES, CODE_RULE_PLANNED_LANGUAGES, codeRuleLanguageCapability } from "../../../src/engine/code-rule/code-rule-languages.js";
 import { codeRuleSchema } from "../../../src/engine/code-rule/code-rule-schema.js";
+import { readStoredCodeRule } from "../../../src/engine/catalog/rule-quarantine.js";
+import { testCodeRuleCatalog } from "../../support/repository-rules.js";
 
 // Nothing is mocked: the rule compiles through the native binding the host loads, so the code and reason checked are the
 // engine's own. The language comes from the product registry at run time, so a language a later change supports leaves
@@ -135,6 +137,42 @@ describe("the engine's language-not-supported refusal, through the real native b
       })();
       expect(engine, name).toBe(reason === undefined ? undefined : `${LANGUAGE_NOT_SUPPORTED}: ${reason}`);
       expect(codeRuleLanguageNotSupported(rule), name).toEqual(reason === undefined ? undefined : { code: LANGUAGE_NOT_SUPPORTED, reason });
+    }
+  });
+
+  it("refuses an invalid kind containing the language-not-supported marker instead of treating it as unsupported", () => {
+    const invalidKind = codeRuleSchema.parse({
+      format: "rerail.policy/v1", id: "local:invalid-kind", revision: 1, mode: "steer",
+      scope: { include: ["**/*.ts"], exclude: [] },
+      clauses: [{
+        id: "check-kind",
+        violation: { code: "DEMO001", anchor: "witness.span", message: "Review this declaration." },
+        forbid: { ast: { language: "typescript", rule: { kind: `${LANGUAGE_NOT_SUPPORTED}: typo` } } },
+      }],
+    });
+    let refused: unknown;
+    try {
+      assertCodeRuleCompiles(invalidKind);
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(CodeRuleCompileError);
+    const compileError = refused as CodeRuleCompileError;
+    expect(compileError.code).toBe("invalid-rule");
+    expect(compileError.reason).toMatch(/^\/clauses\/0\/forbid\/ast\/rule\/kind: Kind `language-not-supported: typo` is invalid\./u);
+    expect(() => storableCodeRule(invalidKind)).toThrow(CodeRuleCompileError);
+    expect(readStoredCodeRule(invalidKind)).toEqual({ ok: false, reason: compileError.reason });
+
+    const warnings = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const catalog = testCodeRuleCatalog([invalidKind]);
+      expect(catalog.snapshot().codeRules).toEqual([]);
+      expect(catalog.quarantined()).toEqual([
+        { ruleId: "local:invalid-kind", kind: "code", owner: "library", reason: compileError.reason },
+      ]);
+      expect(warnings).toHaveBeenCalled();
+    } finally {
+      warnings.mockRestore();
     }
   });
 });

@@ -1,0 +1,1 @@
+`rerail rules test` now reports unfinished validation (`valid: null` in JSON) instead of invalid when the engine is unavailable or an experimental feature is off, still exiting 1 with the reason. `rerail rules move` and `rerail rules show` on pack rules now print the compiler's reason on stderr when a JSON code rule uses an unsupported language feature.

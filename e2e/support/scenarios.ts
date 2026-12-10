@@ -818,6 +818,15 @@ function plansFor(scenario: ScenarioName, catalog: () => RuleCatalog, now: numbe
           checks: 2, checkEvery: DAY, declined: { index: 1, reason: "The expression is a deliberate side effect." },
         }],
       }];
+    case "quiet-today":
+      // Two sessions two days ago, each with a violation then; the newer is still open and active today, logging none.
+      return [{
+        checkout: STOREFRONT,
+        recordedAt: dayAt(3, 9),
+        changes: [{ at: dayAt(3, 9), apply: setUpAndStart(["typescript", "javascript"]) }],
+        sessions: sessionPlans(dayAt, "session", [2, 2], [], true),
+        schedules: [{ ruleId: "typescript-eslint-no-unused-expressions", count: () => 1 }],
+      }];
     case "merge-assist":
       return [
         {
