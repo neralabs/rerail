@@ -271,7 +271,9 @@ the repository, and it is no required check.
 | writes | Each logged `Write` has its `call` and `result`, by `tool_use_id` | both |
 | turn 2 | A `user-prompt` holds the text `beforeSubmitPrompt` sent; still one `session-start` and one placeholder | both |
 | set-up | The last boot in `times.txt` ran every `step` of `ci-vm.sh` and reached `ready` | `times.txt` |
+| commands | All 10 `/rerail-*` command files exist in `.cursor/commands/` and each is listed in `.git/info/exclude` | `cloud-commands.txt` |
 | git status | Nothing after set-up; at the last turn's end, nothing but `cloud-ci/` | `git-status.txt`, `git-status-turn-end.txt` |
+| slash command | Turn 3 sends `/rerail` and Cursor Cloud natively expands it into a `session cursor` call without reading `.cursor/commands/rerail*` | `cursor-hook-payloads.jsonl` |
 | steer | A `steering-delivered` receipt names `cloud-ci-marker`: the steer was in a hook's answer | `rerail.sqlite`, the ledgers |
 
 The steer check is reported, not enforced, until CC-8 is fixed: set `RERAIL_CLOUD_ENFORCE_STEER` to `"1"` in the

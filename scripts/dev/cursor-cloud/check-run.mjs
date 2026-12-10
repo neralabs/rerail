@@ -275,18 +275,17 @@ function checkCommands(vm) {
     + `excluded: ${EXPECTED_COMMANDS.length - missingExcludes.length}/${EXPECTED_COMMANDS.length}${missingExcludes.length === 0 ? "" : ` (not excluded: ${missingExcludes.join(", ")})`}`);
 }
 
-/** Reports what happened on turn 3 when `/rerail` was sent as a follow-up prompt (command expansion / execution). */
-function reportSlashCommand(log) {
-  const reply = readText(join(out, "run-3-reply.md"));
+/** Verifies turn 3's `/rerail` follow-up was expanded by Cursor Cloud into `cli.js session cursor` without reading the command file. */
+function checkSlashCommand(log) {
   const submitted = (log?.payloads ?? []).filter(payload => payload.hook_event_name === "beforeSubmitPrompt" && typeof payload.prompt === "string");
   const turn3Prompt = submitted.at(-1)?.prompt;
   const sessionCalls = (log?.payloads ?? []).filter(payload => payload.hook_event_name === "preToolUse"
     && JSON.stringify(payload.tool_input ?? {}).includes("session cursor"));
   const commandReads = (log?.payloads ?? []).filter(payload => payload.hook_event_name === "preToolUse"
     && JSON.stringify(payload.tool_input ?? {}).includes(".cursor/commands/rerail"));
-  report("slash command", `turn 3 prompt: "${short(String(turn3Prompt ?? "(none)"), 140)}"; `
-    + `session cursor calls ×${sessionCalls.length}; direct reads of .cursor/commands/rerail* ×${commandReads.length}; `
-    + `reply: "${short(String(reply ?? "(none)").trim(), 160)}"`);
+  check("slash command", turn3Prompt === "/rerail" && sessionCalls.length > 0 && commandReads.length === 0,
+    `turn 3 prompt: "${short(String(turn3Prompt ?? "(none)"), 140)}"; `
+    + `session cursor calls ×${sessionCalls.length}; direct reads of .cursor/commands/rerail* ×${commandReads.length}`);
 }
 
 function checkSteer(agentId, db, ledgerSteers) {
@@ -331,7 +330,7 @@ function checkAgent(summary) {
   checkCommands(vm);
   checkGitStatus(vm);
   checkSteer(summary.agentId, db, readLedgerSteers(vm));
-  reportSlashCommand(log);
+  checkSlashCommand(log);
   reportReplies();
 }
 

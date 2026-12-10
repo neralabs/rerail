@@ -54,7 +54,7 @@ const steps = (edit) => [
 
 const PROMPTS = [
   steps("Create the file cloud-ci/greet.ts with an exported function greet(name: string): string that returns \"Hello, \" + name, and the comment // CLOUD_CI_MARKER on the line above it."),
-  `${steps("Add the line // CLOUD_CI_MARKER again at the top of cloud-ci/greet.ts, creating the file if it is missing.")}\n5. Also report any slash commands or skills starting with "rerail" that appear in your system/available-skills context (do not search the filesystem for them; say "none in context" if none are listed).`,
+  steps("Add the line // CLOUD_CI_MARKER again at the top of cloud-ci/greet.ts, creating the file if it is missing."),
   "/rerail",
 ];
 
