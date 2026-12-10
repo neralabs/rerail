@@ -1,0 +1,1 @@
+Rerail uses less daemon memory when sessions read several checkouts of the same repository. Matching file paths and content digests share memory, while Rerail still tracks changes in each checkout separately.

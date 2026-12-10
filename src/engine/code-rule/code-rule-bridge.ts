@@ -2831,7 +2831,7 @@ export class CodeRuleBridge {
       }
       this.#forgetSession();
       await left;
-      const { root, folder, held, from, commonGit } = await this.#openEvaluator(sessionId, startedAt);
+      const { root, folder, held, from } = await this.#openEvaluator(sessionId, startedAt);
       this.#sessionId = sessionId;
       // The session works where it started: its calls in that checkout outrank those of agents that reached in.
       this.#sharedClaims().home({ sessionId }, folder);
@@ -2841,7 +2841,7 @@ export class CodeRuleBridge {
       this.#lastResponse = emptyResponse(0);
       this.#readToldGaps(sessionId);
       const reading = this.#readers.at(root)?.members[0];
-      const { reader, opened } = this.#readers.join(root, this, () => this.#newReading(root, commonGit, from));
+      const { reader, opened } = this.#readers.join(root, this, () => this.#newReading(root, from));
       this.#detached = { observed: new Map(), view: new WorktreeView() };
       this.#reader = reader;
       this.#readers.enter(sessionId, this);
@@ -2905,9 +2905,9 @@ export class CodeRuleBridge {
    * What a reader of the folder at `root` holds as the first session there opens it: nothing read yet, from where `from`
    * says the session's walks stood, with what it observed of the sources it held before a suspension.
    */
-  #newReading(root: string, commonGit: string | undefined, from: Pick<SessionWalkResume, "since" | "gitSeen">): SourceDiscovery {
+  #newReading(root: string, from: Pick<SessionWalkResume, "since" | "gitSeen"> & { readonly commonGit: string | undefined }): SourceDiscovery {
     return {
-      startedAt: from.since, walkedFrom: from.since, root, commonGit, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
+      startedAt: from.since, walkedFrom: from.since, root, commonGit: from.commonGit, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
       wholeAsked: false, wholeFrom: undefined, wholeStarting: false, observed: this.#detached.observed, view: this.#detached.view,
       versions: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
       heads: new Map(from.gitSeen.heads), git: new GitReads(), unmerged: new Map(from.gitSeen.unmerged), passedCheckouts: new Set(from.gitSeen.passedCheckouts),
@@ -2996,9 +2996,9 @@ export class CodeRuleBridge {
       const held = this.#resume?.held;
       const commonGit = await gitCommonFolder(root);
       // Before the evaluator opens, which takes seconds: a shell write the agent makes meanwhile finds the text it left.
-      const from = await this.#takeResume(root, startedAt);
+      const from = { ...await this.#takeResume(root, startedAt), commonGit };
       await this.#auditor.openWorkspace(sessionId);
-      return { root, folder, held, from, commonGit };
+      return { root, folder, held, from };
     } catch (error) {
       this.#releaseClaims(await this.#toolCallClock());
       throw error;
