@@ -155,8 +155,13 @@ declare module "*/ui/derive.js" {
   export function ruleTitle(stored: { kind: string; rule: object }): string;
 }
 
+declare module "*/ui/frame/sidenav.js" {
+  export function renderSidenav(root: unknown): void;
+}
+
 declare module "*/ui/render/pack-panel.js" {
   export function packKind(pack: { category: string; publisher: string }): string;
+  export function renderPackPanel(root: unknown, pack: object): void;
 }
 
 declare module "*/ui/render/timeline.js" {
@@ -178,6 +183,8 @@ declare module "*/ui/state.js" {
   export interface SessionDetail { head: object | null; gaps: object | null; declined?: { violations: number; notes: Array<{ ruleId: string; auditId: string | null; reason: string; recordedAt: number }> } | null; events: Array<{ sequence: number; observedAt: number; [k: string]: unknown }>; nextAfter: number; loaded: boolean; earlier: boolean; loading: Promise<unknown> | null }
   export type Violation = { id: string; auditId: string; ruleId: string; sessionId: string; mode?: string; at: number; host?: string | null };
   export const data: {
+    rulesAnswered: boolean;
+    packsAnswered: boolean;
     rules: Map<string, unknown>;
     findings: PagedList<Violation>;
     ruleFindings: PagedList<Violation>;
@@ -188,6 +195,8 @@ declare module "*/ui/state.js" {
     activitySessions: { started: number; active?: number; withViolations: number } | null;
     activityAllSessions: { started: number; active?: number; withViolations: number } | null;
     packs: unknown[];
+    packsSkipped: unknown[];
+    publishedPacks: { packs: unknown[]; unread: string | null } | null;
     attachedPacks: Map<string, string[]>;
     repository: { setUp: boolean; repositoryKey?: string; name?: string; state?: string } | null;
     checkout: { checkoutPath: string; folder: string; state: string } | null;
@@ -219,6 +228,7 @@ declare module "*/ui/state.js" {
   export const ui: {
     scope: { repository?: string; checkout?: string | null } | null;
     filter: string; query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string;
+    pack: string | null; catView: "cards" | "list"; askOpen: boolean; askIntent: string;
     selectedSession: string | null; panel: object | null;
   };
   export function keptPacks(): readonly string[];
@@ -228,8 +238,12 @@ declare module "*/ui/state.js" {
   export function keepRestoredDates<T extends { addedAt: number | null }>(rules: Map<string, T>, repositoryKey: string, readAt: number): Map<string, T>;
   export function isAudited(id: string): boolean;
   export function runningCount(): number;
+  export function rulesAnswer(): Map<string, unknown> | null;
+  export function packsAnswer(): unknown[] | null;
+  export function packDefinitionPending(stored: object): boolean;
+  export function hasPendingPackDefinitions(): boolean;
   export function matches(stored: object): boolean;
-  export function editIsCopy(stored: object): boolean;
+  export function editIsCopy(stored: object): boolean | null;
   /** The row title: the rule's own title, else its pack's title, else `ruleTitle`'s fallback. */
   export function titleOf(stored: { kind: string; rule: object }): string;
   export interface RuleGroup { name: string; all: Array<{ rule: { id: string }; enabled: boolean }> }
@@ -340,6 +354,11 @@ declare module "*/ui/views/pack.js" {
   export const actions: Record<string, (id?: string, button?: unknown) => unknown>;
 }
 
+declare module "*/ui/views/packs.js" {
+  export function render(root: unknown): void;
+  export const actions: Record<string, (id?: string, button?: unknown) => unknown>;
+}
+
 declare module "*/ui/pack-model.js" {
   type Stored = { rule: { id: string }; enabled: boolean; addedAt?: number | null };
   type Pack = { id: string; name: string; category: string; covers?: string; published?: boolean; rules: Array<{ id: string; title: string; group?: string; on?: boolean }> };
@@ -364,7 +383,7 @@ declare module "*/ui/pack-model.js" {
   export function enforcementCounts(rules: ReadonlyArray<Stored & { rule: { mode: string }; configError?: string | null }>): string;
   export function catalogKinds(packs: readonly Listed[]): Array<[string, string]>;
   export function catalogPacks<P extends Listed>(packs: readonly P[], kind: string): P[];
-  export function catalogEntries<P extends Pack>(installed: readonly P[], published: { packs: readonly PublishedPack[]; unread: string | null } | null): Array<P | (PublishedPack & { published: true })>;
+  export function catalogEntries<P extends Pack>(installed: readonly P[] | null, published: { packs: readonly PublishedPack[]; unread: string | null } | null): Array<P | (PublishedPack & { published: true })>;
   export function catalogSuggestions(recommendations: readonly Recommendation[] | null, entries: ReadonlyArray<Listed & { reason?: string }>): Recommendation[] | null;
   export function installCommand(pack: { id: string; packageName: string; version: string }): string;
   export const SHEET_FILTER_AT: number;
@@ -466,8 +485,8 @@ declare module "*/ui/render/rule-sheet-model.js" {
   export function askPrompt(rule: AskRule, intent: AskIntent): string;
   export function agentSeesPrompt(id: string, text: string): string;
   export const LOG_NOTE: string;
-  export function askHint(rule: { copy: boolean }): string;
-  export function agentSeesHint(rule: { copy: boolean; log: boolean }): string;
+  export function askHint(rule: { copy: boolean | null }): string;
+  export function agentSeesHint(rule: { copy: boolean | null; log: boolean }): string;
   export function fmtDay(t: number | null | undefined): string;
   export interface LibraryAttachment { sourceKind: "library_rule"; sourceId: string; folder: string }
   export function libraryAttachments(stored: object): LibraryAttachment[];
@@ -522,8 +541,8 @@ declare module "*/ui/views/create.js" {
   export interface CreateSuggestion { packId: string; name: string; reason: string }
   export function createSuggestions(
     recommendations: ReadonlyArray<{ packId: string; folder: string; reason: string }> | null,
-    attachedPacks: ReadonlyMap<string, unknown>,
-    packs: ReadonlyArray<{ id: string; name: string }>,
+    attachedPacks: ReadonlyMap<string, unknown> | null,
+    packs: ReadonlyArray<{ id: string; name: string }> | null,
   ): CreateSuggestion[];
   export function render(root: unknown): void;
 }

@@ -1,0 +1,1 @@
+The dashboard now waits for pending `/api/repository/rules` and `/api/rule-packs` replies before offering `Add pack` or `Start on`, labeling installed packs `Not installed`, showing the `Custom rules` count when a rule's pack definition is pending, or telling the rule editor that an edit makes a copy, while keeping links and the editor available.

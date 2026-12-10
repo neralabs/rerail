@@ -2,7 +2,7 @@
  * History by rule: which rules it lists (under its All · Log only · Steered · Declined chips), which one it shows, and what it says
  * when there is nothing to list. `poll.js` reads `historyRuleId` to fetch that rule's violations in range.
  */
-import { data, ui, sinceFor, titleOf, attachedPackOf, packOfRule } from "./state.js";
+import { data, ui, sinceFor, titleOf, attachedPackOf, packDefinitionPending, packOfRule, packsAnswer } from "./state.js";
 import { fmt } from "./format.js";
 import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes, violationsOf } from "./derive.js";
 
@@ -45,13 +45,18 @@ export const historyTitle = id => {
   return stored ? titleOf(stored) : id;
 };
 
+/** Pack origin label for a pack rule; empty while its pack definition is pending. */
+function packRuleOrigin(stored) {
+  const pack = attachedPackOf(stored) ?? packOfRule(stored);
+  if (pack !== undefined) return packOriginName(pack);
+  return packDefinitionPending(stored) || packsAnswer() === null ? "" : UNKNOWN_PACK_ORIGIN;
+}
+
 /** Where a rule comes from, as its list row and heading read: its rule pack (with a third party's publisher), else Custom rules. */
 export function historyOrigin(id) {
   const stored = data.rules.get(id);
   if (!stored) return "No longer in this repo";
-  if (!isFromPack(stored)) return CUSTOM_RULES;
-  const pack = attachedPackOf(stored) ?? packOfRule(stored);
-  return pack === undefined ? UNKNOWN_PACK_ORIGIN : packOriginName(pack);
+  return isFromPack(stored) ? packRuleOrigin(stored) : CUSTOM_RULES;
 }
 
 /** The listed rules the search box lets through: `query` (trimmed, any case) in the title, the id or the pack. */

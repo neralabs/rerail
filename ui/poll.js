@@ -239,6 +239,7 @@ async function loadRules() {
   data.rules = keepRestoredDates(toStoredRules(body.rules), scopeTarget().repository ?? "", sentAt);
   data.attachedPacks = attachedPacksOf(body.rules, body.unavailable);
   data.checkoutBranch = body.checkoutBranch ?? null;
+  data.rulesAnswered = true;
   return true;
 }
 
@@ -249,6 +250,7 @@ async function loadPacks() {
   if (body === undefined) return false;
   data.packs = body.packs;
   data.packsSkipped = body.skipped;
+  data.packsAnswered = true;
   return true;
 }
 
@@ -1209,7 +1211,8 @@ export function changeScope(scope) {
   ui.mergeSwitching = false;
   ui.mergeScanning = false;
   Object.assign(data, {
-    repository: null, checkout: null, checkoutBranch: null, rules: new Map(), attachedPacks: new Map(), activity: {}, activityAll: {},
+    repository: null, checkout: null, checkoutBranch: null, rules: new Map(), attachedPacks: new Map(), rulesAnswered: false,
+    packs: [], packsSkipped: [], packsAnswered: false, activity: {}, activityAll: {},
     activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
     sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, missing: false,
     mergeAssist: null, mergeAssistError: null, behindSince: 0,

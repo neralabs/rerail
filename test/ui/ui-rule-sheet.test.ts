@@ -55,15 +55,18 @@ describe("the What the agent sees hint", () => {
     [{ copy: false, log: true }, LOG_NOTE],
     [{ copy: true, log: false }, `${copy} ${reaches}`],
     [{ copy: true, log: true }, `${copy} ${LOG_NOTE}`],
+    [{ copy: null, log: false }, ""],
+    [{ copy: null, log: true }, ""],
   ])("for %j says what saving does", (rule, hint) => {
     expect(agentSeesHint(rule)).toBe(hint);
   });
 });
 
 describe("the prompt box's hint", () => {
-  it("says a change applies once saved, and first that a pack rule's edit is a copy", () => {
+  it("says a change applies once saved, first that a pack rule's edit is a copy, and nothing while pending", () => {
     expect(askHint({ copy: false })).toBe("Applies in open sessions once your agent saves it.");
     expect(askHint({ copy: true })).toBe("Added to Custom rules as your edited copy. This one turns off. Applies in open sessions once your agent saves it.");
+    expect(askHint({ copy: null })).toBe("");
   });
 });
 
@@ -133,8 +136,10 @@ describe("Places to start on Create a rule", () => {
       .toEqual([{ packId: "react", name: "React", reason: "fits" }]);
   });
 
-  it("is empty before recommendations arrive, and skips packs it does not know or repeats", () => {
+  it("is empty before recommendations, rules, or packs arrive, and skips packs it does not know or repeats", () => {
     expect(createSuggestions(null, new Map(), packs)).toEqual([]);
+    expect(createSuggestions([recommendation("react")], null, packs)).toEqual([]);
+    expect(createSuggestions([recommendation("react")], new Map(), null)).toEqual([]);
     expect(createSuggestions([recommendation("unknown"), recommendation("react"), { ...recommendation("react"), folder: "web" }], new Map(), packs))
       .toEqual([{ packId: "react", name: "React", reason: "fits" }]);
   });
@@ -443,6 +448,8 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     setScope(null);
     data.rules = new Map();
     data.packs = [];
+    data.rulesAnswered = false;
+    data.packsAnswered = false;
     data.repository = null;
     data.checkoutBranch = null;
     data.loaded = false;
@@ -552,6 +559,8 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront" };
     data.checkoutBranch = "main";
     data.loaded = true;
+    data.rulesAnswered = true;
+    data.packsAnswered = true;
     ui.view = "created";
 
     // With 2 movable local rules + 1 edited copy in a checkout scope: banner appears for the 2 movable rules.

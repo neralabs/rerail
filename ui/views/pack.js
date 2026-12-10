@@ -9,7 +9,7 @@
 import { h, setAttr, setClass, setContent, setText, icon } from "../dom.js";
 import { fmt } from "../format.js";
 import { CUSTOM_RULES, isWorktreePack } from "../derive.js";
-import { data, ui, packById, repoName, totalFires, rangeLabel, fires, filtering, isAttached, isRepoRule, onCustomRules, RISK_FILTER, WHERE_FILTER } from "../state.js";
+import { data, ui, hasPendingPackDefinitions, packById, packsAnswer, repoName, rulesAnswer, totalFires, rangeLabel, fires, filtering, isAttached, isRepoRule, onCustomRules, RISK_FILTER, WHERE_FILTER } from "../state.js";
 import { invalidate, writes } from "../shell.js";
 import { enforcementCounts, pageKey, pageRiskFilters, pageWhereFilters, pageRules, packSwitch, runningOf, shownRules, switchTurnsOn } from "../pack-model.js";
 import { CREATE_COMMAND, renderRuleTable } from "../render/rules.js";
@@ -23,8 +23,17 @@ export const needs = ["rules", "packs", "activity"];
 
 /** The pack whose page this is: null on Custom rules, which no pack holds, and undefined for a pack Rerail does not know. */
 const pagePack = () => (onCustomRules() ? null : packById(ui.pack));
-/** The page's rules: Custom rules', or the pack's; `null` when the pack is not added here. */
-const pageAll = () => pageRules(pageKey(onCustomRules() ? "created" : ui.view, ui.pack));
+/**
+ * Whether this page has the rule list and pack definitions it needs: Custom rules waits for any unresolved pack
+ * definition (which may be the checkout's own `.rerail/rules`), and a pack page waits if its own pack is still pending.
+ */
+function pageReady() {
+  if (rulesAnswer() === null || packsAnswer() === null) return false;
+  if (onCustomRules()) return !hasPendingPackDefinitions();
+  return packById(ui.pack) !== undefined || !data.attachedPacks.has(ui.pack);
+}
+/** The page's rules: Custom rules', or the pack's; `null` while waiting for replies or when the pack is not added here. */
+const pageAll = () => (pageReady() ? pageRules(pageKey(onCustomRules() ? "created" : ui.view, ui.pack)) : null);
 /** What Custom rules holds, under its name, as a pack's page says what the pack covers. */
 export function customPitch(repo, all) {
   const base = `Rules made by you or others working in ${repo}, not from a pack. Custom rules live in ${repo}’s .rerail/rules folder, shared through Git once committed.`;
@@ -74,9 +83,10 @@ function build() {
 function renderNotice(root) {
   if (notice.parentNode !== root) root.replaceChildren(notice);
   const created = onCustomRules(), pack = pagePack(), repo = repoName() || "this repo";
+  const ready = pageReady();
   const added = pack ? isAttached(pack) : false;
-  setContent(notice, JSON.stringify([data.loaded, ui.view, ui.pack, pack?.name, added, ui.removeAsk, repo]), () => h("div.list", null, h("div.empty", null,
-    !data.loaded ? h("h3", null, "Loading…")
+  setContent(notice, JSON.stringify([ready, ui.view, ui.pack, pack?.name, added, ui.removeAsk, repo]), () => h("div.list", null, h("div.empty", null,
+    !ready ? h("h3", null, "Loading…")
       : created ? [h("h3", null, "No custom rules yet."),
         h("p", null, "Write one with your coding agent: run ", h("span.mono", null, CREATE_COMMAND), " in a session and it lands here."),
         h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "create" }, icon("plus"), "Create a rule"))]
