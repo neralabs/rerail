@@ -169,7 +169,7 @@ test("quiet-today: a range without violations says so and still lists the sessio
   await expect(recentRows(page)).toHaveCount(1);
   await expect(recentRows(page).first()).toHaveAttribute("data-i", open!);
   await expect(recentRows(page).first().locator(".when")).toHaveClass(/live/u);
-  await expect(content(page).locator(".ovrecent .ghead .act button")).toContainText("1");
+  await expect(content(page).locator(".ovrecent .ghead .act button")).toHaveText("View all 1");
 
   // Since install both sessions logged a violation: the two lists, and no empty block.
   await rangeButton(page, 9999).click();
