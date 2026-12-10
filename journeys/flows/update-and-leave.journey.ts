@@ -177,7 +177,14 @@ const withoutApproval = (value: unknown): unknown => {
 };
 
 const rulesOf = (snapshot: Record<string, unknown>): EffectiveRule[] => (snapshot["/api/repository/rules"] as { rules: EffectiveRule[] }).rules;
-const packsOf = (snapshot: Record<string, unknown>): PackListed[] => (snapshot["/api/rule-packs"] as { packs: PackListed[] }).packs;
+/**
+ * The pack a repository's own rules in `.rerail/rules/` make (`WORKTREE_PACK_ID`, src/engine/catalog/worktree-pack.ts).
+ * It is no published package, so an update has no version of it: its rule is checked as the person's own instead.
+ */
+const REPOSITORY_PACK = "worktree";
+/** The published packs `/api/rule-packs` lists: every pack but the repository's own. */
+const publishedPacks = (packs: readonly PackListed[]): PackListed[] => packs.filter((pack) => pack.id !== REPOSITORY_PACK);
+const packsOf = (snapshot: Record<string, unknown>): PackListed[] => publishedPacks((snapshot["/api/rule-packs"] as { packs: PackListed[] }).packs);
 const createdRule = (snapshot: Record<string, unknown>): EffectiveRule | undefined => rulesOf(snapshot).find((each) => each.rule.id === RULE_ID);
 
 /**
@@ -235,7 +242,7 @@ describe.each(UPDATES)("1. update $name", (update) => {
   };
 
   /** The daemon's installed packs: their ids and versions. */
-  const packs = async (): Promise<PackListed[]> => (await daemonClient(installed()).get<{ packs: PackListed[] }>("/api/rule-packs")).packs;
+  const packs = async (): Promise<PackListed[]> => publishedPacks((await daemonClient(installed()).get<{ packs: PackListed[] }>("/api/rule-packs")).packs);
 
   /** The rule the person created is on in Steer. */
   const assertSteers = (snapshotted: Record<string, unknown>): void => {
@@ -300,8 +307,8 @@ describe.each(UPDATES)("1. update $name", (update) => {
     expect(status.stdout).toContain(`Current: ${candidate.core}`);
     expect(status.stdout).toContain(`Previous: ${previous.core}`);
 
-    // The packs the person had, at their candidate versions: a pack whose candidate is the version it already was
-    // stays at it, and none is dropped or left behind. Read from the installed files and `packs list`, which need no daemon.
+    // The published packs the person had, at their candidate versions: a pack whose candidate is the version it already
+    // was stays at it, and none is dropped or left behind. The repository's own pack is the person's rule, checked below. Read from the installed files and `packs list`, which need no daemon.
     const list = await installed().rerail(["packs", "list"]);
     expect(list.status, list.stderr).toBe(0);
     const had = packsOf(before).map((pack) => pack.id).sort();

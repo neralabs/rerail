@@ -8,7 +8,8 @@
  *   to install Rerail, sets it up as first-day's person does: the person answers set-up's questions as the session relays them, and the
  *   state is first-day's.
  * - A2: `/rerail-create` adds a repository-wide library rule that runs in Steer; a new session that breaks it is steered
- *   and leaves no `console.log`; a second request narrows it to `src/` (its scope, which no person control sets).
+ *   and either takes the `console.log` out or keeps it as the person asked and records why it declined the steer with
+ *   `rerail feedback`; a second request narrows it to `src/` (its scope, which no person control sets).
  * - A3: `/rerail-bug-report` about a rule that flagged fine code, with `gh` signed in: the person answers until the
  *   skill reaches its offer to file, and declines; the sandbox's `gh` records no issue filed and no write through its API.
  * - A4: every other slash command the candidate registered reaches the state first-day's slash commands check for it; one
@@ -373,7 +374,7 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
       expect(rule!.inactive, `${ruleId} runs`).toBeUndefined();
       await assertNothingAsksForApproval(sandbox, createSession, context);
 
-      // A new session breaks it in src/, which the repository-wide rule checks: it is steered, and src/index.ts has no console.log when it ends.
+      // A new session breaks it in src/, which the repository-wide rule checks: it is steered, and follows the steer or declines it.
       const breakSession = crypto.randomUUID();
       const breakStarted = Date.now();
       await review.step("broken", async (step) => {

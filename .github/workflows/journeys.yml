@@ -690,7 +690,8 @@ jobs:
               if [ "$id" = "$GITHUB_RUN_ID" ]; then continue; fi
               if ! error="$(gh run download "$id" --repo "$GITHUB_REPOSITORY" --name journeys-review-data --dir "$RUNNER_TEMP/review-history/$id" 2>&1)"; then
                 case "$error" in
-                  *"no valid artifacts"*) echo "No review data in run $id" ;;
+                  # gh's two answers for a run without the artifact: one with no artifacts at all, one with others.
+                  *"no valid artifacts"* | *"no artifact matches"*) echo "No review data in run $id" ;;
                   *) echo "::warning::The review data of run $id could not be downloaded: ${error//$'\n'/ }" ;;
                 esac
               fi

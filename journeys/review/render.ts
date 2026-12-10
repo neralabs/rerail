@@ -15,7 +15,7 @@ export interface RunInfo {
   runUrl?: string;
   /** The commit whose journeys ran. */
   commit?: string;
-  /** The branch the run was on (`GITHUB_REF_NAME`). */
+  /** The branch the run was on (`GITHUB_REF_NAME`); absent on a tag (release) run. */
   branch?: string;
   /** When the pages were built, ISO 8601. */
   builtAt: string;

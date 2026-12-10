@@ -1,8 +1,9 @@
 /**
- * Flow 4, the team. A teammate, in sandbox A with the candidate set up for Claude Code, commits a rule in the
- * repository's `.rerail/rules/` and a file that already breaks it, and turns a pack rule off for the repository. A person,
+ * Flow 4, the team. A teammate, in sandbox A, commits the packs the team runs in `.rerail/packs.json`, a rule in the
+ * repository's `.rerail/rules/` and a file that already breaks it, sets the candidate up for Claude Code using that
+ * configuration, and turns a pack rule off for the repository. A person,
  * in sandbox B with a home of its own, clones the repository and runs `npx @neralabs/rerail setup` in the clone, answering
- * as a person:
+ * as a person, who uses the repository's configuration too:
  *
  * - the committed rule runs in the clone in the mode its document sets, Steer, with no approval asked;
  * - a session in the clone is steered for its own edit that breaks the committed rule, and the finding is recorded for
@@ -49,6 +50,10 @@ const RULE: CreatedRule = { id: "local:journey-teammate-call", marker: "teammate
 const BREAKS = `${RULE.marker}();\n`;
 /** Where the teammate commits the rule, and the file from before it that already breaks it. */
 const RULE_FILE = ".rerail/rules/teammate-call.json";
+/** The packs the team runs, as `docs/repository-packs.md` has a repository declare them. */
+const PACKS_FILE = ".rerail/packs.json";
+/** The published pack the team's `.rerail/packs.json` lists, at its candidate version. */
+const TEAM_PACK = "typescript";
 const COMMITTED = "src/teammate.ts";
 const SESSION_ID = "team-clone";
 /** The repository's address on the team's host, which each clone has as its remote. No step contacts it. */
@@ -90,20 +95,24 @@ describe("the team: a teammate's clone of a repository with a committed rule", (
     const candidate = await journeyCandidate();
     core = candidate.core;
 
-    // The teammate has Rerail set up in their clone, whose remote is the team's host, and commits the rule document (the
-    // draft's `rule`, `docs/writing-rules.md`) and a file that breaks it.
+    // The teammate, in their clone, whose remote is the team's host, commits the packs the team runs, the rule document
+    // (the draft's `rule`, `docs/writing-rules.md`) and a file that breaks it, then sets Rerail up using that
+    // configuration, as the person does in their clone: both machines run the same packs at the same versions.
     teammate = await createSandbox({ name: "team-teammate" });
     useGitIdentity(teammate);
     gitAsPerson(teammate, ["remote", "add", "origin", TEAM_REMOTE]);
-    teammate.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
-    await setUpRerail(teammate, { version: candidate.core, agents: ["claude-code"] });
+    const teamPackVersion = candidate.packs[`@neralabs/rerail-pack-${TEAM_PACK}`];
+    if (teamPackVersion === undefined) throw new Error(`the candidate set has no version of the ${TEAM_PACK} pack`);
     const { rule } = draftOf(RULE) as { rule: object };
     mkdirSync(join(teammate.repo, ".rerail", "rules"), { recursive: true });
+    writeFileSync(join(teammate.repo, PACKS_FILE), `${JSON.stringify({ schema: "rerail.packs/1", packs: [{ id: TEAM_PACK, version: teamPackVersion }] }, null, 2)}\n`);
     writeFileSync(join(teammate.repo, RULE_FILE), `${JSON.stringify(rule, null, 2)}\n`);
     mkdirSync(join(teammate.repo, "src"), { recursive: true });
     writeFileSync(join(teammate.repo, COMMITTED), BREAKS);
-    gitAsPerson(teammate, ["add", "--", RULE_FILE, COMMITTED]);
-    gitAsPerson(teammate, ["commit", "-q", "-m", "A rule for the team, and a call from before it"]);
+    gitAsPerson(teammate, ["add", "--", PACKS_FILE, RULE_FILE, COMMITTED]);
+    gitAsPerson(teammate, ["commit", "-q", "-m", "The team's packs, a rule for the team, and a call from before it"]);
+    teammate.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
+    await setUpRerail(teammate, { version: candidate.core, agents: ["claude-code"] });
 
     // The person clones it into a sandbox of their own and sets Rerail up there.
     person = await createSandbox({ name: "team-clone", cloneOf: teammate.repo });
@@ -172,9 +181,10 @@ describe("the team: a teammate's clone of a repository with a committed rule", (
 
   it("brings the repository's rule settings from the teammate's machine with `rules export` and `rules import`", async () => {
     const machineA = teammate!;
-    // A rule of a pack set-up started, on in both clones: the teammate turns it off in the dashboard (`PUT /api/repository/settings`).
-    const packRule = (await rulesOf(machineA)).find((each) => each.source.kind === "pack" && each.on);
-    expect(packRule, "a pack rule that is on after the teammate's set-up").toBeDefined();
+    // A rule of the pack `.rerail/packs.json` lists, on in both clones: the teammate turns it off in the dashboard
+    // (`PUT /api/repository/settings`).
+    const packRule = (await rulesOf(machineA)).find((each) => each.source.kind === "pack" && each.source.id === TEAM_PACK && each.on);
+    expect(packRule, `a rule of the ${TEAM_PACK} pack that is on after the teammate's set-up`).toBeDefined();
     const turnedOff = packRule!.rule.id;
     const { repositories } = await daemonClient(machineA).get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
     await daemonClient(machineA).put("/api/repository/settings", { repository: repositories[0]!.repositoryKey, owner: "repository", targets: [{ kind: "rule", id: turnedOff }], on: false });

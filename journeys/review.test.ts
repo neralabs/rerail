@@ -241,7 +241,7 @@ describe("the review page", () => {
     const earlier = (builtAt: string, steps: StepRecord[], extra: Partial<HistoryRun> = {}): HistoryRun => ({ builtAt, runUrl: `https://example.test/runs/${builtAt.slice(8, 10)}`, records: [record(steps)], ...extra });
     const history = [
       earlier("2026-12-05T07:20:00.000Z", [ran({ id: "a" }), ran({ id: "b" })], { commit: "0123456789abcdef", branch: "a-branch" }),
-      // A journey the review no longer has (the six flows replaced sixteen journeys) keeps its records in earlier runs.
+      // A journey the review no longer has keeps its records in earlier runs.
       earlier("2026-12-06T07:20:00.000Z", [], {
         commit: "fedcba9876543210",
         records: [record([ran({ id: "a" }), ran({ id: "b" })]), { journey: "fresh-install", platform: "linux-x64", core: "0.2.4", steps: [ran({ id: "a" })] }],

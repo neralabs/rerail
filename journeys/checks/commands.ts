@@ -142,8 +142,8 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
   "rules add": {
     run: ["rules", "add", DRAFT_FILE],
     status: 0,
-    // From FIRST_CORE_WITH_RULE_MIGRATION `rules add` takes no new rule (rule-creation checks its refusal): it edits a
-    // rule kept on this computer, one an earlier release created, as `rules import` brings it.
+    // From FIRST_CORE_WITH_RULE_MIGRATION `rules add` takes no new rule (test/cli/rule-draft.test.ts checks its
+    // refusal): it edits a rule kept on this computer, one an earlier release created, as `rules import` brings it.
     before: async (sandbox) => {
       if (await keepsNewRulesInTheRepository(sandbox)) await importToLibrary(sandbox, DRAFT.rule);
     },

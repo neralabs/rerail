@@ -96,9 +96,8 @@ registry-faults (npm made slow or failing), real-agents (one steer per coding ag
 pack-recommendations (set-up's packs for Python, ESLint and a repository with no pack), and the generated `commands`
 and `published-packs` checks (one case per command and per pack).
 
-The history of a step is kept by its journey and step id. The six flows replaced sixteen reviewed journeys at once
-(December 2026), with new ids, so the index's history starts again from the first nightly run that recorded them; the
-runs before it keep the old journeys' records.
+The history of a step is kept by its journey and step id. A renamed journey or step starts its history again from the
+first run that recorded the new id; earlier runs keep their records under the old one, which the index does not show.
 
 The index page names the release candidate the records are of: the version tag that published it (`v0.2.6`), or, for a
 nightly build of main (`0.2.6-main.g74e8119`), which is never published, the tag of the release expected to publish
