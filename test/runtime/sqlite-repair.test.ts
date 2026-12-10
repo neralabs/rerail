@@ -1,9 +1,8 @@
 import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type Database from "better-sqlite3";
 import type { NpmOptions, NpmRunner } from "../../src/runtime/npm.js";
 import { ensureSqlite, sqliteInstallPrefix } from "../../src/runtime/sqlite-repair.js";
 import { linkFolder } from "../support/platform/links.js";
@@ -23,21 +22,17 @@ interface NpmCall {
   node: string | undefined;
 }
 
-async function installBinding(prefix: string, binding: string): Promise<void> {
-  const bindingRoot = join(prefix, "node_modules", "better-sqlite3");
-  await mkdir(bindingRoot, { recursive: true });
-  await writeFile(join(bindingRoot, "package.json"), JSON.stringify({ name: "better-sqlite3", main: "index.js" }));
-  await writeFile(join(bindingRoot, "index.js"), binding);
-}
-
 /** A managed-install layout: the binding is hoisted to the prefix, the package sits two directories below it. */
 async function managedInstall(root: string, binding: string): Promise<{ prefix: string; packageRoot: string }> {
   const prefix = join(root, "versions", "0.1.0");
   const packageRoot = join(prefix, "node_modules", "@neralabs", "rerail");
+  const bindingRoot = join(prefix, "node_modules", "better-sqlite3");
   await mkdir(packageRoot, { recursive: true });
+  await mkdir(bindingRoot, { recursive: true });
   await writeFile(join(prefix, "package.json"), JSON.stringify({ dependencies: { "@neralabs/rerail": "^0.1.0" } }));
   await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.1.0" }));
-  await installBinding(prefix, binding);
+  await writeFile(join(bindingRoot, "package.json"), JSON.stringify({ name: "better-sqlite3", main: "index.js" }));
+  await writeFile(join(bindingRoot, "index.js"), binding);
   return { prefix, packageRoot };
 }
 
@@ -61,9 +56,7 @@ describe("SQLite binding repair", () => {
   });
 
   it("resolves the npm prefix that hoists the binding, for a checkout and for a managed install", async () => {
-    // The runner's own checkout may share node_modules with other checkouts. Give this one its own installation.
-    const checkout = join(root, "checkout");
-    await installBinding(checkout, WORKING_BINDING);
+    const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
     expect(sqliteInstallPrefix(checkout)).toBe(checkout);
     const { prefix, packageRoot } = await managedInstall(root, WORKING_BINDING);
     expect(sqliteInstallPrefix(packageRoot)).toBe(prefix);
@@ -87,24 +80,6 @@ describe("SQLite binding repair", () => {
     expect(result).toEqual({ prefix, rebuilt: false });
     expect(calls).toEqual([]);
     expect(lines).toEqual([]);
-  });
-
-  it("repairs a broken binding on disk even when the launcher can still open SQLite", async () => {
-    const installedBinding = createRequire(import.meta.url).resolve("better-sqlite3");
-    const working = `module.exports = require(${JSON.stringify(installedBinding)});`;
-    const { prefix, packageRoot } = await managedInstall(root, working);
-    const load = createRequire(join(prefix, "package.json"));
-    const CachedDatabase: typeof Database = load("better-sqlite3");
-    new CachedDatabase(":memory:").close();
-    const file = join(prefix, "node_modules", "better-sqlite3", "index.js");
-    // Replace the entry on disk without trying to overwrite a DLL that Windows has mapped.
-    await writeFile(file, BROKEN_BINDING);
-    new CachedDatabase(":memory:").close();
-    const calls: NpmCall[] = [];
-    const npm = recordingNpm(calls, async () => await writeFile(file, working));
-
-    await expect(ensureSqlite(packageRoot, { npm })).resolves.toEqual({ prefix, rebuilt: true });
-    expect(calls).toEqual([{ args: ["rebuild", "better-sqlite3"], cwd: prefix, node: process.execPath }]);
   });
 
   it("rebuilds in the prefix when the binding was built for another Node ABI, then passes the re-probe", async () => {

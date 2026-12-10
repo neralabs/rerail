@@ -20,7 +20,6 @@ import {
   DAEMON_ACCESS_CODE_PATH, DAEMON_ACCESS_TOKEN_FILE, DAEMON_BROWSER_KEYS_FILE, DAEMON_LOG_FILE, DAEMON_OPEN_PATH, dashboardLink, dashboardOpenRequest, lookupDaemon, openLinkForCommand, readDaemonState,
   relaunchDaemon, sameSecret, type DaemonHealth, type DaemonLaunchOptions, type DaemonState, type DaemonTlsFiles, type LinkOpening, type NativeStatus,
 } from "../runtime/daemon-control.js";
-import { cleanAbandonedChildFolders } from "./child-folder-cleanup.js";
 import { daemonExit } from "./daemon-exit.js";
 import type { TrayDaemon, TrayHandle, TrayRepository } from "./tray.js";
 import { watchHeap } from "./heap-ceiling.js";
@@ -52,6 +51,7 @@ import type { ChangeFeedOptions } from "../api/change-feed.js";
 import { nativeHealth as loadNativeHealth, type NativeHealth } from "../engine/native/native.js";
 import { modelStatus } from "../engine/native/model-status.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine/rr/rr-child-process.js";
 import { daemonMemoryBytes } from "../engine/rr/rr-budgets.js";
 import { readRuleFilesInBackground, withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
 import { repositoryRulesVersionReader } from "../engine/catalog/rule-configuration.js";
@@ -1872,7 +1872,7 @@ export function relaunchArguments(argv: readonly string[], port: number): string
 }
 
 /** What a started daemon says on stdout, which is daemon.log: where it listens, and what it runs with. */
-function reportStart(daemon: RerailDaemon): void {
+function reportStart(daemon: RerailDaemon, leftovers: LeftoverChildFolders): void {
   const health = daemon.health();
   process.stdout.write(`rerail daemon ${health.version} listening at ${daemon.url} (pid ${process.pid})\n`);
   const { tlsFingerprint256 } = daemon.state();
@@ -1885,6 +1885,8 @@ function reportStart(daemon: RerailDaemon): void {
       : `native kernel: unavailable: ${health.native.error}\n`,
   );
   process.stdout.write(`model: ${health.model.message}\n`);
+  if (leftovers.removed.length > 0) process.stdout.write(`removed ${leftovers.removed.length} .rerail child folder(s) a stopped Rerail process left\n`);
+  for (const { folder, error } of leftovers.failed) process.stdout.write(`could not remove ${folder}, which a stopped Rerail process left: ${error}\n`);
 }
 
 /**
@@ -1924,6 +1926,8 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
   const memoryCeiling = daemonMemoryBytes();
   // The daemon answers every repository's hooks on one thread: the engine reads rule files off it (`rr-rule-reads.ts`).
   readRuleFilesInBackground();
+  // The folders of `.rerail` children a daemon or command killed outright left behind: copies of source and findings.
+  const leftovers = removeLeftoverChildFolders();
   // A signal (macOS, Linux) or a shutdown request (Windows, where `process.kill` ends a process without running any
   // handler) closes the daemon. `rerail daemon stop` kills a daemon that has not stopped within its wait.
   let shutdown = (): void => undefined;
@@ -1942,14 +1946,13 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
     ...daemonServices,
     ...optionalDaemonOptions(arguments_, tls),
   });
-  reportStart(daemon);
-  const childFolderCleanup = cleanAbandonedChildFolders();
+  reportStart(daemon, leftovers);
   let trayHandle: TrayHandle | undefined;
   const way = daemonExit({
-    // The icon goes first. A clean exit lets a scan already underway finish removing the abandoned folders.
+    // The icon goes first, so it never offers a daemon that is closing.
     close: async () => {
       trayHandle?.close();
-      await Promise.all([daemon.close(), childFolderCleanup]);
+      await daemon.close();
     },
     release: () => mainInstance?.release(),
     // Its own arguments, trying first the port it listens on, and the same launch as `rerail daemon start`, once this

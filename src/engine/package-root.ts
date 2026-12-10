@@ -29,7 +29,6 @@ export const ENTRY_POINTS = {
   index: "dist/index.js",
   cli: "dist/cli/cli.js",
   daemon: "dist/cli/daemon-entry.js",
-  childFolderCleanupWorker: "dist/daemon/child-folder-cleanup-worker.js",
   ruleProvenanceMoveWorker: "dist/engine/storage/rule-provenance-move-worker.js",
   publishedPacksWorker: "dist/setup/published-packs-worker.js",
   eventStream: "dist/harness/event-stream.js",
