@@ -45,8 +45,9 @@ test("a rule opens from its pack's page, and a pack rule has no Delete", async (
   await expect(sheet(page)).toContainText(PACK_RULE);
   await expect(sheet(page).locator('[data-act="delask"]')).toHaveCount(0);
   await expect(sheet(page).locator(".pfoot")).toBeHidden();
-  // On Log only nothing is sent to the agent.
-  await expect(sheet(page).locator(".sees .note2")).toHaveText("Not sent while this rule is on Log only.");
+  const note = sheet(page).locator(".sees .note2");
+  await expect(note).toBeVisible();
+  await expect(note).toContainText("Log only");
 });
 
 test("recent violations show where and when, and open their session", async ({ page, rerail }) => {

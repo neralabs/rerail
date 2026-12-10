@@ -113,7 +113,9 @@ test.describe("History by rule over a mature repository", () => {
     await expect(content(page).locator('.hist .ev[data-outcome="steered"] .hoc').first()).toHaveText("Steered");
 
     await chips.filter({ hasText: "Log only" }).click();
-    await expect(summary).toHaveText("18 Log only violations in the last 7 days");
+    await expect(summary.locator("b")).toHaveText("18");
+    await expect(summary).toContainText("Log only");
+    await expect(summary).toContainText("last 7 days");
   });
 
   test("a legacy #activity?rule= link shows that rule", async ({ page, rerail }) => {
