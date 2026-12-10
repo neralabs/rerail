@@ -184,9 +184,12 @@ export class RrSession {
   /** The outcome of a run the child answered. */
   #outcome(answer: RrSessionAnswer, asked: Asked): RrRunOutcome {
     if (!answer.ok) return { status: "failed", message: answer.message };
-    const { findings, failures, files, paths } = answer.value as RrRunResult;
+    const { findings, failures, sourceGaps, files, paths } = answer.value as RrRunResult;
     const wallMs = Math.round(performance.now() - asked.startedAt);
-    return { status: "completed", findings, failures, files, wallMs, peakRssBytes: this.#peakRssBytes, ...(paths === undefined ? {} : { paths }) };
+    return {
+      status: "completed", findings, failures, ...(sourceGaps === undefined ? {} : { sourceGaps }), files, wallMs,
+      peakRssBytes: this.#peakRssBytes, ...(paths === undefined ? {} : { paths }),
+    };
   }
 
   /** The child killed for `reason`: the session is lost, and the runs waiting on it end `killed`. */

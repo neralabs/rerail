@@ -13,7 +13,7 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { type AuditFailure, type AuditMode, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap, isSourceGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
@@ -24,7 +24,7 @@ import { leftRun, type RrRunEnd, type RrWaited } from "./rr-run-slots.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
-import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { rrRunFailures, rrSourceGapFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
 import { stableJsonText } from "../stable-json.js";
 
 /**
@@ -295,8 +295,13 @@ export class RerailEditRuns implements RrRunOwner {
     const nested = this.#host.nestedCheckouts();
     const found = rrViolations(outcome.findings, flight.rules, path => !insideAny(nested, path));
     const violations = files.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
-    const failures = [...flight.changed, ...rrRunFailures(outcome.failures, flight.rules)];
-    return { status: failures.length > 0 ? "failed" : "completed", violations, failures };
+    const filePaths = new Set(files.map(file => file.edit.path));
+    const failures = [
+      ...flight.changed,
+      ...rrRunFailures(outcome.failures, flight.rules),
+      ...rrSourceGapFailures(outcome.sourceGaps, path => filePaths.has(path)),
+    ];
+    return { status: failures.some(item => !isCoverageGap(item) && !isSourceGap(item)) ? "failed" : "completed", violations, failures };
   }
 
   /** The steering findings of `files` whose audit steers, as one background steer at their newest revision. */

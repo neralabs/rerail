@@ -450,10 +450,19 @@ export interface RrFinding {
   fix: { span: CodeRuleSourceSpan; text: string } | null;
 }
 
+/** A per-file syntax or parse gap reported by a `.rerail` run. */
+export interface RrSourceGap {
+  path: string;
+  code: "source-incomplete" | "source-partial";
+  message: string;
+}
+
 /** A `runRr` result. A failure's `policy` is the path of the policy whose run failed; the others ran without it. */
 export interface RrRunResult {
   findings: RrFinding[];
   failures: { policy: string | null; message: string }[];
+  /** Per-file syntax or parse gaps the run encountered. */
+  sourceGaps?: RrSourceGap[];
   /** The files the largest of the run's runs read. */
   files: number;
   /** A session's run (`NativeRrSession.run`) only: the corpus's files as its start listed them. */

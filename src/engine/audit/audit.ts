@@ -114,8 +114,8 @@ export interface AuditFailure {
   stage?: "read" | "parse" | "evaluate" | "scan" | "scope" | "persistence" | undefined; // NOSONAR - as `path`
   /**
    * Set on a blind file's one failure, which stands for every clause that failed on it: no clause read the file. A file
-   * blind for its work (`budget`) is a coverage gap: it never fails the audit. One blind for its syntax fails it, as any
-   * rule kept out by the file's syntax does. Neither is cut from the list.
+   * blind for its work (`budget`) is a coverage gap, and one blind for its syntax (`syntax`) is a source gap: neither
+   * fails the audit, and neither is cut from the list.
    */
   blind?: AuditBlindReason | undefined; // NOSONAR - as `path`
 }
@@ -161,8 +161,8 @@ export const BINARY_SOURCE_MESSAGE = "Binary source cannot be evaluated";
 /**
  * Whether a failure only says one file was read in part: its rules ran around its syntax errors (`source-partial`),
  * a rule that needs the whole file skipped it for them, the parser did not read it at all (`isUnreadFailure`), it is
- * binary, or its syntax kept every rule out (a blind file for its syntax). A repository audit lists these and still
- * completes: a large checkout with a few files Rerail cannot fully parse still gets its baseline.
+ * binary, or its syntax kept every rule out (a blind file for its syntax). Audits list these per-file gaps and still
+ * complete, reserving `failed` for real engine, budget, read, or output-cap errors.
  */
 export function isSourceGap(failure: AuditFailure): boolean {
   if (failure.path === undefined) return false;
@@ -189,9 +189,9 @@ export function isOmittedFailuresSummary(failure: Pick<AuditFailure, "stage" | "
 /**
  * Whether a failure is a coverage gap rather than a failure of the audit: a file blind for its work, a rule that ran
  * out of its own work on a file (`isOutOfWork`), or a rule the file's work stopped (`isFileWorkStopped`). The audit
- * reports gaps, with what would close them, and still completes; a file past the byte budget, a scan guardrail, an
- * engine error and an output cap fail it, and a file's syntax keeping rules out (`isSourceGap`) fails any audit but a
- * repository one. `latestAuditSummary` counts gaps by the same test, in SQL.
+ * reports gaps (coverage gaps and per-file source gaps, `isSourceGap`), with what would close them, and still
+ * completes; a file past the byte budget, a scan guardrail, an engine error and an output cap fail it.
+ * `latestAuditSummary` counts coverage gaps by the same test, in SQL.
  */
 export function isCoverageGap(failure: AuditFailure): boolean {
   if (failure.blind !== undefined) return failure.blind === "budget";

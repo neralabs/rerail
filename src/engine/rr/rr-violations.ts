@@ -8,7 +8,7 @@ import { type AuditFailure, RERAIL_RUN_CLAUSE } from "../audit/audit.js";
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import type { RrUnrun } from "./rr-checkout-session.js";
-import type { RrBudgets, RrFinding, RrRunOutcome } from "./rr-runner.js";
+import type { RrBudgets, RrFinding, RrRunOutcome, RrSourceGap } from "./rr-runner.js";
 import type { RrWaited } from "./rr-run-slots.js";
 import { modeAt } from "./rr-rule-scope.js";
 
@@ -71,6 +71,13 @@ export function rrRunFailures(failures: readonly { policy: string | null; messag
   const byPath = new Map(rules.flatMap(rule => rule.documents.map(document => [document.path, rule] as const)));
   return failures.map(failure =>
     ruleFailure(failure.policy === null ? undefined : byPath.get(failure.policy), "adapter-error", `The .rerail engine could not run this rule: ${failure.message}`, "evaluate"));
+}
+
+/** Per-file syntax or parse gaps reported by a `.rerail` run, restricted to files `keeps` covers. */
+export function rrSourceGapFailures(gaps: readonly RrSourceGap[] | undefined, keeps: (path: string) => boolean): AuditFailure[] {
+  return (gaps ?? [])
+    .filter(gap => gap.path !== "" && keeps(gap.path))
+    .map(gap => ({ clauseId: "source", code: gap.code, message: gap.message, path: gap.path, stage: "parse" as const }));
 }
 
 /** Why a run that was killed past a budget (`budgets`, those it was given) gave no findings, and how to raise it. */

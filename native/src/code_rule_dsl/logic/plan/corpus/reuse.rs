@@ -129,6 +129,9 @@ fn graphs_line(graphs: &[Option<[u8; 32]>]) -> String {
 /// The record's entry of the program's parts the check reads (`corpus::Summary`), as JSON.
 const SUMMARY: &str = "program";
 
+/// The record's entry of a file's syntax or parse gap (`path`, `code\tmessage`), kept across whole-run cutoffs.
+const SOURCE_GAP: &str = "source-gap";
+
 /// The root's settings (`<root>/rerail.env`, the `env` option), as the rows the run adds (decision 0249).
 fn settings(root: &Path, options: &serde_json::Value) -> Result<super::added::Added> {
     let flags: Vec<String> = options.get("env").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
@@ -271,6 +274,7 @@ pub(super) fn reused(given: &super::Texts<'_>, root: &Path, out: &Path, modes: &
     let (plans, consulted): (Vec<_>, Vec<_>) = consulted.into_iter().partition(|c| c.0 == "plan");
     let (graphs, consulted): (Vec<_>, Vec<_>) = consulted.into_iter().partition(|c| c.0 == GRAPHS);
     let (summary, consulted): (Vec<_>, Vec<_>) = consulted.into_iter().partition(|c| c.0 == SUMMARY);
+    let (gaps, consulted): (Vec<_>, Vec<_>) = consulted.into_iter().partition(|c| c.0 == SOURCE_GAP);
     let plans: Vec<[u8; 32]> = plans.iter().filter_map(|c| crate::content_store::observe::unhex(&c.2)).collect();
     let Some(outputs) = decode_outputs(&outputs) else {
         miss("the record's outputs do not decode");
@@ -330,6 +334,10 @@ pub(super) fn reused(given: &super::Texts<'_>, root: &Path, out: &Path, modes: &
         rest.iter().filter(|c| (c.0 == "doc" && !c.2.is_empty()) || c.0 == "load").map(|c| base.join(&c.1)).collect();
     report.files = read.len();
     report.consulted = rest;
+    report.source_gaps = gaps
+        .into_iter()
+        .filter_map(|(_, path, value)| value.split_once('\t').map(|(code, message)| (path, (code.to_owned(), message.to_owned()))))
+        .collect();
     Ok(Some(report))
 }
 
@@ -371,6 +379,9 @@ pub(super) fn record(given: &super::Texts<'_>, root: &Path, out: &Path, modes: &
     consulted.push((GRAPHS.to_owned(), String::new(), graphs_line(&given.graphs)));
     if let Some(summary) = super::Summary::of(programs, &given.graphs, given.read, root, options)?.encode().and_then(|b| String::from_utf8(b).ok()) {
         consulted.push((SUMMARY.to_owned(), String::new(), summary));
+    }
+    for (path, (code, message)) in &report.source_gaps {
+        consulted.push((SOURCE_GAP.to_owned(), path.clone(), format!("{code}\t{message}")));
     }
     let outputs = encode_outputs(&outputs_of(out,report.rows.keys().map(String::as_str)));
     if std::env::var_os("RERAIL_REUSE_TRACE").is_some() {

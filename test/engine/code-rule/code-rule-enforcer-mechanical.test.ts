@@ -1739,7 +1739,7 @@ describe("mechanical code rule regressions", () => {
     } finally { await enforcer.close(); }
   });
 
-  it("fails a touched-files scan of a file with syntax errors, as it does not for a repository audit", async () => {
+  it("completes both touched-files and repository audits of a file with syntax errors, reporting the per-file source gap", async () => {
     const { recorder, audits } = recordingAudits();
     const { root, enforcer } = await fixture({ audits: recorder, codeRules: [consoleCodeRule(1)] });
     try {
@@ -1751,7 +1751,7 @@ describe("mechanical code rule regressions", () => {
       await enforcer.openWorkspace("touched-syntax-errors");
       const [touchedId] = await enforcer.audit("touched-syntax-errors", { scope: "touched-files", mode: "log", paths: ["web/broken.ts"] });
       expect(audits.get(touchedId!)?.result?.failures).toContainEqual(expect.objectContaining({ path: "web/broken.ts", code: "source-partial" }));
-      expect(audits.get(touchedId!)?.result?.status).toBe("failed");
+      expect(audits.get(touchedId!)?.result?.status).toBe("completed");
       const [repositoryId] = await enforcer.audit("touched-syntax-errors", { scope: "repository", mode: "log" });
       expect(audits.get(repositoryId!)?.result?.failures).toContainEqual(expect.objectContaining({ path: "web/broken.ts", code: "source-partial" }));
       expect(audits.get(repositoryId!)?.result?.status).toBe("completed");

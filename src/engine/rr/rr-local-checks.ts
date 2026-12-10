@@ -8,7 +8,7 @@
  * check (`!asWritten`), it keeps the oldest unreported preimage (`#bases`) so the newer edit's check reports the
  * combined lines — never spawning an uncached whole-checkout `rr-edit-runs` fallback.
  */
-import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap, isSourceGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
@@ -20,7 +20,7 @@ import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
 import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
 import { leftRun } from "./rr-run-slots.js";
-import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { rrRunFailures, rrSourceGapFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
 
 /** What the session's checks of one checkout give its file-local `.rerail` checks. */
 export interface RerailLocalChecksHost {
@@ -273,8 +273,13 @@ export class RerailLocalChecks {
     }
     const found = rrViolations(outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
     const violations = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
-    const failures = [...check.changed, ...rrRunFailures(outcome.failures, check.rules)];
-    const status = current.length === 0 ? "superseded" : failures.length > 0 ? "failed" : "completed";
+    const reportedPaths = new Set(reported.map(file => file.edit.path));
+    const failures = [
+      ...check.changed,
+      ...rrRunFailures(outcome.failures, check.rules),
+      ...rrSourceGapFailures(outcome.sourceGaps, path => reportedPaths.has(path)),
+    ];
+    const status = current.length === 0 ? "superseded" : failures.some(item => !isCoverageGap(item) && !isSourceGap(item)) ? "failed" : "completed";
     this.#finish(check, { status, violations, failures });
     await this.#steer(check, reported, violations);
   }

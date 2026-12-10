@@ -14,7 +14,7 @@ import { rrRunOptions, rrRunPolicies, type RrRun } from "./rr-runner.js";
 import { leftRun, PROCESS_SLOTS, type RrRunEnd, type RrRunSlots } from "./rr-run-slots.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny } from "./rr-rule-scope.js";
-import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { rrRunFailures, rrSourceGapFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
 
 /** What an audit's `.rerail` run adds to the audit. */
 export interface RrAuditResults {
@@ -108,7 +108,12 @@ export class RrAuditRun {
     }
     if (outcome.status !== "completed") return { violations: [], failures: [...this.#changed, ...rrStoppedFailures(outcome, this.#rules)] };
     const violations = rrViolations(outcome.findings, this.#rules, path => this.#audits(path));
-    return { violations, failures: [...this.#changed, ...rrRunFailures(outcome.failures, this.#rules)] };
+    const failures = [
+      ...this.#changed,
+      ...rrRunFailures(outcome.failures, this.#rules),
+      ...rrSourceGapFailures(outcome.sourceGaps, path => this.#audits(path)),
+    ];
+    return { violations, failures };
   }
 
   /** Whether the audit covers `path`: in a folder it was given, and in no checkout nested in this one. */

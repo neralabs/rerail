@@ -18,7 +18,7 @@ mod image;
 /// The memo's fact schema: bumped when an entry's meaning changes.
 /// When it changes, the old number joins `RETIRED_CORPUS_MEMO_SCHEMAS` only if its rows could outlive their plans
 /// (they cannot since decision 0053: the plan names the engine build, and dead plans are collected).
-const SCHEMA: u32 = crate::content_store::live_fact_schema(8);
+const SCHEMA: u32 = crate::content_store::live_fact_schema(9);
 
 /// The entry's key for a base relation's rows (`rows`), kept for the cross-file part that reads them: a memoised
 /// file hands on its base rows as an evaluated one does.
@@ -55,6 +55,36 @@ pub(super) fn guest_key(round: usize, rel: &str) -> String {
 pub(super) fn guest_round(key: &str) -> Option<(usize, &str)> {
     let (round, rel) = key.strip_prefix(GUESTS)?.split_once(':')?;
     Some((round.parse().ok()?, rel))
+}
+
+/// An entry's `outputs` key for a file's syntax or parse gap (`code`, `message`): carried beside its outputs so a
+/// warm run reports the same per-file gaps as a cold run. Not an output relation.
+pub(super) const SOURCE_GAP: &str = "source-gap:";
+
+/// Whether `key` in `Entry::outputs` is entry metadata (`GUESTS` or `SOURCE_GAP`), not a policy output relation.
+pub(super) fn is_meta_output(key: &str) -> bool {
+    key.starts_with(GUESTS) || key == SOURCE_GAP
+}
+
+/// Records a file's source gap (`code`, `message`) on `entry`.
+pub(super) fn put_source_gap(entry: &mut Entry, code: &str, message: &str) {
+    use crate::code_rule_dsl::logic::plan::output::{Cell, Rows, col};
+    let mut rows = Rows::new(vec![col::TEXT, col::TEXT]);
+    rows.push(&[Cell::Text(code), Cell::Text(message)]);
+    entry.outputs.insert(SOURCE_GAP.to_owned(), (Vec::new(), rows));
+}
+
+/// The source gap (`code`, `message`) recorded on `entry`, if any.
+pub(super) fn source_gap(entry: &Entry) -> Option<(String, String)> {
+    use crate::code_rule_dsl::logic::plan::output::Cell;
+    let (_, rows) = entry.outputs.get(SOURCE_GAP)?;
+    if rows.is_empty() || rows.width() < 2 {
+        return None;
+    }
+    match (rows.cell(0, 0), rows.cell(0, 1)) {
+        (Cell::Text(code), Cell::Text(message)) => Some((code.to_owned(), message.to_owned())),
+        _ => None,
+    }
 }
 
 /// Whether `a` and `b` hold the same guests' requests (`GUESTS`).
