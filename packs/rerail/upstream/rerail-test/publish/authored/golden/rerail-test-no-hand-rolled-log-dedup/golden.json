@@ -1,0 +1,392 @@
+{
+ "format": "golden-eval/v1",
+ "candidate": "rerail-test-no-hand-rolled-log-dedup",
+ "intent": "In product source code under src/** (excluding the shared log-once helper itself), do not build bespoke per-module or per-instance state solely to suppress repeated error logs (such as one-shot failure flags, sets or maps of seen error messages/causes, or recovery-logged flags) when a shared log-once helper or a single plain log line suffices; allow callers of the shared helper, plain error logs, teardown/close idempotency guards, and genuine circuit or retry breakers managing backoff, dropped-event counts, or connection rebuild.",
+ "repo": {
+  "name": "neralabs/rerail",
+  "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+  "language": "typescript"
+ },
+ "source": {
+  "kind": "maintainer-standard",
+  "url": "https://github.com/neralabs/rerail/pull/1327",
+  "quote": "Do not hand-roll log-dedup/recovery state across ticks when nameOnce or a single plain log line is enough.",
+  "by_maintainer": true,
+  "prs": [
+   813,
+   974,
+   1143,
+   1327
+  ]
+ },
+ "built_at": "2026-12-09T21:23:08+00:00",
+ "variant_model": "opus",
+ "variant_prompt": "c1a297414e76",
+ "variant_cost_usd": 0.1713,
+ "variants_rejected": [],
+ "syntax_checks": {
+  "typescript": "TypeScript compiler parser (main engine's checkout)"
+ },
+ "edited_by_person": false,
+ "shown": [
+  {
+   "id": "pr813-v1",
+   "path": "src/engine/native/native.ts",
+   "pr": 813,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [
+    [
+     1103,
+     1113
+    ]
+   ],
+   "note": "Module-level boolean ownerReadFailureReported gating stderr write",
+   "group": "violating",
+   "file": "shown/pr813-v1/src/engine/native/native.ts",
+   "hash": "cd163e513ae2b7e1"
+  },
+  {
+   "id": "pr974-v1",
+   "path": "src/daemon/history-sync.ts",
+   "pr": 974,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [
+    [
+     92,
+     105
+    ]
+   ],
+   "note": "Local boolean failing flag with once-logged error and recovery log line",
+   "group": "violating",
+   "file": "shown/pr974-v1/src/daemon/history-sync.ts",
+   "hash": "c0cf93960990bd65"
+  },
+  {
+   "id": "pr1143-v1",
+   "path": "src/engine/catalog/checkouts/git-locate.ts",
+   "pr": 1143,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [
+    [
+     53,
+     53
+    ],
+    [
+     88,
+     91
+    ]
+   ],
+   "note": "Module-level Map<string, Set<string>> deduping stderr error messages",
+   "group": "violating",
+   "file": "shown/pr1143-v1/src/engine/catalog/checkouts/git-locate.ts",
+   "hash": "0b874239e1e7585e"
+  },
+  {
+   "id": "pr813-c1",
+   "path": "src/engine/storage/stored-list.ts",
+   "pr": 813,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [],
+   "note": "Shared nameOnce helper definition itself",
+   "group": "conforming",
+   "file": "shown/pr813-c1/src/engine/storage/stored-list.ts",
+   "hash": "5aca953cabd41e0e"
+  },
+  {
+   "id": "pr974-c1",
+   "path": "src/engine/audit/audit-control.ts",
+   "pr": 974,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [],
+   "note": "Caller of shared nameOnce helper",
+   "group": "conforming",
+   "file": "shown/pr974-c1/src/engine/audit/audit-control.ts",
+   "hash": "d8bd1d421d306a2c"
+  },
+  {
+   "id": "pr1143-c1",
+   "path": "src/harness/native-session-client.ts",
+   "pr": 1143,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [],
+   "note": "Genuine #outage circuit/retry breaker managing backoff and dropped events",
+   "group": "conforming",
+   "file": "shown/pr1143-c1/src/harness/native-session-client.ts",
+   "hash": "864e71868d6e9f46"
+  }
+ ],
+ "held": [
+  {
+   "id": "pr1327-v1",
+   "path": "src/runtime/runtime.ts",
+   "pr": 1327,
+   "commit": "5c6b91e1d7c5662b42fece82543bd50f0d049e50",
+   "lines": [
+    [
+     1738,
+     1744
+    ],
+    [
+     1909,
+     1912
+    ]
+   ],
+   "note": "~65 lines of bespoke #controlErrors/#versionErrors/#controlsUnread/#controlsReadAgain log dedup",
+   "origin": "real",
+   "group": "violating",
+   "file": "held/pr1327-v1/src/runtime/runtime.ts",
+   "hash": "ec819d5539753394"
+  },
+  {
+   "path": "src/daemon/watch/fs-watcher.ts",
+   "lines": [
+    [
+     8,
+     8
+    ],
+    [
+     16,
+     16
+    ],
+    [
+     17,
+     17
+    ]
+   ],
+   "note": "A module-level set of seen error messages exists only to keep the same watch failure from being logged twice, which a shared log-once helper or a single plain log should handle.",
+   "id": "rerail-test-no-hand-rolled-log-dedup-hv2",
+   "origin": "variant",
+   "from": "pr813-v1",
+   "group": "violating",
+   "file": "held/rerail-test-no-hand-rolled-log-dedup-hv2/src/daemon/watch/fs-watcher.ts",
+   "hash": "fda7fb08d4efd2ff"
+  },
+  {
+   "path": "src/engine/native/status-poller.ts",
+   "lines": [
+    [
+     7,
+     7
+    ],
+    [
+     28,
+     28
+    ],
+    [
+     29,
+     29
+    ],
+    [
+     33,
+     33
+    ],
+    [
+     34,
+     34
+    ]
+   ],
+   "note": "A per-instance failure/recovery-logged flag is carried across ticks purely to dedupe the error and recovery log lines, with no backoff or connection handling attached.",
+   "id": "rerail-test-no-hand-rolled-log-dedup-hv3",
+   "origin": "variant",
+   "from": "pr813-v1",
+   "group": "violating",
+   "file": "held/rerail-test-no-hand-rolled-log-dedup-hv3/src/engine/native/status-poller.ts",
+   "hash": "2170b9cc90efc8dc"
+  },
+  {
+   "path": "src/engine/native/capabilities.ts",
+   "lines": [
+    [
+     3,
+     3
+    ],
+    [
+     8,
+     8
+    ],
+    [
+     9,
+     9
+    ]
+   ],
+   "note": "A bespoke map keyed by feature and cause is kept only to suppress repeated failure warnings instead of using the shared log-once helper.",
+   "id": "rerail-test-no-hand-rolled-log-dedup-hv4",
+   "origin": "variant",
+   "from": "pr813-v1",
+   "group": "violating",
+   "file": "held/rerail-test-no-hand-rolled-log-dedup-hv4/src/engine/native/capabilities.ts",
+   "hash": "b516369fdcec0720"
+  },
+  {
+   "path": "src/daemon/config-reload.ts",
+   "lines": [
+    [
+     13,
+     13
+    ],
+    [
+     34,
+     34
+    ],
+    [
+     35,
+     35
+    ],
+    [
+     36,
+     36
+    ],
+    [
+     40,
+     40
+    ],
+    [
+     41,
+     41
+    ]
+   ],
+   "note": "A per-instance one-shot flag plus a recovery line exists only to keep repeated reload failures out of the log, instead of using the shared log-once helper or a plain log.",
+   "id": "rerail-test-no-hand-rolled-log-dedup-hv5",
+   "origin": "variant",
+   "from": "pr974-v1",
+   "group": "violating",
+   "file": "held/rerail-test-no-hand-rolled-log-dedup-hv5/src/daemon/config-reload.ts",
+   "hash": "ad917a58594aea16"
+  },
+  {
+   "path": "src/hooks/notify-client.ts",
+   "lines": [
+    [
+     3,
+     3
+    ],
+    [
+     11,
+     11
+    ],
+    [
+     12,
+     12
+    ]
+   ],
+   "note": "A module-level set of seen error messages is hand-rolled solely to deduplicate repeated error logs.",
+   "id": "rerail-test-no-hand-rolled-log-dedup-hv6",
+   "origin": "variant",
+   "from": "pr974-v1",
+   "group": "violating",
+   "file": "held/rerail-test-no-hand-rolled-log-dedup-hv6/src/hooks/notify-client.ts",
+   "hash": "d4cfb3de2dd78ae2"
+  },
+  {
+   "path": "src/daemon/index-refresh.ts",
+   "lines": [
+    [
+     8,
+     8
+    ],
+    [
+     14,
+     14
+    ],
+    [
+     17,
+     17
+    ],
+    [
+     18,
+     18
+    ],
+    [
+     19,
+     19
+    ]
+   ],
+   "note": "A per-instance map of last-seen causes keyed by root, with a recovery message, is bespoke state only to suppress repeated failure logs across ticks.",
+   "id": "rerail-test-no-hand-rolled-log-dedup-hv7",
+   "origin": "variant",
+   "from": "pr974-v1",
+   "group": "violating",
+   "file": "held/rerail-test-no-hand-rolled-log-dedup-hv7/src/daemon/index-refresh.ts",
+   "hash": "441f60678caa5856"
+  },
+  {
+   "id": "pr1327-c1",
+   "path": "src/daemon/daemon-exit.ts",
+   "pr": 1327,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [],
+   "note": "Teardown/lifecycle idempotency guard, not log dedup",
+   "origin": "real",
+   "group": "conforming",
+   "file": "held/pr1327-c1/src/daemon/daemon-exit.ts",
+   "hash": "22b84cf62dd67009"
+  },
+  {
+   "path": "src/engine/native/owners.ts",
+   "lines": [],
+   "note": "It writes a single plain error line on failure without keeping any state to suppress repeats.",
+   "id": "rerail-test-no-hand-rolled-log-dedup-hn2",
+   "origin": "variant",
+   "from": "pr813-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-no-hand-rolled-log-dedup-hn2/src/engine/native/owners.ts",
+   "hash": "368e5e700c751e74"
+  },
+  {
+   "path": "src/daemon/socket/connection.ts",
+   "lines": [],
+   "note": "The closed flag is a teardown idempotency guard, and errors are logged plainly every time.",
+   "id": "rerail-test-no-hand-rolled-log-dedup-hn3",
+   "origin": "variant",
+   "from": "pr813-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-no-hand-rolled-log-dedup-hn3/src/daemon/socket/connection.ts",
+   "hash": "c9885470395292a6"
+  },
+  {
+   "path": "src/daemon/events/forwarder.ts",
+   "lines": [],
+   "note": "Its state is a real circuit breaker managing backoff, dropped-event counts and sink rebuild, not a flag just to quiet logs.",
+   "id": "rerail-test-no-hand-rolled-log-dedup-hn4",
+   "origin": "variant",
+   "from": "pr813-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-no-hand-rolled-log-dedup-hn4/src/daemon/events/forwarder.ts",
+   "hash": "65a7fc8e2f6087f2"
+  },
+  {
+   "path": "src/daemon/config-reload.ts",
+   "lines": [],
+   "note": "It logs each failure with a single plain error line and keeps no dedup state, which the intent allows.",
+   "id": "rerail-test-no-hand-rolled-log-dedup-hn5",
+   "origin": "variant",
+   "from": "pr974-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-no-hand-rolled-log-dedup-hn5/src/daemon/config-reload.ts",
+   "hash": "901bef5568dcafd8"
+  },
+  {
+   "path": "src/daemon/socket-server.ts",
+   "lines": [],
+   "note": "The closed flag is a teardown idempotency guard and the socket error is a plain log, both explicitly allowed.",
+   "id": "rerail-test-no-hand-rolled-log-dedup-hn6",
+   "origin": "variant",
+   "from": "pr974-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-no-hand-rolled-log-dedup-hn6/src/daemon/socket-server.ts",
+   "hash": "c8f9078b17a85170"
+  },
+  {
+   "path": "src/daemon/event-forwarder.ts",
+   "lines": [],
+   "note": "This is a genuine circuit breaker that manages backoff and dropped-event counts, which the intent explicitly allows.",
+   "id": "rerail-test-no-hand-rolled-log-dedup-hn7",
+   "origin": "variant",
+   "from": "pr974-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-no-hand-rolled-log-dedup-hn7/src/daemon/event-forwarder.ts",
+   "hash": "71e3cc105474704c"
+  }
+ ],
+ "hash": "a94f58012aa05250"
+}

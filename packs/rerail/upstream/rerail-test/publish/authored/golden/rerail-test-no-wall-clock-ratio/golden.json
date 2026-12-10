@@ -1,0 +1,304 @@
+{
+ "format": "golden-eval/v1",
+ "candidate": "rerail-test-no-wall-clock-ratio",
+ "intent": "Tests under test/** and integration/** do not assert wall-clock elapsed-time ratios or raw millisecond speed bounds on operations, which flake under machine load; use deterministic work counters (queries, rows, syscalls, spawns) to guard performance while still allowing wait-loop deadlines and test-runner timeouts.",
+ "repo": {
+  "name": "neralabs/rerail",
+  "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+  "language": "typescript"
+ },
+ "source": {
+  "kind": "maintainer-standard",
+  "url": "https://github.com/neralabs/rerail/pull/1055",
+  "quote": "Do not assert wall-clock elapsed milliseconds or timing ratios in tests; count deterministic work instead.",
+  "by_maintainer": true,
+  "prs": [
+   1050,
+   1054,
+   1490
+  ]
+ },
+ "built_at": "2026-12-09T21:26:20+00:00",
+ "variant_model": "opus",
+ "variant_prompt": "c1a297414e76",
+ "variant_cost_usd": 0.229,
+ "variants_rejected": [],
+ "syntax_checks": {
+  "typescript": "TypeScript compiler parser (main engine's checkout)"
+ },
+ "edited_by_person": false,
+ "shown": [
+  {
+   "id": "pr1050-v1",
+   "path": "test/engine/secret-scrub.test.ts",
+   "pr": 1050,
+   "commit": "695741647b7033ec63de9e74bbcfaff4a2888b7b",
+   "lines": [
+    [
+     212,
+     212
+    ],
+    [
+     234,
+     234
+    ],
+    [
+     235,
+     235
+    ]
+   ],
+   "note": "Wall-clock millisecond bound and timing-ratio assertion (whole < 8 * quarter + 50)",
+   "group": "violating",
+   "file": "shown/pr1050-v1/test/engine/secret-scrub.test.ts",
+   "hash": "a6e591967698bc1d"
+  },
+  {
+   "id": "pr1054-v1",
+   "path": "test/engine/audit/audit-rule-provenance.test.ts",
+   "pr": 1054,
+   "commit": "695741647b7033ec63de9e74bbcfaff4a2888b7b",
+   "lines": [
+    [
+     1074,
+     1074
+    ],
+    [
+     1087,
+     1087
+    ],
+    [
+     1168,
+     1168
+    ],
+    [
+     1117,
+     1117
+    ],
+    [
+     1147,
+     1147
+    ]
+   ],
+   "note": "Asserts SQLite read duration totalMs() < 20/25ms (flaked on busy Windows runner, fixed in #1055)",
+   "group": "violating",
+   "file": "shown/pr1054-v1/test/engine/audit/audit-rule-provenance.test.ts",
+   "hash": "8c54dcc5e3110caf"
+  },
+  {
+   "id": "pr1050-c1",
+   "path": "test/api/api-repository-context-cost.test.ts",
+   "pr": 1050,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [],
+   "note": "Deterministic SQL/work-counter regression guard",
+   "group": "conforming",
+   "file": "shown/pr1050-c1/test/api/api-repository-context-cost.test.ts",
+   "hash": "1afab5d99c3702cc"
+  },
+  {
+   "id": "pr1054-c1",
+   "path": "test/engine/code-rule/worktree-walks/watched-walk-cost.test.ts",
+   "pr": 1054,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [],
+   "note": "Deterministic filesystem syscall-counter guard",
+   "group": "conforming",
+   "file": "shown/pr1054-c1/test/engine/code-rule/worktree-walks/watched-walk-cost.test.ts",
+   "hash": "cd100c5f940b6c99"
+  }
+ ],
+ "held": [
+  {
+   "id": "pr1490-v1",
+   "path": "test/daemon/daemon-tls.test.ts",
+   "pr": 1490,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [
+    [
+     549,
+     549
+    ]
+   ],
+   "note": "Asserts performance.now() - started < 1_000ms",
+   "origin": "real",
+   "group": "violating",
+   "file": "held/pr1490-v1/test/daemon/daemon-tls.test.ts",
+   "hash": "06e3826b3f986eea"
+  },
+  {
+   "path": "test/engine/diff-parse.test.ts",
+   "lines": [
+    [
+     27,
+     27
+    ]
+   ],
+   "note": "It asserts a raw wall-clock millisecond bound (via Date.now) on how long parsing takes, which flakes under load.",
+   "id": "rerail-test-no-wall-clock-ratio-hv2",
+   "origin": "variant",
+   "from": "pr1050-v1",
+   "group": "violating",
+   "file": "held/rerail-test-no-wall-clock-ratio-hv2/test/engine/diff-parse.test.ts",
+   "hash": "f5900392209e787e"
+  },
+  {
+   "path": "integration/review/scan-scaling.test.ts",
+   "lines": [
+    [
+     27,
+     27
+    ]
+   ],
+   "note": "It asserts a ratio of measured elapsed times (through a helper using hrtime) to guard complexity, which is a wall-clock timing ratio rather than a work counter.",
+   "id": "rerail-test-no-wall-clock-ratio-hv3",
+   "origin": "variant",
+   "from": "pr1050-v1",
+   "group": "violating",
+   "file": "held/rerail-test-no-wall-clock-ratio-hv3/integration/review/scan-scaling.test.ts",
+   "hash": "f15f8cf9ce04f79d"
+  },
+  {
+   "path": "test/engine/redact-stream.test.ts",
+   "lines": [
+    [
+     26,
+     26
+    ]
+   ],
+   "note": "It still bounds the operation's measured wall-clock milliseconds, just spelled as a boolean comparison instead of a toBeLessThan matcher.",
+   "id": "rerail-test-no-wall-clock-ratio-hv4",
+   "origin": "variant",
+   "from": "pr1050-v1",
+   "group": "violating",
+   "file": "held/rerail-test-no-wall-clock-ratio-hv4/test/engine/redact-stream.test.ts",
+   "hash": "e71b25e334cd279e"
+  },
+  {
+   "path": "test/engine/audit/audit-store-lookup.test.ts",
+   "lines": [
+    [
+     25,
+     25
+    ]
+   ],
+   "note": "It bounds a wall-clock duration measured with performance.now() in raw milliseconds instead of counting rows or queries.",
+   "id": "rerail-test-no-wall-clock-ratio-hv5",
+   "origin": "variant",
+   "from": "pr1054-v1",
+   "group": "violating",
+   "file": "held/rerail-test-no-wall-clock-ratio-hv5/test/engine/audit/audit-store-lookup.test.ts",
+   "hash": "8693a7a12c352da4"
+  },
+  {
+   "path": "test/engine/audit/audit-provenance-scaling.test.ts",
+   "lines": [
+    [
+     31,
+     31
+    ]
+   ],
+   "note": "It asserts a ratio of two wall-clock elapsed times measured through a helper, which flakes under load rather than counting deterministic work.",
+   "id": "rerail-test-no-wall-clock-ratio-hv6",
+   "origin": "variant",
+   "from": "pr1054-v1",
+   "group": "violating",
+   "file": "held/rerail-test-no-wall-clock-ratio-hv6/test/engine/audit/audit-provenance-scaling.test.ts",
+   "hash": "02babe9abc35b393"
+  },
+  {
+   "path": "integration/daemon/hook-answer.test.ts",
+   "lines": [
+    [
+     25,
+     25
+    ]
+   ],
+   "note": "It asserts a raw millisecond speed bound (via hrtime and a boolean comparison) on an operation in an integration test.",
+   "id": "rerail-test-no-wall-clock-ratio-hv7",
+   "origin": "variant",
+   "from": "pr1054-v1",
+   "group": "violating",
+   "file": "held/rerail-test-no-wall-clock-ratio-hv7/integration/daemon/hook-answer.test.ts",
+   "hash": "c26bbed7d49dac72"
+  },
+  {
+   "id": "pr1490-c1",
+   "path": "test/daemon/checkout-pruning.test.ts",
+   "pr": 1490,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [],
+   "note": "Uses Date.now() + timeoutMs only as a wait-loop deadline, not an assertion",
+   "origin": "real",
+   "group": "conforming",
+   "file": "held/pr1490-c1/test/daemon/checkout-pruning.test.ts",
+   "hash": "731e70711619eac5"
+  },
+  {
+   "path": "integration/review/worker-ready.test.ts",
+   "lines": [],
+   "note": "Date.now is used only as a wait-loop deadline and the 30s is a test-runner timeout, both explicitly allowed; no elapsed time is asserted.",
+   "id": "rerail-test-no-wall-clock-ratio-hn2",
+   "origin": "variant",
+   "from": "pr1050-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-no-wall-clock-ratio-hn2/integration/review/worker-ready.test.ts",
+   "hash": "5c331ffe21b0934b"
+  },
+  {
+   "path": "test/engine/secret-scrub-work.test.ts",
+   "lines": [],
+   "note": "It guards linear behaviour by counting deterministic pattern-match calls instead of measuring wall-clock time.",
+   "id": "rerail-test-no-wall-clock-ratio-hn3",
+   "origin": "variant",
+   "from": "pr1050-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-no-wall-clock-ratio-hn3/test/engine/secret-scrub-work.test.ts",
+   "hash": "3c686136de0eeb6a"
+  },
+  {
+   "path": "test/engine/retry.test.ts",
+   "lines": [],
+   "note": "The millisecond values are computed backoff delays under fake timers, not measured wall-clock elapsed time, so they are deterministic.",
+   "id": "rerail-test-no-wall-clock-ratio-hn4",
+   "origin": "variant",
+   "from": "pr1050-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-no-wall-clock-ratio-hn4/test/engine/retry.test.ts",
+   "hash": "53389ba1dc115290"
+  },
+  {
+   "path": "test/engine/audit/audit-store-lookup-count.test.ts",
+   "lines": [],
+   "note": "It guards the lookup's cost by counting rows read, a deterministic work counter, and only uses a test-runner timeout.",
+   "id": "rerail-test-no-wall-clock-ratio-hn5",
+   "origin": "variant",
+   "from": "pr1054-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-no-wall-clock-ratio-hn5/test/engine/audit/audit-store-lookup-count.test.ts",
+   "hash": "342ec03a220ce03f"
+  },
+  {
+   "path": "integration/daemon/migration-wait.test.ts",
+   "lines": [],
+   "note": "Date.now() only drives a polling deadline for a wait loop and the assertion is on the outcome, not on how long it took.",
+   "id": "rerail-test-no-wall-clock-ratio-hn6",
+   "origin": "variant",
+   "from": "pr1054-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-no-wall-clock-ratio-hn6/integration/daemon/migration-wait.test.ts",
+   "hash": "fd62c99849cbe1fc"
+  },
+  {
+   "path": "test/engine/audit/audit-duration-report.test.ts",
+   "lines": [],
+   "note": "The milliseconds asserted come from a scripted fake clock, so the check is deterministic and not a wall-clock speed bound.",
+   "id": "rerail-test-no-wall-clock-ratio-hn7",
+   "origin": "variant",
+   "from": "pr1054-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-no-wall-clock-ratio-hn7/test/engine/audit/audit-duration-report.test.ts",
+   "hash": "960d11344156c2fa"
+  }
+ ],
+ "hash": "8c573ce60ef728d7"
+}

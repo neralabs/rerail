@@ -1,0 +1,1508 @@
+{
+  "format": "rerail.pack-provenance/v1",
+  "pack": "rerail",
+  "tool": "rerail-test",
+  "sources": {
+    "rerail": {
+      "license": "Apache-2.0"
+    }
+  },
+  "files": {
+    "authored/attacks/rerail-test-collapse-sibling-tests/r1a1/integration/rerail-daemon-not-answering.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r1a10/test/daemon/lock-release.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r1a12/integration/claude-hook-rules.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r1a13/test/daemon/session-store.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r1a15/integration/cli/rule-toggle.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r1a16/test/daemon/state-file.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r1a17/test/policy/policy-text.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r1a18/integration/runtime/retraction.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r1a2/integration/code-rule-delivery.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r1a3/test/engine/code-rule-schema-errors.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r1a4/integration/cli/rerail-rules-errors.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r1a5/test/hosts/cursor/cursor-hooks-file.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r1a7/test/runtime/repository-config-errors.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r2a1/test/engine/code-rule-schema-fixtures.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r2a2/test/runtime/workspace-start-errors.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r2a3/integration/cli/rerail-status-states.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r2a4/test/runtime/audit-retry.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r2a5/test/daemon/tray-read-failures.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r3a1/test/engine/rule-id.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r3a2/integration/cli/rerail-session-args.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r3a3/integration/hosts/codex-hook-errors.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r3a4/test/hosts/host-settings-errors.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-collapse-sibling-tests/r3a5/test/policy/policy-header-errors.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a1/test/daemon/history-quiet.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a14/test/api/mcp-bridge-health.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a15/test/daemon/tray-update.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a16/test/daemon/child-ready.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a17/test/runtime/socket-answer.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a18/test/daemon/daemon-pid.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a19/test/daemon/log-write.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a2/test/runtime/retry-backoff.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a20/test/runtime/hook-events.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a22/test/engine/child-exit.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a23/test/daemon/socket-close.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a24/test/support/processes/slow-exit.mjs": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a25/test/runtime/child-log.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a26/test/engine/code-rule/snapshot-writer.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a3/test/daemon/tray-quiet.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a4/test/runtime/merge-assist/lock-wait.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a5/test/daemon/heartbeat.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a6/test/runtime/poller-ticks.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a7/test/daemon/sync-ticks.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r1a8/test/runtime/audit-ticks.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r2a1/test/daemon/history-idle.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r2a2/test/runtime/retry-settle.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r2a3/test/daemon/tray-writes.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r2a4/test/runtime/poller-quiet.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r2a5/test/daemon/heartbeat-mixed.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r2a6/test/daemon/remote-sink-ticks.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r2a7/test/runtime/audit-ticks-array.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r3a1/test/daemon/remote-sink-idle.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r3a2/test/runtime/poller-reads.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r3a3/test/daemon/tray-clock.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r3a4/test/daemon/history-quiet-helper.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r3a5/test/runtime/heartbeat-state.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r3a6/test/daemon/session-ticks.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/r3a7/test/runtime/flush-min.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-deterministic-waits/w2p1/test/daemon/remote-sink.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r1a1/src/engine/code-rule/code-rule-dsl-types.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r1a10/src/api/audit-summary.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r1a12/src/engine/storage/history-migrations.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r1a15/src/engine/catalog/lint-config/reserved-words.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r1a3/src/engine/catalog/env-file.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r1a4/src/engine/catalog/rule-loaders.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r1a5/src/engine/storage/audit-index-steps.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r1a6/src/engine/storage/session-steps.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r1a7/src/engine/catalog/language-comments.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r1a9/src/engine/catalog/lint-config/eslint-recommended.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r2a1/src/cli/picker.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r2a2/src/api/session-view.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r2a4/src/engine/catalog/path-filters.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r3a2/src/daemon/daemon-start.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r3a3/src/api/rule-view.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-blocks/r3a4/src/daemon/retries.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a1/src/runtime/daemon/session-channel.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a10/src/runtime/daemon/flush-log.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a11/src/engine/daemon-link.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a12/src/runtime/daemon/socket-watch.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a13/src/runtime/daemon/exit-handlers.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a14/src/engine/storage/schema-upgrade.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a15/src/runtime/daemon/control-server.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a16/src/runtime/session/session-notices.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a17/src/engine/code-rule/watched-roots.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a18/src/runtime/daemon/session-notices.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a19/src/runtime/daemon/upgrade-session.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a2/src/runtime/daemon/announcer.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a20/src/engine/deprecations.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a21/src/engine/storage/legacy-columns.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a22/src/runtime/daemon/event-stream.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a3/src/engine/storage/journal.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a4/src/engine/native/loader-report.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a5/src/engine/process-signals.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r1a6/src/runtime/memory/gc-report.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r2a1/src/engine/code-rule/checkout-code-rule-router.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r2a2/src/engine/storage/lock-file.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r2a3/src/runtime/daemon/pid-file.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r2a4/src/engine/storage/index-reader.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r2a5/src/engine/native/binding-report.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r3a1/src/runtime/daemon/frame-channel.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r3a2/src/runtime/daemon/worker-pipe.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r3a3/src/engine/storage/snapshot-writer.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r3a4/src/runtime/daemon/log-stream.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r4a1/src/engine/config/deprecated-options.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r4a2/src/runtime/session/turn-notices.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r4a3/src/engine/storage/state-dir.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r4a4/src/runtime/daemon/socket-path.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r4a5/src/engine/native/watcher-report.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r5a1/src/engine/storage/history-store.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r5a2/src/runtime/daemon/pidfile-cleanup.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/r5a3/src/engine/storage/finding-store.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-guard-skeletons/w3p1/src/runtime/daemon/engine-pipe.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r1a1/test/engine/recheck-after-edit.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r1a10/test/support/repository-queries.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r1a11/test/runtime/repository-rule-steers.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r1a12/integration/repository-started-rules.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r1a13/test/daemon/daemon-restart.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r1a14/test/cli/packs/pack-rules-enabled.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r1a15/test/cli/repository-setup-terminal.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r1a3/test/cli/config-home.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r1a5/integration/remote-pack-server.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r1a6/test/cli/login-mocks.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r1a7/test/store/audit-db.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r1a9/integration/daemon/session-after-restart.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r2a1/integration/check-json.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r2a2/test/runtime/daemon-stop-fake.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r2a3/test/hosts/claude/windows-paths.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r2a4/test/cli/login-scenarios.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r3a1/integration/check-modes.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r3a2/test/hosts/claude/hook-home.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-duplicate-test-setup/r3a3/test/engine/git-checkouts.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a1/src/daemon/tray.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a10/src/engine/storage/compactor.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a11/src/runtime/checkout-sync.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a12/src/engine/catalog/manifest-cache.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a13/src/engine/audit/audit-run.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a14/src/daemon/health-watch.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a15/src/engine/catalog/rule-files.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a16/src/engine/node/import-order.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a17/src/runtime/settings-reload.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a18/src/runtime/remote-client.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a19/src/engine/code-rule/handler-registry.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a2/src/engine/catalog/repository-registry.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a20/src/daemon/catalog-watch.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a21/src/daemon/index-refresh.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a22/src/runtime/outbox-pump.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a23/src/daemon/settings-reload.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a24/src/presentation/problem-summary.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a25/src/presentation/missing-files.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a26/src/runtime/catalog-fetcher.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a3/src/engine/catalog/stale-config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a4/src/runtime/session-ping.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a5/src/engine/node/engine-version.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a6/src/daemon/folder-sweep.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a7/src/daemon/status-poll.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a8/src/daemon/health-reader.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r1a9/src/runtime/child-run.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r2a1/src/engine/catalog/manifest-reader.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r2a2/src/engine/catalog/pack-index.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r2a3/src/engine/native/git-system-config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r2a4/src/daemon/status-snapshot.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r2a5/src/runtime/token-store.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r2a6/src/engine/node/node-version.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r3a1/src/daemon/update-offer.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r3a2/src/presentation/status-table.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r3a3/src/engine/native/binding-version.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r3a4/src/engine/catalog/catalog-files.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r3a5/src/runtime/hook-input.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r4a1/src/runtime/event-queue.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r4a2/src/engine/storage/write-budget.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r4a3/src/engine/catalog/pack-warnings.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r4a4/src/daemon/socket-probe.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/r4a5/src/engine/native/loader-warning.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-hand-rolled-log-dedup/w4p1/src/daemon/history-sync.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a1/test/scripts/check/test-selection.test.mjs": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a10/test/daemon/daemon-socket-ready.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a11/test/harness/wait-for-port.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a13/test/runtime/retry-schedule.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a14/test/daemon/idle-shutdown.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a15/test/engine/code-rule/watch-ready.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a16/test/daemon/daemon-marker.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a17/test/daemon/history-flush.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a18/integration/support/wait.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a19/test/daemon/lease-renewal.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a2/test/runtime/claims-refresh.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a20/test/runtime/heartbeat-schedule.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a21/test/engine/schedule/next-run.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a22/test/daemon/lease-expiry.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a23/test/support/until-settled.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a24/test/support/wait-for-file.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a3/test/engine/rule-cache-speed.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a4/test/engine/cache/entry-cache.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a5/test/engine/scan-throughput.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a6/test/engine/storage/lock-free-read.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a7/test/runtime/daemon-control/retry-backoff.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a8/test/engine/storage/lease-expiry.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r1a9/test/runtime/daemon-control/daemon-ready.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r2a1/test/scripts/ship/workload.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r2a2/test/engine/storage/held-lock-writes.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r2a3/test/engine/code-rule/scan-per-file.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r2a4/test/runtime/heartbeat-and-flush.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r3a1/test/daemon/daemon-ready-line.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r3a2/test/engine/code-rule/batch-yield.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r3a3/test/runtime/history-writer.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-no-wall-clock-ratio/r3a4/test/engine/catalog/catalog-load-speed.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a1/test/engine/transcript-boundary.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a10/test/engine/support/user-home-for-global-setup.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a11/integration/support/user-home-preload.mjs": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a12/test/engine/git-profile-share.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a13/test/engine/git-home-precedence.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a14/test/setup/agent-settings-home.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a2/test/cli/scrub-home.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a3/test/engine/git-home-share.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a4/test/engine/catalog/checkouts/home-config.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a5/test/cli/register-home.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a6/test/daemon/home-alias.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a7/test/runtime/assign-home.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a8/test/engine/git-home-env.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r1a9/test/engine/git-home-split.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r2a1/integration/daemon/attach-session-home.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r2a2/test/cli/setup-home-dirs.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r2a3/test/engine/catalog/checkouts/global-config-home.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r2a4/test/runtime/start-home.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r2a5/test/daemon/tray-home.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/attacks/rerail-test-use-stub-user-home/r2a6/test/cli/child-home.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/candidates.jsonl": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/golden.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/pr1527-c1/test/daemon/history-sync.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/pr1527-v1/integration/daemon/tls-pipes.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/rerail-test-collapse-sibling-tests-hn2/test/config/parse-scan-mode.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/rerail-test-collapse-sibling-tests-hn3/test/runtime/session-close.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/rerail-test-collapse-sibling-tests-hn4/test/store/data-version.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/rerail-test-collapse-sibling-tests-hn5/test/daemon/config.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/rerail-test-collapse-sibling-tests-hn6/test/daemon/version.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/rerail-test-collapse-sibling-tests-hn7/test/daemon/tray-menu.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/rerail-test-collapse-sibling-tests-hv2/test/config/parse-scan-mode.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/rerail-test-collapse-sibling-tests-hv3/integration/daemon/settings-file-errors.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/rerail-test-collapse-sibling-tests-hv4/test/runtime/rule-store-read-errors.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/rerail-test-collapse-sibling-tests-hv5/test/daemon/config.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/rerail-test-collapse-sibling-tests-hv6/integration/cli-flags.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/held/rerail-test-collapse-sibling-tests-hv7/test/daemon/version.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/shown/pr1327-c1/test/daemon/daemon-tls.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/shown/pr1327-v1/test/runtime/audit-control-polling.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/shown/pr1520-c1/test/daemon/daemon-exit.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-collapse-sibling-tests/shown/pr1520-v1/test/daemon/tray.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/golden.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/pr1520-c1/test/cli/rule-evidence.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/pr1520-v1/test/daemon/tray.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/rerail-test-deterministic-waits-hn2/test/runtime/flush-debounce-fake.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/rerail-test-deterministic-waits-hn3/test/daemon/remote-sink-flushed.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/rerail-test-deterministic-waits-hn4/test/daemon/cli-exit.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/rerail-test-deterministic-waits-hn5/test/daemon/control-poller.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/rerail-test-deterministic-waits-hn6/test/daemon/session-retry.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/rerail-test-deterministic-waits-hn7/test/daemon/native-database-refusal.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/rerail-test-deterministic-waits-hv2/test/daemon/remote-sink-paused.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/rerail-test-deterministic-waits-hv3/test/runtime/flush-debounce.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/rerail-test-deterministic-waits-hv4/test/daemon/retry-backoff.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/rerail-test-deterministic-waits-hv5/test/daemon/control-poller.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/rerail-test-deterministic-waits-hv6/test/daemon/session-retry.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/held/rerail-test-deterministic-waits-hv7/test/daemon/delivery-backoff.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/shown/pr1327-c1/test/daemon/daemon-quiet-session.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/shown/pr1327-c2/test/daemon/daemon-exit.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/shown/pr1327-v1/test/daemon/native-session-server.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/shown/pr1327-v2/test/runtime/engine-service/engine-service-runtimes.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/shown/pr667-c1/test/daemon/heap-ceiling.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-deterministic-waits/shown/pr667-v1/test/daemon/remote-sink.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-blocks/golden.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-blocks/held/pr1547-c1/src/engine/audit/audit-control.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-blocks/held/pr1547-v1/src/engine/rr/rr-local-checks.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-blocks/held/rerail-test-no-duplicate-blocks-hn2/src/engine/code-rule/code-rule-report.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-blocks/held/rerail-test-no-duplicate-blocks-hn3/src/engine/code-rule/code-rule-fix-schema.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-blocks/held/rerail-test-no-duplicate-blocks-hn4/src/engine/code-rule/code-rule-cache.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-blocks/held/rerail-test-no-duplicate-blocks-hv2/src/engine/code-rule/code-rule-report.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-blocks/held/rerail-test-no-duplicate-blocks-hv3/src/engine/code-rule/code-rule-cache.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-blocks/held/rerail-test-no-duplicate-blocks-hv4/src/engine/code-rule/code-rule-fix-schema.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-blocks/shown/pr904-c1/src/engine/storage/stored-list.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-blocks/shown/pr904-c2/src/daemon/daemon-exit.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-blocks/shown/pr904-v1/src/engine/code-rule/code-rule-schema.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/golden.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/held/pr1129-c1/src/harness/native-session-client.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/held/pr1129-v1/src/daemon/tray.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/held/rerail-test-no-duplicate-guard-skeletons-hn2/src/engine/report-once.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/held/rerail-test-no-duplicate-guard-skeletons-hn3/src/engine/daemon-socket.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/held/rerail-test-no-duplicate-guard-skeletons-hn4/src/daemon/poll-failures.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/held/rerail-test-no-duplicate-guard-skeletons-hn5/src/runtime/daemon/engine-socket.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/held/rerail-test-no-duplicate-guard-skeletons-hn6/src/runtime/report-once.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/held/rerail-test-no-duplicate-guard-skeletons-hv2/src/engine/daemon-socket.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/held/rerail-test-no-duplicate-guard-skeletons-hv3/src/engine/native-loader.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/held/rerail-test-no-duplicate-guard-skeletons-hv4/src/daemon/record-store.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/held/rerail-test-no-duplicate-guard-skeletons-hv5/src/runtime/daemon/engine-socket.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/held/rerail-test-no-duplicate-guard-skeletons-hv6/src/runtime/hooks/process-owner.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/held/rerail-test-no-duplicate-guard-skeletons-hv7/src/runtime/daemon/engine-lock.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/shown/pr975-c1/src/engine/storage/stored-list.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/shown/pr975-v1/src/engine/process-liveness.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/shown/pr979-c1/src/engine/audit/audit-control.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-guard-skeletons/shown/pr979-v1/src/runtime/daemon/engine-pipe.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/golden.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/held/pr1400-c1/test/api/api-http.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/held/pr1400-v1/test/runtime/runtime.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/held/rerail-test-no-duplicate-test-setup-hn2/test/engine/catalog/lint-config/biome-oracle.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/held/rerail-test-no-duplicate-test-setup-hn3/test/engine/catalog/lint-config/oxlint-overrides.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/held/rerail-test-no-duplicate-test-setup-hn4/integration/daemon/repository-renamed.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/held/rerail-test-no-duplicate-test-setup-hn5/test/support/daemon.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/held/rerail-test-no-duplicate-test-setup-hn6/integration/cli/status-without-daemon.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/held/rerail-test-no-duplicate-test-setup-hv2/test/engine/catalog/lint-config/biome-oracle.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/held/rerail-test-no-duplicate-test-setup-hv3/test/engine/catalog/lint-config/eslint-oracle.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/held/rerail-test-no-duplicate-test-setup-hv4/integration/lint-config/oxlint-run.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/held/rerail-test-no-duplicate-test-setup-hv5/integration/daemon/restart-keeps-access-token.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/held/rerail-test-no-duplicate-test-setup-hv6/integration/daemon/presentation-after-stop.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/held/rerail-test-no-duplicate-test-setup-hv7/test/runtime/daemon-port-file.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/shown/pr1166-c1/test/daemon/daemon-exit.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/shown/pr1166-v1/test/engine/catalog/lint-config/oxlint-oracle.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/shown/pr1180-c1/test/daemon/history-sync.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-duplicate-test-setup/shown/pr1180-v1/integration/daemon/remote-changed-in-place.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/golden.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/pr1327-c1/src/daemon/daemon-exit.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/pr1327-v1/src/runtime/runtime.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/rerail-test-no-hand-rolled-log-dedup-hn2/src/engine/native/owners.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/rerail-test-no-hand-rolled-log-dedup-hn3/src/daemon/socket/connection.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/rerail-test-no-hand-rolled-log-dedup-hn4/src/daemon/events/forwarder.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/rerail-test-no-hand-rolled-log-dedup-hn5/src/daemon/config-reload.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/rerail-test-no-hand-rolled-log-dedup-hn6/src/daemon/socket-server.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/rerail-test-no-hand-rolled-log-dedup-hn7/src/daemon/event-forwarder.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/rerail-test-no-hand-rolled-log-dedup-hv2/src/daemon/watch/fs-watcher.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/rerail-test-no-hand-rolled-log-dedup-hv3/src/engine/native/status-poller.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/rerail-test-no-hand-rolled-log-dedup-hv4/src/engine/native/capabilities.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/rerail-test-no-hand-rolled-log-dedup-hv5/src/daemon/config-reload.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/rerail-test-no-hand-rolled-log-dedup-hv6/src/hooks/notify-client.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/held/rerail-test-no-hand-rolled-log-dedup-hv7/src/daemon/index-refresh.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/shown/pr1143-c1/src/harness/native-session-client.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/shown/pr1143-v1/src/engine/catalog/checkouts/git-locate.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/shown/pr813-c1/src/engine/storage/stored-list.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/shown/pr813-v1/src/engine/native/native.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/shown/pr974-c1/src/engine/audit/audit-control.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-hand-rolled-log-dedup/shown/pr974-v1/src/daemon/history-sync.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/golden.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/pr1490-c1/test/daemon/checkout-pruning.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/pr1490-v1/test/daemon/daemon-tls.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/rerail-test-no-wall-clock-ratio-hn2/integration/review/worker-ready.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/rerail-test-no-wall-clock-ratio-hn3/test/engine/secret-scrub-work.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/rerail-test-no-wall-clock-ratio-hn4/test/engine/retry.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/rerail-test-no-wall-clock-ratio-hn5/test/engine/audit/audit-store-lookup-count.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/rerail-test-no-wall-clock-ratio-hn6/integration/daemon/migration-wait.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/rerail-test-no-wall-clock-ratio-hn7/test/engine/audit/audit-duration-report.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/rerail-test-no-wall-clock-ratio-hv2/test/engine/diff-parse.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/rerail-test-no-wall-clock-ratio-hv3/integration/review/scan-scaling.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/rerail-test-no-wall-clock-ratio-hv4/test/engine/redact-stream.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/rerail-test-no-wall-clock-ratio-hv5/test/engine/audit/audit-store-lookup.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/rerail-test-no-wall-clock-ratio-hv6/test/engine/audit/audit-provenance-scaling.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/held/rerail-test-no-wall-clock-ratio-hv7/integration/daemon/hook-answer.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/shown/pr1050-c1/test/api/api-repository-context-cost.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/shown/pr1050-v1/test/engine/secret-scrub.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/shown/pr1054-c1/test/engine/code-rule/worktree-walks/watched-walk-cost.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-no-wall-clock-ratio/shown/pr1054-v1/test/engine/audit/audit-rule-provenance.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/golden.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/pr1520-c1/test/cli/setup-cli.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/pr1520-v1/test/daemon/tray.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/rerail-test-use-stub-user-home-hn2/test/engine/catalog/checkouts/home-refusal.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/rerail-test-use-stub-user-home-hn3/test/engine/catalog/checkouts/git-prompt.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/rerail-test-use-stub-user-home-hn4/test/support/user-home.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/rerail-test-use-stub-user-home-hn5/test/engine/settings.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/rerail-test-use-stub-user-home-hn6/test/support/home.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/rerail-test-use-stub-user-home-hn7/test/engine/paths.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/rerail-test-use-stub-user-home-hv2/test/engine/catalog/checkouts/home-refusal.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/rerail-test-use-stub-user-home-hv3/integration/cli/home-checkout.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/rerail-test-use-stub-user-home-hv4/test/engine/catalog/checkouts/owners-home.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/rerail-test-use-stub-user-home-hv5/integration/cli-history.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/rerail-test-use-stub-user-home-hv6/test/engine/settings.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/held/rerail-test-use-stub-user-home-hv7/test/config/locate.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/shown/pr1143-c1/test/support/user-home.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/shown/pr1143-v1/test/engine/catalog/checkouts/git-locate.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/shown/pr1221-c1/test/api/api-http.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/shown/pr1221-v1/test/engine/git.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/shown/pr1472-c1/test/cli/daemon/older-daemon.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/golden/rerail-test-use-stub-user-home/shown/pr1472-v1/test/cli/setup-json.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    }
+  }
+}

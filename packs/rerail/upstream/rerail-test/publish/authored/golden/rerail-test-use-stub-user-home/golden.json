@@ -1,0 +1,324 @@
+{
+ "format": "golden-eval/v1",
+ "candidate": "rerail-test-use-stub-user-home",
+ "intent": "Tests under test/** and integration/** (excluding the shared test/support/** helpers themselves) that isolate the user home directory use the repository's shared home-directory stub helper rather than stubbing HOME or USERPROFILE environment variables directly, which leaks across platforms.",
+ "repo": {
+  "name": "neralabs/rerail",
+  "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+  "language": "typescript"
+ },
+ "source": {
+  "kind": "maintainer-standard",
+  "url": "https://github.com/neralabs/rerail/pull/1542",
+  "quote": "A test that moves the user home uses stubUserHome, which moves both HOME and USERPROFILE.",
+  "by_maintainer": true,
+  "prs": [
+   1143,
+   1221,
+   1472,
+   1520
+  ]
+ },
+ "built_at": "2026-12-09T21:25:18+00:00",
+ "variant_model": "opus",
+ "variant_prompt": "c1a297414e76",
+ "variant_cost_usd": 0.1926,
+ "variants_rejected": [],
+ "syntax_checks": {
+  "typescript": "TypeScript compiler parser (main engine's checkout)"
+ },
+ "edited_by_person": false,
+ "shown": [
+  {
+   "id": "pr1143-v1",
+   "path": "test/engine/catalog/checkouts/git-locate.test.ts",
+   "pr": 1143,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [
+    [
+     247,
+     247
+    ],
+    [
+     248,
+     248
+    ]
+   ],
+   "note": "Manually stubs HOME and USERPROFILE instead of calling stubUserHome",
+   "group": "violating",
+   "file": "shown/pr1143-v1/test/engine/catalog/checkouts/git-locate.test.ts",
+   "hash": "70aaae965ea15895"
+  },
+  {
+   "id": "pr1221-v1",
+   "path": "test/engine/git.test.ts",
+   "pr": 1221,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [
+    [
+     751,
+     751
+    ]
+   ],
+   "note": "Manually stubs HOME only (leaks USERPROFILE on Windows)",
+   "group": "violating",
+   "file": "shown/pr1221-v1/test/engine/git.test.ts",
+   "hash": "155384aefac7e19a"
+  },
+  {
+   "id": "pr1472-v1",
+   "path": "test/cli/setup-json.test.ts",
+   "pr": 1472,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [
+    [
+     312,
+     312
+    ]
+   ],
+   "note": "Manually stubs HOME only instead of calling stubUserHome",
+   "group": "violating",
+   "file": "shown/pr1472-v1/test/cli/setup-json.test.ts",
+   "hash": "f2e473a5a1d5acc5"
+  },
+  {
+   "id": "pr1143-c1",
+   "path": "test/support/user-home.ts",
+   "pr": 1143,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [],
+   "note": "Shared stubUserHome helper implementation itself",
+   "group": "conforming",
+   "file": "shown/pr1143-c1/test/support/user-home.ts",
+   "hash": "e18ad95cee1df8ef"
+  },
+  {
+   "id": "pr1221-c1",
+   "path": "test/api/api-http.test.ts",
+   "pr": 1221,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [],
+   "note": "Uses stubUserHome cleanly",
+   "group": "conforming",
+   "file": "shown/pr1221-c1/test/api/api-http.test.ts",
+   "hash": "af259ac52ba9633d"
+  },
+  {
+   "id": "pr1472-c1",
+   "path": "test/cli/daemon/older-daemon.test.ts",
+   "pr": 1472,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [],
+   "note": "Uses stubUserHome cleanly",
+   "group": "conforming",
+   "file": "shown/pr1472-c1/test/cli/daemon/older-daemon.test.ts",
+   "hash": "47b0f5247332bbef"
+  }
+ ],
+ "held": [
+  {
+   "id": "pr1520-v1",
+   "path": "test/daemon/tray.test.ts",
+   "pr": 1520,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [
+    [
+     354,
+     354
+    ],
+    [
+     355,
+     355
+    ]
+   ],
+   "note": "Manually stubs HOME and USERPROFILE instead of calling stubUserHome",
+   "origin": "real",
+   "group": "violating",
+   "file": "held/pr1520-v1/test/daemon/tray.test.ts",
+   "hash": "8f6ba0993260753f"
+  },
+  {
+   "path": "test/engine/catalog/checkouts/home-refusal.test.ts",
+   "lines": [
+    [
+     23,
+     23
+    ]
+   ],
+   "note": "It moves the user home by stubbing USERPROFILE directly (and only that one), instead of calling stubUserHome which moves both variables.",
+   "id": "rerail-test-use-stub-user-home-hv2",
+   "origin": "variant",
+   "from": "pr1143-v1",
+   "group": "violating",
+   "file": "held/rerail-test-use-stub-user-home-hv2/test/engine/catalog/checkouts/home-refusal.test.ts",
+   "hash": "c2ade4e7ae13e184"
+  },
+  {
+   "path": "integration/cli/home-checkout.test.ts",
+   "lines": [
+    [
+     18,
+     18
+    ],
+    [
+     19,
+     19
+    ]
+   ],
+   "note": "It moves the home directory by assigning HOME and USERPROFILE on process.env directly rather than through the shared stubUserHome helper.",
+   "id": "rerail-test-use-stub-user-home-hv3",
+   "origin": "variant",
+   "from": "pr1143-v1",
+   "group": "violating",
+   "file": "held/rerail-test-use-stub-user-home-hv3/integration/cli/home-checkout.test.ts",
+   "hash": "157e589806f4faff"
+  },
+  {
+   "path": "test/engine/catalog/checkouts/owners-home.test.ts",
+   "lines": [
+    [
+     11,
+     11
+    ]
+   ],
+   "note": "It hand-rolls a local helper that stubs HOME and USERPROFILE directly via vi.stubEnv instead of using the repository's shared stubUserHome.",
+   "id": "rerail-test-use-stub-user-home-hv4",
+   "origin": "variant",
+   "from": "pr1143-v1",
+   "group": "violating",
+   "file": "held/rerail-test-use-stub-user-home-hv4/test/engine/catalog/checkouts/owners-home.test.ts",
+   "hash": "7322aaa2c206a1d0"
+  },
+  {
+   "path": "integration/cli-history.test.ts",
+   "lines": [
+    [
+     13,
+     13
+    ],
+    [
+     14,
+     14
+    ]
+   ],
+   "note": "It moves the user home by assigning USERPROFILE and HOME on process.env itself instead of calling the shared stubUserHome helper.",
+   "id": "rerail-test-use-stub-user-home-hv5",
+   "origin": "variant",
+   "from": "pr1221-v1",
+   "group": "violating",
+   "file": "held/rerail-test-use-stub-user-home-hv5/integration/cli-history.test.ts",
+   "hash": "885b818931720739"
+  },
+  {
+   "path": "test/engine/settings.test.ts",
+   "lines": [
+    [
+     11,
+     11
+    ]
+   ],
+   "note": "A helper stubs one home variable per platform through vi.stubEnv instead of using stubUserHome, so the variable it doesn't stub still leaks the real home.",
+   "id": "rerail-test-use-stub-user-home-hv6",
+   "origin": "variant",
+   "from": "pr1221-v1",
+   "group": "violating",
+   "file": "held/rerail-test-use-stub-user-home-hv6/test/engine/settings.test.ts",
+   "hash": "fcc7ce11ddf6e0c7"
+  },
+  {
+   "path": "test/config/locate.test.ts",
+   "lines": [
+    [
+     13,
+     13
+    ]
+   ],
+   "note": "It moves HOME by writing it into process.env with Object.assign instead of calling stubUserHome, and leaves USERPROFILE unchanged.",
+   "id": "rerail-test-use-stub-user-home-hv7",
+   "origin": "variant",
+   "from": "pr1221-v1",
+   "group": "violating",
+   "file": "held/rerail-test-use-stub-user-home-hv7/test/config/locate.test.ts",
+   "hash": "3328941022a29b7f"
+  },
+  {
+   "id": "pr1520-c1",
+   "path": "test/cli/setup-cli.test.ts",
+   "pr": 1520,
+   "commit": "186f6b65ad2a7072ba6c240a2ec65767232a783b",
+   "lines": [],
+   "note": "Uses stubUserHome cleanly",
+   "origin": "real",
+   "group": "conforming",
+   "file": "held/pr1520-c1/test/cli/setup-cli.test.ts",
+   "hash": "413ad24ceb6df963"
+  },
+  {
+   "path": "test/engine/catalog/checkouts/home-refusal.test.ts",
+   "lines": [],
+   "note": "It moves the user home through the shared stubUserHome helper, which is exactly what the reviewer asked for.",
+   "id": "rerail-test-use-stub-user-home-hn2",
+   "origin": "variant",
+   "from": "pr1143-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-use-stub-user-home-hn2/test/engine/catalog/checkouts/home-refusal.test.ts",
+   "hash": "40e83cb5ea1aec8a"
+  },
+  {
+   "path": "test/engine/catalog/checkouts/git-prompt.test.ts",
+   "lines": [],
+   "note": "It uses vi.stubEnv for Git settings that have nothing to do with the user home directory, so the shared home helper does not apply.",
+   "id": "rerail-test-use-stub-user-home-hn3",
+   "origin": "variant",
+   "from": "pr1143-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-use-stub-user-home-hn3/test/engine/catalog/checkouts/git-prompt.test.ts",
+   "hash": "94a0adee738c8c54"
+  },
+  {
+   "path": "test/support/user-home.ts",
+   "lines": [],
+   "note": "This is the shared helper under test/support itself, which is excluded and is the one place that is meant to stub HOME and USERPROFILE directly.",
+   "id": "rerail-test-use-stub-user-home-hn4",
+   "origin": "variant",
+   "from": "pr1143-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-use-stub-user-home-hn4/test/support/user-home.ts",
+   "hash": "a3d75bf332e76d7c"
+  },
+  {
+   "path": "test/engine/settings.test.ts",
+   "lines": [],
+   "note": "It moves the home through the shared stubUserHome helper, and the other variables it stubs directly are not home variables.",
+   "id": "rerail-test-use-stub-user-home-hn5",
+   "origin": "variant",
+   "from": "pr1221-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-use-stub-user-home-hn5/test/engine/settings.test.ts",
+   "hash": "301967d1aa5ef2d5"
+  },
+  {
+   "path": "test/support/home.ts",
+   "lines": [],
+   "note": "This is the shared test/support helper itself, which is excluded and is the one place that should set HOME and USERPROFILE directly.",
+   "id": "rerail-test-use-stub-user-home-hn6",
+   "origin": "variant",
+   "from": "pr1221-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-use-stub-user-home-hn6/test/support/home.ts",
+   "hash": "e0ee1a45743679fd"
+  },
+  {
+   "path": "test/engine/paths.test.ts",
+   "lines": [],
+   "note": "It only reads the current home to build expected paths and never moves it, so there is nothing for the helper to do.",
+   "id": "rerail-test-use-stub-user-home-hn7",
+   "origin": "variant",
+   "from": "pr1221-v1",
+   "group": "conforming",
+   "file": "held/rerail-test-use-stub-user-home-hn7/test/engine/paths.test.ts",
+   "hash": "932ac93edda60fb4"
+  }
+ ],
+ "hash": "ae13a55d85ce6f4b"
+}

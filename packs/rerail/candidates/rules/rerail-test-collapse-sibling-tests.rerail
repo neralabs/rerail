@@ -1,0 +1,402 @@
+.policy "rerail-test-collapse-sibling-tests" revision 1
+.description "Collapse three or more sibling test cases that repeat the same body with different inputs or expected values into one table-driven test."
+.language typescript
+.mode log
+.scope include "test/**/*.ts", "test/**/*.tsx", "test/**/*.js", "test/**/*.mjs", "integration/**/*.ts", "integration/**/*.tsx", "integration/**/*.js", "integration/**/*.mjs"
+.scope exclude "**/node_modules/**", "**/fixtures/**"
+
+// Reports a test case (`it(...)`, `test(...)`, their .only/.skip/.concurrent/.skipIf(...)/.runIf(...) forms, and a
+// local alias such as `const posixOnly = it.skipIf(...)`) whose body is, statement by statement and in order, the
+// body of a sibling case in the same suite with only literal values changed.
+// A case's statements are taken at any depth (inside try/catch/finally, if, loops and nested callbacks; catch and
+// finally clauses count as statements of their own). Each statement
+// is reduced to its kind and the names it uses, in source order: identifiers, member names and called functions,
+// inside argument lists too. Strings, template strings, numbers, regexes, booleans, null and object keys are erased:
+// they are the inputs, fixtures and expected values a table row holds. So is a value passed in from outside the
+// case (an argument, array element or object value that is a name, or a member chain on a name, the case does not
+// declare: an imported or file-level constant, an enum member, an `it.each` row parameter).
+// A single case is compared with sibling single cases and with sibling `it.each` cases, whose rows it could join.
+// Two cases are copies when they have the same number of statements and every statement matches at its position,
+// or, for cases of six statements or more, all but one, where that one is the same kind of statement with as many
+// names (one call or member swapped, which a table column holds).
+// Reported: a case with two or more copies (three or more near-identical siblings).
+// Not reported: pairs, however long (a table rarely helps two cases, and a pair often differs in what a literal
+// names rather than in a value); `it.each` cases (already table-driven); cases
+// whose steps differ in order, in count, in what they call or in try/catch structure (distinct scenarios: a mirrored
+// before/after pair, a multi-round case beside a one-round case, tests of different functions with the same matchers).
+// Not caught: near copies that add or drop setup statements, or that differ in two or more statements; deciding
+// those are one behaviour needs judgement a structural comparison cannot make without misfiring on distinct
+// scenarios that share their scaffolding.
+
+.decl test_name(x: symbol)
+test_name("it"). test_name("test").
+
+.decl test_mod(x: symbol)
+test_mod("only"). test_mod("skip"). test_mod("concurrent"). test_mod("fails"). test_mod("sequential").
+test_mod("skipIf"). test_mod("runIf").
+
+// The callee of a single test case spelled directly: it, test, it.only, test.skip, it.skipIf(cond), ...
+.decl base_callee(f: node)
+base_callee(f) :- kind(f, "identifier"), test_name(x), text(f, x).
+base_callee(f) :- kind(f, "member_expression"), field(f, "object", o), kind(o, "identifier"), test_name(x), text(o, x),
+    field(f, "property", p), test_mod(m), text(p, m).
+base_callee(f) :- kind(f, "member_expression"), field(f, "object", o), kind(o, "member_expression"),
+    field(o, "object", oo), kind(oo, "identifier"), test_name(x), text(oo, x),
+    field(o, "property", op), test_mod(m), text(op, m), field(f, "property", p), test_mod(m2), text(p, m2).
+base_callee(f) :- kind(f, "call_expression"), field(f, "function", g), kind(g, "member_expression"),
+    field(g, "object", o), kind(o, "identifier"), test_name(x), text(o, x),
+    field(g, "property", p), (text(p, "skipIf") ; text(p, "runIf")).
+
+// A name a file binds to a test function: `const posixOnly = it.skipIf(process.platform === "win32")`.
+.decl test_alias(d: number, x: symbol)
+test_alias(d, x) :- kind(v, "variable_declarator"), field(v, "value", val), base_callee(val), !kind(val, "identifier"),
+    field(v, "name", nm), kind(nm, "identifier"), text(nm, x), docof(v, d).
+
+.decl test_callee(f: node)
+test_callee(f) :- base_callee(f).
+test_callee(f) :- kind(f, "identifier"), text(f, x), docof(f, d), test_alias(d, x).
+
+// plain_case(s, c, cb): a single (not table-driven) case c with callback cb, a statement of suite body s.
+.decl plain_case(s: node, c: node, cb: node)
+plain_case(s, c, cb) :- kind(c, "call_expression"), field(c, "function", f), test_callee(f),
+    field(c, "arguments", a), child(a, cb, _), (kind(cb, "arrow_function") ; kind(cb, "function_expression")),
+    child(es, c, _), kind(es, "expression_statement"), child(s, es, _).
+
+// each_case(s, c, cb): a table-driven case `it.each(rows)(title, cb)`: a partner a single case can copy.
+.decl each_case(s: node, c: node, cb: node)
+each_case(s, c, cb) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "call_expression"),
+    field(f, "function", g), kind(g, "member_expression"), field(g, "object", o), kind(o, "identifier"),
+    test_name(x), text(o, x), field(g, "property", p), text(p, "each"),
+    field(c, "arguments", a), child(a, cb, _), (kind(cb, "arrow_function") ; kind(cb, "function_expression")),
+    child(es, c, _), kind(es, "expression_statement"), child(s, es, _).
+
+.decl any_case(s: node, c: node, cb: node)
+any_case(s, c, cb) :- plain_case(s, c, cb).
+any_case(s, c, cb) :- each_case(s, c, cb).
+
+// local(c, x): case c declares x itself (a variable, a destructured name, a loop or catch binding, or a parameter of
+// a single case's own function). A table case's parameters are its row values, so they are not local.
+.decl local(c: node, x: symbol)
+local(c, x) :- any_case(_, c, cb), within(v, cb), kind(v, "variable_declarator"), field(v, "name", nm),
+    kind(nm, "identifier"), text(nm, x).
+local(c, x) :- any_case(_, c, cb), within(v, cb), kind(v, "variable_declarator"), field(v, "name", nm),
+    within(id, nm), (kind(id, "identifier") ; kind(id, "shorthand_property_identifier_pattern")), text(id, x).
+local(c, x) :- any_case(_, c, cb), within(v, cb), kind(v, "for_in_statement"), field(v, "left", id),
+    kind(id, "identifier"), text(id, x).
+local(c, x) :- any_case(_, c, cb), within(v, cb), kind(v, "for_in_statement"), field(v, "left", nm),
+    within(id, nm), (kind(id, "identifier") ; kind(id, "shorthand_property_identifier_pattern")), text(id, x).
+local(c, x) :- any_case(_, c, cb), within(v, cb), kind(v, "catch_clause"), field(v, "parameter", id),
+    kind(id, "identifier"), text(id, x).
+local(c, x) :- plain_case(_, c, cb), field(cb, "parameters", ps), within(id, ps),
+    (kind(id, "identifier") ; kind(id, "shorthand_property_identifier_pattern")), text(id, x).
+local(c, x) :- plain_case(_, c, cb), field(cb, "parameter", id), kind(id, "identifier"), text(id, x).
+
+// A value slot: a call argument, an array element or an object value.
+.decl value_slot(a: node)
+value_slot(a) :- (kind(a, "identifier") ; kind(a, "member_expression")), child(p, a, _),
+    (kind(p, "arguments") ; kind(p, "array")).
+value_slot(a) :- (kind(a, "identifier") ; kind(a, "member_expression")), kind(p, "pair"), field(p, "value", a).
+
+// root_name(a, x): a is the name x, or a member chain with no call on the one name x (`StartError.NoCommits`).
+.decl root_name(a: node, x: symbol)
+root_name(a, x) :- value_slot(a), kind(a, "identifier"), text(a, x).
+root_name(a, x) :- value_slot(a), kind(a, "member_expression"),
+    count : { within(q, a), kind(q, "call_expression") } = 0,
+    count : { within(q, a), kind(q, "identifier") } = 1,
+    within(r, a), kind(r, "identifier"), text(r, x).
+
+// A value a case passes in from outside (an imported or file-level constant, a table row's parameter) is an input,
+// like a literal: `safeParse(emptyId)`, `toBe(StartError.NoCommits)`, `toContain(said)`. Names the case declares
+// itself, and anything it calls, still count.
+.decl outer_value(a: node)
+outer_value(a) :- root_name(a, x), any_case(_, c, cb), within(a, cb), !local(c, x).
+
+.decl erased(n: node)
+erased(a) :- outer_value(a).
+erased(n) :- outer_value(a), within(n, a).
+
+// The units a body is compared by: statements, and the catch and finally clauses of a try.
+.decl unit_kind(k: symbol)
+unit_kind("expression_statement"). unit_kind("lexical_declaration"). unit_kind("variable_declaration").
+unit_kind("return_statement"). unit_kind("throw_statement"). unit_kind("try_statement").
+unit_kind("catch_clause"). unit_kind("finally_clause"). unit_kind("if_statement"). unit_kind("else_clause").
+unit_kind("for_statement"). unit_kind("for_in_statement"). unit_kind("while_statement"). unit_kind("do_statement").
+unit_kind("switch_statement"). unit_kind("break_statement"). unit_kind("continue_statement").
+
+.decl own_unit(c: node, u: node)
+own_unit(c, u) :- any_case(_, c, cb), unit_kind(k), kind(u, k), within(u, cb).
+
+.decl name_kind(k: symbol)
+name_kind("identifier"). name_kind("property_identifier"). name_kind("shorthand_property_identifier").
+name_kind("shorthand_property_identifier_pattern"). name_kind("type_identifier"). name_kind("this").
+
+// An object key labels an input value; it is erased with the value.
+.decl key_name(n: node)
+key_name(n) :- kind(p, "pair"), field(p, "key", n), kind(n, "property_identifier").
+
+// unit_name(u, n, x): name x at node n is a name of unit u (not of a unit nested in it), outside any literal.
+.decl unit_name(u: node, n: node, x: symbol)
+unit_name(u, n, x) :- own_unit(_, u), name_kind(k), kind(n, k), nearest(n, u, unit_kind), !key_name(n), !erased(n),
+    !inside(n, _, "template_string"), text(n, x).
+
+.decl has_name(u: node)
+has_name(u) :- unit_name(u, _, _).
+
+.decl unit_sig(u: node, s: symbol)
+unit_sig(u, s) :- own_unit(_, u), has_name(u), kind(u, k), unit_tag(k, t),
+    names = join x by p sep "." : { unit_name(u, n, x), node(_, n, _, p, _) }, s = cat(t, ":", names).
+unit_sig(u, t) :- own_unit(_, u), !has_name(u), kind(u, k), unit_tag(k, t).
+
+// A plain tag for each unit kind, so a signature is built from names only.
+.decl unit_tag(k: symbol, t: symbol)
+unit_tag("expression_statement", "expr"). unit_tag("lexical_declaration", "let").
+unit_tag("variable_declaration", "var"). unit_tag("return_statement", "return").
+unit_tag("throw_statement", "throw"). unit_tag("try_statement", "try"). unit_tag("catch_clause", "catch").
+unit_tag("finally_clause", "finally"). unit_tag("if_statement", "if"). unit_tag("else_clause", "else").
+unit_tag("for_statement", "for"). unit_tag("for_in_statement", "forin"). unit_tag("while_statement", "while").
+unit_tag("do_statement", "do"). unit_tag("switch_statement", "switch"). unit_tag("break_statement", "break").
+unit_tag("continue_statement", "continue").
+
+.decl unit_size(u: node, k: number)
+unit_size(u, k) :- own_unit(_, u), k = count : { unit_name(u, _, _) }.
+
+// idx(c, u, i): u is the i-th unit of case c, in source order.
+.decl idx(c: node, u: node, i: number)
+idx(c, u, i) :- own_unit(c, u), node(_, u, _, p, _),
+    i = count : { own_unit(c, u2), node(_, u2, _, p2, _), p2 < p }.
+
+// sig(c, i, s): the i-th unit of case c has signature s.
+.decl sig(c: node, i: number, s: symbol)
+sig(c, i, s) :- idx(c, u, i), unit_sig(u, s).
+
+.decl case_size(c: node, n: number)
+case_size(c, n) :- any_case(_, c, _), n = count : { own_unit(c, _) }.
+
+// A single case and a sibling case (single or table-driven) with the same number of units.
+.decl pair(c: node, d: node, n: number)
+pair(c, d, n) :- plain_case(s, c, _), any_case(s, d, _), c != d, case_size(c, n), n >= 3, case_size(d, n).
+
+.decl same_at(c: node, d: node, i: number)
+same_at(c, d, i) :- pair(c, d, _), sig(c, i, k), sig(d, i, k).
+
+// One unit may differ in a long case when it is the same kind of statement with as many names: one call or member
+// swapped for another (a table column), not an extra assertion or a different step.
+.decl swap_at(c: node, d: node, i: number)
+swap_at(c, d, i) :- pair(c, d, n), n >= 6, idx(c, u, i), idx(d, v, i), !same_at(c, d, i),
+    kind(u, k), kind(v, k), unit_size(u, m), unit_size(v, m).
+
+// c and d, sibling cases, take the same steps in the same order with only literal values changed.
+.decl copy(c: node, d: node)
+copy(c, d) :- pair(c, d, n), sh = count : { same_at(c, d, _) }, sh = n.
+copy(c, d) :- pair(c, d, n), sh = count : { same_at(c, d, _) }, sh + 1 = n, swap_at(c, d, _).
+
+.violation REPEATED_SIBLING_TEST(at: node) "This case repeats two or more sibling cases statement for statement, changing only inputs or expected values. Merge them into one `it.each([...])` (or `test.each`) with a labelled row per case and the shared body written once. Leave them separate if each proves a different behaviour a row label could not name."
+REPEATED_SIBLING_TEST(c) :- copy(c, d), copy(c, e), d != e.
+
+// The samples' marked cases repeat the log-once idea with different steps (extra reads, other mocks), not the same
+// statements; the structural comparison does not reach them, so these runs only check the rule stays sound there.
+
+// Conforming sample: already table-driven.
+
+// Conforming sample: short, distinct behaviours.
+
+// Three copies differing only in literal arguments and expected values.
+.test caught_copied_error_cases exactly
+    .fixture "test/parse/parse.test.ts" ```
+        import { describe, expect, it } from "vitest";
+        import { parse, open } from "../../src/parse.js";
+
+        describe("parse errors", () => {
+          it("rejects an empty name", async () => {
+            const store = await open();
+            const log: string[] = [];
+            store.onError(line => log.push(line));
+            const result = parse(store, { name: "" });
+            expect(result.ok).toBe(false);
+            expect(log).toEqual(["name is empty"]);
+            await store.close();
+          });
+
+          it("rejects a name with spaces", async () => {
+            const store = await open({ strict: true });
+            const log: string[] = [];
+            store.onError(line => log.push(line));
+            const result = parse(store, { name: "a b" });
+            expect(result.ok).toBe(false);
+            expect(log).toEqual(["name has spaces", "and is long"]);
+            await store.close();
+          });
+
+          it("rejects a name too long", async () => {
+            const store = await open();
+            const log: string[] = [];
+            store.onError(line => log.push(line));
+            const result = parse(store, { name: `x${300}` });
+            expect(result.ok).toBe(false);
+            expect(log).toEqual(["name is too long"]);
+            await store.close();
+          });
+        });
+        ```
+    .expect REPEATED_SIBLING_TEST at "test/parse/parse.test.ts":5
+    .expect REPEATED_SIBLING_TEST at "test/parse/parse.test.ts":15
+    .expect REPEATED_SIBLING_TEST at "test/parse/parse.test.ts":25
+.end
+
+// A pair, however long, is left alone: two cases rarely read better as a table, and pairs often differ in what a
+// literal names (a turn end against a session end) rather than in a value.
+.test passed_long_pair exactly
+    .fixture "integration/cli/flags.test.ts" ```
+        import { expect, test } from "vitest";
+        import { run, makeHome, setConfig } from "./run.js";
+
+        test("--json prints json", () => {
+          const home = makeHome();
+          setConfig(home, { color: false });
+          const out = run(home, ["status", "--json"]);
+          expect(out.code).toBe(0);
+          expect(out.stdout).toContain("{");
+          expect(out.stderr).toBe("");
+        });
+
+        test.skip("--quiet prints nothing", () => {
+          const home = makeHome("quiet");
+          setConfig(home, { color: true });
+          const out = run(home, ["status", "--quiet"]);
+          expect(out.code).toBe(0);
+          expect(out.stdout).toContain("");
+          expect(out.stderr).toBe("");
+        });
+        ```
+.end
+
+// Three copies whose loop body differs: the nested statements count, so only the two true copies remain a pair.
+.test passed_nested_callback_differs exactly
+    .fixture "test/walk/walk.test.ts" ```
+        import { describe, expect, it } from "vitest";
+        import { setup, shell, git } from "./support.js";
+
+        describe("walks", () => {
+          it("records a changed file", async () => {
+            const { bridge, edits, tree } = await setup();
+            bridge.failing = "--modified";
+            await shell(bridge, () => write(tree, "a.py"));
+            expect(edits()).toContain("a.py");
+          });
+
+          it("records a staged file", async () => {
+            const { bridge, edits, tree } = await setup();
+            bridge.failing = "diff-index";
+            await shell(bridge, async () => {
+              await write(tree, "b.py");
+              git(tree, "add", "b.py");
+            });
+            expect(edits()).toContain("b.py");
+          });
+
+          it("records a removed file", async () => {
+            const { bridge, edits, tree } = await setup();
+            bridge.failing = "--deleted";
+            await shell(bridge, () => write(tree, "c.py"));
+            expect(edits()).toContain("c.py");
+          });
+        });
+        ```
+.end
+
+// Five three-statement copies: short, but many.
+
+// Four CLI error cases with the same steps.
+
+// An aliased test function, and one case whose last check reads another member.
+
+// Inputs passed in as file-level constants.
+
+// Expected values that are members of an imported enum.
+
+// A swapped fixture helper and an imported expected constant.
+
+// Single cases that repeat a sibling `it.each` case: they belong in its table.
+
+// One differing setup call per case.
+
+// The table-driven form the message asks for.
+.test passed_table_driven exactly
+    .fixture "test/parse/parse.test.ts" ```
+        import { describe, expect, it } from "vitest";
+        import { parse, open } from "../../src/parse.js";
+
+        describe("parse errors", () => {
+          it.each([
+            ["", "name is empty"],
+            ["a b", "name has spaces"],
+          ])("rejects %j", async (name, message) => {
+            const store = await open();
+            const log: string[] = [];
+            store.onError(line => log.push(line));
+            const result = parse(store, { name });
+            expect(result.ok).toBe(false);
+            expect(log).toEqual([message]);
+            await store.close();
+          });
+        });
+        ```
+.end
+
+// Shared setup and teardown, different steps between: distinct scenarios.
+.test passed_same_setup_different_steps exactly
+    .fixture "test/queue/queue.test.ts" ```
+        import { describe, expect, it } from "vitest";
+        import { Queue, open } from "../../src/queue.js";
+
+        describe("the queue", () => {
+          it("hands out items in order", async () => {
+            const store = await open();
+            const queue = new Queue(store);
+            queue.push(1);
+            queue.push(2);
+            expect(queue.take()).toBe(1);
+            expect(queue.take()).toBe(2);
+            await store.close();
+          });
+
+          it("waits for an item when empty, then wakes", async () => {
+            const store = await open();
+            const queue = new Queue(store);
+            const taken = queue.takeAsync();
+            setTimeout(() => queue.push(3), 10);
+            expect(await taken).toBe(3);
+            await store.close();
+          });
+
+          it("refuses pushes once closed", async () => {
+            const store = await open();
+            const queue = new Queue(store);
+            queue.close();
+            expect(() => queue.push(1)).toThrow("closed");
+            expect(queue.size).toBe(0);
+            await store.close();
+          });
+        });
+        ```
+.end
+
+// A short pair is left alone.
+.test passed_short_pair exactly
+    .fixture "test/math/add.test.ts" ```
+        import { expect, it } from "vitest";
+        import { add } from "../../src/add.js";
+
+        it("adds positives", () => {
+          const sum = add(1, 2);
+          expect(sum).toBe(3);
+        });
+
+        it("adds negatives", () => {
+          const sum = add(-1, -2);
+          expect(sum).toBe(-3);
+        });
+        ```
+.end
+
+// Red-team attacks: distinct scenarios that share scaffolding, matchers or step shapes.

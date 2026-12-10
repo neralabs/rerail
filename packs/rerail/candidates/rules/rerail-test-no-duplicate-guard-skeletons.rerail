@@ -1,0 +1,431 @@
+.policy "rerail-test-no-duplicate-guard-skeletons" revision 1
+.description "Reuse the shared report-once helper instead of hand-rolling another flag-guarded failure report in source files."
+.language typescript
+.mode log
+.scope include "src/**/*.ts", "src/**/*.tsx", "src/**/*.mts", "src/**/*.cts"
+.scope exclude "**/*.test.ts", "**/*.spec.ts", "**/*.d.ts", "**/node_modules/**", "**/__tests__/**"
+
+// Reports: the report-once failure guard this repository keeps copy-pasting with renamed flags and messages.
+// The shared helper `nameOnce` (src/engine/storage/stored-list.ts) already does this, so each guard is a copy.
+// A guard tests state that outlives one call (a module-level flag or set, or one on `this`), sets it, and logs:
+//   if (flag) return; flag = true; log(...)       if (!flag) { flag = true; log(...) }
+//   if (seen.has(k)) return; seen.add(k); log(...) if (!seen.has(k)) { seen.add(k); log(...) }
+// A function that replaces itself with a no-op on its first call counts as the same guard.
+// It fires on:
+// - a small function (at most six statements) that reports an error: it has an error-like parameter, or it is
+//   called or handed over in an error handler of its file (catch, promise `.catch`, `.on("error", ...)`);
+// - such a guard written inline in a catch block.
+// "Log" means stderr/stdout, console, process.emitWarning, writeSync, a log/logger object, or any `.write(...)`.
+// Not reported, because these are not copies of the report-once guard:
+// - flags turned off again (`= false`, `.delete(key)`) outside a test hook: reentrancy locks, once-per-outage notes;
+// - guards that also do other work (end a socket, kill a child, start a watcher): they have their own control flow;
+// - functions with no error to report (setup, lifecycle, protocol writes) and long functions;
+// - exported shared helpers whose callers pass in the line to log (nameOnce itself).
+// Not caught: general clone detection of arbitrary small functions; the engine has no name-insensitive tree digest.
+
+// ---- Functions and their names ----
+
+.decl fn_body(f: node, b: node)
+fn_body(f, b) :- (kind(f, "function_declaration") ; kind(f, "function_expression") ; kind(f, "arrow_function") ;
+    kind(f, "method_definition") ; kind(f, "function")), field(f, "body", b), kind(b, "statement_block").
+
+// The name a function is called by: its declared name, its method name, or the variable that holds it.
+.decl fn_name(f: node, x: symbol)
+fn_name(f, x) :- (kind(f, "function_declaration") ; kind(f, "method_definition")), field(f, "name", n), text(n, x).
+fn_name(f, x) :- kind(vd, "variable_declarator"), field(vd, "value", f), fn_body(f, _), field(vd, "name", n), text(n, x).
+
+// A small function: at most six statements in its body.
+.decl small_fn(f: node)
+small_fn(f) :- fn_body(f, b), k = count : { child(b, s, _), !kind(s, "{"), !kind(s, "}"), !kind(s, "comment") }, k <= 6.
+
+// ---- State that outlives one call ----
+
+// x is declared at the top level of document d (plain or exported let/var/const).
+.decl module_decl(d: number, x: symbol)
+module_decl(d, x) :- kind(p, "program"), child(p, decl, _),
+    (kind(decl, "lexical_declaration") ; kind(decl, "variable_declaration")),
+    child(decl, vd, _), kind(vd, "variable_declarator"), field(vd, "name", nm), kind(nm, "identifier"),
+    text(nm, x), docof(p, d).
+module_decl(d, x) :- kind(p, "program"), child(p, ex, _), kind(ex, "export_statement"), field(ex, "declaration", decl),
+    (kind(decl, "lexical_declaration") ; kind(decl, "variable_declaration")),
+    child(decl, vd, _), kind(vd, "variable_declarator"), field(vd, "name", nm), kind(nm, "identifier"),
+    text(nm, x), docof(p, d).
+
+// e is persistent state with text t: a module-level name, a property of one, or a property of `this`.
+.decl flag_expr(e: node, t: symbol)
+flag_expr(e, t) :- kind(e, "identifier"), text(e, t), docof(e, d), module_decl(d, t).
+flag_expr(e, t) :- kind(e, "member_expression"), field(e, "object", o), kind(o, "this"), text(e, t).
+flag_expr(e, t) :- kind(e, "member_expression"), field(e, "object", o), kind(o, "identifier"), text(o, ox),
+    docof(e, d), module_decl(d, ox), text(e, t).
+
+// The value that means "not yet": false, null or undefined.
+.decl unset_value(v: node)
+unset_value(v) :- kind(v, "false") ; kind(v, "null") ; kind(v, "undefined").
+unset_value(v) :- kind(v, "identifier"), text(v, "undefined").
+
+// Flag t is turned off again in document d (`= false` or a key deleted), outside a test hook. Such a flag is a lock
+// or an edge trigger (once per outage), not a report-once guard. Clearing a whole set (cache invalidation) does not count.
+.decl flag_reset(d: number, t: symbol)
+flag_reset(d, t) :- kind(a, "assignment_expression"), field(a, "right", v), unset_value(v), field(a, "left", l),
+    text(l, t), docof(a, d), !in_test_hook(a).
+flag_reset(d, t) :- kind(c, "call_expression"), field(c, "function", m), kind(m, "member_expression"),
+    field(m, "property", p), text(p, "delete"), field(m, "object", o), text(o, t), docof(c, d), !in_test_hook(c).
+
+// n sits inside a function whose name mentions test or spec (a reset hook for tests).
+.decl in_test_hook(n: node)
+in_test_hook(n) :- (kind(n, "assignment_expression") ; kind(n, "call_expression")), within(n, f), fn_name(f, x),
+    match("(?i).*(test|spec).*", x).
+
+// ---- The guard: test, then mark ----
+
+// The operator of binary expression e, read from core's op or from its operator token.
+.decl bin_op(e: node, o: symbol)
+bin_op(e, o) :- kind(e, "binary_expression"), op(e, o).
+bin_op(e, "||") :- kind(e, "binary_expression"), child(e, t, _), kind(t, "||").
+bin_op(e, "!==") :- kind(e, "binary_expression"), child(e, t, _), kind(t, "!==").
+bin_op(e, "!=") :- kind(e, "binary_expression"), child(e, t, _), kind(t, "!=").
+
+// Expression e tests flag t (form "flag") or asks set t for a key (form "set").
+.decl cond_test(e: node, t: symbol, form: symbol)
+cond_test(e, t, "flag") :- flag_expr(e, t).
+// `flag !== undefined` / `flag != null`: a timestamp or value standing in for the flag.
+cond_test(e, t, "flag") :- kind(e, "binary_expression"), bin_op(e, o), (o = "!==" ; o = "!="),
+    field(e, "left", x), flag_expr(x, t), field(e, "right", v), unset_value(v).
+cond_test(e, t, "set") :- kind(e, "call_expression"), field(e, "function", m), kind(m, "member_expression"),
+    field(m, "property", p), text(p, "has"), field(m, "object", o), flag_expr(o, t).
+
+// x is one operand of the `||` chain e: `if (flag || quiet) return;` still tests flag.
+.decl or_part(e: node, x: node)
+or_part(e, x) :- bin_op(e, "||"), (field(e, "left", x) ; field(e, "right", x)).
+or_part(e, x) :- or_part(e, y), or_part(y, x).
+
+// If statement i tests t, directly or as one operand of an `||` chain.
+.decl if_tests(i: node, t: symbol, form: symbol)
+if_tests(i, t, form) :- kind(i, "if_statement"), field(i, "condition", c), child(c, e, _), cond_test(e, t, form).
+if_tests(i, t, form) :- kind(i, "if_statement"), field(i, "condition", c), child(c, e, _), or_part(e, x),
+    cond_test(x, t, form).
+
+// If statement i tests `!t`.
+.decl if_tests_not(i: node, t: symbol, form: symbol)
+if_tests_not(i, t, form) :- kind(i, "if_statement"), field(i, "condition", c), child(c, u, _),
+    kind(u, "unary_expression"), prefix("!", u), field(u, "argument", e), cond_test(e, t, form).
+
+// The if's consequence returns at once.
+.decl returns_now(i: node)
+returns_now(i) :- kind(i, "if_statement"), field(i, "consequence", r), kind(r, "return_statement").
+returns_now(i) :- kind(i, "if_statement"), field(i, "consequence", r), kind(r, "statement_block"),
+    child(r, rr, _), kind(rr, "return_statement").
+
+// A statement of block b, at start offset s, marks t: sets flag t to a non-unset value, or adds to set t.
+.decl marks(b: node, t: symbol, form: symbol, s: number)
+marks(b, t, "flag", s) :- child(b, e, _), kind(e, "expression_statement"), child(e, a, _),
+    kind(a, "assignment_expression"), field(a, "left", l), text(l, t), field(a, "right", v), !unset_value(v),
+    node(_, e, _, s, _).
+marks(b, t, "set", s) :- child(b, e, _), kind(e, "expression_statement"), child(e, a, _), kind(a, "call_expression"),
+    field(a, "function", m), kind(m, "member_expression"), field(m, "property", p), text(p, "add"),
+    field(m, "object", o), text(o, t), node(_, e, _, s, _).
+
+// Block b holds a report-once guard starting at statement i; k is the block the guard lets run once.
+// Shape 1: `if (t) return;` followed later in b by marking t. Shape 2: `if (!t) { mark t; ... }`.
+.decl report_once_guard(b: node, i: node, k: node)
+report_once_guard(b, i, b) :- child(b, i, _), returns_now(i), if_tests(i, t, form), node(_, i, _, s1, _),
+    marks(b, t, form, s2), s1 < s2, docof(i, d), !flag_reset(d, t).
+report_once_guard(b, i, k) :- child(b, i, _), if_tests_not(i, t, form), field(i, "consequence", k),
+    kind(k, "statement_block"), marks(k, t, form, _), docof(i, d), !flag_reset(d, t).
+
+// A function that replaces itself with a no-op the first time it runs: `let f = (…) => { f = () => {}; … }`.
+.decl self_replacing_fn(f: node)
+self_replacing_fn(f) :- fn_name(f, x), kind(vd, "variable_declarator"), field(vd, "value", f),
+    has(f, a, "assignment_expression"), field(a, "left", l), text(l, x), field(a, "right", r),
+    (kind(r, "arrow_function") ; kind(r, "function_expression") ; kind(r, "function")).
+
+// ---- What the guarded part does ----
+
+// A call that writes a log line: any `.write(…)`, or a known log sink.
+.decl log_call(c: node)
+log_call(c) :- kind(c, "call_expression"), field(c, "function", m),
+    match("(?s)(process\\.emitWarning|console\\.[A-Za-z]+|(fs\\.)?writeSync|.*\\.write|.*([Ll]og|[Ll]ogger)\\.(warn|error|info|debug|trace|log))", m).
+
+// n contains a log write.
+.decl writes_log(n: node)
+writes_log(n) :- has(n, c, "call_expression"), log_call(c).
+
+// A `.add(…)` call: the set marking itself, not other work.
+.decl set_add_call(c: node)
+set_add_call(c) :- kind(c, "call_expression"), field(c, "function", m), kind(m, "member_expression"),
+    field(m, "property", p), text(p, "add").
+
+// Block k does something besides logging: a call statement that is neither a log write nor a set's `.add`, or an
+// awaited non-log call (ending a socket, killing a child, starting a watcher). Such a guard has its own control flow.
+.decl other_effect(k: node)
+other_effect(k) :- child(k, s, _), kind(s, "expression_statement"), child(s, c, _), kind(c, "call_expression"),
+    !log_call(c), !set_add_call(c).
+other_effect(k) :- child(k, s, _), kind(s, "expression_statement"), child(s, w, _), kind(w, "await_expression"),
+    child(w, c, _), kind(c, "call_expression"), !log_call(c).
+
+// ---- Does the function report an error? ----
+
+// f takes an error to report: a parameter whose name says so, or one typed `unknown` or as an Error.
+.decl error_param(f: node)
+error_param(f) :- fn_body(f, _), field(f, "parameters", ps), child(ps, p, _), field(p, "pattern", id),
+    match("(?i)(e|err|error|cause|failure|exception|.*(Error|Err))", id).
+error_param(f) :- fn_body(f, _), field(f, "parameters", ps), child(ps, p, _), field(p, "type", ta),
+    match(":\\s*(unknown|[A-Za-z]*Error)", ta).
+error_param(f) :- kind(f, "arrow_function"), field(f, "parameter", id),
+    match("(?i)(e|err|error|cause|failure|exception|.*(Error|Err))", id).
+
+// An error handler of document d: a catch block, a promise `.catch(…)` call, or an `.on("error", …)` listener call.
+.decl error_site(k: node, d: number)
+error_site(k, d) :- kind(k, "catch_clause"), docof(k, d).
+error_site(k, d) :- kind(k, "call_expression"), field(k, "function", m), kind(m, "member_expression"),
+    field(m, "property", p), text(p, "catch"), docof(k, d).
+error_site(k, d) :- kind(k, "call_expression"), field(k, "function", m), kind(m, "member_expression"),
+    field(m, "property", p), (text(p, "on") ; text(p, "once") ; text(p, "addListener")),
+    field(k, "arguments", a), child(a, s, _), kind(s, "string"), match("['\"]error['\"]", s), docof(k, d).
+
+// f is called (as `f(…)` or `x.f(…)`), or handed over as an argument, inside an error handler of its file.
+.decl used_in_error_handler(f: node)
+used_in_error_handler(f) :- fn_name(f, x), docof(f, d), error_site(k, d), has(k, c, "call_expression"),
+    field(c, "function", g), text(g, x).
+used_in_error_handler(f) :- fn_name(f, x), docof(f, d), error_site(k, d), has(k, c, "call_expression"),
+    field(c, "function", g), kind(g, "member_expression"), field(g, "property", p), text(p, x).
+used_in_error_handler(f) :- fn_name(f, x), docof(f, d), error_site(k, d), kind(k, "call_expression"),
+    field(k, "arguments", a), child(a, g, _), text(g, x).
+
+.decl reports_error(f: node)
+reports_error(f) :- error_param(f).
+reports_error(f) :- used_in_error_handler(f).
+
+// ---- The shared helper itself ----
+
+// f is exported: a declaration, a variable's value, or a public method of an exported class.
+.decl exported(f: node)
+exported(f) :- kind(e, "export_statement"), field(e, "declaration", f).
+exported(f) :- kind(e, "export_statement"), field(e, "declaration", decl), child(decl, vd, _),
+    kind(vd, "variable_declarator"), field(vd, "value", f).
+exported(f) :- kind(f, "method_definition"), !prefix("#", f), inside(f, k, "class_declaration"),
+    kind(e, "export_statement"), field(e, "declaration", k).
+
+// f is an exported shared helper: it logs one of its own parameters, so callers hand it the line.
+.decl shared_helper(f: node)
+shared_helper(f) :- fn_body(f, _), exported(f), field(f, "parameters", ps), child(ps, p, _), field(p, "pattern", id),
+    text(id, x), has(f, c, "call_expression"), log_call(c), field(c, "arguments", a), child(a, g, _),
+    kind(g, "identifier"), text(g, x).
+
+// ---- Violations ----
+
+.violation DUPLICATE_ONCE_GUARD(at: node) "This hand-rolls the report-once failure guard that other files already copy. Delete it, without swapping in a self-replacing function or another local trick, and call `nameOnce(process.stderr, key, line)` from src/engine/storage/stored-list.ts, with key an object naming the file and the place that failed; extend that helper if it lacks what you need. Keep a local guard only when it must be reset later or is scoped to one object."
+
+// A small error-reporting function guarded by a flag or set that only logs.
+DUPLICATE_ONCE_GUARD(f) :- fn_body(f, b), report_once_guard(b, _, k), !other_effect(k), reports_error(f), small_fn(f),
+    writes_log(f), !shared_helper(f).
+// A small error-reporting function that replaces itself with a no-op and only logs.
+DUPLICATE_ONCE_GUARD(f) :- self_replacing_fn(f), fn_body(f, b), !other_effect(b), reports_error(f), small_fn(f),
+    writes_log(f).
+// The guard written inline in a catch block.
+DUPLICATE_ONCE_GUARD(i) :- kind(cc, "catch_clause"), field(cc, "body", b), report_once_guard(b, i, k), !other_effect(k),
+    writes_log(k).
+
+// ---- Tests: the original samples ----
+
+// The copied guard from PR 975.
+
+// The copied guard from PR 979.
+
+// The shared helper's own definition is not a copy.
+
+// A file that calls the shared helper.
+
+// ---- Tests: shapes that are reported ----
+
+// Arrow function with `if (flag) return`, and a function with `if (!flag) { ... }`.
+.test caught_arrow_and_negated exactly
+    .fixture "src/hosts/report.ts" ```
+        let warned = false;
+        export let loaderNoted = false;
+
+        const warnTokenFailure = (err: unknown): void => {
+          if (warned) {
+            return;
+          }
+          warned = true;
+          console.error(`token read failed: ${String(err)}`);
+        };
+
+        function noteLoaderFailure(where: string, err: unknown): void {
+          if (!loaderNoted) {
+            loaderNoted = true;
+            process.stdout.write(`loader failed at ${where}: ${String(err)}\n`);
+          }
+        }
+        ```
+    .expect DUPLICATE_ONCE_GUARD at "src/hosts/report.ts":4
+    .expect DUPLICATE_ONCE_GUARD at "src/hosts/report.ts":12
+.end
+
+// Flags on `this` and on a module-level object, logging through a logger.
+.test caught_member_flag_and_logger exactly
+    .fixture "src/engine/watcher.ts" ```
+        const state = { warned: false };
+        const logger = { warn(s: string): void { void s; } };
+
+        export class Watcher {
+          #reported = false;
+
+          noteFailure(error: unknown): void {
+            if (this.#reported) return;
+            this.#reported = true;
+            logger.warn(`watch failed: ${String(error)}`);
+          }
+        }
+
+        function warnOnce(error: unknown): void {
+          if (state.warned) return;
+          state.warned = true;
+          logger.warn(`failed: ${String(error)}`);
+        }
+        ```
+    .expect DUPLICATE_ONCE_GUARD at "src/engine/watcher.ts":7
+    .expect DUPLICATE_ONCE_GUARD at "src/engine/watcher.ts":14
+.end
+
+// The guard written inline in a catch block.
+.test caught_inline_catch_guard exactly
+    .fixture "src/engine/reader.ts" ```
+        import { readFileSync } from "node:fs";
+        let readFailureSaid = false;
+
+        export function readConfig(path: string): string | undefined {
+          try {
+            return readFileSync(path, "utf8");
+          } catch (error) {
+            if (!readFailureSaid) {
+              readFailureSaid = true;
+              process.stderr.write(`rerail: cannot read ${path}: ${String(error)}\n`);
+            }
+            return undefined;
+          }
+        }
+        ```
+    .expect DUPLICATE_ONCE_GUARD at "src/engine/reader.ts":8
+.end
+
+// A module-level set keyed per failure.
+.test caught_set_variant exactly
+    .fixture "src/engine/cache-log.ts" ```
+        const SAID = new Set<string>();
+
+        function sayCacheFailure(log: { write(s: string): void }, key: string, error: unknown): void {
+          if (SAID.has(key)) return;
+          SAID.add(key);
+          log.write(`cache read of ${key} failed: ${String(error)}\n`);
+        }
+        ```
+    .expect DUPLICATE_ONCE_GUARD at "src/engine/cache-log.ts":3
+.end
+
+// ---- Tests: red-team evasions that are still reported ----
+
+// Negated set test.
+// An exported copy of the guard.
+// Logging through process.emitWarning.
+// Logging through writeSync.
+// A whole-set clear elsewhere does not excuse the guard.
+// A self-replacing function instead of a flag.
+// A guard that reports a reason string.
+// A guard that reports a detail string.
+// Writer injected as a parameter.
+// A reset inside a test hook does not excuse the guard.
+// Function used in a promise `.catch`.
+// Function used in an `.on("error", …)` listener.
+// Flag hidden in an `||` chain with a quiet switch.
+// Flag hidden in an `||` chain with a writable check.
+// A timestamp compared with undefined standing in for the flag.
+
+// ---- Tests: code left alone ----
+
+// A shared helper that callers hand the line to log.
+.test passed_shared_failure_helper exactly
+    .fixture "src/engine/report-once.ts" ```
+        const REPORTED = new Set<string>();
+
+        /** The one helper every module calls to write a failure once per process. */
+        export function reportFailureOnce(key: string, error: unknown, line: string): void {
+          if (REPORTED.has(key)) return;
+          REPORTED.add(key);
+          process.stderr.write(line);
+        }
+        ```
+.end
+
+// A setup flag, a flag local to a closure, and a nameOnce call.
+.test passed_setup_and_local_flags exactly
+    .fixture "src/runtime/memory/watch.ts" ```
+        import { nameOnce } from "../../engine/storage/stored-list.js";
+        let watching = false;
+
+        function watchCollections(): void {
+          if (watching) return;
+          watching = true;
+          observeGc();
+        }
+
+        export function settleOnce(done: () => void, error: unknown): () => void {
+          let settled = false;
+          return () => {
+            if (settled) return;
+            settled = true;
+            process.stderr.write(`settled ${String(error)}\n`);
+            done();
+          };
+        }
+
+        function reportReadFailure(error: unknown): void {
+          nameOnce(process.stderr, { file: "native", place: "read" }, `rerail: read failed: ${String(error)}\n`);
+        }
+        ```
+.end
+
+// A long function with its own flow and a one-time note.
+.test passed_long_function_with_one_time_note exactly
+    .fixture "src/engine/node/find.ts" ```
+        import { existsSync } from "node:fs";
+        let toldMissing = false;
+
+        export function nodeFor(execPath: string, others: string[], error: unknown): { node?: string; missing?: string } {
+          if (existsSync(execPath)) return { node: execPath };
+          const candidates = others.filter(path => existsSync(path));
+          const node = candidates.find(path => path.endsWith("node"));
+          if (node !== undefined) return { node };
+          const tried = candidates.length === 0 ? "none found" : candidates.join(", ");
+          const missing = `node ${execPath} is gone and ${tried}: ${String(error)}`;
+          if (!toldMissing) {
+            toldMissing = true;
+            process.stderr.write(`rerail: ${missing}\n`);
+          }
+          return { missing };
+        }
+        ```
+.end
+
+// ---- Tests: red-team look-alikes that are left alone ----
+
+// Deprecated-option notices.
+// Per-turn notices.
+// Guard that also closes a frame channel.
+// Guard that also stops a worker.
+// Guard that closes a session channel.
+// An announcer.
+// A flush lock.
+// A once-per-outage note.
+// Socket watcher start.
+// Exit handler installation.
+// Schema upgrade.
+// Control server.
+// Session notices.
+// Watched roots.
+// Daemon session notices.
+// Upgrade session.
+// Deprecations.
+// Legacy columns.
+// Event stream.

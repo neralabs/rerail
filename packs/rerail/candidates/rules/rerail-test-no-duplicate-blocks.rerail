@@ -1,0 +1,287 @@
+.policy "rerail-test-no-duplicate-blocks" revision 1
+.description "Extract duplicated blocks of product code under src into one shared helper instead of copy-pasting them within or across files."
+.language typescript
+.mode log
+.scope include "src/**/*.ts", "src/**/*.tsx", "src/**/*.js", "src/**/*.mjs", "src/**/*.cjs"
+.scope exclude "**/*.d.ts", "**/*.generated.ts", "**/generated/**", "**/fixtures/**", "**/__fixtures__/**", "**/*.test.ts", "**/*.spec.ts", "**/__tests__/**"
+
+// Reports a run of 10 or more counted lines whose text appears again somewhere in scope, later in the same file
+// or in another file. Counted lines are non-blank, non-comment lines with whitespace normalised, as jscpd and PMD
+// CPD count them, so a re-indented copy still matches.
+// Each copy is reported once, at the first line of its duplicated run. A 30-line copy gives one finding, not 21.
+// Not reported:
+// - Runs with fewer than 4 implementation lines in each 10 (calls, assignments, declarations with values,
+//   returns, control statements). Import lists, type declarations, case labels and data tables are not logic.
+// - Windows that start inside a template literal. Code shipped as a string to a worker cannot import a helper.
+// - Windows that start inside a migration step's `up` method. Released steps keep their own frozen copy.
+// - Copies that rename identifiers or reorder lines (the match is on normalised text), and copies shorter than
+//   10 counted lines, which would flag idiomatic boilerplate.
+
+// Line l of document d lies inside a multi-line template literal.
+.decl in_template_literal(d: number, l: number)
+in_template_literal(d, l) :- kind(t, "template_string"), docof(t, d), line(t, a), end_line(t, e), e > a,
+    clone_line(d, _, l, _, _), l > a, l <= e.
+
+// Line l lies inside a method named `up` (a migration step).
+.decl in_migration_up(d: number, l: number)
+in_migration_up(d, l) :- kind(m, "method_definition"), field(m, "name", nm), text(nm, "up"), docof(m, d),
+    line(m, a), end_line(m, e), clone_line(d, _, l, _, _), l >= a, l <= e.
+
+.decl exempt_line(d: number, l: number)
+exempt_line(d, l) :- in_template_literal(d, l).
+exempt_line(d, l) :- in_migration_up(d, l).
+
+// Node kinds that make a line an implementation line.
+.decl logic_kind(k: symbol)
+logic_kind("call_expression"). logic_kind("new_expression"). logic_kind("assignment_expression").
+logic_kind("augmented_assignment_expression"). logic_kind("variable_declarator"). logic_kind("return_statement").
+logic_kind("throw_statement"). logic_kind("if_statement"). logic_kind("for_statement").
+logic_kind("for_in_statement"). logic_kind("while_statement"). logic_kind("do_statement").
+logic_kind("try_statement"). logic_kind("await_expression"). logic_kind("ternary_expression").
+
+// Physical line l has a node of an implementation kind starting on it.
+.decl logic_line(d: number, l: number)
+logic_line(d, l) :- kind(n, k), logic_kind(k), docof(n, d), line(n, l).
+
+// Counted lines i..i+9 form a window with text key k: its first line is not exempt and at least 4 of its 10
+// lines are implementation lines.
+.decl logic_window(d: number, i: number, k: number)
+logic_window(d, i, k) :- clone_line(d, i, l, b, _), !exempt_line(d, l), clone_line(d, j, _, _, a), j = i + 9,
+    c = count : { clone_line(d, x, y, _, _), x >= i, x <= j, logic_line(d, y) }, c >= 4,
+    k = @window_key(b, a, 10).
+
+// The window at counted line i has the same key as a window in another file or elsewhere in this file.
+.decl duplicated_window(d: number, i: number)
+duplicated_window(d, i) :- logic_window(d, i, k), logic_window(d2, _, k), d != d2.
+duplicated_window(d, i) :- logic_window(d, i, k), logic_window(d, i2, k), i != i2.
+
+// Report only the first window of each duplicated run (counted lines are numbered from 0).
+.violation DUPLICATE_BLOCK(at: span) "This block repeats at least 10 lines found elsewhere in this file or another file under src. Move the shared logic into one helper (a function, a shared object or module) and call it from each copy, passing what differs as parameters. Don't just reformat or rename to hide the copy. Leave it only if the copies must diverge independently, and say so in the pull request."
+DUPLICATE_BLOCK(sp) :- duplicated_window(d, i), !duplicated_window(d, i - 1), clone_line(d, i, l, _, _),
+    src_line(d, l, sp).
+
+// Violating sample: three copies of a schema matcher block in one file.
+
+// Conforming sample: a shared helper module.
+
+// Conforming sample: a focused implementation.
+
+// The same function body in two files is reported in each.
+.test caught_across_files exactly
+    .fixture "src/a/report.ts" ```
+        export function summarize(rows: Row[]): Summary {
+          let total = 0;
+          let failed = 0;
+          const names: string[] = [];
+          for (const row of rows) {
+            total += row.count;
+            if (row.status === "failed") {
+              failed += 1;
+              names.push(row.name);
+            }
+          }
+          const ratio = total === 0 ? 0 : failed / total;
+          names.sort();
+          return {
+            total,
+            failed,
+            ratio,
+            names,
+          };
+        }
+        ```
+    .fixture "src/b/digest.ts" ```
+        import { send } from "./send";
+
+        export function digest(rows: Row[]): Summary {
+          let total = 0;
+          let failed = 0;
+          const names: string[] = [];
+          for (const row of rows) {
+            total += row.count;
+            if (row.status === "failed") {
+              failed += 1;
+              names.push(row.name);
+            }
+          }
+          const ratio = total === 0 ? 0 : failed / total;
+          names.sort();
+          return {
+            total,
+            failed,
+            ratio,
+            names,
+          };
+        }
+
+        send(digest([]));
+        ```
+    .expect DUPLICATE_BLOCK at "src/a/report.ts":2
+    .expect DUPLICATE_BLOCK at "src/b/digest.ts":4
+.end
+
+// A re-indented copy in the same file still matches.
+.test caught_reindented_copy_in_one_file exactly
+    .fixture "src/c/parse.ts" ```
+        export function parseA(input: string[]) {
+          const out: Record<string, string> = {};
+          for (const line of input) {
+            const trimmed = line.trim();
+            if (trimmed.length === 0) continue;
+            if (trimmed.startsWith("#")) continue;
+            const eq = trimmed.indexOf("=");
+            if (eq < 0) throw new Error(`bad line ${trimmed}`);
+            const key = trimmed.slice(0, eq).trim();
+            const value = trimmed.slice(eq + 1).trim();
+            if (value.length === 0) continue;
+            if (key in out) throw new Error(`duplicate ${key}`);
+            out[key] = value;
+          }
+          return out;
+        }
+
+        export class Reader {
+          parseB(input: string[]) {
+                const out: Record<string, string> = {};
+                for (const line of input) {
+                  const trimmed = line.trim();
+                  if (trimmed.length === 0) continue;
+                  if (trimmed.startsWith("#")) continue;
+                  const eq = trimmed.indexOf("=");
+                  if (eq < 0) throw new Error(`bad line ${trimmed}`);
+                  const key = trimmed.slice(0, eq).trim();
+                  const value = trimmed.slice(eq + 1).trim();
+                  if (value.length === 0) continue;
+                  if (key in out) throw new Error(`duplicate ${key}`);
+                  out[key] = value;
+                }
+                return out;
+              }
+        }
+        ```
+    .expect DUPLICATE_BLOCK at "src/c/parse.ts":2
+    .expect DUPLICATE_BLOCK at "src/c/parse.ts":20
+.end
+
+// Short functions that look alike are below the 10-line threshold.
+.test passed_short_similar_and_different exactly
+    .fixture "src/d/math.ts" ```
+        export function add(a: number, b: number) {
+          const x = a + b;
+          return x;
+        }
+        export function sub(a: number, b: number) {
+          const x = a - b;
+          return x;
+        }
+        export function total(rows: Row[]) {
+          let total = 0;
+          for (const row of rows) {
+            total += row.count;
+          }
+          return total;
+        }
+        export function maxCount(rows: Row[]) {
+          let best = 0;
+          for (const row of rows) {
+            best = Math.max(best, row.count);
+          }
+          return best;
+        }
+        ```
+.end
+
+// A copy inside a worker's source string cannot import a helper.
+.test passed_copy_inside_worker_source_string exactly
+    .fixture "src/f/probe.ts" ```
+        export function runnable(path: string): boolean {
+          try {
+            if (!statSync(path).isFile()) return false;
+            accessSync(path, constants.X_OK);
+            const st = statSync(path);
+            if (st.size === 0) return false;
+            if (st.uid === 0) return true;
+            if (st.gid === 0) return true;
+            if (st.mode === 0) return false;
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        const workerSource = `
+        function runnable(path) {
+          try {
+            if (!statSync(path).isFile()) return false;
+            accessSync(path, constants.X_OK);
+            const st = statSync(path);
+            if (st.size === 0) return false;
+            if (st.uid === 0) return true;
+            if (st.gid === 0) return true;
+            if (st.mode === 0) return false;
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        `;
+        ```
+.end
+
+// Red-team attacks: repeated non-logic code is left alone.
+// Repeated type re-exports.
+
+// Frozen index lists.
+
+// Frozen statements in migration steps.
+
+// Groups of case labels.
+
+// Pinned data tables.
+
+// Versioned type declarations.
+
+// Frozen migration `up` bodies.
+
+// Reserved-word lists.
+
+// Generated files are out of scope.
+.test passed_duplicate_in_generated_and_tests exactly
+    .fixture "src/e/table.generated.ts" ```
+        export const A = [
+          "one",
+          "two",
+          "three",
+          "four",
+          "five",
+          "six",
+          "seven",
+          "eight",
+          "nine",
+          "ten",
+          "eleven",
+          "twelve",
+          "thirteen",
+          "fourteen",
+          "fifteen",
+          "sixteen",
+        ];
+        export const B = [
+          "one",
+          "two",
+          "three",
+          "four",
+          "five",
+          "six",
+          "seven",
+          "eight",
+          "nine",
+          "ten",
+          "eleven",
+          "twelve",
+          "thirteen",
+          "fourteen",
+          "fifteen",
+          "sixteen",
+        ];
+        ```
+.end
